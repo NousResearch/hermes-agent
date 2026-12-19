@@ -187,11 +187,32 @@ class TestAnthropicSummaryThinkingBinding:
 
         monkeypatch.setattr("agent.relay_llm.execute_current", execute_current)
         history = [{"role": "user", "content": self._SCAFFOLD + self._TAIL}, *copy.deepcopy(_HISTORY[1:])]
+        original = copy.deepcopy(history)
         assert agent._handle_max_iterations(history, 60) == "Summary"
-        return sent[-1]
+        assert history[:len(original)] == original
+        return sent[-1], original
 
     def test_summary_request_keeps_the_loops_prefix(self, anthropic_agent, monkeypatch):
-        kw = self._summary_request(anthropic_agent, monkeypatch)
+        from agent.turn_api_request import build_request_payload
+
+        kw, history = self._summary_request(anthropic_agent, monkeypatch)
+        from agent.context_compressor import MAX_ITERATIONS_SUMMARY_REQUEST
+        history.append({"role": "user", "content": MAX_ITERATIONS_SUMMARY_REQUEST})
+        anthropic_agent._empty_content_retries = 0
+        loop = build_request_payload(
+            anthropic_agent, api_messages=[{"role": "system", "content": self._STATIC + self._VOLATILE}, *history],
+            _moa_prepared_request=None, tools_for_api=anthropic_agent.tools,
+            system_message=self._STATIC + self._VOLATILE, api_call_count=1, api_request_id="loop",
+            effective_task_id="child", turn_id="turn").api_kwargs
+
+        def markers(request):
+            parts = {key: request[key] for key in ("tools", "system")}
+            parts.update({i: m["content"] for i, m in enumerate(request["messages"]) if isinstance(m["content"], list)})
+            return [(part, i, block["cache_control"]) for part, blocks in parts.items()
+                    for i, block in enumerate(blocks) if "cache_control" in block]
+
+        expected = markers(loop)
+        assert expected and markers(kw) == expected
         # The loop's tools, scrubbed at the loop's outbound chokepoint (#50959 class), and the loop's tool_choice.
         expected_tools = convert_tools_to_anthropic(anthropic_agent.tools)
         expected_tools[0]["description"] = "lone surrogate \ufffd here"
@@ -206,7 +227,7 @@ class TestAnthropicSummaryThinkingBinding:
     def test_summary_skips_thinking_already_rejected(self, anthropic_agent, monkeypatch):
         # A signature 400 earlier in the session recorded the block, so the main loop no longer sends it.
         remember_rejected_thinking(anthropic_agent, copy.deepcopy(_HISTORY))
-        kw = self._summary_request(anthropic_agent, monkeypatch)
+        kw, _ = self._summary_request(anthropic_agent, monkeypatch)
         blocks = [b for m in kw["messages"] if isinstance(m["content"], list) for b in m["content"]]
         assert "SIG" not in [b.get("signature") for b in blocks]
         assert {"tool_use", "tool_result"} <= {b["type"] for b in blocks}

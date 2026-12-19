@@ -68,12 +68,21 @@ def native_first(providers: list[str], model_name: str) -> list[str]:
     return sorted(providers, key=lambda p: not vendor or native_vendor(p) != vendor)
 
 
+def _single_vendor(model_ids) -> Optional[str]:
+    """The vendor every id classifies to, else ``None``. An id the classifier cannot place
+    (Bedrock ``us.anthropic.claude-…``) is evidence the catalog is NOT single-vendor."""
+    from hermes_cli.model_normalize import detect_vendor
+
+    vendors = {detect_vendor(mid) for mid in model_ids}
+    return next(iter(vendors)) if len(vendors) == 1 and None not in vendors else None
+
+
 def native_vendor(provider: str) -> Optional[str]:
     """The one vendor whose first-party home *provider* is: every id in its static catalog
-    classifies to that vendor. ``None`` for aggregators, custom endpoints and multi-vendor
-    resellers, which only relist other vendors' models."""
-    from hermes_cli.model_normalize import detect_vendor
-    from hermes_cli.models import _AGGREGATOR_PROVIDERS, normalize_provider, static_catalog
+    classifies to that vendor, ignoring relistings — ids another provider's single-vendor
+    catalog already homes (MiniMax relisting ``DeepSeek-Flash`` stays MiniMax's home).
+    ``None`` for aggregators, custom endpoints and multi-vendor resellers."""
+    from hermes_cli.models import _AGGREGATOR_PROVIDERS, normalize_provider, static_catalog, static_catalog_providers
 
     provider = (provider or "").strip().lower()
     if provider in _SKIP or provider.startswith("custom:"):
@@ -81,10 +90,16 @@ def native_vendor(provider: str) -> Optional[str]:
     normalized = normalize_provider(provider)
     if normalized in _SKIP or normalized in _AGGREGATOR_PROVIDERS:
         return None
-    # An id the classifier cannot place (Bedrock ``us.anthropic.claude-…``) is evidence the
-    # provider is NOT single-vendor; only a fully classified, single-vendor catalog is a home.
-    vendors = {detect_vendor(mid) for mid in static_catalog(normalized)}
-    return next(iter(vendors)) if len(vendors) == 1 and None not in vendors else None
+    own = static_catalog(normalized)
+    if (vendor := _single_vendor(own)) or not own:
+        return vendor
+    # One pass over the raw catalogs: ids in another provider's single-vendor catalog are homed
+    # there, so they are foreign here (no recursion through native_vendor).
+    homed = {mid.lower() for p in static_catalog_providers()
+             if p != normalized and p not in _AGGREGATOR_PROVIDERS and _single_vendor(cat := static_catalog(p))
+             for mid in cat}
+    rest = [mid for mid in own if mid.lower() not in homed]
+    return _single_vendor(rest) if rest else None
 
 
 def provider_has_credentials(provider: str) -> bool:

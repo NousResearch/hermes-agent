@@ -67,7 +67,11 @@ _GIT_NETWORK_MARKERS = ("connection was reset", "connection reset by peer", "rec
                         "ssl_connect", "schannel: failed to receive handshake", "unexpected disconnect")
 _GIT_PERMANENT_MARKERS = ("does not appear to be a git repository", "repository not found", "not a git repository",
                           "authentication failed", "could not read username", "permission denied (publickey)",
-                          "invalid url", "unsupported protocol", "couldn't find remote ref")
+                          "invalid url", "unsupported protocol", "couldn't find remote ref",
+                          # An HTTP refusal or a certificate the client rejects: git then also prints "RPC
+                          # failed" / "the remote end hung up", which must not turn it into a network retry.
+                          "returned error: 401", "returned error: 403", "returned error: 404", "http 401",
+                          "http 403", "http 404", "certificate")
 GIT_FETCH_ATTEMPTS = 3
 
 # The index omitted upload times (no PEP 700 metadata), so the release-age cutoff

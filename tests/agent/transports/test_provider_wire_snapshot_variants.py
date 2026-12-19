@@ -76,6 +76,9 @@ MODEL_VARIANTS: list[tuple[str, str, str, str, dict[str, Any]]] = [
     ("variant:upstage-syn-pro", "upstage", "syn-pro", "https://api.upstage.ai/v1", {}),
     # MiniMax M3 on the OpenAI-compatible global host: reasoning_split + thinking type.
     ("variant:minimax-m3-openai", "minimax", "MiniMax-M3", "https://api.minimax.io/v1", {}),
+    # Kimi Code host with a K3 id: an off request is the bare reasoning_effort="none" (K3.1 Pro
+    # rejects the thinking toggle). The base cell is the Moonshot platform, which keeps the toggle.
+    ("variant:kimi-k3-code", "kimi-coding", "k3", "https://api.kimi.ai/coding/v1", {}),
     # Explicit max_tokens on an Azure host -> max_completion_tokens by URL (_is_azure_openai_url);
     # a non-OpenAI model so the model-name fallback cannot supply it.
     ("variant:azure-foundry-max-tokens", "azure-foundry", "mistral-large",

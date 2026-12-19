@@ -7,6 +7,7 @@ raw stamp directly. ``_coerce_config_version`` stays module-private here.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from typing import Optional, Tuple
 
 from hermes_cli.config_defaults import DEFAULT_CONFIG
@@ -117,6 +118,27 @@ def stamp_new_config(home, config: dict, *, pinned_out: list[str] | None = None)
     """Stamp a newly created ``config.yaml`` with the current schema version and run first-stamp adoption."""
     config["_config_version"] = _coerce_config_version(DEFAULT_CONFIG.get("_config_version", 1)) or 1
     return note_first_stamp(home, {}, config, pinned_out=pinned_out)
+
+
+@contextmanager
+def edit_for_config_set(path, key: str):
+    """Apply the old defaults reset before an explicit choice, never on top of it.
+
+    An absent file already reads as current: stamp it in the setter's first write.
+    Existing files must go through the normal ladder so no other step is skipped.
+    """
+    from hermes_cli.config import migrate_config, user_config_edit
+    from hermes_cli.config_backend import supports_file_tooling
+
+    lsp_choice = key in {"lsp", "lsp.enabled", "lsp.install_strategy"} and supports_file_tooling()
+    if lsp_choice:
+        stamp, _ = read_config_version_stamp(raise_on_parse_error=True)
+        if stamp is None or stamp < 60:
+            migrate_config(interactive=False, quiet=True)
+    with user_config_edit(path) as doc:
+        if lsp_choice and not doc:
+            stamp_new_config(path.parent, doc)
+        yield doc
 
 
 def stamp_missing_config() -> bool:

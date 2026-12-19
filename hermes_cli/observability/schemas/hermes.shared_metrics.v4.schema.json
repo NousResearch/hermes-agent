@@ -6539,6 +6539,7 @@
                 "superseded",
                 "text_changed",
                 "transcript_shorter",
+                "undersized",
                 "user_reset",
                 "wait_timeout",
                 "would_grow"

@@ -724,11 +724,11 @@ rewrite them in place, and the summary still describes the same messages. A mess
 one side (caller-supplied `conversation_history` that is never persisted) is compared by text, since
 nothing else can tell it from a different message. A dropped or inserted message, or a rewind or
 branch into the window (new `message_uid`s), is a miss. The summary then covers
-`[head, candidate boundary)` and every later message, however many arrived after the pass started, is
-kept as tail; tail rules such as lean-mode tool stubbing still apply to them. Where the fresh plan
-would cut does not matter: a cut that moved earlier (the prune made tail rows cheaper, tool-group
-alignment) or later never discards the summary, because one prepared summary per compaction is never
-redone. The pass planned its own window with a full tail, so the tail is never empty. Summary placement and
+`[head, candidate boundary)` and every later message that arrived after the pass started is
+kept as tail; tail rules such as lean-mode tool stubbing still apply to them. A fresh cut that moved
+earlier (the prune made tail rows cheaper, tool-group alignment) or later does not discard the summary,
+because one prepared summary per compaction is not redone, unless the candidate would reclaim under
+half of what the fresh window would (`undersized`, below). The pass planned its own window with a full tail, so the tail is never empty. Summary placement and
 alternation handling are the normal Phase 4 assembly. The splice leaves the live compressor as the
 inline call would have: a pass that recovered on the main model after the summary model failed hands
 over that fallback (later compactions use the main model, and the user sees the broken-model
@@ -767,7 +767,9 @@ first tool batch or compaction. `/new` and `/reset` drop the summary and delete 
 the session they leave. A running pass is still cancelled at close. A summary no smaller than the
 window it would replace (planned when the window was smaller) never splices: the commit would refuse
 it as growing the transcript and strike the anti-thrash breaker, so that compaction summarizes its
-fresh window inline instead. Pass log lines carry `session=<id>`, and
+fresh window inline instead. The same goes for a summary whose window reclaims under half of what the
+fresh window would (the transcript grew far past the pass's boundary, and keeping all of that verbatim
+would leave the prompt near the threshold, so the next compactions would not hold). Pass log lines carry `session=<id>`, and
 opt-in shared metrics count adoption and every pass and splice outcome
 (`hermes.prepared_compaction.count`, see the shared-metrics guide). Plugin context engines,
 Codex app-server sessions, native Responses compaction and micro-compaction are not prepared.

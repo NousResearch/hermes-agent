@@ -1795,6 +1795,7 @@ export { formatModifierToken, isEditableTarget } from '@/lib/keybinds/combo'
  *  plugin key handler stands down while `document.querySelector` finds one, so
  *  Escape closes the overlay instead of also acting on the surface behind it. */
 export { OVERLAY_SURFACE as OVERLAY_SURFACE_SELECTOR } from '@/lib/keybinds/combo'
+export { useKeybindHint } from '@/lib/keybinds/use-keybind-hint'
 /** A `Map` with a ceiling, for the module-level caches a plugin keeps across
  *  a renderer that stays open for days. Only for values that can be
  *  regenerated — eviction costs a recompute or a refetch, never correctness. */

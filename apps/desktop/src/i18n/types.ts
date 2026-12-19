@@ -895,6 +895,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       tabStripAuto: string
       tabStripAlways: string
       tabStripNever: string
+      rightPanelDefaultTitle: string
+      rightPanelDefaultDesc: string
+      rightPanelDefaultOverview: string
+      rightPanelDefaultFiles: string
+      rightPanelDefaultReview: string
+      rightPanelDefaultTerminal: string
       appActionsTitle: string
       appActionsDesc: string
       appActionsLeft: string

@@ -36,6 +36,7 @@ import { $portalReadingWidth, PORTAL_READING_WIDTHS, setPortalReadingWidth } fro
 import { $activeGatewayProfile, $profiles, normalizeProfileKey } from '@/store/profile'
 import { $reactionsEnabled, setReactionsEnabled } from '@/store/reactions-enabled'
 import { $reasoningCollapsedByDefault, setReasoningCollapsedByDefault } from '@/store/reasoning-disclosure'
+import { $rightPanelDefaultTab, type RightPanelDefaultTab, setRightPanelDefaultTab } from '@/store/right-panel-default-tab'
 import { $sessionListDensity, type SessionListDensity, setSessionListDensity } from '@/store/session-list-density'
 import { usePortalShell } from '@/store/shell-variant'
 import { $tabStripDefault, setTabStripDefault, type TabStripDefault } from '@/store/tabstrip-prefs'
@@ -813,6 +814,37 @@ function TabStripRow() {
   )
 }
 
+function RightPanelDefaultRow() {
+  const { t } = useI18n()
+  const a = t.settings.appearance
+  const rightPanelDefaultTab = useStore($rightPanelDefaultTab)
+
+  const options = [
+    { id: 'overview', label: a.rightPanelDefaultOverview },
+    { id: 'files', label: a.rightPanelDefaultFiles },
+    { id: 'review', label: a.rightPanelDefaultReview },
+    { id: 'terminal', label: a.rightPanelDefaultTerminal }
+  ] as const satisfies readonly { id: RightPanelDefaultTab; label: string }[]
+
+  return (
+    <ListRow
+      action={
+        <SegmentedControl
+          onChange={id => {
+            triggerHaptic('selection')
+            setRightPanelDefaultTab(id)
+          }}
+          options={options}
+          value={rightPanelDefaultTab}
+        />
+      }
+      description={a.rightPanelDefaultDesc}
+      id={settingElementId(ids.rightPanelDefault)}
+      title={a.rightPanelDefaultTitle}
+    />
+  )
+}
+
 function AppActionsRow() {
   const { t } = useI18n()
   const a = t.settings.appearance
@@ -868,6 +900,7 @@ function AppearanceWindowLayoutSettings() {
         <>
           <SpacingRow />
           <ReadingWidthRow />
+          <RightPanelDefaultRow />
         </>
       ) : (
         <SessionDensityRow />

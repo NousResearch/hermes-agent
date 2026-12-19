@@ -1071,6 +1071,13 @@ export const en: Translations = {
       tabStripAuto: 'Auto',
       tabStripAlways: 'Always',
       tabStripNever: 'Never',
+      rightPanelDefaultTitle: 'Right Sidebar Default Tab',
+      rightPanelDefaultDesc:
+        'Which tab the right sidebar opens onto when a chat has nothing recorded yet. Files and Review fall back to Overview in chats without a folder.',
+      rightPanelDefaultOverview: 'Overview',
+      rightPanelDefaultFiles: 'Files',
+      rightPanelDefaultReview: 'Review',
+      rightPanelDefaultTerminal: 'Terminal',
       appActionsTitle: 'App Actions',
       appActionsDesc: 'Where Settings, Layout, and HUD sit in the titlebar. Right leaves room for tabs on the left.',
       appActionsLeft: 'Left',

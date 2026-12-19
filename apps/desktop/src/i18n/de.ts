@@ -1131,6 +1131,13 @@ export const deOverrides = {
       tabStripAuto: 'Automatisch',
       tabStripAlways: 'Immer',
       tabStripNever: 'Nie',
+      rightPanelDefaultTitle: 'Standard-Tab der rechten Seitenleiste',
+      rightPanelDefaultDesc:
+        'Welcher Tab in der rechten Seitenleiste geöffnet wird, wenn für den Chat noch nichts gespeichert ist. Dateien und Review fallen in Chats ohne Ordner auf Übersicht zurück.',
+      rightPanelDefaultOverview: 'Übersicht',
+      rightPanelDefaultFiles: 'Dateien',
+      rightPanelDefaultReview: 'Review',
+      rightPanelDefaultTerminal: 'Terminal',
       appActionsTitle: 'App-Aktionen',
       appActionsDesc:
         'Wo Einstellungen, Layout und HUD in der Titelleiste sitzen. Rechts lässt Platz für Tabs auf der linken Seite.',

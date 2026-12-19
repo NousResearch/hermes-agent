@@ -380,6 +380,13 @@ export const arSettings = {
       title: 'المظهر',
       intro: 'خصص مظهر Hermes Desktop.',
       colorMode: 'نمط الألوان',
+      rightPanelDefaultTitle: 'علامة تبويب الشريط الجانبي الأيمن الافتراضية',
+      rightPanelDefaultDesc:
+        'علامة التبويب التي يفتحها الشريط الجانبي الأيمن عند عدم وجود سجل للمحادثة بعد. تعود «الملفات» و«المراجعة» إلى «نظرة عامة» في المحادثات التي بلا مجلد.',
+      rightPanelDefaultOverview: 'نظرة عامة',
+      rightPanelDefaultFiles: 'الملفات',
+      rightPanelDefaultReview: 'المراجعة',
+      rightPanelDefaultTerminal: 'الطرفية',
       colorModeDesc: 'اختر الوضع الفاتح أو الداكن أو اتبع النظام.',
       toolViewTitle: 'عرض الأدوات',
       toolViewDesc: 'تحكم في كيفية عرض نشاط الأدوات داخل المحادثة.',

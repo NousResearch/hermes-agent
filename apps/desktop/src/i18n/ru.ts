@@ -617,6 +617,13 @@ export const ruOverrides = {
       tabStripAuto: 'Авто',
       tabStripAlways: 'Всегда',
       tabStripNever: 'Никогда',
+      rightPanelDefaultTitle: 'Вкладка по умолчанию для правой боковой панели',
+      rightPanelDefaultDesc:
+        'Какую вкладку открывает правая боковая панель, когда для чата ещё ничего не сохранено. «Файлы» и «Ревью» в чатах без папки показывают «Обзор».',
+      rightPanelDefaultOverview: 'Обзор',
+      rightPanelDefaultFiles: 'Файлы',
+      rightPanelDefaultReview: 'Ревью',
+      rightPanelDefaultTerminal: 'Терминал',
       appActionsTitle: 'Действия приложения',
       appActionsDesc: 'Где в заголовке окна сидят Настройки, Макет и HUD. Справа оставляют место для вкладок слева.',
       appActionsLeft: 'Слева',

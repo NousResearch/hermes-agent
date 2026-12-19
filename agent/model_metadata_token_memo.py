@@ -32,7 +32,7 @@ from typing import Any
 _MSG_TOKENS_CACHE: OrderedDict[Any, tuple[MemoPins, int, int]] = OrderedDict()
 _MSG_TOKENS_CACHE_MAX = 4096
 _MSG_TOKENS_CACHE_MAX_BYTES = 16 * 1024 * 1024
-# Measured on real histories: the fingerprint tuple, its id int and the pin slot cost ~120 B per string leaf.
+# Conservative overhead estimate per string leaf (fingerprint tuple + pin slot).
 _LEAF_OVERHEAD_BYTES = 120
 # An entry looked up this recently is never evicted (see module docstring).
 _ACTIVE_WINDOW_S = 60.0
@@ -146,11 +146,12 @@ def _long_strings(messages: Any) -> set[str]:
     return strings
 
 
-def forget_message_token_memo(messages: Any, *, keep: Any = None, owner: Any = None) -> int:
+def forget_message_token_memo(messages: Any, *, keep: Any = None, owner: Any = None, retire: bool = True) -> int:
     """Evict memo entries holding any long string value of ``messages`` that ``keep`` does not also hold,
-    sparing entries owned by other live agents. When ``owner`` is given, also drop every entry inserted
-    during ``owner``'s turns and mark ``owner`` retired under the lock so in-flight estimates cannot
-    re-pin strings after retirement. Return the evicted entry count.
+    sparing entries owned by other live agents. When ``owner`` is given with ``retire=True``, also drop
+    every entry inserted during ``owner``'s turns and mark ``owner`` retired under the lock so in-flight
+    estimates cannot re-pin strings after retirement; with ``retire=False`` (e.g. compaction), evict only
+    matching ``messages`` strings owned by ``owner`` or unowned. Return the evicted entry count.
 
     Eviction never changes an estimate: a later lookup recomputes the same value.
     """
@@ -159,19 +160,20 @@ def forget_message_token_memo(messages: Any, *, keep: Any = None, owner: Any = N
     if owned and keep is not None:
         owned -= _long_strings(keep)
     owner_id = id(owner) if owner is not None else None
-    active_owner = _current_owner() if owner is None else None
+    retiring = owner is not None and retire
+    active_owner = owner if (owner is not None and not retire) else (_current_owner() if owner is None else None)
     active_id = id(active_owner) if active_owner is not None else None
-    if not owned and owner_id is None:
+    if not owned and not retiring:
         return 0
     with _lock:
-        if owner is not None:
+        if retiring:
             try:
                 _retired_owners.add(owner)
             except TypeError:
                 pass
         stale = [key for key, (pins, _text, _images) in list(_MSG_TOKENS_CACHE.items())
-                 if (owner_id is not None and pins.owner_id == owner_id)
-                 or (owned and (pins.owner_id is None or (owner_id is None and active_id is not None and pins.owner_id == active_id))
+                 if (retiring and pins.owner_id == owner_id)
+                 or (owned and (pins.owner_id is None or (active_id is not None and pins.owner_id == active_id))
                      and any(pin in owned for pin in pins))]
         for key in stale:
             _retained_bytes -= _entry_bytes(_MSG_TOKENS_CACHE.pop(key))

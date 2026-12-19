@@ -207,7 +207,7 @@ def _mirror_result_onto_live_lists(agent, result, messages, *, direct_path: bool
         # and close() only sees the compressed history.
         from agent.model_metadata_token_memo import forget_message_token_memo
         with contextlib.suppress(Exception):
-            forget_message_token_memo(messages, keep=result_messages)
+            forget_message_token_memo(messages, keep=result_messages, owner=agent, retire=False)
 
 
 def _rebind_caller_session_context(agent) -> None:

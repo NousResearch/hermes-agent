@@ -735,6 +735,16 @@ def cleanup_inactive_sessions() -> None:
                 continue
         _cleanup_one_inactive(key, elapsed)
     _best_effort("Shared browser tab sweep", _sweep_shared_browser_tabs)
+    _best_effort("Idle harness daemon stop", _stop_idle_named_daemons)
+
+
+def _stop_idle_named_daemons() -> None:
+    """Named harness daemons on routes with no session record never reach a teardown (#121095): stop the ones
+    idle past the same inactivity timeout. A name a live record still maps to is left to that record's teardown."""
+    bs = _bs()
+    with bs._cleanup_lock:
+        recorded = frozenset(filter(None, map(_named_daemon_name, bs._active_sessions)))
+    _bu_cli().stop_idle_named_daemons(bs.BROWSER_SESSION_INACTIVITY_TIMEOUT, keep_names=recorded)
 
 
 def _janitor() -> None:

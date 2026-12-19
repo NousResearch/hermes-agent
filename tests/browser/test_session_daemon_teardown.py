@@ -95,3 +95,53 @@ def test_a_call_reusing_the_daemon_during_teardown_keeps_it(isolated_sessions, m
 
     assert gap == [[daemon]] and reloaded == []
     assert daemon in bu_cli._driven_daemons
+
+
+def test_janitor_stops_idle_named_daemons_on_routes_without_a_session_record(isolated_sessions, monkeypatch,
+                                                                              tmp_path):
+    """An operator ``BU_CDP_URL`` (like ``/browser connect`` or Browser Use native cloud) creates no session
+    record, so no teardown ever stops its named daemons: the janitor stops the ones idle past the inactivity
+    timeout. A daemon a call is driving, the shared unnamed one, and a name a live record maps to stay."""
+    import json
+    import sys
+    import threading
+    import time
+
+    monkeypatch.setenv("BU_CDP_URL", "http://127.0.0.1:47001")
+    monkeypatch.setattr("hermes_cli.config_effective.load_user_config_effective", lambda: {"browser": {}})
+    cli = tmp_path / "harness_stand_in.py"
+    gate = tmp_path / "gate"
+    cli.write_text("import os, sys, time\nsys.stdin.read()\n"
+                   f"while os.environ.get('BU_NAME') == 'busy' and not os.path.exists({str(gate)!r}):\n"
+                   "    time.sleep(0.05)\nprint('ok')\n", encoding="utf-8")
+    monkeypatch.setattr(bu_cli, "_find_cli", lambda: [sys.executable, str(cli)])
+    for name in ("_driven_daemons", "_daemon_calls_in_flight", "_daemon_last_use"):
+        monkeypatch.setattr(bu_cli, name, {}, raising=False)
+    reloaded: list = []
+    monkeypatch.setattr(bu_cli, "_reload_daemons", lambda ds: reloaded.extend(ds))
+    monkeypatch.setattr(bs, "BROWSER_SESSION_INACTIVITY_TIMEOUT", 0)
+
+    def call(session: str) -> None:
+        assert json.loads(bu_cli.browser_exec("print(1)", session=session, task_id="t-idle"))["success"] is True
+
+    for session in ("research", "kept", ""):
+        call(session)
+    busy = threading.Thread(target=call, args=("busy",))
+    busy.start()
+    def busy_registered() -> bool:
+        with bu_cli._driven_daemons_lock:
+            return any(d[-1] == "busy" for d in bu_cli._driven_daemons)
+
+    while not busy_registered():
+        time.sleep(0.01)
+    isolated_sessions[bu_cli._backend_cache_key("t-idle", "kept")] = {"features": {}, "home_key": "h"}
+    try:
+        lifecycle.cleanup_inactive_sessions()
+    finally:
+        gate.write_text("")
+        busy.join(timeout=30)
+
+    assert [d[-1] for d in reloaded] == ["research"]
+    assert sorted(d[-1] for d in bu_cli._driven_daemons) == ["busy", "default", "kept"]
+    lifecycle.cleanup_inactive_sessions()  # the busy call has ended: now it is idle too
+    assert sorted(d[-1] for d in reloaded) == ["busy", "research"]

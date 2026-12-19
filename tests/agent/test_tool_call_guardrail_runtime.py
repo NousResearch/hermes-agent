@@ -1,5 +1,6 @@
 """Runtime tests for tool-call loop guardrails."""
 
+import itertools
 import json
 import uuid
 from pathlib import Path
@@ -632,3 +633,304 @@ def test_identical_failures_never_count_toward_the_same_tool_failure_halt(exact_
 
     assert out["final_response"] == "MODEL-ANSWERED", out.get("guardrail")
     assert dispatched == len(calls) - (1 if exact_failure == 5 else 2)
+
+
+# ── guardrail-halt wrap-up ────────────────────────────────────────────────
+#
+# A halt used to end the turn on a fixed "I stopped retrying X" string, which
+# discards everything the model actually observed. The wrap-up gives it one
+# tool-free call to write the real answer. Two invariants matter as much as
+# the behavior: the toolset narrows only at the end of the turn (and never by
+# mutating agent.tools), and no synthetic user message is injected.
+#
+# The stand-in models fail with DISTINCT arguments: an identical failing call
+# only steers and never halts the turn (#96247), so the halt these tests need
+# is same_tool_failure, lowered to 2 so the third failing call halts.
+
+
+def _wrapup_config() -> dict:
+    return _hard_stop_config(
+        hard_stop_after={"exact_failure": 2, "same_tool_failure": 2, "idempotent_no_progress": 5}
+    )
+
+
+def _model_that_loops_until_tools_are_withdrawn(summary: str):
+    """Stand-in for a real model: keeps re-issuing the same failing call while
+    tools are offered, and can only answer in prose once they are withdrawn.
+
+    Keying off the ``tools`` kwarg (rather than a fixed response list) is the
+    point — it ties the wrap-up's observable contract, "no tools offered", to
+    the behavior it is supposed to buy, "the model writes the answer".
+    """
+    counter = {"n": 0}
+
+    def _respond(*_args, **kwargs):
+        if not kwargs.get("tools"):
+            return _mock_response(content=summary, finish_reason="stop")
+        counter["n"] += 1
+        return _mock_response(
+            content="",
+            finish_reason="tool_calls",
+            tool_calls=[
+                _mock_tool_call("web_search", json.dumps({"query": f"q{counter['n']}"}), f"c{counter['n']}")
+            ],
+        )
+
+    return _respond
+
+
+def _run_halting_turn(agent, summary="Here is what I found before I was stopped."):
+    agent.client.chat.completions.create.side_effect = (
+        _model_that_loops_until_tools_are_withdrawn(summary)
+    )
+    agent._disable_streaming = True
+    with (
+        patch("tools.calls.handle_function_call", return_value=json.dumps({"error": "boom"})),
+        patch.object(agent, "_persist_session"),
+        patch.object(agent, "_save_trajectory"),
+        patch.object(agent, "_cleanup_task_resources"),
+    ):
+        result = agent.run_conversation("search repeatedly")
+    return result
+
+
+def test_wrapup_suppresses_tools_for_exactly_one_call():
+    """The halt call offers no tools; nothing else in the turn is affected,
+    and agent.tools itself is never mutated (a changed toolset would follow
+    the conversation into later turns and break the prompt cache)."""
+    agent = _make_agent("web_search", max_iterations=10, config=_wrapup_config())
+    tools_before = list(agent.tools)
+
+    result = _run_halting_turn(agent)
+
+    sent_tools = [
+        kw.get("tools") for _, kw in agent.client.chat.completions.create.call_args_list
+    ]
+    toolless = [i for i, t in enumerate(sent_tools) if not t]
+    assert len(toolless) == 1, f"expected exactly one tool-free call, got {toolless}"
+    # ...and it is the last call of the turn.
+    assert toolless[0] == len(sent_tools) - 1
+    assert agent.tools == tools_before
+    assert result["final_response"]
+
+
+def test_wrapup_injects_no_synthetic_user_message():
+    """AGENTS.md message hygiene: no user message may be fabricated mid-loop,
+    and roles must never repeat back to back."""
+    agent = _make_agent("web_search", max_iterations=10, config=_wrapup_config())
+
+    _run_halting_turn(agent)
+
+    _, last_kwargs = agent.client.chat.completions.create.call_args_list[-1]
+    roles = [m["role"] for m in last_kwargs["messages"]]
+    # Exactly one user message: the real prompt.
+    assert roles.count("user") == 1, roles
+    # The wrap-up call is entered straight off tool results.
+    assert roles[-1] == "tool", roles[-3:]
+    for a, b in itertools.pairwise(roles):
+        assert not (a == b == "user"), f"consecutive user messages: {roles}"
+
+
+def test_wrapup_final_response_is_the_models_summary_not_the_canned_string():
+    agent = _make_agent("web_search", max_iterations=10, config=_wrapup_config())
+
+    result = _run_halting_turn(agent, summary="I hit a 404 wall; here are partial results.")
+
+    assert result["final_response"] == "I hit a 404 wall; here are partial results."
+    assert "stopped retrying" not in result["final_response"]
+
+
+def test_wrapup_preserves_guardrail_metadata_on_the_turn_result():
+    """The wrap-up clears the live halt attribute so the loop can make the
+    final call; the turn result must still report the guardrail."""
+    agent = _make_agent("web_search", max_iterations=10, config=_wrapup_config())
+
+    result = _run_halting_turn(agent)
+
+    assert result.get("guardrail"), "guardrail metadata lost through the wrap-up"
+
+
+def _tail_text(call) -> str:
+    content = call[1]["messages"][-1].get("content")
+    if isinstance(content, list):
+        return "".join(part.get("text", "") for part in content)
+    return content or ""
+
+
+def test_wrapup_call_tells_the_model_plainly_that_tools_are_gone():
+    """The only other explanation is the synthetic tool result, inside the
+    untrusted-tool-result envelope, which models read past. The hint rides the
+    outgoing tail only, so the stored transcript (and the cached prefix of the
+    next turn) never carries it."""
+    from agent.turn_empty_response import GUARDRAIL_WRAPUP_HINT
+
+    agent = _make_agent("web_search", max_iterations=10, config=_wrapup_config())
+
+    result = _run_halting_turn(agent)
+
+    calls = agent.client.chat.completions.create.call_args_list
+    assert GUARDRAIL_WRAPUP_HINT in _tail_text(calls[-1])
+    assert all(GUARDRAIL_WRAPUP_HINT not in _tail_text(c) for c in calls[:-1])
+    stored = json.dumps(result["messages"])
+    assert "tool-loop guardrail has ended tool use" not in stored
+
+
+def test_empty_wrapup_reply_keeps_tools_off_and_repeats_the_wrapup_hint():
+    """An empty wrap-up reply (e.g. a tool call written as text and stripped by
+    the server) used to re-arm the full toolset behind the generic "continue
+    with the task" nudge, so the model re-issued the blocked calls and the turn
+    ended on the second halt's canned string anyway."""
+    from agent.conversation_loop import _EMPTY_TOOL_RESPONSE_NUDGE
+    from agent.turn_empty_response import GUARDRAIL_WRAPUP_HINT
+
+    summary = "Three topics covered; the other three could not be fetched."
+    looping = _model_that_loops_until_tools_are_withdrawn(summary)
+    toolless_calls = {"n": 0}
+
+    def _respond(*args, **kwargs):
+        if not kwargs.get("tools"):
+            toolless_calls["n"] += 1
+            if toolless_calls["n"] == 1:
+                return _mock_response(content="", finish_reason="stop")
+        return looping(*args, **kwargs)
+
+    agent = _make_agent("web_search", max_iterations=10, config=_wrapup_config())
+    agent.client.chat.completions.create.side_effect = _respond
+    agent._disable_streaming = True
+    with (
+        patch("tools.calls.handle_function_call", return_value=json.dumps({"error": "boom"})),
+        patch.object(agent, "_persist_session"),
+        patch.object(agent, "_save_trajectory"),
+        patch.object(agent, "_cleanup_task_resources"),
+        patch.object(agent, "_buffer_diagnostic_status") as diagnostics,
+    ):
+        result = agent.run_conversation("search repeatedly")
+
+    # The status says what was actually sent, not the generic "nudging to continue".
+    statuses = [str(c.args[0]) for c in diagnostics.call_args_list if c.args]
+    assert any("guardrail wrap-up" in s for s in statuses), statuses
+    assert not any("nudging to continue" in s for s in statuses), statuses
+
+    calls = agent.client.chat.completions.create.call_args_list
+    sent_tools = [kw.get("tools") for _, kw in calls]
+    first_toolless = next(i for i, t in enumerate(sent_tools) if not t)
+    # Once the wrap-up starts, no later call in the turn offers tools.
+    assert not any(sent_tools[first_toolless:]), sent_tools
+    assert len(calls) - first_toolless == 2, "expected the wrap-up and one retry"
+    retry_tail = _tail_text(calls[-1])
+    assert GUARDRAIL_WRAPUP_HINT in retry_tail
+    assert _EMPTY_TOOL_RESPONSE_NUDGE not in retry_tail
+    assert result["final_response"] == summary
+    assert result["turn_exit_reason"] != "guardrail_halt"
+    assert result.get("guardrail"), "guardrail metadata lost through the retry"
+
+
+def _always_calls_tools():
+    """A model that never stops calling tools, tool-free wrap-up included.
+
+    Unbounded on purpose: a fixed response list would let the turn end by
+    running out of seeded responses, which looks identical to the branch the
+    test means to pin.
+    """
+    counter = {"n": 0}
+
+    def _respond(*_args, **_kwargs):
+        counter["n"] += 1
+        return _mock_response(
+            content="",
+            finish_reason="tool_calls",
+            tool_calls=[
+                _mock_tool_call("web_search", json.dumps({"query": f"q{counter['n']}"}), f"c{counter['n']}")
+            ],
+        )
+
+    return _respond
+
+
+def test_second_halt_after_wrapup_falls_back_to_canned_response():
+    """Only one wrap-up per turn — a model that keeps calling tools through
+    the wrap-up gets the bounded canned halt, so the loop still terminates."""
+    agent = _make_agent("web_search", max_iterations=10, config=_wrapup_config())
+    agent.client.chat.completions.create.side_effect = _always_calls_tools()
+    agent._disable_streaming = True
+    statuses: list[str] = []
+    with (
+        patch("tools.calls.handle_function_call", return_value=json.dumps({"error": "boom"})),
+        patch.object(agent, "_persist_session"),
+        patch.object(agent, "_save_trajectory"),
+        patch.object(agent, "_cleanup_task_resources"),
+        patch.object(agent, "_emit_status", side_effect=lambda m, *a, **k: statuses.append(str(m))),
+    ):
+        result = agent.run_conversation("search repeatedly")
+
+    assert result["turn_exit_reason"] == "guardrail_halt"
+    assert "stopped retrying" in result["final_response"]
+    # Termination came from the second-halt branch, not from exhausting the
+    # iteration budget: the halt fired well inside it...
+    calls = len(agent.client.chat.completions.create.call_args_list)
+    assert calls < agent.max_iterations, calls
+    # ...and exactly two halts were recorded — the wrap-up, then the fallback.
+    halts = [s for s in statuses if "Tool guardrail halted" in s]
+    assert len(halts) == 2, halts
+    assert "requesting a final summary" in halts[0]
+    assert "requesting a final summary" not in halts[1]
+
+
+# ── the halt landing on the last budgeted call ────────────────────────────
+#
+# The wrap-up ``continue``s to the top of the loop, so if the halt lands on
+# the last call the loop condition is already false. Without the grace flag
+# the turn would fall out of the loop having made neither the wrap-up call
+# nor the canned fallback under it, ending with no ``guardrail_halt`` at all.
+# (Only the iteration edge is exercised here: build_turn_context rebuilds
+# ``iteration_budget`` from ``max_iterations`` every turn, so the budget can
+# only run out at or after that same point.)
+
+
+def _assert_wrapped_up_at_the_edge(agent, result, budget_summary):
+    """The summary came from the wrap-up, not from the post-loop
+    max-iterations fallback.
+
+    Both end in a tool-free call, so the discriminator has to be which code
+    path produced it: ``_handle_max_iterations`` must never run, and its
+    signature -- a synthetic user message asking for a summary -- must be
+    absent from the request actually sent.
+    """
+    calls = agent.client.chat.completions.create.call_args_list
+    sent_tools = [kw.get("tools") for _, kw in calls]
+    assert not sent_tools[-1], "the wrap-up call never happened"
+    budget_summary.assert_not_called()
+    roles = [m["role"] for m in calls[-1][1]["messages"]]
+    assert roles.count("user") == 1, roles
+    assert roles[-1] == "tool", roles[-3:]
+    assert result["final_response"] == "Partial results before the stop."
+    assert result.get("guardrail"), "guardrail metadata lost at the budget edge"
+
+
+def test_wrapup_still_runs_when_halt_lands_on_the_last_iteration():
+    """max_iterations is reached by the halting call itself."""
+    # 3 tool-calling iterations is exactly what this config needs to halt.
+    agent = _make_agent("web_search", max_iterations=3, config=_wrapup_config())
+
+    with patch.object(agent, "_handle_max_iterations") as budget_summary:
+        result = _run_halting_turn(agent, summary="Partial results before the stop.")
+
+    _assert_wrapped_up_at_the_edge(agent, result, budget_summary)
+
+
+def test_canned_fallback_still_reached_when_halt_lands_on_the_last_iteration():
+    """And when the wrap-up call itself halts again at the budget edge, the
+    turn still ends on the canned halt rather than an empty response."""
+    agent = _make_agent("web_search", max_iterations=3, config=_wrapup_config())
+    agent.client.chat.completions.create.side_effect = _always_calls_tools()
+    agent._disable_streaming = True
+    with (
+        patch("tools.calls.handle_function_call", return_value=json.dumps({"error": "boom"})),
+        patch.object(agent, "_persist_session"),
+        patch.object(agent, "_save_trajectory"),
+        patch.object(agent, "_cleanup_task_resources"),
+    ):
+        result = agent.run_conversation("search repeatedly")
+
+    assert result["turn_exit_reason"] == "guardrail_halt"
+    assert "stopped retrying" in result["final_response"]

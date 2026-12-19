@@ -216,8 +216,7 @@ export function KeepAlivePaneSlot({
 
   // A route-collapsed zone is display:none while its slot stays mounted, so its anchor is gone: the
   // live body must hide here, or it falls back to the window's corner over the page.
-  const shown =
-    visible && !routeCollapsed.has(paneId) && (overlay || editing || side === null || !sides.has(side))
+  const shown = visible && !routeCollapsed.has(paneId) && (overlay || editing || side === null || !sides.has(side))
 
   const id = useId()
   const anchor = `--pane-${id.replace(/[^a-zA-Z0-9_-]/g, '-')}`

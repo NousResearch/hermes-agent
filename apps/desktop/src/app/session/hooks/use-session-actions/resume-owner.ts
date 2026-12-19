@@ -264,10 +264,7 @@ export function keepsPaintedResume(
     return false
   }
 
-  return (
-    resumedSameSelectedSession ||
-    (selectedStoredSessionIdAtEntry === storedSessionId && paintedMessageCount > 0)
-  )
+  return resumedSameSelectedSession || (selectedStoredSessionIdAtEntry === storedSessionId && paintedMessageCount > 0)
 }
 
 export function closeSettingsRoute(

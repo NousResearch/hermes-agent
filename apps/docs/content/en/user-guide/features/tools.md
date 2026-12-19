@@ -274,6 +274,16 @@ wrappers, command substitutions (`$(...)`, backticks, `<(...)`) and commands
 whose approval category would change without the `&` are still refused with
 guidance, because Hermes cannot safely tell which part should keep running.
 
+### `find` with `-prune` and `-delete`
+
+A `find` command that uses both `-prune` and `-delete` is refused before it runs, on every
+terminal backend and in every approval mode (including `approvals.mode: off`). `-delete` makes
+`find` walk depth-first, and `-prune` does nothing in that order, so a command such as
+`find . -path ./keep -prune -o -name '*.log' -delete` also deletes inside `./keep`. GNU `find`
+refuses that line on its own but suggests adding `-depth`, which keeps `-prune` ignored; macOS and
+BSD `find` simply delete. The refusal tells the agent to list the matches with `-print` first and
+delete with `-exec rm -- {} +`, which respects `-prune`.
+
 ### Repeated waits on a quiet process
 
 When the agent calls `process(action="wait")` or `process(action="poll")` twice in a row on a

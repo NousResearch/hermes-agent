@@ -7,6 +7,7 @@ import { forgetArchivedSession, rememberArchivedSession, undoArchiveEntry } from
 import { currentGatewaySwitchToken, isCurrentGatewaySwitch } from '@/store/gateway-switch'
 import { $pinnedSessionIds } from '@/store/layout'
 import { clearNotifications, notify, notifyError } from '@/store/notifications'
+import { withoutPinIntent } from '@/store/pinned-sessions'
 import { $profiles } from '@/store/profile'
 import { sessionPinId } from '@/store/session'
 import {
@@ -91,7 +92,7 @@ function rollbackArchivedLocally(
   }
 
   untombstoneSessions(archivedIds)
-  $pinnedSessionIds.set(previousPinned)
+  withoutPinIntent(() => $pinnedSessionIds.set(previousPinned))
 }
 
 // Archive + restore live together because both sides of the undo toast share
@@ -202,7 +203,9 @@ export function useArchiveActions({
       dropListedSession(storedSessionId)
       tombstoneSessions(archivedIds, archived ?? profile)
       const mutationLease = beginSessionMutation(archivedIds)
-      $pinnedSessionIds.set(previousPinned.filter(id => id !== storedSessionId && id !== archivedPinId))
+      withoutPinIntent(() =>
+        $pinnedSessionIds.set(previousPinned.filter(id => id !== storedSessionId && id !== archivedPinId))
+      )
 
       if (wasSelected) {
         startFreshSessionDraft(true)

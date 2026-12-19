@@ -280,8 +280,12 @@ async def replace_queued(connection, ref, params):
     # An edit that says nothing about the quote keeps the one the queued row already carries: the
     # replacement is the same message, and its eventual turn must still persist the reply header.
     committed_reply = ((row.get('payload') or {}).get('display_v1') or {}).get('reply_to')
-    if committed_reply and 'reply_to' not in request_params:
-        request = connection.submission(ref, {**request_params, 'reply_to': committed_reply}, use_staged_images=False)
+    if committed_reply:
+        request_params.setdefault('reply_to', committed_reply)
+    if (row['payload'].get('cli_turn_v1') or {}).get('clarify_batch'):
+        request_params.setdefault('clarify_batch', True)
+    if committed_reply or 'clarify_batch' in request_params:
+        request = connection.submission(ref, request_params, use_staged_images=False)
     store = authority_persistence(authority)
     replacement = await asyncio.to_thread(store.admissions.find, principal_id=actor.subject,
                                           session_id=ref.session_id, request_id=request.request_id)

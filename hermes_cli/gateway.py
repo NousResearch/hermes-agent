@@ -19,7 +19,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from hermes_cli import _startup_fast, gateway_service_owner, gateway_service_writes, setup_platforms, version_info
+from hermes_cli import _startup_fast, gateway_service_owner, gateway_service_writes, gateway_systemd_fallback, setup_platforms, version_info
 
 # UV's bundled Python ships a minimal PATH; ensure launchctl/systemctl are discoverable.
 if os.name == "posix":
@@ -1481,9 +1481,9 @@ def _print_gateway_process_mismatch(snapshot: GatewayRuntimeSnapshot) -> None:
         return
     print()
     pids_line = f"  PID(s): {_format_gateway_pids(snapshot.gateway_pids, limit=None)}"
-    # Managed detached fallback (launchd exit-5 path) vs. a genuinely manual run.
-    if _launchd_unsupported_marker_exists():
-        print("⚠ Gateway is running as a detached fallback process — launchd cannot supervise it")
+    # Managed detached fallback (launchd exit-5 path / user-systemd-unreachable path) vs. a manual run.
+    if who := "launchd" if _launchd_unsupported_marker_exists() else gateway_systemd_fallback.marker_supervisor():
+        print(f"⚠ Gateway is running as a detached fallback process — {who} cannot supervise it")
         print(pids_line)
         print("  Auto-start at login and auto-restart on crash are NOT available.")
         print("  Stop it with: hermes gateway stop")
@@ -2338,7 +2338,7 @@ def _preflight_user_systemd(*, auto_enable_linger: bool = True) -> None:
         if _wait_for_user_dbus_socket(timeout=3.0):
             return
         # Linger is on but socket still missing — unusual; fall through to error.
-        _raise_user_systemd_unavailable(
+        gateway_systemd_fallback.raise_user_systemd_unavailable(
             username,
             reason="User systemd control sockets are missing even though linger is enabled.",
             fix_hint=(
@@ -2351,7 +2351,7 @@ def _preflight_user_systemd(*, auto_enable_linger: bool = True) -> None:
         try:
             result = _loginctl_enable_linger(username)
         except Exception as exc:
-            _raise_user_systemd_unavailable(
+            gateway_systemd_fallback.raise_user_systemd_unavailable(
                 username, reason=f"loginctl enable-linger failed ({exc}).", fix_hint=sudo_hint
             )
         else:
@@ -2360,7 +2360,7 @@ def _preflight_user_systemd(*, auto_enable_linger: bool = True) -> None:
                     print(f"✓ Enabled linger for {username} — user D-Bus now available")
                     return
                 # enable-linger succeeded but the socket never appeared.
-                _raise_user_systemd_unavailable(
+                gateway_systemd_fallback.raise_user_systemd_unavailable(
                     username,
                     reason="Linger was enabled, but the user D-Bus socket did not appear.",
                     fix_hint=(
@@ -2368,33 +2368,17 @@ def _preflight_user_systemd(*, auto_enable_linger: bool = True) -> None:
                         f"  Or reboot and run: systemctl --user start {get_service_name()}"
                     ),
                 )
-            _raise_user_systemd_unavailable(
+            gateway_systemd_fallback.raise_user_systemd_unavailable(
                 username,
                 reason=f"loginctl enable-linger was denied: {_completed_process_detail(result)}",
                 fix_hint=sudo_hint,
             )
 
-    _raise_user_systemd_unavailable(
+    gateway_systemd_fallback.raise_user_systemd_unavailable(
         username,
         reason=f"User D-Bus session is not available ({linger_detail or 'linger disabled'}).",
         fix_hint=sudo_hint,
     )
-
-
-def _raise_user_systemd_unavailable(username: str, *, reason: str, fix_hint: str) -> None:
-    """Build a user-facing error message and raise UserSystemdUnavailableError."""
-    msg = (
-        f"{reason}\n"
-        "  systemctl --user cannot reach the user D-Bus session in this shell.\n"
-        "\n"
-        "  To fix:\n"
-        f"{fix_hint}\n"
-        "\n"
-        "  Alternative: run the gateway in the foreground (stays up until\n"
-        "  you exit / close the terminal):\n"
-        "    hermes gateway run"
-    )
-    raise UserSystemdUnavailableError(msg)
 
 
 def _systemctl_cmd(system: bool = False) -> list[str]:
@@ -3420,9 +3404,8 @@ def systemd_install(
     _prepare_service_launcher(system=system, run_as_user=run_as_user)
     unit_path.write_text(new_unit, encoding="utf-8")
 
-    _run_systemctl(["daemon-reload"], system=system, check=True, timeout=30)
-    if enable_on_startup:
-        _run_systemctl(["enable", get_service_name()], system=system, check=True, timeout=30)
+    if not gateway_systemd_fallback.reload_and_enable(unit_path, system=system, enable=enable_on_startup):
+        return  # user bus unreachable: unit left on disk, not enabled yet
 
     print()
     print(f"✓ {scope_label.capitalize()} service {'installed and enabled' if enable_on_startup else 'installed'}!")
@@ -3514,11 +3497,14 @@ def _require_service_installed(action: str, system: bool = False) -> None:
 
 @gateway_service_owner.service_operation()
 def systemd_start(system: bool = False):
-    system = _systemd_scope_preamble("start", system, preflight_user=True)
+    if (scope := gateway_systemd_fallback.start_preamble_or_detach(system)) is None:
+        return  # user bus unreachable: started a detached gateway instead
+    system = scope
     gateway_service_owner.refuse_foreign_systemd_unit("start", system)
     # HERMES_HOME sync happens in refresh's systemd_unit_is_current gate; the unit is guaranteed to exist here.
     refresh_systemd_unit_if_needed(system=system)
     _run_systemctl(["start", get_service_name()], system=system, check=True, timeout=30)
+    gateway_systemd_fallback.clear_marker()
     print(f"✓ {_service_scope_label(system).capitalize()} service started")
 
 
@@ -3680,7 +3666,7 @@ def systemd_status(deep: bool = False, system: bool = False, full: bool = False)
     result = _run_systemctl(["is-active", svc], system=system, timeout=10, **_CAPTURE_TEXT)
     if result.stdout.strip() == "active":
         print(f"✓ {scope_label} gateway service is running")
-    else:
+    elif system or not gateway_systemd_fallback.print_detached_status(scope_label, f"{sudo}hermes gateway start{scope_flag}"):
         print(f"✗ {scope_label} gateway service is stopped")
         print(f"  Run: {sudo}hermes gateway start{scope_flag}")
 

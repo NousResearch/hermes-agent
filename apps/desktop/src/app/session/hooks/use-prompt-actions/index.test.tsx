@@ -523,7 +523,6 @@ describe('usePromptActions /stop', () => {
     await actRender(
       <Harness onReady={h => (handle = h)} refreshSessions={async () => undefined} requestGateway={requestGateway} />
     )
-
     reconcileOwnerQueueHold('rt-target-session', false)
     await handle!.submitText('/stop', { sessionId: 'rt-target-session' })
 

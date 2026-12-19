@@ -189,3 +189,22 @@ def test_goal_unfilled_detection_covers_all_placeholders(tmp_path):
         encoding="utf-8",
     )
     assert not store.goal_is_unfilled()
+
+
+def test_promote_sanitizes_path_separators_in_titles(tmp_path):
+    """A directive title containing '/' (e.g. "m-red/p-green re-verified")
+    must promote to a single sanitized filename, not a nonexistent
+    subdirectory (production crash: supervisor died with FileNotFoundError
+    at promote time, 2026-12-19)."""
+    store = MissionStore.init("s", "t", root=tmp_path)
+    staging = store.staging_dir(18, attempt=1, invocation=1)
+    staging.mkdir(parents=True)
+    (staging / "directive.md").write_text(
+        "0018 — m-red/p-green re-verified fresh; fix delta path A\nverdict: CONTINUE\n",
+        encoding="utf-8",
+    )
+    promoted = store.promote_staged_directive(18, attempt=1, invocation=1)
+    assert promoted.exists()
+    assert promoted.parent == store.directives
+    assert promoted.name == "0018-m-red-p-green-re-verified-fresh-fix-delt.md"
+    assert "/" not in promoted.name  # single filename component, always

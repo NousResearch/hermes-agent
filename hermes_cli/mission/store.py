@@ -519,7 +519,12 @@ class MissionStore:
         except (OSError, IndexError):
             title = ""
         if "—" in title:
-            slug = title.split("—", 1)[1].strip().lower().replace(" ", "-")[:40] or slug
+            raw = title.split("—", 1)[1].strip().lower()
+            # directive titles come from evaluator prose and may contain
+            # path separators (e.g. "m-red/p-green re-verified"); the slug
+            # must stay a single filename component or the promotion below
+            # targets a nonexistent subdirectory and dies.
+            slug = re.sub(r"[^a-z0-9]+", "-", raw).strip("-")[:40] or slug
         promoted = self.directives / f"{number:04d}-{slug}.md"
         staged.replace(promoted)
         with contextlib.suppress(OSError):

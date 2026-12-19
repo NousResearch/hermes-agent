@@ -476,7 +476,7 @@ describe('list session-scroll restore', () => {
     }
   })
 
-  it('does not follow a composer-only resize while a turn is running (#118482)', async () => {
+  it('re-pins a following view when the composer grows while a turn is running (#118482, #171390)', async () => {
     // Typing in the composer grows the clearance spacer, not the transcript.
     // The follow is keyed on transcript height, so it must not pull the reader.
     const previousObserver = globalThis.ResizeObserver
@@ -544,7 +544,9 @@ describe('list session-scroll restore', () => {
       })
 
       await settleScroll(5)
-      expect(vp.scrollTop).toBe(atBottom)
+      // #171390 (maintainer rule): while following, composer growth is layout and re-pins to the
+      // bottom instead of letting the draft push the newest rows under the composer.
+      expect(vp.scrollTop).toBe(atBottom + 168)
     } finally {
       Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
         configurable: true,
@@ -758,6 +760,7 @@ describe('list session-scroll restore', () => {
     await settleScroll()
     const vp = viewportEl(container)
     act(() => {
+      vp.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -40 })) // the reader's own scroll (#171390)
       vp.scrollTop = SCROLL_H - CLIENT_H - 5
       vp.dispatchEvent(new Event('scroll'))
     })

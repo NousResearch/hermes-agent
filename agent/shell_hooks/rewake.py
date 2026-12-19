@@ -233,13 +233,33 @@ def _run(spec: Any, run: _Run, stdin_json: str, event: dict[str, Any]) -> None:
     an exit status of 0), so the stop path only signals."""
     result = spawn_hook(spec, stdin_json, on_spawn=lambda proc: _attach(run, proc), output_limit=WAKE_OUTPUT_LIMIT)
     _kill_group_leftovers(run.proc)  # a helper the hook left behind would outlive its session
+    to_enqueue: Optional[dict[str, Any]] = None
     with _lock:
         if _runs.get(run.key) is run:
             del _runs[run.key]
         stopped = run.stopped
         number = _count_wake(spec, run) if not stopped and result["returncode"] == WAKE_EXIT_CODE else 0
+        if number:
+            wake_event = {
+                **event,
+                "wake_number": number,
+                "wake_limit": spec.max_consecutive_wakes,
+                "output": wake_output(result),
+                "elapsed": int(result["elapsed_seconds"]),
+            }
+            # Publish to _held under the SAME lock that removed run from _runs so cancel_hooks
+            # cannot slip in between and miss both _runs and _held.
+            if wake_event.get("edit_path") and str(wake_event["session_key"]) in _turns_running:
+                held = _held.setdefault(str(wake_event["session_key"]), [])
+                held.append(wake_event)
+                del held[:-MAX_LIVE_RUNS]  # bounded: at most as many as could be waiting at once
+            else:
+                to_enqueue = wake_event
     if number:
-        _deliver(spec, {**event, "wake_number": number, "wake_limit": spec.max_consecutive_wakes}, result)
+        logger.info("async_rewake hook exited %d: waking session %s (event=%s command=%s, wake %d)", WAKE_EXIT_CODE,
+                    event["session_key"], spec.event, spec.command, number)
+        if to_enqueue is not None:
+            _enqueue([to_enqueue])
     elif not stopped:
         _log_quiet_end(spec, result)
 
@@ -254,19 +274,6 @@ def _count_wake(spec: Any, run: _Run) -> int:
         logger.info("async_rewake hook %s -> %s reached its checkpoint (%d wakes with no message from the user): "
                     "not started again until the user replies", spec.event, spec.command, number)
     return number
-
-
-def _deliver(spec: Any, event: dict[str, Any], result: dict[str, Any]) -> None:
-    logger.info("async_rewake hook exited %d: waking session %s (event=%s command=%s, wake %d)", WAKE_EXIT_CODE,
-                event["session_key"], spec.event, spec.command, event["wake_number"])
-    event = {**event, "output": wake_output(result), "elapsed": int(result["elapsed_seconds"])}
-    with _lock:
-        if event.get("edit_path") and event["session_key"] in _turns_running:
-            held = _held.setdefault(event["session_key"], [])
-            held.append(event)
-            del held[:-MAX_LIVE_RUNS]  # bounded: at most as many as could be waiting at once
-            return
-    _enqueue([event])
 
 
 def _enqueue(events: list) -> None:

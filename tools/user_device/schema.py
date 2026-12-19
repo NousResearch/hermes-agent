@@ -29,8 +29,8 @@ def device_property(
     if descriptor:
         enum.append("user")
         parts.append(
-            f"\"user\": the user's own computer ({descriptor.get('os_version') or descriptor.get('os')}, via the "
-            "Hermes Desktop app; see \"User's computer\" in the system prompt).")
+            f"\"user\": the user's own computer ({descriptor.get('os_version') or descriptor.get('os')}). "
+            "See \"User's computer\" in the system prompt.")
     for machine in machines:
         mid = str(machine["id"])
         enum.append(mid)
@@ -56,7 +56,8 @@ def _with_device(tool: dict, prop: Optional[dict]) -> dict:
     return {**tool, "function": {**function, "parameters": {**params, "properties": new_properties}}}
 
 
-def apply_device_parameter(agent: Any, tools: list[dict], selected: Optional[Callable[[], set]] = None) -> list[dict]:
+def apply_device_parameter(agent: Any, tools: list[dict], selected: Optional[Callable[[], set]] = None,
+                           *, fresh: Optional[Mapping[str, dict]] = None) -> list[dict]:
     """*tools* with ``device`` set on the device-capable tools of *agent*'s user device and enabled SSH
     machines (or removed). With *selected* (the agent's toolset selection before availability checks),
     ``computer_use`` is added for a user device that has it when this machine's own check left it out:
@@ -76,11 +77,16 @@ def apply_device_parameter(agent: Any, tools: list[dict], selected: Optional[Cal
     for tool in tools:
         name = (tool.get("function") or {}).get("name")
         if name == "computer_use":
-            if cua_prop is not None:
-                device_only = _props(tool).get("device") == device_property(device, agent_side=False)
-                out.append(tool if device_only else _with_device(tool, cua_prop))
-            else:
-                out.append(_with_device(tool, None))
+            prop = cua_prop
+            if prop is not None:
+                # Keep either current variant byte-for-byte. For an older description,
+                # the fresh definition knows whether this host has a driver.
+                pinned = _props(tool).get("device")
+                if pinned in (prop, device_property(device, agent_side=False)):
+                    prop = pinned
+                elif fresh is not None and name in fresh:
+                    prop = _props(fresh[name]).get("device", prop)
+            out.append(_with_device(tool, prop))
         elif name in offered_base:
             out.append(_with_device(tool, base_prop))
         elif name in DEVICE_TOOL_NAMES:

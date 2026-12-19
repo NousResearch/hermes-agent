@@ -29,13 +29,12 @@ from tools.user_device.machines import list_agent_machines, ssh_machine_override
 from tools.user_device.routes import CallGrant, DeviceRequestError, current_call
 
 NOT_CONNECTED_ERROR = (
-    "The user's computer is not connected right now: the Hermes Desktop app with \"Execution on this "
-    "computer\" turned on must be open and connected to this chat. Ask the user to open it, or use "
-    "device=\"agent\".")
+    "The user's computer is not connected to this chat. Ask the user to reconnect it from the app "
+    "on that computer, or use device=\"agent\" for work on your own machine.")
 WITHDRAWN_ERROR = (
-    "The user turned off \"Execution on this computer\" for you in the Hermes Desktop app, so nothing can run on "
-    "their computer right now. Tell them they can turn it back on with the This computer switch on your "
-    "agent's page in the app, or use device=\"agent\".")
+    "The user turned off computer access for this agent. They can turn it back on in the app that "
+    "connects their computer to this chat. Do not retry the same action there unless the user asks. "
+    "Use device=\"agent\" only for work on your own machine.")
 _AUTHORIZE_TIMEOUT_S = 600  # an older app's Ask-every-time card waits for the person
 _RELEASE_TIMEOUT_S = 10
 _DETAIL_MAX = 1_000_000  # the consent card scrolls; the contract's cap (DeviceAuthorizeRequestParams.detail)
@@ -111,8 +110,9 @@ def _authorize(route, name: str, args: dict, tool_call_id, cancelled=is_interrup
     grant = answer.get("grant") if isinstance(answer, dict) else None
     if not grant or answer.get("denied"):
         reason = (answer or {}).get("reason") if isinstance(answer, dict) else None
-        why = (" because \"Execution on this computer\" is turned off for you in the Hermes Desktop app" if reason == "off"
-               else f" ({reason})" if reason else "")
+        if reason == "off":
+            raise _Refused(WITHDRAWN_ERROR)
+        why = f" ({reason})" if reason else ""
         raise _Refused(
             f"The user declined to let you {summary[:1].lower()}{summary[1:]} on their computer{why}. "
             "Do not retry the same action there unless the user asks; ask them, or use device=\"agent\".")

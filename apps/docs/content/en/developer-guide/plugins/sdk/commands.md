@@ -53,7 +53,7 @@ class CliContext:
     services: Services
 ```
 
-See [`Services`](./plugin.md#services).
+See [`Services`](./services.md#services).
 
 ### CliContext.echo [#cli-context-echo]
 
@@ -102,7 +102,7 @@ class CommandContext:
 CommandContext.services: Services
 ```
 
-See [`Services`](./plugin.md#services).
+See [`Services`](./services.md#services).
 
 ### CommandContext.session [#command-context-session]
 
@@ -110,7 +110,7 @@ See [`Services`](./plugin.md#services).
 CommandContext.session: SessionService
 ```
 
-See [`SessionService`](./plugin.md#session-service).
+See [`SessionService`](./services.md#session-service).
 
 ## CliValue [#cli-value]
 
@@ -130,4 +130,4 @@ The session selected by the client and the plugin's profile services.
 RpcContext(session_id: str, services: Services)
 ```
 
-See [`Services`](./plugin.md#services).
+See [`Services`](./services.md#services).

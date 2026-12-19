@@ -15,6 +15,11 @@ TITLE = "Python plugin SDK reference"
 PAGES = {
     "plugin": "Plugin and profile services",
     "commands": "Commands and RPC",
+    "services": "Profile services and media",
+    "models": "Model providers and CLI logins",
+    "context": "Context engines",
+    "memory": "Memory providers",
+    "terminal": "Terminal environments",
     "hooks": "Hook targets",
     "hook-types": "Hook events and results",
     "middleware": "Middleware",
@@ -64,10 +69,15 @@ def exports(sdk: griffe.Module) -> dict[str, dict[str, griffe.Object]]:
     result = {}
     for path in sorted(modules):
         module = sdk if path == sdk.name else sdk[path.removeprefix("hermes_sdk.")]
-        names = module.exports
+        names = [str(name) for name in module.exports or ()]
         if not names or len(set(names)) != len(names):
             raise ValueError(f"Empty or duplicate exports in {path}")
-        result[path] = {name: target(module[name]) for name in names}
+        result[path] = {}
+        for name in names:
+            obj = target(module[name])
+            if obj.is_module and obj.path in modules:
+                continue
+            result[path][name] = obj
     return result
 
 
@@ -162,7 +172,11 @@ def section(name: str, obj: griffe.Object, links: dict[str, str], imports=()) ->
             call = obj.value
             if str(call.function) in {"Hook", "OutputHook"}:
                 _, event, *options = call.arguments
-                answers = list(map(str, options[0].elements)) if options else []
+                answers = []
+                if options:
+                    if not isinstance(options[0], griffe.ExprTuple):
+                        raise ValueError(f"Expected literal hook answers for {name}")
+                    answers = list(map(str, options[0].elements))
                 result = " | ".join([*answers, "None"])
                 blocks.append(f"Subscribe with `@plugin.on({name})`.")
                 text += f"\nhandler(ctx: HookContext, event: {event}) -> {result}"
@@ -183,23 +197,29 @@ def section(name: str, obj: griffe.Object, links: dict[str, str], imports=()) ->
 def generate() -> dict[str, str]:
     loader = griffe.GriffeLoader(search_paths=[ROOT], allow_inspection=False)
     sdk = loader.load("hermes_sdk", try_relative_path=False)
+    if not isinstance(sdk, griffe.Module):
+        raise ValueError("Expected the hermes_sdk package")
     # Native provider classes and their inherited methods live outside the SDK package.
-    for package in ("agent", "providers"):
+    for package in ("agent", "providers", "gateway", "hermes_cli", "cron"):
         loader.load(package, try_relative_path=False)
     modules = exports(sdk)
     pages = {key: {} for key in PAGES}
     imports = {}
     for module, objects in modules.items():
         for name, obj in objects.items():
-            imports.setdefault(name, []).append(module)
-    links = {}
-    for name, paths in imports.items():
+            imports.setdefault((name, obj.path), []).append(module)
+    shared = {}
+    local = {module: {} for module in modules}
+    for (name, _), paths in imports.items():
         obj = modules[paths[0]][name]
-        if any(modules[path][name] is not obj for path in paths):
-            raise ValueError(f"Ambiguous SDK name: {name}")
         page = page_for(paths[-1], name, obj)
+        if name in pages[page]:
+            raise ValueError(f"Ambiguous SDK name on {page}: {name}")
         pages[page][name] = obj
-        links[name] = f"[`{name}`](./{page}.md#{slug(name)})"
+        link = f"[`{name}`](./{page}.md#{slug(name)})"
+        shared[name] = None if name in shared else link
+        for path in paths:
+            local[path][name] = link
 
     meta = {"title": TITLE, "pagesIndex": "index", "pages": list(pages)}
     files = {"meta.json": json.dumps(meta, indent=2) + "\n"}
@@ -209,6 +229,9 @@ def generate() -> dict[str, str]:
     ]
     for page, objects in pages.items():
         title = PAGES[page]
+        links = {name: link for name, link in shared.items() if link}
+        for name, obj in objects.items():
+            links.update(local[imports[name, obj.path][-1]])
         index.extend(
             [f"## [{title}](./{page}.md)", ", ".join(links[name] for name in objects)]
         )
@@ -231,7 +254,7 @@ def generate() -> dict[str, str]:
                 "for memory. See " + links["ProviderProfile"] + " for model providers."
             )
         for name, obj in objects.items():
-            blocks.append(section(name, obj, links, imports[name]))
+            blocks.append(section(name, obj, links, imports[name, obj.path]))
         if page == "plugin":
             aliases = [
                 declaration(key, obj)

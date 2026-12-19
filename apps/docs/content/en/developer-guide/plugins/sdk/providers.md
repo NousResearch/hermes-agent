@@ -11,97 +11,11 @@ description: "Provider interfaces in the Python plugin SDK."
 
 Use `Plugin.provider(instance)` for provider instances and `Plugin.memory(factory)` for memory. See [`ProviderProfile`](./provider-profile.md#provider-profile) for model providers.
 
-## BrowserProvider [#browser-provider]
-
-Abstract base class for a cloud browser backend.
-
-`from hermes_sdk.providers import BrowserProvider`
-
-```python
-class BrowserProvider(ProviderBase): ...
-```
-
-### BrowserProvider.name [#browser-provider-name]
-
-Stable short identifier used as the provider's config-key value.
-
-Required in subclasses.
-
-```python
-BrowserProvider.name: str
-```
-
-### BrowserProvider.display_name [#browser-provider-display-name]
-
-Human-readable label shown in `hermes tools`. Defaults to `name`.
-
-```python
-BrowserProvider.display_name: str
-```
-
-### BrowserProvider.get_setup_schema [#browser-provider-get-setup-schema]
-
-Provider row for the `hermes tools` picker.
-
-```python
-BrowserProvider.get_setup_schema() -> dict[str, Any]
-```
-
-### BrowserProvider.is_available [#browser-provider-is-available]
-
-True when this provider can service calls. Cheap check only (env var, token readable, dep importable) — must NOT make network calls; runs at tool-registration time and on every `hermes tools` paint.
-
-Required in subclasses.
-
-```python
-BrowserProvider.is_available() -> bool
-```
-
-### BrowserProvider.create_session [#browser-provider-create-session]
-
-Create a cloud browser session and return the metadata dict from the module docstring. May raise `ValueError` (missing credentials) or `RuntimeError` (network / API failure); the dispatcher surfaces these to the user.
-
-Required in subclasses.
-
-```python
-BrowserProvider.create_session(task_id: str) -> dict[str, object]
-```
-
-### BrowserProvider.close_session [#browser-provider-close-session]
-
-Release a cloud session by provider session ID. Returns True on success, False on failure; should not raise (log and return False so the dispatcher's cleanup loop keeps moving).
-
-Required in subclasses.
-
-```python
-BrowserProvider.close_session(session_id: str) -> bool
-```
-
-### BrowserProvider.emergency_cleanup [#browser-provider-emergency-cleanup]
-
-Best-effort teardown from atexit / signal handlers. Must tolerate missing credentials and network errors; must not raise.
-
-Required in subclasses.
-
-```python
-BrowserProvider.emergency_cleanup(session_id: str) -> None
-```
-
-## ContextCompletionItem [#context-completion-item]
-
-A single autocomplete result from a context reference provider (a dataclass, so it crosses the plugin-host wire as data).
-
-`from hermes_sdk.providers import ContextCompletionItem`
-
-```python
-ContextCompletionItem(text: str, display: str = '', meta: str = '')
-```
-
 ## ContextEngine [#context-engine]
 
 Base class all context engines must implement.
 
-`from hermes_sdk.providers import ContextEngine`
+`from hermes_sdk.context import ContextEngine` or `from hermes_sdk.providers import ContextEngine`
 
 ```python
 class ContextEngine(ABC):
@@ -221,6 +135,46 @@ Preflight guard for gateway `/compress`: False reports "nothing to compress yet"
 ContextEngine.has_content_to_compress(messages: list[dict[str, Any]]) -> bool
 ```
 
+### ContextEngine.bind_host [#context-engine-bind-host]
+
+Receive the owning agent's host handles once, after construction and before `on_session_start`.
+
+```python
+ContextEngine.bind_host(host: EngineHost) -> None
+```
+
+See [`EngineHost`](./context.md#engine-host).
+
+### ContextEngine.on_turn_snapshot [#context-engine-on-turn-snapshot]
+
+Observe a finalized turn without holding references into live history.
+
+```python
+ContextEngine.on_turn_snapshot(turn: TurnSnapshot) -> None
+```
+
+See [`TurnSnapshot`](./context.md#turn-snapshot).
+
+### ContextEngine.on_compaction_started [#context-engine-on-compaction-started]
+
+The host is about to call `compress()`; one `on_compaction_ended` follows for the same attempt.
+
+```python
+ContextEngine.on_compaction_started(event: CompactionStarted) -> None
+```
+
+See [`CompactionStarted`](./context.md#compaction-started).
+
+### ContextEngine.on_compaction_ended [#context-engine-on-compaction-ended]
+
+The attempt's outcome. A manual `/compress` whose host commits its own transaction ends when that transaction commits or rolls back.
+
+```python
+ContextEngine.on_compaction_ended(event: CompactionEnded) -> None
+```
+
+See [`CompactionEnded`](./context.md#compaction-ended).
+
 ### ContextEngine.on_session_start [#context-engine-on-session-start]
 
 Session begins: load persisted state. kwargs may include hermes_home, platform, model.
@@ -283,6 +237,472 @@ Model switch / fallback: recompute threshold_tokens (override for more).
 
 ```python
 ContextEngine.update_model(model: str, context_length: int, base_url: str = '', api_key: str = '', provider: str = '', api_mode: str = '') -> None
+```
+
+## MemoryProvider [#memory-provider]
+
+Abstract base class for memory providers.
+
+`from hermes_sdk.memory import MemoryProvider` or `from hermes_sdk.providers import MemoryProvider`
+
+```python
+class MemoryProvider(ABC):
+    pre_compress_checkpoint_api_version = 1
+```
+
+### MemoryProvider.name [#memory-provider-name]
+
+Short identifier for this provider (e.g. 'builtin', 'honcho', 'hindsight').
+
+Required in subclasses.
+
+```python
+MemoryProvider.name: str
+```
+
+### MemoryProvider.is_available [#memory-provider-is-available]
+
+Configured, credentialed and ready? Gates activation; check config/deps only, no network.
+
+Required in subclasses.
+
+```python
+MemoryProvider.is_available() -> bool
+```
+
+### MemoryProvider.initialize [#memory-provider-initialize]
+
+Initialize once at agent startup (connections, resources, threads).
+
+Required in subclasses.
+
+```python
+MemoryProvider.initialize(session_id: str, **kwargs) -> None
+```
+
+### MemoryProvider.bind_store [#memory-provider-bind-store]
+
+Receive the session reader before initialization. It follows session changes and expires at shutdown.
+
+```python
+MemoryProvider.bind_store(store: MemoryStore) -> None
+```
+
+See [`MemoryStore`](./memory.md#memory-store).
+
+### MemoryProvider.unavailable_reason [#memory-provider-unavailable-reason]
+
+User-facing hint for the "provider unavailable" warning (`initialize()` never runs then).
+
+```python
+MemoryProvider.unavailable_reason() -> str
+```
+
+### MemoryProvider.system_prompt_block [#memory-provider-system-prompt-block]
+
+STATIC system-prompt text; "" to skip. Recalled context goes through prefetch(), not here.
+
+```python
+MemoryProvider.system_prompt_block() -> str
+```
+
+### MemoryProvider.prefetch [#memory-provider-prefetch]
+
+Formatted recall context for the upcoming turn ("" if none). Must be fast — recall in the background and return cached results; `session_id` scopes concurrent sessions.
+
+```python
+MemoryProvider.prefetch(query: str, *, session_id: str = '') -> str
+```
+
+### MemoryProvider.queue_prefetch [#memory-provider-queue-prefetch]
+
+Queue a background recall after each turn; prefetch() consumes it next turn.
+
+```python
+MemoryProvider.queue_prefetch(query: str, *, session_id: str = '') -> None
+```
+
+### MemoryProvider.recall_status [#memory-provider-recall-status]
+
+What the most recent `prefetch` injected (`None` = no indicator). Must reflect only the LAST prefetch, never a stale prior count.
+
+```python
+MemoryProvider.recall_status() -> Optional[RecallStatus]
+```
+
+See [`RecallStatus`](./memory.md#recall-status).
+
+### MemoryProvider.sync_turn [#memory-provider-sync-turn]
+
+Persist a completed turn (non-blocking). `messages` is the OpenAI-style list so far. `turn_author` (`{"id", "name", "is_bot"}`) is who wrote the user side; the manager sends it only to signatures that accept it.
+
+```python
+MemoryProvider.sync_turn(user_content: str, assistant_content: str, *, session_id: str = '', messages: Optional[list[dict[str, Any]]] = None, turn_author: Optional[dict[str, Any]] = None) -> None
+```
+
+### MemoryProvider.get_tool_schemas [#memory-provider-get-tool-schemas]
+
+OpenAI function-calling schemas ({"name", "description", "parameters"}); [] if none.
+
+Required in subclasses.
+
+```python
+MemoryProvider.get_tool_schemas() -> list[dict[str, Any]]
+```
+
+### MemoryProvider.handle_tool_call [#memory-provider-handle-tool-call]
+
+Handle one of this provider's tools; must return a JSON string.
+
+```python
+MemoryProvider.handle_tool_call(tool_name: str, args: dict[str, Any], **kwargs) -> str
+```
+
+### MemoryProvider.shutdown [#memory-provider-shutdown]
+
+Clean shutdown — flush queues, close connections.
+
+```python
+MemoryProvider.shutdown() -> None
+```
+
+### MemoryProvider.on_turn_start [#memory-provider-on-turn-start]
+
+Per-turn tick. kwargs may include remaining_tokens, model, platform, tool_count, author_id, author_name, author_is_bot, previous_message. `model` is the turn's primary model id at turn start ("" when unset; a preset name under mixture-of-agents). The author trio names who wrote THIS turn (None, None, False without one): a shared session carries several participants, so a provider keying durable state on identity must read it per turn. `previous_message` is the secret-scrubbed text of the person's last message before this turn ("" on a first turn or an image-only one), from the transcript Hermes holds, so a resumed process can redo what a live one queued at the end of that turn. Context Hermes appended to an image turn (recalled memory, plugin and gateway notes) is not part of it. Best-effort: known runtime user-role rows and /steer messages are skipped, but a notice a gateway replays after a restart (cron delivery, process heartbeat, watch-disabled notice) can come through, and so can the notes on an image turn an older Hermes stored or that repair or compaction later merged with another turn.
+
+```python
+MemoryProvider.on_turn_start(turn_number: int, message: str, **kwargs) -> None
+```
+
+### MemoryProvider.identity_signature [#memory-provider-identity-signature]
+
+Identity-mapping values that must bust a cached gateway agent when they change (writer identity, alias tables, session-name prefixing). Provider-namespaced keys, JSON-serializable values. The gateway calls this on an uninitialized instance on every inbound message, so keep it cheap and read-only.
+
+```python
+MemoryProvider.identity_signature() -> dict[str, Any]
+```
+
+### MemoryProvider.on_session_end [#memory-provider-on-session-end]
+
+End-of-session extraction; fires only at real session boundaries, never per-turn.
+
+```python
+MemoryProvider.on_session_end(messages: list[dict[str, Any]]) -> None
+```
+
+### MemoryProvider.on_session_switch [#memory-provider-on-session-switch]
+
+session_id reassigned mid-process (/resume, /branch, /reset, /new, compression) without teardown: rebind per-session state so later writes land in the right record. `reset` is True only for a genuinely new conversation (flush buffers); `rewound`: same id but the transcript was truncated.
+
+```python
+MemoryProvider.on_session_switch(new_session_id: str, *, parent_session_id: str = '', reset: bool = False, rewound: bool = False, **kwargs) -> None
+```
+
+### MemoryProvider.on_pre_compress [#memory-provider-on-pre-compress]
+
+Extract insights from `messages` about to be compressed, fed into the summary prompt.
+
+```python
+MemoryProvider.on_pre_compress(messages: list[dict[str, Any]]) -> str
+```
+
+### MemoryProvider.on_delegation [#memory-provider-on-delegation]
+
+PARENT-side observation of a completed delegation (the subagent has no provider session).
+
+```python
+MemoryProvider.on_delegation(task: str, result: str, *, child_session_id: str = '', **kwargs) -> None
+```
+
+### MemoryProvider.get_config_schema [#memory-provider-get-config-schema]
+
+Setup fields for `hermes memory setup` ([] if none): `key`, `description`, optional `secret` (goes to .env), `required`, `default`, `choices`, `type` (text | integer | number | boolean), `minimum`/`maximum`/`step`, `url`, `env_var` (explicit secret env var; default auto-generated).
+
+```python
+MemoryProvider.get_config_schema() -> list[dict[str, Any]]
+```
+
+### MemoryProvider.save_config [#memory-provider-save-config]
+
+Write non-secret setup `values` to the provider's native config. Plugins MUST either override this or use only env vars (every schema field carrying `env_var`).
+
+```python
+MemoryProvider.save_config(values: dict[str, Any], hermes_home: str) -> None
+```
+
+### MemoryProvider.on_memory_write [#memory-provider-on-memory-write]
+
+Mirror a built-in memory-tool write (`action`: add | replace | remove; `target`: memory | user; `metadata`: provenance such as write_origin, session_id, tool_name). For replace/remove, `metadata["previous_content"]` is the full entry selected under the native-store lock. A memory-tool patch arrives as a replace whose `content` is the whole entry after the edit. Notifications follow a successful complete write or batch; each batch operation sees the preceding operation's result. Older callers may omit this field: `old_text` alone is not authoritative identity.
+
+```python
+MemoryProvider.on_memory_write(action: str, target: str, content: str, metadata: Optional[dict[str, Any]] = None) -> None
+```
+
+### MemoryProvider.backup_paths [#memory-provider-backup-paths]
+
+Absolute paths of provider state OUTSIDE HERMES_HOME for `hermes backup`/`import` (paths outside the home dir are skipped). MUST work without `initialize()` or network.
+
+```python
+MemoryProvider.backup_paths() -> list[str]
+```
+
+### MemoryProvider.on_profile_created [#memory-provider-on-profile-created]
+
+A profile whose config selects this provider was just created by `create_profile` (CLI, dashboard, Desktop/TUI; a clone carries `memory.provider`). Not called for profile import. Set up per-profile provider state here (a peer, a host entry).
+
+```python
+MemoryProvider.on_profile_created(profile_name: str, hermes_home: str) -> None
+```
+
+### MemoryProvider.on_profile_renamed [#memory-provider-on-profile-renamed]
+
+A profile whose config selects this provider was renamed; `hermes_home` is its new directory. Re-key anything the provider stores under the old profile name.
+
+```python
+MemoryProvider.on_profile_renamed(old_name: str, new_name: str, hermes_home: str) -> None
+```
+
+### MemoryProvider.read_config_fields [#memory-provider-read-config-fields]
+
+`{"values": {field key: stored native value}, "placeholders": {field key: text}}`. A key absent from `values` reads as unset; a placeholder shows what a blank field resolves to. A stored secret may be included: it only marks the field as set and is never sent out.
+
+```python
+MemoryProvider.read_config_fields(hermes_home: str) -> dict[str, Any]
+```
+
+### MemoryProvider.write_config_fields [#memory-provider-write-config-fields]
+
+Persist the submitted fields (only those present): natives already coerced, `None` clears a key, non-blank secrets included (core saves each to `.env` under its `env_key` once this returns). Raise `ValueError` (a subclass such as `json.JSONDecodeError` counts, also under `plugins.isolation: host`) to refuse the save (the dashboard shows it as a 400).
+
+```python
+MemoryProvider.write_config_fields(values: dict[str, Any], hermes_home: str) -> None
+```
+
+## ModelProvider [#model-provider]
+
+`from hermes_sdk.models import ModelProvider` or `from hermes_sdk.providers import ModelProvider`
+
+```python
+ModelProvider(
+    name: str,
+    transport: ApiEndpoint | ExternalProcess,
+    aliases: tuple[str, ...] = (),
+    display_name: str = '',
+    models: tuple[str, ...] = (),
+    supports_streaming: bool | None = None,
+)
+```
+
+See [`ApiEndpoint`](./models.md#api-endpoint), [`ExternalProcess`](./models.md#external-process).
+
+### ModelProvider.register [#model-provider-register]
+
+Register in the current discovery scope, including isolated profile capture.
+
+```python
+ModelProvider.register() -> None
+```
+
+### ModelProvider.profile [#model-provider-profile]
+
+The native registry profile this declaration describes. Registers nothing.
+
+```python
+ModelProvider.profile() -> ProviderProfile
+```
+
+See [`ProviderProfile`](./provider-profile.md#provider-profile).
+
+### ModelProvider.logins [#model-provider-logins]
+
+Manage the external CLI's account metadata in the active Hermes profile.
+
+```python
+ModelProvider.logins() -> ExternalLogins
+```
+
+See [`ExternalLogins`](./models.md#external-logins).
+
+## DEFAULT_ASPECT_RATIO [#default-aspect-ratio]
+
+`from hermes_sdk.providers import DEFAULT_ASPECT_RATIO`
+
+```python
+DEFAULT_ASPECT_RATIO = 'landscape'
+```
+
+## BrowserBackend [#browser-backend]
+
+A live page transport. Registration and page ownership stay with the host.
+
+`from hermes_sdk.providers import BrowserBackend`
+
+```python
+class BrowserBackend(Protocol): ...
+```
+
+### BrowserBackend.name [#browser-backend-name]
+
+```python
+BrowserBackend.name: str
+```
+
+### BrowserBackend.has_page [#browser-backend-has-page]
+
+```python
+BrowserBackend.has_page(task_id: str) -> bool
+```
+
+### BrowserBackend.evaluate [#browser-backend-evaluate]
+
+```python
+BrowserBackend.evaluate(task_id: str, expression: str, *, secret: bool) -> PageValue
+```
+
+See [`PageValue`](./providers.md#page-value).
+
+## BrowserPageBackend [#browser-page-backend]
+
+A plugin browser whose live page `browser_vault` can evaluate JavaScript on.
+
+`from hermes_sdk.providers import BrowserPageBackend`
+
+```python
+class BrowserPageBackend(ProviderBase): ...
+```
+
+### BrowserPageBackend.name [#browser-page-backend-name]
+
+Stable short identifier used as the provider's config-key value.
+
+Required in subclasses.
+
+```python
+BrowserPageBackend.name: str
+```
+
+### BrowserPageBackend.display_name [#browser-page-backend-display-name]
+
+Human-readable label shown in `hermes tools`. Defaults to `name`.
+
+```python
+BrowserPageBackend.display_name: str
+```
+
+### BrowserPageBackend.get_setup_schema [#browser-page-backend-get-setup-schema]
+
+Provider row for the `hermes tools` picker.
+
+```python
+BrowserPageBackend.get_setup_schema() -> dict[str, Any]
+```
+
+### BrowserPageBackend.has_page [#browser-page-backend-has-page]
+
+True when this backend already holds a live page for `task_id` (the agent navigated it).
+
+Required in subclasses.
+
+```python
+BrowserPageBackend.has_page(task_id: str) -> bool
+```
+
+### BrowserPageBackend.evaluate [#browser-page-backend-evaluate]
+
+Evaluate `expression` on the task's current page and return its value; raise on failure.
+
+Required in subclasses.
+
+```python
+BrowserPageBackend.evaluate(task_id: str, expression: str, *, secret: bool) -> PageValue
+```
+
+See [`PageValue`](./providers.md#page-value).
+
+## BrowserProvider [#browser-provider]
+
+Abstract base class for a cloud browser backend.
+
+`from hermes_sdk.providers import BrowserProvider`
+
+```python
+class BrowserProvider(ProviderBase): ...
+```
+
+### BrowserProvider.name [#browser-provider-name]
+
+Stable short identifier used as the provider's config-key value.
+
+Required in subclasses.
+
+```python
+BrowserProvider.name: str
+```
+
+### BrowserProvider.display_name [#browser-provider-display-name]
+
+Human-readable label shown in `hermes tools`. Defaults to `name`.
+
+```python
+BrowserProvider.display_name: str
+```
+
+### BrowserProvider.get_setup_schema [#browser-provider-get-setup-schema]
+
+Provider row for the `hermes tools` picker.
+
+```python
+BrowserProvider.get_setup_schema() -> dict[str, Any]
+```
+
+### BrowserProvider.is_available [#browser-provider-is-available]
+
+True when this provider can service calls. Cheap check only (env var, token readable, dep importable) — must NOT make network calls; runs at tool-registration time and on every `hermes tools` paint.
+
+Required in subclasses.
+
+```python
+BrowserProvider.is_available() -> bool
+```
+
+### BrowserProvider.create_session [#browser-provider-create-session]
+
+Create a cloud browser session and return the metadata dict from the module docstring. May raise `ValueError` (missing credentials) or `RuntimeError` (network / API failure); the dispatcher surfaces these to the user.
+
+Required in subclasses.
+
+```python
+BrowserProvider.create_session(task_id: str) -> dict[str, object]
+```
+
+### BrowserProvider.close_session [#browser-provider-close-session]
+
+Release a cloud session by provider session ID. Returns True on success, False on failure; should not raise (log and return False so the dispatcher's cleanup loop keeps moving).
+
+Required in subclasses.
+
+```python
+BrowserProvider.close_session(session_id: str) -> bool
+```
+
+### BrowserProvider.emergency_cleanup [#browser-provider-emergency-cleanup]
+
+Best-effort teardown from atexit / signal handlers. Must tolerate missing credentials and network errors; must not raise.
+
+Required in subclasses.
+
+```python
+BrowserProvider.emergency_cleanup(session_id: str) -> None
+```
+
+## ContextCompletionItem [#context-completion-item]
+
+A single autocomplete result from a context reference provider (a dataclass, so it crosses the plugin-host wire as data).
+
+`from hermes_sdk.providers import ContextCompletionItem`
+
+```python
+ContextCompletionItem(text: str, display: str = '', meta: str = '')
 ```
 
 ## ContextReferenceProvider [#context-reference-provider]
@@ -555,231 +975,14 @@ Required in subclasses.
 ImageGenProvider.generate(prompt: str, aspect_ratio: str = DEFAULT_ASPECT_RATIO, *, image_url: Optional[str] = None, reference_image_urls: Optional[list[str]] = None, **kwargs: Any) -> dict[str, Any]
 ```
 
-## MemoryProvider [#memory-provider]
+See [`DEFAULT_ASPECT_RATIO`](./providers.md#default-aspect-ratio).
 
-Abstract base class for memory providers.
+## PageValue [#page-value]
 
-`from hermes_sdk.providers import MemoryProvider`
-
-```python
-class MemoryProvider(ABC):
-    pre_compress_checkpoint_api_version = 1
-```
-
-### MemoryProvider.name [#memory-provider-name]
-
-Short identifier for this provider (e.g. 'builtin', 'honcho', 'hindsight').
-
-Required in subclasses.
+`from hermes_sdk.providers import PageValue`
 
 ```python
-MemoryProvider.name: str
-```
-
-### MemoryProvider.is_available [#memory-provider-is-available]
-
-Configured, credentialed and ready? Gates activation; check config/deps only, no network.
-
-Required in subclasses.
-
-```python
-MemoryProvider.is_available() -> bool
-```
-
-### MemoryProvider.initialize [#memory-provider-initialize]
-
-Initialize once at agent startup (connections, resources, threads).
-
-Required in subclasses.
-
-```python
-MemoryProvider.initialize(session_id: str, **kwargs) -> None
-```
-
-### MemoryProvider.unavailable_reason [#memory-provider-unavailable-reason]
-
-User-facing hint for the "provider unavailable" warning (`initialize()` never runs then).
-
-```python
-MemoryProvider.unavailable_reason() -> str
-```
-
-### MemoryProvider.system_prompt_block [#memory-provider-system-prompt-block]
-
-STATIC system-prompt text; "" to skip. Recalled context goes through prefetch(), not here.
-
-```python
-MemoryProvider.system_prompt_block() -> str
-```
-
-### MemoryProvider.prefetch [#memory-provider-prefetch]
-
-Formatted recall context for the upcoming turn ("" if none). Must be fast — recall in the background and return cached results; `session_id` scopes concurrent sessions.
-
-```python
-MemoryProvider.prefetch(query: str, *, session_id: str = '') -> str
-```
-
-### MemoryProvider.queue_prefetch [#memory-provider-queue-prefetch]
-
-Queue a background recall after each turn; prefetch() consumes it next turn.
-
-```python
-MemoryProvider.queue_prefetch(query: str, *, session_id: str = '') -> None
-```
-
-### MemoryProvider.recall_status [#memory-provider-recall-status]
-
-What the most recent `prefetch` injected (`None` = no indicator). Must reflect only the LAST prefetch, never a stale prior count.
-
-```python
-MemoryProvider.recall_status() -> Optional[RecallStatus]
-```
-
-### MemoryProvider.sync_turn [#memory-provider-sync-turn]
-
-Persist a completed turn (non-blocking). `messages` is the OpenAI-style list so far. `turn_author` (`{"id", "name", "is_bot"}`) is who wrote the user side; the manager sends it only to signatures that accept it.
-
-```python
-MemoryProvider.sync_turn(user_content: str, assistant_content: str, *, session_id: str = '', messages: Optional[list[dict[str, Any]]] = None, turn_author: Optional[dict[str, Any]] = None) -> None
-```
-
-### MemoryProvider.get_tool_schemas [#memory-provider-get-tool-schemas]
-
-OpenAI function-calling schemas ({"name", "description", "parameters"}); [] if none.
-
-Required in subclasses.
-
-```python
-MemoryProvider.get_tool_schemas() -> list[dict[str, Any]]
-```
-
-### MemoryProvider.handle_tool_call [#memory-provider-handle-tool-call]
-
-Handle one of this provider's tools; must return a JSON string.
-
-```python
-MemoryProvider.handle_tool_call(tool_name: str, args: dict[str, Any], **kwargs) -> str
-```
-
-### MemoryProvider.shutdown [#memory-provider-shutdown]
-
-Clean shutdown — flush queues, close connections.
-
-```python
-MemoryProvider.shutdown() -> None
-```
-
-### MemoryProvider.on_turn_start [#memory-provider-on-turn-start]
-
-Per-turn tick. kwargs may include remaining_tokens, model, platform, tool_count, author_id, author_name, author_is_bot, previous_message. `model` is the turn's primary model id at turn start ("" when unset; a preset name under mixture-of-agents). The author trio names who wrote THIS turn (None, None, False without one): a shared session carries several participants, so a provider keying durable state on identity must read it per turn. `previous_message` is the secret-scrubbed text of the person's last message before this turn ("" on a first turn or an image-only one), from the transcript Hermes holds, so a resumed process can redo what a live one queued at the end of that turn. Context Hermes appended to an image turn (recalled memory, plugin and gateway notes) is not part of it. Best-effort: known runtime user-role rows and /steer messages are skipped, but a notice a gateway replays after a restart (cron delivery, process heartbeat, watch-disabled notice) can come through, and so can the notes on an image turn an older Hermes stored or that repair or compaction later merged with another turn.
-
-```python
-MemoryProvider.on_turn_start(turn_number: int, message: str, **kwargs) -> None
-```
-
-### MemoryProvider.identity_signature [#memory-provider-identity-signature]
-
-Identity-mapping values that must bust a cached gateway agent when they change (writer identity, alias tables, session-name prefixing). Provider-namespaced keys, JSON-serializable values. The gateway calls this on an uninitialized instance on every inbound message, so keep it cheap and read-only.
-
-```python
-MemoryProvider.identity_signature() -> dict[str, Any]
-```
-
-### MemoryProvider.on_session_end [#memory-provider-on-session-end]
-
-End-of-session extraction; fires only at real session boundaries, never per-turn.
-
-```python
-MemoryProvider.on_session_end(messages: list[dict[str, Any]]) -> None
-```
-
-### MemoryProvider.on_session_switch [#memory-provider-on-session-switch]
-
-session_id reassigned mid-process (/resume, /branch, /reset, /new, compression) without teardown: rebind per-session state so later writes land in the right record. `reset` is True only for a genuinely new conversation (flush buffers); `rewound`: same id but the transcript was truncated.
-
-```python
-MemoryProvider.on_session_switch(new_session_id: str, *, parent_session_id: str = '', reset: bool = False, rewound: bool = False, **kwargs) -> None
-```
-
-### MemoryProvider.on_pre_compress [#memory-provider-on-pre-compress]
-
-Extract insights from `messages` about to be compressed, fed into the summary prompt.
-
-```python
-MemoryProvider.on_pre_compress(messages: list[dict[str, Any]]) -> str
-```
-
-### MemoryProvider.on_delegation [#memory-provider-on-delegation]
-
-PARENT-side observation of a completed delegation (the subagent has no provider session).
-
-```python
-MemoryProvider.on_delegation(task: str, result: str, *, child_session_id: str = '', **kwargs) -> None
-```
-
-### MemoryProvider.get_config_schema [#memory-provider-get-config-schema]
-
-Setup fields for `hermes memory setup` ([] if none): `key`, `description`, optional `secret` (goes to .env), `required`, `default`, `choices`, `type` (text | integer | number | boolean), `minimum`/`maximum`/`step`, `url`, `env_var` (explicit secret env var; default auto-generated).
-
-```python
-MemoryProvider.get_config_schema() -> list[dict[str, Any]]
-```
-
-### MemoryProvider.save_config [#memory-provider-save-config]
-
-Write non-secret setup `values` to the provider's native config. Plugins MUST either override this or use only env vars (every schema field carrying `env_var`).
-
-```python
-MemoryProvider.save_config(values: dict[str, Any], hermes_home: str) -> None
-```
-
-### MemoryProvider.on_memory_write [#memory-provider-on-memory-write]
-
-Mirror a built-in memory-tool write (`action`: add | replace | remove; `target`: memory | user; `metadata`: provenance such as write_origin, session_id, tool_name). For replace/remove, `metadata["previous_content"]` is the full entry selected under the native-store lock. A memory-tool patch arrives as a replace whose `content` is the whole entry after the edit. Notifications follow a successful complete write or batch; each batch operation sees the preceding operation's result. Older callers may omit this field: `old_text` alone is not authoritative identity.
-
-```python
-MemoryProvider.on_memory_write(action: str, target: str, content: str, metadata: Optional[dict[str, Any]] = None) -> None
-```
-
-### MemoryProvider.backup_paths [#memory-provider-backup-paths]
-
-Absolute paths of provider state OUTSIDE HERMES_HOME for `hermes backup`/`import` (paths outside the home dir are skipped). MUST work without `initialize()` or network.
-
-```python
-MemoryProvider.backup_paths() -> list[str]
-```
-
-### MemoryProvider.on_profile_created [#memory-provider-on-profile-created]
-
-A profile whose config selects this provider was just created by `create_profile` (CLI, dashboard, Desktop/TUI; a clone carries `memory.provider`). Not called for profile import. Set up per-profile provider state here (a peer, a host entry).
-
-```python
-MemoryProvider.on_profile_created(profile_name: str, hermes_home: str) -> None
-```
-
-### MemoryProvider.on_profile_renamed [#memory-provider-on-profile-renamed]
-
-A profile whose config selects this provider was renamed; `hermes_home` is its new directory. Re-key anything the provider stores under the old profile name.
-
-```python
-MemoryProvider.on_profile_renamed(old_name: str, new_name: str, hermes_home: str) -> None
-```
-
-### MemoryProvider.read_config_fields [#memory-provider-read-config-fields]
-
-`{"values": {field key: stored native value}, "placeholders": {field key: text}}`. A key absent from `values` reads as unset; a placeholder shows what a blank field resolves to. A stored secret may be included: it only marks the field as set and is never sent out.
-
-```python
-MemoryProvider.read_config_fields(hermes_home: str) -> dict[str, Any]
-```
-
-### MemoryProvider.write_config_fields [#memory-provider-write-config-fields]
-
-Persist the submitted fields (only those present): natives already coerced, `None` clears a key, non-blank secrets included (core saves each to `.env` under its `env_key` once this returns). Raise `ValueError` (a subclass such as `json.JSONDecodeError` counts, also under `plugins.isolation: host`) to refuse the save (the dashboard shows it as a 400).
-
-```python
-MemoryProvider.write_config_fields(values: dict[str, Any], hermes_home: str) -> None
+PageValue: TypeAlias = None | bool | int | float | str | list['PageValue'] | dict[str, 'PageValue']
 ```
 
 ## SecretSource [#secret-source]
@@ -991,147 +1194,6 @@ Whether output suits voice-bubble delivery (mirrors `tts.providers.<name>.voice_
 TTSProvider.voice_compatible: bool
 ```
 
-## TerminalEnvironmentProvider [#terminal-environment-provider]
-
-Abstract base class for a pluggable terminal execution backend.
-
-`from hermes_sdk.providers import TerminalEnvironmentProvider`
-
-```python
-class TerminalEnvironmentProvider(ProviderBase):
-    is_remote: bool = True
-    is_container: bool = True
-    session_isolated_when_nonpersistent: bool = False
-    supports_streams: bool = False
-    serves_hosted_scopes: bool = False
-```
-
-### TerminalEnvironmentProvider.name [#terminal-environment-provider-name]
-
-Stable short identifier used as the provider's config-key value.
-
-Required in subclasses.
-
-```python
-TerminalEnvironmentProvider.name: str
-```
-
-### TerminalEnvironmentProvider.display_name [#terminal-environment-provider-display-name]
-
-Human-readable label shown in `hermes tools`. Defaults to `name`.
-
-```python
-TerminalEnvironmentProvider.display_name: str
-```
-
-### TerminalEnvironmentProvider.get_setup_schema [#terminal-environment-provider-get-setup-schema]
-
-Provider row for the `hermes tools` picker.
-
-```python
-TerminalEnvironmentProvider.get_setup_schema() -> dict[str, Any]
-```
-
-### TerminalEnvironmentProvider.description [#terminal-environment-provider-description]
-
-One-line description shown in backend pickers.
-
-```python
-TerminalEnvironmentProvider.description: str
-```
-
-### TerminalEnvironmentProvider.skip_container_guards [#terminal-environment-provider-skip-container-guards]
-
-```python
-TerminalEnvironmentProvider.skip_container_guards: bool
-```
-
-### TerminalEnvironmentProvider.cache_path_base [#terminal-environment-provider-cache-path-base]
-
-```python
-TerminalEnvironmentProvider.cache_path_base: Optional[str]
-```
-
-### TerminalEnvironmentProvider.default_cwd [#terminal-environment-provider-default-cwd]
-
-```python
-TerminalEnvironmentProvider.default_cwd: Optional[str]
-```
-
-### TerminalEnvironmentProvider.strip_env_keys [#terminal-environment-provider-strip-env-keys]
-
-```python
-TerminalEnvironmentProvider.strip_env_keys: frozenset
-```
-
-### TerminalEnvironmentProvider.env_description [#terminal-environment-provider-env-description]
-
-Prompt-builder fallback for where commands run when the live probe fails (e.g. `"a Daytona workspace (Linux)"`).
-
-```python
-TerminalEnvironmentProvider.env_description: str
-```
-
-### TerminalEnvironmentProvider.is_available [#terminal-environment-provider-is-available]
-
-True when this backend can service commands. Cheap, NO network calls: runs during UI paints.
-
-Required in subclasses.
-
-```python
-TerminalEnvironmentProvider.is_available() -> bool
-```
-
-### TerminalEnvironmentProvider.check_requirements [#terminal-environment-provider-check-requirements]
-
-Full requirements check with the merged terminal env config; log actionable errors before returning False.
-
-```python
-TerminalEnvironmentProvider.check_requirements(config: dict[str, Any]) -> bool
-```
-
-### TerminalEnvironmentProvider.probe [#terminal-environment-provider-probe]
-
-Dashboard picker health `(status, detail)`; status `ready`/`needs_setup`/`unavailable`. Never raise; &lt;~2s.
-
-```python
-TerminalEnvironmentProvider.probe() -> tuple[str, str]
-```
-
-### TerminalEnvironmentProvider.setup_instructions [#terminal-environment-provider-setup-instructions]
-
-Lines printed by `hermes setup` after selection (the wizard persists `terminal.backend` itself).
-
-```python
-TerminalEnvironmentProvider.setup_instructions() -> list[str]
-```
-
-### TerminalEnvironmentProvider.post_setup [#terminal-environment-provider-post-setup]
-
-Optional interactive hook run by `hermes setup` after selection (prompt for tokens, install SDKs).
-
-```python
-TerminalEnvironmentProvider.post_setup() -> None
-```
-
-### TerminalEnvironmentProvider.doctor_checks [#terminal-environment-provider-doctor-checks]
-
-`hermes doctor` rows `(ok, label, detail)`; default reflects `is_available`.
-
-```python
-TerminalEnvironmentProvider.doctor_checks() -> list[tuple[bool, str, str]]
-```
-
-### TerminalEnvironmentProvider.create_environment [#terminal-environment-provider-create-environment]
-
-Create an execution environment (`BaseEnvironment` duck type). MUST accept `**kwargs` and ignore unknown keys so the factory can evolve without breaking older plugins. `task_id` keys reuse/persistence; `container_config` carries `container_cpu/memory/disk/persistent` when `is_container`. Inside a hosted scope (only for `serves_hosted_scopes`) it also receives `scope` and `sandbox`; the sandbox to create or resume is `sandbox` alone.
-
-Required in subclasses.
-
-```python
-TerminalEnvironmentProvider.create_environment(*, cwd: str, timeout: int, task_id: str = 'default', image: Optional[str] = None, container_config: Optional[dict[str, Any]] = None, **kwargs: Any)
-```
-
 ## TranscriptionProvider [#transcription-provider]
 
 Abstract base class for a speech-to-text backend.
@@ -1336,6 +1398,8 @@ Required in subclasses.
 VideoGenProvider.generate(prompt: str, *, model: Optional[str] = None, image_url: Optional[str] = None, reference_image_urls: Optional[list[str]] = None, duration: Optional[int] = None, aspect_ratio: str = DEFAULT_ASPECT_RATIO, resolution: str = DEFAULT_RESOLUTION, negative_prompt: Optional[str] = None, audio: Optional[bool] = None, seed: Optional[int] = None, **kwargs: Any) -> dict[str, Any]
 ```
 
+See [`DEFAULT_ASPECT_RATIO`](./providers.md#default-aspect-ratio).
+
 ## WebSearchProvider [#web-search-provider]
 
 Abstract base class for a web search/extract backend: implement `is_available` and at least one of `search` / `extract`; the `supports_*` flags route each capability.
@@ -1422,6 +1486,18 @@ Extract content from URLs (callers gate on `supports_extract`); may be `async de
 WebSearchProvider.extract(urls: list[str], **kwargs: Any) -> Any
 ```
 
+## error_response [#error_response]
+
+Build a uniform error response dict.
+
+`from hermes_sdk.providers import error_response`
+
+```python
+error_response(*, error: str, error_type: str = 'provider_error', provider: str = '', model: str = '', prompt: str = '', aspect_ratio: str = DEFAULT_ASPECT_RATIO) -> dict[str, Any]
+```
+
+See [`DEFAULT_ASPECT_RATIO`](./providers.md#default-aspect-ratio).
+
 ## image_result [#image_result]
 
 Uniform success dict; `extra` keys are added without overriding standard ones.
@@ -1432,6 +1508,38 @@ Uniform success dict; `extra` keys are added without overriding standard ones.
 image_result(*, image: str, model: str, prompt: str, aspect_ratio: str, provider: str, modality: str = 'text', extra: Optional[dict[str, Any]] = None) -> dict[str, Any]
 ```
 
+## is_page_value [#is_page_value]
+
+True when `value` is plain JSON data: built-in scalars, lists, and dicts keyed by strings.
+
+`from hermes_sdk.providers import is_page_value`
+
+```python
+is_page_value(value: object) -> TypeGuard[PageValue]
+```
+
+See [`PageValue`](./providers.md#page-value).
+
+## normalize_reference_images [#normalize_reference_images]
+
+Coerce a str or list into a clean list of non-blank strings; `None` when nothing usable remains so providers treat "no refs" as one sentinel.
+
+`from hermes_sdk.providers import normalize_reference_images`
+
+```python
+normalize_reference_images(value: Any) -> Optional[list[str]]
+```
+
+## resolve_aspect_ratio [#resolve_aspect_ratio]
+
+Clamp to `VALID_ASPECT_RATIOS`; invalid values coerce to landscape so the tool surface forgives agent mistakes instead of rejecting them.
+
+`from hermes_sdk.providers import resolve_aspect_ratio`
+
+```python
+resolve_aspect_ratio(value: Optional[str]) -> str
+```
+
 ## resolve_output_format [#resolve_output_format]
 
 Clamp an output_format to `VALID_OUTPUT_FORMATS`; invalid values coerce to `DEFAULT_OUTPUT_FORMAT` so the tool surface forgives agent mistakes instead of rejecting them.
@@ -1440,6 +1548,46 @@ Clamp an output_format to `VALID_OUTPUT_FORMATS`; invalid values coerce to `DEFA
 
 ```python
 resolve_output_format(value: Optional[str]) -> str
+```
+
+## save_b64_image [#save_b64_image]
+
+Decode base64 image data into `$HERMES_HOME/cache/generated/images/`; return the path.
+
+`from hermes_sdk.providers import save_b64_image`
+
+```python
+save_b64_image(b64_data: str, *, prefix: str = 'image', extension: str = 'png') -> Path
+```
+
+## save_url_image [#save_url_image]
+
+Download an (often ephemeral) image URL into `$HERMES_HOME/cache/generated/images/`. Raises on network / HTTP / oversize / empty errors so callers can fall back to the bare URL.
+
+`from hermes_sdk.providers import save_url_image`
+
+```python
+save_url_image(url: str, *, prefix: str = 'image', timeout: float = 60.0, max_bytes: int = 25 * 1024 * 1024) -> Path
+```
+
+## save_url_video [#save_url_video]
+
+Download an (often ephemeral) video URL into `$HERMES_HOME/cache/generated/videos/`; raises on network / HTTP / oversize / empty errors so callers can fall back to the URL. `trusted_origin` is only for URLs built from the operator's configured provider `base_url` (see `provider_media.save_url`).
+
+`from hermes_sdk.providers import save_url_video`
+
+```python
+save_url_video(url: str, *, prefix: str = 'video', timeout: float = 180.0, max_bytes: int = 200 * 1024 * 1024, headers: Optional[dict[str, str]] = None, require_video_content_type: bool = False, trusted_origin: bool = False) -> Path
+```
+
+## video_error [#video_error]
+
+Build a uniform error response dict.
+
+`from hermes_sdk.providers import video_error`
+
+```python
+video_error(*, error: str, error_type: str = 'provider_error', provider: str = '', model: str = '', prompt: str = '', aspect_ratio: str = '') -> dict[str, Any]
 ```
 
 ## video_result [#video_result]

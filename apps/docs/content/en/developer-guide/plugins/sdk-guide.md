@@ -131,12 +131,23 @@ when available. Return the original `Forward` even when its view is unavailable.
 
 For diagnostics, `ctx.services.has_provider("transcription", "reader")` asks the host whether the active profile has a plugin registered in that slot. The query works in a hosted CLI too. It does not check credentials or contact the service.
 
-Import provider base classes from `hermes_sdk.providers`. Pass an instance to `plugin.provider(instance)` for speech synthesis, transcription, image or video generation, browser, terminal, web search, delegation, context engines and references. A model package declares `kind: model-provider` and publishes only `ProviderProfile` instances. Use `plugin.memory(factory)` to give each memory manager a fresh instance. Memory selection and shutdown belong to the memory manager. If a package also needs general plugin discovery, declare `kind: standalone` explicitly and enable that package.
+Import provider base classes from `hermes_sdk.providers`. Pass an instance to `plugin.provider(instance)` for speech synthesis, transcription, image or video generation, browser, terminal, web search, delegation, context engines and references. A model package declares `kind: model-provider` and publishes `ModelProvider` or `ProviderProfile` instances. Use `plugin.memory(factory)` to give each memory manager a fresh instance. Memory selection and shutdown belong to the memory manager. If a package also needs general plugin discovery, declare `kind: standalone` explicitly and enable that package.
 
-`plugin.platform(Platform(...))` registers a text transport. The gateway owns the adapter and configuration. `@plugin.platform_handler("discord.dm")` observes authorized human DMs. `@plugin.platform_handler("msgraph_webhook")` accepts verified Graph changes; finish durable acceptance before returning. No native client crosses into the isolated host. A dashboard backend or Desktop component keeps its own entry point.
+`plugin.platform(Platform(name, label, available, create, cards=False))` registers a gateway transport.
+The gateway calls `create(services)` for each adapter. Return a `PlatformAdapter` that
+sends `Outbound` messages and returns a `Receipt`. Its `connect` method receives
+`dispatch` and `report_failure`. Keep them for this connection only. Await
+`dispatch(Inbound(...))` for incoming messages and `report_failure(reason, retryable=True)`
+if the listener stops unexpectedly. Import the records from `hermes_sdk.platform`.
+Set `cards=True` only if the transport renders `ApprovalCard` and `ClarifyCard` payloads.
+
+`@plugin.platform_handler("discord.dm")` observes authorized human DMs. `@plugin.platform_handler("msgraph_webhook")` accepts verified Graph changes; finish durable acceptance before returning. No native client crosses into the isolated host. A dashboard backend or Desktop component keeps its own entry point.
 
 For a model profile that stores a listing, use `plugin.model_provider(factory)`.
-The factory takes `ModelServices` and returns a `ProviderProfile`. Read
+The factory takes `ModelServices` and returns a `ModelProvider` or `ProviderProfile`.
+Use `services.version` for the release in `hermes-cli/<version>`. Import `ApiEndpoint`
+or `ExternalProcess` from `hermes_sdk.models`. A custom process client, including one
+that manages pooled CLI logins, requires `plugins.isolation: in_process`. Read
 `services.data_dir` inside each provider call so a profile switch selects the
 right directory. Native plugins keep existing `plugin-data/<id>` directories.
 Read `services.secrets.get(name)` inside the method, not while constructing the
@@ -147,14 +158,29 @@ After registration, `services.settings.provider("image_gen", "paint", "model")`
 reads one setting from your own provider. Supported families are `image_gen`,
 `video_gen`, `tts` and `transcription`. Public keys are `model`, `api` and
 `key_env`. A configured environment name still requires a manifest declaration.
-`services.policy.download_image(url)` returns a local cache path after the host
-checks each redirect and enforces its download size limit.
+`services.media.cache("image", url)` returns a local path after the host checks
+redirects and download size. Use `"video"` for video. `services.media.stream_pcm`
+takes a synchronous receiver. Return `True` to request another chunk.
+
+`services.inventory()` lists registered plugins and tools for this profile.
+`ctx.session.cron` identifies the current cron execution, or returns `None` outside one.
+A missing legacy settings block allows defaults. If `plugins.<id>` is present but
+not a mapping, a lookup that reaches it raises `ValueError`.
+
+Use `hermes_sdk.context` for turn snapshots and compaction events, and
+`hermes_sdk.memory.MemoryStore` for the history bound to a session.
+A terminal provider can return `HostSandbox.open(...)` from `create_environment`
+in either mode. Import it from `hermes_sdk.terminal`. A `ScriptBackend` owns live
+process handles and requires `in_process`.
+
+`BrowserPageBackend` requires `in_process` and a bundled, verified or official
+plugin. Its `evaluate` method returns a `PageValue`.
 
 ## Outside the v1 SDK
 
 - **Global configuration:** plugins can read and write their own settings, not arbitrary keys in `config.yaml`. The host owns model selection and rollback.
 - **Environment files:** plugins can read their declared secrets and show where the user can configure them. They cannot write arbitrary `.env` entries through the SDK.
-- **Vault and routing:** `BrowserPageBackend`, browser vault fills, raw provider authorization headers, credential stores and internal tier routing belong to the host. A browser provider does not grant access to vault operations. Use `services.oauth` for a declared OAuth client.
+- **Vault and routing:** Browser vault fills, raw provider authorization headers, credential stores and internal tier routing belong to the host. A browser provider does not grant access to vault operations. Use `services.oauth` for a declared OAuth client.
 
 Keep integrations that require these operations on their existing native contract. The SDK import check does not accept internal Hermes modules as substitutes.
 

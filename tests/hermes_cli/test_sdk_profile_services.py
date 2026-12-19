@@ -108,6 +108,7 @@ def test_provider_reads_only_its_settings_and_caches_with_the_host(
 
 
 _RUN = """
+import asyncio
 import os
 from hermes_sdk import Plugin, ToolCall
 from hermes_sdk.services import CronExecution, PluginInventory, SpeechSettings
@@ -132,6 +133,12 @@ def run_status(ctx: ToolCall, path: str):
         pass
     else:
         raise AssertionError("async receiver accepted")
+    try:
+        asyncio.run(media.native_image(path, "Describe"))
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError("text-only route accepted an image")
     selected = media.settings()
     assert isinstance(selected, SpeechSettings)
     listing = ctx.services.inventory()
@@ -142,7 +149,7 @@ def run_status(ctx: ToolCall, path: str):
     return dict(
         pid=os.getpid(), streamed=media.stream_pcm("hello", take), chunks=chunks,
         voice=[selected.synthesis_provider, selected.voice], heard=media.transcribe(path).text,
-        spoken=open(media.synthesize("hi").paths[0]).read(), images=media.accepts_images(),
+        local=media.transcribe_local(path).provider, spoken=open(media.synthesize("hi").paths[0]).read(), images=media.accepts_images(),
         enabled=next(item for item in listing.plugins if item.key == "reporter").enabled,
         tool=[tool.name, tool.toolset], execution=run.execution_id if run else None,
     )
@@ -174,6 +181,13 @@ class _Listener(TranscriptionProvider):
 def test_tool_uses_speech_lists_the_profile_and_sees_its_cron_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
 ) -> None:
+    from speech.transcription import transcriber
+
+    monkeypatch.setattr(transcriber, "_HAS_FASTER_WHISPER", True)
+    monkeypatch.setattr(transcriber, "_transcribe_local", lambda path, model: {
+        "success": True, "transcript": Path(path).read_text(), "provider": "offline",
+    })
+    monkeypatch.setattr("tools.vision_tools._should_use_native_vision_fast_path", lambda: False)
     home = _home_with_plugins(tmp_path, monkeypatch, {"reporter": _RUN}, isolation=mode)
     with (home / "config.yaml").open("a") as config:
         config.write("tts: {provider: run-speaker, voice: Reed}\nstt: {provider: run-listener}\n")
@@ -198,7 +212,7 @@ def test_tool_uses_speech_lists_the_profile_and_sees_its_cron_run(
         assert (first.pop("pid") != os.getpid()) == (mode == "host")
         assert first == {
             "streamed": True, "chunks": [["Reed:hello", 16000]], "voice": ["run-speaker", "Reed"],
-            "heard": "call me back", "spoken": "Reed:hi", "images": False, "enabled": True,
+            "heard": "call me back", "local": "offline", "spoken": "Reed:hi", "images": False, "enabled": True,
             "tool": ["run_status", "reporter"], "execution": None,
         }
         token = enter_cron_execution({"id": "nightly"}, "run-7", {"source": "builtin"})

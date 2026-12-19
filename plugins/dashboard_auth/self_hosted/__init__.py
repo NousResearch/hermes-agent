@@ -5,23 +5,26 @@ endpoints from ``{issuer}/.well-known/openid-configuration``, builds the PKCE (S
 URL, exchanges the code, and verifies the **ID token** (the access token is opaque per spec)
 against the discovered ``jwks_uri`` with ``iss``/``aud`` pinned. Public and confidential
 (``client_secret`` layered on top of PKCE, never replacing it) clients both work. Config:
-``dashboard.oauth.self_hosted.{issuer,client_id,scopes,client_secret,id_token_leeway}`` or
-``HERMES_DASHBOARD_OIDC_*`` (leeway is config.yaml-only; default 60s of clock-skew tolerance
-for the ID token's time claims, ``0`` restores strict verification).
+``dashboard.oauth.self_hosted.{issuer,client_id,scopes,client_secret,id_token_leeway,allowed_emails}``
+or ``HERMES_DASHBOARD_OIDC_*`` (leeway is config.yaml-only; default 60s of clock-skew tolerance
+for the ID token's time claims, ``0`` restores strict verification). ``allowed_emails``
+(``HERMES_DASHBOARD_OIDC_ALLOWED_EMAILS``, comma-separated) optionally admits only those
+verified email addresses; empty/absent admits every account the IdP does.
 """
 
 from __future__ import annotations
 
 import base64
 import logging
+import os
 import threading
 import time
 import urllib.parse
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Sequence
 
 import httpx
 
-from hermes_cli.dashboard_auth import LoginStart, ProviderError, Session
+from hermes_cli.dashboard_auth import InvalidCodeError, LoginStart, ProviderError, Session
 from plugins.dashboard_auth._shared import (
     DEFAULT_TOKEN_LEEWAY_SECONDS,
     JSON_HEADERS,
@@ -68,6 +71,46 @@ def _require_https_or_loopback(url: str, *, field: str) -> str:
     raise ProviderError(f"OIDC {field} must be https:// (or http on localhost), got {url!r}")
 
 
+def _google_offline_access_params(issuer: str) -> dict[str, str]:
+    """Authorize params that make Google issue a refresh token (#117510): Google replaces
+    the OIDC ``offline_access`` scope with ``access_type=offline``, and only re-issues a
+    refresh token on EVERY sign-in when ``prompt=consent`` forces fresh consent. Non-Google
+    issuers receive no extra authorize params and keep their authorize URL untouched;
+    Hermes does not automatically add ``offline_access`` to ``scopes``, so operators whose
+    IdP requires it for refresh tokens should include ``offline_access`` in
+    ``dashboard.oauth.self_hosted.scopes`` / ``HERMES_DASHBOARD_OIDC_SCOPES``
+    (mirrors ``tools/mcp/auth/coordinator.google_offline_access_params``)."""
+    if urllib.parse.urlparse(issuer).netloc != "accounts.google.com":
+        return {}
+    return {"access_type": "offline", "prompt": "consent"}
+
+
+def _normalize_email(email: str) -> str:
+    """Canonical form for sign-in allowlist compares: case-insensitive, and for
+    ``@gmail.com`` with dots stripped from the local part (Google canonicalises dot-less
+    gmail, so ``a.l.i.c.e@gmail.com`` and ``alice@gmail.com`` are one account)."""
+    addr = (email or "").strip().lower()
+    local, sep, domain = addr.rpartition("@")
+    if sep and domain == "gmail.com" and local:
+        local = local.replace(".", "")
+    return f"{local}@{domain}" if sep else addr
+
+
+def _parse_allowed_emails(raw: Any) -> tuple[str, ...]:
+    """Sign-in allowlist entries from one configuration surface: a YAML list
+    (``dashboard.oauth.self_hosted.allowed_emails``) or a comma-separated string
+    (``HERMES_DASHBOARD_OIDC_ALLOWED_EMAILS``). Blank entries are dropped; empty output
+    means allow every account the IdP admits (the pre-allowlist behaviour)."""
+    if raw is None:
+        items: list[str] = []
+    elif isinstance(raw, str):
+        items = raw.split(",")
+    elif isinstance(raw, (list, tuple, set)):
+        items = [str(item) for item in raw]
+    else:
+        items = [str(raw)]
+    return tuple(item.strip() for item in items if item.strip())
+
 def _origin(url: str) -> tuple:
     """``(scheme, hostname, port)`` for an origin compare, with default ports
     normalised so ``https://h`` and ``https://h:443`` are the same origin."""
@@ -86,10 +129,13 @@ class SelfHostedOIDCProvider(JwtOAuthProvider):
     # Class-level default so partially-constructed instances (object.__new__ in
     # tests) still verify with the standard clock-skew leeway.
     _id_token_leeway: float = DEFAULT_TOKEN_LEEWAY_SECONDS
+    # ...and admit every account when no allowlist was configured.
+    _allowed_emails: frozenset[str] = frozenset()
 
     def __init__(
         self, *, issuer: str, client_id: str, scopes: str = _DEFAULT_SCOPES, client_secret: str = "",
         id_token_leeway: float = DEFAULT_TOKEN_LEEWAY_SECONDS,
+        allowed_emails: str | Sequence[str] | None = None,
     ) -> None:
         if not issuer:
             raise ValueError("issuer is required")
@@ -107,6 +153,10 @@ class SelfHostedOIDCProvider(JwtOAuthProvider):
         # Empty/whitespace secret ⇒ public client, so a provisioned-but-blank secret
         # can't flip us into a broken confidential mode.
         self._client_secret = (client_secret or "").strip()
+        # Optional sign-in allowlist (normalized once; empty = admit every account the
+        # IdP does). A non-empty list is enforced fail-closed on every Session mint.
+        self._allowed_emails = frozenset(
+            _normalize_email(entry) for entry in _parse_allowed_emails(allowed_emails))
         # Discovery + JWKS resolve lazily so registration never hits the network
         # (the IDP may be down at boot; fail per-request instead).
         self._discovery: dict[str, Any] | None = None
@@ -119,7 +169,8 @@ class SelfHostedOIDCProvider(JwtOAuthProvider):
         validate_redirect_uri(redirect_uri)
         disco = self._get_discovery()
         return pkce_login_start(
-            disco["authorization_endpoint"], client_id=self._client_id, scope=self._scopes, redirect_uri=redirect_uri)
+            disco["authorization_endpoint"], client_id=self._client_id, scope=self._scopes, redirect_uri=redirect_uri,
+            extra_params=_google_offline_access_params(self._issuer))
 
     def revoke_session(self, *, refresh_token: str) -> None:
         # Best-effort RFC 7009 revocation when the IDP advertises an endpoint.
@@ -278,6 +329,7 @@ class SelfHostedOIDCProvider(JwtOAuthProvider):
         ``Session.access_token`` so the per-request ``verify_session`` re-verifies a real
         JWT; the opaque OAuth access token is not kept — the dashboard only needs identity."""
         email = str(claims.get("email", "") or "")
+        self._require_allowed_email(email)
         # Org/tenant is non-standard: accept common spellings, else join ``groups`` so
         # multi-tenant IDPs surface *something* (free-form string).
         org_id = claims.get("org_id") or claims.get("organization") or ""
@@ -288,6 +340,23 @@ class SelfHostedOIDCProvider(JwtOAuthProvider):
             self.name, claims, access_token=id_token, refresh_token=refresh_token, label="ID token", email=email,
             display_name=str(claims.get("name") or claims.get("preferred_username") or claims.get("nickname") or email or ""),
             org_id=str(org_id or ""))
+
+    def _require_allowed_email(self, email: str) -> None:
+        """Fail CLOSED when a sign-in allowlist is configured and the verified ``email``
+        claim is not on it: a Google consent app switched to 'In production' admits ANY
+        Google account, and every account a sign-in admits acts as the agent's owner.
+        Checked after ID-token verification, before the Session is minted — at every mint
+        point (login, refresh, per-request verify). ``InvalidCodeError`` is the OAuth
+        path's rejected-login error: ``auth_callback`` answers a clean 400 with a
+        LOGIN_FAILURE audit (``InvalidCredentialsError`` is only handled by the password
+        route and would surface as a 500 here); the refresh path maps it to
+        ``RefreshExpiredError`` and ``verify_session`` to ``None``. The message never
+        echoes the allowlist."""
+        if not self._allowed_emails:
+            return  # absent/empty: admit every account the IdP does (backward compatible)
+        if _normalize_email(email) in self._allowed_emails:
+            return
+        raise InvalidCodeError("sign-in rejected: this account may not use this dashboard")
 
 
 # ---- Plugin entry point ----
@@ -318,7 +387,14 @@ def _settings() -> dict:
         # Credential: canonical home is the env var / ~/.hermes/.env. Empty ⇒ public client.
         "client_secret": setting("HERMES_DASHBOARD_OIDC_CLIENT_SECRET", "client_secret"),
         # Clock-skew tolerance for ID-token exp/nbf/iat (config.yaml only; default 60s, 0 = strict).
-        "id_token_leeway": parse_leeway(oidc_cfg.get("id_token_leeway"))}
+        "id_token_leeway": parse_leeway(oidc_cfg.get("id_token_leeway")),
+        # Sign-in allowlist: YAML list in config.yaml, comma-separated in the env var
+        # (non-empty env wins, mirroring resolve_env_or_cfg's semantics — that helper is
+        # string-only so the list is read here to keep its shape). Empty ⇒ allow-all.
+        "allowed_emails": _parse_allowed_emails(
+            # health: allow HX002 -- completes this provider's existing documented HERMES_DASHBOARD_OIDC_* env-override surface (issuer/client_id/scopes/client_secret); config.yaml stays canonical
+            os.environ.get("HERMES_DASHBOARD_OIDC_ALLOWED_EMAILS", "").strip()
+            or oidc_cfg.get("allowed_emails"))}
 
 
 def register(ctx) -> None:
@@ -329,5 +405,6 @@ def register(ctx) -> None:
     if kw is not None:
         logger.info(
             "dashboard-auth-self-hosted: registered provider "
-            "(issuer=%s, client_id=%s, scopes=%r, confidential=%s, id_token_leeway=%ss)",
-            kw["issuer"], kw["client_id"], kw["scopes"], bool(kw["client_secret"]), kw["id_token_leeway"])  # never log the secret itself
+            "(issuer=%s, client_id=%s, scopes=%r, confidential=%s, id_token_leeway=%ss, allowed_emails=%d)",
+            kw["issuer"], kw["client_id"], kw["scopes"], bool(kw["client_secret"]), kw["id_token_leeway"],
+            len(kw["allowed_emails"]))  # never log the secret or the allowlist itself

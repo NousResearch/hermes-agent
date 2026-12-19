@@ -192,17 +192,24 @@ def validate_redirect_uri(redirect_uri: str) -> None:
         raise ProviderError(f"redirect_uri path must end with '/auth/callback', got {redirect_uri!r}")
 
 
-def pkce_login_start(authorize_url: str, *, client_id: str, scope: str, redirect_uri: str) -> LoginStart:
+def pkce_login_start(
+    authorize_url: str, *, client_id: str, scope: str, redirect_uri: str,
+    extra_params: Optional[dict[str, str]] = None,
+) -> LoginStart:
     """Build the authorization-code + PKCE (S256) redirect and cookie payload. Callers
     validate ``redirect_uri`` first. The auth-route layer expects
     ``cookie_payload["hermes_session_pkce"]`` as a flat ``state=…;verifier=…`` string
-    (it prepends ``provider=``)."""
+    (it prepends ``provider=``). ``extra_params`` are added to the authorize query for
+    IDPs with non-standard offline-access idioms (Google: ``access_type=offline`` +
+    ``prompt=consent``); standard params win on a key collision."""
     code_verifier = b64url_no_pad(secrets.token_bytes(64))  # ~86 chars
     state = b64url_no_pad(secrets.token_bytes(32))
     params = {
         "response_type": "code", "client_id": client_id, "redirect_uri": redirect_uri, "scope": scope, "state": state,
         "code_challenge": b64url_no_pad(hashlib.sha256(code_verifier.encode("ascii")).digest()),
         "code_challenge_method": "S256"}
+    if extra_params:
+        params = {**extra_params, **params}
     return LoginStart(
         redirect_url=f"{authorize_url}?{urllib.parse.urlencode(params)}",
         cookie_payload={"hermes_session_pkce": f"state={state};verifier={code_verifier}"})
@@ -409,9 +416,13 @@ class JwtOAuthProvider(DashboardAuthProvider):
 
     def verify_session(self, *, access_token: str) -> Optional[Session]:
         # None on expiry/invalidity (middleware then tries refresh); a ProviderError
-        # (JWKS unreachable) bubbles up so middleware emits 503.
+        # (JWKS unreachable) bubbles up so middleware emits 503. The minting step is
+        # inside the same guard: ``_session`` may reject the verified claims (the
+        # self-hosted sign-in allowlist) and that is a denial here too — returning
+        # None lets the middleware refresh / force re-login instead of crashing the
+        # provider scan on an uncaught InvalidCodeError.
         try:
             claims = self._claims_for(access_token)
+            return self._session(access_token, "", claims)
         except InvalidCodeError:
             return None
-        return self._session(access_token, "", claims)

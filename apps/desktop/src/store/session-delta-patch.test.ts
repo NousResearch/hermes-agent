@@ -67,6 +67,94 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     $archivedSessions.set([])
   })
 
+  it.each([
+    ['true', true],
+    ['missing', undefined],
+    ['null', null],
+    ['invalid', 'invalid']
+  ] as const)('B7 does not evict an eligible one-shot pin on change: %s', async (_name, supplied) => {
+    const pinned = makeSession({ id: 'O1', source: 'oneshot', pinned: true, title: 'Before' })
+    setSessions([pinned])
+    const changed = { ...pinned, title: `changed-${String(supplied)}`, last_active: 1234 }
+    if (supplied === undefined) {
+      Reflect.deleteProperty(changed, 'pinned')
+    } else {
+      Reflect.set(changed, 'pinned', supplied)
+    }
+    getSessionMock.mockResolvedValueOnce(changed)
+
+    const result = await applySessionsChangeDelta([{
+      connectionId: null,
+      deletedIds: new Set(),
+      fullRefresh: false,
+      profile: 'default',
+      sessionIds: new Set(['O1']),
+      treeChanged: false
+    }], 'local')
+
+    expect(result.fallbackToFullRefresh).toBe(true)
+    expect($sessions.get().find(session => session.id === 'O1')).toBe(pinned)
+    expect($sessions.get().some(session => session.pinned === false && session.id === 'O1')).toBe(false)
+  })
+
+  it('B7 evicts explicit false without a contrary pending intent and isolates other rows', async () => {
+    const pinned = makeSession({ id: 'O1', source: 'oneshot', pinned: true })
+    setSessions([pinned])
+    getSessionMock.mockResolvedValueOnce(makeSession({ ...pinned, pinned: false }))
+
+    await applySessionsChangeDelta([{
+      connectionId: null, deletedIds: new Set(), fullRefresh: false,
+      profile: 'default', sessionIds: new Set(['O1']), treeChanged: false
+    }], 'local')
+
+    expect($sessions.get().some(session => session.id === 'O1')).toBe(false)
+    expect($sessions.get().some(session => session.source === 'cron' || session.source === 'telegram')).toBe(false)
+    expect(getSessionMock).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['unpinned', { pinned: false }],
+    ['hidden', { hidden: true }],
+    ['child', { parent_session_id: 'O1' }],
+    ['empty draft', { message_count: 0 }],
+    ['compression', { end_reason: 'compression' }],
+    ['foreign owner', { profile: 'worker' }],
+    ['new pin', {}],
+    ['deleted', {}],
+    ['stale generation', {}]
+  ] as const)('B7 does not insert or route %s directly', async (name, extra) => {
+    const id = `O-${name}`
+    const pin = makeSession({ id, source: 'oneshot', pinned: true, ...extra })
+    let finish!: (value: SessionInfo) => void
+    if (name === 'deleted') {
+      setSessions([pin])
+    } else if (name === 'stale generation') {
+      getSessionMock.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    } else {
+      getSessionMock.mockResolvedValueOnce(pin)
+    }
+    const pending = applySessionsChangeDelta([{
+      connectionId: null, deletedIds: new Set(name === 'deleted' ? [id] : []), fullRefresh: false,
+      profile: 'default', sessionIds: new Set([id]), treeChanged: false
+    }], 'local')
+    if (name === 'stale generation') {
+      resetLiveSync()
+      finish(pin)
+    }
+    const result = await pending
+    if (name === 'new pin' || name === 'compression') {
+      expect(result.fallbackToFullRefresh).toBe(true)
+    }
+    if (name === 'stale generation') {
+      expect(result.fallbackToFullRefresh).toBe(false)
+    }
+    expect($sessions.get()).toEqual([])
+    expect($cronSessions.get()).toEqual([])
+    expect($messagingSessions.get()).toEqual([])
+    expect($portalProjectSessions.get()).toEqual({})
+    expect($projectTree.get()).toEqual([])
+  })
+
   it('patches only the named session in $sessions, $portalProjectSessions, and $projectTree while preserving untouched references', async () => {
     const s1 = makeSession({ id: 's1', last_active: 1000, preview: 'Keep my preview', title: 'Old S1' })
     const s2 = makeSession({ id: 's2', last_active: 1100, title: 'Untouched S2' })
@@ -1227,29 +1315,15 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
 
     $projectTree.set([
       {
-        hasMore: true,
-        id: 'proj-paged',
-        label: 'Paged Proj',
-        lastActive: 1000,
-        nextCursor: 'cursor-1',
-        path: '/paged',
-        previewSessions: [page1Row],
-        repos: [],
-        sessionCount: 30,
-        sessionIds: ['s-p1']
+        hasMore: true, id: 'proj-paged', label: 'Paged Proj', lastActive: 1000, nextCursor: 'cursor-1',
+        path: '/paged', previewSessions: [page1Row], repos: [], sessionCount: 30, sessionIds: ['s-p1']
       }
     ])
     const portalKey = portalProjectCacheKey(owner, 'proj-paged')
     $portalProjectSessions.set({
       [portalKey]: {
-        failed: false,
-        hasMore: true,
-        loading: false,
-        nextCursor: 'cursor-1',
-        paged: true,
-        sessionCount: 30,
-        sessionIds: ['s-p1'],
-        sessions: [page1Row]
+        failed: false, hasMore: true, loading: false, nextCursor: 'cursor-1', paged: true, sessionCount: 30,
+        sessionIds: ['s-p1'], sessions: [page1Row]
       }
     })
 
@@ -1258,20 +1332,12 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     getSessionMock
       .mockResolvedValueOnce(
         makeSession({
-          id: 's-untitled-old',
-          last_active: 4000,
-          preview: '',
-          project_id: 'proj-paged',
-          source: 'cli',
-          title: ''
+          id: 's-untitled-old', last_active: 4000, preview: '', project_id: 'proj-paged', source: 'cli', title: ''
         })
       )
       .mockResolvedValueOnce(
         makeSession({
-          id: 's-acp-after',
-          last_active: 5000,
-          project_id: 'proj-paged',
-          source: 'acp',
+          id: 's-acp-after', last_active: 5000, project_id: 'proj-paged', source: 'acp',
           title: 'ACP after fallback'
         })
       )
@@ -1279,12 +1345,8 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     const result = await applySessionsChangeDelta(
       [
         {
-          connectionId: null,
-          deletedIds: new Set(),
-          fullRefresh: false,
-          profile: 'default',
-          sessionIds: new Set(['s-untitled-old', 's-acp-after']),
-          treeChanged: false
+          connectionId: null, deletedIds: new Set(), fullRefresh: false, profile: 'default',
+          sessionIds: new Set(['s-untitled-old', 's-acp-after']), treeChanged: false
         }
       ],
       'local'

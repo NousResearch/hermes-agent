@@ -63,6 +63,132 @@ describe('Hermes REST helpers', () => {
     Reflect.deleteProperty(window, 'hermesDesktop')
   })
 
+  it('B5 fetches pinned one-shots once only on legacy coverage', async () => {
+    const pinnedRows = (slice: unknown) =>
+      (slice as { pinned_oneshots?: Array<{ id: string }> }).pinned_oneshots
+    const request = {
+      recentsProfile: 'default', recentsLimit: 20,
+      recentsExclude: ['cron', 'oneshot'], cronLimit: 20,
+      messagingLimit: 20, messagingExclude: ['oneshot']
+    }
+    const row = (id: string, pinned: boolean, profile = 'default') => ({
+      id, profile, source: 'oneshot', pinned, message_count: 1, last_active: 10
+    })
+    const ordinary = row('U', false)
+    const pin1 = row('O1', true)
+    const pin2 = row('O2', true)
+    const batch = (recents: Record<string, unknown>) => ({
+      recents, cron: { sessions: [] }, messaging: { sessions: [] }
+    })
+
+    // Native coverage, including a compact empty slice, requires no compatibility read.
+    api.mockResolvedValueOnce(batch({ sessions: [], pinned_oneshots: [pin1, pin2] }))
+    const native = await listSidebarSessions(request)
+    expect(pinnedRows(native.recents)?.map(row => row.id)).toEqual(['O1', 'O2'])
+    expect(api).toHaveBeenCalledTimes(1)
+
+    api.mockReset()
+    api.mockResolvedValueOnce(batch({ sessions: [], pinned_oneshots: [] }))
+    expect(pinnedRows((await listSidebarSessions(request)).recents)).toEqual([])
+    expect(api).toHaveBeenCalledTimes(1)
+
+    // An old successful batch with no field gets one scoped read; ordinary unpinned rows are discarded.
+    api.mockReset()
+    api.mockResolvedValueOnce(batch({ sessions: [] }))
+    api.mockResolvedValueOnce({ sessions: [ordinary, pin1, pin2], total: 3 })
+    const legacy = await listSidebarSessions(request)
+    expect(api).toHaveBeenCalledTimes(2)
+    expect(api.mock.calls[1][0].path).toContain('/api/profiles/sessions?limit=1&offset=0&min_messages=1')
+    expect(api.mock.calls[1][0].path).toContain('&profile=default&source=oneshot')
+    expect(pinnedRows(legacy.recents)?.map(row => row.id)).toEqual(['O1', 'O2'])
+    expect(pinnedRows(legacy.recents)?.some(row => row.id === 'U')).toBe(false)
+
+    // A pooled all-profile response without coverage still uses a single fallback read.
+    api.mockReset()
+    api.mockResolvedValueOnce(batch({ sessions: [] }))
+    api.mockResolvedValueOnce({ sessions: [pin1, row('worker-pin', true, 'worker')], total: 2 })
+    const pooled = await listSidebarSessions({ ...request, recentsProfile: 'all' })
+    expect(api).toHaveBeenCalledTimes(2)
+    expect(pinnedRows(pooled.recents)?.map(item => item.id)).toEqual(['O1', 'worker-pin'])
+
+    // A failed sibling must not make a healthy grant disappear or turn
+    // missing rows into proof of an unpin. Never re-fetch a denied grant.
+    const errors = [{ profile: 'worker', error: 'unavailable' }]
+    const profiles_failed = { worker: { failed: true, retry: true, error: 'unavailable' } }
+    for (const nativePage of [true, false]) {
+      api.mockReset()
+      if (nativePage) {
+        api.mockResolvedValueOnce(batch({ sessions: [], pinned_oneshots: [pin1], errors, profiles_failed }))
+      } else {
+        api.mockResolvedValueOnce(batch({ sessions: [] }))
+        api.mockResolvedValueOnce({ sessions: [pin1], errors, total: 1 })
+      }
+      const { recents } = await listSidebarSessions({ ...request, recentsProfile: 'all' })
+      expect(api).toHaveBeenCalledTimes(nativePage ? 1 : 2)
+      expect(pinnedRows(recents)?.map(item => item.id)).toEqual(['O1'])
+      expect(recents.errors).toEqual(errors)
+      expect.soft(recents.retry).toBe(true)
+    }
+
+    // A batch 404 is a capability miss: the three legacy slices plus exactly one supplement read.
+    api.mockReset()
+    api.mockRejectedValueOnce(new Error('404: {"detail":"No such API endpoint: /api/profiles/sessions/sidebar"}'))
+    api.mockResolvedValueOnce({ sessions: [ordinary], total: 1 })
+    api.mockResolvedValueOnce({ sessions: [], total: 0 })
+    api.mockResolvedValueOnce({ sessions: [], total: 0 })
+    api.mockResolvedValueOnce({ sessions: [ordinary, pin1, pin2], total: 3 })
+    const missingRoute = await listSidebarSessions(request)
+    expect(api).toHaveBeenCalledTimes(5)
+    expect(api.mock.calls[4][0].path).toContain('&profile=default&source=oneshot')
+    expect(pinnedRows(missingRoute.recents)?.map(row => row.id)).toEqual(['O1', 'O2'])
+
+    resetSidebarBatchCapability()
+    setApiRequestConnection('route-a')
+    api.mockReset()
+    api.mockImplementationOnce(async () => {
+      setApiRequestConnection('route-b')
+      return batch({ sessions: [] })
+    })
+    const routeChanged = await listSidebarSessions(request)
+    expect(api).toHaveBeenCalledTimes(1)
+    expect(pinnedRows(routeChanged.recents)).toBeUndefined()
+    expect(routeChanged.recents.retry).toBe(true)
+    setApiRequestConnection(null)
+
+    // An explicit failed scope and a missing owner are unverified, never successful empty coverage.
+    api.mockReset()
+    api.mockResolvedValueOnce(batch({ failed: true, retry: true, errors: [{ profile: 'default', error: 'locked' }] }))
+    const failed = await listSidebarSessions(request)
+    expect(api).toHaveBeenCalledTimes(1)
+    expect(pinnedRows(failed.recents)).toBeUndefined()
+    expect(failed.recents.failed).toBe(true)
+    expect(failed.recents.retry).toBe(true)
+
+    for (const bad of [null, [{ ...pin1, profile: '' }], [{ ...pin1, profile: 'foreign' }], [{ ...pin1, pinned: 'yes' }]]) {
+      api.mockReset()
+      api.mockResolvedValueOnce(batch({ sessions: [], pinned_oneshots: bad }))
+      const malformed = await listSidebarSessions(request)
+      expect(api).toHaveBeenCalledTimes(1)
+      expect(pinnedRows(malformed.recents)).toBeUndefined()
+      expect(malformed.recents.retry).toBe(true)
+    }
+
+    api.mockReset()
+    api.mockResolvedValueOnce(batch({ sessions: [] }))
+    api.mockRejectedValueOnce(new Error('unavailable'))
+    const missingOwner = await listSidebarSessions(request)
+    expect(pinnedRows(missingOwner.recents)).toBeUndefined()
+    expect(missingOwner.recents.retry).toBe(true)
+    expect(api).toHaveBeenCalledTimes(2)
+
+    // No exclusion means no compatibility fetch, even if the old batch omits the field.
+    api.mockReset()
+    api.mockResolvedValueOnce(batch({ sessions: [] }))
+    const included = await listSidebarSessions({ ...request, recentsExclude: ['cron'] })
+    expect(api).toHaveBeenCalledTimes(1)
+    expect(pinnedRows(included.recents)).toBeUndefined()
+  })
+
   it('batches the sidebar slices into a single request with per-slice limits + excludes', async () => {
     api.mockResolvedValue({ recents: { sessions: [] }, cron: { sessions: [] }, messaging: { sessions: [] } })
 

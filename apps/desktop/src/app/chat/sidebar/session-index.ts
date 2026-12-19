@@ -1,4 +1,8 @@
+import { normalizeSessionSource } from '@/lib/session-source'
+import { sessionPinId } from '@/store/session'
 import type { SessionInfo } from '@/types/hermes'
+
+import { sessionOwnerKey } from './simplified-session-identity'
 
 /**
  * Index sessions by every id a pin might be stored under.
@@ -30,6 +34,29 @@ export function buildSessionByAnyId(
   }
 
   return map
+}
+
+// Classic actions take a bare id. A supplemental row must not make that
+// id actionable for a different connection/profile, in either input order.
+function ambiguousPinIds(rows: readonly SessionInfo[]) {
+  const owners = new Map<string, string>()
+  const conflicts = new Set<string>()
+  const supplemental = new Set<string>()
+
+  for (const row of rows) {
+    for (const id of [row.id, sessionPinId(row), ...(row._lineage_ids ?? [])]) {
+      const owner = sessionOwnerKey(row, id)
+      if (owners.has(id) && owners.get(id) !== owner) {
+        conflicts.add(id)
+      }
+      owners.set(id, owner)
+      if (normalizeSessionSource(row.source) === 'oneshot') {
+        supplemental.add(id)
+      }
+    }
+  }
+
+  return new Set([...conflicts].filter(id => supplemental.has(id)))
 }
 
 /**
@@ -66,17 +93,24 @@ export function resolvePinnedSessions(
   const seen = new Set<string>()
   const out: SessionInfo[] = []
 
+  const ownerKey = (session: SessionInfo) => sessionOwnerKey(session, sessionPinId(session))
+  const conflicts = ambiguousPinIds(allSessions)
+  const ambiguous = (session: SessionInfo) => conflicts.has(session.id) || conflicts.has(sessionPinId(session))
+
   for (const pinId of pinnedSessionIds) {
     const session = sessionByAnyId.get(pinId)
-
-    if (session && !seen.has(session.id)) {
-      seen.add(session.id)
-      out.push(session)
+    if (!session || ambiguous(session) || seen.has(ownerKey(session))) {
+      continue
     }
+    if (normalizeSessionSource(session.source) === 'oneshot' && session.pinned !== true && !unconfirmedPinWrites.has(pinId)) {
+      continue
+    }
+    seen.add(ownerKey(session))
+    out.push(session)
   }
 
   for (const session of allSessions) {
-    if (session.pinned !== true || seen.has(session.id)) {
+    if (session.pinned !== true || ambiguous(session) || seen.has(ownerKey(session))) {
       continue
     }
 
@@ -89,7 +123,7 @@ export function resolvePinnedSessions(
       continue
     }
 
-    seen.add(session.id)
+    seen.add(ownerKey(session))
     out.push(session)
   }
 

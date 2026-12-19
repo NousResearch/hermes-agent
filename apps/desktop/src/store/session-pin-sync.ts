@@ -28,6 +28,7 @@ import { setSessionPinnedRemote } from '@/hermes'
 import { onConnectionScopeChange } from '@/lib/connection-scoped'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { $pinnedSessionIds, pinSession, unpinSession } from '@/store/layout'
+import { $unsyncedPinIds } from '@/store/pinned-sessions'
 import { $portalNonExplicitShelfSessions, $portalProjectSessions } from '@/store/portal-projects'
 import { $portalCarriedSessions, $portalNoProjectPreviewSessions } from '@/store/portal-projects-carried'
 import { patchPortalSessionRows, type PortalSessionOwner, portalSessionRows } from '@/store/portal-session-rows'
@@ -54,6 +55,16 @@ const unverified = new Set<string>()
 
 /** True until the reconcile that follows a storage repaint has run. */
 let reseed = true
+
+/** Track a pin made here whose pinned=true write the gateway has not acknowledged. Unlike a
+ *  cached pin, it is intent the server never saw, so a restart must still push it. */
+function markUnsynced(id: string, unsynced: boolean): void {
+  const ids = $unsyncedPinIds.get()
+
+  if (ids.includes(id) !== unsynced) {
+    $unsyncedPinIds.set(unsynced ? [...ids, id] : ids.filter(other => other !== id))
+  }
+}
 
 /**
  * Per pin id, how many pins and unpins made in this app have reached the pin
@@ -404,15 +415,6 @@ function carryAcceptedUnpins(unpinned: ReadonlyMap<string, string>): void {
 }
 
 /**
- * Adopt the server's pin state for every row in the current page.
- *
- * Runs after the push pass so local intent is already fenced (`pending` /
- * `unconfirmed`) by the time the page is read — a fresh local toggle whose
- * PATCH hasn't landed yet must win over the stale row, not be reverted by it
- * (#74570). Remote pins adopted here are marked mirrored before the local set
- * changes, so the re-entrant reconcile doesn't echo them back as a PATCH.
- */
-/**
  * Settle a pin read from storage against the first row that answers for it:
  * adopt it (already pinned server-side) or drop it locally without a PATCH.
  * Clearing it before the caller's branches keeps the nested reconcile an unpin
@@ -432,6 +434,15 @@ function settleCachedPin(pinId: string, row: { id: string; pinned?: boolean | nu
   }
 }
 
+/**
+ * Adopt the server's pin state for every row in the current page.
+ *
+ * Runs after the push pass so local intent is already fenced (`pending` /
+ * `unconfirmed`) by the time the page is read — a fresh local toggle whose
+ * PATCH hasn't landed yet must win over the stale row, not be reverted by it
+ * (#74570). Remote pins adopted here are marked mirrored before the local set
+ * changes, so the re-entrant reconcile doesn't echo them back as a PATCH.
+ */
 function pullRemotePins(): void {
   const local = new Set($pinnedSessionIds.get())
   // Unpins this pass accepted, pin id -> the profile that owns the row. A chat
@@ -532,6 +543,26 @@ function reconcile(): void {
   }
 }
 
+/**
+ * A repaint loaded `current` from storage: every id is a cache the server must
+ * answer for, except pins made here whose write was never acknowledged.
+ */
+function seedCachedPins(current: ReadonlySet<string>): void {
+  const unsynced = $unsyncedPinIds.get()
+
+  for (const id of current) {
+    if (!unsynced.includes(id)) {
+      unverified.add(id)
+    }
+  }
+
+  const kept = unsynced.filter(id => current.has(id))
+
+  if (kept.length !== unsynced.length) {
+    $unsyncedPinIds.set(kept)
+  }
+}
+
 function reconcileInner(): void {
   // Config/session REST is only reachable through the Electron bridge.
   if (!window.hermesDesktop) {
@@ -547,10 +578,7 @@ function reconcileInner(): void {
 
   if (reseed) {
     reseed = false
-
-    for (const id of current) {
-      unverified.add(id)
-    }
+    seedCachedPins(current)
   }
 
   // Unpinned: anything we were tracking that's no longer in the set.
@@ -559,6 +587,7 @@ function reconcileInner(): void {
       mirrored.delete(id)
       pending.delete(id)
       unverified.delete(id)
+      markUnsynced(id, false)
       countLocalToggle(id)
 
       // Removal owns the durable write; a separate unpin would race its
@@ -579,6 +608,7 @@ function reconcileInner(): void {
 
     if (!unverified.has(id)) {
       pending.add(id)
+      markUnsynced(id, true)
       countLocalToggle(id)
 
       continue
@@ -604,11 +634,14 @@ function reconcileInner(): void {
 
     pending.delete(id)
     mirrored.add(id)
-    void writePin(id, true, row.profile, row.connection_id).catch(() => {
-      // Let a later reconcile retry the mirror.
-      mirrored.delete(id)
-      pending.add(id)
-    })
+    void writePin(id, true, row.profile, row.connection_id).then(
+      () => markUnsynced(id, false),
+      () => {
+        // Let a later reconcile retry the mirror.
+        mirrored.delete(id)
+        pending.add(id)
+      }
+    )
   }
 
   pullRemotePins()
@@ -666,6 +699,9 @@ export function resetSessionPinMirror(): void {
   })
   mirrored.clear()
   pending.clear()
+  // The previous scope's cached pins are not this gateway's; tracked, the
+  // repaint would read them as unpins and PATCH pinned=false here.
+  unverified.clear()
   unconfirmed.clear()
   publishUnconfirmed()
 }
@@ -680,6 +716,7 @@ export function forgetPinSyncState(id: string): void {
   mirrored.delete(id)
   pending.delete(id)
   unverified.delete(id)
+  markUnsynced(id, false)
   unconfirmed.delete(id)
 }
 
@@ -734,6 +771,7 @@ export function settleRemotePinWrite(row: SessionInfo, pinned: boolean): void {
     for (const id of new Set([...ids, pinId])) {
       pending.delete(id)
       unverified.delete(id)
+      markUnsynced(id, false)
       unconfirmed.set(id, { at: Date.now(), value: pinned })
     }
 

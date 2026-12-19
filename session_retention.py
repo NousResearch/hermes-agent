@@ -9,6 +9,7 @@ import logging
 import os
 import time
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
@@ -134,6 +135,25 @@ def prune_with_cleanup(store, store_home, sessions_dir, *args, **kwargs):
     return outcome
 
 
+def _isolated_empty_prune(store, store_home, sessions_dir, sweep, *, kind: str, step: str) -> tuple:
+    """Run one empty-row sweep of the startup pass in isolation: a failure never blocks the steps
+    after it, and ids a batch committed before the failure still get their cleanup and are counted
+    (a retry cannot rediscover a deleted row). *kind* names the rows ("open empty") and *step* the
+    sweep ("open-empty reap") in the log lines."""
+    try:
+        removed = sweep()
+    except Exception as exc:  # health: allow BLE001 -- a failing empty-row sweep never blocks the pass
+        removed = getattr(exc, "committed_ids", ())
+        logger.warning("state.db stale %s failed: %s", step, exc)
+    if removed:
+        logger.info("state.db auto-maintenance: deleted %d stale %s session(s)", len(removed), kind)
+        try:
+            _finish_prune(store, store_home, sessions_dir, removed)
+        except Exception as exc:  # health: allow BLE001 -- cleanup must not block the orphan sweep
+            logger.warning("state.db stale %s failed: %s", step, exc)
+    return removed
+
+
 def archive_sessions(store, store_home, older_than_days: Optional[float] = None, source: Optional[str] = None, *,
                      criteria: PruneCriteria = PruneCriteria()) -> int:
     """Bulk soft-hide with the prune filter surface, archiving each match's lineage as a unit; idempotent. Returns the matches. Unarchived rows only unless ``criteria.archived`` says otherwise. A lineage is matched through its TIP only: an old compression ancestor never qualifies on its own age, or the fan-out would hide an open, recently active continuation."""
@@ -193,11 +213,11 @@ def run_auto_prune_and_vacuum(
 ) -> dict[str, Any]:
     """Idempotent startup auto-maintenance (never raises): prune inactive sessions, reap stale open state-owned rows, optional VACUUM.
 
-    Only a completed regular prune stamps ``last_auto_prune`` to start the ``min_interval_hours`` throttle. Stale-open reconciliation: cron, kanban, subagent and one-shot CLI rows never set ``ended_at`` when their process dies and prune only deletes ended rows, so after pruning, open rows from ``AUTO_PRUNE_STALE_OPEN_SOURCES`` older than ``retention_days`` are closed (``startup_orphan_reap``); they stay resumable and age from their close. Untitled, message-less open rows of the fire-driven subset ``STALE_OPEN_EMPTY_SOURCES`` hold nothing to resume, so they are deleted outright once ``STALE_OPEN_EMPTY_MIN_AGE`` old and equally idle (``reaped_open_empty``) instead of waiting out the sweep. Transcript files of pruned sessions under *sessions_dir* are removed in the same sweep. Messaging and UI sources are never touched here.
+    Only a completed regular prune stamps ``last_auto_prune`` to start the ``min_interval_hours`` throttle. Stale-open reconciliation: cron, kanban, subagent and one-shot CLI rows never set ``ended_at`` when their process dies and prune only deletes ended rows, so after pruning, open rows from ``AUTO_PRUNE_STALE_OPEN_SOURCES`` older than ``retention_days`` are closed (``startup_orphan_reap``); they stay resumable and age from their close. Untitled, message-less open rows of the fire-driven subset ``STALE_OPEN_EMPTY_SOURCES`` hold nothing to resume, so they are deleted outright once ``STALE_OPEN_EMPTY_MIN_AGE`` old and equally idle (``reaped_open_empty``) instead of waiting out the sweep. Ended, message-less rows of the same fire-driven sources hold nothing to resume either — the run finished without a single persisted message — so ``prune_stale_closed_empty_sessions`` deletes them outright in the same pass (``pruned_closed_empty``), whatever their title: the open-empty prune's untitled condition protects a LIVE process's deliberate row, and an ended row has no live process left. Transcript files of pruned sessions under *sessions_dir* are removed in the same sweep. Messaging and UI sources are never touched here.
 
-    *admin* is the store's physical admin handle, or ``AdminUnsupported`` (or None) when the backend has none. With it, the pass holds the auto-maintenance lock (held elsewhere: skipped) and may VACUUM: only when rows were freed, ``min_vacuum_interval_days`` passed since ``last_vacuum``, no other holder blocks it and the freelist ratio is above ``min_vacuum_freelist_ratio``. Without it, the lock and VACUUM steps are skipped. Returns ``{"skipped", "pruned", "reaped_open_empty", "closed", "vacuumed"}`` plus ``"freelist_ratio"`` when a VACUUM was considered, ``"vacuum_skipped_holders"`` when holders blocked it and ``"error"`` on failure.
+    *admin* is the store's physical admin handle, or ``AdminUnsupported`` (or None) when the backend has none. With it, the pass holds the auto-maintenance lock (held elsewhere: skipped) and may VACUUM: only when rows were freed, ``min_vacuum_interval_days`` passed since ``last_vacuum``, no other holder blocks it and the freelist ratio is above ``min_vacuum_freelist_ratio``. Without it, the lock and VACUUM steps are skipped. Returns ``{"skipped", "pruned", "reaped_open_empty", "pruned_closed_empty", "closed", "vacuumed"}`` plus ``"freelist_ratio"`` when a VACUUM was considered, ``"vacuum_skipped_holders"`` when holders blocked it and ``"error"`` on failure.
     """
-    result: dict[str, Any] = {"skipped": False, "pruned": 0, "reaped_open_empty": 0, "closed": 0, "vacuumed": False}
+    result: dict[str, Any] = {"skipped": False, "pruned": 0, "reaped_open_empty": 0, "pruned_closed_empty": 0, "closed": 0, "vacuumed": False}
     if retention_days is None or retention_days < 0:
         # A negative retention would build a future cutoff and match every ended
         # session; auto_prune=false is the disable switch, not a negative bound.
@@ -238,18 +258,25 @@ def run_auto_prune_and_vacuum(
         # open row keeps weighing on every live-session iteration. Isolated like the VACUUM step:
         # a failing reap must not starve the sweep or the throttle stamp below it.
         report_startup_progress(900.0, phase="state_db_auto_open_empty_reap")
-        try:
-            reaped = store.maintenance.prune_stale_open_empty_sessions(media_root=media_root)
-        except Exception as exc:  # health: allow BLE001 -- a failing reap never blocks the sweep
-            reaped = getattr(exc, "committed_ids", ())
-            logger.warning("state.db stale open-empty reap failed: %s", exc)
-        if reaped:
-            logger.info("state.db auto-maintenance: deleted %d stale open empty session(s)", len(reaped))
-            try:
-                _finish_prune(store, store_home, sessions_dir, reaped)
-            except Exception as exc:  # health: allow BLE001 -- cleanup must not block the orphan sweep
-                logger.warning("state.db stale open-empty reap failed: %s", exc)
+        reaped = _isolated_empty_prune(
+            store, store_home, sessions_dir,
+            partial(store.maintenance.prune_stale_open_empty_sessions, media_root=media_root),
+            kind="open empty", step="open-empty reap")
         result["reaped_open_empty"] = reaped_count = len(reaped)
+        # Stale closed-empty reconciliation, right after the open-empty reap: the same fire-driven
+        # sources also leave ENDED rows holding nothing — a run that created its row and finished
+        # (or died) without a single persisted message, often untitled because its finalizer never
+        # ran. The reap above cannot see them (their ended_at is set) and the retention prune would
+        # wait out the full retention window for a row that holds nothing to resume. Same age floor
+        # and guard family as the open-empty prune; the title carries no weight for an ended run.
+        # Isolated like the reap: a failure here must not starve the sweep below.
+        report_startup_progress(900.0, phase="state_db_auto_closed_empty_prune")
+        # Same committed-batch contract as the reap (see _isolated_empty_prune).
+        closed_empty = _isolated_empty_prune(
+            store, store_home, sessions_dir,
+            partial(store.maintenance.prune_stale_closed_empty_sessions, media_root=media_root),
+            kind="closed empty", step="closed-empty prune")
+        result["pruned_closed_empty"] = closed_empty_count = len(closed_empty)
         report_startup_progress(900.0, phase="state_db_auto_sweep")
         closed = store.maintenance.sweep_orphaned_sessions(
             max_idle_seconds=float(retention_days) * 86400.0,
@@ -261,7 +288,7 @@ def run_auto_prune_and_vacuum(
         # freelist ratio passed: it holds an exclusive lock for a full rewrite.
         since_vacuum = _seconds_since(now, store.state_meta.get("last_vacuum"))
         vacuum_due = since_vacuum is None or since_vacuum >= min_vacuum_interval_days * 86400
-        if admin is not None and vacuum and pruned + reaped_count > 0 and vacuum_due:
+        if admin is not None and vacuum and pruned + reaped_count + closed_empty_count > 0 and vacuum_due:
             result["freelist_ratio"] = ratio = admin.freelist_ratio()
             # VACUUM retires the store generation another writer still holds, which every agent
             # then refuses turns in: automatic maintenance only ever SKIPS while a holder exists.
@@ -289,7 +316,7 @@ def run_auto_prune_and_vacuum(
         # Throttle completed passes, including empty ones, but not a deferred batch or cleanup.
         if not outcome.incomplete:
             store.state_meta.set("last_auto_prune", str(now))
-        if closed or pruned > 0 or reaped_count > 0:
+        if closed or pruned > 0 or reaped_count > 0 or closed_empty_count > 0:
             logger.info("state.db auto-maintenance: closed %d stale open session(s), "
                         "pruned %d session(s) inactive for %d days%s",
                         len(closed), pruned, retention_days, " + VACUUM" if result["vacuumed"] else "")

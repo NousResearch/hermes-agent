@@ -58,11 +58,36 @@ def _run_helper(cmd: list, timeout: int) -> subprocess.CompletedProcess:
 
 
 # --- NeuTTS (subprocess via speech/synthesis/neutts_synth.py so the ~500MB model exits after use) ---
+def _resolve_neutts_python() -> str | None:
+    """Return a Python executable that has ``neutts`` installed (active env or base interpreter)."""
+    import importlib.util
+    if importlib.util.find_spec("neutts") is not None:
+        return sys.executable
+    if sys.base_prefix != sys.prefix:
+        base = Path(sys.base_prefix)
+        if sys.platform == "win32":
+            candidates = (
+                (base / "python.exe", base / "Lib" / "site-packages" / "neutts" / "__init__.py"),
+                (base / "Scripts" / "python.exe", base / "Lib" / "site-packages" / "neutts" / "__init__.py"),
+            )
+        else:
+            ver = f"python{sys.version_info.major}.{sys.version_info.minor}"
+            candidates = (
+                (base / "bin" / "python3", base / "lib" / ver / "site-packages" / "neutts" / "__init__.py"),
+                (base / "bin" / "python", base / "lib" / ver / "site-packages" / "neutts" / "__init__.py"),
+            )
+        for base_py, base_init in candidates:
+            if base_py.is_file() and base_init.is_file():
+                return str(base_py)
+    return None
+
+
 def _generate_neutts(text: str, output_path: str, tts_config: dict[str, Any]) -> str:
     neutts_config = tts_config.get("neutts") or {}
     wav_path = _wav_sidecar_path(output_path)
+    neutts_py = _resolve_neutts_python() or sys.executable
     cmd = [
-        sys.executable, str(Path(__file__).parent / "neutts_synth.py"),
+        neutts_py, str(Path(__file__).parent / "neutts_synth.py"),
         "--text", text,
         "--out", wav_path,
         "--ref-audio", neutts_config.get("ref_audio", "") or str(_NEUTTS_SAMPLES / "jo.wav"),

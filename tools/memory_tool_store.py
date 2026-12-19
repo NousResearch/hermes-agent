@@ -35,7 +35,27 @@ def _scan_memory_content(content: str) -> Optional[str]:
 # Why the last refusal/failure in this context happened, for the shared metric only (a closed name from
 # shared_metrics_contract.MEMORY_OP_FAILURE_CLASSES); never part of the result the model sees.
 FAILURE_CLASS: ContextVar[str] = ContextVar("memory_failure_class", default="other")
+# Scope version captured inside _mutate() from the exact entries persisted to disk, so concurrent
+# writers sharing a MemoryStore cannot overwrite the version reported to external providers.
+_LAST_COMMITTED_SCOPE_VERSION: ContextVar[Optional[str]] = ContextVar(
+    "memory_last_committed_scope_version", default=None
+)
 _BACKUP_FAILED = " (BACKUP FAILED — file unchanged on disk)"
+
+
+def _entries_version(entries: list[str]) -> str:
+    joined = ENTRY_DELIMITER.join(entries)
+    return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:16]
+
+
+def reset_last_committed_scope_version() -> None:
+    _LAST_COMMITTED_SCOPE_VERSION.set(None)
+
+
+def consume_last_committed_scope_version() -> Optional[str]:
+    version = _LAST_COMMITTED_SCOPE_VERSION.get()
+    _LAST_COMMITTED_SCOPE_VERSION.set(None)
+    return version
 
 
 def _error(message: str, failure_class: str, **extra) -> dict[str, Any]:
@@ -314,8 +334,7 @@ class MemoryStore:
     def committed_version(self, target: str) -> str:
         """Content version of *target*'s committed entries: equal text, equal version, in any
         process. A memory provider that consolidates can skip a scope whose version it has seen."""
-        joined = ENTRY_DELIMITER.join(self._entries_for(target))
-        return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:16]
+        return _entries_version(list(self._entries_for(target)))
 
     def _set_entries(self, target: str, entries: list[str]):
         setattr(self, "user_entries" if target == "user" else "memory_entries", entries)
@@ -402,11 +421,12 @@ class MemoryStore:
                     if bak.endswith(_BACKUP_FAILED):  # no copy, no delete of possibly glued text
                         return _drift_error(path, bak)
                     extra_fields["drift_backup"] = bak
-            self._set_entries(target, result[0])
             from hermes_constants import mkdir_under_hermes_home
 
             mkdir_under_hermes_home(path.parent)
             self._write_file(path, result[0])
+            self._set_entries(target, result[0])
+            _LAST_COMMITTED_SCOPE_VERSION.set(_entries_version(result[0]))
             return self._success_response(target, result[1], **extra_fields)
 
     def add(self, target: str, content: str) -> dict[str, Any]:

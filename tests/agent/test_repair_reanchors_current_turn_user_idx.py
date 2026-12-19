@@ -142,6 +142,9 @@ def test_generated_turns_select_the_current_row_by_identity_only(tmp_path, monke
             row, _ = _stage_turn_user_message(agent, wire, clean, None, "pid-current", kind, None)
             uid = row["message_uid"]
             messages = copy.deepcopy(history) + copy.deepcopy(tail) + [row]
+            earlier = [m.get("content") for m in messages[:len(history)]]
+            agent.session_id, agent._session_db_created = f"corpus-{case}", False
+            agent._persist_session(messages, messages[:-1])  # the turn-start flush: history stays as it was
             before = sum(str(m["content"]).count(clean) for m in messages[:-1])
             if fold:  # compaction's own todo refresh (it may strip a stale folded block): the baseline
                 _fold_todo_snapshot(agent, messages)
@@ -161,15 +164,24 @@ def test_generated_turns_select_the_current_row_by_identity_only(tmp_path, monke
                 {"role": "tool", "tool_call_id": "c1", "content": "file body"}]
             if steer:
                 messages.append(steer_user_row("use the staging cluster"))
+            agent._persist_session(messages, None)  # the incremental flush issues this turn's output uids
             if mode == "strip":  # a context engine rebuilding rows from role/content only
                 messages = [{k: m[k] for k in ("role", "content", "display_kind", "tool_calls", "tool_call_id") if k in m}
                             for m in messages]
             elif mode == "drop":  # the turn's row summarized away; protected head and the tool tail survive
                 head = messages[:2] if anchor >= 2 and messages[1]["role"] == "assistant" else []
                 messages = head + [{"role": "user", "content": "[CONTEXT COMPACTION] summary"}] + messages[anchor + 1:]
+            for m in messages if mode else ():  # the compaction write: rows it inserts get uids the store mints
+                m.setdefault("message_uid", mint_uid())
+                m["_db_persisted"] = True
             idx = _reanchor(agent, messages, wire)
-            anchor, pre = holder(messages, uid), [m.get("content") for m in messages]
+            anchor = holder(messages, uid)
             assert idx == anchor, label
+            messages += [{"role": "assistant", "content": "checking after compaction", "tool_calls": [  # work continues
+                {"id": "c2", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}]},
+                {"role": "tool", "tool_call_id": "c2", "content": "filesize 243"}]
+            agent._persist_session(messages, None)
+            pre = [m.get("content") for m in messages]
             if gate:
                 messages += [{"role": "assistant", "content": "draft"}, {"role": "user", "content": note or "nudge"}]
             prep = prepare_iteration(agent, messages=messages, api_call_count=2, user_message=wire, current_turn_user_idx=idx)
@@ -190,9 +202,15 @@ def test_generated_turns_select_the_current_row_by_identity_only(tmp_path, monke
             else:
                 assert "current_turn_user_idx" not in exported, label
             assert "_merged_turn_spans" not in json.dumps(stored), label
-            start = anchor + 1 if anchor >= 0 else len(messages) - 1
-            assert stored["messages"] == plain(messages if compressed else messages[start:]), label
-            assert response_turn_start_index(history, wire, stored) == (start if compressed else 0), label
+            assert stored["messages"] == plain(messages) if compressed else stored.get("_messages_are_turn_suffix"), label
+            out = stored["messages"][response_turn_start_index(history, wire, stored):]  # what the API projects
+            if anchor >= 0:
+                assert out == plain(messages[anchor + 1:]), label
+            else:  # the opening row is gone: this turn's output still is the projection, never an earlier row
+                texts = [m.get("content") for m in out]
+                assert texts[-1] == "new reply" and {"checking after compaction", "filesize 243"} <= set(texts), label
+                assert mode != "drop" or "file body" in texts, label
+                assert not set(filter(None, texts)) & set(filter(None, earlier)), label
             if gate and note:
                 assert messages[-2]["content"] == note, label  # an in-turn note is never overwritten
     finally:
@@ -209,6 +227,8 @@ def test_run_conversation_keeps_history_when_the_turn_merges_after_a_notice(tmp_
     from types import SimpleNamespace
     from unittest.mock import MagicMock, patch
 
+    from agent.context_engine import ContextEngine
+    from agent.turn_context import build_api_messages, build_turn_context
     from gateway.platforms.api_server import APIServerAdapter
     from gateway.platforms.api_server_turn_boundary import response_turn_start_index
     from gateway.session_results import prepare_result
@@ -261,5 +281,44 @@ def test_run_conversation_keeps_history_when_the_turn_merges_after_a_notice(tmp_
         assert sum(str(m.get("content")).count(notice) for m in saved["messages"]) == 1
         assert [m["content"] for m in saved["messages"][response_turn_start_index(history, notice, saved):]] == [
             "new answer"]
+
+        # A context engine that rebuilds the turn-start projection without uids: the agent's own staged row is the
+        # projection's last row, so it takes the turn's identity and the pre_llm_call context is sent and stored.
+        class _Tail(ContextEngine):
+            name, last_prompt_tokens, compression_count, threshold_tokens, context_length = "tail", 0, 0, 1, 200000
+            protect_first_n = protect_last_n = 0
+            _last_compress_aborted, _last_summary_error = False, None
+
+            def update_from_response(self, usage):
+                pass
+
+            def should_compress(self, prompt_tokens=None):
+                return self.compression_count == 0
+
+            def compress(self, messages, current_tokens=None, focus_topic=None, force=False):
+                self.compression_count += 1
+                return [{k: m[k] for k in ("role", "content") if k in m} for m in messages[-4:]]
+
+        image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+        for n, ask_now in enumerate(["solve the big task", [{"type": "text", "text": "what is this"}, image]]):
+            agent.session_id = engine_sid = f"engine-{n}"
+            seed_session(db, engine_sid, "cli")
+            seed_messages(db, engine_sid, *[{"role": ("user", "assistant")[i % 2], "content": str(i) * 200} for i in range(8)])
+            restored = [m.as_openai_message() for m in db.messages.read_resume_conversations(engine_sid).model]
+            agent.context_compressor, agent._last_flushed_db_idx = _Tail(), len(restored)
+            with patch("hermes_cli.plugins.invoke_hook", return_value=[{"context": "PLUGIN-CTX"}]):
+                ctx = build_turn_context(
+                    agent=agent, user_message=ask_now, system_message=None, conversation_history=restored, task_id=None,
+                    stream_callback=None, persist_user_message=None, restore_or_build_system_prompt=lambda *a, **k: None,
+                    install_safe_stdio=lambda: None, sanitize_surrogates=lambda s: s,
+                    summarize_user_message_for_log=lambda _m: "ask", set_session_context=lambda _sid: None,
+                    set_current_write_origin=lambda _o: None,
+                    ra=lambda: SimpleNamespace(_set_interrupt=lambda *a, **k: None))
+            wire_msgs, _ = build_api_messages(agent, ctx.messages, current_turn_user_idx=ctx.current_turn_user_idx,
+                                              ext_prefetch_cache="", plugin_user_context=ctx.plugin_user_context,
+                                              active_system_prompt="SYSTEM")
+            assert agent._last_compaction_in_place and ctx.current_turn_user_idx == len(ctx.messages) - 1
+            assert "PLUGIN-CTX" in json.dumps(wire_msgs[-1]["content"])
+            assert "PLUGIN-CTX" in json.dumps([r.as_wire_row() for r in db.messages.read_transcript(engine_sid)])
     finally:
         agent._session_db.close()

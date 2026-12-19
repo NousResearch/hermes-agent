@@ -310,9 +310,9 @@ def _reassign(worker_env, monkeypatch, assignee):
         monkeypatch.setenv("HERMES_KANBAN_RUN_ID", str(kb.get_task(conn, worker_env).current_run_id))
 
 
-def _installed_reviewer(tmp_path):
-    (tmp_path / ".hermes" / "profiles" / "reviewer").mkdir(parents=True)
-    (tmp_path / ".hermes" / "profiles" / "reviewer" / "config.yaml").write_text("{}\n", encoding="utf-8")
+def _installed_profile(tmp_path, name):
+    (tmp_path / ".hermes" / "profiles" / name).mkdir(parents=True)
+    (tmp_path / ".hermes" / "profiles" / name / "config.yaml").write_text("{}\n", encoding="utf-8")
 
 
 def test_request_review_requires_reviewer_for_implementation_handoff(monkeypatch, worker_env, tmp_path):
@@ -320,7 +320,7 @@ def test_request_review_requires_reviewer_for_implementation_handoff(monkeypatch
     from hermes_cli import kanban_db_connect as kbc
     from tools import kanban_tools as kt
 
-    _installed_reviewer(tmp_path)
+    _installed_profile(tmp_path, "reviewer")
     _reassign(worker_env, monkeypatch, "coder")
     args = {"summary": "Implemented.", "metadata": {"head_sha": "a" * 40}}
 
@@ -343,14 +343,20 @@ def test_request_review_rejects_self_review(monkeypatch, worker_env, tmp_path):
     from hermes_cli import kanban_db_connect as kbc
     from tools import kanban_tools as kt
 
-    (tmp_path / ".hermes" / "profiles" / "coder").mkdir(parents=True)
-    (tmp_path / ".hermes" / "profiles" / "coder" / "config.yaml").write_text("{}\n", encoding="utf-8")
+    _installed_profile(tmp_path, "coder")
     _reassign(worker_env, monkeypatch, "coder")
+    judge = []
+    monkeypatch.setattr(kt, "_goal_gate", lambda *a, **k: judge.append(a))
 
     out = json.loads(kt._handle_request_review({"summary": "Done.", "reviewer": "coder"}))
 
     assert "is the task's implementer" in out["error"]
+    assert judge == []  # a rejected handoff must not spend a goal-judge call
     with kbc.connect() as conn:
+        assert kb.get_task(conn, worker_env).status == "running"
+        with pytest.raises(ValueError, match="is the task's implementer"):
+            kb.request_review(conn, worker_env, summary="Done.", reviewer="coder",
+                              expected_run_id=kb.get_task(conn, worker_env).current_run_id)
         assert kb.get_task(conn, worker_env).status == "running"
 
 
@@ -359,7 +365,7 @@ def test_re_review_without_reviewer_uses_prior_reviewer(monkeypatch, worker_env,
     from hermes_cli import kanban_db_connect as kbc
     from tools import kanban_tools as kt
 
-    _installed_reviewer(tmp_path)
+    _installed_profile(tmp_path, "reviewer")
     _reassign(worker_env, monkeypatch, "coder")
     args = {"summary": "Implemented.", "metadata": {"head_sha": "a" * 40}}
     assert json.loads(kt._handle_request_review({**args, "reviewer": "reviewer"}))["ok"] is True

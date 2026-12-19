@@ -929,7 +929,8 @@ def _handle_request_review(args: dict, **kw) -> str:
                f"reviewer profile {reviewer!r} is not installed. "
                f"Installed profiles: {', '.join(list_profile_names())}")
     with _board(args.get("board")) as (kb, conn):
-        # Validate before the goal judge runs: a rejected handoff must not spend a judge call.
+        # Early exit only (a rejected handoff must not spend a judge call); the authoritative
+        # check runs inside request_review's write_txn, so there is no TOCTOU gap.
         kb.validate_review_handoff(conn, tid, reviewer=reviewer, metadata=metadata)
         _goal_gate("kanban_request_review", kb.get_task(conn, tid), tid, summary)
         try:

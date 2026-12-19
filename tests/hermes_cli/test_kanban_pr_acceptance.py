@@ -381,3 +381,64 @@ def test_hygiene_pr_contract_card_cannot_be_reassigned_to_coder_or_planner(tmp_p
                     move(conn, tid, profile)
         assert kb.get_task(conn, tid).assignee == "reviewer"
         assert kb.assign_task(conn, tid, "closer")
+
+
+def test_default_board_connection_ignores_current_board_for_hygiene_guard(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("HERMES_KANBAN_HOME", str(tmp_path / "kb"))
+    kb.init_db()
+    kb.create_board("hygiene")
+    with connect(board=kb.DEFAULT_BOARD) as conn:
+        tid = kb.create_task(conn, title="t", assignee="reviewer", completion_contract="acme/repo")
+    monkeypatch.setenv("HERMES_KANBAN_BOARD", "hygiene")
+    assert kb.get_current_board() == "hygiene"
+    with connect(board=kb.DEFAULT_BOARD) as conn:
+        assert kb._conn_board(conn) == kb.DEFAULT_BOARD
+        assert kb.assign_task(conn, tid, "coder")  # default board: guard does not apply
+
+
+def test_hygiene_guard_survives_symlinked_home(tmp_path, monkeypatch):
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real, target_is_directory=True)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("HERMES_KANBAN_HOME", str(link))
+    monkeypatch.delenv("HERMES_KANBAN_BOARD", raising=False)
+    kb.init_db()
+    kb.create_board("hygiene")
+    with connect(board="hygiene") as conn:
+        assert kb._conn_board(conn) == "hygiene"
+        tid = kb.create_task(conn, title="t", board="hygiene", assignee="reviewer",
+                             completion_contract="acme/repo")
+        with pytest.raises(ValueError, match="hygiene implementation cards"):
+            kb.assign_task(conn, tid, "coder")
+
+
+def test_rejected_reassign_leaves_live_claim_intact(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("HERMES_KANBAN_HOME", str(tmp_path / "kb"))
+    kb.init_db()
+    kb.create_board("hygiene")
+    with connect(board="hygiene") as conn:
+        tid = kb.create_task(conn, title="t", board="hygiene", assignee="reviewer",
+                             completion_contract="acme/repo")
+        assert kb.claim_task(conn, tid, claimer="reviewer:w")
+        with pytest.raises(ValueError, match="hygiene implementation cards"):
+            kb.reassign_task(conn, tid, "coder", reclaim_first=True)
+        task = kb.get_task(conn, tid)
+        assert (task.status, task.assignee) == ("running", "reviewer")
+        assert task.claim_lock
+
+
+def test_custom_implementer_cannot_review_its_own_handoff(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("HERMES_KANBAN_HOME", str(tmp_path / "kb"))
+    kb.init_db()
+    with connect() as conn:
+        tid = kb.create_task(conn, title="t", assignee="Custom-Dev")
+        run_id = kb.claim_task(conn, tid, claimer="custom-dev:w").current_run_id
+        for reviewer in ("custom-dev", "Custom-Dev"):
+            with pytest.raises(ValueError, match="is the task's implementer"):
+                kb.request_review(conn, tid, reviewer=reviewer, expected_run_id=run_id)
+        assert kb.get_task(conn, tid).status == "running"

@@ -1050,16 +1050,24 @@ def _check_hygiene_contract(
 
 
 def _conn_board(conn: sqlite3.Connection) -> Optional[str]:
-    """Slug of the named board ``conn`` is open on; ``None`` when it is the
-    default board or the path cannot tell."""
+    """Slug of the board ``conn`` is open on: ``DEFAULT_BOARD`` for the default
+    DB, the named slug for ``<boards_root>/<slug>/kanban.db``, ``None`` when the
+    path (e.g. a ``HERMES_KANBAN_DB`` pin) cannot tell. Paths are compared
+    resolved because SQLite reports the real path (symlinked homes, ``/tmp``)."""
     row = conn.execute("PRAGMA database_list").fetchone()
-    path = Path(row[2]) if row and row[2] else None
-    if path is not None and path.parent.parent == boards_root():
+    if not row or not row[2]:
+        return None
+    path = Path(row[2]).resolve()
+    if path.parent.parent == boards_root().resolve():
         return path.parent.name
+    if path == (kanban_home() / "kanban.db").resolve():
+        return DEFAULT_BOARD
     return None
 
 
 def _check_reassignment_contract(conn: sqlite3.Connection, task_id: str, profile: Optional[str]) -> None:
+    # completion_contract is immutable after create, so reading it outside a
+    # write_txn is safe.
     row = conn.execute("SELECT completion_contract FROM tasks WHERE id = ?", (task_id,)).fetchone()
     if row:
         _check_hygiene_contract(profile, row["completion_contract"], _conn_board(conn))
@@ -1184,7 +1192,6 @@ def create_task(
     _check_hygiene_contract(assignee, completion_contract, board)
     model_override, provider_override = _validate_model_override(model_override, provider_override)
     reasoning_effort = normalize_reasoning_effort(reasoning_effort)
-    assignee = _canonical_assignee(assignee)
     if not title or not title.strip():
         raise ValueError("title is required")
     if initial_status not in VALID_INITIAL_STATUSES:
@@ -2498,6 +2505,8 @@ def reassign_task(
 ) -> bool:
     """Reassign (None unassigns); a running task is refused unless
     ``reclaim_first`` releases its claim — the "this profile's model is broken" path."""
+    # Reject before reclaiming so a refused move never releases a live claim.
+    _check_reassignment_contract(conn, task_id, _canonical_assignee(profile))
     if reclaim_first:
         # Safe to call even if nothing to reclaim.
         reclaim_task(conn, task_id, reason=reason or "reassign")
@@ -3256,15 +3265,32 @@ def validate_review_handoff(
     Returns the canonical reviewer, falling back to the prior ``changes_requested``
     reviewer; ``None`` for a first non-implementation review; ``False`` when
     re-review provenance is malformed."""
-    row = conn.execute("SELECT assignee FROM tasks WHERE id = ?", (task_id,)).fetchone()
-    assignee = row["assignee"] if row else None
+    row = conn.execute(
+        "SELECT assignee, current_run_id FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    assignee = _canonical_assignee(row["assignee"]) if row else None
+    run_profile = None
+    if row and row["current_run_id"] is not None:
+        prow = conn.execute(
+            "SELECT profile FROM task_runs WHERE id = ?", (row["current_run_id"],)).fetchone()
+        run_profile = _canonical_assignee(prow["profile"]) if prow and prow["profile"] else None
     if reviewer is None:
         reviewer = _prior_reviewer(conn, task_id)
         if reviewer is False:
             return False
     reviewer = _canonical_assignee(reviewer)
+    keys = {str(k).strip().lower() for k in metadata} if isinstance(metadata, dict) else set()
     implementation = assignee in ("coder", "planner") or any(
-        key in (metadata or {}) for key in _IMPLEMENTATION_METADATA_KEYS)
+        key in keys for key in _IMPLEMENTATION_METADATA_KEYS)
+    # The run profile is always the implementer. A never-claimed card assigned to
+    # its reviewer ("already applied") has no implementer, so the assignee only
+    # counts once a worker ran it or the handoff is an implementation one.
+    implementers = {run_profile} if run_profile else set()
+    if implementation or run_profile:
+        implementers.add(assignee)
+    if reviewer and reviewer in implementers:
+        raise ValueError(
+            f"reviewer {reviewer!r} is the task's implementer; a different reviewer "
+            "profile must review handoffs.")
     if not implementation:
         return reviewer
     if not reviewer:
@@ -3272,10 +3298,6 @@ def validate_review_handoff(
             'reviewer is required for implementation handoffs; pass reviewer="reviewer" '
             "(or another installed reviewer profile) so the implementer cannot reclaim "
             "the review lane.")
-    if reviewer == assignee:
-        raise ValueError(
-            f"reviewer {reviewer!r} is the task's implementer; a different reviewer "
-            "profile must review implementation handoffs.")
     return reviewer
 
 

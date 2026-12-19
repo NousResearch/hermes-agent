@@ -6001,6 +6001,7 @@ export const deOverrides = {
     readOnlyTranscriptSendBlocked:
       'Dieser Chat ist als schreibgeschütztes Transkript geöffnet — Senden ist deaktiviert.',
     machineUnreachable: machine => (machine ? `${machine} ist nicht erreichbar` : 'Rechner nicht erreichbar'),
+    chatUpdatesPaused: 'Aktualisierungen und Versand pausiert',
     sessionReconnectFailed: 'Diese Session konnte nicht neu verbunden werden',
     resumeStrandedTitle: 'Diese Session konnte nicht geladen werden',
     resumeStrandedBody:

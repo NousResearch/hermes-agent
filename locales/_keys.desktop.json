@@ -1730,6 +1730,7 @@
     "desktop.branchNoText",
     "desktop.branchStopCurrent",
     "desktop.branchTitle",
+    "desktop.chatUpdatesPaused",
     "desktop.clipboard",
     "desktop.clipboardPasteFailed",
     "desktop.createSessionFailed",

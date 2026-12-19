@@ -4691,6 +4691,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     readOnlyTranscriptBody: string
     readOnlyTranscriptSendBlocked: string
     machineUnreachable: (machine: string) => string
+    chatUpdatesPaused: string
     sessionReconnectFailed: string
     resumeStrandedTitle: string
     resumeStrandedBody: string

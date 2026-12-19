@@ -105,6 +105,7 @@ export function useChatConnectionStatus({
   ownerRoute,
   profile,
   resumeError,
+  resumePending = false,
   resumeId
 }: {
   connectionId: null | string | undefined
@@ -115,6 +116,7 @@ export function useChatConnectionStatus({
   ownerRoute?: null | { profile?: null | string }
   resumeError: string | undefined
   resumeId: null | string
+  resumePending?: boolean
   profile: null | string | undefined
 }): ChatConnectionStatus {
   const { t } = useI18n()
@@ -133,16 +135,21 @@ export function useChatConnectionStatus({
   // route matching so a stale latch from another session can't blank this one.
   const resumeExhausted = isResumeExhausted(isPrimary, resumeId, exhaustedSessionId)
   const resumeFailed = Boolean(resumeError || resumeExhausted)
+  // An open socket does not mean a displayed transcript has a live send target.
+  const pending = resumePending || (hasPaintedTranscript && state === 'connecting')
   const blocksFullPane = resumeExhausted && !hasPaintedTranscript
   const connectionName =
     connections?.connections.find(row => row.id === (resolvedConnectionId ?? connections.primary))?.label.trim() || null
   const connectionLost = machineLost(state, restarting)
   // Connecting (and a dead resume) cannot take a send either; the composer
   // still keeps its draft editable. A restart queues instead.
-  const connectionUnusable = machineUnusable(state, restarting, resumeFailed)
-  const notice = connectionNotice({
+  const connectionUnusable = machineUnusable(state, restarting, resumeFailed || pending)
+  const failure = connectionNotice({
     connectionLost, connectionName, hasPaintedTranscript, restarting, resumeError, resumeExhausted, t
   })
+  const notice = !restarting && pending && !resumeFailed && !connectionLost
+    ? t.desktop.chatUpdatesPaused
+    : failure
   const retry = useCallback(() => {
     if (resumeId) {
       onRetryResume(resumeId)

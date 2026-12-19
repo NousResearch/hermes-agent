@@ -119,7 +119,7 @@ export function paintFallbackRecovery(
     return false
   }
 
-  if (!chatMessageArraysEquivalent(currentMessages(), recovered.messages)) {
+  if (recovered.messages.length && !chatMessageArraysEquivalent(currentMessages(), recovered.messages)) {
     setMessages(recovered.messages)
   }
 

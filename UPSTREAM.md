@@ -2,9 +2,33 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `2d145120b9b870875a5553f7bfc733bda118ccdc`
+Pinned commit: `58a9c377216d49c5f3ed54b6de6c37e19415b509`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `58a9c377216d`
+
+The interval `2d145120b9b870875a5553f7bfc733bda118ccdc..58a9c377216d49c5f3ed54b6de6c37e19415b509` contains **6 non-merge commits** (**6 total** including **0 merge commits**). The individual non-merge commit diffs touch **12 commit-file entries** across **6 distinct files** and sum to **`+280/-94`** (**net `+186`**); the net tree delta is **6 files** (**6 modified, 0 added, 0 deleted**), **`+243/-57`** (**net `+186`**). The **`+37/-37`** difference comes from repeated edits to `agent/relay_runtime.py` (`+25/-25`), `apps/docs/content/en/developer-guide/relay-shared-metrics.md` (`+10/-10`), and `apps/docs/content/en/integrations/nemo-relay.md` (`+2/-2`), which replace lines written earlier in the interval. Neither the individual non-merge diffs nor the final tree delta changes a `.rs`, `skills/`, `optional-skills/`, `locales/`, or `web/` path. No Rust source was changed.
+
+The six commits form one NeMo Relay 1.0 migration series and its dynamic-plugin validation follow-up. The first three commits move the Python dependency and documentation to Relay 1.0, lock the published 1.0.0 artifacts, and trim optional migration detail. The last three make `hermes doctor` classify failed dynamic plugins by the startup policy Relay applies, clarify defaults/rules/overrides precedence, and type the policy fields. The rows below are oldest first and account for every non-merge commit once.
+
+| Upstream commit | Subsystem | Files | `+/-` | Change |
+|---|---|---:|---:|---|
+| `43bfaf2fe6d` | Relay 1.0 migration | 3 | `+52/-42` | Moves `nemo-relay` to `>=1.0,<2`, updates the documentation to Relay 1.0, and adds the native-contract, worker-protocol, plugin, Guardrails, Response Cache, and pricing upgrade checklist. |
+| `b0716a7964d` | published lock | 2 | `+11/-11` | Pins `nemo-relay` 1.0.0 in `uv.lock` with the published sdist and wheel hashes, and updates the dependency comment. |
+| `f8152d40d2f` | documentation trim | 2 | `+9/-8` | Attributes observability `version = 4` and automatic OTLP export to Relay 0.10, and removes optional Switchyard-version and normalized cache-write detail from the 0.11 upgrade section. |
+| `f28a110a1bc` | dynamic plugin diagnostics | 3 | `+147/-7` | Resolves each failed plugin's startup policy, records it as a warning under `optional` and an error under `required`, reads every effective configuration file so lower-precedence rules survive, and covers `gen_ai` `attribute_mappings` and unsigned-plugin `artifact_sha256` rules. |
+| `00401f98f58` | policy precedence | 1 | `+33/-18` | Applies defaults first, then all matching rules in file order, then plugin-ID overrides; later files replace earlier defaults, and the last matching rule wins. |
+| `58a9c377216` | typed policy | 1 | `+28/-8` | Adds `TYPE_CHECKING` `TypedDict` shapes for policy effects, rules, and overrides, imports Relay's `DynamicPluginKind` and validation-report type, and narrows startup to `Literal["required", "optional"]`. |
+
+### Rust counterpart review
+
+- **No NeMo Relay runtime or dynamic-plugin loader exists in `crates/`.** Searches across `crates/` for `nemo_relay`, `nemo-relay`, `relay_runtime`, `dynamic_plugin`, `plugins.dynamic`, `DynamicPlugin`, `plugin_id`, `manifest_ref`, `rust_dynamic`, and `worker_protocol` return no matches. The workspace has 16 crates (`Cargo.toml:3-19`) and no `nemo-relay` or `opentelemetry` dependency in `Cargo.toml`, any crate manifest, or `Cargo.lock`.
+- **The local plugin manager is a separate local-package lifecycle.** `crates/hermes-ecosystem/src/plugins.rs:1` describes local manifest validation, capability enforcement, tamper detection, and lifecycle management. Its `PluginManifest` contains only name, version, description, entry, SHA-256, and capabilities (`:97-113`), with capabilities for tools, hooks, providers, channels, secret stores, workspace reads, and network (`:64-82`); its manager is rooted at `<home>/plugins` (`:391-410`), and discovery skips invalid or tampered plugins (`:654-703`). It does not parse Relay `plugins.toml`, dynamic plugin kinds (`worker`, `rust_dynamic`), startup `required`/`optional` effects, `compat.relay`, `worker_protocol`, or `DynamicPluginValidationReport`, and it has no startup-policy classification or doctor projection.
+- **The agent observation hooks are local traits, not Relay middleware.** `ToolInterceptor` exposes before/after tool-call hooks (`crates/hermes-agent/src/interceptor.rs:85-115`), and `TurnObserver` exposes turn start/end callbacks (`crates/hermes-agent/src/observer.rs:53-64`). Neither loads external plugins or resolves an effective Relay configuration, and no Rust module imports or wraps `nemo_relay`.
+- **The touched Python runtime, documentation, package metadata, and test have no local counterpart.** This worktree has no `agent/`, `apps/`, `pyproject.toml`, `uv.lock`, or `tests/hermes_cli/` path, so `agent/relay_runtime.py`, both documentation pages, the Python dependency files, and `tests/hermes_cli/test_doctor_relay_plugins.py` have no Rust target.
+
+No new Rust follow-up card is recommended from this range. The behavior is confined to the upstream Python Relay binding, its package metadata and documentation, and a Python doctor test. Rust has no NeMo Relay runtime, dynamic-plugin startup policy, or Relay validation-report surface to extend; the local plugin manager validates and installs a different manifest and lifecycle and has no plugin execution path. No Rust source was changed.
 
 ## Synchronization through `2d145120b9b8`
 

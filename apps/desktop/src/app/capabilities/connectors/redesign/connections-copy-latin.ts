@@ -239,6 +239,17 @@ export const fr: ConnectionsCopy = {
     errorTitle: 'Impossible de charger les outils',
     filter: 'Filtres',
     findArea: 'Trouver un domaine',
+    futureArriveOn: app => `Les nouvelles actions que ${app} ajoutera s’activent d’elles-mêmes.`,
+    futureNoReview: 'Garder les nouvelles actions désactivées jusqu’à votre vérification n’est pas pris en charge pour les apps hébergées.',
+    futureOrgAllowsOnly: (app, tags) =>
+      `Les nouvelles actions de ${app} restent désactivées sauf si elles sont marquées ${tags} : règle de votre organisation. Celles qui le sont s’activent d’elles-mêmes.`,
+    futureOrgBlocks: (app, tags) =>
+      `Les nouvelles actions de ${app} marquées ${tags} restent désactivées : règle de votre organisation. Les autres s’activent d’elles-mêmes.`,
+    futureOrgBlocksToo: tags => `Les nouvelles actions marquées ${tags} restent aussi désactivées.`,
+    futurePresets: 'Les préréglages ne changent que les actions listées maintenant.',
+    futureRulesUnknown: app =>
+      `On ne sait pas si les nouvelles actions de ${app} s’activeront : les règles de votre organisation n’ont pas pu être lues.`,
+    futureTitle: 'Nouvelles actions',
     loading: 'Chargement des outils',
     lockedByOrg: 'Désactivé par votre organisation',
     newToolsAuto: 'Les nouveaux outils que ce serveur ajoutera s’activent d’eux-mêmes.',
@@ -263,6 +274,8 @@ export const fr: ConnectionsCopy = {
     summary: (on, total) => `${on} sur ${total} activés`,
     title: 'Tous les outils',
     toolNamePrefix: 'Nom de l’outil :',
+    toolUnknown: 'Inconnu',
+    toolUnknownLabel: name => `On ne sait pas si ${name} est activé`,
     whatItDoes: 'Ce qu’il fait',
     whatItDoesHint: 'Choisissez-en un ou plusieurs. « Tout » efface les autres choix.'
   }
@@ -510,6 +523,17 @@ export const de: ConnectionsCopy = {
     errorTitle: 'Werkzeuge konnten nicht geladen werden',
     filter: 'Filter',
     findArea: 'Bereich finden',
+    futureArriveOn: app => `Neue Aktionen, die ${app} später hinzufügt, schalten sich selbst ein.`,
+    futureNoReview: 'Neue Aktionen bis zu deiner Prüfung ausgeschaltet zu lassen, wird für gehostete Apps nicht unterstützt.',
+    futureOrgAllowsOnly: (app, tags) =>
+      `Neue Aktionen von ${app} bleiben aus, außer sie sind als ${tags} markiert: Regel deiner Organisation. Markierte schalten sich selbst ein.`,
+    futureOrgBlocks: (app, tags) =>
+      `Neue Aktionen von ${app} mit der Markierung ${tags} bleiben aus: Regel deiner Organisation. Andere neue Aktionen schalten sich selbst ein.`,
+    futureOrgBlocksToo: tags => `Neue Aktionen mit der Markierung ${tags} bleiben ebenfalls aus.`,
+    futurePresets: 'Voreinstellungen ändern nur die jetzt aufgeführten Aktionen.',
+    futureRulesUnknown: app =>
+      `Ob neue Aktionen von ${app} eingeschaltet werden, ist unbekannt: Die Regeln deiner Organisation konnten nicht gelesen werden.`,
+    futureTitle: 'Neue Aktionen',
     loading: 'Werkzeuge werden geladen',
     lockedByOrg: 'Von deiner Organisation deaktiviert',
     newToolsAuto: 'Neue Werkzeuge, die dieser Server später hinzufügt, schalten sich selbst ein.',
@@ -534,6 +558,8 @@ export const de: ConnectionsCopy = {
     summary: (on, total) => `${on} von ${total} an`,
     title: 'Alle Werkzeuge',
     toolNamePrefix: 'Werkzeugname:',
+    toolUnknown: 'Unbekannt',
+    toolUnknownLabel: name => `Ob ${name} eingeschaltet ist, ist unbekannt`,
     whatItDoes: 'Was es tut',
     whatItDoesHint: 'Wähle eines oder mehrere. „Alle“ löscht andere Auswahl.'
   }
@@ -781,6 +807,17 @@ export const es: ConnectionsCopy = {
     errorTitle: 'No se pudieron cargar las herramientas',
     filter: 'Filtros',
     findArea: 'Buscar un área',
+    futureArriveOn: app => `Las acciones nuevas que ${app} añada después se activan solas.`,
+    futureNoReview: 'Mantener las acciones nuevas desactivadas hasta que las revises no es compatible con las apps alojadas.',
+    futureOrgAllowsOnly: (app, tags) =>
+      `Las acciones nuevas de ${app} siguen desactivadas salvo que estén marcadas como ${tags}: regla de tu organización. Las marcadas se activan solas.`,
+    futureOrgBlocks: (app, tags) =>
+      `Las acciones nuevas de ${app} marcadas como ${tags} siguen desactivadas: regla de tu organización. Las demás se activan solas.`,
+    futureOrgBlocksToo: tags => `Las acciones nuevas marcadas como ${tags} también siguen desactivadas.`,
+    futurePresets: 'Los ajustes predefinidos solo cambian las acciones que aparecen ahora.',
+    futureRulesUnknown: app =>
+      `No se sabe si las acciones nuevas de ${app} se activarán: no se pudieron leer las reglas de tu organización.`,
+    futureTitle: 'Acciones nuevas',
     loading: 'Cargando herramientas',
     lockedByOrg: 'Desactivada por tu organización',
     newToolsAuto: 'Las herramientas nuevas que este servidor añada después se activan solas.',
@@ -805,6 +842,8 @@ export const es: ConnectionsCopy = {
     summary: (on, total) => `${on} de ${total} activas`,
     title: 'Todas las herramientas',
     toolNamePrefix: 'Nombre de la herramienta:',
+    toolUnknown: 'Desconocido',
+    toolUnknownLabel: name => `No se sabe si ${name} está activada`,
     whatItDoes: 'Qué hace',
     whatItDoesHint: 'Elige una o varias. «Todas» borra las demás opciones.'
   }

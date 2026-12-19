@@ -177,6 +177,14 @@ export interface ConnectionsCopy {
     errorTitle: string
     filter: string
     findArea: string
+    futureArriveOn: (app: string) => string
+    futureNoReview: string
+    futureOrgAllowsOnly: (app: string, tags: string) => string
+    futureOrgBlocks: (app: string, tags: string) => string
+    futureOrgBlocksToo: (tags: string) => string
+    futurePresets: string
+    futureRulesUnknown: (app: string) => string
+    futureTitle: string
     loading: string
     lockedByOrg: string
     newToolsAuto: string
@@ -198,6 +206,8 @@ export interface ConnectionsCopy {
     summary: (on: number, total: number) => string
     title: string
     toolNamePrefix: string
+    toolUnknown: string
+    toolUnknownLabel: (name: string) => string
     whatItDoes: string
     whatItDoesHint: string
   }
@@ -443,6 +453,17 @@ export const en: ConnectionsCopy = {
     errorTitle: 'Tools could not load',
     filter: 'Filters',
     findArea: 'Find an area',
+    futureArriveOn: app => `New actions ${app} adds later turn on by themselves.`,
+    futureNoReview: 'Keeping new actions off until you review them isn’t supported for hosted apps.',
+    futureOrgAllowsOnly: (app, tags) =>
+      `New ${app} actions stay off unless they’re marked ${tags}: your organisation’s rule. Marked ones turn on by themselves.`,
+    futureOrgBlocks: (app, tags) =>
+      `New ${app} actions marked ${tags} stay off: your organisation’s rule. Other new actions turn on by themselves.`,
+    futureOrgBlocksToo: tags => `New actions marked ${tags} also stay off.`,
+    futurePresets: 'Presets change only the actions listed now.',
+    futureRulesUnknown: app =>
+      `Whether new ${app} actions turn on is unknown: your organisation’s rules could not be read.`,
+    futureTitle: 'New actions',
     loading: 'Loading tools',
     lockedByOrg: 'Turned off by your organisation',
     newToolsAuto: 'New tools this server adds later turn on by themselves.',
@@ -467,6 +488,8 @@ export const en: ConnectionsCopy = {
     summary: (on, total) => `${on} of ${total} on`,
     title: 'All tools',
     toolNamePrefix: 'Tool name:',
+    toolUnknown: 'Unknown',
+    toolUnknownLabel: name => `Whether ${name} is on is unknown`,
     whatItDoes: 'What it does',
     whatItDoesHint: 'Choose one or more. All clears other choices.'
   }

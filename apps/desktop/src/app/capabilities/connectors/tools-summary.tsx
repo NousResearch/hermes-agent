@@ -6,6 +6,7 @@ import { useI18n } from '@/i18n'
 import type { Translations } from '@/i18n/types'
 
 import { tagCopy, vocabularyTag } from './hint-vocabulary'
+import { useConnectionsCopy } from './redesign/connections-copy'
 import type { FacetSummaryRow } from './types'
 
 const OPENED = new Set<string>()
@@ -53,6 +54,8 @@ export interface ToolsSummaryProps {
   rows: FacetSummaryRow[]
   title?: string
   total: number
+  /** The hosted rules could not be read: each group's state is unknown, not on or off. */
+  unknown?: boolean
 }
 
 export function ToolsSummary({
@@ -63,9 +66,11 @@ export function ToolsSummary({
   readOnly,
   rows,
   title,
-  total
+  total,
+  unknown = false
 }: ToolsSummaryProps) {
   const { t } = useI18n()
+  const connections = useConnectionsCopy()
   const copy = t.connectorsPage.tools
 
   return (
@@ -98,7 +103,15 @@ export function ToolsSummary({
               </span>
               <span className="shrink-0 tabular-nums text-xs text-(--ui-text-secondary)">{row.total}</span>
 
-              {preview ? null : (
+              {preview ? null : unknown ? (
+                <span
+                  className="w-24 shrink-0 text-right text-[0.7rem] text-(--ui-text-tertiary)"
+                  data-slot="tool-state-unknown"
+                  role="status"
+                >
+                  {connections.tools.toolUnknown}
+                </span>
+              ) : (
                 <>
                   <span className="w-24 shrink-0 text-right text-[0.7rem] text-(--ui-text-tertiary)">
                     {onLabel(copy, row)}

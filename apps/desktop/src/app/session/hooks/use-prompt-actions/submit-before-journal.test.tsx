@@ -6,6 +6,7 @@ import { createClientSessionState } from '@/lib/chat-runtime'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection, $sessions } from '@/store/session'
 import { $sessionStates } from '@/store/session-states'
+import { pageStorage } from '@/test/page-storage'
 
 import { useSubmitPrompt } from './submit'
 import type { GatewayRequest } from './utils'
@@ -200,4 +201,19 @@ it('keeps an accepted plain send accepted when the journal write fails after it'
   })
 
   expect(plain.submits()).toHaveLength(1)
+})
+
+it('sends once even when browser storage cannot retain the prompt or its receipt', async () => {
+  const chat = existingChat(vi.fn())
+  delete bridge.hermesDesktop
+  vi.spyOn(pageStorage(), 'setItem').mockImplementation(() => {
+    throw new DOMException('Storage full', 'QuotaExceededError')
+  })
+
+  await act(async () => {
+    expect(await chat.send('with a note', { submission_id: 'one', composerScope: 'stored-a', agentNote: 'ctx' })).toBe(true)
+  })
+
+  expect(chat.submits()).toHaveLength(1)
+  expect(chat.submits()[0]?.[1]).toMatchObject({ submission_id: 'one', text: 'with a note' })
 })

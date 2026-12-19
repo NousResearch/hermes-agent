@@ -63,7 +63,8 @@ No mailbox, dealer login or credit report is needed.
    the best two qualifying offers, or say why there is no runner-up.
 6. **Compare funding separately.** For mutually exclusive rebate and low-rate offers,
    recompute each OTD and amount financed. Compare upfront cash plus all scheduled
-   payments, balloon and any unpaid fees, holding trade and term constant where possible.
+   payments and unpaid fees, holding trade and term constant where possible.
+   Count a balloon payment once: add it only if excluded from the schedule.
    Don't add principal again. Use the lender's schedule; label modeled payments as estimates.
    For leases compare equal terms and mileage: nonrefundable cash due at signing plus
    remaining payments and return fees. Don't count the first payment twice. Show residual,

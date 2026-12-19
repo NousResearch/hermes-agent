@@ -95,9 +95,7 @@ Worth sending. These people may be useful on the next purchase, and the losing s
 ```
 Hi [Name],
 
-Wanted to let you know I ended up going with another dealer. Appreciate
-you getting me a straight number quickly, it made the comparison easy.
-I'll reach out next time I'm in the market.
+I decided to go with another dealer. Thank you for your time.
 
 Thanks
 [Name]

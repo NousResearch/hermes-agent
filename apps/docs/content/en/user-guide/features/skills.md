@@ -173,6 +173,44 @@ hands it to the agent as a normal turn. The agent saves the result with the
 `skill_manage` tool, so the [write-approval gate](#gating-agent-skill-writes-skillswrite_approval)
 applies if you have it on.
 
+### Rules, skills, notes, or nothing
+
+Not everything worth learning is a skill. Before it saves anything, `/learn`
+sorts each lesson into one destination and shows you a lesson table: a short
+evidence excerpt (what you said or what the source showed), the reason, the
+proposed destination, and any overlap with what is already written down.
+
+| Destination | What goes there | Where it is saved |
+|---|---|---|
+| Project rule | A convention that holds only in this repository: its test command, code style, layout, review rules | The repository's instruction file already loaded as project context (`AGENTS.md`, `CLAUDE.md`, `.cursorrules`, `.hermes.md`), or a new root `AGENTS.md`. Writes to `AGENTS.md`, `CLAUDE.md` and `.cursorrules` always ask for your approval, even with auto-approve on (`security.protected_instruction_files`, on by default); `.hermes.md` is not covered by that prompt. |
+| Skill | A reusable procedure or setup that applies beyond this repository | A new or updated skill via `skill_manage` |
+| Memory | A fact about you or your environment: a preference, a path, an account | The `memory` tool. Personal facts never go into a project rule or a skill, because both are shared. |
+| Nothing | A one-off request, a workaround for this task only, or something already written down | Nothing is saved, and `/learn` says so |
+
+```bash
+# After correcting the agent: "in this repo, run tests with scripts/run_tests.sh"
+/learn                       # proposes a project rule in AGENTS.md, not a skill
+/learn how I set up the GPU drivers on this box   # a reusable setup: a skill
+/learn remember my deploy key lives in ~/.config/deploy.env   # memory only
+```
+
+### Review a proposal before anything is written (`/learn --propose`)
+
+`/learn --propose <what to learn from>` runs a read-only turn: the agent can only
+read files, search, view skills and fetch a page; any other tool call is refused, and
+the turn writes no memory and starts no background review. Its answer is shown as
+`Proposal v1 (digest …)` with the exact unified diff of every project-rule or skill
+change. `/learn --revise <what to change>` produces the whole revised proposal as
+`Proposal v2`; every new or failed revision withdraws the previous one.
+
+Nothing is saved until you run `/learn --approve v<N> <digest>` in the CLI with the
+current version and the digest printed under it. Hermes then re-reads every target and
+saves only if each still matches the text the proposal was diffed against; an older
+version, a wrong digest, or a file edited since the review is refused and nothing is
+written. Personal facts are not saved from a proposal (they are listed as skipped, for
+memory). Approval is CLI-only for now: in the gateway, TUI and Desktop, `--approve`
+is refused.
+
 ## Progressive Disclosure
 
 Skills use a token-efficient loading pattern:

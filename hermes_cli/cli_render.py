@@ -378,10 +378,41 @@ def _rich_text_from_ansi(text: str) -> _RichText:
     return _RichText.from_ansi(text or "")
 
 
+_FENCE_LINE_RE = re.compile(r"^[ \t]{0,3}(?:```+|~~~+)")
+
+
+def strip_markdown_line(line: str, in_fence: tuple[str, int] | None) -> tuple[str, tuple[str, int] | None]:
+    """Strip only actual opening and closing markers, using the same rules as wrapping."""
+    if _FENCE_LINE_RE.match(line):
+        from hermes_cli.cli_modern_layout import _next_fence
+        _, following = _next_fence(line, in_fence)
+        if following != in_fence:
+            return _FENCE_LINE_RE.sub("", line).strip(), following
+    return (line, in_fence) if in_fence else (_strip_prose(line), None)
+
+
 def _strip_markdown_syntax(text: str) -> str:
-    """Best-effort markdown marker removal for plain-text display."""
+    """Best-effort markdown marker removal for plain-text display; fenced code stays verbatim."""
     from cli import _rich_text_from_ansi
     plain = _rich_text_from_ansi(text or "").plain
+    if re.search(r"(?m)^[ \t]{0,3}(?:```|~~~)", plain):
+        out, prose, in_fence = [], [], None
+        for line in plain.split("\n"):
+            if in_fence or _FENCE_LINE_RE.match(line):
+                if prose:
+                    out.append(_strip_prose("\n".join(prose)))
+                    prose = []
+                shown, in_fence = strip_markdown_line(line, in_fence)
+                out.append(shown)
+            else:
+                prose.append(line)
+        if prose:
+            out.append(_strip_prose("\n".join(prose)))
+        return "\n".join(out).strip("\n")
+    return _strip_prose(plain)
+
+
+def _strip_prose(plain: str) -> str:
     # HR markers: "-"/"_" runs of 3+, but "*" only when exactly 3 (cron schedules "* * * * *").
     plain = re.sub(r"^\s{0,3}(?:[-_]\s*){3,}$", "", plain, flags=re.MULTILINE)
     plain = re.sub(r"^\s{0,3}(?:\*\s*){3}\s*$", "", plain, flags=re.MULTILINE)

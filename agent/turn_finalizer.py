@@ -584,6 +584,13 @@ def apply_llm_output_transform(
                         if isinstance(r, str) and r), None)
     if rewrite:
         pre_transform, final_response, transformed = final_response, rewrite, True
+    # A /learn --propose|--revise answer is staged here, at the one seam every exit passes before the
+    # first durable write, so the user, the stored row and the replay all get the rendered proposal.
+    from agent.learn.review_turn import render_review
+    reviewed = render_review(agent, final_response)
+    if reviewed is not final_response:
+        pre_transform = pre_transform if transformed else final_response
+        final_response, transformed = reviewed, True
     agent._llm_output_transform = (turn_id, transformed, pre_transform)
     return final_response, transformed, pre_transform
 
@@ -653,6 +660,11 @@ def _mirror_turn_to_memory(
     """External-memory sync (+ next prefetch), then the background memory/skill review. A prompt a
     ``pre_llm_call`` hook vetoed never leaves the host, so neither runs for that turn."""
     if vetoed:
+        return
+    from agent.learn.review_turn import suppresses_learning_side_effects
+    if suppresses_learning_side_effects(agent):
+        # A /learn proposal turn saves nothing until the user approves it: no memory-provider
+        # sync of the turn and no background memory/skill review writing from it.
         return
     agent._sync_external_memory_for_turn(
         original_user_message=original_user_message, final_response=final_response,
@@ -843,7 +855,10 @@ def finalize_turn(
 
     # Skill trigger: decided ONCE, from the tool iterations THIS turn used, before post_llm_call so
     # the hook's review_signals and the review spawn below agree.
-    _should_review_skills = skill_review_due(agent)
+    from agent.learn.review_turn import suppresses_learning_side_effects
+    _learn_review = suppresses_learning_side_effects(agent)
+    _should_review_skills = False if _learn_review else skill_review_due(agent)
+    _should_review_memory = False if _learn_review else _should_review_memory
     _platform = getattr(agent, "platform", None) or ""
     _response_transformed = False
     _pre_transform_response = None

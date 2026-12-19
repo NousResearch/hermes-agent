@@ -1622,8 +1622,10 @@ def _turn_without_loop(agent: Any, s: _LoopState, block_message: str) -> Optiona
     veto finalizes with no inference request (the block message closes the transcript pair);
     the opt-in codex app-server runtime runs the whole turn in its subprocess
     (agent/transports/codex_app_server_session.py)."""
-    if block_message:
-        s.final_response, s._turn_exit_reason = block_message, PRE_LLM_BLOCK_EXIT_REASON
+    from agent.learn.review_turn import unsupported_runtime_message
+    refusal = block_message or unsupported_runtime_message(agent)
+    if refusal:
+        s.final_response, s._turn_exit_reason = refusal, PRE_LLM_BLOCK_EXIT_REASON
         return _finalize_from_state(agent, s)
     return _codex_app_server_turn(agent, s) if agent.api_mode == "codex_app_server" else None
 
@@ -1693,8 +1695,10 @@ def _run_conversation_turn(
     # A loaded ``hold_stream`` transform in this profile: the user sees only its rewritten final, made
     # by the transforms live now (a plugin reload mid-turn cannot drop them before the final). Set
     # before any exit, so an early one never reads the previous turn's hold.
+    # A /learn proposal turn is held too: its raw JSON answer never streams, only the rendered proposal.
+    from agent.learn.review_turn import active_mode as _learn_review_mode
     agent._held_transforms = held_stream_transforms()
-    agent._hold_stream = bool(agent._held_transforms)
+    agent._hold_stream = bool(agent._held_transforms) or _learn_review_mode(agent) is not None
 
     # Per-turn setup: build_turn_context mutates ``agent`` and returns the locals the loop reads.
     try:
@@ -1834,6 +1838,7 @@ def run_conversation(
     from agent.voice_turn_route import end_voice_turn_route
     from agent.turn_observer_lifecycle import observe_turn_completion
     from tools.vision_tools_history_budget import native_turn_images
+    from agent.learn import review_turn
 
     agent._hold_silence_reply = hold_silence_reply is True
     # Steer / redirect / interrupt set this mid-turn; the result reports whether the turn ran untouched.
@@ -1842,6 +1847,8 @@ def run_conversation(
     agent._voice_review_reasoning = None
     # Images attached natively to this user turn stay visible to vision_analyze for the turn, so
     # it does not embed the same pixels a second time into the same request (#76411).
+    # A /learn --propose|--revise turn is read-only for THIS call only (mode read from this message, never history).
+    _learn_review_token = review_turn.begin_turn(agent, user_message)
     with native_turn_images(user_message), observe_turn_completion(agent) as observation:
         try:
             result = _run_conversation_turn(
@@ -1861,6 +1868,7 @@ def run_conversation(
                 prelude=prelude,
             )
         finally:
+            review_turn.end_turn(agent, _learn_review_token)
             end_voice_turn_route(agent)
             # Every turn exit (early returns included): a machine session stops warming; a chat a
             # person types into keeps its budget of keep-alives while idle (prompt_cache_lifecycle).

@@ -1134,3 +1134,28 @@ class TestTrustWarningSymlinkAware:
             self._log("sym", root / "sym" / "SKILL.md", [root], root)
 
         assert "outside the trusted" in caplog.text, caplog.text
+
+
+def test_skill_view_in_a_learn_proposal_turn_reads_raw_and_runs_nothing(tmp_path, monkeypatch):
+    """A proposal turn may read a skill but never execute its inline shell (or any setup)."""
+    from agent.learn import review_turn
+    from tools.skills_tool import skill_view
+
+    home = tmp_path / "home"
+    skill = home / "skills" / "shelly"
+    skill.mkdir(parents=True)
+    (home / "config.yaml").write_text("skills:\n  inline_shell: true\n", encoding="utf-8")
+    body = "---\nname: shelly\ndescription: Use when testing. Shell.\n---\n\nrun: !`echo ran-$((6*7))`\n"
+    body = body.replace("\n", "\r\n")
+    (skill / "SKILL.md").write_bytes(body.encode())
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    normal = json.loads(skill_view("shelly"))["content"]
+    from types import SimpleNamespace
+    agent = SimpleNamespace(session_id="read-only-skill")
+    token = review_turn.begin_turn(agent, "[/learn:propose] review this skill")
+    try:
+        proposal = json.loads(skill_view("shelly"))["content"]
+    finally:
+        review_turn.end_turn(agent, token)
+    assert "ran-42" in normal  # control: the shell runs outside a proposal turn
+    assert proposal == body

@@ -17,6 +17,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Dict, List, Optional, Tuple
 
+from agent.learn.review_turn import active_mode
 from hermes_constants import get_hermes_home
 from tools.registry import registry, tool_error
 from hermes_cli.config import cfg_get
@@ -878,7 +879,11 @@ def skill_view(
     """View a skill (SKILL.md) or a file within its directory, as JSON. ``name`` is a skill name
     or path ("axolotl", "03-fine-tuning/axolotl"); "<plugin>:<skill>" resolves plugin-provided
     skills. ``preprocess`` applies the configured SKILL.md template / inline shell rendering;
-    slash/preload callers render the message themselves."""
+    slash/preload callers render the message themselves. In a read-only /learn proposal turn the
+    read is raw: no preprocessing (inline shell), secret capture, env/credential registration or
+    ``deps`` install runs before the user approves anything."""
+    read_only = active_mode() is not None
+    preprocess = preprocess and not read_only
     try:
         # Validate before the ':' dispatch so a Windows drive path (C:\skills\foo) can't be
         # reinterpreted as a plugin namespace.
@@ -898,8 +903,8 @@ def skill_view(
         error, skill_dir, skill_md = locate_skill(name, local_category_name, roots)
         if error is not None:
             return error
-        try:  # read once — reused for platform check and main content
-            content = _read_skill_text(skill_md)
+        try:  # Proposal comparisons use exact line endings, not universal-newline conversion.
+            content = skill_md.read_bytes().decode("utf-8-sig") if read_only else _read_skill_text(skill_md)
         except Exception as e:
             return _fail(f"Failed to read skill '{name}': {e}")
         _log_security_warnings(name, skill_md, content, all_dirs, active_skills_dir)
@@ -928,16 +933,16 @@ def skill_view(
         except ValueError:  # external skill — relative to its own parent dir
             rel_path = str(skill_md.relative_to(skill_md.parent.parent)) if skill_md.parent.parent else skill_md.name
         skill_name = frontmatter.get("name", skill_md.stem if not skill_dir else skill_dir.name)
-        readiness, readiness_extras = _skill_readiness(frontmatter, skill_name)
+        readiness, readiness_extras = ({}, {}) if read_only else _skill_readiness(frontmatter, skill_name)
         rendered_content = content if not preprocess else _preprocess_skill(
             content, skill_dir, task_id, "Could not preprocess skill content for %s", skill_name)
         # ── pm tool deps (`deps: [ffmpeg]` frontmatter) ──────────────
         # Loading the skill IS the activation moment: ensure each declared
         # pm package now so the skill's commands work when the model runs
         # them. Failure never blocks the skill content — the note carries
-        # the remedy.
+        # the remedy. A read-only proposal turn is not an activation.
         deps_note = None
-        declared_deps = frontmatter.get("deps") or []
+        declared_deps = [] if read_only else (frontmatter.get("deps") or [])
         if isinstance(declared_deps, str):
             declared_deps = [declared_deps]
         if isinstance(declared_deps, list) and declared_deps:
@@ -1035,7 +1040,8 @@ def _skill_view_with_bump(args, **kw):
         if isinstance(parsed, dict) and parsed.get("success"):
             if (stub := dedup_skill_view(dedup_task_id, name, args.get("file_path"), parsed, result)) is not None:
                 return stub
-            if resolved := parsed.get("name") or name:  # qualified forms return the canonical name
+            # A /learn proposal turn's overlap reads are not use: they must not move curator timers.
+            if (resolved := parsed.get("name") or name) and active_mode() is None:
                 from tools.skill_usage import bump_use, bump_view
                 bump_view(str(resolved))
                 # Viewing is actively loading the skill to act on it — that counts as use

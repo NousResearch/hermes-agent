@@ -172,8 +172,10 @@ def test_stop_arriving_during_turn_end_settlement_is_not_cleared(tmp_path, end_t
     """A soft interrupt ends the turn; the user's Stop is issued from another thread while the turn-end
     drain runs (after the Stop check, before the interrupt clear). It must stay pending, not be cleared."""
     from agent.interrupt_control import is_user_stop
+    from tools.context import is_thread_interrupted
 
     db = SessionDB(tmp_path / "state.db")
+    agent = None
     try:
         agent = _agent(db)
         drain = agent._drain_leftover_steer
@@ -191,4 +193,9 @@ def test_stop_arriving_during_turn_end_settlement_is_not_cleared(tmp_path, end_t
         assert is_user_stop(agent) is True
         assert agent.withdraw_steer("transfer-1") is True  # never read: its owner still withdraws it
     finally:
+        # The pending Stop also sets the process-global interrupt bit for this (pytest main) thread,
+        # which outlives the agent: clear it, or every later test on this thread reads as stopped.
+        if agent is not None:
+            agent.clear_interrupt()
         db.close()
+    assert not is_thread_interrupted(threading.current_thread().ident)

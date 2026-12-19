@@ -567,6 +567,404 @@ def test_adopted_isolated_owner_survives_lost_ack_after_config_disabled(tmp_path
             owner.terminate()
 
 
+def _unused_pid() -> int:
+    pid = 99999999
+    while True:
+        try:
+            os.kill(pid, 0)
+            pid += 1
+        except ProcessLookupError:
+            return pid
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("kind", ["bare", "systemd"])
+@pytest.mark.parametrize("case", ["earlier-lost-ack", "already-stopping", "plan-restored", "cancel-during-wait"])
+def test_refused_retry_preserves_an_earlier_updates_pending_restart(tmp_path, monkeypatch, kind, case):
+    from contextlib import nullcontext
+    from gateway import control_socket
+    from gateway.status import get_process_start_time
+    from hermes_cli import update_cmd_posix_pause as pause, update_cmd_windows as win, update_pause_record as record
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    pid = os.getpid()
+    base = {"pid": pid, "home": str(tmp_path), "ct": get_process_start_time(pid)}
+    if kind == "systemd":
+        entry = {**base, "kind": "systemd", "scope": "user", "unit": "hermes-gateway.service"}
+        bucket = "posix_units"
+    else:
+        entry = {**base, "argv": ["hermes", "gateway", "run"]}
+        bucket = "unmapped"
+    token = {
+        **pause._empty_token(),
+        "resume_needed": True,
+        "unmapped_pids": [pid] if kind == "bare" else [],
+        bucket: [{**entry, "_isolated_owner": True}],
+        "stop_sent": [str(pid)],
+        "stop_requested": [str(pid)],
+        "identities": {str(pid): record.identity(pid)["ct"]},
+    }
+    ctx = (
+        subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        if case == "earlier-lost-ack"
+        else nullcontext()
+    )
+    with ctx as other:
+        try:
+            bare_entries = [entry] if kind == "bare" else []
+            unit_entries = [entry] if kind == "systemd" else []
+            if other is not None:
+                if kind == "systemd":
+                    unit_entries.insert(
+                        0,
+                        {
+                            "pid": other.pid,
+                            "home": str(tmp_path / "other"),
+                            "kind": "systemd",
+                            "scope": "user",
+                            "unit": "hermes-gateway-other.service",
+                            "ct": get_process_start_time(other.pid),
+                            "_isolated_owner": True,
+                        },
+                    )
+                else:
+                    bare_entries.insert(
+                        0,
+                        {
+                            "pid": other.pid,
+                            "home": str(tmp_path / "other"),
+                            "argv": ["hermes", "gateway", "run"],
+                            "ct": get_process_start_time(other.pid),
+                            "_isolated_owner": True,
+                        },
+                    )
+            replies = {
+                "already-stopping": {"pid": pid, "already_stopping": True},
+                "plan-restored": {"pid": pid, "pausing": True, "adopted_existing": True},
+                "cancel-during-wait": {"pid": pid, "pausing": True, "adopted_existing": True},
+            }
+            cancel_checks = 0
+
+            def _cancel_in_wait() -> bool:
+                nonlocal cancel_checks
+                cancel_checks += 1
+                return case == "cancel-during-wait" and cancel_checks >= 2
+
+            replayed: list[int] = []
+            monkeypatch.setattr(pause, "_RUN", token)
+            monkeypatch.setattr(pause, "_discover_systemd", lambda: list(unit_entries))
+            monkeypatch.setattr(pause, "_left_running", lambda units, jobs: (units, jobs, []))
+            monkeypatch.setattr(pause, "_discover_launchd", list)
+            monkeypatch.setattr(pause, "_discover_bare", lambda _: (list(bare_entries), []))
+            monkeypatch.setattr(pause, "_drain_budget", lambda: 5.0 if case == "cancel-during-wait" else 0.0)
+            monkeypatch.setattr(pause, "_wait_gone", lambda pids, *_: set(pids))
+            monkeypatch.setattr(pause, "_stop_at_once", lambda _: pytest.fail("unexpected stop"))
+            monkeypatch.setattr(pause, "_relaunch_bare", lambda e: replayed.append(e["pid"]) or 424242)
+            monkeypatch.setattr(pause, "_start_unit", lambda e: replayed.append(e["pid"]) or 424242)
+            monkeypatch.setattr("hermes_cli.update_cancel_gate.is_cancel_requested", _cancel_in_wait)
+            monkeypatch.setattr(control_socket, "identify_gateway", lambda _: None)
+            mid_unmapped_pids: list[list[int] | None] = []
+
+            def _pause_reply(h):
+                if h == tmp_path and kind == "bare":
+                    mid = record.read(record.record_path())
+                    mid_unmapped_pids.append(None if mid is None else list(mid["token"]["unmapped_pids"]))
+                return replies.get(case) if h == tmp_path else None
+
+            monkeypatch.setattr(control_socket, "pause_gateway_for_update", _pause_reply)
+            monkeypatch.setattr(control_socket, "cancel_gateway_update_pause", lambda *a, **kw: {"plan_restored": True})
+
+            assert pause.pause_at_commit_point()
+            if case == "cancel-during-wait":
+                assert cancel_checks == 2
+            assert token["resume_needed"] is False
+            win._resume_windows_gateways_after_update(token)
+            assert replayed == []
+            stored = record.read(record.record_path())
+            assert stored is not None
+            assert stored["token"]["resume_needed"] is True
+            assert [u["pid"] for u in stored["token"][bucket]].count(pid) == 1
+            if kind == "bare":
+                assert stored["token"]["unmapped_pids"].count(pid) == 1
+                if other is None:
+                    assert mid_unmapped_pids == [[pid]]
+            if other is not None:
+                assert [u["pid"] for u in stored["token"][bucket]].count(other.pid) == 1
+        finally:
+            if other is not None:
+                other.terminate()
+                other.wait(timeout=10)
+
+
+@pytest.mark.platforms("linux")
+def test_refused_retry_clears_owned_cancelled_and_fresh_isolated_entries(tmp_path, monkeypatch):
+    from gateway import control_socket
+    from gateway.status import get_process_start_time
+    from hermes_cli import update_cmd_posix_pause as pause, update_pause_record as record
+
+    pid = os.getpid()
+
+    # 1. Confirmed cancellation of this retry's own wait clears an earlier adopted isolated entry.
+    home_owned = tmp_path / "owned"
+    home_owned.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home_owned))
+    entry = {"pid": pid, "home": str(home_owned), "argv": ["hermes", "gateway", "run"], "ct": get_process_start_time(pid)}
+    token = {
+        **pause._empty_token(),
+        "resume_needed": True,
+        "unmapped_pids": [pid],
+        "unmapped": [{**entry, "_isolated_owner": True}],
+        "stop_sent": [str(pid)],
+        "stop_requested": [str(pid)],
+        "identities": {str(pid): record.identity(pid)["ct"]},
+    }
+    monkeypatch.setattr(pause, "_RUN", token)
+    monkeypatch.setattr(pause, "_discover_systemd", list)
+    monkeypatch.setattr(pause, "_discover_launchd", list)
+    monkeypatch.setattr(pause, "_discover_bare", lambda _: ([entry], []))
+    monkeypatch.setattr(pause, "_drain_budget", lambda: 0.0)
+    monkeypatch.setattr(pause, "_wait_gone", lambda pids, *_: set(pids))
+    monkeypatch.setattr(control_socket, "identify_gateway", lambda _: None)
+    monkeypatch.setattr(control_socket, "pause_gateway_for_update", lambda _: {"pid": pid, "pausing": True})
+    monkeypatch.setattr(control_socket, "cancel_gateway_update_pause", lambda *a, **kw: {"cancelled": True})
+    assert pause.pause_at_commit_point()
+    assert record.read(record.record_path()) is None
+
+    # 2. Fresh uncontacted isolated sibling after a lost ACK is dropped; lost-ACK owner stays.
+    home_fresh = tmp_path / "fresh"
+    home_fresh.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home_fresh))
+    with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"]) as lost:
+        try:
+            lost_entry = {
+                "pid": lost.pid,
+                "home": str(home_fresh / "lost"),
+                "argv": ["hermes", "gateway", "run"],
+                "_isolated_owner": True,
+            }
+            untouched = {
+                "pid": pid,
+                "home": str(home_fresh / "untouched"),
+                "argv": ["hermes", "gateway", "run"],
+                "_isolated_owner": True,
+            }
+            monkeypatch.setattr(pause, "_RUN", pause._empty_token())
+            monkeypatch.setattr(pause, "_discover_bare", lambda _: ([lost_entry, untouched], []))
+            monkeypatch.setattr(control_socket, "pause_gateway_for_update", lambda _: None)
+            assert pause.pause_at_commit_point()
+            stored = record.read(record.record_path())
+            assert stored is not None
+            assert [u["pid"] for u in stored["token"]["unmapped"]] == [lost.pid]
+            assert stored["token"]["unmapped_pids"] == [lost.pid]
+        finally:
+            lost.terminate()
+            lost.wait(timeout=10)
+
+    # 3. Fresh already-stopping isolated owner is not retained as updater-owed debt.
+    home_stopping = tmp_path / "stopping"
+    home_stopping.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home_stopping))
+    fresh_stopping = {
+        "pid": pid,
+        "home": str(home_stopping),
+        "argv": ["hermes", "gateway", "run"],
+        "_isolated_owner": True,
+    }
+    monkeypatch.setattr(pause, "_RUN", pause._empty_token())
+    monkeypatch.setattr(pause, "_discover_bare", lambda _: ([fresh_stopping], []))
+    monkeypatch.setattr(control_socket, "pause_gateway_for_update", lambda _: {"pid": pid, "already_stopping": True})
+    assert pause.pause_at_commit_point()
+    assert record.read(record.record_path()) is None
+
+
+@pytest.mark.platforms("linux")
+def test_drop_attempt_entries_identity_and_pid_normalization(tmp_path):
+    from hermes_cli import update_cmd_posix_pause as pause
+
+    prior_dup = {"pid": 500, "home": str(tmp_path), "argv": ["hermes"], "_isolated_owner": True}
+    attempt_dup = {"pid": 500, "home": str(tmp_path), "argv": ["hermes"], "_isolated_owner": True}
+    str_owned = {"pid": "600", "home": str(tmp_path), "argv": ["hermes"], "_isolated_owner": True}
+    attempt_owned = {"pid": 600, "home": str(tmp_path), "argv": ["hermes"], "_isolated_owner": True}
+    pidless = {"argv": ["hermes"]}
+    direct = {**pause._empty_token(), "unmapped": [prior_dup, attempt_dup, str_owned, attempt_owned, pidless]}
+    pause._drop_attempt_entries(direct, [attempt_dup, attempt_owned, {"pid": None}], owned={600})
+    assert direct["unmapped"] == [prior_dup, pidless]
+    assert direct["unmapped"][0] is prior_dup
+    assert direct["unmapped_pids"] == [500]
+
+
+@pytest.mark.platforms("linux")
+def test_unguarded_cancelled_retry_does_not_replay_live_non_isolated_gateway(tmp_path, monkeypatch):
+    from gateway import control_socket
+    from gateway.status import get_process_start_time
+    from hermes_cli import update_cmd_posix_pause as pause, update_cmd_windows as win, update_pause_record as record
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    pid = os.getpid()
+    entry = {"pid": pid, "home": str(tmp_path), "argv": ["hermes", "gateway", "run"], "ct": get_process_start_time(pid)}
+    token = {
+        **pause._empty_token(),
+        "resume_needed": True,
+        "unmapped_pids": [pid],
+        "unmapped": [dict(entry)],
+        "stop_sent": [str(pid)],
+        "stop_requested": [str(pid)],
+        "identities": {str(pid): record.identity(pid)["ct"]},
+    }
+    checks = 0
+
+    def _cancel_in_wait() -> bool:
+        nonlocal checks
+        checks += 1
+        return checks >= 2
+
+    replayed: list[int] = []
+    monkeypatch.setattr(pause, "_RUN", token)
+    monkeypatch.setattr(pause, "_discover_systemd", list)
+    monkeypatch.setattr(pause, "_discover_launchd", list)
+    monkeypatch.setattr(pause, "_discover_bare", lambda _: ([entry], []))
+    monkeypatch.setattr(pause, "_drain_budget", lambda: 5.0)
+    monkeypatch.setattr(pause, "_wait_gone", lambda pids, *_: set(pids))
+    monkeypatch.setattr(pause, "_relaunch_bare", lambda e: replayed.append(e["pid"]) or 424242)
+    monkeypatch.setattr("hermes_cli.update_cancel_gate.is_cancel_requested", _cancel_in_wait)
+    monkeypatch.setattr(control_socket, "identify_gateway", lambda _: None)
+    monkeypatch.setattr(
+        control_socket,
+        "pause_gateway_for_update",
+        lambda _: {"pid": pid, "pausing": True, "adopted_existing": True},
+    )
+    monkeypatch.setattr(control_socket, "cancel_gateway_update_pause", lambda *a, **kw: {"plan_restored": True})
+
+    assert pause.pause_at_commit_point()
+    assert checks == 2
+    assert token["resume_needed"] is False
+    win._resume_windows_gateways_after_update(token)
+    assert replayed == []
+    assert record.read(record.record_path()) is None
+
+
+@pytest.mark.platforms("linux")
+def test_pause_appends_recycled_pid_when_adopted_isolated_entry_is_dead(tmp_path, monkeypatch):
+    from gateway import control_socket
+    from gateway.status import get_process_start_time
+    from hermes_cli import update_cmd_posix_pause as pause, update_pause_record as record
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    pid = os.getpid()
+    old_home = tmp_path / "old"
+    new_home = tmp_path / "new"
+    old_home.mkdir()
+    new_home.mkdir()
+    dead_entry = {
+        "pid": pid,
+        "home": str(old_home),
+        "argv": ["hermes", "gateway", "run"],
+        "ct": 1,
+        "_isolated_owner": True,
+    }
+    live_entry = {
+        "pid": pid,
+        "home": str(new_home),
+        "argv": ["hermes", "gateway", "run"],
+        "ct": get_process_start_time(pid),
+        "_isolated_owner": True,
+    }
+    token = {
+        **pause._empty_token(),
+        "resume_needed": True,
+        "unmapped_pids": [pid],
+        "unmapped": [dead_entry],
+        "stop_sent": [str(pid)],
+        "stop_requested": [str(pid)],
+        "identities": {str(pid): "ct:0"},
+    }
+    seen_homes: list[list[str]] = []
+
+    def _pause_reply(_h):
+        mid = record.read(record.record_path())
+        seen_homes.append([] if mid is None else [u["home"] for u in mid["token"]["unmapped"]])
+        return {"pid": pid, "pausing": True}
+
+    monkeypatch.setattr(pause, "_RUN", token)
+    monkeypatch.setattr(pause, "_discover_systemd", list)
+    monkeypatch.setattr(pause, "_discover_launchd", list)
+    monkeypatch.setattr(pause, "_discover_bare", lambda _: ([live_entry], []))
+    monkeypatch.setattr(pause, "_drain_budget", lambda: 0.0)
+    monkeypatch.setattr(pause, "_wait_gone", lambda pids, *_: set(pids))
+    monkeypatch.setattr(control_socket, "identify_gateway", lambda _: None)
+    monkeypatch.setattr(control_socket, "pause_gateway_for_update", _pause_reply)
+    monkeypatch.setattr(control_socket, "cancel_gateway_update_pause", lambda *a, **kw: {"cancelled": False})
+
+    assert pause.pause_at_commit_point()
+    assert seen_homes == [[str(old_home), str(new_home)]]
+
+
+@pytest.mark.platforms("linux")
+def test_consecutive_refused_retries_keep_single_adopted_isolated_entry(tmp_path, monkeypatch):
+    from gateway import control_socket
+    from gateway.status import get_process_start_time
+    from hermes_cli import update_cmd_posix_pause as pause, update_pause_record as record
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    pid = os.getpid()
+    dead_owner = {"pid": _unused_pid(), "ct": "ct:0"}
+    base = {"pid": pid, "home": str(tmp_path), "argv": ["hermes", "gateway", "run"], "ct": get_process_start_time(pid)}
+    seed = record.stamp_tree({
+        **pause._empty_token(),
+        "resume_needed": True,
+        "unmapped_pids": [pid],
+        "unmapped": [{**base, "_isolated_owner": True}],
+        "stop_sent": [str(pid)],
+        "stop_requested": [str(pid)],
+        "identities": {str(pid): record.identity(pid)["ct"]},
+    })
+    record.write(seed, owner=dead_owner)
+
+    monkeypatch.setattr(pause, "_discover_systemd", list)
+    monkeypatch.setattr(pause, "_discover_launchd", list)
+    monkeypatch.setattr(pause, "_discover_bare", lambda _: ([dict(base)], []))
+    monkeypatch.setattr(pause, "_drain_budget", lambda: 0.0)
+    monkeypatch.setattr(pause, "_wait_gone", lambda pids, *_: set(pids))
+    monkeypatch.setattr(pause, "_stop_at_once", lambda _: pytest.fail("unexpected stop"))
+    monkeypatch.setattr(control_socket, "identify_gateway", lambda _: None)
+    mid_pause_pids: list[list[int] | None] = []
+
+    def _pause_reply(_home):
+        mid = record.read(record.record_path())
+        mid_pause_pids.append(None if mid is None else list(mid["token"]["unmapped_pids"]))
+        return {"pid": pid, "pausing": True, "adopted_existing": True}
+
+    monkeypatch.setattr(control_socket, "pause_gateway_for_update", _pause_reply)
+
+    # Retry 1: cancel arrives too late (neither cancelled nor restored) — entry stays owed once, not duplicated.
+    monkeypatch.setattr(
+        control_socket,
+        "cancel_gateway_update_pause",
+        lambda *a, **kw: {"cancelled": False, "plan_restored": False},
+    )
+    assert pause.arm_pause(no_gateway_restart=False) is not None
+    assert pause.pause_at_commit_point()
+    stored1 = record.read(record.record_path())
+    assert stored1 is not None
+    assert [u["pid"] for u in stored1["token"]["unmapped"]] == [pid]
+    assert stored1["token"]["unmapped_pids"] == [pid]
+
+    # Retry 2: adopts retry 1's record after retry 1 exits, then restores plan — still exactly one entry.
+    record.write(stored1["token"], owner=dead_owner)
+    monkeypatch.setattr(
+        control_socket,
+        "cancel_gateway_update_pause",
+        lambda *a, **kw: {"cancelled": False, "plan_restored": True},
+    )
+    assert pause.arm_pause(no_gateway_restart=False) is not None
+    assert pause.pause_at_commit_point()
+    stored2 = record.read(record.record_path())
+    assert stored2 is not None
+    assert [u["pid"] for u in stored2["token"]["unmapped"]] == [pid]
+    assert stored2["token"]["unmapped_pids"] == [pid]
+    assert mid_pause_pids == [[pid], [pid]]
+
+
 @pytest.mark.platforms("posix")
 def test_a_pid_recycled_during_the_drain_wait_is_never_a_pending_restart():
     """Liveness is (pid, start time): a PID that now belongs to another process held no restart, so

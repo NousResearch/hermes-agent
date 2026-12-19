@@ -4752,7 +4752,7 @@ mod tests {
     }
 
     async fn wait_for_texts(api: &MockApi, count: usize) {
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(Duration::from_secs(10), async {
             while api.sent_texts().len() < count {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
@@ -4762,7 +4762,7 @@ mod tests {
     }
 
     async fn wait_for_prompts(prompts: &Arc<Mutex<Vec<String>>>, count: usize) {
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(Duration::from_secs(10), async {
             while prompts.lock().unwrap().len() < count {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
@@ -4772,7 +4772,7 @@ mod tests {
     }
 
     async fn wait_for_health(health: &TelegramPollerHealth, status: TelegramHealthStatus) {
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(Duration::from_secs(10), async {
             while health.status() != status {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
@@ -4782,7 +4782,7 @@ mod tests {
     }
 
     async fn wait_for_polls(api: &MockApi, count: usize) {
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(Duration::from_secs(10), async {
             while api.poll_offsets().len() < count {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }

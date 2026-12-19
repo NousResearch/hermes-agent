@@ -252,6 +252,44 @@ export function registerTerminalIpc({
     })
   }
 
+  // Whether the shell itself holds the terminal's foreground (no job running in
+  // it): the pty's foreground process group equals the shell's own group. The
+  // renderer asks this to retire a working/blocked report once the program that
+  // sent it has exited without clearing. Null when unknowable (Windows, SSH).
+  function readShellForeground(pid) {
+    return new Promise<boolean | null>(resolve => {
+      if (!Number.isInteger(pid) || pid <= 0) {
+        resolve(null)
+
+        return
+      }
+
+      if (process.platform === 'linux') {
+        fs.promises
+          .readFile(`/proc/${pid}/stat`, 'utf8')
+          .then(stat => {
+            // Fields after the parenthesised comm: state ppid pgrp session tty_nr tpgid …
+            const [, , pgrp, , , tpgid] = stat.slice(stat.lastIndexOf(')') + 2).split(' ')
+            resolve(Number(tpgid) > 0 ? tpgid === pgrp : null)
+          })
+          .catch(() => resolve(null))
+
+        return
+      }
+
+      if (process.platform === 'darwin') {
+        execFile('ps', ['-o', 'pgid=,tpgid=', '-p', String(pid)], { timeout: 2000 }, (err, stdout) => {
+          const [pgid, tpgid] = String(stdout || '').trim().split(/\s+/)
+          resolve(err || !(Number(tpgid) > 0) ? null : pgid === tpgid)
+        })
+
+        return
+      }
+
+      resolve(null)
+    })
+  }
+
   function disposeTerminalSession(id: string) {
     const sessionInfo = terminalSessions.get(id)
 
@@ -495,6 +533,12 @@ export function registerTerminalIpc({
     }
 
     return sessionInfo.sshScope !== undefined ? null : readProcessCwd(sessionInfo.pty.pid)
+  })
+
+  ipcMain.handle('hermes:terminal:shellForeground', async (_event, id) => {
+    const sessionInfo = terminalSessions.get(String(id || ''))
+
+    return !sessionInfo || sessionInfo.sshScope !== undefined ? null : readShellForeground(sessionInfo.pty.pid)
   })
 
   ipcMain.handle('hermes:terminal:dispose', (_event, id) => disposeTerminalSession(String(id || '')))

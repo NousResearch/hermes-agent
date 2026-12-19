@@ -20,6 +20,7 @@ import { usePortalShell } from '@/store/shell-variant'
 
 import { setTerminalTakeover } from '../store'
 
+import { programStatusLabel, TerminalProgramStatusDot, useTerminalProgramStatus } from './program-status-dot'
 import { NewTerminalButton } from './rail-new-terminal'
 import { toggleTerminalPane } from './reveal-focus'
 import { terminalHost, type TerminalHost } from './terminal-gateway'
@@ -119,7 +120,10 @@ function TerminalRailItem({ active, canCloseOthers, horizontal, index, term, tog
   // Where the shell runs. This device stays unlabeled until a tab runs elsewhere.
   const shown = host === 'removed' || (host && (mixed || host.connection.kind !== 'local')) ? host : null
   const hostLabel = shown === 'removed' ? t.rightSidebar.terminalGatewayRemoved : shown?.connection.label
-  const label = `${index + 1}. ${term.title}${hostLabel ? ` · ${hostLabel}` : ''}`
+  const programStatus = useTerminalProgramStatus(term.id)
+  const label = [`${index + 1}. ${term.title}`, hostLabel, programStatus && programStatusLabel(programStatus, t)]
+    .filter(Boolean)
+    .join(' · ')
 
   return (
     <ContextMenu>
@@ -172,6 +176,7 @@ function TerminalRailItem({ active, canCloseOthers, horizontal, index, term, tog
               )}
               {/* The icon rail's corner badge; the pill names the machine in its text instead. */}
               {!horizontal && <TerminalHostBadge host={shown} />}
+              <TerminalProgramStatusDot className="absolute right-0.5 top-0.5" summary={programStatus} />
             </button>
           </Tip>
         </li>

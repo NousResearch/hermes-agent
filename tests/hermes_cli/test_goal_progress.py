@@ -35,3 +35,7 @@ def test_no_invented_scope_or_evidence_and_no_recreation_after_clear():
     reconcile(fresh, "Posted", {"criteria": ["publish results", "invented", "report costs"],
                                 "updates": [[1, "done", 1], [2, "done", 1]]})
     assert fresh.display_subgoals() == ["✓ Publish results", "○ report costs"]
+
+    localized = GoalState(goal="Straße prüfen und Bericht schreiben")
+    reconcile(localized, "OK", {"criteria": ["Straße prüfen", "bericht schreiben"]})
+    assert localized.subgoals == ["Straße prüfen", "Bericht schreiben"]

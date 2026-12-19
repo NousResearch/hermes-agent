@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -58,10 +59,10 @@ def _extract(goal: str, items: object) -> dict[int, str]:
         if not isinstance(item, str) or not 1 <= len(item.strip()) <= 240:
             continue
         item = item.strip()
-        start = goal.casefold().find(item.casefold())
-        span = goal[start:start + len(item)]
-        if start >= 0 and span.casefold() == item.casefold() and span not in result.values():
-            result[i] = span
+        # Case folding can change string length; always take offsets in the original goal.
+        match = re.search(re.escape(item), goal, re.IGNORECASE)
+        if match and match[0].casefold() == item.casefold() and match[0] not in result.values():
+            result[i] = match[0]
     return result if len(result) >= 2 else {}
 
 

@@ -43,6 +43,7 @@ _REASON_TO_LAYER = {
     "local_runtime_unavailable": LAYER_ENDPOINT,  # the managed local model server is down
     "truncated": LAYER_PROVIDER, "empty_response": LAYER_PROVIDER, "invalid_response": LAYER_PROVIDER,
     "context_overflow": LAYER_PROVIDER,  # a bigger-window model IS the fix, so Switch provider applies
+    "malformed_tool_call": LAYER_PROVIDER,  # the model cannot emit valid arguments; another model can
 }
 
 # Failures between us and the base_url (not a provider verdict); on a
@@ -59,7 +60,7 @@ _NON_RETRYABLE_REASONS = {
     "auth", "auth_permanent", "billing", "billing_unverified", "content_policy_blocked",
     "provider_policy_blocked", "data_policy_denied", "model_not_found", "format_error", "ssl_cert_verification",
     "context_overflow", "interpreter_shutdown", "upstream_blocked", "region_blocked",
-    "guardrail_blocked", "reasoning_configuration",
+    "guardrail_blocked", "reasoning_configuration", "malformed_tool_call",
 }
 
 # Providers whose base_url is user-supplied rather than a known vendor.

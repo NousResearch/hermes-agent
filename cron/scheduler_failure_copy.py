@@ -301,3 +301,11 @@ def blocked_config_notice(job_name: str, reason: str) -> str:
         "the next scheduled time and will not repeat this alert; check with "
         "`hermes cron doctor`."
     )
+
+
+_NOTICE_PREFIXES = ("⚠️ Cron ", "⛔ Cron ")
+
+
+def is_failure_notice(text: str) -> bool:
+    """Whether *text* is one of this module's cron notices rather than a run's own result."""
+    return str(text or "").lstrip().startswith(_NOTICE_PREFIXES)

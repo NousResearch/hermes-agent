@@ -140,9 +140,9 @@ def test_startup_entry_stays_off_a_stopped_gateway_and_a_live_update(tmp_path, m
         reached = []
         monkeypatch.setattr(gateway_windows, "get_task_script_path", lambda: (_ for _ in ()).throw(
             NotADirectoryError(20, "Not a directory", "gateway-service")))
-        monkeypatch.setattr(gateway_windows, "_collect_gateway_stop_pids", lambda pid: reached.append(pid) or [])
+        monkeypatch.setattr(gateway_windows, "_collect_gateway_stop_pids", lambda pid=None: reached.append(pid) or [])
         gateway_windows.stop()
-        assert reached, "the stop never reached PID discovery"
+        assert reached, "the stop never reached PID discovery"  # (called once per discovery pass)
         return
     if case.startswith("logon-over"):  # damaged, never bumped: the entry and Hermes must read it alike
         generation.write_bytes(b"1\r\n2\r\n" if "lines" in case else b"\t5\r\n")

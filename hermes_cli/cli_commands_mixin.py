@@ -41,6 +41,7 @@ from hermes_cli.browser_connect import (
     DEFAULT_BROWSER_CDP_URL, discover_local_cdp_url, find_free_debug_port, is_browser_debug_ready,
     launch_chrome_debug, local_port_in_use, manual_chrome_debug_command)
 from hermes_cli.cli_browser_gateway import _normalize_cdp_url
+from hermes_cli.cli_loops_mixin import AutomaticPrompt
 from hermes_cli.cli_commands_handoff import CLIHandoffMixin, _db_unavailable_line
 
 
@@ -309,7 +310,7 @@ def _browser_connect(cli, cdp_url: str) -> None:
     _say_block(_t("browser.connected"), f"   {_t('browser.endpoint', url=found)}")
     # Tell the model the CDP browser was made available on purpose.
     if hasattr(cli, '_pending_input'):
-        cli._pending_input.put(
+        cli._pending_input.put(AutomaticPrompt(
             "[System note: The user invoked /browser connect and connected your browser tools to "
             "a Chromium-family dev/debug browser via Chrome DevTools Protocol. "
             "Your browser tools (browser_exec, browser_cdp) now "
@@ -318,7 +319,7 @@ def _browser_connect(cli, cdp_url: str) -> None:
             "just because CDP is connected. This is typically a Hermes-managed isolated debug "
             "profile, not the user's main everyday browser. It is still user-visible and may contain "
             "pages, logged-in sessions, or cookies in that debug profile, so avoid destructive actions, "
-            "closing tabs, or navigating away unless the user's task calls for it.]")
+            "closing tabs, or navigating away unless the user's task calls for it.]"))
 
 
 def _browser_disconnect(cli) -> None:
@@ -332,9 +333,9 @@ def _browser_disconnect(cli) -> None:
         cleanup_all_browsers()
     _say_block(_t("browser.disconnected"), f"   {_t('browser.reverted')}")
     if hasattr(cli, '_pending_input'):
-        cli._pending_input.put(
+        cli._pending_input.put(AutomaticPrompt(
             "[System note: The user has disconnected the browser tools from their live Chromium-family browser. "
-            "Browser tools are back to default mode (headless local browser or cloud provider).]")
+            "Browser tools are back to default mode (headless local browser or cloud provider).]"))
 
 
 # /browser status headline per local browser.engine value: (headline key, *detail keys) under
@@ -880,6 +881,12 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
             sync_base = bool(load_config().get("worktree_sync", True))
         except Exception:
             sync_base = True
+        from hermes_cli.worktree_space import anyway_flag, shortfall_message, worktree_space_shortfall
+        anyway, rest = anyway_flag(rest)
+        shortfall = None if anyway else worktree_space_shortfall(repo_root)
+        if shortfall is not None:  # no input() here: prompt_toolkit owns the terminal
+            return _pr(*(f"  {line}" for line in shortfall_message(
+                shortfall, anyway=f"create it anyway: /worktree new --anyway {rest}".rstrip()).splitlines()))
         wt_info = _cli._setup_worktree(repo_root=repo_root, sync_base=sync_base, name=rest or None)
         if not wt_info:
             return  # _setup_worktree already printed the failure
@@ -1134,7 +1141,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         if ack:
             __import__("cli")._cli_visible_print("\n" + ack)
         if hasattr(self, "_pending_input"):
-            self._pending_input.put(msg)
+            self._pending_input.put(AutomaticPrompt(msg))
         else:  # pragma: no cover - defensive (no live input loop)
             print(f"  {_t('shared.needs_active_session', command=command)}")
 
@@ -1498,7 +1505,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
     def _kick_goal(self, prompt: str) -> bool:
         """Queue the next turn without mutating cached conversation history."""
         try:
-            self._pending_input.put(prompt)
+            self._pending_input.put(AutomaticPrompt(prompt))
             return True
         except Exception:
             return False
@@ -1737,7 +1744,10 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         _route = (getattr(self, "provider", None), getattr(self, "model", None),
                   getattr(getattr(self, "agent", None), "api_mode", None) or get_current_runtime(CLI_CONFIG))
         # A model that declares its levels (#164122) is offered only those.
-        _levels = offered_effort_levels(_route[0], _route[1], getattr(self, "base_url", None))
+        from hermes_cli.reasoning_persistent import persistent_rejection
+        _base = getattr(self, "base_url", None)
+        # ``persistent`` (GPT-6.3 Astra) is offered and accepted only on a route that runs it.
+        _levels = offered_effort_levels(_route[0], _route[1], _base, _route[2])
         if not raw:  # show current state
             rc = self.reasoning_config
             level = (_gt("reasoning.level_default") if rc is None else _gt("reasoning.level_disabled")
@@ -1772,6 +1782,9 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
                        _dim_line(_t("reasoning.valid_levels", levels=", ".join(_levels))),
                        _dim_line(_t("reasoning.valid_display")),
                        _dim_line(_t("reasoning.valid_scope")))
+        if (_refusal := persistent_rejection(arg, *_route[:2], _base, _route[2])) is not None:
+            return _cp(_dim_line(f"  {_refusal}"),
+                       _dim_line(_t("reasoning.valid_levels", levels=", ".join(_levels))))
         self.reasoning_config = parsed
         self._reasoning_user_set = True  # the rebuilt gateway agent commits it to the session
         _retire_agent(self)  # Force agent re-init with new reasoning config

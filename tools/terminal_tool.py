@@ -40,6 +40,7 @@ def _redact_terminal_error_text(value: Any) -> str:
 
 from agent.delegation_context import is_delegated_child_context
 from tools.registry import tool_error
+from tools.user_device.routes import machine_shell_chain
 from terminal_backends.lifecycle import (
     _call_in_flight, _cleanup_inactive_envs, _create_configured_env,
     _evict_environment_for_task, cleanup_all_environments, drain_teardown_workers, ensure_task_env,
@@ -294,7 +295,8 @@ def session_cwd_key(task_id: Optional[str]) -> str:
     if task_id and bound_env_type(resolve_task_overrides(task_id)):
         # A task bound to another machine (``device``: the user's computer) keeps its own record: the
         # session key is the agent machine's, and a ``cd`` there must never move this machine's cwd.
-        return task_id
+        chain = machine_shell_chain(task_id)
+        return chain[0] if chain else task_id
     session_key = get_current_session_key(default="")
     if is_delegated_child_context() or is_truthy_value(get_session_env("HERMES_CRON_SESSION", "")):
         return task_id or session_key
@@ -416,7 +418,9 @@ def register_task_env_overrides(task_id: str, overrides: dict[str, Any]):
 
 def clear_task_env_overrides(task_id: str):
     """Drop a task's overrides, cwd record and container alias (rollout cleanup)."""
-    _task_env_overrides.pop(_qualify_task_key(task_id), None)
+    overrides = _task_env_overrides.pop(_qualify_task_key(task_id), {})
+    for key in overrides.get("ssh_child_cwds", ()):
+        clear_session_cwd(key)
     clear_session_cwd(task_id)
     with _container_alias_lock:
         _container_aliases.pop(task_id, None)
@@ -446,6 +450,8 @@ def _shell_state_chain(task_id: Optional[str]) -> tuple[str, ...]:
     """*task_id* plus its aliased ancestors, root excluded: a delegated child reads and
     writes its own shell snapshot, seeded from the nearest ancestor's (the root's is the
     environment's own). Empty for a task with no alias (#84536)."""
+    if bound := machine_shell_chain(task_id):
+        return bound
     chain: list[str] = []
     key = task_id
     with _container_alias_lock:
@@ -1016,6 +1022,8 @@ def _get_env_config() -> dict[str, Any]:
         "ssh_user": _tenv("TERMINAL_SSH_USER", ""),
         "ssh_port": _parse_env_var("TERMINAL_SSH_PORT", "22"),
         "ssh_key": _tenv("TERMINAL_SSH_KEY", ""),
+        "ssh_sync_files": _tenv_bool("TERMINAL_SSH_SYNC_FILES", "true"),
+        "ssh_passthrough_env": _tenv_bool("TERMINAL_SSH_PASSTHROUGH_ENV", "true"),
         # Exported env carries across commands (cwd always does). SSH follows
         # terminal.persistent_shell; local has its own knob. Both default on.
         "ssh_persistent": _tenv_bool(
@@ -1108,7 +1116,9 @@ from tools.terminal_tool_guards import (
     _foreground_background_guidance, _safe_command_preview, _validate_workdir,
     gateway_lifecycle_block, locked_skill_block, self_repo_block, trailing_amp_background_command,
 )
-from tools.terminal_tool_background import _YIELDED_NOTE, spawn_background_process, yield_to_background_handler
+from tools.terminal_tool_background import (
+    _YIELDED_NOTE, spawn_background_process, with_promoted_note, yield_to_background_handler,
+)
 from tools.terminal_tool_result import _cwd_fallback_note, finalize_foreground_result
 
 
@@ -1350,14 +1360,6 @@ class _ExecPlan:
     auto_background_command: Optional[str] = None
 
 
-_PROMOTED_NOTE = (
-    "Requested foreground timeout {requested}s exceeds the {cap}s cap, so this command was started as a "
-    "tracked background process with notify_on_complete=true instead of being refused. Do NOT re-run it. "
-    "Its completion (exit code + output tail) arrives as a notification; if you need it sooner, block on it "
-    "with process_manage(action=\"wait\", session_id=..., timeout=120) instead of polling."
-)
-
-
 def _plan_execution(
     command: Any, *, task_id: Optional[str], timeout: Optional[int],
     background: bool, _host_local: bool,
@@ -1450,35 +1452,6 @@ def _plan_execution(
     )
 
 
-_PROMOTED_NOTE_WAIT_ONLY = (
-    "Requested foreground timeout {requested}s exceeds the {cap}s cap, so this command was started as a "
-    "tracked background process instead of being refused. Do NOT re-run it. This session cannot receive "
-    "completion notifications: block on it with process_manage(action=\"wait\", session_id=..., timeout=120), "
-    "repeating the wait while it runs, and never spin on action=\"poll\"."
-)
-
-
-def _with_promoted_note(result_json: str, requested_timeout: int) -> str:
-    """Attach the foreground->background promotion note to a spawn result (unchanged on error). The
-    note only promises a notification when the spawn actually kept notify_on_complete (finite sessions
-    such as one-shot runners cannot route one back; the spawn already said so and cleared the flag)."""
-    try:
-        data = json.loads(result_json)
-    except (TypeError, ValueError):
-        return result_json
-    if not isinstance(data, dict) or data.get("error"):
-        return result_json
-    template = _PROMOTED_NOTE if data.get("notify_on_complete") else _PROMOTED_NOTE_WAIT_ONLY
-    if data.get("notification_suppressed"):
-        template = (
-            "Requested foreground timeout {requested}s exceeds the {cap}s cap, so this command was started "
-            "as a tracked background process. Do NOT re-run it. Its completion watcher is armed, but delivery "
-            "is currently suppressed by child-process policy. Wait for it or hand it off before finishing."
-        )
-    data["promoted_from_foreground"] = template.format(requested=requested_timeout, cap=FOREGROUND_MAX_TIMEOUT)
-    return json.dumps(data, ensure_ascii=False)
-
-
 def _acquire_env(plan: _ExecPlan, task_id: Optional[str]) -> Any:
     """Cached env for the task, else create it under the per-task creation lock.
 
@@ -1509,6 +1482,7 @@ def _acquire_env(plan: _ExecPlan, task_id: Optional[str]) -> Any:
             new_env = _create_configured_env(
                 plan.config, env_type, image=plan.image, cwd=plan.cwd,
                 timeout=plan.effective_timeout, task_id=eff, host_cwd=plan.host_cwd,
+                overrides=resolve_task_overrides(task_id),
             )
         except ImportError as e:
             raise _Rejected(_error_json(
@@ -1620,7 +1594,9 @@ def _refuse_missing_local_workdir(workdir: str, env: Any) -> None:
         raise _Rejected(_error_json(
             f"workdir {workdir} does not exist or is not accessible; the command did not run. "
             "Create it first or pass an existing directory.",
-            exit_code=126, status="error",
+            # ``executed: False`` is the structured "refused before execution" marker the
+            # compaction stub keys on; exit 126 alone reads as a command that ran and failed.
+            exit_code=126, status="error", executed=False,
         ))
 
 
@@ -1795,7 +1771,7 @@ def terminal_tool(
                     auto_backgrounded=auto_bg is not None and plan.promoted_from_foreground_timeout is None,
                 )
                 if plan.promoted_from_foreground_timeout is not None:
-                    result = _with_promoted_note(result, plan.promoted_from_foreground_timeout)
+                    result = with_promoted_note(result, plan.promoted_from_foreground_timeout, FOREGROUND_MAX_TIMEOUT)
                 return _metered(None if _host_local else plan, result)
             return _metered(None if _host_local else plan, _run_foreground(
                 command, env, plan,

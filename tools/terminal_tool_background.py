@@ -12,6 +12,7 @@ from typing import Any, List, Optional
 
 from agent.completion_notices.rendering import should_surface_notification
 from agent.delegation_context import is_delegated_child_context
+from tools.user_device.routes import current_call
 
 logger = logging.getLogger("tools.terminal_tool")
 
@@ -104,14 +105,23 @@ def _stamp_gateway_routing(proc_session, get_session_env) -> None:
 
 def _spawn(process_registry, *, env, env_type, command, cwd, effective_task_id, task_id,
            session_key, effective_pty, persist_on_release: bool = False, allow_cwd_fallback: bool = False):
+    from tools.user_device.binding import current_process_owner  # health: allow PLC0415 -- breaks circular import with tools.terminal_tool
+    # The device environment is shared by a chat and its children, not the owner of their jobs.
+    call = current_call.get() if env_type == "device" else None
+    if call is not None and call.active:
+        task_id = call.owner_task_id
+    owner = current_process_owner() or task_id or effective_task_id
     common = dict(command=command, cwd=cwd, task_id=effective_task_id,
-                  owner_task_id=task_id or effective_task_id, session_key=session_key,
+                  owner_task_id=owner, session_key=session_key,
                   persist_on_release=persist_on_release)
     if env_type == "local":
         return process_registry.spawn_local(
             env_vars=env.env if hasattr(env, 'env') else None, use_pty=effective_pty,
             restore_login_path=True, **common)
-    return process_registry.spawn_via_env(env=env, allow_cwd_fallback=allow_cwd_fallback, **common)
+    session = process_registry.spawn_via_env(env=env, allow_cwd_fallback=allow_cwd_fallback, **common)
+    if call is not None and call.active:
+        call.background_id = session.id
+    return session
 
 
 def _apply_async_support(proc_session, result_data, notify_on_complete, watch_patterns):
@@ -268,6 +278,41 @@ def spawn_background_process(
             "output": "", "exit_code": -1,
             "error": _redact_terminal_error_text(f"Failed to start background process: {e}"),
         }, ensure_ascii=False)
+
+
+_PROMOTED_NOTE = (
+    "Requested foreground timeout {requested}s exceeds the {cap}s cap, so this command was started as a "
+    "tracked background process with notify_on_complete=true instead of being refused. Do NOT re-run it. "
+    "Its completion (exit code + output tail) arrives as a notification; if you need it sooner, block on it "
+    "with process_manage(action=\"wait\", session_id=..., timeout=120) instead of polling."
+)
+
+
+_PROMOTED_NOTE_WAIT_ONLY = (
+    "Requested foreground timeout {requested}s exceeds the {cap}s cap, so this command was started as a "
+    "tracked background process instead of being refused. Do NOT re-run it. This session cannot receive "
+    "completion notifications: block on it with process_manage(action=\"wait\", session_id=..., timeout=120), "
+    "repeating the wait while it runs, and never spin on action=\"poll\"."
+)
+
+
+def with_promoted_note(result_json: str, requested_timeout: int, cap: int) -> str:
+    """Promise a notification only when the watcher is armed and policy allows delivery."""
+    try:
+        data = json.loads(result_json)
+    except (TypeError, ValueError):
+        return result_json
+    if not isinstance(data, dict) or data.get("error"):
+        return result_json
+    template = _PROMOTED_NOTE if data.get("notify_on_complete") else _PROMOTED_NOTE_WAIT_ONLY
+    if data.get("notification_suppressed"):
+        template = (
+            "Requested foreground timeout {requested}s exceeds the {cap}s cap, so this command was started "
+            "as a tracked background process. Do NOT re-run it. Its completion watcher is armed, but delivery "
+            "is currently suppressed by child-process policy. Wait for it or hand it off before finishing."
+        )
+    data["promoted_from_foreground"] = template.format(requested=requested_timeout, cap=cap)
+    return json.dumps(data, ensure_ascii=False)
 
 
 _SUBAGENT_NOTIFY_NOTE = (

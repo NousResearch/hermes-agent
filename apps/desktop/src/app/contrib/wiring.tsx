@@ -76,6 +76,7 @@ import {
   setBusy,
   setMessages
 } from '@/store/session'
+import { noteUserSessionOpen } from '@/store/session-open-intent'
 import { $sessionTiles, sessionOwnerOpenable } from '@/store/session-states'
 import { reportPendingUpdateRun } from '@/store/shared-metrics'
 import { usePortalShell } from '@/store/shell-variant'
@@ -87,7 +88,7 @@ import type { SessionInfo } from '@/types/hermes'
 import { closeWorkspaceTab } from '../chat/close-tab'
 import { requestComposerInsert } from '../chat/composer/focus'
 import { useComposerActions } from '../chat/hooks/use-composer-actions'
-import { openNewSessionTab as openNewSessionTabAction } from '../chat/new-session-tab'
+import { openNewSessionTab as openNewSessionTabAction, openNewSessionTabFor } from '../chat/new-session-tab'
 import { CommandPalette } from '../command-palette'
 import { triggerAndRefreshCronJobs } from '../cron/cron-actions'
 import { useHeldPromptRun } from '../discovery/held-prompt-run'
@@ -158,6 +159,7 @@ import { PluginInstallModal } from '../settings/plugin-install-modal'
 import { useTitlebarClusterCounts } from '../shell/band-tools'
 import { useOverlayRouting } from '../shell/hooks/use-overlay-routing'
 import { useWindowControlsOverlayWidth } from '../shell/hooks/use-window-controls-overlay-width'
+import { useSessionHistoryReplay } from '../shell/session-history'
 import {
   bandEndsAtWindow,
   TITLEBAR_CHROME_CHANGED_EVENT,
@@ -173,6 +175,7 @@ import { WindowControls } from '../shell/window-controls'
 import { StableNavigateContext, useStableNavigateSource } from '../stable-navigate'
 import { UpdatesOverlay } from '../updates-overlay'
 
+import { archiveSessionActions } from './archive-session-actions'
 import { ContribWiringContext } from './context'
 import {
   hydrateStoredSessionTranscript,
@@ -458,7 +461,6 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   const gatewayState = useStore($gatewayState)
   const activeSessionId = useStore($activeSessionId)
   const currentCwd = useStore($currentCwd)
-
   useRouteRequestNavigation(navigate)
   useRecoveryRequestToasts()
   useEffect(() => preloadRailPagesInRedesign(), [])
@@ -498,6 +500,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   useEffect(() => {
     syncWorkspaceRoute(location.pathname)
   }, [location.pathname])
+  useSessionHistoryReplay(navigate)
 
   const {
     agentsOpen,
@@ -1065,21 +1068,10 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   // The tab-strip "+" and ⌘T share one action (see `openNewSessionTab`).
   const openNewSessionTab = useCallback(() => openNewSessionTabAction(openNewSessionTile), [openNewSessionTile])
 
-  // Archive the selected session (rebindable `session.archive` hotkey).
-  const archiveSelectedSession = useCallback(() => {
-    const sessionId = $selectedStoredSessionId.get()
-
-    if (!sessionId) {
-      return
-    }
-
-    void archiveSession(sessionId)
-  }, [archiveSession])
-
   // Single global listener for every rebindable hotkey plus the on-screen
   // keybind editor's capture mode (same as DesktopController).
   useKeybinds({
-    archiveSelectedSession,
+    ...archiveSessionActions(archiveSession, unarchiveSession),
     openNewSessionTab,
     requestGateway,
     startFreshSession: startFreshSessionDraft,
@@ -1152,17 +1144,29 @@ export function ContribWiring({ children }: { children: ReactNode }) {
       setCronFocusJobId(jobId)
       navigate(CRON_ROUTE)
     },
-    onNavigate: selectSidebarItem,
-    onNewSessionInWorkspace: (path, owner) => startSessionInWorkspace(path, { openTab: true, owner }),
-    onNewSessionSplit: (dir, opts) =>
-      void openNewSessionTile(dir, {
-        ...opts,
-        // A CENTER drop stacks a fresh TAB: keep the existing draft-tab
-        // contract and leave it out of the sidebar until its first turn
-        // persists (same as the tab-strip "+" and the occupied-project "+").
-        // An EDGE drop SPLITS a visible pane — list it like every other split.
-        listed: dir === 'center' ? false : undefined
-      }),
+    onNavigate: item => {
+      if (item.action === 'new-session') {
+        noteUserSessionOpen()
+      }
+
+      selectSidebarItem(item)
+    },
+    onNewSessionInWorkspace: (path, owner) => {
+      noteUserSessionOpen()
+      startSessionInWorkspace(path, { openTab: true, owner })
+    },
+    onNewSessionSplit: (dir, opts) => {
+      noteUserSessionOpen()
+      // A CENTER drop or occupied-main "+" stacks a fresh TAB: the tab-strip
+      // "+" draft-tab contract (unlisted until its first turn persists,
+      // single-flight while session.create is pending). An EDGE drop SPLITS a
+      // visible pane — list it like every other split.
+      if (dir === 'center') {
+        openNewSessionTabFor(openNewSessionTile, opts)
+      } else {
+        void openNewSessionTile(dir, opts)
+      }
+    },
     onPasteClipboardImage: opts => composer.pasteClipboardImage(opts),
     onPickFiles: () => void composer.pickContextPaths('file'),
     onPickFilesOrPhotos: () => void composer.pickContextPaths('file', { attachImages: true }),

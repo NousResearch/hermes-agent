@@ -1,17 +1,20 @@
 """Trusted messaging admission and the existing TurnRunner invocation boundary."""
 import asyncio
 import logging
+import time
 from contextvars import ContextVar
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import replace
 
 from gateway.platforms.event import MessageEvent, ProcessingOutcome
 from gateway.session_envelope import restore_native
+from gateway.session_identity import replace_source
 from gateway.session_producer_lifecycle import (
     close_observed_turn, close_producer_turn, close_settled_turn, producer_turn)
 from hermes_cli.observability.shared_metrics_busy import (
     busy_turn_started, note_busy_admitted, note_busy_parked, settle_busy_arrival)
 from gateway.session_persistence import authority_persistence
+from agent.stream_diag import claimed_turn_trace
 from persistence.authority.vocabulary import ADMITTED_REQUEST_CONFLICT
 from persistence.core.errors import AuthorityRefusal
 from hermes_cli.profile_env import is_process_home
@@ -103,7 +106,7 @@ async def admit_message(authority, event):
             del authority.waiters[receipt.admission_id]
         if adopters.get(receipt.admission_id) is event:
             del adopters[receipt.admission_id]
-        return None if status == 'terminal' else pause_notice(authority, receipt.ref, 'unknown_execution')
+        return None if status == 'terminal' else await _redelivered_unknown(authority, admissions, receipt, row)
     if accepted is not None and not accepted.done():
         accepted.set_result(None)
     try:
@@ -271,14 +274,39 @@ async def _release_turn_marker(authority, event):
         await authority.runner._clear_durable_active_turn(event)
 
 
+# A pause only the user can lift (/discard, /reset) is repeated on a later message once this
+# long has passed, so a chat that looks dead says why again (#147820). Transient pauses lift
+# on their own and stay once per episode.
+_PAUSE_RENOTIFY_INTERVAL_SECONDS = 900.0
+_TRANSIENT_PAUSE_REASONS = frozenset({'runtime_draining', 'session_busy'})
+
+
+async def _redelivered_unknown(authority, admissions, receipt, row):
+    """A redelivered message whose own turn was lost (e.g. before startup recovery reached it): a chat
+    message settles here, exactly once, and the settlement tells the chat. Only a turn that keeps the
+    pause (held, or batched with a Desktop/TUI/API row) is answered with the pause, after re-reading
+    the exact admission and generation: a concurrent drain or recovery may have settled it since (and
+    told the chat itself), so it pauses only while it is still that same unknown execution."""
+    from gateway.session_unattended_unknown import settle_unattended_unknown
+    if await settle_unattended_unknown(authority, receipt.ref):
+        return None
+    now = admissions.get(admission_id=receipt.admission_id)
+    if now is None or now.status != 'unknown' or now.generation != row.generation:
+        return None
+    return pause_notice(authority, receipt.ref, 'unknown_execution')
+
+
 def pause_notice(authority, ref, reason):
     """The committed input stays queued behind a paused FIFO (a turn lost across an owner
-    restart, or a head the preflight refused). Tell the platform user once per pause episode
-    through the ordinary reply path; later messages onto the same pause are admitted silently."""
+    restart, or a head the preflight refused). Tell the platform user through the ordinary
+    reply path: once per episode for a transient pause, else again on a later message every
+    ``_PAUSE_RENOTIFY_INTERVAL_SECONDS``; messages in between are admitted silently."""
     live = authority.sessions[ref.session_id]
-    if live.pause_notified:
+    now = time.monotonic()
+    if live.pause_notified and (reason in _TRANSIENT_PAUSE_REASONS
+                                or now - live.pause_notified_at < _PAUSE_RENOTIFY_INTERVAL_SECONDS):
         return None
-    live.pause_notified = True
+    live.pause_notified_at = now
     if reason == 'runtime_draining':
         # Transient: the row runs when the restarted owner drains it, so /reset would be wrong advice.
         return '⏳ Hermes is restarting — your message is saved and will be answered when it is back.'
@@ -313,6 +341,15 @@ def row_turn_author(policy, row):
 
 async def execute_admission(authority, ref, row):
     busy_turn_started(row['admission_id'])
+    for sibling in row.get('batch_ids', ()):
+        busy_turn_started(sibling)
+    # The admission's latency trace covers every path below (no-viewer, cron, managed included) and
+    # leaves the drain task's context when the row ends, however it ends.
+    with claimed_turn_trace(row['admission_id'], ref.session_id):
+        return await _execute_claimed(authority, ref, row)
+
+
+async def _execute_claimed(authority, ref, row):
     raw = authority.take_admission_raw(row['admission_id'])  # every path below ends the row
     from gateway.session_completion_notes import note_if_unviewed
     noted = await note_if_unviewed(authority, ref, row)  # #134889 LC-7: no viewer, no turn
@@ -372,6 +409,15 @@ async def execute_admission(authority, ref, row):
     author_token = admission_author.set(author if author is not None else row_turn_author(local_policy, row))
     from gateway.session_operator import is_viewer_input
     viewer_token = viewer_turn.set(live if is_viewer_input(row) else None)
+    # Capture human text before the handler adds turn context. A mixed claim has a separate
+    # human-only projection, even if its first receipt belonged to a process completion.
+    payload = row['payload']
+    if (admission_author.get() is None and not payload.get('unattended') and 'kanban_card_v1' not in payload
+            and (is_viewer_input(row) or 'native_text_v1' in payload)):
+        from gateway.session_queue_batch import claimed_goal_reply
+        event._goal_reply = claimed_goal_reply(row)
+    else:
+        event._goal_reply = ()
     api_token = api_execution.set(None)
     captured = {}
     result_token = execution_result.set(captured)
@@ -391,7 +437,8 @@ async def execute_admission(authority, ref, row):
                     event.text = '\n'.join(part['text'] for part in prepared['content'] if part.get('type') == 'text')
                 event.allow_gateway_control = False
                 event.internal = True  # trust comes from the private binding and preclaim, never client JSON
-            with _adapter_turn(authority.runner._adapter_for_source(event.source), event):
+            with _adapter_turn(authority.runner._adapter_for_source(event.source), event), \
+                    _wait_evidence(authority, ref, row, live.source, event):
                 response = await authority.runner._handle_message(event)
             result = captured.get('terminal_result', captured.get('result'))
             if result is None:
@@ -440,6 +487,49 @@ async def execute_admission(authority, ref, row):
         viewer_turn.reset(viewer_token)
 
 
+def _wait_evidence(authority, ref, row, source, event):
+    """Bind the claim's network-wait evidence sink (``agent/turn_wait_evidence.py``) for its turn.
+
+    Bound only for a native foreground Telegram message. Every other row (API, internal,
+    automation, a restart-recovered row with no native envelope) binds nothing, so its wait stays
+    unrecorded rather than misattributed. The sink writes under this claim's exact owner epoch and
+    generation and answers only for the turn's own top-level agent on this conversation's lineage:
+    the variable reaches subagent threads and detached forks too (``copy_context``; a background
+    review or plugin fork keeps the platform, session id and depth 0, so ``_turn_origin`` marks it),
+    and ``bind_turn`` binds nothing on a single-profile gateway, so neither ambient scope nor a global
+    current session decides it."""
+    from gateway.config import Platform
+    if (source.platform != Platform.TELEGRAM or 'native_text_v1' not in row['payload'] or event.internal
+            or not isinstance(row.get('generation'), int)):
+        return nullcontext()
+    from contextlib import contextmanager
+    from agent.turn_wait_evidence import WaitBinding, admission_wait
+    store = authority_persistence(authority)
+    epoch, admission_id, generation, owner = authority.epoch, row['admission_id'], row['generation'], ref.session_id
+
+    def owns(agent):
+        return (getattr(agent, 'platform', None) == Platform.TELEGRAM.value
+                and not getattr(agent, '_turn_origin', None)
+                and not int(getattr(agent, '_delegate_depth', 0) or 0)
+                and authority.logical_owner(getattr(agent, 'session_id', None)) == owner)
+
+    binding = WaitBinding(
+        owns=owns,
+        record=lambda first, deadline: store.admissions.record_wait(
+            epoch=epoch, admission_id=admission_id, generation=generation, first_observed_at=first,
+            deadline_at=deadline),
+        clear=lambda: store.admissions.clear_wait(epoch=epoch, admission_id=admission_id, generation=generation))
+
+    @contextmanager
+    def bound():
+        token = admission_wait.set(binding)
+        try:
+            yield
+        finally:
+            admission_wait.reset(token)
+    return bound()
+
+
 def _adapter_turn(adapter, event):
     """The adapter's optional per-row scope (``claim_admission_turn``): one drain task runs every row
     of its session, so per-turn adapter state (Slack's slash reply lane) is bound per row, for its turn
@@ -467,9 +557,14 @@ async def _admission_scope(authority, ref, home, row, event, captured):
     """The execution scope, inside the adapter lifecycle the executor owns for a producer-admitted
     turn (``session_producer_lifecycle``; a no-op for every other admission)."""
     from agent.runtime_scope import bind_turn, claim_fence
+    from agent.reply_delivery import reply_admission
     async with producer_turn(authority, row, event, captured):
         with await _execution_scope(authority, home), bind_turn(ref.session_id, row['admission_id'], claim_fence(row)):
-            yield
+            token = reply_admission.set(row['admission_id'])
+            try:
+                yield
+            finally:
+                reply_admission.reset(token)
 
 
 async def _execution_scope(authority, home):
@@ -566,8 +661,8 @@ async def deliver_response(adapter, event, session_key, response):
     # mirrored, attachments still go (``_process_message_background``'s rule).
     voice_only = event.voice_reply_consumed and not event.voice_text_mirror
     results = []
-    async with prefetched_delivery_scopes(adapter, event):  # its scope binds read no file on the loop
-        extracted = await adapter._extract_response_content(text, event, session_key, is_ephemeral_response=ttl > 0)
+    async with prefetched_delivery_scopes(adapter, event), AsyncExitStack() as cleanup:
+        extracted = await adapter._extract_response_content(text, event, session_key, is_ephemeral_response=ttl > 0, cleanup=cleanup)
         metadata = _mark_notify_metadata(_thread_metadata_for_event(event))
         if extracted.text_content and not voice_only:
             await adapter._send_final_text(event, session_key, extracted.text_content,
@@ -607,7 +702,7 @@ async def dispatch_shared_busy(adapter, event, session_key, *, durable=False):
     # the row starts executing, as for a producer's (``producer_turn``), and ``observe`` closes it
     # by its own send's result.
     event._producer_delivery = event._busy_observed = True
-    delivery_event = replace(event, source=replace(event.source))
+    delivery_event = replace(event, source=replace_source(event.source))
     accepted = asyncio.get_running_loop().create_future()
     committed = asyncio.get_running_loop().create_future()
 
@@ -640,7 +735,11 @@ async def dispatch_shared_busy(adapter, event, session_key, *, durable=False):
 
     token, commit_token = busy_acceptance.set(accepted), busy_commit.set(committed)
     try:
-        task = asyncio.create_task(observe())
+        # A different sender can flush a held burst. The observer delivers the held
+        # input's reply outside the drain, so inherit that input's adapter scope.
+        delivery_event._admission_raw = event.raw_message
+        with _adapter_turn(adapter, delivery_event):
+            task = asyncio.create_task(observe())
     finally:
         busy_acceptance.reset(token)
         busy_commit.reset(commit_token)

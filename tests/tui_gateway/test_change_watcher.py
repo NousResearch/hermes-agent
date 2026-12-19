@@ -198,6 +198,24 @@ def test_served_profile_projects_db_move_broadcasts_projects_changed(watcher_hom
     assert payloads[0]["profiles"] == ["coder"]
 
 
+def test_shared_projects_db_move_broadcasts_every_profile_on_the_host(watcher_home, monkeypatch):
+    """Agents on one host share `<root>/projects.db`; a rename/color/share/delete written there
+    must refresh every served profile's sidebar, not just the launch profile."""
+    home, events = watcher_home
+    coder_home = home / "profiles" / "coder"
+    coder_home.mkdir(parents=True)
+    monkeypatch.setattr(server, "_served_profile_homes", {coder_home})
+    (home / "projects.db").write_text("x", encoding="utf-8")
+    server._broadcast_watched_changes(now=0.0)
+
+    (home / "projects.db").write_text("xx", encoding="utf-8")
+    server._broadcast_watched_changes(now=10.0)
+
+    payloads = _event_payloads(events, "projects.changed")
+    assert len(payloads) == 1
+    assert payloads[0]["profiles"] == ["coder", "default"]
+
+
 def test_reader_empty_projects_wal_does_not_broadcast_projects_changed(watcher_home):
     """A WAL-mode reader creates an empty projects.db-wal and deletes it on close. That carries no
     commit, but counting it fired projects.changed; every client then re-read projects.tree, which
@@ -594,3 +612,7 @@ def test_a_skill_installed_in_another_sessions_repo_broadcasts_skills_changed(wa
         assert "/workspace-only" in sc.get_skill_commands()
     finally:
         reset_session_cwd(token)
+
+
+def test_projects_sig_omits_profiles_with_no_store(watcher_home):
+    assert server._projects_sig() == {}

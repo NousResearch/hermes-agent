@@ -45,7 +45,7 @@ export const vaultOwnerKey = (connectionId: null | string, profile: string) => `
 const vaultQueryKey = (owner: string) => ['vault-items', owner] as const
 const vaultSourcesQueryKey = (owner: string) => ['vault-sources', owner] as const
 
-// The backend locks an idle manager on its own and sends no event for it.
+// A lock in another window or an expired manager session sends no event.
 const SOURCES_POLL_MS = 30_000
 
 /** Backends whose logins need an unlock: the password managers `vault.sources` reports. */

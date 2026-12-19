@@ -423,6 +423,7 @@ describe('VaultSettings', () => {
     await waitFor(() => expect(screen.getByText('Unlocked')).toBeTruthy())
     expect(screen.queryByPlaceholderText('Master password')).toBeNull()
     expect(screen.getByRole('button', { name: 'Lock' })).toBeTruthy()
+    expect(screen.getByText(/until you select Lock or Hermes stops running.*1Password sessions can expire sooner/)).toBeTruthy()
     await waitFor(() => expect(screen.getByText('GitHub via 1Password')).toBeTruthy())
     expect(screen.queryByRole('button', { name: 'Remove saved item' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Edit saved item' })).toBeNull()
@@ -494,7 +495,7 @@ describe('VaultSettings', () => {
     expect(requestGateway.mock.calls.filter(([method]) => method === 'vault.sources')).toHaveLength(2)
   })
 
-  it('shows a manager the backend locked on its own without reopening the page', async () => {
+  it('shows a manager locked elsewhere without reopening the page', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
 
     try {

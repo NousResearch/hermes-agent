@@ -720,7 +720,7 @@ export const zhOverrides = {
         disabledDesc: '已检测到，但已为 Hermes 关闭。',
         lockedDesc: '已检测到。智能体需要登录信息时会请你解锁，也可立即解锁。',
         unlockedDesc:
-          '30 分钟未使用后自动锁定。只要 Hermes 仍在后台运行，关闭应用不会锁定，定时任务和聊天可继续使用。点击“锁定”可立即停止访问。',
+          '在你选择“锁定”或 Hermes 停止运行之前，密码管理器会保持解锁，定时任务和聊天可继续访问。1Password 的交互式会话可能会提前过期。',
         statusLocked: '已锁定',
         statusNotDetected: '未检测到',
         statusOff: '已关闭',

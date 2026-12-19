@@ -24,6 +24,11 @@ def build_memory_parser(subparsers, *, cmd_memory: Callable) -> None:
         help="Provider to configure directly (e.g. honcho), skipping the picker")
     memory_sub.add_parser("status", help="Show current memory provider config")
     memory_sub.add_parser("off", help="Disable external provider (built-in only)")
+    _inspect_parser = memory_sub.add_parser(
+        "inspect", help="Dry-run: why a saved note is not found (read-only, offline)")
+    _inspect_parser.add_argument(
+        "--query", default="", help="Preview which visible notes this text would match")
+    _inspect_parser.add_argument("--json", action="store_true", help="Print the report as JSON")
     _reset_parser = memory_sub.add_parser(
         "reset", help="Erase all built-in memory (MEMORY.md and USER.md)")
     add_yes_flag(_reset_parser)

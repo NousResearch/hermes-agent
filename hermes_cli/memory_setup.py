@@ -477,9 +477,70 @@ def cmd_status(args) -> None:
     print()
 
 
+def _print_inspection(report) -> None:
+    hidden = sum(1 for n in report.notes if not n.visible)
+    print(f"\n  {report.provider}: {len(report.notes)} note(s), {hidden} never selected, "
+          f"{report.warning_count} warning(s)  [checks: {', '.join(report.checks)}]")
+    for notice in report.notices:
+        print(f"    · {notice}")
+    for note in report.notes:
+        for w in note.warnings:
+            label = f"{note.ref}" + (f" \"{note.title}\"" if note.title else "")
+            print(f"    ✗ {label}: {w.message}")
+    if report.query:
+        found = ", ".join(report.matches) if report.matches else "no visible note"
+        print(f"    Preview \"{report.query}\": {found}")
+
+
+def cmd_inspect(args) -> None:
+    """Read-only, offline dry run: why a saved note is not found. Records no usage."""
+    import json
+
+    from agent.memory_inspect import inspect_builtin_memory
+    from hermes_cli.config import load_config_readonly
+    from hermes_constants import get_hermes_home
+
+    query = getattr(args, "query", "") or ""
+    config = load_config_readonly()
+    reports = [inspect_builtin_memory(query, config)]
+    from agent.memory_provider import is_core_memory_provider
+
+    name = str((config.get("memory") or {}).get("provider") or "")
+    name = "" if is_core_memory_provider(name) else name
+    external = {"provider": name, "supported": False}
+    if name:
+        match = _find_provider(_get_available_providers(), name)
+        report = None
+        if not match:
+            external["error"] = "plugin not installed"
+        else:
+            try:
+                report = match[2].inspect_notes(query, hermes_home=str(get_hermes_home()))
+            except Exception as exc:  # a provider bug must not hide the built-in report
+                import logging
+
+                logging.getLogger(__name__).warning("%s.inspect_notes failed", name, exc_info=True)
+                external["error"] = str(exc)
+        if report is not None:
+            reports.append(report)
+            external["supported"] = True
+    if getattr(args, "json", False):
+        print(json.dumps({"reports": [r.to_dict() for r in reports], "external": external}, indent=2))
+        return
+    print("\nMemory inspect (dry run: read-only, no remote calls)\n" + "─" * 40)
+    for report in reports:
+        _print_inspection(report)
+    if name and not external["supported"]:
+        why = external.get("error") or "this provider does not offer a note inspector"
+        print(f"\n  {name}: not supported ({why}). Its notes were not checked.")
+    print()
+
+
 def memory_command(args) -> None:
     """Route memory subcommands."""
-    if getattr(args, "memory_command", None) == "setup":
+    if getattr(args, "memory_command", None) == "inspect":
+        cmd_inspect(args)
+    elif getattr(args, "memory_command", None) == "setup":
         from pm.package import InstallError
 
         provider = getattr(args, "provider", None)

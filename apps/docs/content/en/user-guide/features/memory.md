@@ -561,4 +561,21 @@ hermes memory setup      # pick a provider and configure it
 hermes memory status     # check what's active
 ```
 
+### Why a saved note is not found
+
+A ready provider only means the service is up. `hermes memory inspect` checks the notes
+themselves, as a dry run: it reads locally, makes no remote calls and records no usage.
+
+```bash
+hermes memory inspect                    # warnings per note
+hermes memory inspect --query "deploy"   # which visible notes this text would match
+hermes memory inspect --json
+```
+
+For MEMORY.md / USER.md it reports entries that never reach the prompt (the file's switch
+is off, or the safety scan blocked the entry) and over-limit files. A provider that keeps
+indexed notes can also report missing titles and links to notes that no longer exist; a note
+scoped out of this agent is listed as hidden and never appears in the preview. Providers
+without an inspector are reported as "not supported" and their notes are not checked.
+
 See the [Memory Providers](./memory-providers.md) guide for full details on each provider, setup instructions, and comparison.

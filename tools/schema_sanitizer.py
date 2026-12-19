@@ -381,21 +381,30 @@ def _sanitize_node(node: Any, path: str) -> Any:
 
 # ---- Reactive strips — only invoked after a backend rejects a schema ----
 _STRIP_ON_RECOVERY_KEYS = frozenset({"pattern", "format"})
-_SCHEMA_MARKERS = frozenset({"type", "anyOf", "oneOf", "allOf"})  # a node with one IS a schema
 
 
-def _dict_nodes(node: Any):
-    """Pre-order walk over every dict node (yielded before its values, so it may be mutated)."""
-    if isinstance(node, dict):
-        yield node
-    children = node.values() if isinstance(node, dict) else node if isinstance(node, list) else ()
-    for child in children:
-        yield from _dict_nodes(child)
+def _schema_nodes(node: Any):
+    """Pre-order walk over schema positions only (yielded before their children, so they may be
+    mutated). Map entries (``properties``, ``$defs``...) are property names, never keywords, so a
+    property literally named ``format`` or ``pattern`` is a child to visit, not a key to strip."""
+    if isinstance(node, list):
+        for item in node:
+            yield from _schema_nodes(item)
+        return
+    if not isinstance(node, dict):
+        return
+    yield node
+    for key, value in list(node.items()):
+        if (key in _SCHEMA_MAP_KEYS or key == "dependencies") and isinstance(value, dict):
+            for child in list(value.values()):
+                yield from _schema_nodes(child)
+        elif key in _SCHEMA_CHILD_KEYS:
+            yield from _schema_nodes(value)
 
 
 def _reactive_strip(
     tools: list[dict], strip_node: Callable[[dict], int], log_msg: str) -> tuple[list[dict], int]:
-    """Apply *strip_node* (-> keywords removed) to every dict node of each tool's parameters, in
+    """Apply *strip_node* (-> keywords removed) to every schema node of each tool's parameters, in
     place; OpenAI (``{"function": {"parameters"}}``) and Responses (``{"parameters"}``) formats."""
     stripped = 0
     for tool in tools or ():
@@ -405,7 +414,7 @@ def _reactive_strip(
         params = fn.get("parameters") if isinstance(fn, dict) else None
         params = params if isinstance(params, dict) else tool.get("parameters")
         if isinstance(params, dict):
-            stripped += sum(strip_node(node) for node in _dict_nodes(params))
+            stripped += sum(strip_node(node) for node in _schema_nodes(params))
     if stripped:
         logger.info(log_msg, stripped)
     return tools, stripped
@@ -414,10 +423,9 @@ def _reactive_strip(
 def strip_pattern_and_format(tools: list[dict]) -> tuple[list[dict], int]:
     """Strip ``pattern``/``format`` in place — reactive, only after llama.cpp's grammar converter
     rejected a schema (its regex engine is a small ECMAScript subset); cloud providers use these as
-    prompting hints. Only beside ``type``/combinators, so a property *named* ``pattern`` stays."""
+    prompting hints. Schema positions only, so a property *named* ``pattern`` stays."""
     def _strip(node: dict) -> int:
-        is_schema = bool(node.keys() & _SCHEMA_MARKERS)
-        hits = [k for k in node if k in _STRIP_ON_RECOVERY_KEYS] if is_schema else []
+        hits = [k for k in node if k in _STRIP_ON_RECOVERY_KEYS]
         for k in hits:
             del node[k]
         return len(hits)

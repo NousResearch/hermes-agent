@@ -84,7 +84,7 @@ def _log_attempt_record(payload: dict[str, Any]) -> None:
 
 
 # Fields describing the rewritten transcript; the input-side counts (messages_before, tokens_before) stay.
-_CANDIDATE_EFFECT_FIELDS = ("messages_after", "tokens_after", "tokens_reclaimed", "items_dropped")
+_CANDIDATE_EFFECT_FIELDS = ("messages_after", "tokens_after", "tokens_reclaimed", "items_dropped", "summary_output_chars")
 
 
 def _emit_compression_attempt_telemetry(

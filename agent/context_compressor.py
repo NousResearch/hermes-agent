@@ -3564,8 +3564,8 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             return self._on_summary_failure(e, turns_to_summarize, focus_topic, memory_context)
 
     def _record_summary_success(self, summary: str) -> None:
-        """A healthy summary becomes the iterative base and clears the failure state."""
         self._previous_summary = summary
+        self._record_summary_output(summary)
         self._clear_compression_failure_cooldown()
         self._summary_model_fallen_back = False
         self._last_summary_error = None

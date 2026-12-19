@@ -680,11 +680,13 @@ def test_splice_carries_the_passs_main_model_fallback_and_call_telemetry(monkeyp
         calls.append(threading.current_thread().name)
         if len(calls) == 1:
             raise RuntimeError("model not found")  # the configured summary model is broken
-        message = SimpleNamespace(content="Recovered summary.", reasoning_content=None, reasoning=None)
+        content = "Recovered summary." if len(calls) <= 3 else "A much longer replacement summary for the next turn."
+        message = SimpleNamespace(content=content, reasoning_content=None, reasoning=None)
         return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")])
 
     monkeypatch.setattr(module, "call_llm", call_llm)
-    _prepare(cc, msgs)
+    entry = _prepare(cc, msgs)
+    assert not (cc._last_compression_telemetry or {}).get("summary_output_chars")
     cc.compress(msgs, current_tokens=cc.threshold_tokens + 1)
 
     assert calls == ["compaction-prepare"] * 2, "summary model failed, main model answered, both in the pass"
@@ -694,6 +696,14 @@ def test_splice_carries_the_passs_main_model_fallback_and_call_telemetry(monkeyp
     assert telemetry["prepared_summary"] is True and telemetry["fallback_used"] is True
     assert telemetry["aux_model"] and telemetry["aux_call_duration_ms"] is not None
     assert telemetry["method"] == "aux_fallback_main"
+    assert telemetry["summary_output_chars"] == len(entry.body)
+
+    # A later fresh request must discard the pending body and measure its own inline result.
+    pending = _prepare(cc, msgs)
+    cc.compress(msgs, current_tokens=cc.threshold_tokens + 1, fresh_summary=True)
+    assert not cc._last_compression_telemetry["prepared_summary"]
+    assert cc._last_compression_telemetry["summary_output_chars"] == len(cc._previous_summary)
+    assert len(cc._previous_summary) != len(pending.body)
 
 
 # --------------------------------------------------------------------------- the real turn loop

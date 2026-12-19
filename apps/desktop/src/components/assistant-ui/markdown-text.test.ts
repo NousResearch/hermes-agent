@@ -221,9 +221,50 @@ describe('preprocessMarkdown', () => {
       ['deeply nested parens with bad tail', n => `${'![a](/x('.repeat(n)}${')'.repeat(n)} bad)`]
     ]
 
-    const cpuMs = (input: string): number => {
+    // The process CPU-time clock is not continuous on every platform: Windows
+    // accounts in ~15.6 ms scheduler ticks (an 8 ms full-CPU busy-wait reads
+    // 0 or 16). A fixed 1 ms floor is below that resolution, so on Windows the
+    // small run always read 0.00 and every case degenerated into an absolute
+    // <10 ms gate on the 4n input — which ~15-30 ms of legitimate linear scan
+    // time flips run to run. Derive the floor from the clock itself: probe its
+    // tick and floor at two ticks. On Linux/macOS the tick is ~1 ms, so the
+    // ratio semantics are untouched there; on Windows a small run that is
+    // genuinely unresolvable must still beat ten floor units (~312 ms at 4n,
+    // far above any linear scan and far below quadratic) to fail.
+    const cpuTickMs = (): number => {
+      // The first non-zero usage reported after a short full-CPU burn is one
+      // tick of the clock; a fine-grained clock reports it on the first probe.
+      for (let wallMs = 1; wallMs <= 32; wallMs *= 2) {
+        const start = process.cpuUsage()
+        const deadline = Date.now() + wallMs
+
+        while (Date.now() < deadline) {
+          // full-CPU busy-wait
+        }
+
+        const used = process.cpuUsage(start)
+
+        if (used.user + used.system > 0) {
+          return (used.user + used.system) / 1000
+        }
+      }
+
+      return 1
+    }
+
+    const floorMs = 2 * cpuTickMs()
+
+    // Each window performs the work REPEATS times. Both sides of the ratio
+    // scale alike, so the bound is unchanged, but the small run clears several
+    // ticks even on coarse clocks whenever the scan is linear — the ratio
+    // gate (not the floor) does the work on every platform.
+    const REPEATS = 4
+
+    const repeatsCpuMs = (input: string): number => {
       const start = process.cpuUsage()
-      preprocessMarkdown(input)
+      for (let pass = 0; pass < REPEATS; pass += 1) {
+        preprocessMarkdown(input)
+      }
       const used = process.cpuUsage(start)
 
       return (used.user + used.system) / 1000
@@ -236,8 +277,8 @@ describe('preprocessMarkdown', () => {
       let bestLarge = Infinity
 
       for (let run = 0; run < 5; run += 1) {
-        bestSmall = Math.min(bestSmall, cpuMs(small))
-        bestLarge = Math.min(bestLarge, cpuMs(large))
+        bestSmall = Math.min(bestSmall, repeatsCpuMs(small))
+        bestLarge = Math.min(bestLarge, repeatsCpuMs(large))
       }
 
       return [bestSmall, bestLarge]
@@ -247,9 +288,7 @@ describe('preprocessMarkdown', () => {
       const small = build(1_250)
       const large = build(5_000)
       const [smallMs, largeMs] = bestOf(small, large)
-      // A 1 ms floor keeps timer resolution on a sub-ms small run from
-      // inflating the ratio; quadratic work at 4n still lands far above it.
-      const ratio = largeMs / Math.max(smallMs, 1)
+      const ratio = largeMs / Math.max(smallMs, floorMs)
 
       expect(ratio, `${label}: n=${smallMs.toFixed(2)}ms 4n=${largeMs.toFixed(2)}ms`).toBeLessThan(10)
 

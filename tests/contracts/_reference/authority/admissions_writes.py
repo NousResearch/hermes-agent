@@ -15,7 +15,7 @@ from persistence.core.errors import AuthorityRefusal
 
 from .._authority import session_runtime
 from . import admissions_rows as rows
-from .admissions_results import close_discarded_turn, compact_result, encode_result
+from .admissions_results import _replied_after_mark, close_discarded_turn, compact_result, encode_result
 
 #: Failpoint between claim's generation bump and the admission start.
 CLAIM_FAILPOINT = "admissions.between-generation-and-start"
@@ -62,7 +62,7 @@ class AdmissionWritesMixin:
             state.failpoints.hit(CLAIM_FAILPOINT)
             mark = rows.max_message_id(staged.scope)
             for row in (first, *siblings):
-                row.update(status="started", owner_epoch=epoch, generation=entry["generation"])
+                row.update(status="started", owner_epoch=epoch, generation=entry["generation"], transcript_mark=mark)
             rows.drop_wait(authority, *(row["admission_id"] for row in (first, *siblings)))
             claimed_siblings = tuple(rows.claimed(row, mark, queued_epoch) for row, queued_epoch in zip(siblings, queued_epochs[1:]))
             return rows.claimed(first, mark, queued_epochs[0], claimed_siblings)
@@ -295,13 +295,13 @@ class AdmissionWritesMixin:
                     marked += 1
             return marked
 
-    def resolve_unknown(self, *, epoch: int, admission_id: str, generation: int, notice: str | None = None, captured: CapturedResult | None = None) -> AdmissionRecord:
+    def resolve_unknown(self, *, epoch: int, admission_id: str, generation: int, notice: str | None = None, captured: CapturedResult | None = None, owner_settle: bool = False) -> AdmissionRecord:
         state = self._state()
         with state.transaction() as staged:
             authority = staged.authority
             state.require_epoch(authority, epoch)
             row = rows.admission(authority, admission_id)
-            if (type(generation) is int and row["generation"] == generation and row["status"] == "terminal"
+            if (not owner_settle and type(generation) is int and row["generation"] == generation and row["status"] == "terminal"
                     and (row["outcome"] == "interrupted" or rows._result_key(admission_id) in authority["meta"])):
                 return rows.record(row)
             if type(generation) is not int or row["status"] != "unknown" or row["generation"] != generation:
@@ -319,7 +319,10 @@ class AdmissionWritesMixin:
                 for member in members:
                     self._store_result(authority, member, dict(captured.result))
             target = row["target_session_id"]
-            close_discarded_turn(staged.scope, self._turn_target(authority, staged.scope, target), None if committed else notice)
+            turn_target = self._turn_target(authority, staged.scope, target)
+            if not committed and owner_settle and _replied_after_mark(staged.scope, turn_target, row.get("transcript_mark")):
+                outcome, notice = "completed", None  # the turn's final reply is durable: it finished
+            close_discarded_turn(staged.scope, turn_target, None if committed else notice)
             rows.retire_workers(authority, row, row["owner_epoch"])
             state.failpoints.hit(SETTLE_FAILPOINT)
             for member in members:

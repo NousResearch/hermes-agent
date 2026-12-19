@@ -106,7 +106,15 @@ async def admit_message(authority, event):
             del authority.waiters[receipt.admission_id]
         if adopters.get(receipt.admission_id) is event:
             del adopters[receipt.admission_id]
-        return None if status == 'terminal' else pause_notice(authority, receipt.ref, 'unknown_execution')
+        if status == 'terminal':
+            return None
+        # A redelivered message whose own turn was lost (e.g. before startup recovery reached it): a
+        # chat message settles here, exactly once, and the settlement tells the chat. Only a turn that
+        # keeps the pause (held, or batched with a Desktop/TUI/API row) is answered with the pause.
+        from gateway.session_unattended_unknown import settle_unattended_unknown
+        if await settle_unattended_unknown(authority, receipt.ref):
+            return None
+        return pause_notice(authority, receipt.ref, 'unknown_execution')
     if accepted is not None and not accepted.done():
         accepted.set_result(None)
     try:

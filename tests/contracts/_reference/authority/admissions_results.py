@@ -101,6 +101,18 @@ def _open_tail(tail: Any) -> bool:
     return message.role == "user" or (message.role == "assistant" and bool(message.tool_calls))
 
 
+def _replied_after_mark(tables: dict[str, Any], target: str, mark: Any) -> bool:
+    """Whether the transcript ``target`` after ``mark`` ends on a final assistant reply (no tool calls, not a failed-turn boundary)."""
+    if type(mark) is not int:
+        return False
+    transcript = tables.get("messages", {}).get("transcripts", {}).get(target)
+    live = [row for row in transcript.active() if row.message.role not in ("session_meta", "system")] if transcript is not None else []
+    tail = max(live, key=lambda row: row.id) if live else None
+    return (tail is not None and tail.id > mark and tail.message.role == "assistant" and not tail.message.tool_calls
+            and tail.message.display_kind != FAILED_TURN_DISPLAY_KIND and isinstance(tail.message.content, str)
+            and bool(tail.message.content.strip()))
+
+
 def close_discarded_turn(tables: dict[str, Any], target: str, notice: str | None = None, *, replace_after: Any = None, display_metadata: Mapping[str, Any] | None = None) -> bool:
     """Close a discarded turn on the physical transcript ``target`` like a failed turn."""
     from dataclasses import replace

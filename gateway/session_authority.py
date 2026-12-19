@@ -1272,7 +1272,7 @@ class SessionAuthority:
         await self.receipt(actor, ref, admission_id)
         return await self.resolve_unknown_as_owner(ref, admission_id, generation)
 
-    async def resolve_unknown_as_owner(self, ref, admission_id, generation, *, notice=None):
+    async def resolve_unknown_as_owner(self, ref, admission_id, generation, *, notice=None, owner_settle=False):
         """``resolve_unknown`` past authorization: also the owner's own call when the last viewer
         closed a session whose turn recovered ``unknown`` (gateway/session_viewer_close), or when an
         unattended automation turn settles itself (``notice``: its transcript copy, GW-10)."""
@@ -1297,7 +1297,7 @@ class SessionAuthority:
             captured=None if prepared is None else CapturedResult(*prepared),
             # ``notice`` says the turn was interrupted: only when that is the outcome, never beside a
             # captured result this resolution commits as the turn's own answer.
-            notice=notice),
+            notice=notice, owner_settle=owner_settle),
             then=partial(self._resolved_unknown, ref, requested, group, prepared, captured))
 
     async def _resolved_unknown(self, ref, requested, group, prepared, captured, record):

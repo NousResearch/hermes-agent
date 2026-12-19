@@ -98,8 +98,14 @@ not a hosted room dispatch) does not pause its chat. Its lost turn settles `inte
 the same fenced resolution (never re-run, with a transcript notice), the chat is told that the
 request was stopped, was not re-run, and that the conversation continues, and the messages
 queued behind it run. Startup recovery does this as soon as the chat's adapter is connected, so
-nobody has to write first; the drain does the same for a turn fenced while serving
-(`gateway/session_unattended_unknown.py`).
+nobody has to write first; the drain does the same for a turn fenced while serving, and so does a
+redelivery of that same message arriving before recovery (`gateway/session_unattended_unknown.py`).
+The settlement uses `resolve_unknown(owner_settle=True)`: exactly one caller wins the transition
+(any concurrent one gets `stale_generation`) and only the winner tells the chat, on a tracked task
+bounded at 60 s so a slow send never holds up another chat's recovery. When the transcript after the
+claim's mark already ends on the turn's final reply, the turn settles `completed` and nobody is told
+it stopped (the crash-left reply recovery delivers that reply); otherwise the notice says it may have
+partly run and asks the user to check before resending.
 
 A messaging user whose session is still paused this way (a lost Desktop, TUI or API turn on it) is told, through
 the adapter's ordinary reply path, that the conversation is paused and how to get it moving

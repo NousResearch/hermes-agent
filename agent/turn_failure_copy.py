@@ -75,8 +75,8 @@ AUTOMATION_INTERRUPTED_NOTICE = (
 # uncleanly: it settles interrupted, is never re-run, and the chat is told so and keeps going (#164405).
 LOST_CHAT_TURN_NOTICE = (
     "Hermes restarted before it finished your last message, so that request was stopped and will "
-    "not be run again. Some of its steps may already have run. The conversation is not paused: "
-    "send your next message (or the same one again) whenever you are ready."
+    "not be run again. It may have partly run: check what it did before you send it again. The "
+    "conversation is not paused, so your next message runs normally."
 )
 # Durable tail roles a failed turn leaves open: its accepted ``user`` row, or the ``tool`` row of a
 # call that ran before the failure. An ``assistant`` tail is already closed (a reply or a boundary).

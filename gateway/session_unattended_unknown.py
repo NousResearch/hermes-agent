@@ -109,6 +109,11 @@ def settle_recovered_unattended(store, epoch) -> int:
     return settled
 
 
+# A notice send is bounded and runs beside recovery, never inside it: a slow or stalled adapter must
+# not hold up the next chat's queue (boot recovery walks every session in one pass).
+_NOTICE_SEND_TIMEOUT_S = 60.0
+
+
 async def _tell_chat(authority, ref, row, notice):
     """Send *notice* to the chat the lost message came from. Best effort: the settlement already
     committed (and its transcript says the same), so a failed send only costs the reminder."""
@@ -129,30 +134,62 @@ async def _tell_chat(authority, ref, row, notice):
         logger.warning('Lost chat turn %s settled, but telling its chat failed', row['admission_id'], exc_info=True)
 
 
+def _dispatch_notice(authority, ref, row, notice):
+    """Tell the chat on a tracked task of its own, bounded by ``_NOTICE_SEND_TIMEOUT_S``."""
+    import asyncio
+    tasks = getattr(authority, 'lost_turn_notices', None)
+    if tasks is None:
+        tasks = authority.lost_turn_notices = set()
+    task = asyncio.get_running_loop().create_task(
+        asyncio.wait_for(_tell_chat(authority, ref, row, notice), _NOTICE_SEND_TIMEOUT_S))
+    tasks.add(task)
+
+    def finished(done):
+        tasks.discard(done)
+        if not done.cancelled() and isinstance(done.exception(), TimeoutError):
+            logger.warning('Lost chat turn %s settled, but its chat notice timed out after %.0fs',
+                           row['admission_id'], _NOTICE_SEND_TIMEOUT_S)
+    task.add_done_callback(finished)
+
+
 async def settle_unattended_unknown(authority, ref) -> bool:
-    """The drain found an ``unknown`` head (a turn lost across a restart, or fenced in this owner,
-    e.g. a lost managed worker): settle the self-settling ones through the owner's resolution and
-    tell a chat message's chat. True when any settled, so the drain re-reads its FIFO instead of
-    pausing; a Desktop/TUI/API turn's ``unknown`` row still pauses it."""
+    """An ``unknown`` head (a turn lost across a restart, or fenced in this owner, e.g. a lost managed
+    worker): settle the self-settling ones through the owner's resolution. True when any settled (here
+    or by a concurrent caller), so the drain re-reads its FIFO instead of pausing; a Desktop/TUI/API
+    turn's ``unknown`` row still pauses it.
+
+    A chat message settles with ``owner_settle``: exactly one caller wins the transition (a concurrent
+    recovery, drain or redelivered message gets ``stale_generation``), and only the winner tells the
+    chat. When the turn's final reply is already durable the store settles it ``completed`` and the
+    chat is told nothing (the crash-left reply recovery delivers that reply); otherwise it is told the
+    turn was stopped, may have partly run and is not run again (#164405, #166028)."""
     import asyncio
 
     from gateway.session_persistence import authority_persistence
     from persistence.core.errors import AuthorityRefusal
-    rows = await asyncio.to_thread(authority_persistence(authority).admissions.list, session_id=ref.session_id)
+    store = authority_persistence(authority)
+    rows = await asyncio.to_thread(store.admissions.list, session_id=ref.session_id)
     settled = False
     for row, notice in _self_settling_unknown(rows):
+        chat = not is_unattended(row)
         try:
-            await authority.resolve_unknown_as_owner(ref, row['admission_id'], row['generation'], notice=notice)
+            await authority.resolve_unknown_as_owner(ref, row['admission_id'], row['generation'], notice=notice,
+                                                     owner_settle=chat)
         except AuthorityRefusal as exc:
+            if chat and exc.reason == 'stale_generation':
+                settled = True  # another caller won this exact transition and owns its notice
+                continue
             logger.warning('Lost admission %s left unknown: %s', row['admission_id'], exc.reason)
             continue
         settled = True
-        # A failed settlement write may commit the turn's retained answer as ``completed`` instead:
-        # that chat gets its answer, never a false "stopped" notice.
-        settled_row = await asyncio.to_thread(authority_persistence(authority).admissions.get,
-                                              admission_id=row['admission_id'])
-        if not is_unattended(row) and getattr(settled_row, 'outcome', None) == 'interrupted':
-            logger.info('Lost chat turn %s on session %s settled interrupted (not replayed); telling the chat',
-                        row['admission_id'], ref.session_id)
-            await _tell_chat(authority, ref, row, notice)
+        if not chat:
+            continue
+        committed = await asyncio.to_thread(store.admissions.get, admission_id=row['admission_id'])
+        if getattr(committed, 'outcome', None) != 'interrupted':
+            logger.info('Lost chat turn %s on session %s had already finished; settled %s without a notice',
+                        row['admission_id'], ref.session_id, getattr(committed, 'outcome', None))
+            continue
+        logger.info('Lost chat turn %s on session %s settled interrupted (not replayed); telling the chat',
+                    row['admission_id'], ref.session_id)
+        _dispatch_notice(authority, ref, row, notice)
     return settled

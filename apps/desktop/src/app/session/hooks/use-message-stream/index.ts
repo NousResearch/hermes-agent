@@ -856,7 +856,12 @@ export function useMessageStream({
           // reply twice (#120104). When this occurrence's newest visible
           // assistant row already carries the same text — including a skewed
           // duplicate landing after the turn settled — refresh it in place.
-          const lastUserIndex = nextMessages.findLastIndex(message => message.role === 'user')
+          // A turn with no row of its own whose first output is this seal (commentary before its
+          // tools, not streamed): the row starts that turn, and nothing before it is a copy of it.
+          const opensTurn = hiddenTurnMark(state, nextMessages)
+          const lastUserIndex = opensTurn.afterHiddenPrompt
+            ? nextMessages.length
+            : nextMessages.findLastIndex(message => message.role === 'user')
           const normalizedText = authoritativeText.replace(/\s+/g, ' ').trim()
 
           const prevSameText = nextMessages.findLast(
@@ -891,7 +896,8 @@ export function useMessageStream({
                 completedAt: occurredAt,
                 pending: false,
                 interim: true,
-                branchGroupId: state.pendingBranchGroup ?? undefined
+                branchGroupId: state.pendingBranchGroup ?? undefined,
+                ...opensTurn
               }
             ]
           }

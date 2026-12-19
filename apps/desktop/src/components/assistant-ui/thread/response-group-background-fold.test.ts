@@ -113,6 +113,13 @@ describe('a response fold across background deliveries', () => {
       ['a', { a: 0 }],
       ['w', { w: 1 }]
     ])
+
+    // Live, the wake draws no row; stored, its notice does. Either way it is the section's second
+    // turn, so an opened line stays open when stored rows replace the live ones.
+    const live = stretches([reply('a', [call('t1'), said('A')]), woken])
+    const stored = stretches([reply('a', [call('t1'), said('A')]), processNotice('proc'), woken])
+
+    expect(live.map(f => f.ordinal)).toEqual(stored.map(f => f.ordinal))
   })
 
   it('leaves a turn that called no tool unfolded', () => {

@@ -254,6 +254,9 @@ export const ResponseMessages = memo(
 
 /** One turn's fold inside a response section: its "Worked for" line sits above `startId`. */
 export interface StretchWorkFold extends TurnWorkFold {
+  /** The turn's place in the section, counting every turn: its open state's lasting identity. Live
+   *  bubbles and the stored rows that replace them carry different ids, but the same turns in order. */
+  ordinal: number
   startId: string
 }
 
@@ -298,7 +301,8 @@ export function responseTurnWorkFoldSignature(
       return ''
     }
 
-    if (message.metadata?.custom?.afterHiddenPrompt === true) {
+    // A delivery row already opened this turn's stretch (stored history draws the wake's notice).
+    if (message.metadata?.custom?.afterHiddenPrompt === true && stretches.at(-1)!.rows.length) {
       stretches.push({ rows: [], start: message })
     }
 
@@ -307,10 +311,10 @@ export function responseTurnWorkFoldSignature(
       .rows.push(turnWorkRow(id, Array.isArray(message.content) ? message.content : [], message.metadata?.custom))
   }
 
-  const folds: StretchWorkFold[] = stretches.flatMap(({ rows, start }) => {
+  const folds: StretchWorkFold[] = stretches.flatMap(({ rows, start }, ordinal) => {
     const fold = rows.length ? turnWorkFold(rows, finiteSeconds(start?.metadata?.custom?.timelineTimestamp)) : null
 
-    return fold ? [{ ...fold, startId: rows[0]!.id }] : []
+    return fold ? [{ ...fold, ordinal, startId: rows[0]!.id }] : []
   })
 
   return folds.length ? JSON.stringify(folds) : ''
@@ -382,7 +386,8 @@ function TurnWorkSection({
     ids.map(id => rowKeys.keyFor(id)),
     rows
   )}`
-  const disclosureIds = folds.map((fold, index) => (index ? `${responseId}:${rowKeys.keyFor(fold.startId)}` : responseId))
+  // The first line keeps the response's own id (an earlier open state still applies).
+  const disclosureIds = folds.map((fold, index) => (index ? `${responseId}:turn-${fold.ordinal}` : responseId))
   const open = useOpenDisclosures(disclosureIds)
 
   const context = useMemo(() => {

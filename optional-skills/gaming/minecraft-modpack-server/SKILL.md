@@ -220,34 +220,47 @@ $WorldDir   = Join-Path $ServerDir "world"
 $MaxBackups = 24
 
 New-Item -ItemType Directory -Force $BackupDir | Out-Null
-if (-not (Test-Path $WorldDir)) { Write-Host "[BACKUP] No world folder"; exit 0 }
+$LogFile = Join-Path $BackupDir "backup.log"
+function Write-Log($Message) {
+    $Line = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') $Message"
+    Write-Host $Line
+    Add-Content -Path $LogFile -Value $Line -Encoding UTF8
+}
+
+if (-not (Test-Path $WorldDir)) { Write-Log "[BACKUP] No world folder"; exit 0 }
 
 $Stamp      = Get-Date -Format "yyyy-MM-dd_HH-mm-ss"
 $BackupFile = Join-Path $BackupDir "world_$Stamp.tar.gz"
-Write-Host "[BACKUP] Starting at $(Get-Date)"
+Write-Log "[BACKUP] Starting"
 
 # tar.exe (bsdtar) ships with Windows 10 1803+ and handles >2GB archives;
 # Compress-Archive in Windows PowerShell 5.1 does not.
 & "$env:SystemRoot\System32\tar.exe" -czf $BackupFile -C $ServerDir world
-if ($LASTEXITCODE -ne 0) { Write-Host "[BACKUP] tar failed"; exit 1 }
+if ($LASTEXITCODE -ne 0) { Write-Log "[BACKUP] tar failed"; exit 1 }
 
 $SizeMB = [math]::Round((Get-Item $BackupFile).Length / 1MB, 1)
-Write-Host "[BACKUP] Saved: $BackupFile (${SizeMB} MB)"
+Write-Log "[BACKUP] Saved: $BackupFile (${SizeMB} MB)"
 
 $Old = Get-ChildItem $BackupDir -Filter "world_*.tar.gz" |
        Sort-Object LastWriteTime -Descending |
        Select-Object -Skip $MaxBackups
 if ($Old) {
     $Old | Remove-Item -Force
-    Write-Host "[BACKUP] Pruned $($Old.Count) old backup(s)"
+    Write-Log "[BACKUP] Pruned $($Old.Count) old backup(s)"
 }
-Write-Host "[BACKUP] Done at $(Get-Date)"
+Write-Log "[BACKUP] Done"
 ```
 
-Schedule it hourly with Task Scheduler (no cron on Windows):
+Schedule it hourly with Task Scheduler (no cron on Windows). The script logs to
+`backup.log` itself because Task Scheduler does not expand `%USERPROFILE%` or
+handle `>>` redirection:
 ```powershell
-schtasks /Create /TN "Minecraft Backup" /SC HOURLY /F /TR "powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"%USERPROFILE%\minecraft-server\backup.ps1\" >> \"%USERPROFILE%\minecraft-server\backups\backup.log\" 2>&1"
+$BackupScript = Join-Path $env:USERPROFILE "minecraft-server\backup.ps1"
+$Action  = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$BackupScript`""
+$Trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Hours 1)
+Register-ScheduledTask -TaskName "Minecraft Backup" -Action $Action -Trigger $Trigger -Description "Hourly Minecraft world backup" -Force
 ```
+Confirm it runs: `Start-ScheduledTask -TaskName "Minecraft Backup"` then `Get-ScheduledTaskInfo -TaskName "Minecraft Backup"` (LastTaskResult `0`) and check `backup.log`.
 Note: backing up a live world can produce an inconsistent snapshot — run `save-off` + `save-all` in the server console first, or use a backup mod (Simple Backups, FTB Backups Revisited).
 
 ## Pitfalls
@@ -263,7 +276,7 @@ Note: backing up a live world can produce an inconsistent snapshot — run `save
 - Windows: omit `-XX:+PerfDisableSharedMem` from JVM args (Linux-only)
 - Windows: `.bat` files must use CRLF and no UTF-8 BOM (`@echo off` breaks with a BOM)
 - Windows: keep the install path short (MAX_PATH 260 chars) and out of OneDrive-synced folders
-- Windows Defender real-time scanning slows mod loading — optionally exclude the server folder (`Add-MpPreference -ExclusionPath "$env:USERPROFILE\minecraft-server"`)
+- Windows Defender real-time scanning slows mod loading — optionally exclude the server folder (elevated PowerShell: `Add-MpPreference -ExclusionPath "$env:USERPROFILE\minecraft-server"`)
 
 ## Verification
 - `pgrep -fa neoforge` or `pgrep -fa minecraft` to check if running (Linux/macOS)

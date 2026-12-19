@@ -23,6 +23,7 @@ import psutil
 import pytest
 
 from hermes_cli import backup
+from hermes_cli import backup_staging
 from tests.fixtures.storage_holder import store_copy_seam
 from tests.waiting import wait_until
 
@@ -222,6 +223,21 @@ def test_failed_snapshot_cleans_staging_but_keeps_failure(tmp_path, monkeypatch)
     with zipfile.ZipFile(output) as archive:
         assert "state.db" not in archive.namelist()
         assert archive.read("config.yaml") == b"model: {}\n"
+
+
+def test_nested_snapshot_stage_does_not_reclaim_live_archive(tmp_path, monkeypatch):
+    home = _home(tmp_path / "home")
+    output = home / "backups" / "hermes-backup.zip"
+    # Docker Desktop bind mounts can grant a second flock, so model advisory-only locks.
+    monkeypatch.setattr(backup_staging, "_lock", lambda lease: None)
+    monkeypatch.setattr(backup, "_collect_external_entries", lambda: ([], []))
+
+    assert backup._run_backup_locked(Namespace(output=str(output)), home)
+
+    with zipfile.ZipFile(output) as archive:
+        assert archive.testzip() is None
+        assert "state.db" in archive.namelist()
+    assert not list(home.rglob(".hermes-backup-stage-*"))
 
 
 def test_stage_stays_on_output_filesystem_and_snapshot_preserves_wal(

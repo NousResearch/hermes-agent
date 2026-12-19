@@ -1,0 +1,549 @@
+$schema	string		
+layer	string	model,provider,account	
+as_of	string		nullable
+scope	object		
+scope.provider	string		
+scope.model	string		
+scope.openapi	string		
+scope.operation	string		
+scope.api_version	string		
+scope.plan	string		
+scope.client	string		
+scope.region	string		
+scope.tier	string		
+scope.protocol	string		
+scope.wire	string		
+scope.base_url	string		
+identity	object		nullable
+identity.family	string		
+identity.released	string		
+identity.knowledge_cutoff	string		
+identity.open_weights	boolean		
+identity.parameters	integer		
+identity.active_parameters	integer		
+identity.aliases	array		
+identity.aliases	string		
+identity.snapshots	array		
+identity.snapshots	string		
+identity.source	string		
+identity.basis	any	published,reported,measured,contracted,assumed	
+identity.note	string		
+identity.name	string		
+identity.type	any	chat,image,video,embedding,reranking,decision,transcription,speech,realtime,extraction,audio	
+identity.updated	string		
+identity.license	string		
+identity.canonical	string		
+access	object		nullable
+access.availability	any	general,limited,preview	
+access.programs	array		
+access.programs	string		
+access.auth	array		
+access.auth	string		
+access.credentials_required	boolean		
+access.source	string		
+access.basis	any	published,reported,measured,contracted,assumed	
+access.note	string		
+access.headers	object		
+access.headers.*	any		
+access.headers.*	string|null		
+access.query	object		
+access.query.*	any		
+access.query.*	string|null		
+access.body	object		
+access.regions	array		
+access.regions	string		
+access.catalog_url	string		
+access.endpoints	object		
+access.endpoints.*	any		
+access.endpoints.*	any	supported,ignored,rejected,unsupported	
+limit	object		nullable
+limit.context	integer		
+limit.input	integer		
+limit.output	integer		
+limit.trained_context	integer		
+limit.source	string		
+limit.basis	any	published,reported,measured,contracted,assumed	
+limit.note	string		
+limit.request_bytes	integer		
+limit.images_per_message	integer		
+limit.images_per_request	integer		
+limit.image	object		
+limit.image.max_width	integer		
+limit.image.max_height	integer		
+limit.image.max_bytes	integer		
+limit.image.min_width	integer		
+limit.image.min_height	integer		
+limit.pdf	object		
+limit.pdf.max_per_request	integer		
+limit.pdf.max_bytes	integer		
+limit.pdf.max_pages	integer		
+limit.stop_sequences	integer		
+limit.audio_seconds	integer		
+limit.video_seconds	integer		
+modalities	object		nullable
+modalities.input	array		
+modalities.input	string		
+modalities.output	array		
+modalities.output	string		
+modalities.source	string		
+modalities.basis	any	published,reported,measured,contracted,assumed	
+modalities.note	string		
+modalities.tool_result	array		
+modalities.tool_result	string		
+capabilities	array		
+capabilities	string		
+tools	object		
+tools.*	any		
+tools.*	any	supported,ignored,rejected,unsupported	
+function_calling	object		nullable
+function_calling.strict	any	supported,ignored,rejected,unsupported	
+function_calling.parallel	any	supported,ignored,rejected,unsupported	
+function_calling.grammar	any	supported,ignored,rejected,unsupported	
+function_calling.eager_input_streaming	any	supported,ignored,rejected,unsupported	
+function_calling.cache_control_on_tools	any	supported,ignored,rejected,unsupported	
+function_calling.additional_tools	any	supported,ignored,rejected,unsupported	
+function_calling.client_tool_search	any	supported,ignored,rejected,unsupported	
+function_calling.choice	array		
+function_calling.choice	string		
+function_calling.source	string		
+function_calling.basis	any	published,reported,measured,contracted,assumed	
+function_calling.note	string		
+function_calling.available	boolean		
+function_calling.schema_defs	any	supported,ignored,rejected,unsupported	
+function_calling.schema_keywords	any	all,subset	
+function_calling.with_hosted_tools	any	supported,ignored,rejected,unsupported	
+function_calling.overhead_tokens	integer		
+function_calling.tool_formats	object		
+function_calling.tool_formats.*	any		
+function_calling.tool_formats.*	any	function,freeform,hosted	
+reasoning	object		nullable
+reasoning.param	string		
+reasoning.levels	array		
+reasoning.levels	string|boolean		
+reasoning.default	string|boolean		
+reasoning.source	string		
+reasoning.basis	any	published,reported,measured,contracted,assumed	
+reasoning.note	string		
+reasoning.can_disable	boolean		
+reasoning.remap	object		
+reasoning.remap.*	any		
+reasoning.remap.*	string|null		
+reasoning.budget	object		
+reasoning.budget.param	string		
+reasoning.budget.min	integer		
+reasoning.budget.max	integer		
+reasoning.budget.default	integer		
+reasoning.display	object		
+reasoning.display.param	string		
+reasoning.display.values	array		
+reasoning.display.values	string		
+reasoning.display.default	string		
+reasoning.display.support	any	supported,ignored,rejected,unsupported	
+reasoning.output	string		
+reasoning.interleaved	boolean		
+reasoning.enable_param	string		
+reasoning.mid_conversation	any	supported,ignored,rejected,unsupported	
+reasoning.modes	array		
+reasoning.modes	any	effort,budget,adaptive,toggle	
+reasoning.in_text_tag	string		
+replay	object		nullable
+replay.fields	object		
+replay.fields.*	any		
+replay.fields.*	any	required,accepted,ignored,rejected	
+replay.source	string		
+replay.basis	any	published,reported,measured,contracted,assumed	
+replay.note	string		
+messages	object		nullable
+messages.developer_role	any	supported,ignored,rejected,unsupported	
+messages.system_mid_conversation	any	supported,ignored,rejected,unsupported	
+messages.tools_mid_conversation	any	supported,ignored,rejected,unsupported	
+messages.tool_result_name	any	required,accepted,ignored,rejected	
+messages.assistant_after_tool_result	any	required,accepted	
+messages.assistant_content_null	any	supported,ignored,rejected,unsupported	
+messages.tools_with_tool_history	any	required,accepted	
+messages.reasoning_in_history	any	blocks,text,field,dropped	
+messages.source	string		
+messages.basis	any	published,reported,measured,contracted,assumed	
+messages.note	string		
+messages.media_placement	string		
+controls	object		
+controls.*	any		
+controls.*	object		nullable
+controls.*.support	any	supported,ignored,rejected,unsupported	
+controls.*.min	number		
+controls.*.max	number		
+controls.*.recommended	object		
+controls.*.source	string		
+controls.*.basis	any	published,reported,measured,contracted,assumed	
+controls.*.note	string		
+controls.*.values	object		
+controls.*.values.*	any		
+controls.*.values.*	any	supported,ignored,rejected,unsupported	
+template	object		nullable
+template.format	string		
+template.text	string		
+template.rendered_by	any	server,client	
+template.kwargs	object		
+template.source	string		
+template.basis	any	published,reported,measured,contracted,assumed	
+template.note	string		
+caching	object		nullable
+caching.implicit	object		
+caching.implicit.available	boolean		
+caching.implicit.on_by_default	boolean		
+caching.implicit.param	string		
+caching.implicit.min_tokens	integer		
+caching.implicit.ttl	array		
+caching.implicit.ttl	string		
+caching.implicit.default_ttl	string		
+caching.implicit.ttl_is	any	minimum,sliding,best_effort	
+caching.implicit.refresh_on_hit	boolean		
+caching.implicit.max_writes	integer		
+caching.implicit.ttl_param	string		
+caching.implicit.observed	object		
+caching.implicit.observed.read_back	boolean		
+caching.implicit.observed.rewrites_on_hit	boolean		
+caching.implicit.observed.lifetime	string		
+caching.implicit.observed.hits	integer		
+caching.implicit.observed.misses	integer		
+caching.implicit.observed.sessions	integer		
+caching.implicit.observed.since	string		
+caching.implicit.observed.until	string		
+caching.implicit.targets	array		
+caching.implicit.targets	any	tools,system,messages	
+caching.implicit.max_breakpoints	integer		
+caching.implicit.placement	array		
+caching.implicit.placement	any	block,request	
+caching.implicit.lookback	integer		
+caching.implicit.lookback_collapses	array		
+caching.implicit.lookback_collapses	string		
+caching.implicit.ttl_order	any	longest_first,any	
+caching.implicit.ttl_from	any	request_start,response_end	
+caching.implicit.readable_after	any	response_start,response_end	
+caching.implicit.scope	any	organization,workspace,project,api_key,key_param	
+caching.implicit.partitions	array		
+caching.implicit.partitions	string		
+caching.explicit	object		
+caching.explicit.available	boolean		
+caching.explicit.on_by_default	boolean		
+caching.explicit.param	string		
+caching.explicit.min_tokens	integer		
+caching.explicit.ttl	array		
+caching.explicit.ttl	string		
+caching.explicit.default_ttl	string		
+caching.explicit.ttl_is	any	minimum,sliding,best_effort	
+caching.explicit.refresh_on_hit	boolean		
+caching.explicit.max_writes	integer		
+caching.explicit.ttl_param	string		
+caching.explicit.observed	object		
+caching.explicit.observed.read_back	boolean		
+caching.explicit.observed.rewrites_on_hit	boolean		
+caching.explicit.observed.lifetime	string		
+caching.explicit.observed.hits	integer		
+caching.explicit.observed.misses	integer		
+caching.explicit.observed.sessions	integer		
+caching.explicit.observed.since	string		
+caching.explicit.observed.until	string		
+caching.explicit.targets	array		
+caching.explicit.targets	any	tools,system,messages	
+caching.explicit.max_breakpoints	integer		
+caching.explicit.placement	array		
+caching.explicit.placement	any	block,request	
+caching.explicit.lookback	integer		
+caching.explicit.lookback_collapses	array		
+caching.explicit.lookback_collapses	string		
+caching.explicit.ttl_order	any	longest_first,any	
+caching.explicit.ttl_from	any	request_start,response_end	
+caching.explicit.readable_after	any	response_start,response_end	
+caching.explicit.scope	any	organization,workspace,project,api_key,key_param	
+caching.explicit.partitions	array		
+caching.explicit.partitions	string		
+caching.usage	object		
+caching.usage.read	string		
+caching.usage.write	string		
+caching.usage.write_by_ttl	object		
+caching.usage.write_by_ttl.*	any		
+caching.usage.write_by_ttl.*	string		
+caching.usage.input	string		
+caching.usage.input_is	any	uncached_remainder,total	
+caching.source	string		
+caching.basis	any	published,reported,measured,contracted,assumed	
+caching.note	string		
+caching.key_param	string		
+caching.affinity	object		
+caching.affinity.headers	array		
+caching.affinity.headers	string		
+caching.affinity.param	string		
+streaming	object		nullable
+streaming.available	boolean		
+streaming.usage	any	supported,ignored,rejected,unsupported	
+streaming.usage_param	string		
+streaming.finish_reason	boolean		
+streaming.tool_call_deltas_param	string		
+streaming.source	string		
+streaming.basis	any	published,reported,measured,contracted,assumed	
+streaming.note	string		
+service_tiers	object		nullable
+service_tiers.param	string		
+service_tiers.default	string		
+service_tiers.available	array		
+service_tiers.available	string		
+service_tiers.price_multiplier	object		
+service_tiers.price_multiplier.*	any		
+service_tiers.price_multiplier.*	number		
+service_tiers.source	string		
+service_tiers.basis	any	published,reported,measured,contracted,assumed	
+service_tiers.note	string		
+modes	object		nullable
+modes.source	string		
+modes.basis	any	published,reported,measured,contracted,assumed	
+modes.note	string		
+modes.*	any		
+modes.*	object		
+modes.*.headers	object		
+modes.*.headers.*	any		
+modes.*.headers.*	string		
+modes.*.body	object		
+modes.*.service_tier	string		
+modes.*.limit	object		
+modes.*.limit.context	integer		
+modes.*.limit.output	integer		
+modes.*.note	string		
+batch	object		nullable
+batch.available	boolean		
+batch.price_multiplier	number		
+batch.window	string		
+batch.operation	string		
+batch.source	string		
+batch.basis	any	published,reported,measured,contracted,assumed	
+batch.note	string		
+batch.excludes_modes	array		
+batch.excludes_modes	string		
+pricing	object		nullable
+pricing.billing	any	metered,subscription,credits,free,x402	
+pricing.currency	string		
+pricing.tokens	object		nullable
+pricing.tokens.per	integer		
+pricing.tokens.input	number		
+pricing.tokens.output	number		
+pricing.tokens.reasoning	number		
+pricing.tokens.cache_read	number		
+pricing.tokens.cache_write	object		
+pricing.tokens.cache_write.*	any		
+pricing.tokens.cache_write.*	number		
+pricing.tokens.overrides	array		
+pricing.tokens.overrides	object		
+pricing.tokens.overrides.above_input_tokens	integer		
+pricing.tokens.overrides.up_to_input_tokens	integer		
+pricing.tokens.overrides.service_tier	string		
+pricing.tokens.overrides.mode	string		
+pricing.tokens.overrides.batch	boolean		
+pricing.tokens.overrides.thinking	boolean		
+pricing.tokens.overrides.region	string		
+pricing.tokens.overrides.utc_hours	array		
+pricing.tokens.overrides.utc_hours	integer		
+pricing.tokens.overrides.utc_days	array		
+pricing.tokens.overrides.utc_days	any	mon,tue,wed,thu,fri,sat,sun	
+pricing.tokens.overrides.input	number		
+pricing.tokens.overrides.output	number		
+pricing.tokens.overrides.reasoning	number		
+pricing.tokens.overrides.cache_read	number		
+pricing.tokens.overrides.cache_write	object		
+pricing.tokens.overrides.cache_write.*	any		
+pricing.tokens.overrides.cache_write.*	number		
+pricing.tokens.overrides.modalities	object		
+pricing.tokens.overrides.modalities.*	any		
+pricing.tokens.overrides.modalities.*	object		
+pricing.tokens.overrides.modalities.*.input	number		
+pricing.tokens.overrides.modalities.*.output	number		
+pricing.tokens.overrides.modalities.*.cache_read	number		
+pricing.tokens.overrides.modalities.*.cache_write	object		
+pricing.tokens.overrides.modalities.*.cache_write.*	any		
+pricing.tokens.overrides.modalities.*.cache_write.*	number		
+pricing.tokens.overrides.prompt_counts	array		
+pricing.tokens.overrides.prompt_counts	any	input,cache_read,cache_write	
+pricing.tokens.overrides.relative	object		
+pricing.tokens.overrides.relative.cache_read	number		
+pricing.tokens.overrides.relative.cache_write	object		
+pricing.tokens.overrides.relative.cache_write.*	any		
+pricing.tokens.overrides.relative.cache_write.*	number		
+pricing.tokens.modalities	object		
+pricing.tokens.modalities.*	any		
+pricing.tokens.modalities.*	object		
+pricing.tokens.modalities.*.input	number		
+pricing.tokens.modalities.*.output	number		
+pricing.tokens.modalities.*.cache_read	number		
+pricing.tokens.modalities.*.cache_write	object		
+pricing.tokens.modalities.*.cache_write.*	any		
+pricing.tokens.modalities.*.cache_write.*	number		
+pricing.tokens.relative	object		
+pricing.tokens.relative.cache_read	number		
+pricing.tokens.relative.cache_write	object		
+pricing.tokens.relative.cache_write.*	any		
+pricing.tokens.relative.cache_write.*	number		
+pricing.time	object		nullable
+pricing.time.gpu_hour	number		
+pricing.time.gpu	string		
+pricing.time.gpus	integer		
+pricing.time.market	any	on_demand,spot,interruptible,reserved	
+pricing.time.increment	string		
+pricing.time.minimum	string		
+pricing.transfer	object		nullable
+pricing.transfer.unit_bytes	any	1000000000,1073741824	
+pricing.transfer.ingress	number		
+pricing.transfer.egress	number		
+pricing.calls	object		
+pricing.calls.*	any		
+pricing.calls.*	number		
+pricing.units	object		
+pricing.units.*	any		
+pricing.units.*	number		
+pricing.recurring	object		
+pricing.recurring.month	number		
+pricing.recurring.year	number		
+pricing.x402	object		
+pricing.x402.version	integer		
+pricing.x402.schemes	array		
+pricing.x402.schemes	string		
+pricing.x402.networks	array		
+pricing.x402.networks	string		
+pricing.source	string		
+pricing.basis	any	published,reported,measured,contracted,assumed	
+pricing.note	string		
+pricing.storage	object		nullable
+pricing.storage.gb_month	number		
+pricing.storage.gb_day	number		
+pricing.regional_multiplier	number		
+pricing.reported_cost	object		
+pricing.reported_cost.field	string		
+pricing.reported_cost.operation	string		
+pricing.free_calls	object		
+pricing.free_calls.*	any		
+pricing.free_calls.*	integer		
+pricing.calls_per	integer		
+pricing.regional	object		
+pricing.regional.param	string		
+pricing.regional.multipliers	object		
+pricing.regional.multipliers.*	any		
+pricing.regional.multipliers.*	number		
+pricing.regional.note	string		
+rate_limits	object		nullable
+rate_limits.requests_per_minute	integer		
+rate_limits.tokens_per_minute	integer		
+rate_limits.input_tokens_per_minute	integer		
+rate_limits.output_tokens_per_minute	integer		
+rate_limits.requests_per_day	integer		
+rate_limits.tokens_per_day	integer		
+rate_limits.concurrent	integer		
+rate_limits.concurrency	object		
+rate_limits.concurrency.requests	integer		
+rate_limits.concurrency.tokens	integer		
+rate_limits.concurrency.input_tokens	integer		
+rate_limits.concurrency.output_tokens	integer		
+rate_limits.concurrency.streams	integer		
+rate_limits.concurrency.slots	integer		
+rate_limits.concurrency.scope	any	request,key,account,deployment,model	
+rate_limits.concurrency.queue	object		
+rate_limits.concurrency.queue.depth	integer		
+rate_limits.concurrency.queue.wait	string		
+rate_limits.concurrency.queue.policy	any	fifo,priority,reject	
+rate_limits.concurrency.batch	object		
+rate_limits.concurrency.batch.requests	integer		
+rate_limits.concurrency.batch.tokens	integer		
+rate_limits.concurrency.batch.window	string		
+rate_limits.counts_cache_reads	boolean		
+rate_limits.spend_cap_month	number		
+rate_limits.headers	array		
+rate_limits.headers	string		
+rate_limits.windows	array		
+rate_limits.windows	object		
+rate_limits.windows.name	string		
+rate_limits.windows.period	string		
+rate_limits.windows.used_percent	number		
+rate_limits.windows.resets_at	string		
+rate_limits.windows.scope	string	account,credential,model,route	
+rate_limits.windows.exhausted	boolean		
+rate_limits.source	string		
+rate_limits.basis	any	published,reported,measured,contracted,assumed	
+rate_limits.note	string		
+sessions	object		nullable
+sessions.server_state	boolean		
+sessions.compaction	boolean		
+sessions.background	boolean		
+sessions.resume	boolean		
+sessions.steer	boolean		
+sessions.subagents	boolean		
+sessions.transports	array		
+sessions.transports	string		
+sessions.source	string		
+sessions.basis	any	published,reported,measured,contracted,assumed	
+sessions.note	string		
+routing	object		nullable
+routing.aggregator	boolean		
+routing.upstreams	array		
+routing.upstreams	string		
+routing.upstream_field	string		
+routing.model_author	boolean		
+routing.source	string		
+routing.basis	any	published,reported,measured,contracted,assumed	
+routing.note	string		
+routing.preferences_param	string		
+routing.fallback_models	array		
+routing.fallback_models	string		
+routing.fallback_param	string		
+deployment	object		nullable
+deployment.engine	string		
+deployment.format	string		
+deployment.quantization	string		
+deployment.precision	string		
+deployment.profile	string		
+deployment.gpu	string		
+deployment.gpus	integer		
+deployment.source	string		
+deployment.basis	any	published,reported,measured,contracted,assumed	
+deployment.note	string		
+deployment.size_bytes	integer		
+deployment.vram_bytes	integer		
+deployment.kv_bytes_per_token	integer		
+deployment.sliding_window	integer		
+embeddings	object		nullable
+embeddings.dimensions	array		
+embeddings.dimensions	integer		
+embeddings.dimensions_param	string		
+embeddings.max_batch_size	integer		
+embeddings.prefixes	object		
+embeddings.prefixes.*	any		
+embeddings.prefixes.*	string		
+embeddings.source	string		
+embeddings.basis	any	published,reported,measured,contracted,assumed	
+embeddings.note	string		
+balance	object		nullable
+balance.credits_included	number		
+balance.credits_purchased	number		
+balance.allowance	number		
+balance.period_until	string		
+balance.source	string		
+balance.basis	any	published,reported,measured,contracted,assumed	
+balance.note	string		
+lifecycle	object		nullable
+lifecycle.deprecation	string		
+lifecycle.sunset	string		
+lifecycle.replacement	string		
+lifecycle.source	string		
+lifecycle.basis	any	published,reported,measured,contracted,assumed	
+lifecycle.note	string		
+lifecycle.stage	any	alpha,beta,preview,general,legacy,deprecated	
+lifecycle.released	string		
+	object		
+describedby	array		
+describedby	object		
+describedby.mediaType	string		
+describedby.artifactType	string		
+describedby.digest	string		
+describedby.size	integer		
+describedby.urls	array		
+describedby.urls	string		
+describedby.data	string		
+describedby.annotations	object		
+describedby.annotations.*	any		
+describedby.annotations.*	string		

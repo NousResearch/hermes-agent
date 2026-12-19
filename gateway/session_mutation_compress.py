@@ -114,7 +114,7 @@ async def prepare_compress(authority, live, payload, prepared):
             return rejoin_compressed_head_and_tail(compressed, tail), compressor
     compressed, compressor = await asyncio.to_thread(summarize)
     owner.context_compressor = compressor
-    owner.owned = resident is None and not isinstance(compressor, ContextCompressor)
+    owner.owned = resident is None and type(compressor) is not ContextCompressor
     # The same report every native /compress prints ("Compressed: N → M messages").
     from agent.manual_compression_feedback import summarize_manual_compression
     if compressed is None:
@@ -209,7 +209,7 @@ def _plugin_engine(authority, policy, config, model, runtime, resident, target, 
     from agent.context_compressor import ContextCompressor
     if resident is not None:
         engine = getattr(resident, 'context_compressor', None)
-        return None if engine is None or isinstance(engine, ContextCompressor) else engine
+        return None if engine is None or type(engine) is ContextCompressor else engine
     if policy.safe_mode:
         return None
     from agent.agent_init import _select_context_engine

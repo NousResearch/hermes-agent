@@ -304,7 +304,8 @@ def _config_str_list(raw) -> list[str]:
 
 def get_external_skills_dirs() -> list[Path]:
     """Validated, deduplicated ``skills.external_dirs`` (existing dirs only). Entries
-    are ``~``/``${VAR}`` expanded, relative to HERMES_HOME; the local skills dir is skipped."""
+    are ``~``/``${VAR}`` expanded, relative to HERMES_HOME; the local skills dir
+    is skipped."""
     from hermes_cli.config_backend import config_exists
     config_path = get_config_path()
     if not config_exists(config_path):
@@ -679,14 +680,21 @@ def _resolve_for_skill_ownership(path) -> Path:
 
 def is_external_skill_path(path) -> bool:
     """True when ``path`` lives under an external or trusted project skills dir.
-    Those are externally owned: autonomous lifecycle maintenance treats them as
-    read-only (user-directed tool calls may still edit them)."""
+    A configured create_dir takes ownership from external roots that contain
+    it. Nested external roots and trusted project roots remain read-only to
+    autonomous lifecycle maintenance."""
     candidate = _resolve_for_skill_ownership(path)
-    roots: list[Path] = list(get_external_skills_dirs())
+    create_dir = get_skill_create_dir()
+    from_create_dir = create_dir is not None and candidate.is_relative_to(create_dir)
+    for root in get_external_skills_dirs():
+        if candidate.is_relative_to(root) and not (
+            from_create_dir and create_dir.is_relative_to(root)
+        ):
+            return True
     try:
-        roots.extend(get_project_skills_dirs())
+        roots = get_project_skills_dirs()
     except Exception:
-        pass
+        return False
     return any(candidate.is_relative_to(_resolve_for_skill_ownership(root)) for root in roots)
 
 

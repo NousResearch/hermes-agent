@@ -187,3 +187,70 @@ class TestCreateRouting:
         }]))
         assert res.get("success"), res
         assert "Patched." in (brain / "patchable-skill" / "SKILL.md").read_text()
+
+
+class TestCreateDirArchive:
+    """Regression for #170765: create_dir keeps its higher tier when also listed externally."""
+
+    @pytest.mark.parametrize("nested", [False, True])
+    def test_explicit_archive_and_restore_accept_shared_create_dir(self, isolated_home, tmp_path, nested):
+        from agent.skill_utils import get_external_skills_dirs, normalize_skill_lookup_name
+        from tools.skill_usage import archive_skill, list_archived_skill_names, restore_skill
+
+        shared = tmp_path / "shared-skills"
+        create_dir = shared / "created" if nested else shared
+        skill_dir = create_dir / "example"
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(_skill_md("example"), encoding="utf-8")
+        _write_config(
+            isolated_home,
+            f"skills:\n  create_dir: {create_dir}\n  external_dirs:\n    - {shared}\n",
+        )
+
+        assert get_external_skills_dirs() == [shared]
+        assert normalize_skill_lookup_name(str(skill_dir)) == (
+            "created/example" if nested else "example"
+        )
+        ok, msg = archive_skill("example")
+        assert ok, msg
+        assert not skill_dir.exists()
+        assert "example" in list_archived_skill_names()
+        ok, msg = restore_skill("example")
+        assert ok, msg
+        assert (isolated_home / "skills" / "example" / "SKILL.md").exists()
+
+    @pytest.mark.platforms("linux", "macos")
+    def test_archive_lookup_stays_inside_create_dir(self, isolated_home, tmp_path):
+        from tools.skill_usage import _find_skill_dir
+
+        create_dir = tmp_path / "created"
+        create_dir.mkdir()
+        other_root = tmp_path / "outside"
+        skill_dir = other_root / "example"
+        skill_dir.mkdir(parents=True)
+        skill_md = skill_dir / "SKILL.md"
+        skill_md.write_text(_skill_md("example"), encoding="utf-8")
+        (create_dir / "linked").symlink_to(other_root, target_is_directory=True)
+        _write_config(isolated_home, f"skills:\n  create_dir: {create_dir}\n")
+
+        assert _find_skill_dir("example") is None
+        assert skill_md.is_file()
+
+    def test_external_only_root_stays_read_only(self, isolated_home, tmp_path):
+        from tools.skill_usage import archive_skill
+
+        created = tmp_path / "created-skills"
+        external = tmp_path / "mounted-skills"
+        (external / "mounted-skill").mkdir(parents=True)
+        (external / "mounted-skill" / "SKILL.md").write_text(
+            _skill_md("mounted-skill"), encoding="utf-8",
+        )
+        _write_config(
+            isolated_home,
+            f"skills:\n  create_dir: {created}\n  external_dirs:\n    - {external}\n",
+        )
+
+        ok, msg = archive_skill("mounted-skill")
+        assert not ok
+        assert "external_dirs" in msg
+        assert (external / "mounted-skill" / "SKILL.md").exists()

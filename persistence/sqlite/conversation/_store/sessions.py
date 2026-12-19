@@ -1457,7 +1457,8 @@ def list_sessions_rich(
         )
         if heads:
             exclude_superseded_segments(holder, pinned_clauses, pinned_params)
-        pinned_clauses.append("s.pinned = 1")
+        # Let SQLite skip unpinned rows before the JSON and lineage checks.
+        pinned_clauses.insert(0, "s.pinned = 1")
         pinned_where = _where_sql(pinned_clauses)
         pinned_query = f"""
                 {select_head}{_sql_session_last_active("s")} AS last_active

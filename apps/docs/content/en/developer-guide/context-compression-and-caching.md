@@ -767,7 +767,9 @@ first tool batch or compaction. `/new` and `/reset` drop the summary and delete 
 the session they leave. A running pass is still cancelled at close. A summary no smaller than the
 window it would replace (planned when the window was smaller) never splices: the commit would refuse
 it as growing the transcript and strike the anti-thrash breaker, so that compaction summarizes its
-fresh window inline instead. Pass log lines carry `session=<id>`, and
+fresh window inline instead. The same goes for a summary whose window reclaims under half of what the
+fresh window would (the transcript grew far past the pass's boundary, and keeping all of that verbatim
+would leave the prompt near the threshold, so the next compactions would not hold). Pass log lines carry `session=<id>`, and
 opt-in shared metrics count adoption and every pass and splice outcome
 (`hermes.prepared_compaction.count`, see the shared-metrics guide). Plugin context engines,
 Codex app-server sessions, native Responses compaction and micro-compaction are not prepared.

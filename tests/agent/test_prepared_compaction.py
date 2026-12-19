@@ -4,8 +4,9 @@ Behaviour contracts, with the summariser stubbed at its model boundary:
 
 * flag off (the default) leaves the whole compression path as it was: no state, no pass, inline summary;
 * a pass never changes the live transcript or compressor, and runs under the caller's profile scope;
-* one pass per compaction: the candidate splices at its own boundary and every message after it, however
-  many, stays verbatim in the tail, wherever the fresh plan would cut;
+* one pass per compaction: the candidate splices at its own boundary and every message after it stays
+  verbatim in the tail, wherever the fresh plan would cut, unless the candidate would reclaim under half of
+  what the fresh window would (then the fresh window is summarised inline);
 * in-place text rewrites (plugins, the no-LLM prune, blank-echo drop) keep the candidate; a changed message
   structure, a rewound transcript, a moved head or another session's transcript never splices;
 * without a completed candidate, compaction waits for a running pass whose window fits (forwarding its
@@ -256,7 +257,7 @@ def test_append_only_growth_splices_at_the_candidate_boundary_keeping_newer_mess
 
 @pytest.mark.parametrize("pass_state", ["completed", "running"])
 def test_growth_past_the_candidate_beyond_the_tail_budget_still_splices_keeping_it_all_in_the_tail(pass_state):
-    """However much arrived after the pass started, it joins the tail: no second summary call."""
+    """What arrived after the pass started joins the tail, past the tail budget too: no second summary call."""
     cc = _compressor()
     msgs = _messages(30)
     if pass_state == "running":
@@ -268,7 +269,7 @@ def test_growth_past_the_candidate_beyond_the_tail_budget_still_splices_keeping_
     else:
         _prepare(cc, msgs)
     window = (cc.prepared_compaction._entry or cc.prepared_compaction._pending.window)
-    later = _grow(msgs, 24)
+    later = _grow(msgs, 12)
     _, _, start, end = cc._plan_compaction_window(later)
     assert start == window.compress_start and end > window.compress_end
     assert estimate_messages_tokens_rough(later[window.compress_end:end]) > cc.tail_token_budget
@@ -318,6 +319,28 @@ def test_a_fresh_cut_before_the_candidate_boundary_still_splices_and_the_boundar
     assert kept, "the pass planned its own tail"
     for original, row in zip(kept, compressed[-len(kept):]):
         assert original["content"] in row["content"]
+    assert cc.prepared_compaction._entry is None
+
+
+def test_a_candidate_reclaiming_under_half_of_the_fresh_window_is_summarised_inline():
+    """Fast growth after an early pass (#170975): splicing the small window would keep almost everything
+    verbatim and leave the prompt over the threshold, so the fresh window is summarised inline instead."""
+    cc = _compressor()
+    msgs = _messages(12)
+    entry = _prepare(cc, msgs)
+    later = _grow(msgs, 60)
+    _, _, start, end = cc._plan_compaction_window(later)
+    assert start == entry.compress_start and end > entry.compress_end
+
+    events = []
+    with patch.object(pc, "_record", side_effect=lambda event, **dims: events.append((event, dims.get("reason")))):
+        compressed = cc.compress(later, current_tokens=cc.threshold_tokens + 1)
+
+    assert [c["worker"] for c in cc.calls] == [True, False], "the candidate is dropped and the turn summarises"
+    assert cc.calls[-1]["n_turns"] > entry.compress_end - entry.compress_start
+    assert entry.summary not in _summary_row(compressed)["content"]
+    assert estimate_messages_tokens_rough(compressed) < cc.threshold_tokens
+    assert ("discarded", "undersized") in events
     assert cc.prepared_compaction._entry is None
 
 

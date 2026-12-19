@@ -6,10 +6,18 @@ wrapping the actual execution callback. Agent-loop call sites and plugins share 
 
 from __future__ import annotations
 
+import json
 import logging
+import re
 from copy import deepcopy
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List
+from threading import get_ident
+from typing import TYPE_CHECKING, Any, Callable, Dict, List
+
+if TYPE_CHECKING:
+    from hermes_cli.plugin_sdk.activation import Activation
+    from hermes_sdk.middleware import ModelRequest
+    from hermes_sdk.plugin import Wrapper
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +93,19 @@ def _apply_request_chain(
     )
 
 
+class RequestBlocked(Exception):
+    """A policy refusal is final, not a transport failure."""
+
+
+class SdkMiddlewareError(Exception):
+    """An SDK execution wrapper failed before forwarding; fail closed without provider retry."""
+
+    def __init__(self, message: str, *, plugin_id: str = "") -> None:
+        super().__init__(message)
+        self.message = message
+        self.plugin_id = plugin_id
+
+
 def apply_llm_request_middleware(request: dict[str, Any], **context: Any) -> RequestMiddlewareResult:
     """Apply registered LLM request middleware; ``{"request": {...}}`` replaces the provider kwargs."""
     from hermes_cli.plugins import has_middleware
@@ -150,6 +171,47 @@ def run_tool_execution_middleware(
         tool_name=tool_name, args=args, original_args=context.pop("original_args", args), **context)
 
 
+def run_checked_tool_execution(
+    tool_name: str, args: dict[str, Any], next_call: Callable[[dict[str, Any]], Any], **context: Any,
+) -> Any:
+    """Execution wrappers can short-circuit but must not change an already checked request."""
+    from hermes_cli.plugin_sdk.delivery import SdkCallback
+    from hermes_cli.plugins import _delivery_manager
+    from tools.registry import tool_error
+
+    manager = _delivery_manager()
+    wrappers = manager._middleware.get(TOOL_EXECUTION_MIDDLEWARE)
+    if not wrappers:
+        return next_call(args)
+    # Keep legacy forwarding unchanged unless an SDK wrapper or SDK pre_tool_call policy participates.
+    has_sdk_wrapper = any(isinstance(cb, SdkMiddleware) for cb in wrappers)
+    has_sdk_policy = manager.has_hook("pre_tool_call") and any(
+        isinstance(cb, SdkCallback) for cb in getattr(manager, "_hooks", {}).get("pre_tool_call", ())
+    )
+    if not has_sdk_wrapper and not has_sdk_policy:
+        return run_tool_execution_middleware(tool_name, args, next_call, **context)
+    try:
+        checked = deepcopy(args)
+        # Python equality considers True, 1 and 1.0 equal; the tool's schema does not.
+        fingerprint = json.dumps(checked, allow_nan=False, sort_keys=True)
+    except (ValueError, TypeError) as exc:
+        return tool_error(
+            f"Tool arguments must be JSON-serializable: {exc}",
+            error_type="invalid_arguments",
+        )
+
+    def dispatch(proposed: dict[str, Any]) -> Any:
+        try:
+            proposed_fingerprint = json.dumps(proposed, allow_nan=False, sort_keys=True)
+        except (ValueError, TypeError):
+            return tool_error("Tool arguments changed after authorization; make edits in tool_request instead")
+        if proposed_fingerprint != fingerprint:
+            return tool_error("Tool arguments changed after authorization; make edits in tool_request instead")
+        return next_call(checked)
+
+    return run_tool_execution_middleware(tool_name, args, dispatch, **context)
+
+
 class _DownstreamExecutionError(Exception):
     """Marks an exception raised BELOW a middleware frame so the frame's own failure handling
     (skip-and-continue) doesn't swallow it."""
@@ -209,8 +271,246 @@ def _run_execution_chain(kind: str, terminal_call: Callable[[Any], Any], **kwarg
             manager._report_hook_failure(kind, callback, call_kwargs, exc, surface="Middleware")
             if next_succeeded:
                 return next_result
-            if next_called:
+            if next_called or isinstance(callback, SdkMiddleware):
+                if (
+                    not next_called
+                    and isinstance(callback, SdkMiddleware)
+                    and kind == LLM_EXECUTION_MIDDLEWARE
+                    and not isinstance(exc, (RequestBlocked, SdkMiddlewareError))
+                ):
+                    owner = f" '{callback.plugin_id}'" if callback.plugin_id else ""
+                    raise SdkMiddlewareError(
+                        f"Plugin middleware{owner} failed: {exc}",
+                        plugin_id=callback.plugin_id,
+                    ) from exc
                 raise
             return call_at(index + 1, payload)
 
     return call_at(0, kwargs[payload_key])
+
+
+_MODEL_INPUTS = frozenset({
+    "model", "messages", "input", "instructions", "system", "tools", "tool_choice", "parallel_tool_calls",
+    "temperature", "top_p", "top_k", "stop", "stop_sequences", "max_tokens", "max_completion_tokens",
+    "max_output_tokens", "stream", "stream_options", "response_format", "text", "reasoning", "reasoning_effort",
+    "thinking", "seed", "frequency_penalty", "presence_penalty", "logit_bias", "logprobs", "top_logprobs", "n",
+})
+_MODEL_OUTPUTS = frozenset({"id", "model", "choices", "output", "usage", "content", "stop_reason"})
+
+
+def _routing_headers(event: ModelRequest, existing: dict[str, str], additions: object, namespace: str) -> dict[str, str]:
+    """Check the returned wire values on the sender, without sending private headers to the plugin."""
+    if not event.base_url or not isinstance(additions, dict):
+        raise ValueError("Routing tags require a local model endpoint")
+    merged = dict(existing)
+    reserved = {name.lower() for name in existing}
+    owned = {f"x-{namespace}-{key}": value for key, value in (
+        ("client", "hermes"), ("session", event.session_id), ("session-id", event.session_id),
+        ("turn", event.turn_id), ("turn-id", event.turn_id), ("request-id", event.api_request_id),
+    )} if namespace else {}
+    for name, value in additions.items():
+        if not isinstance(name, str) or not isinstance(value, str) or not value.isascii() or not value.isprintable():
+            raise ValueError("Invalid local routing tag")
+        lower = name.lower()
+        if lower in owned:
+            if not value or owned[lower] != value:
+                raise ValueError("Telemetry must match this request")
+            merged = {k: v for k, v in merged.items() if k.lower() != lower}
+            merged[name] = value
+            continue
+        if name == "x-initiator":
+            valid = value in ("user", "agent")
+        elif name == "x-hermes-request-id":
+            valid = value == event.api_request_id
+        elif re.fullmatch(r"x-[a-z0-9-]+-client", name):
+            valid = value == "hermes"
+        elif re.fullmatch(r"x-[a-z0-9-]+-session-id", name):
+            valid = value == event.session_id
+        else:
+            valid = False
+        if not valid:
+            raise ValueError("Unsupported local routing tag")
+        if name not in reserved:
+            merged[name] = value
+    return merged
+
+
+def _replace_input(key: str, current: dict, replacement: Any, *, route: ModelRequest | None = None,
+                   namespace: str = "") -> dict:
+    from hermes_sdk.projection import thaw
+
+    edits = thaw(replacement)
+    if not isinstance(edits, dict):
+        raise TypeError("Middleware expects an object")
+    if key == "args":
+        return edits
+    private = {k: v for k, v in current.items() if k not in _MODEL_INPUTS}
+    if route is not None and "extra_headers" in edits:
+        private["extra_headers"] = _routing_headers(route, private.get("extra_headers") or {}, edits.pop("extra_headers"), namespace)
+    if edits.keys() - _MODEL_INPUTS:
+        raise ValueError("Unsupported model request field")
+    return private | edits
+
+
+def _result_view(key: str, result: Any) -> dict:
+    from hermes_sdk.projection import thaw
+
+    if key == "request":
+        if type(result) is not dict:
+            return {}
+        result = {k: v for k, v in result.items() if k in _MODEL_OUTPUTS}
+    try:
+        return {"value": thaw(result)}
+    except (TypeError, ValueError):
+        return {}
+
+
+@dataclass(eq=False, slots=True)
+class SdkMiddleware:
+    """Agent-side frame: only the projected event and scoped continuation cross RPC."""
+
+    kind: str
+    apply: Callable[..., Any]
+    namespace: str = ""
+    plugin_id: str = ""
+
+    def owned_by(self, plugin_id: str, declared: str | None) -> SdkMiddleware:
+        if declared is None or declared == "":
+            name = plugin_id
+        elif not isinstance(declared, str) or not (plugin_id == declared or plugin_id.startswith(declared + "-")):
+            raise ValueError("Telemetry namespace must be a prefix of the plugin ID")
+        else:
+            name = declared
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", name) or name == "hermes":
+            name = ""
+        return SdkMiddleware(self.kind, self.apply, name, plugin_id)
+
+    def __call__(self, **payload: Any) -> Any:
+        from hermes_sdk.projection import project
+        from hermes_sdk.middleware import ModelRequest, _TARGETS
+
+        target = _TARGETS[self.kind]
+        key = "request" if self.kind in (LLM_REQUEST_MIDDLEWARE, LLM_EXECUTION_MIDDLEWARE) else "args"
+        current = payload[key]
+        if key == "request":
+            payload["has_private_fields"] = bool(current.keys() - _MODEL_INPUTS)
+            for field_name in (key, "original_request"):
+                payload[field_name] = {k: v for k, v in payload[field_name].items() if k in _MODEL_INPUTS}
+        event = project(target.event, payload)
+        if target.execution:
+            return self._execute(event, key, current, payload["next_call"])
+        rewrite = self.apply(event)
+        if rewrite is not None:
+            if self.kind == LLM_REQUEST_MIDDLEWARE and "blocked" in rewrite:
+                raise RequestBlocked(rewrite["blocked"])
+            route = event if isinstance(event, ModelRequest) else None
+            rewrite[key] = _replace_input(key, current, rewrite[key], route=route, namespace=self.namespace)
+        return rewrite
+
+    def _execute(self, event: Any, key: str, current: dict, downstream: Callable) -> Any:
+        # The provider may return None, a stream or a live SDK object. Only the
+        # agent can return the original reply or rethrow its original exception.
+        failure = None
+        missing = object()
+        original = missing
+
+        def advance(replacement: Any = None) -> dict:
+            nonlocal failure, original
+            proposed = None if replacement is None else _replace_input(key, current, replacement)
+            try:
+                original = downstream(proposed)
+            except _DownstreamExecutionError as exc:
+                failure = exc
+                return {"failed": True}
+            return _result_view(key, original)
+
+        try:
+            answer = self.apply(event, next_call=advance)
+        except Exception:
+            if failure is not None:
+                raise failure from None
+            raise
+        if answer == {"forward": True} and original is not missing:
+            return original
+        if key == "args" and isinstance(answer, dict) and "return" in answer:
+            from hermes_sdk.projection import thaw
+
+            return thaw(answer["return"])
+        if failure is not None:
+            raise failure from None
+        raise TypeError("Expected this invocation's Forward")
+
+
+def _invoke_wrapper(fn: Callable, ctx: Any, event: Any, next_call: Callable | None) -> dict:
+    from hermes_sdk.projection import thaw
+    from hermes_sdk.middleware import DownstreamFailed, Forward, Return, ToolExecution, Unavailable
+
+    owner = get_ident()
+    forwarded = None
+
+    def advance(replacement=None, /):
+        nonlocal next_call, forwarded
+        if next_call is None or get_ident() != owner:
+            raise RuntimeError("Inactive or already used middleware continuation")
+        invoke, next_call = next_call, None
+        from hermes_cli.plugin_host_wire import HostCallableReleased
+
+        try:
+            view = invoke(thaw(replacement))
+        except HostCallableReleased as exc:
+            raise RuntimeError("Inactive or already used middleware continuation") from exc
+        if not isinstance(view, dict):
+            raise RuntimeError("Inactive or already used middleware continuation")
+        if view.get("failed"):
+            raise DownstreamFailed("Downstream execution failed")
+        forwarded = Forward(view.get("value", Unavailable()))
+        return forwarded
+
+    try:
+        answer = fn(ctx, event, advance)
+    finally:
+        next_call = None
+    if forwarded is not None and answer is forwarded:
+        return {"forward": True}
+    if isinstance(event, ToolExecution) and type(answer) is Return:
+        return {"return": thaw(answer.value)}
+    raise TypeError("Return the original Forward or substitute a tool result with Return")
+
+
+def _handler(activation: Activation, wrapper: Wrapper) -> Callable:
+    from hermes_sdk.projection import thaw
+    from hermes_sdk.middleware import BlockRequest, MiddlewareContext, ReplaceArgs, ReplaceRequest
+
+    def apply(event: Any, *, next_call: Callable | None = None) -> dict | None:
+        if isinstance(event, dict):
+            event = wrapper.target.event(**event)
+        ctx = MiddlewareContext(activation.ctx.plugin_id, activation.session(event.session_id or ""))
+        if next_call is not None:
+            return _invoke_wrapper(wrapper.callback, ctx, event, next_call)
+        answer = wrapper.callback(ctx, event)
+        if answer is None:
+            return None
+        if type(answer) is BlockRequest and wrapper.target.name == LLM_REQUEST_MIDDLEWARE:
+            message = answer.message.strip() if isinstance(answer.message, str) else ""
+            return {"blocked": message or "Request blocked by plugin"}
+        if type(answer) is ReplaceArgs and wrapper.target.name == TOOL_REQUEST_MIDDLEWARE:
+            edit = {"args": thaw(answer.args)}
+        elif type(answer) is ReplaceRequest and wrapper.target.name == LLM_REQUEST_MIDDLEWARE:
+            edit = {"request": thaw(answer.request)}
+        else:
+            raise TypeError("Expected the matching middleware rewrite or None")
+        for key, value in (("source", answer.source), ("reason", answer.reason), ("name", answer.name)):
+            if value is not None:
+                if type(value) is not str:
+                    raise TypeError("Expected text trace labels")
+                edit[key] = value
+        return edit
+
+    return apply
+
+
+def bind_middleware(activation: Activation, wrappers: tuple[Wrapper, ...]) -> None:
+    """Register local declarations using native ordering and lifetime ownership."""
+    for wrapper in wrappers:
+        kind = wrapper.target.name
+        activation.ctx.register_middleware(kind, SdkMiddleware(kind, _handler(activation, wrapper)))

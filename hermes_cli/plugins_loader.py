@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, 
 
 from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
 from registration_lifecycle import replacement_coordinator
+from hermes_cli.plugin_sdk import LegacyNotices, legacy_entry, registration
 from hermes_cli.plugins_discovery import ENTRY_POINTS_GROUP, _select_entry_point_group
 from hermes_cli.plugins_manifest import PluginManifest, manifest_key, portable_mcp_server_name, validate_config_schema
 from hermes_cli.plugins_state import _plugin_settings_entry
@@ -378,6 +379,7 @@ def adopt_published_for(plugin_dir: Path) -> None:
 
 
 class PluginLoaderMixin:
+    legacy_notices: LegacyNotices
     _plugins_reloaded_listeners: list[Callable]
 
     def on_plugin_loaded(self, callback: Callable[[list[dict[str, Any]]], Any]) -> Callable[[], None]:
@@ -740,12 +742,14 @@ class PluginLoaderMixin:
                 module = sys.modules.get(getattr(register_fn, "__module__", ""))
             loaded.module = module
             if register_fn is None:
-                register_fn = getattr(module, "register", None)
+                register_fn = registration(module)
             if register_fn is None:
                 loaded.error = "no register() function"
                 logger.warning("Plugin '%s' has no register() function", manifest.name)
                 return False
             register_fn(ctx)
+            if legacy_entry(module):
+                self.legacy_notices.report(plugin_key, manifest.source)
             return True
 
         try:

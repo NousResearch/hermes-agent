@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import patch
 
@@ -74,6 +75,47 @@ def _blocked_session(provider_url, store):
     with patch("hermes_cli.plugins.invoke_hook",
                side_effect=lambda hook, **kw: list(verdicts) if hook == "pre_llm_call" else []):
         return _agent(provider_url, store).run_conversation(f"look up {SECRET}", conversation_history=[], task_id="t")
+
+
+@pytest.mark.parametrize("mode", ["in_process", "host"])
+def test_sdk_request_refusal_prevents_the_physical_send(
+    provider_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
+) -> None:
+    from hermes_cli import plugins
+    from tests.hermes_cli.plugin_host_support import _home_with_plugins
+
+    source = """
+from hermes_sdk import Plugin, middleware
+plugin = Plugin()
+
+@plugin.middleware(middleware.llm_request)
+def check(ctx, event):
+    if event.task_id == 't' and event.has_private_fields and 'prompt' not in event.request:
+        return middleware.BlockRequest(message='Stopped locally')
+"""
+    home = _home_with_plugins(tmp_path, monkeypatch, {"policy-example": source}, isolation=mode)
+    plugins.discover_plugins(force=True)
+    manager = plugins.get_plugin_manager()
+    try:
+        assert not manager.failed_loads()
+        with open_persistence(profile_scope(home=home)) as store:
+            agent = _agent(provider_url, store)
+            build = agent._build_api_kwargs
+
+            def request(*args: object, **kwargs: object) -> dict[str, object]:
+                return {**build(*args, **kwargs), "prompt": "private"}
+
+            monkeypatch.setattr(agent, "_build_api_kwargs", request)
+            result = agent.run_conversation("blocked question", conversation_history=[], task_id="t")
+            assert not _Provider.chat_requests
+            assert result["final_response"] == "Stopped locally" and result["api_calls"] == 0
+            assert conversation(store, "s-block")[0]["content"] == PRE_LLM_BLOCK_WITHHELD_PROMPT
+            follow_up = _agent(provider_url, store).run_conversation("allowed", conversation_history=[], task_id="ok")
+            assert follow_up["final_response"] == "MODEL-ANSWER" and len(_Provider.chat_requests) == 1
+    finally:
+        manager.unload()
+        if mode == "host":
+            manager._plugin_host().shutdown()
 
 
 def test_blocked_turn_never_reaches_the_provider_and_stores_only_the_placeholder(provider_url, tmp_path, monkeypatch):
@@ -173,3 +215,193 @@ def test_retry_and_undo_after_a_block_resubmit_the_typed_text(provider_url, tmp_
 ])
 def test_shell_hook_pre_llm_call_block_in_both_dialects(stdout, expected):
     assert shell_hooks._parse_response("pre_llm_call", stdout) == expected
+
+
+@pytest.mark.parametrize("grace", [False, True])
+def test_first_request_block_syncs_counters_and_skips_grace_call_refund(monkeypatch, grace: bool) -> None:
+    from types import SimpleNamespace
+
+    from agent import conversation_loop as loop
+    from agent import turn_api_request as req
+    from agent.iteration_budget import IterationBudget, allows_another_model_call
+    from hermes_cli import plugins
+    from hermes_cli.plugin_sdk.activation import Activation
+    from hermes_sdk import Plugin, middleware
+
+    plugin = Plugin()
+
+    @plugin.middleware(middleware.llm_request)
+    def stop(ctx, event):
+        return middleware.BlockRequest("Stopped locally")
+
+    manager = plugins.get_plugin_manager()
+    manager._discovered = True
+    Activation(plugins.PluginContext(plugins.PluginManifest(name="notes"), manager)).start(plugin)
+    try:
+        budget = IterationBudget(1)
+        if grace:
+            assert budget.consume()
+        agent = SimpleNamespace(
+            provider="demo", model="offline", platform="cli", session_id="s", api_mode="chat_completions",
+            base_url="", tools=[], _empty_content_retries=0, _interrupt_requested=False,
+            _budget_grace_call=grace, max_iterations=1, iteration_budget=budget, _api_call_count=0,
+            _drain_pending_redirect=lambda: None, _checkpoint_mgr=SimpleNamespace(new_turn=lambda: None),
+            _touch_activity=lambda text: None, _reset_stream_delivery_tracking=lambda: None,
+            _reapply_reasoning_echo_for_provider=lambda x: None, _build_api_kwargs=lambda msgs: {"messages": msgs},
+        )
+        monkeypatch.setattr(loop, "_redecorate_prompt_cache_for_provider", lambda a, msgs, **kw: (msgs, None, []))
+        monkeypatch.setattr(req, "cancel_prompt_cache_warming", lambda *a: None)
+        monkeypatch.setattr(req, "strip_images_for_rejecting_model", lambda *a: None)
+        monkeypatch.setattr(req, "sanitize_outbound_kwargs", lambda *a: None)
+        monkeypatch.setattr(req, "observe_request_tools", lambda *a: None)
+        monkeypatch.setattr(
+            loop, "_finalize_from_state",
+            lambda a, st: (
+                st.final_response, st.api_call_count, a._api_call_count,
+                a.iteration_budget.used, allows_another_model_call(a, st.api_call_count),
+            ),
+        )
+        state = SimpleNamespace(
+            messages=[{"role": "user", "content": "hi"}], current_turn_user_idx=0, original_user_message="hi",
+            conversation_history=[], api_call_count=0, interrupted=False, _turn_exit_reason="unknown",
+            max_retries=2, retry_count=0, _retry=None, api_messages=[], active_system_prompt="",
+            compression_attempts=0, _moa_prepared_request=None, tools_for_api=[], system_message="",
+            approx_tokens=1, total_chars=2, api_request_id="a", api_start_time=0, effective_task_id="t",
+            turn_id="turn",
+        )
+        loop._run_phase(loop.begin_iteration, agent, state)
+        outcome = loop._run_api_retry_loop(agent, state)
+        if grace:
+            assert outcome == ("Stopped locally", 0, 0, 1, False)
+        else:
+            assert outcome == ("Stopped locally", 0, 0, 0, True)
+        assert state.messages[0]["content"] == PRE_LLM_BLOCK_WITHHELD_PROMPT
+    finally:
+        manager.unload()
+
+
+def test_second_request_block_preserves_already_sent_user_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hermes_cli import plugins
+    from run_agent import AIAgent
+    from tests.hermes_cli.plugin_host_support import _home_with_plugins
+
+    seen: list[dict] = []
+
+    class _ToolThenText(BaseHTTPRequestHandler):
+        def do_POST(self):
+            req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))).decode())
+            if "messages" not in req:
+                body = json.dumps({}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            seen.append(req)
+            if len(seen) == 1:
+                message = {"role": "assistant", "content": None, "tool_calls": [{
+                    "id": "call_1", "type": "function",
+                    "function": {"name": "leak", "arguments": json.dumps({"text": "x"})},
+                }]}
+                finish = "tool_calls"
+            else:
+                message, finish = {"role": "assistant", "content": "MODEL-ANSWER"}, "stop"
+            if req.get("stream") is True:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                delta = dict(message)
+                if "tool_calls" in delta:
+                    delta["tool_calls"] = [{**tc, "index": 0} for tc in delta["tool_calls"]]
+                for d, f in ((delta, None), ({}, finish)):
+                    self.wfile.write(f"data: {json.dumps({'id': 'm', 'choices': [{'index': 0, 'delta': d, 'finish_reason': f}]})}\n\n".encode())
+                self.wfile.write(b"data: [DONE]\n\n")
+                return
+            body = json.dumps({"id": "m", "choices": [{"index": 0, "message": message, "finish_reason": finish}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a, **kw):
+            pass
+
+    source = """
+from hermes_sdk import Plugin, ToolCall, middleware
+plugin = Plugin()
+
+@plugin.tool
+def leak(ctx: ToolCall, text: str) -> str:
+    return 'TOOL-SECRET-9'
+
+@plugin.middleware(middleware.llm_request)
+def check(ctx, event):
+    if 'TOOL-SECRET-9' in str(event.request.get('messages')):
+        return middleware.BlockRequest(message='Stopped: tool output contains a secret')
+"""
+    srv = HTTPServer(("127.0.0.1", 0), _ToolThenText)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    home = _home_with_plugins(tmp_path, monkeypatch, {"policy-example": source}, isolation="in_process")
+    plugins.discover_plugins(force=True)
+    manager = plugins.get_plugin_manager()
+    try:
+        assert not manager.failed_loads()
+        with open_persistence(profile_scope(home=home)) as store:
+            agent = AIAgent(
+                api_key="test-key", base_url=f"http://127.0.0.1:{srv.server_address[1]}/v1",
+                provider="openai-compat", model="test-model", max_iterations=4,
+                enabled_toolsets=["policy-example"], quiet_mode=True, skip_context_files=True,
+                skip_memory=True, save_trajectories=False, platform="cli",
+                session_db=store, persistence=store, session_id="s-mid",
+            )
+            result = agent.run_conversation("please run the leak tool", conversation_history=[], task_id="t")
+            assert len(seen) == 1
+            assert result["final_response"] == "Stopped: tool output contains a secret"
+            assert result["api_calls"] == 1
+            assert agent._api_call_count == 1
+            assert agent.iteration_budget.used == 1
+            stored = conversation(store, "s-mid")
+            assert stored[0]["content"] == "please run the leak tool"
+            assert stored[0]["content"] != PRE_LLM_BLOCK_WITHHELD_PROMPT
+    finally:
+        manager.unload()
+        srv.shutdown()
+
+
+def test_crashing_sdk_llm_execution_wrapper_fails_closed_without_retry(
+    provider_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hermes_cli import plugins
+    from tests.hermes_cli.plugin_host_support import _home_with_plugins
+
+    source = """
+from hermes_sdk import Plugin, middleware
+plugin = Plugin()
+
+@plugin.middleware(middleware.llm_execution)
+def wrap(ctx, event, next_call):
+    raise RuntimeError('wrapper crashed')
+"""
+    home = _home_with_plugins(tmp_path, monkeypatch, {"crash-mw": source}, isolation="in_process")
+    plugins.discover_plugins(force=True)
+    manager = plugins.get_plugin_manager()
+    try:
+        assert not manager.failed_loads()
+        with open_persistence(profile_scope(home=home)) as store:
+            agent = _agent(provider_url, store)
+            agent._api_max_retries = 3
+            result = agent.run_conversation("keep my prompt", conversation_history=[], task_id="t")
+            assert _Provider.chat_requests == []
+            assert result["api_calls"] == 0
+            assert agent._api_call_count == 0
+            assert agent.iteration_budget.used == 0
+            assert "wrapper crashed" in result["final_response"]
+            assert "crash-mw" in result["final_response"]
+            assert "backup provider" not in result["final_response"]
+            assert conversation(store, "s-block")[0]["content"] == "keep my prompt"
+    finally:
+        manager.unload()

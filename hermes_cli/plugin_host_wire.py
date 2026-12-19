@@ -76,7 +76,8 @@ _REMOTE_EXCEPTIONS["HostCallableReleased"] = HostCallableReleased
 # Hermes exceptions a plugin catches by class across the host boundary, carrying their ``reason``:
 # imported when one arrives (this module imports nothing from hermes_cli). Each takes
 # ``(message, reason=...)``.
-_REASONED_EXCEPTIONS = {"PluginClientRequestError": ("hermes_cli.plugin_rpc", "PluginClientRequestError")}
+_REASONED_EXCEPTIONS = {"PluginClientRequestError": ("hermes_cli.plugin_rpc", "PluginClientRequestError"),
+                        "OAuthError": ("hermes_sdk.services", "OAuthError")}
 
 
 def error_payload(exc: BaseException) -> dict[str, Any]:
@@ -174,7 +175,11 @@ def encode(value: Any, refs: Optional[Callable[[Any], Optional[dict]]] = None, _
     dump = getattr(value, "model_dump", None)  # pydantic models
     if callable(dump) and not isinstance(value, type):
         try:
-            return {"__record__": type(value).__name__, "fields": encode(dump(), refs, _depth + 1)}
+            data = dump()
+            if isinstance(data, (dict, types.MappingProxyType)):
+                return {"__record__": type(value).__name__, "fields": encode(data, refs, _depth + 1)}
+            if data is None or isinstance(data, (list, tuple, str, int, float, bool)):
+                return encode(data, refs, _depth + 1)
         except Exception:
             pass
     try:
@@ -193,7 +198,8 @@ def decode(value: Any, resolve: Optional[Callable[[dict], Any]] = None) -> Any:
     if set(value) == {_PLAIN_DICT} and isinstance(value[_PLAIN_DICT], dict):
         return {k: decode(v, resolve) for k, v in value[_PLAIN_DICT].items()}
     if "__record__" in value:
-        return Record(decode(value.get("fields") or {}, resolve))
+        fields = decode(value.get("fields"), resolve)
+        return Record(fields) if isinstance(fields, dict) else fields
     if "__bytes__" in value:
         return base64.b64decode(value["__bytes__"])
     if "__opaque__" in value:

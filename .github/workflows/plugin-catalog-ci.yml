@@ -77,7 +77,7 @@ jobs:
           # A hostile repo URL must never block the job on a credential prompt.
           GIT_TERMINAL_PROMPT: "0"
           # `gh attestation verify` (README rule 17) reads the attestation from
-          # GitHub and needs a token. Read-only default token; the step runs
-          # pinned-repo code, so nothing broader is exposed here.
+          # GitHub. The gate drops this read-only token from the environment
+          # of `hermes plugins validate`, which runs pinned-repo code.
           GH_TOKEN: ${{ github.token }}
-        run: python3 -I "$GITHUB_WORKSPACE/scripts/ci/catalog_validate_pinned_entries.py"
+        run: python3 -I "$GITHUB_WORKSPACE/scripts/ci/catalog_validate_pinned_entries.py" --require-sdk-for-added

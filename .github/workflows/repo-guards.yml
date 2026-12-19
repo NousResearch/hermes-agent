@@ -395,6 +395,10 @@ jobs:
           cache-python: true
           prune-python-cache: true
 
+      - name: Check public Python SDK imports and new bundled plugins
+        if: ${{ !cancelled() && steps.setup-pm.outcome == 'success' && inputs.event_name == 'pull_request' && inputs.python }}
+        run: python3 -m scripts.check_plugin_sdk_usage --base HEAD^1
+
       # ── Pull requests, python lane: pinned catalog plugins this change breaks (warning) ──
 
       # Catalog plugins live in their own repos, so no test here sees a core PR remove a module or

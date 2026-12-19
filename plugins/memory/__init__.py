@@ -20,6 +20,7 @@ from types import SimpleNamespace
 from typing import Callable, List, Optional, Tuple, TYPE_CHECKING
 
 from hermes_cli.config import cfg_get
+from hermes_cli.plugin_sdk import memory_registration
 from plugins import plugin_loader as _loader
 
 if TYPE_CHECKING:
@@ -67,6 +68,8 @@ def _get_project_plugins_dir() -> Optional[Path]:
 def _is_memory_provider_dir(path: Path) -> bool:
     """Cheap text heuristic (no import): ``__init__.py`` mentions the memory provider contract.
     A miss in the first 8 KB falls back to parsing, so a long module docstring cannot hide a provider."""
+    if (role_match := _loader.sdk_role_match(path, "memory")) is not None:
+        return role_match
     init_file = path / "__init__.py"
     try:
         if not init_file.exists():
@@ -351,6 +354,15 @@ def _load_provider_from_entry_point(entry_point, *, register_skills: bool = True
         except Exception:
             pass
     collector = None
+    try:
+        collect = memory_registration(loaded)
+        if collect is not None:
+            collector = _ProviderCollector(entry_point.name, register_skills=register_skills)
+            collect(collector)
+            return collector.provider
+    except Exception:
+        logger.warning("SDK memory provider entry point '%s' failed to register", entry_point.name, exc_info=True)
+        return None
     if hasattr(loaded, "register"):
         collector = _ProviderCollector(entry_point.name, register_skills=register_skills)
         collector.collect(loaded.register, source=getattr(loaded, "__file__", None))
@@ -390,6 +402,15 @@ def _load_provider_from_dir(provider_dir: Path, *, register_skills: bool = True,
         return None
 
     collector = None
+    try:
+        collect = memory_registration(mod)
+        if collect is not None:
+            collector = _ProviderCollector(name, register_skills=register_skills, manager=manager)
+            collect(collector)
+            return collector.provider
+    except Exception:
+        logger.warning("SDK memory provider '%s' failed to register", name, exc_info=True)
+        return None
     if hasattr(mod, "register"):
         collector = _ProviderCollector(name, register_skills=register_skills)
         try:

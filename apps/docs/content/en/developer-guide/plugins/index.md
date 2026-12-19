@@ -7,7 +7,7 @@ description: "Step-by-step guide to building a complete Hermes plugin with tools
 
 # Build a Hermes Plugin
 
-This guide walks through building a complete Hermes plugin from scratch. By the end you'll have a working plugin with multiple tools, lifecycle hooks, shipped data files, and a bundled skill — everything the plugin system supports.
+For a new Python package, start with the [Python SDK guide](./sdk-guide.md). It covers declarations, validation and migration. This page describes the native registration API for existing plugins.
 
 :::info[Not sure which guide you need?]
 Hermes has several distinct pluggable interfaces — some use Python `register_*` APIs, others are config-driven or drop-in directories. Use this map first:

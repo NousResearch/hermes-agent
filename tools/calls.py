@@ -241,7 +241,7 @@ def _apply_request_middleware(
 ) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
     """tool_request middleware: returns (args, original_args, trace); fail-open."""
     try:
-        from hermes_cli.middleware import apply_tool_request_middleware
+        from hermes_cli.middleware import apply_tool_request_middleware  # health: allow PLC0415 -- keep hermes_cli.middleware lazy, matching base main
         mw = apply_tool_request_middleware(function_name, function_args, **ids.hook_kwargs())
         return mw.payload, mw.original_payload, mw.trace
     except Exception as _mw_err:
@@ -366,9 +366,10 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
     with _approval_observability(ids):
         if skip_tool_execution_middleware:
             return _dispatch(function_args)
-        from hermes_cli.middleware import run_tool_execution_middleware
-        return run_tool_execution_middleware(function_name, function_args, _dispatch, original_args=original_args,
-                                             **ids.hook_kwargs())
+        from hermes_cli.middleware import run_checked_tool_execution  # health: allow PLC0415 -- keep hermes_cli.middleware lazy, matching base main
+        return run_checked_tool_execution(
+            function_name, function_args, _dispatch, original_args=original_args, **ids.hook_kwargs(),
+        )
 
 
 def _apply_transform_tool_result_hook(function_name: str, function_args: dict[str, Any], result: Any, duration_ms: int,

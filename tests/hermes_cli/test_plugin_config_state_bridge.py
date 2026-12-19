@@ -326,3 +326,27 @@ def test_fixture_plugin_round_trips_bridge_during_real_discovery(
     ctx = _context(name="bridge-fixture")
     assert ctx.get_config("loads") == 1
     assert ctx.state.get("registered")["profile"] in {"custom", "default"}
+
+
+def test_get_config_fences_category_root_plugin_ids(isolated_home: Path) -> None:
+    path = isolated_home / "config.yaml"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        yaml.safe_dump({
+            "plugins": {
+                "image_gen": {"xai": {"model": "legacy-model"}},
+                "memory": {"mem0": {"url": "http://mem0.invalid"}},
+                "demo": {"token": "legacy-value"},
+                "entries": {
+                    "image_gen": {"settings": {"own": "kept"}},
+                },
+            }
+        }),
+        encoding="utf-8",
+    )
+    img_ctx = _context(name="image_gen")
+    assert img_ctx.get_config("xai", "DEFAULT") == "DEFAULT"
+    assert img_ctx.get_config("xai.model", "DEFAULT") == "DEFAULT"
+    assert img_ctx.get_config("own") == "kept"
+    assert _context(name="memory").get_config("mem0.url", "DEFAULT") == "DEFAULT"
+    assert _context(name="demo").get_config("token") == "legacy-value"

@@ -132,9 +132,6 @@ pub(crate) async fn execute(cli: &Cli, output: &mut dyn Write) -> HermesResult<(
             commands_extra::run_worktree(cli, command, &mut printer).await
         }
         Some(Command::Eval(command)) => commands_extra::run_eval(cli, command, &mut printer).await,
-        Some(Command::Evolve(command)) => {
-            commands_extra::run_evolve_command(cli, command, &mut printer)
-        }
         Some(Command::Update(command)) => {
             commands_extra::run_update(cli, command, &mut printer).await
         }

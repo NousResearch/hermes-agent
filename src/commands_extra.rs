@@ -2,15 +2,12 @@
 //! `hermes-platforms`, and the React 19 `mad-core-ux` Web Dashboard.
 
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::str::FromStr;
 use std::sync::Arc;
 
 use crate::commands::format_time;
 use hermes_core::{HermesError, HermesResult, SecretScope};
-use hermes_ecosystem::evolve::{
-    EVOLVE_BIN_ENV, EvolveBridgeConfig, EvolveSubcommand, resolve_evolve_binary, run_evolve,
-};
 use hermes_ecosystem::skills_hub::MAX_SKILL_SCAN_FILE_BYTES;
 use hermes_ecosystem::{
     BatchRunner, EvalRunner, KanbanColumn, KanbanPriority, KanbanStore, OAuthClient, OAuthConfig,
@@ -34,9 +31,8 @@ use crate::app::{Environment, canonical_workspace, resolve_home, resolve_web_dis
 use crate::commands::serve_gateway;
 use crate::output::{Printer, redact_display_text, redact_value};
 use crate::{
-    AuthCommand, Cli, EvalCommand, EvolveCommand, KanbanCommand, PluginsCommand,
-    SkillHubSourceArgument, SkillsHubCommand, UpdateCommand, VoiceCommand, WebCommand,
-    WorktreeCommand,
+    AuthCommand, Cli, EvalCommand, KanbanCommand, PluginsCommand, SkillHubSourceArgument,
+    SkillsHubCommand, UpdateCommand, VoiceCommand, WebCommand, WorktreeCommand,
 };
 
 /// Default remote release manifest URL used by `hermes update check`.
@@ -683,156 +679,6 @@ pub(crate) async fn run_update(
             }
         }
     }
-}
-
-fn evolve_bridge_config(environment: &Environment) -> EvolveBridgeConfig {
-    let mut config = EvolveBridgeConfig::new(environment.home.root().to_path_buf());
-    config.binary_override = std::env::var_os(EVOLVE_BIN_ENV)
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from);
-    config.agent_repo = std::env::var_os("HERMES_AGENT_REPO")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from);
-    config
-}
-
-fn render_evolve_status(
-    environment: &Environment,
-    config: &EvolveBridgeConfig,
-    printer: &mut Printer<'_>,
-) -> HermesResult<()> {
-    let path_var = std::env::var_os("PATH");
-    let resolution = resolve_evolve_binary(config.binary_override.as_deref(), path_var.as_deref());
-    let (binary, source, error) = match resolution {
-        Ok(info) => (Some(info.path), Some(info.source), None),
-        Err(err) => (
-            None,
-            None,
-            Some(redact_display_text(&err.to_string(), &environment.secrets)),
-        ),
-    };
-    let ready = binary.is_some();
-    let timeout_secs = config.timeout.as_secs();
-    let max_output_bytes = config.max_output_bytes;
-    if printer.json {
-        let mut value = json!({
-            "ready": ready,
-            "binary": binary.as_ref(),
-            "source": source,
-            "hermes_home": &config.hermes_home,
-            "agent_repo": config.agent_repo.as_ref(),
-            "timeout_secs": timeout_secs,
-            "max_output_bytes": max_output_bytes,
-            "error": error.as_deref(),
-        });
-        redact_value(&mut value, &environment.secrets, None);
-        return printer.value(&value);
-    }
-    let home = config.hermes_home.display();
-    if ready {
-        let binary_text = binary
-            .as_ref()
-            .map_or_else(String::new, |path| path.display().to_string());
-        let source_text = source.unwrap_or("");
-        printer.line("Evolve bridge: ready")?;
-        printer.line(&format!("Binary: {binary_text} ({source_text})"))?;
-        printer.line(&format!("Home: {home}"))?;
-        if let Some(checkout) = &config.agent_repo {
-            let checkout_text = checkout.display().to_string();
-            printer.line(&format!("Checkout: {checkout_text}"))?;
-        }
-        printer.line(&format!("Timeout: {timeout_secs}s"))?;
-        return printer.line(&format!("Max output: {max_output_bytes} bytes"));
-    }
-    printer.line("Evolve bridge: unavailable")?;
-    printer.line(&format!("Home: {home}"))?;
-    if let Some(checkout) = &config.agent_repo {
-        let checkout_text = checkout.display().to_string();
-        printer.line(&format!("Checkout: {checkout_text}"))?;
-    }
-    if let Some(message) = &error {
-        printer.line(&format!("Reason: {message}"))?;
-    }
-    Ok(())
-}
-
-/// Dispatch `hermes evolve` subcommands.
-pub(crate) fn run_evolve_command(
-    cli: &Cli,
-    command: &EvolveCommand,
-    printer: &mut Printer<'_>,
-) -> HermesResult<()> {
-    let environment = Environment::load(cli)?;
-    let config = evolve_bridge_config(&environment);
-    let subcommand = match command {
-        EvolveCommand::Status => {
-            return render_evolve_status(&environment, &config, printer);
-        }
-        EvolveCommand::Version => EvolveSubcommand::Version,
-        EvolveCommand::Continuation => EvolveSubcommand::Continuation,
-        EvolveCommand::Validate {
-            file,
-            max_skill_size,
-        } => EvolveSubcommand::Validate {
-            file: file.clone(),
-            max_skill_size: *max_skill_size,
-        },
-        EvolveCommand::Verify { command, args } => EvolveSubcommand::Verify {
-            command: command.clone(),
-            args: args.clone(),
-        },
-        EvolveCommand::Report { run_dir } => EvolveSubcommand::Report {
-            run_dir: run_dir.clone(),
-        },
-        EvolveCommand::Skill {
-            skill,
-            hermes_path,
-            dataset,
-            optimizer_model,
-            eval_model,
-            output_dir,
-            dry_run,
-            apply,
-            max_iterations,
-            extra_args,
-        } => EvolveSubcommand::Skill {
-            skill: skill.clone(),
-            hermes_path: hermes_path.clone(),
-            dataset: dataset.clone(),
-            optimizer_model: optimizer_model.clone(),
-            eval_model: eval_model.clone(),
-            output_dir: output_dir.clone(),
-            dry_run: *dry_run,
-            apply: *apply,
-            max_iterations: *max_iterations,
-            extra_args: extra_args.clone(),
-        },
-    };
-    let outcome = run_evolve(&config, &subcommand, printer.json)?;
-    let stdout = redact_display_text(&outcome.stdout, &environment.secrets);
-    let stderr = redact_display_text(&outcome.stderr, &environment.secrets);
-    if printer.json {
-        printer.value(&json!({
-            "exit_code": outcome.exit_code,
-            "stdout": stdout,
-            "stderr": stderr,
-            "truncated": outcome.truncated,
-        }))?;
-    } else {
-        if !stdout.is_empty() {
-            printer.text(&stdout)?;
-        }
-        if !stderr.is_empty() {
-            printer.text(&stderr)?;
-        }
-    }
-    if outcome.exit_code != 0 {
-        let exit_code = outcome.exit_code;
-        return Err(HermesError::Tool(format!(
-            "evolve command exited with status {exit_code}"
-        )));
-    }
-    Ok(())
 }
 
 fn audit_one_line(text: &str) -> String {

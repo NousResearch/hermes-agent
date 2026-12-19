@@ -144,9 +144,6 @@ pub(crate) enum Command {
     /// Inspect and execute JSONL evaluation suites.
     #[command(subcommand)]
     Eval(EvalCommand),
-    /// Run and inspect the external evolution binary.
-    #[command(subcommand)]
-    Evolve(EvolveCommand),
     /// Check for signed release updates with downgrade protection.
     #[command(subcommand)]
     Update(UpdateCommand),
@@ -799,79 +796,6 @@ pub(crate) enum EvalCommand {
     Inspect {
         /// Path to the JSONL evaluation suite.
         suite: PathBuf,
-    },
-}
-
-/// External evolution binary commands.
-#[derive(Debug, Subcommand)]
-pub(crate) enum EvolveCommand {
-    /// Resolve the external binary and report readiness without running it.
-    Status,
-    /// Print the external binary version.
-    Version,
-    /// Verify and summarize the continuation manifest.
-    Continuation,
-    /// Validate a skill document or target suite.
-    Validate {
-        /// Skill document or target suite JSON file to validate.
-        #[arg(long, value_name = "PATH")]
-        file: PathBuf,
-        /// Override the maximum skill size in characters.
-        #[arg(long = "max-skill-size", value_name = "CHARS")]
-        max_skill_size: Option<usize>,
-    },
-    /// Run an offline verification subcommand with safe file transport.
-    Verify {
-        /// Verification subcommand to run, for example `workload-reach`.
-        #[arg(value_name = "COMMAND")]
-        command: String,
-        /// Arguments forwarded to the verification subcommand.
-        #[arg(
-            value_name = "ARG",
-            trailing_var_arg = true,
-            allow_hyphen_values = true,
-            required = false
-        )]
-        args: Vec<String>,
-    },
-    /// Inspect one saved run directory.
-    Report {
-        /// Evolution run directory containing `metrics.json` and saved artifacts.
-        #[arg(long = "run-dir", value_name = "PATH")]
-        run_dir: PathBuf,
-    },
-    /// Run the skill workflow through the external binary.
-    Skill {
-        /// Skill name, directory path, or `SKILL.md` path.
-        #[arg(long, value_name = "SKILL")]
-        skill: String,
-        /// Optional hermes-agent repository path used for skill discovery.
-        #[arg(long = "hermes-path", value_name = "PATH")]
-        hermes_path: Option<PathBuf>,
-        /// Golden dataset path or output path for generated datasets.
-        #[arg(long, value_name = "PATH")]
-        dataset: Option<PathBuf>,
-        /// Model identifier for the optimizer role.
-        #[arg(long = "optimizer-model", value_name = "MODEL")]
-        optimizer_model: Option<String>,
-        /// Model identifier for the evaluation role.
-        #[arg(long = "eval-model", value_name = "MODEL")]
-        eval_model: Option<String>,
-        /// Directory receiving run artifacts.
-        #[arg(long = "output-dir", value_name = "PATH")]
-        output_dir: Option<PathBuf>,
-        /// Validate setup and return without running the optimizer.
-        #[arg(long = "dry-run", action = ArgAction::SetTrue)]
-        dry_run: bool,
-        /// Overwrite the source skill after a significant improvement.
-        #[arg(long, action = ArgAction::SetTrue)]
-        apply: bool,
-        /// Maximum optimization iterations.
-        #[arg(long = "max-iterations", value_name = "N")]
-        max_iterations: Option<usize>,
-        /// Additional argument forwarded verbatim.
-        #[arg(long = "arg", value_name = "ARG", allow_hyphen_values = true)]
-        extra_args: Vec<String>,
     },
 }
 

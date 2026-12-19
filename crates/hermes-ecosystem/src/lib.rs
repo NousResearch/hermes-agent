@@ -8,7 +8,6 @@
 #![forbid(unsafe_code)]
 
 pub mod evals;
-pub mod evolve;
 pub mod kanban;
 pub mod oauth;
 pub mod plugins;
@@ -19,10 +18,6 @@ pub mod updater;
 pub mod worktree;
 
 pub use evals::{BatchRunner, EvalCase, EvalReport, EvalResult, EvalRunner};
-pub use evolve::{
-    EvolveBinaryInfo, EvolveBridgeConfig, EvolveRunOutcome, EvolveSubcommand,
-    resolve_evolve_binary, run_evolve,
-};
 pub use kanban::{
     KanbanBoard, KanbanCard, KanbanCardPatch, KanbanColumn, KanbanPriority, KanbanStore, KanbanTool,
 };

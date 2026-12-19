@@ -49,8 +49,25 @@ const parse = <T>(raw: null | string, fallback: T): T => {
   }
 }
 
+// Keep the owner’s ordering fences and retirements through a failed snapshot write.
+// Compare with disk (not this overlay) on the next write so recovery flushes the gap.
+const unwritten = new Map<string, Record<string, PendingSubmission>>()
+
+function withUnwritten(session: string, stored: Record<string, PendingSubmission>) {
+  const merged = { ...stored }
+  for (const [id, entry] of Object.entries(unwritten.get(session) ?? {})) {
+    merged[id] = mergeReceipt(merged[id], entry)
+  }
+
+  return merged
+}
+
 /** Every tracked/observed pending submission of one session, keyed by id. */
 export function readPendingSubmissions(session: string): Record<string, PendingSubmission> {
+  return withUnwritten(session, readStored(session))
+}
+
+function readStored(session: string): Record<string, PendingSubmission> {
   const entries: Record<string, PendingSubmission> = { ...parse(window.localStorage.getItem(LEGACY_KEY), {} as Record<string, Record<string, PendingSubmission>>)[session] }
 
   for (let index = 0; index < window.localStorage.length; index += 1) {
@@ -83,6 +100,10 @@ export function journaledPendingSessions(): string[] {
     const [owner] = parse(key.slice(ENTRY_PREFIX.length), [] as unknown[])
 
     if (typeof owner === 'string' && unsettled(parse<null | PendingSubmission>(window.localStorage.getItem(key), null))) { sessions.add(owner) }
+  }
+
+  for (const [session, entries] of unwritten) {
+    if (Object.values(entries).some(unsettled)) { sessions.add(session) }
   }
 
   return [...sessions]
@@ -176,8 +197,8 @@ function adoptJournal(from: string, to: string): boolean {
     return true
   }
 
-  const before = readPendingSubmissions(to)
-  const merged = { ...before }
+  const before = readStored(to)
+  const merged = withUnwritten(to, before)
 
   for (const [id, entry] of Object.entries(stray)) {
     merged[id] = mergeReceipt(merged[id], entry)
@@ -186,6 +207,8 @@ function adoptJournal(from: string, to: string): boolean {
   return persist(() => {
     writeEntries(to, before, merged)
     writeEntries(from, stray, {})
+    unwritten.delete(from)
+    unwritten.delete(to)
   })
 }
 
@@ -393,8 +416,8 @@ export function reconcilePendingSubmissions(
   adoptJournal(storedId, key)
   noteListedSubmissions(key, value.flatMap(raw => (typeof raw?.input_id === 'string' ? [raw.input_id] : [])))
 
-  const before = readPendingSubmissions(key)
-  const known = { ...before }
+  const before = readStored(key)
+  const known = withUnwritten(key, before)
   const { receipts, admissionByInput } = collectReceipts(value, known, fence)
 
   const stillPending = new Set(Object.values(known).filter(entry =>
@@ -405,7 +428,11 @@ export function reconcilePendingSubmissions(
   const next = projectQueue(current, receipts, admissionByInput, stillPending)
 
   updateKnownReceipts(known, value, fence)
-  persist(() => writeEntries(key, before, known))
+  if (persist(() => writeEntries(key, before, known))) {
+    unwritten.delete(key)
+  } else {
+    unwritten.set(key, Object.fromEntries(Object.entries(known).filter(([id, entry]) => entry !== before[id])))
+  }
 
   if (JSON.stringify(current) !== JSON.stringify(next)) {
     writeSessionQueue(key, next)

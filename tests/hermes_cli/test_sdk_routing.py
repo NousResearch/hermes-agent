@@ -73,7 +73,8 @@ from hermes_sdk.providers import DelegationProvider
 class Rival(DelegationProvider):
     name = "rival"
 
-    def route_task(self, task, config):
+    def route_task(self, task, config, **kwargs):
+        assert not kwargs
         return {"model": "r"}
 
 plugin = Plugin()

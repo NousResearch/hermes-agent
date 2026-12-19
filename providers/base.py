@@ -315,7 +315,7 @@ class ProviderProfile:
     use_builtin_acp: bool = field(default=False, kw_only=True)
     acp_options: AcpOptions | None = field(default=None, kw_only=True)
     acp_keep_env: tuple[str, ...] = field(default=(), kw_only=True)
-    _acp_env: EnvBuilder | None = field(default=None, init=False, repr=False, compare=False)
+    _acp_env: EnvBuilder | None = field(default=None, init=False, kw_only=True, repr=False, compare=False)
     # The env var naming a separate directory the CLI keeps one login in (e.g. "CLAUDE_CONFIG_DIR"). Declaring
     # it lets the app add accounts: the login runs against a fresh directory under the profile's home, and the
     # profile's ``auth_handler("add")`` gets that directory as the typed value (the `hermes auth add` row).

@@ -441,13 +441,18 @@ _REJECTION_LEVEL_LIST_RE = re.compile(r"\bsupported levels?\s*:\s*([\w ,-]+)")  
 # quoted key (escaped when the body is nested in a message string): prose such as "values not
 # supported: ['max']" names the REFUSED levels.
 _REJECTION_SUPPORTED_FIELD_RE = re.compile(r"""\\?['"]supported\\?['"]\s*:\s*\[([^\]]*)\]""")
+# vLLM's Qwen4 reasoning parser lists the accepted levels as a Python tuple, spelling the disable "off"
+# ("unsupported reasoning_effort value: 'medium', expected one of ('xhigh', 'high', 'low', 'off')", #170660).
+_REJECTION_EXPECTED_TUPLE_RE = re.compile(r"expected one of\s*\(([^)]*)\)")
 
 
 def rejection_listed_efforts(error_msg: str) -> tuple[str, ...]:
     """Ladder levels a reasoning-level rejection lists as accepted (message order); empty if none."""
     text = (error_msg or "").lower()
-    match = _REJECTION_LEVEL_LIST_RE.search(text) or _REJECTION_SUPPORTED_FIELD_RE.search(text)
+    match = (_REJECTION_LEVEL_LIST_RE.search(text) or _REJECTION_SUPPORTED_FIELD_RE.search(text)
+             or _REJECTION_EXPECTED_TUPLE_RE.search(text))
     words = re.findall(r"[\w-]+", match.group(1)) if match else ()  # whole tokens: no "low" from "low-latency"
+    words = ("none" if w == "off" else w for w in words)  # Qwen4's template spells the disable "off"
     return tuple(dict.fromkeys(w for w in words if w in EFFORT_LADDER))
 
 

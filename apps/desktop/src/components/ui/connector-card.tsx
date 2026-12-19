@@ -11,8 +11,9 @@ import { cn } from '@/lib/utils'
  * Presentation leaf: callers own connector semantics and localized copy.
  *
  * The card offers; the transcript explains. One shell, one heading, one row per app. A row carries a
- * mark, a name, at most one cue and at most one verb; it never says why. The verb lives in a fixed
- * lane so every row's control is the same box on the same edge.
+ * mark, a name, at most one cue and at most one verb; it never says why. The verb lives in a lane
+ * with a minimum width, right-aligned, so every row's control shares the same edge and a long label
+ * (Open in browser, or its translations) widens the control instead of being clipped.
  */
 export type ConnectorRowMark = 'connected' | 'idle' | 'waiting'
 
@@ -70,9 +71,9 @@ export function ConnectorRow({ action, connector, cue, mark, markLabel }: Connec
         <span aria-hidden className="min-w-0 flex-1 truncate text-[0.6875rem] text-(--ui-text-tertiary)">
           {cue}
         </span>
-        <span className="flex w-22 shrink-0 justify-end">
+        <span className="flex min-w-22 shrink-0 justify-end">
           {action ? (
-            <span className="inline-flex h-6 w-22 items-stretch overflow-hidden rounded-md border border-primary/25 bg-primary/10 text-primary">
+            <span className="inline-flex h-6 min-w-22 items-stretch overflow-hidden rounded-md border border-primary/25 bg-primary/10 text-primary">
               <Button
                 className="h-full w-full rounded-none px-2 text-xs font-medium text-primary hover:bg-primary/15 hover:text-primary"
                 disabled={action.disabled}

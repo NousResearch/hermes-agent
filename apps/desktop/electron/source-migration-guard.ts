@@ -89,6 +89,9 @@ export interface SourceInspectionReport {
   git: SourceGitState | null
   downgrade_risk: SourceDowngradeRisk
   running_gateway_pids: number[]
+  /** Live `hermes dashboard` / `hermes update` processes started from the checkout (newer reports only). */
+  running_dashboard_pids?: number[]
+  running_update_pids?: number[]
   live_work_units: string[]
   services: SourceServiceRef[]
   cli_shims: string[]
@@ -146,6 +149,7 @@ export type SourceMigrationGuardResult = {
     | 'not-stable-bundle'
     | 'repair-failed'
     | 'repaired-launchers'
+    | 'source-update-running'
     | 'user-declined'
   remembered?: boolean
   error?: string
@@ -655,6 +659,34 @@ function precheckSourceMigration(deps: SourceMigrationGuardDeps): SourceMigratio
   return null
 }
 
+/**
+ * The previous source install is running `hermes update` (#125437 facet V): switching now would race
+ * its checkout rewrite, and leaving silently kept the old install in charge with no explanation.
+ * Say what is happening and what to do; nothing is changed and the next launch checks again.
+ */
+async function waitForSourceUpdate(
+  deps: SourceMigrationGuardDeps,
+  pids: readonly number[]
+): Promise<SourceMigrationGuardResult> {
+  const app = appNameOrFallback(deps.appName)
+
+  deps.log(`[migration] source install is updating itself (pid ${pids.join(', ')}); switch-over waits`)
+  await deps.dialog.showMessageBox({
+    type: 'info',
+    title: `Switch to this ${app}`,
+    message: `Your previous ${app} install is still updating`,
+    detail:
+      `It is running \`hermes update\` (process ${pids.join(', ')}). Let it finish or close its window, then ` +
+      `reopen ${app}: this app switches over then and stops the old dashboard and gateway. Nothing was changed.`,
+    buttons: ['Continue'],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true
+  })
+
+  return { action: 'continue', reason: 'source-update-running' }
+}
+
 function recordDeclinedSourceMigration(
   deps: SourceMigrationGuardDeps,
   report: SourceInspectionReport,
@@ -721,6 +753,12 @@ export async function guardSourceToBundleMigration(
       deps.log(`[migration] skipping source migration by saved preference (${saved.outcome ?? 'dismissed'})`)
 
       return { action: 'continue', reason: 'dismissed' }
+    }
+
+    const updating = report.running_update_pids ?? []
+
+    if (updating.length > 0) {
+      return await waitForSourceUpdate(deps, updating)
     }
 
     const risk = hasDowngradeRisk(report)

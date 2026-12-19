@@ -57,6 +57,7 @@ from agent.turn_iteration_prep import (
 )
 from agent.turn_loop_errors import handle_outer_loop_error
 from agent.turn_preflight_gate import run_preflight_gate
+from agent.turn_preload import preload_turn_completion_modules
 from agent.turn_proactive_prune import route_change_offload
 from agent.turn_request_assembly import assemble_api_request
 from agent.turn_response_check import check_api_response
@@ -1836,6 +1837,7 @@ def run_conversation(
     from agent.message_metadata import turn_token_scope
     from tools.vision_tools_history_budget import native_turn_images
 
+    preload_turn_completion_modules()
     agent._hold_silence_reply = hold_silence_reply is True
     # Steer / redirect / interrupt set this mid-turn; the result reports whether the turn ran untouched.
     agent._turn_user_intervened = False

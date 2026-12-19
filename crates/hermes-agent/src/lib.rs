@@ -19,9 +19,10 @@ pub mod trajectory;
 
 pub use checkpoints::{CheckpointInfo, CheckpointManager, DEFAULT_MAX_CHECKPOINTS, undo_hint};
 pub use compressor::{
-    CHILD_BRIEF_CLOSE, CHILD_BRIEF_OPEN, COMPRESSION_TASK_ID, CompressionOutcome,
-    ContextCompressor, MAX_CHILD_BRIEF_CHARS, MAX_TOOL_ARCHIVE_BYTES, PruneReport, RefillWatch,
-    extract_child_brief, format_child_brief, prune_old_tool_results,
+    CHILD_BRIEF_CLOSE, CHILD_BRIEF_OPEN, COMPRESSION_TASK_ID, CompressionDeadline,
+    CompressionOutcome, ContextCompressor, MAX_CHILD_BRIEF_CHARS, MAX_HARD_CEILING,
+    MAX_TOOL_ARCHIVE_BYTES, PruneReport, RefillWatch, extract_child_brief, format_child_brief,
+    hard_ceiling_from_seconds, hard_ceiling_from_value, prune_old_tool_results,
 };
 pub use delegate::{
     DelegateCancelToken, DelegationStop, IntoSessionId, MAX_OUTPUT_SCHEMA_DEPTH,

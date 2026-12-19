@@ -2,9 +2,95 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `234d84c19e6597e954146e610e9a2b25bab800b8`
+Pinned commit: `7965ad957180d62dfa897c8dd7cdb62a1a6cfc01`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `7965ad95718`
+
+The interval `234d84c19e6597e954146e610e9a2b25bab800b8..7965ad957180d62dfa897c8dd7cdb62a1a6cfc01` contains **54 non-merge commits** (**54 total** including **0 merge commits**). The individual commit diffs touch **212 commit-file entries** across **96 distinct paths** and sum to **`+6,414/-2,261`**; the net tree delta is **94 files**, **`+5,287/-1,134`** (**net `+4,153`**), because intermediate changes to two paths (the cron due-scan module and `hermes_cli/bundle_migration/launchers.py`) net out to no tree delta. The cumulative interval `580460aaab995a8091689a1ef53f4fe0191d97eb..7965ad957180d62dfa897c8dd7cdb62a1a6cfc01` contains **2,439 non-merge commits** (**2,597 total** including **158 merge commits**). Its individual non-merge commit diffs touch **8,355 commit-file entries** across **3,082 distinct path entries** and sum to **`+198,203/-51,153`**; the net tree delta is **3,051 files**, **`+175,589/-28,539`** (**net `+147,050`**). Neither interval changes a `.rs` path. The 54 commits change no `skills/`, `optional-skills/`, or `locales/` path; the cumulative net delta's **3** `skills/`, **7** `optional-skills/`, and **35** `locales/` paths all predate this interval, and the only local difference in those trees remains the unreferenced Desktop key file `locales/_keys.desktop.json`. No Rust source was changed.
+
+The 54 commits group into five compression-ceiling commits, four memory scope-version commits, six cron spread commits, eleven shell-hook async-rewake commits, six webhook cron-batch commits, seven gateway served-profile background-install commits, and fifteen Desktop bundled-launch/source-migration handoff commits. Every commit is listed once below with its file count and `+/-` total.
+
+| Subsystem | Commits | Files | `+/-` |
+|---|---:|---:|---:|
+| Compression ceiling | 5 | 14 | `+314/-53` |
+| Memory scope version | 4 | 10 | `+200/-12` |
+| Cron jitter/spread | 6 | 25 | `+593/-182` |
+| Shell hooks async rewake | 11 | 78 | `+3,011/-1,113` |
+| Webhook cron batching | 6 | 21 | `+587/-70` |
+| Gateway served-profile install | 7 | 17 | `+396/-90` |
+| Desktop bundled-launch handoff | 15 | 47 | `+1,313/-741` |
+| **Total** | **54** | **212** | **`+6,414/-2,261`** |
+
+| Upstream commit | Subsystem | Files | `+/-` | Change |
+|---|---|---|---:|---|
+| `488031569160` | compression ceiling | 7 | `+213/-38` | Adds an opt-in wall-clock hard ceiling counted from the compression request, caps every armed pre-commit deadline and extension, and exposes the setting in configuration and tests. |
+| `7f413aafc848` | compression ceiling | 1 | `+4/-3` | Moves four compression attribute reads with their helpers and updates the boundary-lint baseline; no runtime change. |
+| `81c560248f6a` | compression ceiling | 2 | `+15/-3` | Rejects boolean, non-finite, or overflowing ceiling values and falls back to the disabled setting. |
+| `bca862725a61` | compression ceiling | 3 | `+79/-2` | Keeps the deterministic fallback budget after the hard cap and keeps the ceiling active when the idle watchdog is zero. |
+| `b2da7be712c1` | compression ceiling | 1 | `+3/-7` | Trims the compression module back to its line-count baseline; no behavior change. |
+| `f318437eddc6` | memory scope version | 5 | `+103/-6` | Sends one provider notification for each committed memory change with a scope content version, skips an add that changed nothing, and adds a pending-version tracker for consolidating providers. |
+| `520f1d9ad4c9` | memory scope version | 1 | `+17/-0` | Documents the scope version and pending-version contract for memory providers. |
+| `e2a553a08145` | memory scope version | 1 | `+2/-1` | Tolerates stub memory stores that lack the committed-version accessor. |
+| `5538751ed45a` | memory scope version | 3 | `+78/-5` | Captures the scope version inside the write lock from the exact persisted entries, with a context-local handoff and a fallback read. |
+| `9b78fa6e2891` | cron jitter/spread | 9 | `+294/-8` | Adds an opt-in per-job start delay from 0 to 3600 seconds for cron runs, with validation, command-surface fields, documentation, and tests. |
+| `0775f49d2226` | cron jitter/spread | 8 | `+139/-140` | Replaces the random wait with a deterministic late-only spread keyed by the profile salt, job id, and nominal slot; the due scan holds a slot until its offset elapses. |
+| `d3b9392f73a6` | cron jitter/spread | 1 | `+1/-1` | Reads the persisted spread salt with a byte-order mark tolerated. |
+| `c8702eb1230f` | cron jitter/spread | 3 | `+129/-11` | Anchors the spread grace to the nominal slot, measures elapsed time in UTC, and applies the effective offset in overdue reporting and the job summary. |
+| `87dc70e99ea5` | cron jitter/spread | 3 | `+28/-20` | Resolves the expression parser after initialization, evaluates cadence in the job's zone, aligns the missed-run grace with the spread, and orders status by the effective due instant. |
+| `cde00184a13c` | cron jitter/spread | 1 | `+2/-2` | Narrows the exception catch in the spread-grace helper; no behavior change beyond error classification. |
+| `ba8c880f8d0e` | shell hooks async rewake | 27 | `+1,088/-959` | Splits the single shell-hook module into a package with consent, registry, runner, spawn, specification, and wire modules, and rewires imports and tests. |
+| `5fabc9dd736a` | shell hooks async rewake | 30 | `+1,589/-63` | Adds an asynchronous hook mode: each firing runs in its own process, exit 2 wakes an idle session with bounded output, and runs are bounded by route, session, checkpoint, and process-group lifecycle. |
+| `5a146242187f` | shell hooks async rewake | 2 | `+8/-8` | Ports the asynchronous-hook salvage onto the current base and adjusts the affected tests. |
+| `2a62a0c90bba` | shell hooks async rewake | 4 | `+123/-12` | Adds per-file edit revisions so a late hook failure is labelled stale once the same file is edited again. |
+| `e5c4ced13bb3` | shell hooks async rewake | 3 | `+66/-16` | Holds a file-edit hook failure until the session's turn ends and judges it against every edit made during that turn. |
+| `ee9561f15e8f` | shell hooks async rewake | 5 | `+11/-14` | Meets the type and file-size gates on the salvaged hook code. |
+| `562a669afae9` | shell hooks async rewake | 1 | `+6/-4` | Points the marked-home hook tests at the split shell-hook package; test-only. |
+| `cf5f5aa19bc1` | shell hooks async rewake | 2 | `+4/-3` | Reads the raw timeout once in the specification parser and fixes the hooks documentation anchor. |
+| `b06ec1b0a920` | shell hooks async rewake | 2 | `+72/-5` | Cleans reaped process groups on stop, skips failed file mutations, and drops revoked held wakes. |
+| `f07e192608d4` | shell hooks async rewake | 1 | `+21/-14` | Publishes held wakes under the same lock that removes the run from the live-run map. |
+| `f6c8f530316e` | shell hooks async rewake | 1 | `+23/-15` | Drops held wakes and stops runs atomically under one lock in hook and session cancellation. |
+| `c25ad84b8813` | webhook cron batching | 7 | `+449/-18` | Adds an opt-in batch queue for webhook routes that fire one cron job: distinct events collect for a quiet window or a maximum count, one run receives every event, and batch status and flush controls are exposed. |
+| `674116133276` | webhook cron batching | 3 | `+11/-7` | Reports when a flushed batch is waiting for the already-running batch instead of claiming it started. |
+| `9581bd751feb` | webhook cron batching | 3 | `+22/-17` | Validates batch flags with the other subscription inputs. |
+| `3c306c5a1829` | webhook cron batching | 4 | `+92/-16` | Makes disconnect flush non-blocking, bounds batch settings, accepts null defaults, and scopes deduplication to the route. |
+| `f0c8285563e5` | webhook cron batching | 3 | `+12/-11` | Releases persistent delivery receipts when a batch is rejected and handles null batch fields in the command listing. |
+| `3c2d0ac4999f` | webhook cron batching | 1 | `+1/-1` | Narrows the route configuration type before dispatching a cron-job batch. |
+| `e89d012f7d70` | gateway served-profile install | 5 | `+295/-31` | Defers a served profile's missing platform dependencies to a background install that holds that platform's reconnect slot, while other platforms finish boot. |
+| `78c2a14ce94e` | gateway served-profile install | 1 | `+3/-1` | Documents that a served profile's platform installs in the background. |
+| `d02e3348b978` | gateway served-profile install | 2 | `+4/-7` | Waits for a cancelled install to finish and types the primary claim hold. |
+| `1bb2ac1f78ad` | gateway served-profile install | 2 | `+17/-5` | Retires a served platform that a rescan removed while its background install was still running. |
+| `2f2b4790d685` | gateway served-profile install | 3 | `+51/-5` | Keeps a boot-deferred served platform alive when an update pause is cancelled during boot. |
+| `87eaadb5a859` | gateway served-profile install | 3 | `+21/-40` | Keeps a boot-deferred served platform parked through a pending restart. |
+| `1ee33f96e04a` | gateway served-profile install | 1 | `+5/-1` | Waits on the deferred owner's readiness checks instead of the clock; test-only. |
+| `4f3acde1ecbc` | Desktop bundled-launch handoff | 8 | `+231/-3` | Makes the first bundled launch hand off from a live source install, adding the migration guard, launcher and service-handoff logic, and coverage. |
+| `965f1274c824` | Desktop bundled-launch handoff | 1 | `+10/-2` | Waits for the stand-in process arguments instead of sleeping; test-only. |
+| `946f6edf1825` | Desktop bundled-launch handoff | 2 | `+28/-5` | Finds a launcher-started source dashboard by its environment home and counts a redirector pair. |
+| `8ed96556669f` | Desktop bundled-launch handoff | 8 | `+180/-125` | Moves source command discovery to its own module on the canonical matcher, stops dashboards without gateway markers, and lets a running update outrank deferral. |
+| `30075bff9a97` | Desktop bundled-launch handoff | 1 | `+47/-32` | Names the update-refusal and dashboard-stop phases to meet the function-size cap. |
+| `9c725f43ee58` | Desktop bundled-launch handoff | 1 | `+25/-11` | Decodes the published launcher checkout literal, including its Windows escape form, instead of matching it as text. |
+| `20c340ebfcea` | Desktop bundled-launch handoff | 6 | `+308/-103` | Verifies and stops the old install's processes with one matcher and holds the updater checkout lock. |
+| `67218e6d8bbd` | Desktop bundled-launch handoff | 1 | `+10/-5` | Renders the command-script fallback shape with the real launcher body as a supply-chain guard; test-only. |
+| `2baedb712655` | Desktop bundled-launch handoff | 1 | `+3/-0` | Keeps the simulated process table complete on Windows without the legacy process-query command; test-only. |
+| `d90aa926d823` | Desktop bundled-launch handoff | 6 | `+278/-146` | Stops only processes named by the old install's own records and refuses while another old window is running. |
+| `456f7d4f9b1b` | Desktop bundled-launch handoff | 2 | `+31/-3` | Treats a Windows environment redirector of a recorded dashboard as the same process, not another open window. |
+| `f5820537a8c8` | Desktop bundled-launch handoff | 6 | `+126/-295` | Signals only recorded processes and removes the look-alike scanner. |
+| `5cfb0340fdfa` | Desktop bundled-launch handoff | 1 | `+2/-1` | Asserts that an updating refusal names the lock's recorded holder, which a Windows environment redirector runs as a child; test-only. |
+| `b2753333b4b8` | Desktop bundled-launch handoff | 1 | `+2/-1` | Asserts that a non-child wait returns no status on Windows and that the recorded dashboard is gone; test-only. |
+| `7965ad957180` | Desktop bundled-launch handoff | 2 | `+32/-9` | Treats an unopenable updater lock as not running and reports the custody reason. |
+
+### Rust counterpart review
+
+- **Compression ceiling.** `CompressionConfig` (`crates/hermes-core/src/config.rs:233-257`) exposes only `enabled`, `threshold_pct`, `keep_recent_turns`, and `model`; `should_compress` applies that threshold at `crates/hermes-agent/src/compressor.rs:313-320`. The provider-assisted summary is one awaited call at `crates/hermes-agent/src/compressor.rs:360-430`, reached from the engine's `maybe_compress` (`crates/hermes-agent/src/engine.rs:2119-2160`) through cancellation only, so there is no elapsed-time budget or hard deadline. Card recommended: add an optional total compression deadline (default off), start it at request time, cap pre-commit extensions and fallback retries to that one deadline, and cover cancellation, timeout, and deterministic fallback in tests.
+- **Memory scope version.** `MemoryTool` (`crates/hermes-tools/src/state_tools.rs:253-370`) performs keyed upsert/delete/list/search directly against `StateStore`; `upsert_memory_inner` (`crates/hermes-storage/src/store.rs:1492-1545`) writes one `(scope, key)` row in an immediate transaction and returns that row. The `memories` table (`crates/hermes-storage/src/schema.rs:73-81`) has no content-version column, and no external provider notification or pending-version tracker exists under `crates/`. The upstream change mirrors a provider-facing content version for a subsystem absent here, so no card is required.
+- **Cron jitter/spread.** `CronJobRecord` (`crates/hermes-storage/src/models.rs:100-123`) carries `schedule` and `next_run_at` but no spread field; `collect_due_jobs` (in `crates/hermes-cron`, lines 380-467) collects due candidates (excluding disabled and already-running jobs at lines 417-420 and skipping stale jobs under `MissedRunPolicy::Skip` at lines 450-453), with dispatch separately bounded by concurrency. `evaluate_occurrence` (in `crates/hermes-cron`, lines 1118-1129) computes `next_run_at` via `next_after(reference_now)` (lines 1123-1125) and uses `scheduled_at` only to check for missed occurrences (lines 1126-1127). Eligible jobs that share a minute therefore have no start-time spreading. Card recommended: add an optional bounded start-spread field, derive a stable late-only offset from the job id and nominal slot, apply it in the due scan without changing the stored occurrence, and test restart stability and single advancement. Time-zone and catch-up-window pieces remain upstream-only because Rust scheduling is UTC.
+- **Shell hooks async rewake.** `ShellHookConfig` (`crates/hermes-agent/src/hooks.rs:49-78`) has command, events, timeout, output cap, consent, and fail-closed; `HookEvent` (`crates/hermes-agent/src/hooks.rs:31-46`) covers only before-call and after-call; `ShellHookInterceptor::evaluate` (`crates/hermes-agent/src/hooks.rs:130-160`) runs each hook inline and returns allow, block, or context. There is no background-run registry, per-route session wake, held-wake queue, process-group reaper beyond the inline child, or idle-session delivery. The commits refine an asynchronous surface this workspace has not adopted; adding it would be a new lifecycle and delivery surface, so no card is recommended unless idle hook wakes are requested.
+- **Webhook cron batching.** Rust inbound webhooks verify signatures and claim each event before dispatch (`crates/hermes-gateway/src/server.rs:4105-4169`, `:4305-4360`); a multi-message request is capped at 64 and processed per message (`crates/hermes-gateway/src/server.rs:66-68`, `:4177-4235`). A generic claim-release path exists (`StateStore::release_webhook_event` at `crates/hermes-storage/src/store.rs:514-529`, invoked by `release_webhook_claim` at `crates/hermes-gateway/src/server.rs:4667-4693` on admission failures such as `:4471-4480`). However, there is no webhook route class that triggers one cron job, no quiet-window queue, no batch control endpoint, and no cron-batch-rejection release path. The upstream batching commits depend on route semantics absent here, so no card is required.
+- **Gateway served-profile install.** Rust platform adapters are built from static configuration (`crates/hermes-gateway/src/adapters.rs:226` trait; concrete implementations at `:644`, `:2813`, `:2910`, `:3007`), and the route table is fixed (`crates/hermes-gateway/src/server.rs:1660-1675`). There is no per-profile multiplex, dependency installer, deferred first start, or rescan retirement. No card is required; adding this would introduce a profile-serving subsystem.
+- **Desktop bundled-launch handoff.** No `apps/` tree exists in the workspace, so there is no Desktop bundled launch, updater lock, source migration guard, launcher process matcher, or Windows environment redirector logic to review. No Rust counterpart and no card.
+
+Two Rust follow-up cards are recommended: (1) an optional total compression deadline; (2) an optional cron start spread. The other five subsystems either have no counterpart or would require a new product surface. No Rust source was changed.
 
 ## Synchronization through `234d84c19e6`
 

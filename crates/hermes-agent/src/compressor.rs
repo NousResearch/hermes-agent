@@ -6,6 +6,7 @@ use std::borrow::Cow;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use hermes_core::{
     CompressionConfig, HermesError, HermesResult, Message, Role, truncate_head_tail,
@@ -45,6 +46,160 @@ pub const RAPID_REFILL_STRIKES: u32 = 3;
 /// port keeps the exact `(numerator, denominator)` ratio so every threshold
 /// comparison uses integer arithmetic only.
 pub const LARGE_INPUT_FRACTION: (u32, u32) = (1, 4);
+
+/// Maximum accepted hard ceiling (365 days).
+///
+/// Longer values are rejected to stay inside the async timer's supported
+/// horizon; compression ceilings are expected to be minutes.
+pub const MAX_HARD_CEILING: Duration = Duration::from_hours(8760);
+
+/// Validate an opt-in hard ceiling expressed in seconds.
+///
+/// The value must be finite, strictly positive, at most
+/// [`MAX_HARD_CEILING`], and representable as a [`Duration`]. Zero, negative,
+/// non-finite, and overflowing values are rejected instead of being silently
+/// clamped or coerced.
+pub fn hard_ceiling_from_seconds(seconds: f64) -> HermesResult<Duration> {
+    if !seconds.is_finite() || seconds <= 0.0 {
+        return Err(HermesError::Validation(
+            "hard ceiling seconds must be finite and positive".to_owned(),
+        ));
+    }
+    Duration::try_from_secs_f64(seconds)
+        .ok()
+        .filter(|duration| !duration.is_zero() && *duration <= MAX_HARD_CEILING)
+        .ok_or_else(|| {
+            HermesError::Validation(
+                "hard ceiling seconds must fit a positive duration within the supported maximum"
+                    .to_owned(),
+            )
+        })
+}
+
+/// Reject a zero or oversized hard ceiling while preserving `None` as disabled.
+fn validate_hard_ceiling(hard_ceiling: Option<Duration>) -> HermesResult<Option<Duration>> {
+    match hard_ceiling {
+        Some(ceiling) if ceiling.is_zero() => Err(HermesError::Validation(
+            "hard ceiling must be a positive duration".to_owned(),
+        )),
+        Some(ceiling) if ceiling > MAX_HARD_CEILING => Err(HermesError::Validation(
+            "hard ceiling exceeds the supported maximum".to_owned(),
+        )),
+        _ => Ok(hard_ceiling),
+    }
+}
+
+/// Resolve an opt-in hard ceiling from a configuration value.
+///
+/// `Null` disables the ceiling. Numbers and numeric strings are validated as
+/// seconds by [`hard_ceiling_from_seconds`]; booleans, non-numeric strings,
+/// arrays, and objects are rejected with [`HermesError::Validation`].
+pub fn hard_ceiling_from_value(value: &serde_json::Value) -> HermesResult<Option<Duration>> {
+    match value {
+        serde_json::Value::Null => Ok(None),
+        serde_json::Value::Bool(_) => Err(HermesError::Validation(
+            "hard ceiling must not be a boolean".to_owned(),
+        )),
+        serde_json::Value::Number(number) => {
+            let seconds = number.as_f64().ok_or_else(|| {
+                HermesError::Validation("hard ceiling value is not representable".to_owned())
+            })?;
+            hard_ceiling_from_seconds(seconds).map(Some)
+        }
+        serde_json::Value::String(text) => {
+            let seconds = text.parse::<f64>().map_err(|_| {
+                HermesError::Validation("hard ceiling value is not numeric".to_owned())
+            })?;
+            hard_ceiling_from_seconds(seconds).map(Some)
+        }
+        serde_json::Value::Array(_) | serde_json::Value::Object(_) => Err(HermesError::Validation(
+            "hard ceiling must be a positive number of seconds".to_owned(),
+        )),
+    }
+}
+
+/// Absolute hard-ceiling deadline for one provider-assisted compression request.
+///
+/// The deadline is measured from the instant the request starts and never moves
+/// forward. Prompt-reading progress may extend or clamp an inner pre-commit
+/// deadline, but never past this ceiling. An absent ceiling leaves the
+/// compressor's default unbounded behavior untouched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CompressionDeadline {
+    /// Configured ceiling, or `None` when disabled.
+    hard_ceiling: Option<Duration>,
+    /// Absolute monotonic deadline derived from the request start.
+    hard_deadline: Option<Instant>,
+}
+
+impl CompressionDeadline {
+    /// Start tracking a request that began at `request_started`.
+    ///
+    /// `None` disables the ceiling. A zero or oversized ceiling, or an absolute
+    /// deadline that overflows the monotonic clock, is rejected with
+    /// [`HermesError::Validation`].
+    pub fn new(request_started: Instant, hard_ceiling: Option<Duration>) -> HermesResult<Self> {
+        let hard_ceiling = validate_hard_ceiling(hard_ceiling)?;
+        let hard_deadline = match hard_ceiling {
+            None => None,
+            Some(ceiling) => Some(request_started.checked_add(ceiling).ok_or_else(|| {
+                HermesError::Validation("hard ceiling overflows the monotonic clock".to_owned())
+            })?),
+        };
+        Ok(Self {
+            hard_ceiling,
+            hard_deadline,
+        })
+    }
+
+    /// Return the configured ceiling, or `None` when disabled.
+    pub const fn hard_ceiling(&self) -> Option<Duration> {
+        self.hard_ceiling
+    }
+
+    /// Return the absolute hard deadline, or `None` when disabled.
+    pub const fn hard_deadline(&self) -> Option<Instant> {
+        self.hard_deadline
+    }
+
+    /// Return the time left before the ceiling at `now`, saturating at zero.
+    pub fn remaining(&self, now: Instant) -> Option<Duration> {
+        self.hard_deadline
+            .map(|deadline| deadline.saturating_duration_since(now))
+    }
+
+    /// Return whether the ceiling has elapsed at `now`.
+    pub fn is_exceeded(&self, now: Instant) -> bool {
+        self.hard_deadline.is_some_and(|deadline| now >= deadline)
+    }
+
+    /// Clamp `deadline` to the hard ceiling.
+    pub fn clamp(&self, deadline: Instant) -> Instant {
+        self.hard_deadline
+            .map_or(deadline, |hard| deadline.min(hard))
+    }
+
+    /// Extend `deadline` by `extension` without passing the hard ceiling.
+    pub fn extend(&self, deadline: Instant, extension: Duration) -> Instant {
+        deadline
+            .checked_add(extension)
+            .map_or_else(|| self.clamp(deadline), |extended| self.clamp(extended))
+    }
+
+    /// Return the effective pre-commit wait at `now`.
+    ///
+    /// A positive `idle_timeout` is shortened to the remaining hard budget. A
+    /// missing or zero idle timeout never disables a configured hard ceiling:
+    /// the remaining hard budget is returned instead. `None` means both are
+    /// disabled.
+    pub fn precommit_wait(&self, now: Instant, idle_timeout: Option<Duration>) -> Option<Duration> {
+        let idle = idle_timeout.filter(|timeout| !timeout.is_zero());
+        match self.remaining(now) {
+            Some(remaining) => Some(idle.map_or(remaining, |timeout| timeout.min(remaining))),
+            None => idle,
+        }
+    }
+}
 
 /// Per-session rapid-refill bookkeeping for elective context compaction.
 ///
@@ -276,12 +431,46 @@ pub struct CompressionOutcome {
 pub struct ContextCompressor {
     /// Compression thresholds and recent-turn retention.
     config: CompressionConfig,
+    /// Opt-in outer limit for provider-assisted compression, measured from request start.
+    hard_ceiling: Option<Duration>,
 }
 
 impl ContextCompressor {
     /// Construct a compressor from profile compression settings.
+    ///
+    /// No hard ceiling is configured; provider-assisted compression keeps its
+    /// existing unbounded default. Use [`ContextCompressor::with_hard_ceiling`]
+    /// to opt in.
     pub fn new(config: CompressionConfig) -> Self {
-        Self { config }
+        Self {
+            config,
+            hard_ceiling: None,
+        }
+    }
+
+    /// Opt into a hard ceiling on provider-assisted compression.
+    ///
+    /// The ceiling counts from the start of each
+    /// [`ContextCompressor::compress_with_provider`] request. Prompt-reading
+    /// progress cannot extend it, and it still applies when callers have no
+    /// idle timeout (or an idle timeout of zero). `None` disables it.
+    pub fn with_hard_ceiling(mut self, hard_ceiling: Option<Duration>) -> HermesResult<Self> {
+        self.set_hard_ceiling(hard_ceiling)?;
+        Ok(self)
+    }
+
+    /// Set or clear the opt-in hard ceiling.
+    ///
+    /// A zero or oversized ceiling is rejected; use `None` to disable the
+    /// ceiling.
+    pub fn set_hard_ceiling(&mut self, hard_ceiling: Option<Duration>) -> HermesResult<()> {
+        self.hard_ceiling = validate_hard_ceiling(hard_ceiling)?;
+        Ok(())
+    }
+
+    /// Return the configured hard ceiling, or `None` when disabled.
+    pub const fn hard_ceiling(&self) -> Option<Duration> {
+        self.hard_ceiling
     }
 
     /// Borrow the active compression settings.
@@ -354,6 +543,12 @@ impl ContextCompressor {
     /// deterministic compactor on non-cancellation provider or empty-summary
     /// failure. Cancellation is propagated to the caller.
     ///
+    /// When a hard ceiling is configured it bounds the provider call from the
+    /// request start, including when no idle timeout is set. A summary that
+    /// arrives after the ceiling is not committed; the deterministic fallback,
+    /// which makes no model call, keeps its own budget. With no ceiling the
+    /// previous unbounded behavior is unchanged.
+    ///
     /// Preserves the stable [`COMPRESSION_TASK_ID`] (`"compression"`) task
     /// identifier in outcome notes and warning diagnostics across retries
     /// (upstream invariant `5163c253e53`).
@@ -364,6 +559,8 @@ impl ContextCompressor {
         messages: &[Message],
         context_window: usize,
     ) -> HermesResult<CompressionOutcome> {
+        let request_started = Instant::now();
+        let deadline = CompressionDeadline::new(request_started, self.hard_ceiling)?;
         let fallback = self.compress(messages, context_window);
         if !fallback.compressed {
             return Ok(tag_compression_task_note(fallback));
@@ -401,12 +598,42 @@ impl ContextCompressor {
             tool_choice: None,
         };
 
-        match hermes_providers::diagnostics::scope_without_turn_trace(
+        if deadline.is_exceeded(Instant::now()) {
+            tracing::warn!(
+                task = COMPRESSION_TASK_ID,
+                "compression hard ceiling expired before the summary request; using deterministic fallback"
+            );
+            return Ok(tag_compression_task_note(fallback));
+        }
+        let completion = hermes_providers::diagnostics::scope_without_turn_trace(
             provider.complete(&request, None),
-        )
-        .await
-        {
+        );
+        let completed = if let Some(hard_deadline) = deadline.hard_deadline() {
+            if let Ok(result) =
+                tokio::time::timeout_at(tokio::time::Instant::from_std(hard_deadline), completion)
+                    .await
+            {
+                result
+            } else {
+                tracing::warn!(
+                    task = COMPRESSION_TASK_ID,
+                    "compression hard ceiling expired; using deterministic fallback"
+                );
+                return Ok(tag_compression_task_note(fallback));
+            }
+        } else {
+            completion.await
+        };
+
+        match completed {
             Ok(response) => {
+                if deadline.is_exceeded(Instant::now()) {
+                    tracing::warn!(
+                        task = COMPRESSION_TASK_ID,
+                        "compression summary arrived after the hard ceiling; using deterministic fallback"
+                    );
+                    return Ok(tag_compression_task_note(fallback));
+                }
                 let summary = response.message.content.trim();
                 if summary.is_empty() {
                     Ok(tag_compression_task_note(fallback))
@@ -1887,6 +2114,185 @@ mod tests {
             .await
             .unwrap();
         assert!(fallback.note.contains("task=compression"));
+    }
+
+    #[test]
+    fn hard_ceiling_rejects_zero_negative_nonfinite_and_overflowing_values() {
+        for seconds in [
+            0.0,
+            -0.0,
+            -1.0,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::MAX,
+        ] {
+            assert!(
+                hard_ceiling_from_seconds(seconds).is_err(),
+                "expected {seconds:?} to be rejected"
+            );
+        }
+        assert_eq!(
+            hard_ceiling_from_seconds(30.0).unwrap(),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            hard_ceiling_from_seconds(MAX_HARD_CEILING.as_secs_f64()).unwrap(),
+            MAX_HARD_CEILING
+        );
+        assert!(hard_ceiling_from_seconds(MAX_HARD_CEILING.as_secs_f64() + 1.0).is_err());
+
+        for value in [
+            serde_json::json!(true),
+            serde_json::json!(false),
+            serde_json::json!(0),
+            serde_json::json!(-1),
+            serde_json::json!(f64::MAX),
+            serde_json::json!("not-a-number"),
+            serde_json::json!("nan"),
+            serde_json::json!("inf"),
+            serde_json::json!("0"),
+            serde_json::json!([30]),
+            serde_json::json!({"seconds": 30}),
+        ] {
+            assert!(
+                hard_ceiling_from_value(&value).is_err(),
+                "expected {value} to be rejected"
+            );
+        }
+        assert_eq!(
+            hard_ceiling_from_value(&serde_json::json!(null)).unwrap(),
+            None
+        );
+        assert_eq!(
+            hard_ceiling_from_value(&serde_json::json!(30)).unwrap(),
+            Some(Duration::from_secs(30))
+        );
+        assert_eq!(
+            hard_ceiling_from_value(&serde_json::json!("30")).unwrap(),
+            Some(Duration::from_secs(30))
+        );
+    }
+
+    #[test]
+    fn hard_ceiling_measures_from_request_start_and_clamps_extensions() {
+        let started = Instant::now();
+        let ceiling = Duration::from_secs(5);
+        assert!(CompressionDeadline::new(started, Some(Duration::ZERO)).is_err());
+        assert!(
+            CompressionDeadline::new(started, Some(MAX_HARD_CEILING + Duration::from_secs(1)))
+                .is_err()
+        );
+        let deadline = CompressionDeadline::new(started, Some(ceiling)).unwrap();
+
+        let armed = started + Duration::from_secs(2);
+        assert_eq!(deadline.clamp(armed), armed);
+        assert_eq!(
+            deadline.extend(armed, Duration::from_secs(10)),
+            started + ceiling
+        );
+        assert_eq!(
+            deadline.remaining(started + Duration::from_secs(4)),
+            Some(Duration::from_secs(1))
+        );
+        assert!(!deadline.is_exceeded(started + Duration::from_secs(4)));
+        assert!(deadline.is_exceeded(started + ceiling));
+        assert_eq!(
+            deadline.remaining(started + Duration::from_secs(6)),
+            Some(Duration::ZERO)
+        );
+    }
+
+    #[test]
+    fn zero_idle_timeout_cannot_disable_the_hard_ceiling() {
+        let started = Instant::now();
+        let ceiling = Duration::from_secs(5);
+        let deadline = CompressionDeadline::new(started, Some(ceiling)).unwrap();
+
+        assert_eq!(
+            deadline.precommit_wait(started, Some(Duration::ZERO)),
+            Some(ceiling)
+        );
+        assert_eq!(deadline.precommit_wait(started, None), Some(ceiling));
+        assert_eq!(
+            deadline.precommit_wait(started, Some(Duration::from_secs(2))),
+            Some(Duration::from_secs(2))
+        );
+        assert_eq!(
+            deadline.precommit_wait(started, Some(Duration::from_secs(30))),
+            Some(ceiling)
+        );
+        assert_eq!(
+            deadline.precommit_wait(started + Duration::from_secs(2), Some(Duration::ZERO)),
+            Some(Duration::from_secs(3))
+        );
+
+        let unbounded = CompressionDeadline::new(started, None).unwrap();
+        assert_eq!(
+            unbounded.precommit_wait(started, Some(Duration::ZERO)),
+            None
+        );
+        assert_eq!(unbounded.remaining(started), None);
+        assert!(!unbounded.is_exceeded(started + Duration::from_secs(3_600)));
+    }
+
+    #[test]
+    fn compressor_hard_ceiling_is_opt_in_and_validated() {
+        let compressor = test_compressor();
+        assert_eq!(compressor.hard_ceiling(), None);
+        assert!(
+            compressor
+                .clone()
+                .with_hard_ceiling(Some(Duration::ZERO))
+                .is_err()
+        );
+
+        let bounded = compressor
+            .with_hard_ceiling(Some(Duration::from_secs(30)))
+            .unwrap();
+        assert_eq!(bounded.hard_ceiling(), Some(Duration::from_secs(30)));
+        assert_eq!(
+            bounded.with_hard_ceiling(None).unwrap().hard_ceiling(),
+            None
+        );
+
+        let mut mutable = test_compressor();
+        assert!(mutable.set_hard_ceiling(Some(Duration::ZERO)).is_err());
+        assert!(
+            mutable
+                .set_hard_ceiling(Some(MAX_HARD_CEILING + Duration::from_secs(1)))
+                .is_err()
+        );
+        mutable
+            .set_hard_ceiling(Some(Duration::from_secs(10)))
+            .unwrap();
+        assert_eq!(mutable.hard_ceiling(), Some(Duration::from_secs(10)));
+        mutable.set_hard_ceiling(None).unwrap();
+        assert_eq!(mutable.hard_ceiling(), None);
+    }
+
+    #[tokio::test]
+    async fn hard_ceiling_bounds_provider_requests_without_changing_success() {
+        let provider = StubProvider {
+            reply: "short summary".to_owned(),
+        };
+        let compressor = test_compressor()
+            .with_hard_ceiling(Some(Duration::from_secs(30)))
+            .unwrap();
+        let messages = vec![
+            Message::system("SYS"),
+            Message::user("initial request with enough text to compress"),
+            Message::assistant("step 1", None, Vec::new()),
+            Message::assistant("step 2", None, Vec::new()),
+            Message::assistant("step 3", None, Vec::new()),
+        ];
+        let outcome = compressor
+            .compress_with_provider(&provider, "mock", &messages, 16)
+            .await
+            .unwrap();
+        assert!(outcome.compressed);
+        assert!(outcome.note.contains("provider-assisted summary"));
+        assert!(outcome.note.contains("task=compression"));
     }
 
     const REFILL_THRESHOLD: usize = 10_000;

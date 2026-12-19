@@ -1110,6 +1110,15 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
       applySkin(skin)
     }
 
+    // Requesting the snapshot also subscribes this gateway to future transitions.
+    void rpc<{ providers: unknown[] }>('provider.auth.status', {})
+      .then(snapshot => {
+        for (const entry of snapshot?.providers ?? []) {
+          providerAuthHealth.handleEvent(entry)
+        }
+      })
+      .catch(() => undefined) // Older gateways have no health endpoint.
+
     reportStartupLatency(gw)
 
     // Kick off the config fetch once the gateway is actually ready. If handler

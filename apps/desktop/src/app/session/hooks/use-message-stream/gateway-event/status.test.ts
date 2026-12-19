@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { $notifications, dismissNotification } from '@/store/notifications'
 import { requestDesktopOnboarding } from '@/store/onboarding'
 import { clearAllPrompts, sessionApprovalRequests, setApprovalRequest } from '@/store/prompts'
+import { handleProviderAuthChanged, resetProviderAuthHealthForTests } from '@/store/provider-auth-health'
 
 import { handleStatusEvent } from './status'
 import type { GatewayEventContext } from './types'
@@ -50,6 +51,33 @@ function errorContext(message: string, code?: string) {
 afterEach(() => {
   $notifications.set([])
   vi.mocked(requestDesktopOnboarding).mockClear()
+})
+
+it('shows the same failure again after automatic recovery but honors manual dismissal', () => {
+  const stale = {
+    checked_at: 1,
+    cli_command: '',
+    flow: 'external',
+    provider: 'anthropic',
+    provider_label: 'Anthropic',
+    status: 'stale'
+  }
+  const id = 'provider-auth:anthropic'
+  const visible = () => $notifications.get().some(item => item.id === id)
+
+  try {
+    handleProviderAuthChanged(stale)
+    expect(visible()).toBe(true)
+    handleProviderAuthChanged({ ...stale, status: 'healthy' })
+    expect(visible()).toBe(false)
+    handleProviderAuthChanged(stale)
+    expect(visible()).toBe(true)
+    dismissNotification(id)
+    handleProviderAuthChanged(stale)
+    expect(visible()).toBe(false)
+  } finally {
+    resetProviderAuthHealthForTests()
+  }
 })
 
 describe('gateway `error` event → error card + toast', () => {

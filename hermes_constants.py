@@ -257,12 +257,47 @@ def get_hermes_home() -> Path:
     return get_process_hermes_home()
 
 
-# Resolved keys, keyed by the path string that was handed in. Path.resolve()
-# is a filesystem call, and this function sits under every ToolRegistry
-# lookup through current_scope_key(), so without this the registry pays a
-# syscall per lookup. A process only ever sees a handful of home paths, so
-# the dict stays tiny. Only paths that really exist are stored, see below.
+_REPARSE_POINT = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT: Windows symlinks, junctions and mount points
+
+
+def _stat_or_none(path: Path) -> os.stat_result | None:
+    try:
+        return os.stat(path)
+    except (OSError, ValueError):
+        return None
+
+
+def _lands_on(path: Path, identity: tuple) -> bool:
+    st = _stat_or_none(path)
+    return st is not None and (st.st_dev, st.st_ino) == identity
+
+
+def path_still_canonical(spelled: Path, identity: tuple) -> bool:
+    """Whether a remembered resolved *spelled* path is still what ``resolve`` would give for a path that
+    lands on *identity* (``(st_dev, st_ino)``): it is that directory, and no component of it, the folder
+    or any parent, is a link or junction now. One ``lstat`` per component, never a resolve. The one
+    revalidation both home keyspaces share (``hermes_home_key`` below and
+    ``persistence.core.context._canonical_dir``), so one folder always has one key in each."""
+    for depth, part in enumerate((spelled, *spelled.parents)):
+        try:
+            st = os.lstat(part)
+        except (OSError, ValueError):
+            return False
+        if stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & _REPARSE_POINT:
+            return False
+        if depth == 0 and (st.st_dev, st.st_ino) != identity:
+            return False
+    return True
+
+
+# Resolved keys, keyed by the path string that was handed in (with the (st_dev, st_ino) the path led
+# to and the resolved path in _HOME_KEY_PROOF). Path.resolve() is a filesystem call, and this function sits under every
+# ToolRegistry lookup through current_scope_key(). A hit is reused only while the path still
+# lands on that directory and its resolved spelling is still canonical (``path_still_canonical``):
+# a home renamed behind a compatibility link, or a repointed link, gets its new key at once. Only
+# paths that really exist, on a filesystem that reports file ids, are stored.
 _HOME_KEY_CACHE: dict[str, str] = {}
+_HOME_KEY_PROOF: dict[str, tuple[tuple, Path]] = {}  # raw -> (identity, resolved) each hit is checked against
 
 
 def hermes_home_key(path: str | Path | None = None) -> str:
@@ -276,10 +311,14 @@ def hermes_home_key(path: str | Path | None = None) -> str:
     """
     candidate = Path(path) if path is not None else get_hermes_home()
     raw = str(candidate)
-    cached = _HOME_KEY_CACHE.get(raw)
-    if cached is not None:
-        return cached
     expanded = candidate.expanduser()
+    cached, proof = _HOME_KEY_CACHE.get(raw), _HOME_KEY_PROOF.get(raw)
+    if cached is not None and proof is not None and path_still_canonical(proof[1], proof[0]):
+        # The resolved spelling is still canonical; a path spelled exactly so needs nothing more, any
+        # other spelling (a link, ``~``, ``..``) must still land on that directory.
+        if str(expanded) == str(proof[1]) or _lands_on(expanded, proof[0]):
+            return cached
+    st = _stat_or_none(expanded)
     try:
         resolved = expanded.resolve(strict=True)
     except OSError:
@@ -287,13 +326,16 @@ def hermes_home_key(path: str | Path | None = None) -> str:
         # picked up once the directory appears.
         return os.path.normcase(str(expanded.resolve(strict=False)))
     key = os.path.normcase(str(resolved))
-    _HOME_KEY_CACHE[raw] = key
+    if st is not None and st.st_ino:
+        _HOME_KEY_CACHE[raw], _HOME_KEY_PROOF[raw] = key, ((st.st_dev, st.st_ino), resolved)
     return key
 
 
 def reset_hermes_home_key_cache() -> None:
-    """Forget every remembered home key (for tests that move a home dir on disk)."""
+    """Forget every remembered home key. Not needed when a home moves (each hit is revalidated); tests
+    use it to start from a cold memo."""
     _HOME_KEY_CACHE.clear()
+    _HOME_KEY_PROOF.clear()
 
 
 def get_process_hermes_home() -> Path:

@@ -136,6 +136,19 @@ the normal Hermes resolution (`~/.hermes/.env`, model key pointer, or the
 credential pool / Providers & Keys). OAuth adapters (`nous`, `xai`) keep their
 tokens in `auth.json` and need no env file at all.
 
+Example `~/.hermes/proxy-opencode-go.env` (Windows:
+`%USERPROFILE%\.hermes\proxy-opencode-go.env`) for an Electron desktop client
+such as Chatbox:
+
+```bash
+# Allow Chatbox/Electron desktop origins (browser pages stay refused; the
+# caller token is still required on every request).
+HERMES_PROXY_ALLOWED_ORIGINS=null,file://,app://,cross-site
+# Optional: pin a proxy-only key; omit it to use the opencode-go key from
+# Hermes settings (Providers & Keys / credential pool).
+# OPENCODE_GO_API_KEY=...
+```
+
 ## Check status
 
 ```bash

@@ -99,6 +99,7 @@ def publish_profiles(
         from pathlib import Path
         from agent.secret_scope import get_secret
         from hermes_cli.plugins_state import PluginState
+        from hermes_cli.version_info import get_version_info
         from hermes_sdk import ModelServices
         from .services import ModelSecrets, model_manifest
 
@@ -107,7 +108,9 @@ def publish_profiles(
         directory = Path(module.__file__).parent
         manifest = model_manifest(directory)
         state = PluginState(manifest.name)
-        services = ModelServices(lambda: state.data_dir, ModelSecrets(manifest, read_secret or get_secret))
+        services = ModelServices(
+            lambda: state.data_dir, ModelSecrets(manifest, read_secret or get_secret), get_version_info().base_version,
+        )
         profiles.extend(factory(services) for factory in declaration.model_factories)
     seen: set[str] = set()
     for declared in profiles:

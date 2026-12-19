@@ -123,7 +123,10 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
                 return value
         if self.plugin_id in DEFAULT_CONFIG["plugins"] or self.plugin_id in {"entries", "enabled", "disabled"}:
             return default
-        return _facade()._nested_plugin_value(config, ("plugins", self.plugin_id, *segments), default)
+        legacy = _facade()._nested_plugin_value(config, ("plugins", self.plugin_id), {})
+        if not isinstance(legacy, Mapping):
+            raise ValueError(f"Expected a mapping at plugins.{self.plugin_id}")
+        return _facade()._nested_plugin_value(legacy, segments, default)
 
     def provider_setting(self, family: str, name: str, key: str, default: object = None) -> object:
         """Read the current registration owner's public media settings, not credentials or config trees."""

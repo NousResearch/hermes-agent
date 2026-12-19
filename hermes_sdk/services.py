@@ -291,6 +291,7 @@ class ModelServices:
 
     _directory: Callable[[], Path] = field(repr=False)
     secrets: SecretsService = field(repr=False)
+    version: str
 
     @property
     def data_dir(self) -> Path:

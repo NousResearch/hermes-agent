@@ -390,7 +390,10 @@ def _apply_usage(rows: list[dict], *, context: Optional[ConfigContext] = None) -
         if not slug or row.get("is_user_defined"):
             continue
         route = context.session_route if context else None
-        if route and route.provider in ("", slug) and (not route.proven() or pooled_sizes.get(slug, 0) < 2):
+        # A multi-account pool lists each account under its own credential. Only a route that could
+        # be proven and failed (a mirror, a revoked key) hides it; a cold chat or a plugin route keeps it.
+        if route and route.provider in ("", slug) and (
+                pooled_sizes.get(slug, 0) < 2 or (route.provable() and not route.proven())):
             _session_usage(row, route, entry_requests)
             continue
         if row.get("authenticated") is False:

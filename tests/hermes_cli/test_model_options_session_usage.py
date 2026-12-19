@@ -183,19 +183,34 @@ async def test_canonical_session_options_use_retained_route_not_profile(calls, m
     assert len(calls) == 2
 
 
-def test_retained_session_preserves_multi_account_picker_without_aggregate(calls, tmp_path, monkeypatch):
+# A cold chat (no retained agent) and a provider no session route can prove (plugin subscriptions)
+# still list every pooled account, each read under its own credential.
+@pytest.mark.parametrize("session", ["proven", "cold", "plugin"])
+def test_retained_session_preserves_multi_account_picker_without_aggregate(calls, tmp_path, monkeypatch, session):
+    from hermes_cli.inventory import session_picker_context
+
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     home = tmp_path / "profile"
     home.mkdir(exist_ok=True)
+    slug = "acme-sub" if session == "plugin" else "openrouter"
     rows = [{"id": label, "label": label, "source": "manual", "auth_type": "api_key", "priority": i,
              "access_token": key, "base_url": NATIVE} for i, (label, key) in enumerate((("one", A), ("two", B)))]
-    (home / "auth.json").write_text(json.dumps({"credential_pool": {"openrouter": rows}}))
-    row(B, NATIVE)
+    (home / "auth.json").write_text(json.dumps({"credential_pool": {slug: rows}}))
+
+    def read():
+        if session != "cold":
+            return row(B, NATIVE, slug)
+        result = {"slug": slug, "authenticated": True}
+        _apply_usage([result], context=session_picker_context(None, session_requested=True))
+        return result.get("usage")
+
+    read()
     join()
-    usage = row(B, NATIVE)
+    usage = read()
     assert "windows" not in usage and "last_known" not in usage
     assert {account["label"] for account in usage["accounts"]} == {"one", "two"}
-    assert sorted(account["windows"][0]["used_percent"] for account in usage["accounts"]) == pytest.approx([23, 92])
+    if session != "plugin":  # the synthetic plugin has no usage reader: metadata rows only
+        assert sorted(account["windows"][0]["used_percent"] for account in usage["accounts"]) == pytest.approx([23, 92])
 
 @pytest.mark.parametrize("provider", ["openrouter", "openai-codex"])
 def test_inherited_credential_is_not_a_destination_binding(provider, calls, bound_mirror):

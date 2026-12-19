@@ -561,7 +561,8 @@ def get_message_role(holder: StoreHolder, session_id: str, row_id: int) -> Optio
     return row[0] if row else None
 
 
-def _carry_parent_timestamps(holder: StoreHolder, conn, parent_session_id: str, messages: list[dict[str, Any]]) -> None:
+def _carry_parent_timestamps(holder: StoreHolder, conn, parent_session_id: str, messages: list[dict[str, Any]], *,
+                             exclude_ids: Any = ()) -> None:
     """Adopt the durable parent row's timestamp onto carried handoff rows so the re-inserted child row keeps
     the original's display identity (see _display_dedupe_key). Idempotent; never overwrites a timestamp the
     dict already carries; rows with no match keep their caller-supplied/now_ts value.
@@ -577,9 +578,12 @@ def _carry_parent_timestamps(holder: StoreHolder, conn, parent_session_id: str, 
         if not candidates:
             return
         donors: dict[tuple[Any, ...], list[Any]] = {}
+        excluded = {int(row_id) for row_id in exclude_ids}
         for row in conn.execute(
                 "SELECT id, role, content, timestamp, tool_call_id, tool_calls, tool_name FROM messages "
                 "WHERE session_id = ? AND active = 1 ORDER BY id", (parent_session_id,)).fetchall():
+            if row["id"] in excluded:
+                continue
             donors.setdefault((row["role"], row["content"], row["tool_call_id"], row["tool_calls"],
                 row["tool_name"]), []).append(row["timestamp"])
         for i in candidates:
@@ -828,6 +832,9 @@ def _archive_named_rows(
     rewind_ids += [row_id for row_id in unseen if row_id not in weak_claims]
     rewind_ids = list(dict.fromkeys(rewind_ids))
     last_summarised_ts = _max_active_timestamp(conn, session_id, rewind_ids)
+    # Carried copies keep the durable row's timestamp (#59661), adopted BEFORE the rows below are deactivated:
+    # donors are active rows, else every copy is re-stamped into a second display slot (#155151).
+    _carry_parent_timestamps(holder, conn, session_id, compacted_messages, exclude_ids=clone_ids)
     if rewind_ids:
         placeholders = _placeholders(rewind_ids)
         conn.execute(
@@ -835,10 +842,6 @@ def _archive_named_rows(
             f"WHERE session_id = ? AND id IN ({placeholders})",
             [session_id, *rewind_ids])
     conn.execute(_ARCHIVE_ACTIVE_SQL, (session_id,))
-    # Same identity carry as publish_compression_child (#59661): carried tail copies keep the
-    # durable row's timestamp so display dedupe still collapses generations. Donors are active-only;
-    # the rewound/archived originals above never donate, so this is a no-op for a clean compaction.
-    _carry_parent_timestamps(holder, conn, session_id, compacted_messages)
     _stamp_compaction_summary_timestamps(compacted_messages, last_summarised_ts, _min_timestamp(conn, clone_ids))
     inserted, tool_calls_total = _insert_message_rows(
         holder, conn, session_id, compacted_messages, originals=originals)
@@ -974,6 +977,9 @@ def _archive_and_compact_on_conn(
     rewind_ids += [row_id for row_id in tail_ids if row_id not in weak_claims]
     rewind_ids = list(dict.fromkeys(rewind_ids))
     last_summarised_ts = _max_active_timestamp(conn, session_id, rewind_ids)
+    # Carried copies keep the durable row's timestamp (#59661), adopted BEFORE the rows below are deactivated:
+    # donors are active rows, else every copy is re-stamped into a second display slot (#155151).
+    _carry_parent_timestamps(holder, conn, session_id, compacted_messages, exclude_ids=clone_ids)
     if rewind_ids:
         placeholders = _placeholders(rewind_ids)
         conn.execute("UPDATE messages SET active = 0, compacted = 0 "
@@ -981,10 +987,6 @@ def _archive_and_compact_on_conn(
         conn.execute(f"{_ARCHIVE_ACTIVE_SQL} AND id NOT IN ({placeholders})", [session_id, *rewind_ids])
     else:
         conn.execute(_ARCHIVE_ACTIVE_SQL, (session_id,))
-    # Same identity carry as publish_compression_child (#59661): carried tail copies keep the
-    # durable row's timestamp so display dedupe still collapses generations. Donors are active-only;
-    # the rewound/archived originals above never donate, so this is a no-op for a clean compaction.
-    _carry_parent_timestamps(holder, conn, session_id, compacted_messages)
     _stamp_compaction_summary_timestamps(compacted_messages, last_summarised_ts, _min_timestamp(conn, clone_ids))
     inserted, tool_calls_total = _insert_message_rows(
         holder, conn, session_id, compacted_messages, originals=originals)

@@ -616,6 +616,40 @@ refused unless the page origin matches the saved item. See the
 [credential vault](credential-vault.md) page for setup, password-manager
 backends, and headless use.
 
+## Browser decision log
+
+To see afterwards which sites the agent opened or was refused, turn on the
+decision log (off by default):
+
+```yaml
+# ~/.hermes/config.yaml
+browser:
+  decision_log: true
+```
+
+Each URL that `browser_exec` code names is checked before the browser runs;
+with the log on, every check appends one line to
+`~/.hermes/logs/browser_decisions.jsonl` (per profile: `<profile home>/logs/`).
+A line holds only the time, the **host**, the decision and, for a refusal, why:
+
+| Decision | Meaning |
+|---|---|
+| `allow` | The URL passed every check |
+| `deny` | Your website blocklist refused it (`website_policy`) |
+| `blocked` | A safety floor refused it: `cloud_metadata`, `private_address` or `secret_in_url` |
+
+Paths, query strings, fragments, user names, ports, page text, cookies and
+form values are never written, so `https://shop.example.com/cart?coupon=X`
+is recorded as `shop.example.com`. Only URLs written in the agent's code are
+logged: links the agent clicks and redirects a page follows on its own are
+not. Lines older than 30 days are dropped each time a new one is written.
+
+```bash
+hermes browser decisions          # last 30 days, oldest first
+hermes browser decisions --json   # one JSON object per line
+hermes browser decisions --clear  # delete the log
+```
+
 ## Turning browsing off
 
 There is no config switch for the browser — disable the `browser` toolset

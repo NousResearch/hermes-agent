@@ -170,6 +170,11 @@ export const SETTINGS_MANIFEST = {
         return { label: overview.size, description: overview.sizeDescription }
       }
     },
+    chatWidth: appearanceSetting(
+      'typography',
+      ['chat', 'width', 'measure', 'column', 'gutter', 'wide', 'narrow'],
+      'chatWidth'
+    ),
     chatFont: appearanceSetting('typography', ['font', 'typeface', 'family', 'text'], 'chatFont'),
     terminalFont: appearanceSetting(
       'typography',

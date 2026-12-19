@@ -25,7 +25,8 @@ from persistence.sqlite.conversation._store.sql_common import (
 )
 from functools import partial
 from persistence.sqlite.conversation._store.compaction_display import (
-    carried_text, display_copy_order_sql, durable_copy, later_copy_ids, not_a_later_copy_sql,
+    carried_text, display_copy_order_sql, durable_copy, fold_restamped_copy, later_copy_ids, not_a_later_copy_sql,
+    with_earliest_timestamp,
 )
 from persistence.sqlite.conversation._store.replayed_user import ReplayUserIndex
 from persistence.sqlite.conversation._store.core import REACTIONS_METADATA_KEY, _CONTENT_JSON_PREFIX, _CONVERSATION_ROW_COLUMNS
@@ -1169,6 +1170,7 @@ def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool
     seen: dict[tuple[Any, ...], Any] = {}
     first_id: dict[tuple[Any, ...], int] = {}
     uid_key: dict[Any, tuple[Any, ...]] = {}  # message_uid -> the display key of its first copy
+    restamped, earliest = {}, {}  # the re-stamped-copy heal (fold_restamped_copy)
     removed: dict[Any, bool] = {}  # copy identity -> its newest copy is removed (rows come in id order)
     identities: dict[tuple[Any, ...], Optional[list[Any]]] = {}
     removed_ts: set[Any] = set()
@@ -1203,7 +1205,7 @@ def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool
         key = key or _display_dedupe_key(holder, row)
         # Only the summary carrier folds by uid: other rewritten copies (a pruned tool stub) must keep
         # their archived original visible.
-        key = _fold_summary_carrier(row, key, uid_key)
+        key = fold_restamped_copy(row, _fold_summary_carrier(row, key, uid_key), restamped, earliest)
         if members is not None:
             members.setdefault(key, []).append(row["id"])
         cur = seen.get(key)
@@ -1221,7 +1223,7 @@ def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool
             removed_first[copy] for copy in identities[key] or () if copy in removed_first)])) for key in keys)
     if sort_positions is not None:
         sort_positions.update((seen[key]["id"], first_id[key]) for key in keys)
-    return [seen[key] for key in keys]
+    return [with_earliest_timestamp(seen[key], key, earliest) for key in keys]
 
 
 def _reconcile_display_orders(holder: StoreHolder, conn, session_id: str) -> None:

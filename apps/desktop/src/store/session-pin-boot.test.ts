@@ -37,6 +37,8 @@ async function bootWithCachedPins(pins: string[]) {
   const sync = await import('./session-pin-sync')
 
   sync.watchSessionPins()
+  // The app publishes its (local, bare-key) connection after pin sync starts.
+  session.setConnection({ mode: 'local' } as unknown as HermesConnection)
   await flush()
 
   return { ...layout, ...session }
@@ -183,5 +185,19 @@ describe('cached pins after a connection rescope (#152798, #157222)', () => {
 
     expect($pinnedSessionIds.get()).toEqual(['b-pin'])
     expect(patch).not.toHaveBeenCalled()
+  })
+
+  it("keeps the new gateway's rows out of the previous scope's list while the switch is in flight", async () => {
+    // The Webapp's connection is always remote, so every boot rescopes; the
+    // sidebar snapshot hydrates the new gateway's rows from a $connection
+    // listener, before the pin list is repainted from the new scope.
+    const { $connection, $pinnedSessionIds, $sessions, setConnection } = await bootWithCachedPins([])
+    $connection.listen(() => $sessions.set([row('b-pinned', { pinned: true })]))
+
+    setConnection(remote('https://gw-b.example'))
+    await flush()
+
+    expect(JSON.parse(window.localStorage.getItem(PIN_KEY) ?? '[]')).toEqual([])
+    expect($pinnedSessionIds.get()).toEqual(['b-pinned'])
   })
 })

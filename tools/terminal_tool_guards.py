@@ -20,8 +20,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from approval.detection.parser_budget import ParserBudgetExceeded, parser_budget
-from approval.detection.patterns import (
-    _deobfuscate_shell_word_for_detection, _iter_shell_command_word_spans, _shell_command_segment)
+from approval.detection.patterns import _deobfuscate_shell_word_for_detection, _iter_shell_command_word_spans
 from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
 
 logger = logging.getLogger("tools.terminal_tool")
@@ -719,25 +718,27 @@ _FIND_OPERAND_PRIMARIES = frozenset((
     "-cmin -used -maxdepth -mindepth -fstype -context -printf -fprint -fprint0 -fls -regextype "
     "-files0-from -fprintf -D"
 ).split())
-_SHELL_OP_CHARS = frozenset(";&|<>()")
+# Options of a pass-through runner (`xargs`, `doas`) that take the next word as their value.
+_FIND_RUNNER_NAMES = frozenset({"xargs", "doas"})
+_FIND_RUNNER_VALUE_OPTIONS = frozenset((
+    "-I -L -n -P -s -d -E -a -u -C --arg-file --delimiter --max-args --max-procs --max-lines "
+    "--max-chars --eof"
+).split())
+# Past this many find/runner words the command is left to the approval layer (bounds nested work).
+_FIND_MAX_STARTS = 64
+_SHELL_OP_CHARS = frozenset(";&|<>()`")
 _SINGLE_QUOTED_RE = re.compile(r"'([^']*)'?")
 _DOUBLE_QUOTED_RE = re.compile(r'"((?:[^"\\]|\\.)*)"?', re.DOTALL)
 _DQ_ESCAPE_RE = re.compile(r'\\([\\"$`])')
 
 
-def _shell_words(text: str) -> list:
-    """``(text, is_operator)`` tokens of a shell line in one linear pass: quotes and backslashes
-    are removed from words (`'-delete'` and `\\;` reach find as `-delete` and `;`), a newline or
-    a run of `;&|<>()` is one operator, and a `#` starting a word comments out the rest of the
-    line. A backslash-newline continues the line. An unclosed quote keeps the rest as one word."""
-    tokens, word, in_word, i, n = [], [], False, 0, len(text)
-
-    def end_word():
-        nonlocal word, in_word
-        if in_word:
-            tokens.append(("".join(word), False))
-        word, in_word = [], False
-
+def _shell_words(text: str, i: int = 0):
+    """Yield ``(text, is_operator)`` shell tokens of *text* from offset *i*, lazily, so a caller
+    that stops early pays only for what it read. Quotes and backslashes are removed from words
+    (`'-delete'` and `\\;` reach find as `-delete` and `;`), a newline or a run of ``;&|<>()` ``
+    is one operator, a `#` starting a word comments out the rest of the line, a backslash-newline
+    continues the line, and an unclosed quote keeps the rest as one word."""
+    word, in_word, n = [], False, len(text)
     while i < n:
         ch = text[i]
         if ch == "\\":
@@ -753,67 +754,111 @@ def _shell_words(text: str) -> list:
         elif ch == "#" and not in_word:
             i = text.find("\n", i)
             i = n if i < 0 else i
-        elif ch in " \t\r":
-            end_word()
-            i += 1
-        elif ch == "\n" or ch in _SHELL_OP_CHARS:
-            end_word()
+        elif ch in " \t\r\n" or ch in _SHELL_OP_CHARS:
+            if in_word:
+                yield "".join(word), False
+            word, in_word = [], False
+            if ch in " \t\r":
+                i += 1
+                continue
             j = i + 1
             while ch != "\n" and j < n and text[j] in _SHELL_OP_CHARS:
                 j += 1
-            tokens.append((";" if ch == "\n" else text[i:j], True))
+            yield (";" if ch == "\n" else text[i:j]), True
             i = j
         else:
             word.append(ch)
             in_word = True
             i += 1
-    end_word()
-    return tokens
+    if in_word:
+        yield "".join(word), False
 
 
-def _find_prunes_and_deletes(segment: str) -> bool:
-    """Whether find's arguments (*segment*, one simple command) hold both -prune and -delete as
-    primaries. Operands of -name/-path/…, -exec payloads (to `;`, or `+` right after `{}`),
-    redirect targets and anything inside an argument substitution (`$(…)`, `<(…)`) are skipped."""
-    tokens, seen, depth, i = _shell_words(segment), set(), 0, 0
-    while i < len(tokens):
-        text, is_op = tokens[i]
-        if is_op:
-            depth = max(depth + text.count("(") - text.count(")"), 0)
-            redirect = depth == 0 and ("<" in text or ">" in text) and "(" not in text
-            i += 1 if redirect and i + 1 < len(tokens) and not tokens[i + 1][1] else 0  # its target word
-        elif depth:
-            pass
+def _find_expression_words(tokens):
+    """The words of one find expression, read from *tokens* (find's arguments onward) until the
+    shell command ends: a top-level `;`/`&`/`|`/newline/backtick, or a `)` closing the
+    substitution or subshell find sits in. Redirect targets and anything nested inside `$(…)`,
+    `<(…)` or `>(…)` (an -exec payload's `-f <(…)` included) are left out."""
+    depth, skip_target = 0, False
+    for text, is_op in tokens:
+        if not is_op:
+            if depth == 0 and not skip_target:
+                yield text
+            skip_target = skip_target and depth != 0
+            continue
+        depth += text.count("(") - text.count(")")
+        redirect = "<" in text or ">" in text
+        if depth < 0 or "`" in text or (depth == 0 and not redirect and text.strip("()")):
+            return
+        skip_target = depth == 0 and redirect and "(" not in text
+
+
+def _find_prunes_and_deletes(words) -> bool:
+    """Whether a find expression holds both -prune and -delete as primaries: operands of
+    -name/-path/… (both of -fprintf) and -exec payloads (to `;`, or `+` right after `{}`) are
+    skipped."""
+    seen, skip, in_exec, prev = set(), 0, False, ""
+    for text in words:
+        if skip:
+            skip -= 1
+        elif in_exec:
+            in_exec = not (text == ";" or (text == "+" and prev == "{}"))
         elif text in _FIND_EXEC_ACTIONS:
-            i += 1
-            while i < len(tokens) and not (tokens[i][0] == ";" or (tokens[i][0] == "+" and tokens[i - 1][0] == "{}")):
-                i += 1
+            in_exec = True
         elif text in _FIND_OPERAND_PRIMARIES or text.startswith("-newer"):
-            i += 2 if text == "-fprintf" else 1
+            skip = 2 if text == "-fprintf" else 1
         elif text in ("-prune", "-delete"):
             seen.add(text)
-        i += 1
-    return len(seen) == 2
+            if len(seen) == 2:
+                return True
+        prev = text
+    return False
+
+
+def _runs_find_with_prune_and_delete(text: str, end: int, name: str) -> bool:
+    """For a command word *name* ending at *end*: find itself, or a runner (`xargs [opts] find`,
+    `doas [-u x] find`) whose first command word is find; then read that find's expression."""
+    tokens = _shell_words(text, end)
+    if name in _FIND_RUNNER_NAMES:
+        words = _find_expression_words(tokens)
+        for word in words:
+            if word in _FIND_RUNNER_VALUE_OPTIONS:
+                next(words, None)
+            elif not word.startswith("-"):
+                return word.rsplit("/", 1)[-1] in _FIND_NAMES and _find_prunes_and_deletes(words)
+        return False
+    return _find_prunes_and_deletes(_find_expression_words(tokens))
+
+
+def _command_runs_prune_delete(text: str) -> bool:
+    starts = 0
+    for _, end, word in _iter_shell_command_word_spans(text):
+        name = os.path.basename(_deobfuscate_shell_word_for_detection(word))
+        if name not in _FIND_NAMES and name not in _FIND_RUNNER_NAMES:
+            continue
+        starts += 1
+        if starts > _FIND_MAX_STARTS:
+            return False
+        if _runs_find_with_prune_and_delete(text, end, name):
+            return True
+    return False
 
 
 def find_prune_delete_block(command: str) -> Optional[str]:
     """Refuse a `find` that combines -prune with -delete, on every backend and in every approval
     mode: the command never does what -prune says. find is located with the approval detector's
-    own command-position walk (wrappers, subshells, brace groups, substitutions). Returns the JSON
-    error string when blocked."""
+    own command-position walk (wrappers, subshells, brace groups, substitutions), plus `xargs` /
+    `doas` runners. Returns the JSON error string when blocked."""
     if "-prune" not in command or "-delete" not in command or "find" not in command:
         return None
     text = strip_inert_heredoc_bodies(command)
     # The walk does not join backslash-newline continuations, so read a joined copy too; the plain
     # copy keeps a backslash that ends a comment from swallowing the next line.
-    variants = dict.fromkeys((text, text.replace("\\\n", " ")))
     try:
         with parser_budget(text):
-            hit = any(os.path.basename(_deobfuscate_shell_word_for_detection(word)) in _FIND_NAMES
-                      and _find_prunes_and_deletes(_shell_command_segment(variant, end))
-                      for variant in variants for _, end, word in _iter_shell_command_word_spans(variant))
-    except ParserBudgetExceeded:
-        return None  # an oversized command already asks for approval on the detector's side
+            hit = any(_command_runs_prune_delete(variant) for variant in dict.fromkeys((text, text.replace("\\\n", " "))))
+    except (ParserBudgetExceeded, RecursionError):
+        return None  # an oversized or deeply nested command already asks for approval on the detector's side
     if not hit:
         return None
     logger.warning("Blocked find -prune with -delete (command: %s)", _safe_command_preview(command))

@@ -114,6 +114,19 @@ On local routes a plugin may replace its own `X-<id>-Client`, `-Session`, `-Turn
 `telemetry_namespace: example` in its manifest to keep its existing header names.
 Headers match without regard to case. Other plugins' existing headers stay intact.
 
+Read `event.route_locality` to distinguish `loopback`, `private` and `remote` HTTP
+routes without receiving the LAN address. `None` means unknown. The classification
+is a routing hint, not permission to send private data or add headers.
+
+To adjust provider reasoning without replacing transport options, return
+`middleware.ReplaceRequest(event.request, reasoning=middleware.EffortEdit("high"))`.
+Hermes follows `event.effort_carrier`, or uses `reasoning_effort` if none exists.
+Use `carrier="output_config"` for adaptive reasoning, or `carrier="extra_body.reasoning"`
+with `enabled=True` to enable nested reasoning. `EffortEdit(None)` removes the effort
+key. The provider keeps unrelated fields. A model execution wrapper receives a
+bounded copy of response text, choices, tool calls, log probabilities and usage
+when available. Return the original `Forward` even when its view is unavailable.
+
 ## Providers and platforms
 
 For diagnostics, `ctx.services.has_provider("transcription", "reader")` asks the host whether the active profile has a plugin registered in that slot. The query works in a hosted CLI too. It does not check credentials or contact the service.
@@ -126,6 +139,9 @@ For a model profile that stores a listing, use `plugin.model_provider(factory)`.
 The factory takes `ModelServices` and returns a `ProviderProfile`. Read
 `services.data_dir` inside each provider call so a profile switch selects the
 right directory. Native plugins keep existing `plugin-data/<id>` directories.
+Read `services.secrets.get(name)` inside the method, not while constructing the
+profile. Declare the name in `requires_env` or `optional_env`. The extraction
+process does not receive credentials. Never include secret values in profile fields.
 
 After registration, `services.settings.provider("image_gen", "paint", "model")`
 reads one setting from your own provider. Supported families are `image_gen`,

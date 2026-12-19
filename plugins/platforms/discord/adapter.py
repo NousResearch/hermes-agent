@@ -2209,7 +2209,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
 
     async def _should_backfill_discord_message(self, message: Any) -> bool:
         """Return True when a recent Discord message still needs Hermes work."""
-        if self._is_draft_message(getattr(message, "content", "")):
+        if self._is_draft_input(message):
             return False
         if not self._client or not getattr(self._client, "user", None):
             return False
@@ -5445,6 +5445,11 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 return _Snowflake(int(_ref_mid))
         return None
 
+    def _is_draft_input(self, message: Any) -> bool:
+        if self._is_draft_message(getattr(message, "content", "")):
+            return True
+        return self._is_draft_only_forward(message)
+
     def _is_draft_only_forward(self, message: Any) -> bool:
         if (getattr(message, "content", "") or "").strip() or getattr(message, "attachments", []):
             return False
@@ -5466,7 +5471,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         self, message: DiscordMessage, role_authorized: bool = False, *, recovered: bool = False,
     ) -> bool:
         """Handle one Discord message and report whether it reached dispatch."""
-        if self._is_draft_message(getattr(message, "content", "")) or self._is_draft_only_forward(message):
+        if self._is_draft_input(message):
             return False
         # Server channels (not DMs) require @mention unless free-response or an already-joined thread.
         #

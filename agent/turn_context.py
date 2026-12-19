@@ -370,6 +370,15 @@ def reanchor_current_turn_user_idx(messages: list[Any], user_message: Any, turn_
     return fallback
 
 
+def _absorbed_current_ask(messages, index, agent) -> bool:
+    """The survivor belongs to an earlier unanswered user, not the refused ask."""
+    from session_rules.turns import ABSORBED_MESSAGE_UIDS, uid_list
+
+    row = messages[index] if index < len(messages) else None
+    return (isinstance(row, dict) and ABSORBED_MESSAGE_UIDS in row and agent is not None
+            and agent._current_turn_message_uid in uid_list(row.get(ABSORBED_MESSAGE_UIDS)))
+
+
 def history_before_current_turn(
     messages: Any, current_turn_user_idx: Any, fallback: Any = None, *, agent: Any = None,
 ) -> list[Any]:
@@ -384,7 +393,8 @@ def history_before_current_turn(
     pre-turn history ``agent`` recorded at staging, before any projection; ``fallback`` only without it.
     """
     if (isinstance(messages, list) and isinstance(current_turn_user_idx, int)
-            and 0 <= current_turn_user_idx <= len(messages)):
+            and 0 <= current_turn_user_idx <= len(messages)
+            and not _absorbed_current_ask(messages, current_turn_user_idx, agent)):
         return list(messages[:current_turn_user_idx])
     if agent is not None and isinstance(agent._pre_turn_history, list):
         return list(agent._pre_turn_history)
@@ -401,7 +411,8 @@ def refused_turn_boundary_row_id(messages: Any, current_turn_user_idx: Any, *, a
     """
     from agent.persisted_turn_receipt import committed_row_id
     if (isinstance(messages, list) and isinstance(current_turn_user_idx, int)
-            and 0 <= current_turn_user_idx < len(messages)):
+            and 0 <= current_turn_user_idx < len(messages)
+            and not _absorbed_current_ask(messages, current_turn_user_idx, agent)):
         return committed_row_id(messages[current_turn_user_idx])
     staged = agent._current_turn_staged if agent is not None else None
     return committed_row_id(staged) if isinstance(staged, dict) else None
@@ -1411,7 +1422,8 @@ def build_turn_context(
 
     # Copy so the caller's list is never mutated.
     messages = list(conversation_history) if conversation_history else []
-    agent._pre_turn_history = list(messages)  # the proven pre-turn boundary for refusal rollback, before any projection
+    # Repair merges adjacent user rows by rewriting the survivor's fields in place.
+    agent._pre_turn_history = [dict(m) if isinstance(m, dict) and m.get("role") == "user" else m for m in messages]
     user_msg, pending_cli_message = _stage_turn_user_message(
         agent, user_message, persist_user_message, persist_user_timestamp,
         persist_user_platform_id, persist_user_display_kind, persist_user_display_metadata,

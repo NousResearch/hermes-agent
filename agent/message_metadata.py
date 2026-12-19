@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from time import time as wall_time
@@ -10,7 +10,7 @@ from typing import overload, Any, List, Mapping, MutableMapping, Optional, TypeV
 
 from session_rules.turns import (
     ABSORBED_MESSAGE_UIDS, INFLIGHT_TASK_RESTATEMENT, MERGED_DURABLE_ROWS, MERGED_TURN_PREFIX, MERGED_TURN_SPANS, MESSAGE_UID,
-    RETIRED_DURABLE_ROWS, TOOL_CALL_UIDS, TYPED_ASK, UNNAMED_DURABLE_ROWS, WITHHELD_PROMPT,
+    RETIRED_DURABLE_ROWS, TOOL_CALL_UIDS, TURN_TOKEN, TYPED_ASK, UNNAMED_DURABLE_ROWS, WITHHELD_PROMPT,
     _display_metadata_str, index_tool_call_uids, resolve_tool_call_uid, stamp_message_uid, withheld_prompt_text,
 )
 
@@ -34,7 +34,6 @@ REPAIR_BOOKKEEPING_FIELDS = frozenset({DB_ROW_SNAPSHOT, CANONICAL_ROW, RESTORED_
 TOOL_CALL_UID = "_tool_call_uid"
 # The producing turn's token on a row the agent appends during that turn (in memory only): a flush collects the uid
 # of a row into ``_current_turn_uids`` only when it carries the current turn's token, never by position or text.
-TURN_TOKEN = "_turn_token"
 _CURRENT_TURN_TOKEN: ContextVar[Optional[str]] = ContextVar("hermes_current_turn_token", default=None)
 PERSISTENCE_ONLY_MESSAGE_FIELDS = frozenset(
     # Membership is the real contract, NOT the leading underscore: the chat-completions transport happens
@@ -325,7 +324,7 @@ def begin_turn_token(agent: Any) -> None:
 
 
 @contextmanager
-def turn_token_scope() -> Iterator[None]:
+def turn_token_scope() -> Generator[None, None, None]:
     """Scope the running turn's token (``begin_turn_token``) to one turn: the enclosing value is restored after."""
     outer = _CURRENT_TURN_TOKEN.set(_CURRENT_TURN_TOKEN.get())
     try:

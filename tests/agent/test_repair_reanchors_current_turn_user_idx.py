@@ -52,6 +52,32 @@ def test_prepare_iteration_reanchors_after_the_repair_merges_rows(tmp_path, monk
         agent._session_db.close()
 
 
+def test_refusal_after_merge_preserves_the_unanswered_user(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from agent.message_metadata import turn_token_scope
+    from agent.turn_context import build_turn_context, history_before_current_turn
+    from session_rules.turns import repair_message_sequence, turn_row_index
+
+    agent = _agent(tmp_path, monkeypatch)
+    try:
+        history = [{"role": "user", "content": "unanswered", "message_uid": "prior"}]
+        with turn_token_scope():
+            ctx = build_turn_context(
+                agent=agent, user_message="refused", system_message=None, conversation_history=history, task_id=None,
+                stream_callback=None, persist_user_message=None, restore_or_build_system_prompt=lambda *a, **k: None,
+                install_safe_stdio=lambda: None, sanitize_surrogates=lambda s: s,
+                summarize_user_message_for_log=lambda _m: "ask", set_session_context=lambda _sid: None,
+                set_current_write_origin=lambda _o: None, ra=lambda: SimpleNamespace(_set_interrupt=lambda *a, **k: None))
+            repair_message_sequence(agent, ctx.messages)
+            idx = turn_row_index(ctx.messages, agent._current_turn_message_uid)
+            assert idx == 0 and "refused" in ctx.messages[idx]["content"]
+            for rows, anchor in (([], -1), (ctx.messages, idx)):
+                clean = history_before_current_turn(rows, anchor, agent=agent)
+                assert [m["content"] for m in clean] == ["unanswered"]
+    finally:
+        agent._session_db.close()
+
+
 def _corpus_turn(data: st.DataObject):
     """One generated turn: history, an unanswered tail, this turn's (wire, clean, kind) and what happens after."""
     from datetime import datetime

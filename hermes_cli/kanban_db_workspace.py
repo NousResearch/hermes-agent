@@ -669,6 +669,16 @@ def _nearest_existing_path(path: Path) -> Path:
 
 
 def _repo_root_for_worktree_target(path: Path) -> Optional[Path]:
+    """The repo owning a worktree under *path*: the nearest ancestor, as written, that is a
+    repo root. Read lexically so a symlinked ``.worktrees`` (worktrees kept on another volume)
+    never moves the anchor to wherever the link points; the resolved walk is kept for a path
+    that reaches its repo only through a link (``~/wt -> <repo>/.worktrees``)."""
+    for candidate in (path, *path.parents):
+        if candidate.is_symlink() or not (candidate / ".git").exists():
+            continue
+        root = _git_toplevel(candidate)
+        if root is not None and _path_key(root) == _path_key(candidate.resolve(strict=False)):
+            return root
     current = _nearest_existing_path(path).resolve(strict=False)
     while True:
         repo_root = _git_toplevel(current)
@@ -685,6 +695,15 @@ def _ensure_git_worktree(repo_root: Path, target: Path, branch_name: str) -> Non
     repo_common = _git_common_dir(repo_root)
     if target.exists() and repo_common is not None and _path_key(_git_common_dir(target)) == _path_key(repo_common):
         return
+    # A parent redirected into another checkout (``.worktrees`` linked into a second repo) would
+    # plant this worktree inside that repo; a link to storage outside any repo is fine (#67609).
+    owner = _git_toplevel(_nearest_existing_path(target.parent))
+    if owner is not None and _path_key(owner) != _path_key(repo_root):
+        raise ValueError(
+            f"worktree target {target} lands in a different git repo ({owner}) than {repo_root}: "
+            "its parent is redirected there (a symlinked .worktrees?). Point it at a folder "
+            "outside any git repo, or inside this one."
+        )
     target.parent.mkdir(parents=True, exist_ok=True)
     if _git_branch_exists(repo_root, branch_name):
         args = ["worktree", "add", str(target), branch_name]

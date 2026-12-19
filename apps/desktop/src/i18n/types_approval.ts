@@ -38,6 +38,24 @@ export interface ApprovalCopy {
   device: UserDeviceBadgeCopy
   /** On a command card: the machine the command will run on (`runs_on`). */
   runsOn: ApprovalRunsOnCopy
+  boundary: ApprovalBoundaryCopy
+}
+
+/** The facts under the runs-on line (approval/boundary.py), each labelled by how Hermes knows it. */
+export interface ApprovalBoundaryCopy {
+  hostLabel: string
+  toolHost: string
+  device: string
+  availabilityLabel: string
+  availability: Record<'verified' | 'configured' | 'unavailable' | 'unknown', string>
+  unavailableNotice: string
+  filesLabel: string
+  files: Record<'host' | 'device' | 'unknown', string>
+  filesNone: string
+  hostAccess: string
+  networkLabel: string
+  network: Record<'unrestricted' | 'on' | 'off' | 'unknown', string>
+  source: Record<'verified' | 'configured' | 'unknown', string>
 }
 
 export interface ApprovalRunsOnCopy {

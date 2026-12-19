@@ -45,5 +45,20 @@ export const zhApproval: Partial<ApprovalCopy> = {
     sandbox: '在代理的云沙盒中运行',
     other: name => `在代理的 ${name} 环境中运行`,
     agentHint: '可能影响挂载的文件。'
+  },
+  boundary: {
+    hostLabel: '位置',
+    toolHost: '智能体的工具主机',
+    device: '你的电脑',
+    availabilityLabel: '可用性',
+    availability: { verified: '刚刚已验证', configured: '已配置，尚未检查', unavailable: '不可用', unknown: '未知' },
+    unavailableNotice: '当前不可用。此命令不会运行，Hermes 也不会改在其他地方运行它。',
+    filesLabel: '文件',
+    files: { host: '那台机器的全部', device: '你的整台电脑', unknown: '未报告' },
+    filesNone: '未挂载文件夹',
+    hostAccess: '已启用主机访问',
+    networkLabel: '网络',
+    network: { unrestricted: '无沙盒限制', on: '开启', off: '关闭', unknown: '未报告' },
+    source: { verified: '已验证', configured: '已配置', unknown: '未知' }
   }
 }

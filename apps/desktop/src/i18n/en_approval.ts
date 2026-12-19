@@ -52,5 +52,20 @@ export const enApproval: ApprovalCopy = {
     sandbox: 'Runs in the agent’s cloud sandbox',
     other: name => `Runs in the agent’s ${name} environment`,
     agentHint: 'Mounted files may be affected.'
+  },
+  boundary: {
+    hostLabel: 'Where',
+    toolHost: 'The agent’s tool host',
+    device: 'Your computer',
+    availabilityLabel: 'Available',
+    availability: { verified: 'Verified now', configured: 'Configured, not checked yet', unavailable: 'Unavailable', unknown: 'Unknown' },
+    unavailableNotice: 'Unavailable right now. This command will not run, and Hermes will not run it anywhere else instead.',
+    filesLabel: 'Files',
+    files: { host: 'That entire host', device: 'Your whole computer', unknown: 'Not reported' },
+    filesNone: 'No folders mounted',
+    hostAccess: 'host access enabled',
+    networkLabel: 'Network',
+    network: { unrestricted: 'No sandbox limit', on: 'On', off: 'Off', unknown: 'Not reported' },
+    source: { verified: 'verified', configured: 'configured', unknown: 'unknown' }
   }
 }

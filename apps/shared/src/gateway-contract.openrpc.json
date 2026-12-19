@@ -5491,6 +5491,132 @@
         "title": "ApprovalAccessLevel",
         "type": "string"
       },
+      "ApprovalBoundary": {
+        "additionalProperties": true,
+        "description": "``approval/boundary.py::boundary_facts``: where a command runs and how Hermes knows it.",
+        "properties": {
+          "host": {
+            "enum": [
+              "tool_host",
+              "device"
+            ],
+            "title": "Host",
+            "type": "string"
+          },
+          "availability": {
+            "enum": [
+              "verified",
+              "configured",
+              "unavailable",
+              "unknown"
+            ],
+            "title": "Availability",
+            "type": "string"
+          },
+          "mounts": {
+            "$ref": "#/components/schemas/ApprovalBoundaryMounts"
+          },
+          "network": {
+            "$ref": "#/components/schemas/ApprovalBoundaryNetwork"
+          }
+        },
+        "required": [
+          "host",
+          "availability",
+          "mounts",
+          "network"
+        ],
+        "title": "ApprovalBoundary",
+        "type": "object"
+      },
+      "ApprovalBoundaryMounts": {
+        "additionalProperties": true,
+        "description": "What the command's backend can see on disk: ``host``/``device`` (everything there), ``listed``\n(``paths``: container-side targets only) or ``unknown``.",
+        "properties": {
+          "scope": {
+            "enum": [
+              "host",
+              "device",
+              "listed",
+              "unknown"
+            ],
+            "title": "Scope",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "verified",
+              "configured",
+              "unknown"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "paths": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Paths"
+          },
+          "host_access": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Host Access"
+          }
+        },
+        "required": [
+          "scope",
+          "source"
+        ],
+        "title": "ApprovalBoundaryMounts",
+        "type": "object"
+      },
+      "ApprovalBoundaryNetwork": {
+        "additionalProperties": true,
+        "properties": {
+          "policy": {
+            "enum": [
+              "unrestricted",
+              "on",
+              "off",
+              "unknown"
+            ],
+            "title": "Policy",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "verified",
+              "configured",
+              "unknown"
+            ],
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "policy",
+          "source"
+        ],
+        "title": "ApprovalBoundaryNetwork",
+        "type": "object"
+      },
       "ApprovalCancelledPayload": {
         "additionalProperties": false,
         "description": "``session_lifecycle._announce_cancelled_gateway_approvals`` (broadcast).\n\nOne frame for every pending approval dropped by an interrupt / reap / teardown (#106678) \u2014 the\ndeny-resolve is silent without it, so a reconnecting client's prompt looks lost rather than cancelled.\n``cancelled_count`` is the number of dropped entries; ``request_ids`` omits empty/missing ids, so the\ntwo can disagree when an entry has no request_id.",
@@ -5806,6 +5932,17 @@
             ],
             "default": null,
             "title": "Runs On"
+          },
+          "boundary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalBoundary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -28902,6 +29039,17 @@
             ],
             "default": null,
             "title": "Runs On"
+          },
+          "boundary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalBoundary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "title": "PendingApproval",

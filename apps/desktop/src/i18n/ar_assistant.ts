@@ -374,6 +374,21 @@ export const arAssistant = {
         sandbox: 'يعمل في البيئة السحابية المعزولة للوكيل',
         other: name => `يعمل في بيئة ${name} الخاصة بالوكيل`,
         agentHint: 'قد تتأثر الملفات المثبّتة.'
+      },
+      boundary: {
+        hostLabel: 'أين',
+        toolHost: 'مضيف أدوات الوكيل',
+        device: 'حاسوبك',
+        availabilityLabel: 'التوفر',
+        availability: { verified: 'تم التحقق الآن', configured: 'مُعدّ، لم يُفحص بعد', unavailable: 'غير متاح', unknown: 'غير معروف' },
+        unavailableNotice: 'غير متاح الآن. لن يُنفَّذ هذا الأمر، ولن ينفّذه Hermes في مكان آخر بدلًا من ذلك.',
+        filesLabel: 'الملفات',
+        files: { host: 'ذلك الجهاز بالكامل', device: 'حاسوبك بالكامل', unknown: 'غير مُبلَّغ عنه' },
+        filesNone: 'لا مجلدات مركّبة',
+        hostAccess: 'الوصول إلى المضيف مفعّل',
+        networkLabel: 'الشبكة',
+        network: { unrestricted: 'بلا قيود صندوق رمل', on: 'مفعّلة', off: 'معطّلة', unknown: 'غير مُبلَّغ عنه' },
+        source: { verified: 'تم التحقق', configured: 'مُعدّ', unknown: 'غير معروف' }
       }
     },
     clarify: {

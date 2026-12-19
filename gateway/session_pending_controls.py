@@ -32,6 +32,8 @@ class PendingControls:
                       'choices': choices}
             if isinstance(data.get('runs_on'), str):  # the machine the command runs on (approval/gate.py)
                 prompt['runs_on'] = data['runs_on']
+                if isinstance(data.get('boundary'), dict):  # approval/boundary.py facts for that machine
+                    prompt['boundary'] = deepcopy(data['boundary'])
             if 'edit' in data:
                 prompt['edit'] = deepcopy(data['edit'])
                 prompt['choices'] = ['once', 'deny']

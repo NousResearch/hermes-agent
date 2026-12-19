@@ -171,10 +171,12 @@ def test_lock_during_unlock_wins_and_only_the_owning_session_release_drops_a_tok
         unlock_mod.set_current_session_id(None)
 
 
-def test_npm_installed_bw_runs_on_the_users_node_not_the_one_hermes_puts_first(tmp_path, monkeypatch):
+@pytest.mark.parametrize("sealed", [True, False])
+def test_npm_installed_bw_runs_on_the_users_node_not_the_one_hermes_puts_first(tmp_path, monkeypatch, sealed):
     """An npm-installed ``bw`` is a wrapper that looks ``node`` up on PATH. Hermes's own PATH leads with its
     store tools, and on a packaged Windows build nothing outside the package may start that ``node``: unlock
-    failed with "Access is denied." although the same ``bw`` worked in the user's terminal."""
+    failed with "Access is denied." although the same ``bw`` worked in the user's terminal. Elsewhere
+    Hermes's node runs it, unchanged (the stand-in refusal marks which node ran)."""
     store, user, npm = (tmp_path / name for name in ("store", "user", "npm"))
     for directory, name, script in (
         (store, "node", "#!/bin/sh\necho 'Access is denied.' >&2\nexit 1\n"),
@@ -186,12 +188,17 @@ def test_npm_installed_bw_runs_on_the_users_node_not_the_one_hermes_puts_first(t
         (directory / name).chmod(0o755)
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
     monkeypatch.setattr("pm.install._store_path_dirs", lambda: [str(store)])
+    monkeypatch.setattr("pm.user_facing.applies", lambda: sealed)
     monkeypatch.setenv("PATH", os.pathsep.join([str(store), str(npm), str(user), "/usr/bin", "/bin"]))
     unlock_mod.lock()
     backend = BitwardenLoginBackend()
     try:
-        backend.unlock("correct horse")
-        assert backend.is_unlocked()
+        if sealed:
+            backend.unlock("correct horse")
+            assert backend.is_unlocked()
+        else:
+            with pytest.raises(RuntimeError, match="Access is denied"):
+                backend.unlock("correct horse")
     finally:
         unlock_mod.lock()
 

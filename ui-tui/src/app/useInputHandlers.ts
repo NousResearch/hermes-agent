@@ -154,10 +154,7 @@ function runDoubleEsc(o: {
   // swallow discarding an unsent draft. The interrupt does NOT — an approval/clarify overlay owns
   // Esc/Ctrl+C until answered, so it only fires with no overlay up.
   if (escAction === 'interrupt' && live.sid && !isBlocked) {
-    void turnController.interruptTurn(
-      { appendMessage: actions.appendMessage, gw, sid: live.sid, sys: actions.sys },
-      { userStop: true }
-    )
+    void turnController.interruptTurn({ appendMessage: actions.appendMessage, gw, sid: live.sid, sys: actions.sys })
 
     return true
   }
@@ -986,7 +983,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
           gw: gateway.gw,
           sid: live.sid,
           sys: actions.sys
-        }, { userStop: true })
+        })
       }
 
       // An armed edit whose text was erased: this press cancels it and never exits.

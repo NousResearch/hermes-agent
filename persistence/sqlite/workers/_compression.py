@@ -247,7 +247,7 @@ def worker_watermark(holder, conn, sid, payload):
 
 
 def _handoff_messages(conn, sid, messages):
-    if not isinstance(messages, list):
+    if not isinstance(messages, list) or len(messages) > 1000:
         raise AuthorityRefusal('invalid_params')
     for msg in messages:
         if not isinstance(msg, dict) or set(msg) - HANDOFF_MESSAGE_FIELDS or msg.get('role') not in ('user', 'assistant', 'system', 'tool'):

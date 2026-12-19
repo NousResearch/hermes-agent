@@ -110,11 +110,13 @@ def test_the_malformed_store_predicate():
     assert is_malformed_db_error(ValueError("database disk image is malformed")) is False
 
 
-def test_rewind_restores_the_original_prompt_from_a_stored_veto():
-    from session_rules.turns import typed_prompt_content
+def test_the_withheld_prompt_texts_are_the_applications():
+    from agent import message_metadata
+    from session_rules import turns
 
-    row = {"display_metadata": {"withheld_prompt": "original ask"}}
-    assert typed_prompt_content("[Message withheld: a pre_llm_call policy hook blocked it.]", row) == "original ask"
+    # The store and the application read and restore a vetoed prompt by the same text.
+    assert (turns.WITHHELD_PROMPT, turns.PRE_LLM_BLOCK_WITHHELD_PROMPT) == (
+        message_metadata.WITHHELD_PROMPT, message_metadata.PRE_LLM_BLOCK_WITHHELD_PROMPT)
 
 
 def test_storage_failure_copy_splits_a_full_disk_from_a_read_only_file():

@@ -13,16 +13,9 @@ const NO_VERSION = new Set(['0.0.0', 'unknown', 'v0.0.0'])
 const VERSION_WAIT_MS = 1000
 
 let reading: Promise<string> | null = null
-let cachedVersion = ''
 
 function usable(candidate: unknown): candidate is string {
   return typeof candidate === 'string' && VERSION.test(candidate) && !NO_VERSION.has(candidate)
-}
-
-function baseClientIdentity(): CanonicalClientIdentity {
-  return isBrowserHostedDesktop()
-    ? { kind: 'webapp', name: 'hermes-webapp' }
-    : { kind: 'desktop', name: 'hermes-desktop' }
 }
 
 function readVersion(): Promise<string> {
@@ -30,12 +23,7 @@ function readVersion(): Promise<string> {
   // hold spaces a label may not, and on a source install it names the backend. Behind the browser bridge it
   // is the only one, and it is the serving checkout's version.
   reading ??= Promise.resolve(window.hermesDesktop?.getVersion?.())
-    .then(info => {
-      const version = [info?.clientVersion, info?.baseVersion, info?.appVersion].find(usable) ?? ''
-      cachedVersion = version
-
-      return version
-    })
+    .then(info => [info?.clientVersion, info?.baseVersion, info?.appVersion].find(usable) ?? '')
     .catch(() => '')
 
   return reading
@@ -54,21 +42,13 @@ function versionWithin(ms: number): Promise<string> {
 }
 
 /**
- * Synchronously known client identity (`kind` and `name`, plus `version` once cached).
- * Used to populate `client.hello.capabilities.client` without waiting on `getVersion()`.
- */
-export function desktopClientIdentitySync(): CanonicalClientIdentity {
-  const client = baseClientIdentity()
-
-  return cachedVersion ? { ...client, version: cachedVersion } : client
-}
-
-/**
  * Which client this window is, for the per-connection hello (`client.capabilities {client}`): the Electron
  * app or the same renderer behind the browser bridge. A label for attribution only; it grants nothing.
  */
 export async function desktopClientIdentity(): Promise<CanonicalClientIdentity> {
-  const client = baseClientIdentity()
+  const client: CanonicalClientIdentity = isBrowserHostedDesktop()
+    ? { kind: 'webapp', name: 'hermes-webapp' }
+    : { kind: 'desktop', name: 'hermes-desktop' }
 
   const version = await versionWithin(VERSION_WAIT_MS)
 

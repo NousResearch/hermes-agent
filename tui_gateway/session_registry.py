@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from .method_ctx import bind_module
-from .resume import read_with_retry as _resume_read_with_retry, resume_with_prefix as _resume_with_prefix
+from .resume import read_with_retry as _resume_read_with_retry
 
 def _wait_agent(session: dict, rid: str, timeout: float = 30.0) -> dict | None:
     ready = session.get("agent_ready")
@@ -600,7 +600,10 @@ def _read_resume_transcript(persistence, stored_id: str, *, model_history_only: 
     except Exception:
         logger.debug("resume lineage guard failed; loading full lineage", exc_info=True)
     if prefix_fits:
-        return _resume_with_prefix(persistence, stored_id)
+        resume = persistence.messages.read_resume_conversations(stored_id)
+        prefix = persistence.lineage.ancestor_display_prefix(stored_id)
+        return ([m.as_openai_message() for m in resume.model], [m.as_openai_message() for m in resume.display],
+                [m.as_openai_message() for m in prefix])
     raw_history = [m.as_openai_message() for m in persistence.messages.read_conversation(stored_id, tip)]
     return raw_history, raw_history, []
 

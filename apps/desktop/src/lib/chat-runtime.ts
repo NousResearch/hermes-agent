@@ -709,16 +709,7 @@ export function coalesceToolOnlyAssistants(messages: ChatMessage[], cache: ToolM
   for (const message of messages) {
     const prev = out.at(-1)
 
-    // A bubble that starts another turn (afterHiddenPrompt) keeps its own row: merged, its calls
-    // read as the earlier reply's and folded under that reply's "Worked for" line.
-    if (
-      prev &&
-      prev.role === 'assistant' &&
-      !prev.pending &&
-      !prev.hidden &&
-      !message.afterHiddenPrompt &&
-      isToolOnlyAssistant(message)
-    ) {
+    if (prev && prev.role === 'assistant' && !prev.pending && !prev.hidden && isToolOnlyAssistant(message)) {
       const cached = cache.get(message)
 
       const merged =

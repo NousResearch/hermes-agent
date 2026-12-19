@@ -46,11 +46,13 @@ def frozen(monkeypatch):
     """Pin ``time.time`` and the uid mint so the verbs stamp fixed values."""
     import time
 
-    from session_rules import tool_call_uids, turns
+    import agent.message_metadata
+    import session_rules.tool_call_uids
+    from persistence.sqlite.conversation._store import rules
 
     monkeypatch.setattr(time, "time", lambda: NOW)
     UIDS.next = 1
-    for module in (turns, tool_call_uids):
+    for module in (agent.message_metadata, rules, session_rules.tool_call_uids):
         monkeypatch.setattr(module, "mint_uid", UIDS)
     return NOW
 

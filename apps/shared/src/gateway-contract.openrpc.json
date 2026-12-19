@@ -13342,16 +13342,9 @@
             "type": "string"
           },
           "can_alert": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Can Alert"
+            "default": true,
+            "title": "Can Alert",
+            "type": "boolean"
           },
           "away": {
             "default": false,

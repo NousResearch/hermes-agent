@@ -16,11 +16,6 @@ import sys
 import time
 
 
-# One budget for the query and the operation together, inside Desktop's 1830 s
-# (STORE_INSTALL_TIMEOUT_MS): Electron must never kill this before WinRT is cancelled.
-REQUEST_BUDGET_SECONDS = 1800
-
-
 def perform(context, mode, wait, completed_state) -> dict:
     """Use the same update objects for the query and the requested operation."""
     updates = wait(context.get_app_and_optional_store_package_updates_async())
@@ -38,19 +33,14 @@ def perform(context, mode, wait, completed_state) -> dict:
     return result
 
 
-def _waiter():
-    """A wait for this invocation's operations, all against one shared deadline."""
-    deadline = time.monotonic() + REQUEST_BUDGET_SECONDS
-    return lambda operation: _wait(operation, deadline)
-
-
-def _wait(operation, deadline):
+def _wait(operation):
     """Keep the STA responsive while Store displays consent and progress UI."""
     import win32con
     import win32event
     import win32gui
     from winrt.windows.foundation import AsyncStatus
 
+    deadline = time.monotonic() + 1800
     while operation.status == AsyncStatus.STARTED:
         if time.monotonic() >= deadline:
             operation.cancel()
@@ -73,7 +63,7 @@ def _execute(mode: str, window_handle: int | None) -> dict:
     context = StoreContext.get_default()
     if window_handle:
         initialize_with_window(context, window_handle)
-    return perform(context, mode, _waiter(), StorePackageUpdateState.COMPLETED)
+    return perform(context, mode, _wait, StorePackageUpdateState.COMPLETED)
 
 
 def main(argv=None) -> int:

@@ -1,8 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useRef, useState } from 'react'
 
-import { forgetMobileAppPlan } from '@/store/mobile-app-notice'
-
 import type { BillingRefusal } from './api'
 import { useBillingApi } from './api'
 import type { SubscriptionPreviewResponse } from './types'
@@ -31,9 +29,6 @@ export interface ActiveDowngrade {
 }
 
 function invalidateBilling(queryClient: ReturnType<typeof useQueryClient>) {
-  // The plan changed: the tray's Hermes Mobile item asks again.
-  forgetMobileAppPlan()
-
   return Promise.all([
     queryClient.invalidateQueries({ queryKey: ['billing', 'state'] }),
     queryClient.invalidateQueries({ queryKey: ['billing', 'subscription'] })

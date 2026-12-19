@@ -1654,7 +1654,7 @@ describe('createGatewayEventHandler', () => {
             })
         )
         const onEvent = createGatewayEventHandler(ctx)
-        const info = { model: 'test', tools: {}, skills: {}, execution_epoch: 'owner', execution_generation: 2, queue_held: false }
+        const info = { model: 'test', tools: {}, skills: {}, execution_epoch: 'owner', execution_generation: 2 }
         patchUiState({ sid: 'sess-1', info })
 
         const emit = (type: string, payload = {}) =>

@@ -130,7 +130,6 @@ export function attachPresenceSource({
   const windows = new Set<PresenceWindow>()
   let locked = false
   let lockedAt = 0
-  let unlockedAt = Number.NEGATIVE_INFINITY
   let suspended = false
   let suspendedAt = 0
   let seq = 0
@@ -138,17 +137,16 @@ export function attachPresenceSource({
   let lastPushAt = Number.NEGATIVE_INFINITY
   let poller: ReturnType<typeof setInterval> | null = null
 
-  // The OS may still report the old state for a moment after an event, so a sample can flip lock
-  // state only once a full poll interval has passed since the last transition in either direction.
+  // The OS may still report the old state for a moment after an event, so a sample can end a lock
+  // only once a full poll interval has passed since it began; it can always start one.
   const reconcileLock = () => {
     const osLocked = readLocked(monitor, platform)
 
-    if (osLocked && !locked && now() - unlockedAt >= PRESENCE_POLL_MS) {
+    if (osLocked && !locked) {
       locked = true
       lockedAt = now()
     } else if (osLocked === false && locked && now() - lockedAt >= PRESENCE_POLL_MS) {
       locked = false
-      unlockedAt = now()
     }
   }
 
@@ -217,13 +215,7 @@ export function attachPresenceSource({
       lockedAt = now()
     })
   )
-  monitor.on(
-    'unlock-screen',
-    flag(() => {
-      locked = false
-      unlockedAt = now()
-    })
-  )
+  monitor.on('unlock-screen', flag(() => (locked = false)))
   monitor.on(
     'suspend',
     flag(() => {

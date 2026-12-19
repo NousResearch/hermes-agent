@@ -201,10 +201,8 @@ def _profile_replays_tool_call_signatures(provider: Any) -> bool:
     return profile is not None and profile.name == name and profile.replays_tool_call_signatures
 
 
-def _model_consumes_thought_signature(
-    model: Any, base_url: Any = None, provider: Any = None, *, tool_call: bool = True,
-) -> bool:
-    """True for Gemini routes. Provider profiles can also opt into tool-call signatures alone.
+def _model_consumes_thought_signature(model: Any, base_url: Any = None, provider: Any = None) -> bool:
+    """True for Gemini routes, which require tool-call ``extra_content`` (thought_signature) replay.
 
     A Gemini host or provider counts even when the model id is an alias without "gemini" in it;
     every other strict provider (Fireworks, Cerebras) rejects the key, so it is stripped there.
@@ -215,7 +213,7 @@ def _model_consumes_thought_signature(
     return (
         "gemini" in m or "gemma" in m
         or (provider or "").strip().lower() in _GEMINI_SIGNATURE_PROVIDERS
-        or (tool_call and _profile_replays_tool_call_signatures(provider))
+        or _profile_replays_tool_call_signatures(provider)
         or any(base_url_host_matches(base_url, host) for host in _GEMINI_SIGNATURE_HOSTS)
     )
 

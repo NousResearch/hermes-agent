@@ -16,8 +16,7 @@ import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
 import type { UpdateTarget } from '@/lib/update-copy'
 import { $connection } from '@/store/session'
 
-/** Native Desktop whose active backend is a Hermes Cloud agent. */
-export function connectedToHermesCloud(connection: HermesConnection | null): boolean {
+function connectedToHermesCloud(connection: HermesConnection | null): boolean {
   return connection?.mode === 'remote' && (connection.remoteKind === 'cloud' || isHermesCloudUrl(connection.baseUrl))
 }
 

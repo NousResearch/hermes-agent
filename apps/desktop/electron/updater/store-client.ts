@@ -1,6 +1,5 @@
 import { APPINSTALLER_CHECK_TIMEOUT_MS, runAppInstallerChecker } from '../appinstaller-checker'
 
-import { STORE_INSTALL_TIMEOUT_MS } from './package-update-gateways'
 import { type StoreResult, StoreStrategy, type StoreStrategyDeps } from './store'
 
 export interface StoreClientDeps extends Omit<StoreStrategyDeps, 'run'> {
@@ -69,7 +68,7 @@ export function createStoreStrategy(deps: StoreClientDeps): StoreStrategy {
       const result = await run(deps.python, deps.module, {
         args,
         env,
-        timeoutMs: mode === 'check' ? APPINSTALLER_CHECK_TIMEOUT_MS : STORE_INSTALL_TIMEOUT_MS,
+        timeoutMs: mode === 'check' ? APPINSTALLER_CHECK_TIMEOUT_MS : 1_830_000,
         waitForExit: mode !== 'check'
       })
 

@@ -18,11 +18,9 @@ def _repository_type(home, name):
         return type(getattr(persistence, name))
 
 
-@pytest.mark.parametrize("combined", [True, False], ids=["one-read-prefix", "separate-prefix-fallback"])
 @pytest.mark.parametrize("source,omit_messages", [("desktop", True), ("desktop", False), ("tui", True)])
 @pytest.mark.parametrize("profile", [None, "work"])
-def test_deferred_resume_preserves_model_history_and_db_ownership(tmp_path, monkeypatch, source, omit_messages, profile,
-                                                                   combined):
+def test_deferred_resume_preserves_model_history_and_db_ownership(tmp_path, monkeypatch, source, omit_messages, profile):
     home = tmp_path / "work"
     home.mkdir()
     db = open_persistence(profile_scope(home=home), eager=True)
@@ -46,7 +44,7 @@ def test_deferred_resume_preserves_model_history_and_db_ownership(tmp_path, monk
     prefix = [m.as_openai_message() for m in db.lineage.ancestor_display_prefix("tip")]
     display_reads = []
     messages_type, lineage_type = _repository_type(home, "messages"), _repository_type(home, "lineage")
-    original_display = messages_type.read_resume_with_prefix if combined else messages_type.read_resume_conversations
+    original_display = messages_type.read_resume_conversations
     original_prefix = lineage_type.ancestor_display_prefix
     closed = threading.Event()
     built = threading.Event()
@@ -74,7 +72,7 @@ def test_deferred_resume_preserves_model_history_and_db_ownership(tmp_path, monk
         return opened, owns
 
     def read_display(repository, sid):
-        display_reads.append("display+prefix" if combined else "display")
+        display_reads.append("display")
         return original_display(repository, sid)
 
     def read_prefix(repository, sid):
@@ -82,9 +80,7 @@ def test_deferred_resume_preserves_model_history_and_db_ownership(tmp_path, monk
         return original_prefix(repository, sid)
 
     monkeypatch.setattr(db, "close", close)
-    if not combined:
-        monkeypatch.delattr(messages_type, "read_resume_with_prefix")
-    monkeypatch.setattr(messages_type, "read_resume_with_prefix" if combined else "read_resume_conversations", read_display)
+    monkeypatch.setattr(messages_type, "read_resume_conversations", read_display)
     monkeypatch.setattr(lineage_type, "ancestor_display_prefix", read_prefix)
     monkeypatch.setattr(server, "_profile_session_db", profile_session_db)
     monkeypatch.setattr(server, "_profile_home", lambda p: home if p else None)
@@ -108,7 +104,7 @@ def test_deferred_resume_preserves_model_history_and_db_ownership(tmp_path, monk
         assert session["resume_history_ready"].wait(5)
         assert built.wait(5)
         model_only = source == "desktop" and omit_messages
-        assert display_reads == ([] if model_only else ["display+prefix"] if combined else ["display", "prefix"])
+        assert display_reads == ([] if model_only else ["display", "prefix"])
         assert session["history"] == expected
         assert session["display_history_prefix"] == ([] if model_only else prefix)
         count = stored_count if model_only else len(display)

@@ -17,9 +17,6 @@ from uuid import uuid4
 
 from persistence.conversation.messages import CONTENT_JSON_PREFIX, CONTENT_REFUSED_DISPLAY_KIND
 from session_rules.recovery import project_partial_batches
-from session_rules.replay_blocks import (
-    ORDERED_REPLAY_SIDECARS, carry_into_codex_items, carry_into_ordered_sidecar, resync_ordered_sidecar,
-)
 from session_rules.tool_result_order import (
     drop_stray_tool_results, order_tool_results_by_call, prune_unanswered_tool_calls,
 )
@@ -92,17 +89,101 @@ def is_content_blank(content: Any) -> bool:
     return False
 
 
+# Ordered provider replay sidecars the native converters send INSTEAD of ``content``:
+# key -> (is a text block, build a text block, is a tool block).
+_ORDERED_REPLAY_SIDECARS = {
+    "anthropic_content_blocks": (
+        lambda b: b.get("type") == "text", lambda text: {"type": "text", "text": text},
+        lambda b: b.get("type") == "tool_use",
+    ),
+    "bedrock_content_blocks": (
+        lambda b: "text" in b, lambda text: {"text": text}, lambda b: "toolUse" in b,
+    ),
+}
+
+
+def _resync_ordered_sidecar(blocks: list[Any], text: str, spec: tuple) -> list[Any]:
+    """*blocks* with every text block replaced by one block of *text*, at the first text block's
+    slot (else before the first tool block). Thinking and tool blocks keep their order, so signed
+    interleaved thinking still replays exactly."""
+    is_text, make_text, is_tool = spec
+    kept, slot = [], None
+    for block in blocks:
+        if isinstance(block, dict) and is_text(block):
+            slot = len(kept) if slot is None else slot
+            continue
+        kept.append(block)
+    if slot is None:
+        slot = next((i for i, b in enumerate(kept) if isinstance(b, dict) and is_tool(b)), len(kept))
+    if text:
+        kept.insert(slot, make_text(text))
+    return kept
+
+
+def _carry_into_ordered_sidecar(blocks: list[Any], prefix: str, suffix: str, spec: tuple) -> list[Any]:
+    """*blocks* with *prefix* before the first text block and *suffix* after the last. A plain text
+    block at that edge takes the text; any richer one (citations, cache markers) stays byte-identical
+    beside a new block. No text block: one block before the first tool block."""
+    is_text, make_text, is_tool = spec
+    blocks, plain_keys = list(blocks), set(make_text(""))
+    texts = [i for i, b in enumerate(blocks) if isinstance(b, dict) and is_text(b)]
+    if not texts:
+        slot = next((i for i, b in enumerate(blocks) if isinstance(b, dict) and is_tool(b)), len(blocks))
+        return blocks[:slot] + [make_text(prefix + suffix)] + blocks[slot:] if prefix + suffix else blocks
+
+    def plain(i: int) -> bool:
+        return set(blocks[i]) <= plain_keys and isinstance(blocks[i].get("text"), str)
+
+    if suffix:
+        last = texts[-1]
+        if plain(last):
+            blocks[last] = make_text(blocks[last]["text"] + suffix)
+        else:
+            blocks.insert(last + 1, make_text(suffix))
+    if prefix:
+        first = texts[0]
+        if plain(first):
+            blocks[first] = make_text(prefix + blocks[first]["text"])
+        else:
+            blocks.insert(first, make_text(prefix))
+    return blocks
+
+
+def _carry_into_codex_items(items: list[Any], prefix: str, suffix: str) -> Optional[list[Any]]:
+    """*items* with *prefix* on the first assistant message's first text part and *suffix* on the
+    last one's last; other items (commentary, phases) stay byte-identical. A changed item loses
+    its ``id``, which names the bytes the model sent. ``None`` when no item can carry text."""
+    def text_parts(item: Any) -> list[int]:
+        if not (isinstance(item, dict) and item.get("type") == "message" and item.get("role") == "assistant"):
+            return []
+        return [j for j, p in enumerate(item.get("content") or []) if isinstance(p, dict)
+                and p.get("type") in ("output_text", "text") and isinstance(p.get("text"), str)]
+
+    carriers = [i for i, item in enumerate(items) if text_parts(item)]
+    if not carriers:
+        return None
+    out = list(items)
+    for idx, text, at_start in ((carriers[0], prefix, True), (carriers[-1], suffix, False)):
+        if not text:
+            continue
+        parts = list(out[idx]["content"])
+        j = text_parts(out[idx])[0 if at_start else -1]
+        parts[j] = {**parts[j], "text": text + parts[j]["text"] if at_start else parts[j]["text"] + text}
+        out[idx] = {k: v for k, v in out[idx].items() if k != "id"} | {"content": parts}
+    return out
+
+
 def carry_summary_into_replay_sidecars(msg: dict[str, Any], *, prefix: str = "", suffix: str = "") -> None:
     """Mirror compaction text added around a row's unchanged content (``prefix``/``suffix``) into
     its replay sidecars, which the converters send instead of ``content``. Unlike
     ``drop_stale_api_content`` (arbitrary rewrites) every native block, Codex commentary item and
     phase the row already carried replays unchanged; only the added text is new."""
     msg.pop("api_content", None)
-    for key, spec in ORDERED_REPLAY_SIDECARS.items():
+    for key, spec in _ORDERED_REPLAY_SIDECARS.items():
         if isinstance(msg.get(key), list):
-            msg[key] = carry_into_ordered_sidecar(msg[key], prefix, suffix, spec)
+            msg[key] = _carry_into_ordered_sidecar(msg[key], prefix, suffix, spec)
     if isinstance(msg.get("codex_message_items"), list):
-        carried = carry_into_codex_items(msg["codex_message_items"], prefix, suffix)
+        carried = _carry_into_codex_items(msg["codex_message_items"], prefix, suffix)
         if carried is None:
             msg.pop("codex_message_items")
         else:
@@ -123,12 +204,12 @@ def drop_stale_api_content(msg: dict[str, Any]) -> None:
         isinstance(content, list) and not any(
             str(_field(p, "type") or "").strip().lower() in _NON_TEXT_PART_TYPES for p in content))
     text = flatten_message_text(content) if representable else ""
-    for key, spec in ORDERED_REPLAY_SIDECARS.items():
+    for key, spec in _ORDERED_REPLAY_SIDECARS.items():
         blocks = msg.get(key)
         if not isinstance(blocks, list):
             continue
         if representable:
-            msg[key] = resync_ordered_sidecar(blocks, text, spec)
+            msg[key] = _resync_ordered_sidecar(blocks, text, spec)
         else:
             msg.pop(key)
 
@@ -186,19 +267,6 @@ def sidecar_steer_text(message: Mapping[str, Any]) -> Optional[str]:
     if not isinstance(sidecar, str) or steer_marker_text(flatten_message_text(message.get("content"))) is not None:
         return None
     return steer_marker_text(sidecar)
-
-
-OPEN_TURN_TAIL_ROLES = frozenset({"user", "tool"})
-
-
-def needs_discard_boundary(role: str, row_id: int, transcript_mark: int | None, *, has_tool_calls: bool) -> bool:
-    """Discard must not close an older turn when the claim died before its first write."""
-    # Legacy claims can close prompts and parked calls as before, but cannot date a tool result.
-    if transcript_mark is None and role == "tool":
-        return False
-    if transcript_mark is not None and row_id <= transcript_mark:
-        return False
-    return role in OPEN_TURN_TAIL_ROLES or (role == "assistant" and has_tool_calls)
 
 
 PARTIAL_FAILED_TURN_NOTICE = (
@@ -398,9 +466,6 @@ MAX_ITERATIONS_SUMMARY_REQUEST = (
     "summarizing what you've found and accomplished so far, without calling any more tools."
 )
 _BACKGROUND_PROCESS_NOTIFICATION_PREFIX = "[IMPORTANT: Background process "
-# Opening of an async_rewake hook's wake notice (agent/completion_notices/rendering.py renders it).
-# The one source for every check that must never read the hook's text as words the user typed.
-HOOK_WAKE_PREFIX = "[IMPORTANT: Shell hook wake."
 
 
 # Explicit end boundary: weak models otherwise read quoted headers as fresh
@@ -587,8 +652,7 @@ def _is_synthetic_compression_user_turn(message: Any) -> bool:
         _LENGTH_CONTINUATION_NETWORK_STUB, _LEGACY_LENGTH_CONTINUATION_NETWORK_STUB,
         _LENGTH_CONTINUATION_OUTPUT_LIMIT,
     } or text.startswith((
-        _BACKGROUND_PROCESS_NOTIFICATION_PREFIX, HOOK_WAKE_PREFIX, TODO_INJECTION_HEADER + "\n",
-        _LENGTH_CONTINUATION_DROPPED_TOOLS_PREFIX,
+        _BACKGROUND_PROCESS_NOTIFICATION_PREFIX, TODO_INJECTION_HEADER + "\n", _LENGTH_CONTINUATION_DROPPED_TOOLS_PREFIX,
     ))
 
 
@@ -1011,7 +1075,7 @@ def project_compaction_message_for_display(message: dict[str, Any]) -> Optional[
 
 
 # Unanswered text a merged user row held before the current turn was absorbed
-# (_merge_consecutive_users below); the persist override keeps it.
+# (agent_runtime_helpers._merge_consecutive_users); the persist override keeps it.
 # It repeats the row's own content, so pricing it would double the estimate.
 MERGED_TURN_PREFIX = "_merged_turn_prefix"
 # The durable per-message id (``messages.message_uid``): minted once at the row's first insert and kept by
@@ -1045,20 +1109,6 @@ def message_uid_or_none(msg: Mapping[str, Any]) -> Optional[str]:
     blank would be a bug upstream of the write, not an identity)."""
     uid = msg.get(MESSAGE_UID)
     return uid if isinstance(uid, str) and uid else None
-
-
-def stamp_message_uid(msg: MutableMapping[str, Any]) -> str:
-    """The dict's ``message_uid``, minting one (``mint_uid``) when it carries none.
-
-    Minted ONCE per logical message, at its first insert or earlier when a caller hands the dict out before
-    its row exists (the turn's incoming user message), and stamped on the caller's dict so every later
-    insert of that dict (compaction generation, rotation handoff, replace) writes the same uid. Never
-    derived from content, timestamp or tool-call ids: two distinct messages may share all three.
-    """
-    uid = message_uid_or_none(msg)
-    if uid is None:
-        uid = msg[MESSAGE_UID] = mint_uid()
-    return uid
 
 
 def _is_empty_content(content: Any) -> bool:
@@ -1122,20 +1172,6 @@ def per_occurrence_tool_call_uids(uids: Mapping[str, Any], tool_calls: list[Mapp
     return expanded
 
 
-def ordered_tool_call_uids(calls, uids) -> list[Optional[str]]:
-    """Each call's own durable uid, in order: ``tool_call_uids`` maps a provider id to its uid, or to a list
-    of uids, one per occurrence, when folded turns repeat the id in one row (``index_tool_call_uids``)."""
-    seen, out = {}, []
-    for call in calls:
-        call_id = coalesce_tool_call_id(call)
-        uid = uids.get(call_id) if isinstance(uids, dict) else None
-        if isinstance(uid, list):
-            nth = seen[call_id] = seen.get(call_id, -1) + 1
-            uid = uid[nth] if nth < len(uid) else None
-        out.append(uid if isinstance(uid, str) and uid else None)
-    return out
-
-
 def index_tool_call_uids(index: MutableMapping[str, str], assistant: Mapping[str, Any]) -> frozenset:
     """Register an assistant dict's ``_tool_call_uids`` under every pairing-id variant of its tool calls, so a
     later tool-result row can be resolved by any spelling of its ``tool_call_id``. Provider ids repeat, so
@@ -1143,16 +1179,21 @@ def index_tool_call_uids(index: MutableMapping[str, str], assistant: Mapping[str
     NEAREST preceding call, and a call without a uid (a legacy row) pairs its result with nothing. A
     provider id repeated inside one row (two folded turns) maps each call to its own occurrence's uid.
     Returns every pairing-id variant the assistant names."""
-    calls = list(assistant.get("tool_calls") or ())
-    aliases = [tool_call_id_variants(tc) for tc in calls]
-    named = frozenset(variant for variants in aliases for variant in variants)
+    calls = [(tc, tool_call_id_variants(tc)) for tc in assistant.get("tool_calls") or ()]
+    named = frozenset(variant for _, variants in calls for variant in variants)
     for variant in named:
         index.pop(variant, None)
     uids = assistant.get(TOOL_CALL_UIDS)
     if not isinstance(uids, dict) or not uids:
         return named
-    for uid, variants in zip(ordered_tool_call_uids(calls, uids), aliases):
-        if uid:
+    occurrence: dict = {}  # provider id -> calls seen so far: a list value holds one uid per occurrence
+    for tc, variants in calls:
+        call_id = coalesce_tool_call_id(tc)
+        uid = uids.get(call_id)
+        if isinstance(uid, list):
+            nth = occurrence[call_id] = occurrence.get(call_id, -1) + 1
+            uid = uid[nth] if nth < len(uid) else None
+        if isinstance(uid, str) and uid:
             for variant in variants:
                 index[variant] = uid
     return named

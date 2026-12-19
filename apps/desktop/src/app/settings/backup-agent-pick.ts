@@ -9,7 +9,7 @@ import {
   cloudAgentNames,
   type LocalAgent,
   localAgents,
-  planAgentNames
+  suggestAgentName
 } from '@/lib/agent-transfer-profiles'
 import { connectCloudAgent, transferRequest } from '@/lib/hermes-cloud-agents'
 
@@ -50,10 +50,9 @@ export function useAgentPick(
           return
         }
         setTaken(names)
-        const planned = planAgentNames(local.agents, names, local.host)
         setPicks(
-          local.agents.map((agent, index) => {
-            const name = planned[index]
+          local.agents.map(agent => {
+            const name = suggestAgentName(agent, names, local.host)
             return { agent, chosen: true, name, renamed: name !== agent.name }
           })
         )

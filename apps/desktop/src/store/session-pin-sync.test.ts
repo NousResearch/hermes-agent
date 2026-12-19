@@ -79,9 +79,7 @@ beforeEach(() => {
   $portalNoProjectPreviewSessions.set({})
   $primaryGatewayRoute.set({ connectionId: null, mode: null })
   $removedSessionIds.set(new Set())
-  // Pin sync only reconciles for a published connection whose scope the
-  // connection-scoped stores are on; the local connection is the bare key.
-  setConnection({ mode: 'local' } as unknown as HermesConnection)
+  setConnection(null)
   // The mirror/pending/unconfirmed maps are module-global, so one test's
   // bookkeeping would otherwise suppress the next test's PATCH (or fence out
   // its page). Same reset the gateway switch uses.

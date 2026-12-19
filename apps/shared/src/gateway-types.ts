@@ -18,7 +18,6 @@ export interface SessionInfo extends SessionLiveInfo {
   execution_epoch?: string
   execution_generation?: number
   execution_state?: string
-  queue_held?: boolean | null
   install_warning?: string
   pending_submissions?: Array<{
     admission_id: string

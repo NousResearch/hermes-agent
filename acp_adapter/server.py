@@ -17,10 +17,10 @@ from typing import Any, Callable, Deque, Optional
 
 import acp
 from acp.schema import (
-    AgentCapabilities, AgentMessageChunk, AuthenticateResponse, ClientCapabilities, CloseSessionResponse, ForkSessionResponse,
+    AgentCapabilities, AgentMessageChunk, AuthenticateResponse, ClientCapabilities, ForkSessionResponse,
     Implementation, InitializeResponse, ListSessionsResponse, LoadSessionResponse, McpServerHttp, McpServerSse,
     McpServerStdio, NewSessionResponse, PromptCapabilities, PromptResponse, ResumeSessionResponse,
-    SessionCapabilities, SessionCloseCapabilities, SessionForkCapabilities, SessionInfo, SessionInfoUpdate, SessionListCapabilities,
+    SessionCapabilities, SessionForkCapabilities, SessionInfo, SessionInfoUpdate, SessionListCapabilities,
     SessionMode, SessionModeState, SessionModelState, SessionResumeCapabilities, SetSessionConfigOptionResponse,
     SetSessionModeResponse, SetSessionModelResponse, TextContentBlock, Usage, UsageUpdate, UserMessageChunk,
 )
@@ -593,8 +593,7 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
                 load_session=True,
                 prompt_capabilities=PromptCapabilities(image=True),
                 session_capabilities=SessionCapabilities(
-                    close=SessionCloseCapabilities(), fork=SessionForkCapabilities(), list=SessionListCapabilities(),
-                    resume=SessionResumeCapabilities(),
+                    fork=SessionForkCapabilities(), list=SessionListCapabilities(), resume=SessionResumeCapabilities(),
                 ),
             ),
             auth_methods=auth_methods,
@@ -704,12 +703,7 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
         # get_session restores a not-in-memory id from the DB (full AIAgent build) and waits
         # on the restore lock — off the loop, like new/load/resume/fork (#58083).
         state = await asyncio.to_thread(self.session_manager.get_session, session_id)
-        if state is not None:
-            self._interrupt_turn(state)
-
-    @staticmethod
-    def _interrupt_turn(state: SessionState) -> None:
-        if not state.cancel_event:
+        if not (state and state.cancel_event):
             return
         with state.runtime_lock:
             if state.is_running and state.current_prompt_text:
@@ -721,8 +715,8 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
                 if state.agent:
                     request_hard_interrupt(state.agent)  # this turn only: background delegations keep running
             except Exception:
-                logger.debug("Failed to interrupt ACP session %s", state.session_id, exc_info=True)
-        logger.info("Cancelled session %s", state.session_id)
+                logger.debug("Failed to interrupt ACP session %s", session_id, exc_info=True)
+        logger.info("Cancelled session %s", session_id)
 
     async def fork_session(
         self, cwd: str, session_id: str, mcp_servers: list | None = None, **kwargs: Any
@@ -764,43 +758,6 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
         next_cursor = sessions[-1].session_id if has_more and sessions else None
         return ListSessionsResponse(sessions=sessions, next_cursor=next_cursor)
 
-    async def _run_memory_shutdown(self, state: SessionState, session_id: str, loop: asyncio.AbstractEventLoop) -> None:
-        try:
-            await loop.run_in_executor(_executor, state.shutdown_memory)
-        except Exception:
-            logger.warning("Memory shutdown failed while closing ACP session %s", session_id, exc_info=True)
-
-    async def close_session(
-        self, session_id: str, **kwargs: Any
-    ) -> Optional[CloseSessionResponse]:
-        """session/close: the host is done with this session.
-
-        Drops the session from active memory, interrupts any running turn,
-        waits (bounded) for active turns or mutating commands to release it,
-        and commits memory providers via ``shutdown_memory_provider`` with the
-        live transcript (mirroring ``hermes_cli/cli_shutdown.py``). If a worker
-        outlives the wait, memory shutdown is deferred to turn/command release.
-        """
-        state = self.session_manager.remove_session(session_id)
-        if state is None:
-            return CloseSessionResponse()
-        with state.runtime_lock:
-            state.closed = True
-            state.queued_prompts.clear()
-            was_busy = state.is_running or state.command_op
-        self._interrupt_turn(state)  # the spec's first step: as if session/cancel was called
-        if was_busy:
-            await asyncio.to_thread(state.turn_idle.wait, 10.0)
-        with state.runtime_lock:
-            if state.is_running or state.command_op:
-                # Worker outlived the close wait: defer memory shutdown until turn/command release.
-                state.deferred_memory_shutdown = True
-                logger.warning("ACP session %s still busy on close; deferring memory shutdown", session_id)
-                return CloseSessionResponse()
-
-        await self._run_memory_shutdown(state, session_id, asyncio.get_running_loop())
-        return CloseSessionResponse()
-
     # ---- Prompt (core) ------------------------------------------------------
 
     def _rewrite_prompt_for_interrupt(
@@ -835,11 +792,8 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
         """Mark the session running; if a turn is active, redirect it (text-only, supported
         runtime) or queue it. Returns the client message when absorbed, else None."""
         with state.runtime_lock:
-            if state.closed:
-                return "Session is closed."
             if not state.is_running and not state.command_op:
                 state.is_running = True
-                state.turn_idle.clear()
                 state.current_prompt_text = user_text or "[Image attachment]"
                 return None
             # Redirect steers a live turn; a state-mutating command (command_op) has none.
@@ -987,10 +941,8 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
         except Exception:
             logger.exception("Executor error for session %s", session_id)
             with state.runtime_lock:
+                state.is_running = False
                 state.current_prompt_text = ""
-                run_deferred = state.release(clear_running=True)
-            if run_deferred:
-                await self._run_memory_shutdown(state, session_id, loop)
             return PromptResponse(stop_reason="end_turn")
 
         return await self._finish_turn(state, session_id, conn, result, pre_turn_hermes_id, cbs.streamed)
@@ -1126,15 +1078,13 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
         finally:
             # Go idle before draining so recursive prompt() calls can acquire the session.
             with state.runtime_lock:
+                state.is_running = False
                 state.current_prompt_text = ""
                 # Read under the lock cancel() sets it under: a Stop that lands while the reply
                 # above is sent still keeps the steer from starting a turn.
                 stopped = bool(state.cancel_event and state.cancel_event.is_set())  # the user's own Stop
-                if pending_steer and not stopped and not state.closed:
+                if pending_steer and not stopped:
                     state.queued_prompts.append(_LiteralPrompt(pending_steer))
-                run_deferred = state.release(clear_running=True)
-            if run_deferred:
-                await self._run_memory_shutdown(state, session_id, asyncio.get_running_loop())
             if pending_steer and stopped and conn:
                 # Stopped by the user: no new turn starts on its own, but the steer comes back visibly.
                 try:
@@ -1160,14 +1110,11 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
         from the slash path after a state-mutating command releases ``command_op``."""
         while True:
             with state.runtime_lock:
-                if state.closed or state.is_running or state.command_op or not state.queued_prompts:
+                if state.is_running or state.command_op or not state.queued_prompts:
                     return
                 next_prompt = state.queued_prompts.pop(0)
             if conn:
                 await conn.session_update(session_id, acp.update_user_message_text(next_prompt))
-            with state.runtime_lock:
-                if state.closed:
-                    return
             blocks = [TextContentBlock(type="text", text=str(next_prompt))]
             if isinstance(next_prompt, _LiteralPrompt):
                 await self._run_prompt(blocks, session_id, literal=True)
@@ -1186,12 +1133,9 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
         # makes _finish_turn emit a spurious compression-rotation update. Same exclusion as
         # the /model slash command.
         with state.runtime_lock:
-            if state.closed:
-                raise acp.RequestError(-32603, "Session is closed")
             if state.is_running or state.command_op:
                 raise acp.RequestError(-32603, "Session is busy; switch models while the session is idle")
             state.command_op = True
-            state.turn_idle.clear()
         try:
             # switch_model() does synchronous network I/O (models.dev, custom-endpoint probes,
             # ~10 s cold) — off the loop, like the gateway, so other ACP sessions keep flowing.
@@ -1207,9 +1151,7 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
                 raise RequestError.invalid_params({"details": str(exc)}) from exc
         finally:
             with state.runtime_lock:
-                run_deferred = state.release(clear_command=True)
-            if run_deferred:
-                await self._run_memory_shutdown(state, session_id, asyncio.get_running_loop())
+                state.command_op = False
             # Drain AFTER this response is queued, never inside it: a prompt that arrived
             # mid-switch would otherwise run a whole turn before the client sees the
             # (possibly failed) switch result.

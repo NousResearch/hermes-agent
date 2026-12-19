@@ -1,7 +1,7 @@
-import { Box, NoSelect, ScrollBox, type ScrollBoxHandle, Text, useInput, useStdout, wrapAnsi } from '@hermes/ink'
+import { Box, NoSelect, ScrollBox, type ScrollBoxHandle, Text, useInput, useStdout } from '@hermes/ink'
 import type { DelegationPauseResponse, DelegationStatusResponse, SubagentInterruptResponse } from '@hermes/shared/gateway-types'
 import { useStore } from '@nanostores/react'
-import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useAgentRoster } from '../app/agentRoster.js'
 import {
@@ -638,31 +638,6 @@ function DiffView({
 
 // ── Main overlay ─────────────────────────────────────────────────────
 
-function useFeedbackLines(flash: string, cols: number, height: number, active: boolean) {
-  const [flashPage, setFlashPage] = useState(0)
-  const lines = flash ? wrapAnsi(flash, Math.max(1, cols - 2), { hard: true }).split('\n') : []
-  const pageSize = Math.max(1, Math.floor(height / 4))
-  const pages = Math.ceil(lines.length / pageSize)
-  const page = Math.min(flashPage, Math.max(0, pages - 1))
-  const footer = lines.slice(page * pageSize, (page + 1) * pageSize)
-
-  if (pages > 1) {
-    footer.push(`${page + 1}/${pages} · − +`)
-  }
-
-  useLayoutEffect(() => {
-    setFlashPage(0)
-  }, [flash])
-
-  useInput(ch => {
-    if (ch === '+' || ch === '-') {
-      setFlashPage(Math.max(0, Math.min(pages - 1, page + (ch === '+' ? 1 : -1))))
-    }
-  }, { isActive: active && pages > 1 })
-
-  return footer
-}
-
 export function AgentsOverlay({ gw, initialHistoryIndex = 0, onClose, t }: AgentsOverlayProps) {
   const T = useT().hubs.agents
   const liveSubagents = useAgentRoster()
@@ -681,7 +656,6 @@ export function AgentsOverlay({ gw, initialHistoryIndex = 0, onClose, t }: Agent
   const [filter, setFilter] = useState<FilterMode>('all')
   const [cursor, setCursor] = useState(0)
   const [flash, setFlash] = useState<string>('')
-  const stopRequest = useRef(0)
   const [now, setNow] = useState(() => Date.now())
   // cc-style view switching: list = full-width row picker, detail = full-width
   // scrollable pane.  Two panes side-by-side in Ink fought Yoga flex.
@@ -712,14 +686,12 @@ export function AgentsOverlay({ gw, initialHistoryIndex = 0, onClose, t }: Agent
   const selected = rows[cursor] ?? null
 
   const cols = stdout?.columns ?? 80
-  const height = stdout?.rows ?? 24
-  const footer = useFeedbackLines(flash, cols, height, mode !== 'steer')
 
   const {
     rows: rowsH,
     start: listWindowStart,
     timelineRows
-  } = rosterViewport(height - footer.length, rows.length, cursor)
+  } = rosterViewport((stdout?.rows ?? 24) - (flash ? 1 : 0), rows.length, cursor)
 
   // ── Effects ────────────────────────────────────────────────────────
 
@@ -731,11 +703,6 @@ export function AgentsOverlay({ gw, initialHistoryIndex = 0, onClose, t }: Agent
 
     return () => clearInterval(id)
   }, [replayMode])
-
-  useLayoutEffect(() => {
-    // An acknowledgement from the live turn must not replace replay or turn-finished feedback.
-    stopRequest.current++
-  }, [sid, historyIndex])
 
   useEffect(() => {
     // Clamp stale index when history grows/shrinks beneath us.
@@ -796,42 +763,24 @@ export function AgentsOverlay({ gw, initialHistoryIndex = 0, onClose, t }: Agent
     }
   }
 
-  const interrupt = async (id: string) => {
-    try {
-      const raw = await gw.request<SubagentInterruptResponse>('subagent.interrupt', { session_id: sid, subagent_id: id })
-      const found = asRpcResult<SubagentInterruptResponse>(raw)?.found
+  const interrupt = (id: string) =>
+    gw.request<SubagentInterruptResponse>('subagent.interrupt', { session_id: sid, subagent_id: id })
 
-      return { id, found }
-    } catch {
-      return { id, found: undefined }
-    }
-  }
-
-  const stop = (node: SubagentNode, subtree: boolean) =>
+  const killOne = (id: string) =>
     guardLive(() => {
-      const request = ++stopRequest.current
-      const ids = subtree ? [node.item.id, ...descendantIds(node)] : [node.item.id]
-      setFlash('')
-      void Promise.all(ids.map(interrupt)).then(results => {
-        if (request !== stopRequest.current || sid !== $uiState.get().sid) {
-          return
-        }
+      interrupt(id)
+        .then(raw => {
+          const r = asRpcResult<SubagentInterruptResponse>(raw)
+          setFlash(r?.found ? T.flash.killing(id) : T.flash.notFound(id))
+        })
+        .catch(() => setFlash(T.flash.killFailed(id)))
+    })
 
-        const unconfirmed = results.filter(r => typeof r.found !== 'boolean').map(r => r.id)
-        const missing = results.filter(r => r.found === false).map(r => r.id)
-        const issues = [
-          unconfirmed.length && T.flash.killFailed(unconfirmed.join(', ')),
-          missing.length && T.flash.notFound(missing.join(', '))
-        ].filter(Boolean)
-
-        if (issues.length) {
-          setFlash(issues.join(' · '))
-        } else if (subtree) {
-          setFlash((ids.length === 1 ? T.flash.killingSubtreeOne : T.flash.killingSubtreeOther)(ids.length))
-        } else {
-          setFlash(T.flash.killing(node.item.id))
-        }
-      })
+  const killSubtree = (node: SubagentNode) =>
+    guardLive(() => {
+      const ids = [node.item.id, ...descendantIds(node)]
+      ids.forEach(id => interrupt(id).catch(() => {}))
+      setFlash((ids.length === 1 ? T.flash.killingSubtreeOne : T.flash.killingSubtreeOther)(ids.length))
     })
 
   const togglePause = () =>
@@ -910,8 +859,12 @@ export function AgentsOverlay({ gw, initialHistoryIndex = 0, onClose, t }: Agent
       return togglePause()
     }
 
-    if ((ch === 'x' || ch === 'X') && selected) {
-      return stop(selected, ch === 'X')
+    if (ch === 'x' && selected) {
+      return killOne(selected.item.id)
+    }
+
+    if (ch === 'X' && selected) {
+      return killSubtree(selected)
     }
 
     if (mode === 'detail' || mode === 'tail') {
@@ -1094,7 +1047,11 @@ export function AgentsOverlay({ gw, initialHistoryIndex = 0, onClose, t }: Agent
         <Text color={t.color.accent} wrap="truncate-end">
           {replayMode ? T.hint.footerReplay : T.hint.footerLive}
         </Text>
-        {footer.length > 0 ? <Text color={t.color.accent}>{footer.join('\n')}</Text> : null}
+        {flash ? (
+          <Text color={t.color.accent} wrap="truncate-end">
+            {flash}
+          </Text>
+        ) : null}
 
         {mode === 'list' ? (
           <Text color={t.color.muted} wrap="truncate-end">

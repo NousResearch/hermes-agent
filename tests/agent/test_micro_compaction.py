@@ -794,7 +794,7 @@ class TestMergeAdjacentUserTurnsPersistedMarker:
     identity-skipped and never reaches state.db."""
 
     def _spliced_merge(self):
-        from session_rules.turns import (
+        from agent.context_compressor import (
             _DB_PERSISTED_MARKER,
             COMPRESSED_SUMMARY_METADATA_KEY,
             MICRO_COMPACT_MARKER_KEY,

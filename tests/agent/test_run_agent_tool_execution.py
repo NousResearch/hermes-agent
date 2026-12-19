@@ -7,7 +7,6 @@ import io
 import json
 import logging
 import threading
-import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -15,7 +14,6 @@ import pytest
 
 import run_agent
 from run_agent import AIAgent
-from agent import tool_executor
 from agent.error_classifier import FailoverReason
 from agent.memory_manager import MemoryManager
 from tests.agent import test_run_agent as _base
@@ -55,15 +53,11 @@ class TestExecuteToolCalls:
         messages = []
         with (
             patch("tools.calls.handle_function_call", return_value="ok") as mock_hfc,
-            # Scope the fake to the executor's own ``time`` binding: patching
-            # "agent.tool_executor.time.sleep" replaces stdlib time.sleep for the
-            # whole process, so other threads (env-probe's subprocess.wait
-            # backoff) were counted as executor delays.
-            patch.object(tool_executor, "time", MagicMock(wraps=time)) as executor_time,
+            patch("agent.tool_executor.time.sleep") as mock_sleep,
         ):
             agent._execute_tool_calls_sequential(mock_msg, messages, "task-1")
         assert mock_hfc.call_count == 2
-        executor_time.sleep.assert_not_called()
+        mock_sleep.assert_not_called()
         tool_results = [m for m in messages if m["role"] == "tool"]
         assert [m["tool_call_id"] for m in tool_results] == ["c1", "c2"]
 

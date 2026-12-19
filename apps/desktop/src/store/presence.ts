@@ -9,24 +9,17 @@
  * by itself, so silence is always safe.
  *
  * Evidence, not focus: with the OS idle clock from main (`electron/presence.ts`) the evidence is
- * input anywhere on the computer, blended with live DOM input inside this window while it is
- * visible and focused (and neither locked nor suspended) so a lagging OS idle clock cannot override
- * active typing. Without a system clock (the Webapp, Desktop on Linux) it is pointer/key/wheel/
- * touch input inside this document while it is visible. Focus and visibility gate reporting but
- * never count as input. Nothing here renders: the reporter lives in timers and listeners.
+ * input anywhere on the computer; without it (the Webapp, Desktop on Linux) it is pointer/key/
+ * wheel/touch input inside this document while it is visible. Focus and visibility gate reporting
+ * but never count as input. Nothing here renders: the reporter lives in timers and listeners.
  */
 
 import type { ClientActivityParams } from '@hermes/shared'
-
-import { $routesVersion } from '@/app/routes'
 
 import type { PresenceSnapshot } from '../../electron/presence'
 
 import { $browserNotificationPermission } from './browser-notification-permission'
 import { $gateway } from './gateway'
-import { $primaryGatewayGeneration, $primaryGatewayRoute } from './gateway-primary-route'
-import { gatewayState } from './gateway-registry-state'
-import { $gatewaySocketStates } from './gateway-socket-states'
 import {
   $nativeNotifyPrefs,
   noteDesktopChatSession,
@@ -34,26 +27,14 @@ import {
   turnDoneHostCanAlert,
   turnDoneNotificationWouldFire
 } from './native-notifications'
-import { nativeNotifyBaselineRemainingMs } from './notify-baseline'
-import {
-  PRESENCE_MAX_SESSIONS,
-  presenceView,
-  primaryPresenceChannel,
-  visibleChatSignature,
-  visibleChatStores
-} from './presence-view'
+import { mainChatShowing, mainChatShowingStores, presenceView } from './presence-view'
 import { $activeSessionId, $gatewayState, $selectedStoredSessionId } from './session'
-import { $focusedStoredSessionId, $focusedTreePaneId } from './session-focus'
-import { $sessionStates, $sessionTiles } from './session-states'
+import { $sessionStates } from './session-states'
 
 /** Evidence younger than this counts as the user being here. */
 export const PRESENCE_ACTIVE_SECONDS = 60
-/** At most one heartbeat per this interval while no new input advances the reported timestamp. */
+/** At most one report per this interval while nothing changes. */
 export const PRESENCE_REPORT_MS = 45_000
-/** Small jitter guard so 1ms IPC latency does not push a 45s heartbeat to the next 15s tick. */
-const PRESENCE_REPORT_JITTER_MS = 1000
-/** Refresh early when new input advances the reported timestamp once it is this old. */
-const PRESENCE_STALE_INPUT_MS = 30_000
 /** How often the renderer re-reads its evidence; main's pushes also wake a throttled hidden window. */
 const PRESENCE_TICK_MS = 15_000
 
@@ -61,13 +42,6 @@ const PRESENCE_TICK_MS = 15_000
 const PRESENCE_WAKE_MS = 250
 /** At most one such question per this interval, for input the OS clock does not count. */
 const PRESENCE_WAKE_GAP_MS = 1000
-
-/** Rate-limit diagnostic warnings for rejected `client.activity` RPCs. */
-const PRESENCE_WARN_GAP_MS = 60_000
-/** Bounded exponential backoff for transient `client.activity` RPC failures (2s, 4s, 8s). */
-const PRESENCE_RETRY_BASE_MS = 2_000
-const PRESENCE_MAX_RETRIES = 3
-const NON_RETRYABLE_RPC_CODES = new Set([-32601, 4000, 4001])
 
 const PAGE_INPUT_EVENTS = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart'] as const
 
@@ -93,25 +67,18 @@ export interface PresenceEvidence {
 
 /** What this window can say about the user being here. */
 export function presenceEvidence(inputs: PresenceInputs): PresenceEvidence {
-  const pageIdleSeconds =
-    inputs.lastPageInputAt === null ? null : Math.max(0, (inputs.now - inputs.lastPageInputAt) / 1000)
-
   if (inputs.system) {
-    let idleSeconds = inputs.systemIdleSeconds
-
-    if (!inputs.locked && !inputs.suspended && inputs.visible && inputs.focused && pageIdleSeconds !== null) {
-      idleSeconds = idleSeconds === null ? pageIdleSeconds : Math.min(idleSeconds, pageIdleSeconds)
-    }
-
+    const idleSeconds = inputs.systemIdleSeconds
     const active = !inputs.locked && !inputs.suspended && idleSeconds !== null && idleSeconds < PRESENCE_ACTIVE_SECONDS
 
     return { active, basis: 'system', idleSeconds }
   }
 
+  const idleSeconds = inputs.lastPageInputAt === null ? null : Math.max(0, (inputs.now - inputs.lastPageInputAt) / 1000)
   // A hidden page cannot be where the user is looking, whatever its last input was.
-  const active = inputs.visible && pageIdleSeconds !== null && pageIdleSeconds < PRESENCE_ACTIVE_SECONDS
+  const active = inputs.visible && idleSeconds !== null && idleSeconds < PRESENCE_ACTIVE_SECONDS
 
-  return { active, basis: 'page', idleSeconds: pageIdleSeconds }
+  return { active, basis: 'page', idleSeconds }
 }
 
 export interface PresenceChannel {
@@ -122,18 +89,7 @@ export interface PresenceChannel {
   readonly clientActivityConnection?: boolean
   /** `'open'` only once the connection is negotiated; a report never waits for it. */
   readonly connectionState: string
-  /** Opaque identity of the current open socket generation, used to detect per-channel reconnects. */
-  readonly socketIdentity?: object | null
-  /** Optional hook firing when `clientActivity` or `clientActivityConnection` flips to `true`. */
-  onCapabilitiesChange?: (handler: () => void) => () => void
   request<T>(method: string, params: Record<string, unknown>): Promise<T>
-}
-
-export interface PresenceChannelSessions {
-  channel: PresenceChannel | null
-  /** Sessions to claim on `channel`; empty represents a connection-level claim (needs `clientActivityConnection`). */
-  sessions: string[]
-  covered?: boolean
 }
 
 /** What this window presents, with the connection a submit for it would use (`presence-view.ts`). */
@@ -143,29 +99,17 @@ export type PresenceView =
   /** In view, but the backend could not tell it from another session on the same socket; `channel` is the shared primary socket when known, and `sessionId` is preserved only for local interactive chat tracking. */
   | { kind: 'unroutable'; channel?: PresenceChannel | null; sessionId?: string }
   /** `channel` is null while the owning connection is not open. */
-  | { kind: 'session'; channel: PresenceChannel | null; sessionId: string; covered?: boolean }
-  /** Zero or more visible chat sessions grouped per owning channel. */
-  | {
-      kind: 'sessions'
-      entries: PresenceChannelSessions[]
-      channel?: PresenceChannel | null
-      trackedSessionIds?: string[]
-    }
+  | { kind: 'session'; channel: PresenceChannel | null; sessionId: string }
 
 export interface PresenceSystemSource {
   get: () => Promise<PresenceSnapshot>
   onChange: (callback: (snapshot: PresenceSnapshot) => void) => () => void
 }
 
-export interface PresenceCanAlertOptions {
-  /** True when the reported session's pane is covered (preserved for session-only or unfocused views). */
-  covered?: boolean
-}
-
 export interface PresenceReporterDeps {
   view: () => PresenceView
   /** This client can get the user's attention (for `sessionId`, or at the computer when `null`). */
-  canAlert: (sessionId: null | string, options?: PresenceCanAlertOptions) => boolean
+  canAlert: (sessionId: null | string) => boolean
   visible: () => boolean
   focused: () => boolean
   /** Where page input is listened for (the document). */
@@ -187,14 +131,10 @@ export interface PresenceInputAge {
 export interface PresenceReporter {
   /** Re-read the evidence (asking main for a fresh idle time when it has one) and report if due. */
   refresh: () => void
-  /** Emit synchronously using cached evidence (recording `idle_seconds: 0` when visible+focused
-   *  and `touchInput` is true), then reconcile asynchronously with the OS clock if present. */
-  flush: (options?: { touchInput?: boolean }) => void
   evidence: () => PresenceEvidence
   inputAge: () => PresenceInputAge
-  /** A connection reopened: whatever it was told is gone, so the next claim goes out at once.
-   *  When `channel` is supplied, only that channel's state is cleared. */
-  reconnected: (channel?: PresenceChannel) => void
+  /** A connection reopened: whatever it was told is gone, so the next claim goes out at once. */
+  reconnected: () => void
   stop: () => void
 }
 
@@ -204,134 +144,11 @@ interface Statement {
   active: boolean
   at: number
   canAlert: boolean
-  idleSeconds: number
-  reportedInputAt: number
-  sessions: string[]
-}
-
-interface TargetClaim {
-  covered: boolean
-  sessions: string[]
+  sessionId: null | string
 }
 
 const usable = (channel: null | PresenceChannel | undefined): channel is PresenceChannel =>
   channel?.connectionState === 'open' && channel.clientActivity === true
-
-function sameSessions(left: readonly string[], right: readonly string[]): boolean {
-  return left.length === right.length && left.every((id, index) => id === right[index])
-}
-
-function rpcErrorCode(error: unknown): number | undefined {
-  const code = (error as { code?: unknown } | null)?.code
-
-  return typeof code === 'number' ? code : undefined
-}
-
-function mergeSessionIds(existing: string[], incoming: readonly string[]): void {
-  for (const id of incoming) {
-    if (existing.length >= PRESENCE_MAX_SESSIONS) {
-      return
-    }
-
-    if (!existing.includes(id)) {
-      existing.push(id)
-    }
-  }
-}
-
-function collectTargets(view: PresenceView): Map<PresenceChannel, TargetClaim> {
-  const targets = new Map<PresenceChannel, TargetClaim>()
-
-  if (view.kind === 'none' || view.kind === 'unroutable') {
-    if (usable(view.channel) && view.channel.clientActivityConnection === true) {
-      targets.set(view.channel, { covered: false, sessions: [] })
-    }
-
-    return targets
-  }
-
-  if (view.kind === 'session') {
-    if (usable(view.channel)) {
-      targets.set(view.channel, { covered: Boolean(view.covered), sessions: [view.sessionId] })
-    }
-
-    return targets
-  }
-
-  for (const entry of view.entries) {
-    if (!usable(entry.channel)) {
-      continue
-    }
-
-    if (entry.sessions.length === 0 && entry.channel.clientActivityConnection !== true) {
-      continue
-    }
-
-    const current = targets.get(entry.channel) ?? { covered: false, sessions: [] }
-    mergeSessionIds(current.sessions, entry.sessions)
-    current.covered = current.covered || Boolean(entry.covered)
-    targets.set(entry.channel, current)
-  }
-
-  return targets
-}
-
-function collectAwayTargets(
-  view: PresenceView,
-  told: ReadonlyMap<PresenceChannel, Statement>,
-  primary: PresenceChannel | null | undefined
-): Set<PresenceChannel> {
-  const targets = new Set(told.keys())
-
-  if (view.channel) {
-    targets.add(view.channel)
-  }
-
-  if (view.kind === 'sessions') {
-    for (const entry of view.entries) {
-      if (entry.channel) {
-        targets.add(entry.channel)
-      }
-    }
-  }
-
-  if (primary) {
-    targets.add(primary)
-  }
-
-  return targets
-}
-
-function isClaimDue(
-  last: Statement | undefined,
-  sessions: readonly string[],
-  canAlert: boolean,
-  idleSeconds: number,
-  at: number,
-  wasActive: boolean,
-  force: boolean
-): boolean {
-  if (!wasActive || !last?.active || !sameSessions(last.sessions, sessions) || last.canAlert !== canAlert) {
-    return true
-  }
-
-  if (at - last.at >= PRESENCE_REPORT_MS - PRESENCE_REPORT_JITTER_MS) {
-    return true
-  }
-
-  const currentInputAt = at - idleSeconds * 1000
-
-  // Check real input advancement (>= jitter guard to ignore integer-second OS clock truncation)
-  // rather than `idleSeconds < last.idleSeconds`, which stays false when `last.idleSeconds === 0`.
-  if (
-    at - last.reportedInputAt >= PRESENCE_STALE_INPUT_MS &&
-    currentInputAt - last.reportedInputAt >= PRESENCE_REPORT_JITTER_MS
-  ) {
-    return true
-  }
-
-  return force && (currentInputAt > last.reportedInputAt || at - last.at >= PRESENCE_REPORT_JITTER_MS)
-}
 
 export function createPresenceReporter(deps: PresenceReporterDeps): PresenceReporter {
   const now = deps.now ?? (() => performance.now())
@@ -342,21 +159,19 @@ export function createPresenceReporter(deps: PresenceReporterDeps): PresenceRepo
   let snapshotAt = startedAt
   let lastPageInputAt: null | number = null
   let active = false
-  let stopped = false
   let pendingEvaluate: ReturnType<typeof setTimeout> | null = null
   let wakeAskedAt = Number.NEGATIVE_INFINITY
-  let lastWarnAt = Number.NEGATIVE_INFINITY
   const told = new Map<PresenceChannel, Statement>()
   // The newest statement each connection accepted, with its send order: what it holds after a failure.
   const confirmed = new Map<PresenceChannel, { order: number; statement: Statement }>()
   let sent = 0
   // Connections already told `away` in this lock/suspend episode.
   const awayTold = new Set<PresenceChannel>()
-  const retries = new Map<PresenceChannel, { attempts: number; timer: ReturnType<typeof setTimeout> | null }>()
-  const seenSocket = new WeakMap<PresenceChannel, object>()
 
-  const evidence = (at = now()): PresenceEvidence =>
-    presenceEvidence({
+  const evidence = (): PresenceEvidence => {
+    const at = now()
+
+    return presenceEvidence({
       ...snapshot,
       systemIdleSeconds: snapshotIdle === null ? null : snapshotIdle + (at - snapshotAt) / 1000,
       lastPageInputAt,
@@ -364,81 +179,11 @@ export function createPresenceReporter(deps: PresenceReporterDeps): PresenceRepo
       focused: deps.focused(),
       now: at
     })
-
-  const clearRetry = (channel: PresenceChannel) => {
-    const entry = retries.get(channel)
-
-    if (entry?.timer) {
-      clearTimeout(entry.timer)
-    }
-
-    retries.delete(channel)
   }
 
   const forget = (channel: PresenceChannel) => {
     told.delete(channel)
     confirmed.delete(channel)
-    awayTold.delete(channel)
-    clearRetry(channel)
-  }
-
-  const checkSocketIdentity = (channel: PresenceChannel) => {
-    const identity = channel.socketIdentity
-
-    if (identity == null) {
-      return
-    }
-
-    const previous = seenSocket.get(channel)
-
-    if (previous !== undefined && previous !== identity) {
-      forget(channel)
-    }
-
-    seenSocket.set(channel, identity)
-  }
-
-  const warnRejected = (error: unknown, code: number | undefined) => {
-    const at = now()
-
-    if (at - lastWarnAt < PRESENCE_WARN_GAP_MS) {
-      return
-    }
-
-    lastWarnAt = at
-    const reason = error instanceof Error ? error.message : String(error)
-    console.warn('[presence] client.activity failed', code !== undefined ? { code, reason } : { reason })
-  }
-
-  const scheduleRetry = (channel: PresenceChannel, code: number | undefined) => {
-    if (stopped || !usable(channel) || (code !== undefined && NON_RETRYABLE_RPC_CODES.has(code))) {
-      return
-    }
-
-    const prev = retries.get(channel)
-    const attempts = (prev?.attempts ?? 0) + 1
-
-    if (attempts > PRESENCE_MAX_RETRIES) {
-      return
-    }
-
-    if (prev?.timer) {
-      clearTimeout(prev.timer)
-    }
-
-    const timer = setTimeout(() => {
-      const current = retries.get(channel)
-
-      if (current) {
-        current.timer = null
-      }
-
-      if (!stopped) {
-        refresh()
-      }
-    }, PRESENCE_RETRY_BASE_MS * 2 ** (attempts - 1))
-
-    retries.set(channel, { attempts, timer })
   }
 
   // Checked at the moment of sending, never queued: a connection that is not ready drops the report,
@@ -450,31 +195,19 @@ export function createPresenceReporter(deps: PresenceReporterDeps): PresenceRepo
       return
     }
 
-    const pendingRetry = retries.get(channel)
-
-    if (pendingRetry?.timer) {
-      clearTimeout(pendingRetry.timer)
-      pendingRetry.timer = null
-    }
-
     const order = (sent += 1)
     told.set(channel, statement)
     // A refused or failed report must never reach the user or the connection. It was not told,
     // though: the connection holds the newest statement it accepted (an older one still in flight
-    // or failed is not that), and a bounded retry corrects it again. Only while the failed one
+    // or failed is not that), and the next evaluation corrects it again. Only while the failed one
     // is still the newest statement, so a late failure cannot undo a later report.
     channel.request('client.activity', { ...params }).then(
       () => {
-        clearRetry(channel)
-
         if ((confirmed.get(channel)?.order ?? 0) < order) {
           confirmed.set(channel, { order, statement })
         }
       },
-      (error: unknown) => {
-        const code = rpcErrorCode(error)
-        warnRejected(error, code)
-
+      () => {
         if (told.get(channel) !== statement) {
           return
         }
@@ -488,34 +221,39 @@ export function createPresenceReporter(deps: PresenceReporterDeps): PresenceRepo
         }
 
         awayTold.delete(channel)
-        scheduleRetry(channel, code)
       }
     )
   }
 
   // An empty list withdraws everything this connection holds without claiming any input.
-  const withdraw = (channel: PresenceChannel, current: PresenceEvidence, away = false) => {
-    const at = now()
-    const idleSeconds = current.idleSeconds ?? PRESENCE_ACTIVE_SECONDS
-
+  const withdraw = (channel: PresenceChannel, current: PresenceEvidence, away = false) =>
     send(
       channel,
       {
         ...(away ? { away: true } : { can_alert: false }),
         basis: current.basis,
-        idle_seconds: idleSeconds,
+        idle_seconds: current.idleSeconds ?? PRESENCE_ACTIVE_SECONDS,
         sessions: []
       },
-      { active: false, at, canAlert: false, idleSeconds, reportedInputAt: at - idleSeconds * 1000, sessions: [] }
+      { active: false, at: now(), canAlert: false, sessionId: null }
     )
-  }
 
   // Away once per episode on every connection that holds a statement, owns the view, or is the
   // window's primary connection (server-seen input, a submit, may be there before any report).
   const reportAway = (view: PresenceView, current: PresenceEvidence) => {
-    for (const channel of collectAwayTargets(view, told, deps.primaryChannel?.())) {
-      checkSocketIdentity(channel)
+    const targets = new Set(told.keys())
 
+    if (view.channel) {
+      targets.add(view.channel)
+    }
+
+    const primary = deps.primaryChannel?.()
+
+    if (primary) {
+      targets.add(primary)
+    }
+
+    for (const channel of targets) {
       if (usable(channel) && !awayTold.has(channel)) {
         awayTold.add(channel)
         withdraw(channel, current, true)
@@ -523,39 +261,28 @@ export function createPresenceReporter(deps: PresenceReporterDeps): PresenceRepo
     }
   }
 
-  const claim = (
-    channel: PresenceChannel,
-    target: TargetClaim,
-    current: PresenceEvidence,
-    wasActive: boolean,
-    force: boolean
-  ) => {
+  const claim = (channel: PresenceChannel, sessionId: null | string, current: PresenceEvidence, wasActive: boolean) => {
     const last = told.get(channel)
-    const canAlert =
-      target.sessions.length === 0
-        ? deps.canAlert(null)
-        : target.sessions.every(id => deps.canAlert(id, target.covered ? { covered: true } : undefined))
+    const canAlert = deps.canAlert(sessionId)
 
     if (current.active && current.idleSeconds !== null) {
-      const at = now()
+      const due =
+        !wasActive ||
+        !last?.active ||
+        last.sessionId !== sessionId ||
+        last.canAlert !== canAlert ||
+        now() - last.at >= PRESENCE_REPORT_MS
 
-      if (isClaimDue(last, target.sessions, canAlert, current.idleSeconds, at, wasActive, force)) {
+      if (due) {
         send(
           channel,
           {
             basis: current.basis,
             can_alert: canAlert,
             idle_seconds: current.idleSeconds,
-            sessions: [...target.sessions]
+            sessions: sessionId ? [sessionId] : []
           },
-          {
-            active: true,
-            at,
-            canAlert,
-            idleSeconds: current.idleSeconds,
-            reportedInputAt: at - current.idleSeconds * 1000,
-            sessions: [...target.sessions]
-          }
+          { active: true, at: now(), canAlert, sessionId }
         )
       }
 
@@ -563,21 +290,19 @@ export function createPresenceReporter(deps: PresenceReporterDeps): PresenceRepo
     }
 
     // Stale evidence: nothing new to claim, but a claim that stopped being true is withdrawn.
-    if (last?.active && (!sameSessions(last.sessions, target.sessions) || (last.canAlert && !canAlert))) {
+    if (last?.active && (last.sessionId !== sessionId || (last.canAlert && !canAlert))) {
       withdraw(channel, current)
     }
   }
 
-  const evaluate = (force = false, at?: number) => {
-    const current = evidence(at)
+  const evaluate = () => {
+    const current = evidence()
     const wasActive = active
     const view = deps.view()
     const away = snapshot.locked || snapshot.suspended
     active = current.active
 
-    for (const channel of [...told.keys()]) {
-      checkSocketIdentity(channel)
-
+    for (const channel of told.keys()) {
       if (!usable(channel)) {
         forget(channel)
       }
@@ -588,20 +313,21 @@ export function createPresenceReporter(deps: PresenceReporterDeps): PresenceRepo
     }
 
     awayTold.clear()
-    const targets = collectTargets(view)
+    // A connection-level claim (no session in view) goes only to a backend that keeps one; a
+    // session-only backend gets what it always got: the previous claim withdrawn once, then nothing.
+    const target =
+      usable(view.channel) && (view.kind === 'session' || view.channel.clientActivityConnection === true)
+        ? view.channel
+        : null
 
-    for (const channel of targets.keys()) {
-      checkSocketIdentity(channel)
-    }
-
-    for (const [channel, statement] of [...told]) {
-      if (!targets.has(channel) && statement.active) {
+    for (const [channel, statement] of told) {
+      if (channel !== target && statement.active) {
         withdraw(channel, current)
       }
     }
 
-    for (const [channel, target] of targets) {
-      claim(channel, target, current, wasActive, force)
+    if (target) {
+      claim(target, view.kind === 'session' ? view.sessionId : null, current, wasActive)
     }
   }
 
@@ -612,8 +338,8 @@ export function createPresenceReporter(deps: PresenceReporterDeps): PresenceRepo
       return
     }
 
-    // Page input from before a sleep or lock is no evidence after it, however the clock counted it.
-    if ((snapshot.suspended && !next.suspended) || (snapshot.locked && !next.locked)) {
+    // Page input from before a sleep is no evidence after it, however the clock counted the sleep.
+    if (snapshot.suspended && !next.suspended) {
       lastPageInputAt = null
     }
 
@@ -623,6 +349,8 @@ export function createPresenceReporter(deps: PresenceReporterDeps): PresenceRepo
     snapshotAt = now()
     evaluate()
   }
+
+  let stopped = false
 
   // A held snapshot ages between main's pushes; asking again keeps idle time exact.
   const refresh = () => {
@@ -636,57 +364,22 @@ export function createPresenceReporter(deps: PresenceReporterDeps): PresenceRepo
     )
   }
 
-  const flush = ({ touchInput = true }: { touchInput?: boolean } = {}) => {
-    if (stopped) {
-      return
-    }
-
-    if (pendingEvaluate !== null) {
-      clearTimeout(pendingEvaluate)
-      pendingEvaluate = null
-    }
-
-    const at = now()
-
-    if (touchInput && !snapshot.locked && !snapshot.suspended && deps.visible() && deps.focused()) {
-      lastPageInputAt = at
-    }
-
-    if (!deps.system || snapshot.seq >= 0 || touchInput) {
-      evaluate(touchInput, at)
-    }
-
-    if (deps.system) {
-      refresh()
-    }
-  }
-
-  const hasStaleReportedInput = (at: number): boolean => {
-    for (const statement of told.values()) {
-      if (statement.active && at - statement.reportedInputAt >= PRESENCE_STALE_INPUT_MS) {
-        return true
-      }
-    }
-
-    return false
-  }
-
-  // Passive, capture-phase, and only a timestamp: the report itself is rate-limited above. The two
-  // exceptions are input that ends an idle spell and fresh input once the server's reported input
-  // timestamp is >= 30s old, which must refresh now rather than waiting for the next tick.
+  // Passive, capture-phase, and only a timestamp: the report itself is rate-limited above. The one
+  // exception is input that ends an idle spell, which must report now rather than at the next tick.
+  // With an OS clock that clock stays the only evidence: main is asked again once the OS has had a
+  // moment to count this input, instead of waiting for main's next poll.
   const onPageInput = () => {
     if (!deps.visible()) {
       return
     }
 
-    const at = now()
-    lastPageInputAt = at
+    lastPageInputAt = now()
 
-    if ((active && !hasStaleReportedInput(at)) || pendingEvaluate !== null) {
+    if (active || pendingEvaluate !== null) {
       return
     }
 
-    const wait = snapshot.system ? Math.max(PRESENCE_WAKE_MS, wakeAskedAt + PRESENCE_WAKE_GAP_MS - at) : 0
+    const wait = snapshot.system ? Math.max(PRESENCE_WAKE_MS, wakeAskedAt + PRESENCE_WAKE_GAP_MS - now()) : 0
 
     pendingEvaluate = setTimeout(() => {
       pendingEvaluate = null
@@ -712,38 +405,28 @@ export function createPresenceReporter(deps: PresenceReporterDeps): PresenceRepo
     return { basis, idleSeconds }
   }
 
-  const reconnected = (channel?: PresenceChannel) => {
-    if (channel) {
-      forget(channel)
-
-      return
-    }
-
-    for (const key of [...told.keys(), ...confirmed.keys(), ...awayTold, ...retries.keys()]) {
-      forget(key)
-    }
-  }
-
   const offSystem = deps.system?.onChange(adopt)
   refresh()
   const ticker = setInterval(refresh, PRESENCE_TICK_MS)
 
   return {
     refresh,
-    flush,
     evidence,
     inputAge,
-    reconnected,
+    reconnected: () => {
+      for (const statement of told.values()) {
+        statement.at = Number.NEGATIVE_INFINITY
+      }
+
+      // A reopened connection holds nothing it accepted before.
+      confirmed.clear()
+    },
     stop: () => {
       stopped = true
       clearInterval(ticker)
 
       if (pendingEvaluate !== null) {
         clearTimeout(pendingEvaluate)
-      }
-
-      for (const channel of [...retries.keys()]) {
-        clearRetry(channel)
       }
 
       offSystem?.()
@@ -757,7 +440,6 @@ export function createPresenceReporter(deps: PresenceReporterDeps): PresenceRepo
 
 const documentVisible = () => document.visibilityState === 'visible'
 const documentFocused = () => document.hasFocus()
-const windowFocused = () => documentVisible() && documentFocused()
 
 let windowReporter: PresenceReporter | null = null
 
@@ -771,250 +453,63 @@ export function refreshWindowPresence(): void {
   windowReporter?.refresh()
 }
 
-/** Synchronously flush presence right before `prompt.submit` leaves the renderer, if a reporter is active. */
-export function flushPresenceForSubmit(): void {
-  windowReporter?.flush()
-}
-
-function boundPresenceKey(): string {
-  const states = $sessionStates.get()
-  const activeId = $activeSessionId.get() ?? ''
-  const activeStored = states[activeId]?.storedSessionId ?? ''
-  const tiles = $sessionTiles.get()
-
-  if (tiles.length === 0) {
-    return `${activeId}:${activeStored}`
-  }
-
-  const tileKey = tiles
-    .map(tile => (tile.runtimeId ? `${tile.storedSessionId}=${tile.runtimeId}:${states[tile.runtimeId]?.storedSessionId ?? ''}` : ''))
-    .join('|')
-
-  return `${activeId}:${activeStored}#${tileKey}`
-}
-
-function trackViewSessions(current: PresenceView): void {
-  if (current.kind === 'session' || (current.kind === 'unroutable' && current.sessionId)) {
-    noteDesktopChatSession(current.sessionId)
-  } else if (current.kind === 'sessions' && current.trackedSessionIds) {
-    for (const id of current.trackedSessionIds) {
-      noteDesktopChatSession(id)
-    }
-  }
-}
-
-function livePresenceChannels(): Set<PresenceChannel> {
-  const channels = new Set<PresenceChannel>()
-  const primary = primaryPresenceChannel()
-  const active = $gateway.get()
-
-  if (primary) {
-    channels.add(primary)
-  }
-
-  if (active) {
-    channels.add(active)
-  }
-
-  for (const entry of gatewayState().secondaries.values()) {
-    channels.add(entry.gateway)
-  }
-
-  return channels
-}
-
-function createChannelWatcher(
-  reporter: PresenceReporter,
-  isStopped: () => boolean,
-  onCapabilities: (channel: PresenceChannel) => void
-) {
-  const capUnsubs = new Map<PresenceChannel, () => void>()
-  const knownSockets = new WeakMap<PresenceChannel, { identity: object | null | undefined; state: string }>()
-
-  const sync = () => {
-    const channels = livePresenceChannels()
-
-    for (const [channel, off] of capUnsubs) {
-      if (!channels.has(channel)) {
-        off()
-        capUnsubs.delete(channel)
-      }
-    }
-
-    for (const channel of channels) {
-      const prev = knownSockets.get(channel)
-      const identity = channel.socketIdentity
-      const state = channel.connectionState
-      const reopened =
-        prev !== undefined &&
-        state === 'open' &&
-        (prev.state !== 'open' || (identity != null && prev.identity !== undefined && prev.identity !== identity))
-
-      if (reopened) {
-        reporter.reconnected(channel)
-      }
-
-      knownSockets.set(channel, { identity, state })
-
-      if (!capUnsubs.has(channel) && channel.onCapabilitiesChange) {
-        capUnsubs.set(
-          channel,
-          channel.onCapabilitiesChange(() => {
-            if (!isStopped()) {
-              // Record the already-observed socket state before flushing so a follow-up
-              // `$gatewaySocketStates` tick for the same open socket does not reset and resend.
-              knownSockets.set(channel, { identity: channel.socketIdentity, state: channel.connectionState })
-              onCapabilities(channel)
-            }
-          })
-        )
-      }
-    }
-  }
-
-  const stop = () => {
-    for (const off of capUnsubs.values()) {
-      off()
-    }
-
-    capUnsubs.clear()
-  }
-
-  return { stop, sync }
-}
-
 /** Start this window's reporter; called once by the hook that owns the gateway connection. */
 export function startPresenceReporter(): () => void {
   const reporter = createPresenceReporter({
-    // While this window is visible and focused, the user is actively in Hermes Desktop (every
-    // visible chat session and the connection-level record can alert; covered sessions are only
-    // reported on session-only backends or while unfocused). When unfocused/backgrounded, `can_alert`
-    // matches whether Desktop's own turn-done OS notification would fire / host can alert.
-    canAlert: (sessionId, options) => {
+    // The user sees the reply on screen (or is actively in Hermes Desktop), or this client would
+    // hand its own OS notification to a host that can show it.
+    canAlert: sessionId => {
       if (sessionId !== null) {
-        return (!options?.covered && windowFocused()) || turnDoneNotificationWouldFire(sessionId)
+        return (documentVisible() && documentFocused() && mainChatShowing()) || turnDoneNotificationWouldFire(sessionId)
       }
 
-      return windowFocused() || turnDoneHostCanAlert()
+      return (documentVisible() && documentFocused()) || turnDoneHostCanAlert()
     },
     focused: documentFocused,
     inputTarget: document,
-    primaryChannel: primaryPresenceChannel,
+    primaryChannel: () => $gateway.get(),
     system: window.hermesDesktop?.presence,
     view: () => {
-      const current = presenceView(windowFocused())
-      trackViewSessions(current)
+      const current = presenceView()
+
+      if (current.kind === 'session' || (current.kind === 'unroutable' && current.sessionId)) {
+        noteDesktopChatSession(current.sessionId)
+      }
 
       return current
     },
     visible: documentVisible
   })
 
+  const onView = () => reporter.refresh()
   let stopped = false
-  let baselineTimer: ReturnType<typeof setTimeout> | null = null
-  let baselineDeadline = 0
-
-  const clearBaselineTimer = () => {
-    if (baselineTimer !== null) {
-      clearTimeout(baselineTimer)
-      baselineTimer = null
-      baselineDeadline = 0
-    }
-  }
-
-  const scheduleBaselineExpiry = () => {
-    if (stopped || windowFocused()) {
-      clearBaselineTimer()
-
-      return
-    }
-
-    const remaining = nativeNotifyBaselineRemainingMs()
-
-    if (remaining <= 0) {
-      clearBaselineTimer()
-
-      return
-    }
-
-    const deadline = Date.now() + remaining
-
-    if (baselineTimer !== null && baselineDeadline === deadline) {
-      return
-    }
-
-    clearBaselineTimer()
-    baselineDeadline = deadline
-    baselineTimer = setTimeout(() => {
-      baselineTimer = null
-      baselineDeadline = 0
-
-      if (!stopped) {
-        onView()
-      }
-    }, remaining)
-  }
-
-  const watcher = createChannelWatcher(
-    reporter,
-    () => stopped,
-    channel => {
-      reporter.reconnected(channel)
-      scheduleBaselineExpiry()
-      reporter.flush({ touchInput: false })
-    }
-  )
-
-  const onView = () => {
-    watcher.sync()
-    scheduleBaselineExpiry()
-    reporter.refresh()
-  }
-
   // Main's answer about OS notifications decides can_alert in a background window: ask now, not at
   // the first blur, and read presence again once it is in.
   void readHostNotifySupport()?.then(() => !stopped && onView())
-  let lastBoundKey = boundPresenceKey()
-  let lastVisibleKey = visibleChatSignature()
-  watcher.sync()
-  scheduleBaselineExpiry()
+  const boundStored = () => $sessionStates.get()[$activeSessionId.get() ?? '']?.storedSessionId
+  let boundStoredId = boundStored()
+  let chatShowing = mainChatShowing()
 
   const offs = [
-    $activeSessionId.listen(() => {
-      // Update the binding snapshot immediately so a runtime rebind of the same stored session
-      // still registers as a change when `$sessionStates` later publishes the new runtime's binding.
-      lastBoundKey = boundPresenceKey()
-      onView()
-    }),
+    $activeSessionId.listen(onView),
     $selectedStoredSessionId.listen(onView),
     $gateway.listen(onView),
-    $gatewaySocketStates.listen(onView),
-    $primaryGatewayRoute.listen(onView),
-    $primaryGatewayGeneration.listen(onView),
-    $sessionTiles.listen(() => {
-      lastBoundKey = boundPresenceKey()
-      lastVisibleKey = visibleChatSignature()
-      onView()
-    }),
-    $focusedStoredSessionId.listen(onView),
-    $focusedTreePaneId.listen(onView),
-    $routesVersion.listen(onView),
-    // Only the active runtime's and open tiles' bindings matter; the map changes with every delta.
+    // Only the active runtime's binding matters; the map itself changes with every stream delta.
     $sessionStates.listen(() => {
-      const next = boundPresenceKey()
+      const next = boundStored()
 
-      if (next !== lastBoundKey) {
-        lastBoundKey = next
+      if (next !== boundStoredId) {
+        boundStoredId = next
         onView()
       }
     }),
-    // The layout changes with every drag; only chat pane visibility changes matter.
-    ...visibleChatStores().map(store =>
+    // The layout changes with every drag; only the main chat going behind or in front matters.
+    ...mainChatShowingStores().map(store =>
       store.listen(() => {
-        const next = visibleChatSignature()
+        const next = mainChatShowing()
 
-        if (next !== lastVisibleKey) {
-          lastVisibleKey = next
+        if (next !== chatShowing) {
+          chatShowing = next
           onView()
         }
       })
@@ -1024,7 +519,7 @@ export function startPresenceReporter(): () => void {
     $gatewayState.listen(state => {
       // Every (re)connection starts with an empty presence record on the backend.
       if (state === 'open') {
-        reporter.reconnected($gateway.get() ?? undefined)
+        reporter.reconnected()
       }
 
       onView()
@@ -1041,8 +536,6 @@ export function startPresenceReporter(): () => void {
 
   return () => {
     stopped = true
-    clearBaselineTimer()
-    watcher.stop()
     offs.forEach(off => off())
     window.removeEventListener('hashchange', onView)
     window.removeEventListener('focus', onView)

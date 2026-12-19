@@ -488,11 +488,13 @@ def grant_tree_user_access(root: str | Path, *, pin_root: bool = False,
     token = _walk_deadline.set(deadline)
     essentials: list[Path] = []
     done: set[Path] = set()
+    seen: set[Path] = set()
     try:
         if first:
             essentials, done = _grant_named(root, real_root, first, deadline)
-            tried = done | set(essentials)
-            walk = (entry for entry in walk if entry[0] not in tried)
+            # Only what got its grant leaves the walk: a refused named path (a hard link) must stay in
+            # it so the icacls fallback's link map sees it before granting its parents.
+            walk = (entry for entry in walk if entry[0] not in done and (seen.add(entry[0]) or True))
         try:
             granted, skipped, failed = _grant_entries_streaming(
                 root, real_root, walk, skipped, deadline=deadline, progress=progress)
@@ -512,7 +514,9 @@ def grant_tree_user_access(root: str | Path, *, pin_root: bool = False,
     finally:
         _walk_deadline.reset(token)
     granted += len(done)
-    failed = [*failed, *((path, NAMED_PATH_NOT_GRANTED) for path in essentials)]
+    # A named path the bulk walk then granted (seen, neither failed nor skipped) is no longer owed.
+    retried = seen - {path for path, _ in failed} - set(skipped)
+    failed = [*failed, *((path, NAMED_PATH_NOT_GRANTED) for path in essentials if path not in retried)]
     if skipped:
         log.warning("Elevated ACL repair skipped %d junction/symlink/hard-link entr%s under %s (never "
                     "granted through): %s", len(skipped), "y" if len(skipped) == 1 else "ies", root,

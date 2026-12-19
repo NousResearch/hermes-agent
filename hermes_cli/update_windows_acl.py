@@ -55,8 +55,9 @@ def _say(message: str) -> None:
 def _deferral_record() -> tuple[Path, str] | None:
     """``(record path, update id)`` for the pending source-update tail: the id is bound to that
     obligation the first time the step runs for it (the update's receipt id, or a fresh one for a
-    receiptless source change), kept by tail retries and child recovery, and cleared with it
-    (``venv_sync.clear_completion``). None without a pending tail."""
+    receiptless source change), kept by tail retries and child recovery, replaced when a new
+    update's receipt runs the tail, and cleared with it (``venv_sync.clear_completion``). None
+    without a pending tail."""
     try:
         from hermes_cli import update_receipt
         from hermes_cli._startup_fast import project_root_str
@@ -70,8 +71,9 @@ def _deferral_record() -> tuple[Path, str] | None:
             update_id = id_path.read_text(encoding="ascii").strip()
         except FileNotFoundError:
             update_id = ""
-        if not update_id:
-            update_id = update_receipt.current_correlation_id() or uuid.uuid4().hex
+        current = update_receipt.current_correlation_id()
+        if not update_id or (current and current != update_id):  # first run, or a new update's tail
+            update_id = current or uuid.uuid4().hex
             id_path.write_text(update_id, encoding="ascii")
     except (ImportError, OSError, UnicodeError):
         return None

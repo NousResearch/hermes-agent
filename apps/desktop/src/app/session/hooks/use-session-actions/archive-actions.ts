@@ -10,6 +10,7 @@ import { clearNotifications, notify, notifyError } from '@/store/notifications'
 import { withoutPinIntent } from '@/store/pinned-sessions'
 import { $profiles } from '@/store/profile'
 import { sessionPinId } from '@/store/session'
+import { forgetPinSyncState } from '@/store/session-pin-sync'
 import {
   beginSessionMutation,
   endSessionMutation,
@@ -222,6 +223,8 @@ export function useArchiveActions({
         }
 
         reloadOpenArchivedView()
+        // The archive carried pinned=false: an older pin still journaled for it is settled.
+        archivedIds.filter((id): id is string => Boolean(id)).forEach(forgetPinSyncState)
         // Archived rows never reach the sidebar, so their persisted unread can
         // only rot. Dropped after the RPC so a failed archive keeps it.
         forgetSessionUnread(archivedIds, profile)

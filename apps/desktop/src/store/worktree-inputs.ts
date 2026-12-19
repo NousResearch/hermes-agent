@@ -53,7 +53,7 @@ export function notifyWorktreeInputs(includes?: HermesWorktreeInclude[]): void {
     notify({
       kind: 'warning',
       title: translateNow('sidebar.projects.worktreeInputsHeading'),
-      message: lines.map(line => `${line}.`).join(' '),
+      message: lines.map(line => (/[.!?。]$/.test(line) ? line : `${line}.`)).join(' '),
       persistent: true
     })
   }

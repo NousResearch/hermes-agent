@@ -221,7 +221,7 @@ def run(leg):
     try:
         _pass(leg, film, repo, "skip", approve=False)
         time.sleep(3)
-        leg.eval("(async () => { (await import('/src/store/notifications.ts')).clearNotifications(); return true })()")
+        leg.eval("(async () => { (await import('/src/store/notifications.ts')).$notifications.set([]); return true })()")
         _pass(leg, film, repo, "approve", approve=True)
     finally:
         film.close()

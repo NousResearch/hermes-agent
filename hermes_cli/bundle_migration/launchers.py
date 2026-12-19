@@ -992,6 +992,13 @@ def find_running_source_cli_pids(
             updates.append(pid)
             continue
         proc_home = _pid_hermes_home(pid, argv, plat)
+        if proc_home is None:
+            # Discovery only (the stop re-verifies command line and start time): a dashboard a launcher
+            # started has no pinned launch identity, so its home is its environment's (HERMES_HOME, else
+            # the platform default of its own HOME / LOCALAPPDATA), as the dashboard resolved it.
+            with suppress(*_PID_LOOKUP_ERRORS):
+                resolved = _dashboard_procs._hermes_home_for_pid(pid)
+                proc_home = Path(resolved) if resolved and _is_absolute_target_path(resolved, plat) else None
         if proc_home is not None and (
             _lexical_path_key(proc_home) in allowed_homes or _norm_path_key(proc_home) in allowed_homes
         ):

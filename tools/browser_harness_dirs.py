@@ -103,9 +103,10 @@ def harness_current_target(env: dict, timeout: float = 2.0) -> Optional[str]:
     return target if isinstance(target, str) and target else None
 
 
-def namespace_harness_dirs(env: dict, tag: str) -> None:
-    """Give profile ``tag`` (its home key) its own harness runtime and tmp dirs in the child ``env``."""
-    root = _harness_home(env)
+def namespace_harness_dirs(env: dict, tag: str, home_env: Optional[dict] = None) -> None:
+    """Give profile ``tag`` (its home key) its own harness runtime and tmp dirs in the child ``env``, under the
+    harness home ``home_env`` (default ``env``) resolves."""
+    root = _harness_home(env if home_env is None else home_env)
     leaf = f"p-{hashlib.sha256(tag.encode()).hexdigest()[:12]}"
     base = env.get("BH_RUNTIME_DIR") or env.get("BH_TMP_DIR") or str(Path(root) / "runtime")
     runtime = str(Path(base) / leaf)

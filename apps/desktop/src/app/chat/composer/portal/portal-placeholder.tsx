@@ -14,11 +14,16 @@ export function animationsDisabled(): boolean {
   return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
 }
 
-export function useAnimationsDisabled(): boolean {
+export function useAnimationsDisabled(enabled = true): boolean {
   const [disabled, setDisabled] = useState(animationsDisabled)
 
   useEffect(() => {
+    if (!enabled) {
+      return
+    }
+
     const read = () => setDisabled(animationsDisabled())
+    read()
     const query = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-reduced-motion: reduce)') : null
 
     query?.addEventListener?.('change', read)
@@ -34,7 +39,7 @@ export function useAnimationsDisabled(): boolean {
       query?.removeEventListener?.('change', read)
       observer?.disconnect()
     }
-  }, [])
+  }, [enabled])
 
   return disabled
 }
@@ -103,7 +108,7 @@ export function useCyclingPlaceholder({
 }: CyclingPlaceholderOptions): CyclingPlaceholderState {
   const { t } = useI18n()
   const redesign = usePortalShell()
-  const motionDisabled = useAnimationsDisabled()
+  const motionDisabled = useAnimationsDisabled(redesign && !stopped)
   const name = agent.trim() || DEFAULT_AGENT_DISPLAY_NAME
   const configuredPlaceholders = t.composer.portalPlaceholders as unknown
   const phrases = useMemo(() => portalStarterLines(configuredPlaceholders, name), [configuredPlaceholders, name])

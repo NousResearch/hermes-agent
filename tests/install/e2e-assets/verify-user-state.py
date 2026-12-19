@@ -37,16 +37,32 @@ Two things are deliberately NOT failed on:
   window or not, so it is advisory.
 * Rotated ``backups/config/config.yaml.good.<YYYYMMDD-HHMMSS>`` snapshots under
   a profile: ``hermes_cli.config_backups.backup_config`` keeps only the newest
-  ``DEFAULT_KEEP`` copies per reason, so legitimate config saves and migrations
-  during an upgrade prune older ``.good.*`` copies. Such a deletion is tolerated
-  only when the same directory retains at least ``DEFAULT_KEEP`` strictly newer
-  non-empty regular ``.good.*`` copies including a newly added one; losing all
-  backups, pruning below the cap, modifying a backup, or deleting any other file
-  under ``backups/`` still fails.
+  ``DEFAULT_KEEP`` copies per reason (plus one older large copy it spares after a
+  shrink clobber), so legitimate config saves and migrations during an upgrade
+  prune older ``.good.*`` copies. The verifier replays ``_prune_backups`` over the
+  snapshot's non-empty regular copies. It first accounts for any prune still
+  pending when the snapshot was taken, then replays one prune per copy added
+  since the snapshot, oldest first. A
+  directory's deletions are tolerated only when those prunes drop every one of
+  them. Losing all backups, pruning below the cap, deleting a kept or the spared
+  copy, modifying a backup, or deleting any other file under ``backups/`` still
+  fails.
 
 Ownership: the ``plugins/**`` trees belong to verify-plugin-preservation.py —
 that contract (nothing deleted or modified, additions tolerated) is already
 enforced separately, so this tool does not double-own them.
+
+Both modes first wait (up to ``INSTALL_SETTLE_SECONDS``) for every automatic
+plugin install the product started to finish: while its
+``cache/default-plugins.installing-<name>`` (or ``left-core.installing-<name>``)
+marker exists in the home or any profile (``verify`` reads the profiles root
+the snapshot recorded), that install is still writing config and its
+timestamped ``backups/config`` copy, so a walk then records half-written files
+and the verify reports them as modified. One installer pass clears each
+plugin's marker before the next plugin, home or phase starts, so the wait also
+lasts while a live process holds the installer lock
+(``cache/default-plugins.lock``). An install that outlives the wait is a hard
+error (exit 2) naming it, as is a profiles or cache directory it cannot list.
 
 Unreadable paths are a hard error (exit 2), never a silent skip: a scanner that
 cannot see a file cannot defend it. An empty snapshot is refused as
@@ -68,6 +84,7 @@ import re
 import sqlite3
 import stat
 import sys
+import time
 from pathlib import Path
 
 SCHEMA_VERSION = 1
@@ -107,6 +124,10 @@ EMPTY_VALUE_DIGEST = hashlib.sha256(b"").hexdigest()[:12]
 # Counting rows rather than hashing bytes: a live SQLite file changes for
 # benign reasons (WAL checkpoint, migration, a later turn).
 COUNTED_TABLES = ("sessions", "messages", "usage", "cron_jobs")
+# hermes_cli.default_plugins.installing_marker / left_core_migration.homes: present
+# while an automatic plugin install into that home runs, removed once it reported.
+INSTALL_MARKER_PREFIXES = ("default-plugins.installing-", "left-core.installing-")
+INSTALL_SETTLE_SECONDS = 120.0
 
 
 class ScanError(Exception):
@@ -263,11 +284,9 @@ def _clears_loop_var(node: ast.AST, loop_var: str) -> bool:
 def retired_env_vars(source: Path | None = None) -> frozenset[str]:
     """Provider vars the tree's own migrations clear to empty.
 
-    Matches the loop form the 12 -> 13 migration uses
-    (``for dead in ("X", "Y"): save_env_value(dead, "")``) -- the only shape
-    that both names the keys and acts on them. A migration written another way
-    is simply not derived, which fails a leg loudly instead of silently
-    tolerating a real loss.
+    Matches both ``ClearEnv(names=(...))`` (#151791 Step 8) and the legacy loop form
+    (``for dead in ("X", "Y"): save_env_value(dead, "")``). Any other shape is not derived,
+    failing a leg loudly instead of silently tolerating a real loss.
     """
     path = MIGRATION_SOURCE if source is None else source
     try:
@@ -276,6 +295,13 @@ def retired_env_vars(source: Path | None = None) -> frozenset[str]:
         return frozenset()
     retired: set[str] = set()
     for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "ClearEnv":
+            names_arg = next((kw.value for kw in node.keywords if kw.arg == "names"),
+                             node.args[0] if node.args else None)
+            if names_arg is not None:
+                retired.update(
+                    el.value for el in ast.walk(names_arg)
+                    if isinstance(el, ast.Constant) and isinstance(el.value, str))
         if not isinstance(node, ast.For) or not isinstance(node.target, ast.Name):
             continue
         if not any(_clears_loop_var(call, node.target.id) for call in ast.walk(node)):
@@ -319,12 +345,16 @@ def config_backup_keep(source: Path | None = None) -> int | None:
     Unreadable or unparseable source returns ``None``, keeping every deleted
     config backup fatal.
     """
+    return _config_backups_constant("DEFAULT_KEEP", source)
+
+
+def _config_backups_constant(name: str, source: Path | None = None) -> int | None:
     path = CONFIG_BACKUPS_SOURCE if source is None else source
     try:
         tree = ast.parse(path.read_text(encoding="utf-8-sig"))
     except (OSError, SyntaxError, UnicodeError):
         return None
-    keep: int | None = None
+    value: int | None = None
     for node in tree.body:
         if isinstance(node, ast.Assign):
             targets = node.targets
@@ -332,9 +362,24 @@ def config_backup_keep(source: Path | None = None) -> int | None:
             targets = [node.target]
         else:
             continue
-        if any(isinstance(t, ast.Name) and t.id == "DEFAULT_KEEP" for t in targets):
-            keep = _const_positive_int(node.value)
-    return keep
+        if any(isinstance(t, ast.Name) and t.id == name for t in targets):
+            value = _const_positive_int(node.value)
+    return value
+
+
+def _spared_good_backup(copies: list[tuple[str, str]], entries: dict[str, dict], cap: int,
+                        large_min: int) -> str | None:
+    """The copy ``_prune_backups`` keeps past the cap in *copies*: the largest stale one at least
+    twice the largest kept copy (and ``_LARGE_BACKUP_MIN_BYTES``), so a shrink clobber never
+    rotates the last full-size config out."""
+    ranked = sorted(copies, key=lambda copy: copy[1], reverse=True)
+    kept, stale = ranked[:cap], ranked[cap:]
+    if not kept or not stale:
+        return None
+    size = {rel: entries[rel].get("size", 0) for rel, _ in ranked}
+    threshold = max(large_min, 2 * max(size[rel] for rel, _ in kept))
+    qualifying = [(size[rel], rel) for rel, _ in stale if size[rel] >= threshold]
+    return max(qualifying)[1] if qualifying else None
 
 
 def _good_config_backup(rel: str) -> tuple[str, str] | None:
@@ -367,33 +412,57 @@ def _rotated_config_backups(
     *,
     keep: int | None = None,
 ) -> set[str]:
+    """Deleted ``.good.*`` copies the product's own prunes account for.
+
+    Per backups dir, replays ``_prune_backups`` over the snapshot's copies: once for the prune
+    a snapshot taken between ``backup_config``'s publish and its prune still owes (a no-op on a
+    pruned dir), then once per copy added since, oldest first. A dir's deletions are tolerated
+    only when those prunes drop every one of them, so the spared large copy stays judged and an
+    older spared copy may outlive a rotation. Unknown cap or floor tolerates nothing. A copy
+    written and rotated out between the two snapshots is invisible to the replay; when it was
+    the one that displaced the spared copy, the verify fails closed.
+    """
     cap = config_backup_keep() if keep is None else keep
-    if cap is None or cap < 1:
+    large_min = _config_backups_constant("_LARGE_BACKUP_MIN_BYTES")
+    if cap is None or cap < 1 or large_min is None:
         return set()
-    added_set = set(added)
-    after_by_dir: dict[str, list[tuple[str, str]]] = {}
-    for rel, record in after.items():
+    added_by_dir = _good_backups_by_dir({rel: after[rel] for rel in added if rel in after})
+    sizes = {**after, **before}
+    deleted_set = set(deleted)
+    rotated: set[str] = set()
+    for backup_dir, copies in _good_backups_by_dir(before).items():
+        state, owed = list(copies), set()
+        for new_copy in [None, *sorted(added_by_dir.get(backup_dir, []), key=lambda c: c[1])]:
+            if new_copy is not None:
+                state.append(new_copy)
+            dropped = _pruned_good_backups(state, sizes, cap, large_min)
+            owed |= dropped
+            state = [copy for copy in state if copy[0] not in dropped]
+        gone = {rel for rel, _ in copies if rel in deleted_set}
+        if gone <= owed:
+            rotated |= gone
+    return rotated
+
+
+def _pruned_good_backups(copies: list[tuple[str, str]], entries: dict[str, dict], cap: int,
+                         large_min: int) -> set[str]:
+    """What one ``_prune_backups`` pass over *copies* deletes: everything past the newest *cap*
+    but the spared copy."""
+    spared = _spared_good_backup(copies, entries, cap, large_min)
+    ranked = sorted(copies, key=lambda copy: copy[1], reverse=True)
+    return {rel for rel, _ in ranked[cap:] if rel != spared}
+
+
+def _good_backups_by_dir(entries: dict[str, dict]) -> dict[str, list[tuple[str, str]]]:
+    """Non-empty regular ``.good.<stamp>`` copies per backups dir: ``[(rel, stamp)]``."""
+    by_dir: dict[str, list[tuple[str, str]]] = {}
+    for rel, record in entries.items():
         if record.get("kind") != "file" or record.get("size", 0) <= 0:
             continue
         parsed = _good_config_backup(rel)
         if parsed is not None:
-            after_by_dir.setdefault(parsed[0], []).append((rel, parsed[1]))
-    rotated: set[str] = set()
-    for rel in deleted:
-        if before.get(rel, {}).get("kind") != "file":
-            continue
-        parsed = _good_config_backup(rel)
-        if parsed is None:
-            continue
-        backup_dir, stamp = parsed
-        surviving = after_by_dir.get(backup_dir, ())
-        if len(surviving) < cap:
-            continue
-        if not all(after_stamp > stamp for _, after_stamp in surviving):
-            continue
-        if any(after_rel in added_set for after_rel, _ in surviving):
-            rotated.add(rel)
-    return rotated
+            by_dir.setdefault(parsed[0], []).append((rel, parsed[1]))
+    return by_dir
 
 
 def _env_line_summary(path: str) -> dict:
@@ -520,6 +589,65 @@ def _walk_root(home: str, root_rel: str, *, profiles: bool, judged: bool, prefix
                 stack.append(abs_path)
             else:
                 yield rel, abs_path, entry_judged
+
+
+def in_flight_installs(home: str, profiles_dir: str | None = None) -> list[str]:
+    """Install markers in *home* and in every profile under it (or under *profiles_dir*)."""
+    home = os.path.abspath(home)
+    homes = [home]
+    for root in dict.fromkeys([os.path.join(home, PROFILES_DIR),
+                               os.path.abspath(profiles_dir or os.path.join(home, PROFILES_DIR))]):
+        if os.path.isdir(root):
+            homes.extend(os.path.join(root, name) for name in sorted(os.listdir(root)))
+    markers = []
+    for profile_home in homes:
+        cache = os.path.join(profile_home, CACHE_DIR)
+        if os.path.isdir(cache) and not _is_link(cache):
+            markers.extend(os.path.join(cache, name) for name in sorted(os.listdir(cache))
+                           if name.startswith(INSTALL_MARKER_PREFIXES))
+    return markers
+
+
+def installer_pass_running(home: str) -> bool:
+    """A live process holds *home*'s installer lock (hermes_cli.default_plugins.installer_lock):
+    a pass, the left-core migrator or a platform install runs, between its plugins too.
+
+    A holder stamps its pid into the lock file and clears it on release. A Windows (msvcrt)
+    lock is mandatory, so a readable lock file there has no holder; a POSIX flock is not, so
+    a stamp a killed holder left is told apart by its pid."""
+    try:
+        with open(os.path.join(os.path.abspath(home), CACHE_DIR, "default-plugins.lock"),
+                  encoding="utf-8-sig") as handle:
+            stamp = handle.read().split()
+    except FileNotFoundError:
+        return False
+    except PermissionError:
+        if os.name == "nt":
+            return True
+        raise
+    if os.name == "nt" or not stamp or not stamp[0].isdigit() or int(stamp[0]) <= 0:
+        return False
+    try:
+        os.kill(int(stamp[0]), 0)  # windows-footgun: ok — POSIX-only (Windows returned above)
+    except PermissionError:
+        return True
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def wait_for_plugin_installs(home: str, profiles_dir: str | None = None,
+                             timeout: float = INSTALL_SETTLE_SECONDS) -> list[str]:
+    """Poll until no install marker remains and no installer pass holds the lock; return what
+    still runs at *timeout* (empty = settled)."""
+    deadline = time.monotonic() + timeout
+    while True:
+        markers = in_flight_installs(home, profiles_dir)
+        if installer_pass_running(home):
+            markers.append(os.path.join(os.path.abspath(home), CACHE_DIR, "default-plugins.lock (held)"))
+        if not markers or time.monotonic() >= deadline:
+            return markers
+        time.sleep(0.2)
 
 
 def snapshot_home(home: str, profiles_dir: str | None = None) -> dict:
@@ -786,6 +914,26 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         return 0
 
+    snap: dict = {}
+    profiles_dir = args.profiles_dir
+    if args.mode == "verify":
+        with open(args.snapshot, "r", encoding="utf-8") as handle:
+            snap = json.load(handle)
+        if args.profiles_dir:
+            snap["_profiles_dir"] = args.profiles_dir
+        profiles_dir = snap.get("_profiles_dir")
+
+    try:
+        unsettled = wait_for_plugin_installs(args.home, profiles_dir)
+    except (OSError, ScanError) as exc:
+        print(f"{args.mode} failed: {exc}", file=sys.stderr)
+        return 2
+    if unsettled:
+        print(f"{args.mode} failed: an automatic plugin install was still running after "
+              f"{INSTALL_SETTLE_SECONDS:.0f}s, so its files are not final: " + ", ".join(unsettled),
+              file=sys.stderr)
+        return 2
+
     if args.mode == "snapshot":
         try:
             snap = snapshot_home(args.home, args.profiles_dir)
@@ -805,10 +953,6 @@ def main(argv: list[str] | None = None) -> int:
               f"({len(snap['advisory'])} advisory) -> {args.out}")
         return 0
 
-    with open(args.snapshot, "r", encoding="utf-8") as handle:
-        snap = json.load(handle)
-    if args.profiles_dir:
-        snap["_profiles_dir"] = args.profiles_dir
     try:
         report = verify_home(args.home, snap)
     except (OSError, ScanError) as exc:

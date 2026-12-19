@@ -58,7 +58,7 @@ def test_default_assignee_outside_allowlist_leaves_card_unassigned(
     with kbc.connect() as conn:
         tid = kb.create_task(conn, title="unassigned card")
         res = kbd.dispatch_once(
-            conn, dry_run=False, spawn_fn=lambda _t, _w: 4242,
+            conn, dry_run=False, spawn_fn=lambda _t, _w, board=None: 4242,
             default_assignee="default",
         )
         task = kb.get_task(conn, tid)

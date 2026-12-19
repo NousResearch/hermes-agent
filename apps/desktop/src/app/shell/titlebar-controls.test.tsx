@@ -381,7 +381,8 @@ describe('titlebar app-action cluster', () => {
       act(() => $narrowOverlayPaneIds.set(new Set([CHAT_ITEMS_PANE_ID])))
       fireEvent.click(screen.getByRole('button', { name: 'Hide right sidebar' }))
 
-      // Both sides clear: the labelled Show reveals the sheet's Files.
+      // Both sides clear: the labelled Show reveals the redesign's pinned Overview, which exists
+      // without a workspace folder (Files would never mount on a folderless window).
       act(() => $narrowOverlayPaneIds.set(new Set()))
       expect(screen.getByRole('button', { name: 'Show right sidebar' })).toBeTruthy()
       fireEvent.click(screen.getByRole('button', { name: 'Show right sidebar' }))
@@ -392,107 +393,92 @@ describe('titlebar app-action cluster', () => {
         { id: REVIEW_PANE_ID, mode: 'close' },
         { id: 'terminal', mode: 'close' },
         { id: CHAT_ITEMS_PANE_ID, mode: 'close' },
-        { id: FILE_BROWSER_PANE_ID, mode: 'open' }
+        { id: OVERVIEW_PANE_ID, mode: 'open' }
       ])
     } finally {
       window.removeEventListener(PANE_TOGGLE_REVEAL_EVENT, listener)
     }
   })
 
-  // HADESK-90: a dismissed Files pane has LEFT the tree (dismissal = removed + remembered), so the
+  // HADESK-90: a dismissed pane has LEFT the tree (dismissal = removed + remembered), so the
   // overlay's reveal event had nothing to match and the labelled Show opened no sheet. The button
-  // heals the dismissal, the same restore the developer rail's tiles make, before revealing.
-  it('restores a dismissed Files pane from the narrow right-sidebar Show', () => {
+  // heals the dismissal, the same restore the developer rail's tiles make, before revealing. In the
+  // redesign the narrow right side defaults to the pinned Overview, which exists without a folder.
+  it('restores a dismissed Overview pane from the narrow right-sidebar Show', () => {
     const dispose = registry.register({
       area: 'panes',
       data: {
         collapsible: true,
         dock: { pane: 'workspace', pos: 'right' },
         placement: 'right',
-        revealAliases: [FILE_BROWSER_PANE_ID]
+        uncloseable: true
       },
-      id: 'files',
+      id: OVERVIEW_PANE_ID,
       render: () => null,
-      title: 'files'
+      title: 'Overview'
     })
     $shellChoice.set(true)
     $narrowViewport.set(true)
     $narrowOverlayPaneIds.set(new Set())
-    $layoutTree.set(split('row', [group(['workspace']), group(['files'])]))
-    act(() => dismissTreePane('files'))
-    const intents: unknown[] = []
-    const listener = (event: Event) => intents.push((event as CustomEvent).detail)
-    window.addEventListener(PANE_TOGGLE_REVEAL_EVENT, listener)
+    $layoutTree.set(split('row', [group(['workspace']), group([OVERVIEW_PANE_ID])]))
+    act(() => dismissTreePane(OVERVIEW_PANE_ID))
 
     try {
       renderControls('/')
-      expect($dismissedPanes.get().has('files')).toBe(true)
-      expect(findGroupOfPane($layoutTree.get()!, 'files')).toBeNull()
+      expect($dismissedPanes.get().has(OVERVIEW_PANE_ID)).toBe(true)
+      expect(findGroupOfPane($layoutTree.get()!, OVERVIEW_PANE_ID)).toBeNull()
 
       fireEvent.click(screen.getByRole('button', { name: 'Show right sidebar' }))
 
-      expect($dismissedPanes.get().has('files')).toBe(false)
-      expect(findGroupOfPane($layoutTree.get()!, 'files')).not.toBeNull()
-      expect(intents).toEqual([{ id: FILE_BROWSER_PANE_ID, mode: 'open' }])
+      expect($dismissedPanes.get().has(OVERVIEW_PANE_ID)).toBe(false)
+      expect(findGroupOfPane($layoutTree.get()!, OVERVIEW_PANE_ID)).not.toBeNull()
     } finally {
-      window.removeEventListener(PANE_TOGGLE_REVEAL_EVENT, listener)
       dispose()
       $dismissedPanes.set(new Set())
       $layoutTree.set(null)
     }
   })
 
-  // HADESK-90: Files' DEFAULT closed state is `$fileBrowserOpen === false`, which
-  // `bindPaneVisibility` records as a chrome HIDE, not a dismissal. The pane stays in the tree, so
-  // the dismissal-only heal skipped it — and the overlay's reveal event refuses a hidden pane
-  // outright (narrow-overlays.tsx), leaving the labelled Show opening no sheet. The button heals the
-  // hide first, through the same restore (owning store's opener, then reveal) the dismissed case uses.
-  it('restores a chrome-hidden Files pane from the narrow right-sidebar Show', () => {
+  // HADESK-90: a pane that is chrome-hidden stays in the tree, so the reveal event ignores it and
+  // the button must heal the hide first. The side panel's Overview starts hidden by default, so
+  // this is also the shelf the right button opens from a fresh chat.
+  it('opens the pinned panel from the right button when its overview is hidden', () => {
     const dispose = registry.register({
       area: 'panes',
       data: {
         collapsible: true,
         dock: { pane: 'workspace', pos: 'right' },
         placement: 'right',
-        revealAliases: [FILE_BROWSER_PANE_ID]
+        uncloseable: true
       },
-      id: 'files',
+      id: OVERVIEW_PANE_ID,
       render: () => null,
-      title: 'files'
+      title: 'Overview'
     })
     $shellChoice.set(true)
+    setInterfaceMode('simple')
     $narrowViewport.set(true)
     $narrowOverlayPaneIds.set(new Set())
     $collapsedTreeSides.set(new Set())
-    $layoutTree.set(split('row', [group(['workspace']), group(['files'])]))
+    $layoutTree.set(split('row', [group(['workspace']), group([OVERVIEW_PANE_ID])]))
     // Closed the normal way: chrome-hidden, still in the tree and never dismissed.
-    $hiddenTreePanes.set(new Set(['files']))
-    const hiddenAtReveal: boolean[] = []
-    const intents: unknown[] = []
-    const listener = (event: Event) => {
-      // The overlay's matcher reads the hidden set synchronously as the event fires.
-      hiddenAtReveal.push($hiddenTreePanes.get().has('files'))
-      intents.push((event as CustomEvent).detail)
-    }
-    window.addEventListener(PANE_TOGGLE_REVEAL_EVENT, listener)
+    $hiddenTreePanes.set(new Set([OVERVIEW_PANE_ID]))
 
     try {
       renderControls('/')
-      expect($dismissedPanes.get().has('files')).toBe(false)
-      expect(findGroupOfPane($layoutTree.get()!, 'files')).not.toBeNull()
+      expect($dismissedPanes.get().has(OVERVIEW_PANE_ID)).toBe(false)
+      expect(findGroupOfPane($layoutTree.get()!, OVERVIEW_PANE_ID)).not.toBeNull()
 
       fireEvent.click(screen.getByRole('button', { name: 'Show right sidebar' }))
 
-      expect(hiddenAtReveal).toEqual([false])
-      expect($hiddenTreePanes.get().has('files')).toBe(false)
-      expect(isPaneVisible('files')).toBe(true)
-      expect(intents).toEqual([{ id: FILE_BROWSER_PANE_ID, mode: 'open' }])
+      expect($hiddenTreePanes.get().has(OVERVIEW_PANE_ID)).toBe(false)
+      expect(isPaneVisible(OVERVIEW_PANE_ID)).toBe(true)
     } finally {
-      window.removeEventListener(PANE_TOGGLE_REVEAL_EVENT, listener)
       dispose()
       $hiddenTreePanes.set(new Set())
       $collapsedTreeSides.set(new Set())
       $layoutTree.set(null)
+      setInterfaceMode('advanced')
     }
   })
 

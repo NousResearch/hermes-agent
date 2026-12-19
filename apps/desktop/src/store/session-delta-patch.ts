@@ -379,8 +379,11 @@ function fetchScopeFor(
   }
 }
 
+/** The listing's message floor: a row needs a message, unless it is a voice-only chat (`_voice_chat`). */
+const belowMessageFloor = (row: SessionInfo) => (row.message_count ?? 0) < 1 && row._voice_chat !== true
+
 function shouldRemoveFromSidebar(row: SessionInfo, hidden: boolean): boolean {
-  return Boolean(row.archived || hidden || row.is_internal_child || (row.message_count ?? 0) < 1 || rowIsTombstoned(row))
+  return Boolean(row.archived || hidden || row.is_internal_child || belowMessageFloor(row) || rowIsTombstoned(row))
 }
 
 function reconcileArchivedForDelta(

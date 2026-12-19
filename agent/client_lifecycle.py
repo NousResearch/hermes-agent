@@ -205,7 +205,7 @@ class ClientLifecycleMixin:
             # File tools key their read stamps / writer claims by the per-turn task_id (cron:
             # ``cron:<job>:<uuid>``, subagents: ``subagent-N-xxxx``), which differs from session_id;
             # cleanup_vm(session_id) alone leaves a finished run looking like a live sibling (#114446).
-            from tools.file_tools import clear_file_ops_cache
+            from tools.builtin.files.tool import clear_file_ops_cache
             for owner in getattr(self, "_process_owner_task_ids", ()):
                 if owner and owner != task_id:
                     clear_file_ops_cache(owner)

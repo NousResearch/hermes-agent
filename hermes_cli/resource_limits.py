@@ -44,18 +44,26 @@ def _runtime_int(config: Mapping[str, Any] | None, key: str, default: int) -> in
         return default
     if not isinstance(runtime, Mapping):
         return None
-    raw_value = runtime.get(key, _MISSING)
-    if raw_value is _MISSING:
-        return default
-    if isinstance(raw_value, bool) or not isinstance(raw_value, int) or raw_value <= 0:
-        return None
-    return raw_value
+    from hermes_cli.config_schema import RuntimeSection
+
+    parsed = getattr(RuntimeSection.parse(runtime), key)
+    return parsed if isinstance(parsed, int) and parsed > 0 else None
 
 
 def configured_nofile_soft_limit(config: Mapping[str, Any] | None = None) -> int | None:
     """``runtime.nofile_soft_limit`` (see :func:`_runtime_int`). Shared by the in-process floor and
     service-definition generators (launchd plist) so both use one knob."""
     return _runtime_int(config, "nofile_soft_limit", DEFAULT_NOFILE_SOFT_LIMIT)
+
+
+def configured_disk_reserve_mb() -> int:
+    """``runtime.disk_reserve_mb`` (0 = keep no reserve), read from the ROOT profile's config: the
+    profiles under one root share the one reserve file (``storage_space``)."""
+    from hermes_cli.config_effective import load_user_config_effective
+    from hermes_constants import get_default_hermes_root
+
+    config = load_user_config_effective(get_default_hermes_root() / "config.yaml")
+    return _runtime_int(config, "disk_reserve_mb", DEFAULT_CONFIG["runtime"]["disk_reserve_mb"]) or 0
 
 
 def apply_nofile_soft_limit(config: Mapping[str, Any] | None = None) -> bool:

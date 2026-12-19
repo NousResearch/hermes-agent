@@ -1,4 +1,5 @@
 import type { BaseLayoutProps } from 'fumadocs-ui/layouts/shared';
+import { navigationLabel } from './navigation-data';
 import { localizedHref, MARKETPLACE_URL, publicHref, type Locale } from './urls';
 
 export function layoutOptions(locale: Locale): BaseLayoutProps {
@@ -9,11 +10,11 @@ export function layoutOptions(locale: Locale): BaseLayoutProps {
     },
     githubUrl: 'https://github.com/NousResearch/hermes-agent',
     links: [
-      { text: 'Docs', url: localizedHref('/', locale) },
-      { text: 'Skills', url: MARKETPLACE_URL.skills, external: true },
-      { text: 'Plugins', url: MARKETPLACE_URL.plugins, external: true },
-      { text: 'Download', url: 'https://hermesagent.com/', external: true },
-      { text: 'Discord', url: 'https://discord.gg/NousResearch', external: true },
+      { text: navigationLabel('Docs', locale), url: localizedHref('/', locale) },
+      { text: navigationLabel('Skills', locale), url: MARKETPLACE_URL.skills, external: true },
+      { text: navigationLabel('Plugins', locale), url: MARKETPLACE_URL.plugins, external: true },
+      { text: navigationLabel('Download', locale), url: 'https://hermesagent.com/', external: true },
+      { text: navigationLabel('Discord', locale), url: 'https://discord.gg/NousResearch', external: true },
     ],
     themeSwitch: { enabled: true },
   };

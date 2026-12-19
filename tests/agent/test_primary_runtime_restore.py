@@ -111,12 +111,12 @@ class TestRestorePrimaryRuntime:
         assert verdict() == tripped
 
     def test_rejection_verdicts_stay_with_the_route_that_earned_them(self):
-        """A reasoning or stream_options rejection learned on one route must not shape the fallback
+        """A rejection learned on one route must not shape the fallback
         route's requests, and the primary gets its own verdicts back (not the fallback's) on restore."""
         from agent.route_verdicts import ROUTE_REJECTION_FIELDS
 
         agent = _make_agent(fallback_model={"provider": "openrouter", "model": "anthropic/claude-sonnet-4"})
-        primary = dict(zip(ROUTE_REJECTION_FIELDS, (True, False, True, False)))
+        primary = {name: i % 2 == 0 for i, name in enumerate(ROUTE_REJECTION_FIELDS)}
         for name, value in primary.items():
             setattr(agent, name, value)
 
@@ -400,7 +400,7 @@ class TestRestorePrimaryRuntime:
 
         with (
             patch(
-                "agent.credential_pool.get_custom_provider_pool_key",
+                "agent.credential_pool.providers.get_custom_provider_pool_key",
                 return_value="custom:myllm",
             ),
             patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()),
@@ -440,7 +440,7 @@ class TestRestorePrimaryRuntime:
             },
         }
         # The session was built on this config: its snapshot records the entry as the owner.
-        with patch("agent.credential_pool._load_config_safe", return_value=config):
+        with patch("agent.credential_pool.providers._load_config_safe", return_value=config):
             agent = _make_agent(
                 provider="custom:gemini-no-filter",
                 base_url="https://generativelanguage.googleapis.com/v1beta",
@@ -450,7 +450,7 @@ class TestRestorePrimaryRuntime:
         agent._swap_credential = MagicMock()
 
         with (
-            patch("agent.credential_pool._load_config_safe", return_value=config),
+            patch("agent.credential_pool.providers._load_config_safe", return_value=config),
             patch("agent.credential_pool.load_pool", return_value=primary_pool) as load_pool,
             patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()),
         ):
@@ -481,7 +481,7 @@ class TestRestorePrimaryRuntime:
         )]
 
         with (
-            patch("agent.credential_pool._iter_custom_providers", return_value=configured),
+            patch("agent.credential_pool.providers._iter_custom_providers", return_value=configured),
             patch("agent.credential_pool.load_pool", return_value=None) as load_pool,
             patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()),
         ):
@@ -647,13 +647,13 @@ class TestTryRecoverPrimaryTransport:
         pool = CredentialPool("myllm", [PooledCredential.from_dict("myllm", r) for r in rows])
         built_on = {"providers": {"myllm": {"name": "myllm", "base_url": base_url}}}
         edited = {"providers": {"myllm": {"name": "myllm", "base_url": "https://moved.example.com/v1"}}}
-        with patch("agent.credential_pool._load_config_safe", return_value=built_on):
+        with patch("agent.credential_pool.providers._load_config_safe", return_value=built_on):
             agent = _make_agent(provider="custom", base_url=base_url)
         assert agent._primary_runtime["custom_entry"]["name"] == "myllm"
         agent._primary_runtime["api_key"] = agent._client_kwargs["api_key"] = agent.api_key = "sk-a-0123456789"
         agent._primary_runtime["client_kwargs"]["api_key"] = "sk-a-0123456789"
         agent._credential_pool = pool
-        with (patch("agent.credential_pool._load_config_safe", return_value=edited),
+        with (patch("agent.credential_pool.providers._load_config_safe", return_value=edited),
               patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()) as built, patch("time.sleep")):
             assert agent._swap_credential(pool.entries()[1]) is True
             assert agent._try_recover_primary_transport(_make_transport_error(), retry_count=3, max_retries=3)

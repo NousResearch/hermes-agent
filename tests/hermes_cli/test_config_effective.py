@@ -204,6 +204,39 @@ def test_backup_false_then_fail_closed_on_non_mapping_root_raises_without_backup
     assert not (home / "backups").exists()
 
 
+def test_a_warm_hit_does_not_wait_for_the_config_lock(homes):
+    """Regression for #142145: an unchanged, already cached file is served without taking
+    ``_CONFIG_LOCK``, so it never waits behind another profile's rebuild or a ``save_config``."""
+    import threading
+
+    import hermes_cli.config as cfg
+
+    home, _ = homes
+    cfg_path = home / "config.yaml"
+    _write(cfg_path, USER_YAML)
+    warm = load_user_config_effective(cfg_path)
+    served: list = []
+    with cfg._CONFIG_LOCK:  # held by this thread for the whole read; the reader is another thread
+        reader = threading.Thread(target=lambda: served.append(load_user_config_effective(cfg_path)), daemon=True)
+        reader.start()
+        reader.join(timeout=10)
+        assert not reader.is_alive(), "a warm effective-config hit waited for _CONFIG_LOCK"
+    assert served == [warm]
+    served[0]["display"]["skin"] = "mutated-by-caller"
+    assert load_user_config_effective(cfg_path) == warm
+
+
+def test_a_strict_read_rechecks_a_root_a_lenient_read_cached(homes):
+    """A lenient read caches a non-mapping root as ``{}``; the lock-free hit must not hand that
+    to a ``fail_closed`` caller, which still gets the root error."""
+    home, _ = homes
+    cfg_path = home / "config.yaml"
+    _write(cfg_path, "- a\n- b\n")
+    assert load_user_config_effective(cfg_path) == {}
+    with pytest.raises(TypeError, match="not a mapping"):
+        load_user_config_effective(cfg_path, fail_closed=True)
+
+
 def _reset_caches_keep_last_good():
     import hermes_cli.config as cfg
     from hermes_cli import config_effective

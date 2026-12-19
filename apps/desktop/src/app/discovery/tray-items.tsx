@@ -3,16 +3,20 @@ import { computed } from 'nanostores'
 import { type ComponentType, createContext, use } from 'react'
 import { useNavigate } from 'react-router'
 
+import { FreeTierNoticePill } from '@/components/free-tier/notice-pill'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { openExternalLink } from '@/lib/external-link'
 import { X } from '@/lib/icons'
 import { $backendUpdateWait } from '@/store/backend-update-wait'
 import { $checkInReopenable, reopenCheckIn } from '@/store/check-in'
 import { $cronJobs } from '@/store/cron'
 import { $firstTimeSplashReopenable, reopenFirstTimeSplash } from '@/store/first-time-splash'
+import { $trayFreeTierNotice, dismissFreeTierNotice, sanitizePortalNoticeUrl } from '@/store/free-tier-notices'
+import { openFreeTierSignIn } from '@/store/free-tier-sign-in'
 import { $newVersionReady } from '@/store/new-version'
 import { createNotificationTray, type TrayItemSource } from '@/store/notification-tray'
 import { $renameSplashReopenable, reopenRenameSplash } from '@/store/rename-splash'
@@ -21,6 +25,7 @@ import { $backendUpdateApply, $updateOverlayOpen, openUpdateOverlayFor, startAct
 import { $usageStatsOfferPlace, clearUsageStatsOffer, openUsageStatsDetails } from '@/store/usage-stats-offer'
 import { $signUpRequired, startSignUp } from '@/store/visitor-access'
 
+import { openMachinesSettings } from '../redesign/portal-update-row'
 import { CRON_ROUTE, NEW_CHAT_ROUTE } from '../routes'
 import { latestRoutineResult, routineTitle } from '../routines/routine-model'
 import { useAgentLabel } from '../routines/routine-parts'
@@ -121,7 +126,14 @@ function AppUpdateCard({ close, unseen }: TrayCardProps) {
         label: copy.action,
         run: () => {
           close()
-          startActiveUpdate($pendingUpdate.get()?.target)
+          const target = $pendingUpdate.get()?.target
+
+          // An update waiting on another saved machine is that machine's own Update, on Settings ▸ Machines.
+          if (target === 'machines') {
+            openMachinesSettings()
+          } else {
+            startActiveUpdate(target)
+          }
         }
       }}
       description={copy.description}
@@ -301,6 +313,72 @@ function UsageStatsCard({ close, dismiss, unseen }: TrayCardProps) {
   )
 }
 
+/** An optional free-tier notice the backend attached to its status read (Figma 666:1406 §4.1,
+ *  4.2d, 4.4): the tray's own row shape — a glyph, the notice's title and line, an optional tone
+ *  pill and the solid "Upgrade plan" action (755:1789, 755:1899, 755:1810). The row is news while
+ *  the notice is active; its × records the notice as dismissed everywhere. */
+const $freeTierNoticeItem = computed($trayFreeTierNotice, notice => (notice ? { news: notice.id } : null))
+
+function FreePlanNoticeCard({ close, dismiss, unseen }: TrayCardProps) {
+  const notice = useStore($trayFreeTierNotice)
+  const copy = useDiscoveryCopy()
+  const { t } = useI18n()
+
+  if (!notice) {
+    return null
+  }
+
+  const tone = notice.tone ?? 'neutral'
+  const ctaUrl = sanitizePortalNoticeUrl(notice.ctaUrl)
+
+  return (
+    <article className="discovery-tray-notice" data-slot="tray-notice" data-tone={tone} data-unseen={unseen || undefined}>
+      <Codicon aria-hidden className="discovery-tray-notice-glyph" name="info" />
+      <div className="discovery-tray-notice-text">
+        {notice.badge && <FreeTierNoticePill tone={tone}>{notice.badge}</FreeTierNoticePill>}
+        <h3 className="discovery-tray-notice-title">
+          {notice.title}
+          {unseen && <Badge variant="default">{copy.tray.newBadge}</Badge>}
+        </h3>
+        {notice.body && <p className="discovery-tray-notice-line">{notice.body}</p>}
+        <button
+          className="discovery-tray-notice-action"
+          onClick={() => {
+            close()
+
+            if (ctaUrl) {
+              openExternalLink(ctaUrl)
+
+              return
+            }
+
+            openFreeTierSignIn()
+          }}
+          type="button"
+        >
+          {notice.ctaLabel ?? t.common.continue}
+        </button>
+      </div>
+      {notice.dismissible !== false && (
+        <Tip label={copy.tray.dismiss}>
+          <Button
+            aria-label={copy.tray.dismiss}
+            className="discovery-tray-notice-clear"
+            onClick={() => {
+              dismissFreeTierNotice(notice)
+              dismiss()
+            }}
+            size="icon-xs"
+            variant="ghost"
+          >
+            <X />
+          </Button>
+        </Tip>
+      )}
+    </article>
+  )
+}
+
 /** The newest routine run with a result to show (routine-model.ts): silent ticks never reach it. */
 const $routineResult = computed($cronJobs, jobs => latestRoutineResult(jobs))
 
@@ -348,6 +426,7 @@ export const TRAY_ITEMS: readonly TrayItemDefinition[] = [
   { id: 'app-update', $state: $pendingUpdate, Card: AppUpdateCard },
   { id: 'backend-update-wait', $state: $backendUpdateWaitItem, Card: BackendUpdateWaitCard },
   { id: 'usage-stats', $state: $usageStatsItem, Card: UsageStatsCard },
+  { id: 'free-tier-notice', $state: $freeTierNoticeItem, Card: FreePlanNoticeCard },
   {
     id: 'new-version',
     $state: computed($newVersionReady, ready => (ready ? { news: 'ready' } : null)),

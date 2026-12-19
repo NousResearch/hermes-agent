@@ -34,6 +34,7 @@ describe('setSessionTodos finished-list auto-clear', () => {
   })
 
   it('drops the list shortly after every item completes', () => {
+    setSessionTodos('s1', [todo('a', 'in_progress'), todo('b', 'pending')])
     setSessionTodos('s1', [todo('a', 'completed'), todo('b', 'cancelled')])
 
     expect($todosBySession.get().s1).toHaveLength(2)
@@ -44,7 +45,9 @@ describe('setSessionTodos finished-list auto-clear', () => {
   })
 
   it('clears finished lists for session ids that collide with object prototype keys', () => {
+    setSessionTodos('toString', [todo('a', 'in_progress')])
     setSessionTodos('toString', [todo('a', 'completed')])
+    expect(Object.hasOwn($todosBySession.get(), 'toString')).toBe(true)
 
     vi.advanceTimersByTime(5_000)
 
@@ -52,6 +55,7 @@ describe('setSessionTodos finished-list auto-clear', () => {
   })
 
   it('cancels the pending clear when a new active list arrives', () => {
+    setSessionTodos('s1', [todo('a', 'in_progress')])
     setSessionTodos('s1', [todo('a', 'completed')])
     vi.advanceTimersByTime(2_000)
 
@@ -82,6 +86,7 @@ describe('clearActiveSessionTodos (turn-end cleanup)', () => {
   })
 
   it('leaves a finished list to its normal linger instead of clearing immediately', () => {
+    setSessionTodos('s1', [todo('a', 'in_progress')])
     setSessionTodos('s1', [todo('a', 'completed')])
 
     clearActiveSessionTodos('s1')
@@ -109,7 +114,7 @@ describe('todosForHydration (stale-active guard on restore)', () => {
     expect(todosForHydration([todo('a', 'pending')])).toBeNull()
   })
 
-  it('restores a finished list so its linger shows the final checkmarks', () => {
+  it('accepts a finished list that can settle a live panel', () => {
     const finished = [todo('a', 'completed'), todo('b', 'cancelled')]
 
     expect(todosForHydration(finished)).toEqual(finished)
@@ -147,6 +152,47 @@ describe('revisioned snapshots', () => {
 
     restoreSessionTodosFromSnapshot('s1', snapshot, true)
     expect($todosBySession.get().s1?.[0]?.id).toBe('active')
+  })
+
+  it.each([false, true])('keeps a finished snapshot in history on reopen (running: %s)', running => {
+    const saved = [todo('a', 'completed'), todo('b', 'cancelled')]
+    restoreSessionTodosFromSnapshot('s1', { revision: 7, todos: saved }, running)
+
+    expect($retainedTodosBySession.get().s1).toEqual(saved)
+    expect($todosBySession.get().s1).toBeUndefined()
+    setSessionTodos('s1', [todo('old', 'pending')], 6)
+    expect($todosBySession.get().s1).toBeUndefined()
+  })
+
+  it('does not extend or replay the final checkmark when the same snapshot arrives again', () => {
+    const completed = [todo('a', 'completed')]
+    setSessionTodos('s1', [todo('a', 'in_progress')], 1)
+    setSessionTodos('s1', completed, 2)
+
+    vi.advanceTimersByTime(3_000)
+    restoreSessionTodosFromSnapshot('s1', { revision: 2, todos: completed }, true)
+    vi.advanceTimersByTime(900)
+    expect($todosBySession.get().s1).toEqual(completed)
+
+    vi.advanceTimersByTime(200)
+    expect($todosBySession.get().s1).toBeUndefined()
+    restoreSessionTodosFromSnapshot('s1', { revision: 2, todos: completed }, false)
+    expect($todosBySession.get().s1).toBeUndefined()
+    expect($retainedTodosBySession.get().s1).toEqual(completed)
+  })
+
+  it('shows a changed final status for its own full linger', () => {
+    setSessionTodos('s1', [todo('a', 'in_progress')], 1)
+    setSessionTodos('s1', [todo('a', 'completed')], 2)
+    vi.advanceTimersByTime(3_000)
+
+    const changed = [todo('a', 'cancelled')]
+    restoreSessionTodosFromSnapshot('s1', { revision: 3, todos: changed }, true)
+
+    vi.advanceTimersByTime(3_900)
+    expect($todosBySession.get().s1).toEqual(changed)
+    vi.advanceTimersByTime(200)
+    expect($todosBySession.get().s1).toBeUndefined()
   })
 
   it('keeps an idle snapshot available for review without reviving live work', () => {

@@ -26,6 +26,12 @@ def test_load_soul_md_drops_legacy_protocol_section(tmp_path, monkeypatch):
     assert "`@bot`" in bot_mode_probe.get_bot_mode_protocol_section(home)
 
 
+def _voice_pinned():
+    # An explicit voice mode keeps the later voice-mode pin (v58) out of ``config_added``: this test
+    # judges only what the SOUL.md step records.
+    return {"voice": {"voice_chat_mode": "chained"}}
+
+
 def test_migration_41_strips_every_profile_soul_once(tmp_path, monkeypatch):
     from hermes_cli.config_migrations import run_migrations
 
@@ -37,7 +43,7 @@ def test_migration_41_strips_every_profile_soul_once(tmp_path, monkeypatch):
 
     results = {"env_added": [], "config_added": [], "warnings": []}
     effects = []
-    run_migrations(40, results, quiet=True, config={}, effects=effects, config_only=False)
+    run_migrations(40, results, quiet=True, config=_voice_pinned(), effects=effects, config_only=False)
     for effect in effects:
         effect()
 
@@ -46,7 +52,7 @@ def test_migration_41_strips_every_profile_soul_once(tmp_path, monkeypatch):
     assert results["config_added"] and "default" in results["config_added"][0] and "worker" in results["config_added"][0]
     results = {"env_added": [], "config_added": [], "warnings": []}
     effects = []
-    run_migrations(40, results, quiet=True, config={}, effects=effects, config_only=False)
+    run_migrations(40, results, quiet=True, config=_voice_pinned(), effects=effects, config_only=False)
     for effect in effects:
         effect()
     assert results["config_added"] == []  # idempotent: nothing left to strip

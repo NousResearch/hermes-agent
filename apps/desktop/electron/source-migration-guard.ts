@@ -8,7 +8,8 @@
  * Wire contract matches `hermes_cli/bundle_migration/models.py` (`SourceInstallInspection.to_dict()`
  * and `MigrationResult.to_dict()`).
  *
- * User data (~/.hermes/, %LOCALAPPDATA%\hermes\data, Electron userData) is NEVER deleted.
+ * Compatible installs switch automatically, keeping the checkout. A downgrade or interruption
+ * of active work requires explicit confirmation. User data is never deleted.
  */
 import fs from 'node:fs'
 import path from 'node:path'
@@ -24,6 +25,17 @@ export interface SourceMigrationPreference {
   dismissed: true
   sourceRoot?: string | null
   outcome?: 'declined' | 'switched-over' | 'migrated-deleted' | 'cleaned-dangling'
+  /**
+   * Last failed launcher repair for an accepted migration, keyed by the exact launcher paths so the
+   * failure alert is shown once per finding while the repair itself stays retryable.
+   */
+  repair?: SourceMigrationRepairState
+}
+
+export interface SourceMigrationRepairState {
+  evidence: string[]
+  state: 'failed'
+  attempts: number
 }
 
 export interface SourceGitState {
@@ -39,6 +51,7 @@ export interface SourceGitState {
   version: string | null
   is_default_managed_path: boolean
   safe_to_delete: boolean
+  safe_to_switch?: boolean
   keep_reasons: string[]
 }
 
@@ -80,6 +93,8 @@ export interface SourceInspectionReport {
   services: SourceServiceRef[]
   cli_shims: string[]
   dangling_shims: string[]
+  /** Dangling home-owned launchers of a missing managed checkout that Python can safely replace (newer reports only). */
+  repairable_shims?: string[]
   gui_leftovers: string[]
   stale_install_keys: string[]
   can_delete_checkout: boolean
@@ -93,6 +108,7 @@ export interface SourceMigrationExecutionResult {
     | 'switched_only'
     | 'cleaned_dangling_shims'
     | 'live_work_blocked'
+    | 'deferred'
     | 'refused'
     | 'failed'
     | 'nothing_to_migrate'
@@ -115,6 +131,7 @@ export type SourceMigrationGuardResult = {
   action: 'continue'
   reason:
     | 'cleaned-dangling'
+    | 'cli-provision-suppressed'
     | 'dismissed'
     | 'ephemeral-bundle-location'
     | 'error'
@@ -122,13 +139,18 @@ export type SourceMigrationGuardResult = {
     | 'migrated-deleted'
     | 'migrated-partial'
     | 'migrated-switched-over'
+    | 'migration-deferred'
     | 'migration-failed'
     | 'no-payload'
     | 'no-source-install'
     | 'not-stable-bundle'
+    | 'repair-failed'
+    | 'repaired-launchers'
     | 'user-declined'
   remembered?: boolean
   error?: string
+  /** Set only when THIS launch completed migration of this source checkout. */
+  sourceRoot?: string
 }
 
 export interface SourceMigrationGuardDeps {
@@ -139,7 +161,6 @@ export interface SourceMigrationGuardDeps {
   userDataDir: string
   hermesHome: string
   payloadRoot: string | null
-  platform?: NodeJS.Platform
   env?: NodeJS.ProcessEnv
   argv?: readonly string[]
   bundleVersion?: string | null
@@ -148,6 +169,10 @@ export interface SourceMigrationGuardDeps {
   runningAppPath?: string | null
   /** On macOS, false while running from a DMG / App Translocation so we defer migration until moved. */
   canProvisionCliLinks?: () => boolean
+  /** Both migration and repair must defer when this launch must leave CLI links unchanged. */
+  canRepairLaunchers?: () => boolean
+  /** True when a repaired launcher path now starts a working (executable) command. */
+  launcherWorks?: (launcher: string) => boolean
   /** Inspect whether a managed source checkout or source shims/services exist (read-only). */
   inspectSource: (opts: {
     hermesHome: string
@@ -164,8 +189,10 @@ export interface SourceMigrationGuardDeps {
     bundleVersion: string | null
     bundleCommit: string | null
     bundleCommitDate: number | null
-    keepCheckout: boolean
     forceStop: boolean
+    allowDowngrade?: boolean
+    /** Limited follow-up: only re-inspect and replace confirmed stale/dangling source launchers. */
+    repairDanglingShims?: boolean
   }) => Promise<SourceMigrationExecutionResult>
   /** Invoked right after migration succeeds to re-link ~/.local/bin/hermes to the bundle. */
   afterMigrate?: () => Promise<void> | void
@@ -176,46 +203,95 @@ export function sourceMigrationPreferencePath(userDataDir: string): string {
   return path.join(userDataDir, SOURCE_MIGRATION_GUARD_FILENAME)
 }
 
-export function readSourceMigrationPreference(userDataDir: string): SourceMigrationPreference | null {
+export function readSourceMigrationPreference(
+  userDataDir: string,
+  sourceRoot?: string | null
+): SourceMigrationPreference | null {
+  const saved = readMigrationPreferences(userDataDir)
+
+  if (sourceRoot === undefined) {
+    return saved[0] ?? null
+  }
+
+  // Rootless refusals cover every checkout. Rootless cleanups only cover dangling launchers.
+  const refused = (item: SourceMigrationPreference) => !item.outcome || item.outcome === 'declined'
+  const matching = saved.filter(
+    item => !sourceRoot || item.sourceRoot === sourceRoot || (!item.sourceRoot && refused(item))
+  )
+
+  return matching.find(refused) ?? matching[0] ?? null
+}
+
+function readMigrationPreferences(userDataDir: string): SourceMigrationPreference[] {
   if (!userDataDir) {
-    return null
+    return []
   }
 
   try {
-    const parsed = JSON.parse(fs.readFileSync(sourceMigrationPreferencePath(userDataDir), 'utf8')) as {
-      dismissed?: unknown
-      sourceRoot?: unknown
-      outcome?: unknown
-    } | null
+    const latest = JSON.parse(fs.readFileSync(sourceMigrationPreferencePath(userDataDir), 'utf8'))
+    const previous = Array.isArray(latest?.otherRoots) ? latest.otherRoots : []
 
-    if (parsed?.dismissed !== true) {
-      return null
-    }
-
-    const outcome =
-      parsed.outcome === 'declined' ||
-      parsed.outcome === 'switched-over' ||
-      parsed.outcome === 'migrated-deleted' ||
-      parsed.outcome === 'cleaned-dangling'
-        ? parsed.outcome
-        : undefined
-
-    return {
-      dismissed: true,
-      ...(typeof parsed.sourceRoot === 'string' || parsed.sourceRoot === null ? { sourceRoot: parsed.sourceRoot } : {}),
-      ...(outcome ? { outcome } : {})
-    }
+    return [latest, ...previous].map(parsePreference).filter(item => item !== null)
   } catch {
+    return []
+  }
+}
+
+function parsePreference(value: unknown): SourceMigrationPreference | null {
+  const parsed = value as Partial<SourceMigrationPreference> | null
+
+  if (parsed?.dismissed !== true) {
     return null
   }
+
+  const outcome =
+    parsed.outcome === 'declined' ||
+    parsed.outcome === 'switched-over' ||
+    parsed.outcome === 'migrated-deleted' ||
+    parsed.outcome === 'cleaned-dangling'
+      ? parsed.outcome
+      : undefined
+
+  const repair = parseRepairState(parsed.repair)
+
+  return {
+    dismissed: true,
+    ...(typeof parsed.sourceRoot === 'string' || parsed.sourceRoot === null ? { sourceRoot: parsed.sourceRoot } : {}),
+    ...(outcome ? { outcome } : {}),
+    ...(outcome && outcome !== 'declined' && repair ? { repair } : {})
+  }
+}
+
+function parseRepairState(value: unknown): SourceMigrationRepairState | null {
+  if (!value || typeof value !== 'object') {
+    return null
+  }
+
+  const raw = value as { evidence?: unknown; state?: unknown; attempts?: unknown }
+
+  if (
+    !Array.isArray(raw.evidence) ||
+    !raw.evidence.every(item => typeof item === 'string') ||
+    raw.state !== 'failed' ||
+    typeof raw.attempts !== 'number' ||
+    !Number.isFinite(raw.attempts)
+  ) {
+    return null
+  }
+
+  return { evidence: [...(raw.evidence as string[])].sort(), state: raw.state, attempts: raw.attempts }
 }
 
 export function writeSourceMigrationPreference(userDataDir: string, preference: SourceMigrationPreference): void {
   const target = sourceMigrationPreferencePath(userDataDir)
   const tmp = `${target}.tmp-${process.pid}-${Date.now()}`
 
+  // Keep the latest preference at the top level for older Desktop releases.
+  const otherRoots = readMigrationPreferences(userDataDir).filter(item => item.sourceRoot !== preference.sourceRoot)
+  const saved = otherRoots.length ? { ...preference, otherRoots } : preference
+
   fs.mkdirSync(userDataDir, { recursive: true })
-  fs.writeFileSync(tmp, `${JSON.stringify(preference, null, 2)}\n`, 'utf8')
+  fs.writeFileSync(tmp, `${JSON.stringify(saved, null, 2)}\n`, 'utf8')
 
   try {
     fs.renameSync(tmp, target)
@@ -230,150 +306,29 @@ export function writeSourceMigrationPreference(userDataDir: string, preference: 
   }
 }
 
-const KEEP_CODE_LABELS: Readonly<Record<string, string>> = {
-  custom_path: 'it is located at a custom checkout path',
-  custom_checkout_path: 'it is located at a custom checkout path',
-  non_official_origin: 'its git remote points to a fork or custom repository',
-  non_official_remote: 'its git remote points to a fork or custom repository',
-  dirty_worktree: 'it has uncommitted local changes',
-  uncommitted_changes: 'it has uncommitted local changes',
-  stashed_changes: 'it has stashed git changes',
-  ignored_local_files: 'it contains gitignored local files',
-  foreign_home_service: 'another Hermes home still has a service pointing at this checkout',
-  unpushed_commits: 'it has unpushed local commits',
-  unverified_remote_refs: 'its remote tracking refs could not be verified',
-  git_inspection_failed: 'its git state could not be verified safely',
-  git_unavailable: 'git could not be run to verify cleanliness',
-  not_a_git_repo: 'it is not a verified git checkout',
-  git_worktree: 'it is a linked git worktree',
-  worktree_checkout: 'it is a linked git worktree',
-  has_linked_worktrees: 'other linked git worktrees depend on its git metadata',
-  symlinked_checkout: 'it is a symlink pointing to an external checkout',
-  source_root_missing: 'the checkout directory is already absent'
-}
-
-function formatKeepReasons(reasons: readonly string[]): string {
-  return reasons.map(code => KEEP_CODE_LABELS[code] ?? code.replace(/_/g, ' ')).join('; ')
-}
-
-function buildHandoffParts(report: SourceInspectionReport): string[] {
-  const parts: string[] = []
-
-  if (report.running_gateway_pids.length > 0) {
-    parts.push('stop the running source gateway')
-  }
-
-  if (report.services.length > 0) {
-    parts.push(`replace ${report.services.length} background gateway service(s)`)
-  }
-
-  const totalShims = report.cli_shims.length + report.dangling_shims.length
-
-  if (totalShims > 0) {
-    parts.push(`replace ${totalShims} source CLI shim(s)`)
-  }
-
-  if (report.gui_leftovers.length > 0) {
-    parts.push(`clean up ${report.gui_leftovers.length} old source GUI shortcut(s)`)
-  }
-
-  return parts
-}
-
-function buildMigrationDetailLines(
-  appName: string,
-  report: SourceInspectionReport,
-  hasDowngradeRisk: boolean
-): string[] {
-  const lines: string[] = []
-
-  if (hasDowngradeRisk && report.downgrade_risk.warning) {
-    lines.push(`Warning: ${report.downgrade_risk.warning}`, '')
-  }
-
-  if (report.source_root) {
-    const versionNote = report.git?.version ? ` (version ${report.git.version})` : ''
-    lines.push(`Detected source install: ${report.source_root}${versionNote}`)
-  } else {
-    lines.push('Detected leftover CLI shims or gateway services from a previous source install.')
-  }
-
-  const handoffParts = buildHandoffParts(report)
-
-  if (handoffParts.length > 0) {
-    lines.push(`Migrating will ${handoffParts.join(', ')} so bundled ${appName} takes over cleanly.`)
-  }
-
-  if (report.can_delete_checkout) {
-    lines.push(
-      'The source checkout is a clean NousResearch/hermes-agent clone with no local edits or unpushed commits, ' +
-        'so it can be safely removed.'
-    )
-  } else if (report.source_root) {
-    const reasonText = formatKeepReasons(report.git?.keep_reasons ?? [])
-    lines.push(
-      `Your source checkout will NOT be deleted because ${reasonText || 'it may contain local work'}. ` +
-        `Switching over only hands off CLI links and the gateway to bundled ${appName}.`
-    )
-  }
-
-  lines.push(
-    `Your user data (${report.hermes_home}, configs, API keys, skills, memories, and sessions) will not be touched.`
+function shouldDeferMigration(report: SourceInspectionReport): boolean {
+  return (
+    (report.found && !(report.git?.safe_to_switch ?? report.git?.safe_to_delete)) ||
+    report.downgrade_risk.reasons.includes('state_db_schema_unavailable')
   )
-
-  return lines
 }
 
-function buildMigrationPromptOptions(
-  appName: string,
-  report: SourceInspectionReport
-): {
-  options: MessageBoxOptions
-  deleteIndex: number | null
-  switchIndex: number
-  cancelIndex: number
-} {
-  const hasDowngradeRisk = report.downgrade_risk.newer_than_bundle || report.downgrade_risk.schema_newer
-  const detail = buildMigrationDetailLines(appName, report, hasDowngradeRisk).join('\n')
+function hasDowngradeRisk(report: SourceInspectionReport): boolean {
+  return report.downgrade_risk.newer_than_bundle || report.downgrade_risk.schema_newer
+}
 
-  if (report.can_delete_checkout) {
-    return {
-      options: {
-        type: hasDowngradeRisk ? 'warning' : 'question',
-        title: `Migrate to bundled ${appName}`,
-        message: `Migrate from your source install to bundled ${appName}?`,
-        detail,
-        buttons: ['Migrate & remove old install', 'Switch over (keep files)', 'Not now'],
-        defaultId: hasDowngradeRisk ? 2 : 0,
-        cancelId: 2,
-        checkboxLabel: "Don't ask again",
-        checkboxChecked: false,
-        noLink: true
-      },
-      deleteIndex: 0,
-      switchIndex: 1,
-      cancelIndex: 2
-    }
-  }
-
-  const primaryLabel = report.source_root ? 'Switch over (keep checkout)' : 'Clean up old shims & switch over'
-
+function downgradeWarning(appName: string, report: SourceInspectionReport): MessageBoxOptions {
   return {
-    options: {
-      type: hasDowngradeRisk ? 'warning' : 'question',
-      title: `Switch to bundled ${appName}`,
-      message: `Switch CLI and gateway to bundled ${appName}?`,
-      detail,
-      buttons: [primaryLabel, 'Not now'],
-      defaultId: hasDowngradeRisk ? 1 : 0,
-      cancelId: 1,
-      checkboxLabel: "Don't ask again",
-      checkboxChecked: false,
-      noLink: true
-    },
-    deleteIndex: null,
-    switchIndex: 0,
-    cancelIndex: 1
+    type: 'warning',
+    title: appName,
+    message: `This version of ${appName} may not be able to read your data`,
+    detail: report.downgrade_risk.warning || 'Use the latest version to avoid losing access to your chats.',
+    buttons: ['Switch anyway', 'Not now'],
+    defaultId: 1,
+    cancelId: 1,
+    checkboxLabel: "Don't ask again",
+    checkboxChecked: false,
+    noLink: true
   }
 }
 
@@ -401,7 +356,6 @@ interface MigrationRunContext {
   bundleVersion: string | null
   bundleCommit: string | null
   bundleCommitDate: number | null
-  keepCheckout: boolean
 }
 
 function hasActionableSourceFindings(report: SourceInspectionReport | null): report is SourceInspectionReport {
@@ -414,26 +368,147 @@ function hasActionableSourceFindings(report: SourceInspectionReport | null): rep
   )
 }
 
-function isSourceMigrationDismissed(saved: SourceMigrationPreference | null, report: SourceInspectionReport): boolean {
-  return Boolean(
-    saved?.dismissed && (!saved.sourceRoot || !report.source_root || saved.sourceRoot === report.source_root)
-  )
+
+
+/**
+ * Source launchers an already accepted migration (same scope) left behind that Python proved
+ * repairable. Only the explicit `repairable_shims` evidence counts: a working CLI of a kept
+ * checkout is never a reason to act, and an older report without the field authorizes nothing.
+ * Explicit declines, legacy dismissals, downgrade risk and live work are never overridden.
+ */
+function acceptedMigrationRepairableLaunchers(
+  saved: SourceMigrationPreference | null,
+  report: SourceInspectionReport
+): string[] {
+  const outcome = saved?.outcome
+  const accepted = outcome === 'switched-over' || outcome === 'migrated-deleted' || outcome === 'cleaned-dangling'
+  const sameScope = (report.source_root ?? null) === null || report.source_root === (saved?.sourceRoot ?? null)
+
+  if (
+    !accepted ||
+    !sameScope ||
+    !Array.isArray(report.repairable_shims) ||
+    hasDowngradeRisk(report) ||
+    report.live_work_units.length > 0
+  ) {
+    return []
+  }
+
+  return [...new Set(report.repairable_shims)].sort()
+}
+
+function saveAcceptedPreference(
+  deps: SourceMigrationGuardDeps,
+  saved: SourceMigrationPreference,
+  repair: SourceMigrationRepairState | null
+): void {
+  const { repair: _previous, ...base } = saved
+  void _previous
+  savePreferenceBestEffort(deps.userDataDir, repair ? { ...base, repair } : base, deps.log)
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+async function repairStaleSourceLaunchers(
+  deps: SourceMigrationGuardDeps,
+  saved: SourceMigrationPreference,
+  launchers: string[],
+  ctx: Omit<MigrationRunContext, 'sourceRoot'>
+): Promise<SourceMigrationGuardResult> {
+  deps.log(`[migration] accepted migration left source launcher(s) behind; repairing: ${launchers.join(', ')}`)
+
+  let failure: string | null = null
+
+  try {
+    const result = await deps.migrateSource({
+      // Never pass an explicit source root or force-stop in repair mode; the checkout is always kept.
+      sourceRoot: null,
+      hermesHome: deps.hermesHome,
+      runningAppPath: ctx.runningAppPath,
+      bundleVersion: ctx.bundleVersion,
+      bundleCommit: ctx.bundleCommit,
+      bundleCommitDate: ctx.bundleCommitDate,
+      forceStop: false,
+      repairDanglingShims: true
+    })
+
+    if (!result.ok || (result.status !== 'cleaned_dangling_shims' && result.status !== 'nothing_to_migrate')) {
+      failure = result.error || result.warnings.join('\n') || `status: ${result.status}`
+    } else {
+      await deps.afterMigrate?.()
+
+      // A success status or a warning is not proof: confirm the selected launchers are no longer dangling.
+      const verify = await deps.inspectSource({
+        hermesHome: deps.hermesHome,
+        runningAppPath: ctx.runningAppPath,
+        bundleVersion: ctx.bundleVersion,
+        bundleCommit: ctx.bundleCommit,
+        bundleCommitDate: ctx.bundleCommitDate
+      })
+      const remaining = verify ? launchers.filter(item => verify.dangling_shims.includes(item)) : launchers
+
+      if (!verify) {
+        failure = 'could not re-inspect source launchers after repair'
+      } else if (remaining.length > 0) {
+        failure = `source launcher(s) still present after repair: ${remaining.join(', ')}`
+      } else if (deps.launcherWorks) {
+        // Stale evidence being gone is not enough: the command itself must still work.
+        const broken = launchers.filter(item => !deps.launcherWorks?.(item))
+
+        if (broken.length > 0) {
+          failure = `repaired launcher(s) are not a working command: ${broken.join(', ')}`
+        }
+      }
+    }
+  } catch (error) {
+    failure = errorText(error)
+  }
+
+  if (!failure) {
+    saveAcceptedPreference(deps, saved, null)
+    deps.log('[migration] stale source launcher repair verified')
+
+    return { action: 'continue', reason: 'repaired-launchers' }
+  }
+
+  // Repair stays retryable on every launch (a lock can clear later); only the alert is limited to
+  // the first failure for this exact evidence so a persistent failure does not nag.
+  const previous = saved.repair && sameEvidence(saved.repair.evidence, launchers) ? saved.repair : null
+  const attempts = (previous?.attempts ?? 0) + 1
+
+  saveAcceptedPreference(deps, saved, { evidence: launchers, state: 'failed', attempts })
+  deps.log(`[migration] stale source launcher repair did not complete (attempt ${attempts}): ${failure}`)
+
+  if (!previous) {
+    await deps.dialog.showMessageBox({
+      type: 'warning',
+      title: 'Could not finish switching over',
+      message: 'Some old source-install command launchers are still in place',
+      detail:
+        `Bundled ${deps.appName} will continue starting and will try again next launch. ` +
+        `Your user data and source checkout were not changed.\n\nDetails: ${failure}`,
+      buttons: ['Continue'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true
+    })
+  }
+
+  return { action: 'continue', reason: 'repair-failed', error: failure }
+}
+
+function sameEvidence(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((item, index) => item === b[index])
 }
 
 async function runMigrationWithLiveWorkPrompt(
   deps: SourceMigrationGuardDeps,
-  ctx: MigrationRunContext
+  ctx: MigrationRunContext & { allowDowngrade: boolean }
 ): Promise<{ cancelled: true } | { cancelled: false; result: SourceMigrationExecutionResult }> {
-  const execResult = await deps.migrateSource({
-    sourceRoot: ctx.sourceRoot,
-    hermesHome: deps.hermesHome,
-    runningAppPath: ctx.runningAppPath,
-    bundleVersion: ctx.bundleVersion,
-    bundleCommit: ctx.bundleCommit,
-    bundleCommitDate: ctx.bundleCommitDate,
-    keepCheckout: ctx.keepCheckout,
-    forceStop: false
-  })
+  const request = { ...ctx, hermesHome: deps.hermesHome }
+  const execResult = await deps.migrateSource({ ...request, forceStop: false })
 
   if (execResult.status !== 'live_work_blocked') {
     return { cancelled: false, result: execResult }
@@ -443,12 +518,10 @@ async function runMigrationWithLiveWorkPrompt(
     execResult.live_work_units.length > 0 ? `\n\nActive work: ${execResult.live_work_units.join(', ')}` : ''
   const { response: forceChoice } = await deps.dialog.showMessageBox({
     type: 'warning',
-    title: `Active work in ${deps.appName} gateway`,
-    message: 'The existing source gateway currently has active work running',
-    detail:
-      'Stopping it now will interrupt any in-flight conversation turns or background jobs. ' +
-      `You can cancel and migrate once the current work finishes, or stop the gateway now.${unitsNote}`,
-    buttons: ['Stop anyway and migrate', 'Cancel'],
+    title: `Active work in ${deps.appName}`,
+    message: `${deps.appName} is still working. Switch now?`,
+    detail: `Switching now will interrupt active chats and background jobs. Cancel and try again when they finish.${unitsNote}`,
+    buttons: ['Stop work and switch', 'Cancel'],
     defaultId: 1,
     cancelId: 1,
     noLink: true
@@ -460,16 +533,7 @@ async function runMigrationWithLiveWorkPrompt(
     return { cancelled: true }
   }
 
-  const forced = await deps.migrateSource({
-    sourceRoot: ctx.sourceRoot,
-    hermesHome: deps.hermesHome,
-    runningAppPath: ctx.runningAppPath,
-    bundleVersion: ctx.bundleVersion,
-    bundleCommit: ctx.bundleCommit,
-    bundleCommitDate: ctx.bundleCommitDate,
-    keepCheckout: ctx.keepCheckout,
-    forceStop: true
-  })
+  const forced = await deps.migrateSource({ ...request, forceStop: true })
 
   return { cancelled: false, result: forced }
 }
@@ -485,6 +549,12 @@ async function finalizeMigrationOutcome(
   report: SourceInspectionReport,
   execResult: SourceMigrationExecutionResult
 ): Promise<SourceMigrationGuardResult> {
+  if (execResult.status === 'deferred') {
+    deps.log(`[migration] deferring source migration: ${execResult.error}`)
+
+    return { action: 'continue', reason: 'migration-deferred' }
+  }
+
   if (!execResult.ok || !SUCCEEDED_STATUSES.has(execResult.status)) {
     const detail = execResult.error || execResult.warnings.join('\n') || `status: ${execResult.status}`
 
@@ -520,24 +590,24 @@ async function finalizeMigrationOutcome(
 
   savePreferenceBestEffort(deps.userDataDir, { dismissed: true, outcome, sourceRoot: report.source_root }, deps.log)
 
-  if (execResult.warnings.length > 0) {
-    const problems = execResult.warnings.join('\n')
+  // The CLI includes the compatibility warning already confirmed before switching.
+  const confirmed = hasDowngradeRisk(report) ? report.downgrade_risk.warning : null
+  const notes = execResult.warnings.filter(warning => warning !== confirmed).join('\n')
 
-    deps.log(`[migration] migration completed with warnings: ${problems}`)
+  if (notes) {
+    deps.log(`[migration] migration completed with warnings: ${notes}`)
     await deps.dialog.showMessageBox({
       type: 'info',
-      title: `Migrated to bundled ${appNameOrFallback(deps.appName)} with notes`,
-      message: `Switched to bundled ${deps.appName} with some items left behind`,
-      detail:
-        `Bundled ${deps.appName} is ready and your user data is intact, but some old source-install items could ` +
-        `not be removed automatically:\n\n${problems}`,
+      title: `Switch to ${appNameOrFallback(deps.appName)}`,
+      message: `Switched to this app’s version of ${deps.appName}`,
+      detail: notes,
       buttons: ['Continue'],
       defaultId: 0,
       cancelId: 0,
       noLink: true
     })
 
-    return { action: 'continue', reason: 'migrated-partial' }
+    return { action: 'continue', reason: 'migrated-partial', ...migratedRoot(report, execResult) }
   }
 
   deps.log(
@@ -552,8 +622,14 @@ async function finalizeMigrationOutcome(
 
   return {
     action: 'continue',
-    reason: execResult.deleted_checkout ? 'migrated-deleted' : 'migrated-switched-over'
+    reason: execResult.deleted_checkout ? 'migrated-deleted' : 'migrated-switched-over',
+    ...migratedRoot(report, execResult)
   }
+}
+
+/** The checkout this launch's successful migration acted on (never a saved, possibly stale root). */
+function migratedRoot(report: SourceInspectionReport, execResult: SourceMigrationExecutionResult): { sourceRoot?: string } {
+  return execResult.status !== 'cleaned_dangling_shims' && report.source_root ? { sourceRoot: report.source_root } : {}
 }
 
 function precheckSourceMigration(deps: SourceMigrationGuardDeps): SourceMigrationGuardResult | null {
@@ -570,6 +646,10 @@ function precheckSourceMigration(deps: SourceMigrationGuardDeps): SourceMigratio
 
   if (deps.canProvisionCliLinks && !deps.canProvisionCliLinks()) {
     return { action: 'continue', reason: 'ephemeral-bundle-location' }
+  }
+
+  if (deps.canRepairLaunchers?.() === false) {
+    return { action: 'continue', reason: 'cli-provision-suppressed' }
   }
 
   return null
@@ -620,28 +700,46 @@ export async function guardSourceToBundleMigration(
       return { action: 'continue', reason: 'no-source-install' }
     }
 
-    const saved = readSourceMigrationPreference(deps.userDataDir)
+    // Don't repair or redirect custom installations, even after a previous switch.
+    if (shouldDeferMigration(report)) {
+      return { action: 'continue', reason: 'migration-deferred' }
+    }
 
-    if (isSourceMigrationDismissed(saved, report)) {
-      deps.log(`[migration] source migration prompt suppressed by saved preference (${saved?.outcome ?? 'dismissed'})`)
+    const saved = readSourceMigrationPreference(deps.userDataDir, report.source_root)
+    const repairable = acceptedMigrationRepairableLaunchers(saved, report)
+
+    if (saved && repairable.length > 0) {
+      return await repairStaleSourceLaunchers(deps, saved, repairable, {
+        runningAppPath,
+        bundleVersion,
+        bundleCommit,
+        bundleCommitDate
+      })
+    }
+
+    if (saved) {
+      deps.log(`[migration] skipping source migration by saved preference (${saved.outcome ?? 'dismissed'})`)
 
       return { action: 'continue', reason: 'dismissed' }
     }
 
-    const prompt = buildMigrationPromptOptions(deps.appName, report)
-    const { response, checkboxChecked } = await deps.dialog.showMessageBox(prompt.options)
+    const risk = hasDowngradeRisk(report)
 
-    if (response === prompt.cancelIndex || (response !== prompt.deleteIndex && response !== prompt.switchIndex)) {
-      return recordDeclinedSourceMigration(deps, report, Boolean(checkboxChecked))
+    if (risk) {
+      const { response, checkboxChecked } = await deps.dialog.showMessageBox(downgradeWarning(deps.appName, report))
+
+      if (response !== 0) {
+        return recordDeclinedSourceMigration(deps, report, Boolean(checkboxChecked))
+      }
     }
 
     const outcome = await runMigrationWithLiveWorkPrompt(deps, {
+      allowDowngrade: risk,
       sourceRoot: report.source_root,
       runningAppPath,
       bundleVersion,
       bundleCommit,
-      bundleCommitDate,
-      keepCheckout: !(prompt.deleteIndex !== null && response === prompt.deleteIndex)
+      bundleCommitDate
     })
 
     if (outcome.cancelled) {

@@ -502,7 +502,7 @@ class TestSkillMutationLock:
         calls = 0
         results = []
 
-        from tools.fuzzy_match import fuzzy_find_and_replace as real_replace
+        from tools.builtin.files.fuzzy import fuzzy_find_and_replace as real_replace
 
         def delayed_replace(*args, **kwargs):
             nonlocal calls
@@ -522,7 +522,7 @@ class TestSkillMutationLock:
 
         with _skill_dir(tmp_path):
             _create_skill("my-skill", VALID_SKILL_CONTENT)
-            with patch("tools.fuzzy_match.fuzzy_find_and_replace", side_effect=delayed_replace):
+            with patch("tools.builtin.files.fuzzy.fuzzy_find_and_replace", side_effect=delayed_replace):
                 first = threading.Thread(target=run_patch, args=("# Test Skill", "# Test Skill Updated"))
                 second = threading.Thread(target=run_patch, args=("Step 1:", "Step 1 Updated:"))
                 first.start()

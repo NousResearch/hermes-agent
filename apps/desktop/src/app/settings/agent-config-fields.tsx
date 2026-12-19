@@ -8,7 +8,6 @@ import type { ConfigFieldSchema } from '@/types/hermes'
 import { useAgentSettingsEditorCopy } from '../agent-settings/settings-copy'
 import { type AgentSettingsLayoutCopy, useAgentSettingsLayoutCopy } from '../agent-settings/settings-layout-copy'
 
-import { fieldCopyForSchemaKey } from './field-copy'
 import { ListRow } from './primitives'
 import { SettingsCard, SettingsDisclosure, SettingsGroup } from './settings-card'
 
@@ -21,7 +20,7 @@ const PRIMARY_GROUPS: Record<string, readonly { label: GroupLabel; keys: readonl
   chat: [{ label: 'responses', keys: ['display.personality', 'display.show_reasoning'] }],
   memory: [
     { label: 'memory', keys: ['memory.memory_enabled', 'memory.user_profile_enabled', 'memory.provider'] },
-    { label: 'longChats', keys: ['compression.enabled'] }
+    { label: 'longChats', keys: ['context.engine', 'compression.enabled'] }
   ],
   voice: [
     { label: 'conversation', keys: ['voice.voice_chat_mode'] },
@@ -82,10 +81,6 @@ export function AgentConfigFields({ advancedExtra, sectionId, fields, renderFiel
 
   const primaryKeys = new Set(groups.flatMap(group => group.fields.map(([key]) => key)))
   const advanced = fields.filter(([key]) => !primaryKeys.has(key))
-  const voiceMode = sectionId === 'voice' ? byKey.get('voice.voice_chat_mode') : undefined
-
-  const voiceHelp =
-    voiceMode && (fieldCopyForSchemaKey(t.settings.fieldDescriptions, voiceMode[0]) ?? voiceMode[1].description)
 
   const summaryKey = SUMMARIES[sectionId]
   const summary = sectionId === 'voice' ? c.voiceAdvancedDescription : summaryKey && layout.summaries[summaryKey]
@@ -106,7 +101,6 @@ export function AgentConfigFields({ advancedExtra, sectionId, fields, renderFiel
           title={t.settings.sections.advanced}
         >
           {advancedExtra}
-          {voiceHelp && <ListRow description={voiceHelp} title={t.settings.subpages.voiceConversation} />}
           {sectionId === 'voice' && (
             <ListRow
               description={t.settings.config.voiceShortcutHintDesc}

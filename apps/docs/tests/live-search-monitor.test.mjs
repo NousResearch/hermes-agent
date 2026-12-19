@@ -3,7 +3,7 @@
 //
 // The monitor runs every 6 hours against the deployed site: the Algolia
 // config is served at ${DOCS_URL}/search-config.json, and index hits carry
-// canonical site URLs that a preview probe has to validate before it opens
+// docs paths that a preview probe has to validate before it opens
 // them. Every fixture below is a real local HTTP server — the browser modal
 // leg stays a real-browser check in the CLI against the deployed site and is
 // deliberately not faked here.
@@ -55,7 +55,6 @@ const page = (status = 200) => ({ status, body: `<!DOCTYPE html><html><body>fixt
 const configRoute = (config = CONFIG) => ({ '/docs/search-config.json': json(200, config) });
 const algoliaRoute = (results) => ({ '/1/indexes/*/queries': json(200, { results }) });
 const queryResult = (nbHits, hits) => ({ nbHits, hits: hits.map((url) => ({ url })) });
-// What the Algolia crawler actually records: canonical origin, docs path.
 const canonicalHit = (path) => `${SITE_URL}${path}`;
 // One well-formed result page: the baseline the response-shape tests mutate.
 const goodPage = () => queryResult(MIN_HITS + 2, [canonicalHit('/docs/skills')]);
@@ -130,7 +129,11 @@ test('Algolia queries go to the app DSN host by default', () => {
   assert.equal(algoliaQueryUrl(CONFIG.appId), `https://${CONFIG.appId}-dsn.algolia.net/1/indexes/*/queries`);
 });
 
-test('hitProbeUrl remaps only canonical docs hits, keeping path, query and hash', () => {
+test('hitProbeUrl remaps Fumadocs paths and canonical docs hits, keeping query and hash', () => {
+  assert.equal(
+    hitProbeUrl('/docs/zh-Hans/user-guide/cli#setup', 'http://127.0.0.1:9999/docs').probeUrl,
+    'http://127.0.0.1:9999/docs/zh-Hans/user-guide/cli#setup',
+  );
   assert.equal(
     hitProbeUrl(`${SITE_URL}/docs/zh-Hans/user-guide/messaging/telegram`, 'http://127.0.0.1:9999/docs').probeUrl,
     'http://127.0.0.1:9999/docs/zh-Hans/user-guide/messaging/telegram',

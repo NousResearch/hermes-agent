@@ -62,6 +62,10 @@ def queued_controls(authority, row):
             or (payload.get('display_v1') or {}).get('kind') == 'hidden'
             or not _interactive(authority, row['target_session_id'])):
         return []
+    # A quoted row cannot be steered as plain text: the transfer carries no display metadata, so the
+    # quote (and the reply header the eventual turn persists) would be dropped. Editing it preserves.
+    if (payload.get('display_v1') or {}).get('reply_to'):
+        return ['replace']
     return ['steer', 'replace']
 
 
@@ -84,7 +88,8 @@ def pending_rows(authority, ref):
         row = authority_persistence(authority).admissions.get(admission_id=admission_id)
         if row is not None and row.status == 'terminal' and row.outcome == STEERING:
             rows[admission_id] = admission_row(row)
-    return sorted(rows.values(), key=lambda row: row['seq'])
+    from gateway.session_queue_hold import queue_order
+    return sorted(rows.values(), key=queue_order)
 
 
 async def _queued(connection, ref, admission_id):
@@ -134,17 +139,30 @@ def _receiving_agent(authority, session_id, generation):
 
 
 def _deliver(authority, session_id, generation, agent, admission_id, text):
-    """Hand the committed text to the claim's agent; the caller holds the stream lock. False once the
-    claim stopped executing (its settlement then decides the row) or its agent refused the text."""
+    """Hand the committed text to the claim's agent; the caller holds the stream lock. Returns
+    ``(delivered, newly_delivered)``: False once the claim stopped executing (its settlement then
+    decides the row) or its agent refused the text; ``newly_delivered`` is True only when this call
+    transitions the transfer from undelivered to delivered."""
     entry = authority.steer_transfers.get(session_id)
     if (entry is None or entry[0] != generation or admission_id not in entry[1]
             or _receiving_agent(authority, session_id, generation) is not agent):
-        return False
+        return False, False
     if not entry[1][admission_id]:
         # Ticketed by its admission id: settlement withdraws exactly it if no drain of the turn consumed it.
         ticketed = callable(getattr(agent, 'withdraw_steer', None))
-        entry[1][admission_id] = bool(agent.steer(text, ticket=admission_id) if ticketed else agent.steer(text))
-    return entry[1][admission_id]
+        delivered = bool(agent.steer(text, ticket=admission_id) if ticketed else agent.steer(text))
+        entry[1][admission_id] = delivered
+        return delivered, delivered
+    return True, False
+
+
+def _deliver_and_notify(authority, ref, generation, agent, admission_id, text, connection) -> bool:
+    """Deliver under ``live.event_stream.lock`` and notify the running turn on first delivery only."""
+    delivered, newly_delivered = _deliver(authority, ref.session_id, generation, agent, admission_id, text)
+    if newly_delivered and authority.executing.get(ref.session_id) == generation:
+        from gateway.session_busy_controls import notify_person_joined
+        notify_person_joined(authority, ref, connection)
+    return delivered
 
 
 async def steer_queued(connection, ref, params):
@@ -157,7 +175,8 @@ async def steer_queued(connection, ref, params):
             with authority.sessions[ref.session_id].event_stream.lock:
                 agent = _receiving_agent(authority, ref.session_id, row['generation'])
                 if agent is not None:
-                    _deliver(authority, ref.session_id, row['generation'], agent, admission_id, row['payload']['text'])
+                    _deliver_and_notify(authority, ref, row['generation'], agent, admission_id,
+                                        row['payload']['text'], connection)
         return asdict(receipt)  # an exact retry replays the committed transfer
     if receipt.status != 'queued':
         raise AuthorityRefusal('admission_started')
@@ -190,7 +209,7 @@ async def steer_queued(connection, ref, params):
         raise
     if fresh:
         with live.event_stream.lock:
-            delivered = _deliver(authority, session_id, generation, agent, admission_id, text)
+            delivered = _deliver_and_notify(authority, ref, generation, agent, admission_id, text, connection)
         if not delivered:
             # The claim ended first: the text reached nobody, so the admission is queued again.
             await tracked_write(authority, partial(admissions.revert_steer, epoch=authority.epoch,
@@ -229,12 +248,15 @@ async def replace_queued(connection, ref, params):
     ``submission_id`` is ``admission_conflict``, decided inside the admission's own transaction."""
     authority, actor, old_id = connection.authority, connection.actor, params['admission_id']
     # Editing a text-only queued prompt must not sweep in or consume unrelated composer-staged images.
-    request = connection.submission(
-        ref,
-        {key: value for key, value in params.items() if key != 'admission_id'},
-        use_staged_images=False,
-    )
+    # Validate the submission (including subscription fencing) before looking up the queued row.
+    request_params = {key: value for key, value in params.items() if key != 'admission_id'}
+    request = connection.submission(ref, request_params, use_staged_images=False)
     receipt, row = await _queued(connection, ref, old_id)
+    # An edit that says nothing about the quote keeps the one the queued row already carries: the
+    # replacement is the same message, and its eventual turn must still persist the reply header.
+    committed_reply = ((row.get('payload') or {}).get('display_v1') or {}).get('reply_to')
+    if committed_reply and 'reply_to' not in request_params:
+        request = connection.submission(ref, {**request_params, 'reply_to': committed_reply}, use_staged_images=False)
     store = authority_persistence(authority)
     replacement = await asyncio.to_thread(store.admissions.find, principal_id=actor.subject,
                                           session_id=ref.session_id, request_id=request.request_id)
@@ -244,13 +266,20 @@ async def replace_queued(connection, ref, params):
         if 'replace' not in queued_controls(authority, row):
             raise AuthorityRefusal('unsupported_control')
         authority.cancel_obligations.add(old_id)  # owed from before the write, like prompt.cancel
-        from gateway.session_queue_hold import inherit
-        inherit(authority, ref, row['request_id'], request.request_id)  # an edit of a held row stays held
+        from gateway.session_queue_hold import reserve
+        # Before the write is enqueued: an edit of a held row stays held, and a Stop racing the edit
+        # holds the replacement with the row it replaces (``session_queue_hold``).
+        reserve(authority, ref, old_id, request.request_id, actor.subject, old_request_id=row['request_id'])
     elif (receipt.status, receipt.outcome) != ('terminal', 'cancelled'):
         raise AuthorityRefusal('admission_conflict')  # that request id names other work
     try:
         admitted = await authority.submit(actor, request, queue_while_restarting=connection._operator is True,
                                           replaces=QueuedReplacement(old_id))
+    except Exception:
+        # Refused before its write (whose own task retires the reservation, even for a cancelled caller).
+        from gateway.session_queue_hold import retire
+        retire(authority, ref, request.request_id)
+        raise
     finally:
         old = store.admissions.get(admission_id=old_id)
         if old_id in authority.cancel_obligations and (old.status, old.outcome) == ('terminal', 'cancelled'):

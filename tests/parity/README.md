@@ -9,7 +9,7 @@ Each fixture is a UTF-8 JSON object under `tests/parity/` consumed directly by a
 
 `storage_wal_quarantine_contract.json` also carries an integer `version` field, currently `1`.
 
-The 18 checked-in fixture families are:
+The 19 checked-in fixture families are:
 
 | Fixture | Golden test | Covered contract |
 |---|---|---|
@@ -28,6 +28,7 @@ The 18 checked-in fixture families are:
 | `storage_wal_dedupe_contract.json` | `crates/hermes-storage/tests/parity_golden_wal_dedupe.rs` | Insert-once deduplication, presence lookup, timestamp pruning, key validation, and state-store quick-check contracts on an in-memory store. |
 | `storage_wal_quarantine_contract.json` | `crates/hermes-storage/tests/parity_golden_wal_quarantine.rs` | Closed-store WAL quarantine, recovery, and integrity behavior. |
 | `telegram_media_contract.json` | `crates/hermes-gateway/tests/parity_golden_telegram_media.rs` | File-path validation and inbound media reference extraction contracts. |
+| `tool_registry_contract.json` | `crates/hermes-tools/tests/parity_golden_tool_registry.rs` | Canonical tool alias resolution, case-sensitive alias detection, and toolset name trim, lowercase, and legacy alias normalization. |
 | `tool_result_budget_contract.json` | `crates/hermes-agent/tests/parity_golden_tool_result_budget.rs` | Per-result and aggregate pruning order, protected message boundaries, exact compact stubs, and no-op cases. |
 | `turn_policy_retry_guidance_contract.json` | `crates/hermes-agent/tests/parity_golden_turn_policy.rs` | Failed-turn suffix boundaries and exact retry or verify-effects guidance. |
 | `updater_semver_contract.json` | `crates/hermes-ecosystem/tests/parity_golden_updater_semver.rs` | Strict SemVer parsing, single lowercase `v` tag prefix stripping, and numeric component ordering. |

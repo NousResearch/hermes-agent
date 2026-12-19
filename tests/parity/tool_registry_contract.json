@@ -1,0 +1,133 @@
+{
+  "family": "tool_registry_contract",
+  "upstream_sha": "6f415df206dd20882f5a15e69e6466a049460d7b",
+  "description": "Canonical tool alias resolution, exact alias detection, and toolset name trim, lowercase, and legacy alias normalization.",
+  "cases": [
+    {
+      "name": "alias_patch_to_patch_file",
+      "mode": "tool_alias",
+      "input": "patch",
+      "expected": {
+        "canonical": "patch_file",
+        "is_alias": true
+      }
+    },
+    {
+      "name": "alias_web_extract_to_web_fetch",
+      "mode": "tool_alias",
+      "input": "web_extract",
+      "expected": {
+        "canonical": "web_fetch",
+        "is_alias": true
+      }
+    },
+    {
+      "name": "alias_execute_code_to_code_execution",
+      "mode": "tool_alias",
+      "input": "execute_code",
+      "expected": {
+        "canonical": "code_execution",
+        "is_alias": true
+      }
+    },
+    {
+      "name": "alias_image_generate_to_image_generation",
+      "mode": "tool_alias",
+      "input": "image_generate",
+      "expected": {
+        "canonical": "image_generation",
+        "is_alias": true
+      }
+    },
+    {
+      "name": "alias_video_generate_to_video_generation",
+      "mode": "tool_alias",
+      "input": "video_generate",
+      "expected": {
+        "canonical": "video_generation",
+        "is_alias": true
+      }
+    },
+    {
+      "name": "alias_text_to_speech_to_speak",
+      "mode": "tool_alias",
+      "input": "text_to_speech",
+      "expected": {
+        "canonical": "speak",
+        "is_alias": true
+      }
+    },
+    {
+      "name": "alias_todo_list_to_todo",
+      "mode": "tool_alias",
+      "input": "todo_list",
+      "expected": {
+        "canonical": "todo",
+        "is_alias": true
+      }
+    },
+    {
+      "name": "alias_cronjob_manage_to_cronjob",
+      "mode": "tool_alias",
+      "input": "cronjob_manage",
+      "expected": {
+        "canonical": "cronjob",
+        "is_alias": true
+      }
+    },
+    {
+      "name": "alias_skills_list_to_skills",
+      "mode": "tool_alias",
+      "input": "skills_list",
+      "expected": {
+        "canonical": "skills",
+        "is_alias": true
+      }
+    },
+    {
+      "name": "alias_skill_manage_to_skills",
+      "mode": "tool_alias",
+      "input": "skill_manage",
+      "expected": {
+        "canonical": "skills",
+        "is_alias": true
+      }
+    },
+    {
+      "name": "canonical_patch_file_unchanged",
+      "mode": "tool_alias",
+      "input": "patch_file",
+      "expected": {
+        "canonical": "patch_file",
+        "is_alias": false
+      }
+    },
+    {
+      "name": "unknown_custom_tool_unchanged",
+      "mode": "tool_alias",
+      "input": "custom_tool",
+      "expected": {
+        "canonical": "custom_tool",
+        "is_alias": false
+      }
+    },
+    {
+      "name": "toolset_fs_alias_case_and_outer_whitespace",
+      "mode": "toolset_name",
+      "input": "  Fs  ",
+      "expected": {
+        "canonical": "filesystem",
+        "is_alias": null
+      }
+    },
+    {
+      "name": "toolset_internal_whitespace_and_separators_preserved",
+      "mode": "toolset_name",
+      "input": "  File System_Tools-Legacy  ",
+      "expected": {
+        "canonical": "file system_tools-legacy",
+        "is_alias": null
+      }
+    }
+  ]
+}

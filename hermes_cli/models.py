@@ -1914,17 +1914,33 @@ def _credential_fingerprint(provider: str) -> str:
             path = os.path.expanduser(rel)
             _mtime_part(path, path)
     else:
+        # A provider whose API key is set in the environment is fully identified by the env parts
+        # above: auth.json / credential-file writes it has no stake in (credential-pool lease
+        # refreshes rewrite auth.json routinely, and other providers' token files churn too) must
+        # not invalidate its catalog — otherwise every picker read misses the disk cache and the
+        # row degrades to the curated static list within seconds of every warm (e.g. the
+        # kimi-coding picker never showing plan models the endpoint serves live).
+        env_identified = False
         try:
-            from hermes_constants import get_hermes_home
-            for rel in ("auth.json", "credentials.json"):
-                _mtime_part(rel, get_hermes_home() / rel)
+            from hermes_cli.auth import PROVIDER_REGISTRY as _PR
+            _pcfg = _PR.get(provider)
+            env_identified = bool(
+                _pcfg is not None
+                and any(os.environ.get(ev, "") for ev in (getattr(_pcfg, "api_key_env_vars", ()) or ())))
         except Exception:
-            pass
-        from providers import list_providers
-        profile_files = [rel for profile in list_providers() for rel in profile.catalog_credential_files]
-        for rel in ("~/.codex/auth.json", "~/.claude/.credentials.json", *profile_files, "~/.minimax/credentials.json"):
-            path = os.path.expanduser(rel)
-            _mtime_part(path, path)
+            env_identified = False
+        if not env_identified:
+            try:
+                from hermes_constants import get_hermes_home
+                for rel in ("auth.json", "credentials.json"):
+                    _mtime_part(rel, get_hermes_home() / rel)
+            except Exception:
+                pass
+            from providers import list_providers
+            profile_files = [rel for profile in list_providers() for rel in profile.catalog_credential_files]
+            for rel in ("~/.codex/auth.json", "~/.claude/.credentials.json", *profile_files, "~/.minimax/credentials.json"):
+                path = os.path.expanduser(rel)
+                _mtime_part(path, path)
 
     blob = "|".join(parts).encode("utf-8", errors="replace")
     # blake2b, not sha256: fingerprint only (collisions = a harmless cache miss), and CodeQL's

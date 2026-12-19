@@ -1531,6 +1531,19 @@ export interface PlatformStatus {
   updated_at: string
 }
 
+export interface FallbackRoute {
+  provider: string
+  model: string
+}
+
+/** Sanitized fallback-chain state from the gateway runtime status path. */
+export interface FallbackStatus {
+  active: FallbackRoute | null
+  chain: FallbackRoute[]
+  cooldown_until?: number | null
+  reason?: string | null
+}
+
 export interface StatusResponse {
   active_sessions: number
   /** False on a config backend with no config.yaml (Remote Config): backup and restore copy that
@@ -1547,6 +1560,7 @@ export interface StatusResponse {
   config_path: string
   config_version: number
   env_path: string
+  fallback_status?: FallbackStatus | null
   gateway_exit_reason: string | null
   gateway_health_url: string | null
   /** Seconds since housekeeping last stamped gateway_state.json; set only when the process is alive

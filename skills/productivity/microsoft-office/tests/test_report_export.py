@@ -72,6 +72,29 @@ def test_pdf_reopens_with_every_link_target(tmp_path):
     assert internal >= 5  # [1] twice, [2] twice, [1] in the table: each jumps to Sources
 
 
+@pytest.mark.parametrize("placement", ["paragraph", "blockquote", "source"])
+def test_word_preserves_numeric_significance_markers(tmp_path, placement):
+    from docx import Document
+    from report_export import read_docx_links
+
+    estimates = "Group A: 2.1** (n=50); group B: 1.9*; group C: 1.5***."
+    report = "**Estimates** [1]\n\n"
+    if placement == "paragraph":
+        report += f"{estimates}\n\n"
+    elif placement == "blockquote":
+        report += f"> {estimates}\n\n"
+    report += "## Sources\n\n[1] https://example.org/study — Study\n"
+    if placement == "source":
+        report += f'    <!--hermes-evidence:1--> > "{estimates}"\n    <!--/hermes-evidence-->\n'
+
+    code, result = run(tmp_path, report, "--formats", "md,docx", "--require-all")
+    assert code == 0 and result["outputs"]["docx"]["verified"], result
+    path = result["outputs"]["docx"]["path"]
+    assert estimates in read_docx_links(path)["text"]
+    assert any(run.text == "Estimates" and run.bold
+               for paragraph in Document(path).paragraphs for run in paragraph.runs)
+
+
 def test_missing_converter_keeps_markdown_and_explains(tmp_path):
     code, result = run(tmp_path, REPORT, path_env="")
     assert code == 0, result

@@ -1882,12 +1882,22 @@ and `gio trash`. On macOS and Windows the command refuses (exit `3`) and moves n
 
 | Exit code | `reason` | Meaning |
 |-----------|----------|---------|
-| `0` | (none, `ok: true`) | Done; `items` lists each item's `original` path, `trashed` location and `deleted_at`. |
+| `0` | (none, `ok: true`) | Done; `items` lists each item's `original` path, `trashed` location, `deleted_at` and its `restore` command. |
 | `1` | `failed` | The path is missing, protected or already in the Trash, or (for `restore`) nothing from it is in the Trash, it exists again, or its folder is gone. Nothing changed. |
 | `3` | `unavailable` | No usable Trash for the item's volume, or this OS's Trash is not supported yet. Nothing was moved or deleted. |
+| `4` | `partial` | (`put` only) A move failed after earlier items had moved. `items` holds the receipts of the moved items (each still restorable), `left_in_place` the failed item and every later one, untouched. Nothing was deleted. |
 | `2` | (no JSON) | Usage error from the argument parser. |
 
-The JSON object also carries `host`, the name of the machine the command ran on.
+The JSON object also carries `host`, the name of the machine the command ran on. A `put` that did
+not move everything adds `next`, a reminder that nothing was deleted and to ask before removing
+anything permanently; `list` and `restore` failures delete nothing and carry no such advice.
+
+**Agents.** On a Linux host using the local terminal backend, the agent's terminal tool is told to
+clean up with `hermes trash put` instead of `rm`, and to stop and ask (never fall back to `rm`) when
+it refuses. An agent running `hermes trash put` gets the usual dangerous-command approval prompt
+("move files to the Trash on this machine (restorable)"); declining moves nothing. `list`,
+`restore`, a help-only `put` (`-h`/`--help`) and the words merely printed by `echo`/`printf` never ask. `approvals.mode: off`, session YOLO and an "always" grant skip the prompt as
+they do for every other dangerous command.
 
 ## `hermes clipboard`
 

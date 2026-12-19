@@ -12,10 +12,12 @@ profile.
 
 import logging
 import os
+import sys
 import threading
 import time
 from typing import Any, Optional
 
+from terminal_backends.config import _tenv
 from tools import context as tool_context, schema_sanitizer
 from tools.registry import (
     CHECK_FN_CACHE_BYPASS, check_fn_cache_epoch, check_fn_cache_scope, check_fn_verdict_window, discover_builtin_tools,
@@ -225,13 +227,25 @@ def _rewrite_browser_exec_vision(td: dict[str, Any], available: set) -> Optional
     return _fn_def({**fn, "description": desc.replace(SCREENSHOTS_DETACHED, SCREENSHOTS_DETACHED + hint, 1)})
 
 
+# Appended to the terminal description by _rewrite_terminal only where `hermes trash` works: a Linux host running the local
+# backend (a container/remote shell has no hermes, and macOS/Windows refuse). Cleanup only, not a global rule.
+TERMINAL_TRASH_HINT = (" To clean up files, prefer `hermes trash put PATH...` over rm: it asks the user, moves them to this"
+                       " machine's Trash and prints the host and a restore command. If it refuses, stop and ask; never"
+                       " fall back to rm unless the user asked to delete permanently.")
+
+
 def _rewrite_terminal(td: dict[str, Any], available: set) -> Optional[dict[str, Any]]:
     """Steer file work to the file tools only when the session has all of them, and name
-    execute_code only when it is present (a terminal-only session keeps the shell as its file route)."""
+    execute_code only when it is present (a terminal-only session keeps the shell as its file route).
+    Cleanup goes through ``hermes trash`` only where it can work: a Linux host on the local backend."""
     from tools.terminal_tool import TERMINAL_EXECUTE_CODE_HINT, TERMINAL_FILE_TOOL_NAMES, TERMINAL_FILE_TOOLS_HINT
-    if not TERMINAL_FILE_TOOL_NAMES <= available:
+    hint = ""
+    if TERMINAL_FILE_TOOL_NAMES <= available:
+        hint = TERMINAL_FILE_TOOLS_HINT + (TERMINAL_EXECUTE_CODE_HINT if "execute_code" in available else "") + "."
+    if sys.platform.startswith("linux") and _tenv("TERMINAL_ENV", "local") == "local":
+        hint += TERMINAL_TRASH_HINT
+    if not hint:
         return td
-    hint = TERMINAL_FILE_TOOLS_HINT + (TERMINAL_EXECUTE_CODE_HINT if "execute_code" in available else "") + "."
     fn = td["function"]
     return _fn_def({**fn, "description": fn.get("description", "") + hint})
 

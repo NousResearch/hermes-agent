@@ -35,6 +35,7 @@ from approval.detection.applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRI
 from approval.detection.quoted_args import unquoted_word_variant
 from approval.detection.quoted_newlines import _mask_quoted_newlines
 from approval.detection.variation_selectors import _EMOJI_RANGE, _HIDDEN_VARIATION_SELECTOR_RE
+from approval.detection.hermes_trash import HermesTrashPutMatcher
 from approval.detection.wmic import WmicShadowDeleteMatcher
 from approval.detection.remote_power import SshRemotePowerMatcher
 
@@ -77,6 +78,9 @@ _CREDENTIAL_UPLOAD_DESCRIPTION = "upload a secret or credential file via curl/wg
 # flag, so a long run that never reaches the subcommand fails in linear time instead of holding the
 # GIL for minutes (#129281). Whole groups still backtrack to expose the target flag or verb.
 _GLOBAL_FLAGS = r'(?:-\S++(?:\s++(?!-\S)\S++)?\s++)*'
+# Not compiled: HermesTrashPutMatcher (approval/detection/hermes_trash.py) excuses echoed text and help-only runs.
+_TRASH_PUT_PATTERN = r'\bhermes\s+' + _GLOBAL_FLAGS + r'trash\s+put\b'
+_TRASH_PUT_DESCRIPTION = "move files to the Trash on this machine (restorable)"
 # macOS: /etc, /var, /tmp, /home are symlinks to /private/*, so /private/etc/sudoers would bypass a plain
 # "/etc/" check. Match both forms.
 _MACOS_PRIVATE_SYSTEM_PATH = r'/private/(?:etc|var|tmp|home)/'
@@ -731,6 +735,9 @@ DANGEROUS_PATTERNS = [
     # between `hermes` and `gateway` (`hermes -p ade gateway restart`) are allowed so a profile flag can't slip past.
     (r'\bhermes\s+' + _GLOBAL_FLAGS + r'gateway\s+(stop|restart)\b', "stop/restart hermes gateway (kills running agents)"),
     (r'\bhermes\s+update\b', "hermes update (restarts gateway, kills running agents)"),
+    # Agent cleanup through `hermes trash put` asks first: the items leave their folders (restorable from the Trash).
+    # `list` / `restore` / `--help` stay clean; global flags (`hermes -p work trash put`) cannot slip past.
+    (_TRASH_PUT_PATTERN, _TRASH_PUT_DESCRIPTION),
     # Docker/Podman daemon redirect — global flags or env that point the CLI at a DIFFERENT (often remote) daemon:
     # `docker -H ssh://prod stop app` looks local but operates on remote infra, so any redirect requires approval
     # regardless of subcommand. The flag must be in global position (before the subcommand) and -H/--host/--context
@@ -907,6 +914,9 @@ _CUSTOM_MATCHERS = {
     _SSH_REMOTE_POWER_DESCRIPTION: SshRemotePowerMatcher,
     _DEV_TCP_REDIRECT_DESCRIPTION: _DevSocketRedirectMatcher,
     _DOWNLOAD_THEN_RUN_DESCRIPTION: lambda: DownloadThenRunMatcher(_SHELL_NAMES_RE),
+    _TRASH_PUT_DESCRIPTION: lambda: HermesTrashPutMatcher(
+        re.compile(_TRASH_PUT_PATTERN, _RE_FLAGS), lambda text: _iter_shell_command_word_spans(text),
+        lambda text, start: _shell_command_segment(text, start), lambda word: _deobfuscate_shell_word_for_detection(word)),
 }
 DANGEROUS_PATTERNS_COMPILED = [
     (_CUSTOM_MATCHERS[d]() if d in _CUSTOM_MATCHERS else re.compile(p, _RE_FLAGS), d)

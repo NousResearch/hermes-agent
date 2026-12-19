@@ -85,3 +85,22 @@ class TestWellFormedInputUnchanged:
         ])
         assert len(result) == 1
         assert result[0]["content"] == "v2"
+
+
+def test_merge_rejects_malformed_item_without_partial_update():
+    """A failed batch must not expose changed items under the old revision."""
+    store = TodoStore()
+    store.write([{"id": "1", "content": "Review", "status": "pending"}])
+    before = store.snapshot()
+    agent = SimpleNamespace(_todo_store=store)
+    update = {"id": "1", "content": "Review", "status": "completed"}
+    result = json.loads(INLINE_TOOL_EXECUTORS["todo_list"](
+        agent, {"todos": [update, "not an object"], "merge": True},
+        InlineToolContext(effective_task_id="t")))
+
+    assert "error" in result
+    assert store.snapshot() == before
+
+    retry = json.loads(todo_tool(todos=[update], merge=True, store=store))
+    assert retry["todos"] == [update]
+    assert retry["revision"] == before["revision"] + 1

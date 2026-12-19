@@ -1539,6 +1539,49 @@ class TestDoctorLegacyCustomProvidersResidue:
         assert out == "" and finding.manual_issues == []
 
 
+class TestDoctorLegacyTopToolsets:
+    """The top-level ``toolsets:`` list gates nothing — ``_get_platform_tools`` resolves only from
+    ``platform_toolsets.<platform>``, and a missing row falls back to the full default composite.
+    The shipped DEFAULT_CONFIG value is silent; only an edited list is this step's business."""
+
+    def _run(self, tmp_path, yaml_text):
+        cfg = tmp_path / "config.yaml"
+        cfg.write_text(yaml_text, encoding="utf-8")
+        finding = doctor_config.Finding()
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            doctor_config._drift_legacy_top_toolsets(finding, False, cfg)
+        return buf.getvalue(), finding
+
+    def test_edited_list_is_flagged_with_repair_instruction(self, tmp_path):
+        out, finding = self._run(tmp_path, (
+            "toolsets:\n  - terminal\n  - web\n"
+            "platform_toolsets:\n  cli: [file]\n  cron: []\n"))
+        assert "gates nothing" in out
+        assert "terminal, web" in out
+        assert "platform_toolsets rows actually in effect: cli, cron" in out
+        assert finding.manual_issues and "platform_toolsets.<platform>" in finding.manual_issues[0]
+        assert finding.fixed == 0 and finding.issues == []  # warn-only: no --fix rewrite of config.yaml
+
+    def test_shipped_default_is_silent(self, tmp_path):
+        out, finding = self._run(tmp_path, "toolsets:\n  - hermes-cli\n")
+        assert out == "" and finding.manual_issues == []
+
+    def test_empty_list_is_flagged_as_gating_nothing(self, tmp_path):
+        out, finding = self._run(tmp_path, "toolsets: []\n")
+        assert "gates nothing" in out and "(empty)" in out
+        assert "rows actually in effect" not in out  # no platform rows saved
+        assert finding.manual_issues
+
+    def test_kanban_entry_gets_the_legacy_effect_note(self, tmp_path):
+        out, finding = self._run(tmp_path, "toolsets:\n  - hermes-cli\n  - kanban\n")
+        assert "legacy effect" in out
+        assert finding.manual_issues
+
+    def test_scalar_is_not_this_steps_business(self, tmp_path):
+        out, finding = self._run(tmp_path, "toolsets: hermes-cli\n")
+        assert out == "" and finding.manual_issues == []
+
 
 class TestDoctorDeprecatedConfigAndEnv:
     """Doctor must surface deprecated/legacy config keys and env vars with

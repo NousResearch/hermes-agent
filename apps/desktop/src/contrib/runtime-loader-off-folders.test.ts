@@ -543,6 +543,23 @@ describe('disk plugins that are off', () => {
     expect($pluginRecords.get().thread).toBeUndefined()
   })
 
+  it('keeps bundled switches live when preferences cannot be saved', async () => {
+    const deactivate = vi.fn()
+    const activate = vi.fn()
+    publishPlugin({ kind: 'bundled', id: 'built-in', name: 'Built-in', status: 'loaded' }, { activate, deactivate })
+    const write = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('quota') })
+    try {
+      await setPluginEnabled('built-in', false)
+      expect(deactivate).toHaveBeenCalledOnce()
+      expect($pluginRecords.get()['built-in'].status).toBe('disabled')
+      expect($pluginDecisions.get()['built-in']).toBe(false)
+      await setPluginEnabled('built-in', true)
+      expect(activate).toHaveBeenCalledOnce()
+    } finally {
+      write.mockRestore()
+    }
+  })
+
   it('a failed decision write does not turn on a disabled disk plugin', async () => {
     $pluginDecisions.set({ spool: false })
     stubDisk({ spool: { 'plugin.js': countingPlugin('spool') } })

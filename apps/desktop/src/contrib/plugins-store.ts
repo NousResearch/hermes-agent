@@ -190,9 +190,16 @@ async function enableDesktopPlugins(matches: (record: PluginRecord) => boolean, 
 
 /** Live toggle: deactivate + remember, or forget + reactivate. */
 export async function setPluginEnabled(id: string, enabled: boolean): Promise<void> {
-  const key = $pluginRecords.get()[id]?.folder ?? id
-  if (!saveDecisions({ ...$pluginDecisions.get(), [key]: enabled })) {
-    return
+  const record = $pluginRecords.get()[id]
+  const next = { ...$pluginDecisions.get(), [record?.folder ?? id]: enabled }
+  if (!saveDecisions(next)) {
+    // Off still takes effect this session. A bundled handle can also start
+    // without publishing an unsaved opt-in to a same-named disk folder.
+    if (!enabled) {
+      $pluginDecisions.set(next)
+    } else if (record?.kind !== 'bundled' && record?.kind !== 'runtime') {
+      return
+    }
   }
 
   const handle = handles.get(id)

@@ -42,6 +42,16 @@ export interface InboxItem {
   preview: string
   unread: boolean
   running: boolean
+  /** Chats `inbox.keep` made from this result, by kind; older backends omit it. */
+  kept?: Partial<Record<InboxKeepKind, string>>
+}
+
+/** Save as chat keeps the result; Ask follow-up opens a chat to talk about it. */
+export type InboxKeepKind = 'follow_up' | 'save'
+
+interface InboxKeepResponse {
+  chat_id: string
+  created: boolean
 }
 
 interface InboxListResponse {
@@ -281,6 +291,52 @@ export async function markInboxItemRead(sessionId: string, read = true): Promise
     paintUnread(sessionId, read)
     throw error
   }
+}
+
+/** Local midnight that starts the day holding *now* (ms). */
+export function startOfLocalDay(now: number): number {
+  const day = new Date(now)
+
+  day.setHours(0, 0, 0, 0)
+
+  return day.getTime()
+}
+
+/** Today's edition: results issued since local midnight. Older ones leave it (they stay in the list
+ *  below as the source runs); a result kept as a chat lives on as that chat. */
+export function splitInboxEdition(items: InboxItem[], now: number): { earlier: InboxItem[]; today: InboxItem[] } {
+  const midnight = startOfLocalDay(now) / 1000
+  const today: InboxItem[] = []
+  const earlier: InboxItem[] = []
+
+  for (const item of items) {
+    ;(item.delivered_at >= midnight ? today : earlier).push(item)
+  }
+
+  return { earlier, today }
+}
+
+/** Save a finished result as a chat, or open its follow-up chat: the gateway makes at most one per
+ *  result and kind and returns the existing one on a repeat. Resolves to that chat's id. */
+export async function keepInboxItem(sessionId: string, kind: InboxKeepKind): Promise<string> {
+  const { connectionId, profile, scope } = currentScope()
+
+  const response = await requestGatewayForAgent<InboxKeepResponse>(connectionId, profile, 'inbox.keep', {
+    kind,
+    session_id: sessionId
+  })
+
+  if (isLive(scope)) {
+    $inboxItems.set(
+      $inboxItems
+        .get()
+        .map(item =>
+          item.session_id === sessionId ? { ...item, kept: { ...item.kept, [kind]: response.chat_id } } : item
+        )
+    )
+  }
+
+  return response.chat_id
 }
 
 /** Keep the inbox live for the window's life: refetch on gateway open and on

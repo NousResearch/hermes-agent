@@ -18,10 +18,12 @@ is derived only from facts the gateway established (``continuing_surface``, from
 toolset and hint by adding its label here and in ``gateway.session_policy.SURFACES``.
 """
 import asyncio
+import contextlib
 import json
 from dataclasses import asdict, replace
 from functools import partial
 
+from persistence.conversation.sessions import TitleConflict
 from persistence.core.errors import AuthorityRefusal
 
 from cron.inbox import INBOX_MARKER
@@ -33,10 +35,14 @@ CONTINUE_SOURCES = frozenset({'gui'})
 LIST_LIMIT, LIST_MAX = 50, 200
 # Stamped once an item was continued: its open row is then a chat, not a run still executing.
 CONTINUED = 'cron_inbox_continued'
+# Beside the marker: the chat each keep action made from the item (``{'save': id, 'follow_up': id}``).
+KEPT = 'cron_inbox_kept'
+KEEP_KINDS = frozenset({'save', 'follow_up'})
 
 
 def handlers(connection):
-    return {'inbox.list': partial(list_items, connection), 'inbox.read': partial(mark_read, connection)}
+    return {'inbox.list': partial(list_items, connection), 'inbox.read': partial(mark_read, connection),
+            'inbox.keep': partial(keep, connection)}
 
 
 def continuing_surface(actor, transport):
@@ -70,7 +76,17 @@ def _item(store, session_id):
     return {'session_id': str(session_id), 'job_id': str(marker.get('job_id') or ''),
             'job_name': str(marker.get('job_name') or marker.get('job_id') or ''),
             'delivered_at': float(marker.get('delivered_at') or 0), 'preview': str(marker.get('preview') or ''),
-            'unread': unread, 'running': record.ended_at is None and not continued}
+            'unread': unread, 'running': record.ended_at is None and not continued,
+            'kept': _live_kept(store, record)}
+
+
+def _live_kept(store, record):
+    """The item's kept chats that still exist (a deleted one is simply no longer kept)."""
+    kept = (record.model_config or {}).get(KEPT)
+    if not isinstance(kept, dict):
+        return {}
+    return {kind: chat for kind, chat in kept.items()
+            if kind in KEEP_KINDS and isinstance(chat, str) and store.sessions.get(chat) is not None}
 
 
 def _list(store, limit):
@@ -108,6 +124,69 @@ async def mark_read(connection, ref, params):
     if not isinstance(params.get('session_id'), str) or type(read) is not bool:
         raise AuthorityRefusal('invalid_params')
     return await asyncio.to_thread(_mark, authority_persistence(connection.authority), params['session_id'], read)
+
+
+def _issued_text(store, session_id):
+    """The text the run issued: its last assistant reply (a run with no reply falls back to the preview)."""
+    for message in reversed(store.messages.read_conversation(session_id)):
+        if message.role == 'assistant' and isinstance(message.content, str) and message.content.strip():
+            return message.content.strip()
+    return ''
+
+
+def _snapshot(store, item, kind, chat_id):
+    """Fill a keep chat once: a title and the issued text with its source reference, then record it on
+    the item. Only the item's issued text is copied (no tool output, no prompt); the run is untouched."""
+    from datetime import UTC, datetime
+    from persistence.conversation.messages import NewMessage
+    if not store.messages.read_conversation(chat_id):
+        text = _issued_text(store, item['session_id']) or item['preview']
+        issued = datetime.fromtimestamp(item["delivered_at"], UTC).strftime('%Y-%m-%d %H:%M UTC')
+        source = f"*From the Inbox: {item['job_name']}, issued {issued} (run {item['session_id']}).*"
+        store.messages.append(chat_id, NewMessage(role='assistant', content=f'{source}\n\n{text}'))
+        title = f"{item['job_name'][:60]} · {issued[:10]}" + (' · follow-up' if kind == 'follow_up' else '')
+        with contextlib.suppress(TitleConflict):  # a same-day namesake keeps its title; this one stays untitled
+            store.sessions.set_title(chat_id, title)
+    kept = {**_live_kept(store, store.sessions.get(item['session_id'])), kind: chat_id}
+    store.sessions.patch_model_config_at_tip(item['session_id'], {KEPT: kept})
+
+
+async def keep(connection, ref, params):
+    """Save an item as a chat, or open a follow-up chat on it: at most one chat per (item, kind). An
+    existing one is adopted before anything is created, and a retry reuses the same creation request."""
+    caps = connection.actor.capabilities
+    if 'session:read' not in caps or 'session:create' not in caps:
+        raise AuthorityRefusal('permission_denied')
+    session_id, kind = params.get('session_id'), params.get('kind')
+    if not isinstance(session_id, str) or kind not in KEEP_KINDS:
+        raise AuthorityRefusal('invalid_params', field='kind', detail='session_id and kind save|follow_up')
+    authority = connection.authority
+    store = authority_persistence(authority)
+    lock = getattr(authority, '_inbox_keep_lock', None)
+    if lock is None:
+        lock = authority._inbox_keep_lock = asyncio.Lock()
+    async with lock:
+        item = await asyncio.to_thread(_item, store, session_id)
+        if item is None:
+            raise AuthorityRefusal('not_found')
+        if item['running']:
+            raise AuthorityRefusal('invalid_params', field='session_id', detail='the run has not finished')
+        if chat := item['kept'].get(kind):
+            return {'session_id': session_id, 'kind': kind, 'chat_id': chat, 'created': False}
+        from gateway.session_local import commit_local_session, stage_local_session
+        from gateway.session_runtime_workers import tracked_write
+        request = {'source': continuing_surface(connection.actor, connection.transport),
+                   'request_id': f'inbox-keep:{kind}:{session_id}'}
+        staged = stage_local_session(authority, connection.actor, request,
+                                     client_local=getattr(connection, 'native_owner', False),
+                                     desktop_local=getattr(connection.transport, 'desktop_local', False))
+        if isinstance(staged, dict):
+            await tracked_write(authority, partial(commit_local_session, store, epoch=authority.epoch, receipt=staged))
+            chat = staged['session_id']
+        else:
+            chat = staged.session_id
+        await tracked_write(authority, partial(_snapshot, store, item, kind, chat))
+    return {'session_id': session_id, 'kind': kind, 'chat_id': chat, 'created': True}
 
 
 def _continuable(store, session_id):

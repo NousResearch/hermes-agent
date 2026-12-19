@@ -19,4 +19,17 @@ export interface InboxCopy {
   /** Alert title when several results landed at once. */
   newResultsTitle: (count: number) => string
   newResultsBody: string
+  /** Section of results issued since local midnight; they leave it the next day. */
+  today: string
+  /** Section of older results (the runs themselves stay listed). */
+  earlier: string
+  saveAsChat: string
+  /** Opens the chat an earlier Save made from this result. */
+  openSaved: string
+  askFollowUp: string
+  /** Opens the follow-up chat already made from this result. */
+  openFollowUp: string
+  keepFailed: string
+  /** Toast after Save as chat made (or found) the chat. */
+  savedNotice: string
 }

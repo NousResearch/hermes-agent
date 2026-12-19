@@ -52,7 +52,7 @@ async def test_inbox_lists_a_filed_run_unread_and_marks_it_read(owner, tmp_path)
     listed = await list_items(connection, None, {})
     assert listed['unread_count'] == 1
     assert listed['items'] == [{'session_id': sid, 'job_id': 'job-1', 'job_name': 'standup', 'delivered_at': 1.0,
-                                'preview': 'Remember standup', 'unread': True, 'running': False}]
+                                'preview': 'Remember standup', 'unread': True, 'running': False, 'kept': {}}]
 
     assert await mark_read(connection, None, {'session_id': sid}) == {'session_id': sid, 'unread': False}
     assert (await list_items(connection, None, {}))['unread_count'] == 0
@@ -297,3 +297,41 @@ async def test_a_compressed_run_continues_from_its_live_tip(owner, tmp_path, mon
     assert owner.persistence.bindings.receipt(sid).policy['source'] == 'gui'
     assert owner.persistence.sessions.get(child).model_config.get(CONTINUED) is True
     assert INBOX_MARKER in owner.persistence.sessions.get(child).model_config
+
+@pytest.mark.asyncio
+async def test_keeping_an_item_makes_one_chat_per_kind_and_leaves_the_run_intact(owner, tmp_path):
+    """Save and Ask follow-up each make ONE chat holding only the issued text and its source; a repeat (a
+    reopen, another click) adopts that chat, and the source run's transcript and policy are unchanged."""
+    from gateway.session_inbox import keep, list_items
+    from persistence.conversation.messages import NewMessage
+    sid = _filed_run(owner, tmp_path)
+    owner.persistence.messages.append(sid, NewMessage(role='user', content='cron prompt: summarise my day'))
+    owner.persistence.messages.append(sid, NewMessage(role='assistant', content='Standup moved to 10:30.'))
+    run_before = [m.content for m in owner.persistence.messages.read_conversation(sid)]
+    policy_before = owner.persistence.bindings.receipt(sid).policy
+    connection = _connection(owner, capabilities=('session:read', 'session:create', 'session:control'))
+
+    saved = await keep(connection, None, {'session_id': sid, 'kind': 'save'})
+    again = await keep(connection, None, {'session_id': sid, 'kind': 'save'})
+    follow = await keep(connection, None, {'session_id': sid, 'kind': 'follow_up'})
+
+    assert saved['created'] is True and again == {**saved, 'created': False}
+    assert follow['created'] is True and follow['chat_id'] not in (sid, saved['chat_id'])
+    chat = [(m.role, m.content) for m in owner.persistence.messages.read_conversation(saved['chat_id'])]
+    assert len(chat) == 1 and chat[0][0] == 'assistant'
+    assert chat[0][1].endswith('Standup moved to 10:30.') and 'standup' in chat[0][1] and sid in chat[0][1]
+    assert 'cron prompt' not in chat[0][1]
+    assert [m.content for m in owner.persistence.messages.read_conversation(sid)] == run_before
+    assert owner.persistence.bindings.receipt(sid).policy == policy_before
+    listed = (await list_items(connection, None, {}))['items'][0]
+    assert listed['kept'] == {'save': saved['chat_id'], 'follow_up': follow['chat_id']}
+
+
+@pytest.mark.asyncio
+async def test_a_running_item_cannot_be_kept(owner, tmp_path):
+    from gateway.session_inbox import keep
+    from persistence.core.errors import AuthorityRefusal
+    sid = _filed_run(owner, tmp_path, ended=False)
+    connection = _connection(owner, capabilities=('session:read', 'session:create'))
+    with pytest.raises(AuthorityRefusal):
+        await keep(connection, None, {'session_id': sid, 'kind': 'save'})

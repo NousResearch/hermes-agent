@@ -338,6 +338,47 @@ def test_request_review_requires_reviewer_for_implementation_handoff(monkeypatch
         assert (task.status, task.assignee) == ("review", "reviewer")
 
 
+def test_request_review_rejects_self_review(monkeypatch, worker_env, tmp_path):
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from tools import kanban_tools as kt
+
+    (tmp_path / ".hermes" / "profiles" / "coder").mkdir(parents=True)
+    (tmp_path / ".hermes" / "profiles" / "coder" / "config.yaml").write_text("{}\n", encoding="utf-8")
+    _reassign(worker_env, monkeypatch, "coder")
+
+    out = json.loads(kt._handle_request_review({"summary": "Done.", "reviewer": "coder"}))
+
+    assert "is the task's implementer" in out["error"]
+    with kbc.connect() as conn:
+        assert kb.get_task(conn, worker_env).status == "running"
+
+
+def test_re_review_without_reviewer_uses_prior_reviewer(monkeypatch, worker_env, tmp_path):
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from tools import kanban_tools as kt
+
+    _installed_reviewer(tmp_path)
+    _reassign(worker_env, monkeypatch, "coder")
+    args = {"summary": "Implemented.", "metadata": {"head_sha": "a" * 40}}
+    assert json.loads(kt._handle_request_review({**args, "reviewer": "reviewer"}))["ok"] is True
+    with kbc.connect() as conn:
+        review = kb.claim_review_task(conn, worker_env)
+        assert kb.request_changes(
+            conn, worker_env, reason="fix it", expected_run_id=review.current_run_id,
+        )[0] is True
+        retry = kb.claim_task(conn, worker_env, claimer="coder:retry")
+        monkeypatch.setenv("HERMES_KANBAN_RUN_ID", str(retry.current_run_id))
+
+    out = json.loads(kt._handle_request_review(dict(args)))
+
+    assert out["ok"] is True
+    with kbc.connect() as conn:
+        task = kb.get_task(conn, worker_env)
+        assert (task.status, task.assignee) == ("review", "reviewer")
+
+
 def test_request_review_without_reviewer_still_parks_non_implementation_task(monkeypatch, worker_env):
     from hermes_cli import kanban_db as kb
     from hermes_cli import kanban_db_connect as kbc

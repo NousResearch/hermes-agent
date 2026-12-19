@@ -1033,6 +1033,38 @@ def _canonical_assignee(assignee: Optional[str]) -> Optional[str]:
     return normalize_profile_name(assignee)
 
 
+def _check_hygiene_contract(
+    assignee: Optional[str], completion_contract: Optional[str], board: Optional[str] = None,
+) -> None:
+    """Reject a PR completion contract on a hygiene coder/planner card: their
+    handoff never pushes or opens a PR, so the contract could never be met."""
+    if completion_contract in (None, "local-only") or assignee not in ("coder", "planner"):
+        return
+    if (_slug_or_default(board) if board else get_current_board()) != "hygiene":
+        return
+    raise ValueError(
+        f"hygiene implementation cards cannot require PR publication "
+        f"(completion_contract={completion_contract}): the normal coder/planner handoff "
+        "does not push or open PRs. Omit --completion-contract; the reviewer publishes "
+        "after a clean review.")
+
+
+def _conn_board(conn: sqlite3.Connection) -> Optional[str]:
+    """Slug of the named board ``conn`` is open on; ``None`` when it is the
+    default board or the path cannot tell."""
+    row = conn.execute("PRAGMA database_list").fetchone()
+    path = Path(row[2]) if row and row[2] else None
+    if path is not None and path.parent.parent == boards_root():
+        return path.parent.name
+    return None
+
+
+def _check_reassignment_contract(conn: sqlite3.Connection, task_id: str, profile: Optional[str]) -> None:
+    row = conn.execute("SELECT completion_contract FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    if row:
+        _check_hygiene_contract(profile, row["completion_contract"], _conn_board(conn))
+
+
 def _resolve_project_link(
     conn: sqlite3.Connection, project_id: Optional[str], project_source_task_id: Optional[str],
     workspace_kind: str, workspace_path: Optional[str], owner: Optional[str] = None,
@@ -1149,13 +1181,7 @@ def create_task(
 
     completion_contract = validate_contract(completion_contract)
     assignee = _canonical_assignee(assignee)
-    if (completion_contract != "local-only" and assignee in ("coder", "planner")
-            and (board or get_current_board()) == "hygiene"):
-        raise ValueError(
-            f"hygiene implementation cards cannot require PR publication "
-            f"(completion_contract={completion_contract}): the normal coder/planner handoff "
-            "does not push or open PRs. Omit --completion-contract; the reviewer publishes "
-            "after a clean review.")
+    _check_hygiene_contract(assignee, completion_contract, board)
     model_override, provider_override = _validate_model_override(model_override, provider_override)
     reasoning_effort = normalize_reasoning_effort(reasoning_effort)
     assignee = _canonical_assignee(assignee)
@@ -1409,6 +1435,7 @@ def list_tasks(
 def assign_task(conn: sqlite3.Connection, task_id: str, profile: Optional[str]) -> bool:
     """Assign/reassign; raises RuntimeError while the task is running under a claim."""
     profile = _canonical_assignee(profile)
+    _check_reassignment_contract(conn, task_id, profile)
     with write_txn(conn):
         row = conn.execute(
             "SELECT status, claim_lock, assignee FROM tasks WHERE id = ?", (task_id,)
@@ -3213,6 +3240,45 @@ def redact_review_value(value: Any) -> Any:
     return value
 
 
+_IMPLEMENTATION_METADATA_KEYS = ("head_sha", "branch", "worktree", "verify_command")
+
+
+def validate_review_handoff(
+    conn: sqlite3.Connection, task_id: str, *, reviewer: Optional[str] = None,
+    metadata: Optional[dict] = None,
+):
+    """Resolve the reviewer for a review handoff, raising ``ValueError`` when an
+    implementation handoff (assignee ``coder``/``planner``, or metadata carrying
+    ``head_sha``/``branch``/``worktree``/``verify_command``) has none or names
+    its own implementer: a null reviewer leaves the implementer assigned in
+    ``review``, so the dispatcher re-spawns it to approve its own work.
+
+    Returns the canonical reviewer, falling back to the prior ``changes_requested``
+    reviewer; ``None`` for a first non-implementation review; ``False`` when
+    re-review provenance is malformed."""
+    row = conn.execute("SELECT assignee FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    assignee = row["assignee"] if row else None
+    if reviewer is None:
+        reviewer = _prior_reviewer(conn, task_id)
+        if reviewer is False:
+            return False
+    reviewer = _canonical_assignee(reviewer)
+    implementation = assignee in ("coder", "planner") or any(
+        key in (metadata or {}) for key in _IMPLEMENTATION_METADATA_KEYS)
+    if not implementation:
+        return reviewer
+    if not reviewer:
+        raise ValueError(
+            'reviewer is required for implementation handoffs; pass reviewer="reviewer" '
+            "(or another installed reviewer profile) so the implementer cannot reclaim "
+            "the review lane.")
+    if reviewer == assignee:
+        raise ValueError(
+            f"reviewer {reviewer!r} is the task's implementer; a different reviewer "
+            "profile must review implementation handoffs.")
+    return reviewer
+
+
 def request_review(
     conn: sqlite3.Connection, task_id: str, *, summary: Optional[str] = None,
     metadata: Optional[dict] = None, reviewer: Optional[str] = None,
@@ -3268,15 +3334,14 @@ def request_review(
                     "(worker ownership) or force=True (explicit operator "
                     "override) instead of clearing the live run's claim",
                 )
-            if reviewer is None:
-                reviewer = _prior_reviewer(conn, task_id)
-                if reviewer is False:
-                    return _ret(
-                        False, "re-review has no durable reviewer provenance (the "
-                        "latest changes_requested event is missing or "
-                        "malformed); pass reviewer= explicitly",
-                    )
-            reviewer = _canonical_assignee(reviewer)
+            reviewer = validate_review_handoff(
+                conn, task_id, reviewer=reviewer, metadata=metadata)
+            if reviewer is False:
+                return _ret(
+                    False, "re-review has no durable reviewer provenance (the "
+                    "latest changes_requested event is missing or "
+                    "malformed); pass reviewer= explicitly",
+                )
             # The actor is the run that did the work. ``assignee`` is the actor
             # only while a worker holds the card; on a never-claimed card it is
             # whoever the operator assigned -- possibly the reviewer itself,

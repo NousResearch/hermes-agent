@@ -357,7 +357,27 @@ def test_hygiene_implementation_cards_reject_pr_completion_contract(tmp_path, mo
             with pytest.raises(ValueError, match="hygiene implementation cards cannot require PR publication"):
                 kb.create_task(conn, title="t", board="hygiene", assignee=assignee,
                                completion_contract="acme/repo")
+        for board in ("Hygiene", " hygiene "):
+            with pytest.raises(ValueError, match="hygiene implementation cards cannot require PR publication"):
+                kb.create_task(conn, title="t", board=board, assignee="coder",
+                               completion_contract="acme/repo")
         for assignee, contract in (("reviewer", "acme/repo"), (None, "acme/repo"),
                                    ("coder", "local-only"), ("coder", None)):
             assert kb.create_task(conn, title="t", board="hygiene", assignee=assignee,
                                   completion_contract=contract)
+
+
+def test_hygiene_pr_contract_card_cannot_be_reassigned_to_coder_or_planner(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("HERMES_KANBAN_HOME", str(tmp_path / "kb"))
+    kb.init_db()
+    kb.create_board("hygiene")
+    with connect(board="hygiene") as conn:
+        tid = kb.create_task(conn, title="t", board="hygiene", assignee="reviewer",
+                             completion_contract="acme/repo")
+        for profile in ("coder", "planner"):
+            for move in (kb.assign_task, kb.reassign_task):
+                with pytest.raises(ValueError, match="hygiene implementation cards"):
+                    move(conn, tid, profile)
+        assert kb.get_task(conn, tid).assignee == "reviewer"
+        assert kb.assign_task(conn, tid, "closer")

@@ -903,9 +903,6 @@ def _handle_schedule(args: dict, **kw) -> str:
         return _ok_landed(kb, conn, tid, "scheduled", reason=reason)
 
 
-_IMPLEMENTATION_METADATA_KEYS = ("head_sha", "branch", "worktree", "verify_command")
-
-
 @_kanban_handler("kanban_request_review")
 def _handle_request_review(args: dict, **kw) -> str:
     """Move implementation into the first-class review phase."""
@@ -932,16 +929,9 @@ def _handle_request_review(args: dict, **kw) -> str:
                f"reviewer profile {reviewer!r} is not installed. "
                f"Installed profiles: {', '.join(list_profile_names())}")
     with _board(args.get("board")) as (kb, conn):
-        task = kb.get_task(conn, tid)
-        _goal_gate("kanban_request_review", task, tid, summary)
-        # A null reviewer leaves the implementer assigned in `review`, so the
-        # dispatcher can re-spawn it and it approves its own work.
-        implementation = (task is not None and task.assignee == "coder") or any(
-            key in (metadata or {}) for key in _IMPLEMENTATION_METADATA_KEYS)
-        _check(reviewer or not implementation,
-               'reviewer is required for implementation handoffs; pass reviewer="reviewer" '
-               "(or another installed reviewer profile) so the implementer cannot reclaim "
-               "the review lane.")
+        # Validate before the goal judge runs: a rejected handoff must not spend a judge call.
+        kb.validate_review_handoff(conn, tid, reviewer=reviewer, metadata=metadata)
+        _goal_gate("kanban_request_review", kb.get_task(conn, tid), tid, summary)
         try:
             ok, fail_reason = kb.request_review(
                 conn, tid, summary=summary, metadata=metadata, reviewer=reviewer,

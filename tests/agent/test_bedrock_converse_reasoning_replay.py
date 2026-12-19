@@ -209,6 +209,33 @@ def test_reasoning_gpt_own_reasoning_replays_exactly_across_user_turns(reloaded)
     assert [b for b in in_loop if "reasoningContent" in b] == reasoning
 
 
+@pytest.mark.parametrize("reloaded", [False, True])
+@pytest.mark.parametrize("marker", ["metadata", "text"])
+def test_compacted_gpt_history_drops_prior_reasoning_but_preserves_live_loop(reloaded, marker):
+    from session_rules.turns import SUMMARY_PREFIX
+
+    history = _session(GPT, reloaded=reloaded)
+    if marker == "metadata":
+        history[0]["_compressed_summary"] = True
+    else:  # a restored or sanitized summary can have only the handoff prefix
+        history[0]["content"] = SUMMARY_PREFIX + "earlier work"
+    before = copy.deepcopy(history)
+    wire = BedrockTransport().build_kwargs(model=GPT, messages=history)
+    assert _replayed_reasoning(wire) == [[], ["reasoningText", "redactedContent"]]
+    assert wire["messages"][0]["content"][0]["text"] == history[0]["content"]
+    assert wire["messages"][1]["content"][0]["toolUse"]["toolUseId"] == "call_1"
+    assert wire["messages"][2]["content"][0]["toolResult"]["toolUseId"] == "call_1"
+    assert history == before
+
+
+@pytest.mark.parametrize("reloaded", [False, True])
+def test_compaction_leaves_claude_replay_policy_unchanged(reloaded):
+    history = _session(OPUS, reloaded=reloaded)
+    original = BedrockTransport().build_kwargs(model=OPUS, messages=history)
+    history[0]["_compressed_summary"] = True
+    assert BedrockTransport().build_kwargs(model=OPUS, messages=history) == original
+
+
 def test_claude_minted_reasoning_still_replays_to_claude():
     """Control: the gate is per issuer family, so Claude-to-Claude replay (signed thinking and redacted
     blobs) stays verbatim, as Bedrock requires for Claude."""

@@ -1,0 +1,14 @@
+name: protocolis
+title: Protocolis
+repo: https://github.com/protocolis-labs/hermes-plugin
+sha: 1898722bf51d3b8a76cf330cd14e618b3de32bda
+description: "Use websites through the Protocolis engine: the page becomes named operations and every reply says what changed. Disclosure — runs the local apc CLI (npm @protocolis/engine, installed separately, source-available under BUSL 1.1), which drives a real browser on your machine; the plugin itself stores nothing and handles no credentials."
+maintainer: protocolis-labs
+tier: community
+category: web
+requires_hermes: ">=1.0.6"
+version: "0.1.0"
+docs_url: https://protocolis.co/hermes/
+platforms: []
+known_issues: ["The engine is a separate install: npm install -g @protocolis/engine (1.0.8 or later, Node.js 24 or later), then apc --accept-terms and apc setup once. Without it the tool returns an install hint."]
+capabilities: {provides_tools: [protocolis], provides_hooks: [], provides_middleware: [], requires_env: []}

@@ -658,6 +658,7 @@ gateway:
     smart_deny_line: "Smart DENY: Der Besitzer-Override gilt nur für diesen einen Vorgang."
     smart_deny_heading: "⚠️ **Smart DENY — Besitzer-Override für einen Vorgang:**"
     timed_out_notice: "⌛ Zeitüberschreitung der Genehmigung nach {window} — der Befehl wurde NICHT ausgeführt. Bitten Sie mich um einen neuen Versuch, wenn Sie ihn noch möchten, oder erhöhen Sie approvals.timeout in config.yaml."
+    unseen_alert: "⏳ Hermes wartet auf deine Freigabe, und keine geöffnete Hermes-App zeigt die Anfrage an. Öffne Hermes, um sie zu beantworten; sie läuft in {window} ab. Diese Nachricht kann nichts freigeben."
     timed_out_card_body: "{notice}\n```\n{command}\n```"
     action_once: "Einmalig erlauben"
     action_session: "Für Sitzung erlauben"

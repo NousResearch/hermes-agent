@@ -658,6 +658,7 @@ gateway:
     smart_deny_line: "スマート DENY: オーナーによる上書きはこの 1 回の操作にのみ適用されます。"
     smart_deny_heading: "⚠️ **スマート DENY — 1 回の操作に限ったオーナーの上書き:**"
     timed_out_notice: "⌛ 承認は {window} でタイムアウトしました — コマンドは実行されていません。必要であれば再度お知らせください。または config.yaml の approvals.timeout を増やしてください。"
+    unseen_alert: "⏳ Hermes があなたの承認を待っていますが、開いている Hermes アプリにリクエストが表示されていません。Hermes を開いて応答してください。{window}後に期限切れになります。このメッセージでは何も承認できません。"
     timed_out_card_body: "{notice}\n```\n{command}\n```"
     action_once: "今回のみ許可"
     action_session: "セッション中許可"

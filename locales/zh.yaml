@@ -658,6 +658,7 @@ gateway:
     smart_deny_line: "智能拒绝：所有者覆盖仅对本次操作生效。"
     smart_deny_heading: "⚠️ **智能拒绝——所有者对单次操作的覆盖：**"
     timed_out_notice: "⌛ 审批已超时（{window}）——命令未运行。如仍需要，请让我再试一次，或提高 config.yaml 中的 approvals.timeout。"
+    unseen_alert: "⏳ Hermes 正在等待你的批准，但没有任何打开的 Hermes 应用显示此请求。请打开 Hermes 进行回复；将在 {window} 后过期。此消息无法批准任何操作。"
     timed_out_card_body: "{notice}\n```\n{command}\n```"
     action_once: "允许一次"
     action_session: "本会话允许"

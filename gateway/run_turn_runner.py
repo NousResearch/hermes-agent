@@ -918,6 +918,13 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             from gateway import local_viewer_events
             authority.register_approval(session_id, generation, self._ctx.session_key, approval_data,
                                         timeout_s=local_viewer_events.prompt_timeout_s(self, "approval"))
+            if getattr(getattr(self._ctx, "source", None), "platform", None) == Platform.LOCAL:
+                # Best-effort extra: a failure here must never undo the registered prompt.
+                try:
+                    from gateway.approval_unseen_alert import arm
+                    arm(self, approval_data)
+                except Exception:
+                    logger.warning("Unseen approval alert could not be armed", exc_info=True)
 
     def _render_approval_sync(self, approval_data: dict, *, background=False) -> None:
         """Send the approval request from the agent thread: the adapter's interactive button

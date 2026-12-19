@@ -658,6 +658,7 @@ gateway:
     smart_deny_line: "智慧拒絕：擁有者覆寫僅適用於這一次操作。"
     smart_deny_heading: "⚠️ **智慧拒絕 — 擁有者覆寫僅限單次操作：**"
     timed_out_notice: "⌛ 批准已逾時（{window}）— 指令「未」執行。如果你仍需要，請再要求我試一次，或在 config.yaml 中提高 approvals.timeout。"
+    unseen_alert: "⏳ Hermes 正在等待你的核准，但沒有任何開啟中的 Hermes 應用程式顯示此請求。請開啟 Hermes 回覆；將於 {window} 後到期。此訊息無法核准任何操作。"
     timed_out_card_body: "{notice}\n```\n{command}\n```"
     action_once: "允許一次"
     action_session: "允許本次工作階段"

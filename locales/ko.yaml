@@ -658,6 +658,7 @@ gateway:
     smart_deny_line: "스마트 거부: 소유자 재정의는 이 작업 한 번에만 적용돼요."
     smart_deny_heading: "⚠️ **스마트 거부 — 한 번의 작업에 대한 소유자 재정의:**"
     timed_out_notice: "⌛ {window} 후 승인 시간이 초과되어 명령이 실행되지 않았어요. 여전히 원하시면 다시 요청하시거나, config.yaml의 approvals.timeout을 늘려 주세요."
+    unseen_alert: "⏳ Hermes가 승인을 기다리고 있지만 열려 있는 Hermes 앱 중 요청을 표시하는 앱이 없습니다. Hermes를 열어 응답하세요. {window} 후 만료됩니다. 이 메시지로는 아무것도 승인할 수 없습니다."
     timed_out_card_body: "{notice}\n```\n{command}\n```"
     action_once: "한 번 허용"
     action_session: "세션 동안 허용"

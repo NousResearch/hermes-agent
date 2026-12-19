@@ -662,6 +662,7 @@ gateway:
     smart_deny_line: "Smart DENY: owner override applies to this one operation only."
     smart_deny_heading: "⚠️ **Smart DENY — owner override for one operation:**"
     timed_out_notice: "⌛ Approval timed out after {window} — the command was NOT run. Ask me to try again if you still want it, or raise approvals.timeout in config.yaml."
+    unseen_alert: "⏳ Hermes is waiting for your approval, and no open Hermes app is showing the request. Open Hermes to answer it; it expires in {window}. This message cannot approve anything."
     timed_out_card_body: "{notice}\n```\n{command}\n```"
     action_once: "Allow Once"
     action_session: "Allow Session"

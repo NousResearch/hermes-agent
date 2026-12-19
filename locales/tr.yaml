@@ -658,6 +658,7 @@ gateway:
     smart_deny_line: "Akıllı REDDET: sahip geçersiz kılması yalnızca bu tek işlem için geçerlidir."
     smart_deny_heading: "⚠️ **Akıllı REDDET — tek işlem için sahip geçersiz kılması:**"
     timed_out_notice: "⌛ Onay {window} sonra zaman aşımına uğradı — komut çalıştırılMADI. Hâlâ istiyorsanız yeniden denememi isteyin veya config.yaml içinde approvals.timeout değerini yükseltin."
+    unseen_alert: "⏳ Hermes onayınızı bekliyor ve açık hiçbir Hermes uygulaması isteği göstermiyor. Yanıtlamak için Hermes'i açın; {window} içinde sona erer. Bu mesaj hiçbir şeyi onaylayamaz."
     timed_out_card_body: "{notice}\n```\n{command}\n```"
     action_once: "Bir Kez İzin Ver"
     action_session: "Oturum İçin İzin Ver"

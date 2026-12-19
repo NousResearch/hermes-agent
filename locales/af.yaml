@@ -658,6 +658,7 @@ gateway:
     smart_deny_line: "Slim WEIER: eienaar-oorskrywing geld slegs vir hierdie een bewerking."
     smart_deny_heading: "⚠️ **Slim WEIER — eienaar-oorskrywing vir een bewerking:**"
     timed_out_notice: "⌛ Goedkeuring het na {window} uitgetel — die opdrag is NIE uitgevoer nie. Vra my om weer te probeer as jy dit steeds wil hê, of verhoog approvals.timeout in config.yaml."
+    unseen_alert: "⏳ Hermes wag vir jou goedkeuring, en geen oop Hermes-toep wys die versoek nie. Maak Hermes oop om dit te beantwoord; dit verval oor {window}. Hierdie boodskap kan niks goedkeur nie."
     timed_out_card_body: "{notice}\n```\n{command}\n```"
     action_once: "Eenmalig toelaat"
     action_session: "Sessie toelaat"

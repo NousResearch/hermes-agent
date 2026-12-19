@@ -658,6 +658,7 @@ gateway:
     smart_deny_line: "رفض ذكي: تجاوز المالك ينطبق على هذه العملية وحدها."
     smart_deny_heading: "⚠️ **رفض ذكي — تجاوز المالك لعملية واحدة:**"
     timed_out_notice: "⌛ انتهت مهلة الموافقة بعد {window} — لم يُنفَّذ الأمر. اطلب منّي المحاولة مجددًا إن كنت لا تزال تريده، أو ارفع قيمة approvals.timeout في config.yaml."
+    unseen_alert: "⏳ ينتظر Hermes موافقتك، ولا يعرض أي تطبيق Hermes مفتوح هذا الطلب. افتح Hermes للرد عليه؛ تنتهي صلاحيته خلال {window}. لا يمكن لهذه الرسالة الموافقة على أي شيء."
     timed_out_card_body: "{notice}\n```\n{command}\n```"
     action_once: "السماح مرة"
     action_session: "السماح للجلسة"

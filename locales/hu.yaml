@@ -661,6 +661,7 @@ gateway:
     smart_deny_line: "Okos ELUTASÍTÁS: a tulajdonosi felülbírálás csak erre az egy műveletre vonatkozik."
     smart_deny_heading: "⚠️ **Okos ELUTASÍTÁS — tulajdonosi felülbírálás egy műveletre:**"
     timed_out_notice: "⌛ A jóváhagyás {window} után lejárt — a parancs NEM futott le. Ha még mindig kell, kérd újra, vagy emeld meg az approvals.timeout értékét a config.yaml-ben."
+    unseen_alert: "⏳ A Hermes a jóváhagyásodra vár, és egyetlen megnyitott Hermes-alkalmazás sem mutatja a kérést. Nyisd meg a Hermest a válaszhoz; {window} múlva lejár. Ez az üzenet semmit sem tud jóváhagyni."
     timed_out_card_body: "{notice}\n```\n{command}\n```"
     action_once: "Engedélyezés egyszer"
     action_session: "Engedélyezés a munkamenetre"

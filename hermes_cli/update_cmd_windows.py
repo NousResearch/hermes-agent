@@ -1137,7 +1137,7 @@ def _pause_windows_gateways_for_update(*, force: bool = False) -> dict | None:
                          "Could not classify unmapped gateway %s: %s", int(pid)) if argv else None
         unmapped.append({"pid": int(pid), "argv": argv, "home": homes[int(pid)], "ct": born[int(pid)], "host": host})
     intended = {
-        "resume_needed": True, "unmapped_pids": unmapped_pids, "unmapped": unmapped,
+        "resume_needed": True, "unmapped_pids": unmapped_pids, "unmapped": list(unmapped),
         "profiles": {str(profile_processes[pid].profile): int(pid) for pid in running_pids
                      if pid in profile_processes and pid not in service_gateway_pids},
         "identities": {str(pid): pause_record.identity(pid)["ct"] for pid in running_pids},

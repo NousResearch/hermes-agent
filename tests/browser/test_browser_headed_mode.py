@@ -131,7 +131,8 @@ class TestHeadedLaunch:
 
     def test_auto_started_screen_is_up_before_the_profile_is_chosen(self, monkeypatch):
         """browser.headed + bot_desktop.auto_start on a headless host: the first local launch brings the screen
-        up and then uses the Bot Desktop profile (the dock Browser's cookie jar), not a throwaway one."""
+        up and then uses the Bot Desktop profile (the dock Browser's cookie jar), not a throwaway one, with the
+        flags of a window on that screen."""
         from browser import desktop_profile as bd_browser
         from bots.desktop import placement, runtime
         screen = {}
@@ -154,7 +155,7 @@ class TestHeadedLaunch:
         assert screen == {"DISPLAY": ":99"}
         assert launches == [("profile:/bot-desktop/browser-profile", {
             "executable": "/usr/bin/chromium", "user_data_dir": "/bot-desktop/browser-profile", "ephemeral": False,
-            "extra_args": bd_browser.SHARED_PROFILE_ARGS})]
+            "extra_args": (*bd_browser.SHARED_PROFILE_ARGS, *bd_browser.SCREEN_ARGS)})]
 
 
     def test_headed_not_applied_in_cloud_mode(self, monkeypatch):

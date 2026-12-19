@@ -161,6 +161,7 @@ def _purged_copy_error(browser_name: str, copy_dir: str, copied: int, live: int)
 
 def _launch(browser_name: str) -> tuple[Optional[str], Optional[str]]:
     from hermes_cli.browser_connect import chromium_executable, real_profile_copy_dir, snapshot_real_profile
+    from browser.desktop_profile import screen_args
     from browser.launcher import launch_chromium
     from browser.session import ensure_screen_for_headed_chromium
     real_binary = chromium_executable(browser_name)
@@ -193,10 +194,11 @@ def _launch(browser_name: str) -> tuple[Optional[str], Optional[str]]:
         snapshot_failure.append(_purged_copy_error(browser_name, copy_dir, copied_cookies[0], live))
         return snapshot_failure[0]
 
-    ensure_screen_for_headed_chromium()
+    ensure_screen_for_headed_chromium()  # before screen_args(): an auto-started screen is where the window opens
     launched, err = launch_chromium(real_profile_key(), executable=real_binary,
                                     user_data_dir=copy_dir, ephemeral=False,
-                                    extra_args=_REAL_PROFILE_EXTRA_FLAGS, timeout=30.0, sandbox_bypass=False,
+                                    extra_args=(*_REAL_PROFILE_EXTRA_FLAGS, *screen_args()), timeout=30.0,
+                                    sandbox_bypass=False,
                                     prepare=overlay, verify=jar_survived)
     if launched is None:
         return None, snapshot_failure[0] if snapshot_failure else f"{_RP}the real-profile browser failed to start: {err}"

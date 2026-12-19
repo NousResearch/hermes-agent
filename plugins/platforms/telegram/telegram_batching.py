@@ -50,7 +50,29 @@ def resolve_routing(adapter: Any, event: MessageEvent, *, unbound_again: bool = 
     event._routing_pinned = True  # type: ignore[attr-defined]
 
 
-def merge_batched_event(pending: dict, key: str, event: MessageEvent, *, merge_caption, route_key, reroute) -> str:
+MEDIA_RANK_ATTR = "_telegram_pairing_media_seq"
+RESET_GEN_ATTR = "_telegram_pairing_reset_gen"
+RESET_BARRIER_ATTR = "_telegram_pairing_reset_barrier"
+
+
+def _lane_route(route_key, event: MessageEvent, is_stale=None) -> str:
+    base = str(route_key(event) or "")
+    stale = bool(is_stale(event)) if is_stale is not None else (getattr(event, RESET_GEN_ATTR, 0) == -1)
+    # Any stale pre-reset media must never merge into a live post-reset batch (in either merge order).
+    if stale:
+        return f"{base}|stale"
+    # While unbound, items admitted on opposite sides of any reset stay segregated so delayed
+    # topic binding can never produce a mixed pre/post-reset aggregate.
+    if getattr(event, "_routing_unbound", False):
+        barrier = getattr(event, RESET_BARRIER_ATTR, 0)
+        if barrier:
+            return f"{base}|rb:{barrier}"
+    return base
+
+
+def merge_batched_event(
+    pending: dict, key: str, event: MessageEvent, *, merge_caption, route_key, reroute, is_stale=None,
+) -> str:
     """Retain each attachment's inlining semantics when combining album items; return the lane used.
 
     Invariant: every event in one batch has the same resolved session key (``route_key``; callers
@@ -60,17 +82,28 @@ def merge_batched_event(pending: dict, key: str, event: MessageEvent, *, merge_c
     A base-lane batch whose routing found no topic is routed again first (``reroute``): a burst or album
     straddling the user's first topic binding is one turn in that topic, as dispatch would route it.
     """
-    route = route_key(event)
+    route = _lane_route(route_key, event, is_stale)
     lane = f"{key}|{route}"
-    if key in pending and route_key(pending[key]) != route:
+    if key in pending and _lane_route(route_key, pending[key], is_stale) != route:
         reroute(pending[key])
-    if lane not in pending and (key not in pending or route_key(pending[key]) == route):
+    if lane not in pending and (key not in pending or _lane_route(route_key, pending[key], is_stale) == route):
         lane = key
     key, existing = lane, pending.get(lane)
     if existing is None:
         pending[key] = event
         return key
     existing.absorb_reply_expected(event)
+    # Propagate the newest constituent's immutable media arrival rank onto the aggregate so follow-up
+    # text pairing always arbitrates against the latest item in a growing burst/album.
+    inc_rank = getattr(event, MEDIA_RANK_ATTR, None)
+    cur_rank = getattr(existing, MEDIA_RANK_ATTR, None)
+    if isinstance(inc_rank, int) and (not isinstance(cur_rank, int) or inc_rank > cur_rank):
+        setattr(existing, MEDIA_RANK_ATTR, inc_rank)
+    # Keep the earliest constituent admission epoch defensively so a stale item can never inherit fresh status.
+    inc_epoch = getattr(event, RESET_GEN_ATTR, None)
+    cur_epoch = getattr(existing, RESET_GEN_ATTR, None)
+    if isinstance(inc_epoch, int) and (not isinstance(cur_epoch, int) or inc_epoch < cur_epoch):
+        setattr(existing, RESET_GEN_ATTR, inc_epoch)
     existing.media_text_inlined = pad_inline_flags(existing) + pad_inline_flags(event)
     existing.extend_media(event)
     captions = command_first(caption_text(existing), caption_text(event), merge_caption) \

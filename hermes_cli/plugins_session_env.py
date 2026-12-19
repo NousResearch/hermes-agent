@@ -16,6 +16,7 @@ from typing import Callable, Iterable, Mapping, Optional
 logger = logging.getLogger(__name__)
 
 Resolver = Callable[[str], Optional[Mapping[str, Optional[str]]]]
+SkillDirsResolver = Callable[[str], Optional[Iterable[str]]]
 
 _NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
 _LOCK = threading.Lock()
@@ -24,6 +25,8 @@ _REGISTRATIONS: dict[object, tuple[str, Optional[str], frozenset[str], Resolver]
 # value was injected may hold it, and the name must stay excluded so no later command restores it.
 # Another profile's shells never see these names (a multiplexed gateway serves several profiles).
 _DECLARED: dict[str, set[str]] = {}
+# Session-scoped skill roots a plugin contributes to skill discovery (no names to clash, additive).
+_SKILL_REGISTRATIONS: dict[object, tuple[str, Optional[str], SkillDirsResolver]] = {}
 
 
 def _env_key(name: str) -> str:
@@ -59,6 +62,52 @@ def register_session_env(scope: str, names: Iterable[str], resolver: Resolver, *
         with _LOCK:
             _REGISTRATIONS.pop(token, None)
     return release
+
+
+def register_session_skill_dirs(scope: str, resolver: SkillDirsResolver, *,
+                                owner: Optional[str] = None) -> Callable[[], None]:
+    """Record ``resolver`` as a per-session source of extra skill roots in profile ``scope``; return its release.
+    Resolvers are additive (several plugins may contribute roots for the same session); each is called with
+    the session's chat id when skill discovery runs inside that session's context. A resolver that raises
+    contributes nothing.
+    """
+    if not callable(resolver):
+        raise TypeError("session skill dirs resolver must be callable")
+    token = object()
+    with _LOCK:
+        _SKILL_REGISTRATIONS[token] = (scope, owner, resolver)
+
+    def release() -> None:
+        with _LOCK:
+            _SKILL_REGISTRATIONS.pop(token, None)
+    return release
+
+
+def resolve_session_skill_dirs(session_id: str) -> list[str]:
+    """The active profile's skill roots for ``session_id`` (registration order, deduplicated)."""
+    with _LOCK:
+        registrations = tuple(_SKILL_REGISTRATIONS.values())
+    if not session_id or not registrations:
+        return []
+    from hermes_constants import hermes_home_key
+    scope = hermes_home_key()
+    out: list[str] = []
+    for owner, _, resolver in registrations:
+        if owner != scope:
+            continue
+        try:
+            values = resolver(session_id)
+        except Exception:
+            logger.warning("Session skill dirs resolver %r failed for %s", resolver, session_id, exc_info=True)
+            continue
+        if values is None:
+            continue
+        if isinstance(values, str):
+            values = [values]
+        for value in values:
+            if isinstance(value, str) and value.strip() and value not in out:
+                out.append(value.strip())
+    return out
 
 
 def session_env_names() -> frozenset[str]:

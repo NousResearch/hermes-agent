@@ -246,6 +246,18 @@ impl StateStore {
         Ok(())
     }
 
+    /// Run SQLite's `PRAGMA quick_check(1)` integrity check on the live connection.
+    ///
+    /// Returns `Ok(true)` only when the single result row equals `"ok"`
+    /// (case-insensitively), and `Ok(false)` for any other check result.
+    pub fn quick_check(&self) -> HermesResult<bool> {
+        let connection = self.lock()?;
+        let result: String = connection
+            .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
+            .storage()?;
+        Ok(result.eq_ignore_ascii_case("ok"))
+    }
+
     /// Atomically claim a webhook event, pruning a bounded number of expired
     /// terminal (`completed` or `failed`) rows.
     ///
@@ -1980,6 +1992,20 @@ impl StateStore {
         Ok(())
     }
 
+    /// Quarantine a closed database's `-wal` sidecar and remove a regular `-shm` sidecar.
+    ///
+    /// Refuses with [`HermesError::Security`] when `db_path`, `<db>-wal`, or `<db>-shm`
+    /// is a symbolic link, or when the `-wal` path is not a regular file. Returns
+    /// `Ok(None)` when no `-wal` sidecar exists. Otherwise the `-wal` file is opened
+    /// without following symlinks, tightened to `0600`, and atomically hard-linked in
+    /// the same directory to `<db>-wal.corrupt.<unix_ts>`, failing closed if that
+    /// destination already exists. The original path is removed only after its
+    /// `(dev, ino)` identity is re-verified. A regular `-shm` sidecar is then removed;
+    /// symbolic links are never followed.
+    pub fn quarantine_wal_sidecar(db_path: &Path) -> HermesResult<Option<PathBuf>> {
+        quarantine_wal_sidecar_at(db_path, OffsetDateTime::now_utc().unix_timestamp())
+    }
+
     /// Lock the database connection, converting mutex poisoning into an error.
     fn lock(&self) -> HermesResult<MutexGuard<'_, Connection>> {
         self.connection.lock().map_err(|_| {
@@ -2629,6 +2655,156 @@ fn sidecar_path(db_path: &Path, suffix: &str) -> PathBuf {
     let mut os = db_path.as_os_str().to_os_string();
     os.push(suffix);
     PathBuf::from(os)
+}
+
+fn quarantine_wal_sidecar_at(db_path: &Path, unix_ts: i64) -> HermesResult<Option<PathBuf>> {
+    let wal_path = sidecar_path(db_path, "-wal");
+    let shm_path = sidecar_path(db_path, "-shm");
+
+    reject_symlink_path(db_path, "state database")?;
+    reject_symlink_path(&wal_path, "WAL sidecar")?;
+    reject_symlink_path(&shm_path, "SHM sidecar")?;
+
+    let Some(wal_file) = open_wal_sidecar_for_quarantine(&wal_path)? else {
+        return Ok(None);
+    };
+    // Keep the opened file alive so its inode identity cannot be recycled during checks.
+    let wal_metadata = wal_file.metadata()?;
+    let quarantined_path = sidecar_path(&wal_path, &format!(".corrupt.{unix_ts}"));
+
+    // `hard_link` is atomic and never replaces an existing destination.
+    match fs::hard_link(&wal_path, &quarantined_path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+            return Err(HermesError::Conflict(format!(
+                "WAL quarantine destination already exists: {}",
+                quarantined_path.display()
+            )));
+        }
+        Err(error) => return Err(error.into()),
+    }
+
+    let quarantined_metadata = fs::symlink_metadata(&quarantined_path)?;
+    if !wal_sidecar_identity_matches(&quarantined_metadata, &wal_metadata) {
+        // The hard link succeeded, so `quarantined_path` was created by us and can be
+        // removed safely; never touch `wal_path` when the linked inode is unexpected.
+        match fs::remove_file(&quarantined_path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => {
+                warn!(
+                    path = %quarantined_path.display(),
+                    error = %error,
+                    "failed to remove mismatched WAL quarantine link"
+                );
+            }
+        }
+        return Err(HermesError::Security(format!(
+            "quarantined WAL link does not match opened sidecar: {}",
+            quarantined_path.display()
+        )));
+    }
+
+    let wal_path_metadata = fs::symlink_metadata(&wal_path)?;
+    if !wal_sidecar_identity_matches(&wal_path_metadata, &wal_metadata) {
+        return Err(HermesError::Security(format!(
+            "WAL sidecar changed during quarantine: {}",
+            wal_path.display()
+        )));
+    }
+    fs::remove_file(&wal_path)?;
+
+    match fs::symlink_metadata(&shm_path) {
+        Ok(metadata) if metadata.is_file() => match fs::remove_file(&shm_path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        },
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Err(HermesError::Security(format!(
+                "refusing symlink SHM sidecar: {}",
+                shm_path.display()
+            )));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+
+    debug!(
+        db = %db_path.display(),
+        wal = %quarantined_path.display(),
+        "quarantined WAL sidecar"
+    );
+    Ok(Some(quarantined_path))
+}
+
+#[cfg(unix)]
+fn open_wal_sidecar_for_quarantine(path: &Path) -> HermesResult<Option<fs::File>> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let file = match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(unix_nofollow_nonblock_flags())
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(map_nofollow_open_error(path, error)),
+    };
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(HermesError::Security(format!(
+            "refusing non-regular WAL sidecar: {}",
+            path.display()
+        )));
+    }
+    if metadata.permissions().mode() & 0o777 != 0o600 {
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(Some(file))
+}
+
+#[cfg(not(unix))]
+fn open_wal_sidecar_for_quarantine(path: &Path) -> HermesResult<Option<fs::File>> {
+    let file = match fs::OpenOptions::new().read(true).open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(HermesError::Security(format!(
+            "refusing non-regular WAL sidecar: {}",
+            path.display()
+        )));
+    }
+    Ok(Some(file))
+}
+
+#[cfg(unix)]
+fn wal_sidecar_identity_matches(metadata: &fs::Metadata, opened: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    metadata.is_file() && metadata.dev() == opened.dev() && metadata.ino() == opened.ino()
+}
+
+#[cfg(not(unix))]
+fn wal_sidecar_identity_matches(metadata: &fs::Metadata, opened: &fs::Metadata) -> bool {
+    let _ = opened;
+    metadata.is_file()
+}
+
+fn reject_symlink_path(path: &Path, description: &str) -> HermesResult<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(HermesError::Security(format!(
+            "refusing symlink {description}: {}",
+            path.display()
+        ))),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn reject_symlink_sidecar(db_path: &Path, suffix: &str) -> HermesResult<()> {
@@ -3543,5 +3719,148 @@ mod hs18_19_tests {
 
     fn tempdir() -> std::io::Result<tempfile::TempDir> {
         tempfile::tempdir()
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod wal_check_tests {
+    use super::*;
+
+    #[test]
+    fn quick_check_returns_true_on_fresh_store() {
+        let memory_store = StateStore::open_in_memory().unwrap();
+        assert!(memory_store.quick_check().unwrap());
+
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("fresh.db");
+        let store = StateStore::open(&db_path).unwrap();
+        assert!(store.quick_check().unwrap());
+    }
+
+    #[test]
+    fn quarantine_wal_sidecar_returns_none_when_wal_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("closed.db");
+        fs::write(&db_path, b"database").unwrap();
+
+        assert_eq!(StateStore::quarantine_wal_sidecar(&db_path).unwrap(), None);
+        assert!(db_path.exists());
+    }
+
+    #[test]
+    fn quarantine_wal_sidecar_moves_regular_wal_and_removes_regular_shm() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("closed.db");
+        let wal_path = sidecar_path(&db_path, "-wal");
+        let shm_path = sidecar_path(&db_path, "-shm");
+        fs::write(&db_path, b"database").unwrap();
+        fs::write(&wal_path, b"damaged-wal").unwrap();
+        fs::write(&shm_path, b"stale-shm").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            fs::set_permissions(&wal_path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+
+        let quarantined = StateStore::quarantine_wal_sidecar(&db_path)
+            .unwrap()
+            .expect("regular WAL should be quarantined");
+
+        assert_eq!(quarantined.parent(), db_path.parent());
+        let file_name = quarantined
+            .file_name()
+            .expect("quarantine path should have a file name")
+            .to_string_lossy();
+        let timestamp = file_name
+            .strip_prefix("closed.db-wal.corrupt.")
+            .expect("quarantine name should include the timestamp suffix");
+        assert!(timestamp.parse::<i64>().is_ok());
+        assert_eq!(fs::read(&quarantined).unwrap(), b"damaged-wal");
+        assert!(!wal_path.exists());
+        assert!(!shm_path.exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            assert_eq!(
+                fs::metadata(&quarantined).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+    }
+
+    #[test]
+    fn quarantine_wal_sidecar_fails_closed_when_destination_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("closed.db");
+        let wal_path = sidecar_path(&db_path, "-wal");
+        let shm_path = sidecar_path(&db_path, "-shm");
+        let existing = sidecar_path(&wal_path, ".corrupt.1700000000");
+        fs::write(&db_path, b"database").unwrap();
+        fs::write(&wal_path, b"damaged-wal").unwrap();
+        fs::write(&shm_path, b"stale-shm").unwrap();
+        fs::write(&existing, b"existing-quarantine").unwrap();
+
+        assert!(matches!(
+            quarantine_wal_sidecar_at(&db_path, 1_700_000_000),
+            Err(HermesError::Conflict(_))
+        ));
+        assert_eq!(fs::read(&wal_path).unwrap(), b"damaged-wal");
+        assert_eq!(fs::read(&shm_path).unwrap(), b"stale-shm");
+        assert_eq!(fs::read(&existing).unwrap(), b"existing-quarantine");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn quarantine_wal_sidecar_refuses_symlinked_db_wal_and_shm() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        fs::write(&target, b"keep-me").unwrap();
+
+        let db_link = dir.path().join("linked.db");
+        symlink(dir.path().join("real.db"), &db_link).unwrap();
+        assert!(matches!(
+            StateStore::quarantine_wal_sidecar(&db_link),
+            Err(HermesError::Security(_))
+        ));
+
+        let wal_db = dir.path().join("wal-link.db");
+        let wal_link = sidecar_path(&wal_db, "-wal");
+        fs::write(&wal_db, b"database").unwrap();
+        symlink(&target, &wal_link).unwrap();
+        assert!(matches!(
+            StateStore::quarantine_wal_sidecar(&wal_db),
+            Err(HermesError::Security(_))
+        ));
+        assert!(
+            fs::symlink_metadata(&wal_link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read(&target).unwrap(), b"keep-me");
+
+        let shm_db = dir.path().join("shm-link.db");
+        let shm_wal = sidecar_path(&shm_db, "-wal");
+        let shm_link = sidecar_path(&shm_db, "-shm");
+        fs::write(&shm_db, b"database").unwrap();
+        fs::write(&shm_wal, b"wal-data").unwrap();
+        symlink(&target, &shm_link).unwrap();
+        assert!(matches!(
+            StateStore::quarantine_wal_sidecar(&shm_db),
+            Err(HermesError::Security(_))
+        ));
+        assert_eq!(fs::read(&shm_wal).unwrap(), b"wal-data");
+        assert!(
+            fs::symlink_metadata(&shm_link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read(&target).unwrap(), b"keep-me");
     }
 }

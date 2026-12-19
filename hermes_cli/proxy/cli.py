@@ -82,6 +82,36 @@ def _reusable_token(path: Path) -> str | None:
     return token if proxy_token_is_sendable(token) else None
 
 
+def provider_env_path(provider: str) -> Path:
+    """``<HERMES_HOME>/proxy-<provider>.env`` — provider-scoped env for ``hermes proxy start``.
+
+    Path home comes from ``get_hermes_home()`` (``HERMES_HOME`` when set, else the per-OS default
+    ``~/.hermes``), so the same file name works on Linux, macOS and Windows.
+    """
+    return get_hermes_home() / f"proxy-{provider}.env"
+
+
+def load_provider_env(provider: str) -> dict[str, str]:
+    """Apply ``proxy-<provider>.env`` to this process environment; existing vars win.
+
+    Parsed with Hermes's own .env tokenizer (``export`` prefix, comments, quotes, BOM/CRLF) so
+    the file behaves identically on every OS and needs no shell or systemd ``EnvironmentFile``.
+    Returns the key/values actually applied to ``os.environ``.
+    """
+    path = provider_env_path(provider)
+    if not path.is_file():
+        return {}
+    from hermes_cli.profile_env import load_env_file
+
+    applied: dict[str, str] = {}
+    for key, value in load_env_file(path).items():
+        if key in os.environ:
+            continue
+        os.environ[key] = value
+        applied[key] = value
+    return applied
+
+
 def cmd_proxy_start(args: Any) -> int:
     """Run the proxy server in the foreground."""
     if not AIOHTTP_AVAILABLE:
@@ -93,6 +123,8 @@ def cmd_proxy_start(args: Any) -> int:
     except ValueError as exc:
         _err(f"Error: {exc}")
         return 2
+    env_path = provider_env_path(adapter.name)
+    applied_env = load_provider_env(adapter.name)
     if not adapter.is_authenticated():
         auth_hint = getattr(adapter, "auth_hint", f"hermes auth add {adapter.name}")
         _err(f"Not logged into {adapter.display_name}. Run `{auth_hint}` first.")
@@ -127,12 +159,15 @@ def cmd_proxy_start(args: Any) -> int:
         shown_key = proxy_token if _stderr_is_terminal() else f"(not printed: stderr is not a terminal; read {shown_path})"
         origins_note = (f"\n  Desktop origins allowed: {', '.join(allowed_origins)}"
                         if allowed_origins else "")
+        env_note = (f"\n  Provider env:  {env_path} ({len(applied_env)} applied)"
+                    if env_path.is_file() else "")
         _err(
             f"Hermes proxy for {adapter.display_name}\n"
             f"  Listening on:  http://{format_url_host(host)}:{port}/v1\n"
             f"  Forwarding to: (resolved per-request from your subscription)\n"
             f"  API key:       {shown_key}\n"
             f"                 ({origin})"
+            f"{env_note}"
             f"{origins_note}\n"
             f"\n"
             f"Press Ctrl+C to stop."

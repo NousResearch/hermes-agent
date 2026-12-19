@@ -113,12 +113,28 @@ Anthropic-shaped `/models` catalog from the bare host, which neither this
 proxy nor OpenCode Go's OpenAI-shaped `/v1/models` serves. Desktop (Electron) clients
 such as Chatbox fetch from their main process with an opaque `Origin: null` or a
 `file://`/`app://` origin, which the proxy refuses by default; opt in for those with
-`HERMES_PROXY_ALLOWED_ORIGINS=null,file://,app://,cross-site` in `~/.hermes/.env`
-(`cross-site` trusts Electron's Origin-less `Sec-Fetch-Site: cross-site` requests;
-web origins stay refused and every request still needs the proxy token). OpenCode Go rejects requests without an
+`HERMES_PROXY_ALLOWED_ORIGINS=null,file://,app://,cross-site` in the provider's env
+file (see below; `cross-site` trusts Electron's Origin-less `Sec-Fetch-Site: cross-site`
+requests; web origins stay refused and every request still needs the proxy token).
+OpenCode Go rejects requests without an
 `x-opencode-session` header; the proxy adds an ephemeral `oneshot-…` value
 when the client does not send one, and passes through a client-supplied value
 (use it to pin one conversation to the same backend for prompt-cache reuse).
+
+### Per-provider env file
+
+`hermes proxy start --provider <name>` applies `<HERMES_HOME>/proxy-<name>.env`
+(usually `~/.hermes/proxy-opencode-go.env`, `proxy-xai.env`, …) to the proxy
+process before credentials are resolved — no shell wrapper or systemd
+`EnvironmentFile` needed, and the same path relative to `HERMES_HOME` works on
+Linux, macOS and Windows. The file uses the normal `.env` syntax (`KEY=VALUE`,
+optional `export`, quotes, comments; UTF-8/BOM/CRLF tolerant). Variables already
+present in the process environment take precedence over the file. Put only
+provider-scoped settings there, e.g. `HERMES_PROXY_ALLOWED_ORIGINS` or
+`OPENCODE_GO_API_KEY`; when a key is absent the OpenCode Go adapter falls back to
+the normal Hermes resolution (`~/.hermes/.env`, model key pointer, or the
+credential pool / Providers & Keys). OAuth adapters (`nous`, `xai`) keep their
+tokens in `auth.json` and need no env file at all.
 
 ## Check status
 

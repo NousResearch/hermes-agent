@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import threading
 from pathlib import Path
 from typing import Any, Dict
@@ -61,6 +62,31 @@ def test_opencode_go_adapter_resolves_env_key_and_base_url(tmp_path, monkeypatch
 def test_opencode_go_adapter_forwards_every_relay_surface():
     paths = get_adapter("opencode-go").allowed_paths
     assert {"/chat/completions", "/messages", "/responses", "/models"} <= paths
+
+
+def test_provider_env_file_applies_to_the_proxy_process(tmp_path, monkeypatch):
+    """``<HERMES_HOME>/proxy-<provider>.env`` is applied to this proxy process only; variables
+    already in the process environment win, and Hermes's own .env tokenizer reads the file the
+    same way on every OS (BOM, CRLF, comments and quotes included)."""
+    from hermes_cli.proxy.cli import load_provider_env, provider_env_path
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "proxy-fake.env").write_bytes(
+        b"\xef\xbb\xbf# provider-scoped settings\r\n"
+        b"export HERMES_PROXY_ALLOWED_ORIGINS=null,file://\r\n"
+        b'FAKE_PROVIDER_FLAG="from-file"\r\n'
+    )
+    monkeypatch.setenv("FAKE_PROVIDER_FLAG", "from-env")
+    monkeypatch.delenv("HERMES_PROXY_ALLOWED_ORIGINS", raising=False)
+    try:
+        applied = load_provider_env("fake")
+        assert provider_env_path("fake") == tmp_path / "proxy-fake.env"
+        assert applied == {"HERMES_PROXY_ALLOWED_ORIGINS": "null,file://"}
+        assert os.environ["HERMES_PROXY_ALLOWED_ORIGINS"] == "null,file://"
+        assert os.environ["FAKE_PROVIDER_FLAG"] == "from-env"
+        assert load_provider_env("missing-provider") == {}
+    finally:
+        os.environ.pop("HERMES_PROXY_ALLOWED_ORIGINS", None)
 
 
 # ---------------------------------------------------------------------------

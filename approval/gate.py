@@ -22,6 +22,7 @@ from typing import Any, Iterable, Optional
 from utils import env_var_enabled, is_truthy_value
 from agent.i18n import t
 from approval import context as approval_context
+from approval.boundary import boundary_facts
 from approval.context import (
     _get_session_platform, _is_cron_approval_context,
     _is_gateway_approval_context, _is_interactive_cli, _is_single_query_approval_context,
@@ -1561,7 +1562,6 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
 
 def _boundary_for(env_type: str, has_host_access: bool) -> dict:
     """The card's boundary facts; the terminal config is read only where it holds them (containers)."""
-    from approval.boundary import boundary_facts
     config = None
     if env_type in ("docker", "podman", "singularity"):
         # health: allow PLC0415 -- tools.terminal_tool imports approval.gate at module scope

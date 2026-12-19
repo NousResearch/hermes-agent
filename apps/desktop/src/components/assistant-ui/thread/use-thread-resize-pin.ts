@@ -22,45 +22,77 @@ const DRAG_SLOP_PX = 4
 /** How long after reader input a scroll still counts as the reader's. */
 export const READER_INTENT_WINDOW_MS = 800
 
-/** Keys that scroll a focused transcript natively. */
-const TRANSCRIPT_SCROLL_KEYS = new Set(['PageUp', 'PageDown', 'ArrowUp', 'ArrowDown', 'Home', 'End'])
+/** Keys that scroll a focused transcript natively, by the way they move it. */
+const TRANSCRIPT_UP_KEYS = new Set(['PageUp', 'ArrowUp', 'Home'])
+const TRANSCRIPT_DOWN_KEYS = new Set(['PageDown', 'ArrowDown', 'End'])
 
 /** Keys that activate a focused timeline tick (which jumps the transcript). */
 const TIMELINE_ACTIVATION_KEYS = new Set(['Enter', ' ', 'Spacebar'])
 
+/** Which way reader input moves the transcript: `any` when the input cannot tell (a scrollbar or rail press). */
+export type ReaderDirection = 'any' | 'down' | 'up'
+
 // Last reader input per transcript scroller. Only reader input changes follow
-// state (#171390): layout (composer growth or shrink, new rows, resizes,
-// browser anchoring) never arms or releases the hold.
-const readerInputAt = new WeakMap<Element, number>()
+// state (#171390), and only input that moves the view that way: an upward move
+// holds only after input that scrolls up, so a downward or no-op gesture (a
+// wheel down at the bottom) never lets a browser clamp stop the follow. Layout
+// (composer growth or shrink, new rows, resizes, browser anchoring) never arms
+// or releases the hold.
+const readerInput = new WeakMap<Element, { at: number; direction: ReaderDirection }>()
 
 /** Record reader input for *scroller*: also called by code that scrolls on the reader's behalf (paging). */
-export function markReaderInput(scroller: Element | null | undefined): void {
+export function markReaderInput(scroller: Element | null | undefined, direction: ReaderDirection = 'any'): void {
   if (scroller) {
-    readerInputAt.set(scroller, performance.now())
+    readerInput.set(scroller, { at: performance.now(), direction })
   }
 }
 
-function readerInputFresh(scroller: Element): boolean {
-  return performance.now() - (readerInputAt.get(scroller) ?? Number.NEGATIVE_INFINITY) <= READER_INTENT_WINDOW_MS
+/** Whether fresh reader input for *scroller* explains a move *toward* (`up`/`down`). */
+function readerMoved(scroller: Element, toward: 'down' | 'up'): boolean {
+  const input = readerInput.get(scroller)
+
+  return (
+    input !== undefined &&
+    performance.now() - input.at <= READER_INTENT_WINDOW_MS &&
+    (input.direction === 'any' || input.direction === toward)
+  )
+}
+
+const EDIT_COMPOSER = '[data-slot="aui_edit-composer-root"]'
+
+/**
+ * An inline message editor is open in *scroller*. Read from the live DOM: the
+ * `data-editing` flag alone is cleared by the editor's effect cleanup while it
+ * is still mounted (StrictMode remount), and a re-pin must never move an open editor.
+ */
+function isEditing(scroller: Element): boolean {
+  return scroller.hasAttribute('data-editing') || scroller.querySelector(EDIT_COMPOSER) !== null
 }
 
 /**
- * Whether a keydown is reader input for *scroller*: a scroll key with focus
- * inside the transcript, or Enter/Space with focus inside the timeline.
+ * Which way a keydown moves *scroller*'s transcript, or null when it is not
+ * reader input: a scroll key with focus inside the transcript (or on nothing,
+ * where the browser scrolls the scroller last clicked), or Enter/Space with
+ * focus inside the timeline.
  */
-export function isReaderScrollKey(event: Pick<KeyboardEvent, 'key' | 'target'>, scroller: Element): boolean {
+export function readerScrollKey(event: Pick<KeyboardEvent, 'key' | 'target'>, scroller: Element): ReaderDirection | null {
   const target = event.target as HTMLElement | null
 
   if (!target || target.isContentEditable || target.closest?.('input, textarea, select')) {
-    return false
+    return null
   }
 
-  if (TRANSCRIPT_SCROLL_KEYS.has(event.key)) {
-    // Focus in the transcript, or nowhere (the browser scrolls the scroller last clicked).
-    return scroller.contains(target) || target === target.ownerDocument.body
+  const inTranscript = scroller.contains(target) || target === target.ownerDocument.body
+
+  if (inTranscript && TRANSCRIPT_UP_KEYS.has(event.key)) {
+    return 'up'
   }
 
-  return TIMELINE_ACTIVATION_KEYS.has(event.key) && Boolean(target.closest?.(TIMELINE_RAIL))
+  if (inTranscript && TRANSCRIPT_DOWN_KEYS.has(event.key)) {
+    return 'down'
+  }
+
+  return TIMELINE_ACTIVATION_KEYS.has(event.key) && target.closest?.(TIMELINE_RAIL) ? 'any' : null
 }
 
 interface ResizePinContext {
@@ -97,7 +129,7 @@ export function resizeShouldPinBottom(
 
   return (
     (grew || shrank) &&
-    !el.hasAttribute('data-editing') &&
+    !isEditing(el) &&
     threadScrollStateFromMetrics({ ...previous, scrollTop: el.scrollTop }).kind === 'bottom' &&
     !isSelecting(el)
   )
@@ -144,7 +176,7 @@ export function shouldAbsorbViewportGrowClamp(
     next.clientHeight > previous.clientHeight &&
     liveScrollState.kind === 'bottom' &&
     stickState.isAtBottom &&
-    !el.hasAttribute('data-editing') &&
+    !isEditing(el) &&
     !isSelecting(el) &&
     threadScrollStateFromMetrics({ ...next, scrollTop: el.scrollTop }).kind === 'bottom'
   )
@@ -243,17 +275,35 @@ export function useThreadResizePin({
       }, 1)
     }
 
-    const noteIntent = () => markReaderInput(el)
+    const onWheelIntent = (event: WheelEvent) => {
+      if (event.deltaY !== 0) {
+        markReaderInput(el, event.deltaY < 0 ? 'up' : 'down')
+      }
+    }
+    // A finger moving down scrolls the transcript up.
+    let touchY: number | null = null
+    const onTouchStart = (event: TouchEvent) => {
+      touchY = event.touches[0]?.clientY ?? null
+    }
+    const onTouchIntent = (event: TouchEvent) => {
+      const y = event.touches[0]?.clientY
+
+      if (y !== undefined && touchY !== null && y !== touchY) {
+        markReaderInput(el, y > touchY ? 'up' : 'down')
+      }
+
+      touchY = y ?? touchY
+    }
     // A press on the scroller itself (its scrollbar) or the timeline rail moves the
     // transcript; a click on transcript text does not. A drag (scrollbar, rail,
-    // selection) does.
+    // selection) does, the way it goes.
     let pressedAt: { x: number; y: number } | null = null
     const onPointerIntent = (event: PointerEvent) => {
       const target = event.target as HTMLElement | null
       pressedAt = { x: event.clientX, y: event.clientY }
 
       if (target === el || target?.closest?.(TIMELINE_RAIL)) {
-        noteIntent()
+        markReaderInput(el)
       }
     }
     const onDragIntent = (event: PointerEvent) => {
@@ -264,12 +314,14 @@ export function useThreadResizePin({
       }
 
       if (Math.abs(event.clientX - pressedAt.x) + Math.abs(event.clientY - pressedAt.y) > DRAG_SLOP_PX) {
-        noteIntent()
+        markReaderInput(el, event.clientY < pressedAt.y ? 'up' : 'down')
       }
     }
     const onKeyIntent = (event: KeyboardEvent) => {
-      if (isReaderScrollKey(event, el)) {
-        noteIntent()
+      const direction = readerScrollKey(event, el)
+
+      if (direction) {
+        markReaderInput(el, direction)
       }
     }
 
@@ -277,7 +329,7 @@ export function useThreadResizePin({
       loadSettledRef.current &&
       !isHistorical &&
       !hold.active &&
-      !el.hasAttribute('data-editing') &&
+      !isEditing(el) &&
       !isSelecting(el)
 
     // While following, any layout change re-pins to the bottom, reconciled on
@@ -321,11 +373,10 @@ export function useThreadResizePin({
     // is layout and only schedules the re-pin.
     const trackReader = (next: ThreadScrollRestoreResizeMetrics, top: number): void => {
       const atEnd = next.scrollHeight - next.clientHeight - top <= 1
-      const reader = readerInputFresh(el)
 
-      if (reader && top < lastTop && !atEnd) {
+      if (top < lastTop && !atEnd && readerMoved(el, 'up')) {
         hold.set(true)
-      } else if (reader && hold.active && atEnd && top > lastTop) {
+      } else if (hold.active && atEnd && top > lastTop && readerMoved(el, 'down')) {
         hold.set(false)
         void scrollToBottom('instant')
       } else if (!atEnd) {
@@ -338,7 +389,7 @@ export function useThreadResizePin({
 
       const top = el.scrollTop
 
-      if (loadSettledRef.current && !isHistorical && !el.hasAttribute('data-editing')) {
+      if (loadSettledRef.current && !isHistorical && !isEditing(el)) {
         trackReader(nextResizeMetrics, top)
       }
 
@@ -440,8 +491,9 @@ export function useThreadResizePin({
     }
 
     el.addEventListener('scroll', update, { passive: true })
-    el.addEventListener('wheel', noteIntent, { passive: true })
-    el.addEventListener('touchmove', noteIntent, { passive: true })
+    el.addEventListener('wheel', onWheelIntent, { passive: true })
+    el.addEventListener('touchstart', onTouchStart, { passive: true })
+    el.addEventListener('touchmove', onTouchIntent, { passive: true })
     // Document level: the timeline rail sits outside the scroller, and a drag
     // that started inside it keeps going outside.
     document.addEventListener('pointerdown', onPointerIntent, { capture: true, passive: true })
@@ -459,8 +511,9 @@ export function useThreadResizePin({
       }
 
       el.removeEventListener('scroll', update)
-      el.removeEventListener('wheel', noteIntent)
-      el.removeEventListener('touchmove', noteIntent)
+      el.removeEventListener('wheel', onWheelIntent)
+      el.removeEventListener('touchstart', onTouchStart)
+      el.removeEventListener('touchmove', onTouchIntent)
       document.removeEventListener('pointerdown', onPointerIntent, { capture: true })
       document.removeEventListener('pointermove', onDragIntent, { capture: true })
       document.removeEventListener('keydown', onKeyIntent, { capture: true })

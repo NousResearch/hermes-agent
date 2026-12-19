@@ -146,8 +146,8 @@ def edit_for_config_set(path, key: str, value: str, force: bool):
     An absent file already reads as current: stamp it in the setter's first write.
     Existing files must go through the normal ladder so no other step is skipped.
     """
-    from hermes_cli.config import migrate_config, user_config_edit
-    from hermes_cli.config_backend import supports_file_tooling
+    from hermes_cli.config import InvalidUserConfigError, migrate_config, user_config_edit
+    from hermes_cli.config_backend import config_exists, supports_file_tooling
 
     lsp_choice = key in {"lsp", "lsp.enabled", "lsp.install_strategy"} and supports_file_tooling()
     if lsp_choice:
@@ -156,8 +156,16 @@ def edit_for_config_set(path, key: str, value: str, force: bool):
             _validate_lsp_edit(key, value, force)
             migrate_config(interactive=False, quiet=True)
     with user_config_edit(path) as doc:
-        if lsp_choice and not doc:
-            stamp_new_config(path.parent, doc)
+        if lsp_choice:
+            # Check the actual document under the write lock: migration can refuse
+            # a below-floor config or stop at an earlier step without raising.
+            if not doc and not config_exists(path):
+                stamp_new_config(path.parent, doc)
+            elif _coerce_config_version(doc.get("_config_version")) < 60:
+                raise InvalidUserConfigError(
+                    f"Cannot set {key} until config migration reaches version 60. "
+                    "Resolve any migration warnings and run `hermes config migrate` first."
+                )
         yield doc
 
 

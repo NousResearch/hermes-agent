@@ -7,6 +7,18 @@ from hermes_cli.config_defaults import DEFAULT_CONFIG
 from hermes_cli.config_migrations import plan_migrations
 
 
+def test_refused_migration_does_not_save_a_temporary_lsp_choice(tmp_path, monkeypatch):
+    from hermes_cli.config import InvalidUserConfigError, set_config_value
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    path = tmp_path / "config.yaml"
+    original = b"_config_version: 11\nlsp: {enabled: false, install_strategy: auto}\n"
+    path.write_bytes(original)
+    with pytest.raises(InvalidUserConfigError, match="migrat"):
+        set_config_value("lsp.enabled", "true")
+    assert path.read_bytes() == original
+
+
 def test_lsp_upgrade_requires_fresh_consent(tmp_path, monkeypatch):
     custom = {"ty": {"command": ["my-ty", "server"]}}
     old = {"lsp": {"enabled": True, "install_strategy": "auto", "servers": custom}}

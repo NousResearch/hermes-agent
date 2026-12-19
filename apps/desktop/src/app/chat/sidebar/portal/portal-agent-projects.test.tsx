@@ -1241,9 +1241,9 @@ describe('PortalAgentProjects sharing (HADESK-1097)', () => {
       }
     })
 
-    renderProjectList({ agentRoster: roster })
+    const { container } = renderProjectList({ agentRoster: roster })
 
-    const badge = document.querySelector('[data-slot="portal-project-shared"]')
+    const badge = container.querySelector('[data-slot="portal-project-shared"]')
     expect(badge?.textContent).toBe('2')
 
     openMenu('Shared')
@@ -1323,7 +1323,7 @@ describe('PortalAgentProjects sharing (HADESK-1097)', () => {
     seedShared(undefined)
     const legacy = renderProjectList({ agentRoster: roster })
 
-    expect(document.querySelector('[data-slot="portal-project-shared"]')).toBeNull()
+    expect(legacy.container.querySelector('[data-slot="portal-project-shared"]')).toBeNull()
     openMenu('Shared')
     expect(await screen.findByRole('menuitem', { name: 'Delete project' })).toBeTruthy()
     expect(screen.queryByRole('menuitem', { name: 'Share with agents…' })).toBeNull()

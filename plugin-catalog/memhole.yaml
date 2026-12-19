@@ -1,0 +1,53 @@
+name: memhole
+title: memhole
+repo: https://github.com/nanafy/memhole
+sha: fc6c08c0beab7158e7cf7b942f8d491365dbffef
+subdir: integrations/hermes
+version: "1.22.0"
+description: >-
+  Local hybrid search over every coding-agent chat on this machine: Hermes, Claude Code, Codex, pi, opencode and
+  Antigravity. memhole keeps the turns word for word in one SQLite file and searches them by meaning and keyword on
+  the CPU, with no API key and no cloud. Adds all 13 memhole tools (memory_search, memory_timeline, memory_about,
+  memory_zoom, memory_rerank, memory_repeats, memory_repeats_mark, memory_private, memory_forget, memory_stats,
+  memory_setup, memory_refresh and memory_config) and indexes Hermes's state.db after every reply. Disclosure: runs
+  the separately installed memhole command (npm install -g memhole, Node 22+) with no shell: one `memhole mcp` tool
+  server per Hermes process for the tools, spoken to over stdio, and `memhole index` once per primary turn. A
+  `pre_llm_call` hook reads memhole's `config.json` forget list to block prompts in forgotten chats. memhole reads
+  the chat folders of the coding agents it finds (Hermes's state.db in the root and every profile, ~/.claude/projects,
+  ~/.codex/sessions and the like) into one index under ~/.memhole that every Hermes profile shares. Its first search
+  downloads the search models from Hugging Face, and with its default GPU setting the first index downloads a
+  llama.cpp build from GitHub; searches and indexing send nothing anywhere. Indexing runs in a background process that
+  exits when done; the tool server runs until Hermes shuts the provider down. The tools are off in messaging-gateway
+  sessions, because the index holds the machine owner's private chats. The plugin reads no secret, writes no file, and
+  has no telemetry or self-updater; memhole writes under ~/.memhole, a repeats verdict rewrites
+  ~/.claude/rules/repeats.md, and enabling the drop-in folder in memory_setup creates ~/mem.
+maintainer: nanafy
+tier: community
+category: memory
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/nanafy/memhole/blob/fc6c08c0beab7158e7cf7b942f8d491365dbffef/integrations/hermes/README.md
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+    - memory_search
+    - memory_timeline
+    - memory_about
+    - memory_zoom
+    - memory_rerank
+    - memory_repeats
+    - memory_repeats_mark
+    - memory_private
+    - memory_forget
+    - memory_stats
+    - memory_setup
+    - memory_refresh
+    - memory_config
+  provides_hooks:
+    - pre_llm_call
+  provides_middleware: []
+  requires_env: []
+known_issues:
+  - Install memhole first with npm install -g memhole (Node 22 or newer), then pick memhole in hermes memory setup.
+  - The first search can take about a minute while memhole downloads its search models.
+  - Every Hermes profile and every other agent on the machine share one index, so a search can return chats from any of them.

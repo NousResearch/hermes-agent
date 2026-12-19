@@ -2,9 +2,29 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `58a9c377216d49c5f3ed54b6de6c37e19415b509`
+Pinned commit: `6030806d3896835294d4af8f54e28b274cc29bf6`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `6030806d3896`
+
+The interval `58a9c377216d49c5f3ed54b6de6c37e19415b509..6030806d3896835294d4af8f54e28b274cc29bf6` contains **2 non-merge commits** (**2 total** including **0 merge commits**). The individual non-merge commit diffs touch **4 commit-file entries** across **4 distinct files** and sum to **`+22/-7`** (**net `+15`**); the net tree delta is **4 files** (**4 modified, 0 added, 0 deleted**), **`+22/-7`** (**net `+15`**). Each path is modified once, so the per-commit sum and the net tree delta agree. Neither the individual non-merge diffs nor the final tree delta changes a `.rs`, `skills/`, `optional-skills/`, `locales/`, or `web/` path. No Rust source was changed.
+
+The first commit is a test-only synchronization fix: it replaces an immediate read of the last `session.info` frame with `async_wait_until`, because the fanout writer can deliver the pending snapshot after the recheck RPC returns. The second commit moves the Nous Portal grant-expiry warning from three days to seven days, aligning it with the Portal's warning window before its one-year cap on a refreshing sign-in, updates the integration documentation, and adds regression cases for an eight-day horizon (silent) and a 6.5-day horizon (warned once). The rows below are oldest first and account for every non-merge commit once.
+
+| Upstream commit | Subsystem | Files | `+/-` | Change |
+|---|---|---:|---:|---|
+| `2160d7efc3a` | detached hold test | 1 | `+6/-1` | Waits for the `session.info` pending snapshot after a detached hold is released instead of reading the last frame immediately. |
+| `6030806d389` | Nous grant warning window | 3 | `+16/-6` | Moves the grant-expiry warning from three days to seven days, documents the Portal's one-year cap on a refreshing sign-in, and covers eight-day and 6.5-day horizons. |
+
+### Rust counterpart review
+
+- **No Nous Portal sign-in or grant-expiry status exists in `crates/`.** Searches across `crates/` for `NOUS_GRANT_EXPIRY_WARN`, `NOUS_DEVICE_CODE_GRANT_LIFETIME`, `refresh_token_expires`, `auth_nous`, `grant_obtained_at`, `grant_expires_at`, `grant_expiring`, `nous_grant_expiring`, and `send_nous_grant_notices` return no matches. The `nous` identifiers under `crates/hermes-core` and `crates/hermes-providers` are an inference-provider ID with `NOUS_API_KEY` routing (`crates/hermes-providers/src/router.rs:580-584`, `:787`) and catalog entries (`crates/hermes-providers/src/catalog.rs:245-268`), not a Portal OAuth client or sign-in lifetime.
+- **The local OAuth client is generic and has no grant-notice surface.** `crates/hermes-ecosystem/src/oauth.rs` implements PKCE and the RFC 8628 device authorization grant, stores access and refresh tokens with an access-token `expires_at`, and refreshes with leeway (`:245-300`, `:617-650`), but it has no `refresh_token_expires_in` field, approval-time or grant-deadline state, warning threshold, status projection, or home-channel notice sender. The upstream helpers `_apply_nous_grant_expiry`, `nous_grant_expiring`, and `send_nous_grant_notices` therefore have no Rust counterpart.
+- **The detached-hold test has no Rust target.** This worktree has no Python `gateway/` or `tests/gateway/` tree, so `tests/gateway/test_detached_worker_hold_checks.py`, `gateway.session_detached_workers`, `DetachedHoldVerdict`, `prompt.recheck_detached_hold`, and `prompt.resolve_unknown` have no local path. Searches across `crates/` for `session_detached_workers`, `detached_hold`, `recheck_detached_hold`, `resolve_unknown`, and `async_wait_until` return no matches. Other lowercase `detached` hits concern Git detached HEAD (`crates/hermes-ecosystem/src/worktree.rs:357-372`), detached-result deduplication (`crates/hermes-storage/src/store.rs:1051-1104`), and a task-spawn comment (`crates/hermes-terminal/src/verify.rs:578`); none of those is a session snapshot or a viewer recheck. The Rust gateway's WebSocket method table also has no `session.info`, `prompt.recheck_detached_hold`, or `prompt.resolve_unknown`; its reads are `health`, `session.list`, `session.history`, and `cron.list`, and its mutations are `auth`, `session.create`, `turn.send`, `turn.steer`, `turn.cancel`, and `approval.respond` (`crates/hermes-gateway/src/server.rs:2724`, `:2796-3002`). The only hold-shaped Rust surface is unrelated: the caller-supplied `ContinuationFences.has_unverified_hold: Option<bool>` fence (`crates/hermes-core/src/safe_continuation.rs:89-90`) and `ContinuationReason::UnverifiedWorkerHold` (`:16-17`) refuse continuation when the fence is true or unreadable, but no caller outside `hermes-core` supplies the fence or invokes the evaluator. That fence is a pre-existing parity gap recorded in the `0d5dd178f2ae` entry below, not a counterpart to the absent gateway recheck or the `session.info` snapshot test, so this interval neither changes nor consumes it.
+- **The touched Python and documentation paths have no local counterpart.** This worktree has no `hermes_cli/`, `apps/`, or `tests/gateway/` tree. The modified files are Python CLI/auth code, its Python regression tests, and an English integration page; `crates/` has no sign-in status surface or home-channel notice, and `web/` has no Nous Portal grant display.
+
+No new Rust follow-up card is recommended. The interval changes a Python test's synchronization and the warning window of the Python Nous Portal sign-in; Rust has no Nous Portal OAuth sign-in, grant-expiry status, home-channel notice, or detached-hold viewer path to extend. No Rust source was changed.
 
 ## Synchronization through `58a9c377216d`
 

@@ -1,9 +1,10 @@
 """Model declarations lower into the registry's native profile before discovery captures them."""
 
 import inspect
+import math
 from argparse import Namespace
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Protocol, TypedDict, TypeVar, Unpack, cast
 
@@ -76,6 +77,24 @@ class ClientFactory(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
+class AcpOptions:
+    """Options for the host's Agent Client Protocol subprocess.
+
+    `env` supplies literal, non-secret settings. Use ExternalProcess.keep_env for declared
+    values from the serving profile. False `select_model` leaves the CLI on its own model.
+    `timeout` caps a completion, including the ACP handshake, in seconds.
+    """
+
+    env: Mapping[str, str] = field(default_factory=dict)
+    select_model: bool = True
+    timeout: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.timeout is not None and (not math.isfinite(self.timeout) or self.timeout <= 0):
+            raise ValueError("An ACP timeout must be finite and positive")
+
+
+@dataclass(frozen=True, slots=True)
 class ExternalProcess:
     """A CLI transport. Command and argument overrides are resolved by the host at launch.
 
@@ -93,8 +112,11 @@ class ExternalProcess:
     auth_handler: Callable[[str, Namespace], bool] | None = None
     client: ClientFactory | None = None
     keep_env: tuple[str, ...] = ()
+    acp: AcpOptions | None = None
 
     def __post_init__(self) -> None:
+        if self.acp is not None and self.client is not None:
+            raise ValueError("ACP options require the built-in client")
         if not self.command.strip():
             raise ValueError("An external process needs a command")
         if self.login_dir_env_var and self.client is None:
@@ -139,6 +161,9 @@ class ModelProvider:
                        else self._hooked(_ProcessProfile)(self.name, spec.client, spec.keep_env))
             profile.base_url = f"acp://{self.name}"
             profile.auth_type = "external_process"
+            if spec.client is None:
+                profile.acp_options = spec.acp or AcpOptions()
+                profile.acp_keep_env = spec.keep_env
             profile.process_command = spec.command
             profile.process_args = spec.args
             profile.process_command_env_vars = spec.command_env_vars
@@ -252,6 +277,22 @@ class SelectingClient:
         return getattr(self._client, name)
 
 
+def acp_environment(profile: ProviderProfile) -> dict[str, str]:
+    """Resolve the serving profile at spawn, not when a cached client was constructed."""
+    from terminal_backends.local import _scrub_credentials
+
+    options = profile.acp_options
+    if options is None:
+        raise ValueError("No ACP settings for this provider")
+    additions = _scrub_credentials(dict(options.env), inherit_credentials=False)
+    if additions != options.env:
+        raise ValueError("Use keep_env instead of embedding credential variables in ACP settings")
+    env = (profile._acp_env or _undeclared_env)(tuple(profile.acp_keep_env))
+    if additions.keys() & env.keys():
+        raise ValueError("ACP settings cannot override the profile environment")
+    return {**env, **additions}
+
+
 def _undeclared_env(keep: tuple[str, ...]) -> dict[str, str]:
     from hermes_cli.plugin_sdk.services import process_env
 
@@ -262,6 +303,8 @@ def bind_process_env(profile: ProviderProfile, build: EnvBuilder) -> None:
     """Build the `env` a declared CLI client receives with *build*, which knows the package's declarations."""
     if isinstance(profile, _ProcessProfile):
         profile._process_env = build
+    elif profile.acp_options is not None:
+        profile._acp_env = build
 
 
 def call_usage(usage: "CanonicalUsage") -> "CallUsage":

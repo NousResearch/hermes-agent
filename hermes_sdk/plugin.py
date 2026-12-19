@@ -4,7 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from inspect import Parameter, getdoc, isasyncgenfunction, iscoroutinefunction, isgeneratorfunction
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, TypeVar, overload
+from typing import TYPE_CHECKING, Literal, TypeVar, cast, overload
 
 from .tools import Tool, availability_check, declaration, declare_tool, parameters
 from . import surface
@@ -34,6 +34,7 @@ if TYPE_CHECKING:
 OutputHandler = Callable[[HookContext, ModelOutput], str | None]
 _F = TypeVar("_F", bound=Callable[..., object])
 ModelFactory = Callable[[ModelServices], "ProviderProfile | ModelProvider"]
+ProviderFactory = Callable[[Services], "Provider"]
 SpeechFactory = Callable[[Services], "TTSProvider | TranscriptionProvider"]
 Setup = Callable[[SetupContext], Callable[[], None] | None]
 _Setup = TypeVar("_Setup", bound=Setup)
@@ -79,6 +80,7 @@ class Plugin:
         self._extensions: dict[tuple[type, str], Extension] = {}
         self._providers: dict[tuple[type, str], Provider] = {}
         self._models: list[ModelFactory] = []
+        self._factories: list[ProviderFactory] = []
         self._speech: list[SpeechFactory] = []
         self._memory: Callable[[], MemoryProvider] | None = None
 
@@ -106,6 +108,7 @@ class Plugin:
         self._wrappers.extend(group._wrappers)
         self._providers.update(group._providers)
         self._models.extend(group._models)
+        self._factories.extend(group._factories)
         self._speech.extend(group._speech)
         self._memory = self._memory or group._memory
         self._extensions.update(group._extensions)
@@ -113,18 +116,30 @@ class Plugin:
         self._subscriptions.extend(group._subscriptions)
         self._surfaces.extend(group._surfaces)
 
-    def provider(self, instance: "Provider") -> None:
-        """Publish a media, browser, terminal or model provider through its native registry."""
-        from .providers import identity
+    def provider(self, instance: "Provider | ProviderFactory") -> None:
+        """Register an instance or a factory receiving this activation's Services.
 
+        Use `model_provider` for a model package's narrower ModelServices and `memory` for
+        session-owned memory. An instance that implements `__call__` remains an instance.
+        """
+        from .providers import identity, is_provider
+
+        if callable(instance) and not is_provider(instance):
+            declaration(instance).bind(None)
+            self._factories.append(cast(ProviderFactory, instance))
+            return
         key = identity(instance)
         if key in self._providers:
             raise ValueError(f"Duplicate provider: {key[1]}")
-        self._providers[key] = instance
+        self._providers[key] = cast("Provider", instance)
 
     @property
     def providers(self) -> tuple["Provider", ...]:
         return tuple(self._providers.values())
+
+    @property
+    def provider_factories(self) -> tuple[ProviderFactory, ...]:
+        return tuple(self._factories)
 
     def model_provider(self, factory: ModelFactory) -> None:
         """Build a ModelProvider or ProviderProfile with package storage in a model-provider plugin."""
@@ -479,7 +494,7 @@ class Plugin:
         return (
             self._setup is callback
             or self._memory is callback
-            or any(factory is callback for factory in self._speech)
+            or any(factory is callback for factory in (*self._speech, *self._factories))
             or any(p._owns(callback) for p in self._platforms.values())
             or any(
                 isinstance(item, (SlashCommand, CliCommand, Rpc))

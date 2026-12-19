@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Literal, NotRequired, Protocol, TypedDict
 if TYPE_CHECKING:
     from agent.credential_pool.logins import ExternalLogin, ExternalLogins, LoginState
     from providers.model import (
+        AcpOptions,
         ApiEndpoint,
         AsyncCompletions,
         ClientFactory,
@@ -27,6 +28,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "AccountUsage",
+    "AcpOptions",
     "ApiEndpoint",
     "AsyncCompletions",
     "CallUsage",
@@ -177,6 +179,7 @@ class ModelFacts(Protocol):
 def _exports() -> dict[str, str]:
     logins = "agent.credential_pool.logins"
     return {
+        "AcpOptions": "providers.model",
         "ApiEndpoint": "providers.model",
         "AsyncCompletions": "providers.model",
         "ClientFactory": "providers.model",

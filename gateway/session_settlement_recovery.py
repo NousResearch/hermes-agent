@@ -145,6 +145,8 @@ RESTART_INTERRUPT_NOTICE = ('Gateway restarting: this turn was interrupted and w
                             'Send your message again once Hermes reconnects.')
 SHUTDOWN_INTERRUPT_NOTICE = ('Gateway shutting down: this turn was interrupted and will not be run again. '
                              'Send your message again once Hermes is back.')
+EXPIRED_TURN_NOTICE = ('Hermes restarted before this turn finished, so it was not run again. '
+                       'Some actions may already have run; verify their effects before resending your message.')
 
 
 def owner_stop_notice(captured, outcome, row=None):

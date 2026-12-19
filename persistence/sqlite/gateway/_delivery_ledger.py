@@ -152,6 +152,24 @@ class DeliveryObligationVerbs:
         with translated():
             self._obligation_write(_do)
 
+    def record_boot_notice(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str,
+                           thread_id: Optional[str], content: str, adapter_profile: Optional[str] = None) -> None:
+        """Insert a boot-time notice for plain redelivery: unowned and ``pending``, so the boot sweep claims it
+        without the recovered marker (the notice itself says what may have happened), then prune."""
+        now = time.time()
+        def _do(conn):
+            conn.execute(
+                """INSERT OR IGNORE INTO delivery_obligations
+                   (obligation_id, session_key, platform, chat_id, thread_id,
+                    content, state, attempts, created_at, updated_at,
+                    owner_pid, owner_started_at, adapter_profile)
+                   VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, NULL, NULL, ?)""",
+                (obligation_id, session_key, platform, str(chat_id), str(thread_id) if thread_id else None,
+                 content, now, now, str(adapter_profile).strip() if adapter_profile else "default"))
+            _prune_unlocked(conn, now)
+        with translated():
+            self._obligation_write(_do)
+
     # Sets one row's state and error whatever its owner; the error keeps its first 500 characters.
     def _update_state(self, obligation_id: str, state: str, error: str = "") -> None:
         def _do(conn):

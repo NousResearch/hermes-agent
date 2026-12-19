@@ -628,6 +628,10 @@ class CoordinationRepository(SubagentLedger, Protocol):
         """Insert-or-ignore an unowned ``attempting`` row unless a row with this session key and content was created at or after ``since``."""
         ...
 
+    def record_boot_notice(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str, thread_id: Optional[str], content: str, adapter_profile: Optional[str] = None) -> None:
+        """Insert-or-ignore an unowned ``pending`` row (no attempts spent, plain redelivery) and prune."""
+        ...
+
     def mark_obligation_attempting(self, *, obligation_id: str) -> None:
         """State ``attempting``, ``updated_at`` now, error cleared."""
         ...

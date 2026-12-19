@@ -1304,6 +1304,10 @@ async def send_reply_as_file(adapter: Any, chat_id: str, text: str, *, reply_to:
     send = reply_document_sender(adapter)
     if send is None:
         return None
+    # This route bypasses adapter.send(), so apply the adapter's presentation policy to the file body.
+    prepare = getattr(type(adapter), "prepare_outbound_text", None)
+    if prepare is not None:
+        text = prepare(adapter, text)
     parts = reply_file_parts(text, int(getattr(adapter, "REPLY_FILE_MAX_BYTES", 8 * 1024 * 1024)))
     stem, ids = f"reply-{secrets.token_hex(4)}", []
     folder = await asyncio.to_thread(tempfile.mkdtemp, prefix="hermes-reply-")

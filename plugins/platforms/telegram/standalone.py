@@ -384,6 +384,8 @@ async def _send_telegram(token, chat_id, message, media_files=None, thread_id=No
         from plugins.platforms.telegram.telegram_outbound import (
             is_visually_empty, notification_kwargs, resolve_notifications_mode, send_album_standalone,
             send_rich_standalone)
+        from plugins.platforms.telegram.outbound_redaction import mask_outbound_text, outbound_patterns
+        message = mask_outbound_text(message or "", outbound_patterns(extra or {}))
         if is_visually_empty(message):
             message = ""  # invisible-only text would land as an empty bubble
         formatted, send_parse_mode, _has_html = _telegram_format(message)

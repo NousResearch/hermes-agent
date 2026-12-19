@@ -55,7 +55,7 @@ async def send_reply_document(adapter: Any, chat_id: str, file_path: str, captio
 
     def build(handle: Any) -> dict[str, Any]:
         return {"document": handle, "filename": file_name or file_path.rsplit("/", 1)[-1],
-                "caption": adapter._caption_1024(caption)}
+                "caption": adapter._outbound_caption(caption)}
 
     async def failed(error: Exception) -> Any:
         return SendResult(success=False, error=str(error))

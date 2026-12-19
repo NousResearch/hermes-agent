@@ -1,5 +1,6 @@
 """#121095: a named browser_exec session's harness daemon detaches with no idle exit, so it stops when the
 session's own browser is released, and never under a call that is reusing it."""
+import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -251,6 +252,19 @@ def test_a_call_never_starts_beside_an_expiry_stop_in_another_process(isolated_s
         result = json.loads(bu_cli.browser_exec("print(1)", session="shared", task_id="t-x"))
         assert result.get("retryable") is True and "Retry" in result["error"]
         assert not ran.exists(), "the call ran beside the stop"
+        # This process cannot open the gate file, persistently (EACCES) or for a moment (EMFILE, descriptor
+        # exhaustion): that proves nothing about the other process's hold, so the call is refused too.
+        import errno
+        real_open = browser_harness_lease._open_lock
+        for code in (errno.EACCES, errno.EMFILE):
+            def failing_open(path, code=code):
+                if str(path).endswith(".expiry"):
+                    raise OSError(code, os.strerror(code))
+                return real_open(path)
+            with patch.object(browser_harness_lease, "_open_lock", failing_open):
+                result = json.loads(bu_cli.browser_exec("print(1)", session="shared", task_id="t-x"))
+            assert result.get("retryable") is True and "cannot be opened" in result["error"], result
+            assert not ran.exists(), "a call whose gate could not be opened ran beside the stop"
     finally:
         stopper.communicate("", timeout=30)
     assert json.loads(bu_cli.browser_exec("print(1)", session="shared", task_id="t-x"))["success"] is True

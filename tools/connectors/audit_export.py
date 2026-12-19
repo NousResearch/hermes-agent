@@ -21,7 +21,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
-from tools.connectors.coverage import LOG_NAME
+from tools.connectors.coverage import LOG_NAME, workspace_of
+from tools.managed_tool_gateway import peek_nous_access_token
 
 __all__ = ["UnknownWorkspace", "WorkspaceExport", "current_workspace", "export_workspace"]
 
@@ -46,9 +47,6 @@ class WorkspaceExport:
 
 def current_workspace() -> str:
     """The organisation of this profile's Nous credential, read from disk with no refresh or network."""
-    from tools.connectors.coverage import workspace_of
-    from tools.managed_tool_gateway import peek_nous_access_token
-
     token = peek_nous_access_token()
     workspace = workspace_of(f"Bearer {token}") if token else None
     if workspace is None:
@@ -60,7 +58,7 @@ def _lines(log: Path) -> Iterator[dict[str, Any]]:
     for path in [log.with_name(f"{log.name}.{i}") for i in range(_BACKUPS, 0, -1)] + [log]:
         if not path.is_file():
             continue
-        for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        for raw in path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
             try:
                 entry = json.loads(raw)
             except ValueError:

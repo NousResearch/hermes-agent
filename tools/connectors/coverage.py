@@ -18,6 +18,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable, Mapping, Optional, Sequence
 
+from hermes_cli.auth_constants import _decode_jwt_claims
 from hermes_cli.dashboard_auth.audit import append_audit_line
 from hermes_constants import get_hermes_home
 from tools.managed_gateway_identity import CallRef, _conversation_id
@@ -36,8 +37,6 @@ _LOCAL_ONLY = frozenset({"CONNECTOR_OFF_FOR_AGENT"})
 
 def workspace_of(authorization: Any) -> Optional[str]:
     """The ``org_id`` claim of a ``Bearer`` header's token, or None when it names none."""
-    from hermes_cli.auth_constants import _decode_jwt_claims
-
     scheme, _, token = authorization.partition(" ") if isinstance(authorization, str) else ("", "", "")
     org = _decode_jwt_claims(token.strip()).get("org_id") if scheme.lower() == "bearer" else None
     return org if isinstance(org, str) and org.strip() else None

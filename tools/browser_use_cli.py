@@ -1059,7 +1059,12 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     def dispatch() -> dict[str, Any]:
         _attach_vault_supervisor(env, task_id)
         daemon = daemon_identity(env)
-        lease = harness_lease.acquire(harness_pid_file(env))  # other processes' expiry sees this call
+        try:
+            lease = harness_lease.acquire(harness_pid_file(env))  # other processes' expiry sees this call
+        except harness_lease.GateBusy:
+            return {"error_result": tool_error(
+                "This browser session's helper is being shut down after it sat idle; nothing was run. "
+                "Retry the same call in a few seconds: it starts a fresh helper.", retryable=True)}
         try:  # from here on the lease and this call's registration are released however setup ends
             register_driven_daemon(daemon)
             if daemon[-1] not in _UNEXPIRED_DAEMON_NAMES:  # its idle expiry runs on the janitor, on every route

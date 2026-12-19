@@ -981,6 +981,8 @@ here.
 
 If the connection drops while you’re reading a chat, you can keep reading and editing your draft. A notice above the composer tells you when updates and sending are paused. Pressing Enter then keeps your text and attachments in the draft; nothing sends automatically. Once the chat reconnects, press Enter to send. If the notice stays up, select **Retry**.
 
+If a send fails after you’ve started another draft, Desktop keeps the newer draft in the editor. Once the editor is empty, reopen the chat to recover the failed message for review. It won’t be sent automatically. Reattach any missing files if you restarted the app.
+
 If a Desktop chat or agent stops responding while the connection still shows **Connected**, select that agent or machine, open the status bar's machine menu, and click **Reconnect machine**. Reconnect stays available for open, connecting, and disconnected transports. It redials the active route without restarting Desktop or deliberately closing other routes' sockets. In-flight requests on the selected socket can be interrupted; this is an explicit recovery action, not a backend or model restart.
 
 ### The app vanished after `hermes update`

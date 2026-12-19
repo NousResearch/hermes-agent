@@ -159,6 +159,16 @@ export function useComposerDrop({
     }
   }
 
+  // An immediate Enter or a reconnect can beat the first chip. Each upload
+  // belongs to the generation where its drop or paste started.
+  const stageFiles = (files: DroppedFile[]) => {
+    const draft = generation.current
+    draft.pendingPastes++
+    void ingestFiles(files).finally(() => {
+      draft.pendingPastes--
+    })
+  }
+
   const handleDrop = (event: ReactDragEvent<HTMLFormElement>) => {
     if (!onAttachDroppedItems) {
       return
@@ -166,7 +176,7 @@ export function useComposerDrop({
 
     event.preventDefault()
     resetDragState()
-    void ingestFiles(extractDroppedFiles(event.dataTransfer))
+    stageFiles(extractDroppedFiles(event.dataTransfer))
   }
 
   const pasteFiles = (files: DroppedFile[] | null) => {
@@ -201,13 +211,7 @@ export function useComposerDrop({
       }
     }
 
-    // Enter can beat both the first chip and the next render. Overlapping pastes
-    // own their original draft's count even if another draft replaces it.
-    const draft = generation.current
-    draft.pendingPastes++
-    void ingestFiles(files).finally(() => {
-      draft.pendingPastes--
-    })
+    stageFiles(files)
 
     return true
   }
@@ -259,7 +263,7 @@ export function useComposerDrop({
     event.stopPropagation()
     resetDragState()
 
-    void ingestFiles(candidates)
+    stageFiles(candidates)
   }
 
   return {

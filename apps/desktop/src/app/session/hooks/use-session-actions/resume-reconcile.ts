@@ -33,6 +33,22 @@ export function liveTurnSettledDuringResume(
   return sameSession && turnSettledSince(resumed.session_id, startedAtS * 1000)
 }
 
+/** A live projection, journal tail or pending local row can be nonempty even
+ * when history was lost. Retry instead of replacing a painted conversation. */
+export function needsHistoryRetry({ painted, resumed, page, listed, preferred }: {
+  painted: boolean
+  resumed: SessionResumeResult
+  page?: SessionMessage[]
+  listed: boolean
+  preferred: ChatMessage[]
+}): boolean {
+  if (painted && resumed.messages_omitted && !resumed.messages.length && !page?.length) {
+    return true
+  }
+
+  return !preferred.length && (listed || resumed.message_count > 0 || Boolean(page?.length))
+}
+
 export function reconcileAuthoritativeChatMessages(
   authoritativeMessages: ChatMessage[],
   previousMessages: ChatMessage[],

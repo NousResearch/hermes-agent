@@ -106,6 +106,24 @@ function pasteFiles(editor: HTMLElement, files: File[], focused = true) {
 }
 
 describe('clipboard file paste', () => {
+  it.each(['editor', 'form'])('holds Enter while a file dropped on the %s is staging', async target => {
+    const staged = Promise.withResolvers<boolean>()
+    const attach = vi.fn(() => staged.promise)
+    const { container } = render(<Harness onAttachDroppedItems={attach} onAttachImageBlob={vi.fn()} sessionId="a" />)
+    const editor = container.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
+    editor.textContent = 'Review my clip'
+    fireEvent.input(editor)
+    const file = new File(['clip'], 'sample.mp4', { type: 'video/mp4' })
+    const dataTransfer = { types: ['Files'], files: { length: 1, item: () => file }, items: [], getData: () => '' }
+    fireEvent.drop(target === 'form' ? editor.closest('form')! : editor, { dataTransfer })
+    expect(attach).toHaveBeenCalledTimes(1)
+    fireEvent.keyDown(editor, { key: 'Enter' })
+    expect(composerPlainText(editor)).toBe('Review my clip')
+    await act(async () => staged.resolve(true))
+    fireEvent.keyDown(editor, { key: 'Enter' })
+    expect(composerPlainText(editor)).toBe('')
+  })
+
   it('keeps a busy draft out of the queue until both pasted files finish staging', async () => {
     const first = Promise.withResolvers<boolean>()
     const second = Promise.withResolvers<boolean>()

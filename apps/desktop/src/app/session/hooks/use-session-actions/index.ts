@@ -188,6 +188,7 @@ import { coldTranscriptPrefetch, startHoistedTranscriptPrefetch } from './resume
 import {
   livePromptStreamId,
   liveTurnSettledDuringResume,
+  needsHistoryRetry,
   reconcileAuthoritativeChatMessages,
   reconcileAuthoritativeMessages,
   resumedStreamTarget,
@@ -2074,28 +2075,13 @@ export function useSessionActions({
             ? currentMessages
             : preserveLocalAssistantErrors(inFlightRecovery.messages, currentMessages)
 
-        // Fail-latch on the PRE-recovery transcript: an orphan journal tail
-        // must not mask a lost transcript (a retry that reloads real history
-        // is safer than surfacing the in-flight turn alone). Recovery only
-        // ever appends, so this matches the final transcript's emptiness.
-        //
-        // "Should have a transcript" is not the cached sessions-list row alone.
-        // That row is a cache of backend truth and lags the two flows that
-        // report a vanished thread: after a wake/reconnect the list can still
-        // carry the respawned backend's session at message_count 0, and a
-        // compression tip can show 0 rows while the stored transcript is
-        // intact. Conditioning the latch on it alone paints a blank thread
-        // UNLATCHED — no retry, no error, just an empty chat that looks like
-        // lost history. The resume RPC is authoritative and always reports the
-        // stored size (`message_count`, filled from state.db even when
-        // `messages_omitted`), so treat it — and a non-empty REST page — as the
-        // other rungs of the same ladder.
-        const saidToHaveTranscript =
-          sessionShouldHaveTranscript(stored) ||
-          (resumed.message_count || 0) > 0 ||
-          Boolean(prefetchedResult?.messages.length)
-
-        if (saidToHaveTranscript && preferredMessages.length === 0) {
+        // Neither a journal tail nor the live projection alone proves history
+        // loaded. A painted thread is stronger evidence than stale list counts.
+        if (needsHistoryRetry({
+          painted: keepsPaintedTranscript && currentMessages.length > 0,
+          resumed, page: prefetchMatchesResumedSession ? prefetchedResult?.messages : undefined,
+          listed: sessionShouldHaveTranscript(stored), preferred: preferredMessages
+        })) {
           // Roll back a provisional cached-tail paint and drop its entry: the
           // latched attempt painted no history from any source, so the
           // display-only cache must not survive to mask the retry (or the next

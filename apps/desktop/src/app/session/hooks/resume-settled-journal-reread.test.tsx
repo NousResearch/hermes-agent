@@ -14,6 +14,7 @@ import {
 import { $activeGatewayProfile } from '@/store/profile'
 import {
   $messages,
+  $resumeFailedSessionId,
   _resetSessionOwnerHintsForTests,
   setActiveSessionId,
   setAwaitingResponse,
@@ -116,6 +117,7 @@ beforeEach(() => {
   localStorage.clear()
   clearAllSessionStates()
   resetInFlightTurnJournalStateForTests()
+  $resumeFailedSessionId.set(null)
   _resetSessionOwnerHintsForTests()
   $activeGatewayProfile.set('default')
   setConnection(null)
@@ -149,6 +151,7 @@ afterEach(() => {
   cleanup()
   clearAllSessionStates()
   resetInFlightTurnJournalStateForTests()
+  $resumeFailedSessionId.set(null)
   localStorage.clear()
   setSessions([])
   setMessages([])
@@ -380,6 +383,30 @@ const firstReply: ChatMessage = {
   parts: [textPart('There are four open issues.')],
   rowId: 4
 }
+
+it.each([false, true])('retains painted history when REST times out and resume omits rows (live: %s)', async live => {
+  const painted: ChatMessage[] = [firstSend, firstReply,
+    { id: 'next', role: 'user', parts: [textPart('Next question')], rowId: 5 },
+    { id: 'last', role: 'assistant', parts: [textPart('Next answer')], rowId: 6 }
+  ]
+  vi.mocked(getLatestSessionMessages).mockRejectedValue(new Error('timeout after 30000ms'))
+  const { result } = mount({
+    session_id: runtimeId, resumed: storedId, messages: [], messages_omitted: true, message_count: 0,
+    ...(live ? { inflight: { user: 'New question', assistant: 'Partial answer', streaming: true } } : {}),
+    running: live
+  } as SessionResumeResult)
+  await act(async () => {
+    setSessions([])
+    setMessages(painted)
+    setSelectedStoredSessionId(storedId)
+    result.current.cache.selectedStoredSessionIdRef.current = storedId
+    await result.current.actions.resumeSession(storedId, true)
+  })
+
+  expect(getLatestSessionMessages).toHaveBeenCalled()
+  expect($messages.get()).toEqual(painted)
+  expect($resumeFailedSessionId.get()).toBe(storedId)
+})
 
 const execution = (admission: string) => ({ admission_id: admission, authority_epoch: 7, execution_generation: 2 })
 

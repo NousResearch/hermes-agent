@@ -79,35 +79,47 @@ def resumable(runner: Any, entry: Any, window: float, *, recheck: bool = False) 
 
 
 def resume_interruption_token(entry: Any) -> tuple:
-    """Identity of one restart interruption: scheduling claims it, dispatch re-checks it."""
-    return entry.session_id, entry.last_resume_marked_at or entry.updated_at
+    """Identity of one restart interruption: scheduling claims it, dispatch re-checks it.
+    Binds to the route entry's creation stamp (not ``session_id``) so compression rotation during
+    a failed resume does not mint a fresh claim and replay on reconnect."""
+    conv = entry.created_at.isoformat() if entry.created_at else entry.session_id
+    return conv, entry.last_resume_marked_at or entry.updated_at
 
 
 def startup_resume_superseded(runner: Any, event: Any, session_key: str) -> bool:
     """True when a scheduled startup resume is no longer current (scheduling and dispatch are
     separate event-loop turns): the entry left ``resume_pending``, was suspended or replaced, a
-    human message for it is queued behind the restore gate, or the slot no longer holds our
-    pending sentinel."""
+    canonical admission or queued human message superseded it, or the slot no longer holds our
+    specific pending claim."""
     from gateway.run import _AGENT_PENDING_SENTINEL
-    token = (event.metadata or {}).get("resume_interruption")
+    from gateway.session_authorities import all_authorities, holds_admission
+    meta = event.metadata or {}
+    token = meta.get("resume_interruption")
     if token is None:
         return False
+    expected_sid = meta.get("resume_session_id")
+    claim_ts = meta.get("resume_claim_ts")
     store = runner.session_store
-    store._ensure_loaded()
     with store._lock:
         entry = store._entries.get(session_key)
         current = resume_interruption_token(entry) if entry is not None else None
-        valid = bool(entry and entry.resume_pending and not entry.suspended)
+        same_sid = expected_sid is None or (entry is not None and entry.session_id == expected_sid)
+        valid = bool(entry and entry.resume_pending and not entry.suspended and same_sid)
+    admitted = bool(entry) and any(holds_admission(a, entry.session_id) for a in all_authorities(runner))
     human_waiting = any(
         not queued.internal and runner._session_key_for_source(queued.source) == session_key
         for queued in getattr(runner, "_startup_restore_queue", ())
     )
     state = runner._peek_session_state(session_key)
-    ours = bool(state) and state.turn.agent is _AGENT_PENDING_SENTINEL
-    if valid and current == token and not human_waiting and ours:
+    ours = (
+        bool(state)
+        and state.turn.agent is _AGENT_PENDING_SENTINEL
+        and (claim_ts is None or state.turn.started_ts == claim_ts)
+    )
+    if valid and current == token and not admitted and not human_waiting and ours:
         return False
     logger.info(
-        "Skipping superseded startup resume for %s (valid=%s same_interruption=%s human_waiting=%s "
-        "slot_ours=%s)", session_key, valid, current == token, human_waiting, ours,
+        "Skipping superseded startup resume for %s (valid=%s same_interruption=%s admitted=%s "
+        "human_waiting=%s slot_ours=%s)", session_key, valid, current == token, admitted, human_waiting, ours,
     )
     return True

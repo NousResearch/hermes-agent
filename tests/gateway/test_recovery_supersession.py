@@ -37,6 +37,18 @@ async def test_reconnect_does_not_repeat_same_interruption_after_failed_turn():
 
 
 @pytest.mark.asyncio
+async def test_compression_rotation_during_failed_resume_does_not_replay_on_reconnect():
+    """Compression rotates session_id on the same route entry without creating a new interruption;
+    a subsequent reconnect must still recognize the interruption as already claimed."""
+    runner, adapter, entry = setup_pending()
+    assert runner._schedule_resume_pending_sessions() == 1
+    await asyncio.gather(*list(runner._background_tasks))
+    entry.session_id = "sid-compressed-child"
+    assert runner._schedule_resume_pending_sessions() == 0
+    assert adapter.handle_message.await_count == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("change", ["cleared", "suspended", "new_session", "human"])
 async def test_scheduled_recovery_revalidates_before_dispatch(change):
     runner, adapter, entry = setup_pending()

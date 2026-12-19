@@ -1,5 +1,6 @@
 """Source launch/update composition over the shared JavaScript builders."""
 
+import json
 import os
 from pathlib import Path
 import re
@@ -10,21 +11,30 @@ import sys
 
 def source_product_current(project_root: Path, product: str, out: Path) -> bool:
     """Read the compiler's receipt without acquiring tools or dependencies."""
+    return product in _current_products(project_root, {product: out})
+
+
+def _current_products(project_root: Path, outputs: dict[str, Path]) -> set[str]:
     from pm import env_for, installed_package
 
+    if not outputs:
+        return set()
     installed = installed_package("node")
     if installed is None or installed.binary is None:
-        return False  # Only PM's Node may run the receipt reader; never the user's PATH copy.
-    node, env = str(installed.binary), env_for("node")
+        return set()  # Only PM's Node may run the receipt reader; never the user's PATH copy.
     try:
         result = subprocess.run(
-            [node, str(project_root / "scripts/build/freshness.mjs"),
-             "--source", str(project_root), "--product", product, "--out", str(out)],
-            cwd=project_root, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
+            [str(installed.binary), str(project_root / "scripts/build/freshness.mjs"),
+             "--source", str(project_root), "--products", json.dumps(outputs, default=str)],
+            cwd=project_root, env=env_for("node"), capture_output=True, text=True, encoding="utf-8",
+            errors="replace", check=True, timeout=60,
         )
-        return result.stdout.strip() == "true"
-    except (OSError, subprocess.SubprocessError):
-        return False
+        current = json.loads(result.stdout)
+        if isinstance(current, list) and all(isinstance(name, str) for name in current):
+            return set(current).intersection(outputs)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return set()
+    return set()
 
 
 def source_build_env(base_env: dict | None = None, *, explicit: bool = False, verify: bool = True) -> dict[str, str]:
@@ -272,18 +282,19 @@ def build_update_products(project_root: Path, *, desktop: bool, after_dependenci
             # additionally needs the packaged app to name HEAD (its baked stamp carries the
             # commit), so it is reused only when HEAD did not move: "Already up to date",
             # a retried tail, a takeover re-entry.
-            if "ui-tui" in frontends:
-                if source_product_current(project_root, "tui", project_root / "ui-tui/dist"):
-                    print("  ✓ TUI is up to date")
+            frontend_specs = [
+                spec for workspace, spec in (
+                    ("ui-tui", ("tui", "TUI", "TUI", project_root / "ui-tui/dist", build_source_tui)),
+                    ("web", ("web", "Web UI", "web UI", project_root / "hermes_cli/web_dist", build_source_web)),
+                ) if workspace in frontends
+            ]
+            current_frontends = _current_products(project_root, {name: out for name, _, _, out, _ in frontend_specs})
+            for name, status_label, stage_label, _, build in frontend_specs:
+                if name in current_frontends:
+                    print(f"  ✓ {status_label} is up to date")
                 else:
-                    publish_stage("Building the TUI")
-                    attempt("TUI build", lambda: build_source_tui(project_root, env=env))
-            if "web" in frontends:
-                if source_product_current(project_root, "web", project_root / "hermes_cli/web_dist"):
-                    print("  ✓ Web UI is up to date")
-                else:
-                    publish_stage("Building the web UI")
-                    attempt("web UI build", lambda: build_source_web(project_root, env=env))
+                    publish_stage(f"Building the {stage_label}")
+                    attempt(f"{stage_label} build", lambda build=build: build(project_root, env=env))
             if desktop and not desktop_skipped:
                 desktop_built = attempt("desktop app build", lambda: _build_desktop_product(project_root, env, publish_stage))
                 desktop_reason = failures[-1][0] if not desktop_built else ""

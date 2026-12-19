@@ -68,3 +68,43 @@ def test_managed_rule_beats_personal_settings_and_a_stale_policy_blocks_only_tra
     assert uploads == ["unrelated"]
     messages, _meta = trace_upload.load_session_messages("unrelated", db_path=home / "state.db")
     assert trace_upload.build_trace_jsonl(messages, session_id="unrelated").count("\n") == 2
+
+
+def test_restricted_inference_keeps_local_only_sessions_off_disallowed_routes(store):
+    """Every attempt builds through ``_refuse_restricted_destination``: a primary or fallback route is refused for a
+    local-only session (and its branch) only, loopback and listed hosts stay open, and personal settings cannot
+    loosen a managed pin."""
+    from types import SimpleNamespace
+
+    from agent.error_classifier import classify_api_error
+    from agent.errors import RestrictedDestinationError
+    from agent.turn_api_request import _refuse_restricted_destination
+    from persistence_assembly import open_persistence, profile_scope
+
+    home, managed, _uploads = store
+    remote, lan, local = "https://api.example.com/v1", "http://10.0.0.5:8080/v1", "http://127.0.0.1:9/v1"
+    with open_persistence(profile_scope(home=home)) as db:
+        db.sessions.patch_model_config("root", {LOCAL_ONLY_KEY: True})
+
+        def refused(sid, url):
+            try:
+                _refuse_restricted_destination(SimpleNamespace(base_url=url, session_id=sid, _session_db=db))
+            except RestrictedDestinationError as exc:
+                return str(exc)
+            return None
+
+        assert refused("branch", remote) is None  # default: today's behaviour
+        (home / "config.yaml").write_text(
+            "privacy:\n  restricted_inference: allow\n  restricted_destinations: [api.example.com]\n", encoding="utf-8")
+        (managed / "config.yaml").write_text(
+            "privacy:\n  restricted_inference: local\n  restricted_destinations: ['10.0.0.5:8080']\n", encoding="utf-8")
+        invalidate_managed_cache()
+        reason = refused("branch", remote)
+        assert "continues local-only session 'root'" in reason and "set by your organization" in reason
+        assert classify_api_error(RestrictedDestinationError(reason)).should_fallback
+        assert refused("root", lan) is refused("root", local) is refused("unrelated", remote) is None
+
+        (managed / "config.yaml").write_text("privacy: [unclosed\n", encoding="utf-8")
+        invalidate_managed_cache()
+        assert "could not be read" in refused("root", lan)
+        assert refused("root", local) is refused("unrelated", lan) is None

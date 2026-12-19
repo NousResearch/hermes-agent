@@ -274,7 +274,7 @@ interface SimplifiedSessionListProps {
   onArchiveSession: (id: string, session?: SessionInfo) => void
   onBranchSession: (id: string, profile?: string, session?: SessionInfo) => void
   onUpdate: (row: SessionInfo, field: 'pinned' | 'unread', value: boolean) => void
-  /** Makes the rows draggable: called with every row of the list in its new order. */
+  /** Called with every row in its new order when the list supports rearranging chats. */
   onReorder?: (rows: SessionInfo[]) => void
 }
 
@@ -1323,27 +1323,27 @@ export function SimplifiedSessionList({
     const sortableKeys = keys.filter(key => !byKey.get(key)?.provisional)
     // The unpinned chats of an agent's list can also be carried onto Pinned, even a lone one; and
     // a pinned chat can be carried back out of Pinned, so a lone pinned one is draggable too.
-    const pinnable = reorder && !props.showAgent && part === 1
+    const pinnable = !props.searching && !props.showAgent && part === 1
     const unpinnable = reorder && props.showAgent && sortableKeys.length > 0
-    const sortable = reorder && sortableKeys.length > 0 && (sortableKeys.length > 1 || pinnable || unpinnable)
     // Which way this list carries a chat out of it — onto Pinned, or out of it: one or the other.
     const outside = unpinnable ? unpinDrop : pinnable ? pinDrop : undefined
+    const draggable = sortableKeys.length > 0 && (outside !== undefined || (reorder && sortableKeys.length > 1))
 
-    if (sortable) {
+    if (draggable && reorder) {
       sortableParts.push(sortableKeys)
     }
 
     const renderCluster = (index: number) => {
       const cluster = clusters[index]
       const parentKey = keys[index]
-      const rowSortable = sortable && !cluster.parent.provisional
-      const Row = rowSortable ? SortableSessionRow : SessionRow
+      const rowDraggable = draggable && !cluster.parent.provisional
+      const Row = rowDraggable ? SortableSessionRow : SessionRow
       const parentRow = (
         <Row
           {...props}
           key={parentKey}
           now={now}
-          onMove={rowSortable ? moveRow : undefined}
+          onMove={rowDraggable && reorder ? moveRow : undefined}
           row={cluster.parent}
           searchContextParent={cluster.searchContextParent}
           selected={isRowSelected(cluster.parent)}
@@ -1417,8 +1417,8 @@ export function SimplifiedSessionList({
     // Each partition owns its drag context, so a drag cannot cross into the other.
     return (
       <Fragment key={part}>
-        {sortable ? (
-          <ReorderableList ids={sortableKeys} onReorder={commit} outside={outside} sensors={sensors}>
+        {draggable ? (
+          <ReorderableList ids={sortableKeys} onReorder={reorder && commit} outside={outside} sensors={sensors}>
             {list}
           </ReorderableList>
         ) : (

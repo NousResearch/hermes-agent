@@ -137,7 +137,7 @@ describe('Transfer to Hermes Cloud', () => {
     renderPage()
 
     expect(screen.getByText('Why move to Hermes Cloud?')).toBeTruthy()
-    expect(screen.getByText(/Seamless on your phone: .*Hermes mobile app/)).toBeTruthy()
+    expect(screen.getByText(/Seamless on the mobile app: .*from your phone/)).toBeTruthy()
     expect(await screen.findByRole('button', { name: /Agent One/ })).toBeTruthy()
     expect(screen.queryByRole('button', { name: /Replace/ })).toBeNull()
   })

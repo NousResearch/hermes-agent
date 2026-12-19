@@ -39,7 +39,7 @@ export const enBackupTransfer: BackupTransferTranslations = {
   pitchTitle: 'Why move to Hermes Cloud?',
   pitchPoints: [
     'Always on: your agents keep working, answering and running scheduled jobs when this computer is asleep or off.',
-    'Seamless on your phone: chat with the same agents, history included, from the Hermes mobile app.',
+    'Seamless on the mobile app: chat with the same agents, history included, from your phone.',
     'Same agents everywhere: Desktop, web and mobile all talk to one place.',
     "Your computer stays as it is: this copies your agents, it doesn't move them away."
   ],

@@ -2511,7 +2511,7 @@ export const deOverrides = {
       pitchTitle: 'Warum zu Hermes Cloud wechseln?',
       pitchPoints: [
         'Immer an: Deine Agenten arbeiten, antworten und führen Routinen aus, auch wenn dieser Computer schläft oder aus ist.',
-        'Nahtlos auf dem Handy: Chatte mit denselben Agenten samt Verlauf in der Hermes-App für Mobilgeräte.',
+        'Nahtlos in der Mobile-App: Chatte mit denselben Agenten samt Verlauf auf deinem Handy.',
         'Überall dieselben Agenten: Desktop, Web und Mobil sprechen mit einem Ort.',
         'Dein Computer bleibt, wie er ist: Das kopiert deine Agenten, es nimmt sie nicht weg.'
       ],

@@ -140,7 +140,7 @@ def _accept_reused_draft(agent, messages, final_response) -> None:
     draft's own row (kept by the stop gate that withheld it). A draft row the turn drops as
     scaffolding cannot be the durable answer, so the reuse writes its own reply row and accepts that."""
     from session_rules.turns import _is_ephemeral_scaffolding
-    row = getattr(agent, "_pending_reply_row", None)
+    row = vars(agent).get("_pending_reply_row")  # per-turn state the withholding stop gate set
     if not (isinstance(row, dict) and any(m is row for m in messages) and not _is_ephemeral_scaffolding(row)):
         row = append_message(messages, {"role": "assistant", "content": final_response})
     accept_reply(agent, row)
@@ -920,8 +920,9 @@ def finalize_turn(
         "final_response": final_response,
         # The accepted reply row's identity (``accept_reply``), carried as a value from the act that
         # accepted it; absent when nothing accepted a reply this turn.
-        **({"final_message_uid": _accepted} if (_accepted := getattr(agent, "_accepted_reply_uid", None))
-           and isinstance(_accepted, str) and not interrupted else {}),
+        # (per-turn state reset at turn start; an agent stand-in without it simply accepted nothing)
+        **({"final_message_uid": _accepted} if isinstance(_accepted := vars(agent).get("_accepted_reply_uid"), str)
+           and not interrupted else {}),
         "last_reasoning": _last_turn_reasoning(messages),
         "messages": messages,
         "api_calls": api_call_count,

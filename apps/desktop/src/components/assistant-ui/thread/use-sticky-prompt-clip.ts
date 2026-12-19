@@ -12,7 +12,8 @@ const PROMPT = '[data-slot="aui_user-message-root"]'
 // restyle every descendant on each write; <number> avoids Gecko double-zooming
 // a registered <length> under root CSS zoom. See the @property block there.
 const CLIP = '--sticky-prompt-clip'
-// Where a pinned prompt at rest ends, measured from the viewport's top, while it covers anything.
+// Just above where a pinned prompt at rest ends, in whole CSS px from the viewport's top, while it
+// covers anything.
 // It is written on `edgeRef`'s element, a still box beside the viewport, so a skin can soften the
 // clip's edge there (thread/redesign.css) without touching what scrolls. Softening the covered
 // turns themselves means a mask that changes on every scroll frame and redraws each one whole.
@@ -219,7 +220,11 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
     // Only a prompt at rest has an edge: one being pushed out by the next turn moves every frame.
     // The last position stays written when the edge goes, so the skin can fade it out in place.
     if (edge && showEdge) {
-      const value = String(Math.round((exclusionBottom - viewportTop) / scale))
+      // A whole CSS px at least one above the clip line. The strip's paint snaps to device pixels and
+      // the clip's edge does not, so a strip placed on the line, or rounded past it, leaves the row of
+      // the reply under it uncovered at fractional device and UI scales. The overlap lands in the
+      // prompt's clearance, which the clip has already emptied.
+      const value = String(Math.floor((exclusionBottom - viewportTop) / scale) - 1)
 
       if (edge.style.getPropertyValue(EDGE) !== value) {
         edge.style.setProperty(EDGE, value)

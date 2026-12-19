@@ -353,9 +353,9 @@ async def test_close_clears_pending_cancel_so_reloaded_thread_accepts_next_promp
     agent._submitting["s1"] = 1
     agent._pending_cancels.add("s1")
 
-    # Release submitting shortly after close_session enters wait.
+    # Yield once so close_session enters wait before submitting clears.
     async def _release():
-        await asyncio.sleep(0.01)
+        await asyncio.sleep(0)
         await agent._exit_submitting("s1")
 
     releaser = asyncio.create_task(_release())

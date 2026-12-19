@@ -218,6 +218,17 @@ class SessionState:
             return False
         self.deferred_memory_shutdown = False
         return True
+
+    def shutdown_memory(self) -> None:
+        """Commit memory providers with the live transcript so on_session_end sees real messages."""
+        shutdown = getattr(self.agent, "shutdown_memory_provider", None)
+        if not callable(shutdown):
+            return
+        session_msgs = getattr(self.agent, "_session_messages", None)
+        if isinstance(session_msgs, list):
+            shutdown(session_msgs)
+        else:
+            shutdown()
     # A state-mutating slash command (/reset, /compress, /model) is in flight. Turn claims
     # must queue behind it: /compress's LLM call and /model's agent rebuild take seconds, so
     # a bare is_running check in the slash thread would leave a check-then-act window where

@@ -24,7 +24,8 @@ const advice = [
   ['ru', 'компьютере, на котором работает групповой чат', 'спящем режиме или не в сети', 'снова', 'этом устройстве', 'это устройство'],
   ['fr', 'l’ordinateur qui exécute la discussion de groupe', 'veille ou hors ligne', 'de nouveau', 'cet appareil', 'cet appareil'],
   ['de', 'Computer, auf dem der Gruppenchat läuft', 'Ruhezustand oder offline', 'wieder', 'diesem Gerät', 'Dieses Gerät'],
-  ['es', 'equipo que ejecuta el chat de grupo', 'suspendido o sin conexión', 'vuelva', 'este dispositivo', 'este dispositivo']
+  ['es', 'equipo que ejecuta el chat de grupo', 'suspendido o sin conexión', 'vuelva', 'este dispositivo', 'este dispositivo'],
+  ['ko', '그룹 채팅을 실행하는 컴퓨터', '절전 모드이거나 오프라인', '돌아오면', '이 기기', '이 기기']
 ] as const
 
 it.each(advice)('directs missing-profile recovery to the group owner (%s)', (locale, owner) => {
@@ -63,7 +64,8 @@ const bannedTerms = {
   ru: /комнат|групп[а-яё]* шлюза|исполнител[а-яё]* групп|драйвер[а-яё]*\s+групп[а-яё]*|каноническ/iu,
   fr: /chats? de groupe|\bsalons?\b|groupes? de (?:la )?passerelle|pilote de groupe|canonique/iu,
   de: /\b(?:gruppen|chat)?(?:raum|räume)|Gateway-Gruppe|Gruppentreiber|kanonisch/iu,
-  es: /chats? grupal(?:es)?|(?<![\p{L}\p{M}])salas?(?![\p{L}\p{M}])|grupos? de (?:la )?pasarela|controlador de grupo|canónic/iu
+  es: /chats? grupal(?:es)?|(?<![\p{L}\p{M}])salas?(?![\p{L}\p{M}])|grupos? de (?:la )?pasarela|controlador de grupo|canónic/iu,
+  ko: /대화방|채팅방|그룹방|룸|게이트웨이\s*그룹|그룹\s*(?:드라이버|실행기)|정규\s*그룹|표준\s*그룹/u
 } satisfies Record<keyof typeof BOTS_LOCALES, RegExp>
 
 function visibleStrings(value: unknown): string[] {
@@ -103,7 +105,10 @@ it.each([
   ['de', 'Chaträume öffnen'],
   ['es', 'Abrir chat grupal'],
   ['es', 'Ajustes de la sala'],
-  ['es', 'Ajustes de las salas']
+  ['es', 'Ajustes de las salas'],
+  ['ko', '채팅방 설정'],
+  ['ko', '게이트웨이 그룹 열기'],
+  ['ko', '그룹 룸']
 ] as const)('rejects competing feature wording in %s: %s', (locale, text) => {
   expect(text).toMatch(bannedTerms[locale])
 })
@@ -117,7 +122,8 @@ it.each([
   ['ru', 'Обновите драйвер видеокарты.'],
   ['fr', 'Ouvrir la discussion de groupe'],
   ['de', 'Zeitraum auswählen'],
-  ['es', 'Úsalas para adjuntar archivos.']
+  ['es', 'Úsalas para adjuntar archivos.'],
+  ['ko', '사용 방법을 확인하세요.']
 ] as const)('allows ordinary wording in %s: %s', (locale, text) => {
   expect(text).not.toMatch(bannedTerms[locale])
 })
@@ -131,7 +137,8 @@ it.each([
   ['ru', /размещённ[а-яё]+ на этом шлюзе/],
   ['fr', /hébergée sur cette passerelle/],
   ['de', /auf diesem Gateway gehostete[ rn]/],
-  ['es', /alojado en esta pasarela/]
+  ['es', /alojado en esta pasarela/],
+  ['ko', /이 게이트웨이에서 호스팅하는/]
 ] as const)('limits gateway hosting restrictions to that gateway in %s', (locale, qualifier) => {
   for (const key of ['createGroupSize', 'createOtherConnection', 'createDuplicateMember', 'legacyRoomElsewhere', 'legacyRoomBlocked'] as const) {
     expect(CANONICAL_GROUP_LOCALES[locale][key], key).toMatch(qualifier)

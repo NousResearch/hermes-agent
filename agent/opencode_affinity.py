@@ -201,3 +201,14 @@ def merge_session_affinity_headers(
                 existing_lower.add(key.lower())
         kwargs["extra_headers"] = merged
     return kwargs
+
+
+def layer_caller_headers(kwargs: dict, extra_headers: Optional[dict]) -> None:
+    """Lay a caller's ``extra_headers`` over the ones ``_build_call_kwargs`` added. The caller wins per
+    header name (any casing), but the session-affinity headers the build added stay: CommandCode refuses
+    a request without its session id (#172231), OpenCode Go without ``x-opencode-session``."""
+    if not extra_headers:
+        return
+    caller = {str(k).lower() for k in extra_headers}
+    built = {k: v for k, v in (kwargs.get("extra_headers") or {}).items() if str(k).lower() not in caller}
+    kwargs["extra_headers"] = {**built, **extra_headers}

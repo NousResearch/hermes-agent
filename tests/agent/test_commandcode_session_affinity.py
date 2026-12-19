@@ -82,9 +82,13 @@ def test_auxiliary_and_stateless_calls_carry_a_valid_session_id(monkeypatch):
     assert value.startswith("oneshot-")
     # The vendor accepts printable ASCII up to 256 characters: any other id is sent as a stable printable
     # encoding, the same on every request of the conversation, never a fresh one-shot id.
-    for raw in ("sess-\n\t-αβγ-" + "a" * 300, "甲乙"):
+    import h11
+
+    for raw in ("sess-\n\t-αβγ-" + "a" * 300, "甲乙", " chat-1 ", " chat-1", "chat-1 "):
         agent = _agent("commandcode", "deepseek/deepseek-v4-flash", _CC, session_id=raw)
         first = build_api_kwargs(agent, _MSGS)["extra_headers"][_HDR]
         assert first == build_api_kwargs(agent, _MSGS)["extra_headers"][_HDR]
         assert len(first) <= 256 and all(0x20 <= ord(ch) <= 0x7E for ch in first)
         assert not first.startswith("oneshot-")
+        h11.Request(method="POST", target="/v1/chat/completions",  # a legal header value on the wire
+                    headers=[("Host", "api.commandcode.ai"), (_HDR, first)])

@@ -50,6 +50,27 @@ def test_build_records_the_extra_list_as_the_store_selection(install, monkeypatc
     assert fact == {"stamp": "stamp:all,messaging,otlp", "extras": ["all", "messaging", "otlp"]}
 
 
+def test_all_extras_image_records_a_selection_accepted_by_refresh(tmp_path, monkeypatch):
+    import pm
+    from pm import build_env, paths
+    from pm.features import opt_in_extras
+    from pm.install import _feature_policy
+    from pm.lock import Facts
+    from pm.packages import Venv
+
+    root = Path(__file__).resolve().parents[2]
+    monkeypatch.setattr(paths, "store_root", lambda: tmp_path)
+    monkeypatch.setattr(pm, "build_environment", lambda **kwargs: tmp_path / "venv/bin/python")
+    assert build_env.main(["--source", str(root), "--out", str(tmp_path / "venv"),
+                           "--record-selection", "--all-extras"]) == 0
+    fact = Facts(tmp_path / "facts.json").get("venv")
+    extras = fact["extras"]
+    assert "all" in extras
+    assert set(extras).isdisjoint(opt_in_extras(root))
+    _feature_policy(extras, repair=True)
+    assert fact["stamp"] == Venv(root).expected_stamp(extras, plugin_dirs=[])
+
+
 def _all_extras_image(root: Path) -> None:
     """Build the image the way the Dockerfile does: every extra but the opt-in ones, recorded."""
     import pm

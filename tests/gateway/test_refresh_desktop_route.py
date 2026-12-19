@@ -137,6 +137,77 @@ def test_hosted_desktop_session_refreshes_its_own_stored_prompt(tmp_path):
     assert "WARM_REFRESH" in out["history"] and "AFTER_REFRESH" in out["history"], out["history"]
 
 
+@pytest.mark.platforms("linux")
+def test_refresh_while_a_turn_runs_is_refused_visibly_and_writes_nothing(tmp_path):
+    """Busy means busy (2026-12-18 live dogfood): a session with a running turn answers EVERY /refresh
+    form with the busy error — no epoch row lands while the turn holds the prompt, and the profile-wide
+    form wears the busy text rather than its idle-path "confirm it in a chat" hint."""
+    root = Path(__file__).resolve().parents[2]
+    home, user, project = tmp_path / "state", tmp_path / "user", tmp_path / "project"
+    home.mkdir(mode=0o700)
+    user.mkdir()
+    project.mkdir()
+    peer = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+    peer.requests = []
+    peer.blocked, peer.release = threading.Event(), threading.Event()
+    thread = threading.Thread(target=peer.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{peer.server_port}/v1"
+    config = json.dumps({"gateway": {"multiplex_profiles": False},
+                         "model": {"provider": "custom", "default": "refresh-model", "base_url": url},
+                         "auxiliary": {"title_generation": {"enabled": False}},
+                         "platform_toolsets": {"cli": []}})
+    (home / "config.yaml").write_text(config, encoding="utf-8")
+    (home / "SOUL.md").write_text(SOUL_V1, encoding="utf-8")
+    env = child_env()
+    env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
+               OPENAI_API_KEY="loopback-only", OPENAI_BASE_URL=url, PYTHONUNBUFFERED="1")
+    out: dict = {}
+
+    async def probe(desc):
+        async with websocket(home, desc) as ws:
+            created = await rpc(ws, "session.create", request_id="refresh-busy", source="cli", toolsets=[],
+                                cwd=str(project))
+            sid = created["result"]["session_id"]
+            await rpc(ws, "prompt.submit", session_id=sid, input_id="block", text="BLOCK_STARTED")
+            assert peer.blocked.wait(30), "the model never received the blocking turn"
+            out["epoch_before"] = await asyncio.to_thread(_epoch, home, sid)
+            out["bare"] = await rpc(ws, "slash.exec", session_id=sid, command="refresh")
+            out["prefix"] = await rpc(ws, "slash.exec", session_id=sid, command=f"refresh {sid[:8]}")
+            out["all"] = await rpc(ws, "slash.exec", session_id=sid, command="refresh all")
+            out["epoch_while_busy"] = await asyncio.to_thread(_epoch, home, sid)
+            peer.release.set()
+            await _settle(ws, sid, "RECOVERY_ACK_BLOCK_STARTED")
+            # The refusal was the busy state, not the command: idle, the same bare form runs.
+            out["idle"] = await rpc(ws, "slash.exec", session_id=sid, command="refresh")
+            out["epoch_after_idle"] = await asyncio.to_thread(_epoch, home, sid)
+            out["sid"] = sid
+    try:
+        with daemon(root, home, env, barrier=False) as (proc, desc):
+            asyncio.run(probe(desc))
+    finally:
+        peer.release.set()
+        peer.shutdown()
+        peer.server_close()
+        thread.join(timeout=5)
+    sid = out["sid"]
+    busy = "A turn is running. /refresh waits until the session is idle"
+    for form in ("bare", "prefix", "all"):
+        reply = out[form]
+        assert "error" not in reply, (form, reply)
+        assert busy in reply["result"]["output"], (form, reply)
+        # (c) the idle-path /refresh-all hint was NOT served mid-turn.
+        assert "hermes sessions refresh-prompts" not in json.dumps(reply), (form, reply)
+        assert "Confirm" not in json.dumps(reply), (form, reply)
+    # (a) no epoch row was written while the turn ran: the store is byte-for-byte where it was.
+    assert not out["epoch_before"], out["epoch_before"]
+    assert not out["epoch_while_busy"], out["epoch_while_busy"]
+    # Once the session is idle the same command queues its one epoch, naming this session.
+    assert sid in out["idle"]["result"]["output"], out["idle"]
+    assert "Refresh requested" in out["idle"]["result"]["output"], out["idle"]
+    assert out["epoch_after_idle"] == 1, out["epoch_after_idle"]
+
+
 @pytest.mark.asyncio
 async def test_the_refresh_epoch_lands_in_the_serving_profiles_store_only(tmp_path):
     """Under ``gateway.multiplex_profiles`` one process serves several profile homes: the handler opens

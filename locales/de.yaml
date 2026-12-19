@@ -49,6 +49,7 @@ gateway:
     scope_profile: "every session in this profile"
     all_detail: "Refresh every session in this profile with a stored prompt ({count} session(s)). Each pays one prompt-cache break on its next turn."
     all_refused: "Confirm `/refresh all` from a messaging chat. Here: `/refresh <session-prefix>` per session, or `hermes sessions refresh-prompts` in a terminal."
+    busy: "A turn is running. /refresh waits until the session is idle — try again once the current turn finishes."
   approval_expired: "⚠️ Genehmigung abgelaufen (Agent wartet nicht mehr). Bitten Sie den Agenten, es erneut zu versuchen."
   draining: "⏳ Warte auf {count} aktive(n) Agent(en) vor dem Neustart..."
   goal_cleared: "✓ Ziel gelöscht."

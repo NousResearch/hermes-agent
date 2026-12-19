@@ -468,8 +468,13 @@ def _session_workspace(runner, source):
         reset_session_cwd(cwd_token)
 
 
-def _refuse_unsupported(connection, ref, verdict, canonical, arg, definition):
-    """Raise ``unsupported_command`` (with what to use instead) for a command this session cannot run."""
+def _refuse_unsupported(connection, ref, verdict, canonical, arg, definition, *, busy_text=None):
+    """Raise ``unsupported_command`` (with what to use instead) for a command this session cannot run.
+    *busy_text*: the command's own mid-run reject text when a turn is running — the busy dispatcher
+    answers that instead, so a busy refusal never wears the idle-path hint (``/refresh all``: the
+    reason is the running turn, not the messaging-chat confirm it falls back to when idle)."""
+    if busy_text is not None:
+        return
     if verdict == 'refused' or (verdict == 'control' and canonical in _OWNER_COMMANDS
                                 and ref.session_id in connection.subscriptions):
         raise AuthorityRefusal('unsupported_command', detail=REFUSAL_HINTS.get(
@@ -557,7 +562,14 @@ async def execute_command(connection, ref, params, *, dispatch=False):
                   'session:control' if definition or runner_command else 'session:submit')
     authority.authorize(actor, ref, capability)
     live = authority.sessions[ref.session_id]
-    _refuse_unsupported(connection, ref, verdict, canonical, arg, definition)
+    # While a turn runs, a command whose busy route names its own refusal text answers with that text
+    # (``run_busy._busy_slash_route`` -> ``_BUSY_REJECT_TEXT``): the mid-run dispatch below returns it,
+    # so the idle-path verdict must not refuse first — ``/refresh all`` is refused for its messaging
+    # confirm when idle, but busy is the reason once a turn is running.
+    busy_route = (authority.runner._busy_slash_route(definition)
+                  if definition is not None and authority._handle(ref).execution_state != 'idle' else None)
+    _refuse_unsupported(connection, ref, verdict, canonical, arg, definition,
+                        busy_text=busy_route[1] if busy_route and busy_route[0] == 'reject' else None)
     from gateway.session_history_mount import is_history_mount, read_only
     if is_history_mount(live):
         raise read_only()  # no policy or agent to run even a read command against

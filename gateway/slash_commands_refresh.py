@@ -31,6 +31,11 @@ class GatewayRefreshCommandsMixin:
     History, session ids and the session's tools pin survive; ``on_session_start`` hooks do
     not fire (same contract as the CLI verb).
 
+    A turn mid-flight refuses every form before any of this runs: the registry declares /refresh
+    ``busy_policy="reject"`` / ``busy_handler="refresh"``, so the busy dispatcher answers
+    ``gateway.refresh.busy`` for bare, ``<prefix>``, ``all`` and ``--all`` alike — the epoch lands
+    only once the session is idle.
+
     Composed onto ``GatewayRunner`` through ``GatewaySlashCommandsMixin``; the runner
     surfaces used here are declared for static analysis below.
     """

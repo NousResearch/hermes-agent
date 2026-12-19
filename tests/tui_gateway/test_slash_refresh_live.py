@@ -85,6 +85,19 @@ def test_prefix_refresh_redirects_to_the_compression_tip_and_rejects_a_miss(live
     assert persistence.sessions.requests == ["sess-tip"]  # the miss queued nothing
 
 
+def test_refresh_while_the_session_runs_is_refused_with_the_busy_text(live):
+    """Busy means busy on this surface too: every form waits for the turn, and the epoch is not queued."""
+    from agent.i18n import t
+
+    session, persistence = live
+    session["running"] = True
+    for arg in ("", "r111", "all", "--all"):
+        out = server._live_slash_command_output("sid", session, "refresh", arg)
+        assert out == t("gateway.refresh.busy"), (arg, out)
+        assert HINT not in out, (arg, out)
+    assert persistence.sessions.requests == []
+
+
 def test_refresh_is_listed_for_the_live_surface_not_the_worker():
     """A registry name the live surface answers must not be handed to the slash worker first."""
     assert "refresh" in server._LIVE_SLASH_OUTPUT

@@ -389,6 +389,10 @@ def _format_live_refresh_output(sid: str, session: Optional[dict], arg: str) -> 
     from agent.i18n import t
     with _session_profile_runtime_scope(session or {}, hydrate_secrets=False):  # ty: ignore[unresolved-reference]  # rebound from server.py
         raw = (arg or "").strip()
+        if session is not None and session.get("running"):
+            # Busy means busy: no form queues while this session's turn is generating, and the epoch
+            # would land against the prompt the running turn holds.
+            return t("gateway.refresh.busy")
         if raw.lower() in {"all", "--all"}:
             return t("gateway.refresh.all_refused")
         if session is None:

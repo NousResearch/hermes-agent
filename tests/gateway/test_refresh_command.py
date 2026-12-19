@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 import gateway.run as gateway_run
+from agent.i18n import t
 from gateway.config import Platform
 from gateway.platforms.event import MessageEvent
 from gateway.session import SessionSource
@@ -77,15 +78,25 @@ class _FakeDB:
 class TestRegistry:
     @pytest.mark.parametrize(
         ("field", "expected"),
-        [("gateway_only", True), ("busy_policy", "dispatch")],
+        [("gateway_only", True), ("busy_policy", "reject"), ("busy_handler", "refresh")],
     )
-    def test_refresh_registered_gateway_only_and_dispatch(self, field, expected):
+    def test_refresh_registered_gateway_only_and_busy_rejected(self, field, expected):
         cmd = resolve_command("refresh")
         assert cmd is not None, "/refresh must be a known command"
         assert getattr(cmd, field) == expected
 
     def test_refresh_composed_onto_runner(self):
         assert hasattr(gateway_run.GatewayRunner, "_handle_refresh_command")
+
+    def test_every_refresh_form_is_mid_run_rejected_with_the_busy_text(self):
+        """Busy means busy: the registry declares /refresh rejected while a turn runs, and the busy
+        dispatcher answers its own catalog key — not the idle-path /refresh-all hint, not a confirm."""
+        runner = object.__new__(gateway_run.GatewayRunner)
+        assert runner._busy_slash_route(resolve_command("refresh")) == (
+            "reject", "gateway.refresh.busy")
+        assert t("gateway.refresh.busy") == (
+            "A turn is running. /refresh waits until the session is idle — try again once the current "
+            "turn finishes.")
 
 
 def _make_runner(fake_db: _FakeDB, stored_session: str = "sess-conv-1") -> Any:
@@ -145,6 +156,31 @@ class TestTargetedScopes:
 
 class TestProfileWideScope:
     @pytest.mark.asyncio
+    async def test_bare_refresh_never_reaches_the_profile_wide_scope(self):
+        """The bare form is this session only: it must not count, confirm or request profile-wide,
+        whatever its store returns — every all-scope surface raises if it is touched at all."""
+        db = _FakeDB()
+        bombed = []
+
+        def never_all():
+            bombed.append("count_with_stored_prompt")
+            raise AssertionError("bare /refresh touched the /refresh all scope")
+
+        db.sessions.count_with_stored_prompt = never_all
+        runner = _make_runner(db)
+
+        async def never_confirm(**kwargs):
+            bombed.append("confirm")
+            raise AssertionError("bare /refresh reached the destructive-slash confirm")
+
+        runner._maybe_confirm_destructive_slash = never_confirm
+        reply = await runner._handle_refresh_command(_make_event("/refresh"))
+        assert bombed == []
+        assert db.requests == ["sess-conv-1"]  # one session id, never None (profile-wide)
+        assert "sess-conv-1" in reply and "1 session(s)" in reply, reply
+        assert t("gateway.refresh.scope_profile") not in reply, reply
+
+    @pytest.mark.asyncio
     async def test_all_goes_through_destructive_confirmation(self):
         """/refresh all must never fire without the destructive-slash confirm pass."""
         db = _FakeDB()
@@ -160,3 +196,4 @@ class TestProfileWideScope:
         assert seen == {"command": "refresh", "title": "/refresh all", "count_in_detail": True}
         assert db.requests == [None]  # None = profile-wide (same as the CLI verb)
         assert reply  # confirm path returned the queued reply
+        assert "7 session(s)" in reply and t("gateway.refresh.scope_profile") in reply, reply

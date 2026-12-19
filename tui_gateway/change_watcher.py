@@ -1065,6 +1065,9 @@ _change_watcher_thread: threading.Thread | None = None
 
 def _stop_change_watcher() -> threading.Thread | None:
     """Seal startup and wake the poller. The gateway waits for the last read before closing its stores."""
+    from tui_gateway import server
+    if vars(server) is not globals():
+        return vars(server)["_stop_change_watcher"]()
     with _change_watcher_lock:
         _change_watcher_stop.set()
         return _change_watcher_thread
@@ -1073,6 +1076,9 @@ def _stop_change_watcher() -> threading.Thread | None:
 def _release_change_watcher_stop() -> None:
     """An embedded successor may start its own watcher after store teardown."""
     global _change_watcher_thread, _skin_watcher_started
+    from tui_gateway import server
+    if vars(server) is not globals():
+        return vars(server)["_release_change_watcher_stop"]()
     with _change_watcher_lock:
         if _change_watcher_thread is not None and _change_watcher_thread.is_alive():
             # A timed-out reader still owns its stores. Keep startup sealed
@@ -1086,7 +1092,7 @@ def _release_change_watcher_stop() -> None:
 def _ensure_skin_watcher() -> None:
     """Start the process's one change watcher (named for its original skin-only duty): cheap
     on-disk signatures → broadcast events, so changes go live without client polling. Idempotent."""
-    global _skin_watcher_started, _change_watcher_thread
+    from contextvars import Context
     # bind_module copies scalars. Even a direct import must start and track
     # the worker in the same namespace that shutdown consults.
     from tui_gateway import server
@@ -1094,6 +1100,12 @@ def _ensure_skin_watcher() -> None:
         return vars(server)["_ensure_skin_watcher"]()
     if _skin_watcher_started or _change_watcher_stop.is_set():
         return
+    # The first socket owns a profile, but the baseline and worker serve all profiles.
+    Context().run(_start_unscoped_change_watcher)
+
+
+def _start_unscoped_change_watcher() -> None:
+    global _skin_watcher_started, _change_watcher_thread
     # Startup can warm the catalog before the first tick, which otherwise seeds silently.
     with contextlib.suppress(OSError, RuntimeError):
         _change_sigs["model_catalog.changed"] = _model_catalog_sig()

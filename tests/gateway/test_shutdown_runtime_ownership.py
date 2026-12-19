@@ -13,7 +13,7 @@ import pytest
 def test_exit_state_keeps_runtime_reserved_until_final_cleanup(tmp_path, monkeypatch, timed_out):
     from gateway import run
     from gateway.run_shutdown import GatewayShutdownMixin
-    from gateway.status import acquire_gateway_runtime_lock, release_gateway_runtime_lock, write_pid_file, remove_pid_file
+    from gateway.status import acquire_gateway_runtime_lock, release_gateway_runtime_lock, write_pid_file
 
     home = tmp_path / 'runtime'
     home.mkdir()
@@ -23,7 +23,7 @@ def test_exit_state_keeps_runtime_reserved_until_final_cleanup(tmp_path, monkeyp
     runner = SimpleNamespace(
         _restart_requested=False, _exit_reason=None, _restart_command_source=None,
         _restart_via_service=False, _restart_detached=False, _draining=True,
-        _update_runtime_status=lambda *args: states.append(args),
+        _update_runtime_status=lambda *args, **kwargs: states.append((args, kwargs)),
     )
     ctx = SimpleNamespace(timed_out=timed_out, active_agents={}, elapsed=lambda: 0)
     probe = '''
@@ -51,8 +51,7 @@ if claimed:
         assert contender() == 'CLAIMED False', 'exit-state phase released ownership before writer drain'
         assert (home / 'gateway.pid').exists()
         assert (home / '.clean_shutdown').exists() is not timed_out
-        assert states == [('stopped', None)]
+        assert states == [(('stopped', None), {'final': True})]
     finally:
-        remove_pid_file()
         release_gateway_runtime_lock()
     assert contender() == 'CLAIMED True'

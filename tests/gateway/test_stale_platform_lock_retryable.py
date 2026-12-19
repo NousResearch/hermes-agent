@@ -85,7 +85,7 @@ def test_explicit_replace_takeover_reacquires_lock_once(adapter):
     adapter._platform_lock_takeover_allowed = True
 
     with patch("gateway.status.acquire_scoped_lock", acquire), patch(
-        "gateway.status.take_over_scoped_lock_holder",
+        "gateway.status_scoped_locks.take_over_scoped_lock_holder",
         return_value=4242,
     ) as takeover, patch.object(
         adapter, "_write_runtime_status_safe"

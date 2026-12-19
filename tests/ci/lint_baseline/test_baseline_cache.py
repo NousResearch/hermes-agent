@@ -100,6 +100,14 @@ def test_sparse_fallback_on_cache_miss_subtracts_preexisting_and_catches_new(tmp
     assert _git(repo, "status", "--short") == ""
 
 
+def test_failed_report_replace_leaves_no_temporary_file(tmp_path):
+    destination = tmp_path / "output/report"
+    destination.mkdir(parents=True)
+    with pytest.raises(OSError):
+        lint_baseline._atomic_write_text(destination, "[]")
+    assert list(destination.parent.iterdir()) == [destination]
+
+
 def test_cache_miss_base_ty_scan_resolves_imports_from_base_tree_only(tmp_path):
     from ty import find_ty_bin
 

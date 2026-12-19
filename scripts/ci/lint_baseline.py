@@ -4,9 +4,9 @@
 On ``push`` to ``main``, ``generate`` computes full-repo ``ruff.json`` and ``ty.json``
 once so pull requests can restore the exact baseline for ``HEAD^1`` from cache instead
 of checking out a full ``git worktree`` and re-running both linters on the base commit.
-On a cache miss, ``diff`` checks out the base commit in a temporary worktree and runs
-``ruff`` + ``ty`` over only the PR-touched Python files on both sides, so base files still
-resolve imports and configs from the base tree.
+On a cache miss, ``diff`` checks out the base commit in a temporary worktree. The blocking
+gate checks unchanged callers too. Local ``ty-gate`` keeps the most recent full isolated
+base report in the Git directory, including advisory test diagnostics.
 """
 
 from __future__ import annotations
@@ -191,8 +191,12 @@ def compute_key(repo: Path, base_sha: str, ty_version: str | None = None) -> dic
 def _atomic_write_text(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
-    tmp.write_text(content, encoding="utf-8", newline="\n")
-    tmp.replace(path)
+    try:
+        tmp.write_text(content, encoding="utf-8", newline="\n")
+        tmp.replace(path)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def _normalize_ruff_json(raw: str, scan_root: Path) -> str:
@@ -677,6 +681,41 @@ def cmd_diff(args: argparse.Namespace) -> int:
     return rc
 
 
+def _has_external_ty_config() -> bool:
+    """User settings can change the base diagnostics independently of Git."""
+    if os.environ.get("TY_CONFIG_FILE") or os.environ.get("TY_UV"):
+        return True
+    config_home = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
+    appdata = os.environ.get("APPDATA")
+    return any((Path(root) / "ty/ty.toml").is_file() for root in (config_home, appdata) if root)
+
+
+def _local_base_ty(
+    repo: Path, base_sha: str, ty_cmd: str | list[str], ty_python: Path, *, cacheable: bool,
+) -> str:
+    """Keep one base per checkout. The commit covers all tracked base configs and sources."""
+    if cacheable:
+        git_dir = _git(repo, "rev-parse", "--absolute-git-dir").stdout.strip()
+        cache = Path(git_dir) / "hermes-ty-base"
+        key = json.dumps(["local", KEY_SCHEMA_VERSION, base_sha, pinned_ty_version(repo), sys.platform])
+        try:
+            digest, _, report = cache.read_text(encoding="utf-8-sig").partition("\n")
+        except (OSError, UnicodeError):
+            report = ""
+        if report and digest == hashlib.sha256((key + report).encode()).hexdigest():
+            return report
+
+    with _base_worktree(repo, base_sha) as wt:
+        report = _run_ty(wt, None, ty_cmd, ty_python=ty_python)
+    if cacheable:
+        digest = hashlib.sha256((key + report).encode()).hexdigest()
+        try:
+            _atomic_write_text(cache, f"{digest}\n{report}")
+        except OSError as exc:
+            print(f"ty gate: could not cache base report: {exc}", file=sys.stderr)
+    return report
+
+
 def cmd_ty_gate(args: argparse.Namespace) -> int:
     """Local blocking ty gate matching CI's ``--ty-gate`` policy (used by ``scripts/check``)."""
     repo = args.repo.resolve()
@@ -697,8 +736,10 @@ def cmd_ty_gate(args: argparse.Namespace) -> int:
         ty_cmd: str | list[str] = args.ty_bin if args.ty_bin != "ty" else resolve_ty(repo)
         with _ty_analysis_python(args.ty_python) as ty_python:
             head_ty = _run_ty(repo, None, ty_cmd, ty_python=ty_python)
-            with _base_worktree(repo, base_sha) as wt:
-                base_ty = _run_ty(wt, None, ty_cmd, ty_python=ty_python)
+            base_ty = _local_base_ty(
+                repo, base_sha, ty_cmd, ty_python,
+                cacheable=args.ty_bin == "ty" and args.ty_python is None and not _has_external_ty_config(),
+            )
     except RuntimeError as exc:
         print(f"ty gate failed: {exc}", file=sys.stderr)
         return 2

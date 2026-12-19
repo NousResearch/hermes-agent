@@ -3,7 +3,8 @@
 
 A user message ending in ``[[user-terminal: <command>]]`` is answered instead with one ``terminal`` call
 on the user's computer (``device: "user"``), so a scenario can drive a remote agent's reach for the
-Desktop's computer; the turn's next request (the tool result) gets "done".
+Desktop's computer; the turn's next request (the tool result) gets "done". A user message containing
+``[[stream: N]]`` is answered with N lines streamed a few per second, for mid-reply scroll scenarios.
 
 A user message containing ``[[tool-loop: <n>]]`` starts a slow working turn: each request after it is
 answered, after a 3 s "thinking" pause, with a line of text plus one local ``terminal`` call until <n>
@@ -30,6 +31,7 @@ TOOL_LOOP = re.compile(r"\[\[tool-loop: (\d+)\]\]")
 BG_TOOL_LOOP = re.compile(r"\[\[bg-tool-loop: (\d+)\]\]")
 BG_NOTICE = "[IMPORTANT: Background process"
 USER_TERMINAL = re.compile(r"\[\[user-terminal: (.+?)\]\]\s*$", re.DOTALL)
+STREAM = re.compile(r"\[\[stream: (\d+)\]\]")
 
 
 def _text(message: dict) -> str:
@@ -98,6 +100,9 @@ class Handler(BaseHTTPRequestHandler):
         scripted = _tool_call(msgs)
         if scripted is not None:
             return self._tool_reply(req, *scripted, usage)
+        lines = STREAM.search(_text(msgs[-1])) if msgs[-1].get("role") == "user" else None
+        if lines and req.get("stream"):
+            return self._slow_stream(int(lines.group(1)), usage)
         if req.get("stream"):
             base = {"id": "x", "object": "chat.completion.chunk", "created": 0, "model": MODEL}
             chunks = [dict(base, choices=[{"index": 0, "delta": {"role": "assistant", "content": "done"}, "finish_reason": None}]),
@@ -120,6 +125,25 @@ class Handler(BaseHTTPRequestHandler):
         reply = {"id": "x", "object": "chat.completion", "created": 0, "model": MODEL, "usage": usage,
                  "choices": [{"index": 0, "message": message, "finish_reason": "tool_calls"}]}
         return self._send("application/json", json.dumps(reply).encode())
+
+    def _slow_stream(self, count: int, usage: dict) -> None:
+        """Stream ``count`` numbered lines, a few per second, so a scenario can act mid-reply."""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        base = {"id": "x", "object": "chat.completion.chunk", "created": 0, "model": MODEL}
+        for index in range(count):
+            text = f"Line {index + 1} of the long reply.\n\n"
+            delta = {"role": "assistant", "content": text} if index == 0 else {"content": text}
+            chunk = dict(base, choices=[{"index": 0, "delta": delta, "finish_reason": None}])
+            self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+            self.wfile.flush()
+            time.sleep(0.25)
+        done = dict(base, choices=[{"index": 0, "delta": {}, "finish_reason": "stop"}], usage=usage)
+        self.wfile.write(f"data: {json.dumps(done)}\n\ndata: [DONE]\n\n".encode())
+        self.wfile.flush()
+        self.close_connection = True
 
     def log_message(self, format, *args) -> None:
         pass

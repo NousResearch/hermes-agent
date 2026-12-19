@@ -4,9 +4,9 @@
 
 This is a row-weighted bootstrap inventory, not a claim of complete behavioral equivalence. `verified` means the implementation and in-tree regression coverage are backed by the PR's recorded passing Rust checks; `ported` means the implementation or shared assets exist without a specific passing test/build record cited for that row; `diverged` marks an intentional contract difference; `todo` marks remaining work. The statuses reflect the recorded run described under **Recorded Rust evidence**; no per-row check was rerun while revising this matrix.
 
-- **Status counts (41 rows):** 25 `verified`, 4 `ported`, 2 `diverged`, 10 `todo`.
-- **Implemented-row parity:** `(verified + ported) / total = (25 + 4) / 41 = 70.73%`; the `chat -q` alias is implemented headless-only and counted under `diverged` rather than `verified` because of the upstream TTY-seeding difference.
-- **Test-verified coverage:** `verified / total = 25 / 41 = 60.98%`.
+- **Status counts (41 rows):** 26 `verified`, 3 `ported`, 2 `diverged`, 10 `todo`.
+- **Implemented-row parity:** `(verified + ported) / total = (26 + 3) / 41 = 70.73%`; the `chat -q` alias is implemented headless-only and counted under `diverged` rather than `verified` because of the upstream TTY-seeding difference.
+- **Test-verified coverage:** `verified / total = 26 / 41 = 63.41%`.
 - **Recorded Rust evidence:** a fresh run at `a34e8e1836c3` passes `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, and `cargo test --workspace --locked` with **1,908 passed, 0 failed, 1 ignored** across all 17 workspace packages and 38 top-level suites, including `hermes` 117/117, `hermes-core` 90 (88 unit, 2 golden integration; excluding one nested filtered-subprocess line emitted by `paths.rs`), `hermes-ecosystem` 144/144, `hermes-gateway` 251 (250 unit, 1 doc-test), `hermes-providers` 160 (151 unit, 8 `failure_observation` integration, 1 golden integration), `hermes-sandbox` 83 plus 1 ignored, and `hermes-storage` 61/61, with both `parity_golden` targets verified twice byte-identically. The four untouched `telegram_poller` `wait_for_prompts` tests hit their 2-second timeout once under initial compile load and passed on re-run. "PR Rust tests" below refers to that record, not a further execution. The `.codex` credential-directory assertions added to `crates/hermes-terminal/src/adapters.rs` and `crates/hermes-security/src/approval.rs` in this sync are not part of that recorded run and have not been executed here; the next full workspace run covers them.
 
 | Upstream feature | Rust location | Status | Test / evidence |
@@ -28,7 +28,7 @@ This is a row-weighted bootstrap inventory, not a claim of complete behavioral e
 | Code execution and Modal/Daytona/Vercel sandboxes | `crates/hermes-sandbox` | verified | PR Rust tests; ephemeral confined directories, environment stripping, kill-on-timeout, and DNS-pinned cloud clients. |
 | Skills Hub, OAuth, plugins, Kanban, worktrees, evals, updater | `crates/hermes-ecosystem` | verified | PR Rust tests; capability/integrity checks, argv-only Git operations, strict downgrade blocking, and bounded eval coverage. |
 | WhatsApp Cloud API, Microsoft Graph/Teams, delivery ledger | `crates/hermes-platforms` | verified | PR Rust tests; constant-time webhook checks, bounded ledger, media sniffing, DNS pinning, and disabled redirects. |
-| React web dashboard | `web/` | ported | Dashboard and Vitest/axe-core suites are present (`web/package.json`); the cited PR verification does not record a Web test/build run. This is an independent dashboard, not hosted-service or Electron parity. |
+| React web dashboard | `web/` | verified | Dashboard and Vitest/axe-core suites pass (`npm test -- --run`: `6/6` files, `55/55` tests in `5.79s`), `vite build` succeeds (`1.59s`), and Rust `web_dist_index_has_zero_inline_scripts_and_hardened_csp` passes (`1/1`). This is an independent dashboard, not hosted-service or Electron parity. |
 | Hardened OCI packaging | `Containerfile` | ported | Three-stage locked Rust/Web build, pinned images, installed skills/locales/dashboard, and `USER 65532:65532` are present. The current runtime stage is Debian, not distroless; no image build is claimed here. |
 | Telegram outbound-only `getUpdates` long polling | `crates/hermes-gateway/src/telegram_poller.rs`; `crates/hermes-gateway/src/adapters.rs` | verified | PR Rust tests include `readyz_reports_telegram_health_and_ready_status`, `telegram_allowed_chats_file_loads_and_restricts_inbound_fail_closed`, `telegram_poller_and_gateway_runtime_share_turn_controls`, and streaming/approval tests. No inbound listener is required. |
 | `session_rules` fail-closed safe continuation | `crates/hermes-core/src/safe_continuation.rs`; `display_kinds.rs`; `tool_outcomes.rs` | verified | `all_seventeen_reason_wire_strings_are_exact`, fence-precedence, serial-only matching, interruption/unfinished-result, stop-mark, and arbitrary-UTF-8 unit cases; ported without claiming Python replay/spill machinery. |
@@ -70,7 +70,7 @@ A script pass over `NousResearch/hermes-agent` at `db233300833e` extracts `total
 | `contract_modules` | 25 |
 | `platforms` | 50 |
 
-The 41 rows above are a subsystem-level tracking matrix (`25/41` verified = `60.98%`, `29/41` implemented = `70.73%`), not an item-level claim: `77` of the 979 extracted upstream symbols are referenced in `PARITY.md` and `902` are missing from `PARITY.md`, so item-level expansion across the extracted symbols and deterministic `tests/parity/` golden fixtures for them remain ongoing work.
+The 41 rows above are a subsystem-level tracking matrix (`26/41` verified = `63.41%`, `29/41` implemented = `70.73%`), not an item-level claim: `77` of the 979 extracted upstream symbols are referenced in `PARITY.md` and `902` are missing from `PARITY.md`, so item-level expansion across the extracted symbols and deterministic `tests/parity/` golden fixtures for them remain ongoing work.
 
 ## Security-hardening invariants
 

@@ -496,3 +496,25 @@ async def test_reaction_handoff_into_dm_from_external_channel_user_is_refused():
     reaction["item"]["channel"] = SHARED_CHANNEL
     await adapter._handle_slack_reaction(reaction)
     assert accepted == [None]
+
+
+@pytest.mark.asyncio
+async def test_allow_external_dms_opt_in_admits_external_dm():
+    """``allow_external_dms`` lifts the gate; the allowlist still decides who may talk."""
+    adapter = _make_adapter()
+    adapter.config.extra["allow_external_dms"] = True
+    accepted = await adapter._prefilter_inbound(
+        _dm_event(EXT_TEAM, "1712345683.000400"), {"team_id": HOST_TEAM})
+    assert accepted is not None
+
+
+@pytest.mark.asyncio
+async def test_allow_external_dms_env_overrides_and_default_refuses(monkeypatch):
+    adapter = _make_adapter()
+    accepted = await adapter._prefilter_inbound(
+        _dm_event(EXT_TEAM, "1712345683.000500"), {"team_id": HOST_TEAM})
+    assert accepted is None
+    monkeypatch.setenv("SLACK_ALLOW_EXTERNAL_DMS", "true")
+    accepted = await adapter._prefilter_inbound(
+        _dm_event(EXT_TEAM, "1712345683.000600"), {"team_id": HOST_TEAM})
+    assert accepted is not None

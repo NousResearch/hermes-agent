@@ -709,6 +709,7 @@ Each of these keys also has an environment variable for the agent's `.env`, and 
 | `require_mention_channels` | `SLACK_REQUIRE_MENTION_CHANNELS` | See above |
 | `mention_patterns` | `SLACK_MENTION_PATTERNS` | JSON list, or newline/comma-separated regexes |
 | `disable_dms` | `SLACK_DISABLE_DMS` | `true` ignores 1:1 direct messages to the bot |
+| `allow_external_dms` | `SLACK_ALLOW_EXTERNAL_DMS` | `true` accepts DMs from Slack Connect users in other orgs (default `false`, they are ignored). The allowlist still decides who may talk to the agent |
 | `ignored_channels` | `SLACK_IGNORED_CHANNELS` | Comma-separated channel IDs the bot never responds in |
 | `reactions` | `SLACK_REACTIONS` | `false` turns off the `:eyes:` / outcome reactions (default `true`) |
 

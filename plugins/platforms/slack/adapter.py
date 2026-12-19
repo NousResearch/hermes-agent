@@ -3602,7 +3602,11 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
 
     def _is_foreign_author(self, author_team: str, resolved_team: str) -> bool:
         """A ``T…`` author outside every authenticated workspace. A member of a sibling install
-        is not foreign: ``authorizations[0]`` may name another install of the same Grid org."""
+        is not foreign: ``authorizations[0]`` may name another install of the same Grid org.
+        With ``allow_external_dms`` set, nobody is foreign: the operator accepts DMs from other
+        orgs and leaves the decision to the usual allowlist."""
+        if self._slack_allow_external_dms():
+            return False
         return bool(author_team and resolved_team and author_team != resolved_team
                     and not self._team_in_install_set(author_team))
 
@@ -6491,6 +6495,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
     _slack_thread_require_mention = _extra_or_env_flag_getter(
         "thread_require_mention", "SLACK_THREAD_REQUIRE_MENTION")
     _slack_disable_dms = _extra_or_env_flag_getter("disable_dms", "SLACK_DISABLE_DMS", strip=True)
+    _slack_allow_external_dms = _extra_or_env_flag_getter(
+        "allow_external_dms", "SLACK_ALLOW_EXTERNAL_DMS", strip=True)
 
     def _slack_message_addressed_to_other_user(self, text: str, self_uids: set) -> bool:
         """True when the first token is a user mention (``<@U123>``/``<@U123|name>``)

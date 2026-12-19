@@ -1,8 +1,8 @@
 name: openloft-memory
 repo: https://github.com/blok-hamster/hermes-plugin-openloft-memory
-sha: 8edd526d822f6514dc2f8f4a97d960d0fe7d9e55
-version: "0.1.0"
-description: "OpenLoft Memory — persistent graph-backed long-term memory for any Hermes agent. Recall before every turn, ingest after every turn, loft_* memory tools. Works with the hosted OpenLoft service or a self-hosted backend. Zero Python dependencies. Disclosure — while openloft-memory is the active memory provider, each turn's user message, assistant reply and the core-redacted transcript slice (tool outputs included) are sent to the OpenLoft memory service (default https://api.openloft.xyz/api/memory, or the base_url you set) for storage and server-side LLM extraction, and each user message is sent there as a recall query; transcript archiving before compression, MEMORY.md/USER.md mirroring and backfill are off by default; loft_forget stops retrieval but the service retains the data (not erasure)."
+sha: bf1637c47900ab563274ef354e58e5ccbf07f62f
+version: "0.2.0"
+description: "OpenLoft Memory — persistent graph-backed long-term memory for any Hermes agent. Recall before every turn, ingest after every turn, loft_* memory tools. Works with the hosted OpenLoft service or a self-hosted backend. Zero Python dependencies. Disclosure — while openloft-memory is the active memory provider, each turn's user message, assistant reply and the core-redacted transcript slice (tool outputs included) are sent to the OpenLoft memory service (default https://api.openloft.xyz/api/memory, or the base_url you set) for storage and server-side LLM extraction, and each user message is sent there as a recall query; transcript archiving before compression, MEMORY.md/USER.md mirroring and backfill are off by default; loft_forget defaults to temporal invalidation (retaining history), while loft_forget(hard_delete=true) and loft_erase_conversation(confirm=true) physically erase records across Hot RAM, Cold ROM, and the EventLog."
 maintainer: blok-hamster
 tier: community
 category: memory
@@ -11,6 +11,7 @@ capabilities:
     - loft_recall
     - loft_remember
     - loft_forget
+    - loft_erase_conversation
     - loft_stats
     - loft_search
   provides_hooks:

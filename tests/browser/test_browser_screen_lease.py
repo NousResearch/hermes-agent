@@ -545,9 +545,11 @@ def test_write_and_read_retry_transient_permission_error(tmp_path, monkeypatch):
     import os
     from pathlib import Path
 
+    from agent import control_lease
+
     tok = set_hermes_home_override(tmp_path)
-    monkeypatch.setattr(screen_lease, "_REPLACE_RETRY_DELAY_S", 0.0)
-    monkeypatch.setattr(screen_lease, "_READ_RETRY_DELAY_S", 0.0)
+    monkeypatch.setattr(control_lease, "_REPLACE_RETRY_DELAY_S", 0.0)
+    monkeypatch.setattr(control_lease, "_READ_RETRY_DELAY_S", 0.0)
     real_replace = os.replace
     real_read_text = Path.read_text
     replace_calls = {"n": 0}

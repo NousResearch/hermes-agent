@@ -1,55 +1,48 @@
 """Cross-platform human control lease for a profile's CDP browser screen.
 
-Mirrors ``bots/desktop/lease.py`` for the agent's browser on every OS (macOS, Linux, Windows):
-the agent (default) or at most one human viewer holds control of a profile's browsers at a time.
-While a human holds control:
+Built on ``agent.control_lease`` alongside ``bots/desktop/lease.py`` so both surfaces share
+the same cross-process file lock (``pm.filesystem.lock_fd`` / ``unlock_fd``), private atomic
+JSON writes, fail-closed corrupt-file warnings, and listener registry.
 
-* ``browser_exec`` (via ``browser/session.py::run_fenced``) fails closed with ``human_has_control``
-  and voids mid-flight results if control moved while the call ran.
+While a human holds control:
+* Browser tools (via ``browser/session.py::run_fenced``) and ``computer_use`` fail closed with
+  ``human_has_control`` and void mid-flight results if control moved or the lease became corrupt.
 * Non-holder browser viewers receive no screencast frames and cannot send input.
 * Per-turn browser teardown and the inactivity janitor keep the browser alive until the human hands
   control back or the lease lapses.
 
-Authority lives on disk under ``<HERMES_HOME>/cache/browser/control-lease.json`` with a cross-process
-file lock (``fcntl`` on POSIX, ``msvcrt`` on Windows) so gateway turns, CLI turns, managed workers,
-and viewer sockets agree across process boundaries.
+Authority lives on disk under ``<HERMES_HOME>/cache/browser/control-lease.json``.
 """
 
 from __future__ import annotations
 
-import contextlib
-import errno
-import hashlib
-import json
 import logging
 import math
-import os
-import sys
 import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
-from hermes_constants import get_hermes_home, hermes_home_key, secure_parent_dir
+from agent.control_lease import (
+    _MISSING,
+    AGENT,
+    HUMAN,
+    UNREADABLE_VIEWER_ID,
+    FileLock as _locked,
+    HumanHasControl,
+    LeaseListeners,
+    clear_corrupt_warning,
+    read_json_lease,
+    viewer_hash,
+    warn_corrupt_lease,
+    write_json_private,
+)
+from hermes_constants import get_hermes_home, hermes_home_key
 
 logger = logging.getLogger(__name__)
 
-AGENT = "agent"
-HUMAN = "human"
 DEFAULT_IDLE_TIMEOUT_S = 300.0
-
-_NT_LOCK_CONTENDED = frozenset({errno.EACCES, errno.EDEADLK, getattr(errno, "EDEADLOCK", errno.EDEADLK)})
-_NT_LOCK_TIMEOUT_S = 15.0
-_NT_LOCK_POLL_S = 0.01
-_REPLACE_RETRY_ATTEMPTS = 25
-_REPLACE_RETRY_DELAY_S = 0.02
-_READ_RETRY_ATTEMPTS = 5
-_READ_RETRY_DELAY_S = 0.01
-
-
-class HumanHasControl(RuntimeError):
-    """Raised by browser tools while a human holds control of this profile's browser."""
 
 
 @dataclass
@@ -74,17 +67,13 @@ def public_view(lease: BrowserLease) -> dict[str, object]:
     data = lease.as_dict()
     data.pop("last_holder_viewer_id", None)
     data["viewer_id"] = None
-    data["viewer_hash"] = (
-        hashlib.sha256(lease.viewer_id.encode("utf-8")).hexdigest()[:12]
-        if lease.viewer_id
-        else None
-    )
+    data["viewer_hash"] = viewer_hash(lease.viewer_id)
     return data
 
 
-_lock = threading.Condition()
-_listeners: list[Callable[[str, BrowserLease], None]] = []
-_epoch_end_listeners: list[Callable[[str, int], None]] = []
+_state_lock = threading.Lock()
+_listeners: LeaseListeners[BrowserLease] = LeaseListeners("browser lease")
+_epoch_end_listeners: LeaseListeners[int] = LeaseListeners("browser lease epoch-end")
 _observed_state: dict[str, tuple[str, int, Optional[str]]] = {}
 _notified_ended_epoch: dict[str, int] = {}
 
@@ -98,27 +87,31 @@ def _is_nonneg_int(value: object) -> bool:
 
 
 def _corrupt_lease(reason: str) -> BrowserLease:
-    return BrowserLease(holder=HUMAN, viewer_id="unreadable-lease", reason=reason)
+    return BrowserLease(holder=HUMAN, viewer_id=UNREADABLE_VIEWER_ID, reason=reason)
 
 
-def _validate_persisted(data: object) -> BrowserLease:
-    if not isinstance(data, dict):
+def _validate_persisted(path: Path, data: object) -> BrowserLease:
+    def _bad() -> BrowserLease:
+        warn_corrupt_lease(path, "lease file corrupt")
         return _corrupt_lease("lease file corrupt")
+
+    if not isinstance(data, dict):
+        return _bad()
     holder = data.get("holder")
     if holder not in (AGENT, HUMAN):
-        return _corrupt_lease("lease file corrupt")
+        return _bad()
     viewer_id = data.get("viewer_id")
     if viewer_id is not None and not isinstance(viewer_id, str):
-        return _corrupt_lease("lease file corrupt")
+        return _bad()
     last_holder_viewer_id = data.get("last_holder_viewer_id")
     if last_holder_viewer_id is not None and not isinstance(last_holder_viewer_id, str):
-        return _corrupt_lease("lease file corrupt")
+        return _bad()
     target_id = data.get("target_id")
     if target_id is not None and not isinstance(target_id, str):
-        return _corrupt_lease("lease file corrupt")
+        return _bad()
     reason = data.get("reason", "")
     if not isinstance(reason, str):
-        return _corrupt_lease("lease file corrupt")
+        return _bad()
     if holder == HUMAN:
         # Fail closed if a persisted human lease omits required timing/identity fields, so a
         # truncated or malformed file can never silently expire back to agent control.
@@ -130,7 +123,7 @@ def _validate_persisted(data: object) -> BrowserLease:
             or "idle_timeout_s" not in data
             or "epoch" not in data
         ):
-            return _corrupt_lease("lease file corrupt")
+            return _bad()
     since = data.get("since", 0.0)
     last_activity = data.get("last_activity", 0.0)
     idle_timeout_s = data.get("idle_timeout_s", DEFAULT_IDLE_TIMEOUT_S)
@@ -142,9 +135,10 @@ def _validate_persisted(data: object) -> BrowserLease:
         or float(idle_timeout_s) < 0.0
         or not _is_nonneg_int(epoch)
     ):
-        return _corrupt_lease("lease file corrupt")
+        return _bad()
     if holder == HUMAN and (float(since) <= 0.0 or float(last_activity) <= 0.0 or int(epoch) < 1):
-        return _corrupt_lease("lease file corrupt")
+        return _bad()
+    clear_corrupt_warning(path)
     return BrowserLease(
         holder=holder,
         viewer_id=viewer_id,
@@ -166,7 +160,7 @@ def _path(profile_key: Optional[str]) -> Path:
 def _is_expired(lease: BrowserLease, *, now: Optional[float] = None) -> bool:
     if lease.holder != HUMAN:
         return False
-    if lease.viewer_id == "unreadable-lease":
+    if lease.viewer_id == UNREADABLE_VIEWER_ID:
         return False
     if lease.idle_timeout_s <= 0:
         return False
@@ -194,137 +188,25 @@ def _effective(lease: BrowserLease, *, now: Optional[float] = None) -> BrowserLe
 def _read_raw(path: Path) -> BrowserLease:
     """Missing file = agent holds. Unreadable or corrupt file fails CLOSED (human holds) so a torn
     read or tampering never admits an agent action while a human may be entering a credential."""
-    raw: Optional[str] = None
-    for attempt in range(_READ_RETRY_ATTEMPTS):
-        try:
-            raw = path.read_text(encoding="utf-8-sig")
-            break
-        except FileNotFoundError:
-            return BrowserLease()
-        except PermissionError:
-            if attempt + 1 < _READ_RETRY_ATTEMPTS:
-                time.sleep(_READ_RETRY_DELAY_S)
-                continue
-            return _corrupt_lease("lease file unreadable")
-        except (OSError, UnicodeDecodeError):
-            return _corrupt_lease("lease file unreadable")
-    if raw is None:
-        return _corrupt_lease("lease file unreadable")
-    try:
-        data = json.loads(raw)
-    except ValueError:
-        return _corrupt_lease("lease file corrupt")
-    return _validate_persisted(data)
-
-
-def _private_dir(path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    secure_parent_dir(path)
-
-
-def _open_private(path: str | bytes | os.PathLike, flags: int) -> int:
-    return os.open(path, flags, 0o600)
-
-
-def _replace_with_retry(src: Path, dst: Path) -> None:
-    """Atomically replace *dst* with *src*, retrying transient ``PermissionError`` (Windows
-    ``MoveFileEx`` refuses to overwrite a file while a concurrent reader holds it open)."""
-    for attempt in range(_REPLACE_RETRY_ATTEMPTS):
-        try:
-            os.replace(src, dst)
-            return
-        except PermissionError:
-            if attempt + 1 >= _REPLACE_RETRY_ATTEMPTS:
-                raise
-            time.sleep(_REPLACE_RETRY_DELAY_S)
+    data, error = read_json_lease(path)
+    if error is not None:
+        return _corrupt_lease(error)
+    if data is _MISSING:
+        return BrowserLease()
+    return _validate_persisted(path, data)
 
 
 def _write(path: Path, lease: BrowserLease) -> None:
-    _private_dir(path)
-    tmp = path.with_suffix(".json.tmp")
-    with open(tmp, "w", encoding="utf-8", opener=_open_private) as fh:
-        fh.write(json.dumps(lease.as_dict()))
-    _replace_with_retry(tmp, path)
+    write_json_private(path, lease.as_dict())
+    clear_corrupt_warning(path)
 
 
-def _lock_nt(fd: int) -> None:
-    if sys.platform != "win32":
-        return
-    import msvcrt
-
-    deadline = time.monotonic() + _NT_LOCK_TIMEOUT_S
-    while True:
-        try:
-            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-            return
-        except OSError as exc:
-            if exc.errno not in _NT_LOCK_CONTENDED or time.monotonic() >= deadline:
-                raise
-            time.sleep(_NT_LOCK_POLL_S)
-
-
-def _unlock_nt(fd: int) -> None:
-    if sys.platform != "win32":
-        return
-    import msvcrt
-
-    with contextlib.suppress(OSError):
-        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-
-
-def _lock_posix(fd: int) -> None:
-    import fcntl  # windows-footgun: ok -- POSIX only (_locked dispatches nt to _lock_nt)
-
-    fcntl.flock(fd, fcntl.LOCK_EX)
-
-
-def _unlock_posix(fd: int) -> None:
-    import fcntl  # windows-footgun: ok -- POSIX only (_locked dispatches nt to _unlock_nt)
-
-    fcntl.flock(fd, fcntl.LOCK_UN)
-
-
-class _locked:
-    """Cross-process critical section over a profile's browser lease file."""
-
-    def __init__(self, path: Path) -> None:
-        self._lockfile = path.with_suffix(".lock")
-        self._fd: Optional[int] = None
-
-    def __enter__(self) -> _locked:
-        _private_dir(self._lockfile)
-        flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(self._lockfile, flags, 0o600)
-        try:
-            if os.name == "nt":
-                _lock_nt(fd)
-            else:
-                _lock_posix(fd)
-        except BaseException:
-            os.close(fd)
-            raise
-        self._fd = fd
-        return self
-
-    def __exit__(self, *exc) -> None:
-        if self._fd is None:
-            return
-        fd, self._fd = self._fd, None
-        try:
-            if os.name == "nt":
-                _unlock_nt(fd)
-            else:
-                _unlock_posix(fd)
-        finally:
-            os.close(fd)
-
-
-def _reconcile_observed(key: str, lease: BrowserLease) -> None:
-    """Detect cross-process lease transitions/expirations on read and publish them locally."""
+def _record_observed(key: str, lease: BrowserLease) -> tuple[bool, Optional[int]]:
+    """Update local observed state for *key* and return ``(changed, ended_epoch)``."""
     state = (lease.holder, lease.epoch, lease.viewer_id)
     ended_epoch: Optional[int] = None
     changed = False
-    with _lock:
+    with _state_lock:
         if lease.epoch < _notified_ended_epoch.get(key, 0):
             _notified_ended_epoch[key] = 0
         prev = _observed_state.get(key)
@@ -333,11 +215,24 @@ def _reconcile_observed(key: str, lease: BrowserLease) -> None:
             changed = True
             if prev[0] == HUMAN or lease.epoch > prev[1]:
                 ended_epoch = max(prev[1], lease.epoch - 1 if lease.epoch > prev[1] else prev[1])
-            _lock.notify_all()
+    return changed, ended_epoch
+
+
+def _notify_epoch_end(key: str, ended_epoch: int) -> None:
+    with _state_lock:
+        if ended_epoch <= _notified_ended_epoch.get(key, 0):
+            return
+        _notified_ended_epoch[key] = ended_epoch
+    _epoch_end_listeners.notify(key, ended_epoch)
+
+
+def _reconcile_observed(key: str, lease: BrowserLease) -> None:
+    """Detect cross-process lease transitions/expirations on read and publish them locally."""
+    changed, ended_epoch = _record_observed(key, lease)
     if ended_epoch is not None:
         _notify_epoch_end(key, ended_epoch)
     if changed:
-        _notify(key, lease)
+        _listeners.notify(key, lease)
 
 
 def get(profile_key: Optional[str] = None, *, now: Optional[float] = None) -> BrowserLease:
@@ -356,51 +251,12 @@ def get(profile_key: Optional[str] = None, *, now: Optional[float] = None) -> Br
 
 def on_change(listener: Callable[[str, BrowserLease], None]) -> Callable[[], None]:
     """Subscribe to in-process browser lease transitions."""
-    with _lock:
-        _listeners.append(listener)
-
-    def _off() -> None:
-        with _lock:
-            if listener in _listeners:
-                _listeners.remove(listener)
-
-    return _off
+    return _listeners.subscribe(listener)
 
 
 def on_epoch_end(listener: Callable[[str, int], None]) -> Callable[[], None]:
     """Subscribe to human-control epoch endings (release, takeover, or idle expiration)."""
-    with _lock:
-        _epoch_end_listeners.append(listener)
-
-    def _off() -> None:
-        with _lock:
-            if listener in _epoch_end_listeners:
-                _epoch_end_listeners.remove(listener)
-
-    return _off
-
-
-def _notify_epoch_end(key: str, ended_epoch: int) -> None:
-    with _lock:
-        if ended_epoch <= _notified_ended_epoch.get(key, 0):
-            return
-        _notified_ended_epoch[key] = ended_epoch
-        listeners = list(_epoch_end_listeners)
-    for cb in listeners:
-        try:
-            cb(key, ended_epoch)
-        except Exception:  # health: allow BLE001 -- cleanup hook must not wedge lease calls
-            logger.debug("browser lease epoch-end listener failed", exc_info=True)
-
-
-def _notify(key: str, lease: BrowserLease) -> None:
-    with _lock:
-        listeners = list(_listeners)
-    for cb in listeners:
-        try:
-            cb(key, lease)
-        except Exception:  # health: allow BLE001 -- one broken subscriber must not wedge handoff
-            logger.debug("browser lease listener failed", exc_info=True)
+    return _epoch_end_listeners.subscribe(listener)
 
 
 def _transition(
@@ -435,24 +291,13 @@ def _transition(
                     ended_epoch = prev_epoch
                 lease.epoch += 1
             _write(path, lease)
-    state = (lease.holder, lease.epoch, lease.viewer_id)
-    remote_changed = False
-    with _lock:
-        if lease.epoch < _notified_ended_epoch.get(key, 0):
-            _notified_ended_epoch[key] = 0
-        prev_obs = _observed_state.get(key)
-        _observed_state[key] = state
-        if prev_obs is not None and prev_obs != state:
-            remote_changed = True
-            if prev_obs[0] == HUMAN or lease.epoch > prev_obs[1]:
-                obs_ended = max(prev_obs[1], lease.epoch - 1 if lease.epoch > prev_obs[1] else prev_obs[1])
-                ended_epoch = obs_ended if ended_epoch is None else max(ended_epoch, obs_ended)
+    remote_changed, obs_ended = _record_observed(key, lease)
+    if obs_ended is not None:
+        ended_epoch = obs_ended if ended_epoch is None else max(ended_epoch, obs_ended)
     if ended_epoch is not None:
         _notify_epoch_end(key, ended_epoch)
     if outcome == "transition" or expired or remote_changed:
-        with _lock:
-            _lock.notify_all()
-        _notify(key, lease)
+        _listeners.notify(key, lease)
     return lease
 
 

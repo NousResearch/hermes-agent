@@ -176,6 +176,23 @@ def destructive_ops(payload: dict[str, Any]) -> list[dict[str, Any]]:
     return [op for op in ops if (op or {}).get("action") in _BG_DELETE_ACTIONS]
 
 
+def _changed_since_read(store: MemoryStore, payload: dict[str, Any]) -> Optional[str]:
+    """Refuse a review proposal whose pinned entry is a version this agent never read or wrote:
+    the user (or another session) changed it after the review's view was taken, so the proposal
+    was built from stale text. The refusal shows the current text; a redo against it is a rebase."""
+    target = payload.get("target", "memory")
+    changed = store.unread_entries(target, [op.get("matched_entry") for op in destructive_ops(payload)])
+    if not changed:
+        return None
+    store.mark_read(target, changed)
+    FAILURE_CLASS.set("stale_entry")
+    current = "; ".join(f"'{entry}'" for entry in changed)
+    return json.dumps(store._consolidation_failure({"success": False, "error": (
+        f"Not staged: {target} changed after this review read it (edited in another window or "
+        f"session). Current text: {current}. Keep that newer wording; redo the change against it "
+        f"only if it still applies. Nothing was written.")}), ensure_ascii=False)
+
+
 def _background_delete_gate(store, action, operations, target="memory", content=None,
                             old_text=None) -> Optional[str]:
     """Fail-closed operation gate for unattended background-review forks (#105921): ``add``
@@ -196,8 +213,8 @@ def _background_delete_gate(store, action, operations, target="memory", content=
     detail = ("; ".join(_batch_op_line(op) for op in operations) if operations is not None
               else _batch_op_line({"action": action, "content": content, "old_text": old_text}))
     try:
-        if (unmatched := _pin_matched_entries(store, payload)) is not None:
-            return unmatched
+        if (refused := _pin_matched_entries(store, payload) or _changed_since_read(store, payload)) is not None:
+            return refused
         from approval import write_approval as wa
         FAILURE_CLASS.set("staged")
         record = wa.stage_write(

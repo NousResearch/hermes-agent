@@ -21,6 +21,7 @@ Hermes transcript notice committed in the same transaction. No second recovery s
 from __future__ import annotations
 
 import logging
+from functools import partial
 
 from persistence.authority.vocabulary import CRON_PRINCIPAL_ID
 
@@ -174,6 +175,28 @@ async def drain_lost_turn_notices(authority, grace: float = NOTICE_SHUTDOWN_GRAC
     return len(late)
 
 
+def _notify_committed(authority, ref, row, notice, record) -> None:
+    """The winning resolution's commit callback (shielded with its write): tell the chat once."""
+    if getattr(record, 'outcome', None) != 'interrupted':
+        logger.info('Lost chat turn %s on session %s settled %s without a notice',
+                    row['admission_id'], ref.session_id, getattr(record, 'outcome', None))
+        return
+    logger.info('Lost chat turn %s on session %s settled interrupted (not replayed); telling the chat',
+                row['admission_id'], ref.session_id)
+    _dispatch_notice(authority, ref, row, notice)
+
+
+async def unknown_admission_current(authority, ref) -> bool:
+    """Whether an admission on *ref* is still ``unknown`` right now (re-read before a drain pauses on
+    an ``unknown_execution`` refusal that a concurrent settlement may already have made stale)."""
+    import asyncio
+
+    from gateway.session_persistence import authority_persistence
+    store = authority_persistence(authority)
+    rows = await asyncio.to_thread(store.admissions.list, session_id=ref.session_id)
+    return any(record.status == 'unknown' for record in rows)
+
+
 async def settle_unattended_unknown(authority, ref) -> bool:
     """An ``unknown`` head (a turn lost across a restart, or fenced in this owner, e.g. a lost managed
     worker): settle the self-settling ones through the owner's resolution. True when any settled (here
@@ -194,8 +217,11 @@ async def settle_unattended_unknown(authority, ref) -> bool:
     for row, notice in _self_settling_unknown(rows):
         chat = not is_unattended(row)
         try:
-            await authority.resolve_unknown_as_owner(ref, row['admission_id'], row['generation'], notice=notice,
-                                                     owner_settle=chat)
+            # The single notice is scheduled from the shielded commit callback, with the committed
+            # record, so cancelling this caller can never leave a settled turn with no notice.
+            await authority.resolve_unknown_as_owner(
+                ref, row['admission_id'], row['generation'], notice=notice, owner_settle=chat,
+                on_commit=partial(_notify_committed, authority, ref, row, notice) if chat else None)
         except AuthorityRefusal as exc:
             if chat and exc.reason == 'stale_generation':
                 settled = True  # another caller won this exact transition and owns its notice
@@ -203,14 +229,4 @@ async def settle_unattended_unknown(authority, ref) -> bool:
             logger.warning('Lost admission %s left unknown: %s', row['admission_id'], exc.reason)
             continue
         settled = True
-        if not chat:
-            continue
-        committed = await asyncio.to_thread(store.admissions.get, admission_id=row['admission_id'])
-        if getattr(committed, 'outcome', None) != 'interrupted':
-            logger.info('Lost chat turn %s on session %s had already finished; settled %s without a notice',
-                        row['admission_id'], ref.session_id, getattr(committed, 'outcome', None))
-            continue
-        logger.info('Lost chat turn %s on session %s settled interrupted (not replayed); telling the chat',
-                    row['admission_id'], ref.session_id)
-        _dispatch_notice(authority, ref, row, notice)
     return settled

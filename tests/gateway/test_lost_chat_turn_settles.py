@@ -122,3 +122,56 @@ async def test_a_message_redelivered_before_recovery_gets_one_notice_and_no_paus
         assert len([t for t in texts if STOPPED in t]) == 1, texts
         row = booted.persistence.admissions.get(admission_id=chat.lost.admission_id)
         assert (row.status, row.outcome) == ('terminal', 'interrupted')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('ending', ['cancelled_handler', 'gateway_stop'])
+async def test_a_settled_lost_turn_s_one_notice_is_sent_however_its_caller_ends(tmp_path, monkeypatch, ending):
+    """The notice belongs to the commit. ``cancelled_handler``: the redelivery handler that won the
+    settlement is cancelled the moment it commits. ``gateway_stop``: a whole-gateway stop begins
+    while the notice is still sending, and its adapters go only after it is out."""
+    import contextlib
+    from gateway.platforms.event import MessageEvent
+    from gateway.run_runtime import recover_profile_native_sessions, settle_gateway_runtime
+    from gateway.session_ingress import admit_message
+    from gateway.session_ingress_context import native_callback
+    from hermes_constants import get_hermes_home
+    entered, release, closed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def slow_send(chat_id, content):
+        if ending == 'gateway_stop' and STOPPED in content:
+            entered.set()
+            await release.wait()
+        if closed.is_set():
+            raise ConnectionError('adapter disconnected')
+    async with _crashed_chat(tmp_path, monkeypatch, send=slow_send) as (runner, booted, rows, sent):
+        chat = rows['42']
+        booted._schedule = lambda ref: None
+        if ending == 'cancelled_handler':
+            loop, handler = asyncio.get_running_loop(), []
+            repo = booted.persistence.admissions
+            resolve = repo.resolve_unknown
+
+            def committed_then_cancelled(**kwargs):
+                record = resolve(**kwargs)
+                loop.call_soon_threadsafe(handler[0].cancel)
+                return record
+            monkeypatch.setattr(repo, 'resolve_unknown', committed_then_cancelled)
+            again = MessageEvent(text='book the flight 42', source=chat.source, message_id='book the flight 42')
+            with native_callback(runner, again, get_hermes_home()):
+                handler.append(asyncio.create_task(admit_message(booted, again)))
+            with contextlib.suppress(asyncio.CancelledError):
+                await handler[0]
+            from gateway.session_runtime_workers import join_authority_work
+            await join_authority_work(booted, 10)  # the shielded commit and its follow-up finish on their own
+            await _notices_sent(booted)
+        else:
+            recovery = asyncio.create_task(recover_profile_native_sessions(runner, booted))
+            await asyncio.wait_for(entered.wait(), 4)
+            asyncio.get_running_loop().call_later(0.3, release.set)
+            await recovery
+            await settle_gateway_runtime(runner, budget=30)
+            closed.set()  # the adapters are torn down now
+        row = booted.persistence.admissions.get(admission_id=chat.lost.admission_id)
+        assert (row.status, row.outcome) == ('terminal', 'interrupted')
+        assert len([text for _, text in sent if STOPPED in text]) == 1, sent

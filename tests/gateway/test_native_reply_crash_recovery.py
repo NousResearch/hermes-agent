@@ -101,5 +101,6 @@ def test_terminal_native_reply_is_delivered_once_after_owner_death_without_new_i
 def test_reply_of_a_turn_lost_before_its_terminal_commit_is_never_delivered(tmp_path):
     with _owner(tmp_path) as probe:
         crashed, delivered, inferences = probe.crash_then_restart('KILL_BEFORE_COMMIT')
-        assert crashed == 'started' and probe.status()['KILL_BEFORE_COMMIT'] == 'unknown', probe.diagnostic()
+        # Rule 3a: the lost chat turn now settles (terminal, interrupted) instead of pausing (#164405).
+        assert crashed == 'started' and probe.status()['KILL_BEFORE_COMMIT'] == 'terminal', probe.diagnostic()
         assert (delivered, inferences) == (0, 1), probe.diagnostic()

@@ -112,6 +112,11 @@ async def probe(mode, peer):
         unknown_event = replace(restored, source=replace(restored.source, chat_id='unknown-media'), message_id='unknown-1')
         unknown = await authority.admit_native(unknown_event)
         assert authority.persistence.admissions.claim(epoch=authority.epoch, session_id=unknown.ref.session_id)
+        # While the lost admission is pending, its retained file keeps the original bytes (after the
+        # restart it settles interrupted and may then be released).
+        pending = rows(unknown.ref.session_id)[0]
+        assert pending['status'] == 'started', pending
+        assert Path(restore_native(pending['payload']).media_urls[0]).read_text() == 'ORIGINAL_DOCUMENT_BYTES'
         evidence = dict(sid=receipt.ref.session_id, saved=saved, unknown_sid=unknown.ref.session_id,
                         retained=str(retained), unknown=rows(unknown.ref.session_id))
         # Published by rename: the parent SIGKILLs this process the moment the file exists.

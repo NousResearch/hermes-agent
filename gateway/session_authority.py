@@ -1273,7 +1273,8 @@ class SessionAuthority:
         await self.receipt(actor, ref, admission_id)
         return await self.resolve_unknown_as_owner(ref, admission_id, generation)
 
-    async def resolve_unknown_as_owner(self, ref, admission_id, generation, *, notice=None, owner_settle=False):
+    async def resolve_unknown_as_owner(self, ref, admission_id, generation, *, notice=None, owner_settle=False,
+                                       on_commit=None):
         """``resolve_unknown`` past authorization: also the owner's own call when the last viewer
         closed a session whose turn recovered ``unknown`` (gateway/session_viewer_close), or when an
         unattended automation turn settles itself (``notice``: its transcript copy, GW-10)."""
@@ -1299,9 +1300,11 @@ class SessionAuthority:
             # ``notice`` says the turn was interrupted: only when that is the outcome, never beside a
             # captured result this resolution commits as the turn's own answer.
             notice=notice, owner_settle=owner_settle),
-            then=partial(self._resolved_unknown, ref, requested, group, prepared, captured))
+            then=partial(self._resolved_unknown, ref, requested, group, prepared, captured, on_commit=on_commit))
 
-    async def _resolved_unknown(self, ref, requested, group, prepared, captured, record):
+    async def _resolved_unknown(self, ref, requested, group, prepared, captured, record, *, on_commit=None):
+        if on_commit is not None:
+            on_commit(record)  # first, inside the shielded commit follow-up: nothing before it can be cancelled
         admission_id = record.admission_id
         row = admission_row(record)
         if len(group) > 1:
@@ -1704,7 +1707,7 @@ class SessionAuthority:
         """The drain's next ``(row, first)``, waiting out transient storage and a classic turn on the
         route; None when the drain must exit (paused, held by a Stop, or stopping with committed rows
         left queued)."""
-        backoff, conflicted, refusing = 0.0, None, None
+        backoff, conflicted, refusing, rechecked = 0.0, None, None, False
         disk_backoff, disk_full_warned = 0.0, False
         while True:
             # The refusal handling's own reads and writes share the claim's storage retry, which finishes
@@ -1722,8 +1725,14 @@ class SessionAuthority:
                     if exc.reason == 'unknown_execution':
                         # An automation turn nobody is waiting on settles interrupted (GW-10); only a
                         # person's lost turn keeps the FIFO paused for them to resolve.
-                        from gateway.session_unattended_unknown import settle_unattended_unknown
+                        from gateway.session_unattended_unknown import settle_unattended_unknown, unknown_admission_current
                         if await settle_unattended_unknown(self, ref):
+                            continue
+                        # Before pausing, re-read: the refusal may already be stale (boot or a redelivery
+                        # settled the lost turn between this claim and the read). Retry the claim once;
+                        # a real current hold (an unknown row, or an unknown worker) refuses it again.
+                        if not rechecked and not await unknown_admission_current(self, ref):
+                            rechecked = True
                             continue
                     if exc.reason in ('admission_conflict', 'stale_hosted_task'):
                         # Refuse only after the same head conflicts twice: never a successor a

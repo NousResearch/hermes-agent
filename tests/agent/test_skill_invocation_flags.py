@@ -1,4 +1,4 @@
-"""``disable-model-invocation`` (Claude Code / Agent Skills frontmatter key).
+"""``disable-model-invocation`` (Agent Skills frontmatter key).
 
 ``disable-model-invocation: true`` removes a skill from what the model is offered (prompt index, skills_list,
 the not-found hint) while every explicit load keeps working. It does not change name resolution.
@@ -11,7 +11,7 @@ import pytest
 
 from agent.skill_commands import scan_skill_commands
 from agent.skill_utils import TIER_EXTERNAL, skill_model_invocable
-from tools.skills_tool import _find_all_skills, skill_view, skills_list
+from tools.skills_tool import find_all_skills, skill_view, skills_list
 
 
 def _write_skill(root, name, extra=""):
@@ -74,7 +74,7 @@ def test_snapshot_from_an_older_version_is_rebuilt(tmp_path, prompt_builder):
     _write_skill(skills, "helper", "disable-model-invocation: true\n")
     pb._build_skills_system_prompt_inner(skills, [], None, None, None)
     snapshot_path = pb._skills_prompt_snapshot_path()
-    stale = json.loads(snapshot_path.read_text(encoding="utf-8"))
+    stale = json.loads(snapshot_path.read_text(encoding="utf-8-sig"))
     stale["version"] = 4
     for entry in stale["skills"]:
         entry.pop("model_invocable")
@@ -113,6 +113,10 @@ def test_hidden_plugin_skill_is_not_indexed(tmp_path, prompt_builder, monkeypatc
     index = pb._build_skills_system_prompt_inner(skills, [], None, None, None)
     assert "acme:visible" in index
     assert "acme:helper" not in index
+    with patch("tools.skills_tool.SKILLS_DIR", skills):  # skills_list() filters plugin skills separately
+        listed = {s["name"] for s in json.loads(skills_list())["skills"]}
+    assert "acme:visible" in listed
+    assert "acme:helper" not in listed
 
 
 def test_hidden_skill_still_owns_its_name(tmp_path, prompt_builder):
@@ -134,7 +138,7 @@ def test_skills_list_and_not_found_hint_omit_hidden_skills_but_skill_view_loads_
         listed = json.loads(skills_list())
         missing = json.loads(skill_view("no-such-skill"))
         loaded = json.loads(skill_view("helper"))
-        everything = {s["name"] for s in _find_all_skills()}
+        everything = {s["name"] for s in find_all_skills()}
 
     assert [s["name"] for s in listed["skills"]] == ["wrapper"]
     assert missing["available_skills"] == ["wrapper"]

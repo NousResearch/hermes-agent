@@ -175,7 +175,7 @@ def skill_matches_environment(frontmatter: dict[str, Any]) -> bool:
 
 
 def skill_model_invocable(frontmatter: dict[str, Any]) -> bool:
-    """False for ``disable-model-invocation: true`` (the Claude Code / Agent Skills key; YAML ``true`` or the
+    """False for ``disable-model-invocation: true`` (the Agent Skills key; YAML ``true`` or the
     quoted word). Like the ``environments:`` gate this only removes the skill from what the model is offered
     (the prompt index and ``skills_list``); an explicit load (skill_view by name, ``/name``, ``--skills``)
     always succeeds."""

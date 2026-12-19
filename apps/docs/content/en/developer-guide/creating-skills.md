@@ -113,7 +113,7 @@ When set, the skill is automatically hidden from the system prompt, `skills_list
 
 ### Hiding a Skill from the Agent
 
-Set the Claude Code / Agent Skills key `disable-model-invocation` for skills that should only start when asked for:
+Set the Agent Skills key `disable-model-invocation` for skills that should only start when asked for:
 
 ```yaml
 disable-model-invocation: true

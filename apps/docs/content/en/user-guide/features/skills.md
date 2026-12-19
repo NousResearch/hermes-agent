@@ -280,7 +280,7 @@ Platforms without a separate document path (e.g. SMS) fall back to whatever atta
 
 ### Hiding a Skill from the Agent
 
-Set the Claude Code / Agent Skills key `disable-model-invocation` for skills that should only start when asked for:
+Set the Agent Skills key `disable-model-invocation` for skills that should only start when asked for:
 
 ```yaml
 disable-model-invocation: true

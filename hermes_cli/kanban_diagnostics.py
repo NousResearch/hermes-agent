@@ -628,11 +628,16 @@ def _rule_stuck_in_blocked(task, events, runs, now, cfg) -> list[Diagnostic]:
     hours = float(cfg.get("blocked_stale_hours", 24))
     if _task_field(task, "status") != "blocked":
         return []
-    blocked_ev = _latest_event(events, {"blocked"})
-    if blocked_ev is None:
+    # An unblock or a circuit-breaker park after the last block ends that block: measure only an
+    # open one, or a card unblocked weeks ago reads as blocked ever since.
+    blocked_ev = _latest_event(events, {"blocked", "unblocked", "gave_up"})
+    if blocked_ev is None or _event_kind(blocked_ev) != "blocked":
         return []
     last_blocked_ts = _event_ts(blocked_ev)
-    ignored = {str(a).strip() for a in (cfg.get("blocked_ignore_comment_authors") or ()) if str(a).strip()}
+    authors = cfg.get("blocked_ignore_comment_authors") or ()
+    if isinstance(authors, str):  # ``blocked_ignore_comment_authors: pm-bot`` is one name, not letters
+        authors = [authors]
+    ignored = {str(a).strip() for a in authors if str(a).strip()}
     last_comment_ts = max(
         (_event_ts(ev) for ev in events
          if _event_kind(ev) == "commented" and _event_ts(ev) > last_blocked_ts
@@ -673,8 +678,13 @@ def _rule_stuck_in_blocked(task, events, runs, now, cfg) -> list[Diagnostic]:
 
 
 # Events that put a task into ``todo``: created there (open parents), demoted by a new or reopened
-# parent, or sent back by an invalidated ancestor. ``status`` covers explicit status writes.
-_TODO_ENTRY_EVENTS = {"created", "dependency_wait", "descendant_invalidated"}
+# parent, sent back by an invalidated ancestor, refused a claim while parents are open, or
+# specified / decomposed out of triage. Any event whose payload says ``status: todo`` (an explicit
+# status write, unblock, reopened review, scheduled wake) counts too.
+_TODO_ENTRY_EVENTS = {"created", "dependency_wait", "descendant_invalidated", "claim_rejected",
+                      "specified", "decomposed"}
+# Parent states that move on their own: a todo card behind only these is queued, not stuck.
+_TODO_FLOWING_PARENT = ("todo", "ready", "running", "scheduled")
 
 
 def _rule_stuck_in_todo(task, events, runs, now, cfg) -> list[Diagnostic]:
@@ -688,8 +698,7 @@ def _rule_stuck_in_todo(task, events, runs, now, cfg) -> list[Diagnostic]:
         return []
     entered_ts = max(
         (_event_ts(ev) for ev in events
-         if _event_kind(ev) in _TODO_ENTRY_EVENTS
-         or (_event_kind(ev) == "status" and _parse_payload(ev).get("status") == "todo")),
+         if _event_kind(ev) in _TODO_ENTRY_EVENTS or _parse_payload(ev).get("status") == "todo"),
         default=0)
     if entered_ts == 0:
         # No entry event (old task / truncated history): over-flagging an ancient
@@ -710,6 +719,8 @@ def _rule_stuck_in_todo(task, events, runs, now, cfg) -> list[Diagnostic]:
         for p in ((graph or {}).get("parents") or [] if isinstance(graph, dict) else [])
         if isinstance(p, dict) and p.get("id") and p.get("status") not in ("done", "archived")
     ]
+    if open_parents and all(p["status"] in _TODO_FLOWING_PARENT for p in open_parents):
+        return []  # a long chain behind live work is waiting normally; a stuck parent speaks for it
     age = _age_text(age_seconds)
     task_id = str(_task_field(task, "id") or "")
     if open_parents:

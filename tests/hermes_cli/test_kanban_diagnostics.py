@@ -334,3 +334,46 @@ def test_severity_at_or_above_uses_threshold_semantics():
     assert kd.severity_at_or_above("error", "critical") is False
     assert kd.severity_at_or_above("mystery", "warning") is False
     assert kd.severity_at_or_above("warning", None) is True
+
+
+def test_stuck_in_blocked_ignores_a_block_that_was_lifted():
+    now = int(time.time())
+    events = [_event("blocked", ts=now - 86400 * 40, reason="r"), _event("unblocked", ts=now - 86400 * 39),
+              _event("gave_up", ts=now - 3600)]
+    diags = kd.compute_task_diagnostics(_task(status="blocked"), events, [], now=now)
+    assert not [d for d in diags if d.kind == "stuck_in_blocked"]
+    # Blocked again after the unblock: measured from the new block only, so a warning, not critical.
+    events = events[:2] + [_event("blocked", ts=now - 3600 * 30, reason="again")]
+    assert _kinds(kd.compute_task_diagnostics(_task(status="blocked"), events, [], now=now)) == [
+        ("stuck_in_blocked", "warning")]
+
+
+def test_stuck_in_blocked_single_ignored_author_string():
+    now = int(time.time())
+    events = [_event("blocked", ts=now - 3600 * 30, reason="r"), _event("commented", ts=now - 60, author="pm-bot")]
+    diags = kd.compute_task_diagnostics(_task(status="blocked"), events, [], now=now,
+                                        config={"blocked_ignore_comment_authors": "pm-bot"})
+    assert _kinds(diags) == [("stuck_in_blocked", "warning")]
+
+
+@pytest.mark.parametrize("kind, payload", [
+    ("unblocked", {"status": "todo"}), ("review_reopened", {"status": "todo"}),
+    ("promoted", {"status": "todo"}), ("claim_rejected", {"reason": "parents_not_done"}),
+    ("specified", {}), ("decomposed", {}),
+])
+def test_stuck_in_todo_clock_starts_when_the_card_entered_todo(kind, payload):
+    now = int(time.time())
+    task = _task(status="todo", created_at=now - 86400 * 60)
+    events = [_event("created", ts=now - 86400 * 60, status="triage"), _event(kind, ts=now - 3600, **payload)]
+    assert kd.compute_task_diagnostics(task, events, [], now=now, graph={"parents": []}) == []
+
+
+def test_stuck_in_todo_quiet_behind_live_parents():
+    now = int(time.time())
+    task = _task(id="t_child", status="todo", created_at=now - 86400 * 40)
+    events = [_event("created", ts=now - 86400 * 40)]
+    for statuses in (["running"], ["todo", "ready"], ["scheduled", "done"]):
+        graph = {"parents": [{"id": f"t_p{i}", "status": s} for i, s in enumerate(statuses)]}
+        assert kd.compute_task_diagnostics(task, events, [], now=now, graph=graph) == []
+    graph = {"parents": [{"id": "t_run", "status": "running"}, {"id": "t_blk", "status": "blocked"}]}
+    assert _kinds(kd.compute_task_diagnostics(task, events, [], now=now, graph=graph)) == [("stuck_in_todo", "critical")]

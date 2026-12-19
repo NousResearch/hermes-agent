@@ -66,3 +66,53 @@ def test_one_large_new_attachment_does_not_trip_the_guard():
     # Third refill comes from a single 4K-token attachment on top of the cleared prompt.
     assert _cycle(cc, cleared_at=9_600, calls=0, due_at=13_600) == (True, None)
     assert cc._compression_block_reason() is None
+
+
+def test_update_model_resets_rapid_refill_pause():
+    cc = _compressor()
+    for _ in range(3):
+        _cycle(cc, cleared_at=9_600, calls=1, due_at=10_050)
+    assert cc.should_compress_info(10_200) == (False, "rapid_refill")
+    cc.update_model("bigger-model", 200_000, provider="test")
+    assert cc._refill_watch.tripped is False
+    assert cc.should_compress_info(cc.threshold_tokens + 100) == (True, None)
+
+
+def test_provider_overflow_preflight_bypasses_rapid_refill_pause():
+    from types import SimpleNamespace
+    from agent.turn_preflight import PreflightGateVerdict, run_preflight_compression
+
+    cc = _compressor()
+    for _ in range(3):
+        _cycle(cc, cleared_at=9_600, calls=1, due_at=10_050)
+    assert cc.should_compress_info(10_200) == (False, "rapid_refill")
+
+    calls = []
+
+    def _fake_compress(msgs, sys_msg, **kw):
+        calls.append(kw)
+        return ([{"role": "user", "content": "summary"}], sys_msg)
+
+    agent = SimpleNamespace(
+        compression_enabled=True, model="test-model", context_compressor=cc,
+        _compress_context=_fake_compress, _emit_status=lambda _m: None,
+        _interrupt_requested=False, _last_compression_skipped_due_to_lock=False,
+        _last_compression_blocked_transiently=False, _last_compression_timed_out=False,
+        _persist_session=lambda *_a, **_k: None, iteration_budget=SimpleNamespace(refund=lambda: None),
+    )
+    msgs = [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]
+    verdict = PreflightGateVerdict(
+        action="", pending_moa_prepared_request=None, messages=msgs, active_system_prompt="sys",
+        conversation_history=list(msgs), api_call_count=1, compression_attempts=1,
+        final_response=None, failed=False, _turn_exit_reason=None,
+        _compression_timeout_exhausted=False, _preflight_compression_blocked=False,
+        _provider_overflow_recovery_pending=True, _last_preflight_pressure=None,
+    )
+    out = run_preflight_compression(
+        agent, verdict, compressor=cc, request_pressure_tokens=10_500,
+        provider_overflow_preflight=True, defer_preflight=lambda _t: False,
+        moa_prepared_request=None, system_message="sys", user_message="a",
+        max_compression_attempts=3, effective_task_id="t1",
+    )
+    assert out.action == "continue"
+    assert len(calls) == 1 and calls[0].get("bypass_cooldown") is True

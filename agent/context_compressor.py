@@ -2527,12 +2527,12 @@ class ContextCompressor(
         self._tail_token_budget = None
         _ = self.tail_token_budget  # eager recompute, same timing as before
         self.max_summary_tokens = min(int(context_length * 0.05), _SUMMARY_TOKENS_CEILING)
-        # Old usage cannot price a new model. Clear it without arming the post-compaction
-        # latch: the next response supplies usage or enables the usage-less fallback.
+        # Old usage cannot price a new model; clear without arming the post-compaction latch.
         self.last_prompt_tokens = self.last_completion_tokens = self.last_total_tokens = 0
         self._reset_real_usage_pairing()
         # Strikes were judged against the previous threshold; void them durably too.
         self._record_ineffective_compression_verdict(0)
+        self._refill_watch.reset()
         self._prellm_skip_count = 0
         if runtime_changed:
             self._fallback_compression_streak = 0
@@ -2824,11 +2824,11 @@ class ContextCompressor(
             return False
         return not self._provider_omits_usage
 
-    def should_compress(self, prompt_tokens: int | None = None) -> bool:
+    def should_compress(self, prompt_tokens: int | None = None, *, ignore_cooldown: bool = False) -> bool:
         """True when compression should run now (anti-thrash included; see :meth:`should_compress_info` for the reason)."""
-        return self.should_compress_info(prompt_tokens)[0]
+        return self.should_compress_info(prompt_tokens, ignore_cooldown=ignore_cooldown)[0]
 
-    def should_compress_info(self, prompt_tokens: int | None = None) -> tuple[bool, str | None]:
+    def should_compress_info(self, prompt_tokens: int | None = None, *, ignore_cooldown: bool = False) -> tuple[bool, str | None]:
         """Return ``(should_compress, reason)``.
         ``reason`` is None unless compression is needed but blocked: ``"cooldown:<seconds>"`` or
         ``"ineffective"``. Callers should surface a warning when it is non-None."""
@@ -2836,8 +2836,8 @@ class ContextCompressor(
         if tokens < self.threshold_tokens:
             return False, None
         self._refill_watch.note_over_threshold(tokens, self.threshold_tokens)
-        if self._automatic_compression_blocked():
-            return False, self._compression_block_reason() or "blocked"
+        if self._automatic_compression_blocked(ignore_cooldown=ignore_cooldown):
+            return False, self._compression_block_reason(ignore_cooldown=ignore_cooldown) or "blocked"
         return True, None
 
     def _compression_block_reason(self, *, ignore_cooldown: bool = False) -> str | None:

@@ -264,7 +264,7 @@ def _ty_analysis_python(ty_python: Path | None) -> Generator[Path]:
         for sp in ("lib/python3.13/site-packages", "lib/python3.14/site-packages", "Lib/site-packages"):
             (env_dir / sp).mkdir(parents=True, exist_ok=True)
         (env_dir / "pyvenv.cfg").write_text(
-            f"home = {Path(sys.executable).parent}\ninclude-system-site-packages = false\n",
+            f"home = {Path(sys.executable).resolve().parent}\ninclude-system-site-packages = false\n",
             encoding="utf-8",
             newline="\n",
         )
@@ -724,7 +724,7 @@ def _local_base_ty(
     common = _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
     cache = Path(common) / "hermes-ty-base"
     key = json.dumps(["local", KEY_SCHEMA_VERSION, base_sha, cache_pin, sys.platform,
-                      sys.version_info[:2], sys.executable])
+                      sys.version_info[:3], str(Path(sys.executable).resolve())])
     with _base_lock(cache):
         try:
             digest, _, report = cache.read_text(encoding="utf-8-sig").partition("\n")

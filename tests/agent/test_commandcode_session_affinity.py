@@ -38,7 +38,9 @@ def test_main_turn_sends_a_stable_session_id_on_every_commandcode_transport(prov
         agent.request_overrides = {"extra_headers": {"commandcode-session-id": "pinned"}}
         headers = build_api_kwargs(agent, _MSGS)["extra_headers"]
         assert [k for k in headers if k.lower() == _HDR.lower()] == ["commandcode-session-id"]
+    # The destination decides, not the label: a commandcode profile pointed elsewhere sends no session id.
     for other in (_agent("openrouter", "x/y", "https://openrouter.ai/api/v1"),
+                  _agent("commandcode", "x/y", "https://openrouter.ai/api/v1"),
                   _agent("custom", "x", "https://evil.example.com/api.commandcode.ai/provider/v1")):
         assert _HDR not in (build_api_kwargs(other, _MSGS).get("extra_headers") or {})
 
@@ -78,8 +80,11 @@ def test_auxiliary_and_stateless_calls_carry_a_valid_session_id(monkeypatch):
         portal_tags.reset_affinity_scope(tokens[2])
     value = oneshot["extra_headers"][_HDR]
     assert value.startswith("oneshot-")
-    # The vendor accepts printable ASCII up to 256 characters.
-    long_id = "sess-\n\t-αβγ-" + "a" * 300
-    value = build_api_kwargs(_agent("commandcode", "deepseek/deepseek-v4-flash", _CC, session_id=long_id),
-                             _MSGS)["extra_headers"][_HDR]
-    assert len(value) <= 256 and all(0x20 <= ord(ch) <= 0x7E for ch in value)
+    # The vendor accepts printable ASCII up to 256 characters: any other id is sent as a stable printable
+    # encoding, the same on every request of the conversation, never a fresh one-shot id.
+    for raw in ("sess-\n\t-αβγ-" + "a" * 300, "甲乙"):
+        agent = _agent("commandcode", "deepseek/deepseek-v4-flash", _CC, session_id=raw)
+        first = build_api_kwargs(agent, _MSGS)["extra_headers"][_HDR]
+        assert first == build_api_kwargs(agent, _MSGS)["extra_headers"][_HDR]
+        assert len(first) <= 256 and all(0x20 <= ord(ch) <= 0x7E for ch in first)
+        assert not first.startswith("oneshot-")

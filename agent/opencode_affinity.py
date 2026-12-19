@@ -24,6 +24,7 @@ Every request — main turn on any transport, auxiliary calls — goes through
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from typing import Any, Optional
 
@@ -120,23 +121,29 @@ def opencode_session_headers(
 
 
 def is_commandcode_target(provider: Optional[str], base_url: Optional[str]) -> bool:
-    """True when *provider* or *base_url* addresses CommandCode's API.
+    """True when the request is going to CommandCode's API.
 
-    Matches the built-in ``commandcode`` / ``commandcode-anthropic`` profiles (and
-    their aliases) as well as any base_url hosted on ``commandcode.ai``.
+    The destination decides: a ``base_url`` counts only when it is hosted on ``commandcode.ai``, whatever the
+    provider label says (a ``commandcode`` profile pointed at another endpoint must not leak the session id
+    there). With no ``base_url`` the built-in ``commandcode`` / ``commandcode-anthropic`` profiles (and their
+    aliases) count, since they resolve to CommandCode's own endpoint.
     """
-    normalized_provider = str(provider or "").strip().lower()
-    if normalized_provider in _COMMANDCODE_PROVIDERS:
-        return True
     from utils import base_url_host_matches
 
-    return base_url_host_matches(str(base_url or ""), "commandcode.ai")
+    if str(base_url or "").strip():
+        return base_url_host_matches(str(base_url), "commandcode.ai")
+    return str(provider or "").strip().lower() in _COMMANDCODE_PROVIDERS
 
 
 def _sanitize_commandcode_session_id(raw: str) -> str:
-    """CommandCode accepts any printable ASCII string up to 256 characters."""
-    cleaned = "".join(ch for ch in raw if 0x20 <= ord(ch) <= 0x7E).strip()
-    return cleaned[:_COMMANDCODE_MAX_SESSION_ID_LEN]
+    """CommandCode accepts any printable ASCII string up to 256 characters. An id that already is one is sent
+    as is; any other non-empty id (non-ASCII, control characters, too long) becomes a stable ``sid-<sha256>``
+    so the same conversation keeps the same header and two ids never collapse into one."""
+    if not raw:
+        return ""
+    if len(raw) <= _COMMANDCODE_MAX_SESSION_ID_LEN and all(0x20 <= ord(ch) <= 0x7E for ch in raw) and raw.strip():
+        return raw
+    return "sid-" + hashlib.sha256(raw.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def commandcode_session_headers(

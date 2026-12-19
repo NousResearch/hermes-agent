@@ -335,13 +335,14 @@ class TestHTTP413Compression:
         assert result["final_response"] == "Recovered after compression"
 
 
-    def test_provider_context_limit_is_cached_before_retry_succeeds(self, agent):
+    @pytest.mark.parametrize("message", [
+        "This model's maximum context length is 262144 tokens. However, your messages resulted in 271877 tokens.",
+        "the prompt does not fit: it is 271877 tokens and the context is 262144",
+    ])
+    def test_provider_context_limit_is_cached_before_retry_succeeds(self, agent, message):
         """A confirmed limit survives when the recovery response omits usage."""
-        err_400 = Exception(
-            "Error code: 400 - {'error': {'message': "
-            "\"This model's maximum context length is 262144 tokens. "
-            "However, your messages resulted in 271877 tokens.\", 'code': 400}}"
-        )
+        body = {"error": {"message": message, "code": 400}}
+        err_400 = Exception(f"Error code: 400 - {body}")
         err_400.status_code = 400
         # NVIDIA-compatible endpoints can omit usage. Before the fix, caching
         # happened only in the successful-response usage block, so this lost
@@ -384,6 +385,7 @@ class TestHTTP413Compression:
             )
 
         assert result["completed"] is True
+        assert agent.context_compressor.context_length == 262_144
         mock_save.assert_called_once_with(
             "deepseek-ai/deepseek-v4-pro",
             "https://integrate.api.nvidia.com/v1",

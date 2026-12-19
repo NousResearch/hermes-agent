@@ -78,6 +78,7 @@ def parse_context_limit_from_error(error_msg: str) -> Optional[int]:
     """Identify a cacheable context window, not a throughput or output quota."""
     error_lower = error_msg.lower()
     model_value = r'\s*(?:is\s*)?[:=(]?\s*(\d{4,})'
+    prompt_window = r'\bthe prompt does not fit: it is \d+ tokens and the context is (\d{4,8})\b(?![.,]\d)'
     if re.search(r"\b(?:output\s+(?:limits?|tokens?)|tokens?\s*(?:per\s+minute|/\s*min(?:ute)?)|tpm)\b", error_lower):
         value = r"\s*(?:(?:is|of)\s*)?[:=]?\s*(\d{4,8})\b"
         maximum = r"\bmax(?:imum)?\s+context(?:\s+(?:length|size|window|limit))?"
@@ -86,10 +87,11 @@ def parse_context_limit_from_error(error_msg: str) -> Optional[int]:
         patterns = (
             maximum + value, r"\bcontext\s+limit" + value,
             r"(?:^|[.:;,\n])\s*(?:model\s+)?context\s+window" + value,
-            prompt + maximum + end, prompt + r"(?P<bare>max(?:imum)?)" + end,
+            prompt_window + end, prompt + maximum + end, prompt + r"(?P<bare>max(?:imum)?)" + end,
         )
     else:
         patterns = (
+            prompt_window,
             r'(?:max(?:imum)?|limit)\s*(?:context\s*)?(?:length|size|window)?\s*(?:is|of|:)?\s*(\d{4,})',
             r'context\s*(?:length|size|window)\s*(?:is|of|:)?\s*(\d{4,})',
             r'(\d{4,})\s*(?:token)?\s*(?:context|limit)',

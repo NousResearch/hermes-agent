@@ -18,6 +18,7 @@ from agent.context_engine import automatic_compaction_status_message
 from agent.conversation_compression import (
     PRE_API_COMPRESSION_STATUS_TEMPLATE, _reset_read_dedup_caches, compression_blocked_transiently,
     compression_skipped_due_to_lock, context_compression_timed_out, conversation_history_after_compression,
+    request_exceeds_model_window,
 )
 from agent.conversation_compression_feasibility import ensure_compression_feasibility_checked
 from agent.turn_context import _review_fork_first_request_pending, timed_out_request_fits_window
@@ -56,6 +57,14 @@ class PreflightGateVerdict:
     result: Optional[dict[str, Any]] = None
 
 
+def _refund_skipped_compression(v: PreflightGateVerdict, moa_prepared_request: Any) -> None:
+    """No summary committed: refund the attempt and leave the progress blocker unarmed."""
+    v.compression_attempts -= 1
+    v._last_preflight_pressure = None
+    if v.pending_moa_prepared_request is moa_prepared_request:
+        v.pending_moa_prepared_request = None
+
+
 def run_preflight_compression(
     agent: Any, v: PreflightGateVerdict, *, compressor: Any, request_pressure_tokens: int,
     provider_overflow_preflight: bool, defer_preflight: Any, moa_prepared_request: Any,
@@ -67,7 +76,8 @@ def run_preflight_compression(
     call/budget in every branch (skip, re-run, timeout) so ``api_call_count`` never
     over-reports; a lock/transient skip, or a proactive pass that timed out on a request
     that fits the window (sent uncompressed), refunds the attempt and leaves the progress
-    blocker unarmed. A forced provider-overflow preflight that any gate blocks fails
+    blocker unarmed. A lock skip above a known window asks the user to retry once the
+    other pass finishes. A forced provider-overflow preflight that any gate blocks fails
     closed (llama.cpp may silently truncate)."""
     from agent.conversation_loop import (
         _COMPRESSION_TIMEOUT_FINAL_RESPONSE, _HANDOFF_SKIP_FINAL_RESPONSE,
@@ -183,15 +193,15 @@ def run_preflight_compression(
             v._compression_timeout_exhausted = True
             v._turn_exit_reason = "context_compression_timeout"
             return _done("break")
-        if _send_uncompressed or (v.messages is _pre_api_input and (
-            compression_skipped_due_to_lock(agent) or compression_blocked_transiently(agent)
-        )):
-            # No summary committed (timed out on a fitting request, lock held, cooldown):
-            # refund the attempt and leave the progress blocker unarmed.
-            v.compression_attempts -= 1
-            v._last_preflight_pressure = None
-            if v.pending_moa_prepared_request is moa_prepared_request:
-                v.pending_moa_prepared_request = None
+        _unchanged = v.messages is _pre_api_input
+        _lock_skipped = _unchanged and compression_skipped_due_to_lock(agent)
+        if _send_uncompressed or _lock_skipped or (_unchanged and compression_blocked_transiently(agent)):
+            _refund_skipped_compression(v, moa_prepared_request)
+            if _lock_skipped and request_exceeds_model_window(agent, request_pressure_tokens) is True:
+                # The unchanged request cannot fit, but the lock holder may still shrink it.
+                v.api_call_count = _refund_api_call(agent, v.api_call_count)
+                agent._persist_session(v.messages, v.conversation_history)
+                return _done("return", _compression_deferred_result(agent, v.messages, v.api_call_count))
         else:
             _reset_retry_state_after_compaction(agent)
             # Re-baseline the flush cursor: rotation returns None (child flushes

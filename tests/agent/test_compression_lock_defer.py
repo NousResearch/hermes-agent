@@ -28,6 +28,7 @@ import pytest
 
 from agent.conversation_compression import compression_skipped_due_to_lock
 from run_agent import AIAgent
+from tests.agent.test_error_classifier import MockAPIError
 
 
 LOCK_HOLDER = "pid=4242:tid=1:agent=deadbeef:nonce=abcd1234"
@@ -227,6 +228,62 @@ class TestLockContended413Defer:
 
 
 class TestPreApiLockDeferDoesNotBurnBudget:
+    @pytest.mark.parametrize(("pressure", "window", "defer"), [
+        (264_936, 262_144, True),  # #170623
+        (262_144, 262_144, False),
+        (200_000, 262_144, False),
+        (264_936, 0, False),  # unknown window
+    ])
+    def test_lock_skip_defers_only_above_a_known_window(self, agent, pressure, window, defer):
+        agent.context_compressor.context_length = window
+        agent.context_compressor.threshold_tokens = 196_608
+        send = agent.client.chat.completions.create
+        send.return_value = _mock_response()
+
+        with (
+            patch("agent.turn_request_assembly.anchored_context_tokens", return_value=pressure),
+            patch.object(agent, "_compress_context", side_effect=_lock_skipping_compress(agent)) as compress,
+            patch.object(agent, "_persist_session"),
+        ):
+            result = agent.run_conversation("hello", conversation_history=list(_PREFILL))
+
+        assert compress.call_args.kwargs["trigger"] == "pre_api"
+        if defer:
+            send.assert_not_called()
+            assert result["messages"][-1]["content"] == "hello"
+            assert result["compression_deferred"] is True
+            assert not result.get("compression_exhausted")
+            assert result["failed"] is False
+            assert result["api_calls"] == agent.iteration_budget.used == 0
+        else:
+            send.assert_called_once()
+            assert result["completed"] is True
+            assert result["api_calls"] == agent.iteration_budget.used == 1
+
+    def test_provider_reports_overflow_after_lock_skip_at_window(self, agent):
+        """The estimate fits, but the provider counts more tokens and the lock is still held."""
+        agent.context_compressor.context_length = 262_144
+        agent.context_compressor.threshold_tokens = 196_608
+        send = agent.client.chat.completions.create
+        send.side_effect = MockAPIError(
+            "Bad Request", status_code=400,
+            body={"message": "the prompt does not fit: it is 264933 tokens and the context is 262144"},
+        )
+
+        with (
+            patch("agent.turn_request_assembly.anchored_context_tokens", return_value=262_144),
+            patch.object(agent, "_compress_context", side_effect=_lock_skipping_compress(agent)) as compress,
+            patch.object(agent, "_persist_session"),
+        ):
+            result = agent.run_conversation("hello", conversation_history=list(_PREFILL))
+
+        send.assert_called_once()
+        assert [call.kwargs["trigger"] for call in compress.call_args_list] == ["pre_api", "overflow"]
+        assert result["messages"][-1]["content"] == "hello"
+        assert result["compression_deferred"] is True
+        assert not result.get("compression_exhausted")
+        assert result["failed"] is False
+
     def test_lock_loser_turn_recovers_after_lock_release(self, agent):
         """End-to-end shape of the live bug at cap=1:
 

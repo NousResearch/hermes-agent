@@ -70,6 +70,7 @@ class TestInputLengthOverflowWordings:
     phrase."""
 
     @pytest.mark.parametrize("status,message", [
+        (400, 'the prompt does not fit: it is 8193 tokens and the context is 8192'),
         (400, 'Error code: 400 - {"detail":{"error":"requested input length 135000 exceeds maximum input length 131072"}}'),
         (400, 'Error code: 400 - {"error":{"message":"Input validation error: `inputs` tokens + `max_new_tokens` must '
               'be <= 131073. Given: 140000 `inputs` tokens and 4096 `max_new_tokens`","type":"invalid_request_error"}}'),
@@ -88,6 +89,8 @@ class TestInputLengthOverflowWordings:
         assert result.should_compress is True
 
     @pytest.mark.parametrize("status,message", [
+        (400, 'the prompt does not fit: it is missing the required user turn'),
+        (400, 'the prompt does not fit in GPU memory'),
         (422, 'Input validation error: `temperature` must be strictly positive'),
         (400, '<400> InvalidParameter: Range of top_p should be (0.0, 1.0]'),
     ])

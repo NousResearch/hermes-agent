@@ -24,10 +24,10 @@ _READ_COMMANDS = frozenset({'help', 'status', 'context', 'version', 'whoami',
                             'suggestions', 'bundles', 'skills'})
 _CONTROL_COMMANDS = frozenset({'title'})
 # Authoring/workflow commands whose messaging handler (``_command_handler_table``) runs as-is for a
-# local session: goal/loop/heartbeat state on the session's row, the review/refine forks of its
+# local session: goal/loop/heartbeat state on the session's row, the /research brief file, the review/refine forks of its
 # cached agent, the /debug summary upload, /blueprint's job creation, /pause's global estop sentinel. A turn the handler would have
 # pushed onto the adapter FIFO comes back as a ``send`` directive (gateway/session_command_sink.py).
-_HANDLER_CONTROLS = frozenset({'goal', 'loop', 'review', 'refine', 'debug', 'curator',
+_HANDLER_CONTROLS = frozenset({'goal', 'loop', 'review', 'refine', 'research', 'debug', 'curator',
                                'login', 'autoprune', 'pause'})
 # Idle-path commands the messaging gateway answers by rewriting the turn (``_hm_cmd_<name>``,
 # gateway/run_inbound.py): the rewritten text is returned as the client's ``send`` directive.

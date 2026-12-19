@@ -96,12 +96,23 @@ class TavilyWebSearchProvider(BaseWebSearchProvider):
     KEYLESS = True
 
     def search(self, query: str, limit: int = 5) -> dict[str, Any]:
+        return self._search(query, limit, None)
+
+    def supports_domain_filter(self) -> bool:
+        return True
+
+    def search_within(self, query: str, limit: int, domains: list[str]) -> dict[str, Any]:
+        return self._search(query, limit, list(domains))
+
+    def _search(self, query: str, limit: int, domains: Optional[list[str]]) -> dict[str, Any]:
         def _body() -> dict[str, Any]:
             key, missing, prefix = _auth("search")
             if missing:
                 return search_fail(missing)
-            logger.info("Tavily %ssearch: '%s' (limit=%d)", prefix, query, limit)
+            logger.info("Tavily %ssearch: '%s' (limit=%d, domains=%s)", prefix, query, limit, domains)
             payload = {"query": query, "max_results": min(limit, SEARCH_LIMIT_CAP), **_SEARCH_PAYLOAD}
+            if domains:
+                payload["include_domains"] = domains
             return _normalize_tavily_search_results(_tavily_request("search", payload, api_key=key))
 
         return run_search("Tavily", logger, _body)

@@ -92,6 +92,16 @@ class WebSearchProvider(ProviderBase):
             f"{self.name} does not support search (override supports_search)"
         )
 
+    def supports_domain_filter(self) -> bool:
+        """True if :meth:`search_within` restricts results to domains natively (a research brief's
+        ``only`` list needs it: Hermes never emulates a hard limit by filtering a broad search)."""
+        return False
+
+    def search_within(self, query: str, limit: int, domains: list[str]) -> dict[str, Any]:
+        """:meth:`search` restricted to *domains* and their subdomains; same return shape.
+        Callers gate on :meth:`supports_domain_filter`."""
+        raise NotImplementedError(f"{self.name} has no domain filter (override supports_domain_filter)")
+
     def extract(self, urls: list[str], **kwargs: Any) -> Any:
         """Extract content from URLs (callers gate on :meth:`supports_extract`); may be ``async def``.
         Returns ``[{"url", "title", "content", "raw_content", "metadata"?, "error"?}, ...]`` (``error``

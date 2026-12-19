@@ -106,6 +106,37 @@ If you're researching genuinely live data (scores, prices, breaking news) and ne
 
 ---
 
+## Research briefs
+
+Before a research task spends searches, you can agree on what it should cover. `/research <question>` drafts a brief for the current chat without searching anything or calling a model:
+
+```
+/research How do heat pumps perform in cold climates?
+/research set geography Nordic countries
+/research set only energy.example.gov, iea.example.org
+/research set prefer nrel.example.gov
+/research approve
+```
+
+| Field | Meaning |
+|-------|---------|
+| `question`, `geography`, `scope`, `exclusions`, `output`, `stop` | Free text the agent receives as your instructions when you approve. |
+| `only` | Hard limit. Every search, fetched page and redirect target must be on one of these domains or a subdomain (`docs.example.org` allows `api.docs.example.org`, never `docs.example.org.evil.test`). |
+| `prefer` | Preference, not a limit. A separate pass over these domains fills up to half the results; the rest come from the open web. Results carry `source_group: preferred` or `general`, and an empty preferred pass is reported as such. |
+| `avoid` | Never used, on top of your `security.website_blocklist` (which a brief can never loosen). |
+
+How the brief binds the tools:
+
+- **Nothing runs before you approve.** While the brief is a draft, `web_search` and `web_extract` refuse with a "waiting for the user's review" message, so no paid search or fetch happens.
+- **`approve` sends the brief as your next message** and records it as revision 1, 2, …; `/research history` lists the approved revisions.
+- **`only` needs a search backend with a native domain filter** (Tavily, or Exa with an API key). Any other backend is refused rather than silently searching the whole web; switch backends in `hermes tools` or edit the brief.
+- **Amending pauses retrieval.** `/research set …` on an approved brief makes it a draft again until you re-approve. A page that finishes fetching after the amendment and is no longer allowed is returned empty with a "Quarantined under research brief revision N" error instead of its text.
+- **`/research cancel`** unbinds the tools (the brief is kept); **`/research reopen`** brings it back as a draft for editing.
+
+The brief lives in `<HERMES_HOME>/research/briefs/` per session and is never added to the system prompt, so editing it does not affect prompt caching.
+
+---
+
 ## Setup
 
 ### Quick setup via `hermes tools`

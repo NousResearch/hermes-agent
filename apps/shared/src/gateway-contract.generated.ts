@@ -5292,6 +5292,74 @@ export interface KeptAppRoutineReceipt {
   at: number
   repeated: boolean
 }
+/** The repository is chosen here, outside the page; issues always go to GitHub. */
+export interface KeptAppIssueBindParams {
+  profile?: string | null
+  id: string
+  label: string
+  repo: string
+  app_revision: number
+}
+export interface KeptAppIssueBindResult {
+  binding: KeptAppIssueBinding
+}
+export interface KeptAppIssueBinding {
+  id: string
+  label: string
+  api: string
+  repo: string
+  agent: string
+  app_revision: number
+  approved_at: number
+}
+export interface KeptAppIssueParams {
+  profile?: string | null
+  id: string
+  binding: string
+}
+/** ``api``, ``agent`` and ``app_revision`` are what a new button would bind to now. */
+export interface KeptAppIssueListResult {
+  bindings: KeptAppIssueBindingStatus[]
+  filed: KeptAppIssueReceipt[]
+  api: string
+  agent: string
+  app_revision: number
+}
+export interface KeptAppIssueBindingStatus {
+  id: string
+  label: string
+  api: string
+  repo: string
+  agent: string
+  app_revision: number
+  approved_at: number
+  status: string
+}
+export interface KeptAppIssueReceipt {
+  id: string
+  binding: string
+  repo: string
+  api: string
+  title: string
+  status: 'pending' | 'filed' | 'unknown'
+  number?: number | null
+  url?: string
+  agent: string
+  at: number
+  repeated?: boolean
+}
+/** Title and body are typed in the host dialog; ``request_id`` is minted once per confirmation. */
+export interface KeptAppIssueFileParams {
+  profile?: string | null
+  id: string
+  binding: string
+  title: string
+  body?: string | null
+  request_id: string
+}
+export interface KeptAppIssueFileResult {
+  receipt: KeptAppIssueReceipt
+}
 export interface CanonicalShellExecParams {
   session_id: string
   command: string
@@ -7928,6 +7996,14 @@ export interface CanonicalRpcMethods {
   /** Forward one A2A input into the conversation its identity tuple names. */
   'a2a.forward': { params: A2aForwardParams; result: A2aForwardResult }
   'approval.respond': { params: CanonicalApprovalParams; result: PromptResponseResult }
+  /** Owner only: approve a button that files one issue per confirmation in one repo. */
+  'apps.issue.bind': { params: KeptAppIssueBindParams; result: KeptAppIssueBindResult }
+  /** Owner only: file one issue per request id; a repeat returns the first receipt. */
+  'apps.issue.file': { params: KeptAppIssueFileParams; result: KeptAppIssueFileResult }
+  /** Owner only: the app's issue buttons with their status, and issues they filed. */
+  'apps.issue.list': { params: KeptAppIdParams; result: KeptAppIssueListResult }
+  /** Owner only: withdraw an issue button; filed receipts stay. */
+  'apps.issue.unbind': { params: KeptAppIssueParams; result: OkResult }
   /** Owner only: approve a button for that routine exactly as previewed (routine_changed / app_changed when it moved since). */
   'apps.routine.bind': { params: KeptAppRoutineBindParams; result: KeptAppRoutineBindResult }
   /** Owner only: the app's routine buttons, each with whether a run would go ahead now. */
@@ -8045,6 +8121,10 @@ export type CanonicalRpcMethod = keyof CanonicalRpcMethods
 export const CANONICAL_RPC_METHODS = [
   'a2a.forward',
   'approval.respond',
+  'apps.issue.bind',
+  'apps.issue.file',
+  'apps.issue.list',
+  'apps.issue.unbind',
   'apps.routine.bind',
   'apps.routine.list',
   'apps.routine.preview',

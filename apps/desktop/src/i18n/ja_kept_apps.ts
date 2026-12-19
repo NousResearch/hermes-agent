@@ -42,6 +42,41 @@ export const jaKeptApps: KeptAppsCopy = {
   listFailed: '保存したアプリを読み込めませんでした',
   loadFailed: 'このアプリを開けませんでした',
   saveFailed: 'このアプリの入力を保存できませんでした',
+  issues: {
+    bind: 'Issue ボタンを追加',
+    bindTitle: 'Issue を作成するボタンを追加',
+    bindDescription: (host, agent) =>
+      `押すたびに、確認後、エージェント ${agent} として ${host} 上のこのリポジトリに Issue を 1 件作成します。ページから押したり送信先を変えたりはできません。`,
+    bindConfirm: '承認',
+    labelField: 'ボタン名',
+    repoField: 'リポジトリ',
+    composeDescription: (repo, app) => `${repo} への Issue を書いてください。確認するまで何も送信されません。(${app})`,
+    titleField: 'タイトル',
+    bodyField: '本文',
+    titleRequired: 'Issue のタイトルを入力してください',
+    review: '確認',
+    previewTitle: 'この Issue を作成しますか?',
+    previewEffect: (repo, host, agent) =>
+      `エージェント ${agent} として ${host} 上の ${repo} に、このタイトルと本文で Issue をちょうど 1 件作成します。他は何も変わりません。`,
+    emptyBody: '(空)',
+    fileConfirm: 'Issue を作成',
+    filed: (repo, number) => `${repo} #${number} を作成しました`,
+    unknown: repo => `${repo} に送信しましたが応答がありません。再作成の前にリポジトリを確認してください`,
+    receipts: 'Issue ボタン',
+    receiptsTitle: 'Issue ボタンと作成済み Issue',
+    receiptsDescription:
+      'ページではなく、このコンピューターの記録です。ボタンを取り消しても作成済み Issue は残ります。',
+    close: '閉じる',
+    noButtons: 'Issue ボタンはまだありません。',
+    buttonLine: (label, repo, host, status) => `${label} → ${host} 上の ${repo} (${status})`,
+    revoke: '取り消す',
+    revokeTitle: label => `${label} を取り消しますか?`,
+    revokeDescription: (label, repo) =>
+      `${label} は ${repo} に Issue を作成しなくなります。作成済み Issue は残ります。`,
+    noReceipts: 'まだ Issue はありません。',
+    receiptLine: (title, repo, result, when) => `${title} — ${repo} ${result}、${when}`,
+    statusUnknown: '(結果不明)'
+  },
   actions: {
     approve: 'ボタンを追加',
     approveTitle: 'このアプリにボタンを追加',

@@ -41,6 +41,41 @@ export const enKeptApps: KeptAppsCopy = {
   listFailed: 'Could not list kept apps',
   loadFailed: 'Could not open this app',
   saveFailed: 'Could not save this app’s entries',
+  issues: {
+    bind: 'Add issue button',
+    bindTitle: 'Add a button that files issues',
+    bindDescription: (host, agent) =>
+      `Each press files one issue in this repository on ${host}, as agent ${agent}, after you review it. The page cannot press it or change where it goes.`,
+    bindConfirm: 'Approve',
+    labelField: 'Button label',
+    repoField: 'Repository',
+    composeDescription: (repo, app) =>
+      `Write the issue for ${repo}. Nothing is sent until you review and confirm. (${app})`,
+    titleField: 'Title',
+    bodyField: 'Body',
+    titleRequired: 'Write a title for the issue',
+    review: 'Review',
+    previewTitle: 'File this issue?',
+    previewEffect: (repo, host, agent) =>
+      `Files exactly one issue in ${repo} on ${host}, as agent ${agent}, with this title and body. Nothing else changes.`,
+    emptyBody: '(empty)',
+    fileConfirm: 'File issue',
+    filed: (repo, number) => `Filed ${repo} #${number}`,
+    unknown: repo => `Sent to ${repo}, but no reply came back — check the repository before filing again`,
+    receipts: 'Issue buttons',
+    receiptsTitle: 'Issue buttons and filed issues',
+    receiptsDescription:
+      'From this computer’s records, not the page. Revoking a button keeps the issues it filed listed.',
+    close: 'Close',
+    noButtons: 'No issue buttons yet.',
+    buttonLine: (label, repo, host, status) => `${label} → ${repo} on ${host} (${status})`,
+    revoke: 'Revoke',
+    revokeTitle: label => `Revoke ${label}?`,
+    revokeDescription: (label, repo) => `${label} will no longer file issues in ${repo}. Issues it filed stay listed.`,
+    noReceipts: 'No issues filed yet.',
+    receiptLine: (title, repo, result, when) => `${title} — ${repo} ${result}, ${when}`,
+    statusUnknown: '(outcome unknown)'
+  },
   actions: {
     approve: 'Add button',
     approveTitle: 'Add a button to this app',

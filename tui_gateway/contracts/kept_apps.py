@@ -248,3 +248,82 @@ canonical_method("apps.routine.list", params=KeptAppIdParams, result=KeptAppRout
 canonical_method("apps.routine.run", params=KeptAppRoutineRunParams, result=KeptAppRoutineRunResult,
                  doc="Owner only: run the approved routine once per request id; refuses a changed, deleted "
                      "or paused routine, another agent, a changed app and a run already pending.")
+
+
+# -- Issue buttons: a narrowly typed connector, owner on this machine only ---------------------
+
+
+class KeptAppIssueBindParams(KeptAppIdParams):
+    """The repository is chosen here, outside the page; issues always go to GitHub."""
+
+    label: str
+    repo: str
+    app_revision: int
+
+
+class KeptAppIssueBinding(Result):
+    id: str
+    label: str
+    api: str
+    repo: str
+    agent: str
+    app_revision: int
+    approved_at: int
+
+
+class KeptAppIssueBindingStatus(KeptAppIssueBinding):
+    status: str
+
+
+class KeptAppIssueBindResult(Result):
+    binding: KeptAppIssueBinding
+
+
+class KeptAppIssueParams(KeptAppIdParams):
+    binding: str
+
+
+class KeptAppIssueFileParams(KeptAppIssueParams):
+    """Title and body are typed in the host dialog; ``request_id`` is minted once per confirmation."""
+
+    title: str
+    body: str | None = None
+    request_id: str
+
+
+class KeptAppIssueReceipt(Result):
+    id: str
+    binding: str
+    repo: str
+    api: str
+    title: str
+    status: Literal["pending", "filed", "unknown"]
+    number: int | None = None
+    url: str = ""
+    agent: str
+    at: int
+    repeated: bool = False
+
+
+class KeptAppIssueListResult(Result):
+    """``api``, ``agent`` and ``app_revision`` are what a new button would bind to now."""
+
+    bindings: list[KeptAppIssueBindingStatus]
+    filed: list[KeptAppIssueReceipt]
+    api: str
+    agent: str
+    app_revision: int
+
+
+class KeptAppIssueFileResult(Result):
+    receipt: KeptAppIssueReceipt
+
+
+canonical_method("apps.issue.bind", params=KeptAppIssueBindParams, result=KeptAppIssueBindResult,
+                 doc="Owner only: approve a button that files one issue per confirmation in one repo.")
+canonical_method("apps.issue.unbind", params=KeptAppIssueParams, result=OkResult,
+                 doc="Owner only: withdraw an issue button; filed receipts stay.")
+canonical_method("apps.issue.list", params=KeptAppIdParams, result=KeptAppIssueListResult,
+                 doc="Owner only: the app's issue buttons with their status, and issues they filed.")
+canonical_method("apps.issue.file", params=KeptAppIssueFileParams, result=KeptAppIssueFileResult,
+                 doc="Owner only: file one issue per request id; a repeat returns the first receipt.")

@@ -3,6 +3,11 @@ import type {
   KeptAppAction,
   KeptAppActionResult,
   KeptAppGetResult,
+  KeptAppIssueBinding,
+  KeptAppIssueBindResult,
+  KeptAppIssueFileResult,
+  KeptAppIssueListResult,
+  KeptAppIssueReceipt,
   KeptAppProposalsResult,
   KeptAppReceipt,
   KeptAppReceiptResult,
@@ -167,6 +172,53 @@ export async function listKeptAppProposals(owner: KeptAppsOwner, id: string): Pr
 /** Withdraw an approved button: later presses are refused, items it already proposed stay. */
 export async function revokeKeptAppAction(owner: KeptAppsOwner, id: string, action: string): Promise<void> {
   await request(owner, 'apps.action.revoke', { action, id })
+}
+
+/** Issue buttons (owner on this machine only): the bound repos, the issues they filed, and the
+ *  destination host, agent and app revision a new button would be pinned to. */
+export function listKeptAppIssues(owner: KeptAppsOwner, id: string): Promise<KeptAppIssueListResult> {
+  return request<KeptAppIssueListResult>(owner, 'apps.issue.list', { id })
+}
+
+export async function bindKeptAppIssue(
+  owner: KeptAppsOwner,
+  id: string,
+  label: string,
+  repo: string,
+  appRevision: number
+): Promise<KeptAppIssueBinding> {
+  const { binding } = await request<KeptAppIssueBindResult>(owner, 'apps.issue.bind', {
+    app_revision: appRevision,
+    id,
+    label,
+    repo
+  })
+
+  return binding
+}
+
+export async function unbindKeptAppIssue(owner: KeptAppsOwner, id: string, binding: string): Promise<void> {
+  await request(owner, 'apps.issue.unbind', { binding, id })
+}
+
+/** One request id per confirmation: a resend (double click, retry) returns the first receipt. */
+export async function fileKeptAppIssue(
+  owner: KeptAppsOwner,
+  id: string,
+  binding: string,
+  title: string,
+  body: string,
+  requestId: string
+): Promise<KeptAppIssueReceipt> {
+  const { receipt } = await request<KeptAppIssueFileResult>(owner, 'apps.issue.file', {
+    binding,
+    body,
+    id,
+    request_id: requestId,
+    title
+  })
+
+  return receipt
 }
 
 export function exportKeptAppSnapshot(owner: KeptAppsOwner, id: string): Promise<KeptAppSnapshotResult> {

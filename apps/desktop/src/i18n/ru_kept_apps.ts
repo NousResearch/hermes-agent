@@ -43,6 +43,42 @@ export const ruKeptApps: KeptAppsCopy = {
   listFailed: 'Не удалось загрузить сохранённые приложения',
   loadFailed: 'Не удалось открыть приложение',
   saveFailed: 'Не удалось сохранить записи приложения',
+  issues: {
+    bind: 'Добавить кнопку issue',
+    bindTitle: 'Добавить кнопку, создающую issue',
+    bindDescription: (host, agent) =>
+      `Каждое нажатие после вашей проверки создаёт один issue в этом репозитории на ${host} от имени агента ${agent}. Страница не может нажать её или изменить назначение.`,
+    bindConfirm: 'Одобрить',
+    labelField: 'Надпись кнопки',
+    repoField: 'Репозиторий',
+    composeDescription: (repo, app) =>
+      `Напишите issue для ${repo}. Ничего не отправится, пока вы не проверите и не подтвердите. (${app})`,
+    titleField: 'Заголовок',
+    bodyField: 'Текст',
+    titleRequired: 'Укажите заголовок issue',
+    review: 'Проверить',
+    previewTitle: 'Создать этот issue?',
+    previewEffect: (repo, host, agent) =>
+      `Создаёт ровно один issue в ${repo} на ${host} от имени агента ${agent} с этим заголовком и текстом. Больше ничего не меняется.`,
+    emptyBody: '(пусто)',
+    fileConfirm: 'Создать issue',
+    filed: (repo, number) => `Создан ${repo} #${number}`,
+    unknown: repo => `Отправлено в ${repo}, но ответа нет — проверьте репозиторий, прежде чем создавать снова`,
+    receipts: 'Кнопки issue',
+    receiptsTitle: 'Кнопки issue и созданные issue',
+    receiptsDescription:
+      'По записям этого компьютера, а не страницы. После отзыва кнопки созданные issue остаются в списке.',
+    close: 'Закрыть',
+    noButtons: 'Кнопок issue пока нет.',
+    buttonLine: (label, repo, host, status) => `${label} → ${repo} на ${host} (${status})`,
+    revoke: 'Отозвать',
+    revokeTitle: label => `Отозвать ${label}?`,
+    revokeDescription: (label, repo) =>
+      `${label} больше не будет создавать issue в ${repo}. Созданные issue остаются в списке.`,
+    noReceipts: 'Issue пока не создавались.',
+    receiptLine: (title, repo, result, when) => `${title} — ${repo} ${result}, ${when}`,
+    statusUnknown: '(результат неизвестен)'
+  },
   actions: {
     approve: 'Добавить кнопку',
     approveTitle: 'Добавить кнопку в это приложение',

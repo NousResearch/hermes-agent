@@ -16,6 +16,7 @@ vi.mock('@/store/gateway', async () => {
 })
 vi.mock('@/hermes', () => ({
   exportProfileArchive: vi.fn(async () => ({ archive: '/tmp/out.tar.gz', ok: true })),
+  getApiRequestConnection: vi.fn<() => null | string>(() => null),
   getProfiles: vi.fn(async () => ({ profiles: [] })),
   importProfileArchive: vi.fn(async () => ({ desktop: null, name: 'imported', ok: true, path: '/tmp/p' })),
   setApiRequestProfile: vi.fn()
@@ -28,7 +29,7 @@ const { $profileColors, setProfileColor } = await import('./profile')
 const { modePref, skinPref } = await import('@/themes/context')
 const { $userThemes } = await import('@/themes/user-themes')
 const { $layoutTree } = await import('@/components/pane-shell/tree/store')
-const { exportProfileArchive } = await import('@/hermes')
+const { exportProfileArchive, getApiRequestConnection } = await import('@/hermes')
 
 // isValidTheme only requires background/foreground/primary at runtime; the
 // static type wants the full palette, hence the cast.
@@ -240,6 +241,49 @@ describe('runExportProfileFlow', () => {
     } finally {
       Reflect.deleteProperty(window, 'hermesDesktop')
       $notifications.set([])
+    }
+  })
+
+  it.each([
+    { source: 'selected SSH agent', selected: 'ssh-1', active: null, mode: 'local' },
+    { source: 'active remote gateway', selected: undefined, active: 'remote-1', mode: 'local' },
+    { source: 'local entry with an SSH override', selected: 'local', active: null, mode: 'ssh' },
+    { source: 'legacy profile override', selected: null, active: null, mode: 'ssh' }
+  ])('rejects a native export from a $source before asking for a local path', async ({ selected, active, mode }) => {
+    const { runExportProfileFlow } = await import('./profile-share')
+    const { $notifications } = await import('./notifications')
+    const selectSavePath = vi.fn(async () => 'C:\\Users\\Example\\agent.tar.gz')
+    vi.mocked(getApiRequestConnection).mockReturnValue(active)
+    window.hermesDesktop = {
+      getConnectionConfig: async () => ({ mode }),
+      selectSavePath
+    } as unknown as Window['hermesDesktop']
+
+    try {
+      await expect(runExportProfileFlow('glam', { connectionId: selected })).resolves.toBeNull()
+      expect(selectSavePath).not.toHaveBeenCalled()
+      expect(exportProfileArchive).not.toHaveBeenCalled()
+      expect($notifications.get().at(-1)?.message).toContain('hermes profile export')
+    } finally {
+      vi.mocked(getApiRequestConnection).mockReturnValue(null)
+      Reflect.deleteProperty(window, 'hermesDesktop')
+      $notifications.set([])
+    }
+  })
+
+  it('lets an explicit local agent open and cancel the picker while a remote agent is active', async () => {
+    const { runExportProfileFlow } = await import('./profile-share')
+    const selectSavePath = vi.fn(async () => null)
+    vi.mocked(getApiRequestConnection).mockReturnValue('ssh-1')
+    window.hermesDesktop = { selectSavePath } as unknown as Window['hermesDesktop']
+
+    try {
+      await expect(runExportProfileFlow('glam', { connectionId: 'local' })).resolves.toBeNull()
+      expect(selectSavePath).toHaveBeenCalledTimes(1)
+      expect(exportProfileArchive).not.toHaveBeenCalled()
+    } finally {
+      vi.mocked(getApiRequestConnection).mockReturnValue(null)
+      Reflect.deleteProperty(window, 'hermesDesktop')
     }
   })
 

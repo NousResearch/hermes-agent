@@ -76,6 +76,13 @@ export function createBackendJsonFetcher(deps: BackendJsonTransportDeps) {
   ): Promise<any> {
     const url = joinBackendApiUrl(descriptor.baseUrl, path)
 
+    // A profile override can change while the native picker is open. Check the
+    // resolved backend on every dial before sending a path from this machine.
+    if (opts.method === 'POST' && descriptor.mode !== 'local' &&
+        /^\/api\/profiles\/[^/]+\/export(?:\?|$)/.test(path) && (opts.body as { output?: string } | undefined)?.output) {
+      throw new Error('Cannot save a remote agent to this device. Run hermes profile export on the remote machine.')
+    }
+
     if (opts.method === 'POST' && path.startsWith('/api/cron/jobs/paused/')) {
       await checkPausedRoute(path, probe => fetchJsonForBackend(descriptor, probe, { timeoutMs: opts.timeoutMs }))
     }

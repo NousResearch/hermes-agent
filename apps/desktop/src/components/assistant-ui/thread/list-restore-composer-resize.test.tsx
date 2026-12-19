@@ -495,7 +495,9 @@ describe('list post-settle restore vs composer-only resize', () => {
   })
 
   it('reads the viewport box once per post-settle restore resize, even when it re-pins', async () => {
-    const { container } = render(<ScrollHarness messages={sessionMessages('restore-read-count')} sessionKey="restore-read-count" />)
+    const { container } = render(
+      <ScrollHarness messages={sessionMessages('restore-read-count')} sessionKey="restore-read-count" />
+    )
     const vp = viewportEl(container)
     const content = contentEl(container)
 
@@ -557,6 +559,7 @@ describe('only reader input changes follow (#171390)', () => {
     | 'wheel-down-clamp'
     | 'thumb-click-clamp'
     | 'slow-drag'
+    | 'tick-jump'
     | 'reader'
   const OPS: Op[] = [
     'grow',
@@ -569,6 +572,7 @@ describe('only reader input changes follow (#171390)', () => {
     'wheel-down-clamp',
     'thumb-click-clamp',
     'slow-drag',
+    'tick-jump',
     'reader'
   ]
 
@@ -598,7 +602,9 @@ describe('only reader input changes follow (#171390)', () => {
       viewportClientHeight = CLIENT_H
       clearanceHeight = 120
       const key = `prop-${seed}`
-      const { container, unmount } = render(<ScrollHarness isRunning messages={sessionMessages(key)} sessionKey={key} />)
+      const { container, unmount } = render(
+        <ScrollHarness isRunning messages={sessionMessages(key)} sessionKey={key} />
+      )
       const vp = viewportEl(container)
       const content = contentEl(container)
       await settleScroll(3, 5)
@@ -608,35 +614,45 @@ describe('only reader input changes follow (#171390)', () => {
       }
       const scroll = () => act(() => void vp.dispatchEvent(new Event('scroll')))
 
-      for (const op of plan) {
-        if (op === 'grow') {
+      const step: Record<Op, () => Promise<void> | void> = {
+        grow: () => {
           clearanceHeight += 24
           viewportScrollHeight += 24
           fireResizeOf(content, viewportScrollHeight)
-        } else if (op === 'shrink' && clearanceHeight > 120) {
+        },
+        shrink: () => {
+          if (clearanceHeight <= 120) {
+            return
+          }
+
           clearanceHeight -= 24
           viewportScrollHeight -= 24
           clamp()
           fireResizeOf(content, viewportScrollHeight)
           scroll()
-        } else if (op === 'row') {
+        },
+        row: () => {
           viewportScrollHeight += 50
           fireResizeOf(content, viewportScrollHeight)
-        } else if (op === 'resize') {
+        },
+        resize: () => {
           viewportClientHeight = viewportClientHeight === CLIENT_H ? CLIENT_H - 32 : CLIENT_H
           clamp()
           fireResizeOf(vp, viewportClientHeight)
-        } else if (op === 'late-scroll') {
+        },
+        'late-scroll': async () => {
           viewportScrollHeight += 50
           fireResizeOf(content, viewportScrollHeight)
           await settleScroll(1, 2)
           scroll()
-        } else if (op === 'drift') {
+        },
+        drift: () => {
           act(() => {
             vp.scrollTop = Math.max(0, vp.scrollTop - 40)
             vp.dispatchEvent(new Event('scroll'))
           })
-        } else if (op === 'stray') {
+        },
+        stray: () => {
           const button = vp.ownerDocument.createElement('button')
           container.appendChild(button)
           act(() => {
@@ -644,7 +660,8 @@ describe('only reader input changes follow (#171390)', () => {
             button.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter' }))
           })
           button.remove()
-        } else if (op === 'wheel-down-clamp') {
+        },
+        'wheel-down-clamp': () => {
           // clamp.py: a no-op wheel down at the end, then the viewport grows and shrinks back in one
           // frame and the browser clamps scrollTop up. A downward gesture never authorizes that.
           act(() => {
@@ -656,7 +673,8 @@ describe('only reader input changes follow (#171390)', () => {
           viewportClientHeight -= 115
           fireResizeOf(vp, viewportClientHeight)
           scroll()
-        } else if (op === 'thumb-click-clamp') {
+        },
+        'thumb-click-clamp': () => {
           // thumb.py: a stationary press and release on the scrollbar at the end, then a same-frame
           // viewport grow/shrink clamp. The press ended without moving anything, so nothing stays armed.
           act(() => {
@@ -669,7 +687,8 @@ describe('only reader input changes follow (#171390)', () => {
           viewportClientHeight -= 115
           fireResizeOf(vp, viewportClientHeight)
           scroll()
-        } else if (op === 'slow-drag') {
+        },
+        'slow-drag': () => {
           // longdrag.py: drag the scrollbar up, pause longer than any intent window, drag back to the
           // exact end and release. The press is active throughout, and the release at the end follows.
           act(() => void vp.dispatchEvent(new Event('pointerdown', { bubbles: true })))
@@ -684,7 +703,36 @@ describe('only reader input changes follow (#171390)', () => {
           })
           act(() => void vp.dispatchEvent(new Event('pointerup', { bubbles: true })))
           readerMoved = false
-        } else if (op === 'reader') {
+        },
+        'tick-jump': async () => {
+          // rail.py / rail2.py: click an earlier timeline tick. The press ends before the reveal
+          // starts; the reveal then animates up over several frames (timeline.tsx marks the viewport
+          // data-timeline-jumping through one frame after its last write) while the reply streams.
+          const tick = vp.ownerDocument.createElement('div')
+          tick.setAttribute('data-slot', 'thread-timeline-ticks')
+          container.appendChild(tick)
+          act(() => {
+            tick.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+            tick.dispatchEvent(new Event('pointerup', { bubbles: true }))
+          })
+          tick.remove()
+          vp.setAttribute('data-timeline-jumping', 'true')
+          const start = vp.scrollTop
+
+          for (const progress of [0.4, 0.8, 1]) {
+            viewportScrollHeight += 25
+            fireResizeOf(content, viewportScrollHeight)
+            act(() => {
+              vp.scrollTop = Math.round(start * (1 - progress))
+              vp.dispatchEvent(new Event('scroll'))
+            })
+            await settleScroll(1, 2)
+          }
+
+          vp.removeAttribute('data-timeline-jumping')
+          readerMoved = readerMoved || start > 1
+        },
+        reader: () => {
           act(() => {
             vp.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -300 }))
             vp.scrollTop = Math.max(0, vp.scrollTop - 300)
@@ -692,7 +740,10 @@ describe('only reader input changes follow (#171390)', () => {
           })
           readerMoved = true
         }
+      }
 
+      for (const op of plan) {
+        await step[op]()
         await settleScroll(1, 2)
       }
 

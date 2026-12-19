@@ -61,6 +61,15 @@ function readerMoved(scroller: Element, toward: 'down' | 'up'): boolean {
 const EDIT_COMPOSER = '[data-slot="aui_edit-composer-root"]'
 
 /**
+ * A timeline-tick reveal is moving *scroller* (timeline.tsx marks the viewport
+ * from the reveal request through one frame after its final scroll write).
+ * Deliberate navigation is reader input: every scroll it makes is the reader's.
+ */
+function isTimelineJumping(scroller: Element): boolean {
+  return scroller.hasAttribute('data-timeline-jumping')
+}
+
+/**
  * An inline message editor is open in *scroller*. Read from the live DOM: the
  * `data-editing` flag alone is cleared by the editor's effect cleanup while it
  * is still mounted (StrictMode remount), and a re-pin must never move an open editor.
@@ -355,7 +364,8 @@ export function useThreadResizePin({
       !isHistorical &&
       !hold.active &&
       !isEditing(el) &&
-      !isSelecting(el)
+      !isSelecting(el) &&
+      !isTimelineJumping(el)
 
     // While following, any layout change re-pins to the bottom, reconciled on
     // the next frame so resize and scroll events in either order have settled.
@@ -399,9 +409,11 @@ export function useThreadResizePin({
     const trackReader = (next: ThreadScrollRestoreResizeMetrics, top: number): void => {
       const atEnd = next.scrollHeight - next.clientHeight - top <= 1
 
-      if (top < lastTop && !atEnd && (activePress || readerMoved(el, 'up'))) {
+      const navigating = activePress || isTimelineJumping(el)
+
+      if (top < lastTop && !atEnd && (navigating || readerMoved(el, 'up'))) {
         hold.set(true)
-      } else if (hold.active && atEnd && top > lastTop && (activePress || readerMoved(el, 'down'))) {
+      } else if (hold.active && atEnd && top > lastTop && (navigating || readerMoved(el, 'down'))) {
         hold.set(false)
         void scrollToBottom('instant')
       } else if (!atEnd) {
@@ -488,6 +500,7 @@ export function useThreadResizePin({
       // the new scrollTop against the old height reads as "at the bottom".
       if (
         !hold.active &&
+        !isTimelineJumping(el) &&
         liveScrollStateRef.current.kind === 'bottom' &&
         resizeShouldPinBottom(el, previousResizeMetrics, nextResizeMetrics, {
           isSelecting,

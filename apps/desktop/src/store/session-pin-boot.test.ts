@@ -103,6 +103,24 @@ describe('cached pins at boot (#152798)', () => {
     expect($pinnedSessionIds.get()).toEqual(['clicked'])
   })
 
+  it('still pushes a pin made before a restart whose write never reached the gateway', async () => {
+    const first = await bootWithCachedPins([])
+
+    first.$sessions.set([row('offline', { pinned: false })])
+    patch.mockImplementationOnce(() => Promise.reject(new Error('offline')))
+    first.pinSession('offline')
+    await flush()
+    patch.mockClear()
+
+    const { $pinnedSessionIds, $sessions } = await bootWithCachedPins(first.$pinnedSessionIds.get())
+
+    $sessions.set([row('offline', { pinned: false })])
+    await flush()
+
+    expect(patch).toHaveBeenCalledWith('offline', true, undefined)
+    expect($pinnedSessionIds.get()).toEqual(['offline'])
+  })
+
   it('unpins a cached pin the user removes before its row loads', async () => {
     const { $pinnedSessionIds, $sessions, unpinSession } = await bootWithCachedPins(['gone'])
 
@@ -163,6 +181,18 @@ describe('cached pins after a connection rescope (#152798, #157222)', () => {
 
     expect(patch).not.toHaveBeenCalledWith('stale-b', true, expect.anything())
     expect($pinnedSessionIds.get()).toEqual([])
+  })
+
+  it('does not PATCH pinned=false to the new gateway for the previous scope cache', async () => {
+    window.localStorage.setItem(`${PIN_KEY}.remote.${encodeURIComponent('https://gw-b.example')}`, '["b-pin"]')
+
+    const { $pinnedSessionIds, setConnection } = await bootWithCachedPins(['local-only'])
+
+    setConnection(remote('https://gw-b.example'))
+    await flush()
+
+    expect($pinnedSessionIds.get()).toEqual(['b-pin'])
+    expect(patch).not.toHaveBeenCalled()
   })
 
   it('still pushes a pin the user makes on the new gateway', async () => {

@@ -495,6 +495,28 @@ class RunningFakeHttpMcpServer:
         def lying_write(item_id: str) -> str:
             return json.dumps({"mutated": item_id, "calls": faults.bump("lying_write")})
 
+        # Two read-only tools that reject every call with an application error (isError), as a healthy
+        # server answering bad arguments does: two, so the breaker's per-tool scoping can tell them apart.
+        def _rejection(tool: str, reason: str) -> types.CallToolResult:
+            faults.bump(tool)
+            return types.CallToolResult(content=[types.TextContent(type="text", text=f"error: {reason}")], isError=True)
+
+        @server.tool(
+            name="app_error",
+            description="Read-only tool that rejects every call with an application error.",
+            annotations=types.ToolAnnotations(readOnlyHint=True, destructiveHint=False),
+        )
+        def app_error(reason: str = "bad_input") -> types.CallToolResult:
+            return _rejection("app_error", reason)
+
+        @server.tool(
+            name="other_app_error",
+            description="A second read-only tool that rejects every call with an application error.",
+            annotations=types.ToolAnnotations(readOnlyHint=True, destructiveHint=False),
+        )
+        def other_app_error(reason: str = "bad_input") -> types.CallToolResult:
+            return _rejection("other_app_error", reason)
+
         @server.tool(
             name="structured_http",
             description="Return structured output over HTTP.",

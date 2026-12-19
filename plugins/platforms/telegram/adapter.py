@@ -212,6 +212,7 @@ from plugins.platforms.telegram import telegram_flood_window as _flood_window
 from plugins.platforms.telegram.telegram_media_fetch import (
     cache_replied_media, fetch_telegram_file, local_root, merged_typed_text, record_typed_text)
 from plugins.platforms.telegram.telegram_ids import normalize_telegram_chat_id, parse_send_target, parse_telegram_message_id
+from plugins.platforms.telegram.telegram_ephemeral import maybe_send_ephemeral
 from plugins.platforms.telegram.telegram_resolved_prompt import edit_keeping_prompt
 from plugins.platforms.telegram.telegram_clarify_binding import ClarifyPrompt, tap_matches_prompt
 from plugins.platforms.telegram.dm_topic_callbacks import DmPromptIndex
@@ -513,6 +514,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         self._allow_cjk_rich_messages: bool = self._coerce_bool_extra("allow_cjk_rich_messages", False)
         self._rich_drafts_enabled, self.DRAFT_STREAM_PREFIX_STABLE = self._coerce_bool_extra("rich_drafts", False), self._coerce_bool_extra("plain_drafts", False)
         self._rich_send_disabled = self._rich_draft_disabled = False  # latched after a capability failure
+        # Bot API ephemeral group whispers (opt-in): a busy-ack only its sender sees.
+        self._ephemeral_messages_enabled: bool = self._coerce_bool_extra("ephemeral_messages", False)
         # Transient sendChatAction failures recur on every keep-typing tick; back off per chat.
         self._telegram_typing_cooldown_until: dict[str, float] = {}
         self._telegram_typing_cooldown_seconds: float = self._coerce_float_extra(
@@ -1343,8 +1346,10 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         return rich_failure_result(exc, safe_error, retry_after=retry_after)
 
     def _send_retry_is_final(self, result: SendResult) -> bool:
-        """A send that may already be in the chat is never retried or re-sent as plain text."""
-        return isinstance(result.raw_response, dict) and bool(result.raw_response.get("delivery_uncertain"))
+        """A send that may already be in the chat is never retried or re-sent as plain text.
+        An ephemeral refusal is final too: the fallback would post the whisper to the group."""
+        raw = result.raw_response if isinstance(result.raw_response, dict) else {}
+        return bool(raw.get("delivery_uncertain") or raw.get("ephemeral_refused"))
 
     @staticmethod
     async def _record_sent_text(chat_id: Any, message_id: Any, content: str) -> None:
@@ -3406,6 +3411,11 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 "[%s] Telegram flood control still active for chat %s (%.0fs left); refusing locally without an API call",
                 self.name, chat_id, cooldown)
             return _flood_cap_result(cooldown)
+        # Opt-in group whisper: an ephemeral busy-ack returns its own result and never falls
+        # through to a group-wide send (see telegram_ephemeral.maybe_send_ephemeral).
+        ephemeral_result = await maybe_send_ephemeral(self, chat_id, content, metadata)
+        if ephemeral_result is not None:
+            return ephemeral_result
         # Shared per-chat budget (#116312): a send WAITS for its slot (a send that waits
         # is delivered; one that is skipped would drop a message).
         slot_remaining = self._chat_outbound_slot_remaining(chat_id)

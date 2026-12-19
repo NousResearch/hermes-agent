@@ -1,6 +1,8 @@
 """Auxiliary calls served by Anthropic must reach the usage ledger with their real token counts."""
 from types import SimpleNamespace
 
+import pytest
+
 from agent import aux_accounting, usage_pricing
 from agent.usage_pricing import normalize_usage
 
@@ -16,12 +18,7 @@ def _record(response, provider):
     return rows
 
 
-def test_anthropic_normalizer_falls_back_to_chat_field_names():
-    usage = normalize_usage(SimpleNamespace(prompt_tokens=120, completion_tokens=30), provider="anthropic")
-    assert (usage.input_tokens, usage.output_tokens) == (120, 30)
-
-
-def test_anthropic_native_fields_still_win():
+def test_anthropic_native_fields_win():
     usage = normalize_usage(
         SimpleNamespace(input_tokens=100, output_tokens=20, cache_read_input_tokens=400,
                         cache_creation_input_tokens=50, prompt_tokens=999, completion_tokens=999),
@@ -31,11 +28,37 @@ def test_anthropic_native_fields_still_win():
     assert (usage.cache_read_tokens, usage.cache_write_tokens) == (400, 50)
 
 
-def test_chat_shaped_anthropic_aux_response_is_recorded(monkeypatch):
+@pytest.mark.parametrize("provider", ["anthropic", "minimax", "nous", "custom", "opencode-zen"])
+@pytest.mark.parametrize("native, expected", [
+    # (input, output, cache read, cache write) -> canonical (input, cache read, cache write)
+    ((80, 12, 640, 0), (80, 640, 0)),
+    ((5000, 10, 0, 2000), (5000, 0, 2000)),
+    ((0, 5, 900, 0), (0, 900, 0)),  # fully cached call: no uncached input
+])
+def test_reshaped_usage_counts_right_for_every_provider_on_the_adapter(provider, native, expected):
+    inp, out, cr, cw = native
+    usage = usage_pricing.chat_usage_from_anthropic(SimpleNamespace(
+        input_tokens=inp, output_tokens=out, cache_read_input_tokens=cr, cache_creation_input_tokens=cw))
+    canon = normalize_usage(usage, provider=provider)
+    assert (canon.input_tokens, canon.cache_read_tokens, canon.cache_write_tokens) == expected
+    assert canon.output_tokens == out
+    assert usage.prompt_tokens == inp + cr + cw
+
+
+def test_reshaped_usage_keeps_the_one_hour_cache_write_tier():
+    native = SimpleNamespace(input_tokens=10, output_tokens=1, cache_read_input_tokens=0,
+                             cache_creation_input_tokens=3000,
+                             cache_creation=SimpleNamespace(ephemeral_5m_input_tokens=1000,
+                                                            ephemeral_1h_input_tokens=2000))
+    canon = normalize_usage(usage_pricing.chat_usage_from_anthropic(native), provider="anthropic")
+    assert dict(canon.cache_write_by_ttl) == {"5m": 1000, "1h": 2000}
+
+
+def test_aux_anthropic_response_is_recorded(monkeypatch):
     monkeypatch.setattr(usage_pricing, "estimate_usage_cost",
                         lambda model, usage, **kw: SimpleNamespace(amount_usd=0.0))
-    response = SimpleNamespace(
-        model="claude-haiku", usage=SimpleNamespace(prompt_tokens=120, completion_tokens=30, total_tokens=150))
+    response = SimpleNamespace(model="claude-haiku", usage=usage_pricing.chat_usage_from_anthropic(
+        SimpleNamespace(input_tokens=120, output_tokens=30)))
 
     rows = _record(response, "anthropic")
 
@@ -62,4 +85,4 @@ def test_adapter_usage_keeps_anthropic_cache_fields(monkeypatch):
 
     usage = normalize_usage(response.usage, provider="anthropic")
     assert (usage.input_tokens, usage.output_tokens, usage.cache_read_tokens) == (80, 12, 640)
-    assert (response.usage.prompt_tokens, response.usage.completion_tokens) == (80, 12)
+    assert (response.usage.prompt_tokens, response.usage.completion_tokens) == (720, 12)

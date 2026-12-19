@@ -1131,8 +1131,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
 
     "stt": {
         "enabled": True,
-        # Echo the raw transcript of gateway voice messages back as a 🎙️ message.
-        "echo_transcripts": True,
+        "echo_transcripts": True,  # Echo gateway voice transcripts back as a 🎙️ message.
         # No seeded "provider" (stored = explicit pick; unset = Nous if signed in, else local): local | groq |
         # openai | mistral | elevenlabs | deepinfra | xai | gemini. Global language hint unless a per-provider one
         # overrides it; "en" because Whisper auto-detect misreads short clips; "" = auto; "es", ...
@@ -1180,6 +1179,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "language_code": "",  # blank = inherit stt.language; set "eng", "spa", ... to force
             "tag_audio_events": False,
             "diarize": False,
+            "flag_below_logprob": None,  # file STT only: append [?] below this score; null = off
         },
         # deepinfra: empty model = first stt-tagged model from the live catalog; optional "base_url" overrides it for STT
         "deepinfra": {"model": ""},

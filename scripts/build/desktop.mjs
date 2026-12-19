@@ -7,8 +7,9 @@ import { bundleElectronMain, isElectronOutput } from '../../apps/desktop/scripts
 import { checkDistBuilt } from '../../apps/desktop/scripts/assert-dist-built.mjs'
 import { classifyNativeBinary } from '../../apps/desktop/scripts/stage-native-deps.mjs'
 import { copyNativeTree } from '../../apps/desktop/scripts/prepared-native-deps.mjs'
-import { frontendArgs, isMain, productOutput, withProduct, workspaceTool } from './frontend-common.mjs'
+import { frontendArgs, isInside, isMain, productOutput, withProduct, workspaceTool } from './frontend-common.mjs'
 import { recordProduct, buildInputs, rendererCurrent } from './freshness.mjs'
+import { COMPILER_CACHE_ROOT_PLUGIN } from './react-compiler-cache.mjs'
 import { resolveSourceTsrs, typecheckWithTsrs } from './run-tsrs.mjs'
 
 function validateNativeTree(nativeDeps, platform) {
@@ -90,11 +91,17 @@ export async function buildDesktop({ source, out, icons, stamp, nativeDeps, type
       }
     }
     const { build } = await import(pathToFileURL(workspaceTool(source, app, 'vite')).href)
+    // Only persist the compiler cache inside `source` when publishing into `source`;
+    // out-of-tree builds (release staging, isolated tests) treat `source` as read-only.
+    const compilerCacheRoot = isInside(source, out)
+      ? join(source, '.cache/hermes-react-compiler')
+      : null
     await build({
       root: join(source, app),
       configLoader: 'runner',
       publicDir,
       cacheDir: join(scratch, 'vite-cache'),
+      plugins: [{ name: COMPILER_CACHE_ROOT_PLUGIN, api: { cacheRoot: compilerCacheRoot } }],
       build: { outDir: product, emptyOutDir: true, reportCompressedSize: false },
     })
   }

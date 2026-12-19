@@ -8,6 +8,8 @@ hermesNpmLib.buildPnpmPackage {
     "scripts/build/run-tsrs.mjs"
     "scripts/build/freshness.mjs"
     "scripts/build/frontend-common.mjs"
+    "scripts/build/react-compiler-cache.mjs"
+    "scripts/build/react-compiler-worker.mjs"
   ];
 
   doCheck = false;

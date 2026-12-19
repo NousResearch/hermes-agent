@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { $activeSessionId } from '@/store/session'
 import { clearDismissedToolRows } from '@/store/tool-dismiss'
-import { $toolDisclosureStates, setHideCodeDiffs, setToolViewMode } from '@/store/tool-view'
+import { $toolDisclosureStates, setHideCodeDiffs, setToolViewMode, setWorkFoldOpenByDefault } from '@/store/tool-view'
 
 import { stubThreadEnvironment, stubThreadViewportSize, ThreadRuntime, userMessage } from '../test-utils'
 import { Thread } from '../thread'
@@ -97,6 +97,7 @@ beforeEach(() => {
   $toolDisclosureStates.set({})
   setHideCodeDiffs(false)
   setToolViewMode('product')
+  setWorkFoldOpenByDefault(false)
   clearDismissedToolRows()
 })
 
@@ -128,6 +129,19 @@ describe('auto-retract on the next step', () => {
 
     fireEvent.click(workToggle(container)!)
     await waitFor(() => expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(2))
+  })
+
+  it('keeps a settled turn open when the reader turns expand on', async () => {
+    setWorkFoldOpenByDefault(true)
+    const { container } = render(<Harness message={groupMessage('assistant-drawer-open', 'complete')} />)
+
+    await waitFor(() => expect(workToggle(container)).not.toBeNull())
+    expect(workToggle(container)?.getAttribute('aria-expanded')).toBe('true')
+    expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(2)
+
+    // The per-response toggle still collapses it against the preference.
+    fireEvent.click(workToggle(container)!)
+    await waitFor(() => expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(0))
   })
 
   it('keeps a file-edit diff open when the agent moves on to its next step', async () => {

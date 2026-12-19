@@ -47,7 +47,7 @@ import {
   setTitlebarAppActionsSide,
   type TitlebarAppActionsSide
 } from '@/store/titlebar-app-actions'
-import { $hideCodeDiffs, $toolViewMode, setHideCodeDiffs, setToolViewMode } from '@/store/tool-view'
+import { $hideCodeDiffs, $toolViewMode, $workFoldOpenByDefault, setHideCodeDiffs, setToolViewMode, setWorkFoldOpenByDefault } from '@/store/tool-view'
 import { $toursEnabled, setToursEnabled } from '@/store/tours'
 import {
   $translucency,
@@ -1124,6 +1124,24 @@ function CollapseThinkingRow({ copy }: RowProps) {
   )
 }
 
+function ExpandWorkRow({ copy }: RowProps) {
+  const { t } = useI18n()
+  const a = t.settings.appearance
+  const open = useStore($workFoldOpenByDefault)
+  const shadowed = useStore($modeShadowed('workFoldOpenByDefault'))
+  const withModeNote = useModeNote()
+
+  return (
+    <ToggleRow
+      checked={open}
+      description={withModeNote(copy?.[1] ?? a.workFoldOpenDesc, shadowed)}
+      id={settingElementId(ids.workFoldOpen)}
+      label={copy?.[0] ?? a.workFoldOpenTitle}
+      onChange={setWorkFoldOpenByDefault}
+    />
+  )
+}
+
 function LinkPreviewsRow({ copy }: RowProps) {
   const { t } = useI18n()
   const a = t.settings.appearance
@@ -1171,6 +1189,7 @@ function AppearanceChatInteractionSettings() {
       <ToolCallsRow />
       <HideCodeDiffsRow />
       <CollapseThinkingRow />
+      <ExpandWorkRow />
       <LinkPreviewsRow />
     </>
   )
@@ -1428,6 +1447,7 @@ export function AppearanceAdvancedSettings() {
         <ToolCallsRow copy={copy.toolCalls} />
         <HideCodeDiffsRow copy={copy.hideCodeDiffs} />
         <CollapseThinkingRow copy={copy.collapseThinking} />
+        <ExpandWorkRow copy={copy.expandWork} />
         <LinkPreviewsRow copy={copy.linkPreviews} />
         <ReactionsRow copy={copy.reactions} />
         {!portal && <VibeHeartsRow copy={copy.vibeHearts} />}

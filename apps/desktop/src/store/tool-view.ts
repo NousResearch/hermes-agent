@@ -10,6 +10,7 @@ type ToolDisclosureStates = Record<string, boolean>
 
 const TOOL_VIEW_TECHNICAL_STORAGE_KEY = 'hermes.desktop.toolView.technical'
 const HIDE_CODE_DIFFS_STORAGE_KEY = 'hermes.desktop.toolView.hideCodeDiffs'
+const WORK_FOLD_OPEN_BY_DEFAULT_STORAGE_KEY = 'hermes...ult'
 const TOOL_DISCLOSURE_STORAGE_KEY = 'hermes.desktop.toolDisclosure.v1'
 const MAX_DISCLOSURE_STATES = 240
 
@@ -61,6 +62,26 @@ const $hideCodeDiffsPref = atom(storedBoolean(HIDE_CODE_DIFFS_STORAGE_KEY, false
 
 export const $toolViewMode = modeBound('toolViewMode', $toolViewModePref, mode => $toolViewModePref.set(mode))
 export const $hideCodeDiffs = modeBound('hideCodeDiffs', $hideCodeDiffsPref, hidden => $hideCodeDiffsPref.set(hidden))
+
+/** Where a finished turn's "Worked for" fold rests before the reader touches it. Off by default —
+ *  the collapsed line is the behavior the fold shipped with — while the rows it hides hold the
+ *  turn's prose answers, this preference is the standing way to keep them open. Desktop-local,
+ *  like the reasoning preference; Simple mode rests it folded without touching this preference. */
+const $workFoldOpenByDefaultPref = atom(storedBoolean(WORK_FOLD_OPEN_BY_DEFAULT_STORAGE_KEY, false))
+persistStore(
+  $workFoldOpenByDefaultPref,
+  (value, options) => persistBoolean(WORK_FOLD_OPEN_BY_DEFAULT_STORAGE_KEY, value, options),
+  false
+)
+export const $workFoldOpenByDefault = modeBound(
+  'workFoldOpenByDefault',
+  $workFoldOpenByDefaultPref,
+  value => $workFoldOpenByDefaultPref.set(value)
+)
+
+export function setWorkFoldOpenByDefault(value: boolean) {
+  $workFoldOpenByDefault.set(value)
+}
 export const $toolDisclosureStates = atom<ToolDisclosureStates>(loadToolDisclosureStates())
 const disclosureOpenCache = new Map<string, ReadableAtom<boolean | undefined>>()
 const anyDisclosureOpenCache = new Map<string, ReadableAtom<boolean>>()

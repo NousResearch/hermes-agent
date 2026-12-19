@@ -881,6 +881,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       hideThreadTimelineDesc: string
       reasoningCollapsedTitle: string
       reasoningCollapsedDesc: string
+      workFoldOpenTitle: string
+      workFoldOpenDesc: string
       chatTextScaleTitle: string
       chatTextScaleDesc: string
       uiScaleTitle: string

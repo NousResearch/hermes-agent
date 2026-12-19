@@ -157,6 +157,7 @@ export interface ModePolicy {
   statusbarVisible: boolean
   terminalOpen: boolean
   toolViewMode: ToolViewMode
+  workFoldOpenByDefault: boolean
 }
 
 export type ModePolicyKey = keyof ModePolicy
@@ -187,7 +188,9 @@ const SIMPLE_POLICY: PolicyTable = {
   statusbarVisible: context => context.freeTierSignInOpen || context.onboardingOpen,
   terminalOpen: false,
   // Product summaries; the technical payload view is the instrumentation itself.
-  toolViewMode: 'product'
+  toolViewMode: 'product',
+  // A quiet "Worked for" line instead of the step rows; the fold's own toggle still opens it.
+  workFoldOpenByDefault: false
 }
 
 // Advanced is deliberately `{}`: anything added here would stop being the

@@ -16,6 +16,7 @@ export interface AppearanceAdvancedCopy {
   vibeHearts: Row
   bubble: Row
   collapseThinking: Row
+  expandWork: Row
   density: Row
   readingWidth: Row
   timeline: Row
@@ -36,6 +37,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     vibeHearts: ['Vibe hearts', 'Floating hearts when you say thanks.'],
     bubble: ['Message bubble transparency', 'Solid at 0%; outline only at 100%.'],
     collapseThinking: ['Collapse thinking', 'Keep Hermes’s reasoning tucked away until you open it.'],
+    expandWork: ['Keep turn work expanded', 'Keep a finished turn’s rows visible under the "Worked for" line instead of folding them away.'],
     density: ['Spacing', 'How much room rows take in lists and the sidebar.'],
     readingWidth: ['Reading width', 'How wide chat messages and the composer stretch on large monitors.'],
     timeline: ['Thread timeline', 'Navigation bars along the right edge of a conversation.'],
@@ -66,6 +68,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     vibeHearts: ['Cœurs flottants', 'Des cœurs s’envolent quand vous dites merci.'],
     bubble: ['Transparence des bulles', 'Pleine à 0 % ; contour seul à 100 %.'],
     collapseThinking: ['Replier la réflexion', 'Garde le raisonnement de Hermes replié jusqu’à ce que vous l’ouvriez.'],
+    expandWork: ['Garder le travail du tour déplié', 'Garde les lignes d’un tour terminé visibles sous la ligne « A travaillé pendant … » au lieu de les replier.'],
     density: ['Espacement', 'La place que prennent les lignes dans les listes et la barre latérale.'],
     readingWidth: ['Largeur de lecture', 'Largeur maximale des messages et de la zone de saisie sur grand écran.'],
     timeline: ['Chronologie du fil', 'Barres de navigation le long du bord droit d’une conversation.'],
@@ -90,6 +93,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     vibeHearts: ['Vibe-Herzen', 'Schwebende Herzen, wenn du Danke sagst.'],
     bubble: ['Transparenz der Nachrichtenblasen', 'Deckend bei 0 %; nur Umriss bei 100 %.'],
     collapseThinking: ['Denken einklappen', 'Hält Hermes’ Überlegungen eingeklappt, bis du sie öffnest.'],
+    expandWork: ['Turn-Arbeit ausgedehnt lassen', 'Die Arbeitsschritte eines abgeschlossenen Turns unter der "Gearbeitet für …"-Zeile sichtbar lassen, statt sie einzuklappen.'],
     density: ['Abstände', 'Wie viel Platz Zeilen in Listen und in der Seitenleiste einnehmen.'],
     readingWidth: ['Lesebreite', 'Wie breit Nachrichten und Eingabefeld auf großen Monitoren werden.'],
     timeline: ['Verlaufsleiste', 'Navigationsbalken am rechten Rand einer Unterhaltung.'],
@@ -117,6 +121,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     vibeHearts: ['Corazones flotantes', 'Corazones que flotan cuando das las gracias.'],
     bubble: ['Transparencia de las burbujas', 'Opaca al 0 %; solo contorno al 100 %.'],
     collapseThinking: ['Contraer razonamiento', 'Mantiene el razonamiento de Hermes plegado hasta que lo abras.'],
+    expandWork: ['Mantener el trabajo del turno expandido', 'Muestra las filas de un turno terminado bajo la línea "Trabajó durante …" en lugar de plegarlas.'],
     density: ['Espaciado', 'Cuánto espacio ocupan las filas en las listas y la barra lateral.'],
     readingWidth: ['Ancho de lectura', 'Qué tanto se expanden los mensajes y el editor en monitores grandes.'],
     timeline: ['Línea de tiempo del hilo', 'Barras de navegación en el borde derecho de una conversación.'],
@@ -135,6 +140,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     vibeHearts: ['ハートの演出', 'お礼を言うとハートが浮かびます。'],
     bubble: ['メッセージの吹き出しの透明度', '0% で不透明、100% で枠線のみ。'],
     collapseThinking: ['思考を折りたたむ', 'エージェントの思考を開くまで折りたたんでおきます。'],
+    expandWork: ['ターンの作業展開ままにする', '完了したターンの作業行を「作業しました …」に折りたたまず表示します。'],
     density: ['間隔', 'リストとサイドバーの行の高さです。'],
     readingWidth: ['表示幅', '広い画面でチャット本文と入力欄をどこまで広げるか。'],
     timeline: ['スレッドのタイムライン', '会話の右端に表示されるナビゲーションバーです。'],
@@ -153,6 +159,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     vibeHearts: ['爱心特效', '道谢时飘出爱心。'],
     bubble: ['消息气泡透明度', '0% 为实心；100% 仅保留轮廓。'],
     collapseThinking: ['折叠思考过程', '在你展开之前，Hermes 的推理保持折叠。'],
+    expandWork: ['保持回合工作展开', '将已完成回合的工作行显示在「工作了 …」行下，而不是折叠进去。'],
     density: ['间距', '列表和侧边栏中每行占用的空间。'],
     readingWidth: ['阅读宽度', '在大屏幕上对话消息与输入框可展开的宽度。'],
     timeline: ['对话时间线', '对话右侧边缘的导航条。'],
@@ -171,6 +178,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     vibeHearts: ['愛心特效', '道謝時飄出愛心。'],
     bubble: ['訊息泡泡透明度', '0% 為實心；100% 只保留外框。'],
     collapseThinking: ['摺疊思考過程', '在你展開之前，Hermes 的推理保持摺疊。'],
+    expandWork: ['保持回合工作展開', '將已完成回合的工作行顯示在「工作了 …」行下，而不是摺疊進去。'],
     density: ['間距', '清單和側邊欄中每列佔用的空間。'],
     readingWidth: ['閱讀寬度', '在大螢幕上對話訊息與輸入框可展開的寬度。'],
     timeline: ['對話時間軸', '對話右側邊緣的導覽列。'],
@@ -189,6 +197,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     vibeHearts: ['Сердечки', 'Летящие сердечки, когда вы благодарите.'],
     bubble: ['Прозрачность пузырей сообщений', 'Сплошной при 0 %; только контур при 100 %.'],
     collapseThinking: ['Сворачивать размышления', 'Рассуждения Hermes свёрнуты, пока вы их не откроете.'],
+    expandWork: ['Оставлять работу хода развёрнутой', 'Строки завершённого хода остаются видимыми под строкой «Работал …», а не сворачиваются в неё.'],
     density: ['Интервалы', 'Сколько места занимают строки в списках и боковой панели.'],
     readingWidth: ['Ширина чтения', 'Насколько широко раскрываются сообщения и поле ввода на больших экранах.'],
     timeline: ['Шкала беседы', 'Панели навигации у правого края беседы.'],
@@ -207,6 +216,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     vibeHearts: ['قلوب عائمة', 'قلوب تطفو عندما تقول شكرًا.'],
     bubble: ['شفافية فقاعات الرسائل', 'مصمتة عند 0٪؛ إطار فقط عند 100٪.'],
     collapseThinking: ['طي التفكير', 'يبقي تفكير Hermes مطويًا حتى تفتحه.'],
+    expandWork: ['إبقاء عمل الدور موسّعًا', 'إبقاء صفوف الدور المنتهي ظاهرة تحت سطر «عمل لمدة …» بدل طيها إليه.'],
     density: ['التباعد', 'المساحة التي تأخذها الصفوف في القوائم والشريط الجانبي.'],
     readingWidth: ['عرض القراءة', 'مدى اتساع رسائل المحادثة ومربع الإدخال على الشاشات الكبيرة.'],
     timeline: ['الخط الزمني للمحادثة', 'أشرطة التنقل على الحافة اليمنى للمحادثة.'],

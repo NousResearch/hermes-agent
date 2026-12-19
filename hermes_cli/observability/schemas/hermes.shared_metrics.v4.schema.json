@@ -5769,6 +5769,7 @@
                 "kanban_heartbeat",
                 "kanban_link",
                 "kanban_list",
+                "kanban_reclaim",
                 "kanban_request_changes",
                 "kanban_request_review",
                 "kanban_show",

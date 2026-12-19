@@ -806,28 +806,32 @@ class AuthorityConnection:
             # characters. Resolve only that family before authorization so a unique hint reaches
             # the same durable local route as its full ID; ambiguous and missing prefixes retain
             # the normal not_found result.
+            store = authority_persistence(self.authority)
             if re.fullmatch(r'local-[0-9a-f]{16}', ref.session_id):
-                resolved_id = authority_persistence(self.authority).sessions.resolve_id(ref.session_id)
+                resolved_id = await asyncio.to_thread(store.sessions.resolve_id, ref.session_id)
                 if resolved_id is not None:
                     ref = SessionRef(ref.profile_id, resolved_id)
-            from gateway.session_local_migration import adopts_client_history, resolve_local_target
+            from gateway.session_local_migration import adopts_client_history, resolve_local_target, resume_local_target
             from gateway.session_policy_refresh import refresh_settled
             from persistence.authority.vocabulary import LEGACY_LOCAL_SOURCES
             # Another viewer's refresh mid-cleanup has committed a policy it has not published yet.
             await refresh_settled(self.authority, ref.session_id)
-            store = authority_persistence(self.authority)
-            row = store.sessions.get(ref.session_id)
+            row = await asyncio.to_thread(store.sessions.get, ref.session_id)
             # Canonical LOCAL compression/reset segments keep the receipt on their logical
             # owner, not on the physical transcript ID the history picker / Desktop supplies
             # after list_sessions projects the tip (#139306).
             if row and (row.source in LEGACY_LOCAL_SOURCES | {Platform.LOCAL.value}
                         or adopts_client_history(self.authority, self.actor, row)):
-                ref = resolve_local_target(self.authority, self.actor, store.lineage.tip(ref.session_id))
+                tip = await asyncio.to_thread(store.lineage.tip, ref.session_id)
+                if getattr(row, 'session_key', None):
+                    ref = await resume_local_target(self.authority, self.actor, tip)
+                else:  # Unrouted legacy adoption commits and publishes on the owner loop.
+                    ref = resolve_local_target(self.authority, self.actor, tip)
             elif row:
                 # A messaging compression continuation attaches to its lineage root, the session
                 # its lane's turns stream to; the reply names that root.
                 from gateway.session_route_recovery import messaging_owner_ref
-                ref = messaging_owner_ref(self.authority, ref)
+                ref = await asyncio.to_thread(messaging_owner_ref, self.authority, ref)
         if params.get('editor') is not None:
             self.authority.authorize(self.actor, ref, 'session:control')
             from gateway.session_local_mcp import resume_editor_mcp

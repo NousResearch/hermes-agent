@@ -70,6 +70,17 @@ class SidebarCacheTests(unittest.TestCase):
         self.assertEqual(calls, 1)
         self.assertEqual(second, {"profile": "all", "rows": [{"limit": 20}]})
 
+    def test_distinct_profile_scans_overlap(self):
+        both = threading.Barrier(2, timeout=5)
+
+        @profiles._sidebar_singleflight_cache
+        def scan(profile):
+            both.wait()
+            return profile
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(list(pool.map(scan, ("a", "b"))), ["a", "b"])
+
     def test_coalesces_concurrent_identical_scans(self):
         workers = 12
         entered = threading.Event()

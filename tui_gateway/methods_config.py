@@ -153,13 +153,13 @@ def _(rid, params: dict) -> dict:
         if db is None:
             return _ok(rid, {"projects": [], "active_id": None, "scoped_session_ids": []})
         if params.get("per_project_limit") is not None:
-            from persistence_assembly import open_long_read
             from tui_gateway.project_tree_paging import handle_projects_tree_paged
-            with open_long_read(db) as reader:
-                return handle_projects_tree_paged(rid, params, reader)
+            return handle_projects_tree_paged(rid, params, db)
+        preview_limit = params.get("preview_limit")
         tree, active_id = _stamped_project_tree(
-            db, params, preview_limit=int(params.get("preview_limit") or 3), hydrate=False,
-            session_limit=int(params.get("session_limit") or 2000), include_discovered=True)
+            db, params, preview_limit=int(preview_limit) if preview_limit is not None else 3,
+            hydrate=False, include_preview=False, session_limit=int(params.get("session_limit") or 2000),
+            include_discovered=True)
         return _ok(rid, {"projects": tree["projects"], "active_id": active_id,
                          "scoped_session_ids": tree["scoped_session_ids"]})
 

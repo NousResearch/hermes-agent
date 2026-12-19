@@ -63,6 +63,66 @@ def _seed_compacted(db, physical):
 
 
 @pytest.mark.asyncio
+async def test_resume_resolves_off_loop_but_publishes_on_loop(tmp_path, monkeypatch):
+    import threading
+    from gateway import session_local_recovery as recovery
+    from gateway.session_contract import SessionRef
+
+    authority, actor, ref, _ = await _local_session(tmp_path, monkeypatch)
+    loop = threading.get_ident()
+    seen = {}
+
+    def record(obj, name):
+        original = getattr(obj, name)
+
+        def wrapped(*args, **kwargs):
+            # Observe resolution up to publication, not the subsequent transcript attach.
+            if 'publish_local_session' not in seen:
+                seen.setdefault(name, set()).add(threading.get_ident() == loop)
+            return original(*args, **kwargs)
+        monkeypatch.setattr(obj, name, wrapped)
+
+    for name in ('get', 'resolve_id'):
+        record(authority.persistence.sessions, name)
+    record(authority.persistence.lineage, 'tip')
+    record(recovery, 'prepare_local_session')
+    record(recovery, 'publish_local_session')
+    hint = SessionRef(ref.profile_id, ref.session_id[:22])
+    assert (await _resume(authority, actor, hint, omit_messages=True))['session_id'] == ref.session_id
+    assert seen.pop('publish_local_session') == {True}
+    assert seen == dict(get={False}, resolve_id={False}, tip={False}, prepare_local_session={False})
+
+
+@pytest.mark.asyncio
+async def test_cold_resume_does_not_republish_a_deleted_session(tmp_path, monkeypatch):
+    import asyncio
+    from gateway.session_local_recovery import local_adapter, prepare_local_session
+    from gateway.session_mutations import mutate_session, retire_live_sessions
+    from persistence.core.errors import AuthorityRefusal
+
+    authority, actor, ref, _ = await _local_session(tmp_path, monkeypatch)
+    sid, handle = ref.session_id, authority._handle(ref)
+    route, store = authority.sessions[sid].route, authority.runner.session_store
+    retire_live_sessions(authority, [sid])  # cold, with its receipt still on disk
+    to_thread = asyncio.to_thread
+
+    async def delete_after_prepare(func, *args, **kwargs):
+        result = await to_thread(func, *args, **kwargs)
+        if func is prepare_local_session:
+            await mutate_session(authority, actor, ref, {
+                'session_id': sid, 'request_id': 'delete', 'operation': 'delete', 'payload': {},
+                'expected_revision': handle.revision, 'expected_generation': handle.execution_generation})
+        return result
+
+    monkeypatch.setattr(asyncio, 'to_thread', delete_after_prepare)
+    with pytest.raises(AuthorityRefusal, match='not_found'):
+        await _resume(authority, actor, ref, omit_messages=True)
+    assert authority.persistence.sessions.get(sid) is None
+    assert sid not in authority.sessions and sid not in local_adapter(authority).policies
+    assert route not in store._entries and route not in store._key_persistence_fences
+
+
+@pytest.mark.asyncio
 async def test_omit_messages_resume_reads_no_transcript(tmp_path, monkeypatch):
     authority, actor, ref, physical = await _local_session(tmp_path, monkeypatch)
     _seed_compacted(authority.persistence, physical)

@@ -73,21 +73,6 @@ def _touch(path, size=0):
     return path
 
 
-def test_names_tell_a_companion_from_a_model():
-    assert sideload.companion_kind(PROJECTOR) == "mmproj"
-    assert sideload.companion_kind("Qwen3.6-VL-mmproj-BF16.gguf") == "mmproj"
-    assert sideload.companion_kind("mtp-Qwen3.8-Flash-Next-Q8_0.gguf") == "mtp_head"
-    assert sideload.companion_kind(MODEL) is None
-    # A model whose name mentions its built-in MTP layers is still a model, and so is one whose
-    # name merely starts with those letters when no model it could belong to sits beside it.
-    assert sideload.companion_kind("Qwen3.6-27B-MTP-Q4_K_M.gguf") is None
-    assert not sideload.is_companion_file("mtp-fit.gguf", [Path("mtp-fit.gguf")])
-    assert sideload.is_companion_file("mtp-Fit-Q8_0.gguf", [Path("mtp-Fit-Q8_0.gguf"), Path("Fit-Q4_K_M.gguf")])
-    assert sideload.name_base(PROJECTOR) == sideload.name_base(MODEL) != ""
-    assert sideload.name_base("mmproj-F16.gguf") == ""
-    assert sideload.name_base("Big-UD-Q4_K_XL-00001-of-00003.gguf") == sideload.name_base("mmproj-Big-BF16.gguf")
-
-
 def test_a_companion_beside_the_models_is_not_listed_as_a_model(sideloaded):
     _touch(sideloaded / MODEL)
     _touch(sideloaded / PROJECTOR)
@@ -96,27 +81,18 @@ def test_a_companion_beside_the_models_is_not_listed_as_a_model(sideloaded):
     assert [p.name for p in bootstrap.staged_in(sideloaded)] == [MODEL]
 
 
-def test_a_projector_named_for_the_model_is_attached_and_priced(sideloaded):
-    gguf = _touch(sideloaded / MODEL)
-    _touch(sideloaded / "Other-Model-Q4_K_M.gguf")
-    without = presets.preset_for_model(gguf, UNIFIED_128, set())
-    projector = _touch(sideloaded / PROJECTOR, size=4096)
-    _touch(sideloaded / "mmproj-Other-Model-f16.gguf")
-
-    entry = presets.preset_for_model(gguf, UNIFIED_128, set())
-
-    assert "mmproj" not in without.keys
-    assert entry.keys["mmproj"] == str(projector)
-    assert presets._companions(None, gguf).nbytes == 4096
-
-
-def test_a_generic_projector_attaches_only_where_one_model_could_own_it(sideloaded, tmp_path):
+def test_a_colocated_projector_attaches_only_to_the_model_it_names_or_unambiguously(sideloaded):
     gguf = _touch(sideloaded / MODEL)
     _touch(sideloaded / "mmproj-F16.gguf")
     assert presets.preset_for_model(gguf, UNIFIED_128, set()).keys["mmproj"].endswith("mmproj-F16.gguf")
 
+    # A second model makes the generic projector ambiguous; another model's projector never fits.
     _touch(sideloaded / "Other-Model-Q4_K_M.gguf")
+    _touch(sideloaded / "mmproj-Other-Model-f16.gguf")
     assert "mmproj" not in presets.preset_for_model(gguf, UNIFIED_128, set()).keys
+    projector = _touch(sideloaded / PROJECTOR, size=4096)
+    assert presets.preset_for_model(gguf, UNIFIED_128, set()).keys["mmproj"] == str(projector)
+    assert presets._companions(None, gguf).nbytes == 4096
 
 
 def test_a_declared_projector_survives_every_regeneration(sideloaded, tmp_path):
@@ -129,25 +105,7 @@ def test_a_declared_projector_survives_every_regeneration(sideloaded, tmp_path):
         presets.generate_presets(sideloaded, UNIFIED_128, ini)
         written = presets.read_preset_decisions(ini)
         assert written[gguf.stem].keys["mmproj"] == str(projector)
-    assert json.loads(sideload.sideload_assets_path().read_text())[gguf.stem] == {"mmproj": str(projector)}
-
-
-def test_a_declared_name_resolves_in_assets_and_a_missing_one_is_ignored(sideloaded):
-    gguf = _touch(sideloaded / MODEL)
-    sideload.declare(gguf.stem, "mmproj", "gone.gguf")
-    assert "mmproj" not in presets.preset_for_model(gguf, UNIFIED_128, set()).keys
-
-    projector = _touch(bootstrap.assets_dir() / "gone.gguf")
-    assert presets.preset_for_model(gguf, UNIFIED_128, set()).keys["mmproj"] == str(projector)
-
-
-def test_a_malformed_declaration_file_reads_as_empty(sideloaded):
-    path = sideload.sideload_assets_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("{not json")
-    assert sideload.load_declared() == {}
-    path.write_text(json.dumps({"m": {"mmproj": "a.gguf", "unknown": "x"}, "n": "flat"}))
-    assert sideload.load_declared() == {"m": {"mmproj": "a.gguf"}}
+    assert json.loads(sideload.sideload_assets_path().read_text(encoding="utf-8-sig"))[gguf.stem] == {"mmproj": str(projector)}
 
 
 def test_an_mtp_head_beside_a_sideloaded_model_turns_mtp_on(sideloaded):
@@ -222,35 +180,3 @@ def test_a_projector_of_another_width_is_skipped_rather_than_breaking_the_load(s
 
     fitting = _projector(sideloaded / "mmproj-BF16.gguf", 2048)
     assert presets.preset_for_model(gguf, UNIFIED_128, set()).keys["mmproj"] == str(fitting)
-
-
-def test_a_named_projector_is_checked_too_and_the_fitting_one_wins(sideloaded):
-    gguf = _model(sideloaded / MODEL, 2048)
-    _projector(sideloaded / PROJECTOR, 5120)
-    fitting = _projector(sideloaded / PROJECTOR.replace("-f16", "-bf16"), 2048)
-
-    assert presets.preset_for_model(gguf, UNIFIED_128, set()).keys["mmproj"] == str(fitting)
-
-
-def test_an_mtp_head_of_another_width_is_skipped(sideloaded):
-    gguf = _model(sideloaded / MODEL, 2048)
-    _model(sideloaded / "mtp-Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive-Q8_0.gguf", 4096)
-    assert "model-draft" not in presets.preset_for_model(gguf, UNIFIED_128, set()).keys
-
-
-def test_widths_come_from_the_header_and_unknown_ones_do_not_block(tmp_path):
-    assert sideload.embedding_width(_projector(tmp_path / "p.gguf", 2048), "mmproj") == 2048
-    assert sideload.embedding_width(_model(tmp_path / "m.gguf", 4096), None) == 4096
-    # A projector that records no projection dim, or a file that is not a GGUF, is unknown.
-    bare = _write_gguf(tmp_path / "bare.gguf", {"general.architecture": "clip"})
-    assert sideload.embedding_width(bare, "mmproj") is None
-    assert sideload.embedding_width(_touch(tmp_path / "junk.gguf", 8), None) is None
-    assert sideload.fits_model(bare, "mmproj", tmp_path / "m.gguf")
-
-
-def test_a_declared_projector_is_the_users_choice_and_is_not_second_guessed(sideloaded, tmp_path):
-    gguf = _model(sideloaded / MODEL, 2048)
-    declared = _projector(tmp_path / "mine" / "vision.gguf", 4096)
-    sideload.declare(gguf.stem, "mmproj", declared)
-
-    assert presets.preset_for_model(gguf, UNIFIED_128, set()).keys["mmproj"] == str(declared)

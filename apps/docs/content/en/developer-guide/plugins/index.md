@@ -1167,6 +1167,34 @@ def register(ctx):
 - `ctx.get_config()` / `ctx.set_config()` access only this plugin's settings namespace; `ctx.state` stores plugin-owned runtime data under the active agent.
 - If this function crashes, the plugin is disabled but Hermes continues fine
 
+### Inspect a profile and follow delegated work
+
+`ctx.inventory()` returns a frozen `PluginInventory` with two tuples. `plugins` lists discovered
+plugins by registry key, including disabled ones. `tools` lists registered tools by name, with
+their toolset and description. This includes global tools and this profile's registrations,
+not a session's temporary tools. The inventory does not run availability checks or grant
+permission to call a tool. Use `ctx.dispatch_tool()` for a call.
+
+`ctx.register_subagent_observer()` delivers a `SubagentEvent` when Hermes announces a child
+and when it reports the result. The event contains IDs and the role, not the goal, summary
+or tool arguments. A stop also carries the status and elapsed milliseconds. Hermes removes
+both subscriptions on unload. The callback is synchronous and its return value is ignored.
+
+```python
+from hermes_cli.plugin_events import SubagentEvent
+
+
+def register(ctx):
+    def observe(event: SubagentEvent) -> None:
+        if event.phase == "stop":
+            ctx.state.set("last_status", event.status)
+
+    ctx.register_subagent_observer(observe)
+```
+
+`ctx.current_cron_execution()` returns the same frozen `CronExecution` in both isolation
+modes. Outside the firing profile, after the run, or in delegated work it returns `None`.
+
 **`dispatch_tool` example — a slash command that runs a tool:**
 
 ```python

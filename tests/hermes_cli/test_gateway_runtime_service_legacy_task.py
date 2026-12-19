@@ -181,11 +181,18 @@ def test_ensure_starts_a_stopped_gateway_beside_the_pre_wscript_task(tmp_path, m
     home.mkdir(mode=0o700)
     name = "Hermes_Gateway_" + service.service_suffix(home)
     queries = _schtasks(service, monkeypatch, name, _legacy_task_xml(str(_wrapper(home.resolve(), name))))
-    spawned = []
+    spawned, owner = [], [runtime.GatewayDiscovery("absent")]
     monkeypatch.setattr(service.sys, "platform", "win32")
-    monkeypatch.setattr(runtime, "discover_gateway_endpoint", lambda *a, **k: runtime.GatewayDiscovery("absent"))
-    monkeypatch.setattr(start, "spawn_unmanaged_gateway", lambda target, **k: spawned.append(Path(target)))
-    result = runtime.ensure_gateway_runtime(home, timeout=0.3)
+    monkeypatch.setattr(runtime, "discover_gateway_endpoint", lambda *a, **k: owner[-1])
+
+    def spawn(target, **_k):
+        # Once spawned, discovery reports an owner so ensure returns at once: the deadline is a
+        # bound on a regression, not a budget a slow pooled worker must reach the spawn within.
+        spawned.append(Path(target))
+        owner.append(runtime.GatewayDiscovery("inaccessible", reason_code="spawned"))
+
+    monkeypatch.setattr(start, "spawn_unmanaged_gateway", spawn)
+    result = runtime.ensure_gateway_runtime(home, timeout=30)
     assert result.reason_code != "service_identity_unverified"
     assert spawned == [home.resolve()]
     assert all(argv[0] == "whoami.exe" or argv[:2] == ["schtasks.exe", "/Query"] for argv in queries)

@@ -68,13 +68,14 @@ export const deGatewayHost: GatewayHostTranslations = {
     section: 'Dein Computer',
     title: 'Ausführung auf diesem Computer',
     description:
-      'Agenten auf deinen anderen Rechnern und in Hermes Cloud dürfen Befehle ausführen, Dateien lesen und bearbeiten und Apps auf diesem Computer nutzen. Die Befehlsfreigaben von Hermes gelten weiterhin.',
-    modes: { off: 'Aus', ask: 'Jedes Mal fragen', always: 'Immer erlauben' },
+      'Dieser Agent läuft auf einem anderen Rechner und darf Befehle ausführen, Dateien lesen und bearbeiten und Apps auf diesem Computer nutzen. Jeder Agent hat seine eigene Einstellung. Die Befehlsfreigaben von Hermes gelten weiterhin.',
+    overviewDescription: 'Befehle ausführen, Dateien bearbeiten und Apps auf diesem Computer nutzen',
     status: (os, shell) => `${os} · ${shell}`,
     noGitBash:
       'Zum Ausführen von Befehlen wird Git for Windows benötigt. Installiere es von git-scm.com und starte Hermes neu.',
     computerUseOn: 'Computersteuerung ist verfügbar.',
     computerUseOff: 'Computersteuerung ist auf diesem Computer nicht installiert.',
-    failed: 'Einstellung konnte nicht geändert werden'
+    failed: 'Einstellung konnte nicht geändert werden',
+    notAsked: 'Noch nicht gefragt: Hermes fragt, wenn dieser Agent zum ersten Mal auf diesen Computer zugreift.'
   }
 }

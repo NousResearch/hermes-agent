@@ -65,21 +65,26 @@ def targets_path(action_id: Optional[str] = None, *, log_dir: Optional[Path] = N
     return _gate_base(log_dir) / f".update-targets-{aid}.json"
 
 
+def _clean_targets(targets: list) -> list[dict[str, Any]]:
+    return [
+        {"home": str(t["home"]), "pid": int(t["pid"]),
+         **({"wait_only": True} if t.get("wait_only") is True else {})}
+        for t in targets
+        if isinstance(t, dict) and t.get("home") and isinstance(t.get("pid"), int)
+    ]
+
+
 def record_pause_targets(
     targets: list[dict[str, Any]],
     action_id: Optional[str] = None,
     *,
     log_dir: Optional[Path] = None,
 ) -> None:
-    """Persist the exact gateway ``(home, pid)`` identities this updater run asked to pause."""
+    """Persist the exact gateway identities this run paused or is observing before a Windows stop."""
     path = targets_path(action_id, log_dir=log_dir)
     if path is None:
         return
-    clean = [
-        {"home": str(t["home"]), "pid": int(t["pid"])}
-        for t in targets
-        if isinstance(t, dict) and t.get("home") and isinstance(t.get("pid"), int)
-    ]
+    clean = _clean_targets(targets)
     with contextlib.suppress(OSError):
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".json.tmp")
@@ -102,11 +107,7 @@ def read_pause_targets(
         return []
     if not isinstance(data, list):
         return []
-    return [
-        {"home": str(t["home"]), "pid": int(t["pid"])}
-        for t in data
-        if isinstance(t, dict) and t.get("home") and isinstance(t.get("pid"), int)
-    ]
+    return _clean_targets(data)
 
 
 def read_gate_state(action_id: Optional[str] = None, *, log_dir: Optional[Path] = None) -> Optional[str]:
@@ -221,6 +222,16 @@ def claim_commit(action_id: Optional[str] = None, *, log_dir: Optional[Path] = N
         promote_from=_FORCED,
         log_dir=log_dir,
     )
+
+
+def claim_windows_pause() -> str:
+    """Commit before the first stop, remembering a racing Force even on the last idle poll."""
+    if _atomic_claim(None, _COMMITTED, accept_existing=frozenset({_COMMITTED})):
+        return _COMMITTED
+    # Do not promote Force in the first claim: the updater, not the web handler, sends the RPC.
+    if read_gate_state() == _FORCED and claim_commit():
+        return _FORCED
+    return _CANCEL
 
 
 def is_cancel_requested(action_id: Optional[str] = None, *, log_dir: Optional[Path] = None) -> bool:

@@ -290,7 +290,7 @@ def _branch(repo: Any, session_id: str, payload: Mapping[str, Any], prepared: Pr
     """The branch handler's fences; the publication is a reference limit."""
     receipt, target = _local_receipt_or_refuse(repo, session_id)
     store, authority, tables = _ctx(repo)
-    guards.require_idle(store, authority, tables, list(dict.fromkeys([session_id, target])))
+    guards.require_branchable(store, authority, tables, list(dict.fromkeys([session_id, target])))
     parent_policy = receipt["policy"]
     if prepared is None:
         if parent_policy.get("editor_mcp_json"):

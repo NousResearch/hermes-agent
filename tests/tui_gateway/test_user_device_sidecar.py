@@ -81,6 +81,26 @@ def test_a_sidecar_session_runs_device_user_calls_on_the_declaring_socket(tmp_pa
     assert len(desktop.frames) == sent
 
 
+def test_a_sidecar_chat_forgets_its_grant_when_the_app_redeclares(tmp_path):
+    """The sidecar's requests cannot name their agent, so it cannot tell which agent's setting changed: a
+    re-declaration from the same computer forgets the chat's grant, and the next action asks again instead of
+    reusing one the app has revoked (session-authority routes keep theirs: test_user_device_bridge)."""
+    from gateway.user_device_bridge import session_route
+    from tui_gateway import user_device_sidecar
+    from tui_gateway.connection_capabilities import apply_client_capabilities
+    desktop = _DesktopSocket()
+    apply_client_capabilities(desktop, {"device": _descriptor(tmp_path, tmp_path)})
+    sid = f"sc-{uuid.uuid4().hex[:8]}"
+    user_device_sidecar.note(sid, desktop)
+    route = session_route(user_device_sidecar._OWNER, sid)
+    route.grants.keep_session("g-chat", None)
+
+    apply_client_capabilities(desktop, {"device": _descriptor(tmp_path, tmp_path)})  # another agent's change
+
+    assert route.grants.session_grant() is None
+    assert not route.withdrawn
+
+
 def test_device_requests_are_never_replayed_to_a_resuming_client(tmp_path):
     """A resuming window (or a second window of the same app) must never get an open device.exec again: it would
     run the command a second time, and the params carry stdin (file content)."""
@@ -220,3 +240,23 @@ def test_a_device_rebuild_keeps_the_turns_model_including_a_once_pick(monkeypatc
     server._rebuild_for_user_device(sid, {"agent": once, "session_key": sid})
     assert (fresh.model, fresh.provider, fresh.base_url) == ("once-model", "nous", "https://once/v1")
     assert fresh.reasoning_config == {"effort": "high"}
+
+
+def test_a_device_rebuild_inside_a_turn_keeps_the_turns_session_route(monkeypatch):
+    """Turn preparation binds the session key and UI id before the device sync runs; the rebuild must
+    not open and clear its own scope (clearing is not nestable and would empty both for the turn)."""
+    from types import SimpleNamespace
+    from gateway.session_context import get_session_env, reset_session_vars
+    from tui_gateway import server
+
+    agent = SimpleNamespace(model="m", provider="p", base_url="", reasoning_config=None)
+    monkeypatch.setattr(server, "_rebuild_session_agent", lambda *_a, **_kw: agent)
+    sid = f"sc-{uuid.uuid4().hex[:8]}"
+    session = {"agent": agent, "session_key": "turn-key"}
+    server._set_session_context("turn-key", ui_session_id=sid)
+    try:
+        server._rebuild_for_user_device(sid, session)
+
+        assert (get_session_env("HERMES_SESSION_KEY"), get_session_env("HERMES_UI_SESSION_ID")) == ("turn-key", sid)
+    finally:
+        reset_session_vars()

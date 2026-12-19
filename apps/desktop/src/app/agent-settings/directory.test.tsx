@@ -19,7 +19,7 @@ import { $defaultProfileRoute } from '@/store/default-profile'
 import type * as FleetRosterStore from '@/store/fleet-roster'
 import { refreshFleetRoster } from '@/store/fleet-roster'
 import type * as ProfileStore from '@/store/profile'
-import { $profiles, refreshProfiles } from '@/store/profile'
+import { $profiles, $unfinishedProfileDeletes, refreshProfiles } from '@/store/profile'
 import { stubMenuDomApis } from '@/test/jsdom'
 
 import type * as SimplifiedAgents from '../chat/sidebar/use-simplified-agents'
@@ -101,6 +101,19 @@ it('lands on the full-page Agents directory instead of auto-redirecting (HADESK-
   expect(screen.getByRole('button', { name: 'Research · Studio' })).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: 'Research · Studio' }))
   expect(screen.getByLabelText('route').textContent).toBe('/settings?agentProfile=research&connection=beta')
+})
+
+it('opens the shared AI accounts & keys row on Providers & Keys, not Account & Plan (HADESK-893)', () => {
+  narrow = false
+  render(
+    <MemoryRouter>
+      <AgentDirectory onClose={vi.fn()} />
+      <Route />
+    </MemoryRouter>,
+    { wrapper: withQueries }
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Open in Settings' }))
+  expect(screen.getByLabelText('route').textContent).toBe('/settings?tab=providers')
 })
 
 it('lists agents in a narrow window and opens the chosen gateway/profile identity', () => {
@@ -209,6 +222,27 @@ it.each(['directory', 'navigation'])(
     expect(refreshProfiles).toHaveBeenCalledTimes(2)
   }
 )
+
+it('keeps the unfinished-delete notice when the roster loads empty', async () => {
+  narrow = false
+  roster.agents = []
+  const message = "Deletion of profile 'worker' did not finish. Finish it with `hermes profile delete worker`."
+  $unfinishedProfileDeletes.set([{ message, name: 'worker', path: '/home/user/.hermes/profiles/worker' }])
+
+  try {
+    render(
+      <MemoryRouter>
+        <AgentDirectory onClose={vi.fn()} />
+      </MemoryRouter>,
+      { wrapper: withQueries }
+    )
+
+    expect(await screen.findByText(`worker · ${en.profiles.unfinishedDelete}`)).toBeTruthy()
+    expect(screen.getByText(message)).toBeTruthy()
+  } finally {
+    $unfinishedProfileDeletes.set([])
+  }
+})
 
 it.each(['local', null] as const)(
   'moves the DEFAULT badge and Agents landing target to the saved default agent (connectionId=%s)',

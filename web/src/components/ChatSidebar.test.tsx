@@ -5,6 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { EVENTS_CONNECT_TIMEOUT_MS, EVENTS_MAX_RECONNECT_ATTEMPTS } from '@/lib/events-reconnect'
 
+// Static on purpose: a dynamic import inside a test charges ChatSidebar's cold
+// module transform to that test's timeout, and a test that times out mid-import
+// resumes later and opens a socket inside the next test.
+import { ChatSidebar } from './ChatSidebar'
+
 const apiMocks = vi.hoisted(() => ({
   buildWsUrl: vi.fn(async () => 'ws://localhost/api/events?channel=chat-1'),
   getModelInfo: vi.fn(async () => ({
@@ -175,8 +180,6 @@ afterEach(async () => {
 
 describe('ChatSidebar event socket', () => {
   it('routes loopback 4401 closes through stale-token recovery', async () => {
-    const { ChatSidebar } = await import('./ChatSidebar')
-
     await render(<ChatSidebar channel="chat-1" />)
 
     await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1))
@@ -215,7 +218,6 @@ describe('ChatSidebar event socket', () => {
       model: 'configured-primary'
     })
 
-    const { ChatSidebar } = await import('./ChatSidebar')
     await render(<ChatSidebar channel="chat-1" />)
 
     // The badge seeds from config (/api/model/info): the configured primary.
@@ -245,7 +247,6 @@ describe('ChatSidebar event socket', () => {
       model: 'configured-primary'
     })
 
-    const { ChatSidebar } = await import('./ChatSidebar')
     await render(<ChatSidebar channel="chat-1" />)
     await openedFeedSocket()
 
@@ -261,8 +262,6 @@ describe('ChatSidebar event socket', () => {
   })
 
   it("ignores the synchronous sidecar state replay", async () => {
-    const { ChatSidebar } = await import("./ChatSidebar");
-
     await render(<ChatSidebar channel="chat-1" />);
     await vi.waitFor(() => expect(gatewayMocks.onState).toHaveBeenCalled());
 
@@ -277,8 +276,6 @@ describe('ChatSidebar event socket', () => {
   });
 
   it("auto-redials the JSON-RPC sidecar after a transient close (#95951)", async () => {
-    const { ChatSidebar } = await import("./ChatSidebar");
-
     await render(<ChatSidebar channel="chat-1" />);
 
     // The sidecar subscribes state handlers via onState; the first
@@ -314,7 +311,6 @@ describe('ChatSidebar event socket reconnect', () => {
   })
 
   async function renderSidebar() {
-    const { ChatSidebar } = await import('./ChatSidebar')
     await render(<ChatSidebar channel="chat-1" />)
     await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1))
   }
@@ -370,7 +366,6 @@ describe('ChatSidebar event socket reconnect', () => {
     });
 
     try {
-      const { ChatSidebar } = await import("./ChatSidebar");
       await render(<ChatSidebar channel="chat-1" />);
       expect(stateHandlers.length).toBeGreaterThanOrEqual(2);
 
@@ -776,7 +771,6 @@ describe('ChatSidebar sidecar redial grace (#129393)', () => {
   const latestHandler = () => stateHandlers[stateHandlers.length - 1]
 
   async function renderSidebar() {
-    const { ChatSidebar } = await import('./ChatSidebar')
     await render(<ChatSidebar channel="chat-1" />)
   }
 
@@ -861,8 +855,6 @@ describe('ChatSidebar sidecar redial grace (#129393)', () => {
 
 describe('ChatSidebar sidecar session', () => {
   async function readyWith(payload: Record<string, unknown>) {
-    const { ChatSidebar } = await import('./ChatSidebar')
-
     await render(<ChatSidebar channel="chat-1" />)
     await vi.waitFor(() => expect(gatewayMocks.handlers.has('gateway.ready')).toBe(true))
     await act(async () => {
@@ -892,7 +884,6 @@ describe('ChatSidebar sidecar session', () => {
   })
 
   it('drops its ready listener when the connection fails before a ready frame', async () => {
-    const { ChatSidebar } = await import('./ChatSidebar')
     gatewayMocks.connect.mockRejectedValueOnce(new Error('dial failed'))
 
     await render(<ChatSidebar channel="chat-1" />)
@@ -917,7 +908,6 @@ describe('ChatSidebar sidecar session', () => {
     vi.useFakeTimers()
 
     try {
-      const { ChatSidebar } = await import('./ChatSidebar')
       await render(<ChatSidebar channel="chat-1" />)
       expect(gatewayMocks.connect).toHaveBeenCalledTimes(1)
 

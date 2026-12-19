@@ -109,7 +109,7 @@ def _install_plugin_debug_handler(force: bool = False) -> None:
 
 _install_plugin_debug_handler()
 
-# The function that fires each name is listed in website/docs/developer-guide/plugins/index.md
+# The function that fires each name is listed in apps/docs/content/en/developer-guide/plugins/index.md
 # ("Where each hook fires"); add a row there when you add a hook.
 VALID_HOOKS: set[str] = {
     # on_tool_start: non-blocking fail-open observer right after pre_tool_call/guardrails approve execution.
@@ -217,11 +217,17 @@ VALID_HOOKS: set[str] = {
     # post_curator_run: after a curator pass wrote logs/curator/<run>/ (run.json + REPORT.md). Kwargs:
     # run_dir, run_json_path, report_md_path, dry_run. Observer; returns ignored.
     "post_curator_run",
+    # pre_background_review: once per AUTOMATIC memory/skill review (never /refine), after the fork is
+    # built and before its first request. Kwargs: model, provider (the fork's resolved runtime; no
+    # fallback chain), routed, parent_model, parent_provider, review_memory, session_id, platform.
+    # Return {"action": "skip_skills"} to skip a skill-only review or run a memory/combined one
+    # memory-only (skill_manage undispatchable). Fail-open.
+    "pre_background_review",
 }
 
 # Hooks whose directive the shell-hook response parser has no channel for. VALID_HOOKS doubles as
 # the shell-hook allow-list, so these are refused loudly instead of having output silently ignored.
-SHELL_UNSUPPORTED_HOOKS: set[str] = {"transform_api_error_classification"}
+SHELL_UNSUPPORTED_HOOKS: set[str] = {"transform_api_error_classification", "pre_background_review"}
 
 _env_enabled = env_var_enabled  # imported by plugins/memory
 
@@ -245,6 +251,7 @@ class LoadedPlugin:
     # (agent_init_plugin_deps); None until then, () once satisfied. A rediscovery builds fresh entries.
     missing_dependencies: Optional[tuple[str, ...]] = None
     dependencies_read_on: Optional[tuple[str, ...]] = None  # the sys.path that verdict was read under
+    revision: Optional[str] = None  # plugins_revision.plugin_revision: its code as this load read it
 
 
 def _resolve_hook_callback_timeout() -> float:
@@ -331,8 +338,9 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         self._approval_transports: dict[str, Any] = {}
         self._slack_action_handlers: list[tuple] = []
         self._platform_handler_factories: dict[str, list[tuple]] = {}
-        # Process-owned discovery listeners (``on_plugin_loaded``); never cleared by unload().
+        # Process-owned discovery listeners (``on_plugin_loaded``, ``on_plugins_reloaded``); never cleared by unload().
         self._plugin_loaded_listeners: list[Callable] = []
+        self._plugins_reloaded_listeners: list[Callable] = []
         # Event bus: owner-tagged subscriptions (unload removes zombies); one daemon worker keeps
         # registration order while emitters never block; per-worker chain depth caps mutual emitters.
         self._subscriptions: dict[str, list[_EventSubscription]] = {}
@@ -491,7 +499,9 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
                 return
             # ``on_plugin_loaded`` reports the plugins this sweep loads that the process did not have before
             # (boot: everything; a mid-run install/enable: just the newcomer), keyed on the pre-sweep set.
-            loaded_before = frozenset(k for k, p in self._plugins.items() if not p.error and not p.deferred)
+            # ``on_plugins_reloaded`` reports previously-loaded plugins whose module was replaced or unloaded
+            # so live adapters re-wire even when no newcomer appeared (#166360).
+            loaded_before = {k: p.module for k, p in self._plugins.items() if not p.error and not p.deferred}
             # Read before the scan: a tree that moves while the sweep runs differs at the next compare.
             self.tree_signature = plugin_tree_signature()
             if force:
@@ -528,8 +538,17 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
             except BaseException:
                 self._discovered = False
                 raise
+            loaded_after = {k: p.module for k, p in self._plugins.items() if not p.error and not p.deferred}
+            reloaded_keys = [
+                k for k, old_mod in loaded_before.items()
+                if k not in loaded_after or loaded_after[k] is not old_mod
+            ]
+            loaded_before_keys = frozenset(loaded_before)
+            del loaded_before, loaded_after
         # Outside the lock: a listener (the gateway's re-wire) may read the registry from another thread.
-        self._notify_plugin_loaded(loaded_before)
+        self._notify_plugin_loaded(loaded_before_keys)
+        if reloaded_keys:
+            self._notify_plugins_reloaded(reloaded_keys)
 
     def _re_register_config_hooks_after_force(self) -> None:
         """Restore config-owned shell hooks/outbound webhooks after a force clear; each guarded
@@ -623,7 +642,7 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         # bundled key from another directory (resolve_manifest_winners); gate the winners, then
         # load survivors in requires_plugins order (see resolve_plugin_load_order).
         winners = resolve_manifest_winners(manifests)
-        to_load = {k: m for k, m in winners.items() if self._gate_manifest(m, disabled, enabled)}
+        to_load = {k: m for k, m in winners.items() if self._gate_manifest(m, disabled, enabled, frozenset(winners))}
         for lookup_key in resolve_plugin_load_order(to_load):
             manifest = to_load[lookup_key]
             self._warn_python_dependencies(manifest)
@@ -634,12 +653,12 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
                         sum(1 for p in self._plugins.values() if p.enabled))
 
     def _gate_manifest(
-        self, manifest: PluginManifest, disabled: set[str], enabled: Optional[set[str]],
+        self, manifest: PluginManifest, disabled: set[str], enabled: Optional[set[str]], keys=frozenset(),
     ) -> bool:
         """Route one winning manifest per :func:`gate_manifest`: load now, defer, or record as
         skipped (introspection-only placeholder). Returns True only for plugins that go through the
         dependency-ordered load pass."""
-        verdict = gate_manifest(manifest, disabled, enabled)
+        verdict = gate_manifest(manifest, disabled, enabled, keys)
         if manifest.kind == "platform" and verdict.action in {"load", "load_now", "defer"}:
             note_loaded_plugin_env(manifest)  # reload_env's known set, also after an in-process install
         if verdict.action == "load":

@@ -1,3 +1,5 @@
+import type { CanonicalDetachedHold } from '@hermes/shared'
+
 import type { SessionRuntimeInfo } from '@/types/hermes'
 
 import { noteListedSubmissions } from './admitted-submissions'
@@ -22,6 +24,7 @@ interface PendingSubmission {
   text: string
   displayText?: string
   status?: string
+  detachedHold?: QueuedPromptEntry['detachedHold']
   /** Where in the session's event order the owner last listed this admission as pending. */
   seen?: PendingSnapshotFence
   /** The snapshot's queued-row controls; carried to the card only, never journaled. */
@@ -197,10 +200,34 @@ type RawReceipts = any[]
 // Retired identities are remembered per session only as long as a late snapshot can matter.
 const RETIRED_MEMORY = 200
 
-const isStale = (raw: { admission_id: string; status: string }, known: Record<string, PendingSubmission>) =>
-  (STATUS_RANK[raw.status] ?? 0) < (STATUS_RANK[known[raw.admission_id]?.status ?? ''] ?? -1)
+function isStale(raw: { admission_id: string; status: string; detached_hold?: CanonicalDetachedHold },
+  known: Record<string, PendingSubmission>, fence?: PendingSnapshotFence) {
+  const previous = known[raw.admission_id]
 
-function collectReceipts(value: RawReceipts, known: Record<string, PendingSubmission>) {
+  // A verified worker is the one unknown -> started transition. A late snapshot must
+  // neither lose a held card's protection nor resurrect it after reattachment.
+  if (previous?.detachedHold || raw.detached_hold) {
+    if (predates(fence, previous?.seen)) { return true }
+    if (previous?.detachedHold && raw.status === 'started' && fence) { return false }
+  }
+
+  return (STATUS_RANK[raw.status] ?? 0) < (STATUS_RANK[previous?.status ?? ''] ?? -1)
+}
+
+function checkWindow(hold: CanonicalDetachedHold | null | undefined, previous?: PendingSubmission) {
+  if (!hold) { return undefined }
+
+  const prior = previous?.detachedHold
+  const deadline = Date.now() + hold.remaining_s * 1000
+
+  return {
+    firstDetectedAt: hold.first_detected_at,
+    duration: (hold.check_deadline_at - hold.first_detected_at) * 1000,
+    deadline: prior?.firstDetectedAt === hold.first_detected_at ? Math.min(prior.deadline, deadline) : deadline
+  }
+}
+
+function collectReceipts(value: RawReceipts, known: Record<string, PendingSubmission>, fence?: PendingSnapshotFence) {
   const receipts = new Map<string, PendingSubmission>()
   const admissionByInput = new Map<string, string>()
 
@@ -210,7 +237,7 @@ function collectReceipts(value: RawReceipts, known: Record<string, PendingSubmis
     }
 
     const id = raw.admission_id
-    const stale = isStale(raw, known)
+    const stale = isStale(raw, known, fence)
 
     // A stale status is still a listing: the admission is pending at its stronger observed state
     // (a replayed `started` keeps an `unknown` card and its Discard). A retired one stays retired.
@@ -227,6 +254,7 @@ function collectReceipts(value: RawReceipts, known: Record<string, PendingSubmis
       id,
       text: typeof raw.user === 'string' ? raw.user : (known[id]?.text ?? ''),
       status: stale ? known[id].status : raw.status,
+      detachedHold: stale ? known[id].detachedHold : checkWindow(raw.detached_hold, known[id]),
       ...(Array.isArray(raw.controls) ? { controls: raw.controls.filter((c: unknown) => typeof c === 'string') } : {})
     })
   }
@@ -259,7 +287,7 @@ function projectQueue(
 
     if (receipt) {
       if (receipt.status !== 'started') {
-        next.push({ ...entry, id: receipt.id, serverStatus: receipt.status, serverControls: receipt.controls })
+        next.push({ ...entry, id: receipt.id, serverStatus: receipt.status, serverControls: receipt.controls, detachedHold: receipt.detachedHold })
       }
 
       receipts.delete(receipt.id)
@@ -276,6 +304,7 @@ function projectQueue(
         displayText: receipt.displayText,
         attachments: [],
         queuedAt: Date.now(),
+        detachedHold: receipt.detachedHold,
         serverStatus: receipt.status,
         serverControls: receipt.controls
       })
@@ -315,13 +344,14 @@ function updateKnownReceipts(known: Record<string, PendingSubmission>, value: Ra
   }
 
   for (const raw of value) {
-    if (typeof raw?.admission_id === 'string' && !isStale(raw, known)) {
+    if (typeof raw?.admission_id === 'string' && !isStale(raw, known, fence)) {
       const previous = known[raw.admission_id]
 
       known[raw.admission_id] = {
         ...previous,
         id: raw.admission_id,
         text: raw.user ?? previous?.text ?? '',
+        detachedHold: checkWindow(raw.detached_hold, previous),
         // A steer in transfer reads `started` but can still go back to its queue place: it never
         // raises the admission's rank, so the owner's later `queued` listing repaints its card.
         status: raw.steering === true ? (previous?.status ?? 'queued') : raw.status,
@@ -352,7 +382,7 @@ export function reconcilePendingSubmissions(
 
   const before = readPendingSubmissions(key)
   const known = { ...before }
-  const { receipts, admissionByInput } = collectReceipts(value, known)
+  const { receipts, admissionByInput } = collectReceipts(value, known, fence)
 
   const stillPending = new Set(Object.values(known).filter(entry =>
     entry.status && entry.status !== 'retired' && predates(fence, entry.seen) &&

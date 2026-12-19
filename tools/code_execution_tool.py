@@ -25,13 +25,14 @@ import uuid
 from collections.abc import Set as AbstractSet
 from typing import Any, Dict, List, Optional, Tuple
 
+from terminal_backends.credential_files import to_agent_visible_cache_path
 from tools.context import propagate_context_to_thread
 from tools.registry import registry, tool_error
 
 from hermes_time import get_timezone_name
 from tools.code_execution_env import _child_cwd_ladder, _resolve_child_cwd, _resolve_child_python
 from tools.code_execution_rpc import (
-    _execute_checked, _private_dirs_cmd, _remote_write, _rpc_poll_loop, tool_errors_since,
+    RpcLog, _execute_checked, _private_dirs_cmd, _remote_write, _rpc_poll_loop, tool_errors_since,
 )
 from tools.results import head_tail_split, truncation_notice
 
@@ -103,7 +104,7 @@ def _spill_full_stdout(stdout_text: str, env: Any = None) -> Optional[str]:
         cache_dir = ensure_spill_dir(get_hermes_dir("cache/exec", "exec_spill"), keep_group=True)
         path = cache_dir / f"stdout-{digest}.txt"
         write_text_exclusive(path, stdout_text, overwrite=True)
-        return str(path)
+        return to_agent_visible_cache_path(str(path), host_spill=True)
     except Exception as exc:
         logger.debug("Failed to spill execute_code stdout: %s", exc)
         return None
@@ -412,31 +413,33 @@ def _get_or_create_env(task_id: str):
     """``(env, env_type)`` — the environment the terminal/file tools share for *task_id*, created on
     first use (same double-checked per-task lock pattern as file_tools._get_file_ops)."""
     from terminal_backends.backends import (_container_config_from_config, _create_environment,
-                                              _local_config_from_config, _ssh_config_from_config)
+                                              _local_config_from_config, _ssh_config_from_config,
+                                              task_env_type)
     from tools.terminal_tool import (
-        _active_environments, _env_lock, _get_env_config, _last_activity,
+        _active_environments, _env_lock, _get_env_config, _last_activity, _lookup_active_env,
         _start_cleanup_thread, _creation_locks, _creation_locks_lock, _task_env_overrides,
         _resolve_container_task_id, _resolve_task_host_cwd, _is_container_backend, _select_image,
+        _task_backends, resolve_task_overrides,
     )
     effective_task_id = _resolve_container_task_id(task_id)
-    from terminal_backends.hosted_scope import admit_env
+    # The backend the terminal and file tools plan for this task: a cached env on another one is
+    # never reused, and a bound backend (``device``) is created as such, not as the configured one.
+    config = _get_env_config()
+    task_overrides = resolve_task_overrides(task_id)
+    env_type = task_env_type(config, task_overrides)
+    backends = _task_backends(env_type, task_overrides)
     def _cached():
         with _env_lock:
-            env = admit_env(_active_environments.get(effective_task_id))
-            if env is not None:
-                _last_activity[effective_task_id] = time.time()
-        return env
+            return _lookup_active_env(effective_task_id, None, backends)
     env = _cached()
     if env is not None:
-        return env, _get_env_config()["env_type"]
+        return env, env_type
     with _creation_locks_lock:
         task_lock = _creation_locks.setdefault(effective_task_id, threading.Lock())
     with task_lock:
         env = _cached()
         if env is not None:
-            return env, _get_env_config()["env_type"]
-        config = _get_env_config()
-        env_type = config["env_type"]
+            return env, env_type
         overrides = _task_env_overrides.get(effective_task_id, {})
         container_config = None
         if _is_container_backend(env_type):
@@ -612,7 +615,7 @@ def _run_remote_per_call(env, env_type: str, code: str, effective_task_id: str,
     serve file-RPC from a polling thread, run, clean up."""
     sandbox_dir = f"{_env_temp_dir(env)}/hermes_exec_{uuid.uuid4().hex[:12]}"
     quoted_sandbox_dir = shlex.quote(sandbox_dir)
-    tool_call_counter, tool_call_log, stop_event, rpc_thread = [0], [], threading.Event(), None
+    tool_call_counter, tool_call_log, stop_event, rpc_thread = [0], RpcLog(), threading.Event(), None
     try:
         # Private dirs: the sandbox lives under a shared temp dir and carries the
         # RPC token (in req files) and tool results. Fail closed on setup
@@ -801,7 +804,7 @@ def execute_code(
     _mode = _get_execution_mode()
     _child_cwd, _missing_cwd = _child_cwd_ladder(_mode, "", task_id=task_id or "")
     return record_execution_backend("code", "local", execute_in_session_kernel(
-        code, task_id=task_id or "", mode=_mode, child_python=_resolve_child_python(_mode),
+        code, task_id=task_id or "", mode=_mode, child_python=_resolve_child_python(_mode, _child_cwd),
         child_cwd=_child_cwd, missing_cwd=_missing_cwd,
         sandbox_tools=frozenset(_sandbox_tools_for(enabled_tools)),
         timeout=_cfg.get("timeout", DEFAULT_TIMEOUT),
@@ -863,6 +866,18 @@ _TOOL_DOC_LINES = [
 ]
 
 
+def _schema_limits() -> str:
+    # Match the execution defaults without interpolating arbitrary config text into prompts.
+    cfg = _load_config()
+    timeout = cfg.get("timeout", DEFAULT_TIMEOUT)
+    calls = cfg.get("max_tool_calls", DEFAULT_MAX_TOOL_CALLS)
+    duration = f"{timeout}-second" if type(timeout) is int and timeout > 0 else "configured"
+    if type(timeout) is int and timeout == DEFAULT_TIMEOUT:
+        duration = "5-minute"
+    maximum = f"max {calls} tool calls" if type(calls) is int and calls > 0 else "configured tool limit"
+    return f"Limits: {duration} timeout, {maximum} per call. "
+
+
 def build_execute_code_schema(enabled_sandbox_tools: AbstractSet[str] | None = None,
                               mode: str | None = None) -> dict:
     """execute_code schema listing only *enabled_sandbox_tools* — a disabled tool (e.g. web off)
@@ -901,7 +916,7 @@ def build_execute_code_schema(enabled_sandbox_tools: AbstractSet[str] | None = N
         "work instead of re-loading it. A timed-out or interrupted call loses that state.\n\n"
         "Available via `from hermes_tools import ...` (each returns a dict):\n\n"
         f"{tool_lines}\n\n"
-        "Limits: 5-minute timeout, max 50 tool calls per call. Stdout over "
+        f"{_schema_limits()}Stdout over "
         "50KB shows head/tail inline; the FULL text is auto-saved to a file whose path rides in the result.\n\n"
         f"{cwd_note}\n\n"
         "Helpers require imports: `from hermes_tools import json_parse, shell_quote, retry`. "

@@ -3,7 +3,7 @@ import './compact-controls-sheet.css'
 import { DEFAULT_REASONING_EFFORT } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
-import { type MouseEvent, type MutableRefObject, useCallback, useEffect, useRef, useState } from 'react'
+import { type MouseEvent, type MutableRefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { $widthClass } from '@/app/redesign/breakpoints'
@@ -18,9 +18,8 @@ import { formatModelPillLabel } from '@/lib/model-status-label'
 import { reasoningEffortLabel } from '@/lib/reasoning-effort'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
-import { $approvalModes, type ApprovalMode } from '@/store/approval-mode'
+import type { ApprovalMode } from '@/store/approval-mode'
 import { repoStatusForCwd } from '@/store/coding-status'
-import { $activeGatewayProfile } from '@/store/profile'
 import { $projectTree, $worktreeDialog, projectNameForCwd } from '@/store/projects'
 import { $currentCwd, $currentModelSource, $defaultReasoningEffort, setModelPickerOpen } from '@/store/session'
 import { $signUpRequired } from '@/store/visitor-access'
@@ -35,13 +34,15 @@ import { RICH_INPUT_SLOT } from './rich-editor'
 import { useComposerScope } from './scope'
 import { CodingStatusRow } from './status-stack/coding-row'
 import type { ChatBarState } from './types'
-import { ComposerApprovalPill, ComposerProjectPill } from './workspace-controls'
+import { useComposerVisible } from './visibility'
+import { ComposerApprovalPill, ComposerProjectPill, useComposerApprovalMode } from './workspace-controls'
 
 const UNKNOWN_TIER = atom('')
 
 interface CompactControlsSummary {
   approvalLabel: string
-  approvalMode: ApprovalMode
+  /** null while unread (never read, or its gateway went away): labelled Unknown, never Smart. */
+  approvalMode: ApprovalMode | null
   effortLabel: string | null
   modelLabel: string
   nonDefaultApproval: boolean
@@ -145,26 +146,52 @@ export interface CompactControlsSheetState {
 /** Coordinates the compact controls bottom sheet's open state, responsive gate, and where focus
  *  goes on close (the editor's caret when opened mid-typing, else the opener). */
 export function useCompactControlsSheet(redesigned = true, hudMode = false): CompactControlsSheetState {
+  const paneVisible = useComposerVisible()
   const compactWidth = useStore($widthClass) === 'compact'
   const signUpRequired = useStore($signUpRequired)
-  const [open, setOpen] = useState(false)
+  const [open, setOpenState] = useState(false)
   const restoreFocusRef = useRef<(() => void) | null>(null)
+  const visibleRef = useRef(paneVisible)
+  visibleRef.current = paneVisible
   const enabled = redesigned && !hudMode && compactWidth && !signUpRequired
 
   // Leaving compact (a wider window, the sign-up wall) unmounts the sheet. Drop its open state too,
   // or coming back to compact would reopen it with no user action.
   if (!enabled && open) {
-    setOpen(false)
+    setOpenState(false)
   }
 
+  // A keep-alive tab switch or floating-composer swap hides this composer. The
+  // dialog must not outlive it over the newly fronted tab, must not latch open
+  // while hidden, and its close must not hand focus back into the hidden pane.
+  useLayoutEffect(() => {
+    if (!paneVisible) {
+      setOpenState(false)
+    }
+  }, [paneVisible])
+
+  const setOpen = useCallback((next: boolean) => {
+    setOpenState(visibleRef.current ? next : false)
+  }, [])
+
   const openSheet = useCallback((pressRestore?: FocusRestore | null) => {
+    if (!visibleRef.current) {
+      return
+    }
+
     restoreFocusRef.current = pressRestore ?? captureFocusRestore()
-    setOpen(true)
+    setOpenState(true)
   }, [])
 
   const handleCloseAutoFocus = useCallback((event: Event) => {
     const restore = restoreFocusRef.current
     restoreFocusRef.current = null
+
+    if (!visibleRef.current) {
+      event.preventDefault()
+
+      return
+    }
 
     if (restore) {
       event.preventDefault()
@@ -175,7 +202,7 @@ export function useCompactControlsSheet(redesigned = true, hudMode = false): Com
   return {
     enabled,
     handleCloseAutoFocus,
-    open: enabled && open,
+    open: enabled && open && paneVisible,
     openSheet,
     setOpen
   }
@@ -257,14 +284,10 @@ function useCompactControlsSummary({
   const runtimeId = useStore(view.$runtimeId)
   const viewCwd = useStore(view.$cwd)
   const globalCwd = useStore($currentCwd)
-  const activeProfile = useStore($activeGatewayProfile)
-  const modes = useStore($approvalModes)
+  const approvalMode = useComposerApprovalMode(profile).mode
   const effectiveCwd = (cwd || viewCwd || globalCwd || '').trim()
   // Subscribed: the project tree loads, and projects get renamed, after the composer mounts.
   const projectName = useStoreSelector($projectTree, () => projectNameForCwd(effectiveCwd))
-
-  const targetProfile = (profile || activeProfile || 'default').trim() || 'default'
-  const approvalMode: ApprovalMode = modes[targetProfile] ?? 'smart'
 
   const approvalLabels: Record<ApprovalMode, string> = {
     manual: t.shell.approvalMode.manual,
@@ -281,7 +304,7 @@ function useCompactControlsSummary({
   })
 
   return {
-    approvalLabel: approvalLabels[approvalMode],
+    approvalLabel: approvalMode ? approvalLabels[approvalMode] : t.shell.approvalMode.unread,
     approvalMode,
     effortLabel: resolveEffortSummaryLabel({
       defaultEffort,
@@ -345,7 +368,7 @@ export function ComposerCompactControlsTrigger({
       aria-haspopup="dialog"
       aria-label={ariaParts.join(' · ')}
       className="h-(--composer-control-size) min-w-0 flex-1 gap-1.5 rounded-md px-1 text-xs font-normal text-(--ui-text-secondary) hover:bg-(--chrome-action-hover) hover:text-foreground"
-      data-approval-mode={summary.approvalMode}
+      data-approval-mode={summary.approvalMode ?? 'unknown'}
       data-non-default-approval={summary.nonDefaultApproval ? '' : undefined}
       data-slot="composer-compact-summary"
       data-testid="composer-compact-controls-trigger"
@@ -409,24 +432,16 @@ export function ComposerCompactKeyboardControlsButton({
   profile?: null | string
 }) {
   const { t } = useI18n()
-  const activeProfile = useStore($activeGatewayProfile)
-  const modes = useStore($approvalModes)
+  const approvalMode = useComposerApprovalMode(profile).mode
   const press = usePressCapturedOpen(onOpen)
 
   if (!active) {
     return null
   }
 
-  const targetProfile = (profile || activeProfile || 'default').trim() || 'default'
-  const approvalMode: ApprovalMode = modes[targetProfile] ?? 'smart'
   const nonDefaultApproval = approvalMode !== 'smart'
 
-  const approvalLabel =
-    approvalMode === 'off'
-      ? t.shell.approvalMode.off
-      : approvalMode === 'manual'
-        ? t.shell.approvalMode.manual
-        : t.shell.approvalMode.smart
+  const approvalLabel = approvalMode ? t.shell.approvalMode[approvalMode] : t.shell.approvalMode.unread
 
   const ariaLabel = nonDefaultApproval
     ? `${t.composer.sessionControls} · ${t.shell.approvalMode.title}: ${approvalLabel}`
@@ -437,7 +452,7 @@ export function ComposerCompactKeyboardControlsButton({
       aria-haspopup="dialog"
       aria-label={ariaLabel}
       className={cn(GHOST_ICON_BTN, 'relative shrink-0 p-0')}
-      data-approval-mode={approvalMode}
+      data-approval-mode={approvalMode ?? 'unknown'}
       data-non-default-approval={nonDefaultApproval ? '' : undefined}
       data-slot="composer-compact-keyboard-trigger"
       data-testid="composer-compact-settings-button"
@@ -558,6 +573,7 @@ export function ComposerCompactControlsSheet({
 }: ComposerCompactControlsSheetProps) {
   const { t } = useI18n()
   const scope = useComposerScope()
+  const composerVisible = useComposerVisible()
   const hasLiveMenu = Boolean(model.modelMenuContent)
 
   // The `composer.modelPicker` hotkey and an error card's "Switch provider" reach the model menu
@@ -567,7 +583,7 @@ export function ComposerCompactControlsSheet({
   useEffect(
     () =>
       onComposerModelMenuRequest(target => {
-        if (!active || open || disabled || target !== scope.target) {
+        if (!active || !composerVisible || open || disabled || target !== scope.target) {
           return
         }
 
@@ -577,7 +593,7 @@ export function ComposerCompactControlsSheet({
           setModelPickerOpen(true)
         }
       }),
-    [active, disabled, hasLiveMenu, onRequestOpen, open, scope.target]
+    [active, composerVisible, disabled, hasLiveMenu, onRequestOpen, open, scope.target]
   )
 
   if (!active) {

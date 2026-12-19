@@ -74,5 +74,5 @@ async def test_a_row_names_its_source(owner):
 async def test_a_turn_blocked_on_a_prompt_reads_waiting(owner, monkeypatch):
     await owner.submit('hi')
     controls = owner.authority.sessions['chat'].controls
-    monkeypatch.setattr(controls, 'snapshot', lambda session_id, generation: ({'kind': 'approval'},))
+    monkeypatch.setattr(controls, 'waiting_kinds', lambda: ['approval'])
     assert (await owner.active())['chat']['status'] == 'waiting'

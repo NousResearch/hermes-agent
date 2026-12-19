@@ -6,6 +6,8 @@ import type { TranslationOverrides } from './define-locale'
 export const arBoot = {
   boot: {
     ready: 'Hermes Desktop جاهز',
+    loadingDesktopHeadline: 'جارٍ تحميل تطبيق سطح المكتب...',
+    loadingSubtitle: 'سيُفتح هنا بمجرد أن يصبح وكيلك جاهزًا. قد يستغرق هذا لحظة.',
     desktopBootFailedWithMessage: message => `فشل تشغيل سطح المكتب: ${message}`,
     steps: {
       connectingGateway: 'جار الاتصال ببوابة سطح المكتب',
@@ -18,6 +20,7 @@ export const arBoot = {
     // نصوص تشغيل Webapp: تبويب المتصفح لا يسمّي تطبيق سطح المكتب (lib/boot-copy).
     webapp: {
       ready: 'Hermes جاهز',
+      loadingHeadline: 'جارٍ تحميل تطبيق الويب...',
       steps: {
         startingConnection: 'جار بدء الاتصال',
         startingHermes: 'جار بدء Hermes...'
@@ -368,7 +371,34 @@ export const arBoot = {
     price: (input, output) => `${input} إدخال / ${output} إخراج لكل مليون رمز`,
     change: 'تغيير',
     startChatting: 'ابدأ',
-    docs: provider => `وثائق ${provider}`
+    docs: provider => `وثائق ${provider}`,
+    cliSignIn: {
+      intro: 'يفتح متصفحك صفحة تسجيل الدخول. وافق هناك وسيتولى Hermes الباقي.',
+      runYourself: 'تفضّل الطرفية؟ شغّل الأمر بنفسك',
+      starting: 'جار فتح صفحة تسجيل الدخول…',
+      opened:
+        'صفحة تسجيل الدخول مفتوحة في متصفحك. وافق هناك وسيكتمل الأمر تلقائيا. وإذا عرضت الصفحة رمزا بدلا من ذلك، فالصقه أدناه.',
+      startButton: 'فتح صفحة تسجيل الدخول',
+      rowSubtitle: 'سجّل الدخول عبر متصفحك',
+      codeLabel: 'الرمز من صفحة تسجيل الدخول',
+      codePlaceholder: 'الصق الرمز',
+      reopen: 'إعادة فتح صفحة تسجيل الدخول',
+      waiting: 'بانتظار إكمالك في المتصفح…',
+      accountAddedTitle: 'تمت إضافة الحساب',
+      signedInAgainTitle: 'تم تسجيل الدخول',
+      accountAdded: provider => `أُضيف حساب ${provider} آخر. ينتقل Hermes إلى الحساب التالي عندما يبلغ أحدها حد خطته.`,
+      signedInAgain: provider => `تم تسجيل الدخول إلى حساب ${provider} مجددا.`,
+      accountsTitle: 'الحسابات',
+      accountsIntro: 'يستخدم Hermes حسابا واحدا في كل مرة وينتقل إلى التالي عندما يبلغ حد خطته.',
+      addAccount: provider => `إضافة حساب ${provider} آخر`,
+      stateActive: 'قيد الاستخدام',
+      stateReady: 'جاهز',
+      stateSignedOut: 'تم تسجيل الخروج',
+      stateRateLimited: time => `بلغ حد الخطة · يعود في ${time}`,
+      signInAgain: 'تسجيل الدخول مجددا',
+      remove: label => `إزالة ${label}`,
+      removeDetail: 'سيتوقف Hermes عن استخدام هذا الحساب وينسى تسجيل دخوله على هذا الكمبيوتر. لن يتغير الحساب نفسه.'
+    }
   }
 } satisfies Pick<
   TranslationOverrides,

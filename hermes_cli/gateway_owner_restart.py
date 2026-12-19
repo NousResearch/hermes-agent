@@ -8,7 +8,8 @@ from __future__ import annotations
 import threading
 import time
 
-from hermes_cli.gateway_client import DISCONNECTED, NOT_SENT, GatewayClientError, GatewayRPCError, GatewayUnavailableError
+from hermes_cli.gateway_client import (DISCONNECTED, NO_ANSWER, NOT_SENT, GatewayClientError, GatewayRPCError,
+                                       GatewayUnavailableError)
 from hermes_cli.gateway_connection import hold_wait, release_wait
 
 # In-band owner refusals that leave the request intact: a draining owner admits nothing new, and a
@@ -50,7 +51,7 @@ def _transport_lost(exc) -> bool:
     if type(exc) is not GatewayClientError:
         return False
     text = str(exc)
-    return text in (DISCONNECTED, NOT_SENT) or text.startswith(("Gateway connection", "Gateway did not answer"))
+    return text in (DISCONNECTED, NOT_SENT, NO_ANSWER) or text.startswith("Gateway connection")
 
 
 class SuccessorWaitStopped(GatewayClientError):

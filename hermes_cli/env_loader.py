@@ -3,23 +3,35 @@
 from __future__ import annotations
 
 import codecs
+import hashlib
 import io
 import itertools
 import logging
 import os
 import sys
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 # Kept at module level on purpose: importing this module must fail when the dotenv install is
 # wiped (#57828) so early recovery provably runs before third-party imports (test_early_recovery).
-# The parser internals are imported lazily below because gateway tests stub ``sys.modules["dotenv"]``.
-import dotenv
+# The parser internals live in ``hermes_cli.dotenv_parser`` because gateway tests stub ``sys.modules["dotenv"]``.
+import dotenv  # dotenv-reader: ok — #57828 early-recovery import sentinel
+from hermes_cli.dotenv_parser import (
+    decode_dotenv_bytes,
+    dotenv_assigned,
+    dotenv_has_quoted_name as _quoted_name,
+    dotenv_multiline,
+    parse_dotenv_bindings_text,
+    parse_dotenv_file as _parse_dotenv_file,
+    resolve_dotenv_assignments as _resolve_dotenv_assignments,
+)
 from hermes_constants import hermes_home_key, is_launch_only_env_key
 from hermes_cli.left_core_migration import profile_env_names
 from pm.environments import remember_inherited_path
 from utils import atomic_replace, mkstemp_beside
+from hermes_cli.config_env_refs import refs_read_from
+from hermes_cli.profile_env import global_env_snapshot, is_global_env, is_process_home, load_env_file
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +76,10 @@ _SECRET_SOURCE_RESTORE_BY_HOME: dict[str, dict[str, str]] = {}
 # cleared by a per-home ``reset_secret_source_cache``: it describes ``os.environ``, which a reset does not
 # touch, and the next pass needs it to revoke.
 _SECRET_SOURCE_WRITES_BY_HOME: dict[str, dict[str, tuple[str, str, str | None]]] = {}
+# Per home: (source name, env name) → value for each name a source supplied but the shell/.env already
+# held (``skipped_existing``), so a failed re-pull keeps masking it. Mask bookkeeping only, never an owned
+# write (nothing here is revoked from os.environ); keyed by source because several can skip one name.
+_SKIPPED_SOURCE_VALUES_BY_HOME: dict[str, dict[tuple[str, str], str]] = {}
 # Per home: YAML-bridge claims a source released when it supplied the name (applied OR skipped as equal)
 # — name → (source name, bridge marker digest). Revoking that source hands the value back to the bridge
 # while it is still the bridged value, or a later YAML tightening would read it as the operator's.
@@ -73,6 +89,19 @@ _RELEASED_BRIDGE_CLAIMS_BY_HOME: dict[str, dict[str, tuple[str, str]]] = {}
 # re-parse + ASCII sweep re-run each time (Bitwarden's own cache only saves the network call).
 _APPLIED_HOMES: set[str] = set()
 _SECRET_SOURCE_CACHE_LOCK = threading.RLock()
+# One hydration lock per canonical home: concurrent callers for one home still fetch once, while a slow
+# pull for one home never blocks another home's hydration (#152902).
+_HYDRATE_HOME_LOCKS: dict[str, threading.RLock] = {}
+# Bumped (under the record lock) by every reset: a hydration commits its snapshot only when neither its
+# home's generation nor the global one moved since it started, so a reset during a pull is never undone
+# by that pull's stale result (it is discarded and re-pulled).
+_HOME_GENERATIONS: dict[str, int] = {}
+_GLOBAL_GENERATION = [0]
+_STALE = object()
+_STALE_RETRIES = 3
+# Leaf lock (nothing is taken under it): every write, pop or clear of a home's values and restore records holds
+# it, so a reader never sees half a change.
+_SECRET_SOURCE_RECORD_LOCK = threading.Lock()
 
 # What THIS process has published from dotenv files, per variable: (value before our first publish, or
 # None if absent; last value we published; load pass that published it). Reloads run per gateway turn and
@@ -83,6 +112,9 @@ _SECRET_SOURCE_CACHE_LOCK = threading.RLock()
 # One process-wide record (not per home/project scope): the environ is process-wide, so alternating
 # callers (gateway with a project .env, cron without; home A then B) must peel each other's output too.
 _DOTENV_PUBLISHED: dict[str, tuple[str | None, str, int]] = {}
+# /reload is a separate publisher. Keep only receipts, not a second secret
+# store; do not change dotenv interpolation, launch ownership or reload policy.
+_RELOAD_RECEIPTS: dict[str, bytes] = {}
 _DOTENV_PASSES = itertools.count()
 _DOTENV_LOCK = threading.RLock()
 # The environment this process was launched with, copied by the first ``load_hermes_dotenv()`` (every entry
@@ -114,8 +146,6 @@ _PROFILE_MANAGED_ENV_KEYS: frozenset[str] = frozenset({
 def _env_keys_defined_in_dotenv(path: Path) -> set[str]:
     """KEY names assigned in a dotenv file (including empty ``KEY=``), via the same tokenizer that installs
     profile scopes — a key the installer sees is a key the dashboard scrub sees (BOM'd first line included)."""
-    from agent.secret_scope import load_env_file
-
     return set(load_env_file(path))
 
 
@@ -223,6 +253,22 @@ def get_secret_source_values(hermes_home: str | os.PathLike) -> dict[str, str]:
     return dict(_SECRET_SOURCE_VALUES_BY_HOME.get(hermes_home_key(hermes_home), {}))
 
 
+def get_secret_source_record(hermes_home: str | Path) -> tuple[dict[str, str], frozenset[str]]:
+    """The home's source values (``get_secret_source_values``) and the names among them a source applied over the
+    ``.env`` (``AppliedVar.authoritative``), read as one pair under the record lock. A name holds authority only
+    where both records hold the same value, so a values record replaced without its restore record (as tests
+    do) lends no stale value authority."""
+    with _SECRET_SOURCE_RECORD_LOCK:
+        values = get_secret_source_values(hermes_home)
+        restore = _SECRET_SOURCE_RESTORE_BY_HOME.get(hermes_home_key(hermes_home), {})
+    return values, frozenset(n for n, v in restore.items() if values.get(n) == v)
+
+
+def _applied_over_dotenv(report, values: dict[str, str]) -> dict[str, str]:
+    """The recorded *values* a source applied over the ``.env`` (``AppliedVar.authoritative``)."""
+    return {n: values[n] for n, a in report.provenance.items() if a.authoritative and n in values}
+
+
 def hydrate_profile_secret_sources(hermes_home: str | os.PathLike) -> dict[str, str]:
     """Resolve one profile's configured sources without mutating ``os.environ``: multiplex gateways route
     turns to profiles that never ran the process-global dotenv path, so resolve against a private mapping
@@ -230,24 +276,74 @@ def hydrate_profile_secret_sources(hermes_home: str | os.PathLike) -> dict[str, 
     Fail-open / once-per-home like ``_apply_external_secret_sources``; never returns plaintext .env entries.
     The one fail-closed case is D32's: under the remote config backend, a source that supplies a
     protected name raises :class:`ConfigBackendUnavailable` and records nothing for the home."""
-    with _SECRET_SOURCE_CACHE_LOCK:
-        return _hydrate_profile_secret_sources(Path(hermes_home))
-
-
-def _hydrate_profile_secret_sources(home: Path) -> dict[str, str]:
-    """Locked implementation for :func:`hydrate_profile_secret_sources`."""
     from agent.safe_worker_policy import worker_config_snapshot
 
     if worker_config_snapshot() is not None:
         return {}
+    home = Path(hermes_home)
     home_key = hermes_home_key(home)
-    if home_key in _APPLIED_HOMES:
-        return get_secret_source_values(home)
+    # Loop-side callers (sender authorization, dashboard handlers) land here on every request. A home
+    # already loaded must never wait, and a pull holds only ITS home's lock: one profile's slow vault
+    # fetch never stalls another profile's scope (#152902).
+    loaded = _loaded_snapshot(home_key)
+    if loaded is not None:
+        return loaded
+    with _SECRET_SOURCE_RECORD_LOCK:
+        home_lock = _HYDRATE_HOME_LOCKS.setdefault(home_key, threading.RLock())
+    with home_lock:
+        result: object = _STALE
+        for _attempt in range(_STALE_RETRIES):
+            result = _hydrate_profile_secret_sources(home, home_key)
+            if result is not _STALE:
+                break
+        return {} if result is _STALE else result  # type: ignore[return-value]
+
+
+def secret_sources_ready(hermes_home: str | os.PathLike) -> bool:
+    """Whether a hydrate of *hermes_home* would pull no source now: it is loaded, or its current config has
+    no ``secrets:`` section (read through the signature-cached loader, so one added later is seen at once).
+    A section whose sources are all inactive still counts as not ready: activation is each source's own
+    rule (``SecretSource.is_enabled``), so preparing it is the safe answer. A gateway check that cannot
+    await reads this before binding the profile on the loop (#152902)."""
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+
+    home = Path(hermes_home)
+    with _SECRET_SOURCE_RECORD_LOCK:
+        if hermes_home_key(home) in _APPLIED_HOMES:
+            return True
+    try:
+        cfg = _load_secrets_config(home)
+    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- unreadable: a hydrate would retry it
+        return False
+    return not cfg
+
+
+def _loaded_snapshot(home_key: str) -> dict[str, str] | None:
+    """The home's values when it is marked loaded, read together with the marker (None when not loaded)."""
+    with _SECRET_SOURCE_RECORD_LOCK:
+        if home_key not in _APPLIED_HOMES:
+            return None
+        return dict(_SECRET_SOURCE_VALUES_BY_HOME.get(home_key, {}))
+
+
+def _generation(home_key: str) -> tuple[int, int]:
+    return _GLOBAL_GENERATION[0], _HOME_GENERATIONS.get(home_key, 0)
+
+
+def _hydrate_profile_secret_sources(home: Path, home_key: str):
+    """Implementation for :func:`hydrate_profile_secret_sources`, under *home*'s hydration lock. The
+    source fetch runs outside ``_SECRET_SOURCE_CACHE_LOCK``; only the process-wide bookkeeping takes it.
+    Returns ``_STALE`` when a reset landed during the attempt (nothing of it is recorded)."""
+    loaded = _loaded_snapshot(home_key)
+    if loaded is not None:
+        return loaded
 
     # A retry must not keep serving a partial result after the source is removed, disabled, or can no
     # longer be evaluated. Publish only the snapshot established by this attempt.
-    _SECRET_SOURCE_VALUES_BY_HOME.pop(home_key, None)
-    _SECRET_SOURCE_RESTORE_BY_HOME.pop(home_key, None)
+    with _SECRET_SOURCE_RECORD_LOCK:
+        _SECRET_SOURCE_VALUES_BY_HOME.pop(home_key, None)
+        _SECRET_SOURCE_RESTORE_BY_HOME.pop(home_key, None)
+        generation = _generation(home_key)
 
     try:
         cfg = _load_secrets_config(home)
@@ -262,10 +358,9 @@ def _hydrate_profile_secret_sources(home: Path) -> dict[str, str]:
         return {}
 
     try:
-        from agent.secret_scope import _is_global_env, load_env_file
         from agent.secret_sources.registry import apply_all
 
-        local_env = {name: value for name, value in os.environ.items() if _is_global_env(name)}
+        local_env = {name: value for name, value in os.environ.items() if is_global_env(name)}
         local_env.update(load_env_file(home / ".env"))
         # Mirror load_hermes_dotenv()'s .op.env bootstrap (1Password token lives in gitignored .op.env)
         # or cold profiles fail 1Password hydration. .env wins.
@@ -281,6 +376,19 @@ def _hydrate_profile_secret_sources(home: Path) -> dict[str, str]:
     except Exception:
         return {}
 
+    from hermes_cli.config_backend import get_config_backend
+
+    # The fetch above ran under this home's lock alone; the process-wide maps are written under the
+    # shared lock, held only for this in-memory bookkeeping. The backend is resolved before it: its
+    # first call may import a module, and nothing that can wait on a home lock runs under the shared one.
+    backend = get_config_backend()
+    with _SECRET_SOURCE_CACHE_LOCK:
+        return _record_hydrated_sources(home, home_key, report, local_env, env_before, backend, generation)
+
+
+def _record_hydrated_sources(home: Path, home_key: str, report, local_env: dict, env_before: dict,
+                             backend, generation: tuple[int, int]):
+    """Record one finished hydration of *home* (see :func:`_hydrate_profile_secret_sources`)."""
     if not report.sources:  # every source disabled: nothing is applied any more, so stop masking it
         from agent.redact_secret_sources import publish_secret_source_values
 
@@ -291,15 +399,8 @@ def _hydrate_profile_secret_sources(home: Path) -> dict[str, str]:
     # profile's secret scope, which the Portal/plane resolvers read). Checked before anything of
     # this attempt is recorded: the remote backend refuses the profile (raises, nothing cached, so
     # every retry refuses again until the mapping is removed); the file backend drops the selector.
-    from hermes_cli.config_backend import get_config_backend
+    _refuse_protected_env_from_sources(report, backend, env_before, env=local_env, routed_home=home)
 
-    _refuse_protected_env_from_sources(report, get_config_backend(), env_before, env=local_env, routed_home=home)
-
-    # Routed profiles have no runtime reset path. Keep a failed source retryable so correcting its
-    # profile-local bootstrap credentials takes effect on the next turn; successful sources from a
-    # mixed report are still snapshotted below and can be used while the failed source recovers.
-    if all(src.result.ok for src in report.sources):
-        _APPLIED_HOMES.add(home_key)
     # Same ownership bookkeeping as the process-global path: a name this profile's source supplied — applied,
     # or skipped because the private mapping already had it — is a source-owned name the routed-child scrub
     # must know about, or a sibling still inherits the launch value for it (review on f5f88d5058).
@@ -311,7 +412,18 @@ def _hydrate_profile_secret_sources(home: Path) -> dict[str, str]:
             continue
         _SECRET_SOURCES[name] = applied.source
         values[name] = value
-    _SECRET_SOURCE_VALUES_BY_HOME[home_key] = values
+    # Values and the loaded marker commit together, and only when no reset landed since this attempt
+    # began: a reset mid-pull otherwise leaves its old values, or a loaded marker with none, in place.
+    # Routed profiles have no runtime reset path. Keep a failed source retryable so correcting its
+    # profile-local bootstrap credentials takes effect on the next turn; successful sources from a
+    # mixed report are still snapshotted and can be used while the failed source recovers.
+    with _SECRET_SOURCE_RECORD_LOCK:
+        if _generation(home_key) != generation:
+            return _STALE
+        _SECRET_SOURCE_VALUES_BY_HOME[home_key] = values
+        _SECRET_SOURCE_RESTORE_BY_HOME[home_key] = _applied_over_dotenv(report, values)
+        if all(src.result.ok for src in report.sources):
+            _APPLIED_HOMES.add(home_key)
     from agent.redact_secret_sources import publish_secret_source_values
 
     publish_secret_source_values(home, values)
@@ -326,18 +438,23 @@ def reset_secret_source_cache(hermes_home: str | os.PathLike | None = None) -> N
     a sibling's hydrated snapshot — the sibling's next scope build would run empty until it re-hydrated
     (#102041)."""
     if hermes_home is None:
-        _APPLIED_HOMES.clear()
         _SECRET_SOURCES.clear()
         _SOURCE_SUPPLIED_NAMES.clear()
-        _SECRET_SOURCE_VALUES_BY_HOME.clear()
-        _SECRET_SOURCE_RESTORE_BY_HOME.clear()
+        with _SECRET_SOURCE_RECORD_LOCK:
+            _GLOBAL_GENERATION[0] += 1
+            _APPLIED_HOMES.clear()
+            _SECRET_SOURCE_VALUES_BY_HOME.clear()
+            _SECRET_SOURCE_RESTORE_BY_HOME.clear()
         _SECRET_SOURCE_WRITES_BY_HOME.clear()
+        _SKIPPED_SOURCE_VALUES_BY_HOME.clear()
         _RELEASED_BRIDGE_CLAIMS_BY_HOME.clear()
         return
     home_key = hermes_home_key(hermes_home)
-    _APPLIED_HOMES.discard(home_key)
-    _SECRET_SOURCE_VALUES_BY_HOME.pop(home_key, None)
-    _SECRET_SOURCE_RESTORE_BY_HOME.pop(home_key, None)
+    with _SECRET_SOURCE_RECORD_LOCK:
+        _HOME_GENERATIONS[home_key] = _HOME_GENERATIONS.get(home_key, 0) + 1
+        _APPLIED_HOMES.discard(home_key)
+        _SECRET_SOURCE_VALUES_BY_HOME.pop(home_key, None)
+        _SECRET_SOURCE_RESTORE_BY_HOME.pop(home_key, None)
 
 
 def format_secret_source_suffix(env_var: str) -> str:
@@ -374,7 +491,7 @@ def _format_offending_chars(value: str, limit: int = 3) -> str:
     return ", ".join(seen)
 
 
-def _cleaned_credential(key: str, value: str) -> str:
+def cleaned_credential(key: str, value: str) -> str:
     """*value* as ``_sanitize_loaded_credentials`` leaves it: non-ASCII stripped from a credential name."""
     if value.isascii() or not any(key.endswith(suffix) for suffix in _CREDENTIAL_SUFFIXES):
         return value
@@ -389,7 +506,7 @@ def _sanitize_loaded_credentials() -> None:
     provider-side "invalid API key" errors (see #6843).
     """
     for key, value in list(os.environ.items()):
-        cleaned = _cleaned_credential(key, value)
+        cleaned = cleaned_credential(key, value)
         if cleaned == value:
             continue
         os.environ[key] = cleaned
@@ -410,30 +527,6 @@ def _sanitize_loaded_credentials() -> None:
             ".env file in a plain-text editor).",
             file=sys.stderr,
         )
-
-
-def parse_dotenv_text(text: str) -> list[tuple[str, str | None]]:
-    """``(name, raw value)`` assignments of one dotenv document, uninterpolated, in file order: the
-    tokenizer behind ``os.environ`` and behind ``agent.secret_scope.load_env_file``, so both read a
-    file alike, a quoted multi-line value included."""
-    # Imported here, not at module level: gateway tests stub ``sys.modules["dotenv"]`` with a bare module
-    # exposing only ``load_dotenv``, and ``gateway.run`` imports this module at import time.
-    from dotenv.main import DotEnv
-
-    return list(DotEnv(dotenv_path=None, stream=io.StringIO(text), interpolate=False).parse())
-
-
-def _parse_dotenv_file(path: Path) -> list[tuple[str, str | None]]:
-    """``(name, raw value)`` assignments of one dotenv file, uninterpolated, in file order."""
-    raw = path.read_bytes()
-    try:
-        # utf-8-sig strips a leading BOM (PowerShell 5.1 / Notepad); plain utf-8 would keep U+FEFF on the
-        # first key name and silently drop it from os.environ under its canonical name.
-        text = raw.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        raw = raw.removeprefix(codecs.BOM_UTF8)
-        text = raw.decode("latin-1")
-    return parse_dotenv_text(text)
 
 
 def _dotenv_lookup_env(load_pass: int | None) -> dict[str, str]:
@@ -474,42 +567,42 @@ def dotenv_lookup_from(env: dict[str, str], record: dict[str, tuple[str | None, 
     return _peel_dotenv_output(dict(env), record, None)
 
 
-def _resolve_dotenv_assignments(
-    assignments: list[tuple[str, str | None]], lookup_env: dict[str, str], *, override: bool,
-    live_env: dict[str, str] | None = None, live_names: Callable[[str], bool] | None = None,
-) -> dict[str, str | None]:
-    """Expand ``${VAR}`` / ``${VAR:-default}`` like ``dotenv.main.resolve_variables``, minus the live
-    ``os.environ``: a line sees *lookup_env* and the file's earlier lines (earlier lines win under
-    *override*, the environment otherwise). With *live_env* (and *override*), each line is also expanded as
-    a load against *live_env* would expand it, a name *live_names* marks takes that value, which later lines
-    then see, and *live_env* takes the file's live values, as the caller does with *lookup_env*."""
-    from dotenv.variables import parse_variables
-
-    def expand(value: str, lookup: dict[str, str | None]) -> str:
-        return "".join(atom.resolve(lookup) for atom in parse_variables(value))
-
-    resolved: dict[str, str | None] = {}
-    live: dict[str, str | None] = {}
-    for name, value in assignments:
-        if value is None:  # a bare key: nothing to expand
-            live[name] = resolved[name] = None
-            continue
-        if live_env is not None:
-            live[name] = expand(value, {**live_env, **live})
-        if live_env is not None and live_names is not None and live_names(name):
-            resolved[name] = live[name]
-        else:
-            resolved[name] = expand(value, {**lookup_env, **resolved} if override else {**resolved, **lookup_env})
-    if live_env is not None:
-        live_env.update((k, v) for k, v in live.items() if v is not None)
-    return resolved
-
-
 def _capture_launch_environ() -> None:
     global _LAUNCH_ENVIRON
     with _DOTENV_LOCK:
         if _LAUNCH_ENVIRON is None:
             _LAUNCH_ENVIRON = dict(os.environ)
+
+
+def _reload_published_names(env: dict[str, str]) -> frozenset[str]:
+    """For launch capture under the publication lock: keep provenance, not previous grants."""
+    return frozenset(name for name, digest in _RELOAD_RECEIPTS.items()
+                     if name in env and hashlib.sha256(os.fsencode(env[name])).digest() == digest)
+
+
+def is_dotenv_publication(name: str, value: str) -> bool:
+    """A multiplexed RPC may still see the launch publication after the live one rotated."""
+    with _DOTENV_LOCK:
+        if (value in dotenv_published_values(name)
+                or _RELOAD_RECEIPTS.get(name) == hashlib.sha256(os.fsencode(value)).digest()):
+            return True
+    policy = _launch_policy()
+    return policy is not None and policy._launch_env_dotenv_publication(name, value)
+
+
+def publish_env_changes(before: dict[str, str], staged: dict[str, str], dotenv_names: set[str]) -> int:
+    """Make ``os.environ`` go from *before* to *staged* and return how many names changed. New values are
+    set before any name is removed, so a concurrent reader never sees a name missing that *staged* keeps.
+    A name neither set before nor read from ``.env`` (a first-time default backfill) is not counted."""
+    changed = {name for name in before.keys() | staged.keys() if staged.get(name) != before.get(name)}
+    with _DOTENV_LOCK:
+        for name in dotenv_names & staged.keys():
+            _RELOAD_RECEIPTS[name] = hashlib.sha256(os.fsencode(staged[name])).digest()
+        # Launch capture takes this lock to freeze the environment and its provenance together.
+        os.environ.update({name: staged[name] for name in changed if name in staged})
+        for name in changed - staged.keys():
+            os.environ.pop(name, None)
+    return sum(name in before or name in dotenv_names for name in changed)
 
 
 def disown_launch_value(name: str) -> None:
@@ -531,7 +624,7 @@ def launch_supplied(name: str) -> bool:
         if name in _LOADED_DOTENV_KEYS:
             return False
         launch = (_LAUNCH_ENVIRON or {}).get(name)
-        return launch is not None and os.environ.get(name) in (launch, _cleaned_credential(name, launch))
+        return launch is not None and os.environ.get(name) in (launch, cleaned_credential(name, launch))
 
 
 def environ_before_dotenv(name: str) -> str | None:
@@ -539,6 +632,12 @@ def environ_before_dotenv(name: str) -> str | None:
     process's dotenv passes published peeled back. None when it was not set there."""
     with _DOTENV_LOCK:
         return _dotenv_lookup_env(None).get(name)
+
+
+def environ_before_dotenv_all() -> dict[str, str]:
+    """:func:`environ_before_dotenv` for every name at once, as a copy."""
+    with _DOTENV_LOCK:
+        return _dotenv_lookup_env(None)
 
 
 def resolve_project_dotenv(project_env: Path, home: Path, *, removed: frozenset[str] = frozenset()) -> dict[str, str]:
@@ -567,21 +666,49 @@ def resolve_project_dotenv(project_env: Path, home: Path, *, removed: frozenset[
             if value is not None and (override or name not in lookup_env)}
 
 
-def resolve_home_dotenv(home: Path, *, lookup_env: dict[str, str] | None = None,
+def resolve_home_dotenv(home: Path, *, include_managed: bool = True, process_home: bool | None = None,
+                        lookup_env: dict[str, str] | None = None,
                         live_names: Callable[[str], bool] | None = None) -> dict[str, str]:
-    """What ``load_hermes_dotenv`` would publish from *home*'s dotenv layers, read-only: the home's
-    ``.env`` then the administrator-managed ``.env``, both with override and ``${VAR}`` expanded by the
-    same rules against the process's own environment (this process's dotenv output peeled back), each
-    layer seeing the one before. External secret sources and the project ``.env`` are not included.
-    *lookup_env* replaces that environment: another profile's file must not resolve against this one's.
-    With it, *live_names* marks the names that read the process's own environment instead: a line naming one
-    sees its live value, set or unset, and one a line assigns takes what the live resolution gives it (what a
-    load published), which later lines then see. ``HERMES_HOME`` reads *home* in both, as the load of *home*
-    saw it: an embedding host mirrors the active turn's profile into the live env's."""
+    """What ``load_hermes_dotenv`` would publish from *home*'s dotenv layers, read-only: the layers of
+    :func:`resolve_home_dotenv_layers`, the managed one over the home's."""
+    own, managed = resolve_home_dotenv_layers(home, include_managed=include_managed, process_home=process_home,
+                                              lookup_env=lookup_env, live_names=live_names)
+    return {**own, **managed}
+
+
+def resolve_home_dotenv_layers(home: Path, *, include_managed: bool = True, process_home: bool | None = None,
+                               lookup_env: dict[str, str] | None = None,
+                               live_names: Callable[[str], bool] | None = None,
+                               source_fill: Mapping[str, str] | None = None,
+                               source_overrides: Mapping[str, str] | None = None,
+                               ) -> tuple[dict[str, str], dict[str, str]]:
+    """*home*'s ``.env`` and the administrator-managed ``.env`` as ``load_hermes_dotenv`` would publish them,
+    read-only and each on its own: both with override and ``${VAR}`` expanded by the same rules, the managed
+    layer seeing the home's. Before managed expansion, *source_fill* fills missing or empty profile values
+    and *source_overrides* replaces existing ones. Neither mapping is returned as file content. The project
+    ``.env`` is not included.
+
+    A home whose profile a plugin runs elsewhere has no layer of its own (its ``.env`` is that backend's), as in
+    the load. *include_managed=False* leaves the managed layer out, for a check about the profile's own file.
+
+    ``${VAR}`` falls back to *lookup_env* when given (*process_home* is then not asked). Otherwise, for this
+    process's own home (*process_home*, by default ``is_process_home``) it falls back to the process environment
+    with this process's dotenv output peeled back; for any other home only to the process-global names
+    (``is_global_env``) and ``HERMES_HOME=home``, never the launch profile's secrets.
+
+    *live_names* applies only with *lookup_env*: it marks the names that read the process's own environment
+    instead. A line naming one sees its live value, set or unset, and one a line assigns takes what the live
+    resolution gives it (what a load published), which later lines then see. ``HERMES_HOME`` then reads *home*
+    in the lookup and in the live expansion alike, as the load of *home* saw it: an embedding host mirrors the
+    active turn's profile into the live env's."""
     from hermes_cli import managed_scope
 
-    managed_dir = managed_scope.get_managed_dir()
-    layers = [home / ".env", *([managed_dir / ".env"] if managed_dir is not None else [])]
+    home = Path(home)
+    managed_dir = managed_scope.get_managed_dir() if include_managed else None
+    own_path = None if _home_runs_elsewhere(home) else home / ".env"
+    managed_path = managed_dir / ".env" if managed_dir is not None else None
+    if own_path is None and managed_path is None:
+        return {}, {}
     live_env = None
     if lookup_env is not None:
         lookup_env = dict(lookup_env)
@@ -591,21 +718,35 @@ def resolve_home_dotenv(home: Path, *, lookup_env: dict[str, str] | None = None,
             lookup_env = {k: v for k, v in lookup_env.items() if not live_names(k)}
             lookup_env.update((k, v) for k, v in live_env.items() if live_names(k))
             live_env["HERMES_HOME"] = lookup_env["HERMES_HOME"] = str(home)
-    else:
+    elif (is_process_home(home) if process_home is None else process_home):
         with _DOTENV_LOCK:
             lookup_env = _dotenv_lookup_env(None)
-    out: dict[str, str] = {}
-    for path in layers:
+    else:
+        lookup_env = global_env_snapshot(home)
+
+    def layer(path: Path | None) -> dict[str, str]:
+        if path is None:
+            return {}
         try:
             assignments = _parse_dotenv_file(path)
         except OSError:
-            continue
+            return {}
+        values: dict[str, str] = {}
         resolved = _resolve_dotenv_assignments(assignments, lookup_env, override=True, live_env=live_env,
                                                live_names=live_names)
         for name, value in resolved.items():
             if value is not None:
-                lookup_env[name] = out[name] = value
-    return out
+                lookup_env[name] = values[name] = value
+        return values
+
+    own = layer(own_path)
+    if source_fill:
+        for name, value in source_fill.items():
+            if not cleaned_credential(name, own.get(name, "")):
+                lookup_env[name] = value
+    if source_overrides:
+        lookup_env.update(source_overrides)
+    return own, layer(managed_path)
 
 
 def _release_bridge_claim(name: str) -> None:
@@ -691,30 +832,7 @@ def _dotenv_assignments(path: Path) -> list:
     """``(name, raw value)`` pairs of one dotenv file as the loader will see it once
     ``_sanitize_env_file_if_needed`` has run: :func:`_parse_dotenv_file` plus the sanitizer's UTF-16
     rewrite and NUL strip, for the pre-boot bootstrap reads that run before the sanitizer."""
-    raw = path.read_bytes()
-    if raw.startswith(codecs.BOM_UTF16_LE) or raw.startswith(codecs.BOM_UTF16_BE):
-        # Notepad "Unicode": ``_sanitize_env_file_if_needed`` rewrites it as UTF-8 before the loader
-        # reads it, so parse it as that rewrite will -- bootstrap / stage2 run before the sanitizer
-        # and must select the same backend the runtime then boots.
-        try:
-            with io.TextIOWrapper(io.BytesIO(raw), encoding="utf-16", newline=None) as f:
-                text = f.read()
-        except UnicodeDecodeError:
-            text = raw.decode("latin-1")
-    else:
-        try:
-            # utf-8-sig strips a leading BOM (PowerShell 5.1 / Notepad); plain utf-8 would keep U+FEFF on the
-            # first key name and silently drop it from os.environ under its canonical name.
-            text = raw.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            raw = raw.removeprefix(codecs.BOM_UTF8)
-            text = raw.decode("latin-1")
-    text = text.replace("\x00", "")  # the sanitizer strips NULs too (BOM-less UTF-16 / NUL-padded ASCII)
-    # Imported here, not at module level: gateway tests stub ``sys.modules["dotenv"]`` with a bare module
-    # exposing only ``load_dotenv``, and ``gateway.run`` imports this module at import time.
-    from dotenv.main import DotEnv
-
-    return list(DotEnv(dotenv_path=None, stream=io.StringIO(text), interpolate=False).parse())
+    return _parse_dotenv_file(path, decode_utf16=True, strip_nul=True)
 
 
 def _home_runs_elsewhere(home: Path) -> bool:
@@ -819,6 +937,34 @@ def apply_config_bootstrap_env(backend_names, home: Path | None = None, project_
             os.environ[name] = value
 
 
+def _dotenv_rewrite(raw: bytes) -> str | None:
+    """The gateway's UTF-8 replacement text, or None to parse the original bytes instead."""
+    from hermes_cli.config import _sanitize_env_lines
+
+    # UTF-32 LE shares its prefix with UTF-16 LE. Never rewrite a UTF-32 file.
+    if raw.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+        return None
+    utf16 = raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
+    try:
+        with io.TextIOWrapper(io.BytesIO(raw), encoding="utf-16" if utf16 else "utf-8-sig",
+                              errors="strict" if utf16 else "replace", newline=None) as stream:
+            original = stream.readlines()
+    except UnicodeDecodeError:
+        return None
+    if not utf16 and original and original[0].startswith("\ufffd"):
+        return None  # Don't persist undecodable leading bytes as part of the first key.
+    sanitized = _sanitize_env_lines([line.replace("\x00", "") for line in original])
+    return "".join(sanitized) if utf16 or sanitized != original else None
+
+
+def dotenv_text_for_load(raw: bytes) -> str:
+    """Read-only equivalent of sanitizing the file before the gateway's dotenv parser reads it."""
+    replacement = _dotenv_rewrite(raw)
+    if replacement is not None:
+        raw = replacement.replace("\n", os.linesep).encode("utf-8")
+    return decode_dotenv_bytes(raw)
+
+
 def _sanitize_env_file_if_needed(path: Path) -> None:
     """Pre-sanitize a .env file before python-dotenv reads it. Sniffs a leading BOM *before* any text
     decode: UTF-16 (Notepad "Unicode") is rewritten as clean UTF-8; UTF-32 is refused (left untouched) so
@@ -826,56 +972,23 @@ def _sanitize_env_file_if_needed(path: Path) -> None:
     if not path.exists():
         return
     try:
-        from hermes_cli.config import _sanitize_env_lines
-    except ImportError:
-        return  # early bootstrap — config module not available yet
-
-    try:
         raw = path.read_bytes()
+        sanitized = _dotenv_rewrite(raw)
     except Exception:
-        return
-
-    # ORDER MATTERS: BOM_UTF32_LE (FF FE 00 00) startswith BOM_UTF16_LE (FF FE); UTF-16 first would mangle it.
-    force_utf8_rewrite = False
-    if raw.startswith(codecs.BOM_UTF32_LE) or raw.startswith(codecs.BOM_UTF32_BE):
-        # Lazy import keeps the module import block identical to #65124's codecs/io additions so the two PRs
-        # auto-merge either order.
+        return  # best effort, including early bootstrap before config is available
+    if raw.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
         path_key = str(path.resolve())
         if path_key not in _WARNED_UTF32_PATHS:
             _WARNED_UTF32_PATHS.add(path_key)
             logger.warning("Skipping .env sanitize for %s: UTF-32 BOM detected; "
                            "leaving file untouched to avoid corruption", path)
         return
-    if raw.startswith(codecs.BOM_UTF16_LE) or raw.startswith(codecs.BOM_UTF16_BE):
-        # "utf-16" uses the BOM for endianness and strips it; newline=None matches open()'s universal
-        # newlines (not splitlines()'s extra boundaries like U+2028) so sanitize sees the same lines.
-        try:
-            with io.TextIOWrapper(io.BytesIO(raw), encoding="utf-16", newline=None) as f:
-                original = f.readlines()
-        except UnicodeDecodeError:
-            return
-        force_utf8_rewrite = True  # always rewrite UTF-16 as UTF-8 so the dotenv load sees a canonical file
-    else:
-        # utf-8-sig strips a UTF-8 BOM; errors=replace so embedded NULs can be stripped below.
-        try:
-            with open(path, encoding="utf-8-sig", errors="replace") as f:
-                original = f.readlines()
-        except Exception:
-            return
-        # errors=replace turns undecodable leading bytes into U+FFFD; persisting would glue them onto
-        # the first key name permanently — leave the file untouched instead.
-        if original and original[0].startswith("\ufffd"):
-            return
-
     try:
-        # Strip NULs (os.environ raises ValueError on them); also repairs BOM-less UTF-16 (NUL-padded ASCII).
-        stripped = [line.replace("\x00", "") for line in original]
-        sanitized = _sanitize_env_lines(stripped)
-        if sanitized != original or force_utf8_rewrite:
+        if sanitized is not None:
             fd, tmp = mkstemp_beside(path, suffix=".tmp", prefix=".env_")
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    f.writelines(sanitized)
+                    f.write(sanitized)
                     f.flush()
                     os.fsync(f.fileno())
                 atomic_replace(tmp, path)
@@ -905,33 +1018,6 @@ class DotenvNotUtf8(OSError):
     re-encode every other byte, so it is refused."""
 
 
-def _dotenv_bindings(raw: bytes) -> list:
-    """*raw*'s assignments, comments and errors as python-dotenv (this loader's parser) reads them, in file
-    order, decoded as latin-1 like a file that is not UTF-8 (every line break and quote is ASCII); their
-    ``original.string`` values joined give the text back."""
-    from dotenv.parser import parse_stream
-    return list(parse_stream(io.StringIO(raw.decode("latin-1").removeprefix("\u00ef\u00bb\u00bf"))))
-
-
-def dotenv_multiline(raw: bytes) -> bool:
-    """Whether the ``.env`` *raw* holds a quoted value over several lines, which a line-by-line edit would cut
-    after its first line (or remove a look-alike line from)."""
-    return any(b.key is not None and not b.error and "\n" in b.original.string.strip() for b in _dotenv_bindings(raw))
-
-
-def dotenv_assigned(raw: bytes) -> list[str]:
-    """The names python-dotenv reads as assignments in the ``.env`` *raw* (a look-alike line inside another
-    quoted value is not one)."""
-    return [b.key for b in _dotenv_bindings(raw) if b.key is not None and not b.error]
-
-
-def _quoted_name(raw: bytes, key: str) -> bool:
-    """Whether *raw* assigns *key* under a quoted name (``'KEY'=value``), which python-dotenv reads as *key* and
-    the line-by-line reader does not see."""
-    return any(b.key == key and not b.error and b.original.string.strip().removeprefix("export").lstrip()[:1] == "'"
-               for b in _dotenv_bindings(raw))
-
-
 def remove_whole_dotenv_assignments(env_path: Path, key: str, write) -> bool | None:
     """Remove every assignment of *key* from the ``.env`` at *env_path* whole, as python-dotenv reads it, when the
     file holds a quoted value over several lines or assigns *key* under a quoted name; every other byte stays
@@ -950,8 +1036,7 @@ def remove_whole_dotenv_assignments(env_path: Path, key: str, write) -> bool | N
         return False
     bom = "\ufeff" if text.startswith("\ufeff") else ""
     kept, found = [bom], False
-    from dotenv.parser import parse_stream
-    for binding in parse_stream(io.StringIO(text[len(bom):])):
+    for binding in parse_dotenv_bindings_text(text[len(bom):]):
         if binding.key == key and not binding.error:
             lead = binding.original.string[:len(binding.original.string) - len(binding.original.string.lstrip())]
             kept.append(lead[:lead.rfind("\n") + 1])
@@ -1129,18 +1214,27 @@ def load_hermes_dotenv(
     return loaded
 
 
-def _reapply_terminal_config_bridge(home_path: Path) -> None:
+def _reapply_terminal_config_bridge(home_path: Path, env: dict[str, str] | None = None) -> None:
     """Re-assert config.yaml's explicit ``terminal.*`` keys over reloaded .env via the single shared bridge
     ``apply_terminal_config_to_env`` (also used by terminal_tool and the TUI/dashboard launchers) so the
-    semantics can't drift between sites."""
+    semantics can't drift between sites. *env* is a staged mapping to settle instead of ``os.environ``;
+    config.yaml's ``${VAR}`` refs then read it too. Unless a gateway runner lives in this process, its
+    ``TERMINAL_CWD`` is kept: it is the folder the CLI selected (its launch dir for a local backend, ``-w``,
+    ``/resume``) or a ``.env`` line, not a config.yaml mirror. ``gateway.run`` merely imported is no sign (the
+    CLI imports it on every chat turn), and it is never imported here (its import reloads ``.env`` itself)."""
+    runner = getattr(sys.modules.get("gateway.run"), "_gateway_runner_ref", lambda: None)()
+    cwd = None if env is None or runner is not None else env.get("TERMINAL_CWD")
     try:
         if Path(home_path).resolve() != _process_hermes_home().resolve():
             return
         from hermes_cli.config import apply_terminal_config_to_env
 
-        apply_terminal_config_to_env(env=None)
+        with refs_read_from(os.environ if env is None else env):
+            apply_terminal_config_to_env(env=env)
     except Exception:
         pass
+    if env is not None and cwd is not None:
+        env["TERMINAL_CWD"] = cwd
 
 
 def _apply_managed_env(*, load_pass: int | None = None) -> None:
@@ -1182,8 +1276,6 @@ def _revoke_secret_source_writes(home_path: Path, *, keep) -> None:
     if not writes and not claims:
         return
     try:
-        from agent.secret_scope import load_env_file
-
         owned_by_dotenv = set(load_env_file(Path(home_path) / ".env")) | _MANAGED_DOTENV_KEYS
     except Exception:
         owned_by_dotenv = set(_MANAGED_DOTENV_KEYS)
@@ -1388,11 +1480,11 @@ def _apply_external_secret_sources(home_path: Path) -> None:
             values[name] = os.environ[name]
             _release_bridge_claim(name)  # a value a source supplies is the operator's, even one it skipped
     _record_secret_source_writes(home_key, report, supplied, environ_before, staged, launch_env_captured)
-    if values:
-        _SECRET_SOURCE_VALUES_BY_HOME[home_key] = values
-    _publish_live_source_values(home_key, home_path, values)
-    _SECRET_SOURCE_RESTORE_BY_HOME[home_key] = {
-        n: values[n] for n, a in report.provenance.items() if a.authoritative and n in values}
+    with _SECRET_SOURCE_RECORD_LOCK:
+        if values:
+            _SECRET_SOURCE_VALUES_BY_HOME[home_key] = values
+        _SECRET_SOURCE_RESTORE_BY_HOME[home_key] = _applied_over_dotenv(report, values)
+    _publish_live_source_values(home_key, home_path, values, report.sources)
 
     for src in report.sources:
         if src.applied:
@@ -1424,25 +1516,38 @@ def _record_released_bridge_claims(home_key: str, report, supplied: set[str], en
         _RELEASED_BRIDGE_CLAIMS_BY_HOME.pop(home_key, None)
 
 
-def _publish_live_source_values(home_key: str, home_path: Path, values: dict[str, str]) -> None:
+def _publish_live_source_values(home_key: str, home_path: Path, values: dict[str, str], sources=()) -> None:
     """Hand the redactor every source value live in ``os.environ`` for this home. A source whose re-pull
     FAILED keeps its earlier write (not a revocation), so its value must stay masked: publish every
-    recorded write still holding its value, not only this pass's supplied names. Revoked writes were
-    already dropped from the record, so they unregister here — an empty set included."""
+    recorded write still holding its value, not only this pass's supplied names. The same holds for a
+    value the source supplied but the shell/.env already held (``skipped_existing``): it is no recorded
+    write, so *sources* (this pass's report) carries it forward for a failed source while still live.
+    Revoked writes were already dropped from the record and a removed/disabled source is not in
+    *sources*, so both unregister here — an empty set included."""
     from agent.redact_secret_sources import publish_secret_source_values
 
-    live = {name: rec[1] for name, rec in _SECRET_SOURCE_WRITES_BY_HOME.get(home_key, {}).items()
-            if os.environ.get(name) == rec[1]}
-    live.update(values)
-    publish_secret_source_values(home_path, live)
+    failed = {src.name for src in sources if not src.result.ok}
+    # Concurrent refreshes must not publish the gap between taking and replacing the skipped values.
+    with _DOTENV_LOCK:
+        previous = _SKIPPED_SOURCE_VALUES_BY_HOME.pop(home_key, {})
+        skipped = {(source, name): value for (source, name), value in previous.items()
+                   if source in failed and os.environ.get(name) == value}
+        skipped.update({(src.name, name): values[name] for src in sources
+                        for name in src.skipped_existing if name in values})
+        if skipped:
+            _SKIPPED_SOURCE_VALUES_BY_HOME[home_key] = skipped
+
+        live = {name: rec[1] for name, rec in _SECRET_SOURCE_WRITES_BY_HOME.get(home_key, {}).items()
+                if os.environ.get(name) == rec[1]}
+        live.update({name: value for (_, name), value in skipped.items()})
+        live.update(values)
+        publish_secret_source_values(home_path, live)
 
 
 def _published_value(name: str, staged: dict) -> str | None:
     """The value this pass published for *name*, in the form ``_sanitize_loaded_credentials`` leaves it."""
     value = staged.get(name)
-    if value is None or value.isascii() or not name.endswith(_CREDENTIAL_SUFFIXES):
-        return value
-    return value.encode("ascii", errors="ignore").decode("ascii")
+    return None if value is None else cleaned_credential(name, value)
 
 
 def _launch_policy():

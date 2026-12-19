@@ -58,8 +58,9 @@ jobs:
   bundle:
     name: bundle ${{ matrix.target.label }}
     runs-on: ${{ matrix.target.runner }}
-    # Leave time for setup, cache saves and smoke tests around the wheel build.
-    timeout-minutes: 180
+    # Leave time for setup, cache saves and smoke tests around the wheel build: the
+    # slowest leg (win32-arm64) took 22 min cold and 14 warm, so a hang fails in an hour.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -93,6 +94,8 @@ jobs:
         with:
           python-version: "3.13"
 
+      # The action bounds a stalled download (2 min per cache segment) and discards a torn
+      # extraction itself; a step timeout would kill it before that cleanup.
       - name: Restore native dependency candidates
         id: native-cache
         uses: ./.github/actions/desktop-build-cache
@@ -106,6 +109,7 @@ jobs:
       - name: Prepare native payload dependencies
         id: prepare
         shell: bash
+        timeout-minutes: 45
         env:
           PAYLOAD_WORK: ${{ runner.temp }}/payload-job
           PAYLOAD_CACHE: ${{ runner.temp }}/payload-inputs
@@ -119,6 +123,8 @@ jobs:
       # PRs can restore candidates but never gain a cache-writing lane here.
       - name: Save native dependency candidates before assembly
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && (inputs.ref == '' || inputs.ref == github.sha) }}
+        timeout-minutes: 10
+        continue-on-error: true
         uses: ./.github/actions/desktop-build-cache
         with:
           phase: save

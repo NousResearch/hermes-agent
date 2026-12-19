@@ -21,12 +21,14 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def _reset_swr_state():
-    import hermes_cli.models as models_mod
-    with models_mod._swr_refresh_lock:
-        models_mod._swr_refresh_inflight.clear()
+    from hermes_cli import models_cache_lock
+    with models_cache_lock._refresh_lock:
+        models_cache_lock._refresh_inflight.clear()
+        models_cache_lock._refresh_retry_after.clear()
     yield
-    with models_mod._swr_refresh_lock:
-        models_mod._swr_refresh_inflight.clear()
+    with models_cache_lock._refresh_lock:
+        models_cache_lock._refresh_inflight.clear()
+        models_cache_lock._refresh_retry_after.clear()
 
 
 class TestProviderModelsSWR:
@@ -203,7 +205,7 @@ class TestProviderModelsSWR:
             def start(self):
                 pass  # never run — keeps the provider marked in-flight
 
-        with patch.object(mod.threading, "Thread", FakeThread):
+        with patch.object(mod, "spawn_context_thread", lambda *a, **k: FakeThread(*a, **k)):
             mod._spawn_swr_refresh("openrouter")
             mod._spawn_swr_refresh("openrouter")  # deduped
             mod._spawn_swr_refresh("nous")
@@ -226,7 +228,7 @@ class TestProviderModelsSWR:
             def start(self):
                 captured["target"]()  # run synchronously
 
-        with patch.object(mod.threading, "Thread", InlineThread), \
+        with patch.object(mod, "spawn_context_thread", lambda *a, **k: InlineThread(*a, **k)), \
              patch.object(mod, "provider_model_ids", return_value=["fresh1", "fresh2"]), \
              patch.object(mod, "_credential_fingerprint", return_value="fp"), \
              patch.object(mod, "_load_provider_models_cache", return_value={}), \
@@ -234,7 +236,84 @@ class TestProviderModelsSWR:
             mod._spawn_swr_refresh("openrouter")
 
         assert saved["openrouter"]["models"] == ["fresh1", "fresh2"]
-        assert "openrouter" not in mod._swr_refresh_inflight  # cleared on completion
+        from hermes_cli import models_cache_lock
+        assert "openrouter" not in models_cache_lock._refresh_inflight
+
+    def test_custom_cache_only_miss_schedules_background_refresh(self, monkeypatch):
+        import hermes_cli.models as mod
+
+        monkeypatch.setattr(mod, "_load_provider_models_cache", dict)
+        monkeypatch.setattr(mod, "_custom_endpoint_fingerprint", lambda *a, **k: "fp")
+        calls = []
+        refreshes = []
+        monkeypatch.setattr(
+            mod,
+            "_spawn_swr_refresh",
+            lambda key, refresh_fn=None, **kwargs: refreshes.append((key, refresh_fn, kwargs)),
+        )
+
+        result = mod.cached_fetch_api_models(
+            "test-key",
+            "http://127.0.0.1:18123/v1",
+            cache_only=True,
+            warm_on_miss=True,
+            fetch_models=lambda: (calls.append("probe") or ["mock-alpha", "mock-beta"]),
+        )
+
+        assert result is None
+        assert calls == []
+        assert len(refreshes) == 1
+        cache_key, refresh_fn, kwargs = refreshes[0]
+        assert cache_key == "custom:http://127.0.0.1:18123/v1#fp"
+        assert kwargs["failure_backoff_seconds"] == mod._CUSTOM_CATALOG_MISS_BACKOFF_SECONDS
+        refreshed = refresh_fn()
+        assert calls == ["probe"]
+        assert refreshed["models"] == ["mock-alpha", "mock-beta"]
+        assert refreshed["fp"] == "fp"
+
+    def test_custom_cache_only_miss_does_not_refresh_without_permission(self, monkeypatch):
+        import hermes_cli.models as mod
+
+        monkeypatch.setattr(mod, "_load_provider_models_cache", dict)
+        monkeypatch.setattr(mod, "_custom_endpoint_fingerprint", lambda *a, **k: "fp")
+        with patch.object(mod, "_spawn_swr_refresh") as spawn:
+            result = mod.cached_fetch_api_models(
+                "",
+                "http://127.0.0.1:18123/v1",
+                cache_only=True,
+                warm_on_miss=False,
+            )
+        assert result is None
+        spawn.assert_not_called()
+
+    def test_swr_refresh_failure_backoff_expires(self):
+        import hermes_cli.models as mod
+
+        attempts = []
+
+        class InlineThread:
+            def __init__(self, target=None, daemon=None, name=None):
+                self._target = target
+
+            def start(self):
+                self._target()
+
+        now = {"value": 10}
+
+        def refresh():
+            attempts.append("refresh")
+
+        with patch.object(mod.time, "monotonic", side_effect=lambda: now["value"]), \
+             patch.object(mod, "spawn_context_thread", lambda *a, **k: InlineThread(*a, **k)):
+            for timestamp in (10, 20, 41):
+                now["value"] = timestamp
+                mod._spawn_swr_refresh(
+                    "custom:http://127.0.0.1:18123/v1#fp",
+                    refresh,
+                    failure_backoff_seconds=30,
+                )
+
+        assert attempts == ["refresh", "refresh"]
 
 
 class TestCatalogSWR:

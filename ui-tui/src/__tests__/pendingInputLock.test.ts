@@ -712,7 +712,7 @@ it('throws, leaving no lock or temporary file, when it cannot publish the lock',
   const [a] = saved('A')
 
   vi.mocked(linkSync).mockImplementation(() => {
-    throw Object.assign(new Error('i/o error'), { code: 'EIO' })
+    throw Object.assign(new Error('i/o error'), { code: 'EIO', syscall: 'link' })
   })
 
   expect(() => savePendingInput({ ...a!, text: 'A2', display: 'A2' })).toThrow(/i\/o error/)
@@ -750,18 +750,27 @@ it('sweeps the temporary lock files crashed clients left, once a minute old', ()
 
 // Runs `peer` just before this client links its lock in, with the private file it links from
 // already two minutes old: as if this client was suspended between writing and linking it.
-const suspendedBeforeLink = (peer: () => void) =>
+// Returns `{ left }`, where `left` is whether that file was still there once `peer` ran, so a test
+// can check a peer swept it and the link really failed.
+const suspendedBeforeLink = (peer: () => void) => {
+  const staging = { left: true }
+
   vi.mocked(linkSync).mockImplementationOnce((source, target) => {
     const at = Date.now() / 1000 - 120
     real.utimesSync(source, at, at)
     peer()
+    staging.left = real.existsSync(source)
     real.linkSync(source, target)
   })
 
+  return staging
+}
+
 it('saves when a peer swept the staging file while the writer was suspended', () => {
-  suspendedBeforeLink(() => withPendingInputLock(destination.profileHome, () => {}))
+  const staging = suspendedBeforeLink(() => withPendingInputLock(destination.profileHome, () => {}))
 
   saved('A')
+  expect(staging.left).toBe(false)
   expect(onDisk()).toEqual(['A'])
   expect(existsSync(lockFile())).toBe(false)
   expect(temporaries()).toEqual([])
@@ -769,13 +778,14 @@ it('saves when a peer swept the staging file while the writer was suspended', ()
 
 it('keeps off the lock of a peer that swept its staging file and still holds it', () => {
   journalLockTiming.wait = 50
-  suspendedBeforeLink(() => {
+  const staging = suspendedBeforeLink(() => {
     withPendingInputLock(destination.profileHome, () => {})
     holdLock({})
   })
   const lock = () => real.readFileSync(lockFile(), 'utf8')
 
   expect(() => saved('A')).toThrow(/another TUI client is still writing/)
+  expect(staging.left).toBe(false)
   expect(JSON.parse(lock())).toMatchObject({ token: 'other' })
   expect(onDisk()).toEqual([])
   expect(temporaries()).toEqual([])

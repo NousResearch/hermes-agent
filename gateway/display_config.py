@@ -25,6 +25,11 @@ _GLOBAL_DEFAULTS: dict[str, Any] = {
     "streaming": None,  # None = follow top-level streaming config
     # Gateway-only assistant/status chatter; mobile platforms opt down to final-answer-first.
     "interim_assistant_messages": True,
+    # A *client-submitted* turn (Hermes Desktop / a WebSocket viewer prompt, not a message from the
+    # chat) answered in the chat lane its session is bound to. False keeps that answer on the console
+    # that asked for it: the operator's own conversation must not land in a chat a third party is in
+    # (``client_input_delivery_allowed``, consulted by delivery and by every progress lane).
+    "client_input_delivery": True,
     "suppress_warning_notifications": False,
     "long_running_notifications": True,
     "busy_ack_detail": True,
@@ -202,6 +207,7 @@ _NORMALISERS: dict[str, Any] = {
     "show_reasoning": _norm_bool,
     "streaming": _norm_bool,
     "interim_assistant_messages": _norm_bool,
+    "client_input_delivery": _norm_bool,
     "suppress_warning_notifications": _norm_suppress_warning_notifications,
     "long_running_notifications": _norm_long_running,
     "busy_ack_detail": _norm_bool,
@@ -265,3 +271,31 @@ def local_display_config(display: Any) -> dict[str, Any]:
             value = {**display[key], **value}
         display[key] = _normalise(key, value)
     return display
+
+
+#: Platforms that ARE the operator's own surface: a client submission there is what they read.
+_NON_CHAT_DELIVERY_KEYS = frozenset({"cli", "local", "api_server", "webhook"})
+
+
+def client_input_delivery_allowed(source: Any, user_config: dict[str, Any] | None = None) -> bool:
+    """Whether a client-submitted turn's answer may be posted into the chat lane its session is bound to.
+
+    Such a turn carries no message from the chat: it is a prompt from the operator's own console
+    (Hermes Desktop, a WebSocket viewer) against a chat-bound session, so posting its answer shows the
+    operator's conversation to everyone in that chat. ``display.client_input_delivery: false``
+    (globally or for that platform) keeps the answer on the submitting surface; the turn still runs,
+    persists, and displays there. A surface that is not a chat lane (CLI/TUI, the API server, a
+    webhook) always delivers: there the client *is* the reader. Unresolvable config fails open — never
+    swallow a reply on a config hiccup.
+    """
+    try:
+        from gateway.run import _load_gateway_config, _platform_config_key
+        platform_key = _platform_config_key(source.platform)
+        if platform_key in _NON_CHAT_DELIVERY_KEYS:
+            return True
+        return bool(resolve_display_setting(
+            user_config if user_config is not None else _load_gateway_config(),
+            platform_key, "client_input_delivery", True))
+    except Exception:
+        logger.debug("client_input_delivery resolution failed; delivering", exc_info=True)
+        return True

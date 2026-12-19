@@ -68,44 +68,25 @@ def native_first(providers: list[str], model_name: str) -> list[str]:
     return sorted(providers, key=lambda p: not vendor or native_vendor(p) != vendor)
 
 
-def _single_vendor(model_ids) -> Optional[str]:
-    """The vendor every id classifies to, else ``None``. An id the classifier cannot place
-    (Bedrock ``us.anthropic.claude-…``) is evidence the catalog is NOT single-vendor."""
-    from hermes_cli.model_normalize import detect_vendor
-
-    vendors = {detect_vendor(mid) for mid in model_ids}
-    return next(iter(vendors)) if len(vendors) == 1 and None not in vendors else None
-
-
 def owned_models(provider: str) -> list[str]:
     """The ids *provider*'s static catalog OWNS — the one seam for vendor/family inference
     (``native_vendor``, the family exemption in ``static_model_provider_conflict``, alias
     families). Listing checks (pickers, "is this id offered here") keep the full catalog.
+    Owned = the catalog minus the provider's declared relistings (``_RELISTED_MODELS``); the key
+    is used as given, exactly like ``static_catalog``."""
+    from hermes_cli.models import static_catalog
+    from hermes_cli.models_catalog_static import _RELISTED_MODELS
 
-    A relisting is a foreign id whose home is another provider's raw single-vendor catalog
-    (MiniMax relisting ``DeepSeek-Flash``): when dropping relistings leaves one vendor, the
-    catalog owns only that vendor's ids. Homes come from one pass over the raw catalogs, so
-    there is no recursion. Multi-vendor resellers (DashScope, OpenCode, ...) own their whole
-    catalog, exactly as before relistings existed."""
-    from hermes_cli.model_normalize import detect_vendor
-    from hermes_cli.models import _AGGREGATOR_PROVIDERS, normalize_provider, static_catalog, static_catalog_providers
-
-    normalized = normalize_provider(provider)
-    own = list(static_catalog(normalized))
-    if not own or _single_vendor(own) or normalized in _AGGREGATOR_PROVIDERS:
-        return own
-    homed = {mid.lower() for p in static_catalog_providers()
-             if p != normalized and p not in _AGGREGATOR_PROVIDERS and _single_vendor(cat := static_catalog(p))
-             for mid in cat}
-    rest = [mid for mid in own if mid.lower() not in homed]
-    vendor = _single_vendor(rest) if rest else None
-    return [mid for mid in own if detect_vendor(mid) == vendor] if vendor else own
+    relisted = _RELISTED_MODELS.get(provider, frozenset())
+    return [mid for mid in static_catalog(provider) if mid.lower() not in relisted]
 
 
 def native_vendor(provider: str) -> Optional[str]:
     """The one vendor whose first-party home *provider* is: every id it OWNS
     (``owned_models``) classifies to that vendor. ``None`` for aggregators, custom endpoints
-    and multi-vendor resellers."""
+    and multi-vendor resellers. An id the classifier cannot place (Bedrock
+    ``us.anthropic.claude-…``) is evidence the provider is NOT single-vendor."""
+    from hermes_cli.model_normalize import detect_vendor
     from hermes_cli.models import _AGGREGATOR_PROVIDERS, normalize_provider
 
     provider = (provider or "").strip().lower()
@@ -114,7 +95,8 @@ def native_vendor(provider: str) -> Optional[str]:
     normalized = normalize_provider(provider)
     if normalized in _SKIP or normalized in _AGGREGATOR_PROVIDERS:
         return None
-    return _single_vendor(owned_models(normalized))
+    vendors = {detect_vendor(mid) for mid in owned_models(normalized)}
+    return next(iter(vendors)) if len(vendors) == 1 and None not in vendors else None
 
 
 def provider_has_credentials(provider: str) -> bool:

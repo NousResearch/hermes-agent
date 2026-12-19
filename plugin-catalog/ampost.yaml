@@ -1,0 +1,22 @@
+name: ampost
+title: Ampost
+repo: https://github.com/ampost-io/ampost-skills
+sha: 66f0cac406bac9b04a9f0f2779e4df22df0ca266
+subdir: hermes
+version: "1.0.0"
+description: "Publish, schedule and track social media posts on Instagram, Facebook, Threads, TikTok, X, YouTube, Pinterest, Bluesky, Telegram and Discord through Ampost's hosted MCP server (Streamable HTTP at https://api.ampost.io/mcp, OAuth sign-in, no keys in config): text, image and video posts adapted to each platform's rules, validation before posting, scheduling and posting queues, first comments and threads, account connection links, post status and analytics. Bundles the ampost workflow skill (check the sign-in, find accounts and hand over a connect link instead of guessing, read platform rules, validate, confirm before anything public, check status before retrying). Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only, submitted by Ampost, which runs the service. Disclosure: every tool call goes to Ampost's hosted server (api.ampost.io) and acts on the user's own Ampost workspace; the tool set is served by that server at runtime and is not covered by the pinned sha. Publishing and scheduling tools post publicly to the user's connected social accounts; other tools edit, unpublish or delete posts, connect and disconnect accounts, and manage platform sets, the queue and webhooks. Posts count toward the user's plan. Sign-in is Hermes's own MCP OAuth (hermes mcp add ampost --url https://api.ampost.io/mcp --auth oauth), with tokens stored by Hermes. The package marks the server untrusted, so Hermes asks before every call that is not read-only and refuses them in unattended runs. No telemetry, no background process, no self-update."
+maintainer: Ampost
+tier: community
+category: tools
+docs_url: https://ampost.io/docs/mcp?ref=hermes
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+known_issues:
+  - "Sign-in opens a browser on the machine running Hermes, so cron and other unattended runs can't complete it."
+  - "If you add the server by hand (hermes mcp add ampost or config.yaml), add trust: untrusted to that entry so write tools still ask first."

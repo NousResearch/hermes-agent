@@ -11,6 +11,7 @@ import { cn } from '@/lib/utils'
 import { $sidebarShowAllSessions } from '@/store/layout'
 import type { AgentProfileRoute } from '@/store/profile'
 import { fetchProjectSessions, projectProfile } from '@/store/projects'
+import { $sidebarSessionRankIds } from '@/store/sidebar-sort'
 
 import {
   SIDEBAR_LEAD_ICON_SIZE,
@@ -210,6 +211,7 @@ export function ProjectOverviewRow({
   // the sidebar's content edge regardless of which side the sidebar is on.
   const rowRef = useRef<HTMLDivElement>(null)
   const showAllSessions = useStore($sidebarShowAllSessions)
+  const rankIds = useStore($sidebarSessionRankIds)
   // The tree payload previews only the most-recent few sessions per project
   // (kept light on purpose); "Show all" hydrates THIS project's lanes on demand
   // rather than widening every project's preview window.
@@ -224,7 +226,7 @@ export function ProjectOverviewRow({
   // The hydrated lanes come straight from the backend, so — like the drill-in
   // (index.tsx) — they haven't been through the tree's exclusion filter yet.
   const visible = expanded && isSessionHidden ? excludeProjectSessions(expanded, isSessionHidden) : expanded
-  const preview = renderRows ? (visible ? expandedProjectSessions(recent, visible) : recent) : []
+  const preview = renderRows ? (visible ? expandedProjectSessions(recent, visible, rankIds) : recent) : []
   // Once hydrated, the whole project is reachable but mounts a page at a time
   // (a project can hold thousands of chats; the collapsed preview stays 3).
   const page = useRevealedRows(preview, PROJECT_SESSION_PAGE)

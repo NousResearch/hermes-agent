@@ -61,7 +61,7 @@ vi.mock('./project-menu', () => ({
 
 const project = { id: 'p1', label: 'Test D' } as unknown as SidebarProjectTree
 
-const session = (id: string, updated: number): SessionInfo => ({ id, updated_at: updated }) as unknown as SessionInfo
+const session = (id: string, updated: number): SessionInfo => ({ id, last_active: updated }) as unknown as SessionInfo
 
 describe('ProjectOverviewRow', () => {
   afterEach(() => {
@@ -102,6 +102,38 @@ describe('ProjectOverviewRow', () => {
     await waitFor(() => expect(screen.getByTestId('rows').textContent).toBe('s1,s2,s3,s4,s5'))
     expect(projectsStore.fetchProjectSessions).toHaveBeenCalledWith('p1', { supersedable: false })
     expect(screen.queryByRole('button', { name: 'Show all 5 sessions' })).toBeNull()
+  })
+
+  it('keeps sessions that fall out of the three-row preview after expansion', async () => {
+    workspaceOpen.value = true
+    const initial = [session('s5', 500), session('s6', 400), session('s7', 300)]
+    const older = [session('s8', 200), session('s9', 100)]
+    const busy = { ...project, sessionCount: 5 } as SidebarProjectTree
+    projectsStore.fetchProjectSessions.mockResolvedValue({
+      ...busy,
+      repos: [{ groups: [{ sessions: [...initial, ...older] }] }]
+    } as unknown as SidebarProjectTree)
+
+    const row = (previewSessions: SessionInfo[], sessionCount: number) => (
+      <ProjectOverviewRow
+        previewSessions={previewSessions}
+        project={{ ...busy, sessionCount }}
+        renderRows={items => <div data-testid="rows">{items.map(item => item.id).join(',')}</div>}
+      />
+    )
+    // A live row can also be older than a row in the hydrated page.
+    const live = [...initial, older[1]]
+    const { rerender } = render(row(live, 5))
+    expect(screen.getByTestId('rows').textContent).toBe('s5,s6,s7')
+    expect(projectsStore.fetchProjectSessions).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Show all 5 sessions' }))
+
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Show all 5 sessions' })).toBeNull())
+    const created = Array.from({ length: 4 }, (_, index) => session(`s${index + 1}`, 900 - index * 100))
+    rerender(row([...created, ...live], 9))
+
+    expect(screen.getByTestId('rows').textContent).toBe('s1,s2,s3,s4,s5,s6,s7,s8,s9')
+    expect(projectsStore.fetchProjectSessions).toHaveBeenCalledTimes(1)
   })
 
   // A project with hundreds of chats hydrates them all, but the overview must

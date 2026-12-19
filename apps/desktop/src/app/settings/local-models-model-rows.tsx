@@ -17,12 +17,8 @@ import {
   type LocalModelsActionScope,
   useLocalModelsActionScope
 } from './local-models-actions'
-import {
-  catalogJobVerdict,
-  importedJobVerdict,
-  type LocalModelJob,
-  type LocalModelJobVerdict
-} from './local-models-job-fit'
+import type { LocalModelJob } from './local-models-job-fit'
+import { CatalogJobFit, ImportedJobFit } from './local-models-job-fit-pill'
 import { ListRow, Pill } from './primitives'
 
 type SideloadedModel = LocalModelsStatus['models'][number]
@@ -171,58 +167,6 @@ function CatalogEvidencePills({ model }: { model: LocalCatalogModel }): ReactEle
   )
 }
 
-type PillTone = 'destructive' | 'muted' | 'success' | 'warn'
-
-const VERDICT_PILL: Record<LocalModelJobVerdict, readonly [label: keyof LocalModelsCopy, tone: PillTone]> = {
-  tested: ['jobFitTested', 'success'],
-  supported: ['jobFitSupported', 'muted'],
-  unsupported: ['jobFitUnsupported', 'destructive'],
-  untested: ['jobFitUntested', 'warn']
-}
-
-const JOB_NAME: Record<LocalModelJob, keyof LocalModelsCopy> = {
-  extraction: 'jobExtraction',
-  screenshots: 'jobScreenshots',
-  tools: 'jobTools',
-  planning: 'jobPlanning'
-}
-
-function verdictTip(copy: LocalModelsCopy, verdict: LocalModelJobVerdict, imported: boolean): string {
-  if (imported) {
-    return copy.jobFitImportedTip
-  }
-
-  const tips: Record<LocalModelJobVerdict, string> = {
-    tested: copy.jobFitTestedTip,
-    supported: copy.jobFitSupportedTip,
-    unsupported: copy.jobFitUnsupportedScreenshotsTip,
-    untested: copy.jobFitUntestedTip
-  }
-
-  return tips[verdict]
-}
-
-interface JobFitPillProps {
-  job: LocalModelJob
-  verdict: LocalModelJobVerdict
-  imported?: boolean
-}
-
-// The chosen job's verdict for this row, shown before any download. It never disables the row:
-// a text-only build stays downloadable for text jobs, and an "untested" verdict is not a "no".
-function JobFitPill({ job, verdict, imported = false }: JobFitPillProps): ReactElement {
-  const { copy } = useLocalModelsActionScope()
-  const [label, tone] = VERDICT_PILL[verdict]
-
-  return (
-    <Tip label={verdictTip(copy, verdict, imported)}>
-      <Pill data-job={job} data-slot="local-model-job-fit" data-verdict={verdict} tone={tone}>
-        {`${copy[JOB_NAME[job]] as string}: ${copy[label] as string}`}
-      </Pill>
-    </Tip>
-  )
-}
-
 export interface CatalogModelRowProps {
   model: LocalCatalogModel
   status: LocalModelsStatus
@@ -354,7 +298,7 @@ export function CatalogModelRow({ model, status, jobs, fitJob = null }: CatalogM
 
             <CatalogEvidencePills model={model} />
 
-            {fitJob && <JobFitPill job={fitJob} verdict={catalogJobVerdict(model, fitJob)} />}
+            <CatalogJobFit fitJob={fitJob} model={model} />
           </span>
 
           {isActive && !isLoaded && !isLoadingNow && status.server_running && (
@@ -429,11 +373,7 @@ export function SideloadedModelRow({ model: m, status, jobs, fitJob = null }: Si
         <>
           <span>{`${copy.addedByYou} · ${copy.notTestedByHermes}`}</span>
 
-          {fitJob && (
-            <span className="mt-1.5 flex flex-wrap items-center gap-1.5">
-              <JobFitPill imported job={fitJob} verdict={importedJobVerdict()} />
-            </span>
-          )}
+          <ImportedJobFit fitJob={fitJob} />
         </>
       }
       title={

@@ -88,10 +88,10 @@ Above the list, **Check fit for** lets you pick the job you have in mind —
 *Extraction*, *Screenshots*, *Tool calls* or *Planning* — and every row then
 shows one verdict for that job before you download anything:
 
-- **Tested** — the build has what the job needs and Hermes ran this exact
-  build end to end.
-- **Supported, not yet tested** — the build has what the job needs, but
-  that build hasn't had the end-to-end run yet.
+- **Supported** — the build has what the job needs. This is not a claim
+  that Hermes tested that job: the catalog records testing per build, not
+  per job, so whether the build itself was run end to end stays on its own
+  *Tested by Hermes* / *Not yet tested* label.
 - **Not supported** — the build is missing a part the job needs. Today the
   only case is a screenshot job on a text-only build (no image adapter).
 - **Untested** — Hermes has no evidence either way. Tool calling and

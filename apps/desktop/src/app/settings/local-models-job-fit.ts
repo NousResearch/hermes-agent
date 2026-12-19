@@ -7,25 +7,22 @@ export type LocalModelJob = (typeof LOCAL_MODEL_JOBS)[number]
 
 /**
  * What the catalog can say about one job, from evidence only:
- * - `tested`: the build has what the job needs and Hermes ran this exact build end to end.
- * - `supported`: the build has what the job needs, but that build was not run end to end.
+ * - `supported`: the build has what the job needs (every build reads text; screenshots need the
+ *   image adapter). The catalog's only test flag (`quant_validated`) is per build, not per job, so a
+ *   job verdict never claims the job was tested; the separate build badge says whether the build ran.
  * - `unsupported`: the build lacks a part the job needs (a screenshot job without an image adapter).
  * - `untested`: no evidence either way. Never read as a "no".
  */
-export type LocalModelJobVerdict = 'supported' | 'tested' | 'unsupported' | 'untested'
+export type LocalModelJobVerdict = 'supported' | 'unsupported' | 'untested'
 
-function capable(model: Pick<LocalCatalogModel, 'quant_validated'>): LocalModelJobVerdict {
-  return model.quant_validated === true ? 'tested' : 'supported'
-}
-
-type CatalogEvidence = Pick<LocalCatalogModel, 'quant_validated' | 'vision'>
+type CatalogEvidence = Pick<LocalCatalogModel, 'vision'>
 
 // Each job reads only the fields that prove it. Every catalog build reads and writes text, so
 // extraction is capable everywhere; screenshots need the image adapter; Hermes does not grade tool
 // calling or multi-step planning, so those stay untested whatever else the build has.
 const VERDICT_BY_JOB: Record<LocalModelJob, (model: CatalogEvidence) => LocalModelJobVerdict> = {
-  extraction: capable,
-  screenshots: model => (model.vision === true ? capable(model) : model.vision === false ? 'unsupported' : 'untested'),
+  extraction: () => 'supported',
+  screenshots: model => (model.vision === true ? 'supported' : model.vision === false ? 'unsupported' : 'untested'),
   tools: () => 'untested',
   planning: () => 'untested'
 }

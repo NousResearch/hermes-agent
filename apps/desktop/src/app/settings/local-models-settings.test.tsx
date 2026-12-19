@@ -375,7 +375,7 @@ describe('LocalModelsSettings', () => {
   })
 
   it('checks each row against a chosen job before download: unsupported, untested and imported stay distinct', async () => {
-    // A fitting text-only build stays downloadable for extraction, a screenshot job names the
+    // A fitting text-only build (it spills to RAM) stays downloadable for extraction, a screenshot job names the
     // missing image step on that same row, ungraded jobs read "Untested" (never "Not supported"),
     // and a file the user added is certified for nothing.
     mocked.getLocalModelsStatus.mockResolvedValue({
@@ -401,12 +401,15 @@ describe('LocalModelsSettings', () => {
     expect(fit('Spilled Model')).toBeNull()
 
     pick('Extraction')
-    expect(fit('Spilled Model')).toBe('Extraction: Supported, not yet tested')
-    expect(fit('Qwen3.6 27B')).toBe('Extraction: Tested')
+    expect(fit('Spilled Model')).toBe('Extraction: Supported')
+    // The build was run end to end (quant_validated), but no job was: the job verdict stays
+    // "Supported" and the build keeps its own separate testing badge.
+    expect(fit('Qwen3.6 27B')).toBe('Extraction: Supported')
+    expect(within(rowOf('Qwen3.6 27B')).getByText('Tested by Hermes')).toBeTruthy()
 
     pick('Screenshots')
     expect(fit('Spilled Model')).toBe('Screenshots: Not supported')
-    expect(fit('Qwen3.6 27B')).toBe('Screenshots: Tested')
+    expect(fit('Qwen3.6 27B')).toBe('Screenshots: Supported')
     // Unsupported is shown, never enforced: the download stays available for text jobs.
     expect(within(rowOf('Spilled Model')).getByRole('button', { name: /download/i }).hasAttribute('disabled')).toBe(false)
 

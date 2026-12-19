@@ -5435,8 +5435,6 @@
     "settings.localModels.jobFitLabel",
     "settings.localModels.jobFitSupported",
     "settings.localModels.jobFitSupportedTip",
-    "settings.localModels.jobFitTested",
-    "settings.localModels.jobFitTestedTip",
     "settings.localModels.jobFitUnsupported",
     "settings.localModels.jobFitUnsupportedScreenshotsTip",
     "settings.localModels.jobFitUntested",

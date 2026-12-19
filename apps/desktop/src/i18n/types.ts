@@ -1544,8 +1544,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       jobScreenshots: string
       jobTools: string
       jobPlanning: string
-      jobFitTested: string
-      jobFitTestedTip: string
       jobFitSupported: string
       jobFitSupportedTip: string
       jobFitUnsupported: string

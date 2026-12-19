@@ -28,7 +28,17 @@ logger = logging.getLogger(__name__)
 # Identity of a priced message = the provider-visible fields that round-trip the session DB
 # byte-for-byte. Display/persistence metadata (timestamps, row ids, display kinds) is rewritten
 # on reload and would only ever fail the match closed.
-_FINGERPRINT_KEYS = ("role", "content", "api_content", "tool_call_id", "tool_calls")
+_SCALAR_FINGERPRINT_KEYS = ("role", "content", "api_content", "tool_call_id")
+_FINGERPRINT_KEYS = (*_SCALAR_FINGERPRINT_KEYS, "tool_calls")
+_IMMUTABLE_LEAVES = frozenset((type(None), str, int, float, bool))
+_MISSING = object()
+_UNMEMOIZABLE = object()
+_MAX_TOOL_CALLS_DEPTH = 5
+
+
+class _Anchor(dict):
+    _rows: list[Any] | tuple[Any, ...] = ()
+    _prefix_fp: Optional[str] = None
 
 
 def message_fingerprint(msg: Any) -> Optional[str]:
@@ -43,6 +53,96 @@ def message_fingerprint(msg: Any) -> Optional[str]:
     return hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()
 
 
+def _snapshot_tool_calls(value: Any, depth: int = _MAX_TOOL_CALLS_DEPTH) -> Any:
+    """Capture an object-identity snapshot of ``tool_calls`` down to immutable leaves.
+
+    Returns ``_UNMEMOIZABLE`` if the tree exceeds ``depth`` or contains any non-plain
+    container, non-string dict key, or mutable leaf; the caller then re-hashes the row.
+    """
+    if type(value) in _IMMUTABLE_LEAVES:
+        return value
+    if depth <= 0:
+        return _UNMEMOIZABLE
+    if type(value) is list:
+        children = []
+        for item in value:
+            child = _snapshot_tool_calls(item, depth - 1)
+            if child is _UNMEMOIZABLE:
+                return _UNMEMOIZABLE
+            children.append(child)
+        return (list, value, tuple(children))
+    if type(value) is dict:
+        children = []
+        for k, v in value.items():
+            if type(k) is not str:
+                return _UNMEMOIZABLE
+            child = _snapshot_tool_calls(v, depth - 1)
+            if child is _UNMEMOIZABLE:
+                return _UNMEMOIZABLE
+            children.append((k, child))
+        return (dict, value, tuple(children))
+    return _UNMEMOIZABLE
+
+
+def _matches_tool_calls(value: Any, snap: Any) -> bool:
+    if value is snap:
+        return True
+    if type(snap) is not tuple:
+        return False
+    kind, obj, children = snap
+    if value is not obj or len(value) != len(children):
+        return False
+    if kind is list:
+        return all(item is child or _matches_tool_calls(item, child) for item, child in zip(value, children))
+    for k, child in children:
+        item = value.get(k, _MISSING)
+        if item is not child and (item is _MISSING or not _matches_tool_calls(item, child)):
+            return False
+    return True
+
+
+def _priced_row(msg: dict[str, Any], old: Any) -> tuple[tuple[Any, ...], bool]:
+    if old is not None and old[0] is msg:
+        _, _, saved_scalars, saved_tc, _ = old
+        tc = msg.get("tool_calls")
+        if (
+            msg.get("role") is saved_scalars[0]
+            and msg.get("content") is saved_scalars[1]
+            and msg.get("api_content") is saved_scalars[2]
+            and msg.get("tool_call_id") is saved_scalars[3]
+            and (tc is saved_tc or _matches_tool_calls(tc, saved_tc))
+        ):
+            return old, True
+    role = msg.get("role")
+    scalars = (role, msg.get("content"), msg.get("api_content"), msg.get("tool_call_id"))
+    saved_scalars = tuple(v if (v is None or type(v) is str) else _UNMEMOIZABLE for v in scalars)
+    saved_tc = _snapshot_tool_calls(msg.get("tool_calls"))
+    return (msg, role, saved_scalars, saved_tc, message_fingerprint(msg)), False
+
+
+def _priced_rows(messages: list[dict[str, Any]], count: int, memo: Any = ()) -> tuple[list[Any], bool]:
+    rows: list[Any] = []
+    memo_len = len(memo)
+    all_hit = True
+    for i in range(count):
+        msg = messages[i]
+        if not isinstance(msg, dict):
+            return [], False
+        row, hit = _priced_row(msg, memo[i] if i < memo_len else None)
+        if not row[4]:
+            return [], False
+        rows.append(row)
+        all_hit = all_hit and hit
+    return rows, all_hit
+
+
+def _prefix_fingerprint(rows: list[Any]) -> Optional[str]:
+    if not rows:
+        return None
+    raw = json.dumps([(row[1], row[4]) for row in rows], separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()
+
+
 def _priced_prefix_fingerprint(messages: list[dict[str, Any]], base_count: int) -> Optional[str]:
     """Stable digest of the whole provider-priced prefix.
 
@@ -53,18 +153,17 @@ def _priced_prefix_fingerprint(messages: list[dict[str, Any]], base_count: int) 
     """
     if base_count <= 0 or len(messages) < base_count:
         return None
-    fps = []
-    for msg in messages[:base_count]:
-        fp = message_fingerprint(msg)
-        if not fp:
-            return None
-        role = msg.get("role") if isinstance(msg, dict) else None
-        fps.append((role, fp))
-    raw = json.dumps(fps, separators=(",", ":"), ensure_ascii=True)
-    return hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()
+    rows, _ = _priced_rows(messages, base_count)
+    return _prefix_fingerprint(rows)
 
 
-def capture_usage_anchor(prompt_tokens: Any, completion_tokens: Any, messages: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
+def capture_usage_anchor(
+    prompt_tokens: Any,
+    completion_tokens: Any,
+    messages: list[dict[str, Any]],
+    *,
+    prior: Optional[dict[str, Any]] = None,
+) -> Optional[dict[str, Any]]:
     """Build a usage anchor from provider-reported usage, or None when usage is unusable."""
     try:
         pt = int(prompt_tokens or 0)
@@ -74,14 +173,24 @@ def capture_usage_anchor(prompt_tokens: Any, completion_tokens: Any, messages: l
     if pt <= 0 or not isinstance(messages, list) or not messages:
         return None  # some endpoints omit usage — caller keeps its anchor
     last = messages[-1]
-    return {
+    memo = prior._rows if isinstance(prior, _Anchor) else ()
+    rows, all_hit = _priced_rows(messages, len(messages), memo)
+    unchanged = len(memo) == len(messages) and all_hit
+    prefix_fp = (
+        prior._prefix_fp
+        if unchanged and isinstance(prior, _Anchor) and prior._prefix_fp is not None
+        else _prefix_fingerprint(rows)
+    )
+    anchor = _Anchor({
         "prompt_tokens": pt,
         "completion_tokens": max(0, ct),
         "base_count": len(messages),
         "base_last_role": last.get("role") if isinstance(last, dict) else None,
-        "base_last_fp": message_fingerprint(last),
-        "base_prefix_fp": _priced_prefix_fingerprint(messages, len(messages)),
-    }
+        "base_last_fp": rows[-1][4] if rows else message_fingerprint(last),
+        "base_prefix_fp": prefix_fp,
+    })
+    anchor._rows, anchor._prefix_fp = rows, prefix_fp
+    return anchor
 
 
 def _anchor_matches(messages: list[dict[str, Any]], anchor: dict[str, Any]) -> bool:
@@ -95,14 +204,33 @@ def _anchor_matches(messages: list[dict[str, Any]], anchor: dict[str, Any]) -> b
     if not isinstance(base_msg, dict) or base_msg.get("role") != anchor.get("base_last_role"):
         return False
     fp = anchor.get("base_last_fp")
-    if not isinstance(fp, str) or not fp or message_fingerprint(base_msg) != fp:
+    if not isinstance(fp, str) or not fp:
         return False
+    memo = anchor._rows if isinstance(anchor, _Anchor) else ()
+    # The last row first: a stale anchor fails on one hash instead of the whole prefix.
+    last_old = memo[base_count - 1] if len(memo) == base_count else None
+    last_row, last_hit = _priced_row(base_msg, last_old)
+    if last_row[4] != fp:
+        return False
+    rows, all_hit = _priced_rows(messages, base_count - 1, memo)
+    if len(rows) != base_count - 1:
+        return False
+    rows.append(last_row)
+    unchanged = len(memo) == base_count and all_hit and last_hit
     prefix_fp = anchor.get("base_prefix_fp")
-    return (
+    matches = (
         isinstance(prefix_fp, str)
         and bool(prefix_fp)
-        and _priced_prefix_fingerprint(messages, base_count) == prefix_fp
+        and (
+            anchor._prefix_fp
+            if unchanged and isinstance(anchor, _Anchor) and anchor._prefix_fp is not None
+            else _prefix_fingerprint(rows)
+        )
+        == prefix_fp
     )
+    if matches and isinstance(anchor, _Anchor) and not unchanged:
+        anchor._rows, anchor._prefix_fp = rows, prefix_fp
+    return matches
 
 
 def anchored_context_tokens(messages: list[dict[str, Any]], anchor: Optional[dict[str, Any]], *, charge_stale_thinking: bool = True) -> Optional[int]:
@@ -125,13 +253,14 @@ def anchored_context_tokens(messages: list[dict[str, Any]], anchor: Optional[dic
 def anchored_reading(messages: list[dict[str, Any]], anchor: Any, *, charge_stale_thinking: bool = True) -> Optional[tuple[int, str]]:
     """``(tokens, context_source)`` from *anchor* while it still prices *messages*, else None: exact
     (``provider_usage``) at its own position, ``provider_usage_plus_estimate`` once messages followed."""
-    anchor = _serialize(anchor)
-    if not anchor:
+    normalized = _serialize(anchor)
+    if not normalized:
         return None
-    used = anchored_context_tokens(messages, anchor, charge_stale_thinking=charge_stale_thinking)
+    checked = anchor if isinstance(anchor, _Anchor) and normalized == anchor else normalized
+    used = anchored_context_tokens(messages, checked, charge_stale_thinking=charge_stale_thinking)
     if used is None:
         return None
-    delta = messages[anchor["base_count"]:]
+    delta = messages[normalized["base_count"]:]
     if delta and isinstance(delta[0], dict) and delta[0].get("role") == "assistant":
         delta = delta[1:]
     return used, ("provider_usage_plus_estimate" if delta else "provider_usage")
@@ -225,6 +354,7 @@ def restore_usage_anchor(agent: Any, conversation_history: Optional[list[dict[st
         return
     if anchor is None:
         return
+    anchor = _Anchor(anchor)
     if _anchor_matches(conversation_history, anchor):
         agent._usage_anchor = anchor
     else:
@@ -245,4 +375,4 @@ def persisted_anchor_tokens(session_db: Any, session_id: Any, messages: Any, *, 
     except Exception:
         logger.debug("usage anchor load failed", exc_info=True)
         return None
-    return anchored_context_tokens(messages, anchor) if anchor else None
+    return anchored_context_tokens(messages, _Anchor(anchor)) if anchor else None

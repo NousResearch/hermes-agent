@@ -20,6 +20,7 @@ from pydantic import ValidationError
 
 from agent.redact import redact_sensitive_text
 from utils.url_safety import SSRFConnectionBlocked, create_ssrf_safe_client
+from tools.connectors.coverage import workspace_of
 from tools.connectors.gateway import wire
 from tools.connectors.gateway.config import load_config, session_platform
 from tools.connectors.gateway.errors import (
@@ -129,6 +130,8 @@ class ConnectorClient:
         self._call = call
         self._initiator = initiator
         self._sleep = sleep
+        # The organisation of the last bearer this client sent, for the coverage log's workspace.
+        self.sent_workspace: Optional[str] = None
 
     def search(self, queries: Sequence[dict[str, Any]]) -> dict[str, Any]:
         body = wire.ConnectorSearchRequest(
@@ -469,6 +472,7 @@ class ConnectorClient:
             raise GatewayAuthError(
                 "no portal access token available", code="NO_TOKEN", status=401
             )
+        self.sent_workspace = workspace_of(headers.get("Authorization"))
         headers.update(connector_headers(self._call))
         headers["Content-Type"] = "application/json"
         if urlsplit(url).path.endswith("/" + wire.CONNECTOR_EXECUTE_PATH):

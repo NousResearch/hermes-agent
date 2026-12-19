@@ -236,10 +236,40 @@ def _set_allowed(args, allowed: bool) -> int:
     return 0
 
 
-# Local profile settings: no sign-in needed.
+def _audit_export(args) -> int:
+    """JSON lines of this profile's connector records for the signed-in workspace: a summary line,
+    then each policy and call record. Refuses when the login names no workspace."""
+    import json
+
+    from hermes_constants import get_hermes_home
+    from tools.connectors.audit_export import UnknownWorkspace, current_workspace, export_workspace
+
+    try:
+        export = export_workspace(get_hermes_home(), current_workspace())
+    except UnknownWorkspace as exc:
+        _fail(f"{exc} Nothing was exported: records are only exported for a known workspace. {_SIGN_IN}")
+    summary = {"event": "connector_audit_export", "workspace": export.workspace, "calls": len(export.calls),
+               "policy_reports": len(export.policies), "excluded_other_workspace": export.other_workspace,
+               "excluded_no_workspace": export.no_workspace}
+    rows = [summary, *({"event": "connector_policy", **p} for p in export.policies),
+            *({"event": "connector_call", **c} for c in export.calls)]
+    text = "".join(json.dumps(row, separators=(",", ":")) + "\n" for row in rows)
+    if args.output:
+        with open(args.output, "w", encoding="utf-8") as handle:
+            handle.write(text)
+    else:
+        sys.stdout.write(text)
+    print(f"Exported {len(export.calls)} call(s) and {len(export.policies)} policy report(s) for workspace "
+          f"{export.workspace}; left out {export.other_workspace} from other workspaces and "
+          f"{export.no_workspace} with no workspace.", file=sys.stderr)
+    return 0
+
+
+# Local profile settings and records: no gateway call needed.
 _LOCAL_ACTIONS: dict[str, Callable[[Any], int]] = {
     "enable": lambda args: _set_allowed(args, True),
     "disable": lambda args: _set_allowed(args, False),
+    "audit-export": _audit_export,
 }
 
 

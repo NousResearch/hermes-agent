@@ -165,6 +165,7 @@ Every connected-app call an agent makes adds one line to that agent's `logs/conn
 
 | Field | Meaning |
 |---|---|
+| `workspace` | The Portal organisation of the sign-in that authorised the request; `null` when the call never left this machine or the sign-in names no organisation |
 | `request_id` | The gateway's id for the request; `null` when the call never reached the gateway |
 | `dispatch`, `turn`, `session` | The tool call, turn and conversation that asked |
 | `connector`, `tool`, `account` | The app, the tool and the account name the call ran under |
@@ -175,6 +176,12 @@ Every connected-app call an agent makes adds one line to that agent's `logs/conn
 | `service_confirmation` | Always `unknown`: Hermes has no confirmation from the app's own service that a write happened |
 
 When Hermes reads or changes your Portal app policy, it adds a `connector_policy` line with the revision the Portal returned. Lines never contain the call's arguments, the app's response or your sign-in token. This log covers calls made by this machine's agents. It is not a workspace-wide audit trail: calls made elsewhere on your account, and the app services' own logs, are not in it.
+
+### Export one workspace's records
+
+`hermes connectors audit-export` writes this agent's records for the workspace of the account it is signed in with, as JSON lines: a summary, each policy report, then each call. Add `-o FILE` to write a file. The workspace comes from your sign-in, not from a flag. If the sign-in names no workspace, nothing is exported and the command exits with an error. Lines from another workspace, and lines with no workspace (written before this field existed, or refused on this machine before any request), are counted in the summary and left out.
+
+Each exported call carries `policy_last_reported`: the last policy revision the Portal returned for that workspace before the call, with that read's `request_id`. It is the last revision this agent saw, not proof of the one the gateway applied, so `policy_revision` stays `null` and `service_confirmation` stays `unknown`. Only the fields in the table above are exported. Run it per agent (`hermes -p <agent> connectors audit-export`): each agent keeps its own log.
 
 ---
 

@@ -46,6 +46,12 @@ def build_connectors_parser(subparsers) -> None:
         toggle = actions.add_parser(verb, help=what)
         toggle.add_argument("app", help="App to turn on or off, for example gmail")
 
+    export = actions.add_parser(
+        "audit-export", help="Export this agent's connector call records for the signed-in workspace",
+        description="Write this profile's content-free connector records (JSON lines) for the workspace of the "
+                    "signed-in account only. Refuses when the account names no workspace.")
+    export.add_argument("--output", "-o", help="Write to this file instead of standard output")
+
     parser.set_defaults(func=_cmd_connectors)
     transfer = subparsers.add_parser("connector-transfer", help="Process a Desktop file transfer from standard input")
     transfer.set_defaults(func=_transfer)

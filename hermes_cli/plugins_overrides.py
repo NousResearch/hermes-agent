@@ -1,47 +1,46 @@
-"""User copies that override a bundled plugin, and the one explicit remedy (#125437 R).
+"""User copies that override a bundled plugin, made visible (#125437 R).
 
-A same-named copy under the active profile's ``plugins/`` overrides the bundled plugin by design. When such a
-copy fails to load, it is simply off, as before. Hermes never switches to the bundled copy on its own. The
-failure is made visible instead: a WARNING, `hermes doctor` and the dashboard Plugins page all name the copy,
-its error, and the remedy. The remedy is ``hermes plugins reset <name>``, which moves the copy aside (never
-deletes it), so that the bundled copy is used from the next start.
+A same-named copy under the profile's ``plugins/`` overrides the bundled plugin by design. If such a copy fails
+to load, it is simply off, exactly as before; Hermes never switches copies on its own. This module only makes
+the failure visible. A WARNING, `hermes doctor` and the dashboard Plugins page all name the copy's exact path
+and its error, and say what to do: delete or rename that folder to use the built-in copy.
 
-Failures are kept in memory for this process only; nothing is written to disk.
+Only copies that discovery actually accepted as overriding a bundled plugin are reported. For agent plugins
+these are the winning user/project manifests that shadow a bundled one (category paths such as
+``web/firecrawl`` included). For dashboards they are the user entries the dashboard discovery selected under
+a bundled dashboard's name. Failures are kept in memory for this process only; nothing is written to disk.
 """
 
 from __future__ import annotations
 
-from datetime import datetime
 import json
 import logging
 import os
 from pathlib import Path
-import shutil
 import threading
 from typing import Optional
 
 logger = logging.getLogger(__name__)
 
 _LOCK = threading.Lock()
-_FAILED: dict[tuple[str, str], dict] = {}  # (kind, normcased copy dir) -> {kind, name, path, error}
+_FAILED: dict[tuple[str, str], dict] = {}  # (kind, normalised copy dir) -> {kind, name, path, error}
 
 
 def _norm(path: str | os.PathLike) -> str:
+    try:
+        path = Path(path).resolve()  # Windows may spell the same folder 8.3-short or long
+    except OSError:
+        pass
     return os.path.normcase(os.path.abspath(path))
 
 
-def remedy(name: str) -> str:
-    return f"run `hermes plugins reset {name}` to use the built-in copy"
-
-
 def message(record: dict) -> str:
-    label = "Dashboard plugin" if record["kind"] == "dashboard" else "Plugin"
-    return (f"{label} '{record['name']}': your copy at {record['path']} failed to load ({record['error']}), so it "
-            f"is off; {remedy(record['name'])}.")
+    return (f"Your copy of '{record['name']}' at {record['path']} failed to load ({record['error']}), so it is off. "
+            "Delete or rename that folder to use the built-in copy.")
 
 
 def note_failure(kind: str, name: str, path: str | os.PathLike, error: str) -> None:
-    """A user copy of the bundled plugin *name* failed to load in this process: it stays off; say so."""
+    """An accepted user copy of the bundled plugin *name* failed to load in this process: it stays off; say so."""
     record = {"kind": kind, "name": name, "path": str(path), "error": str(error)[:300]}
     with _LOCK:
         _FAILED[(kind, _norm(path))] = record
@@ -53,13 +52,17 @@ def note_loaded(kind: str, path: str | os.PathLike) -> None:
         _FAILED.pop((kind, _norm(path)), None)
 
 
-def failures() -> list[dict]:
+def failure_for(kind: str, path: str | os.PathLike) -> Optional[dict]:
     with _LOCK:
-        return sorted(_FAILED.values(), key=lambda r: (r["name"], r["kind"]))
+        return _FAILED.get((kind, _norm(path)))
 
 
-def notices() -> list[str]:
-    return [message(record) for record in failures()]
+def _under(path: str | os.PathLike, root: Path) -> bool:
+    try:
+        Path(_norm(path)).relative_to(_norm(root))
+        return True
+    except ValueError:
+        return False
 
 
 def _dashboard_name(plugin_dir: Path) -> Optional[str]:
@@ -78,46 +81,37 @@ def bundled_dashboard_names() -> frozenset:
                                    for d in root.glob("*/dashboard/manifest.json")))) if root.is_dir() else frozenset()
 
 
-def active_overrides() -> list[tuple[str, str, Path]]:
-    """``(name, kind, copy dir)`` for each copy in the ACTIVE profile's plugins dir that shadows a bundled plugin."""
+def agent_overrides(root: Path) -> list[tuple[str, Path]]:
+    """``(key, copy dir)`` for each agent-plugin winner under *root* that discovery accepted over a bundled plugin
+    with the same key (``resolve_manifest_winners``, the rules the loader applies; category keys included)."""
     from hermes_cli.plugins_discovery import collect_directory_manifests, shadowed_bundled_manifests
-    from hermes_constants import get_hermes_home
 
-    root = get_hermes_home() / "plugins"
-    out: list[tuple[str, str, Path]] = []
-    here = _norm(root.resolve()) if root.is_dir() else None
-    for key, (override, _bundled) in shadowed_bundled_manifests(collect_directory_manifests()).items():
-        # Resolved on both sides: on Windows one spelling may be 8.3-short, the other long.
-        if override.path and here is not None and _norm(Path(override.path).resolve().parent) == here:
-            out.append((key, "agent", Path(override.path)))
-    agent_dirs = {_norm(path.resolve()) for _k, _kind, path in out}
-    dashboards = bundled_dashboard_names()
-    for manifest in sorted(root.glob("*/dashboard/manifest.json")) if root.is_dir() else []:
-        copy = manifest.parent.parent
-        name = _dashboard_name(copy)
-        if name is not None and name in dashboards and _norm(copy.resolve()) not in agent_dirs:
-            out.append((name, "dashboard", copy))
-    return sorted(out)
+    return sorted((key, Path(override.path))
+                  for key, (override, _b) in shadowed_bundled_manifests(collect_directory_manifests()).items()
+                  if override.path and _under(override.path, root))
 
 
-def reset(name: str) -> tuple[Path, Path, str]:
-    """Move the active profile's user copy of bundled plugin *name* aside to
-    ``<home>/plugins.disabled/<dir>.disabled-<timestamp>``. Returns ``(copy, destination, kind)``. Raises
-    ValueError when there is no such copy or no bundled twin."""
-    from hermes_constants import get_hermes_home
+def dashboard_overrides(root: Path, entries: Optional[list] = None) -> list[tuple[str, Path]]:
+    """``(name, copy dir)`` for each user dashboard entry under *root* that the dashboard discovery selected under
+    a bundled dashboard's name (*entries*: the dashboard's current plugin list; a fresh discovery when None).
+    A plugin whose tab claims a bundled name and is refused is not an override."""
+    if entries is None:
+        try:
+            from hermes_cli.web_server_dashboard import _discover_dashboard_plugins
+        except ImportError:  # no web stack installed: no dashboard plugins
+            return []
+        entries = _discover_dashboard_plugins()
+    bundled = bundled_dashboard_names()
+    return sorted((str(p["name"]), Path(p["_dir"]).parent) for p in entries
+                  if p.get("source") != "bundled" and p.get("name") in bundled and _under(Path(p["_dir"]).parent, root))
 
-    matches = [(kind, path) for found, kind, path in active_overrides() if name in (found, path.name)]
-    if not matches:
-        copy = get_hermes_home() / "plugins" / name
-        if copy.is_dir():
-            raise ValueError(f"'{name}' at {copy} has no built-in copy to go back to; nothing was changed. "
-                             f"To stop using it, run `hermes plugins disable {name}` or `hermes plugins remove {name}`.")
-        raise ValueError(f"No copy of '{name}' in {get_hermes_home() / 'plugins'} overrides a built-in plugin; "
-                         "nothing was changed.")
-    kind, copy = matches[0]
-    aside = get_hermes_home() / "plugins.disabled"
-    aside.mkdir(parents=True, exist_ok=True)
-    destination = aside / f"{copy.name}.disabled-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
-    shutil.move(str(copy), str(destination))
-    note_loaded(kind, copy)
-    return copy, destination, kind
+
+def current_notices(root: Path, dashboard_entries: Optional[list] = None) -> list[str]:
+    """Notices for the copies that are the current accepted overrides under *root* (the requested profile's
+    plugins dir). A record whose copy is gone is retired; one that is no longer the winner is not shown."""
+    current = {("agent", _norm(path)) for _k, path in agent_overrides(root)}
+    current |= {("dashboard", _norm(path)) for _n, path in dashboard_overrides(root, dashboard_entries)}
+    with _LOCK:
+        for key in [k for k, r in _FAILED.items() if not Path(r["path"]).is_dir()]:
+            del _FAILED[key]  # the user deleted or renamed the copy
+        return sorted(message(r) for k, r in _FAILED.items() if k in current)

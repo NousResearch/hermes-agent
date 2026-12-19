@@ -828,10 +828,13 @@ def _note_override_outcome(plugin: dict[str, Any], error: Optional[str]) -> None
         plugins_overrides.note_failure("dashboard", str(plugin["name"]), copy, error)
 
 
-def _override_notices() -> list[str]:
+def _override_notices(dashboard_list: list) -> list[str]:
+    """This process's failed user copies of bundled plugins that are the current accepted overrides in the
+    requested profile (``get_hermes_home()`` is request-scoped); copies that are gone are retired."""
     from hermes_cli import plugins_overrides
+    from hermes_constants import get_hermes_home
 
-    return plugins_overrides.notices()
+    return plugins_overrides.current_notices(get_hermes_home() / "plugins", dashboard_list)
 
 
 def _strip_dashboard_manifest(p: dict[str, Any]) -> dict[str, Any]:
@@ -1017,7 +1020,7 @@ def _merged_plugins_hub(force_refresh: bool = False) -> dict[str, Any]:
     payload = {
         "plugins": rows,
         "orphan_dashboard_plugins": orphan_dashboard,
-        "override_notices": _override_notices(),  # this process's failed user copies of bundled plugins
+        "override_notices": _override_notices(dashboard_list),  # this process's failed user copies of bundled plugins
         "providers": {
             "memory_provider": _normalize_memory_provider_name(_get_current_memory_provider()),
             "memory_options": memory_providers,

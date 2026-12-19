@@ -564,6 +564,29 @@ describe('toChatMessages', () => {
     ])
   })
 
+  it('paints an internal_notification wake as a system notice, never as a user bubble', () => {
+    // gateway/run_notifications.py::_mark_internal_notification re-enters a process/watch
+    // notification as a role=user turn; the row is the gateway's, not something the user typed.
+    const wake =
+      '[IMPORTANT: Background process proc_3f5f2cbd6d6d matched watch pattern "ready".\n' +
+      'Output: ready]\n\n[Internal notification: sent by Hermes, not written by the user.]'
+
+    const messages = toChatMessages([
+      { role: 'user', content: 'start the watcher', timestamp: 1 },
+      { role: 'assistant', content: 'Watching for ready.', timestamp: 2 },
+      { role: 'user', content: wake, display_kind: 'internal_notification', timestamp: 3 },
+      { role: 'assistant', content: 'The pattern matched, moving on.', timestamp: 4 }
+    ])
+
+    expect(messages.map(message => message.role)).toEqual(['user', 'assistant', 'system', 'assistant'])
+    expect(messages.map(chatMessageText)).toEqual([
+      'start the watcher',
+      'Watching for ready.',
+      wake,
+      'The pattern matched, moving on.'
+    ])
+  })
+
   it('never paints a background-process heartbeat wake as a user bubble', () => {
     // Current backends type the wake `display_kind: 'hidden'`; a row persisted by an older
     // backend arrives untyped and must disappear the same way — the user never wrote it.

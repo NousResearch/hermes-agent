@@ -37,6 +37,35 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
+/**
+ * Occurrences the walker failed to wrap. The private `hasUnmarkedMatch` is what
+ * drives the re-render watcher, so the tests assert the same invariant
+ * directly: after a pass, no text node outside a mark may still hold the query.
+ * A leftover there means the watcher re-applies forever (renderer freeze).
+ */
+function unmarkedOccurrences(surface: HTMLElement, query: string): string[] {
+  const found: string[] = []
+  const matcher = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu')
+  const walker = document.createTreeWalker(surface, NodeFilter.SHOW_TEXT)
+
+  while (walker.nextNode()) {
+    const node = walker.currentNode as Text
+    const parent = node.parentElement
+
+    if (!parent || parent.closest('mark.find-hit')) {
+      continue
+    }
+
+    matcher.lastIndex = 0
+
+    if (matcher.test(node.nodeValue ?? '')) {
+      found.push(node.nodeValue ?? '')
+    }
+  }
+
+  return found
+}
+
 describe('resolveCurrentFindScope', () => {
   it('returns the foreground chat surface and skips hidden ones', () => {
     plantSurface('background', 'hidden chat', true)
@@ -73,6 +102,47 @@ describe('performScopedFind', () => {
     expect(surface.querySelectorAll('mark.find-hit').length).toBe(3)
     // The first <mark> carries the active marker.
     expect(surface.querySelectorAll('mark.find-hit[data-find-active]').length).toBe(1)
+  })
+
+  it('wraps the real character after a lower-case-expanding letter (Turkish İ, freeze regression)', () => {
+    // 'İ'.toLowerCase() expands to TWO code units, so index math on the lowered
+    // copy pointed one character past the match: the walker planted an EMPTY
+    // <mark> and left every 'e' unwrapped. hasUnmarkedMatch then reported a
+    // leftover forever, the re-apply loop spun at 100% CPU (40k+ marks, 1.4 GB
+    // heap, 1.8 s frames) and the renderer died on SIGTRAP.
+    const surface = plantSurface('surface', '<li>bug portuyla başlattım (ölçüm için). İş bitince</li>')
+
+    const result = performScopedFind(surface, 'e', { forward: true, findNext: false })
+
+    expect(result.count).toBe(1)
+    expect([...surface.querySelectorAll('mark.find-hit')].map(mark => mark.textContent)).toEqual(['e'])
+    expect(unmarkedOccurrences(surface, 'e')).toEqual([])
+  })
+
+  it('keeps every occurrence wrapped when one text node mixes İ with matches', () => {
+    const surface = plantSurface('surface', '<p>İSTANBUL hermes</p>')
+
+    const result = performScopedFind(surface, 'e', { forward: true, findNext: false })
+
+    expect(result.count).toBe(2)
+    expect([...surface.querySelectorAll('mark.find-hit')].map(mark => mark.textContent)).toEqual(['e', 'e'])
+    expect(unmarkedOccurrences(surface, 'e')).toEqual([])
+  })
+
+  it('never wraps a draft inside the composer editor', () => {
+    // The chat surface CONTAINS the contenteditable composer. Wrapping marks
+    // in it rewrites the editor's DOM behind its model, and its next commit
+    // re-arms the watcher — a re-wrap storm on every keystroke.
+    const surface = plantSurface(
+      'surface',
+      '<p>needle in the transcript</p><div contenteditable="true" data-slot="composer-rich-input">needle draft</div>'
+    )
+
+    const result = performScopedFind(surface, 'needle', { forward: true, findNext: false })
+
+    expect(result.count).toBe(1)
+    expect(surface.querySelectorAll('mark.find-hit').length).toBe(1)
+    expect(surface.querySelector('[data-slot="composer-rich-input"] mark.find-hit')).toBeNull()
   })
 
   it('returns zero counts when the query has no matches and leaves the DOM untouched', () => {

@@ -144,6 +144,22 @@ def _messaging_conversation(authority, session_id) -> bool:
     return source is not None and source.platform != Platform.LOCAL
 
 
+def declared_device(transport, device: Mapping[str, Any]) -> Optional[dict]:
+    """The declaration in force for *device*'s computer and saved connection: what *transport* declared,
+    else what a route of that computer and connection holds (a socket that reconnected has declared
+    nothing yet). ``None`` when nothing of that computer is in force here."""
+    device_id, connection_id = device.get("device_id"), device.get("connection_id", "")
+    own = getattr(transport, "user_device", None)
+    if isinstance(own, Mapping) and own.get("device_id") == device_id:
+        return dict(own)
+    with _lock:
+        for route in _routes.values():
+            descriptor = route.descriptor
+            if descriptor.get("device_id") == device_id and descriptor.get("connection_id", "") == connection_id:
+                return dict(descriptor)
+    return None
+
+
 def _is_off(device: Mapping[str, Any], authority) -> bool:
     """The declaration is Off for *authority*'s agent (``mode: "off"``, or its profile is in
     ``off_profiles``): it withdraws, never grants."""

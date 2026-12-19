@@ -192,55 +192,69 @@ async def test_a_malformed_client_in_the_hello_is_refused_before_anything_applie
         await conn.connection.close()
 
 
-_DEVICE = {"device_id": "testdevice01", "mode": "ask", "os": "linux", "os_version": "Linux", "arch": "x64",
+_DEVICE = {"device_id": "testdevice01", "mode": "always", "os": "linux", "os_version": "Linux", "arch": "x64",
            "hostname": "box", "username": "u", "home": "/home/u", "shell": "bash", "shell_available": True,
-           "cwd": "/home/u", "temp_dir": "/tmp"}
+           "cwd": "/home/u", "temp_dir": "/tmp", "off_profiles": ["elsewhere"]}
 
 
-async def _draining_connection(tmp_path, monkeypatch):
-    """A real operator socket on a draining owner, recording device declarations and the Desktop boot."""
+async def _draining_chat(tmp_path, monkeypatch):
+    """A real operator socket whose computer ("always") is a local chat's device, then the owner drains.
+    Records Desktop boots; returns what each request does to that chat's route."""
     from gateway import user_device_bridge
+    from gateway.config import Platform
+    from gateway.session import SessionSource
+    from gateway.session_authority import LiveSession
     from tests.tui_gateway.test_client_identity_hello import _hello_connection
     from tui_gateway import server
+    from tui_gateway.connection_capabilities import apply_client_capabilities
 
     conn, connection, peer = await _hello_connection(tmp_path, monkeypatch)
     monkeypatch.setattr(connection, "_operator", True)
-    monkeypatch.setattr(conn.authority.runner, "_draining", True, raising=False)
     peer.auth_identity = {**(peer.auth_identity or {}), "provider": "local", "native_bootstrap": True}
-    seen = {"devices": [], "boots": 0}
-    real_declare = user_device_bridge.declare
+    boots = []
+    monkeypatch.setattr(server, "begin_local_desktop_boot", lambda: boots.append(1))
+    apply_client_capabilities(peer, {"device": _DEVICE})
+    authority = conn.authority
+    authority.sessions["desk-chat"] = LiveSession(SessionSource(platform=Platform.LOCAL, chat_id="local"), "local:desk")
+    user_device_bridge.note_connection(authority, "desk-chat", peer)
+    monkeypatch.setattr(authority.runner, "_draining", True, raising=False)
 
-    def declare(transport, device):
-        seen["devices"].append(None if device is None else device.get("mode"))
-        real_declare(transport, device)
+    def route():
+        found = user_device_bridge.session_route(authority, "desk-chat")
+        return (found.descriptor["mode"], found.withdrawn, bool(boots), peer.desktop_local) if found else None
 
-    monkeypatch.setattr(user_device_bridge, "declare", declare)
-    monkeypatch.setattr(server, "begin_local_desktop_boot", lambda: seen.__setitem__("boots", seen["boots"] + 1))
-    return conn, connection, peer, seen
+    return conn, connection, peer, route
+
+
+def _handshake(folded, **declaration):
+    return ("client.hello", {"capabilities": declaration}) if folded else ("client.capabilities", declaration)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("folded", [False, True])
 async def test_a_client_reconnecting_into_a_restart_wait_can_answer_but_not_reconfigure(tmp_path, monkeypatch, folded):
-    """#151379: the after-turn wait keeps the turn parked on a clarify/approval answerable, but a client
-    that declares itself with ``client.capabilities`` (the TUI, any client without the fold) was refused
-    ``runtime_draining`` there, so the owner treated it as a build that cannot answer and failed the
-    prompt. Either handshake now registers the responder; a new device setting and the local Desktop boot
-    wait, and a device withdrawal lands at once."""
+    """#151379: a client declaring itself with ``client.capabilities`` (the TUI, any client without the
+    fold) was refused ``runtime_draining`` in the after-turn wait, so the turn's prompt failed as "not
+    sent". On a draining owner either handshake registers the responder and label and applies device
+    withdrawals only: a new mode, an unchanged ``off_profiles`` and the Desktop boot change nothing, and a
+    refused declaration changes nothing at all."""
+    from gateway.session_controls import _profile_label
     from tui_gateway import server_requests
 
-    conn, connection, peer, seen = await _draining_connection(tmp_path, monkeypatch)
-    declaration = {"server_requests": True, "device": _DEVICE, "desktop_local": True}
-    method, params = ("client.hello", {"capabilities": declaration}) if folded else ("client.capabilities", declaration)
+    conn, connection, peer, route = await _draining_chat(tmp_path, monkeypatch)
+    ask = {**_DEVICE, "mode": "ask"}
     try:
-        reply = await _request(connection, peer, 1, method, params)
+        reply = await _request(connection, peer, 1, *_handshake(
+            folded, server_requests=True, client={"name": "hermes-tui"}, device=ask, desktop_local=True))
         assert "result" in reply, reply
-        assert peer in server_requests._answering_clients
-        assert (seen, peer.desktop_local, getattr(peer, "user_device", None)) == ({"devices": [], "boots": 0}, False, None)
-        withdrawn = await _request(connection, peer, 2, "client.capabilities", {"device": None})
-        assert "result" in withdrawn and seen["devices"] == [None]
-        # The wait still never lets that socket change the owner's state.
-        refused = await _request(connection, peer, 3, "session.create", {})
+        assert peer in server_requests._answering_clients and peer.client_identity == {"name": "hermes-tui"}
+        assert route() == ("always", False, False, False)
+        refused = await _request(connection, peer, 2, *_handshake(folded, client={"name": "Bad Name"}, device=None))
+        assert refused["error"]["code"] == 4001 and route() == ("always", False, False, False)
+        mine = _profile_label(conn.authority.profile_id)
+        await _request(connection, peer, 3, *_handshake(folded, device={**ask, "off_profiles": ["elsewhere", mine]}))
+        assert route() == ("always", True, False, False)  # newly Off for this agent: withdrawn, mode untouched
+        refused = await _request(connection, peer, 4, "session.create", {})
         assert refused["error"]["data"]["reason"] == "runtime_draining", refused
     finally:
         server_requests.forget(peer)
@@ -249,17 +263,19 @@ async def test_a_client_reconnecting_into_a_restart_wait_can_answer_but_not_reco
 
 
 @pytest.mark.asyncio
-async def test_what_the_restart_wait_put_off_applies_once_the_owner_stops_draining(tmp_path, monkeypatch):
+@pytest.mark.parametrize("folded", [False, True])
+async def test_nothing_a_restart_wait_saw_applies_after_it_except_withdrawals(tmp_path, monkeypatch, folded):
     from tui_gateway import server_requests
 
-    conn, connection, peer, seen = await _draining_connection(tmp_path, monkeypatch)
+    conn, connection, peer, route = await _draining_chat(tmp_path, monkeypatch)
     try:
-        await _request(connection, peer, 1, "client.capabilities",
-                       {"server_requests": True, "device": _DEVICE, "desktop_local": True})
-        assert seen == {"devices": [], "boots": 0}
+        await _request(connection, peer, 1, *_handshake(folded, device={**_DEVICE, "mode": "ask"}, desktop_local=True))
+        await _request(connection, peer, 2, *_handshake(folded, device=None))
+        assert route() == ("always", True, False, False)  # withdrawn at once
         monkeypatch.setattr(conn.authority.runner, "_draining", False)  # the restart was called off
-        await _request(connection, peer, 2, "client.capabilities", {"server_requests": True})
-        assert (seen, peer.desktop_local, peer.user_device["mode"]) == ({"devices": ["ask"], "boots": 1}, True, "ask")
+        for rid in (3, 4):
+            await _request(connection, peer, rid, "gateway.capabilities", {})
+            assert route() == ("always", True, False, False)  # no queued "ask", re-grant or boot came back
     finally:
         server_requests.forget(peer)
         await connection.close()

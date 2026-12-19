@@ -235,7 +235,7 @@ export function useTranscriptEdgePaging({
         cancelRestoreRef.current?.()
         stopScroll()
         // The reader paged: the scroll this writes is theirs, not layout.
-        markReaderInput(el)
+        markReaderInput(el, direction < 0 ? 'up' : 'down')
 
         // At the clamped top there will be no native scroll event to trigger
         // the existing automatic "Show earlier" path. Treat PageUp there like

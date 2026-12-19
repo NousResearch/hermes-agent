@@ -1,5 +1,6 @@
 import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime } from '@assistant-ui/react'
-import { act, render } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import { StrictMode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { rescopeConnectionScopedStores } from '@/lib/connection-scoped'
@@ -543,9 +544,9 @@ describe('only reader input changes follow (#171390)', () => {
   // One property over generated interleavings instead of one case per shape: layout (composer
   // growth/shrink, new rows, viewport resizes, anchoring drift, a scroll event delivered after its
   // resize) and stray input (a click on text, Enter outside the timeline) never stop the follow;
-  // only a reader gesture that moved the view up does.
-  type Op = 'grow' | 'shrink' | 'row' | 'resize' | 'late-scroll' | 'drift' | 'stray' | 'reader'
-  const OPS: Op[] = ['grow', 'shrink', 'row', 'resize', 'late-scroll', 'drift', 'stray', 'reader']
+  // only reader input that moved the view up does (a no-op wheel down then a clamp is not).
+  type Op = 'grow' | 'shrink' | 'row' | 'resize' | 'late-scroll' | 'drift' | 'stray' | 'wheel-down-clamp' | 'reader'
+  const OPS: Op[] = ['grow', 'shrink', 'row', 'resize', 'late-scroll', 'drift', 'stray', 'wheel-down-clamp', 'reader']
 
   function rng(seed: number) {
     let state = seed >>> 0
@@ -615,6 +616,18 @@ describe('only reader input changes follow (#171390)', () => {
             button.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter' }))
           })
           button.remove()
+        } else if (op === 'wheel-down-clamp') {
+          // clamp.py: a no-op wheel down at the end, then the viewport grows and shrinks back in one
+          // frame and the browser clamps scrollTop up. A downward gesture never authorizes that.
+          act(() => {
+            vp.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 120 }))
+          })
+          viewportClientHeight += 115
+          clamp()
+          fireResizeOf(vp, viewportClientHeight)
+          viewportClientHeight -= 115
+          fireResizeOf(vp, viewportClientHeight)
+          scroll()
         } else if (op === 'reader') {
           act(() => {
             vp.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -300 }))
@@ -639,5 +652,44 @@ describe('only reader input changes follow (#171390)', () => {
     }
 
     expect(failures).toEqual([])
+  })
+
+  it('never re-pins an open inline editor, in StrictMode (the real UserEditComposer)', async () => {
+    function EditHarness() {
+      const runtime = useExternalStoreRuntime<ThreadMessage>({
+        isRunning: true,
+        messages: sessionMessages('edit'),
+        onEdit: async () => {},
+        onNew: async () => {}
+      })
+
+      return (
+        <AssistantRuntimeProvider runtime={runtime}>
+          <Thread clampToComposer sessionKey="edit" />
+        </AssistantRuntimeProvider>
+      )
+    }
+
+    const { container } = render(
+      <StrictMode>
+        <EditHarness />
+      </StrictMode>
+    )
+
+    const vp = viewportEl(container)
+    await settleScroll(3, 5)
+    fireEvent.click(screen.getAllByRole('button', { name: 'Edit message' }).at(-1)!)
+    await screen.findByRole('textbox', { name: 'Edit message' })
+    await settleScroll(3, 5)
+    const top = vp.scrollTop
+
+    // The window shrinks while the editor is open (inline.py): layout, but the editor stays put.
+    viewportClientHeight = CLIENT_H - 84
+    fireResizeOf(vp, viewportClientHeight)
+    act(() => void vp.dispatchEvent(new Event('scroll')))
+    await settleScroll(3, 20)
+
+    expect(container.querySelector('[data-slot="aui_edit-composer-root"]')).toBeTruthy()
+    expect(vp.scrollTop).toBe(top)
   })
 })

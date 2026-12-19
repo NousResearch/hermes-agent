@@ -477,8 +477,9 @@ describe('list session-scroll restore', () => {
   })
 
   it('re-pins a following view when the composer grows while a turn is running (#118482, #171390)', async () => {
-    // Typing in the composer grows the clearance spacer, not the transcript.
-    // The follow is keyed on transcript height, so it must not pull the reader.
+    // Typing in the composer grows the clearance spacer, not the transcript. That is
+    // layout: a following view (no reader input moved it up) re-pins so the newest
+    // rows stay above the composer. A reader who scrolled up is never moved.
     const previousObserver = globalThis.ResizeObserver
     const observers = new Set<{ callback: ResizeObserverCallback; targets: Set<Element> }>()
 

@@ -772,7 +772,7 @@ def _fetch_anthropic_account_usage(
         payload = attempt.anthropic_payload(token)
     windows = _usage_windows(
         payload, (("five_hour", "Current session"), ("seven_day", "Current week"), ("seven_day_opus", "Opus week"),
-                  ("seven_day_sonnet", "Sonnet week")), "utilization", "resets_at", fraction=True,
+                  ("seven_day_sonnet", "Sonnet week")), "utilization", "resets_at", fraction=False,
         model_scoped={"seven_day_opus", "seven_day_sonnet"},
     )
     details: list[str] = []

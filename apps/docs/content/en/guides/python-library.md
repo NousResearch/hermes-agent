@@ -270,8 +270,8 @@ class CodingSession:
         try:
             while True:
                 reader = reader or asyncio.ensure_future(self.client.events.get())
-                # Wake on the next event OR on a question finishing; while one is open, the gateway's own
-                # question timeout bounds the wait, and the idle deadline is back as soon as none is.
+                # Wake on the next event OR on a question finishing; while one is open, its ``timeout_s`` (the
+                # gateway's own question window) bounds the wait, and the idle deadline is back once none is.
                 done, _ = await asyncio.wait({reader, *questions.values()}, return_when=asyncio.FIRST_COMPLETED,
                                              timeout=None if questions else idle_timeout)
                 for prompt_id in [key for key, task in questions.items() if task.done()]:
@@ -303,7 +303,7 @@ class CodingSession:
                 if kind in ("approval.request", "clarify.request"):
                     open_question({**payload, "kind": kind.split(".")[0]})
                     continue
-                if kind in ("approval.settled", "clarify.settled"):  # answered elsewhere, or expired
+                if kind in ("approval.settled", "clarify.settled"):  # answered elsewhere, or an expired clarify
                     if (task := questions.pop(payload.get("prompt_id"), None)) is not None:
                         task.cancel()
                     continue
@@ -319,7 +319,11 @@ class CodingSession:
                     task.cancel()
 
     async def _answer(self, kind: str, payload: dict, ask: Ask) -> None:
-        answer = await ask(kind, payload)
+        try:  # an expired approval sends no settle event: stop waiting when the gateway's own window ends
+            answer = await asyncio.wait_for(ask(kind, payload), payload.get("timeout_s"))
+        except TimeoutError:
+            print(f"\n[{kind} expired unanswered]", file=sys.stderr)
+            return
         fence = {"session_id": self.session_id, "prompt_id": payload["prompt_id"],
                  "execution_generation": payload.get("execution_generation", self.generation)}
         try:
@@ -464,8 +468,8 @@ Run it with `python durable_session.py ...` from the activated checkout describe
 - **Exact id only.** `resume` never falls back to a title match or to a new session. An id this profile does not have (missing, or owned by another profile) raises `SessionNotFoundError`, and nothing is created.
 - **Working directory.** `cwd` is fixed when the session is created; every resume runs tools there. Resume takes no route or directory overrides.
 - **Cancel.** `session.interrupt` stops the running turn. The prompt stays in the session history and the next `send` continues from it.
-- **Questions.** Approval and clarify requests go to `ask`. The default refuses them at once (denies the command, skips the question), so an unattended run never waits on a prompt and never approves anything; `--ask` reads each answer from stdin. `ask` runs beside the event loop: a cancel, a dropped connection, the turn ending or the gateway expiring the question (`approval.settled` / `clarify.settled`) cancels the pending answer, and stdin is read by a daemon thread, so an unanswered question never keeps the process alive.
-- **Bounded waits.** If the connection drops or nothing arrives for `idle_timeout` seconds (not counted while a question is open, since the gateway times questions out itself; the deadline restarts the moment the last open question is answered, refused or settled), `send` raises `TurnUnsettledError`. The prompt is never resent: `show <id>` prints the last saved reply without submitting anything (or open it with `hermes --resume <id>`).
+- **Questions.** Approval and clarify requests go to `ask`. The default refuses them at once (denies the command, skips the question), so an unattended run never waits on a prompt and never approves anything; `--ask` reads each answer from stdin. `ask` runs beside the event loop: a cancel, a dropped connection, the turn ending, the question being settled elsewhere (`approval.settled` / `clarify.settled`) or its `timeout_s` window running out (the gateway's own approval/clarify timeout: an expired approval sends no settle event, so the example does not wait for one) ends the pending answer, and stdin is read by a daemon thread, so an unanswered question never keeps the process alive.
+- **Bounded waits.** If the connection drops or nothing arrives for `idle_timeout` seconds (not counted while a question is open, since the gateway times questions out itself; the deadline restarts the moment the last open question is answered, refused, settled or past its `timeout_s`), `send` raises `TurnUnsettledError`. The prompt is never resent: `show <id>` prints the last saved reply without submitting anything (or open it with `hermes --resume <id>`).
 - **Falling behind.** If this reader falls behind, the gateway drops its subscription and sends `session.replay_gap`. `send` then subscribes again (`session.resume`) and reads the turn's receipt once (`prompt.receipt`, reply in `result.final_response`): a turn that ended in the gap returns its saved reply, and one still running returns the full reply from its `message.complete`. A question that opened while the reader was detached sends no new request event, so the questions `session.resume` lists as still open go to the same `ask` (refused by default, never approved); one already handed to `ask` is not asked again. Live text stops at the gap and only the part it missed is printed, so the reply appears exactly once and nothing is resubmitted.
 - **Same session everywhere.** The id is the one `hermes sessions list` shows, so you can open the task in the CLI, TUI or desktop app as well.
 

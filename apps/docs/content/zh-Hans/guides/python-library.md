@@ -267,8 +267,8 @@ class CodingSession:
         try:
             while True:
                 reader = reader or asyncio.ensure_future(self.client.events.get())
-                # Wake on the next event OR on a question finishing; while one is open, the gateway's own
-                # question timeout bounds the wait, and the idle deadline is back as soon as none is.
+                # Wake on the next event OR on a question finishing; while one is open, its ``timeout_s`` (the
+                # gateway's own question window) bounds the wait, and the idle deadline is back once none is.
                 done, _ = await asyncio.wait({reader, *questions.values()}, return_when=asyncio.FIRST_COMPLETED,
                                              timeout=None if questions else idle_timeout)
                 for prompt_id in [key for key, task in questions.items() if task.done()]:
@@ -300,7 +300,7 @@ class CodingSession:
                 if kind in ("approval.request", "clarify.request"):
                     open_question({**payload, "kind": kind.split(".")[0]})
                     continue
-                if kind in ("approval.settled", "clarify.settled"):  # answered elsewhere, or expired
+                if kind in ("approval.settled", "clarify.settled"):  # answered elsewhere, or an expired clarify
                     if (task := questions.pop(payload.get("prompt_id"), None)) is not None:
                         task.cancel()
                     continue
@@ -316,7 +316,11 @@ class CodingSession:
                     task.cancel()
 
     async def _answer(self, kind: str, payload: dict, ask: Ask) -> None:
-        answer = await ask(kind, payload)
+        try:  # an expired approval sends no settle event: stop waiting when the gateway's own window ends
+            answer = await asyncio.wait_for(ask(kind, payload), payload.get("timeout_s"))
+        except TimeoutError:
+            print(f"\n[{kind} expired unanswered]", file=sys.stderr)
+            return
         fence = {"session_id": self.session_id, "prompt_id": payload["prompt_id"],
                  "execution_generation": payload.get("execution_generation", self.generation)}
         try:
@@ -458,8 +462,8 @@ if __name__ == "__main__":
 
 在上文“安装”一节所述已激活的检出目录中运行 `python durable_session.py ...`。如果当前配置文件的 gateway 尚未运行，第一次连接会启动它；设置 `HERMES_HOME` 可指向其他配置文件。
 
-- **提问。** 审批（approval）和澄清（clarify）请求交给 `ask` 处理。默认会立即拒绝（拒绝命令、跳过问题），因此无人值守运行既不会卡在提示上，也不会批准任何操作；加上 `--ask` 则从标准输入读取每个回答。`ask` 与事件循环并行运行：取消、连接断开、本轮结束或 gateway 让问题过期（`approval.settled` / `clarify.settled`）都会取消待回答的问题；标准输入由守护线程读取，因此未回答的问题不会让进程无法退出。
-- **有界等待。** 连接断开或 `idle_timeout` 秒内没有任何事件时（有问题待回答期间不计时，问题由 gateway 自行超时；最后一个待回答问题被回答、拒绝或结算后，计时立即重新开始），`send` 会抛出 `TurnUnsettledError`。提示绝不会被重发：`show <id>` 只读地打印最后保存的回复，不提交任何内容（也可以用 `hermes --resume <id>` 打开）。
+- **提问。** 审批（approval）和澄清（clarify）请求交给 `ask` 处理。默认会立即拒绝（拒绝命令、跳过问题），因此无人值守运行既不会卡在提示上，也不会批准任何操作；加上 `--ask` 则从标准输入读取每个回答。`ask` 与事件循环并行运行：取消、连接断开、本轮结束、问题已在别处结算（`approval.settled` / `clarify.settled`）或其 `timeout_s` 时限用完（即 gateway 自身的审批/澄清超时：审批过期时不会发送结算事件，所以示例不会等它）都会结束待回答的问题；标准输入由守护线程读取，因此未回答的问题不会让进程无法退出。
+- **有界等待。** 连接断开或 `idle_timeout` 秒内没有任何事件时（有问题待回答期间不计时，问题由 gateway 自行超时；最后一个待回答问题被回答、拒绝、结算或超过其 `timeout_s` 后，计时立即重新开始），`send` 会抛出 `TurnUnsettledError`。提示绝不会被重发：`show <id>` 只读地打印最后保存的回复，不提交任何内容（也可以用 `hermes --resume <id>` 打开）。
 - **事件流落后。** 如果读取端落后，gateway 会撤销其订阅并发送 `session.replay_gap`。此时 `send` 会重新订阅（`session.resume`），并只读取一次该轮的回执（`prompt.receipt`，回复位于 `result.final_response`）：在中断期间已结束的一轮返回其保存的回复，仍在运行的一轮则从其 `message.complete` 取得完整回复。读取端脱离期间打开的问题不会再发送请求事件，因此 `session.resume` 列出的仍待回答的问题会交给同一个 `ask`（默认拒绝，绝不自动批准）；已交给 `ask` 的问题不会再问第二次。实时文本在中断处停止，只打印漏掉的部分，因此回复只出现一次，且不会重新提交任何内容。
 - **仅限精确 ID。** `resume` 不会回退到标题匹配，也不会新建会话。当前配置文件没有的 ID（不存在，或属于其他配置文件）会抛出 `SessionNotFoundError`，且不会创建任何会话。
 - **工作目录。** `cwd` 在创建会话时固定；每次恢复都在该目录中运行工具。恢复时不接受路由或目录覆盖。

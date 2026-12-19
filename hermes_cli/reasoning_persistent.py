@@ -53,6 +53,17 @@ def is_persistent(effort: Any) -> bool:
     return str(effort or "").strip().lower() == PERSISTENT
 
 
+def ordinary_reasoning_config(config: Any, model: Any = "") -> Optional[dict]:
+    """The ordinary effort of a chat whose selected level is ``persistent``, for every request that
+    does not run Persistent: the profile's configured effort for ``model`` (*config* is its loaded
+    ``config.yaml``) when that is not ``persistent`` itself, otherwise None, the unset effort, for
+    which a route sends the model's own default. Never ``max`` by clamping, never ``disabled``."""
+    from hermes_constants import resolve_reasoning_config
+
+    resolved = resolve_reasoning_config(config if isinstance(config, dict) else {}, str(model or ""))
+    return None if isinstance(resolved, dict) and is_persistent(resolved.get("effort")) else resolved
+
+
 def persistent_rejection(
     effort: Any, provider: Any, model: Any, base_url: Any = None, api_mode: Any = None,
 ) -> Optional[str]:

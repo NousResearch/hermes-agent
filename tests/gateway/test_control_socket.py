@@ -3,6 +3,7 @@
 import asyncio
 import errno
 import json
+import logging
 import socket
 import sys
 from pathlib import Path
@@ -292,6 +293,138 @@ def test_stale_socket_file_is_replaced_on_bind(home: Path):
             await server.stop()
 
     assert _run(scenario()) == {"pid": 7}
+
+
+def test_old_server_does_not_unlink_replacement_socket_or_pointer(home: Path):
+    """A new owner may bind while the previous gateway is still draining."""
+    async def scenario():
+        old = GatewayControlServer(home)
+        assert await old.start()
+        socket_path = old._bind_path
+        pointer = old._pointer_file
+        if pointer is not None:
+            pointer.write_text(str(socket_path))
+        # Simulate the replacement owner swapping the pathname before old.stop().
+        socket_path.unlink()
+        replacement = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        replacement.bind(str(socket_path))
+        replacement_inode = socket_path.stat().st_ino
+        try:
+            if pointer is not None:
+                pointer.unlink()
+                pointer.write_text(str(socket_path))
+            await old.stop()
+            assert socket_path.stat().st_ino == replacement_inode
+            if pointer is not None:
+                assert pointer.exists()
+        finally:
+            replacement.close()
+            socket_path.unlink(missing_ok=True)
+    _run(scenario())
+
+
+async def _live_predecessor_survives_second_start(home: Path) -> Path:
+    old = GatewayControlServer(home, verb_handlers={"identify": lambda: {"pid": 101}})
+    new = GatewayControlServer(home)
+    assert await old.start()
+    socket_path = old._bind_path
+    original_inode = socket_path.stat().st_ino
+    try:
+        assert await new.start() is False
+        assert socket_path.stat().st_ino == original_inode
+        reader, writer = await asyncio.open_unix_connection(str(socket_path))
+        writer.write(b'{"verb":"identify"}\n')
+        await writer.drain()
+        response = await reader.readline()
+        writer.close()
+        await writer.wait_closed()
+        assert response  # the predecessor still serves real connections
+    finally:
+        await new.stop()
+        await old.stop()
+    return socket_path
+
+
+def test_new_server_does_not_unlink_live_predecessor_socket(short_home: Path, caplog):
+    with caplog.at_level(logging.WARNING, logger="gateway.control_socket"):
+        _run(_live_predecessor_survives_second_start(short_home))
+    assert "already has a live owner" in caplog.text
+    assert "failed to start" not in caplog.text  # refused cleanly, not via the exception handler
+
+
+def test_new_server_does_not_unlink_live_predecessor_socket_on_pointer_fallback(tmp_path: Path, caplog):
+    deep = tmp_path / ("x" * 120) / ".hermes"  # too long for sun_path: private temp-dir socket + pointer
+    deep.mkdir(parents=True)
+    assert resolve_server_socket_path(deep)[1] is not None
+    with caplog.at_level(logging.WARNING, logger="gateway.control_socket"):
+        _run(_live_predecessor_survives_second_start(deep))
+    assert "already has a live owner" in caplog.text
+    assert "failed to start" not in caplog.text
+
+
+def _plant_stale_socket(home: Path) -> Path:
+    stale_path, _ = resolve_server_socket_path(home)
+    stale_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    stale_path.parent.chmod(0o700)
+    stale = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    stale.bind(str(stale_path))
+    stale.close()  # the socket path remains, but no process listens
+    return stale_path
+
+
+def test_new_server_replaces_stale_socket(home: Path):
+    async def scenario():
+        stale_path = _plant_stale_socket(home)
+        stale_inode = stale_path.stat().st_ino
+        server = GatewayControlServer(home)
+        assert await server.start()
+        try:
+            assert stale_path.stat().st_ino != stale_inode  # the stale socket was replaced
+        finally:
+            await server.stop()
+    _run(scenario())
+
+
+def test_socket_that_cannot_be_proven_stale_is_left_alone(home: Path, monkeypatch, caplog):
+    async def scenario():
+        stale_path = _plant_stale_socket(home)
+        inode = stale_path.stat().st_ino
+
+        async def unprovable(*args, **kwargs):
+            raise PermissionError(errno.EACCES, "Permission denied")
+
+        monkeypatch.setattr(asyncio, "open_unix_connection", unprovable)
+        server = GatewayControlServer(home)
+        assert await server.start() is False
+        assert stale_path.stat().st_ino == inode
+    with caplog.at_level(logging.WARNING, logger="gateway.control_socket"):
+        _run(scenario())
+    assert "Cannot prove gateway control socket is stale" in caplog.text
+
+
+def test_socket_replaced_during_the_probe_is_not_removed(home: Path, monkeypatch):
+    async def scenario():
+        path = _plant_stale_socket(home)
+        keep = []
+
+        async def swap_then_refuse(*args, **kwargs):
+            # Another process takes the path over between our probe and the unlink.
+            path.unlink()
+            replacement = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            replacement.bind(str(path))
+            replacement.listen()
+            keep.append((replacement, path.stat().st_ino))
+            raise ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused")
+
+        monkeypatch.setattr(asyncio, "open_unix_connection", swap_then_refuse)
+        server = GatewayControlServer(home)
+        try:
+            assert await server.start() is False
+            assert path.stat().st_ino == keep[0][1]  # still the other process's socket
+        finally:
+            for sock, _ in keep:
+                sock.close()
+    _run(scenario())
 
 
 @pytest.fixture()

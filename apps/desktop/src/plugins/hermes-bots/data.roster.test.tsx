@@ -20,12 +20,23 @@
  *    Mode until previously-painted rows were carried forward.
  */
 
+import { queryClient } from '@hermes/plugin-sdk'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { renderHook, waitFor } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $lastRoster, useRoster } from './data'
+import {
+  $botMeta,
+  $lastRoster,
+  annotateBotSource,
+  botMentionTag,
+  botSourceStatus,
+  cachedUnionRoster,
+  primeRoster,
+  ROSTER_KEY,
+  useRoster
+} from './data'
 import type { RosterRow } from './types'
 
 const { hostMock } = vi.hoisted(() => ({
@@ -34,18 +45,22 @@ const { hostMock } = vi.hoisted(() => ({
     profileRoutes: undefined as unknown,
     request: vi.fn(),
     requestProfile: vi.fn(),
-    state: { connectionId: { get: vi.fn(() => 'local') }, profile: { get: () => 'default' } }
+    state: {
+      connectionId: { get: vi.fn(() => 'local') },
+      gatewayProfile: { get: vi.fn(() => 'default') },
+      profile: { get: vi.fn(() => 'default') }
+    }
   }
 }))
 
 vi.mock('@hermes/plugin-sdk', async () => {
   const { atom } = await import('nanostores')
-  const { useQuery } = await import('@tanstack/react-query')
+  const { QueryClient: Client, useQuery } = await import('@tanstack/react-query')
 
   return {
     atom,
     host: hostMock,
-    queryClient: { getQueryData: vi.fn(), invalidateQueries: vi.fn() },
+    queryClient: new Client({ defaultOptions: { queries: { retry: false } } }),
     useQuery,
     useValue: (store: { get: () => unknown }) => store.get()
   }
@@ -58,7 +73,9 @@ interface UnionAgent {
   connectionKind: string
   connectionLabel?: string
   handle: string
+  profileMetadata?: { description?: string; display_name?: string; title?: string }
   profile: string
+  reachable?: boolean
 }
 
 interface Union {
@@ -106,6 +123,8 @@ const identities = (rows: RowFixture[]) => rows.map(row => `${row.connectionId}:
 
 beforeEach(() => {
   vi.clearAllMocks()
+  hostMock.state.profile.get.mockReturnValue('default')
+  hostMock.state.gatewayProfile.get.mockReturnValue('default')
   $lastRoster.set([])
 })
 
@@ -631,5 +650,327 @@ describe('a stalled profiles.list cannot pin the spinner forever', () => {
 
     expect(result.current.isLoading).toBe(false)
     expect(hostMock.request.mock.calls.length).toBeGreaterThan(1)
+  })
+})
+
+describe('the roster only caches rows from the connection it is keyed under', () => {
+  const routes = [
+    { connectionId: 'local', mode: 'local', primary: true, profile: 'default', targetProfile: 'default' },
+    { connectionId: 'vps', mode: 'remote', profile: 'default', targetProfile: 'default' }
+  ]
+
+  const vpsList = { profiles: [{ display_name: 'Agent A', name: 'default' }] }
+  const localList = { profiles: [{ display_name: 'Agent B', name: 'default' }] }
+
+  function renderRoster() {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    )
+
+    return { client, result: renderHook(() => useRoster(), { wrapper }).result }
+  }
+
+  afterEach(() => {
+    hostMock.profileRoutes = undefined
+  })
+
+  it('asks the keyed connection by route, not an ambient socket that sits on another machine', async () => {
+    hostMock.state.connectionId.get.mockReturnValue('vps')
+    hostMock.agents.mockRejectedValue(new Error('no union roster on this build'))
+    hostMock.profileRoutes = vi.fn(async () => routes)
+    hostMock.request.mockResolvedValue(localList)
+    hostMock.requestProfile.mockImplementation(async (route: { connectionId: string }) =>
+      route.connectionId === 'vps' ? vpsList : localList
+    )
+
+    const { result } = renderRoster()
+
+    await waitFor(() => expect(result.current.data).toBeTruthy())
+    expect(result.current.data?.profiles?.map(row => row.display_name)).toEqual(['Agent A'])
+    expect(hostMock.request).not.toHaveBeenCalled()
+  })
+
+  it('never answers a fetch whose connection was switched away mid-flight', async () => {
+    // Keyed to 'local' at render; the window switches to the VPS while the
+    // fetch is underway, so whatever socket answers now is not 'local'.
+    let published = 'local'
+    hostMock.state.connectionId.get.mockImplementation(() => published)
+    hostMock.agents.mockRejectedValue(new Error('no union roster on this build'))
+    hostMock.profileRoutes = vi.fn(async () => {
+      published = 'vps'
+
+      return routes
+    })
+    hostMock.request.mockResolvedValue(vpsList)
+    hostMock.requestProfile.mockResolvedValue(vpsList)
+
+    const { client } = renderRoster()
+    const localKey = [...ROSTER_KEY, 'local']
+
+    // Consuming the query signal also lets an abandoned owner cancel its
+    // read. Whether cancelled or refused, it cannot cache a VPS answer here.
+    await waitFor(() => expect(client.getQueryState(localKey)?.fetchStatus).toBe('idle'), { timeout: 6000 })
+    expect(client.getQueryData(localKey)).toBeUndefined()
+    expect(hostMock.request).not.toHaveBeenCalled()
+    expect(hostMock.requestProfile.mock.calls.every(([route]) => route.connectionId === 'vps')).toBe(true)
+  })
+})
+
+describe('a profile this gateway does not serve', () => {
+  it('stays listed and unavailable, also to the first selection the pane seats', async () => {
+    const sources = [{ connectionId: 'local', kind: 'local', reachable: true }]
+
+    const rows = await mergedRoster(
+      { profiles: [{ name: 'default' }, { name: 'research' }, { name: 'solo' }] },
+      {
+        agents: [
+          { connectionId: 'local', connectionKind: 'local', handle: 'hermes', profile: 'default' },
+          { connectionId: 'local', connectionKind: 'local', handle: 'research', profile: 'research' },
+          {
+            connectionId: 'local',
+            connectionKind: 'local',
+            handle: 'solo',
+            profile: 'solo',
+            reachable: false
+          }
+        ],
+        primaryConnectionId: 'local',
+        sources
+      }
+    )
+
+    expect(rows.map(row => row.name)).toEqual(['default', 'research', 'solo'])
+    expect(rows.find(row => row.name === 'research')?.sourceReachable).toBe(true)
+    expect(rows.find(row => row.name === 'solo')?.sourceReachable).toBe(false)
+
+    // The roster pane annotates each row again with the source snapshot before it seats the first
+    // available bot (roster-pane.tsx, reconcileRosterSelection). The source being up must not make
+    // the unserved row selectable there.
+    const selectable = (rows as RosterRow[])
+      .filter(row => botSourceStatus(annotateBotSource(row, sources)).available)
+      .map(row => row.name)
+
+    expect(selectable).toEqual(['default', 'research'])
+  })
+})
+
+describe('progressive active-source roster', () => {
+  afterEach(() => {
+    hostMock.profileRoutes = undefined
+  })
+
+  it.each(['default', 'desktop-alias'])(
+    'paints correctly scoped Bot Chats for %s while another connection is pending',
+    async profile => {
+      let finishUnion!: (value: Union) => void
+      hostMock.state.connectionId.get.mockReturnValue('local')
+      hostMock.state.gatewayProfile.get.mockReturnValue(profile)
+      hostMock.profileRoutes = vi.fn(async () => [
+        { connectionId: 'local', mode: 'local', profile, targetProfile: 'default' }
+      ])
+      hostMock.requestProfile.mockResolvedValue({
+        profiles: [{ name: 'default', canonical_session: { id: 'canonical-local' } }]
+      })
+      hostMock.agents.mockReturnValue(
+        new Promise<Union>(resolve => {
+          finishUnion = resolve
+        })
+      )
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
+      const wrapper = ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      )
+
+      const { result, unmount } = renderHook(() => useRoster(), { wrapper })
+
+      await waitFor(
+        () =>
+          expect(result.current.data?.profiles?.[0]).toMatchObject({
+            connectionId: 'local',
+            route: { connectionId: 'local', profile, targetProfile: 'default' },
+            canonical_session: { id: 'canonical-local' }
+          }),
+        { timeout: 5000 }
+      )
+      expect(result.current.isFetching).toBe(true)
+      expect(result.current.data?.fleetPending).toBe(true)
+      expect(hostMock.profileRoutes).toHaveBeenCalledWith('local')
+      expect(hostMock.request).not.toHaveBeenCalled()
+      await act(async () =>
+        finishUnion({
+          agents: [
+            { connectionId: 'local', connectionKind: 'local', profile: 'default', handle: 'default-device' },
+            { connectionId: 'vps', connectionKind: 'remote', profile: 'default', handle: 'default-vps' }
+          ]
+        })
+      )
+      await waitFor(() => expect(result.current.isFetching).toBe(false), { timeout: 5000 })
+      expect(result.current.data?.fleetPending).not.toBe(true)
+      expect(result.current.data?.profiles?.map(row => row.connectionId)).toEqual(['local', 'vps'])
+      expect(result.current.data?.profiles?.[0].canonical_session).toMatchObject({ id: 'canonical-local' })
+      unmount()
+      client.clear()
+    }
+  )
+
+  it('refuses late fleet enrichment after the window changes connections', async () => {
+    let finishUnion!: (value: Union) => void
+    hostMock.state.connectionId.get.mockReturnValue('local')
+    hostMock.request.mockResolvedValue({ profiles: [{ name: 'default', display_name: 'Local bot' }] })
+    hostMock.agents.mockReturnValue(
+      new Promise<Union>(resolve => {
+        finishUnion = resolve
+      })
+    )
+    queryClient.clear()
+    const pending = primeRoster()
+    const localKey = [...ROSTER_KEY, 'local']
+    await waitFor(
+      () => expect(queryClient.getQueryData<{ profiles: RosterRow[] }>(localKey)?.profiles).toHaveLength(1),
+      {
+        timeout: 5000
+      }
+    )
+    hostMock.state.connectionId.get.mockReturnValue('vps')
+    await act(async () =>
+      finishUnion({
+        agents: [{ connectionId: 'vps', connectionKind: 'remote', profile: 'default', handle: 'default' }]
+      })
+    )
+    await pending
+    expect(queryClient.getQueryData<{ profiles: RosterRow[] }>(localKey)?.profiles).toEqual([
+      {
+        name: 'default',
+        display_name: 'Local bot',
+        route: { connectionId: 'local', mode: 'local', profile: 'default', targetProfile: 'default' }
+      }
+    ])
+    queryClient.clear()
+  })
+
+  it.each(['failure', 'cancellation'])('handles fleet %s after publishing active bots', async outcome => {
+    let finish!: (value: Union) => void
+    let fail!: (error: Error) => void
+    hostMock.state.connectionId.get.mockReturnValue('local')
+    hostMock.request.mockResolvedValue({ profiles: [{ name: 'default', display_name: 'Local bot' }] })
+    hostMock.agents.mockReturnValue(
+      new Promise<Union>((resolve, reject) => {
+        finish = resolve
+        fail = reject
+      })
+    )
+    queryClient.clear()
+    const key = [...ROSTER_KEY, 'local']
+    const pending = primeRoster()
+    await waitFor(() => expect(queryClient.getQueryData<{ fleetPending?: boolean }>(key)?.fleetPending).toBe(true), {
+      timeout: 5000
+    })
+
+    if (outcome === 'cancellation') {
+      await queryClient.cancelQueries({ queryKey: key })
+      await act(async () =>
+        finish({ agents: [{ connectionId: 'vps', connectionKind: 'remote', profile: 'default', handle: 'remote' }] })
+      )
+    } else {
+      await act(async () => fail(new Error('fleet unavailable')))
+    }
+
+    await pending
+    const snapshot = queryClient.getQueryData<{ fleetPending?: boolean; profiles?: RosterRow[] }>(key)
+    expect(snapshot?.profiles?.some(row => row.connectionId === 'vps')).not.toBe(true)
+
+    if (outcome === 'failure') {
+      expect(snapshot?.fleetPending).not.toBe(true)
+      expect(snapshot?.profiles?.[0].display_name).toBe('Local bot')
+    }
+
+    queryClient.clear()
+  })
+})
+
+describe('a launch that never opens the Bots pane', () => {
+  it('names a remote bot by what its backend reports, not a stale cached title', async () => {
+    queryClient.clear()
+    $botMeta.set({ 'vps::default': { title: 'Agent B' } })
+    hostMock.state.connectionId.get.mockReturnValue('local')
+    hostMock.request.mockResolvedValue({ profiles: [{ display_name: 'Agent B', name: 'default' }] })
+    hostMock.agents.mockResolvedValue({
+      agents: [
+        { connectionId: 'local', connectionKind: 'local', handle: 'default', profile: 'default' },
+        {
+          connectionId: 'vps',
+          connectionKind: 'remote',
+          connectionLabel: 'VPS',
+          handle: 'default',
+          profile: 'default',
+          profileMetadata: {
+            description: 'Builds prototypes',
+            display_name: 'Agent A',
+            title: 'Agent A'
+          }
+        }
+      ],
+      primaryConnectionId: 'local'
+    })
+
+    await primeRoster()
+
+    const vps = cachedUnionRoster()?.profiles?.find(row => row.connectionId === 'vps')
+
+    expect(vps).toBeTruthy()
+    // The composer's @handle and group prompts read these; the pane never ran.
+    expect(botMentionTag(vps!)).toBe('agent-a')
+    expect(vps?.description).toBe('Builds prototypes')
+    expect($botMeta.get()['vps::default']?.title).toBe('Agent A')
+  })
+})
+
+describe('remote active gateway keeps explicit connection ownership when union fails or omits it', () => {
+  it('stamps connectionId, sourceScoped, and route onto remote profiles when host.agents() fails', async () => {
+    const rows = await mergedRoster(
+      { profiles: [{ name: 'default' }, { name: 'agent-a' }] },
+      null,
+      'remote-b'
+    )
+
+    expect(rows.map(row => `${row.connectionId}:${row.name}:${Boolean(row.sourceScoped)}:${row.route?.connectionId}`)).toEqual([
+      'remote-b:default:true:remote-b',
+      'remote-b:agent-a:true:remote-b'
+    ])
+  })
+
+  it('stamps connectionId and route onto remote active profiles missing from a partial union', async () => {
+    const rows = await mergedRoster(
+      { profiles: [{ name: 'default' }, { name: 'agent-a' }] },
+      {
+        agents: [
+          { connectionId: 'local', connectionKind: 'local', handle: 'hermes', profile: 'default' }
+        ],
+        primaryConnectionId: 'local'
+      },
+      'remote-b'
+    )
+
+    const remoteAgent = rows.find(row => row.name === 'agent-a')
+
+    expect(remoteAgent?.connectionId).toBe('remote-b')
+    expect(remoteAgent?.sourceScoped).toBe(true)
+    expect(remoteAgent?.route?.connectionId).toBe('remote-b')
+  })
+
+  it('retains explicit local route ownership on fallback rows when activeConnectionId is local and union fails', async () => {
+    const rows = await mergedRoster(
+      { profiles: [{ name: 'default' }, { name: 'local-only' }] },
+      null,
+      'local'
+    )
+
+    expect(rows.map(row => `${row.route?.connectionId}:${row.name}:${row.route?.mode}`)).toEqual([
+      'local:default:local',
+      'local:local-only:local'
+    ])
   })
 })

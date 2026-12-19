@@ -4,19 +4,18 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Codicon } from '@/components/ui/codicon'
 import { Input } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
 import { getGlobalModelOptions } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { Check, ChevronDown, ChevronLeft, KeyRound, Loader2 } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
+import { connectsWithApiKey } from '@/lib/model-options'
 import { isProviderSetupErrorMessage } from '@/lib/provider-setup-errors'
 import { cn } from '@/lib/utils'
 import { $desktopBoot, type DesktopBootState } from '@/store/boot'
 import { $freeTierStatus, FREE_TIER_MODEL, freeTierSetupFailure } from '@/store/free-tier'
 import { openFreeTierSignIn } from '@/store/free-tier-sign-in'
-import { $introReveal, shouldPlayFirstRunIntro } from '@/store/intro-reveal'
 import { $setupReadyTick } from '@/store/live-sync'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import {
@@ -37,12 +36,18 @@ import {
   startManualOnboarding,
   startProviderOAuth
 } from '@/store/onboarding'
+import { $setupGuidePhase } from '@/store/onboarding-phase'
 import { $onboardingSurfaces, onboardingSurfaceActive } from '@/store/onboarding-presence'
+import { $guideRecovery, $guideSuspended, suspendOnboarding } from '@/store/setup-guide'
+import { $setupGuideOnboarding } from '@/store/shell-policy'
+import { usePortalShell } from '@/store/shell-variant'
 import type { OAuthProvider } from '@/types/hermes'
 
 import { DocsLink, FlowPanel, Status } from './flow'
 import { FreeTierSetupNotice } from './free-tier-setup-notice'
+import { GatewayAutostartCheckbox, useGatewayAutostartOffer } from './gateway-autostart-offer'
 import { DecodedLabel } from './glyph'
+import { SetupGuide, SetupGuideOffer } from './guide'
 import {
   FeaturedProviderRow,
   FireworksProviderRow,
@@ -51,6 +56,7 @@ import {
   ProviderRow,
   sortProviders
 } from './providers'
+import { OnboardingSurface } from './surface'
 
 export {
   FeaturedProviderRow,
@@ -165,7 +171,7 @@ function useApiKeyCatalog(scope: OnboardingContext['scope']): ApiKeyOption[] {
     for (const row of rows) {
       // Only api_key providers can be activated with a pasted key. Skip OAuth /
       // external / managed flows and anything missing an env var to write to.
-      if (row.auth_type && row.auth_type !== 'api_key') {
+      if (!connectsWithApiKey(row)) {
         continue
       }
 
@@ -207,8 +213,11 @@ export function DesktopOnboardingOverlay({
   const { t } = useI18n()
   const onboarding = useStore($desktopOnboarding)
   const boot = useStore($desktopBoot)
-  const introReveal = useStore($introReveal)
   useStore($onboardingSurfaces)
+  const guidePhase = useStore($setupGuidePhase)
+  const guideSuspended = useStore($guideSuspended)
+  const guideRecovery = useStore($guideRecovery)
+  const setupGuide = useStore($setupGuideOnboarding)
   const onCompletedRef = useRef(onCompleted)
   onCompletedRef.current = onCompleted
   useStore($gateway)
@@ -246,13 +255,13 @@ export function DesktopOnboardingOverlay({
     const reduce = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
 
     if (reduce) {
-      confirmOnboardingModel(ctx)
+      void confirmOnboardingModel(ctx)
 
       return
     }
 
     setLeaving(true)
-    window.setTimeout(() => confirmOnboardingModel(ctx), ONBOARDING_EXIT_MS)
+    window.setTimeout(() => void confirmOnboardingModel(ctx), ONBOARDING_EXIT_MS)
   }
 
   // The free-tier intro's three doors share one exit: consume the notice, play
@@ -307,8 +316,13 @@ export function DesktopOnboardingOverlay({
           const current = $desktopOnboarding.get()
 
           return (
+            // `!== true` rather than `=== false`: an UNRESOLVED readiness state
+            // (a boot round whose probes both timed out) is left at `null`
+            // instead of being written down as unconfigured, and it needs this
+            // tick to settle too — otherwise the overlay sits on its
+            // "starting" header with nothing left to re-check it.
             !current.manual &&
-            current.configured === false &&
+            current.configured !== true &&
             current.flow.status === 'idle' &&
             current.mode === 'oauth' &&
             !current.localEndpoint
@@ -354,10 +368,11 @@ export function DesktopOnboardingOverlay({
     }
   }, [ctx, onboarding.flow.status, onboarding.manual, onboarding.providers])
 
-  if (
-    !onboarding.manual &&
-    (introReveal.phase !== 'hidden' || onboardingSurfaceActive() || shouldPlayFirstRunIntro(onboarding.firstRunSkipped))
-  ) {
+  if (setupGuide && !onboarding.manual && (guidePhase === 'shown' || guideRecovery)) {
+    return guideRecovery || guideSuspended ? <SetupGuideOffer /> : <SetupGuide ctx={ctx} />
+  }
+
+  if (!onboarding.manual && onboardingSurfaceActive()) {
     return null
   }
 
@@ -373,7 +388,12 @@ export function DesktopOnboardingOverlay({
   // The user chose "I'll choose a provider later" on first run. Stay out of the
   // way on every subsequent launch — they re-enter via Settings → Providers
   // (manual mode), which sets manual=true and bypasses this gate.
-  if (onboarding.firstRunSkipped && !onboarding.manual && !onboarding.freeTierReady) {
+  // `requested` also outranks the skip: it is only ever set when the user hit a
+  // REAL credential wall (the submit-time deferred warning, a stream that
+  // reported a provider setup error), never by a passive readiness round. Now
+  // that the skip is durable, without this a genuinely broken provider could
+  // leave the user with a prompt that silently refuses to send and no picker.
+  if (onboarding.firstRunSkipped && !onboarding.requested && !onboarding.manual && !onboarding.freeTierReady) {
     return null
   }
 
@@ -409,61 +429,28 @@ export function DesktopOnboardingOverlay({
   const bare = ready && (freeTierIntro || (!showPicker && flow.status === 'confirming_model'))
 
   return (
-    <div
-      className={cn(
-        'fixed inset-0 z-(--z-onboarding) flex items-center justify-center bg-(--ui-chat-surface-background) p-6 transition-opacity duration-[520ms] ease-out',
-        // On the bare confirm screen, hold the surface (text-out + hold) so the
-        // per-element exit plays before it dissolves.
-        bare && leaving ? '[transition-delay:660ms]' : '',
-        leaving ? 'pointer-events-none opacity-0' : 'opacity-100'
-      )}
-      // Masks the whole app until onboarding finishes — must stay filled under
-      // window glass or the shell shows through. Contract:
-      // `[data-glass-opaque]` in styles.css.
-      data-glass-opaque=""
-    >
-      <div
-        className={cn(
-          'relative w-full max-w-[45rem] transition-all duration-500 ease-out',
-          bare
-            ? ''
-            : 'overflow-hidden rounded-xl border border-(--stroke-nous) bg-(--ui-chat-bubble-background) shadow-nous',
-          // Bare confirm screen orchestrates its own per-element exit; the
-          // carded states use the simple lift/blur dissolve.
-          leaving && !bare
-            ? '-translate-y-1 scale-[0.985] opacity-0 blur-[2px]'
-            : 'translate-y-0 scale-100 opacity-100 blur-0'
-        )}
-      >
-        {showPicker || !ready ? <Header /> : null}
-        {onboarding.manual ? (
-          <Button
-            aria-label={t.common.close}
-            className="absolute right-3 top-3 z-10 text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground"
-            onClick={() => closeManualOnboarding()}
-            size="icon-sm"
-            variant="ghost"
-          >
-            <Codicon name="close" size="1rem" />
-          </Button>
-        ) : null}
-        <div className="grid gap-3 p-5">
-          {reason ? <ReasonNotice reason={reason} /> : null}
-          {ready && showPicker && !freeTierIntro && !onboarding.manual ? <FreeTierSetupNotice ctx={ctx} /> : null}
-          {ready ? (
-            freeTierIntro ? (
-              <FreeTierReadyPanel leaving={leaving} onDismiss={dismissFreeTierIntro} />
-            ) : showPicker ? (
-              <Picker ctx={ctx} />
-            ) : (
-              <FlowPanel ctx={ctx} flow={flow} leaving={leaving} onBegin={finalizeOnboarding} />
-            )
+    <OnboardingSurface bare={bare} leaving={leaving} manual={onboarding.manual}>
+      {showPicker || !ready ? <Header page={!onboarding.manual} /> : null}
+      <div className="onboarding-body grid gap-3 p-5">
+        {reason ? <ReasonNotice reason={reason} /> : null}
+        {ready && showPicker && !freeTierIntro && !onboarding.manual ? <FreeTierSetupNotice ctx={ctx} /> : null}
+        {ready ? (
+          freeTierIntro ? (
+            <FreeTierReadyPanel
+              connectionId={ctx.scope?.connectionId}
+              leaving={leaving}
+              onDismiss={dismissFreeTierIntro}
+            />
+          ) : showPicker ? (
+            <Picker ctx={ctx} />
           ) : (
-            <Preparing boot={boot} />
-          )}
-        </div>
+            <FlowPanel ctx={ctx} flow={flow} leaving={leaving} onBegin={finalizeOnboarding} />
+          )
+        ) : (
+          <Preparing boot={boot} />
+        )}
       </div>
-    </div>
+    </OnboardingSurface>
   )
 }
 
@@ -474,15 +461,18 @@ export function DesktopOnboardingOverlay({
  * and offers the two ways out of it (a real account, or a provider of their
  * own) without making either the default.
  */
-function FreeTierReadyPanel({
+export function FreeTierReadyPanel({
+  connectionId,
   leaving,
   onDismiss
 }: {
+  connectionId?: null | string
   leaving: boolean
   onDismiss: (after?: () => void) => Promise<void>
 }) {
   const { t } = useI18n()
   const copy = t.freeTier
+  const autostart = useGatewayAutostartOffer(connectionId)
 
   return (
     <div className="grid place-items-center gap-7 py-6 text-center">
@@ -512,20 +502,40 @@ function FreeTierReadyPanel({
           leaving ? 'opacity-0 saturate-0' : 'opacity-100 saturate-100'
         )}
       >
-        <Button onClick={() => void onDismiss()} type="button">
+        <Button onClick={() => void onDismiss(() => void autostart.apply())} type="button">
           {copy.begin}
         </Button>
-        <Button onClick={() => void onDismiss(() => openFreeTierSignIn())} size="xs" type="button" variant="text">
-          {copy.signInInstead}
-        </Button>
-        <Button
-          onClick={() => void onDismiss(() => startManualOnboarding(null))}
-          size="xs"
-          type="button"
-          variant="text"
-        >
-          {copy.otherProviders}
-        </Button>
+        {autostart.offered && (
+          <GatewayAutostartCheckbox
+            checked={autostart.keepRunning}
+            className="mt-4"
+            disabled={leaving}
+            onChange={autostart.setKeepRunning}
+          />
+        )}
+        <div className="mt-2 grid justify-items-center gap-1">
+          <Button
+            onClick={() =>
+              void onDismiss(() => {
+                void autostart.apply()
+                openFreeTierSignIn()
+              })
+            }
+            size="xs"
+            type="button"
+            variant="text"
+          >
+            {copy.signInInstead}
+          </Button>
+          <Button
+            onClick={() => void onDismiss(() => startManualOnboarding(null))}
+            size="xs"
+            type="button"
+            variant="text"
+          >
+            {copy.otherProviders}
+          </Button>
+        </div>
       </div>
     </div>
   )
@@ -568,18 +578,33 @@ function Preparing({ boot }: { boot: DesktopBootState }) {
   )
 }
 
-function Header() {
+function Header({ page }: { page: boolean }) {
   const { t } = useI18n()
+  const simplified = usePortalShell()
+  const Heading = simplified && page ? 'h1' : 'h2'
 
   return (
-    <div className="bg-(--ui-chat-bubble-background) px-5 pt-5 pb-1">
-      <h2 className="text-[0.9375rem] font-semibold tracking-tight">{t.onboarding.headerTitle}</h2>
+    <div className="onboarding-heading bg-(--ui-chat-bubble-background) px-5 pt-5 pb-1">
+      <Heading className="text-[0.9375rem] font-semibold tracking-tight">{t.onboarding.headerTitle}</Heading>
       <p className="mt-1 max-w-xl text-[0.8125rem] leading-5 text-(--ui-text-tertiary)">{t.onboarding.headerDesc}</p>
     </div>
   )
 }
 
 export const FEATURED_ID = 'nous'
+
+// Stand-in for the Nous row when the OAuth provider list could not be read
+// (it failed or came back empty, which drops the picker onto the key form).
+// Starting sign-in only needs the id; the backend's start reply decides the flow.
+const NOUS_FALLBACK: OAuthProvider = {
+  cli_command: 'hermes auth add nous',
+  docs_url: 'https://portal.nousresearch.com',
+  flow: 'device_code',
+  id: FEATURED_ID,
+  name: 'Nous Portal',
+  status: { logged_in: false }
+}
+
 const SHOW_ALL_KEY = 'hermes-onboarding-show-all-v1'
 
 const readShowAll = () => {
@@ -616,27 +641,25 @@ export function Picker({ ctx }: { ctx: OnboardingContext }) {
   const ordered = useMemo(() => (providers ? sortProviders(providers) : []), [providers])
   const hasOauth = ordered.length > 0
   const apiKeyOptions = useApiKeyCatalog(ctx.scope)
+  const select = (p: OAuthProvider) => void startProviderOAuth(p, ctx)
 
   // localEndpoint forces the key form regardless of `mode` (which a manual
   // provider refresh may flip back to 'oauth'); it preselects the local option
   // and hides the "back to sign in" link since the user came specifically to
-  // configure a custom endpoint.
-  if (localEndpoint || mode === 'apikey' || !hasOauth) {
+  // configure a custom endpoint. A list still loading (null) is not "no OAuth
+  // providers": it waits below instead of flashing the key form.
+  if (localEndpoint || mode === 'apikey' || (providers !== null && !hasOauth)) {
     return (
-      <div className="grid gap-3">
-        <ApiKeyForm
-          canGoBack={hasOauth && !localEndpoint}
-          initialEnvKey={localEndpoint ? 'OPENAI_BASE_URL' : apiKeyInitialEnv}
-          onBack={() => setOnboardingMode('oauth')}
-          onSave={(envKey, value, name, apiKey) => saveOnboardingApiKey(envKey, value, name, ctx, apiKey)}
-          options={apiKeyOptions}
-        />
-        {manual ? null : (
-          <div className="flex justify-center pt-1">
-            <ChooseLaterLink />
-          </div>
-        )}
-      </div>
+      <KeyFormStep
+        apiKeyOptions={apiKeyOptions}
+        ctx={ctx}
+        hasOauth={hasOauth}
+        initialEnvKey={apiKeyInitialEnv}
+        localEndpoint={localEndpoint}
+        manual={manual}
+        onSelect={select}
+        providers={ordered}
+      />
     )
   }
 
@@ -644,7 +667,6 @@ export function Picker({ ctx }: { ctx: OnboardingContext }) {
     return <Status>{t.onboarding.lookingUpProviders}</Status>
   }
 
-  const select = (p: OAuthProvider) => void startProviderOAuth(p, ctx)
   const featured = ordered.find(p => p.id === FEATURED_ID) ?? null
   const rest = featured ? ordered.filter(p => p.id !== FEATURED_ID) : ordered
   // Collapse the secondary providers behind a disclosure whenever Nous Portal
@@ -654,12 +676,10 @@ export function Picker({ ctx }: { ctx: OnboardingContext }) {
   const collapsible = Boolean(featured)
   const showRest = !collapsible || showAll
 
-  // "Run models locally" leaves the picker for Settings -> Providers ->
-  // Local Models, where install/download live. First-run: persist the skip
-  // (same contract as ChooseLaterLink) so the blocking overlay never
-  // re-nags; manual mode just closes. window.location keeps this picker
-  // router-independent (it renders outside the route tree on first run).
+  // Release the guide before closing its picker, but retain durable progress.
+  // The standing resume offer lets the user finish configuring local models first.
   const openLocalModels = () => {
+    suspendOnboarding()
     if (manual) {
       closeManualOnboarding()
     } else {
@@ -714,6 +734,51 @@ export function Picker({ ctx }: { ctx: OnboardingContext }) {
   )
 }
 
+// The API-key step of the picker. Nous stays reachable from it, including when
+// the provider list failed to load and there is no picker to go back to; the
+// custom-endpoint form (localEndpoint) is a deliberate destination and skips it.
+function KeyFormStep({
+  apiKeyOptions,
+  ctx,
+  hasOauth,
+  initialEnvKey,
+  localEndpoint,
+  manual,
+  onSelect,
+  providers
+}: {
+  apiKeyOptions: ApiKeyOption[]
+  ctx: OnboardingContext
+  hasOauth: boolean
+  initialEnvKey?: string
+  localEndpoint: boolean
+  manual: boolean
+  onSelect: (provider: OAuthProvider) => void
+  providers: OAuthProvider[]
+}) {
+  const nous = localEndpoint ? null : (providers.find(p => p.id === FEATURED_ID) ?? NOUS_FALLBACK)
+
+  return (
+    <div className="grid gap-3">
+      {nous ? <FeaturedProviderRow onSelect={onSelect} provider={nous} /> : null}
+      <ApiKeyForm
+        canGoBack={hasOauth && !localEndpoint}
+        initialEnvKey={localEndpoint ? 'OPENAI_BASE_URL' : initialEnvKey}
+        onBack={() => setOnboardingMode('oauth')}
+        onSave={(envKey, value, name, apiKey, modelName) =>
+          saveOnboardingApiKey(envKey, value, name, ctx, apiKey, modelName)
+        }
+        options={apiKeyOptions}
+      />
+      {manual ? null : (
+        <div className="flex justify-center pt-1">
+          <ChooseLaterLink />
+        </div>
+      )}
+    </div>
+  )
+}
+
 // "I'll choose a provider later" — dismisses the first-run picker and persists
 // the skip so it never re-nags. The user connects a provider any time from
 // Settings → Providers. Rendered only on the unconfigured first-run flow.
@@ -749,7 +814,13 @@ export function ApiKeyForm({
   isSet?: (envKey: string) => boolean
   onBack: () => void
   onClear?: (envKey: string) => void
-  onSave: (envKey: string, value: string, name: string, apiKey?: string) => Promise<{ message?: string; ok: boolean }>
+  onSave: (
+    envKey: string,
+    value: string,
+    name: string,
+    apiKey?: string,
+    modelName?: string
+  ) => Promise<{ message?: string; needsModelInput?: boolean; ok: boolean }>
   options?: ApiKeyOption[]
   redactedValue?: (envKey: string) => null | string | undefined
 }) {
@@ -761,6 +832,12 @@ export function ApiKeyForm({
   // Optional endpoint API key, only used by the local / custom endpoint option
   // (whose `value` is the base URL). Cleared whenever the option changes.
   const [localKey, setLocalKey] = useState('')
+  // Optional manual model name, only used by the local / custom endpoint
+  // option when the previous probe came back with zero /v1/models entries.
+  // The input is hidden until the save call asks for it (needsModelInput), so
+  // the happy path (discovery finds a model) stays uncluttered.
+  const [modelName, setModelName] = useState('')
+  const [showModelInput, setShowModelInput] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<null | string>(null)
   // `options` can change at runtime when callers filter the catalog (e.g. the
@@ -771,6 +848,8 @@ export function ApiKeyForm({
       setOption(options[0])
       setValue('')
       setLocalKey('')
+      setModelName('')
+      setShowModelInput(false)
       setError(null)
     }
   }, [option.envKey, options])
@@ -783,6 +862,8 @@ export function ApiKeyForm({
     setOption(o)
     setValue('')
     setLocalKey('')
+    setModelName('')
+    setShowModelInput(false)
     setError(null)
     requestAnimationFrame(() => {
       entryRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
@@ -796,8 +877,10 @@ export function ApiKeyForm({
   // placeholder so users can eyeball that the right key is in place.
   const currentRedacted = alreadySet ? (redactedValue?.(option.envKey) ?? null) : null
   // Only require a non-empty value — no length/format validation, so a short
-  // or unusual key can't block the user from continuing.
-  const canSave = value.trim().length >= 1
+  // or unusual key can't block the user from continuing. When the manual model
+  // input is showing, also require it to be filled (a saved endpoint without a
+  // model is still broken from the runtime's POV).
+  const canSave = value.trim().length >= 1 && (!isLocal || !showModelInput || modelName.trim().length >= 1)
   const optionCopy = t.onboarding.apiKeyOptions[option.id]
   const optionDescription = optionCopy?.description ?? option.description
 
@@ -808,13 +891,30 @@ export function ApiKeyForm({
 
     setSaving(true)
     setError(null)
-    const result = await onSave(option.envKey, value, option.name, isLocal ? localKey : undefined)
+
+    const result = await onSave(
+      option.envKey,
+      value,
+      option.name,
+      isLocal ? localKey : undefined,
+      isLocal && showModelInput ? modelName : undefined
+    )
 
     if (result.ok) {
       setValue('')
       setLocalKey('')
+      setModelName('')
+      setShowModelInput(false)
     } else {
       setError(result.message ?? t.onboarding.couldNotSave)
+
+      // The save handler asks the wizard to reveal a manual model-name input
+      // when the endpoint didn't enumerate any models at /v1/models — the path
+      // for OpenAI-compatible SaaS (Cohere, auth-gated gateways, …) that
+      // doesn't serve a discovery catalog in the OpenAI shape.
+      if (result.needsModelInput) {
+        setShowModelInput(true)
+      }
     }
 
     setSaving(false)
@@ -878,6 +978,17 @@ export function ApiKeyForm({
             placeholder={t.onboarding.localApiKeyPlaceholder}
             type="password"
             value={localKey}
+          />
+        ) : null}
+        {isLocal && showModelInput ? (
+          <Input
+            autoComplete="off"
+            autoFocus
+            className="font-mono"
+            onChange={e => setModelName(e.target.value)}
+            onKeyDown={e => isSubmitEnter(e) && void submit()}
+            placeholder={t.onboarding.localModelNamePlaceholder}
+            value={modelName}
           />
         ) : null}
         {error ? <p className="text-xs text-destructive">{error}</p> : null}

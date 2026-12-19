@@ -406,7 +406,7 @@ def test_plugins_show_includes_emits_listens(tmp_path, monkeypatch, capsys):
 
     # entry = (name, version, description, source, dir_path, key)
     entry = ("showplug", "1.2.3", "a demo plugin", "user", str(plugin_dir), "showplug")
-    monkeypatch.setattr(plugins_cmd, "_discover_all_plugins", lambda: [entry])
+    monkeypatch.setattr(plugins_cmd, "_discover_all_plugins", lambda: plugins_cmd._PluginInventory([entry]))
     monkeypatch.setattr(plugins_cmd, "_get_enabled_set", lambda: set())
     monkeypatch.setattr(plugins_cmd, "_get_disabled_set", lambda: set())
 
@@ -422,7 +422,7 @@ def test_plugins_show_includes_emits_listens(tmp_path, monkeypatch, capsys):
 def test_plugins_show_not_found_exits(monkeypatch):
     from hermes_cli import plugins_cmd
 
-    monkeypatch.setattr(plugins_cmd, "_discover_all_plugins", lambda: [])
+    monkeypatch.setattr(plugins_cmd, "_discover_all_plugins", list)
     with pytest.raises(SystemExit) as exc:
         plugins_cmd.cmd_show("nope")
     assert exc.value.code not in (0, None)

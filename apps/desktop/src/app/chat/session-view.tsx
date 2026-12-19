@@ -13,6 +13,7 @@ import {
   $currentProvider,
   $currentReasoningEffort,
   $currentReasoningEffortWire,
+  $currentServiceTier,
   $messages,
   $selectedStoredSessionId,
   $turnStartedAt
@@ -45,6 +46,10 @@ export interface SessionView {
   kind: 'primary' | 'tile'
   $runtimeId: ReadableAtom<string | null>
   $storedId: ReadableAtom<string | null>
+  /** The stored id of the chat whose messages this surface is painting, null while it has none yet.
+   *  It trails `$storedId` across a switch: the selection moves first, the transcript after, and
+   *  anything a message registers in that gap belongs to the chat that wrote it. */
+  $transcriptStoredId: ReadableAtom<string | null>
   $messages: ReadableAtom<ChatMessage[]>
   $busy: ReadableAtom<boolean>
   $awaitingResponse: ReadableAtom<boolean>
@@ -58,6 +63,7 @@ export interface SessionView {
   $model: ReadableAtom<string>
   $provider: ReadableAtom<string>
   $fast: ReadableAtom<boolean>
+  $serviceTier?: ReadableAtom<string>
   $reasoningEffort: ReadableAtom<string>
   /** The session's effort is not known yet (a resume in flight, or its agent
    *  still building), so an empty `$reasoningEffort` must not render as the
@@ -120,6 +126,7 @@ export const PRIMARY_SESSION_VIEW: SessionView = {
   $busy: $primaryBusy,
   $cwd: primaryField<string>(state => state.cwd, $currentCwd),
   $fast: primaryField<boolean>(state => state.fast, $currentFastMode),
+  $serviceTier: primaryField<string>(state => state.serviceTier, $currentServiceTier),
   $lastVisibleIsUser: computed($primaryMessages, lastVisibleMessageIsUser),
   $messages: $primaryMessages,
   $messagesEmpty: computed($primaryMessages, messages => messages.length === 0),
@@ -130,6 +137,7 @@ export const PRIMARY_SESSION_VIEW: SessionView = {
   $reasoningEffortWire: primaryField<string>(state => state.reasoningEffortWire ?? '', $currentReasoningEffortWire),
   $runtimeId: $activeSessionId,
   $storedId: $selectedStoredSessionId,
+  $transcriptStoredId: computed($primaryState, state => state?.storedSessionId ?? null),
   $turnStartedAt: primaryField<number | null>(state => state.turnStartedAt, $turnStartedAt)
 }
 

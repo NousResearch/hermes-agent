@@ -1,4 +1,4 @@
-"""Startup consumes one real PM verdict without activating a partial store."""
+"""Startup consumes one real PM verdict; activation never serves a partial toolchain."""
 
 import importlib
 import os
@@ -11,7 +11,7 @@ import pm
 from pm import paths, registry
 from pm.lock import Lockfile
 from pm.packages import BinaryPackage
-from tests.pm._fixtures import make_tar, served as served
+from tests.pm._fixtures import make_tar, served as served  # noqa: PLC0414 -- the self-alias is load-bearing: it suppresses F811 for the pytest fixture parameter shadowing this import
 
 
 @pytest.fixture
@@ -26,7 +26,7 @@ def checked_store(tmp_path, monkeypatch, served):
     docroot, url = served
     lock = Lockfile(paths.lockfile_path())
     binaries = []
-    for name in ("first", "second"):
+    for name in ("first", "second", "third"):
         package = BinaryPackage()
         package.name = name
         package.probe_version = False
@@ -53,24 +53,46 @@ def checked_store(tmp_path, monkeypatch, served):
     return binaries, checks
 
 
-def test_activate_returns_live_verdict_without_partial_environment(checked_store, monkeypatch):
+def test_activate_moves_store_dirs_ahead_of_user_dirs(checked_store, monkeypatch):
     binaries, checks = checked_store
-    original_path = os.environ["PATH"]
-    monkeypatch.setenv("PATH", original_path)
+    store = [str(binary.parent) for binary in binaries]
+    user_dir = os.path.join(os.sep, "user", "bin")
+    # A store dir already on PATH behind a user dir must still end up in front of it.
+    monkeypatch.setenv("PATH", os.pathsep.join([user_dir, store[1]]))
 
     assert pm.activate() == []
     assert checks == [[]]
-    active_path = os.environ["PATH"].split(os.pathsep)
-    assert all(str(binary.parent) in active_path for binary in binaries)
+    assert os.environ["PATH"].split(os.pathsep) == [*store, user_dir]
+
+
+def test_activate_keeps_the_path_this_process_inherited(checked_store, monkeypatch):
+    environments = importlib.import_module("pm.environments")
+    # As in a process whose activate_dependencies() returned before putting anything first.
+    monkeypatch.setattr(environments, "_inherited_path", None)
+    inherited = os.path.join(os.sep, "user", "bin")
+    monkeypatch.setenv("PATH", inherited)
+
+    assert pm.activate() == []
+
+    assert os.environ["PATH"] != inherited
+    assert environments.inherited_path() == inherited
+
+
+def test_drift_activates_intact_chains_and_reports_the_live_verdict(checked_store, monkeypatch):
+    binaries, checks = checked_store
+    user_dir = os.path.join(os.sep, "user", "bin")
+    monkeypatch.setattr(registry._packages["third"], "deps", ("second",))
+    assert pm.activate() == []
 
     # A second invocation must observe fresh damage, even after healthy activation.
-    monkeypatch.setenv("PATH", original_path)
+    monkeypatch.setenv("PATH", user_dir)
     binaries[1].unlink()
-    before = dict(os.environ)
     problems = pm.activate()
     assert problems == ["second: not installed or outdated"]
     assert checks == [[], problems]
-    assert dict(os.environ) == before
+    # Intact first stays ahead of the user's copies; damaged second and third, which
+    # depends on it, stay off PATH so no toolchain is served half from the store.
+    assert os.environ["PATH"].split(os.pathsep) == [str(binaries[0].parent), user_dir]
 
 
 @pytest.mark.parametrize("surface", ["gateway", "cli"])
@@ -91,14 +113,15 @@ def test_startup_uses_one_verdict(checked_store, monkeypatch, capsys, caplog, su
     else:
         from hermes_cli import main
 
-        # Stop at --help: exercise the actual startup block, not an agent session.
+        # Stop at parser build: exercise the actual startup block, not an agent session.
         monkeypatch.setattr("hermes_cli.boot_bootstrap.maybe_run_boot_bootstrap", lambda _root: None)
         for name in ("_set_process_title", "_advertise_agent_env",
                      "_sweep_stale_bytecode_if_checkout_changed",
                      "_try_termux_fast_tui_launch", "_try_termux_fast_cli_launch",
                      "_try_fast_serve_launch", "_try_fast_chat_launch"):
             monkeypatch.setattr(main, name, lambda: None)
-        monkeypatch.setattr(sys, "argv", ["hermes", "--help"])
+        monkeypatch.setattr(main, "_build_cli_parser", lambda: sys.exit(0))
+        monkeypatch.setattr(sys, "argv", ["hermes", "serve"])
 
         def start():
             with pytest.raises(SystemExit) as exit_info:
@@ -115,8 +138,43 @@ def test_startup_uses_one_verdict(checked_store, monkeypatch, capsys, caplog, su
     assert checks == [expected]
     diagnostics = capsys.readouterr().err + caplog.text
     if damaged:
-        assert os.environ["PATH"] == original_path
+        assert os.environ["PATH"].split(os.pathsep)[0] == str(binaries[0].parent)
+        assert str(binaries[1].parent) not in os.environ["PATH"].split(os.pathsep)
         assert "install out of sync (second: not installed or outdated)" in diagnostics
     else:
         assert all(str(binary.parent) in os.environ["PATH"].split(os.pathsep) for binary in binaries)
         assert "install out of sync" not in diagnostics
+
+
+def _stub_fast_launchers(main, monkeypatch):
+    monkeypatch.setattr("hermes_cli.boot_bootstrap.maybe_run_boot_bootstrap", lambda _root: None)
+    for name in ("_try_termux_fast_tui_launch", "_try_termux_fast_cli_launch",
+                 "_try_fast_serve_launch", "_try_fast_chat_launch"):
+        monkeypatch.setattr(main, name, lambda: False)
+
+
+@pytest.mark.parametrize("argv", [["serve", "--help"], ["serve", "-h"], ["-h"], ["--help"]])
+def test_help_probes_skip_the_pm_verdict(monkeypatch, argv):
+    """Desktop-over-SSH proves a remote with ``serve --help`` under a 15 s watchdog."""
+    from hermes_cli import main, venv_sync
+
+    _stub_fast_launchers(main, monkeypatch)
+    monkeypatch.setattr(venv_sync, "check_runtime", lambda _root: pytest.fail("help paid the PM scan"))
+    monkeypatch.setattr(main, "_build_cli_parser", lambda: sys.exit(0))
+    monkeypatch.setattr(sys, "argv", ["hermes", *argv])
+    with pytest.raises(SystemExit):
+        main.main()
+
+
+@pytest.mark.parametrize("flag", ["--help", "--version"])
+def test_forwarded_metadata_flags_still_activate(checked_store, monkeypatch, flag):
+    from hermes_cli import main
+
+    _, checks = checked_store
+    forwarded = []
+    _stub_fast_launchers(main, monkeypatch)
+    monkeypatch.setattr(main, "run_command", lambda args: forwarded.extend(args.command_words))
+    monkeypatch.setattr(sys, "argv", ["hermes", "approvals", "test", "--", "git", flag])
+    main.main()
+    assert forwarded[-2:] == ["git", flag]
+    assert checks == [[]]

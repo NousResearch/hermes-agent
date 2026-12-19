@@ -176,8 +176,8 @@ describe('flushAnnotateStack', () => {
     expect(send).not.toHaveBeenCalled()
     expect(attachImage).toHaveBeenCalledTimes(2)
     expect(attachImage.mock.calls[0]?.[0]).toBeInstanceOf(File)
-    expect((attachImage.mock.calls[0]?.[0] as File).name).toBe('Comment_1.png')
-    expect((attachImage.mock.calls[1]?.[0] as File).name).toBe('Comment_2.png')
+    expect((attachImage.mock.calls[0]?.[0] as File | undefined)?.name).toBe('Comment_1.png')
+    expect((attachImage.mock.calls[1]?.[0] as File | undefined)?.name).toBe('Comment_2.png')
     expect(insertText).toHaveBeenCalledOnce()
     expect(insertText.mock.calls[0]?.[0]).toContain('I left 2 comments')
     expect(insertText.mock.calls[0]?.[0]).toContain('Comment 1')
@@ -257,5 +257,37 @@ describe('annotateFlushPrompt batching', () => {
     )
 
     expect(prompt).toContain('Unanchored (dragged areas) (1 comment)')
+  })
+
+  it('stays flat when a container comment owns the comments nested inside it', () => {
+    const prompt = annotateFlushPrompt(
+      packageAnnotateStack([
+        at(1, 'body>main'),
+        at(2, 'body>main>section.hero>h1'),
+        at(3, 'body>main>section.pricing>button'),
+        at(4, 'body>main>section.faq>li')
+      ])
+    )
+
+    expect(prompt).not.toContain('Group 1')
+    expect(prompt).not.toContain('separate files')
+    expect(prompt).not.toContain('delegate whole groups')
+  })
+
+  it('does not claim nested regions are separate files', () => {
+    const prompt = annotateFlushPrompt(
+      packageAnnotateStack([
+        at(1, 'body>header.nav>a.logo'),
+        at(2, 'body>header.nav>ul.links'),
+        at(3, 'body>main'),
+        at(4, 'body>main>section.hero>h1'),
+        at(5, 'body>main>section.pricing>button')
+      ])
+    )
+
+    expect(prompt).toContain('Group 1 — `header.nav` (2 comments)')
+    expect(prompt).toContain('Group 2 — `main` (3 comments)')
+    expect(prompt).toContain('Work them as 2 pieces of work, not 5.')
+    expect(prompt).not.toContain('Group 3')
   })
 })

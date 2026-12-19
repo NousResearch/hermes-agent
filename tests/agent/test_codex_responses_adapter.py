@@ -1,3 +1,4 @@
+import base64
 from types import SimpleNamespace
 
 import pytest
@@ -170,6 +171,101 @@ def test_chat_content_rejects_video_instead_of_sending_text_only(part_type):
         _chat_messages_to_responses_input([{"role": "user", "content": content}])
 
 
+_WAV_B64 = base64.b64encode(b"RIFF\x24\x00\x00\x00WAVEfmt ").decode()
+_WAV_DATA_URL = f"data:audio/wav;base64,{_WAV_B64}"
+_CODEX_BACKEND_URL = "https://chatgpt.com/backend-api/codex"
+
+
+def _audio_turn(audio_part, tool_parts=None):
+    """A user clip plus a tool result carrying one: the two carriers the Codex backend accepts audio on."""
+    return [
+        {"role": "user", "content": [{"type": "text", "text": "Describe this."}, audio_part]},
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "call_a1", "type": "function", "function": {"name": "get_clip", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "call_a1", "content": tool_parts or [audio_part]},
+    ]
+
+
+def _main_transport_input(messages, *, base_url=_CODEX_BACKEND_URL):
+    """The main loop's request for ``messages``, built and preflighted the way ``AIAgent`` does for the route."""
+    from agent.transports.codex import ResponsesApiTransport
+
+    transport = ResponsesApiTransport()
+    route = {"base_url": base_url, "is_codex_backend": base_url == _CODEX_BACKEND_URL}
+    return transport.preflight_kwargs(transport.build_kwargs("gpt-6.3-astra", messages, **route))["input"]
+
+
+def _auxiliary_adapter_input(messages, *, base_url=_CODEX_BACKEND_URL):
+    from agent.auxiliary_client import _CodexCompletionsAdapter
+
+    adapter = _CodexCompletionsAdapter(SimpleNamespace(base_url=base_url), "gpt-6.3-astra")
+    return adapter._build_responses_kwargs({"model": "gpt-6.3-astra", "messages": messages})[0]["input"]
+
+
+def _user_and_tool_output(items):
+    user = next(item for item in items if item.get("role") == "user")
+    return user["content"], next(item for item in items if item.get("type") == "function_call_output")["output"]
+
+
+@pytest.mark.parametrize("wire_input", [_main_transport_input, _auxiliary_adapter_input], ids=["main_transport", "auxiliary"])
+@pytest.mark.parametrize(("audio_part", "expected"), [
+    ({"type": "input_audio", "input_audio": {"data": _WAV_B64, "format": "wav"}},
+     {"type": "input_audio", "audio_url": _WAV_DATA_URL}),
+    ({"type": "input_audio", "file_id": "file-clip"}, {"type": "input_audio", "file_id": "file-clip"}),
+], ids=["inline_clip", "uploaded_file"])
+def test_audio_reaches_the_codex_wire_in_user_content_and_tool_results(wire_input, audio_part, expected):
+    """#168365: GPT-6.3 Astra takes ``input_audio`` on the Codex backend in user content and in a
+    function_call_output. Both production entry points must carry the clip there, through the preflight."""
+    user_content, tool_output = _user_and_tool_output(wire_input(_audio_turn(audio_part)))
+    assert user_content == [{"type": "input_text", "text": "Describe this."}, expected]
+    assert tool_output == [expected]
+
+
+def test_tool_result_audio_is_an_omission_off_the_codex_backend_and_keeps_its_place():
+    """Only the Codex backend is proven to take audio in a tool result; the public Responses API documents
+    it for user messages only. Elsewhere the user clip still goes out and the tool clip says it was left out,
+    in its place among the other parts, instead of a part that could 400 every later turn."""
+    tool_parts = [
+        {"type": "text", "text": "before"},
+        {"type": "input_audio", "audio_url": _WAV_DATA_URL},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}},
+    ]
+    turn = _audio_turn({"type": "input_audio", "audio_url": _WAV_DATA_URL}, tool_parts)
+    for wire_input in (_main_transport_input, _auxiliary_adapter_input):
+        user_content, tool_output = _user_and_tool_output(wire_input(turn, base_url="https://api.openai.com/v1"))
+        assert user_content[1] == {"type": "input_audio", "audio_url": _WAV_DATA_URL}
+        assert [part["type"] for part in tool_output] == ["input_text", "input_text", "input_image"]
+        assert tool_output[1]["text"] == "[audio omitted: this endpoint takes audio only in user messages]"
+
+
+@pytest.mark.parametrize(("role", "part", "expected"), [
+    ("user", {"type": "input_audio", "audio_url": f"data:audio/x-wav;base64,{_WAV_B64}"},
+     {"type": "input_audio", "audio_url": _WAV_DATA_URL}),
+    ("user", {"type": "input_audio", "file_id": "file-clip"}, {"type": "input_audio", "file_id": "file-clip"}),
+    ("user", {"type": "input_audio", "audio_url": "https://example.invalid/clip.wav"},
+     {"type": "input_text", "text": "[audio omitted: remote audio URLs are not supported; send the clip inline]"}),
+    ("assistant", {"type": "input_audio", "audio_url": _WAV_DATA_URL},
+     {"type": "output_text", "text": "[audio omitted: only user messages can carry audio]"}),
+    ("developer", {"type": "input_audio", "audio_url": _WAV_DATA_URL},
+     {"type": "input_text", "text": "[audio omitted: only user messages can carry audio]"}),
+], ids=["user_inline", "user_file", "user_remote_url", "assistant", "developer"])
+def test_preflight_role_message_carries_audio_or_names_the_omission(role, part, expected):
+    """The last seam before the wire: a Responses-shaped audio part is validated like the history converter
+    does, instead of raising ``unsupported type 'input_audio'`` and failing the whole request."""
+    assert _preflight_codex_input_items([{"role": role, "content": [part]}])[0]["content"] == [expected]
+
+
+def test_preflight_function_call_output_keeps_audio_instead_of_dropping_it():
+    """A tool result's clip used to vanish silently here; a part with a non-string type is still dropped."""
+    output = [
+        {"type": "INPUT_AUDIO", "audio_url": f"data:audio/x-wav;base64,{_WAV_B64}"},
+        {"type": ["input_audio"], "audio_url": _WAV_DATA_URL},
+        {"type": "input_text", "text": "after"},
+    ]
+    item = _preflight_codex_input_items([{"type": "function_call_output", "call_id": "call_a1", "output": output}])[0]
+    assert item["output"] == [{"type": "input_audio", "audio_url": _WAV_DATA_URL}, {"type": "input_text", "text": "after"}]
+
+
 def test_preflight_rewrites_raw_assistant_images_to_text_markers():
     raw = [{
         "role": "assistant",
@@ -180,6 +276,7 @@ def test_preflight_rewrites_raw_assistant_images_to_text_markers():
     }]
 
     assert _preflight_codex_input_items(raw) == [{
+        "type": "message",
         "role": "assistant",
         "content": [{
             "type": "output_text",
@@ -682,7 +779,7 @@ def test_preflight_codex_input_items_drops_short_id_for_github_responses():
                 "phase": "final_answer",
             }
         ],
-        is_github_responses=True,
+        drop_replay_item_ids=True,
     )
 
     assert "id" not in items[0]
@@ -721,6 +818,44 @@ def test_chat_messages_to_responses_input_drops_foreign_id_for_codex_backend():
     assert "id" not in codex_message
     assert codex_message["phase"] == "final_answer"
     assert xai_message["id"] == _FOREIGN_ITEM_ID
+
+
+@pytest.mark.parametrize("persisted_flag", [True, False], ids=["tagged", "content_only"])
+def test_responses_replays_merged_assistant_summary(persisted_flag):
+    from agent.context_compressor import (
+        COMPRESSED_SUMMARY_METADATA_KEY, SUMMARY_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER,
+        _MERGED_SUMMARY_DELIMITER, _SUMMARY_END_MARKER,
+    )
+    from agent.transports.codex import ResponsesApiTransport
+
+    def cached_reply(text, item_id):
+        return {
+            "role": "assistant", "content": text,
+            "codex_message_items": [{
+                "type": "message", "role": "assistant", "status": "completed", "phase": "final_answer",
+                "id": item_id, "content": [{"type": "output_text", "text": text}],
+            }],
+        }
+
+    ordinary = cached_reply("first answer", "msg_first")
+    carrier = cached_reply("old reply", "msg_old")
+    merged = (
+        f"{_MERGED_PRIOR_CONTEXT_HEADER}\nold reply\n\n{_MERGED_SUMMARY_DELIMITER}\n\n"
+        f"{SUMMARY_PREFIX}\nKeep the middle code LOTUS-17.\n\n{_SUMMARY_END_MARKER}"
+    )
+    carrier["content"] = merged
+    if persisted_flag:
+        carrier[COMPRESSED_SUMMARY_METADATA_KEY] = True
+
+    history = [{"role": "user", "content": "First question"}, ordinary,
+               {"role": "user", "content": "Second question"}, carrier,
+               {"role": "user", "content": "What was the code?"}]
+    wire = ResponsesApiTransport().convert_messages(history, base_url="http://127.0.0.1:8787/v1")
+    replies = [item for item in wire if item.get("role") == "assistant"]
+    assert len(replies) == 2
+    assert replies[0] == ordinary["codex_message_items"][0]
+    assert replies[1]["content"] == merged
+    assert "id" not in replies[1]
 
 
 def test_message_id_is_dropped_when_its_turn_replays_reasoning_without_id():
@@ -994,3 +1129,90 @@ def test_codex_preflight_passes_text_verbosity_through():
     assert _preflight_codex_api_kwargs(dict(kwargs))["text"] == {"verbosity": "low"}
     # An empty block is dropped, like the other optional fields, instead of rejected.
     assert "text" not in _preflight_codex_api_kwargs({**kwargs, "text": {}})
+
+
+@pytest.mark.parametrize("issuer", [None, "codex_backend"])
+def test_converter_role_items_are_typed_and_survive_preflight(issuer):
+    """llama.cpp's /v1/responses rejects typeless message items; preflight must accept every
+    item the converter emits, including user image parts."""
+    items = _chat_messages_to_responses_input([
+        {"role": "user", "content": [
+            {"type": "text", "text": "what is this"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+        ]},
+        {"role": "assistant", "content": "a cat"},
+        {"role": "assistant", "content": "", "codex_reasoning_items": [
+            {"type": "reasoning", "encrypted_content": "opaque", "summary": []},
+        ]},
+        {"role": "user", "content": "thanks"},
+    ], current_issuer_kind=issuer)
+
+    normalized = _preflight_codex_input_items(items)
+
+    role_items = [i for i in normalized if i.get("role")]
+    assert role_items and all(i["type"] == "message" for i in role_items)
+    assert {"type": "input_image", "image_url": "data:image/png;base64,AAAA"} in role_items[0]["content"]
+    assert normalized == items
+
+
+@pytest.mark.parametrize("issuer", [None, "codex_backend"])
+@pytest.mark.parametrize("structured", [False, True])
+def test_role_message_phase_survives_conversion_and_preflight(issuer, structured):
+    """Assistant phase is resent through conversion and preflight, per OpenAI's replay guidance."""
+    content = [{"type": "text", "text": "Checking."}] if structured else "Checking."
+    history = [
+        {"role": "user", "content": "audit"},
+        {"role": "assistant", "content": content, "phase": " Commentary "},
+    ]
+    converted = _chat_messages_to_responses_input(history, current_issuer_kind=issuer)
+
+    normalized = _preflight_codex_api_kwargs({"model": "m", "instructions": "i", "input": converted, "store": False})
+
+    assert converted[-1]["phase"] == "commentary"
+    assert normalized["input"] == converted
+
+
+def test_role_message_phase_is_kept_only_for_assistant_values_the_api_accepts():
+    wire = _preflight_codex_input_items([
+        {"role": "assistant", "content": "a", "phase": "final_answer"},
+        {"role": "assistant", "content": "b", "phase": "analysis"},
+        {"role": "assistant", "content": "c", "phase": 42},
+        {"role": "user", "content": "d", "phase": "commentary"},
+    ])
+
+    assert [item.get("phase") for item in wire] == ["final_answer", None, None, None]
+
+
+def test_preflight_accepts_developer_role_and_omitted_instructions():
+    with_developer = _preflight_codex_api_kwargs({
+        "model": "gpt-6.2-sol",
+        "input": [
+            {"role": "developer", "content": "Be exact."},
+            {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "Extra."}]},
+            {"role": "user", "content": "Hi"},
+        ],
+        "store": False,
+    })
+
+    assert "instructions" not in with_developer
+    assert with_developer["input"][0] == {"type": "message", "role": "developer", "content": "Be exact."}
+    assert with_developer["input"][1] == {
+        "type": "message",
+        "role": "developer",
+        "content": [{"type": "input_text", "text": "Extra."}],
+    }
+
+    with pytest.raises(ValueError, match="missing required field\\(s\\): instructions"):
+        _preflight_codex_api_kwargs({
+            "model": "gpt-6.1-sol",
+            "input": [{"role": "user", "content": "Hi"}],
+            "store": False,
+        })
+
+    with pytest.raises(ValueError, match="unsupported item shape"):
+        _preflight_codex_api_kwargs({
+            "model": "gpt-6.2-sol",
+            "instructions": "stub",
+            "input": [{"role": "system", "content": "bad"}],
+            "store": False,
+        })

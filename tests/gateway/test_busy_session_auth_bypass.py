@@ -10,21 +10,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-import sys
-import types
-
-# Minimal stubs for gateway imports
-_tg = types.ModuleType("telegram")
-_tg.constants = types.ModuleType("telegram.constants")
-_ct = MagicMock()
-_ct.SUPERGROUP = "supergroup"
-_ct.GROUP = "group"
-_ct.PRIVATE = "private"
-_tg.constants.ChatType = _ct
-sys.modules.setdefault("telegram", _tg)
-sys.modules.setdefault("telegram.constants", _tg.constants)
-sys.modules.setdefault("telegram.ext", types.ModuleType("telegram.ext"))
-
 from gateway.platforms.base import (
     SessionSource,
     build_session_key,
@@ -65,9 +50,7 @@ def _make_runner(authorized_users=None):
 
     runner = object.__new__(GatewayRunner)
     runner._running_agents = {}
-    runner._running_agents_ts = {}
     runner._pending_messages = {}
-    runner._busy_ack_ts = {}
     runner._draining = False
     runner.adapters = {}
     runner.config = MagicMock()
@@ -104,7 +87,7 @@ class TestBusySessionAuthBypass:
         """An unauthorized user's message must be silently dropped, not queued."""
         from gateway.run import GatewayRunner
 
-        runner, sentinel = _make_runner(authorized_users={"user1"})
+        runner, _sentinel = _make_runner(authorized_users={"user1"})
         runner._busy_input_mode = "interrupt"
         adapter = _make_adapter()
 
@@ -142,7 +125,7 @@ class TestBusySessionAuthBypass:
         """Even during drain mode, unauthorized users must be dropped."""
         from gateway.run import GatewayRunner
 
-        runner, sentinel = _make_runner(authorized_users={"user1"})
+        runner, _sentinel = _make_runner(authorized_users={"user1"})
         runner._draining = True
         runner._queue_during_drain_enabled = lambda: True
         adapter = _make_adapter()
@@ -170,7 +153,7 @@ class TestBusySessionAuthBypass:
         """Steer mode must not allow unauthorized users to inject mid-run guidance."""
         from gateway.run import GatewayRunner
 
-        runner, sentinel = _make_runner(authorized_users={"user1"})
+        runner, _sentinel = _make_runner(authorized_users={"user1"})
         runner._busy_input_mode = "steer"
         adapter = _make_adapter()
 

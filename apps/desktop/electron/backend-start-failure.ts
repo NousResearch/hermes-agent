@@ -29,6 +29,14 @@ export interface BackendStartFailureContext {
    */
   attemptedRemote: boolean
   /**
+   * True when the local canonical gateway had already booted in this process
+   * and is re-attaching after its cached descriptor went stale (e.g. a clean
+   * systemd/launchd restart of `hermes-gateway`). Transient failures while the
+   * external service restarts must stay retryable instead of latching
+   * `backendStartFailure` until app relaunch (#162473).
+   */
+  canonicalReattach?: boolean
+  /**
    * True when the boot that just failed was a supervisor-owned respawn after
    * an unexpected primary exit, not an initial or user-driven start.
    */
@@ -41,13 +49,12 @@ export interface BackendStartFailureContext {
  * failures (they are transient and must stay retryable so recovery paths work
  * without an app restart).
  *
- * A supervisor-owned respawn never latches either: it already has its own
- * bounded crash-loop budget, so a pre-ready child exit must not become a
- * permanent local boot latch before that budget can run. Initial and
- * user-driven starts keep the fail-closed latch.
+ * A supervisor-owned respawn or a post-boot local canonical gateway reattach
+ * never latches either: initial and user-driven starts keep the fail-closed
+ * latch, while a transient failure mid-restart must remain retryable.
  */
 export function shouldLatchBackendStartFailure(context: BackendStartFailureContext): boolean {
-  return !context.attemptedRemote && !context.supervisorRecovery
+  return !context.attemptedRemote && !context.supervisorRecovery && !context.canonicalReattach
 }
 
 export interface RemoteReauthFailureContext {
@@ -102,6 +109,13 @@ export interface RemoteBootRetryContext {
    * ssh-agent or fixes the connection settings: terminal, not connectivity.
    */
   isSshAuthFailed?: boolean
+  /**
+   * True when the LOCAL ssh client failed (`ssh -G` could not run or exited
+   * non-zero). `-G` never touches the network, so a retry re-runs the same
+   * doomed probe: terminal until the user fixes the client or sets
+   * `desktop.ssh_path` (#103288).
+   */
+  isSshClientFailed?: boolean
 }
 
 /**
@@ -138,7 +152,49 @@ export function isSshAuthFailedBootFailure(error: unknown): boolean {
 
   const message = error instanceof Error ? error.message : String(error ?? '')
 
-  return /SSH authentication to .+ failed|Permission denied \((?:publickey|password|keyboard-interactive)/i.test(message)
+  return /SSH authentication to .+ failed|Permission denied \((?:publickey|password|keyboard-interactive)/i.test(
+    message
+  )
+}
+
+export const SSH_CLIENT_FAILED = 'ssh-client-failed'
+
+/**
+ * Wrap a failed local `ssh -G` probe as a terminal, tagged boot failure that
+ * names the client binary. On Windows the message points at
+ * `desktop.ssh_path`, the only way past a broken in-box OpenSSH (#103288).
+ */
+export function sshClientFailedError(sshBinary: string, cause: unknown, platform: string = process.platform): Error {
+  const detail = cause instanceof Error ? cause.message : String(cause ?? '')
+
+  const hint =
+    platform === 'win32'
+      ? " Set desktop.ssh_path in config.yaml to a working ssh.exe (for example Git for Windows' usr\\bin\\ssh.exe) and retry."
+      : ''
+
+  const error = new Error(
+    `The local SSH client (${sshBinary}) failed to resolve the connection config: ${detail}.${hint}`
+  ) as Error & {
+    kind: string
+  }
+
+  error.kind = SSH_CLIENT_FAILED
+
+  return error
+}
+
+/** A failed local ssh client probe, tagged by sshClientFailedError. */
+export function isSshClientFailedBootFailure(error: unknown): boolean {
+  return (error as { kind?: string } | null | undefined)?.kind === SSH_CLIENT_FAILED
+}
+
+/**
+ * Whether a failed remote boot should latch because the local ssh client
+ * itself failed. Same rationale as the credential latch: unlatched, every
+ * api call re-drives boot and the overlay never holds still (#103288).
+ */
+export function shouldLatchSshClientFailure(context: RemoteBootRetryContext): boolean {
+  return context.attemptedRemote && context.isSshClientFailed === true
 }
 
 /**
@@ -183,7 +239,11 @@ export function shouldLatchHostKeyChangedFailure(context: RemoteBootRetryContext
  */
 export function isRetryableRemoteBootFailure(context: RemoteBootRetryContext): boolean {
   return (
-    context.attemptedRemote && !context.isReauth && context.isHostKeyChanged !== true && context.isSshAuthFailed !== true
+    context.attemptedRemote &&
+    !context.isReauth &&
+    context.isHostKeyChanged !== true &&
+    context.isSshAuthFailed !== true &&
+    context.isSshClientFailed !== true
   )
 }
 

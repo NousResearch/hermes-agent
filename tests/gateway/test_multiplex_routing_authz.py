@@ -133,11 +133,12 @@ def test_completion_preflight_runs_in_target_profile_scope(mux):
     """An async-delegation completion for a secondary session must be classified against THAT
     profile's state.db (the watcher runs unscoped, where the row does not exist → ``terminal``)."""
     from gateway import run as run_module
-    from hermes_state import SessionDB
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_session
 
     db_home = mux.home / "profiles" / "team_b"
-    SessionDB(db_path=db_home / "state.db").create_session(
-        session_id="sess-b", source="telegram", session_key="agent:team_b:telegram:dm:1", profile_name="team_b")
+    with open_persistence(profile_scope(home=db_home)) as store:
+        seed_session(store, "sess-b", "telegram", session_key="agent:team_b:telegram:dm:1", profile_name="team_b")
     runner = mux.runner
     runner._session_db_pinned = run_module._SESSION_DB_UNPINNED
     runner._session_db_handles, runner._session_db_handles_lock = {}, threading.Lock()
@@ -151,3 +152,87 @@ def test_completion_preflight_runs_in_target_profile_scope(mux):
         return unscoped, scoped
 
     assert asyncio.run(_run()) == ("terminal", "deliver")
+
+
+@pytest.mark.parametrize(("launch_policy", "served_policy"), [(False, True), (True, False)])
+def test_raw_api_server_child_notice_follows_the_served_profile_policy(
+    tmp_path, monkeypatch, private_db_probe_cleanup, launch_policy, served_policy,
+):
+    """A served profile's raw api_server session names no profile: the child-process notice policy
+    of the profile whose own store holds the session decides, not the launch profile's."""
+    import queue
+    from typing import cast
+
+    from gateway import run as run_module
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_session
+
+    home = tmp_path / "home"
+    served = home / "profiles" / "builder"
+    served.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    policy = "delegation:\n  surface_child_process_notifications: {}\ndisplay:\n  background_process_notifications: all\n"
+    (home / "config.yaml").write_text(policy.format(str(launch_policy).lower()))
+    (served / "config.yaml").write_text(policy.format(str(served_policy).lower()))
+    db = open_persistence(profile_scope(home=served))
+    seed_session(db, "raw-session", "api_server", profile_name="builder")
+    turns = []
+
+    async def api_turn(**kw):
+        turns.append((kw["session_id"], kw["profile"]))
+
+    evt = {"type": "watch_match", "session_id": "proc_abcd1234", "session_key": "raw-session",
+           "platform": "api_server", "chat_id": "raw-session", "owner_task_id": "sa-child",
+           "pattern": "READY", "command": "build", "output": "READY"}
+
+    async def _run():
+        with run_module._profile_runtime_scope(home), patch.object(
+            run_module, "_multiplex_profile_homes", return_value=[("builder", served)],
+        ):
+            runner = run_module.GatewayRunner(GatewayConfig(multiplex_profiles=True, sessions_dir=home / "sessions"))
+            runner.adapters[Platform.API_SERVER] = cast(BasePlatformAdapter, SimpleNamespace(
+                supports_async_delivery=False, run_internal_session_turn=api_turn))
+            runner._primary_profile_name = "default"
+            runner._profile_adapters = {"builder": {}}
+            completions = queue.Queue()
+            completions.put(evt)
+            try:
+                await runner._drain_watch_notifications(completions)
+            finally:
+                runner.session_store.close_all_db_handles()
+                runner.close_all_session_db_handles()
+
+    try:
+        asyncio.run(_run())
+    finally:
+        db.close()
+    assert turns == ([("raw-session", "builder")] if served_policy else [])
+
+
+def _pair(store, user_id):
+    code = store.generate_code("telegram", user_id, "")
+    assert store.approve_code("telegram", code)
+
+
+def test_unregistered_secondary_ignores_launch_profile_pairing_grants(mux):
+    """A secondary adapter is live before its PairingStore is registered (and stays so when the store
+    cannot be created); a grant in the launch profile's store must not authorize its senders, while
+    the launch profile and unstamped sources keep using that store."""
+    _pair(mux.runner.pairing_store, "555")
+    via_team_b = mux.team_b.build_source(chat_id="555", chat_type="dm", user_id="555")
+    assert via_team_b.profile == "team_b"
+    assert mux.runner._pairing_store_for(via_team_b) is None
+    assert mux.runner._is_user_authorized(via_team_b) is False
+
+    unstamped = SessionSource(platform=Platform.TELEGRAM, chat_id="555", chat_type="dm", user_id="555")
+    launch = SessionSource(platform=Platform.TELEGRAM, chat_id="555", chat_type="dm", user_id="555",
+                           profile="default")
+    for source in (unstamped, launch):
+        assert mux.runner._pairing_store_for(source) is mux.runner.pairing_store
+        assert mux.runner._is_user_authorized(source) is True
+
+    own = PairingStore(profile="team_b")
+    mux.runner.pairing_stores["team_b"] = own
+    assert mux.runner._is_user_authorized(via_team_b) is False
+    _pair(own, "555")
+    assert mux.runner._is_user_authorized(via_team_b) is True

@@ -10,6 +10,7 @@ import {
   isPreviewableTarget,
   MAX_TOOL_RENDER_CHARS,
   prettyJson,
+  toolCallFailed,
   type ToolPart,
   toolPreviewOutcome
 } from './fallback-model'
@@ -32,6 +33,10 @@ describe('buildToolView image handling', () => {
   it('keeps local image paths for the activity renderer to resolve', () => {
     expect(buildToolView(part({ args: { path: '/Users/me/shot.png' } }), '').imageUrl).toBe('/Users/me/shot.png')
     expect(buildToolView(part({ result: { image_path: '/tmp/out.jpg' } }), '').imageUrl).toBe('/tmp/out.jpg')
+    expect(
+      buildToolView(part({ result: { screenshot_path: '/tmp/browser-shot.png' }, toolName: 'browser_exec' }), '')
+        .imageUrl
+    ).toBe('/tmp/browser-shot.png')
   })
 
   it('keeps fetchable data URLs', () => {
@@ -44,6 +49,20 @@ describe('buildToolView image handling', () => {
     const url = 'https://example.com/pic.webp'
 
     expect(buildToolView(part({ result: { url } }), '').imageUrl).toBe(url)
+  })
+
+  it('refuses UNC and remote-host file:// image paths in tool results', () => {
+    expect(
+      buildToolView(part({ result: { screenshot_path: '\\\\attacker.example\\share\\shot.png' }, toolName: 'browser_exec' }), '')
+        .imageUrl
+    ).toBe('')
+    expect(
+      buildToolView(part({ result: { screenshot_path: 'file://attacker.example/share/shot.png' }, toolName: 'browser_exec' }), '')
+        .imageUrl
+    ).toBe('')
+    expect(
+      buildToolView(part({ result: { image_path: '/\\attacker.example\\share\\shot.png' } }), '').imageUrl
+    ).toBe('')
   })
 })
 
@@ -107,6 +126,14 @@ describe('buildToolView error confidence', () => {
       [{ result: { meta: { error: 'a previous attempt' }, data: { count: 1 } } }, 'success'],
       [{ toolName: 'read_file', result: { error: 'Permission denied reading /repo/private.ts' } }, 'error'],
       [{ toolName: 'patch', result: { error: 'File not found: /repo/session-view.ts' } }, 'error'],
+      [
+        {
+          toolName: 'skill_manage',
+          result: { success: false, error: 'SKILL.md content is over the limit', file_preview: 'ROLLBACK FAILED notes' }
+        },
+        'notice'
+      ],
+      [{ toolName: 'skill_manage', result: { success: false, error: "batch aborted, ROLLBACK FAILED for 'demo'" } }, 'error'],
       [{ result: { success: false, result: { output: { error: { message: 'Connection refused' } } } } }, 'error']
     ]
 
@@ -449,6 +476,27 @@ describe('buildToolView title actions', () => {
     expect(view.detail).toBe('')
   })
 
+  it('does not double the action verb when the context already starts with it', () => {
+    // A model-authored `context` that opens with the same verb the template
+    // prepends ("Running grep …") otherwise renders as "Running Running grep …".
+    const view = buildToolView(
+      part({
+        args: { context: 'Running grep -rn -i "bedrock" ~/.hermes/' },
+        result: undefined,
+        toolName: 'terminal'
+      }),
+      ''
+    )
+
+    expect(view.title.startsWith('Running Running')).toBe(false)
+    expect(view.title).toBe('Running grep -rn -i "bedrock" ~/.hermes/')
+    expect(view.titleAction).toEqual({
+      prefix: '',
+      text: 'Running',
+      suffix: ' grep -rn -i "bedrock" ~/.hermes/'
+    })
+  })
+
   it('uses the runtime locale for title text and action placement', () => {
     setRuntimeI18nLocale('ja')
 
@@ -553,5 +601,34 @@ describe('buildToolView memory status', () => {
 
     expect(view.status).toBe('warning')
     expect(view.subtitle).toContain('Memory is full')
+  })
+})
+
+// The delegate card asks `toolCallFailed` before it decides to list children,
+// so the shapes the delegate tool answers with have to stay distinct here: a
+// batch it rejected never dispatched, while a dispatched batch or a settled
+// batch with a failed child must keep its card.
+describe('toolCallFailed on delegate_task result shapes', () => {
+  it('reads a whole-call rejection as failed', () => {
+    expect(
+      toolCallFailed({
+        result: {
+          error:
+            "Task 0 goal contains an unexpanded template marker ('{http_code}'). Substitute the real value before calling delegate_task."
+        }
+      })
+    ).toBe(true)
+  })
+
+  it('leaves a dispatched batch and its goals alone', () => {
+    expect(
+      toolCallFailed({
+        result: { count: 2, goals: ['A', 'B'], mode: 'background', status: 'dispatched' }
+      })
+    ).toBe(false)
+  })
+
+  it('leaves a settled batch whose child failed alone', () => {
+    expect(toolCallFailed({ result: { results: [{ status: 'failed', error: 'boom' }] } })).toBe(false)
   })
 })

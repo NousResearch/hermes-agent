@@ -153,7 +153,7 @@ test('the fallback runs the caller reveal action, not a plain show', () => {
   )
 
   controller.scheduleFallback()
-  scheduled?.()
+  ;(scheduled as (() => void) | null)?.()
 
   assert.deepEqual(actions, ['showInactive', 'revealed'])
 })
@@ -251,12 +251,7 @@ function createFailureHarness(): FailureHarness {
     clearTimer: () => {}
   })
 
-  const emit = (
-    target: 'window' | 'webContents',
-    kind: 'once' | 'on',
-    event: string,
-    ...args: unknown[]
-  ) => {
+  const emit = (target: 'window' | 'webContents', kind: 'once' | 'on', event: string, ...args: unknown[]) => {
     const key = `${kind}:${event}`
     const map = target === 'window' ? windowListeners : webContentsListeners
 

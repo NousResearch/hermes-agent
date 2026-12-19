@@ -9,11 +9,12 @@ from openai import OpenAI
 
 from agent.transports import get_transport
 from agent.transports.types import NormalizedResponse
+from providers import get_provider_profile
 
 
 @pytest.fixture
 def transport():
-    import agent.transports.chat_completions  # noqa: F401
+    import agent.transports.chat_completions
     return get_transport("chat_completions")
 
 
@@ -107,8 +108,16 @@ class TestChatCompletionsBasic:
 
 
 
-
-
+    def test_convert_messages_strips_replayed_platform_message_id(self, transport):
+        """SQLite replay exposes ``platform_message_id`` as ``message_id`` (JSONL transcript compat);
+        the gateway stamps it on every user row from the admission id. It is delivery bookkeeping:
+        the in-process CLI never sent it, so a resuming surface that let it through would send a
+        different prefix for the same durable session and break the cache.
+        """
+        msgs = [{"role": "user", "content": "hi", "message_id": "adm-123"}]
+        result = transport.convert_messages(msgs)
+        assert "message_id" not in result[0]
+        assert result[0]["content"] == "hi"
 
     def test_convert_messages_strips_timestamp(self, transport):
         """Internal per-message ``timestamp`` metadata (stamped by
@@ -361,10 +370,19 @@ class TestChatCompletionsBuildKwargs:
         }
 
     def test_gemini_ultra_thinking_raises_first_request_max_tokens(self, transport):
-        from agent.gemini_native_adapter import GEMINI_DEFAULT_MAX_OUTPUT_TOKENS
-        from providers import get_provider_profile
+        from agent.gemini_model_family import GEMINI_DEFAULT_MAX_OUTPUT_TOKENS
+        from agent.reasoning_effort import gemini_thinking_config
+        from providers.base import ProviderProfile
 
-        profile = get_provider_profile("gemini")
+        class _NativeGeminiProfile(ProviderProfile):
+            def build_extra_body(self, *, session_id=None, **context):
+                cfg = gemini_thinking_config(context.get("model"), context.get("reasoning_config"))
+                return {"thinking_config": cfg} if cfg else {}
+
+        profile = _NativeGeminiProfile(
+            name="gemini",
+            base_url="https://generativelanguage.googleapis.com/v1beta",
+        )
         kw = transport.build_kwargs(
             model="gemini-3.7-flash",
             messages=[{"role": "user", "content": "Hi"}],
@@ -393,9 +411,12 @@ class TestChatCompletionsBuildKwargs:
         assert kw38["extra_body"]["thinking_config"]["thinkingLevel"] == "medium"
 
     def test_gemini_without_thinking_keeps_explicit_max_tokens(self, transport):
-        from providers import get_provider_profile
+        from providers.base import ProviderProfile
 
-        profile = get_provider_profile("gemini")
+        profile = ProviderProfile(
+            name="gemini",
+            base_url="https://generativelanguage.googleapis.com/v1beta",
+        )
         kw = transport.build_kwargs(
             model="gemini-3.7-flash",
             messages=[{"role": "user", "content": "Hi"}],
@@ -518,7 +539,7 @@ class TestChatCompletionsKimi:
 class TestChatCompletionsLmStudioReasoning:
     """LM Studio publishes per-model reasoning ``allowed_options``. When the
     user requests an effort the model can't honor (e.g. ``high`` on a
-    toggle-style ``["off","on"]`` model), the transport omits
+    toggle-style ``["off","on"]`` model), the lmstudio profile omits
     ``reasoning_effort`` so LM Studio falls back to the model's default —
     silently downgrading "high" to "low" would mislead the user.
     """
@@ -526,7 +547,7 @@ class TestChatCompletionsLmStudioReasoning:
     def test_omits_effort_when_high_not_allowed_toggle(self, transport):
         kw = transport.build_kwargs(
             model="gpt-oss", messages=[{"role": "user", "content": "Hi"}],
-            is_lmstudio=True,
+            provider_profile=get_provider_profile("lmstudio"),
             supports_reasoning=True,
             reasoning_config={"effort": "high"},
             lmstudio_reasoning_options=["off", "on"],
@@ -537,15 +558,12 @@ class TestChatCompletionsLmStudioReasoning:
     def test_passes_through_when_effort_allowed(self, transport):
         kw = transport.build_kwargs(
             model="gpt-oss", messages=[{"role": "user", "content": "Hi"}],
-            is_lmstudio=True,
+            provider_profile=get_provider_profile("lmstudio"),
             supports_reasoning=True,
             reasoning_config={"effort": "high"},
             lmstudio_reasoning_options=["off", "low", "medium", "high"],
         )
         assert kw["reasoning_effort"] == "high"
-
-
-
 
 
 class TestChatCompletionsValidate:

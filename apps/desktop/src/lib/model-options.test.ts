@@ -2,8 +2,17 @@ import { QueryClient } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { getGlobalModelOptions } from '@/hermes'
+import { queryClient } from '@/lib/query-client'
 
-import { catalogProviderMatches, modelOptionsQueryKey, requestModelOptions } from './model-options'
+import {
+  cachedDeclaredEffortLevels,
+  catalogProviderMatches,
+  customDefaultSupersedesPick,
+  moaPickRemoved,
+  modelOptionsQueryKey,
+  persistentReasoningOffered,
+  requestModelOptions
+} from './model-options'
 
 const globalOptions = { model: 'hermes-4', provider: 'nous', providers: [] }
 
@@ -33,6 +42,13 @@ describe('requestModelOptions', () => {
     expect(getGlobalModelOptions).not.toHaveBeenCalled()
   })
 
+  it('keeps a gateway catalog with only an expired provider instead of falling back to REST', async () => {
+    const payload = { providers: [{ models: [], name: 'Example', reauth_required: true, slug: 'example' }] }
+    const gateway = { request: vi.fn().mockResolvedValue(payload) }
+    await expect(requestModelOptions({ gateway: gateway as never })).resolves.toBe(payload)
+    expect(getGlobalModelOptions).not.toHaveBeenCalled()
+  })
+
   it('recovers an empty gateway catalog through profile-scoped REST without replacing the session selection', async () => {
     const gatewayPayload = { model: 'hermes-local', provider: 'hermes-local' }
 
@@ -55,6 +71,24 @@ describe('requestModelOptions', () => {
     })
 
     expect(getGlobalModelOptions).toHaveBeenCalledWith({ explicitOnly: true })
+  })
+
+  it('never borrows a profile allowance when REST recovers a session catalog', async () => {
+    const row = { models: ['m'], name: 'OpenRouter', slug: 'openrouter' }
+    const usage = { windows: [{ label: 'quota', used_percent: 92 }] }
+    const profile = { model: 'm', provider: 'openrouter', providers: [{ ...row, usage }] }
+    const gateway = { request: vi.fn(() => Promise.reject(new Error('offline'))) }
+
+    vi.mocked(getGlobalModelOptions)
+      .mockResolvedValueOnce(profile)
+      .mockResolvedValueOnce(profile)
+      .mockResolvedValueOnce(profile)
+    await expect(requestModelOptions({ gateway: gateway as never, sessionId: 'resumed' })).resolves.toEqual({
+      ...profile,
+      providers: [row]
+    })
+    await expect(requestModelOptions({ sessionId: 'resumed' })).resolves.toEqual({ ...profile, providers: [row] })
+    await expect(requestModelOptions({})).resolves.toEqual(profile)
   })
 
   it('recovers through profile-scoped REST when the gateway catalog request fails', async () => {
@@ -154,9 +188,11 @@ describe('requestModelOptions', () => {
       params?: Record<string, unknown>
     ) => Promise<T>
 
-    await expect(requestModelOptions({ gateway: gateway as never, request, sessionId: 'tile-1' })).resolves.toBe(
-      routedPayload
-    )
+    // The window's ambient profile must not ride along: the backend lets an
+    // explicit profile override the session the owner already resolves.
+    await expect(
+      requestModelOptions({ gateway: gateway as never, profile: 'default', request, sessionId: 'tile-1' })
+    ).resolves.toBe(routedPayload)
 
     expect(request).toHaveBeenCalledWith('model.options', { explicit_only: true, session_id: 'tile-1' })
     expect(gateway.request).not.toHaveBeenCalled()
@@ -207,6 +243,25 @@ describe('modelOptionsQueryKey', () => {
   })
 })
 
+describe('cachedDeclaredEffortLevels', () => {
+  const catalog = (levels: string[]) => ({
+    providers: [{ capabilities: { m: { reasoning_efforts: levels } }, models: ['m'], name: 'Local', slug: 'local' }]
+  })
+
+  afterEach(() => queryClient.clear())
+
+  it("reads only the owner's own catalog (#164122), never another profile's", () => {
+    queryClient.setQueryData(modelOptionsQueryKey('other', null), catalog(['low', 'high']))
+    expect(cachedDeclaredEffortLevels({ profile: 'work', sessionId: 's1' }, 'local', 'm')).toBeUndefined()
+
+    queryClient.setQueryData(modelOptionsQueryKey('work', null), catalog(['medium', 'high']))
+    expect(cachedDeclaredEffortLevels({ profile: 'work', sessionId: 's1' }, 'local', 'm')).toEqual(['medium', 'high'])
+
+    queryClient.setQueryData(modelOptionsQueryKey('work', 's1'), catalog(['xhigh']))
+    expect(cachedDeclaredEffortLevels({ profile: 'work', sessionId: 's1' }, 'local', 'm')).toEqual(['xhigh'])
+  })
+})
+
 describe('catalogProviderMatches', () => {
   const cloudflare = {
     aliases: ['custom:cloudflare', 'cloudflare'],
@@ -220,5 +275,90 @@ describe('catalogProviderMatches', () => {
     expect(catalogProviderMatches(cloudflare, 'Cloudflare')).toBe(true)
     expect(catalogProviderMatches(cloudflare, 'custom:cloudflare')).toBe(true)
     expect(catalogProviderMatches(cloudflare, 'openrouter')).toBe(false)
+  })
+})
+
+describe('moaPickRemoved', () => {
+  const providers = [
+    { models: ['deepseek-v4-pro'], name: 'DeepSeek', slug: 'deepseek' },
+    { models: ['default', 'balanced'], name: 'Mixture of Agents', slug: 'moa' }
+  ]
+
+  it('flags a manual moa pick when the populated catalog has no moa row (#90244)', () => {
+    const noMoa = [providers[0]]
+    expect(moaPickRemoved({ providers: noMoa }, 'moa', 'default')).toBe(true)
+  })
+
+  it('flags a manual moa pick whose preset the moa row no longer lists', () => {
+    expect(moaPickRemoved({ providers }, 'moa', 'retired-preset')).toBe(true)
+  })
+
+  it('keeps a manual moa pick while the catalog still offers the preset', () => {
+    expect(moaPickRemoved({ providers }, 'moa', 'default')).toBe(false)
+    expect(moaPickRemoved({ providers }, 'MOA', 'balanced')).toBe(false)
+  })
+
+  it('never clobbers while the catalog is unavailable or loading', () => {
+    expect(moaPickRemoved(undefined, 'moa', 'default')).toBe(false)
+    expect(moaPickRemoved({ providers: [] }, 'moa', 'default')).toBe(false)
+    expect(moaPickRemoved({ providers: undefined }, 'moa', 'default')).toBe(false)
+  })
+
+  it('leaves every non-moa provider to the sticky-pick design', () => {
+    // A custom slug the catalog lacks is the user's choice, not a removal
+    // (d595e636c83: picks are never retargeted from catalog membership).
+    expect(moaPickRemoved({ providers: [providers[0]] }, 'deepseek', 'deepseek-v4.1-flash')).toBe(false)
+    expect(moaPickRemoved({ providers: [providers[0]] }, 'custom', 'my-own-slug')).toBe(false)
+    expect(moaPickRemoved({ providers: [providers[0]] }, '', 'default')).toBe(false)
+  })
+})
+
+describe('customDefaultSupersedesPick', () => {
+  it('flags a bare pick the default has migrated to its custom-provider form (#81922)', () => {
+    // The wire payload for `nvidia` builds the NATIVE provider and drops the
+    // custom entry's extra_body; `custom:nvidia` is the same endpoint.
+    expect(customDefaultSupersedesPick('nvidia', 'custom:nvidia')).toBe(true)
+    expect(customDefaultSupersedesPick('  NVIDIA ', 'Custom:NVIDIA')).toBe(true)
+  })
+
+  it('keeps a pick that already names the custom entry, or a different provider', () => {
+    expect(customDefaultSupersedesPick('custom:nvidia', 'custom:nvidia')).toBe(false)
+    expect(customDefaultSupersedesPick('custom:relay', 'custom:nvidia')).toBe(false)
+    expect(customDefaultSupersedesPick('anthropic', 'custom:nvidia')).toBe(false)
+  })
+
+  it('never fires for a non-custom default or an empty pick', () => {
+    expect(customDefaultSupersedesPick('nvidia', 'nvidia')).toBe(false)
+    expect(customDefaultSupersedesPick('custom', 'custom')).toBe(false)
+    expect(customDefaultSupersedesPick('nvidia', 'openai-codex')).toBe(false)
+    expect(customDefaultSupersedesPick('', 'custom:nvidia')).toBe(false)
+    expect(customDefaultSupersedesPick('nvidia', 'custom:')).toBe(false)
+  })
+})
+
+describe('persistentReasoningOffered (GPT-6.3 Astra Persistent)', () => {
+  const caps = {
+    'gpt-6.3-astra': { fast: false, persistent_reasoning: true, reasoning: true },
+    'gpt-6.2-sol': { fast: false, reasoning: true },
+    'gpt-6.2-sol-900k': { fast: false, reasoning: true }
+  }
+
+  it('answers only from the backend capability', () => {
+    expect(persistentReasoningOffered(caps, 'gpt-6.3-astra')).toBe(true)
+    expect(persistentReasoningOffered(caps, 'gpt-6.2-sol')).toBe(false)
+    expect(persistentReasoningOffered(caps, 'gpt-6.3-astra-unknown')).toBe(false)
+    expect(persistentReasoningOffered(undefined, 'gpt-6.3-astra')).toBe(false)
+    expect(persistentReasoningOffered(caps, '')).toBe(false)
+  })
+
+  it('keeps Persistent on an unlisted -900k pick of an Astra base, never on other -900k ids', () => {
+    expect(persistentReasoningOffered(caps, 'gpt-6.3-astra-900k')).toBe(true)
+    expect(persistentReasoningOffered(caps, 'gpt-6.2-sol-900k')).toBe(false)
+    expect(
+      persistentReasoningOffered(
+        { ...caps, 'gpt-6.3-astra-900k': { fast: false, reasoning: true } },
+        'gpt-6.3-astra-900k'
+      )
+    ).toBe(false)
   })
 })

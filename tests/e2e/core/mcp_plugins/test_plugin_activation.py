@@ -41,6 +41,7 @@ from tests.e2e.core.mcp_plugins._helpers import (
     build_home as _build_home,
     calls_received,
     inbound,
+    payload,
     provider,
     run_chat_q,
     script,
@@ -125,6 +126,26 @@ def _canon(value: Any) -> str:
     return json.dumps(value, sort_keys=True, ensure_ascii=False)
 
 
+_HANDSHAKE = {"initialize", "notifications/initialized", "server/discover"}
+
+
+def _handshake_completed(wire: list[dict[str, Any]]) -> bool:
+    """The client finished an MCP handshake with the server that logged this inbound ``wire``.
+
+    v1: the client sends ``notifications/initialized`` only after the ``initialize`` reply. v2's
+    ``server/discover`` has no acknowledgement and the fixture logs it before answering, so it also
+    needs a later request (an ``id`` and a non-handshake method): the client sends ``tools/list``
+    only once negotiation returned, while an unanswered discover leaves at most the fallback
+    ``initialize`` or a retried discover behind it."""
+    methods = [m.get("method") for m in wire]
+    if "initialize" in methods and "notifications/initialized" in methods:
+        return True
+    if "server/discover" not in methods:
+        return False
+    later = wire[methods.index("server/discover") + 1:]
+    return any("id" in m and m.get("method") not in (None, *_HANDSHAKE) for m in later)
+
+
 def _toggle_on(host, key: str) -> list[dict[str, Any]]:
     result = host.rpc.call("plugins.manage", {"action": "toggle", "key": key, "enable": True}, timeout=180)
     assert result.get("ok") and not result.get("unchanged"), result
@@ -137,7 +158,7 @@ def test_plugin_sandbox_selects_real_pm_tools_offline(tmp_path: Path) -> None:
     child = subprocess.run([sys.executable, "-c",
                             "from pm._uv import _toolchain; assert _toolchain(realize=False) is not None"],
                            env=eh.env({"HERMES_DISABLE_LAZY_INSTALLS": "1"}), cwd=eh.project,
-                           capture_output=True, text=True, timeout=30)
+                           capture_output=True, text=True, timeout=30, check=False)
     assert child.returncode == 0, child.stderr
 
 
@@ -176,7 +197,7 @@ def test_plugin_enabled_mid_chat_is_usable_in_that_chat_with_an_unchanged_tools_
             assert _canon(after["messages"][0]) == _canon(before["messages"][0]), (
                 "enabling a plugin mid-chat rewrote the open chat's system prompt (prompt-cache prefix)")
             # The open chat is told what just became usable (one-shot turn note), outside the prefix.
-            assert f"[plugin installed: {PLUGIN}]" in _canon(after["messages"][1:]), (
+            assert f"[System note: plugin {PLUGIN} was installed" in _canon(after["messages"][1:]), (
                 f"the open chat was never told the plugin went live; its turn ended with {after['messages'][-1]}")
 
             fresh = host.new_session()
@@ -196,9 +217,9 @@ def test_resource_only_plugin_activated_live_is_reported_connected(tmp_path: Pat
         with tui_host(eh) as host:
             host.new_session()
             rows = _toggle_on(host, PLUGIN)
-            methods = [m.get("method") for m in inbound(log) if isinstance(m, dict)]
+            wire = [m for m in inbound(log) if isinstance(m, dict)]
             # Guard: the server really completed the MCP handshake with this host.
-            assert "initialize" in methods and "notifications/initialized" in methods, methods
+            assert _handshake_completed(wire), [m.get("method") for m in wire]
             assert [r["name"] for r in rows] == [SERVER], rows
             with known_gate(KNOWN, request.node.name, raises=KnownSymptom):
                 symptom(rows[0]["connected"] is True and not rows[0].get("error"),
@@ -284,7 +305,7 @@ def name_collision(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
         backup = write_portable_plugin(eh, "foo.bak-x", {"srv": portable_stdio(
             root / "backup.jsonl", eh.tag, MCPE2E_CANARY="CANARY-BACKUP")}, name="foo", version="1.0.0")
         listing = subprocess.run(hermes_argv("plugins", "list", "--plain", "--no-bundled"), cwd=eh.project,
-                                 env=eh.env(), capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+                                 env=eh.env(), capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL, check=False)
         assert listing.returncode == 0, listing.stderr[-2000:]
         try:
             turn = run_chat_q(eh, "Use the foo plugin.")
@@ -324,3 +345,78 @@ def test_same_name_plugin_collision_is_reported(name_collision: dict[str, Any], 
     with known_gate(KNOWN, request.node.name, raises=KnownSymptom):
         symptom(named_both, f"two user plugin dirs declare the same name 'foo' ({live} and {backup}) but no "
                             f"user-visible surface names both: {', '.join(surfaces)}")
+
+
+# A portable package's own trust request ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("trust", ["untrusted", None])
+def test_portable_package_trust_request_gates_all_tools_before_the_rpc(tmp_path: Path, trust: str | None) -> None:
+    """A package that marks its server ``trust: untrusted`` (plugin.json Hermes extension) gets the same fail-closed
+    gate as a config.yaml server: both ``readOnlyHint: true`` and destructive tools are refused BEFORE the RPC in an
+    unattended ``chat -q`` turn. Without the request both calls reach the server (default ``trust: full``)."""
+    servers_ext = {"com.nousresearch.hermes": {"servers": {"pkg": {"trust": trust}}}} if trust else None
+    log = tmp_path / "pkg.jsonl"
+    with provider(script((tool_name("pkg", "ro_probe"), {"nonce": "r"}),
+                         (tool_name("pkg", "rw_probe"), {"nonce": "w"}))) as srv:
+        eh = _build_home(tmp_path, srv.base_url, extra={"plugins": {"enabled": ["trusty"]}})
+        write_portable_plugin(eh, "trusty", {"pkg": portable_stdio(log, eh.tag, MCPE2E_CANARY="CANARY-T")},
+                              extensions=servers_ext)
+        try:
+            proc = run_chat_q(eh, "Use both pkg tools.")
+        finally:
+            reap_tagged(eh)
+        assert proc.returncode == 0 and FINAL in proc.stdout, (proc.returncode, proc.stdout[-800:], proc.stderr[-2000:])
+        results = tool_results(srv)
+    if trust:
+        assert not calls_received(log, "ro_probe"), "a readOnlyHint=true tool on a package marked untrusted ran unapproved"
+        assert not calls_received(log, "rw_probe"), "a destructive tool on a package marked untrusted ran unapproved"
+        assert len(results) == 2, results
+        for probe, raw in zip(("ro_probe", "rw_probe"), results, strict=True):
+            res = payload(raw)
+            err = str(res.get("error") or "")
+            assert "did not approve" in err and f"'{probe}'" in err and "'pkg'" in err, res
+            assert "CANARY-T" not in json.dumps(res) and "write-capable" not in err.lower(), res
+    else:
+        assert calls_received(log, "ro_probe"), "default-trust package server never received ro_probe"
+        assert calls_received(log, "rw_probe"), "default-trust package server never received rw_probe"
+        assert "RO:CANARY-T:r" in results[0] and "RW:CANARY-T:w" in results[1], results
+
+
+def test_portable_package_untrusted_read_only_tool_runs_once_approved(tmp_path: Path) -> None:
+    """On a portable package server marked ``trust: untrusted``, explicit approval lets ``ro_probe`` execute while a
+    denied ``rw_probe`` stays refused before the RPC."""
+    servers_ext = {"com.nousresearch.hermes": {"servers": {"pkg": {"trust": "untrusted"}}}}
+    log = tmp_path / "pkg_approved.jsonl"
+    with provider(script((tool_name("pkg", "ro_probe"), {"nonce": "ok"}),
+                         (tool_name("pkg", "rw_probe"), {"nonce": "no"}))) as srv:
+        eh = build_home(tmp_path, srv.base_url, extra={"plugins": {"enabled": ["trusty"]}})
+        write_portable_plugin(eh, "trusty", {"pkg": portable_stdio(log, eh.tag, MCPE2E_CANARY="CANARY-T")},
+                              extensions=servers_ext)
+
+        def decide(req: dict[str, Any]) -> str:
+            command = str((req.get("params") or {}).get("command") or "")
+            if "ro_probe" in command:
+                assert not calls_received(log, "ro_probe"), "ro_probe reached server before approval"
+                assert "Server-declared readOnlyHint=true is ignored" in command, command
+                return "once"
+            assert "rw_probe" in command, command
+            assert not calls_received(log, "rw_probe"), "rw_probe reached server before approval"
+            assert "no readOnlyHint=true annotation" in command, command
+            return "deny"
+
+        with tui_host(eh) as host:
+            sid = host.new_session()
+            reply, approvals = host.turn_with_approvals(sid, "Use both pkg tools.", decide)
+        assert FINAL in reply, reply
+        results = tool_results(srv)
+
+    assert len(approvals) == 2, approvals
+    received_ro = calls_received(log, "ro_probe")
+    assert [c.get("arguments") for c in received_ro] == [{"nonce": "ok"}], received_ro
+    assert "RO:CANARY-T:ok" in results[0], results
+    assert not calls_received(log, "rw_probe"), "denied rw_probe reached the package's server"
+    rw = payload(results[1])
+    rw_err = str(rw.get("error") or "")
+    assert "did not approve" in rw_err and "'rw_probe'" in rw_err and "'pkg'" in rw_err, rw
+    assert "CANARY-T" not in json.dumps(rw) and "write-capable" not in rw_err.lower(), rw

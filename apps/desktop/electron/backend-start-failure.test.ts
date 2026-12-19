@@ -7,13 +7,16 @@ import {
   isHostKeyChangedBootFailure,
   isRetryableRemoteBootFailure,
   isSshAuthFailedBootFailure,
+  isSshClientFailedBootFailure,
   shouldHoldBootProgressForReauth,
   shouldLatchBackendStartFailure,
   shouldLatchHostKeyChangedFailure,
   shouldLatchRemoteReauthFailure,
-  shouldLatchSshAuthFailure
+  shouldLatchSshAuthFailure,
+  shouldLatchSshClientFailure,
+  sshClientFailedError
 } from './backend-start-failure'
-import { SshConnection } from './ssh-connection'
+import { SSH_ERROR, SshConnection } from './ssh-connection'
 
 test('latches a LOCAL backend failure so the install-retry loop is broken', () => {
   assert.equal(shouldLatchBackendStartFailure({ attemptedRemote: false }), true)
@@ -31,6 +34,14 @@ test('never latches a supervisor-owned respawn failure (it has its own bounded c
   // the remaining crash-loop slots instead of becoming a permanent local latch.
   assert.equal(shouldLatchBackendStartFailure({ attemptedRemote: false, supervisorRecovery: true }), false)
   assert.equal(shouldLatchBackendStartFailure({ attemptedRemote: false, supervisorRecovery: false }), true)
+})
+
+test('FIX #162473: never latches a post-boot local canonical gateway reattach failure during service restart', () => {
+  // After a healthy local boot, systemd/launchd restarting hermes-gateway can
+  // transiently fail `gateway ensure` with service_identity_unverified while
+  // the new MainPID comes up on a new port; latching strands reconnect until relaunch.
+  assert.equal(shouldLatchBackendStartFailure({ attemptedRemote: false, canonicalReattach: true }), false)
+  assert.equal(shouldLatchBackendStartFailure({ attemptedRemote: false, canonicalReattach: false }), true)
 })
 
 test('latches a CONFIRMED remote reauth failure so the overlay stays clickable', () => {
@@ -190,6 +201,31 @@ test('FIX #72698: a rejected SSH key latches the boot failure and is never auto-
   assert.equal(isSshAuthFailedBootFailure(new Error('mkdir: /opt/hermes: Permission denied')), false)
 })
 
+test('FIX #171516: a connect-stage permission denial stays retryable, never latches auth failure', () => {
+  // Windows Filtering Platform / a VPN kill-switch can deny the TCP connect;
+  // ssh reports it as a connect(2) EACCES. It is transient connectivity, so a
+  // full app restart must not be required to reconnect.
+  const denied = new SshConnection({ host: 'example.invalid', user: 'me' }, {})._fail(
+    'ssh: connect to host example.invalid port 22: Permission denied'
+  )
+
+  assert.equal(denied.kind, SSH_ERROR.UNREACHABLE)
+  assert.equal(isSshAuthFailedBootFailure(denied), false)
+
+  const context = { attemptedRemote: true, isReauth: false, isSshAuthFailed: isSshAuthFailedBootFailure(denied) }
+
+  assert.equal(shouldLatchSshAuthFailure(context), false)
+  assert.equal(isRetryableRemoteBootFailure(context), true)
+
+  // Even after a stringifying boundary the connect-stage line is not an auth
+  // rejection, and genuine auth denials still latch.
+  assert.equal(
+    isSshAuthFailedBootFailure(new Error('ssh: connect to host example.invalid port 22: Permission denied')),
+    false
+  )
+  assert.equal(isSshAuthFailedBootFailure(new Error('me@example.invalid: Permission denied (publickey).')), true)
+})
+
 test('FIX #95701: while a reauth rejection is latched, only re-emits of that failure reach the renderer', () => {
   const latched = 'Your remote gateway session has expired. Sign in again.'
 
@@ -210,4 +246,43 @@ test('FIX #95701: with no reauth latch every boot-progress update flows as befor
     assert.equal(shouldHoldBootProgressForReauth(latch, {}), false)
     assert.equal(shouldHoldBootProgressForReauth(latch, { error: 'Desktop boot failed: spawn ENOENT' }), false)
   }
+})
+
+test('FIX #103288: a failed local `ssh -G` probe latches and is never auto-retried', () => {
+  const error = sshClientFailedError(
+    'C:\\Windows\\System32\\OpenSSH\\ssh.exe',
+    new Error('Command failed: ssh.exe -G -- box'),
+    'win32'
+  )
+
+  assert.equal(isSshClientFailedBootFailure(error), true)
+  assert.match(error.message, /System32\\OpenSSH\\ssh\.exe/)
+  assert.match(error.message, /Command failed/)
+  assert.match(error.message, /desktop\.ssh_path/)
+
+  const context = { attemptedRemote: true, isReauth: false, isSshClientFailed: true }
+
+  assert.equal(shouldLatchSshClientFailure(context), true)
+  assert.equal(isRetryableRemoteBootFailure(context), false)
+
+  // Ordinary remote faults keep retrying; local boots never take this latch.
+  const unreachable = new Error('ssh: connect to host box port 22: Connection timed out')
+
+  assert.equal(isSshClientFailedBootFailure(unreachable), false)
+  assert.equal(
+    isRetryableRemoteBootFailure({
+      attemptedRemote: true,
+      isReauth: false,
+      isSshClientFailed: isSshClientFailedBootFailure(unreachable)
+    }),
+    true
+  )
+  assert.equal(shouldLatchSshClientFailure({ attemptedRemote: false, isReauth: false, isSshClientFailed: true }), false)
+})
+
+test('FIX #103288: the desktop.ssh_path hint is Windows-only', () => {
+  const error = sshClientFailedError('ssh', new Error('boom'), 'darwin')
+
+  assert.equal(isSshClientFailedBootFailure(error), true)
+  assert.doesNotMatch(error.message, /ssh_path/)
 })

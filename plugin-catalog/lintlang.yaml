@@ -1,0 +1,17 @@
+name: lintlang
+title: LintLang Changed Instructions Check
+repo: https://github.com/hermes-labs-ai/lintlang
+sha: 0eb8715d936c1a2f0888e80fa7d233b110ee4c89
+subdir: integrations/hermes-agent
+version: "0.9.1"
+description: "Check changed agent instructions, prompt files, and tool schemas at the first verification attempt of a coding turn. An eligible failure requests one continuation with a reproduction command. Disclosure — reads matching changed files locally, may run the user's git (read-only `git ls-files`, inheriting the Hermes process environment) to resolve tracked file names, and can include paths and diagnostic excerpts in a continuation that Hermes sends to the configured model. Installation downloads the pinned LintLang 0.9.1 Python package from PyPI. The check itself makes no network or model calls and writes no files."
+maintainer: roli-lpci (Hermes Labs, independent of Nous Research)
+tier: community
+category: tools
+requires_hermes: ">=0.23.6"
+docs_url: https://github.com/hermes-labs-ai/lintlang/blob/0eb8715d936c1a2f0888e80fa7d233b110ee4c89/integrations/hermes-agent/README.md
+capabilities:
+  provides_tools: []
+  provides_hooks: [pre_verify]
+  provides_middleware: []
+  requires_env: []

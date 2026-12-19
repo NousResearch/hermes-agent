@@ -1,7 +1,8 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $voicePlayback } from '@/store/voice-playback'
+import { $autoSpeakReplies } from '@/store/voice-prefs'
 
 import { useVoiceConversation } from './use-voice-conversation'
 
@@ -43,10 +44,13 @@ const mocks = vi.hoisted(() => {
   }
 
   return {
+    // The interruption listener: each call arms one.
+    bargeMonitor: vi.fn(() => vi.fn()),
     continueStreamStart() {
       resolveStreamStart?.()
       resolveStreamStart = null
     },
+    consumePendingResponse: vi.fn(),
     deferFallbackPlayback() {
       deferFallbackPlayback = true
     },
@@ -102,12 +106,13 @@ const mocks = vi.hoisted(() => {
   }
 })
 
-vi.mock('./use-mic-recorder', () => ({
-  useMicRecorder: () => ({ handle: mocks.handle, level: 0 })
+vi.mock('./use-mic-recorder', async () => ({
+  openSharedMic: (await import('@/test/fake-shared-mic')).openFakeSharedMic,
+  useMicRecorder: () => ({ handle: mocks.handle, levelStore: { get: () => 0, listen: () => () => {}, set: () => {} } })
 }))
 
 vi.mock('@/lib/voice-barge-in', () => ({
-  monitorSpeechDuringPlayback: () => vi.fn()
+  monitorSpeechDuringPlayback: mocks.bargeMonitor
 }))
 
 vi.mock('@/lib/voice-playback', () => ({
@@ -151,7 +156,7 @@ function renderRearmConversation(responseId: string, responseText: string) {
     ({ enabled }) =>
       useVoiceConversation({
         busy: false,
-        consumePendingResponse: vi.fn(),
+        consumePendingResponse: mocks.consumePendingResponse,
         enabled,
         onSubmit: async () => {
           response = { id: responseId, pending: false, text: responseText }
@@ -205,7 +210,15 @@ async function beginReply(hook: ReturnType<typeof renderRearmConversation>) {
 }
 
 describe('useVoiceConversation playback rearm', () => {
+  beforeEach(() => {
+    // These tests exercise the TTS playback paths, which the read-aloud
+    // toggle gates in useVoiceConversation (#44263); opt in like the app
+    // does when replies are spoken.
+    $autoSpeakReplies.set(true)
+  })
+
   afterEach(() => {
+    $autoSpeakReplies.set(false)
     cleanup()
     vi.clearAllMocks()
     mocks.resetSpeechMocks()
@@ -241,6 +254,28 @@ describe('useVoiceConversation playback rearm', () => {
     await waitFor(() => expect(hook.result.current.status).toBe('listening'))
   })
 
+  it('unmuting while the reply is still being spoken re-arms the interruption listener', async () => {
+    const hook = renderRearmConversation('reply-unmute', 'A long reply that is still playing')
+
+    await beginReply(hook)
+    await waitFor(() => expect(mocks.startSpeechStream).toHaveBeenCalled())
+    await waitFor(() => expect(hook.result.current.status).toBe('speaking'))
+
+    act(() => {
+      hook.result.current.toggleMute()
+    })
+    await waitFor(() => expect(hook.result.current.status).toBe('idle'))
+    const armed = mocks.bargeMonitor.mock.calls.length
+
+    // The turn is no longer busy and its speech session is still playing (done stays pending).
+    act(() => {
+      hook.result.current.toggleMute()
+    })
+
+    await waitFor(() => expect(mocks.bargeMonitor.mock.calls.length).toBe(armed + 1))
+    expect(hook.result.current.status).toBe('speaking')
+  })
+
   it('honors Stop while streaming playback is still preparing', async () => {
     mocks.deferStreamStart()
     const hook = renderRearmConversation('reply-preparing', 'Do not play this')
@@ -253,9 +288,13 @@ describe('useVoiceConversation playback rearm', () => {
       mocks.continueStreamStart()
     })
 
-    await waitFor(() => expect(hook.result.current.status).toBe('idle'))
+    // The reply is silenced, but the conversation stays live and re-listens.
+    await waitFor(() => expect(mocks.handle.start).toHaveBeenCalledTimes(2))
     expect(mocks.stopVoicePlayback).toHaveBeenCalledTimes(2)
-    expect(mocks.handle.start).toHaveBeenCalledTimes(1)
+    // The interrupted reply is consumed: handleTurn's pre-submit consume
+    // (main) plus the settle-time consume this PR adds.
+    expect(mocks.consumePendingResponse).toHaveBeenCalledTimes(3)
+    expect(hook.result.current.status).toBe('listening')
   })
 
   it('does not start fallback playback after Stop during stream discovery', async () => {
@@ -271,12 +310,16 @@ describe('useVoiceConversation playback rearm', () => {
       mocks.continueStreamStart()
     })
 
-    await waitFor(() => expect(hook.result.current.status).toBe('idle'))
+    // No fallback playback, but the loop re-arms the mic instead of wedging.
+    await waitFor(() => expect(mocks.handle.start).toHaveBeenCalledTimes(2))
     expect(mocks.playSpeechText).not.toHaveBeenCalled()
-    expect(mocks.handle.start).toHaveBeenCalledTimes(1)
+    // The interrupted reply is consumed: handleTurn's pre-submit consume
+    // (main) plus the settle-time consume this PR adds.
+    expect(mocks.consumePendingResponse).toHaveBeenCalledTimes(3)
+    expect(hook.result.current.status).toBe('listening')
   })
 
-  it('does not re-arm after an external Stop during streaming playback', async () => {
+  it('re-arms and consumes the pending response after an external Stop during streaming playback', async () => {
     const hook = renderRearmConversation('reply-stopped', 'Playing now')
 
     await beginReply(hook)
@@ -287,8 +330,11 @@ describe('useVoiceConversation playback rearm', () => {
       mocks.finishSpeech('done')
     })
 
-    await waitFor(() => expect(hook.result.current.status).toBe('idle'))
-    expect(mocks.handle.start).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(mocks.handle.start).toHaveBeenCalledTimes(2))
+    // The interrupted reply is consumed: handleTurn's pre-submit consume
+    // (main) plus the settle-time consume this PR adds.
+    expect(mocks.consumePendingResponse).toHaveBeenCalledTimes(3)
+    expect(hook.result.current.status).toBe('listening')
   })
 
   it('re-arms the microphone after normal fallback playback completes', async () => {
@@ -298,10 +344,13 @@ describe('useVoiceConversation playback rearm', () => {
     await beginReply(hook)
 
     await waitFor(() =>
-      expect(mocks.playSpeechText).toHaveBeenCalledWith('Fallback reply', {
-        source: 'voice-conversation',
-        syncOnly: true
-      })
+      expect(mocks.playSpeechText).toHaveBeenCalledWith(
+        'Fallback reply',
+        expect.objectContaining({
+          source: 'voice-conversation',
+          syncOnly: true
+        })
+      )
     )
     await waitFor(() => expect(mocks.handle.start).toHaveBeenCalledTimes(2))
     // status flips to 'listening' only after start() resolves — poll for it.
@@ -315,20 +364,26 @@ describe('useVoiceConversation playback rearm', () => {
     await beginReply(hook)
 
     await waitFor(() =>
-      expect(mocks.playSpeechText).toHaveBeenCalledWith('The first sentence is ready.', {
-        source: 'voice-conversation',
-        syncOnly: true
-      })
+      expect(mocks.playSpeechText).toHaveBeenCalledWith(
+        'The first sentence is ready.',
+        expect.objectContaining({
+          source: 'voice-conversation',
+          syncOnly: true
+        })
+      )
     )
     expect(mocks.handle.start).toHaveBeenCalledTimes(1)
 
     finishResponse()
 
     await waitFor(() =>
-      expect(mocks.playSpeechText).toHaveBeenCalledWith('The second sentence is ready.', {
-        source: 'voice-conversation',
-        syncOnly: true
-      })
+      expect(mocks.playSpeechText).toHaveBeenCalledWith(
+        'The second sentence is ready.',
+        expect.objectContaining({
+          source: 'voice-conversation',
+          syncOnly: true
+        })
+      )
     )
     await waitFor(() => expect(mocks.handle.start).toHaveBeenCalledTimes(2))
     // status flips to 'listening' only after start() resolves — poll for it.
@@ -352,7 +407,7 @@ describe('useVoiceConversation playback rearm', () => {
     expect(pendingResponse.mock.calls.length).toBe(pollsAtUnmount)
   })
 
-  it('does not play the next fallback sentence or re-arm after Stop', async () => {
+  it('does not play the next fallback sentence after Stop, and re-arms the mic', async () => {
     mocks.useFallbackSpeech()
     mocks.deferFallbackPlayback()
     const { finishResponse, hook } = renderIncrementalFallbackConversation()
@@ -366,9 +421,11 @@ describe('useVoiceConversation playback rearm', () => {
       mocks.finishFallbackPlayback()
     })
 
-    await waitFor(() => expect(hook.result.current.status).toBe('idle'))
+    // Stop silences the reply, not the conversation (#108301): the next
+    // fallback sentence must not play, but the mic re-arms and listens.
+    await waitFor(() => expect(mocks.handle.start).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(hook.result.current.status).toBe('listening'))
     expect(mocks.playSpeechText).toHaveBeenCalledTimes(1)
-    expect(mocks.handle.start).toHaveBeenCalledTimes(1)
   })
 
   it('speaks a sealed interim bubble while a tool is still running', async () => {
@@ -407,10 +464,13 @@ describe('useVoiceConversation playback rearm', () => {
     })
 
     await waitFor(() =>
-      expect(mocks.playSpeechText).toHaveBeenCalledWith('I will check the file for you now.', {
-        source: 'voice-conversation',
-        syncOnly: true
-      })
+      expect(mocks.playSpeechText).toHaveBeenCalledWith(
+        'I will check the file for you now.',
+        expect.objectContaining({
+          source: 'voice-conversation',
+          syncOnly: true
+        })
+      )
     )
     expect(mocks.handle.start).toHaveBeenCalledTimes(1)
   })

@@ -29,7 +29,7 @@ def _load_fal_client() -> Any:
 
 
 from agent.image_gen_provider import normalize_reference_images
-from agent.image_references import approve_saved_uploads, saved_identities
+from agent.image_references import approve_saved_uploads, foreign_saved_refusal, saved_identities
 from tools.context import run_async
 from tools.debug_helpers import DebugSession
 from tools.fal_common import (
@@ -865,6 +865,9 @@ def _handle_image_generate(args, **kw):
     # Confinement chokepoint BEFORE any dispatch: every route receives sandbox-confined bytes.
     # Which sources named a saved photo is read before confinement rewrites them to ``data:`` URLs.
     requested = [image_url, *(normalize_reference_images(args.get("reference_image_urls")) or ())]
+    # Another profile's saved photo is refused on every route, by path as well as by name.
+    if foreign := foreign_saved_refusal(requested):
+        return tool_error(foreign)
     image_url, reference_image_urls, confine_error = _confine_source_images(
         image_url, requested[1:] or None, task_id)
     if confine_error is not None:

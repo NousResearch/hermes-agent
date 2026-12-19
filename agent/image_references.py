@@ -141,21 +141,54 @@ def get_reference(name: str, home: str | Path | None = None) -> SavedReference |
 
 def reference_for_path(source: object, home: str | Path | None = None) -> SavedReference | None:
     """The saved reference ``source`` (a local path, ``~`` form or ``file://`` URL) points at, if any."""
+    path = _local_path(source)
+    directory = library_dir(home).resolve()
+    if path is None or path.parent != directory or not path.is_file():
+        return None
+    return next((ref for ref in _entries(directory).values() if ref.file == path.name), None)
+
+
+def _local_path(source: object) -> Path | None:
+    """The resolved local path a source names (a path, ``~`` form or ``file://`` URL), else ``None``."""
     if not isinstance(source, str) or not source.strip():
         return None
     text = source.strip()
-    if text[:7].lower() == "file://":  # the source readers accept any case of the scheme
+    if text[:7].lower() == "file://":
         text = text[7:]
-    if "://" in text or text.startswith("data:"):
+    if "://" in text or text[:5].lower() == "data:":
         return None
     try:
-        path = Path(text).expanduser().resolve()
-    except (OSError, ValueError):
+        return Path(text).expanduser().resolve()
+    except (OSError, ValueError, RuntimeError):
         return None
-    directory = library_dir(home).resolve()
-    if path.parent != directory or not path.is_file():
-        return None
-    return next((ref for ref in _entries(directory).values() if ref.file == path.name), None)
+
+
+def foreign_saved_refusal(sources: list[object], home: str | Path | None = None) -> str | None:
+    """Refusal when a source is a file in ANOTHER profile's saved-image library, else ``None``.
+
+    A saved photo belongs to its profile: another profile can neither attach it by name nor send its
+    file by path. The libraries are found from the canonical Hermes root (``<root>/image_references``
+    for the default profile, ``<root>/profiles/<name>/image_references`` for named ones); any other
+    file, including a copy taken out of a library, is an ordinary photo and is not affected."""
+    from hermes_constants import get_default_hermes_root
+    own_home = Path(home if home is not None else get_hermes_home()).resolve()
+    root = get_default_hermes_root(home=own_home).resolve()
+    for source in sources:
+        path = _local_path(source)
+        if path is None or path.parent.name != "image_references":
+            continue
+        owner_home = path.parent.parent
+        if owner_home == root:
+            owner = "default"
+        elif owner_home.parent == root / "profiles" and not owner_home.name.startswith("."):
+            owner = owner_home.name
+        else:
+            continue
+        if owner_home != own_home:
+            return (f"BLOCKED: {path.name} is a saved image of the '{owner}' profile; another profile "
+                    "cannot send it. Generate without it, or save the photo in this profile with "
+                    "`hermes images save`. Do not retry with a copy of the file.")
+    return None
 
 
 def save_reference(source: str | Path, name: str, *, replace: bool = False,

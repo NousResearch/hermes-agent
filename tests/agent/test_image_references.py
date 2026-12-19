@@ -137,6 +137,41 @@ def test_saved_photo_upload_asks_naming_the_current_destination_and_survives_a_f
     assert sorted(p.name for p in image_references.library_dir().iterdir()) == [".lock", "index.json", saved.file]
 
 
+def test_another_profiles_saved_photo_is_refused_by_path_on_every_route(tmp_path, monkeypatch):
+    """A saved photo belongs to its profile: another profile's image_generate refuses its library file
+    by path (plain or file://) without asking, both ways round; an ordinary copy still sends unasked."""
+    import shutil
+    import tools.image_generation_tool as image_tool
+    from approval import gate
+
+    monkeypatch.setattr(gate, "_YOLO_MODE_FROZEN", False)
+    for name in ("HERMES_GATEWAY_SESSION", "HERMES_EXEC_ASK", "HERMES_YOLO_MODE"):
+        monkeypatch.delenv(name, raising=False)
+    root = tmp_path / ".hermes"
+    named = root / "profiles" / "other"
+    named.mkdir(parents=True)
+    for home in (root, named):
+        (home / "config.yaml").write_text("{}\n", encoding="utf-8")
+    photo = _png(tmp_path / "p.png", (9, 9, 9))
+    owned = {home: save_reference(photo, "product", home=home) for home in (root, named)}
+    dispatched, asked = [], []
+    _route_to_example_provider(monkeypatch, image_tool, dispatched)
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    monkeypatch.setattr("tools.terminal_tool._get_approval_callback",
+                        lambda: lambda command, description, **kw: asked.append(description) or "once")
+    for me, them in ((root, named), (named, root)):
+        monkeypatch.setenv("HERMES_HOME", str(me))
+        for source in (str(owned[them].path), f"file://{owned[them].path}"):
+            refused = image_tool._handle_image_generate({"prompt": "beach", "reference_image_urls": [source]})
+            assert "BLOCKED" in refused and "cannot send it" in refused
+        assert dispatched == [] and asked == []
+    copy = shutil.copy(owned[root].path, tmp_path / "copy.png")  # out of the library: an ordinary photo
+    image_tool._handle_image_generate({"prompt": "beach", "image_url": str(copy)})
+    assert len(dispatched) == 1 and asked == []
+    image_tool._handle_image_generate({"prompt": "beach", "image_url": str(owned[named].path)})  # its own
+    assert len(dispatched) == 2 and len(asked) == 1
+
+
 def test_damaged_index_refuses_changes_and_a_replaced_photo_is_asked_about_again(tmp_path, monkeypatch):
     """A save/remove never rewrites an index it could not read (that would drop every other name),
     and an upload grant covers the photo it was given for, not a later photo saved under its name."""

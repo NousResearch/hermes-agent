@@ -74,7 +74,9 @@ cannot take reference images. Before image generation uploads a saved photo, it 
 the provider and model that will actually receive it and the photo's sha256; the photo is then
 sent as exactly the bytes you approved. With nobody to ask (no terminal user and no gateway), the
 upload is refused. The photo is attached only where you typed `@ref:<name>`; the library lives in
-`<HERMES_HOME>/image_references/`, so another profile never sees it, and a session started with
+`<HERMES_HOME>/image_references/`, so another profile never sees it: its image generation also
+refuses that library's files when given their path directly, without asking. A copy you take out
+of the library is an ordinary photo. A session started with
 `--ignore-user-config` (which reads no user state) attaches nothing. A name that does not exist,
 or was removed, attaches nothing and adds a warning instead. On a non-local terminal backend the
 saved copy is read inside the sandbox (for example through a `docker_volumes` mount of the

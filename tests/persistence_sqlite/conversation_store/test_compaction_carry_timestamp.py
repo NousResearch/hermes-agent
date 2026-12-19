@@ -126,7 +126,25 @@ def _assert_rotation(db, reverse):
 
 
 def _assert_undo(db):
+    from agent.prompt_builder import format_steer_marker
     from persistence.sqlite.conversation._store.messages import rewind_to_message
+
+    # A steer with the same displayed words and time is not a legacy copy
+    # unless compaction actually linked the two rows.
+    sid = "undo-steer"
+    create_session(db, sid, source="desktop")
+    steer = dict(role="user", content="prompt", timestamp=TS, display_kind="steer",
+                 api_content=format_steer_marker("dup").lstrip())
+    typed = append_message(db, sid, "user", "dup", timestamp=TS)
+    append_message(db, sid, **steer)
+    archive_and_compact(db, sid, [dict(role="user", content="summary"), dict(steer)], tail_count=0)
+    summary, replay = [r["id"] for r in _active(db, sid)]
+    independent = append_message(db, sid, **steer)
+    rewind_to_message(db, sid, independent)
+    assert [r["_row_id"] for r in get_resume_conversations(db, sid)[1]] == [typed, replay, summary]
+    rewind_to_message(db, sid, replay)
+    assert [r["id"] for r in get_messages(db, sid, include_compacted=True)] == [typed, summary]
+    assert [r["_row_id"] for r in get_resume_conversations(db, sid)[1]] == [typed, summary]
 
     sid = "undo-duplicate"
     create_session(db, sid, source="desktop")

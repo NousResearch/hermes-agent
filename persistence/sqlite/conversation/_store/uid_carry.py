@@ -86,7 +86,8 @@ def legacy_display_copies(holder, conn, sid, messages, watermark, covered):
         data = _serialized_message_row(holder, sid, msg, stamp)
         rows = conn.execute(
             "SELECT * FROM messages WHERE session_id = ? AND display_identity = ? AND timestamp = ? "
-            "AND active = 1 AND _compressed_summary = 0 LIMIT 2", (sid, data["display_identity"], stamp)).fetchall()
+            "AND display_kind IS ? AND active = 1 AND _compressed_summary = 0 LIMIT 2",
+            (sid, data["display_identity"], stamp, data["display_kind"])).fetchall()
         if len(rows) != 1:
             continue
         row = rows[0]

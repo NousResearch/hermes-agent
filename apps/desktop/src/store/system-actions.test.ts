@@ -83,6 +83,19 @@ describe('runGatewayRestart during the restart window (#123111)', () => {
     expect(getActionStatus).toHaveBeenCalled()
   })
 
+  it('keeps probing past the original poll window when the backend answers late', async () => {
+    // A slow drain can outlast the original poll window entirely. The keep-
+    // probing loop must still resolve success when the replacement backend
+    // starts answering past it; the pre-fix loop gave up at poll 18 and
+    // misreported a healthy restart as a failure.
+    backendDownUntil(30)
+
+    const outcome = runGatewayRestart()
+
+    await settlePollWindow()
+    await expect(outcome).resolves.toBe(true)
+  })
+
   it('resolves success when a fresh process reports the action unknown', async () => {
     freshProcess()
 

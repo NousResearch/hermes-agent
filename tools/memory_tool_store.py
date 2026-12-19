@@ -149,9 +149,12 @@ def _oversized_entry_message(size: int, limit: int) -> str:
                               "outside the prompt.")
     return (f"This entry is {size:,} chars but the whole store holds {limit:,}, so no compaction can make it "
             f"fit. Nothing was saved and the text was not truncated. Keep the full text where it loads only "
-            f"when needed: create a skill with skill_manage, confirm it with skill_view, then add a short "
-            f"pointer entry here (e.g. 'Release checklist: see skill <name>'). Add the pointer only after "
-            f"the skill exists so memory never points at a missing note. {setup}")
+            f"when needed: ask the user which installed skill should hold it, write it there as "
+            f"references/<topic>.md with skill_manage write_file, confirm the full text with skill_view, then "
+            f"add a short pointer entry here (e.g. \"Release checklist: skill_view(name='<skill>', "
+            f"file_path='references/<topic>.md')\"). Add the pointer only after the file is confirmed so memory "
+            f"never points at a missing note. The user can do the same reviewed save with `hermes memory "
+            f"save-reference`. {setup}")
 
 
 def _repeated_span_message(old_text: str, count: int) -> str:

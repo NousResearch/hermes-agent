@@ -396,7 +396,7 @@ Collect your findings and submit them as a formal review with inline comments.
 **With gh:**
 ```bash
 # If no issues — approve
-gh pr review $PR_NUMBER --approve --body "Reviewed by Hermes Agent. Code looks clean — good test coverage, no security concerns."
+gh pr review $PR_NUMBER --approve --body "Code looks clean — good test coverage, no security concerns."
 
 # If issues found — request changes with inline comments
 gh pr review $PR_NUMBER --request-changes --body "Found a few issues — see inline comments."
@@ -447,9 +447,6 @@ gh pr comment $PR_NUMBER --body "$(cat <<'EOF'
 ### ✅ Looks Good
 - Clean API design
 - Good error handling in the middleware layer
-
----
-*Reviewed by Hermes Agent*
 EOF
 )"
 ```

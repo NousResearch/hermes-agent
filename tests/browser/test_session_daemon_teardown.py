@@ -175,6 +175,90 @@ def test_janitor_stops_idle_named_daemons_on_routes_without_a_session_record(iso
     assert sorted(name for name, _home in reloaded) == ["busy", "quiet", "research"]
 
 
+_LEASE_IO_SITES = ("gate open", "gate lock", "lease open", "lease lock", "lease read", "scandir", "stamp read")
+
+
+def _open_fds():
+    """Open descriptors of this process (None where /proc is unavailable)."""
+    return len(os.listdir("/proc/self/fd")) if os.path.isdir("/proc/self/fd") else None
+
+
+def _lease_io_fault(site):
+    """Patch tools.browser_harness_lease so the I/O call at *site* raises OSError (every other call is real)."""
+    import contextlib
+    import errno
+
+    from tools import browser_harness_lease as lease
+
+    kinds: dict = {}
+    real_open, real_lock, real_scandir, real_stat = os.open, lease.lock_fd, os.scandir, os.stat
+
+    def kind_of(path):
+        path = str(path)
+        return "gate" if path.endswith(".expiry") else "lease" if ".lease-" in path else "other"
+
+    def os_open(path, flags, *args, **kwargs):
+        kind = kind_of(path)
+        if site == f"{kind} open":
+            raise OSError(errno.EMFILE, "too many open files")
+        if site == "lease read" and kind == "lease" and not flags & os.O_CREAT:
+            raise PermissionError(errno.EACCES, "permission denied")
+        fd = real_open(path, flags, *args, **kwargs)
+        kinds[fd] = kind
+        return fd
+
+    def lock(fd, *args, **kwargs):
+        if site == f"{kinds.get(fd)} lock":
+            raise OSError(errno.ENOLCK, "no locks available")
+        return real_lock(fd, *args, **kwargs)
+
+    def scandir(path):
+        if site == "scandir":
+            raise OSError(errno.EIO, "input/output error")
+        return real_scandir(path)
+
+    def stat(path, *args, **kwargs):
+        if site == "stamp read" and str(path).endswith(".activity"):
+            raise PermissionError(errno.EACCES, "permission denied")
+        return real_stat(path, *args, **kwargs)
+
+    stack = contextlib.ExitStack()
+    for name, fake in (("_os_open", os_open), ("lock_fd", lock), ("_scandir", scandir), ("_stat", stat)):
+        stack.enter_context(patch.object(lease, name, fake, create=True))
+    return stack
+
+
+def _assert_every_lease_io_error_fails_closed(tmp_path, side):
+    """Generated over every I/O call site of tools.browser_harness_lease: *side* "expiry" never reads a
+    daemon as idle on an injected error (with a stale lease and an old stamp, which do read as idle without
+    one); *side* "acquire" raises GateBusy. Neither leaks a descriptor."""
+    import time
+
+    from tools import browser_harness_lease as lease
+
+    pid_file = tmp_path / f"lease-io-{side}" / "bu-x.pid"
+    pid_file.parent.mkdir()
+    # acquire reads neither other leases, the directory nor the stamp: its sites are the gate's and its lease's
+    for site in _LEASE_IO_SITES if side == "expiry" else _LEASE_IO_SITES[:4]:
+        if side == "expiry":
+            stale = lease.acquire(pid_file)  # a call that died: its lease file is left behind, unlocked
+            os.close(stale.fd)
+            old = time.time() - 3600
+            os.utime(f"{pid_file}.activity", (old, old))
+            before = _open_fds()
+            with _lease_io_fault(site), lease.expiry_window(pid_file, 60) as idle:
+                assert idle is False, f"expiry read the daemon as idle with {site} failing"
+            assert _open_fds() == before, f"{site}: descriptor leaked"
+            with lease.expiry_window(pid_file, 60) as idle:  # the same state with no fault is idle
+                assert idle is True, site
+        else:
+            before = _open_fds()
+            with _lease_io_fault(site), pytest.raises(lease.GateBusy):
+                lease.acquire(pid_file)
+            assert _open_fds() == before, f"{site}: descriptor leaked"
+            assert not list(pid_file.parent.glob("bu-x.pid.lease-*")), f"{site}: lease file left behind"
+
+
 def test_idle_expiry_keeps_a_daemon_another_process_is_using(isolated_sessions, monkeypatch, tmp_path):
     """#121095: a named daemon is shared by every Hermes process on the profile. While a call in ANOTHER
     process holds the daemon's lease it is never stopped, and after that call it waits out the timeout from
@@ -217,6 +301,7 @@ def test_idle_expiry_keeps_a_daemon_another_process_is_using(isolated_sessions, 
     timeout[0] = 0
     lifecycle.cleanup_inactive_sessions()
     assert reloaded == ["shared"]
+    _assert_every_lease_io_error_fails_closed(tmp_path, "expiry")
 
 
 def test_a_call_never_starts_beside_an_expiry_stop_in_another_process(isolated_sessions, monkeypatch, tmp_path):
@@ -269,3 +354,4 @@ def test_a_call_never_starts_beside_an_expiry_stop_in_another_process(isolated_s
         stopper.communicate("", timeout=30)
     assert json.loads(bu_cli.browser_exec("print(1)", session="shared", task_id="t-x"))["success"] is True
     assert ran.exists()
+    _assert_every_lease_io_error_fails_closed(tmp_path, "acquire")

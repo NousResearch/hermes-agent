@@ -1116,6 +1116,23 @@ class _CodexResponseAssembler:
             announced_sequence, self.next_output_sequence = self.next_output_sequence, self.next_output_sequence + 1
         self.output_indexes.append(_event_field(event, "output_index", announced_index))
         self.output_sequences.append(announced_sequence)
+        if pending_keys:
+            # Some backends omit ``arguments`` on the closing frames
+            # (function_call_arguments.done / output_item.done) even though the
+            # value streamed in via deltas. The done payload is authoritative
+            # when it carries arguments; a missing/empty one must not discard
+            # the accumulated deltas (the call would be stored as "null").
+            done_arguments = _event_field(done_item, "arguments", None)
+            accumulated = max(
+                (self.pending_function_calls[key]["arguments"] for key in pending_keys),
+                key=len, default="",
+            )
+            if accumulated and not (isinstance(done_arguments, str) and done_arguments.strip()):
+                if isinstance(done_item, dict):
+                    done_item["arguments"] = accumulated
+                else:
+                    with suppress(Exception):
+                        done_item.arguments = accumulated
         # The done payload is authoritative for every pending alias of this call.
         for pending_key in pending_keys:
             self.pending_function_calls.pop(pending_key, None)

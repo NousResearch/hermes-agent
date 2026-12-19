@@ -779,6 +779,14 @@ def execute_code(
     # script before either dispatch path spawns it — in this (tool-executor) thread, which holds
     # the session context. A Docker sandbox with host bind mounts gets no container fast-path.
     # See #30882.
+    from terminal_backends.hosted_scope import hosted_scope
+    local = env_type == "local" and hosted_scope() is None
+    _mode = _get_execution_mode() if local else ""
+    _child_cwd, _missing_cwd = _child_cwd_ladder(_mode, "", task_id=task_id or "") if local else ("", "")
+    if local:
+        from tools.skill_lock import code_refusal
+        if reason := code_refusal(code, cwd=_child_cwd):
+            return tool_error(f"Blocked: {reason}")
     from approval.gate import check_execute_code_guard
     _guard = check_execute_code_guard(code, env_type, has_host_access=_docker_has_host_access(_env_config))
     if not _guard.get("approved", False):
@@ -790,9 +798,8 @@ def execute_code(
         from tools.context import clear_current_thread_interrupt
         clear_current_thread_interrupt()
     from hermes_cli.observability.shared_metrics_loop import record_execution_backend
-    from terminal_backends.hosted_scope import hosted_scope
     # A hosted agent's code runs only in its sandbox, never in a kernel on this host.
-    if env_type != "local" or hosted_scope() is not None:
+    if not local:
         return record_execution_backend("code", "remote", _execute_remote(
             code, task_id, enabled_tools, reset=bool(reset), session_id=session_id, turn_id=turn_id,
             conversation_id=conversation_id))
@@ -801,8 +808,6 @@ def execute_code(
     # already ran for this cell, and the kernel path shares env builder, RPC server and redaction.
     from tools.code_kernel import execute_in_session_kernel
     _cfg = _load_config()
-    _mode = _get_execution_mode()
-    _child_cwd, _missing_cwd = _child_cwd_ladder(_mode, "", task_id=task_id or "")
     return record_execution_backend("code", "local", execute_in_session_kernel(
         code, task_id=task_id or "", mode=_mode, child_python=_resolve_child_python(_mode, _child_cwd),
         child_cwd=_child_cwd, missing_cwd=_missing_cwd,

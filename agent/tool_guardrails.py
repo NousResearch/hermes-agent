@@ -375,10 +375,28 @@ class ToolCallGuardrailController:
         self._persisted_result_paths: dict[str, str] = {}
         self._turn_web_search_count = 0
         self._turn_subagent_count = 0
+        # key -> count it was bumped to in the current batch; None = no batch declared, every failure counts.
+        self._batch_failures_seen: dict[Any, int] | None = None
 
     @property
     def halt_decision(self) -> ToolGuardrailDecision | None:
         return self._halt_decision
+
+    def begin_tool_batch(self) -> None:
+        """Open a batch (one assistant message's calls): its calls exist before any result, so its failures
+        are one observation, not N retries."""
+        self._batch_failures_seen = {}
+
+    def _counts_in_batch(self, key: Any, current: int) -> bool:
+        """Whether a failure moving ``key`` off ``current`` counts: once per batch; a counter reset mid-batch
+        no longer matches what was recorded, so it counts afresh."""
+        seen = self._batch_failures_seen
+        if seen is None:
+            return True
+        if seen.get(key) == current:
+            return False
+        seen[key] = current + 1
+        return True
 
     def _decide(
         self, action: str, code: str, tool_name: str, count: int, signature: ToolCallSignature,
@@ -447,9 +465,12 @@ class ToolCallGuardrailController:
             # streak: an endpoint that keeps throttling the same call is steered like any identical
             # failure (refused, rising count), never left to the iteration budget unsteered.
             throttled = is_rate_limited(result)
-            exact_count = self._exact_failure_counts[signature] = self._exact_failure_counts.get(signature, 0) + 1
+            exact_count = self._exact_failure_counts.get(signature, 0)
+            if self._counts_in_batch(signature, exact_count):
+                exact_count = self._exact_failure_counts[signature] = exact_count + 1
             failing_sigs = self._same_tool_failure_sigs.setdefault(tool_name, set())
-            failing_sigs.add(signature)
+            if signature not in failing_sigs and self._counts_in_batch(tool_name, len(failing_sigs)):
+                failing_sigs.add(signature)
             same_count = len(failing_sigs)
             self._no_progress.pop(signature, None)
             # same_tool_failure counts DISTINCT args on one tool, so identical repeats (and a model

@@ -788,7 +788,9 @@ describe('list session-scroll restore', () => {
     })
     try {
       // jsdom doesn't dispatch the browser scroll caused by applyTarget.
-      act(() => vp.dispatchEvent(new Event('scroll')))
+      act(() => {
+        vp.dispatchEvent(new Event('scroll'))
+      })
       await settleScroll(15)
       rerender(<ScrollHarness messages={sessionMessages('b')} sessionKey="b" />)
       await settleScroll()
@@ -818,7 +820,9 @@ describe('list session-scroll restore', () => {
       const vp = viewportEl(container)
       await settleScroll(15)
       expect(vp.scrollTop).toBe(edge)
-      act(() => vp.dispatchEvent(new Event('scroll')))
+      act(() => {
+        vp.dispatchEvent(new Event('scroll'))
+      })
       rowTop = edge === 0 ? 300 : 4700
       scrollHeightValue += 500
       act(() => observer.deliverContentResize())
@@ -837,7 +841,9 @@ describe('list session-scroll restore', () => {
     const vp = viewportEl(container)
     await settleScroll(15)
     expect(vp.scrollTop).toBe(0)
-    act(() => vp.dispatchEvent(new WheelEvent('wheel', { deltaY: -120 })))
+    act(() => {
+      vp.dispatchEvent(new WheelEvent('wheel', { deltaY: -120 }))
+    })
     rerender(<ScrollHarness messages={sessionMessages('b')} sessionKey="b" />)
     await settleScroll()
     expect(getThreadScrollPosition('a')).toEqual({ fromBottom: 400, kind: 'offset' })

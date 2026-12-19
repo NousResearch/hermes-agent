@@ -30,4 +30,12 @@ def build_memory_parser(subparsers, *, cmd_memory: Callable) -> None:
     _reset_parser.add_argument(
         "--target", choices=["all", "memory", "user"], default="all",
         help="Which store to reset: 'all' (default), 'memory', or 'user'")
+    _ref_parser = memory_sub.add_parser(
+        "save-reference", help="Keep a long note in an installed skill and add a short memory pointer",
+        description="Review, store and verify a note too long for MEMORY.md as references/<title>.md of an "
+                    "installed skill, then add a one-line pointer. Nothing is written until you confirm.")
+    _ref_parser.add_argument("file", help="Text file holding the full note")
+    _ref_parser.add_argument("--skill", required=True, help="Installed skill that will hold the note")
+    _ref_parser.add_argument("--title", required=True, help="Short name used for the pointer and file name")
+    add_yes_flag(_ref_parser)
     memory_parser.set_defaults(func=cmd_memory)

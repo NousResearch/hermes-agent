@@ -63,6 +63,9 @@ def cmd_memory(args):
         _cmd_memory_off()
     elif sub == "reset":
         _cmd_memory_reset(args)
+    elif sub == "save-reference":
+        from hermes_cli.memory_reference import save_reference
+        sys.exit(save_reference(args))
     else:
         from hermes_cli.memory_setup import memory_command
         memory_command(args)

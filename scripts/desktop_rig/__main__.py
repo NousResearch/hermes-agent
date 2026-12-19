@@ -27,11 +27,11 @@ def _shoot(args) -> dict:
 
 
 def _down(args) -> dict:
-    result = rig.down(rig.Run.load(args.run))
-    if result["leftover_pids"] or result["busy_ports"]:
-        print(json.dumps(result, indent=1))
+    results = [rig.down(run) for run in rig.runs_to_down(args.run, args.all)]
+    if any(result["leftover_pids"] or result["busy_ports"] for result in results):
+        print(json.dumps(results, indent=1))
         raise SystemExit("down left processes or ports behind (listed above)")
-    return result
+    return {"runs": results} if args.all else results[0]
 
 
 def _publish(args) -> dict:
@@ -42,7 +42,7 @@ def _publish(args) -> dict:
 
 def _status(args) -> dict:
     return {"runs": [rig.summary(run) for run in rig.all_runs()
-                     if args.all or any(rig.procs.is_alive(r) for r in run.records())]}
+                     if args.all or rig.is_live(run)]}
 
 
 def _gc(args) -> dict:
@@ -70,13 +70,15 @@ def parser() -> argparse.ArgumentParser:
     publish.add_argument("--gist", help="existing gist id to add to (default: create a public one)")
     publish.add_argument("--legs", default="main,head", help="table columns, in order")
     publish.add_argument("--pr", help="also put the table into this PR's body")
-    sub.add_parser("down", help="stop exactly what this run started")
+    down = sub.add_parser("down", help="stop exactly what this run started")
+    down.add_argument("--all", action="store_true", help="stop every live run on this host, other lanes' too")
     status = sub.add_parser("status", help="list live runs")
     status.add_argument("--all", action="store_true", help="include stopped runs")
     gc = sub.add_parser("gc", help="drop cached trees and run dirs unused for --days")
     gc.add_argument("--days", type=float, default=7)
-    for name in ("shoot", "publish", "down"):
+    for name in ("shoot", "publish"):
         sub.choices[name].add_argument("--run", help="run id (default: the newest)")
+    down.add_argument("--run", help="run id (default: the only live run; refused when several are live)")
     return p
 
 

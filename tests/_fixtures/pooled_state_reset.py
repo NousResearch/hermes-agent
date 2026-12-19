@@ -462,6 +462,24 @@ def _reset_retirement_and_receipts() -> None:
             os.chdir(_INITIAL_CWD)
 
 
+def _reset_startup_snapshots() -> None:
+    """Forget process-wide values a solo process would only have after its own startup.
+
+    ``pm.environments._inherited_path`` keeps PATH from before the first startup step that rewrote
+    it (kept once per process); once any file reaches such a step, the doctor's PATH check reads
+    that file's PATH instead of the next file's monkeypatched one. ``hosted_room_member_activity``
+    keeps live task progress keyed by ``(room_id, task_id)``: room fixtures reuse the same ids, so
+    a newer execution generation left by one file fences the next file's generation-1 writes out.
+    """
+    environments = sys.modules.get("pm.environments")
+    if environments is not None and hasattr(environments, "_inherited_path"):
+        environments._inherited_path = None
+    activity = sys.modules.get("tui_gateway.hosted_room_member_activity")
+    if activity is not None:
+        with activity._progress_lock:
+            activity._progress.clear()
+
+
 def _reset_process_registry() -> None:
     """Start the next file on an empty ``process_registry``, as a solo process does.
 
@@ -612,6 +630,7 @@ def reset_test_state_after_teardown(item: pytest.Item, nextitem: pytest.Item | N
         _reset_relay_and_pools()
         _reset_approval_state()
         _reset_retirement_and_receipts()
+        _reset_startup_snapshots()
         _reset_process_registry()
         _reset_contextvars()
         _reset_truststore_injection()

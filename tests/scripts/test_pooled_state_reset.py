@@ -223,6 +223,25 @@ def test_cross_file_teardown_forgets_a_previous_files_failed_catalog_fetch(monke
     assert not plugin_catalog.live_fetch_recently_failed()
 
 
+def test_cross_file_teardown_forgets_the_inherited_path_and_room_task_progress(monkeypatch):
+    """The next file reads its own PATH and records generation-1 progress for a reused room task."""
+    from pm import environments
+    from tui_gateway import hosted_room_member_activity as activity
+
+    monkeypatch.setenv("PATH", "/previous-file")
+    monkeypatch.setattr(environments, "_inherited_path", None)
+    monkeypatch.setattr(activity, "_progress", type(activity._progress)())
+    environments.remember_inherited_path()
+    activity.forget_task_progress("room", "task", 1)  # leaves a generation-2 fence
+
+    reset_test_state_after_teardown(types.SimpleNamespace(path=Path("tests/hermes_cli/test_a.py")),
+                                    types.SimpleNamespace(path=Path("tests/hermes_cli/test_b.py")))
+    monkeypatch.setenv("PATH", "/next-file")
+    assert environments.inherited_path() == "/next-file"
+    activity.record_task_progress("room", "task", 1, {"task_id": "task", "tool": "terminal", "progress_at": 1.0})
+    assert activity.task_progress("room", "task", 1) == {"tool": "terminal", "progress_at": 1.0}
+
+
 def test_cross_file_teardown_forgets_a_failed_endpoint_probe(monkeypatch):
     from agent import model_metadata
 

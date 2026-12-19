@@ -21,6 +21,7 @@ from pathlib import Path
 
 from agent.i18n import t
 from gateway.config import Platform
+from gateway.delivery_ledger import relay_turn_route
 from gateway.inbound_reply_context import reply_pointer
 from gateway.platforms.base_delivery_ledger import reply_is_private
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
@@ -1864,12 +1865,16 @@ class GatewayInboundMixin(
         state = self._peek_session_state(session_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         return state is not None and self._reply_is_private(state.turn.running_event())
 
-    async def _mark_durable_active_turn(self, event: MessageEvent, session_key: str) -> bool:
+    async def _mark_durable_active_turn(self: GatewayRunner, event: MessageEvent, session_key: str) -> bool:
         """Persist the exact resolved routing key for this running turn."""
         if self._reply_is_private(event):
             return False
         try:
-            token = await self.async_session_store.mark_turn_active(session_key)
+            routing = relay_turn_route(getattr(event, "source", None))
+            if routing is not None:
+                token = await self.async_session_store.mark_turn_active(session_key, routing=routing)
+            else:
+                token = await self.async_session_store.mark_turn_active(session_key)
         except Exception as exc:
             logger.warning("Could not persist active-turn marker for %s: %s", session_key, exc)
             return False

@@ -101,3 +101,22 @@ it('keeps following at a fractional zoom, where the offset reads back rounded', 
 
   expect(strip.scrollLeft).toBeCloseTo(340.2)
 })
+
+it('keeps following across a direction switch, whose reset of the offset is not a user scroll', () => {
+  const strip = mountStrip()
+  expect(strip.scrollLeft).toBe(300)
+
+  // The browser resets the offset on a switch to right-to-left and fires a scroll for it.
+  strip.style.direction = 'rtl'
+  strip.scrollLeft = 0
+  strip.dispatchEvent(new Event('scroll'))
+  strip.style.direction = 'ltr'
+  strip.scrollLeft = 0
+  strip.dispatchEvent(new Event('scroll'))
+
+  tabWidth = 140
+  contentWidth = 640
+  act(() => resize())
+
+  expect(strip.scrollLeft).toBe(340)
+})

@@ -26,7 +26,12 @@ import { createVoiceTurnClock, type VoiceTurnClock } from '@/lib/voice-timing'
 import { isTtsEcho, MIN_FRAGMENT_LENGTH_FOR_ECHO } from '@/lib/voice-tts-echo'
 import { notify, notifyError } from '@/store/notifications'
 import { $voicePlayback } from '@/store/voice-playback'
-import { $bargeInEnabled, $bargeInThresholdMultiplier, $voiceSilenceMs } from '@/store/voice-prefs'
+import {
+  $bargeInEnabled,
+  $bargeInThresholdMultiplier,
+  $voiceSilenceMs,
+  knownVoiceMaxRecordingSeconds
+} from '@/store/voice-prefs'
 import type { VoicePrompts } from '@/store/voice-prompts'
 
 import { useComposerScope } from '../scope'
@@ -98,6 +103,19 @@ interface Conversation {
   /** This call talks back; false only once the agent reports it has no usable voice. */
   speaks: boolean
   warmup: Promise<void>
+}
+
+/** Ceiling for one hands-free listening turn, from `voice.max_recording_seconds`
+ *  (the knob that already caps dictation). A turn that hits it is stopped,
+ *  transcribed and submitted as if the user had finished, so a fixed 60 s cut
+ *  continuous speech off mid-sentence (#140482). `0` means no ceiling, as for
+ *  dictation: a turn then ends on silence only. */
+export function voiceTurnCapMs(seconds: number): number {
+  if (!Number.isFinite(seconds)) {
+    return 60_000
+  }
+
+  return seconds > 0 ? Math.max(1, Math.trunc(seconds)) * 1000 : 0
 }
 
 /** How long a barge-triggered interrupt may take to settle before we submit
@@ -784,12 +802,16 @@ export function useVoiceConversation({
       // transcription paths await before submitting audio.
       conversation.warmup = syncSttLease(VOICE_INPUT_LEASE, true, conversation.owner)
       // Clear any prior turn-timeout before arming a fresh one. Each listen
-      // cycle reassigns turnTimeoutRef; without clearing first, a stale 60s
+      // cycle reassigns turnTimeoutRef; without clearing first, a stale turn
       // timer from an earlier cycle survives and later fires handleTurn() in
       // the middle of a new listen, cutting it short (or, after enough idle
       // re-listens, wedging the loop into a state it doesn't re-arm from).
       clearTurnTimeout()
-      turnTimeoutRef.current = window.setTimeout(() => void handleTurn(), 60_000)
+      const turnCapMs = voiceTurnCapMs(knownVoiceMaxRecordingSeconds(conversation.owner))
+
+      if (turnCapMs) {
+        turnTimeoutRef.current = window.setTimeout(() => void handleTurn(), turnCapMs)
+      }
     } catch (error) {
       if (takeRef.current === take) {
         take?.cancel()

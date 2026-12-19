@@ -534,13 +534,7 @@ class GatewayInboundMixin(
             from approval.gate import has_blocking_approval
             if has_blocking_approval(_quick_key):
                 return None
-        # Accept bang-prefixed replies (`!always`, `!cancel`) verbatim: Slack/Matrix show the `!`
-        # prefix (typed `/` is blocked in Slack threads) and adapters only rewrite
-        # `!<known-command>` — confirm keywords aren't commands, so the `!` survives to here.
-        _norm_reply = (event.text or "").strip().lstrip("!/").lower()
-        # The command spelling (``/approve``) wins over the bang/slash-stripped free-text spelling.
-        _confirm_choice = (_slash_confirm_mod.typed_choice(event.get_command())
-                           or _slash_confirm_mod.typed_choice(_norm_reply))
+        _confirm_choice = self._typed_slash_confirm_choice(event)
         if _confirm_choice is not None:
             if _refusal := self._refused_slash_confirm(event, _quick_key, _pending_confirm.get("confirm_id") or ""):
                 return _refusal  # left pending for its requester

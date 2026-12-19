@@ -397,11 +397,16 @@ def should_require_dashboard_auth(
 
 @app.middleware("http")
 async def _requested_profile_secrets(request: Request, call_next):
-    """Innermost (registered first, after every auth gate): a ``?profile=`` request waits off the loop
-    for that profile's secret-source pull before its handler binds the profile scope (#152902)."""
+    """Registered before the auth middlewares (runs after every auth gate): a ``?profile=`` request
+    waits off the loop for that profile's secret-source pull before its handler binds the scope (#152902)."""
     if request.url.path.startswith("/api/") and (profile := request.query_params.get("profile")):
-        from hermes_cli.web_server_profiles import prepare_requested_profile_secrets
-        await prepare_requested_profile_secrets(profile)
+        from hermes_cli.web_server_profiles import _PULLED_FOR_REQUEST, prepare_requested_profile_secrets
+        token = _PULLED_FOR_REQUEST.set(None)
+        try:
+            await prepare_requested_profile_secrets(profile)
+            return await call_next(request)
+        finally:
+            _PULLED_FOR_REQUEST.reset(token)
     return await call_next(request)
 
 

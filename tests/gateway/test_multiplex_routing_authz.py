@@ -345,3 +345,36 @@ def test_sync_check_during_a_reload_binds_the_prepared_policy_without_pulling_on
         assert env_loader.secret_sources_ready(team_b)
 
     asyncio.run(_run())
+
+
+@pytest.mark.platforms("posix")  # the real secrets.command provider resolves nothing on Windows
+def test_off_loop_refresh_config_backend_unavailable_does_not_crash_loop_and_clears_stale_policy(mux, monkeypatch):
+    """ConfigBackendUnavailable (a SystemExit) in a background refresh must neither terminate the
+    shared gateway event loop nor leave a stale fallback policy cached forever."""
+    from gateway import profile_scope_prefetch as prefetch
+    from hermes_cli import env_loader
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+    from hermes_constants import hermes_home_key
+
+    team_b, source, _pulls = _vault_allowlist(mux, monkeypatch)
+
+    async def _run():
+        async with prefetch.prefetched_profile_scopes([team_b]):
+            pass
+        assert prefetch._last_prepared(team_b) is not None
+        env_loader.reset_secret_source_cache(team_b)
+
+        async def _boom(_home, *, fresh=False):
+            raise ConfigBackendUnavailable("remote backend unavailable")
+
+        monkeypatch.setattr(prefetch, "prepare_profile_scope", _boom)
+        with prefetch.authorization_scope(team_b, hydrate_secrets=False):
+            pass
+        task = prefetch._REFRESHING.get(hermes_home_key(team_b))
+        assert task is not None
+        await asyncio.wait_for(task, timeout=5)
+        # Event loop survived (SystemExit did not escape) and stale policy was cleared.
+        await asyncio.sleep(0)
+        assert prefetch._last_prepared(team_b) is None
+
+    asyncio.run(_run())

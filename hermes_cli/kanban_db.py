@@ -1190,7 +1190,8 @@ def create_task(
         ).fetchone()
         if row:
             return row["id"]
-
+    policy_rev = check_create_policy(board_meta_for_conn(conn, board), {"title": title, "assignee": assignee, "body": (
+        body or "").strip(), "skills": skills_list, "tenant": tenant, "max_runtime_seconds": max_runtime_seconds})
     now = int(time.time())
 
     # Only persistent kinds inherit the board ``default_workdir``: a scratch
@@ -1258,7 +1259,7 @@ def create_task(
                         "goal_mode": bool(goal_mode) or None,
                         "model_override": model_override,
                         "provider_override": provider_override,
-                    },
+                    } | ({"create_policy": policy_rev} if policy_rev else {}),
                 )
                 if task_status == "blocked":
                     _append_event(
@@ -1286,10 +1287,6 @@ def create_task(
             if attempt == 1:
                 raise
     raise RuntimeError("unreachable")
-
-
-def _board_meta_for(board: Optional[str]) -> dict:
-    return read_board_metadata(board if board else get_current_board())
 
 
 def _project_branch_name(project_obj: Any, task_id: str, title: Optional[str]) -> Optional[str]:
@@ -4116,9 +4113,11 @@ def current_run_started_ats(conn: sqlite3.Connection, task_ids: Iterable[str]) -
 
 # --- Split modules (imported at the tail: they import this module as ``_kb``) ---
 from hermes_cli.kanban_db_boards import (
+    _board_meta_for, board_meta_for_conn,
     _default_board_display_name,
     _dir_holds_board,
     board_metadata_path,
+    check_create_policy,
     create_board,
     list_boards,
     read_board_metadata,

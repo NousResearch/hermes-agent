@@ -203,6 +203,39 @@ chars, must start with alphanumeric. Uppercase input is auto-downcased.
 Anything else (slashes, spaces, dots, `..`) is rejected at the CLI layer
 so path-traversal tricks can't name a board.
 
+### Refusing cards that break a board's rules
+
+A board can carry a **create policy**: rules every new card must meet before
+it is written. Cards reach a board from several places (`hermes kanban
+create`, an agent's `kanban_create` call, the dashboard, `hermes kanban
+swarm`), and all of them go through the same check, so a rule set here
+applies everywhere.
+
+```bash
+# Every card on this board must go to one of these profiles.
+hermes kanban boards policy research --assignee analyst --assignee reviewer
+
+# ...and must say what it is about.
+hermes kanban boards policy research --require body
+
+# Show the rules and their revision; drop them with --clear.
+hermes kanban boards policy research
+hermes kanban boards policy research --clear
+```
+
+Fields a policy can require: `assignee`, `body`, `skills`, `tenant`,
+`max_runtime_seconds`. An assignee list also refuses unassigned cards, since
+an unassigned card would later pick up `kanban.default_assignee`.
+
+A refused card is never written: no task row and no event. The error names the
+board, the card, every rule it broke and the policy revision, for example
+`board 'research' refused card 'Scrape the dataset': assignee 'intern' is not
+one of analyst, reviewer (create policy rev-3f1c…)`. A swarm is built in one
+transaction, so if any of its cards is refused, none of them are created. Each
+admitted card records the policy revision on its `created` event. A
+`create_policy` entry with the wrong shape (an unknown field, a non-list)
+refuses every card until it is fixed, rather than letting everything through.
+
 ### Managing boards from the dashboard
 
 `hermes dashboard` → Kanban tab shows a board switcher at the top as soon

@@ -145,6 +145,28 @@ class GatewayBusySessionMixin:
             pending_event = self._carry_over_event(session_key, source, pending or "")
         self._requeue_event_at_front(session_key, pending_event, adapter)
 
+    def _followup_superseded(
+        self, session_key: Optional[str], run_generation: Optional[int], source: SessionSource,
+        pending_event: Optional[MessageEvent], pending: Optional[str],
+    ) -> bool:
+        """Has a /stop, /new or newer turn taken the session since this turn dequeued its follow-up?
+
+        Every await between the drain and the follow-up's start (first-reply delivery, media
+        preparation, pins, typing) lets the session move on. A superseded turn must not start or mark
+        durable the follow-up it holds; it settles it as the queue's new owner would. /stop and /new
+        discard queued human input but keep internal wakes, whose producer holds a receipt and never
+        retries (``_interrupt_and_clear_session``, #114456): a wake goes back to the FIFO head for
+        the current owner, anything else is dropped with the stopped conversation."""
+        if self._run_still_current_fn(session_key, run_generation)():  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return False
+        if pending_event is not None and pending_event.internal:
+            logger.info("Handing a dequeued wake back to %s: its turn was superseded before it started",
+                        session_key or "?")
+            self._requeue_at_depth_cap(session_key, source, pending_event, pending)
+        else:
+            logger.info("Discarding a follow-up dequeued by a superseded turn for %s", session_key or "?")
+        return True
+
     def _carry_over_event(self, session_key: str, source: SessionSource, text: str) -> MessageEvent:
         """A stand-alone event for input the running turn leaves over (a late /steer, interrupt text).
 

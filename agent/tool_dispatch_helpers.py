@@ -137,11 +137,28 @@ class _TerminalPostClaim:
         self._lock = threading.Lock()
         self._claimed = False
         self.abandoned = threading.Event()
+        self._started = False
+
+    def begin_dispatch(self) -> bool:
+        with self._lock:
+            if self.abandoned.is_set():
+                return False
+            self._started = True
+            return True
+
+    def abandon(self) -> tuple[bool, bool]:
+        """Fence late dispatch and reserve the terminal hook in the same decision."""
+        with self._lock:
+            self.abandoned.set()
+            return self._started, self._claim_locked()
+
+    def _claim_locked(self) -> bool:
+        first, self._claimed = not self._claimed, True
+        return first
 
     def claim(self) -> bool:
         with self._lock:
-            first, self._claimed = not self._claimed, True
-        return first
+            return self._claim_locked()
 
 
 # Set on a sequential worker until its call passes every blocked exit; calls the handler nests must not see it.
@@ -184,9 +201,13 @@ def _bind_worker_dispatch(dispatch):
     return invoke
 
 
-def _release_post_claim() -> None:
-    """The call reaches its handler: the runner reports its result, so no blocked exit of a nested call may claim."""
+def _release_post_claim() -> bool:
+    """Only a worker that beat abandonment may dispatch. Nested calls must not inherit its claim."""
+    claim = _worker_post_claim.get()
+    if claim is not None and not claim.begin_dispatch():
+        return False
     _worker_post_claim.set(None)
+    return True
 
 
 def _blocked_tool_result(agent, ref: Any, *, block_body: dict[str, Any] | None, block_error_type: str, guardrail_decision) -> str:
@@ -286,7 +307,7 @@ def _peel_bridge_call(tool_name: str, function_args: dict) -> tuple[str, dict]:
         return tool_name, function_args
 
 
-def _batch_admission(tool_call, execution_cwd: Optional[Path]) -> tuple[str, list[Path], bool] | None:
+def _batch_admission(tool_call, execution_cwd: Optional[Path], *, agent=None) -> tuple[str, list[Path], bool] | None:
     """Classify one call for the planner: ``None`` = sequential barrier, else
     ``(effective_name, scoped_paths, is_writer)`` (empty paths = unscoped parallel-safe)."""
     tool_name = tool_call.function.name
@@ -306,6 +327,11 @@ def _batch_admission(tool_call, execution_cwd: Optional[Path]) -> tuple[str, lis
         return None
 
     name, args = _peel_bridge_call(tool_name, function_args)
+    # A registry name's parallel safety does not transfer to a context engine
+    # that supplied its own schema. Only sequential dispatch passes live history.
+    from agent.inline_tool_executors import is_context_engine_tool
+    if is_context_engine_tool(agent, name):
+        return None
     if name in _NEVER_PARALLEL_TOOLS or _requires_extended_tool_deadline(name):
         return None
     if name in _PATH_SCOPED_TOOLS:
@@ -316,7 +342,7 @@ def _batch_admission(tool_call, execution_cwd: Optional[Path]) -> tuple[str, lis
     return None
 
 
-def _plan_tool_batch_segments(tool_calls, *, execution_cwd: Optional[Path] = None) -> list[tuple]:
+def _plan_tool_batch_segments(tool_calls, *, agent=None, execution_cwd: Optional[Path] = None) -> list[tuple]:
     """Split a tool-call batch into ordered ``("parallel"|"sequential", calls)`` segments.
 
     Call order is preserved exactly (a later call never crosses an earlier barrier), so
@@ -346,7 +372,7 @@ def _plan_tool_batch_segments(tool_calls, *, execution_cwd: Optional[Path] = Non
         current, reserved_paths = [], []
 
     for tool_call in tool_calls:
-        admission = _batch_admission(tool_call, execution_cwd)
+        admission = _batch_admission(tool_call, execution_cwd, agent=agent)
         if admission is None:
             _close_parallel()
             _extend_sequential([tool_call])

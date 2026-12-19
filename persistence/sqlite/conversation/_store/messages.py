@@ -7,6 +7,7 @@ import json
 import sqlite3
 import time
 from typing import Any, Optional
+from session_rules.checkpoints import newest_checkpoint_carrier as _newest_checkpoint_carrier, without_checkpoints
 from session_rules.tool_call_uids import tool_call_uid_map
 from session_rules.turns import (
     _DB_PERSISTED_MARKER as _DB_PERSISTED_MARKER_KEY, MODEL_ONLY_DISPLAY_METADATA_KEY, split_user_originated_turn,
@@ -41,7 +42,7 @@ from persistence.sqlite.conversation._store.messages_sql import (
     _stamp_compaction_summary_timestamps, _tool_calls_count, _tool_calls_len, logger,
 )
 from persistence.sqlite.conversation._store.rules import (
-    CANONICAL_ROW, DATA_USE, DB_ROW_SNAPSHOT, TOOL_CALL_UID, _is_checkpoint_item, _newest_checkpoint_carrier,
+    CANONICAL_ROW, DATA_USE, DB_ROW_SNAPSHOT, TOOL_CALL_UID,
     _sanitize_surrogates, coerce_epoch, lift_data_use, stamp_message_uid,
 )
 from persistence.sqlite.conversation._store.tool_preview import build_tool_preview_select
@@ -428,12 +429,13 @@ def _execute_transcript_write(holder: StoreHolder, fn, messages: list[dict[str, 
 
 
 def set_latest_matching_message_display_kind(holder: StoreHolder, session_id: str, *, role: str, content: str,
-                                             display_kind: str,
+                                             display_kind: Optional[str],
                                              display_metadata: Optional[dict[str, Any]] = None) -> bool:
     """Stamp presentation metadata on this turn's freshly persisted row (newest active row by content,
     right after the serial turn flushed); the model still sees ``role``/``content`` unchanged, so
-    producer provenance survives without classifying by content at render time."""
-    if not session_id or not content or not display_kind:
+    producer provenance survives without classifying by content at render time. A missing kind stamps
+    metadata only (a normal user turn's quote target)."""
+    if not session_id or not content or not (display_kind or display_metadata):
         return False
     def _do(conn):
         row = conn.execute("SELECT id FROM messages WHERE session_id = ? AND role = ? "
@@ -441,8 +443,12 @@ def set_latest_matching_message_display_kind(holder: StoreHolder, session_id: st
             (session_id, role, _encode_content(content))).fetchone()
         if row is None:
             return False
-        conn.execute("UPDATE messages SET display_kind = ?, display_metadata = ? WHERE id = ?",
-            (_scrub_surrogates(display_kind), _encode_display_metadata(display_metadata), row[0]))
+        if display_kind:
+            conn.execute("UPDATE messages SET display_kind = ?, display_metadata = ? WHERE id = ?",
+                (_scrub_surrogates(display_kind), _encode_display_metadata(display_metadata), row[0]))
+        else:
+            conn.execute("UPDATE messages SET display_metadata = ? WHERE id = ?",
+                (_encode_display_metadata(display_metadata), row[0]))
         return True
     return holder._execute_write(_do)
 
@@ -646,9 +652,9 @@ def _drop_shadowed_checkpoint_rows(holder: StoreHolder, conn, session_id: str, c
     rewritten = 0
     for row_id, raw in conn.execute(_SHADOWED_CHECKPOINT_ROWS_SQL, (session_id, carrier_row_id)).fetchall():
         items = _json_or(raw, None, "Ignoring malformed codex_reasoning_items on message row")
-        if not isinstance(items, list) or not any(_is_checkpoint_item(item) for item in items):
+        kept = without_checkpoints(items)
+        if kept is None:
             continue
-        kept = [item for item in items if not _is_checkpoint_item(item)]
         conn.execute(_SET_CODEX_REASONING_SQL, (_reasoning_json_text(kept), row_id))
         rewritten += 1
     return rewritten

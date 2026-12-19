@@ -206,16 +206,42 @@ def adopts_owner_agent(authority, ref):
         return False
 
 
-def person_input_joined(authority, ref):
-    """An accepted ``session.steer``/``session.redirect`` joined the running turn: its event no
-    longer answers only a Hermes producer, so ``turn_origin()`` reads ``None`` for the rest of it."""
+def person_input_joined(authority, ref, *, client=None):
+    """An accepted ``session.steer``/``session.redirect``/``prompt.steer_queued`` joined the running
+    turn: its event no longer answers only a Hermes producer, so ``turn_origin()`` reads ``None``
+    for the rest of it. When *client* is supplied, ``turn_client()`` reflects it as well."""
     from gateway.session_detached import running_key
+    live = authority.sessions.get(ref.session_id)
+    if live is None:
+        return
     runner = authority.runner
     peek = getattr(runner, '_peek_session_state', None)
-    state = peek(running_key(runner, authority.sessions[ref.session_id].route, ref.session_id)) if peek else None
+    state = peek(running_key(runner, live.route, ref.session_id)) if peek else None
     running = state.turn.running_event() if state is not None else None
     if running is not None:
         running.clear_turn_origin()
+        if client is not None:
+            setter = getattr(running, 'set_turn_client', None)
+            if callable(setter):
+                setter(client)
+
+
+def deliver_latched_steers(authority, session_id, agent, steers):
+    """Deliver latched ``(text, voice, client)`` steers to *agent* under ``live.event_stream.lock``."""
+    from gateway.session_contract import SessionRef
+    ref = SessionRef(authority.profile_id, session_id)
+    for text, voice, client in steers:
+        agent.steer(text, **({'voice': voice} if voice else {}))
+        person_input_joined(authority, ref, client=client)
+
+
+def notify_person_joined(authority, ref, connection):
+    """Call :func:`person_input_joined`, forwarding *connection*'s client label only when present."""
+    client = getattr(connection, 'client', None)
+    if client is not None:
+        person_input_joined(authority, ref, client=client)
+    else:
+        person_input_joined(authority, ref)
 
 
 def steer_media_text(text, paths, mimes):
@@ -284,9 +310,13 @@ async def correct(connection, ref, params, *, verb):
             raise AuthorityRefusal('unsupported_control')
         # Accepted for this exact claim before its turn built an agent: steer_agent latches it for
         # the agent this generation adopts, never a later one.
-        agent, latched = authority.steer_agent(ref, generation, delivered_text if verb == 'steer' else None, voice)
+        client = getattr(connection, 'client', None) if verb == 'steer' else None
+        agent, latched = authority.steer_agent(
+            ref, generation, delivered_text if verb == 'steer' else None, voice,
+            **({'client': client} if client is not None else {}),
+        )
         if latched:
-            person_input_joined(authority, ref)
+            notify_person_joined(authority, ref, connection)
             return {'status': 'queued', 'text': params['text'], 'execution_generation': generation,
                     'authority_epoch': authority.epoch}
         # A claim can outlive the agent that carried it (a reaped turn the client still believes is
@@ -303,7 +333,7 @@ async def correct(connection, ref, params, *, verb):
             raise AuthorityRefusal('execution_not_ready')
         accepted = method(delivered_text, **spoken)
         if accepted:
-            person_input_joined(authority, ref)
+            notify_person_joined(authority, ref, connection)
         return {'status': ({'steer': 'queued', 'redirect': 'redirected'}[verb] if accepted else 'rejected'),
                 'text': params['text'], 'execution_generation': generation,
                 'authority_epoch': authority.epoch}

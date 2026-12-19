@@ -58,6 +58,20 @@ def test_a_scope_keeps_the_folder_it_resolved_when_its_symlink_is_repointed(tmp_
     assert rebuilt != scope
 
 
+def test_rebuilding_a_scope_for_an_unchanged_home_resolves_it_once(tmp_path, monkeypatch):
+    home = tmp_path / "profiles" / "a"
+    home.mkdir(parents=True)
+    link = tmp_path / "home-link"
+    link.symlink_to(home, target_is_directory=True)
+    expected = home.resolve()
+    resolves = []
+    real_resolve = Path.resolve
+    monkeypatch.setattr(Path, "resolve", lambda self, strict=False: resolves.append(self) or real_resolve(self, strict))
+    # The change watcher rebuilds scopes for the same homes every 0.5 s (#168783): only the first walks the path.
+    assert [ProfileScope(profile_dir=link, name="a").profile_dir for _ in range(5)] == [expected] * 5
+    assert resolves == [link]
+
+
 def test_a_folder_not_on_disk_gets_its_lenient_key(tmp_path):
     missing = tmp_path / "not-yet" / ".." / "later"
     # CONTRACT: a home that does not exist yet resolves leniently, before the folder is created.

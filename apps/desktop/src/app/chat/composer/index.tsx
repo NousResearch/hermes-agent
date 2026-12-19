@@ -42,12 +42,15 @@ import { $hudMode } from '@/store/hud'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
 import { useReplyPaused } from '@/store/paused-replies'
 import { sessionBlockingPrompt } from '@/store/prompts'
+import { $replyTargets, clearReplyTarget } from '@/store/reply-target'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
 import { usePortalShell } from '@/store/shell-variant'
 import { useForcedTextDirection } from '@/store/text-direction'
 import { $threadScrolledUpBySession } from '@/store/thread-scroll'
 import { $autoSpeakReplies } from '@/store/voice-prefs'
 import { useTheme } from '@/themes'
+
+import { type ChatConnectionStatus, composerConnectionUnusable } from '../connection-status'
 
 import { deriveBusySubmitState } from './busy-submit-state'
 import { ComposerDockGlow, ComposerPopoutChrome, QueuedEditBanner } from './chat-bar-parts'
@@ -62,6 +65,7 @@ import {
   type QueueEditState,
   slashArgStage
 } from './composer-utils'
+import { ComposerConnectionNotice } from './connection-notice'
 import { ContextMenu } from './context-menu'
 import { COMPOSER_AREAS } from './contrib'
 import { ComposerControls } from './controls'
@@ -108,6 +112,7 @@ import { PortalComposerHost } from './portal/portal-composer-host'
 import { PreparedImageRecovery } from './prepared-image-recovery'
 import { PromptSuggestionHint } from './prompt-suggestion-hint'
 import { renderComposerQueueSlot, useComposerQueueScopeKey } from './queue-slot'
+import { ComposerReplyBar } from './reply-bar'
 import { RestoredDraftNotice } from './restored-draft-notice'
 import {
   beginComposerComposition,
@@ -211,6 +216,7 @@ function ComposerStateInput() {
 function ComposerAboveStrip({
   activeQueueSessionKey,
   busy,
+  connection,
   disabled,
   hasComposerPayload,
   onRestoreImage,
@@ -220,6 +226,7 @@ function ComposerAboveStrip({
 }: {
   activeQueueSessionKey: string | null
   busy: boolean
+  connection: ChatConnectionStatus | undefined
   disabled: boolean
   hasComposerPayload: boolean
   onRestoreImage: Parameters<typeof PreparedImageRecovery>[0]['onRestore']
@@ -229,6 +236,9 @@ function ComposerAboveStrip({
 }) {
   return (
     <div className={cn(composerFloatingStrip, 'px-[5px] pb-1.5 empty:hidden')} data-slot="composer-above">
+      {connection?.notice && (
+        <ComposerConnectionNotice machine={connection.connectionName} message={connection.notice} onRetry={connection.retry} />
+      )}
       <SendTargetHint />
       <ActionBadges sessionId={statusSessionId} />
       <PreparedImageRecovery
@@ -405,13 +415,42 @@ function isEnterBlocked(sessionLoading: boolean, disabled: boolean, replyPaused:
   return sessionLoading || enterLocked(disabled, replyPaused) || blockPendingPaste()
 }
 
-function canEscapeHaltTurn(
-  sessionLoading: boolean,
-  awaitingInput: boolean,
-  busy: boolean,
+function handleComposerEscape(event: KeyboardEvent<HTMLDivElement>, state: {
+  awaitingInput: boolean
+  busy: boolean
+  exitQueuedEdit: (action: 'cancel' | 'save') => boolean
+  haltRun: () => unknown
+  pendingReply: boolean
+  queueEdit: boolean
+  replySessionKey: null | string | undefined
+  sessionLoading: boolean
   voiceStatus: 'idle' | 'recording' | 'transcribing'
-): boolean {
-  return !sessionLoading && escapeHaltsTurn(awaitingInput, busy, voiceStatus)
+}): void {
+  // Editing a queued turn → Esc cancels the edit, restoring the prior draft.
+  if (state.queueEdit) {
+    event.preventDefault()
+    state.exitQueuedEdit('cancel')
+
+    return
+  }
+
+  // A pending quote is the nearest thing Escape can cancel: drop it instead of stopping the
+  // running turn it was about to quote. The global chat handler covers focus outside the editor.
+  if (state.pendingReply) {
+    event.preventDefault()
+    clearReplyTarget(state.replySessionKey)
+
+    return
+  }
+
+  // Otherwise Esc interrupts the running turn (Stop-button parity) — unless the turn is parked
+  // waiting on the user, where Esc must not discard the pending prompt. An explicit halt parks
+  // the queue too.
+  if (!state.sessionLoading && escapeHaltsTurn(state.awaitingInput, state.busy, state.voiceStatus)) {
+    event.preventDefault()
+    triggerHaptic('cancel')
+    void Promise.resolve(state.haltRun())
+  }
 }
 
 function activeSwitchBusy(busy: boolean, sessionLoading: boolean): boolean {
@@ -426,6 +465,7 @@ function activePausedReply(replyPaused: boolean, sessionLoading: boolean): boole
 // health: allow FUNC_LINES -- HADESK-378: bodies extracted; what stays is the shared state engine plus the two-body branch
 export function ChatBar({
   busy,
+  connection,
   cwd,
   disabled: gatewayDisabled,
   focusKey,
@@ -495,6 +535,11 @@ export function ChatBar({
   const awaitingInput = useStore(scope.$awaitingInput)
   const blockingPrompt = useStore(useMemo(() => sessionBlockingPrompt(sessionId ?? null), [sessionId]))
   const activeQueueSessionKey = useComposerQueueScopeKey(queueSessionKey, sessionId, freshDraftKey)
+  // Same durable key the transcript's message actions file a pending reply under.
+  const replySessionKey = scope.sessionKey
+  const pendingReply = useStoreSelector($replyTargets, targets =>
+    Boolean(replySessionKey && targets[replySessionKey])
+  )
   const guidedChat = useSetupChatView()
   const statusDrawer = useStatusDrawer(activeQueueSessionKey, { compact: compactSheet.enabled, setupChat: guidedChat })
   const { codingDrawerId, collapsed: statusDrawerCollapsed, statusDrawerId, toggle: toggleStatusDrawer } = statusDrawer
@@ -560,7 +605,11 @@ export function ChatBar({
   const historySuggest = useHistorySuggestion({ enabled: composerAutopredict, gateway, profile, sessionId })
 
   const { t } = useI18n()
-  const { backendTransition, disabled, inputDisabled, reconnecting } = useComposerConnection(gatewayDisabled, profile)
+  const { backendTransition, disabled, inputDisabled, reconnecting } = useComposerConnection(
+    gatewayDisabled,
+    profile,
+    composerConnectionUnusable(connection)
+  )
   // Runtime-bound controls (send, model/effort switch, queue actions) stay off
   // while the next chat's runtime is still coming up: the props beside them are
   // still the previous chat's. The input itself stays editable.
@@ -696,6 +745,7 @@ export function ChatBar({
     busyInputMode,
     compacting,
     hasComposerPayload,
+    hasReplyTarget: pendingReply,
     hasSteerHandler: !!onSteer,
     isSteerableText
   })
@@ -1381,22 +1431,17 @@ export function ChatBar({
     }
 
     if (event.key === 'Escape') {
-      // Editing a queued turn → Esc cancels the edit, restoring the prior draft.
-      if (queueEdit) {
-        event.preventDefault()
-        exitQueuedEdit('cancel')
-
-        return
-      }
-
-      // Otherwise Esc interrupts the running turn (Stop-button parity) — unless
-      // the turn is parked waiting on the user, where Esc must not discard the
-      // pending prompt. An explicit halt, so it parks the queue too.
-      if (canEscapeHaltTurn(sessionLoading, awaitingInput, busy, voiceStatus)) {
-        event.preventDefault()
-        triggerHaptic('cancel')
-        void Promise.resolve(haltRun())
-      }
+      handleComposerEscape(event, {
+        awaitingInput,
+        busy,
+        exitQueuedEdit,
+        haltRun,
+        pendingReply,
+        queueEdit: Boolean(queueEdit),
+        replySessionKey,
+        sessionLoading,
+        voiceStatus
+      })
     }
   }
 
@@ -1459,6 +1504,8 @@ export function ChatBar({
     busy: activeSwitchBusy(busy, sessionLoading),
     dictating: voiceStatus !== 'idle',
     onCancel: haltRun,
+    onCancelReply: () => clearReplyTarget(replySessionKey),
+    pendingReply,
     target: scope.target
   })
 
@@ -1642,6 +1689,7 @@ export function ChatBar({
           <ComposerAboveStrip
             activeQueueSessionKey={activeQueueSessionKey}
             busy={busy}
+            connection={connection}
             disabled={disabled}
             hasComposerPayload={hasComposerPayload}
             onRestoreImage={(text, restored, id) => {
@@ -1678,6 +1726,7 @@ export function ChatBar({
               sessionId={statusSessionId}
             />
           </SessionStatusDrawer>
+          <ComposerReplyBar sessionKey={replySessionKey} />
           <ComposerPrimitive.Root
             className={cn(
               'group/composer relative w-full overflow-visible rounded-2xl',

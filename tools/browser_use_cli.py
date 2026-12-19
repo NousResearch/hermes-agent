@@ -34,6 +34,7 @@ from browser.lightpanda import merge_sane_path
 from browser import session_lifecycle
 from browser.session import REAL_PROFILE_SUFFIX, register_real_profile_session
 from browser.session_lifecycle import record_session_created_targets
+from terminal_backends.local import served_profile_child_env
 from tools.browser_use_shot import ACTIVATE_NEVER, CREATED_TARGETS_ENV, harness_command
 from utils import is_truthy_value
 from approval.gate import check_execute_code_guard
@@ -212,7 +213,11 @@ def _base_subprocess_env() -> dict:
     env.setdefault("ANONYMIZED_TELEMETRY", "false")
     # The harness reuses any live daemon of a BU_NAME in its runtime dir, and that dir is per OS user:
     # every profile (served, CLI, cron) gets its own, or one drives another's attached browser (#149829).
-    namespace_harness_dirs(env, hermes_home_key())
+    # The Bot Desktop merges its sandbox XDG_CONFIG_HOME into the env: the dirs resolve against the profile's own
+    # (the env before that merge, so no second read of the publication), or starting or stopping the screen
+    # renames every daemon and orphans the live ones.
+    profile_xdg = served_profile_child_env(inherit_credentials=False).get("XDG_CONFIG_HOME", "")
+    namespace_harness_dirs(env, hermes_home_key(), {**env, "XDG_CONFIG_HOME": profile_xdg})
     # A daemon the CLI starts inherits this tag; _own_harness_daemon owns only one that names us.
     env.update(spawn_env("browser-harness-daemon"))
     return env
@@ -708,6 +713,33 @@ def forget_driven_daemons(daemons) -> list[tuple[str, ...]]:
         return [d for d in daemons if _driven_daemons.pop(d, None) is not None]
 
 
+# Striped locks a teardown's stop and a call's registration of the same daemon share: a fixed pool, so a
+# long-lived gateway does not keep one per session name it ever saw.
+_DAEMON_LOCKS = tuple(threading.Lock() for _ in range(64))
+
+
+def _daemon_lock(daemon: tuple[str, ...]) -> threading.Lock:
+    return _DAEMON_LOCKS[hash(daemon) % len(_DAEMON_LOCKS)]
+
+
+def register_driven_daemon(daemon: tuple[str, ...]) -> None:
+    """Track ``daemon`` for the call about to drive it; waits out a teardown stopping it (the call's CLI then
+    starts a fresh one)."""
+    with _daemon_lock(daemon), _driven_daemons_lock:
+        _driven_daemons[daemon] = hermes_home_key()
+
+
+def stop_released_daemons(daemons) -> None:
+    """``--reload``-stop daemons a teardown already untracked (``forget_driven_daemons``), except any a new call
+    registered again since: that check and the stop hold the daemon's lock, which registration takes too."""
+    for daemon in daemons:
+        with _daemon_lock(daemon):
+            with _driven_daemons_lock:
+                reused = daemon in _driven_daemons
+            if not reused:
+                _reload_daemons([daemon])
+
+
 def stop_driven_daemons(daemons) -> None:
     """Forget and ``--reload``-stop these driven harness daemons."""
     forget_driven_daemons(daemons)
@@ -958,9 +990,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
 
     def dispatch() -> dict[str, Any]:
         _attach_vault_supervisor(env, task_id)
-        with _driven_daemons_lock:
-            daemon = daemon_identity(env)
-            _driven_daemons[daemon] = hermes_home_key()
+        register_driven_daemon(daemon_identity(env))
         targets_log = _create_targets_log()
         if targets_log:
             env[CREATED_TARGETS_ENV] = targets_log

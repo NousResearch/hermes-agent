@@ -5,19 +5,54 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
 __all__ = ["ProfileScope", "canonical_home_key"]
 
+#: ``abspath`` -> (``(st_dev, st_ino)`` the path led to, resolved). The change watcher builds scopes for
+#: the same homes every 0.5 s and ``resolve`` stats every component (11 % of an idle Windows gateway,
+#: #168783). A remembered answer is reused only while ``os.stat`` of the path (links followed, so a link
+#: anywhere along it, the path itself or a parent or a link inside its target, counts) still lands on that
+#: directory, and while the remembered spelling is that directory too. A missing path, or a filesystem
+#: reporting no file id (``st_ino == 0``), is never cached. (Re-checked shape from #164754 by @jackgraziano.)
+_resolve_cache: dict[str, tuple[tuple, Path]] = {}
 
-def _canonical_dir(path: Path) -> Path:
-    expanded = Path(path).expanduser()
+
+def _resolve(expanded: Path) -> Path:
     try:
         return expanded.resolve(strict=True)
     except OSError:
         return expanded.resolve(strict=False)
+
+
+def _canonical_dir(path: Path) -> Path:
+    expanded = Path(path).expanduser()
+    key = os.path.normcase(os.path.abspath(expanded))
+    try:
+        st = os.stat(expanded)
+    except (OSError, ValueError):
+        return _resolve(expanded)
+    if not st.st_ino:
+        return _resolve(expanded)
+    identity = (st.st_dev, st.st_ino)
+    hit = _resolve_cache.get(key)
+    if hit is not None and hit[0] == identity:
+        with contextlib.suppress(OSError):
+            if os.path.normcase(str(hit[1])) == key or os.path.samestat(os.stat(hit[1]), st):
+                return hit[1]
+    resolved = _resolve(expanded)
+    try:
+        if not os.path.samestat(os.stat(resolved), st):  # moved while resolving: answer, don't remember
+            return resolved
+    except OSError:
+        return resolved
+    if len(_resolve_cache) >= 1024:
+        _resolve_cache.clear()
+    _resolve_cache[key] = (identity, resolved)
+    return resolved
 
 
 def canonical_home_key(path: Path) -> str:

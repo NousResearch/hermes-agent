@@ -1258,6 +1258,27 @@ class MatrixAdapter(BasePlatformAdapter):
             self._client.send_message_event(RoomID(chat_id), EventType.ROOM_MESSAGE, msg_content), timeout=45)
         return str(event_id)
 
+    async def set_room_title(self, chat_id: str, title: str) -> bool:
+        """Rename a Matrix room to the generated session title (``m.room.name``).
+
+        Best-effort: a room the bot lacks power to name (the default for an invited bot in a
+        private chat), a missing client or a transport error all return False instead of raising —
+        the title is cosmetic and the turn must never fail on it."""
+        cleaned = re.sub(r"\s+", " ", str(title or "")).strip()
+        if not chat_id or not cleaned:
+            return False
+        client = self._client
+        if client is None:
+            return False
+        try:
+            await asyncio.wait_for(
+                client.send_state_event(RoomID(chat_id), EventType.ROOM_NAME, {"name": cleaned}), timeout=30)
+        except Exception as exc:
+            logger.info("Matrix: could not rename room %s: %s", chat_id, exc)
+            return False
+        logger.info("Matrix: renamed room %s to %r", chat_id, cleaned)
+        return True
+
     async def create_handoff_thread(self, parent_chat_id: str, name: str) -> Optional[str]:
         """Post a seed message and return its ``event_id`` as the handoff ``thread_id``. Matrix has
         no create-thread API: a thread is the events whose ``m.relates_to``/``rel_type: m.thread``

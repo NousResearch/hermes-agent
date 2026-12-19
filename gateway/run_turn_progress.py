@@ -1208,6 +1208,8 @@ class GatewayTurnProgressMixin:
                 lane = "_schedule_telegram_topic_title_rename"
             elif runner._is_discord_auto_thread_lane(source) or runner._is_relay_discord_channel_lane(source):
                 lane = "_schedule_discord_semantic_thread_rename"
+            elif runner._is_matrix_room_lane(source):
+                lane = "_schedule_matrix_room_title_rename"
             else:
                 return
             agent._on_session_title = lambda title, title_source: (

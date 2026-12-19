@@ -65,7 +65,7 @@ export const EMPTY_CONNECTION_TOOLS_FILTER: ConnectionToolsFilterState = {
 export const CONNECTION_TOOL_FACETS = ['read', 'write', 'destructive'] as const satisfies readonly ToolFacet[]
 
 function plain(value: string): string {
-  return value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+  return value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
 }
 
 export function isConnectionsFilterActive(filter: ConnectionsFilterState): boolean {

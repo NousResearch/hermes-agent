@@ -9,9 +9,11 @@ The firer now evaluates them first, as a pure observation, and only when the own
 submission affirms it consumes forwarded output (``run_canonical_job`` negotiates that on the
 connection itself). A suppressed fire returns with nothing admitted. A passing fire forwards
 ``{monitor_context, monitor_state, prerun_script, gate_inputs}`` on its admission journal record (not
-its params: wire shape and journal identity are unchanged). The firer never commits monitor state:
-the owner commits the staged hash when it accepts and executes the run, over the pre-fire baseline,
-so a refused, draining or uncertain admission loses no change. A finished ledger identity is only
+its params: wire shape and journal identity are unchanged). For an admitted run the owner commits
+the staged hash when it accepts and executes it, over the pre-fire baseline, so a refused, draining
+or uncertain admission loses no change. The one firer-side commit is a definitive script
+suppression (``wakeAgent=false`` or empty output): nothing will be admitted, so the firer commits
+the staged observation itself under its original claim and baseline. A finished ledger identity is only
 observed, never submitted or gated again.
 """
 from __future__ import annotations

@@ -132,6 +132,26 @@ def declared_engine(module: object) -> "ContextEngine | None":
     return engines[0].clone_for_agent()
 
 
+def _non_memory_declarations(declaration: "Plugin") -> list[str]:
+    return [
+        label
+        for label, value in (
+            ("tools", declaration.tools),
+            ("hooks", declaration.subscriptions),
+            ("middleware", declaration.wrappers),
+            ("extensions", declaration.extensions),
+            ("platforms", declaration.platforms),
+            ("platform_handlers", declaration.platform_handlers),
+            ("surfaces", declaration.surfaces),
+            ("providers", declaration.providers),
+            ("speech_factories", declaration.speech_factories),
+            ("model_factories", declaration.model_factories),
+            ("setup", declaration.initializer),
+        )
+        if value
+    ]
+
+
 def memory_registration(module: object) -> Callable[[_MemoryRegistry], None] | None:
     """Memory managers request fresh instances without repeating profile setup or tool registration."""
     declaration = _declaration(module)
@@ -141,6 +161,13 @@ def memory_registration(module: object) -> Callable[[_MemoryRegistry], None] | N
 
     if factory is None:
         raise ValueError("A memory package must declare plugin.memory(factory)")
+    extras = _non_memory_declarations(declaration)
+    if extras:
+        logging.getLogger("hermes_cli.plugins").warning(
+            "SDK memory plugin declares %s alongside plugin.memory(factory); "
+            "only the memory provider is loaded at runtime",
+            ", ".join(extras),
+        )
 
     def collect(ctx: _MemoryRegistry) -> None:
         from hermes_sdk.providers import MemoryProvider
@@ -173,14 +200,18 @@ def registration(module: object) -> Callable[["Registrar"], object] | None:
 
 
 def inspection(module: object) -> Callable[["PluginContext"], object] | None:
-    bind = _resolve(module, Activation.bind)
     declaration = _declaration(module)
-    if bind is None or declaration is None or declaration.memory_factory is None:
-        return bind
-    collect = memory_registration(module)
+    if declaration is None or declaration.memory_factory is None:
+        return _resolve(module, Activation.bind)
+    extras = _non_memory_declarations(declaration)
+    collect = None if extras else memory_registration(module)
 
     def inspect(ctx: "PluginContext") -> None:
-        bind(ctx)
+        if extras:
+            raise ValueError(
+                "An exclusive SDK memory plugin cannot also declare "
+                f"{', '.join(extras)}; only plugin.memory(factory) is loaded at runtime"
+            )
         if collect is not None:
             collect(ctx)
 

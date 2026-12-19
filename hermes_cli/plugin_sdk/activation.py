@@ -2,12 +2,14 @@
 
 import json
 import logging
+import sys
 from collections.abc import Callable, Mapping
 from inspect import isawaitable, iscoroutinefunction
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
-from .services import bind_services
+from .services import DISPOSED_ERROR, bind_services
 
 if TYPE_CHECKING:
     from hermes_cli.plugin_host_child import RemotePluginContext
@@ -22,19 +24,50 @@ if TYPE_CHECKING:
     Registrar = PluginContext | RemotePluginContext
 
 
+_PROVIDER_REGISTRARS: Mapping[tuple[str, str], str] = MappingProxyType({
+    ("agent.delegation_provider", "DelegationProvider"): "register_delegation_provider",
+    ("agent.web_search_provider", "WebSearchProvider"): "register_web_search_provider",
+    ("agent.secret_sources.base", "SecretSource"): "register_secret_source",
+    ("agent.context_engine", "ContextEngine"): "register_context_engine",
+    ("agent.context_references", "ContextReferenceProvider"): "register_context_reference",
+    ("agent.tts_provider", "TTSProvider"): "register_tts_provider",
+    ("agent.transcription_provider", "TranscriptionProvider"): "register_transcription_provider",
+    ("agent.image_gen_provider", "ImageGenProvider"): "register_image_gen_provider",
+    ("agent.video_gen_provider", "VideoGenProvider"): "register_video_gen_provider",
+    ("agent.browser_provider", "BrowserProvider"): "register_browser_provider",
+    ("agent.terminal_env_provider", "TerminalEnvironmentProvider"): "register_terminal_environment_provider",
+})
+
+
 class Activation:
     def __init__(self, ctx: "Registrar") -> None:
         self.ctx = ctx
-        self.services = bind_services(ctx)
+        self._disposed = False
+        self.services = bind_services(ctx, is_disposed=self._is_disposed)
+
+    def _is_disposed(self) -> bool:
+        return self._disposed
+
+    def _check_active(self) -> None:
+        if self._disposed:
+            raise RuntimeError(DISPOSED_ERROR)
+
+    def dispose(self) -> None:
+        """Invalidate retained service handles once this activation unloads."""
+        self._disposed = True
 
     def session(self, session_id: str) -> "SessionService":
         from hermes_sdk import SessionService
 
-        return SessionService(
-            session_id,
-            lambda: self.ctx.session_cwd(),
-            lambda: self.ctx.session_surface(),
-        )
+        def cwd() -> str:
+            self._check_active()
+            return self.ctx.session_cwd()
+
+        def surface() -> str:
+            self._check_active()
+            return self.ctx.session_surface()
+
+        return SessionService(session_id, cwd, surface)
 
     def tool_handler(self, tool: "Tool") -> Callable[..., str]:
         from hermes_sdk import ToolCall, ToolError
@@ -237,45 +270,36 @@ class Activation:
             self.ctx.register_cli_action(command, actions)
 
     def bind_provider(self, provider: "Provider") -> None:
-        from hermes_sdk import providers as spi
-
-        match provider:
-            case spi.DelegationProvider():
-                handle = self.ctx.register_delegation_provider(provider)
-            case spi.WebSearchProvider():
-                handle = self.ctx.register_web_search_provider(provider)
-            case spi.SecretSource():
-                handle = self.ctx.register_secret_source(provider)
-            case spi.ContextEngine():
-                handle = self.ctx.register_context_engine(provider)
-            case spi.ContextReferenceProvider():
-                self.ctx.register_context_reference(provider)
-                return
-            case spi.TTSProvider():
-                handle = self.ctx.register_tts_provider(provider)
-            case spi.TranscriptionProvider():
-                handle = self.ctx.register_transcription_provider(provider)
-            case spi.ImageGenProvider():
-                handle = self.ctx.register_image_gen_provider(provider)
-            case spi.VideoGenProvider():
-                handle = self.ctx.register_video_gen_provider(provider)
-            case spi.BrowserProvider():
-                handle = self.ctx.register_browser_provider(provider)
-            case spi.TerminalEnvironmentProvider():
-                handle = self.ctx.register_terminal_environment_provider(provider)
-            case spi.ProviderProfile():
+        matched: str | None = None
+        for (module_name, attr_name), registrar in _PROVIDER_REGISTRARS.items():
+            base = getattr(sys.modules.get(module_name), attr_name, None)
+            if isinstance(base, type) and isinstance(provider, base):
+                if matched is not None:
+                    raise TypeError(
+                        "Expected one provider instance. Use plugin.memory(factory) for memory."
+                    )
+                matched = registrar
+        if matched is None:
+            profile_base = getattr(sys.modules.get("providers.base"), "ProviderProfile", None)
+            if isinstance(profile_base, type) and isinstance(provider, profile_base):
                 raise ValueError(
                     "A model profile belongs in a kind: model-provider package; ship it in a "
                     "directory of this plugin listed under provides_model_providers"
                 )
-            case _:
-                raise TypeError("Unknown provider family")
+            raise TypeError("Unknown provider family")
+        handle = getattr(self.ctx, matched)(provider)
+        if matched == "register_context_reference":
+            return
         if handle is None:
-            raise ValueError(f"Registration refused for provider {provider.name}")
+            raise ValueError(f"Registration refused for provider {getattr(provider, 'name', provider)}")
 
     def bind(self, declaration: "Plugin") -> None:
         if declaration.model_factories:
             raise ValueError("Model factories require a kind: model-provider package")
+        if declaration.memory_factory is not None:
+            raise ValueError(
+                "Memory providers require a kind: exclusive package loaded via memory.provider"
+            )
         if declaration.surfaces:
             from hermes_cli.plugin_sdk.surface import bind_surfaces
 
@@ -328,6 +352,9 @@ class Activation:
     def start(self, declaration: "Plugin") -> None:
         from hermes_sdk import SetupContext
 
+        # Register dispose first so reverse-order unload runs plugin cleanup callbacks first
+        # and then fences any retained Services/SessionService handles (including after failed setup).
+        self.ctx.on_unload(self.dispose)
         setup = declaration.initializer
         if setup is not None:
             cleanup = setup(

@@ -129,3 +129,64 @@ def test_existing_hashed_state_survives_an_upgrade(tmp_path: Path, monkeypatch: 
     old.mkdir(parents=True)
     (old / "state.json").write_text('{"marker": "saved"}')
     assert PluginState("sample-ledger").get("marker") == "saved"
+
+
+def test_services_exports_include_media_oauth_and_state() -> None:
+    from hermes_sdk import services
+
+    for name in ("MediaKind", "OAuthState", "OAuthFailure", "StateService"):
+        assert name in services.__all__
+        assert hasattr(services, name)
+
+
+@pytest.mark.parametrize("mode", ["in_process", "host"])
+def test_state_service_and_media_dir_follow_owning_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
+) -> None:
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    home = _home_with_plugins(
+        tmp_path,
+        monkeypatch,
+        {
+            "vault": (
+                "from hermes_sdk import Plugin, ToolCall\n"
+                "plugin = Plugin()\n"
+                "@plugin.tool\n"
+                "def state_probe(ctx: ToolCall, op: str, key: str, value: str = ''):\n"
+                "    st = ctx.services.state\n"
+                "    if op == 'set': st.set(key, value); return 'ok'\n"
+                "    if op == 'del': st.delete(key); return 'ok'\n"
+                "    return {'val': st.get(key, 'missing'), 'media': str(ctx.services.media_dir('audio'))}\n"
+            ),
+        },
+        isolation=mode,
+    )
+    plugins.discover_plugins(force=True)
+    manager = plugins.get_plugin_manager()
+    other = tmp_path / "other-profile"
+    other.mkdir()
+    try:
+        assert not manager.failed_loads()
+        assert handle_function_call("state_probe", {"op": "del", "key": "absent"}) == "ok"
+        assert handle_function_call("state_probe", {"op": "set", "key": "k", "value": "v1"}) == "ok"
+        assert json.loads(handle_function_call("state_probe", {"op": "get", "key": "k"})) == {
+            "val": "v1",
+            "media": str(home / "cache" / "generated" / "audio"),
+        }
+        token = set_hermes_home_override(other)
+        try:
+            from tools.registry import registry
+            entry = registry.get_entry("state_probe", scope=manager.scope_key)
+            assert entry is not None
+            res = json.loads(entry.handler({"op": "get", "key": "k"}))
+        finally:
+            reset_hermes_home_override(token)
+        assert res["media"] == str(home / "cache" / "generated" / "audio")
+        assert not (other / "cache").exists()
+        assert handle_function_call("state_probe", {"op": "del", "key": "k"}) == "ok"
+        assert json.loads(handle_function_call("state_probe", {"op": "get", "key": "k"}))["val"] == "missing"
+    finally:
+        manager.unload()
+        if mode == "host":
+            manager._plugin_host().shutdown()

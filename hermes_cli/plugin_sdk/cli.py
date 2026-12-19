@@ -64,7 +64,8 @@ def _add_field(parser: argparse.ArgumentParser, field: Mapping[str, Any]) -> str
         if field["choices"]:
             options["choices"] = field["choices"]
         if field["default"] is not None:
-            options["default"] = field["default"]
+            default = field["default"]
+            options["default"] = list(default) if field["repeat"] and isinstance(default, (tuple, list)) else default
         if field["optional"]:
             options["nargs"] = "?"
     return parser.add_argument(field["name"], **options).dest
@@ -72,7 +73,11 @@ def _add_field(parser: argparse.ArgumentParser, field: Mapping[str, Any]) -> str
 
 def run_action(namespace: argparse.Namespace) -> int:
     """``func`` of ``hermes <name>``: run the selected handler, print its text, exit with its status."""
-    values = {key: vars(namespace)[key] for key in namespace._plugin_arguments}
+    values = {
+        key: tuple(value) if isinstance(value, list) else value
+        for key in namespace._plugin_arguments
+        for value in (vars(namespace)[key],)
+    }
     outcome = _run_interruptible(namespace._plugin_action, values)
     if outcome is None:
         return 0

@@ -2,7 +2,7 @@
 
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING, TypeVar, get_args
 from urllib.parse import unquote
 
 if TYPE_CHECKING:
@@ -69,6 +69,16 @@ class HostPolicy:
         with _plugin_home_scope(self._home()):
             return get_write_denied_error(str(path))
 
+    def media_dir(self, kind: str) -> str:
+        from agent.provider_media import GENERATED_SUBDIR, cache_dir
+        from hermes_cli.plugins_loader import _plugin_home_scope
+        from hermes_sdk.services import MediaKind
+
+        if kind not in get_args(MediaKind):
+            raise ValueError(f"Unknown media kind: {kind}")
+        with _plugin_home_scope(self._home()):
+            return str(cache_dir(f"{GENERATED_SUBDIR}/{kind}"))
+
     def check_navigation(self, url: str) -> "NavigationDecision":
         from agent.redact import contains_secret_prefix
         from hermes_cli.plugins_loader import _plugin_home_scope
@@ -108,45 +118,119 @@ class HostPolicy:
         return result
 
 
+DISPOSED_ERROR = "plugin activation has been disposed"
+
+
+def _ensure_active(is_disposed: Callable[[], bool] | None) -> Callable[[], None]:
+    def check() -> None:
+        if is_disposed is not None and is_disposed():
+            raise RuntimeError(DISPOSED_ERROR)
+
+    return check
+
+
 class _Settings:
-    def __init__(self, ctx: "Registrar") -> None:
+    def __init__(self, ctx: "Registrar", check: Callable[[], None]) -> None:
         self._ctx = ctx
+        self._check = check
 
     def get(self, key: str, default: object = None) -> object:
+        self._check()
         return self._ctx.get_config(key, default)
 
     def set(self, key: str, value: object) -> None:
+        self._check()
         self._ctx.set_config(key, value)
 
     def provider(self, family: str, name: str, key: str, default: object = None) -> object:
+        self._check()
         return self._ctx.provider_setting(family, name, key, default)
 
 
-class _Secrets:
-    def __init__(self, ctx: "Registrar") -> None:
+class _State:
+    def __init__(self, ctx: "Registrar", check: Callable[[], None]) -> None:
         self._ctx = ctx
+        self._check = check
+
+    def get(self, key: str, default: object = None) -> object:
+        self._check()
+        return self._ctx.state.get(key, default)
+
+    def set(self, key: str, value: object) -> None:
+        self._check()
+        self._ctx.state.set(key, value)
+
+    def delete(self, key: str) -> None:
+        self._check()
+        self._ctx.state.delete(key)
+
+
+class _Secrets:
+    def __init__(self, ctx: "Registrar", check: Callable[[], None]) -> None:
+        self._ctx = ctx
+        self._check = check
 
     def get(self, name: str) -> str | None:
+        self._check()
         return self._ctx.declared_secret(name)
 
     def location(self) -> str:
+        self._check()
         return self._ctx.secret_location()
 
 
 class _Redaction:
-    def __init__(self, ctx: "Registrar") -> None:
+    def __init__(self, ctx: "Registrar", check: Callable[[], None]) -> None:
         self._ctx = ctx
+        self._check = check
 
     def redact(self, text: str) -> str:
+        self._check()
         return self._ctx.redact_text(text, force=True)
 
     def redact_registered(self, text: str) -> str:
+        self._check()
         return self._ctx.policy.redact_registered(text)
 
 
-class _Llm:
-    def __init__(self, ctx: "Registrar") -> None:
+class _Policy:
+    def __init__(self, ctx: "Registrar", check: Callable[[], None]) -> None:
         self._ctx = ctx
+        self._check = check
+
+    def version(self) -> str:
+        self._check()
+        return self._ctx.policy.version()
+
+    def is_managed(self, key: str) -> bool:
+        self._check()
+        return bool(self._ctx.policy.is_managed(key))
+
+    def check_read(self, path: str | Path) -> str | None:
+        self._check()
+        return self._ctx.policy.check_read(path)
+
+    def check_write(self, path: str | Path) -> str | None:
+        self._check()
+        return self._ctx.policy.check_write(path)
+
+    def check_navigation(self, url: str) -> "NavigationDecision":
+        self._check()
+        return self._ctx.policy.check_navigation(url)
+
+    def download_image(self, url: str) -> str:
+        self._check()
+        return self._ctx.policy.download_image(url)
+
+    def cache_path(self, path: str) -> str:
+        self._check()
+        return self._ctx.policy.cache_path(path)
+
+
+class _Llm:
+    def __init__(self, ctx: "Registrar", check: Callable[[], None]) -> None:
+        self._ctx = ctx
+        self._check = check
 
     def complete(
         self,
@@ -158,6 +242,7 @@ class _Llm:
         temperature: float | None = None,
         timeout: float | None = None,
     ) -> str:
+        self._check()
         return self._ctx.llm.complete(
             [dict(m) for m in messages],
             max_tokens=max_tokens,
@@ -172,12 +257,14 @@ _Value = TypeVar("_Value")
 
 
 class _OAuth:
-    def __init__(self, ctx: "Registrar") -> None:
+    def __init__(self, ctx: "Registrar", check: Callable[[], None]) -> None:
         self._ctx = ctx
+        self._check = check
 
     def status(self, client: str) -> "OAuthStatus":
         from hermes_sdk import OAuthStatus
 
+        self._check()
         return _rebuilt(OAuthStatus, self._ctx.oauth.status(client))
 
     def request(
@@ -193,6 +280,7 @@ class _OAuth:
     ) -> "OAuthResponse":
         from hermes_sdk import OAuthResponse
 
+        self._check()
         answer = self._ctx.oauth.request(
             client,
             method,
@@ -209,12 +297,14 @@ class _OAuth:
     ) -> "OAuthStatus":
         from hermes_sdk import OAuthStatus
 
+        self._check()
         status = self._ctx.oauth.sign_in(
             client, open_browser=open_browser, timeout=timeout
         )
         return _rebuilt(OAuthStatus, status)
 
     def sign_out(self, client: str) -> bool:
+        self._check()
         return bool(self._ctx.oauth.sign_out(client))
 
 
@@ -227,16 +317,27 @@ def _rebuilt(cls: type[_Value], value: object) -> _Value:
     raise TypeError(f"Expected {cls.__name__}, got {type(value).__name__}")
 
 
-def _media_dir(kind: str) -> Path:
-    from agent.provider_media import GENERATED_SUBDIR, cache_dir
-
-    return cache_dir(f"{GENERATED_SUBDIR}/{kind}")
-
-
-def bind_services(ctx: "Registrar") -> "Services":
+def bind_services(
+    ctx: "Registrar", *, is_disposed: Callable[[], bool] | None = None
+) -> "Services":
     from hermes_sdk import Services
 
+    check = _ensure_active(is_disposed)
+
+    def data_dir() -> Path:
+        check()
+        return Path(ctx.state.data_dir)
+
+    def media_dir(kind: str) -> Path:
+        check()
+        return Path(ctx.policy.media_dir(kind))
+
+    def has_provider(family: str, name: str) -> bool:
+        check()
+        return bool(ctx.has_provider(family, name))
+
     return Services(
-        _Settings(ctx), _Secrets(ctx), _Llm(ctx), _Redaction(ctx), ctx.policy,
-        _OAuth(ctx), lambda: Path(ctx.state.data_dir), _media_dir, ctx.has_provider,
+        _Settings(ctx, check), _Secrets(ctx, check), _Llm(ctx, check),
+        _Redaction(ctx, check), _Policy(ctx, check), _OAuth(ctx, check),
+        _State(ctx, check), data_dir, media_dir, has_provider,
     )

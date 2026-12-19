@@ -15,7 +15,6 @@ from contextvars import ContextVar
 from dataclasses import asdict
 from typing import Any, Optional
 
-from hermes_cli import middleware
 from tools import context as tool_context, schemas
 from tools.arg_coercion import coerce_tool_args
 from tools.context import CallIds
@@ -242,7 +241,8 @@ def _apply_request_middleware(
 ) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
     """tool_request middleware: returns (args, original_args, trace); fail-open."""
     try:
-        mw = middleware.apply_tool_request_middleware(function_name, function_args, **ids.hook_kwargs())
+        from hermes_cli.middleware import apply_tool_request_middleware  # health: allow PLC0415 -- keep hermes_cli.middleware lazy, matching base main
+        mw = apply_tool_request_middleware(function_name, function_args, **ids.hook_kwargs())
         return mw.payload, mw.original_payload, mw.trace
     except Exception as _mw_err:
         logger.debug("tool_request middleware error: %s", _mw_err)
@@ -366,7 +366,8 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
     with _approval_observability(ids):
         if skip_tool_execution_middleware:
             return _dispatch(function_args)
-        return middleware.run_checked_tool_execution(
+        from hermes_cli.middleware import run_checked_tool_execution  # health: allow PLC0415 -- keep hermes_cli.middleware lazy, matching base main
+        return run_checked_tool_execution(
             function_name, function_args, _dispatch, original_args=original_args, **ids.hook_kwargs(),
         )
 

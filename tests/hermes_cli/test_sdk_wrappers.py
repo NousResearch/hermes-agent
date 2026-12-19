@@ -237,3 +237,106 @@ def test_model_attempt_forwards_opaque_identity_and_original_exception(installed
     assert plugins.get_plugin_manager().unload("wrappers")
     assert not middleware.apply_llm_request_middleware(request).changed
     assert execute(reply) is reply and seen[-1] == edit.payload
+
+
+def test_sdk_execution_middleware_fails_closed_before_next_call_while_legacy_skips(
+    tmp_path, monkeypatch
+):
+    from hermes_cli.plugin_host_child import HostRuntime
+    from hermes_cli.plugin_host_wire import HostCallableReleased
+    from hermes_sdk import middleware as mw
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(empty))
+    folder = tmp_path / "plugins" / "guard"
+    folder.mkdir(parents=True)
+    (folder / "plugin.yaml").write_text("name: guard\nversion: 1.0.0\n", encoding="utf-8")
+    (folder / "__init__.py").write_text(
+        "from hermes_sdk import Plugin, middleware as mw\n"
+        "plugin = Plugin()\n"
+        "mode = {'tool': 'raise', 'llm': 'raise'}\n"
+        "@plugin.middleware(mw.tool_execution)\n"
+        "def guard_tool(ctx, event, next_call):\n"
+        "    if event.tool_name != 'target': return next_call()\n"
+        "    if mode['tool'] == 'raise': raise RuntimeError('policy down')\n"
+        "    if mode['tool'] == 'bad': return 'not-a-forward'\n"
+        "    return next_call()\n"
+        "@plugin.middleware(mw.llm_execution)\n"
+        "def guard_llm(ctx, event, next_call):\n"
+        "    if mode['llm'] == 'raise': raise RuntimeError('llm policy down')\n"
+        "    return next_call()\n"
+        "@plugin.tool\n"
+        "def target(x: str = 'ok'):\n"
+        "    return 'ran:' + x\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "config.yaml").write_text("plugins:\n  enabled: [guard]\n  isolation: in_process\n", encoding="utf-8")
+    plugins.discover_plugins(force=True)
+    manager = plugins.get_plugin_manager()
+    try:
+        mod = manager._plugins["guard"].module
+        calls: list[dict] = []
+
+        def terminal(args: dict) -> str:
+            calls.append(args)
+            return "ran"
+
+        with pytest.raises(RuntimeError, match="policy down"):
+            middleware.run_tool_execution_middleware("target", {"x": "1"}, terminal)
+        assert calls == []
+        err = json.loads(handle_function_call("target", {"x": "1"}))
+        assert "policy down" in err["error"]
+
+        mod.mode["tool"] = "bad"
+        with pytest.raises(TypeError, match="Forward"):
+            middleware.run_tool_execution_middleware("target", {"x": "1"}, terminal)
+        assert calls == []
+
+        with pytest.raises(RuntimeError, match="llm policy down"):
+            middleware.run_llm_execution_middleware({"model": "m", "messages": []}, terminal)
+        assert calls == []
+
+        mod.mode["tool"] = "ok"
+        for bad_args in (
+            {"x": float("nan")},
+            {"x": float("inf")},
+            {"x": b"raw"},
+            {"x": {1, 2}},
+            {"x": object()},
+            {"a": 1, 2: "b"},
+        ):
+            payload = json.loads(middleware.run_checked_tool_execution("target", bad_args, terminal))
+            assert payload["error_type"] == "invalid_arguments"
+            assert "JSON-serializable" in payload["error"]
+        assert calls == []
+    finally:
+        manager.unload("guard")
+
+    # Legacy non-SDK middleware raising before next_call keeps skip-and-continue behavior.
+    def broken_legacy(args, next_call):
+        raise RuntimeError("legacy boom")
+
+    manager._middleware.setdefault(middleware.TOOL_EXECUTION_MIDDLEWARE, []).append(broken_legacy)
+    try:
+        ran: list[dict] = []
+        assert middleware.run_tool_execution_middleware("other", {"k": "v"}, lambda a: ran.append(a) or "ok") == "ok"
+        assert ran == [{"k": "v"}]
+    finally:
+        manager._middleware[middleware.TOOL_EXECUTION_MIDDLEWARE].remove(broken_legacy)
+
+    # HostCallableReleased re-raises for scoped continuations (negative id) and drops for weak refs.
+    class _DeadChannel:
+        def call(self, _method, _params):
+            raise HostCallableReleased("released")
+
+    runtime = object.__new__(HostRuntime)
+    runtime.channel = _DeadChannel()
+    cont = runtime._host_callable_proxy({"__callable__": -42, "name": "next_call"})
+    with pytest.raises(HostCallableReleased):
+        cont()
+    weak_cb = runtime._host_callable_proxy({"__callable__": 7, "name": "notice"})
+    assert weak_cb() is None
+    with pytest.raises(RuntimeError, match="Inactive or already used"):
+        middleware._invoke_wrapper(lambda _c, _e, nxt: nxt(), None, mw.ToolExecution(tool_name="t", args={}, original_args={}), cont)

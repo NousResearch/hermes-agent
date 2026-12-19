@@ -202,3 +202,78 @@ def test_companion_provider_follows_its_plugin(tmp_path, monkeypatch, mode, sour
             manager.unload()
             if host := manager._running_plugin_host():
                 host.shutdown()
+
+
+def test_activation_dispose_fences_retained_services_and_session(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from hermes_cli.plugin_sdk.activation import Activation
+
+    home = tmp_path / "home"
+    empty = tmp_path / "empty"
+    empty.mkdir(parents=True)
+    folder = home / "plugins" / "fenced"
+    folder.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(empty))
+    (home / "config.yaml").write_text("plugins:\n  enabled: [fenced]\n  isolation: in_process\n", encoding="utf-8")
+    (folder / "plugin.yaml").write_text("name: fenced\nversion: 1.0.0\n", encoding="utf-8")
+    (folder / "__init__.py").write_text(
+        "from hermes_sdk import Plugin, SetupContext\n"
+        "plugin = Plugin()\n"
+        "retained = []\n"
+        "cleanup_wrote = []\n"
+        "@plugin.setup\n"
+        "def start(ctx: SetupContext):\n"
+        "    retained.append(ctx.services)\n"
+        "    ctx.services.state.set('alive', True)\n"
+        "    def stop():\n"
+        "        ctx.services.state.set('stopped', True)\n"
+        "        cleanup_wrote.append(ctx.services.state.get('stopped'))\n"
+        "    return stop\n",
+        encoding="utf-8",
+    )
+    plugins.discover_plugins(force=True)
+    manager = plugins.get_plugin_manager()
+    assert not manager.failed_loads()
+    mod = manager._plugins["fenced"].module
+    services = mod.retained[0]
+    assert services.state.get("alive") is True
+    assert manager.unload("fenced")
+    assert mod.cleanup_wrote == [True]
+    for call in (
+        lambda: services.settings.get("x"),
+        lambda: services.state.get("alive"),
+        lambda: services.state.set("x", 1),
+        lambda: services.state.delete("alive"),
+        lambda: services.secrets.location(),
+        lambda: services.redaction.redact("hi"),
+        lambda: services.policy.version(),
+        lambda: services.oauth.status("x"),
+        lambda: services.data_dir,
+        lambda: services.media_dir("audio"),
+        lambda: services.has_provider("tts", "x"),
+    ):
+        with pytest.raises(RuntimeError, match="plugin activation has been disposed"):
+            call()
+
+    act = Activation(SimpleNamespace(session_cwd=lambda: "/x", session_surface=lambda: "cli"))
+    sess = act.session("s1")
+    assert sess.cwd == "/x" and sess.surface == "cli"
+    act.dispose()
+    with pytest.raises(RuntimeError, match="plugin activation has been disposed"):
+        _ = sess.cwd
+    with pytest.raises(RuntimeError, match="plugin activation has been disposed"):
+        _ = sess.surface
+
+    # tools.calls keeps hermes_cli.middleware out of its top-level imports.
+    import ast
+    from pathlib import Path
+
+    calls_src = (Path(__file__).resolve().parents[2] / "tools" / "calls.py").read_text(encoding="utf-8")
+    tree = ast.parse(calls_src)
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node.module in ("hermes_cli", "hermes_cli.middleware"):
+            assert all(alias.name != "middleware" for alias in node.names)
+        elif isinstance(node, ast.Import):
+            assert all(alias.name != "hermes_cli.middleware" for alias in node.names)

@@ -201,3 +201,14 @@ class PluginState:
                 )
             from utils import atomic_json_write
             atomic_json_write(self.path, data, mode=0o600)
+
+    def delete(self, key: str) -> None:
+        """Atomically remove one key when present; no-op when absent."""
+        self._validate_key(key)
+        with _locked_plugin_state(self.path):
+            data = self._read_unlocked()
+            if key not in data:
+                return
+            del data[key]
+            from utils import atomic_json_write
+            atomic_json_write(self.path, data, mode=0o600)

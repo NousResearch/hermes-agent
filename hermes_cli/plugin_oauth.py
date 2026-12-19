@@ -222,10 +222,10 @@ def oauth_notice(manifest: Mapping[str, Any]) -> str:
 
 def oauth_surface(manifest: Mapping[str, Any]) -> set[str]:
     """One line per client for the re-pin consent delta: a new entry, or a changed authorize host, token host,
-    hosts or scopes, shows up as added. Any other change only alters the fingerprint, so the user signs in again."""
+    hosts, scopes or store, shows up as added. Any other change only alters the fingerprint, so the user signs in again."""
     lines: set[str] = set()
     for c in parse_oauth_clients(manifest)[0]:
-        lines.add(f"{c.id} ({_idp_hosts(c)} -> {', '.join(c.hosts)}; {' '.join(c.scopes)})")
+        lines.add(f"{c.id} ({_idp_hosts(c)} -> {', '.join(c.hosts)}; {' '.join(c.scopes)}; store={c.store})")
     return lines
 
 
@@ -249,7 +249,7 @@ def oauth_admission_problems(manifest: Mapping[str, Any], plugin_dir: Path) -> l
         for name in filter(None, (client.client_id_env, client.client_secret_env)):
             if name not in declared:
                 problems.append(f"oauth {client.id!r}: {name} must be declared under requires_env or optional_env")
-        if client.store == "provider" and (problem := _provider_store_problem(client.id, plugin_dir.name)):
+        if client.store == "provider" and (problem := _provider_store_problem(client.id, plugin_key(plugin_dir))):
             problems.append(problem)
     if clients and plugin_dir.name == "custom":
         problems.append("a plugin named 'custom' cannot declare oauth: `hermes auth add custom:<name>` is a custom provider")
@@ -351,19 +351,50 @@ def _read(slot: _Slot) -> Optional[dict]:
     return None if state is None else _provider_row(state)
 
 
+def _is_plugin_provider_grant(state: Any, plugin: str) -> bool:
+    """True when ``providers[plugin]`` holds a flat grant written by ``plugin_oauth``."""
+    return (isinstance(state, Mapping) and not _provider_store_problem(plugin, plugin)
+            and isinstance(state.get("fingerprint"), str) and bool(state["fingerprint"]))
+
+
+def _drop_owned_provider_grant(store: dict[str, Any], plugin: str) -> bool:
+    """Remove ``providers[plugin]`` when it holds a grant written by ``plugin_oauth`` (never ``credential_pool``)."""
+    providers = store.get("providers")
+    if not isinstance(providers, dict) or not _is_plugin_provider_grant(providers.get(plugin), plugin):
+        return False
+    del providers[plugin]
+    if store.get("active_provider") == plugin:
+        store["active_provider"] = None
+    return True
+
+
+def _remove_owned_provider_grant(plugin: str) -> bool:
+    from hermes_cli.auth import _auth_store_lock, _load_auth_store, _save_auth_store
+
+    with _auth_store_lock():
+        store = _load_auth_store()
+        if not _drop_owned_provider_grant(store, plugin):
+            return False
+        _save_auth_store(store)
+        return True
+
+
 def forget_plugin_grants(plugin: str) -> None:
     """Drop every grant of plugin key *plugin* from the active profile (``hermes plugins remove``)."""
     from hermes_cli.auth import _auth_store_lock, _load_auth_store, _save_auth_store
 
     with _auth_store_lock():
         store = _load_auth_store()
+        changed = False
         section = store.get(_SECTION)
-        if not isinstance(section, dict):
-            return
-        stale = [k for k in section if k.rsplit(":", 1)[0] == plugin]
-        if stale:
+        if isinstance(section, dict):
+            stale = [k for k in section if k.rsplit(":", 1)[0] == plugin]
             for key in stale:
                 section.pop(key)
+                changed = True
+        if _drop_owned_provider_grant(store, plugin):
+            changed = True
+        if changed:
             _save_auth_store(store)
 
 
@@ -428,6 +459,8 @@ def _quarantine(slot: _Slot, exc: AuthError) -> None:
         store = _load_auth_store()
         if slot.provider:
             state = _provider_state_in(store, slot.provider) or {}
+            if state.get("fingerprint") is None and _adoptable(slot, _provider_row(state)):
+                state["fingerprint"] = slot.client.fingerprint
             _quarantine_flat_oauth_state(state, slot.provider, exc)
             _store_provider_state(store, slot.provider, state, set_active=False)
         else:
@@ -437,11 +470,25 @@ def _quarantine(slot: _Slot, exc: AuthError) -> None:
 
 
 def _remove(slot: _Slot) -> bool:
-    """Sign out: True when a grant was removed. A provider record goes with its credential pool entry."""
+    """Sign out: True when a grant was removed. Only removes a provider record owned by this plugin."""
     if slot.provider:
-        from hermes_cli.auth import clear_provider_auth
+        from hermes_cli.auth import _auth_store_lock, _load_auth_store, _provider_state_in, _save_auth_store
 
-        return clear_provider_auth(slot.provider)
+        with _auth_store_lock():
+            store = _load_auth_store()
+            state = _provider_state_in(store, slot.provider)
+            if state is None:
+                return False
+            if not (_is_plugin_provider_grant(state, slot.provider) or _adoptable(slot, _provider_row(state))):
+                return False
+            providers = store.get("providers")
+            if not isinstance(providers, dict) or slot.provider not in providers:
+                return False
+            del providers[slot.provider]
+            if store.get("active_provider") == slot.provider:
+                store["active_provider"] = None
+            _save_auth_store(store)
+            return True
     from hermes_cli.auth import _auth_store_lock
 
     with _auth_store_lock():
@@ -751,6 +798,7 @@ class PluginOAuth:
         httpx objects of the original reach the tokens and the client secret."""
         import httpx
 
+        from agent.secret_scope import UnscopedSecretError
         from hermes_cli.auth_constants import AuthError
         from hermes_cli.plugin_provider_requests import ProviderNotSignedIn
         from hermes_cli.plugins_loader import _plugin_home_scope
@@ -762,7 +810,7 @@ class PluginOAuth:
                 return action(self._slot(oauth_id))
             except ProviderNotSignedIn as exc:
                 failure = OAuthError(str(exc), "sign_in_required")
-            except (PermissionError, ValueError) as exc:
+            except (PermissionError, ValueError, UnscopedSecretError) as exc:
                 failure = OAuthError(str(exc), "refused")
             except (AuthError, OSError, httpx.HTTPError) as exc:
                 failure = OAuthError(str(exc), "failed")
@@ -847,6 +895,17 @@ def _logout_key(plugin: str, oauth_id: str) -> Optional[str]:
 _CLI_ACTIONS = {"add": _cli_add, "status": _cli_status, "refresh": _cli_refresh, "logout": _cli_logout}
 
 
+def _logout_owned_provider(plugin: str, oauth_id: str) -> bool:
+    """Remove an owned ``store: provider`` grant even if the plugin was removed or its manifest is broken."""
+    if plugin != oauth_id:
+        from hermes_cli.plugins_cmd import _find_plugin_entry
+
+        entry = _find_plugin_entry(plugin)
+        if entry is None or not entry[4] or plugin_key(Path(str(entry[4]))) != oauth_id:
+            return False
+    return _remove_owned_provider_grant(oauth_id)
+
+
 def handle_auth_action(action: str, args: Any, provider: str) -> Optional[bool]:
     """``hermes auth add|status|refresh|logout <plugin>:<id>``; None when *provider* is not a plugin's
     ``oauth:`` entry (``custom:<name>`` stays the custom-provider pool)."""
@@ -854,10 +913,14 @@ def handle_auth_action(action: str, args: Any, provider: str) -> Optional[bool]:
     handler = _CLI_ACTIONS.get(action)
     if handler is None or not (sep and plugin and oauth_id) or plugin == "custom":
         return None
-    if action == "logout" and (key := _logout_key(plugin, oauth_id)) is not None:
-        _write_grant(key, None)  # needs no valid oauth: entry: the plugin may be gone or its manifest broken
-        print(f"Signed out of {key}; the grant was removed from this profile.")
-        return True
+    if action == "logout":
+        if (key := _logout_key(plugin, oauth_id)) is not None:
+            _write_grant(key, None)  # needs no valid oauth: entry: the plugin may be gone or its manifest broken
+            print(f"Signed out of {key}; the grant was removed from this profile.")
+            return True
+        if _logout_owned_provider(plugin, oauth_id):
+            print(f"Signed out of {oauth_id}:{oauth_id}; the grant was removed from this profile.")
+            return True
     try:
         found = _installed_client(plugin, oauth_id)
         slot = None if found is None else _slot_for(*found)

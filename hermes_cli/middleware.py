@@ -173,12 +173,22 @@ def run_checked_tool_execution(
     if (not manager.has_hook("pre_tool_call") and tool_name not in {"write_file", "patch"}
             and not any(isinstance(cb, SdkMiddleware) for cb in wrappers)):
         return run_tool_execution_middleware(tool_name, args, next_call, **context)
-    checked = deepcopy(args)
-    # Python equality considers True, 1 and 1.0 equal; the tool's schema does not.
-    fingerprint = json.dumps(checked, allow_nan=False, sort_keys=True)
+    try:
+        checked = deepcopy(args)
+        # Python equality considers True, 1 and 1.0 equal; the tool's schema does not.
+        fingerprint = json.dumps(checked, allow_nan=False, sort_keys=True)
+    except (ValueError, TypeError) as exc:
+        return tool_error(
+            f"Tool arguments must be JSON-serializable: {exc}",
+            error_type="invalid_arguments",
+        )
 
     def dispatch(proposed: dict[str, Any]) -> Any:
-        if json.dumps(proposed, allow_nan=False, sort_keys=True) != fingerprint:
+        try:
+            proposed_fingerprint = json.dumps(proposed, allow_nan=False, sort_keys=True)
+        except (ValueError, TypeError):
+            return tool_error("Tool arguments changed after authorization; make edits in tool_request instead")
+        if proposed_fingerprint != fingerprint:
             return tool_error("Tool arguments changed after authorization; make edits in tool_request instead")
         return next_call(checked)
 
@@ -244,7 +254,7 @@ def _run_execution_chain(kind: str, terminal_call: Callable[[Any], Any], **kwarg
             manager._report_hook_failure(kind, callback, call_kwargs, exc, surface="Middleware")
             if next_succeeded:
                 return next_result
-            if next_called:
+            if next_called or isinstance(callback, SdkMiddleware):
                 raise
             return call_at(index + 1, payload)
 
@@ -365,10 +375,12 @@ class SdkMiddleware:
             raise
         if answer == {"forward": True} and original is not missing:
             return original
-        if key == "args" and "return" in answer:
+        if key == "args" and isinstance(answer, dict) and "return" in answer:
             from hermes_sdk.projection import thaw
 
             return thaw(answer["return"])
+        if failure is not None:
+            raise failure from None
         raise TypeError("Expected this invocation's Forward")
 
 
@@ -384,7 +396,14 @@ def _invoke_wrapper(fn: Callable, ctx: Any, event: Any, next_call: Callable | No
         if next_call is None or get_ident() != owner:
             raise RuntimeError("Inactive or already used middleware continuation")
         invoke, next_call = next_call, None
-        view = invoke(thaw(replacement))
+        from hermes_cli.plugin_host_wire import HostCallableReleased
+
+        try:
+            view = invoke(thaw(replacement))
+        except HostCallableReleased as exc:
+            raise RuntimeError("Inactive or already used middleware continuation") from exc
+        if not isinstance(view, dict):
+            raise RuntimeError("Inactive or already used middleware continuation")
         if view.get("failed"):
             raise DownstreamFailed("Downstream execution failed")
         forwarded = Forward(view.get("value", Unavailable()))

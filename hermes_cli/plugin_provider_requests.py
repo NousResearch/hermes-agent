@@ -309,12 +309,12 @@ class _Signer:
     renew: Optional[Callable[[str, str], tuple[dict[str, str], str]]] = None
 
 
-def _attach(request: Any, provider: str, signer: _Signer, url: str, rejected: str) -> list[str] | BaseException:
+def _attach(request: Any, provider: str, signer: _Signer, url: str, rejected: Optional[str]) -> list[str] | BaseException:
     """Put the credential on *request* and return its redaction strings, or the refusal to raise instead."""
     import httpx
 
     try:
-        if rejected and signer.renew is not None:
+        if rejected is not None and signer.renew is not None:
             auth_headers, credential_base = signer.renew(url, rejected)
         else:
             auth_headers, credential_base = signer.resolve(url)
@@ -358,7 +358,7 @@ def _send_attempts(client: Any, provider: str, signer: _Signer, method: str, url
     import httpx
 
     secrets: list[str] = []
-    rejected = ""
+    rejected: Optional[str] = None
     while True:
         request = client.build_request(method, url, json=payload, content=content, headers=dict(headers or {}))
         attached = _attach(request, provider, signer, url, rejected)
@@ -369,9 +369,9 @@ def _send_attempts(client: Any, provider: str, signer: _Signer, method: str, url
             response = client.send(request)
         except httpx.HTTPError as exc:
             return _http_error(exc, _scrub(str(exc), secrets))
-        if response.status_code != 401 or signer.renew is None or rejected:
+        if response.status_code != 401 or signer.renew is None or rejected is not None:
             return _redacted(response, secrets)
-        rejected = request.headers["Authorization"].removeprefix("Bearer ")
+        rejected = request.headers.get("Authorization", "").removeprefix("Bearer ")
 
 
 __all__ = [

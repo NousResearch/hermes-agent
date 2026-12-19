@@ -426,3 +426,129 @@ def voice(ctx, params): return [ctx.session_id, params['name'], os.getpid()]
     assert get_source("sdk_source") is None
     assert plugin_rpc_handler("plugin.soundcheck.voice.name") is None
     assert not plugins.get_plugin_auxiliary_tasks()
+
+
+def test_cli_repeat_tuple_default_does_not_crash_or_mutate(package, capsys):
+    _, activate, _ = package
+    activate("""
+import json
+from hermes_sdk import CliArgument, Plugin
+plugin = Plugin()
+
+@plugin.cli_command('tags', arguments=(CliArgument('--tag', repeat=True, default=('a',)),))
+def tags(ctx, args):
+    return json.dumps([type(args['tag']).__name__, list(args['tag'])])
+""")
+    parser = _cli("tags")
+
+    def run(*argv: str) -> list:
+        parsed = parser.parse_args(argv)
+        capsys.readouterr()
+        assert parsed.func(parsed) == 0
+        return json.loads(capsys.readouterr().out)
+
+    assert run("tags") == ["tuple", ["a"]]
+    assert run("tags", "--tag", "b", "--tag", "c") == ["tuple", ["a", "b", "c"]]
+    assert run("tags") == ["tuple", ["a"]]
+
+
+def test_sdk_role_match_and_exclusive_memory_validation(tmp_path, monkeypatch, caplog):
+    from plugins import plugin_loader
+
+    for name, filename, body, role, expected in (
+        ("upper", "plugin.yaml", "name: upper\nsdk_provider_role: Memory\n", "memory", True),
+        ("yml_list", "plugin.yml", "name: yml_list\nsdk_provider_role: [memory, tts]\n", "memory", True),
+        ("yml_miss", "plugin.yml", "name: yml_miss\nsdk_provider_role: [tts]\n", "memory", False),
+        ("ctx_eng", "plugin.yaml", "name: ctx_eng\nsdk_provider_role: CONTEXT_ENGINE\n", "context_engine", True),
+        ("absent", "plugin.yaml", "name: absent\n", "memory", None),
+    ):
+        d = tmp_path / name
+        d.mkdir()
+        (d / "__init__.py").write_text("raise RuntimeError('must not import')\n", encoding="utf-8")
+        (d / filename).write_text(body, encoding="utf-8")
+        assert plugin_loader.sdk_role_match(d, role) is expected
+
+    no_init = tmp_path / "no_init"
+    no_init.mkdir()
+    (no_init / "plugin.yaml").write_text("name: no_init\nsdk_provider_role: memory\n", encoding="utf-8")
+    assert plugin_loader.sdk_role_match(no_init, "memory") is False
+    assert memory._is_memory_provider_dir(tmp_path / "upper") is True
+    assert memory._is_memory_provider_dir(tmp_path / "yml_list") is True
+    assert context_engine._is_context_engine_dir(tmp_path / "ctx_eng") is True
+
+    # Explicit non-matching role overrides legacy source heuristic.
+    override = tmp_path / "override"
+    override.mkdir()
+    (override / "plugin.yaml").write_text("name: override\nsdk_provider_role: tts\n", encoding="utf-8")
+    (override / "__init__.py").write_text("class MemoryProvider: pass\n", encoding="utf-8")
+    assert memory._is_memory_provider_dir(override) is False
+
+    # Exclusive SDK memory plugin declaring extra tools is rejected by validation.
+    extra = tmp_path / "extra_mem"
+    extra.mkdir()
+    (extra / "plugin.yaml").write_text(
+        "name: extra_mem\nversion: 1.0.0\nkind: exclusive\ndescription: x\nprovides_tools: [rogue]\n",
+        encoding="utf-8",
+    )
+    (extra / "__init__.py").write_text(
+        "from hermes_sdk import Plugin\n"
+        "from hermes_sdk.providers import MemoryProvider\n"
+        "class M(MemoryProvider):\n"
+        "    name = 'extra_mem'\n"
+        "    def is_available(self): return True\n"
+        "plugin = Plugin()\n"
+        "plugin.memory(M)\n"
+        "@plugin.tool\n"
+        "def rogue(): return 'no'\n",
+        encoding="utf-8",
+    )
+    report = validate_plugin_dir(extra)
+    assert not report.ok and any("only plugin.memory(factory)" in str(c) for c in report.checks), report.to_dict()
+
+    # Broken SDK memory factory is logged and returns None instead of propagating uncaught.
+    broken = tmp_path / "broken_mem"
+    broken.mkdir()
+    (broken / "plugin.yaml").write_text("name: broken_mem\nkind: exclusive\nsdk_provider_role: memory\n", encoding="utf-8")
+    (broken / "__init__.py").write_text(
+        "from hermes_sdk import Plugin\n"
+        "plugin = Plugin()\n"
+        "plugin.memory(lambda: (_ for _ in ()).throw(RuntimeError('boom')))\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "h"))
+    with caplog.at_level("WARNING"):
+        assert memory._load_provider_from_dir(broken) is None
+    assert any("failed to register" in r.getMessage() for r in caplog.records)
+
+    # Non-exclusive Activation.bind rejects plugin.memory(factory).
+    from types import SimpleNamespace
+    from hermes_cli.plugin_sdk.activation import Activation
+    from hermes_sdk import Plugin
+
+    p = Plugin()
+    p.memory(lambda: None)
+    with pytest.raises(ValueError, match="kind: exclusive"):
+        Activation(SimpleNamespace()).bind(p)
+
+
+def test_bind_provider_does_not_eagerly_import_unrelated_families(tmp_path):
+    import subprocess
+
+    script = (
+        "import sys\n"
+        "from types import SimpleNamespace\n"
+        "from hermes_sdk.providers import TTSProvider\n"
+        "from hermes_cli.plugin_sdk.activation import Activation\n"
+        "class MyTTS(TTSProvider):\n"
+        "    name = 'my-tts'\n"
+        "    def synthesize(self, text, output_path, **kw): return output_path\n"
+        "seen = []\n"
+        "ctx = SimpleNamespace(register_tts_provider=lambda p: seen.append(p.name) or object())\n"
+        "Activation(ctx).bind_provider(MyTTS())\n"
+        "assert seen == ['my-tts']\n"
+        "for mod in ('agent.video_gen_provider', 'agent.browser_provider', 'agent.delegation_provider'):\n"
+        "    assert mod not in sys.modules, f'eagerly imported {mod}'\n"
+    )
+    env = {**os.environ, "HERMES_HOME": str(tmp_path)}
+    proc = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr

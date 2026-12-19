@@ -142,7 +142,7 @@ def register(ctx):
     for raw, result in [
         ("Ready", (expected, False)),
         ("Next", (None, False)),
-        ("fail", (None, True)),
+        ("fail", ("Override: fail", False)),
     ]:
         assert (
             manager.run_held_transforms(held, response_text=raw, session_id="chat")
@@ -288,3 +288,31 @@ def bracket(ctx, event):
     )
     closed = lifecycle.finalize_session(session_id="same", platform="cli")
     assert lifecycle.session_end_messages(closed) == ["same:interrupted,rate_limit"]
+
+
+def test_non_holding_sdk_transform_failure_does_not_withhold_held_reply(install):
+    holder = """
+from hermes_sdk import Plugin, model
+plugin = Plugin()
+
+@plugin.on(model.output, hold_stream=True)
+def keep(ctx, event):
+    if event.response_text == 'holder-fail':
+        raise RuntimeError('holder broke')
+    if event.response_text == 'empty':
+        return None
+    return 'held:' + event.response_text
+"""
+    observer = """
+from hermes_sdk import Plugin, model
+plugin = Plugin()
+
+@plugin.on(model.output, hold_stream=False)
+def flaky(ctx, event):
+    raise RuntimeError('non-holder broke')
+"""
+    manager = install(holder, observer)
+    held = manager.held_transforms()
+    assert manager.run_held_transforms(held, response_text="hello", session_id="s") == ("held:hello", False)
+    assert manager.run_held_transforms(held, response_text="holder-fail", session_id="s") == (None, True)
+    assert manager.run_held_transforms(held, response_text="empty", session_id="s") == (None, True)

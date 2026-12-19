@@ -8,6 +8,35 @@ from typing import Literal, Protocol, TypedDict, get_args
 
 MediaKind = Literal["audio", "images", "videos"]
 
+__all__ = [
+    "LlmService",
+    "MediaKind",
+    "ModelServices",
+    "NavigationDecision",
+    "OAuthError",
+    "OAuthFailure",
+    "OAuthResponse",
+    "OAuthService",
+    "OAuthState",
+    "OAuthStatus",
+    "PolicyService",
+    "RedactionService",
+    "SecretsService",
+    "Services",
+    "SessionService",
+    "SettingsService",
+    "SetupContext",
+    "StateService",
+]
+
+
+class StateService(Protocol):
+    """Read, write and delete durable JSON key/value state owned by this plugin."""
+
+    def get(self, key: str, default: object = None) -> object: ...
+    def set(self, key: str, value: object) -> None: ...
+    def delete(self, key: str) -> None: ...
+
 
 class SettingsService(Protocol):
     """Read and write keys relative to this plugin's settings."""
@@ -227,6 +256,7 @@ class Services:
     redaction: RedactionService
     policy: PolicyService
     oauth: OAuthService
+    state: StateService
     _directory: Callable[[], Path] = field(repr=False)
     _media: Callable[[MediaKind], Path] = field(repr=False)
     _has_provider: Callable[[str, str], bool] = field(repr=False)

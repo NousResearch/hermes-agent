@@ -358,9 +358,10 @@ class HostRuntime:
 
     def _host_callable_proxy(self, ref: dict) -> Callable[..., Any]:
         """A host-side callable that arrived inside a call's arguments (``notice_callback``): calling
-        it sends ``host_invoke`` back to the parent. A ref the parent has since released (the next
-        turn's callback replaced it) no-ops, the same as a notice sink that is gone."""
+        it sends ``host_invoke`` back to the parent. A weakly-held ref (positive id) the parent has
+        since released no-ops; a scoped continuation (negative id, e.g. ``next_call``) raises."""
         ref_id, async_ref = int(ref["__callable__"]), bool(ref.get("async"))
+        is_continuation = ref_id < 0 or ref.get("name") in {"next_call", "cli_echo", "cli_wait"}
 
         def invoke(*args: Any, **kwargs: Any) -> Any:
             try:
@@ -368,6 +369,8 @@ class HostRuntime:
                                                                 "args": encode(list(args)),
                                                                 "kwargs": encode(dict(kwargs))}), None)
             except HostCallableReleased:
+                if is_continuation:
+                    raise
                 logger.debug("plugin host callable %s was released; dropping the call", ref.get("name"))
                 return None
 
@@ -423,9 +426,15 @@ class HostRuntime:
         captured: list[Any] = []
         ctx = _CapturingContext(self, plugin_key, params, capture, base, captured,
                                 forward=bool(params.get("forward")))
-        if capture == "register_memory_provider" and (collect := memory_registration(module)) is not None:
-            collect(ctx)
-            return self._describe_object(plugin_key, captured[0])
+        if capture == "register_memory_provider":
+            try:
+                collect = memory_registration(module)
+                if collect is not None:
+                    collect(ctx)
+                    return self._describe_object(plugin_key, captured[0]) if captured else None
+            except Exception:
+                logger.warning("SDK memory provider '%s' failed to register", params.get("name"), exc_info=True)
+                return None
         register = registration(module)
         if callable(register):
             try:

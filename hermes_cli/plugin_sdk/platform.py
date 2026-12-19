@@ -86,17 +86,40 @@ class GraphFactory:
         await callback(change.model_dump())
 
 
+def _detach_discord_listener(native: Any, listener: Callable[[Any], Awaitable[None]]) -> None:
+    remover = getattr(native, "remove_listener", None)
+    if callable(remover):
+        try:
+            remover(listener, "on_message")
+            return
+        except (KeyError, ValueError, TypeError):
+            pass
+    table = getattr(native, "extra_events", None)
+    if isinstance(table, dict) and isinstance(handlers := table.get("on_message"), list):
+        handlers[:] = [entry for entry in handlers if entry is not listener]
+        if not handlers:
+            table.pop("on_message", None)
+
+
 class DirectMessageFactory:
     """One native listener per declaration. Rewiring keys callable instances by identity."""
 
     def __init__(self, callback: Callable[[Payload], Awaitable[None]]) -> None:
         self.callback: Callable[[Payload], Awaitable[None]] | None = callback
+        self._listeners: list[tuple[Callable[[], Any], Callable[[Any], Awaitable[None]]]] = []
 
     def close(self) -> None:
-        # The native listener can outlive its registration until the next gateway rewire.
         self.callback = None
+        listeners, self._listeners = self._listeners, []
+        for native_ref, listener in listeners:
+            native = native_ref()
+            if native is not None:
+                _detach_discord_listener(native, listener)
 
     def __call__(self, native: Any, adapter: "BasePlatformAdapter") -> None:
+        if self.callback is None:
+            return
+
         async def received(message: Any) -> None:
             callback = self.callback
             if (
@@ -117,6 +140,13 @@ class DirectMessageFactory:
             await callback(event.model_dump())
 
         native.add_listener(received, "on_message")
+        try:
+            native_ref: Callable[[], Any] = weakref.ref(native)
+        except TypeError:
+            def native_ref(obj: Any = native) -> Any:
+                return obj
+        self._listeners = [(ref, fn) for ref, fn in self._listeners if ref() is not None]
+        self._listeners.append((native_ref, received))
 
 
 def bind_platform(ctx: "Registrar", platform: Platform, services: "Services") -> None:

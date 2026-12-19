@@ -187,6 +187,7 @@ def test_gateway_text_delivery(install, mode):
         assert not manager.get_platform_handler_factories("discord")
         assert not manager.get_platform_handler_factories("msgraph_webhook")
         assert graph._notification_scheduler is None
+        assert not client.extra_events.get("on_message")
         await receive(object())  # A stale listener must exit before touching the event.
         rewire()
         assert not client.extra_events.get("on_message")
@@ -213,3 +214,31 @@ def register(ctx):
     assert "register_platform()" in failure.error
     assert not manager.get_platform_handler_factories("discord")
     assert platform_registry.get("courier") is None
+
+
+def test_direct_message_factory_close_calls_remove_listener():
+    from hermes_cli.plugin_sdk.platform import DirectMessageFactory
+
+    class _Bot:
+        def __init__(self):
+            self.listeners: list[tuple] = []
+            self.removed: list[tuple] = []
+
+        def add_listener(self, fn, name):
+            self.listeners.append((fn, name))
+
+        def remove_listener(self, fn, name):
+            self.removed.append((fn, name))
+            self.listeners.remove((fn, name))
+
+    async def noop(_payload):
+        return None
+
+    bot = _Bot()
+    factory = DirectMessageFactory(noop)
+    factory(bot, SimpleNamespace())
+    assert len(bot.listeners) == 1
+    factory.close()
+    assert bot.listeners == [] and len(bot.removed) == 1
+    factory.close()
+    assert len(bot.removed) == 1

@@ -252,3 +252,111 @@ def test_provider_store_keeps_the_legacy_login_for_upgrade_and_rollback(tunes):
              "scopes": ["x"], "client_id_env": "TUNES_CLIENT_ID", "hosts": ["api.example.com"], "store": "provider"}
     manifest = {"name": "qwen-oauth", "optional_env": ["TUNES_CLIENT_ID"], "oauth": [entry]}
     assert any("Hermes provider" in p for p in oauth_admission_problems(manifest, _home() / "plugins" / "qwen-oauth"))
+
+
+def test_provider_store_cleanup_ownership_nested_keys_surface_and_unscoped_error(tunes, tmp_path, monkeypatch):
+    from agent.secret_scope import UnscopedSecretError
+    from hermes_cli import plugin_oauth, plugin_provider_requests as ppr
+    from hermes_cli.plugins_cmd_catalog import plugin_surface, surface_delta
+    from hermes_sdk import OAuthError
+
+    _, cli, _ = tunes("provider")
+    cli("login")
+    assert "tunes" in _auth_json()["providers"]
+
+    # Unrelated provider (no fingerprint) and credential_pool entry are untouched by sign_out / forget_plugin_grants.
+    store_path = _home() / "auth.json"
+    data = json.loads(store_path.read_text(encoding="utf-8"))
+    data["credential_pool"] = {"tunes": [{"access_token": "pool-keep"}], "other": [{"access_token": "p2"}]}
+    data["providers"]["other"] = {"access_token": "third-party-keep"}
+    store_path.write_text(json.dumps(data), encoding="utf-8")
+
+    # forget_plugin_grants cleans up owned store: provider grant, preserving credential_pool and unrelated providers.
+    plugin_oauth.forget_plugin_grants("tunes")
+    plugin_oauth.forget_plugin_grants("other")
+    after = _auth_json()
+    assert "tunes" not in after["providers"]
+    assert after["providers"]["other"] == {"access_token": "third-party-keep"}
+    assert after["credential_pool"]["tunes"] == [{"access_token": "pool-keep"}]
+
+    # sign_out refuses to delete an un-owned provider entry and preserves credential_pool.
+    data = _auth_json()
+    data["providers"]["tunes"] = {"access_token": "foreign-token"}
+    store_path.write_text(json.dumps(data), encoding="utf-8")
+    ctx_oauth = plugins.get_plugin_manager()._plugins["tunes"].manifest.path
+    assert ctx_oauth is not None
+    facade = plugin_oauth.PluginOAuth(Path(ctx_oauth), lambda: _home())
+    assert facade.sign_out("tunes") is False
+    assert _auth_json()["providers"]["tunes"] == {"access_token": "foreign-token"}
+    assert _auth_json()["credential_pool"]["tunes"] == [{"access_token": "pool-keep"}]
+
+    # Post-removal `hermes auth logout tunes:tunes` drops an owned store: provider grant.
+    cli("login")
+    import shutil
+    shutil.rmtree(Path(ctx_oauth))
+    assert handle_auth_action("logout", argparse.Namespace(), "tunes:tunes") is True
+    assert "tunes" not in _auth_json()["providers"]
+    assert _auth_json()["credential_pool"]["tunes"] == [{"access_token": "pool-keep"}]
+    assert handle_auth_action("logout", argparse.Namespace(), "other:other") is None
+    assert _auth_json()["providers"]["other"] == {"access_token": "third-party-keep"}
+
+    # Nested plugin key (team/demo) with store: provider is rejected consistently by admission and _slot_for.
+    nested = _home() / "plugins" / "team" / "demo"
+    nested.mkdir(parents=True)
+    nested_entry = {
+        "id": "demo", "authorize_url": "https://idp.example.com/a", "token_url": TOKEN_URL,
+        "scopes": ["x"], "client_id_env": "TUNES_CLIENT_ID", "hosts": ["api.example.com"], "store": "provider",
+    }
+    nested_manifest = {"name": "demo", "optional_env": ["TUNES_CLIENT_ID"], "oauth": [nested_entry]}
+    assert any("team/demo" in p for p in oauth_admission_problems(nested_manifest, nested))
+    (nested / "plugin.yaml").write_text(json.dumps(nested_manifest), encoding="utf-8")
+    with pytest.raises(PermissionError, match="team/demo"):
+        plugin_oauth._slot_for(nested, plugin_oauth.parse_oauth_clients(nested_manifest)[0][0])
+
+    # oauth_surface includes store so flipping plugin -> provider triggers a consent delta.
+    base_entry = {**nested_entry, "id": "tunes", "store": "plugin"}
+    prov_entry = {**base_entry, "store": "provider"}
+    s_plugin = plugin_oauth.oauth_surface({"oauth": [base_entry]})
+    s_provider = plugin_oauth.oauth_surface({"oauth": [prov_entry]})
+    assert s_plugin != s_provider and any("store=provider" in line for line in s_provider)
+    assert "oauth" in surface_delta(
+        plugin_surface({"name": "tunes", "oauth": [base_entry]}, tmp_path),
+        plugin_surface({"name": "tunes", "oauth": [prov_entry]}, tmp_path),
+    )
+
+    # PluginOAuth._run wraps UnscopedSecretError cleanly as OAuthError(reason="refused").
+    demo_facade = plugin_oauth.PluginOAuth(nested, lambda: _home())
+
+    def raise_unscoped(_slot):
+        raise UnscopedSecretError("TUNES_CLIENT_ID", "no scope active")
+
+    with pytest.raises(OAuthError) as excinfo:
+        demo_facade._run("demo", raise_unscoped)
+    assert excinfo.value.reason == "refused"
+    flat = _home() / "plugins" / "flat"
+    flat.mkdir(parents=True)
+    flat_entry = {**base_entry, "id": "flat"}
+    (flat / "plugin.yaml").write_text(json.dumps({"name": "flat", "oauth": [flat_entry]}), encoding="utf-8")
+    flat_facade = plugin_oauth.PluginOAuth(flat, lambda: _home())
+    with pytest.raises(OAuthError) as excinfo2:
+        flat_facade._run("flat", raise_unscoped)
+    assert excinfo2.value.reason == "refused" and "TUNES_CLIENT_ID" in str(excinfo2.value)
+
+    # _send_signed terminates after 2 attempts on empty bearer and missing Authorization header (no loop / KeyError).
+    for header_map in ({"Authorization": "Bearer "}, {}):
+        sent_count = 0
+        renew_calls: list[str] = []
+
+        def answer(_self, _req):
+            nonlocal sent_count
+            sent_count += 1
+            return httpx.Response(401, content=b"nope")
+
+        monkeypatch.setattr(httpx.HTTPTransport, "handle_request", answer)
+        signer = ppr._Signer(
+            origins=frozenset({("https", "api.example.com", 443)}),
+            resolve=lambda url, h=header_map: (dict(h), url),
+            renew=lambda url, rej, h=header_map, rc=renew_calls: (rc.append(rej) or dict(h), url),
+        )
+        resp = ppr._send_signed("test", signer, "GET", "https://api.example.com/v1")
+        assert resp.status == 401 and sent_count == 2 and renew_calls == [""]

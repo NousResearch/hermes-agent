@@ -110,6 +110,27 @@ class TestCompressImageToJpeg:
         finally:
             os.remove(out)
 
+    def test_exif_rotated_image_is_sent_upright(self, tmp_path):
+        """The JPEG carries no EXIF, so a phone photo tagged Orientation=6 must be rotated in pixels."""
+        adapter = _adapter()
+        adapter._IMG_COMPRESS_THRESHOLD_BYTES = 0
+        stored = Image.new("RGB", (400, 200), (0, 0, 255))
+        stored.paste((255, 0, 0), (0, 0, 200, 200))  # stored left half red
+        exif = Image.Exif()
+        exif[0x0112] = 6  # display = stored rotated 90 degrees clockwise
+        src = tmp_path / "phone.webp"
+        stored.save(src, "WEBP", exif=exif.tobytes(), lossless=True)
+
+        out = adapter._compress_image_to_jpeg(str(src))
+        assert out is not None
+        try:
+            with Image.open(out) as jpg:
+                assert jpg.size == (200, 400)
+                r, _, b = jpg.getpixel((100, 50))  # displayed top half = stored left half
+                assert r > 200 and b < 60
+        finally:
+            os.remove(out)
+
     def test_missing_file_returns_none(self, tmp_path):
         adapter = _adapter()
         assert adapter._compress_image_to_jpeg(str(tmp_path / "gone.png")) is None

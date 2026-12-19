@@ -112,6 +112,49 @@ def _body():
     return {"team_id": TEAM, "event_id": "Ev0BRUTU4GP7"}
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("metadata", [
+    {"reply_count": 1, "latest_reply": UNFURL_EVENT_TS},
+    {"attachments": [{"is_app_unfurl": True, "title": "preview"}]},
+    {"attachments": [{"original_url": "https://example.com/a", "title": "preview"}]},
+])
+@pytest.mark.parametrize("prior_edit", [False, True])
+async def test_cold_adapter_ignores_unchanged_parent(metadata, prior_edit):
+    """After a restart the only evidence of the previous revision is in Slack's envelope."""
+    delivered = []
+    adapter = _make_adapter(delivered)
+    adapter._resolve_user_name = AsyncMock(return_value="richard")
+    parent = _original_event()
+    if prior_edit:
+        parent["edited"] = {"user": USER, "ts": "1787365410.000001"}
+    event = dict(_unfurl_event(), previous_message=parent, message={**parent, **metadata})
+
+    await adapter._handle_slack_message(event, _body())
+
+    assert delivered == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delta", [
+    {"text": "<@U0BCLP7DB7B> corrected"},
+    {"edited": {"user": USER, "ts": UNFURL_EVENT_TS}},
+    {"blocks": [{"type": "section", "text": {"type": "plain_text", "text": "new"}}]},
+    {"attachments": [{"title": "new content"}]},
+    {"attachments": [{"is_share": True, "is_msg_unfurl": True, "text": "new share"}]},
+    {"files": [{"id": "F_TEST", "name": "notes.txt", "mode": "tombstone"}]},
+])
+async def test_cold_adapter_keeps_possible_user_edits(delta):
+    delivered = []
+    adapter = _make_adapter(delivered)
+    adapter._resolve_user_name = AsyncMock(return_value="richard")
+    parent = _original_event()
+    event = dict(_unfurl_event(), previous_message=parent, message={**parent, **delta})
+
+    await adapter._handle_slack_message(event, _body())
+
+    assert len(delivered) == 1
+
+
 class TestUnfurlDuringInflightMessage:
     def test_unfurl_arriving_mid_flight_does_not_create_second_turn(self):
         """THE regression: unfurl lands while the original is still awaiting."""

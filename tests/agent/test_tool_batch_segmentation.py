@@ -747,3 +747,19 @@ class TestPathCanonicalization:
         assert _paths_overlap(upper, lower), (
             "Case-insensitive aliases must overlap on Windows"
         )
+
+    def test_deleted_process_cwd_does_not_break_planning(self, tmp_path, monkeypatch):
+        """#171776: a deleted process cwd must not fail the batch. Absolute paths
+        still plan in parallel; a relative path becomes a sequential barrier."""
+        from pathlib import Path
+
+        def _gone():
+            raise FileNotFoundError(2, "No such file or directory")
+
+        monkeypatch.setattr(Path, "cwd", staticmethod(_gone))
+        a = _tc("read_file", json.dumps({"path": str(tmp_path / "a.txt")}))
+        b = _tc("read_file", json.dumps({"path": str(tmp_path / "b.txt")}))
+        rel = _tc("read_file", json.dumps({"path": "c.txt"}))
+
+        assert _plan_tool_batch_segments([a, b]) == [("parallel", [a, b])]
+        assert _plan_tool_batch_segments([a, rel]) == [("sequential", [a, rel])]

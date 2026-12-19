@@ -403,8 +403,10 @@ def _canonical_path(raw_path: str, execution_cwd: Optional[Path] = None) -> Path
     """Canonical, OS-aware path for overlap detection (realpath + normcase); relative paths
     resolve against *execution_cwd* or ``Path.cwd()``."""
     expanded = Path(raw_path).expanduser()
-    base = execution_cwd if execution_cwd is not None else Path.cwd()
-    candidate = expanded if expanded.is_absolute() else base / expanded
+    if expanded.is_absolute():
+        candidate = expanded
+    else:
+        candidate = (execution_cwd if execution_cwd is not None else Path.cwd()) / expanded
     return Path(os.path.normcase(os.path.realpath(os.path.abspath(str(candidate)))))
 
 
@@ -425,8 +427,12 @@ def _extract_parallel_scope_paths(
         raw_path = function_args.get("path")
         # search_files defaults its root to the cwd; reserving it beats demoting every bare search.
         raw_paths = [raw_path] if isinstance(raw_path, str) and raw_path.strip() else ["."] if tool_name == "search_files" else []
-    # dict.fromkeys dedupes while preserving first-seen order.
-    return list(dict.fromkeys(_canonical_path(raw, execution_cwd) for raw in raw_paths if isinstance(raw, str) and raw.strip()))
+    try:
+        # dict.fromkeys dedupes while preserving first-seen order.
+        return list(dict.fromkeys(_canonical_path(raw, execution_cwd) for raw in raw_paths if isinstance(raw, str) and raw.strip()))
+    except FileNotFoundError:
+        # A relative path with a deleted process cwd has no knowable scope: run it as a barrier.
+        return []
 
 
 def _extract_parallel_scope_path(

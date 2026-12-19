@@ -33,5 +33,7 @@ async def test_busy_default_follows_the_surface(monkeypatch, source, display, ex
     from gateway.session_busy_controls import busy_config
     connection, policy = _connection(source, display)
     monkeypatch.setattr(session_policy, 'policy_for_source', lambda runner, src: policy)
+    # These cases are about the frozen/surface default: the profile has no readable config here.
+    monkeypatch.setattr(session_policy, '_read_profile_config', lambda authority: None)
     result = await busy_config(connection, SessionRef('p', 's'), {'session_id': 's', 'key': 'busy'})
     assert result == {'key': 'busy', 'value': expected, 'scope': 'session'}, json.dumps(result)

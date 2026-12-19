@@ -80,6 +80,15 @@ def test_linked_interpreters_share_the_base_but_still_check_each_head(tmp_path, 
     _git(repo, "worktree", "add", "--detach", str(sibling), base)
     env = {**os.environ, "PATH": str(Path(find_ty_bin()).parent) + os.pathsep + os.environ["PATH"]}
     cache = repo / ".git" / "hermes-ty-base"
+    _git(repo, "sparse-checkout", "set", "--cone", "unrelated")
+    (repo / "edit.py").write_text("x = 1\n", encoding="utf-8")
+    sparse = subprocess.run(
+        [sys.executable, lint_baseline.__file__, "--repo", str(repo), "ty-gate", "--base", base],
+        cwd=repo, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=False,
+    )
+    assert sparse.returncode == 0, sparse.stderr
+    assert not cache.exists()
+    _git(repo, "sparse-checkout", "disable")
     reports = []
     for tree, code, expected in ((repo, "x: int = 1", 0), (sibling, 'x: int = "bad"', 1)):
         python = tree / ".venv" / "bin" / "python"

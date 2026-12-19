@@ -690,25 +690,9 @@ def _has_external_ty_config() -> bool:
     return any((Path(root) / "ty/ty.toml").is_file() for root in (config_home, appdata) if root)
 
 
-@contextmanager
-def _base_lock(cache: Path) -> Generator[None]:
-    """Coalesce simultaneous POSIX cache misses. Atomic replacement suffices without flock."""
-    if os.name != "posix":
-        yield
-        return
-    import fcntl
-
-    try:
-        handle = cache.with_suffix(".lock").open("ab")
-    except OSError:
-        yield
-        return
-    with handle:
-        try:
-            fcntl.flock(handle, fcntl.LOCK_EX)
-        except OSError:
-            pass  # e.g. an unsupported network filesystem: still run the check
-        yield
+def _full_checkout(repo: Path) -> bool:
+    sparse = _git(repo, "config", "--bool", "--default=false", "core.sparseCheckout", check=False)
+    return sparse.returncode == 0 and sparse.stdout.strip() == "false"
 
 
 def _ignore_state(repo: Path, common: Path) -> list[str] | None:
@@ -737,35 +721,36 @@ def _local_base_ty(
     repo: Path, base_sha: str, ty_cmd: str | list[str], ty_python: Path, *, cache_pin: str | None,
 ) -> str:
     """One isolated base report per clone, shared by its linked worktrees. Never cache HEAD."""
-    def scan() -> str:
+    def scan() -> tuple[str, bool]:
         with _base_worktree(repo, base_sha) as wt:
-            return _run_ty(wt, None, ty_cmd, ty_python=ty_python)
+            return _run_ty(wt, None, ty_cmd, ty_python=ty_python), _full_checkout(wt)
 
-    if cache_pin is None:
-        return scan()
+    if cache_pin is None or not _full_checkout(repo):
+        return scan()[0]
     common = _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
     cache = Path(common) / "hermes-ty-base"
-    with _base_lock(cache):
-        ignores = _ignore_state(repo, Path(common))
-        if ignores is None:
-            return scan()
-        key = json.dumps(["local", KEY_SCHEMA_VERSION, base_sha, cache_pin, sys.platform,
-                          sys.version_info[:3], str(Path(sys.executable).resolve()), ignores])
-        try:
-            digest, _, report = cache.read_text(encoding="utf-8-sig").partition("\n")
-            if report and digest == hashlib.sha256((key + report).encode()).hexdigest():
-                return report
-        except (OSError, UnicodeError):
-            pass
-        report = scan()
-        if ignores != _ignore_state(repo, Path(common)):
+    # Atomic replacement keeps readers consistent. Concurrent misses may duplicate
+    # a scan, but cannot queue unrelated worktrees behind a slow checker.
+    ignores = _ignore_state(repo, Path(common))
+    if ignores is None:
+        return scan()[0]
+    key = json.dumps(["local-full", KEY_SCHEMA_VERSION, base_sha, cache_pin, sys.platform,
+                      sys.version_info[:3], str(Path(sys.executable).resolve()), ignores])
+    try:
+        digest, _, report = cache.read_text(encoding="utf-8-sig").partition("\n")
+        if report and digest == hashlib.sha256((key + report).encode()).hexdigest():
             return report
-        digest = hashlib.sha256((key + report).encode()).hexdigest()
-        try:
-            _atomic_write_text(cache, f"{digest}\n{report}")
-        except OSError as exc:
-            print(f"ty gate: could not cache base report: {exc}", file=sys.stderr)
+    except (OSError, UnicodeError):
+        pass
+    report, complete = scan()
+    if not complete or ignores != _ignore_state(repo, Path(common)):
         return report
+    digest = hashlib.sha256((key + report).encode()).hexdigest()
+    try:
+        _atomic_write_text(cache, f"{digest}\n{report}")
+    except OSError as exc:
+        print(f"ty gate: could not cache base report: {exc}", file=sys.stderr)
+    return report
 
 
 def cmd_ty_gate(args: argparse.Namespace) -> int:

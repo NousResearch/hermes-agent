@@ -1,11 +1,15 @@
 import type { BundledLocale } from '@/i18n'
 import { redesignCopy } from '@/i18n/redesign-copy'
+import type { ScrollPanel } from '@/store/visible-scrollbars'
 
-type Row = readonly [title: string, description: string]
+export type Row = readonly [title: string, description: string]
 
 /** Redesigned Appearance › Advanced (Figma 829:2712): three groups of rows, plus this device's extras. */
 export interface AppearanceAdvancedCopy {
   groups: { text: string; chat: string; layout: string; device: string }
+  scrollbars: Row
+  panels: string
+  scrollbarLabels: Record<ScrollPanel, string>
   interfaceScale: Row
   chatFont: Row
   textDirection: Row
@@ -26,6 +30,16 @@ export interface AppearanceAdvancedCopy {
 const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
   en: {
     groups: { text: 'Text', chat: 'Chat', layout: 'Layout', device: 'This device' },
+    scrollbars: ['Always show scrollbars', 'Choose where to keep a scrollbar visible when content overflows.'],
+    panels: 'Panels',
+    scrollbarLabels: {
+      preview: 'Preview and overview',
+      chat: 'Chat',
+      history: 'Conversation history',
+      files: 'Files',
+      pages: 'Settings and pages',
+      code: 'Code blocks'
+    },
     interfaceScale: ['Interface scale', 'Sizes menus and controls. Ctrl/Cmd + and − work too.'],
     chatFont: ['Chat font', 'Swap in a readability face such as OpenDyslexic.'],
     textDirection: ['Text direction', 'Auto follows each paragraph’s first letter. Code stays left-to-right.'],
@@ -44,6 +58,19 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
   },
   fr: {
     groups: { text: 'Texte', chat: 'Discussion', layout: 'Disposition', device: 'Cet appareil' },
+    scrollbars: [
+      'Toujours afficher les barres de défilement',
+      'Choisissez où les afficher lorsque le contenu dépasse la zone visible.'
+    ],
+    panels: 'Panneaux',
+    scrollbarLabels: {
+      preview: 'Aperçu et vue d’ensemble',
+      chat: 'Chat',
+      history: 'Historique des conversations',
+      files: 'Fichiers',
+      pages: 'Paramètres et pages',
+      code: 'Blocs de code'
+    },
     interfaceScale: [
       'Échelle de l’interface',
       'Ajuste les menus et les commandes. Ctrl/Cmd + et − fonctionnent aussi.'
@@ -74,6 +101,16 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
   },
   de: {
     groups: { text: 'Text', chat: 'Chat', layout: 'Layout', device: 'Dieses Gerät' },
+    scrollbars: ['Scrollleisten immer anzeigen', 'Wo sollen Scrollleisten bei längeren Inhalten sichtbar bleiben?'],
+    panels: 'Bereiche',
+    scrollbarLabels: {
+      preview: 'Vorschau und Übersicht',
+      chat: 'Chat',
+      history: 'Chatverlauf',
+      files: 'Dateien',
+      pages: 'Einstellungen und Seiten',
+      code: 'Codeblöcke'
+    },
     interfaceScale: [
       'Oberflächenskalierung',
       'Skaliert Menüs und Bedienelemente. Strg/Cmd + und − funktionieren auch.'
@@ -98,6 +135,19 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
   },
   es: {
     groups: { text: 'Texto', chat: 'Chat', layout: 'Diseño', device: 'Este dispositivo' },
+    scrollbars: [
+      'Mostrar siempre las barras de desplazamiento',
+      'Elige dónde mantenerlas visibles cuando el contenido no quepa.'
+    ],
+    panels: 'Paneles',
+    scrollbarLabels: {
+      preview: 'Vista previa y resumen',
+      chat: 'Chat',
+      history: 'Historial de conversaciones',
+      files: 'Archivos',
+      pages: 'Ajustes y páginas',
+      code: 'Bloques de código'
+    },
     interfaceScale: ['Escala de la interfaz', 'Ajusta menús y controles. Ctrl/Cmd + y − también funcionan.'],
     chatFont: ['Fuente del chat', 'Usa una fuente legible como OpenDyslexic.'],
     textDirection: [
@@ -125,6 +175,19 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
   },
   ja: {
     groups: { text: 'テキスト', chat: 'チャット', layout: 'レイアウト', device: 'このデバイス' },
+    scrollbars: [
+      'スクロールバーを常に表示',
+      '内容が表示領域に収まらないときにスクロールバーを常に表示する場所を選びます。'
+    ],
+    panels: 'パネル',
+    scrollbarLabels: {
+      preview: 'プレビューと概要',
+      chat: 'チャット',
+      history: '会話履歴',
+      files: 'ファイル',
+      pages: '設定とページ',
+      code: 'コードブロック'
+    },
     interfaceScale: ['画面の拡大率', 'メニューと操作部品のサイズです。Ctrl/Cmd と + / − でも変更できます。'],
     chatFont: ['チャットのフォント', 'OpenDyslexic など読みやすいフォントに切り替えます。'],
     textDirection: ['文字の方向', '自動では段落の最初の文字に従います。コードは常に左から右です。'],
@@ -143,6 +206,16 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
   },
   zh: {
     groups: { text: '文字', chat: '对话', layout: '布局', device: '此设备' },
+    scrollbars: ['始终显示滚动条', '选择内容超出可视区域时始终显示滚动条的面板。'],
+    panels: '面板',
+    scrollbarLabels: {
+      preview: '预览和概览',
+      chat: '聊天',
+      history: '对话历史',
+      files: '文件',
+      pages: '设置和页面',
+      code: '代码块'
+    },
     interfaceScale: ['界面缩放', '调整菜单和控件的大小。也可使用 Ctrl/Cmd 加 + 和 −。'],
     chatFont: ['对话字体', '换用 OpenDyslexic 等易读字体。'],
     textDirection: ['文字方向', '自动会依据每段的第一个字母。代码始终从左到右。'],
@@ -161,6 +234,16 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
   },
   'zh-hant': {
     groups: { text: '文字', chat: '對話', layout: '版面配置', device: '此裝置' },
+    scrollbars: ['一律顯示捲軸', '選擇內容超出可視區域時要持續顯示捲軸的面板。'],
+    panels: '面板',
+    scrollbarLabels: {
+      preview: '預覽與總覽',
+      chat: '聊天',
+      history: '對話記錄',
+      files: '檔案',
+      pages: '設定與頁面',
+      code: '程式碼區塊'
+    },
     interfaceScale: ['介面縮放', '調整選單與控制項的大小。也可使用 Ctrl/Cmd 加 + 與 −。'],
     chatFont: ['對話字型', '換用 OpenDyslexic 等易讀字型。'],
     textDirection: ['文字方向', '自動會依據每段的第一個字母。程式碼一律由左至右。'],
@@ -179,6 +262,19 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
   },
   ru: {
     groups: { text: 'Текст', chat: 'Чат', layout: 'Расположение', device: 'Это устройство' },
+    scrollbars: [
+      'Всегда показывать полосы прокрутки',
+      'Выберите, где показывать полосы прокрутки, если содержимое не помещается.'
+    ],
+    panels: 'Панели',
+    scrollbarLabels: {
+      preview: 'Просмотр и обзор',
+      chat: 'Чат',
+      history: 'История чатов',
+      files: 'Файлы',
+      pages: 'Настройки и страницы',
+      code: 'Блоки кода'
+    },
     interfaceScale: ['Масштаб интерфейса', 'Размер меню и элементов управления. Ctrl/Cmd + и − тоже работают.'],
     chatFont: ['Шрифт чата', 'Удобочитаемый шрифт, например OpenDyslexic.'],
     textDirection: ['Направление текста', 'Авто следует первой букве абзаца. Код всегда слева направо.'],
@@ -197,6 +293,19 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
   },
   ar: {
     groups: { text: 'النص', chat: 'المحادثة', layout: 'التخطيط', device: 'هذا الجهاز' },
+    scrollbars: [
+      'إظهار أشرطة التمرير دائمًا',
+      'اختر أين تبقى أشرطة التمرير ظاهرة عندما يتجاوز المحتوى المساحة المتاحة.'
+    ],
+    panels: 'اللوحات',
+    scrollbarLabels: {
+      preview: 'المعاينة والنظرة العامة',
+      chat: 'الدردشة',
+      history: 'سجل المحادثات',
+      files: 'الملفات',
+      pages: 'الإعدادات والصفحات',
+      code: 'كتل التعليمات البرمجية'
+    },
     interfaceScale: ['حجم الواجهة', 'يضبط حجم القوائم وعناصر التحكم. يعمل أيضًا Ctrl/Cmd مع + و −.'],
     chatFont: ['خط المحادثة', 'استخدم خطًا سهل القراءة مثل OpenDyslexic.'],
     textDirection: ['اتجاه النص', 'تلقائي يتبع أول حرف في كل فقرة. تبقى الشيفرة من اليسار إلى اليمين.'],

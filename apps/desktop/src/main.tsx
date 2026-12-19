@@ -1,5 +1,6 @@
 // Loaded by src/entry.ts once the machine's shared UI preferences hydrated.
 import './styles.css'
+import './visible-scrollbars.css'
 // The redesign's tokens: after styles.css, whose `:root.dark` rules they tie on specificity.
 import './app/redesign/tokens/index.css'
 // Install the loopback browser host before any store/App modules evaluate.
@@ -52,6 +53,7 @@ import { installBrowserTabTitle } from './store/browser-tab-title'
 import { showCrashRecoveryNotices } from './store/crash-recovery-notice'
 import { installShellAttribute } from './store/shell-variant'
 import { installSidebarSnapshotBoot } from './store/sidebar-snapshot'
+import { installVisibleScrollbars } from './store/visible-scrollbars'
 import { installVisitorAccess } from './store/visitor-access'
 import { redialAfterNousSignIn } from './store/window-machine-redial'
 import { isAuxiliaryWindow } from './store/windows'
@@ -75,6 +77,7 @@ startUiPreferencesSync(window.hermesDesktop?.uiPreferences)
 // <html data-shell> gates every redesign rule, including body-portalled surfaces;
 // set it before the first render and keep it in step with runtime toggles.
 installShellAttribute()
+installVisibleScrollbars()
 // Paint the last sidebar page for this (machine, profile) as soon as the
 // window's descriptor lands, so a cold launch shows rows instead of a skeleton
 // while the first session list RPC is still in flight. Auxiliary renderers

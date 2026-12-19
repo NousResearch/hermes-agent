@@ -40,6 +40,7 @@ const target = (id: string): SettingSearchTarget =>
 const REDESIGN_QUERIES: ReadonlyArray<readonly [query: string, id: string, label: string]> = [
   ['Welcome screen', SETTING_IDS.appearance.introSplash, 'Welcome screen'],
   ['Interface scale', SETTING_IDS.appearance.uiScale, 'Interface scale'],
+  ['persistent scrollbars', SETTING_IDS.appearance.visibleScrollbars, 'Always show scrollbars'],
   ['Tool calls', SETTING_IDS.appearance.toolView, 'Tool calls'],
   ['Link previews', SETTING_IDS.appearance.embeds, 'Link previews'],
   ['reading width', SETTING_IDS.appearance.readingWidth, 'Reading width'],

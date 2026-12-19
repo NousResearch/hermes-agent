@@ -131,3 +131,23 @@ def test_trial_custom_pick_must_name_one_runtime_entry(tmp_path, monkeypatch):
     with frozen_runtime_config(policy.config()):
         runtime = resolve_runtime_provider(requested=policy.provider, target_model=policy.model)
         assert runtime["base_url"] == entries[1]["base_url"]
+
+
+def test_trial_pick_rejects_shadowed_vendor_and_paid_auto(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from gateway.session_local_route import trial_pick_provider
+    from hermes_cli import anon_auth, auth, model_switch, runtime_provider
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(anon_auth, "free_tier_route", lambda: True)
+    monkeypatch.setattr(auth, "is_provider_explicitly_configured", lambda slug: True)
+    cached = [{"slug": "deepseek", "models": ["vendor-only"], "is_user_defined": False}]
+    monkeypatch.setattr(model_switch, "list_authenticated_providers", lambda **kw: cached)
+    relay = {"base_url": "http://127.0.0.1:11434/v1", "models": ["relay-only"], "discover_models": False}
+    pick = {"model": "vendor-only"}
+    assert trial_pick_provider(pick, {}) == "deepseek"
+    assert trial_pick_provider(pick, {"providers": {"deepseek": relay}}) is None
+    paid = SimpleNamespace(runtime_base_url="https://inference-api.nousresearch.com/v1")
+    monkeypatch.setattr(runtime_provider, "choose_pool_key", lambda *a, **kw: SimpleNamespace(entry=paid))
+    for params in (pick, {**pick, "provider": "auto"}):
+        assert trial_pick_provider(params, {}) is None

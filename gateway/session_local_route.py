@@ -10,10 +10,10 @@ def trial_pick_provider(params: dict, config: dict) -> str | None:
     from gateway.session_policy import _without_auto_pick, profile_target
     if 'provider' in _without_auto_pick(params) or profile_target(config)[1]:
         return None
-    from hermes_cli.anon_auth import GUEST_MODEL, free_tier_route
-    from hermes_cli.runtime_provider import uses_local_endpoint
+    from hermes_cli.anon_auth import GUEST_MODEL
+    from hermes_cli.runtime_provider import nous_welcome_selected, uses_local_endpoint
     route = config.get('model')
-    if model == GUEST_MODEL or (isinstance(route, dict) and uses_local_endpoint(route)) or not free_tier_route():
+    if model == GUEST_MODEL or (isinstance(route, dict) and uses_local_endpoint(route)) or not nous_welcome_selected(model, auto=True):
         return None
     from hermes_cli.inventory import build_models_payload, load_picker_context
     incomplete: set[str] = set()
@@ -34,11 +34,12 @@ def trial_pick_provider(params: dict, config: dict) -> str | None:
     slug = row['slug']
     if any(peer['slug'] in incomplete and peer['slug'] != slug for peer in rows):
         return None
+    from hermes_cli.runtime_provider_custom import named_custom_provider_config_path, unique_custom_pick
     if row.get('is_user_defined'):
-        from hermes_cli.runtime_provider_custom import unique_custom_pick
-        if not unique_custom_pick(config, slug, row.get('api_url'), model):
-            return None
-    return slug
+        return slug if unique_custom_pick(config, slug, row.get('api_url'), model) else None
+    # A built-in row may include vendor cache entries even when the runtime
+    # sends this slug to an unrelated relay. Only its own row can prove a match.
+    return None if named_custom_provider_config_path(slug, config) else slug
 
 
 def resolve_launch_route(params: dict, config: dict) -> dict:

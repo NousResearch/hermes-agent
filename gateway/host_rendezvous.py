@@ -41,6 +41,7 @@ import os
 import stat
 import sys
 import tempfile
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone, UTC
 from pathlib import Path
@@ -378,6 +379,50 @@ def dial_host(record: HostRecord) -> str:
     return "127.0.0.1" if host in ("0.0.0.0", "::", "*", "") else host
 
 
+# One private cache slot per role (one published owner per role). Keep retrying even
+# without rotation; a temporary 401 must not park a working installation indefinitely.
+_IDENTITY_401_DELAYS = (0, 30, 60, 120)
+_IDENTITY_401_RESET_S = 600
+
+
+def _identity_401_key(record: HostRecord, token: str) -> str:
+    if record.create_time is None and not (record.boot_epoch and record.start_time is not None):
+        return ""  # Do not let an unidentifiable incarnation suppress a later owner.
+    key = [record.host, record.port, record.pid, record.create_time, record.start_time,
+           record.boot_epoch, token_fingerprint(token)]
+    return hashlib.sha256(json.dumps(key).encode()).hexdigest()
+
+
+def _read_identity_401(path: Path, key: str) -> tuple[float, int]:
+    if not key or not _record_is_own(path):
+        return 0.0, 0
+    try:
+        with path.open(encoding="utf-8") as handle:
+            state = json.loads(handle.read(1024))
+    except (OSError, ValueError):
+        return 0.0, 0
+    if not isinstance(state, dict) or state.get("key") != key:
+        return 0.0, 0
+    failed_at, failures = state.get("failed_at"), state.get("failures")
+    if (isinstance(failed_at, float) and 0 <= time.monotonic() - failed_at < _IDENTITY_401_RESET_S
+            and isinstance(failures, int) and 0 < failures < len(_IDENTITY_401_DELAYS)):
+        return failed_at, failures
+    return 0.0, 0
+
+
+def _save_identity_401(path: Path, key: str, failures: int) -> None:
+    if not key:
+        return
+    try:
+        ensure_host_state_dir()
+        _write_private_text(path, json.dumps({
+            "key": key, "failed_at": time.monotonic(),
+            "failures": min(failures + 1, len(_IDENTITY_401_DELAYS) - 1),
+        }))
+    except OSError:
+        logger.debug("could not persist host identity backoff", exc_info=True)
+
+
 def probe_owner(record: HostRecord, *, timeout: float = PROBE_TIMEOUT_S) -> Optional[dict]:
     """Make the recorded endpoint prove it is this record's owner; ``None`` when it does not.
 
@@ -393,6 +438,14 @@ def probe_owner(record: HostRecord, *, timeout: float = PROBE_TIMEOUT_S) -> Opti
     import socket
 
     host = dial_host(record)
+    token = read_token(record.role)
+    backoff_path = record_path(record.role).with_suffix(".identity-401.json")
+    key = _identity_401_key(record, token)
+    failed_at, failures = _read_identity_401(backoff_path, key)
+    if failures and time.monotonic() - failed_at < _IDENTITY_401_DELAYS[failures]:
+        logger.debug("host %s identity probe skipped during HTTP 401 backoff", record.role)
+        return None
+
     try:
         with socket.create_connection((host, record.port), timeout=timeout):
             pass
@@ -400,9 +453,9 @@ def probe_owner(record: HostRecord, *, timeout: float = PROBE_TIMEOUT_S) -> Opti
         logger.debug("host %s owner does not answer at %s:%s", record.role, host, record.port)
         return None
 
+    import urllib.error
     import urllib.request
 
-    token = read_token(record.role)
     headers = {"X-Hermes-Token": token, "Authorization": f"Bearer {token}"} if token else {}
     request = urllib.request.Request(
         f"http://{host}:{record.port}{HOST_IDENTITY_PATH}", headers=headers)
@@ -411,6 +464,12 @@ def probe_owner(record: HostRecord, *, timeout: float = PROBE_TIMEOUT_S) -> Opti
             if response.status != 200:
                 return None
             payload = json.loads(response.read(65536).decode("utf-8", "replace"))
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        if exc.code == 401:
+            _save_identity_401(backoff_path, key, failures)
+        logger.debug("host %s identity probe received HTTP %s", record.role, exc.code)
+        return None
     except Exception:
         logger.debug("host %s identity probe failed at %s:%s", record.role, host, record.port, exc_info=True)
         return None
@@ -418,6 +477,9 @@ def probe_owner(record: HostRecord, *, timeout: float = PROBE_TIMEOUT_S) -> Opti
         return None
     if payload.get("role") != record.role or payload.get("pid") != record.pid:
         return None
+    if failures and _read_identity_401(backoff_path, key) == (failed_at, failures):
+        with contextlib.suppress(OSError):
+            backoff_path.unlink()
     return payload
 
 

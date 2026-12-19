@@ -1,0 +1,32 @@
+name: kanban-ops
+repo: https://github.com/ecuzucom/hermes-kanban-ops
+sha: 33a218656dbd8e669926e68cb8b285e59ac80cf1
+description: >-
+  Operations guardrails for the Hermes kanban board, as a native Hermes plugin with no
+  core changes: (1) on kanban_task_completed, writes a four-line handoff comment
+  (done / verified / next / blocked) when a card closes without one, idempotently;
+  (2) on kanban_task_claimed, rebuilds a card's vanished git worktree after classifying
+  its state (ok / native scratch / rebuild / rebuild in place / pinned main / no repo),
+  only trusting real git top-levels under $HOME or an explicitly allowed root, and
+  checking out an existing branch instead of force-recreating it; (3) a board-level
+  quota circuit breaker that holds dispatch for 30 minutes when a board sees 15+
+  rate_limited events in 60 minutes and the cloud probe is unreachable. Also ships one
+  CLI command (hermes kanban-ops doctor|restore|handoff|breaker) for read-only
+  inspection, one-card backfill and historical handoff backfill. Hooks and the CLI
+  registration surface only; no patches to core modules.
+maintainer: ecuzu
+tier: community
+category: automation
+version: "0.1.0"
+docs_url: https://github.com/ecuzucom/hermes-kanban-ops
+platforms:
+  - linux
+  - macos
+  - windows
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - kanban_task_claimed
+    - kanban_task_completed
+  provides_middleware: []
+  requires_env: []

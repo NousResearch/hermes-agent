@@ -66,7 +66,7 @@ def evaluate_command(command: str, env_type: str = "local") -> dict:
     de-obfuscated forms the detectors actually evaluated).
     """
     from approval import gate as approval
-    from approval import context as approval_context, floors as approval_floors
+    from approval import floors as approval_floors
     from approval.detection import patterns as approval_detection
     # Sync config-persisted "always" patterns so the allowlist check below sees what the runtime
     # would see (load is read-only).
@@ -126,16 +126,14 @@ def evaluate_command(command: str, env_type: str = "local") -> dict:
     unread = approval_detection.hardline_scan_incomplete(command)
     bypass = (approval._YOLO_MODE_FROZEN
               or approval.is_current_session_yolo_enabled()
-              or approval_context._get_approval_mode() == "off")
+              or approval._mode_off_bypass())
     if unread and bypass:
         return result(
             "scan-incomplete-deny", rule=approval_detection._SCAN_INCOMPLETE_DESCRIPTION,
             detail="the hardline scan could not read the whole command, so only a human may approve "
                    "it; --yolo / approvals.mode: off (like cron/-q/unattended contexts) refuse it",
         )
-    if (approval._YOLO_MODE_FROZEN
-            or approval.is_current_session_yolo_enabled()
-            or approval_context._get_approval_mode() == "off"):
+    if bypass:
         return result(
             "allow",
             detail="approval bypass active (--yolo or approvals.mode: off); "

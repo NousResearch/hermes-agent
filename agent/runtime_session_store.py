@@ -56,6 +56,10 @@ def is_worker_process():
 # sanctioned persistence door so retuning the store's patience retunes this deadline with
 # it; tests/agent/test_worker_rpc_patience.py guards the outlast-and-bounded relation.
 _RPC_REPLY_MARGIN_S = 15.0
+# A write still being applied when the RPC wait ran out is waited for while the owner reports it in
+# flight, up to a deadline sized to the payload at this (conservative) commit rate (#150588).
+_IN_FLIGHT_COMMIT_BYTES_PER_S = 32 * 1024
+_IN_FLIGHT_POLL_S = 5.0
 
 
 def _worker_rpc_patience_s() -> float:
@@ -585,6 +589,11 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
             except Exception as exc:  # health: allow BLE001 -- re-raised unless it is the owner's silence
                 if isinstance(exc, WorkerReceiptTimeout):
                     slowest = max(slowest or 0.0, time.monotonic() - attempt)
+                    if self._wait_while_in_flight(entry, attempt):
+                        # The owner finished applying it (or never had it): the resend below is the
+                        # exact replay that answers with the stored receipt, on a fresh window.
+                        started, slowest = time.monotonic(), None
+                        continue
                 elif slowest is None or not self._owner_unreachable(exc):
                     raise
                 remaining = RECEIPT_RECOVERY_S - (time.monotonic() - started)
@@ -595,6 +604,35 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
                     raise
                 logger.warning('worker.persist seq %s: %s; resending on a new connection (%.0fs left)',
                                entry['sequence'], exc, remaining)
+
+    def _wait_while_in_flight(self, entry, attempt):
+        """After a receipt timeout: wait while the owner reports *entry* still being applied (a long
+        write still committing outlasts the RPC wait), re-checking each ``_IN_FLIGHT_POLL_S``, up to
+        a payload-sized deadline from the attempt. True once the owner reports it no longer in
+        flight after at least one in-flight answer; False when it was never reported in flight, the
+        owner cannot say (an older owner refuses ``receipt.status``, or is unreachable), or the
+        deadline passed, so the usual resend window decides. ``receipt.status`` is read-only and
+        never a receipt."""
+        from persistence.core.canonical import canonical_json
+        size = len(canonical_json(entry['payload']).encode('utf-8', errors='surrogatepass'))
+        deadline = attempt + RECEIPT_RECOVERY_S + size / _IN_FLIGHT_COMMIT_BYTES_PER_S
+        seen = False
+        while True:
+            try:
+                state = self.rpc('worker.persist', **self.scope, sequence=entry['sequence'],
+                                 operation='receipt.status', payload={'sequence': entry['sequence']})
+            except Exception:  # health: allow BLE001 -- the owner cannot say: the resend window decides
+                return False
+            if not (isinstance(state, dict) and state.get('in_flight') is True):
+                return seen
+            seen = True
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                logger.warning('worker.persist seq %s: still in flight at its %.0fs deadline',
+                               entry['sequence'], deadline - attempt)
+                return False
+            logger.info('worker.persist seq %s: the owner is still applying it; waiting', entry['sequence'])
+            time.sleep(min(_IN_FLIGHT_POLL_S, remaining))
 
     @staticmethod
     def _owner_unreachable(exc):

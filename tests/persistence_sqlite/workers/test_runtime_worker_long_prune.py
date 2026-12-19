@@ -127,9 +127,93 @@ def test_a_prune_the_owner_would_refuse_is_released_before_it_is_journaled(worke
                                                  'turn_lease_holder': None}))
     assert _page_keys(persistence) == []  # the next receipt dropped the page cache
     assert executions.persist_operation(**append) == first  # exact replay by sequence after another receipt
-    page = executions.persist_operation(**dict(append, sequence=nxt + 1, operation='receipt.annotations',
-                                               payload={'sequence': append['sequence'], 'page': 0}))
+    page_read = dict(append, sequence=nxt + 1, operation='receipt.annotations',
+                     payload={'sequence': append['sequence'], 'page': 0})
+    page = executions.persist_operation(**page_read)
     assert page['annotations'][0]['_row_id'] == later[0]['_row_id']  # rebuilt from the stored receipt
     executions.persist_operation(**dict(append, sequence=nxt + 2, operation='execution.finish', payload={}))
     assert _page_keys(persistence) == []
     assert executions.persist_operation(**append) == first  # and after the finish
+    assert executions.persist_operation(**page_read) == page  # a page read replays from the receipt...
+    assert _page_keys(persistence) == []  # ...without repopulating a terminal execution's page cache
+
+
+def test_a_write_still_committing_when_the_rpc_wait_runs_out_is_waited_for_not_sticky(worker, tmp_path, monkeypatch):
+    """A long write still committing outlasts the worker's RPC wait (the owner's write lock holds every
+    resend too). Through the real WorkerRPC and a slow owner, the worker asks ``receipt.status``
+    (read-only) and keeps waiting while the owner reports the entry in flight, then takes the stored
+    receipt by exact replay: the append lands once, nothing goes sticky, and the next append works.
+    Before, the resend window ran out, the store went sticky and refused every later write."""
+    import threading
+    import time
+    from websockets.sync.client import connect
+    from websockets.sync.server import serve
+    import agent.runtime_session_store as rss
+    from agent.runtime_session_store import RuntimeSessionStore, WorkerRPC, _OwnerLink
+    try:
+        from gateway.session_worker import persist_tracked, receipt_in_flight
+    except ImportError:  # before receipt.status
+        def persist_tracked(persistence, key, **kwargs):
+            return persistence.worker_executions.persist_operation(**kwargs)
+
+        def receipt_in_flight(key):
+            raise RuntimeError('invalid_params')
+    persistence, fixture_store = worker
+    scope = {k: fixture_store.scope[k] for k in ('epoch', 'execution_id', 'session_id', 'generation')}
+    monkeypatch.setattr(rss, '_worker_rpc_patience_s', lambda: 0.4)
+    monkeypatch.setattr(rss, 'RECEIPT_RECOVERY_S', 1.0)
+    monkeypatch.setattr(rss, '_IN_FLIGHT_POLL_S', 0.1, raising=False)
+    monkeypatch.setattr(rss, '_IN_FLIGHT_COMMIT_BYTES_PER_S', 500, raising=False)  # this ~2 KB write: a ~5 s deadline
+    write_lock, slow = threading.Lock(), {'left': 1}
+
+    class SlowOwner:  # the owner's write lock: a resend waits behind the commit in flight
+        class worker_executions:
+            @staticmethod
+            def persist_operation(**kwargs):
+                with write_lock:
+                    if kwargs['operation'] == 'transcript.append' and slow['left']:
+                        slow['left'] -= 1
+                        time.sleep(2.5)  # still committing well past the RPC wait and the resend window
+                    return persistence.worker_executions.persist_operation(**kwargs)
+
+    def handle(ws):
+        for raw in ws:
+            request = json.loads(raw)
+            params = request['params']
+            fields = {k: params[k] for k in ('epoch', 'execution_id', 'session_id', 'generation', 'sequence',
+                                             'operation', 'payload')}
+            try:
+                if params['operation'] == 'receipt.status':
+                    result = {'in_flight': receipt_in_flight(
+                        ('p', params['execution_id'], params['generation'], params['payload']['sequence']))}
+                else:
+                    result = persist_tracked(SlowOwner, ('p', params['execution_id'], params['generation'],
+                                                         params['sequence']), **fields)
+                reply = {'jsonrpc': '2.0', 'id': request['id'], 'result': result}
+            except Exception as exc:
+                reply = {'jsonrpc': '2.0', 'id': request['id'], 'error': {'message': str(exc)}}
+            try:
+                ws.send(json.dumps(reply))
+            except Exception:
+                return  # the worker gave up on this connection
+    with serve(handle, '127.0.0.1', 0, ping_interval=None, compression=None) as server:
+        port = server.socket.getsockname()[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+        class Local(WorkerRPC):
+            def _connection(self):
+                if self.link is None:
+                    self.link = _OwnerLink(connect(f'ws://127.0.0.1:{port}', proxy=None, ping_interval=None,
+                                                   compression=None, close_timeout=1), None)
+                return self.link
+        rpc = Local(tmp_path)
+        store = RuntimeSessionStore(rpc, scope, tmp_path / 'rpc-outbox')
+        try:
+            assert store.append_messages_batch('owned', [{'role': 'user', 'content': f'r{n}'} for n in range(50)]) == 50
+            assert store.failure is None and not store.journal['pending']
+            assert store.append_messages_batch('owned', [{'role': 'user', 'content': 'next'}]) == 1
+        finally:
+            rpc.close()
+            server.shutdown()
+    rows = [r.content for r in persistence.messages.read_transcript('owned')]
+    assert rows.count('r0') == 1 and 'next' in rows, rows

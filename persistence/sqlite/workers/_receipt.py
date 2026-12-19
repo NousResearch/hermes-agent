@@ -61,9 +61,11 @@ def wire_result(result, operation=None):
     return {**compact, 'annotation_pages': len(_split_pages(annotations)), 'annotation_count': len(annotations)}
 
 
-def annotation_page(conn, execution_id, payload):
+def annotation_page(conn, execution_id, payload, *, cache=True):
     """``receipt.annotations`` with ``{"sequence", "page"}``: one page of a stored receipt's annotations,
-    from the cache, else rebuilt from the stored receipt (the cache is written in this transaction)."""
+    from the cache, else rebuilt from the stored receipt (the cache is written in this transaction
+    unless ``cache`` is False: an exact replay of a page read, which may come after the execution is
+    terminal and its pages were dropped, is served from the receipt without repopulating them)."""
     if set(payload) != {'sequence', 'page'} or type(payload['sequence']) is not int or type(payload['page']) is not int:
         raise AuthorityRefusal('invalid_params')
     sequence, page = payload['sequence'], payload['page']
@@ -79,9 +81,10 @@ def annotation_page(conn, execution_id, payload):
     pages = _split_pages(annotations)
     if not 0 <= page < len(pages):
         raise AuthorityRefusal('not_found', field='page')
-    conn.executemany('INSERT OR REPLACE INTO state_meta(key, value) VALUES (?, ?)',
-                     [(_page_key(execution_id, sequence, i), json.dumps(items, ensure_ascii=True, allow_nan=False))
-                      for i, items in enumerate(pages)])
+    if cache:
+        conn.executemany('INSERT OR REPLACE INTO state_meta(key, value) VALUES (?, ?)',
+                         [(_page_key(execution_id, sequence, i), json.dumps(items, ensure_ascii=True, allow_nan=False))
+                          for i, items in enumerate(pages)])
     return {'annotations': pages[page]}
 
 
@@ -277,7 +280,7 @@ def apply_worker_receipt(holder, *, epoch, execution_id, session_id, generation,
             if retired_receipt(old['result_json']):
                 raise AuthorityRefusal('stale_generation')  # a terminal execution's read copy
             if operation == 'receipt.annotations':
-                return annotation_page(conn, execution_id, json.loads(encoded))  # served again, not stored twice
+                return annotation_page(conn, execution_id, json.loads(encoded), cache=False)  # served again, not stored twice
             return json.loads(old['result_json'])
         if row['status'] not in ('registered', 'running'):
             raise AuthorityRefusal('stale_generation')

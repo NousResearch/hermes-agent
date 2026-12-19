@@ -1,3 +1,5 @@
+import { atom } from 'nanostores'
+
 import { observeCanonicalAdmissions } from '@/api/canonical-protocol'
 import { getSessionMessages } from '@/api/sessions'
 import { Codecs, persistentAtom } from '@/lib/persisted'
@@ -478,11 +480,11 @@ interface BotChatUnreadOwner {
 
 // Hidden chats have no session-list row to map a runtime tip back to its
 // durable root. This window's current roster is for unread identity only.
-let botChats: readonly BotChatUnreadOwner[] = []
+export const $botChatUnreadOwners = atom<readonly BotChatUnreadOwner[]>([])
 const liveFinishes = new Set<string>()
 
 export function setBotChatUnreadOwners(owners: readonly BotChatUnreadOwner[]) {
-  botChats = owners
+  $botChatUnreadOwners.set(owners)
   if (!owners.length) {
     liveFinishes.clear()
   }
@@ -572,11 +574,11 @@ export function waitForBotChatReply(owner: BotChatTip, count: number, focused: (
 // Only live finishes can be dismissed before the roster has counted the reply.
 function ackLiveFinish(marker: string) {
   if (liveFinishes.delete(marker)) {
-    botChats.find(chat => ownerUnreadId(chat.id, chat.profile, chat.connectionId) === marker)?.onRead()
+    $botChatUnreadOwners.get().find(chat => ownerUnreadId(chat.id, chat.profile, chat.connectionId) === marker)?.onRead()
   }
 }
 
-function botChatUnreadOwner(id: string, owner: SessionOwnerScope) {
+export function botChatUnreadOwner(id: string, owner: SessionOwnerScope) {
   const route = owner ?? getSessionOwnerHint(id)
   if (!route || typeof route === 'string') {
     return undefined
@@ -584,7 +586,7 @@ function botChatUnreadOwner(id: string, owner: SessionOwnerScope) {
 
   const profile = route.targetProfile || route.profile
 
-  return botChats.find(
+  return $botChatUnreadOwners.get().find(
     chat =>
       chat.connectionId === route.connectionId &&
       (chat.profile === profile || chat.alias === profile) &&

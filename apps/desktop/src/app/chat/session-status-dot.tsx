@@ -3,9 +3,11 @@ import { useStore } from '@nanostores/react'
 import { type Translations, useI18n } from '@/i18n'
 import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
+import { $sessionOwnerHintsVersion } from '@/store/session'
 import { $sessionColorById, sessionColorFor } from '@/store/session-color'
 import { $ownedSessionStatus, $sessionDotStateById, type SessionDotState } from '@/store/session-dot-state'
-import { $unreadFinishedMarkers, ownerUnreadId } from '@/store/session-unread'
+import { $botChatScopes, $sessionTiles, sessionTileOwnerRoute } from '@/store/session-states'
+import { $botChatUnreadOwners, $unreadFinishedMarkers, botChatUnreadOwner, ownerUnreadId } from '@/store/session-unread'
 import type { SessionInfo } from '@/types/hermes'
 
 // A pure lookup table: each state maps to its className, aria-label, and title.
@@ -119,6 +121,7 @@ export interface SessionStatusDotProps {
   remoteStatus?: 'idle' | 'needs-input' | 'working'
   /** Hidden chats have no session-list row to restore their durable unread marker. */
   ownerMarker?: { connectionId: string; profile: string; id: string }
+  botChatTab?: boolean
   /** The session row for color resolution — recents OR the project tree. Both
    *  call sites already hold it; passing it lets the idle dot inherit the
    *  project color even for a session older than the paginated recents page
@@ -145,13 +148,26 @@ export function SessionStatusDot({
   session,
   branchStem,
   className,
-  ownerMarker,
+  botChatTab,
+  ownerMarker: rosterMarker,
   remoteStatus
 }: SessionStatusDotProps) {
   // Subscribe to the shared color map for reactivity; sessionColorFor falls
   // back to the resolver for a session outside the recents page.
   useStore($sessionColorById)
   const color = sessionColorFor(session) ?? null
+  const ownerMarker = useStoresSelector(
+    botChatTab ? [$sessionTiles, $botChatScopes, $sessionOwnerHintsVersion, $botChatUnreadOwners] : [],
+    () => {
+      if (!botChatTab || !storedSessionId) {
+        return rosterMarker
+      }
+
+      const route = sessionTileOwnerRoute(storedSessionId) ?? $botChatScopes.get()[storedSessionId]?.ownerRoute
+
+      return botChatUnreadOwner(storedSessionId, route)
+    }
+  )
 
   // Selector, not a plain useStore: the map is rebuilt whenever any session's
   // status changes, but a given dot only repaints when ITS OWN state flips.

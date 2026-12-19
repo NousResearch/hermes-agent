@@ -76,7 +76,7 @@ def _verify(skill: str, file_path: str, text: str) -> str:
     from tools.skills_tool import skill_view
     try:
         viewed = json.loads(skill_view(skill, file_path=file_path, preprocess=False))
-    except Exception as exc:  # a crash in readback is a failed verification, never a pass
+    except ValueError as exc:  # skill_view reports its own failures as JSON; garbage is a failed check
         return f"readback failed: {exc}"
     if not viewed.get("success"):
         return f"readback failed: {viewed.get('error', 'unknown error')}"
@@ -91,7 +91,7 @@ def save_reference(args) -> int:
 
     source = Path(args.file).expanduser()
     try:
-        text = source.read_text(encoding="utf-8")
+        text = source.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError) as exc:
         print(f"  Could not read {source}: {exc}", file=sys.stderr)
         return 1

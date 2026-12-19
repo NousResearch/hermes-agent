@@ -86,3 +86,32 @@ from operator config.
 The lifecycle API does not consult `delegation.backend`: the plugin that launches a child already chooses
 its route. To change how `delegate_task` routes the model's subagents, write a
 [delegation provider plugin](delegation-provider-plugin.md).
+
+## Stopping a delegate_task child over HTTP
+
+The API server lets a client that drives a conversation over `/v1/runs` or
+`/api/sessions` list and stop that conversation's `delegate_task` children
+without asking the model to do it. `GET /v1/capabilities` advertises
+`features.session_subagents` and `features.session_subagent_stop`.
+
+```http
+GET  /api/sessions/{session_id}/subagents
+POST /api/sessions/{session_id}/subagents/{subagent_id}/stop
+Authorization: Bearer <the profile's API_SERVER_KEY>
+```
+
+Ownership is the rule the Desktop `subagent.list` roster uses: a child belongs
+to the session when its owner is in the session's compression lineage and it
+writes to the same profile's store (workers of an owned child included). The
+session must have source `api_server`. A guessed child id cannot reach another
+conversation's or another profile's child: those answer 404 like an unknown id.
+Both routes refuse a listener without an API key (403).
+
+An accepted stop returns 202 `{"status": "stopping"}`. It is cooperative: the
+child stops at its next iteration boundary, in-flight tools are asked to
+cancel, and its partial result re-enters the parent as the normal completion.
+A repeated request for the same child is also 202 and does not interrupt it
+again. A child that already finished answers 409 `subagent_not_active`. The
+parent turn and sibling children are not stopped. These routes act on
+`delegate_task` registry children, not on lifecycle handles launched through
+this plugin API.

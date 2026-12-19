@@ -55,6 +55,34 @@ interface CacheEntry {
   savedAt: number
 }
 
+/** A tool call that was sealed with no result renders its title as "Result
+ *  unavailable" — except one the user stopped, which renders as interrupted
+ *  (#116195). Mirror that title rule exactly: that state is legitimate history
+ *  and must survive both the cache write and the read. */
+const isUnavailableToolPart = (part: ChatMessage['parts'][number]) =>
+  part.type === 'tool-call' &&
+  part.result === undefined &&
+  part.completedAt !== undefined &&
+  part.interrupted !== true
+
+const hasUnavailableToolPart = (message: ChatMessage) =>
+  message.role === 'assistant' && message.parts.some(isUnavailableToolPart)
+
+const withoutUnavailableToolParts = (messages: ChatMessage[]) =>
+  messages.flatMap(message => {
+    if (message.role !== 'assistant') {
+      return [message]
+    }
+
+    const parts = message.parts.filter(part => !isUnavailableToolPart(part))
+
+    if (parts.length === message.parts.length) {
+      return [message]
+    }
+
+    return parts.length > 0 ? [{ ...message, parts }] : []
+  })
+
 let legacyPurged = false
 
 /** One-time sweep of pre-scoping v1 entries (#94828): a bare-id key cannot
@@ -216,6 +244,16 @@ export function saveTranscriptTail(
     return
   }
 
+  // A tail persisted while a tool call is sealed without its result paints a
+  // permanent "Result unavailable" on the next launch (the cached rows skip
+  // the reconcilers). Refuse to persist that state rather than let a producer
+  // bug poison the cache; the authoritative rows hydrate from state.db.
+  // Check the bounded tail only: older history is never written.
+  if (messages.slice(-TAIL_MESSAGES).some(hasUnavailableToolPart)) {
+    dropTranscriptTail(id, scope)
+    return
+  }
+
   const serialized = serializeLargestTail(messages, Date.now())
 
   if (!serialized) {
@@ -268,6 +306,17 @@ export function loadTranscriptTail(storedSessionId: string, scope?: TranscriptTa
       throw new Error('empty')
     }
 
+    // A tail persisted before the write-side guard can carry a tool call sealed
+    // without its result: the card paints DIRECTLY as "Result unavailable" even
+    // though the durable rows still hold the result. Strip exactly that
+    // unproven state at read. A user-interrupted call (#116195) is legitimate
+    // history (the title renders "Interrupted", not unavailable) and is kept.
+    const messages = withoutUnavailableToolParts(parsed.messages)
+
+    if (messages.length === 0) {
+      throw new Error('empty')
+    }
+
     // Repair, don't just trust: a tail persisted by an older build (or by a
     // producer bug) can carry two `tool-call` parts with one `toolCallId`
     // inside a single message. This path paints DIRECTLY into the view, and a
@@ -275,18 +324,14 @@ export function loadTranscriptTail(storedSessionId: string, scope?: TranscriptTa
     // permanently broken" shape of #87857. Renaming at read keeps already-
     // affected installs from crash-looping forever on upgraded builds.
     // The same read makes every text and reasoning part's `text` a string.
-    return parsed.messages.map(message => {
+    return messages.map(message => {
       const unique = withUniqueToolCallIdsWithinMessage(message)
       const parts = withStringText(unique.parts)
 
       return parts === unique.parts ? unique : { ...unique, parts }
     })
   } catch {
-    try {
-      store.removeItem(PREFIX + entrySuffix(id, scope))
-    } catch {
-      // best effort
-    }
+    dropTranscriptTail(id, scope)
 
     return null
   }

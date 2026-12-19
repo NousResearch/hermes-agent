@@ -16,8 +16,7 @@ const FALLBACK_OLDER_PAGE_LIMIT = 4
 function olderPageMatchesJournalAnchors(older: ChatMessage[], anchors: JournalFallbackAnchors): boolean {
   if (anchors.submissionIds.size > 0) {
     return older.some(
-      message =>
-        message.role === 'user' && heldSubmissionIds(message).some(id => anchors.submissionIds.has(id))
+      message => message.role === 'user' && heldSubmissionIds(message).some(id => anchors.submissionIds.has(id))
     )
   }
 

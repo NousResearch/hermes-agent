@@ -5,10 +5,12 @@ export const zhSharedMetrics = {
     'Hermes 可以统计你的使用情况：会话时长、运行了哪些模型和工具，以及何时出错。它绝不会记录你的消息、文件、路径或错误文本。',
   whatIsCollected: '统计哪些内容',
   collectedActivity: '会话：时长、结果、错误类型、每天的活跃时间',
-  collectedModels: '使用的模型、token 总量、Welcome 或 Portal 路由、重试与回退，以及安装触发来源、中断的任务和指标发送状态',
+  collectedModels:
+    '使用的模型、token 总量、Welcome 或 Portal 路由、重试与回退，以及安装触发来源、中断的任务和指标发送状态',
   collectedNames: '功能：使用的内置工具、命令、应用区域，以及更改或关闭的设置',
   collectedMilestones: '设置：完成了哪些步骤、提供商连接，以及技能、插件和任务的数量',
-  collectedReliability: '应用状况：崩溃、启动与回复速度、更新、消息平台连接、各类型连接的网关数量、它们的登录与启动方式以及连接是否成功',
+  collectedReliability:
+    '应用状况：崩溃、启动与回复速度、更新、消息平台连接、各类型连接的网关数量、它们的登录与启动方式以及连接是否成功',
   collectedUsage: '代理质量：未成功的编辑、出错的工具调用、卡住的循环、每个任务的成本',
   collectedMachine: '机器：操作系统、内存范围、GPU 类型、Hermes 版本、本地模型使用情况',
   sending:

@@ -364,7 +364,12 @@ describe('ComposerStatusStack session-control UI', () => {
     $sessionControlBySession.set({
       [SID]: mockEntry({
         snapshot: sampleSnapshot({
-          goal: sampleGoal({ max_turns: 50, paused_reason: 'turn budget exhausted (50/50)', status: 'paused', turns_used: 50 })
+          goal: sampleGoal({
+            max_turns: 50,
+            paused_reason: 'turn budget exhausted (50/50)',
+            status: 'paused',
+            turns_used: 50
+          })
         })
       })
     })

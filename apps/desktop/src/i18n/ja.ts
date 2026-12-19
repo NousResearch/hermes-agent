@@ -72,7 +72,7 @@ export const jaOverrides = {
   },
   gatewayGroupOpen: {
     opening: 'グループチャットを開いています…',
-    lookupFailed: "ゲートウェイでこのグループを検索できませんでした。もう一度お試しください。",
+    lookupFailed: 'ゲートウェイでこのグループを検索できませんでした。もう一度お試しください。',
     missing: 'このグループチャットはもう存在しません。'
   },
   catalog: jaCatalog,
@@ -194,7 +194,8 @@ export const jaOverrides = {
     },
     configIssues: {
       title: 'config.yaml に問題があります',
-      message: (count: number) => `config.yaml に ${count} 件の問題が見つかりました。修正するまで該当の設定は無視される場合があります。`
+      message: (count: number) =>
+        `config.yaml に ${count} 件の問題が見つかりました。修正するまで該当の設定は無視される場合があります。`
     },
     errors: {
       elevenLabsNeedsKey: 'ElevenLabs STT には ELEVENLABS_API_KEY が必要です。',
@@ -213,7 +214,8 @@ export const jaOverrides = {
       openaiTtsNeedsKey: 'OpenAI TTS には VOICE_TOOLS_OPENAI_KEY または OPENAI_API_KEY が必要です。',
       codeSkewRestartRequired:
         'アップデート後、このバックエンドは古いコードのままです。再起動して新しいコードを読み込んでください。',
-      gatewayNoReply: 'Hermes の応答に時間がかかっています。混み合っている可能性があります。少し待ってから再度お試しください。',
+      gatewayNoReply:
+        'Hermes の応答に時間がかかっています。混み合っている可能性があります。少し待ってから再度お試しください。',
       gatewayDisconnected: 'Hermes との接続が切れました。自動的に再接続します。少し待ってから再度お試しください。',
       gatewayConnectionChanged: '処理中に Hermes が再接続しました。再度お試しください。',
       gatewayNotConnected: 'Hermes はまだ接続されていません。少し待ってから再度お試しください。',
@@ -223,11 +225,20 @@ export const jaOverrides = {
     voice: {
       configureSpeechToText: '音声モードを使用するには音声認識を設定してください。',
       couldNotStartSession: '音声セッションを開始できませんでした',
-      autoFallback: (engine, vendor, next) => `${engine} はお使いの ${vendor} アカウントで開始できなかったため、この通話では自動で${next}を使います。`,
-      authFallbackQuota: (engine, account, vendor) => `${account} の音声枠を使い切ったため、この ${engine} 通話は ${vendor} API キーで行います（分単位で課金）。`,
-      authFallbackRefused: (engine, account, vendor) => `${account} プランで ${engine} が拒否されたため、この通話は ${vendor} API キーで行います（分単位で課金）。`,
-      authFallbackToNous: (engine, account, vendor, fromKey) => (fromKey ? `${vendor} API キーではこの ${engine} 通話を受けられなかったため、Nous クレジットで通話します（秒単位で課金）。` : `${account} プランではこの ${engine} 通話を受けられなかったため、Nous クレジットで通話します（秒単位で課金）。`),
-      subscriptionRefused: (engine, account, vendor, hasKey) => hasKey ? `${account} プランで ${engine} を開始できませんでした。音声枠を使い切ったか、プランに音声が含まれていません。続けるには ${engine} を ${vendor} API キーに切り替えてください。` : `${account} プランで ${engine} を開始できませんでした。音声枠を使い切ったか、プランに音声が含まれていません。続けるには ${vendor} API キーを追加してください。`,
+      autoFallback: (engine, vendor, next) =>
+        `${engine} はお使いの ${vendor} アカウントで開始できなかったため、この通話では自動で${next}を使います。`,
+      authFallbackQuota: (engine, account, vendor) =>
+        `${account} の音声枠を使い切ったため、この ${engine} 通話は ${vendor} API キーで行います（分単位で課金）。`,
+      authFallbackRefused: (engine, account, vendor) =>
+        `${account} プランで ${engine} が拒否されたため、この通話は ${vendor} API キーで行います（分単位で課金）。`,
+      authFallbackToNous: (engine, account, vendor, fromKey) =>
+        fromKey
+          ? `${vendor} API キーではこの ${engine} 通話を受けられなかったため、Nous クレジットで通話します（秒単位で課金）。`
+          : `${account} プランではこの ${engine} 通話を受けられなかったため、Nous クレジットで通話します（秒単位で課金）。`,
+      subscriptionRefused: (engine, account, vendor, hasKey) =>
+        hasKey
+          ? `${account} プランで ${engine} を開始できませんでした。音声枠を使い切ったか、プランに音声が含まれていません。続けるには ${engine} を ${vendor} API キーに切り替えてください。`
+          : `${account} プランで ${engine} を開始できませんでした。音声枠を使い切ったか、プランに音声が含まれていません。続けるには ${vendor} API キーを追加してください。`,
       useApiKey: vendor => `${vendor} API キーを使う`,
       microphoneAccessDenied: 'マイクへのアクセスが拒否されました。',
       microphoneConstraintsUnsupported: 'このデバイスはマイクの制約をサポートしていません。',
@@ -245,7 +256,8 @@ export const jaOverrides = {
       ackDefault: '少々お待ちください。',
       ackSteer: '了解です、追加します。',
       ackWeb: '今確認します。',
-      promptApproval: what => `Hermesが次を実行しようとしています: ${what}。進めてよいですか？「はい」か「いいえ」で答えてください。`,
+      promptApproval: what =>
+        `Hermesが次を実行しようとしています: ${what}。進めてよいですか？「はい」か「いいえ」で答えてください。`,
       promptChoices: list => `選択肢: ${list}。`,
       fullAnswerInChat: '詳しい回答はチャットにあります。',
       progressCode: 'まだ作業中です。細かいところを確認しています。',
@@ -256,10 +268,12 @@ export const jaOverrides = {
       progressReadLater: 'まだ読んでいます。要点をまとめています。',
       progressSearch: 'まだ調べています。情報源を確認しています。',
       progressSearchLater: 'まだ調べています。見つけたものを比べています。',
-      speechFailed: p => `返答を読み上げられません: ${p} でエラーが発生しました。返答はチャットに残ります。設定 > 音声 を確認してください。`,
+      speechFailed: p =>
+        `返答を読み上げられません: ${p} でエラーが発生しました。返答はチャットに残ります。設定 > 音声 を確認してください。`,
       speechKeyRejected: p => `返答を読み上げられません: ${p} がキーを拒否しました。設定 > 音声 で修正してください。`,
       speechProviderUnknown: '音声プロバイダー',
-      speechUnavailable: '返答を読み上げられません: このエージェントには音声が設定されていません。返答はチャットに残ります。',
+      speechUnavailable:
+        '返答を読み上げられません: このエージェントには音声が設定されていません。返答はチャットに残ります。',
       recordingFailed: '音声録音に失敗しました',
       sayStopToEnd: phrase => `「${phrase}」と言うと音声チャットを終了できます。`,
       transcriptionFailed: '音声文字起こしに失敗しました',
@@ -700,9 +714,11 @@ export const jaOverrides = {
       backdropTitle: 'チャット背景',
       backdropDesc: '会話の背後に表示される淡い彫像の画像。',
       edgeHoverRevealTitle: 'ウィンドウ端のホバーで隠れたサイドバーを表示',
-      edgeHoverRevealDesc: 'ウィンドウの端にポインターを合わせると、非表示のサイドバーやファイルペインがスライド表示されます。オフにすると、切り替えボタンやショートカットを使うまで開きません。',
+      edgeHoverRevealDesc:
+        'ウィンドウの端にポインターを合わせると、非表示のサイドバーやファイルペインがスライド表示されます。オフにすると、切り替えボタンやショートカットを使うまで開きません。',
       composerAutopredictTitle: '入力欄の自動予測',
-      composerAutopredictDesc: '入力中に、過去のプロンプトからの続きと次のメッセージの候補をゴーストテキストで表示します。',
+      composerAutopredictDesc:
+        '入力中に、過去のプロンプトからの続きと次のメッセージの候補をゴーストテキストで表示します。',
       userBubbleTitle: 'メッセージの吹き出し',
       userBubbleDesc: '自分のメッセージの透け具合。0 で不透明、100 で枠線だけが残ります。',
       textDirectionTitle: 'テキストの方向',
@@ -1070,19 +1086,23 @@ export const jaOverrides = {
         }
       },
       voice: {
-        instructions: 'すべての音声会話で Hermes にどう話してほしいかを自分の言葉で書きます（言語、詳しさ、読み方）。音声のターンごとに送られ、GPT-Live のペルソナにも追加されます。入力したメッセージには付きません。',
-        conciseResponses: '応答が読み上げられるとき、短く話しやすい文（表やコードブロックなし）で答えるよう求めます。オフにすると音声入力をキーボード入力と同じに扱います。',
+        instructions:
+          'すべての音声会話で Hermes にどう話してほしいかを自分の言葉で書きます（言語、詳しさ、読み方）。音声のターンごとに送られ、GPT-Live のペルソナにも追加されます。入力したメッセージには付きません。',
+        conciseResponses:
+          '応答が読み上げられるとき、短く話しやすい文（表やコードブロックなし）で答えるよう求めます。オフにすると音声入力をキーボード入力と同じに扱います。',
         autoTts: 'アシスタントの応答を自動で読み上げます。',
         greeting: '通話がつながるとすぐ、ライブ音声が短くあいさつします（「何をしましょうか？」）。',
         grokLive: {
           model: 'フルデュプレックス音声チャットで使用する xAI のリアルタイム音声モデル。',
           voice: 'Grok Voice モードで使用する音声。',
-          instructions: 'Grok Voice の音声ペルソナに追加する指示（口調・ペース・言語）。Hermes 本体のシステムプロンプトは維持されます。'
+          instructions:
+            'Grok Voice の音声ペルソナに追加する指示（口調・ペース・言語）。Hermes 本体のシステムプロンプトは維持されます。'
         },
         elevenlabsLive: {
           model: 'ElevenLabs Realtime モデル：Mini は最速で最安、Max は答える前に推論します。',
           voice: 'ElevenLabs Realtime モードの音声（ElevenLabs Realtime の音声名）。',
-          instructions: 'ElevenLabs 音声ペルソナに追加する文（口調、速さ、言語）。Hermes は独自のシステムプロンプトを維持します。'
+          instructions:
+            'ElevenLabs 音声ペルソナに追加する文（口調、速さ、言語）。Hermes は独自のシステムプロンプトを維持します。'
         },
         geminiLive: {
           model: 'フルデュプレックス音声チャットで使用する Gemini Live ネイティブ音声モデル。',
@@ -1094,7 +1114,8 @@ export const jaOverrides = {
         }
       },
       stt: {
-        language: '話す言語です。すべての文字起こしプロバイダーにヒントとして送られます（en、es など）。空欄ならプロバイダーが自動検出します。',
+        language:
+          '話す言語です。すべての文字起こしプロバイダーにヒントとして送られます（en、es など）。空欄ならプロバイダーが自動検出します。',
         enabled: 'ローカルまたはプロバイダーによる音声文字起こしを有効にします。',
         elevenlabs: {
           languageCode: '任意の ISO-639-3 言語コードです。空欄なら ElevenLabs が自動検出します。'
@@ -1210,8 +1231,10 @@ export const jaOverrides = {
       windowExpired: 'ウィンドウの一覧が古くなっています。もう一度検索してください。',
       windowPermission: '他のアプリのウィンドウをキャプチャするには、Hermes に画面収録を許可してください。',
       windowOwnerUnavailable: 'ウィンドウを所有するアプリを確認できません。別のアプリのウィンドウをお試しください。',
-      windowX11FrameUnavailable: 'X11 のウィンドウ枠を確認できません。各ウィンドウに個別の枠を割り当てるウィンドウマネージャーを使うか、テキストのみを送信してください。',
-      windowX11Unavailable: 'ウィンドウを一覧表示できません。X11 または XWayland が動作中で、xprop と xwininfo がインストールされているか確認してください。',
+      windowX11FrameUnavailable:
+        'X11 のウィンドウ枠を確認できません。各ウィンドウに個別の枠を割り当てるウィンドウマネージャーを使うか、テキストのみを送信してください。',
+      windowX11Unavailable:
+        'ウィンドウを一覧表示できません。X11 または XWayland が動作中で、xprop と xwininfo がインストールされているか確認してください。',
       windowListFailed: '開いているウィンドウを一覧表示できませんでした。',
       windowReattach: 'ウィンドウの画像は送信されませんでした。含めるにはウィンドウをもう一度添付してください。'
     },
@@ -1264,7 +1287,8 @@ export const jaOverrides = {
       authTitle: '認証',
       authSignedInPassword:
         'このゲートウェイはユーザー名とパスワードを使用します。サインイン済みです。セッションは自動的に更新されます。',
-      authSignedInOauth: 'このゲートウェイは OAuth を使用します。サインイン済みです。セッションは自動的に更新されます。',
+      authSignedInOauth:
+        'このゲートウェイは OAuth を使用します。サインイン済みです。セッションは自動的に更新されます。',
       authNeedsPassword:
         'このゲートウェイはユーザー名とパスワードを使用します。このデスクトップアプリを承認するにはサインインしてください。',
       authNeedsOauth: provider =>
@@ -1439,8 +1463,10 @@ export const jaOverrides = {
       removedTitle: 'アカウントを削除しました',
       removedMessage: provider => `${provider} を削除しました。`,
       revokeFailedTitle: 'ローカルの認証情報を削除しました — リモートでの取り消しに失敗しました',
-      revokeFailedMessage: provider => `${provider} のローカルのサインインを削除しましたが、リモートでの取り消しに失敗しました。`,
-      revokeFailedMessageWithUrl: (provider, url) => `${provider} のローカルのサインインを削除しましたが、リモートでの取り消しに失敗しました。${url} でアクセスを取り消してください。`,
+      revokeFailedMessage: provider =>
+        `${provider} のローカルのサインインを削除しましたが、リモートでの取り消しに失敗しました。`,
+      revokeFailedMessageWithUrl: (provider, url) =>
+        `${provider} のローカルのサインインを削除しましたが、リモートでの取り消しに失敗しました。${url} でアクセスを取り消してください。`,
       manageConnections: '連携アプリを管理',
       signOutLocal: 'このデバイスでサインアウト',
       disconnectAccount: 'アカウントの連携を解除',
@@ -1490,9 +1516,11 @@ export const jaOverrides = {
       clearDirFailed: 'デフォルトディレクトリをクリアできませんでした'
     },
     backup: {
-      sourceChanged: '転送元のアドレスが変更されたか、確認できませんでした。最初からやり直して、転送前に転送元を確認してください。',
+      sourceChanged:
+        '転送元のアドレスが変更されたか、確認できませんでした。最初からやり直して、転送前に転送元を確認してください。',
       allowAccessTitle: 'Hermes Cloud マシンへのアクセスを許可',
-      allowAccessHelp: 'Nous Portal にはサインイン済みです。この Hermes が Hermes Cloud マシンを開くことを一度許可すると、ここに表示されます。',
+      allowAccessHelp:
+        'Nous Portal にはサインイン済みです。この Hermes が Hermes Cloud マシンを開くことを一度許可すると、ここに表示されます。',
       allowAccess: 'Hermes Cloud マシンへのアクセスを許可',
       machinesNotListed: 'クラウドマシンの一覧をまだ取得できません。',
       newAgentTitle: '新しいクラウドマシン',
@@ -1504,13 +1532,16 @@ export const jaOverrides = {
         'このコンピューターはそのまま：エージェントをコピーするだけで、ここから移動はしません。'
       ],
       agentsTitle: 'コピーするエージェント',
-      collision: (cloud, name) => `${cloud} にはすでに ${name} という名前のエージェントがあります。このエージェントの新しい名前を選んでください。`,
+      collision: (cloud, name) =>
+        `${cloud} にはすでに ${name} という名前のエージェントがあります。このエージェントの新しい名前を選んでください。`,
       invalidName: '小文字、数字、- と _ を使ってください（「default」は不可）。',
       duplicateName: 'ここにある別のエージェントがすでにこの名前になっています。',
       renameLabel: agent => `${agent} の新しい名前`,
       copyAgents: (count, cloud) => `${count} 件のエージェントを ${cloud} にコピー`,
-      doneAgents: (count, cloud) => `${count} 件のエージェントが、既存のエージェントと並んで ${cloud} に追加されました。`,
-      signInsAgain: (providers, cloud) => `${cloud} で ${providers} に再度サインインしてください。サインイン情報はこのコンピューターから出ません。`,
+      doneAgents: (count, cloud) =>
+        `${count} 件のエージェントが、既存のエージェントと並んで ${cloud} に追加されました。`,
+      signInsAgain: (providers, cloud) =>
+        `${cloud} で ${providers} に再度サインインしてください。サインイン情報はこのコンピューターから出ません。`,
       notAdded: (name, error) => `追加されませんでした：${name}。${error}`,
       unavailableHere:
         'このエージェントでは使用できません。設定はマシン上の設定ファイルではなくリモート構成に保存されており、バックアップと転送はそのファイルをコピーするためです。'
@@ -1912,14 +1943,16 @@ export const jaOverrides = {
     actions: count => `${count} アクション`,
     maintenance: {
       debugShare: 'デバッグ共有',
-      debugShareDesc: '完全なログを含むデバッグバンドルを Nous チームに非公開で送信します（公開ペーストではありません。14 日後に自動削除）',
+      debugShareDesc:
+        '完全なログを含むデバッグバンドルを Nous チームに非公開で送信します（公開ペーストではありません。14 日後に自動削除）',
       debugShareConfirm: 'デバッグレポートを Nous チームに非公開で送信しますか？',
       debugShareConfirmDesc:
         'デバッグバンドルを公開ペーストではなく Nous の内部ストレージにアップロードします。システム情報（OS、Python と Hermes のバージョン、プロバイダー、設定済みの API キーの種類。キーそのものは含みません）と、エージェント/Hermes サービス/デスクトップの完全なログ（各最大 512 KB。更新ログがあればそれも含む）が含まれ、会話の内容、ツールの出力、ファイルパスが含まれている可能性があります。シークレットはアップロード前に伏せ字にされます。閲覧できるのは Nous のスタッフと許可された Discord モデレーターのみで、14 日後に自動削除されます。',
       debugShareSend: 'Nous に送信',
       debugShareRunning: 'Nous に送信中...',
       debugShareSent: 'Nous チームに非公開で送信しました',
-      debugShareSentDesc: 'このリンクを開けるのは Nous のスタッフのみです。サポートスレッドでリンクまたは参照 ID を共有してください。バンドルは 14 日後に自動削除されます。',
+      debugShareSentDesc:
+        'このリンクを開けるのは Nous のスタッフのみです。サポートスレッドでリンクまたは参照 ID を共有してください。バンドルは 14 日後に自動削除されます。',
       debugShareViewLink: 'スタッフ用リンク',
       debugShareReference: '参照 ID',
       debugShareFailed: 'デバッグ共有に失敗しました',
@@ -1949,15 +1982,17 @@ export const jaOverrides = {
       sectionTitle: 'インストール可能',
       badges: { official: '公式', verified: '検証済み' },
       notInstalled: '未インストール',
-      intro: (name: string) => `${name} は Hermes カタログのプラグインです。インストールすると有効になり、ここで認証情報を入力できます。`,
+      intro: (name: string) =>
+        `${name} は Hermes カタログのプラグインです。インストールすると有効になり、ここで認証情報を入力できます。`,
       disclosure: '開示:',
       install: 'インストール',
       installing: 'インストール中…',
       installed: (name: string) => `${name} をインストールしました`,
       installedDetail: '認証情報を入力して接続してください。',
       installFailed: (name: string) => `${name} をインストールできませんでした`,
-      lazyOff: 'プラグインの自動インストールがオフ (security.allow_lazy_installs) のため、ここからはインストールしません。',
-      runCommand: 'ターミナルでインストール:',
+      lazyOff:
+        'プラグインの自動インストールがオフ (security.allow_lazy_installs) のため、ここからはインストールしません。',
+      runCommand: 'ターミナルでインストール:'
     },
     search: 'メッセージングを検索...',
     statusFilter: {
@@ -2015,7 +2050,8 @@ export const jaOverrides = {
         `${platform} がリンクを拒否しました。新しいコードを取得してもう一度お試しください。`,
       qrAlt: (platform: string) => `共有 ${platform} ボットの QR コード`,
       managed: 'Team Gateway が管理',
-      managedNote: (platform: string) => `このインスタンスではメッセージを Team Gateway が扱うため、ゲートウェイは起動のたびに ${platform} の直接接続をオフにします。リレーと併用するには、ゲートウェイの環境に GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=true を設定してください（直接接続があるとインスタンスがゼロまでスケールダウンできず、メッセージが二重に届くことがあります）。`,
+      managedNote: (platform: string) =>
+        `このインスタンスではメッセージを Team Gateway が扱うため、ゲートウェイは起動のたびに ${platform} の直接接続をオフにします。リレーと併用するには、ゲートウェイの環境に GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=true を設定してください（直接接続があるとインスタンスがゼロまでスケールダウンできず、メッセージが二重に届くことがあります）。`,
       managedIntro: 'このエージェントのアカウントは Nous Portal からリンクします。',
       openPortal: 'Nous Portal でアカウントをリンク',
       noNewAccount: (platform: string) =>
@@ -2395,7 +2431,8 @@ export const jaOverrides = {
     topOfHour: '毎時 0 分',
     everyHourAt: minute => `毎時 :${minute} に`,
     newCron: '新しい Cron',
-    emptyDescNew: 'Cron 式でプロンプトを実行するスケジュールを設定します。Hermes が実行して、選択した宛先に結果を送信します。',
+    emptyDescNew:
+      'Cron 式でプロンプトを実行するスケジュールを設定します。Hermes が実行して、選択した宛先に結果を送信します。',
     emptyDescSearch: '検索キーワードを広げてください。',
     emptyTitleNew: 'スケジュールされたジョブがまだありません',
     emptyTitleSearch: '一致なし',
@@ -2754,8 +2791,10 @@ export const jaOverrides = {
     voiceEngineGeminiLive: 'Gemini Live（フルデュプレックス、Hermes に委任）',
     voiceEngineLiveNeedsKey: 'GPT-Live: Nous か ChatGPT にサインインするか、OpenAI API キーを追加してください',
     voiceEngineGeminiLiveNeedsKey: 'Gemini Live: Gemini API キーを追加してください',
-    voiceEngineNotInNous: 'GPT-Live は Nous アカウント（有料アクセス）、ChatGPT へのサインイン、または OpenAI キーで動作します。その他のライブ音声はご自身の xAI・Google・ElevenLabs アカウントで動作します。音声認識 + Hermes の音声は Nous で使えます。',
-    voiceAccessDescription: 'ライブ音声はサブスクリプションのサインイン、ご自身の API キー、または（GPT-Live）Nous アカウントで動作します。自動では、まずご自身のサインイン、次に API キー、最後に Nous クレジットを使い、前のものが通話を受けられないときに次へ移ります。',
+    voiceEngineNotInNous:
+      'GPT-Live は Nous アカウント（有料アクセス）、ChatGPT へのサインイン、または OpenAI キーで動作します。その他のライブ音声はご自身の xAI・Google・ElevenLabs アカウントで動作します。音声認識 + Hermes の音声は Nous で使えます。',
+    voiceAccessDescription:
+      'ライブ音声はサブスクリプションのサインイン、ご自身の API キー、または（GPT-Live）Nous アカウントで動作します。自動では、まずご自身のサインイン、次に API キー、最後に Nous クレジットを使い、前のものが通話を受けられないときに次へ移ります。',
     voiceAccessUse: engine => `${engine} の接続方法`,
     voiceAccessAuto: 'サブスクリプション優先、次に API キー',
     voiceAccessAutoNous: 'サブスクリプション優先、次に API キー、最後に Nous',
@@ -2768,7 +2807,10 @@ export const jaOverrides = {
       `${engine} にはサインインの選択肢がありません。${vendor} API キーで動作します。`,
     voiceAccessKeyAdded: vendor => `${vendor} API キー: 追加済み`,
     voiceAccessKeyMissing: vendor => `${vendor} API キー: 未追加`,
-    voiceAccessNous: held => (held ? 'Nous クレジット: 利用可能（有料 Nous アカウント）' : 'Nous クレジット: 利用不可（有料 Nous アカウントが必要）'),
+    voiceAccessNous: held =>
+      held
+        ? 'Nous クレジット: 利用可能（有料 Nous アカウント）'
+        : 'Nous クレジット: 利用不可（有料 Nous アカウントが必要）',
     voiceAccessNousRefresh: 'Nous クレジット: 通話開始時に Nous のログインが更新されます',
     voiceAccessAddKey: 'API キーを追加',
     voiceAccessNextSubscription: account => `次の通話: ${account} プラン`,
@@ -2873,7 +2915,8 @@ export const jaOverrides = {
       '/usage': 'このセッションのトークン使用量を表示',
       '/platform': '問題のあるゲートウェイプラットフォームを一時停止、再開、一覧表示',
       '/version': 'Hermes Agent のバージョンを表示',
-      '/debug': 'デバッグレポート（バージョン、設定キー名、エラー件数。ログ本文なし）: まずプライバシー通知を表示し、/debug upload でリンクを共有',
+      '/debug':
+        'デバッグレポート（バージョン、設定キー名、エラー件数。ログ本文なし）: まずプライバシー通知を表示し、/debug upload でリンクを共有',
       '/model': 'このセッションのモデルを切り替え'
     },
     hotkeyDescs: {
@@ -3480,7 +3523,8 @@ export const jaOverrides = {
     },
     approvalMode: {
       perProfile: 'プロファイルごと',
-      perProfileDescription: '承認モードはプロファイルごとに設定されます。変更するには、対象のボットまたはプロファイルを開いてください。',
+      perProfileDescription:
+        '承認モードはプロファイルごとに設定されます。変更するには、対象のボットまたはプロファイルを開いてください。',
       title: '承認モード',
       ariaLabel: mode => `承認モード: ${mode}`,
       manual: '手動',
@@ -3518,7 +3562,8 @@ export const jaOverrides = {
       promptCacheCold: 'キャッシュ切れ',
       promptCacheLiveTitle: until =>
         `プロンプトキャッシュは ${until} まで有効です — 次のメッセージで再利用され、安く速く始まります`,
-      promptCacheColdTitle: 'プロンプトキャッシュは期限切れです — 次のメッセージはプロンプト全体を通常料金で再処理します',
+      promptCacheColdTitle:
+        'プロンプトキャッシュは期限切れです — 次のメッセージはプロンプト全体を通常料金で再処理します',
       togglePromptCache: 'プロンプトキャッシュ',
       hideTerminal: 'ターミナルを非表示',
       gateway: 'ゲートウェイ',
@@ -3558,7 +3603,8 @@ export const jaOverrides = {
       contextUsagePanel: {
         allowance: {
           failed: when => `使用量を更新できませんでした（次回の試行 ${when}）`,
-          freshChat: 'このプランのすべてのチャットで共有されます。新しいチャットで空くのはコンテキストで、利用枠ではありません。',
+          freshChat:
+            'このプランのすべてのチャットで共有されます。新しいチャットで空くのはコンテキストで、利用枠ではありません。',
           lastRead: ago => `最終取得 ${ago}（ライブではありません）。`,
           resetsIn: when => `${when}後にリセット`,
           throttled: when => `使用量の取得が制限されています（次回の試行 ${when}）`,
@@ -3657,8 +3703,10 @@ export const jaOverrides = {
       'このターミナルが動作していたゲートウェイは削除されたため、再度開けません。このタブを閉じてください。',
     terminalGatewayNoShellBody:
       'このゲートウェイにはシェルアクセスがないため、このターミナルは再度開けません。このタブを閉じてください。',
-    terminalGatewayTooOldBody: 'このゲートウェイの Hermes はリモートターミナルに対応していない古いバージョンです。そちらの Hermes を更新してから、新しいターミナルを開いてください。',
-    terminalGatewayUnresolvedBody: 'Desktop が保存済みのゲートウェイを読み込めなかったため、このターミナルはまだ開けません。読み込まれると開きます。',
+    terminalGatewayTooOldBody:
+      'このゲートウェイの Hermes はリモートターミナルに対応していない古いバージョンです。そちらの Hermes を更新してから、新しいターミナルを開いてください。',
+    terminalGatewayUnresolvedBody:
+      'Desktop が保存済みのゲートウェイを読み込めなかったため、このターミナルはまだ開けません。読み込まれると開きます。',
     terminalDisconnectedBody:
       'ターミナルが切断されました。Enter キーで新しいシェルを開始します。スクロールバックは保持されます。',
     addToChat: 'チャットに追加'
@@ -3690,7 +3738,8 @@ export const jaOverrides = {
     binaryTitle: 'これはバイナリファイルのようです',
     binaryBody: label => `${label} をプレビューすると読み取り不能なテキストが表示される場合があります。`,
     largeTitle: 'このファイルは大きいです',
-    largeBody: (label, size) => `${label} は ${size} です。大きなファイルの読み込みには少し時間がかかる場合があります。`,
+    largeBody: (label, size) =>
+      `${label} は ${size} です。大きなファイルの読み込みには少し時間がかかる場合があります。`,
     previewAnyway: 'とにかくプレビュー',
     truncated: 'サイズ上限でプレビューを省略しています。',
     noInlineTitle: 'インラインプレビューなし',
@@ -4243,7 +4292,8 @@ export const jaOverrides = {
     sttCheckFailed: 'このエージェントで音声認識が有効か確認できませんでした。もう一度お試しください。',
     stopFailed: '停止に失敗しました',
     stopRetry: '再試行',
-    stopHoldNotStored: '停止しましたが、キューの一時停止を保存できませんでした。Hermes を再起動すると、キュー内のメッセージが実行されます。',
+    stopHoldNotStored:
+      '停止しましたが、キューの一時停止を保存できませんでした。Hermes を再起動すると、キュー内のメッセージが実行されます。',
     regenerateFailed: '再生成に失敗しました',
     editFailed: '編集に失敗しました',
     editTurnUnavailable: 'このターンはサーバー履歴にありません（圧縮で削除された可能性があります）。',
@@ -4267,8 +4317,10 @@ export const jaOverrides = {
     branchStopCurrent: 'このチャットをブランチする前に現在のターンを停止してください。',
     branchNoText: 'このメッセージにはブランチするテキストがありません。',
     branchHistoryMissing: 'このターンはチャットの保存済み履歴にもうないため、ブランチできません。',
-    branchHistoryTooLarge: 'このチャットは大きすぎて全体を読み込めないため、以前の履歴のターンからはブランチできません。より新しいターンからブランチしてください。',
-    branchHistoryUnreadable: 'チャットの保存済み履歴を読み込めなかったため、このターンはブランチされませんでした。もう一度お試しください。',
+    branchHistoryTooLarge:
+      'このチャットは大きすぎて全体を読み込めないため、以前の履歴のターンからはブランチできません。より新しいターンからブランチしてください。',
+    branchHistoryUnreadable:
+      'チャットの保存済み履歴を読み込めなかったため、このターンはブランチされませんでした。もう一度お試しください。',
     branchTitle: n => `下書き: ブランチ #${n}`,
     branchFailed: 'ブランチに失敗しました',
     deleteFailed: '削除に失敗しました',

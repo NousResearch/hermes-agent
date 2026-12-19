@@ -98,6 +98,9 @@ export const jaLocalModels: TranslationOverride<Translations['settings']['localM
   browseGated: 'Hugging Face へのサインインが必要',
   browseNoGguf: '互換性のあるモデルファイルが見つかりません。',
   browseFitUnknown: '適合状況は不明',
+  browseLowBit: '4 ビット未満',
+  browseLowBitTip:
+    '重みあたり 4 ビット未満に量子化されています。メモリには収まりますが、応答やツール呼び出しが不安定になる場合があります。Hermes のカタログはこのサイズのビルドを提供しません。',
   browseAlreadyDownloaded: 'ダウンロード済みです。',
   addedByYou: 'あなたが追加',
   browseDownloadStarted: '{name} をダウンロード中',

@@ -115,6 +115,9 @@ export const enLocalModels: Translations['settings']['localModels'] = {
   browseGated: 'requires Hugging Face sign-in',
   browseNoGguf: 'No compatible model files found.',
   browseFitUnknown: 'Fit unknown',
+  browseLowBit: 'Below 4-bit',
+  browseLowBitTip:
+    'Quantized below 4 bits per weight. It fits in memory, but answers and tool calls may be unreliable. The Hermes catalog never offers builds this small.',
   browseAlreadyDownloaded: 'Already downloaded.',
   addedByYou: 'Added by you',
   browseDownloadStarted: 'Downloading {name}',

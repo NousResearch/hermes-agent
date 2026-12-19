@@ -105,6 +105,9 @@ export const frLocalModels: TranslationOverride<Translations['settings']['localM
   browseGated: 'nécessite une connexion à Hugging Face',
   browseNoGguf: 'Aucun fichier de modèle compatible trouvé.',
   browseFitUnknown: 'Compatibilité inconnue',
+  browseLowBit: 'Moins de 4 bits',
+  browseLowBitTip:
+    'Quantifié à moins de 4 bits par poids. Il tient en mémoire, mais les réponses et les appels d’outils peuvent être peu fiables. Le catalogue Hermes ne propose jamais de builds aussi compacts.',
   browseAlreadyDownloaded: 'Déjà téléchargé.',
   addedByYou: 'Ajouté par vous',
   browseDownloadStarted: 'Téléchargement de {name}',

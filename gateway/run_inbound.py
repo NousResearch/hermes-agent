@@ -204,7 +204,7 @@ class GatewayInboundMixin(
 
         # An admission the authority is executing is already ordered by its durable FIFO; parking it
         # here would settle the row with no turn and replay the input outside it (GW-2).
-        from gateway.session_ingress import executing_admission
+        from gateway.session_ingress import executing_admission, operator_event
         if (
             getattr(self, "_startup_restore_in_progress", False)
             and not is_internal
@@ -231,7 +231,7 @@ class GatewayInboundMixin(
         # Authorization reads the transport profile's .env/config: prepare it off the loop (#153063).
         from gateway.profile_scope_prefetch import prefetched_profile_scopes
         async with prefetched_profile_scopes([self._authorization_home_for_source(source)]):
-            if not self._is_user_authorized_for_source(source):
+            if operator_event.get() is not event and not self._is_user_authorized_for_source(source):
                 if source.user_id is None:
                     # No user identity (Telegram service messages, channel forwards, anonymous admin
                     # posts, sender_chat): can't be paired but may be authorized via a chat allowlist.
@@ -1371,6 +1371,7 @@ class GatewayInboundMixin(
         from gateway.run import _AGENT_PENDING_SENTINEL
         _admitted = await self._hm_admit_event(event)
         if _admitted is None:
+            event._admission_error = "The gateway rejected this message before the turn could start."
             return None
         event, source, is_internal = _admitted
         if not is_internal:

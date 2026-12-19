@@ -21,14 +21,17 @@ def is_viewer_input(row):
             and {'text'} <= set(row['payload']) <= LOCAL_INPUT_FIELDS | {'local_operator_v1'})
 
 
-def check_local_input(authority, ref, row, *, source=None):
+def check_local_input(authority, ref, row, *, source=None) -> bool:
+    """Validate the binding and report whether it carries an explicit messaging operator grant."""
     payload = row['payload']
     allowed = set(LOCAL_INPUT_FIELDS)
+    operator = False
     if 'local_operator_v1' in payload:
         allowed.add('local_operator_v1')
-        if payload['local_operator_v1'] != {
-                'profile_id': authority.profile_id, 'session_id': ref.session_id,
-                'principal_id': row['principal_id']}:
+        binding = {'profile_id': authority.profile_id, 'session_id': ref.session_id,
+                   'principal_id': row['principal_id']}
+        operator = payload['local_operator_v1'] == {**binding, 'capability': 'session:operator'}
+        if not operator and payload['local_operator_v1'] != binding:
             raise AuthorityRefusal('permission_denied')
     else:
         source = source or authority.sessions[ref.session_id].source
@@ -36,3 +39,4 @@ def check_local_input(authority, ref, row, *, source=None):
             raise AuthorityRefusal('permission_denied')
     if not {'text'} <= set(payload) <= allowed:
         raise AuthorityRefusal('permission_denied')
+    return operator

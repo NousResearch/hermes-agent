@@ -128,6 +128,7 @@ class _CaptureMixin:
         _session_id: str
         _active_pid: Optional[int]
         _active_window_id: Optional[int]
+        _last_window_dims: Optional[tuple[int, int]]
 
         def _clear_active_target(self) -> None: ...
         def _set_active_target(self, target: dict[str, Any]) -> None: ...
@@ -347,6 +348,7 @@ class _CaptureMixin:
         png_b64, image_mime_type, elements, window_title = (
             self._capture_vision() if mode == "vision" else self._capture_window_state())
         png_bytes_len, width, height = _png_metrics(png_b64, 0, 0) if png_b64 else (0, 0, 0)
+        self._last_window_dims = (width, height) if width and height else None  # point for un-aimed scrolls
         return CaptureResult(mode=mode, width=width, height=height, png_b64=png_b64, elements=elements, app=app_name,
                              window_title=window_title, png_bytes_len=png_bytes_len, image_mime_type=image_mime_type,
                              ax_max_elements=0 if mode == "vision" else self._gws_args().get("max_elements", 0))

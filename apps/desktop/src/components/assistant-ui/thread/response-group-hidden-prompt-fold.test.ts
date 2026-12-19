@@ -3,8 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { toChatMessages } from '@/lib/chat-messages'
 import { toRuntimeMessage } from '@/lib/chat-runtime'
 
-import { responseTurnWorkFoldSignature } from './response-group'
-import type { TurnWorkFold } from './turn-work-fold'
+import { responseTurnWorkFoldSignature, type StretchWorkFold } from './response-group'
 
 // HADESK-858: a reply's turn ends, then a turn whose prompt no client paints (a muted notice's
 // wake, a heartbeat, a goal control: stored `display_kind=hidden`) runs in the same chat. Read
@@ -42,13 +41,14 @@ function storedFold(...between: string[]) {
   const messages = toChatMessages(rows as never).map(toRuntimeMessage)
   const ids = messages.filter(message => message.role !== 'user').map(message => message.id)
   const signature = responseTurnWorkFoldSignature(messages as never, ids, messages[0]!.id)
-  const fold = signature ? (JSON.parse(signature) as TurnWorkFold) : null
+  const folds = signature ? (JSON.parse(signature) as StretchWorkFold[]) : []
+  const cutoffs: Record<string, number> = Object.assign({}, ...folds.map(fold => fold.cutoffs))
 
   // The text parts the fold leaves on screen, in order.
   return messages.flatMap(message =>
     message.role === 'assistant'
       ? message.content.flatMap((part, index) =>
-          part.type === 'text' && index > (fold?.cutoffs[message.id] ?? -1) ? [part.text] : []
+          part.type === 'text' && index > (cutoffs[message.id] ?? -1) ? [part.text] : []
         )
       : []
   )

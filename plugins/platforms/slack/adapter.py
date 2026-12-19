@@ -50,7 +50,7 @@ from gateway.platforms._shared import (
 )
 from gateway.platforms.base_log_safety import safe_url_for_log
 from gateway.platforms.helpers import (
-    MessageDeduplicator, clarify_text_with_choices, inline_document_text, skipped_attachment_notice)
+    MessageDeduplicator, authorization_ready, clarify_text_with_choices, inline_document_text, skipped_attachment_notice)
 from plugins.platforms.slack.adapter_config_readers import (
     _extra_or_env_channel_set_getter, _extra_or_env_flag_getter)
 from gateway.platforms.base import (
@@ -1663,7 +1663,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             async def _wrapped(ack, body, action):
                 user, channel = body.get("user") or {}, body.get("channel") or {}
                 team_id = self._event_team_id({}, body, install_set=getattr(self, "_team_clients", None))
-                if not self._is_interactive_user_authorized(user.get("id", ""), channel_id=channel.get("id", ""), user_name=user.get("name", "unknown"), team_id=team_id):
+                if not (await authorization_ready(self)) or not self._is_interactive_user_authorized(user.get("id", ""), channel_id=channel.get("id", ""), user_name=user.get("name", "unknown"), team_id=team_id):
                     logger.warning("[Slack] Unauthorized plugin '%s' click by %s - ignoring", plugin_name, user.get("id"))
                     return await ack()  # same gate as the built-in buttons; still ack so Slack won't retry
                 try:
@@ -4711,7 +4711,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         sender_is_bot = self._event_declares_bot_sender(event) or bool(
             user_id and not event.get("client_msg_id") and await self._resolve_user_is_bot(
                 user_id, chat_id=channel_id, team_id=team_id))
-        if self._early_reject_unauthorized(
+        if await authorization_ready(self) and self._early_reject_unauthorized(
                 user_id, channel_id, is_dm, thread_id=thread_ts, is_bot=sender_is_bot):
             return
         bot_uid = self._team_bot_user_ids.get(team_id, self._bot_user_id)
@@ -5334,7 +5334,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         user_name = body.get("user", {}).get("name", "unknown")
         user_id = body.get("user", {}).get("id", "")
 
-        if not self._is_interactive_user_authorized(user_id, channel_id=channel_id, user_name=user_name, team_id=team_id):
+        if not (await authorization_ready(self)) or not self._is_interactive_user_authorized(user_id, channel_id=channel_id, user_name=user_name, team_id=team_id):
             logger.warning("[Slack] Unauthorized model picker click by %s - ignoring", user_id)
             return
 
@@ -5625,7 +5625,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         auth_kwargs: dict[str, Any] = {"channel_id": channel_id, "user_name": user_name}
         if team_scoped:
             auth_kwargs["team_id"] = team_id
-        if not self._is_interactive_user_authorized(user_id, **auth_kwargs):
+        if not (await authorization_ready(self)) or not self._is_interactive_user_authorized(user_id, **auth_kwargs):
             logger.warning(
                 "[Slack] Unauthorized %s click by %s - ignoring", kind, user_id)
             return None
@@ -6074,7 +6074,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             display_user = msg.get("username") or "bot"
         trust_tag = ""
         if not is_bot and msg_user:
-            is_authorized = self._is_sender_authorized(
+            is_authorized = await authorization_ready(self) and self._is_sender_authorized(
                 msg_user, chat_type=chat_type, chat_id=channel_id, thread_id=thread_ts or None)
             if is_authorized is False:
                 trust_tag = "[unverified] "
@@ -6205,7 +6205,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         # A sender the gateway rejects must not cost Slack lookups first (the message path's rule).
         # In a channel the runner only drops them; in a DM it answers per unauthorized_dm_behavior
         # (pairing code or decline), so it still gets the event, without names.
-        rejected = self._early_reject_unauthorized(user_id, channel_id, is_dm, thread_id=thread_id)
+        rejected = await authorization_ready(self) and self._early_reject_unauthorized(user_id, channel_id, is_dm, thread_id=thread_id)
         if rejected and not is_dm:
             return
         source = self.build_source(

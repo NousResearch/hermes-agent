@@ -12,13 +12,15 @@ __all__ = [
     "CONTEXT_ROUTE_MODEL_CONFIG_KEY",
     "FALLBACK_PROBE_AT_MODEL_CONFIG_KEY",
     "HANDOFF_MESSAGE_FIELDS",
+    "PREPARED_SUMMARY_MODEL_CONFIG_KEY",
     "PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY",
     "PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY",
     "REASONING_REJECTED_CARRIERS_MODEL_CONFIG_KEY",
+    "RECEIPT_ANNOTATION_PAGE_BYTES",
     "RECEIPT_PAYLOAD_MAX_BYTES",
+    "RECEIPT_RESULT_MAX_BYTES",
     "ROW_ANNOTATION_KEYS",
     "SIDECAR_KEYS",
-    "TRANSCRIPT_BATCH_MAX",
     "USAGE_ANCHOR_MODEL_CONFIG_KEY",
     "WORKER_CONSTRUCTOR_CONFIG_KEYS",
     "WORKER_MESSAGE_FIELDS",
@@ -66,23 +68,41 @@ WORKTREES_MODEL_CONFIG_KEY = "_worktrees"
 FALLBACK_PROBE_AT_MODEL_CONFIG_KEY = "_fallback_probe_at"
 CODEX_THREAD_ID_MODEL_CONFIG_KEY = "codex_thread_id"
 REASONING_REJECTED_CARRIERS_MODEL_CONFIG_KEY = "reasoning_rejected_carriers"
+# The completed summary a closing chat's prepared compaction saved for the session's next agent
+# (agent/prepared_compaction.py): restored once, then deleted with a {key: None} patch.
+PREPARED_SUMMARY_MODEL_CONFIG_KEY = "_prepared_compaction_summary"
 
 #: The ``model_config`` keys a worker may patch (``patch_session_sidecars`` and a compaction's ``model_config_patch``).
 SIDECAR_KEYS = frozenset({
     USAGE_ANCHOR_MODEL_CONFIG_KEY, CONTEXT_ROUTE_MODEL_CONFIG_KEY, PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY,
     PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY, ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY,
     WORKTREES_MODEL_CONFIG_KEY, FALLBACK_PROBE_AT_MODEL_CONFIG_KEY, CODEX_THREAD_ID_MODEL_CONFIG_KEY,
-    REASONING_REJECTED_CARRIERS_MODEL_CONFIG_KEY,
+    REASONING_REJECTED_CARRIERS_MODEL_CONFIG_KEY, PREPARED_SUMMARY_MODEL_CONFIG_KEY,
 })
 
 #: The ``model_config`` keys the worker's constructor upsert accepts.
 WORKER_CONSTRUCTOR_CONFIG_KEYS = frozenset({"max_iterations", "max_tokens", "reasoning_config", "yolo_mode"})
 
-#: The largest encoded payload one worker receipt accepts.
-RECEIPT_PAYLOAD_MAX_BYTES = 4 * 1024 * 1024
+#: The largest encoded payload one worker receipt accepts. A prune or compaction hands the whole
+#: kept transcript over in one receipt, so this bounds a real session, not one message: it stays well
+#: inside the owner listener's frame cap (384 MiB, ``hermes_cli/web_server_boundary.py``) and the
+#: worker journal holds two such entries (``agent/runtime_session_store.py``). No row-count cap: a
+#: long transcript is no larger for having more rows (#150588).
+RECEIPT_PAYLOAD_MAX_BYTES = 64 * 1024 * 1024
 
-#: The most rows one transcript batch carries.
-TRANSCRIPT_BATCH_MAX = 1000
+#: The largest stored result one worker receipt may commit. The reply carries one annotation per row
+#: (identity, digest and possibly the stored row), so it is not bounded by the request: the owner
+#: measures it inside the receipt transaction and refuses (``receipt_result_too_large``) before
+#: anything commits. It is the worker's receive cap (the owner listener's 384 MiB frame) less 8 MiB
+#: for the reply's envelope, so no reply the worker could receive before is refused now.
+RECEIPT_RESULT_MAX_BYTES = 376 * 1024 * 1024
+
+#: A receipt's per-row annotations travel inline up to this many encoded bytes. A longer list (one
+#: per row of a long append or archive) is committed in pages beside the receipt, in its own
+#: transaction, and the reply carries only ``annotation_pages`` / ``annotation_count``; the worker
+#: reads the pages back with ``receipt.annotations`` (one page per receipt). The reply is then the
+#: same size however many rows the batch had.
+RECEIPT_ANNOTATION_PAGE_BYTES = 4 * 1024 * 1024
 
 
 def row_annotations(messages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:

@@ -133,7 +133,7 @@ from gateway.config import Platform, PlatformConfig
 # Register the dynamic enum member at import time so ``Platform.GOOGLE_CHAT``
 # resolves before any adapter instance exists.
 Platform("google_chat")
-from gateway.platforms.helpers import MessageDeduplicator, numbered_clarify_choices
+from gateway.platforms.helpers import MessageDeduplicator, numbered_clarify_choices, authorization_ready
 from gateway.platforms.base import (
     gateway_trust_env, BasePlatformAdapter, SendResult, describe_proxy_error, env_proxy_for_redaction,
     cache_audio_from_bytes_async, cache_document_from_bytes_async, cache_image_from_bytes_async,
@@ -1044,7 +1044,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
         # The fetch spends the bot's credentials and disk on a sender-chosen file: only the gateway's explicit
         # True permits it. The message still dispatches so the runner applies denial/pairing.
         attachments = msg.get("attachment") or []
-        if attachments and self._is_sender_authorized(sender_email or sender_name, chat_type, space_name,
+        if attachments and await authorization_ready(self) and self._is_sender_authorized(sender_email or sender_name, chat_type, space_name,
                                                       thread_id=session_thread_id) is not True:
             attachments = []
         for att in attachments:

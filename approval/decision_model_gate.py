@@ -106,6 +106,12 @@ def dangerous_class_scan(command: str) -> tuple[set[str], bool]:
         found, key, _ = detect_dangerous_command(statement)
         if found and key:
             keys.add(str(key))
+    if "$(" in text or "`" in text:
+        # A command substitution body is a command the statement walker cannot see: the
+        # whole-text detector keeps only its first verb-level match, so a dangerous class inside
+        # the substitution would be hidden from an auto-pass test keyed on the outer class.
+        # Never call such a scan complete, so no class listing can wave it through.
+        complete = False
     return keys, complete
 
 def _fire_decision_model_pass(command: str, description: str, keys: list[str],

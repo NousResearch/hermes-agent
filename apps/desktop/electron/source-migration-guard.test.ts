@@ -187,6 +187,25 @@ describe('guardSourceToBundleMigration', () => {
     expect(ephemeral.inspectSource).not.toHaveBeenCalled()
   })
 
+  it('explains and changes nothing while the old source install is running hermes update (#125437 V)', async () => {
+    const { deps, dialog, migrateSource, userDataDir } = makeDeps({
+      inspectSource: vi.fn(async () => makeInspection({ running_update_pids: [4242] }))
+    })
+
+    await expect(guardSourceToBundleMigration(deps)).resolves.toEqual({
+      action: 'continue',
+      reason: 'source-update-running'
+    })
+
+    expect(migrateSource).not.toHaveBeenCalled()
+    expect(dialog.showMessageBox).toHaveBeenCalledTimes(1)
+    expect(dialog.showMessageBox).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'Your previous Hermes Agent install is still updating' })
+    )
+    expect(String(dialog.showMessageBox.mock.calls[0]?.[0]?.detail)).toContain('process 4242')
+    expect(readSourceMigrationPreference(userDataDir)).toBeNull() // the next launch checks again
+  })
+
   it('switches a clean checkout and re-provisions CLI links without a dialog', async () => {
     const { deps, dialog, migrateSource, afterMigrate, userDataDir } = makeDeps()
 

@@ -2,7 +2,57 @@
 
 import asyncio
 import threading
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
+
+
+def test_first_socket_profile_does_not_follow_the_process_watcher(tmp_path):
+    from agent.runtime_scope import bind_profile_scope
+    from hermes_constants import get_hermes_home_override
+    from tui_gateway import server
+
+    work = tmp_path / "profiles" / "work"
+    work.mkdir(parents=True)
+    polled = threading.Event()
+    observed = []
+
+    def poll():
+        observed.append(get_hermes_home_override())
+        polled.set()
+
+    with patch.multiple(server, _skin_watcher_started=False, _change_watcher_stop=threading.Event(),
+                        _change_watcher_thread=None, _model_catalog_sig=Mock(), _note_skin_broadcast=Mock(),
+                        _change_sigs={}, _broadcast_skin_if_changed=Mock(), _broadcast_watched_changes=poll,
+                        _wake_room_drivers=Mock()), bind_profile_scope(work, hydrate_secrets=False):
+        server._ensure_skin_watcher()
+        worker = server._change_watcher_thread
+        try:
+            assert polled.wait(5)
+            assert Path(get_hermes_home_override() or "") == work
+            assert observed[0] is None
+        finally:
+            server._change_watcher_stop.set()
+            worker.join(5)
+
+
+def test_direct_watcher_release_cannot_unseal_a_live_server_reader():
+    from tui_gateway import change_watcher, server
+
+    stop = threading.Event()
+    reader = Mock()
+    reader.is_alive.return_value = True
+    with patch.multiple(server, _skin_watcher_started=True, _change_watcher_stop=stop,
+                        _change_watcher_thread=reader), patch.multiple(
+            change_watcher, _change_watcher_stop=stop, _change_watcher_thread=None, _skin_watcher_started=False):
+        assert server._stop_change_watcher() is reader
+        change_watcher._release_change_watcher_stop()
+        assert stop.is_set()
+        assert change_watcher._stop_change_watcher() is reader
+        reader.is_alive.return_value = False
+        change_watcher._release_change_watcher_stop()
+        assert not stop.is_set()
+        assert server._change_watcher_thread is None
+        assert not server._skin_watcher_started
 
 
 def test_shutdown_drains_the_rebound_change_watcher_before_store_close():

@@ -985,7 +985,9 @@ test('the local batched sidebar answer stays whole and names a saved gateway tha
   // A pinned gateway's own answer names the others, not itself; an aggregate's own list stands.
   assert.deepEqual((withUncoveredConnections({ path: '/api/profiles/sessions?profile=all' }, { sessions: [] }, [{ id: 'office' }, { id: 'studio' }], 'studio') as any).uncovered_connections, ['office'])
   // The only saved gateway, pinned: covered, and the answer says so.
-  assert.deepEqual((withUncoveredConnections({ path: '/api/profiles/sessions?profile=all' }, { sessions: [] }, [{ id: 'local', kind: 'local' }, { id: 'studio' }], 'studio') as any).uncovered_connections, [])
+  assert.deepEqual((withUncoveredConnections({ path: '/api/profiles/sessions?profile=all' }, { sessions: [] }, [{ id: 'studio' }], 'studio') as any).uncovered_connections, [])
+  // A pinned gateway's own route never read This device, so the renderer keeps This device's rows.
+  assert.deepEqual((withUncoveredConnections({ path: '/api/profiles/sessions?profile=all' }, { sessions: [] }, [{ id: 'local', kind: 'local' }, { id: 'studio' }], 'studio') as any).uncovered_connections, ['local'])
   assert.deepEqual((withUncoveredConnections({ path: '/api/profiles/sessions' }, { sessions: [], uncovered_connections: [] }, [{ id: 'office' }], null) as any).uncovered_connections, [])
 })
 

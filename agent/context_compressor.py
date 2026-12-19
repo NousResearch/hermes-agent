@@ -21,6 +21,7 @@ from agent.compression_marker import (
     elide_middle,
 )
 from agent.anchors import _LEAN_ANCHOR_HEADING, build_anchor_index
+from agent.compaction_delta import PreviousSummary
 from agent.auxiliary_client import (
     CODEX_STREAM_STALL_MARKER,
     AuxiliaryExplicitCancellation,
@@ -3545,6 +3546,8 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             content = strip_think_blocks(None, content).strip() or content
             # The summarizer may echo secrets verbatim; redact the output too.
             summary = _redact_compaction_text(content.strip())
+            if self._previous_summary:  # an iterative reply holds only changes: merge before markers and lean sections
+                summary = self._previous_entries(summary_budget).merge(summary)
             # Restore any [SKILL_PRUNED] marker the summarizer paraphrased away (#32106).
             summary = _reinject_pruned_skill_markers(summary, _pruned_skill_names)
             summary = self._ground_historical_task_snapshot(summary, turns_to_summarize)
@@ -3603,22 +3606,12 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         )
         # Lean mode folds the session log into this SAME single request (one aux call).
         _session_log_section = _LEAN_SESSION_LOG_SECTION if getattr(self, "tail_mode", "lean") == "lean" else ""
-        _template_sections = self._summary_template_sections(_section, summary_budget, _session_log_section)
+        _target = summary_budget + (_LEAN_SESSION_LOG_BUDGET_TOKENS if _session_log_section else 0)
         if self._previous_summary:
-            # Iterative update. Bound the previous summary too: a rehydrated handoff can be huge.
-            _bounded_previous_summary = self._bound_summary_input(self._previous_summary)
-            instructions = f"""{_summarizer_preamble}
-
-You are updating a context compaction summary. A previous compaction produced the summary below. New conversation turns have occurred since then and need to be incorporated.
-
-Update the summary using this exact structure. PRESERVE all existing information that is still relevant. ADD new completed actions to the numbered list (continue numbering). Move items from "In Progress" to "Completed Actions" when done. Move answered questions to "Resolved Questions". Update "Active State" to reflect current state. Remove information only if it is clearly obsolete. CRITICAL: Update "{HISTORICAL_TASK_HEADING}" to reflect the user's most recent unfulfilled input — this includes any question, decision request, or discussion turn that the assistant has not yet answered. Only write "None" if the last exchange was fully resolved.
-
-{_template_sections}"""
-            source_material = f"""PREVIOUS SUMMARY:
-{_bounded_previous_summary}
-
-NEW TURNS TO INCORPORATE:
-{content_to_summarize}{_memory_section}"""
+            # Iterative update: the reply carries only what changed; _generate_summary merges it (#169875).
+            previous = self._previous_entries(summary_budget)
+            instructions = f"{_summarizer_preamble}\n\n{previous.instructions(_target // 2)}\n\n{self._summary_template_sections(_section, _target // 2, _session_log_section)}"
+            source_material = f"PREVIOUS SUMMARY:\n{previous.numbered()}\n\nNEW TURNS TO INCORPORATE:\n{content_to_summarize}{_memory_section}"
         else:
             instructions = f"""{_summarizer_preamble}
 
@@ -3626,7 +3619,7 @@ Create a structured checkpoint summary for the conversation after earlier turns 
 
 Use this exact structure:
 
-{_template_sections}"""
+{self._summary_template_sections(_section, _target, _session_log_section)}"""
             source_material = f"""TURNS TO SUMMARIZE:
 {content_to_summarize}{_memory_section}"""
 
@@ -3637,6 +3630,12 @@ Use this exact structure:
 FOCUS TOPIC: "{focus_topic}"
 This compaction should PRIORITISE preserving all information related to the focus topic above. For content related to "{focus_topic}", include full detail — exact values, file paths, command outputs, error messages, and decisions. For content NOT related to the focus topic, summarise more aggressively (brief one-liners or omit if truly irrelevant). The focus topic sections should receive roughly 60-70% of the summary token budget. Even for the focus topic, NEVER preserve API keys, tokens, passwords, or credentials — use [REDACTED]."""
         return [{"role": "system", "content": instructions}, {"role": "user", "content": source_material}]
+
+    def _previous_entries(self, summary_budget: int) -> PreviousSummary:
+        """The previous summary split into entries; its merge with the reply keeps at most the largest fresh target."""
+        cap = max(summary_budget, self.max_summary_tokens) + (_LEAN_SESSION_LOG_BUDGET_TOKENS if getattr(self, "tail_mode", "lean") == "lean" else 0)
+        code_built = (_LEAN_ANCHOR_HEADING, _LEAN_USER_MESSAGES_HEADING, _LEAN_RECOVERY_HEADING)
+        return PreviousSummary.parse(self._bound_summary_input(self._previous_summary or ""), code_built, cap)
 
     @staticmethod
     def _temporal_anchoring_rule() -> str:
@@ -3655,7 +3654,7 @@ This compaction should PRIORITISE preserving all information related to the focu
         return ""
 
     @classmethod
-    def _summary_template_sections(cls, _section: dict[str, str], summary_budget: int, _session_log_section: str) -> str:
+    def _summary_template_sections(cls, _section: dict[str, str], target_tokens: int, _session_log_section: str) -> str:
         """The ``## ...`` section template shared by the fresh and iterative-update prompts."""
         _temporal_anchoring_rule = cls._temporal_anchoring_rule()
         return f"""{HISTORICAL_TASK_HEADING}
@@ -3710,7 +3709,7 @@ repeat each one verbatim here — copy the exact text, do NOT paraphrase, summar
 or describe them. These markers tell the agent which skills must be reloaded before
 use. If none appear, omit this section entirely.]
 
-Target ~{summary_budget + (_LEAN_SESSION_LOG_BUDGET_TOKENS if _session_log_section else 0)} tokens. Be CONCRETE — include file paths, command outputs, error messages, line numbers, and specific values. Avoid vague descriptions like "made some changes" — say exactly what changed.
+Target ~{target_tokens} tokens. Be CONCRETE — include file paths, command outputs, error messages, line numbers, and specific values. Avoid vague descriptions like "made some changes" — say exactly what changed.
 {_temporal_anchoring_rule}
 Write only the summary body. Do not include any preamble or prefix."""
 

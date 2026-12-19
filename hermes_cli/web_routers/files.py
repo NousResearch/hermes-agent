@@ -39,12 +39,12 @@ from hermes_platform.resolver.git import resolve_usable_git
 from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, PROXY_TOKEN_FILE, SECRET_CACHE_STORES
 from hermes_cli.sqlite_safe_read import LiveConnectionError, offline_file_access
 from hermes_cli.staged_uploads import (
-    ensure_profile_subdir, is_staged_upload, removed_on_failure, resolve_upload_home,
+    ensure_profile_subdir, is_retained_upload, is_staged_upload, removed_on_failure, resolve_upload_home,
 )
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_remote_media import remote_media_response
 from hermes_cli.web_upload_limit import CHAT_IMAGE_MAX_BYTES, CHAT_MEDIA_MAX_BYTES
-from hermes_cli.web_server_surface import route_on
+from hermes_cli.web_server_surface import policy as surface_policy, route_on
 from hermes_cli.web_server_files import (
     SANDBOX_NOT_FOUND, _agent_fs_path, _agent_path_scope, _file_url_path, _fs_path, _hosted_fs_read_guard,
     _is_unmapped_container_path, _managed_file_entry, _managed_files_policy, _managed_response_meta,
@@ -1050,6 +1050,8 @@ def _pin_ticket_file(authority: file_tickets.FileAuthority, checked):
             opened = os.fstat(handle.fileno())
             if not stat.S_ISREG(opened.st_mode):
                 raise HTTPException(status_code=400, detail="Only regular files can be read")
+            if authority.attachment_stamp is not None and _fs_stat_stamp(target, opened) != authority.attachment_stamp:
+                raise HTTPException(status_code=403, detail="File ticket target changed")
             if max_bytes is not None and opened.st_size > max_bytes:
                 raise HTTPException(status_code=413, detail="File is too large")
             return handle
@@ -1377,14 +1379,9 @@ async def fs_read_text(
             "text": data.decode("utf-8", errors="replace"),
             "truncated": size > read_limit,
         }
-    profile_home = _fs_profile_home(profile)
     # A session's /workspace is its own sandbox, resolved as download resolves it.
     target = await _fs_download_path(path, profile, session_id, session=session)
-    # The same staged-file exception read-data-url makes under a locked files root.
-    if not await asyncio.to_thread(_is_host_file, str(target), profile):
-        await asyncio.to_thread(_hosted_fs_read_guard, target, request)
-    # Off the loop: the credential-store check resolves every guard home's stores.
-    target, st = await asyncio.to_thread(_fs_regular_file, target, profile_home)
+    target, st, _ = await asyncio.to_thread(_fs_checked_read, target, request, profile, preview=True)
     if st.st_size > _FS_TEXT_SOURCE_MAX_BYTES:
         raise HTTPException(status_code=413, detail="File too large")
     data = await asyncio.to_thread(
@@ -1668,11 +1665,7 @@ async def fs_read_data_url(
         encoded = base64.b64encode(data).decode("ascii")
         return {"dataUrl": f"data:{_fs_mime_type(_fs_preview_type_path(path, target))};base64,{encoded}"}
     target = await _fs_download_path(path, profile, session_id, session=session)
-    # A browser paste or pick reads back to be sent wherever a locked files root sits: the server
-    # wrote it into the profile's own image cache or staged uploads, outside the managed tree.
-    if not await asyncio.to_thread(_is_host_file, str(target), profile):
-        await asyncio.to_thread(_hosted_fs_read_guard, target, request)
-    target, st, stamp = await asyncio.to_thread(_fs_regular_file_with_stamp, target, _fs_profile_home(profile))
+    target, st, stamp = await asyncio.to_thread(_fs_regular_file_with_stamp, target, request, profile)
     effective_max = (
         _FS_HTML_DATA_URL_MAX_BYTES
         if _is_html_preview_target(path, target)
@@ -1755,11 +1748,31 @@ def _fs_stat_stamp(target: Path, st: os.stat_result) -> str:
     return hashlib.sha256(identity.encode("utf-8", "surrogateescape")).hexdigest()[:32]
 
 
+def _fs_checked_read(
+    target: Path, request: Optional[Request], profile: Optional[str], *, preview: bool = False,
+) -> tuple[Path, os.stat_result, bool]:
+    """Check a local preview or download after session resolution. Return whether it needed the
+    Webapp's retained-pick exception. Keep this out of _is_host_file: writes use that too."""
+    retained = False
+    if not (preview and _is_host_file(str(target), profile)):
+        try:
+            _hosted_fs_read_guard(target, request)
+        except HTTPException as exc:
+            if (exc.status_code != 403 or request is None or not surface_policy(request.app.state).browser_files
+                    or not is_retained_upload(resolve_upload_home(profile), target)):
+                raise
+            retained = True
+    resolved, st = _fs_regular_file(target, _fs_profile_home(profile))
+    if retained and resolved != target:
+        raise HTTPException(status_code=403, detail="Attachment target changed")
+    return resolved, st, retained
+
+
 def _fs_regular_file_with_stamp(
-    target: Path, profile_home: Optional[Path] = None,
+    target: Path, request: Request, profile: Optional[str],
 ) -> tuple[Path, os.stat_result, str]:
     """Resolve and validate *target* alongside its shared change validator off the event loop."""
-    resolved, st = _fs_regular_file(target, profile_home)
+    resolved, st, _ = _fs_checked_read(target, request, profile, preview=True)
     return resolved, st, _fs_stat_stamp(resolved, st)
 
 
@@ -1798,11 +1811,8 @@ async def fs_stat(
             {"path": target, "size": size, "stamp": stamp},
             headers={"Cache-Control": "no-store"},
         )
-    profile_home = _fs_profile_home(profile)
     target = await _fs_download_path(path, profile, session_id, session=session)
-    if not await asyncio.to_thread(_is_host_file, str(target), profile):
-        await asyncio.to_thread(_hosted_fs_read_guard, target, request)
-    target, st, stamp = await asyncio.to_thread(_fs_regular_file_with_stamp, target, profile_home)
+    target, st, stamp = await asyncio.to_thread(_fs_regular_file_with_stamp, target, request, profile)
     return JSONResponse(
         {
             "mtimeMs": st.st_mtime_ns / 1_000_000,
@@ -1897,13 +1907,13 @@ async def _fs_download_authority(
     local = await _fs_download_path(path, profile, session_id, session=session)
 
     def capture():
-        _hosted_fs_read_guard(local, request)
-        target, _st = _fs_regular_file(local, _fs_profile_home(profile))
+        target, st, retained = _fs_checked_read(local, request, profile)
         homes = [owner]
         target_home = named_profile_home(target)
         if target_home is not None and target_home not in homes:
             homes.append(target_home)
-        authority = file_tickets.FileAuthority(target, tuple(homes))
+        stamp = _fs_stat_stamp(target, st) if retained else None
+        authority = file_tickets.FileAuthority(target, tuple(homes), attachment_stamp=stamp)
         authority.check_live()
         return authority
 
@@ -1921,8 +1931,7 @@ async def _ticketed_fs_download(
     from hermes_cli.web_server_file_response import OpenedFileResponse
 
     def checked():
-        _hosted_fs_read_guard(authority.target, request)
-        target, _st = _fs_regular_file(authority.target, _fs_profile_home(profile))
+        target, _st, _ = _fs_checked_read(Path(authority.target), request, profile)
         return target, None
 
     return OpenedFileResponse(
@@ -1950,8 +1959,7 @@ async def fs_download(
         target, size = await asyncio.to_thread(_remote_download_target, backend, path)
         return _remote_download_response(request, backend, target, size)
     target = await _fs_download_path(path, profile, session_id, session=session)
-    await asyncio.to_thread(_hosted_fs_read_guard, target, request)
-    target, _st = await asyncio.to_thread(_fs_regular_file, target, _fs_profile_home(profile))
+    target, _st, _ = await asyncio.to_thread(_fs_checked_read, target, request, profile)
     await asyncio.to_thread(_refuse_live_database, target)
     return FileResponse(
         path=str(target),

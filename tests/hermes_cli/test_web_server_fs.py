@@ -1237,6 +1237,75 @@ def test_a_staged_text_preview_reads_back_under_a_locked_files_root(client, monk
     assert workspace.asked == []
 
 
+@pytest.fixture
+def retained_pick(client, monkeypatch, tmp_path):
+    """A Webapp pick copied into its session's home, after the temporary upload has expired."""
+    from hermes_cli import install_identity
+    from tui_gateway import server
+
+    home, workspace = tmp_path / ".hermes", tmp_path / "workspace"
+    home.mkdir()
+    workspace.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_DASHBOARD_FILES_ROOT", str(workspace))
+    monkeypatch.setattr(web_server.app.state, "ui_surface", "webapp", raising=False)
+    monkeypatch.setattr(install_identity, "_INSTALL_ID_CACHE", {"root": None, "value": None})
+    uploaded = client.post("/api/chat/file-upload", files={"file": ("pasted.txt", b"pasted words", "text/plain")})
+    assert uploaded.status_code == 200, uploaded.text
+    receipt = uploaded.json()["staged_upload"]
+    stored, _ = server._stage_browser_file_attachment(
+        {"cwd": str(workspace), "profile_home": str(home)}, receipt, "pasted.txt",
+    )
+    Path(receipt["path"]).unlink()
+    assert stored.parent == home / "attachments"
+    return stored
+
+
+def test_locked_webapp_reopens_a_retained_pick_and_tickets_only_those_bytes(client, retained_pick):
+    query = {"path": str(retained_pick)}
+    download = "/api/fs/download"
+    info = client.get("/api/fs/stat", params=query)
+    assert info.status_code == 200, info.text
+    assert info.json()["size"] == len(b"pasted words")
+    assert client.get("/api/fs/read-text", params=query).json()["text"] == "pasted words"
+    data = client.get("/api/fs/read-data-url", params=query).json()["dataUrl"]
+    assert base64.b64decode(data.split(",", 1)[1]) == b"pasted words"
+    assert client.head(download, params=query).status_code == 200
+    assert client.get(download, params=query).content == b"pasted words"
+
+    minted = client.post("/api/files/ticket", json={"route": "download", **query})
+    assert minted.status_code == 200, minted.text
+    del client.headers[web_server._SESSION_HEADER_NAME]
+    ticketed = {**query, "ticket": minted.json()["ticket"]}
+    assert client.get(download, params={**ticketed, "path": "other"}).status_code == 401
+    assert client.get(download, params=ticketed).content == b"pasted words"
+    replacement = retained_pick.with_name("other")
+    replacement.write_bytes(b"other words!")
+    replacement.replace(retained_pick)
+    assert client.get(download, params=ticketed).status_code == 403
+
+
+def test_locked_webapp_does_not_grant_other_file_access_for_a_retained_pick(client, retained_pick, monkeypatch):
+    home = retained_pick.parent.parent
+    other = home / "profiles" / "other"
+    other.mkdir(parents=True)
+    (other / "config.yaml").write_text("{}", encoding="utf-8")
+    for path in (home / retained_pick.name, retained_pick.parent / "web-not-an-upload.txt",
+                 retained_pick.parent / "auth.json", retained_pick.parent / "nested" / retained_pick.name):
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(b"unrelated")
+        assert client.get("/api/fs/read-text", params={"path": str(path)}).status_code == 403
+        assert client.post("/api/files/ticket", json={"route": "download", "path": str(path)}).status_code == 403
+    query = {"path": str(retained_pick)}
+    assert client.get("/api/fs/download", params={**query, "profile": "other"}).status_code == 403
+    assert client.get("/api/fs/list", params={"path": str(retained_pick.parent)}).status_code == 403
+    assert client.post("/api/fs/write-text", json={**query, "content": "changed"}).status_code == 403
+    assert retained_pick.read_bytes() == b"pasted words"
+    monkeypatch.setattr(web_server.app.state, "ui_surface", "dashboard")
+    assert client.get("/api/fs/download", params=query).status_code == 403
+
+
 @pytest.mark.platforms("posix")
 def test_a_link_staged_in_the_uploads_folder_is_not_read_from_the_host(client, monkeypatch, tmp_path):
     """A staged name that links to another host file resolves outside the uploads folder, so an

@@ -223,3 +223,21 @@ def is_staged_upload(home: Path, target: Path) -> bool:
     except (OSError, RuntimeError):
         return False
     return target.parent == uploads and target.name.startswith(_STAGED_PREFIX) and target.is_file()
+
+
+def is_retained_upload(home: Path, target: Path) -> bool:
+    """A browser pick copied by file.attach into this live profile, even after uploads/ is pruned.
+
+    The copy retains the upload route's random name (possibly with a collision suffix). Only
+    direct regular children of the profile's own attachments/ count, never a linked directory
+    or another file linked into it. The caller has resolved the target and the upload home.
+    """
+    if not re.fullmatch(rf"{_STAGED_PREFIX}[0-9a-f]{{16}}-[A-Za-z0-9_][A-Za-z0-9._-]*", target.name):
+        return False
+    try:
+        if target.parent != home.resolve(strict=True) / "attachments" or target.resolve(strict=True) != target:
+            return False
+        info = target.stat(follow_symlinks=False)
+        return stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= WEBAPP_ATTACHMENT_MAX_BYTES
+    except (OSError, RuntimeError):
+        return False

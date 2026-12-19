@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import { composeTabTitle, fmtCwdBranch, fmtProjectCwdBranch, shortCwd, shortProject } from '../domain/paths.js'
+import {
+  composeTabTitle,
+  fmtCwdBranch,
+  fmtProjectCwdBranch,
+  shortCwd,
+  shortProject,
+  terminalTitle
+} from '../domain/paths.js'
 
 describe('shortCwd', () => {
   const origHome = process.env.HOME
@@ -136,5 +143,31 @@ describe('composeTabTitle', () => {
     const name = 'b'.repeat(28)
     const out = composeTabTitle('✓', name, 'opus-4', '', 28)
     expect(out).toBe(`✓ ${name} · opus-4`)
+  })
+})
+
+describe('terminalTitle', () => {
+  it('titles a named session by its whole name alone, so pane labels read like the session', () => {
+    const name = 'Checking if Herdr is open in Omarchy'
+
+    expect(terminalTitle('✓', name, 'sonnet', '~')).toEqual({
+      tab: '✓ Checking if Herdr is open i…',
+      window: `✓ ${name}`
+    })
+  })
+
+  it('keeps the session name when the model is not known yet', () => {
+    expect(terminalTitle('⏳', 'auth refactor', '', '')).toEqual({
+      tab: '⏳ auth refactor',
+      window: '⏳ auth refactor'
+    })
+  })
+
+  it('falls back to model and cwd for an unnamed session', () => {
+    expect(terminalTitle('✓', '  ', 'opus-4', '~/proj')).toEqual({ tab: '✓', window: '✓ opus-4 · ~/proj' })
+  })
+
+  it('shows the brand before a name or model exists', () => {
+    expect(terminalTitle('✓', '', '', '~/proj')).toBe('Hermes')
   })
 })

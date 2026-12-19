@@ -24,7 +24,7 @@ from .invocation import HookContext
 from .snapshots import ModelOutput
 from .hooks import Hook, OutputHook, model
 from .middleware import Middleware, MiddlewareContext, Next, _TARGETS
-from .platform import DirectHandler, GraphHandler, Platform, PlatformHandler
+from .platform import Platform
 from .services import ModelServices, Services, SetupContext
 
 if TYPE_CHECKING:
@@ -63,7 +63,6 @@ class Plugin:
     def __init__(self) -> None:
         self._tools: dict[str, Tool] = {}
         self._platforms: dict[str, Platform] = {}
-        self._platform_handlers: list[PlatformHandler] = []
         self._subscriptions: list[Subscription] = []
         self._wrappers: list[Wrapper] = []
         self._setup: Setup | None = None
@@ -93,9 +92,6 @@ class Plugin:
             raise ValueError("Duplicate middleware handler")
         if overlap := self._platforms.keys() & group._platforms.keys():
             raise ValueError(f"Duplicate platforms: {sorted(overlap)}")
-        if any(item in self._platform_handlers for item in group._platform_handlers):
-            raise ValueError("Duplicate platform handler")
-        self._platform_handlers.extend(group._platform_handlers)
         self._platforms.update(group._platforms)
         self._wrappers.extend(group._wrappers)
         self._providers.update(group._providers)
@@ -273,40 +269,6 @@ class Plugin:
     def platforms(self) -> tuple[Platform, ...]:
         """Platform declarations in registration order."""
         return tuple(self._platforms.values())
-
-    @overload
-    def platform_handler(
-        self, action: Literal["discord.dm"]
-    ) -> Callable[[DirectHandler], DirectHandler]: ...
-
-    @overload
-    def platform_handler(
-        self, action: Literal["msgraph_webhook"]
-    ) -> Callable[[GraphHandler], GraphHandler]: ...
-
-    def platform_handler(
-        self, action: Literal["discord.dm", "msgraph_webhook"]
-    ) -> Callable[..., object]:
-        """Observe authorized Discord DMs or accept verified Microsoft Graph notifications."""
-        if action not in ("discord.dm", "msgraph_webhook"):
-            raise ValueError("Expected discord.dm or msgraph_webhook")
-
-        def subscribe(fn: DirectHandler | GraphHandler) -> DirectHandler | GraphHandler:
-            if not iscoroutinefunction(fn):
-                raise TypeError("Expected an async platform handler")
-            declaration(fn).bind(None)
-            handler = PlatformHandler(action=action, callback=fn)
-            if handler in self._platform_handlers:
-                raise ValueError("Duplicate platform handler")
-            self._platform_handlers.append(handler)
-            return fn
-
-        return subscribe
-
-    @property
-    def platform_handlers(self) -> tuple[PlatformHandler, ...]:
-        """Platform listeners in registration order."""
-        return tuple(self._platform_handlers)
 
     @property
     def surfaces(self) -> tuple[surface.Surface, ...]:
@@ -507,7 +469,6 @@ class Plugin:
             or self._memory is callback
             or any(factory is callback for factory in self._speech)
             or any(p._owns(callback) for p in self._platforms.values())
-            or any(h.callback is callback for h in self._platform_handlers)
             or any(
                 isinstance(item, (SlashCommand, CliCommand, Rpc))
                 and item.callback is callback

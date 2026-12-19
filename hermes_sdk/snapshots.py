@@ -44,7 +44,7 @@ class Call(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class TracedCall(Call):
-    middleware_trace: tuple[Arguments, ...] | None = None
+    middleware_trace: list[Arguments] | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -97,7 +97,7 @@ class Turn(Event):
 @dataclass(frozen=True, slots=True, kw_only=True)
 class TurnInput(Turn):
     user_message: Json
-    conversation_history: tuple[Json, ...]
+    conversation_history: list[Json]
     is_first_turn: bool
     parent_session_id: SessionId | None = None
     sender_id: SenderId | None = None
@@ -107,7 +107,7 @@ class TurnInput(Turn):
 class TurnReply(Turn):
     user_message: Json
     assistant_response: str
-    conversation_history: tuple[Json, ...]
+    conversation_history: list[Json]
     review_signals: Arguments | None = None
 
 
@@ -153,7 +153,7 @@ class VerifyStop(Event):
     coding: bool
     attempt: int
     final_response: str
-    changed_paths: tuple[str, ...]
+    changed_paths: list[str]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -171,16 +171,16 @@ class Attempt(Turn):
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ApiSending(Attempt):
     user_message: Json
-    conversation_history: tuple[Json, ...]
+    conversation_history: list[Json]
     retry_count: int
-    request_messages: tuple[Json, ...]
+    request_messages: list[Json]
     system_prompt: Json = None
     message_count: int
     tool_count: int
     approx_input_tokens: int
     request_char_count: int
     max_tokens: int | None = None
-    middleware_trace: tuple[Arguments, ...] | None = None
+    middleware_trace: list[Arguments] | None = None
     request_preview: Arguments | None = None
 
 
@@ -225,7 +225,7 @@ class Aux(Attempt):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class AuxSending(Aux):
-    request_messages: tuple[Json, ...]
+    request_messages: list[Json]
     system_prompt: Json = None
     tool_count: int
     approx_input_tokens: int
@@ -305,7 +305,7 @@ class SessionsDeleted(Event):
     session_id: SessionId
     reason: str
     profile: str | None = None
-    deleted_ids: tuple[str, ...] | None = None
+    deleted_ids: list[str] | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -346,7 +346,7 @@ class ChildRequested(Child):
 class ChildFinished(Child):
     child_summary: Json = None
     child_status: str | None = None
-    tool_call_history: tuple[Arguments, ...]
+    tool_call_history: list[Arguments]
     duration_ms: int | float
 
 @dataclass(frozen=True, slots=True, kw_only=True)

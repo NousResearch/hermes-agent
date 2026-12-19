@@ -264,12 +264,15 @@ class Hook(Generic[_E_co, _R_co]):
                 value = payload[key] if key == "response_text" else payload.get(key) or ""
                 if not isinstance(value, str):
                     raise TypeError(f"Expected text for {key}")
-                return value
+                return str.__str__(value)
 
             turn = payload.get("turn_id")
             if turn is not None and not isinstance(turn, str):
                 raise TypeError("Expected a string turn ID")
-            return self.event(text("response_text"), text("session_id"), text("model"), text("platform"), turn)
+            return self.event(
+                text("response_text"), text("session_id"), text("model"), text("platform"),
+                str.__str__(turn) if turn is not None else None,
+            )
         event = self._event_type(payload)
         if not issubclass(event, Event):
             raise TypeError("Expected an event snapshot")
@@ -428,6 +431,7 @@ class terminal:
 
 
 class tool:
+    observe_call: Hook[ToolProposed, None] = Hook("pre_tool_call", ToolProposed)
     before_call: Hook[ToolProposed, ToolDecision | None] = Hook(
         "pre_tool_call", ToolProposed, (ToolBlock, RequestApproval), "decide"
     )
@@ -506,6 +510,7 @@ _BY_PHASE: Mapping[tuple[str, str], Hook[object, object]] = MappingProxyType({
         subagent.started,
         subagent.stopped,
         terminal.transform_output,
+        tool.observe_call,
         tool.before_call,
         tool.edit_args,
         tool.finished,

@@ -134,11 +134,6 @@ class MSGraphWebhookAdapter(BasePlatformAdapter):
     def set_notification_scheduler(self, scheduler: Optional[NotificationScheduler]) -> None:
         self._notification_scheduler = scheduler
 
-    def clear_notification_scheduler(self, scheduler: NotificationScheduler) -> None:
-        """A retiring listener must not remove its replacement during a rewire."""
-        if self._notification_scheduler == scheduler:
-            self._notification_scheduler = None
-
     def _source_allowlist_required_but_missing(self) -> bool:
         # host=None binds all interfaces (both families) — network-accessible.
         host_is_public = self._host is None or is_network_accessible(self._host)

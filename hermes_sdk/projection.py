@@ -12,9 +12,9 @@ from typing import Literal, NewType, TypeAlias, TypeGuard, Union, get_args, get_
 from urllib.parse import urlsplit
 
 Json: TypeAlias = (
-    bool | int | float | str | None | tuple["Json", ...] | Mapping[str, "Json"]
+    bool | int | float | str | None | list["Json"] | dict[str, "Json"]
 )
-Arguments: TypeAlias = Mapping[str, Json]
+Arguments: TypeAlias = dict[str, Json]
 
 
 InputJson: TypeAlias = (
@@ -36,7 +36,7 @@ class Event:
     empty_ids: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
-        freeze_event(self)
+        _detach_event(self)
 
 
 def _scalar(value: object) -> TypeGuard[bool | int | float | None]:
@@ -51,46 +51,33 @@ class UnrepresentableValue(ValueError):
     """An optional edit cannot represent this native value on the hook wire."""
 
 
-def freeze(value: object, depth: int = 0) -> Json:
-    """Validate and detach values before a hook observes them."""
-    if depth > 64:
-        raise UnrepresentableValue("hook payload exceeds nesting bound")
-    if type(value) is float and not isfinite(value):
-        raise UnrepresentableValue("not finite JSON data")
-    if isinstance(value, str):
-        return str.__str__(value)
-    if _scalar(value):
-        return value
-    if isinstance(value, Mapping):
-        data: dict[str, Json] = {}
-        for key, item in value.items():
-            if not isinstance(key, str):
-                raise TypeError("expected a JSON string key")
-            data[str.__str__(key)] = freeze(item, depth + 1)
-        return MappingProxyType(data)
-    if _sequence(value):
-        return tuple(freeze(item, depth + 1) for item in value)
-    raise TypeError("not finite JSON data")
+@dataclass(slots=True)
+class _Copy:
+    remaining: int = 32_768
+
+    def detach(self, value: object, depth: int = 0) -> Json:
+        self.remaining -= 1
+        if depth > 64 or self.remaining < 0:
+            raise UnrepresentableValue("hook payload exceeds nesting or size limit")
+        if isinstance(value, str):
+            return str.__str__(value)
+        if _scalar(value):
+            return value
+        if isinstance(value, Mapping):
+            data: dict[str, Json] = {}
+            for key, item in value.items():
+                if not isinstance(key, str):
+                    raise TypeError("expected a JSON string key")
+                data[str.__str__(key)] = self.detach(item, depth + 1)
+            return data
+        if _sequence(value):
+            return [self.detach(item, depth + 1) for item in value]
+        raise TypeError("not finite JSON data")
 
 
-def thaw(value: object, depth: int = 0) -> InputJson:
-    """Return writable native containers without retaining a plugin-owned reference."""
-    if depth > 64:
-        raise ValueError("hook payload exceeds nesting bound")
-    if isinstance(value, Mapping):
-        data: dict[str, InputJson] = {}
-        for key, item in value.items():
-            if not isinstance(key, str):
-                raise TypeError("expected a JSON string key")
-            data[str.__str__(key)] = thaw(item, depth + 1)
-        return data
-    if _sequence(value):
-        return [thaw(item, depth + 1) for item in value]
-    if isinstance(value, str):
-        return str.__str__(value)
-    if _scalar(value):
-        return value
-    raise TypeError("not finite JSON data")
+def thaw(value: object) -> Json:
+    """Copy a JSON value into plain containers without retaining the sender's objects."""
+    return _Copy().detach(value)
 
 
 def _matches(t: object, value: Json) -> bool:
@@ -98,13 +85,13 @@ def _matches(t: object, value: Json) -> bool:
         return type(value) is t.__supertype__
     if t is Json:
         return True  # Already validated by the recursive copy.
-    if get_origin(t) is Mapping:
-        return isinstance(value, Mapping)
+    if get_origin(t) is dict:
+        return isinstance(value, dict)
     origin, args = get_origin(t), get_args(t)
     if origin in (Union, UnionType):
         return any(_matches(item, value) for item in args)
-    if origin is tuple:
-        return type(value) is tuple and all(_matches(args[0], item) for item in value)
+    if origin is list:
+        return type(value) is list and all(_matches(args[0], item) for item in value)
     if origin is Literal:
         return type(value) is str and value in args
     return type(value) is t
@@ -232,15 +219,16 @@ def _schema(event: type[Event]) -> tuple[tuple[str, bool, object], ...]:
     )
 
 
-def freeze_event(event: Event) -> None:
+def _detach_event(event: Event) -> None:
     """Also detach containers when constructing an event outside the adapter."""
     for key in ("present", "empty_ids"):
         keys = frozenset(getattr(event, key))
         if not all(type(k) is str for k in keys):
             raise TypeError("expected field names")
         object.__setattr__(event, key, keys)
+    copier = _Copy()
     for name, _, annotation in _schema(type(event)):
-        value = freeze(getattr(event, name))
+        value = copier.detach(getattr(event, name))
         if not _matches(annotation, value):
             raise TypeError(f"{type(event).__name__}: invalid {name}")
         object.__setattr__(event, name, value)

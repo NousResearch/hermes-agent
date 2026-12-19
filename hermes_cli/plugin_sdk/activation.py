@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from hermes_sdk.commands import CliCommand, Rpc, SlashCommand
     from hermes_sdk.providers import Provider
     from hermes_sdk.hooks import Event, ModelOutput
+    from hermes_sdk.platform import Platform
     from hermes_sdk.plugin import Subscription
     from hermes_sdk.tools import Tool
 
@@ -237,6 +238,18 @@ class Activation:
         for command, actions in cli.items():
             self.ctx.register_cli_action(command, actions)
 
+    def bind_platform(self, platform: "Platform") -> None:
+        from hermes_sdk.tools import availability_check
+
+        available = availability_check(platform.available)
+        self.ctx.register_sdk_platform(
+            platform.name,
+            platform.label,
+            available=lambda: available(self.services) is True,
+            create=lambda: platform.create(self.services),
+            cards=platform.cards,
+        )
+
     def bind_provider(self, provider: "Provider") -> None:
         from hermes_sdk import providers as spi
 
@@ -283,10 +296,8 @@ class Activation:
             from hermes_cli.plugin_sdk.surface import bind_surfaces
 
             bind_surfaces(self.ctx, declaration)
-        if declaration.platforms or declaration.platform_handlers:
-            from hermes_cli.plugin_sdk.platform import bind_platforms
-
-            bind_platforms(self.ctx, declaration, self.services)
+        for platform in declaration.platforms:
+            self.bind_platform(platform)
         self.bind_extensions(declaration)
         for provider in declaration.providers:
             self.bind_provider(provider)

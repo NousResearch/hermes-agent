@@ -11,13 +11,8 @@ import pytest
 from approval import clarify_gateway
 from gateway.config import PlatformConfig
 from gateway.platform_registry import platform_registry
-from gateway.platforms.msgraph_webhook import MSGraphWebhookAdapter
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent
-from gateway.run_plugin_rewire import (
-    snapshot_platform_factories,
-    wire_platform_handlers,
-)
 from hermes_cli import plugins
 from hermes_cli.plugin_validate import validate_plugin_dir
 
@@ -60,7 +55,7 @@ import os
 import weakref
 from hermes_sdk import Plugin
 from hermes_sdk.platform import (
-    ApprovalCard, ChatInfo, ClarifyCard, DirectMessage, GraphNotification, Inbound, Media, Outbound, Platform, Receipt,
+    ApprovalCard, ChatInfo, ClarifyCard, Inbound, Media, Outbound, Platform, Receipt,
 )
 
 plugin, group = Plugin(), Plugin()
@@ -108,24 +103,9 @@ class Courier:
         return Receipt(True, message_id=f'{os.getpid()}:{id(self)}:{message.thread_id}:{message.text}')
 
     async def get_chat_info(self, chat_id):
-        names = {'log': ','.join(log), 'live': str(len(live)), 'inbox': ','.join(observed),
-                 'changes': ','.join(changes)}
+        names = {'log': ','.join(log), 'live': str(len(live))}
         return ChatInfo(names.get(chat_id, 'Room ' + chat_id), 'group')
 
-
-observed = []
-
-@group.platform_handler('discord.dm')
-async def observe(event: DirectMessage):
-    assert isinstance(event, DirectMessage)
-    observed.append(f'{os.getpid()}:{event.chat_id}:{event.sender_id}:{event.message_id}:{event.content}')
-
-changes = []
-
-@group.platform_handler('msgraph_webhook')
-async def accept(event: GraphNotification):
-    assert isinstance(event, GraphNotification)
-    changes.append(f'{os.getpid()}:{event.notification_id}:{event.meeting_id}')
 
 def register(services):
     return Courier(services)
@@ -170,7 +150,9 @@ def _on_gateway_loop(monkeypatch: pytest.MonkeyPatch, loop: asyncio.AbstractEven
 
 @pytest.mark.parametrize("mode", _MODES)
 def test_transport_dispatches_after_connect_and_loses_a_failed_connection(install, mode, monkeypatch):
-    _, pid = _loaded(install, mode)
+    manager, pid = _loaded(install, mode)
+    entry = platform_registry.get("courier")
+    assert entry and not entry.trusted_inbound and not entry.allowlist_suppresses_pairing
     adapter = _adapter()
     received = asyncio.Queue[MessageEvent]()
     failures: list[tuple[str | None, bool]] = []
@@ -207,6 +189,7 @@ def test_transport_dispatches_after_connect_and_loses_a_failed_connection(instal
         await adapter.disconnect()
 
     asyncio.run(exercise())
+    assert manager.unload("courier") and platform_registry.get("courier") is None
 
 
 @pytest.mark.parametrize("mode", _MODES)
@@ -237,87 +220,13 @@ def test_each_adapter_owns_a_card_transport_until_it_is_dropped(install, mode):
     assert asyncio.run(adapters[0].get_chat_info("live"))["name"] == "1"
 
 
-class _PrivateClient(dict):
-    def __init__(self):
-        super().__init__(private=True)
-        self.extra_events = {}
+def test_public_sdk_version_and_transport_api() -> None:
+    from hermes_sdk import API_VERSION, Plugin, platform
 
-    def add_listener(self, callback, name):
-        self.extra_events.setdefault(name, []).append(callback)
+    assert API_VERSION == "1.0"
 
-    def items(self):
-        raise AssertionError("native value reached the wire encoder")
-
-
-@pytest.mark.parametrize("mode", _MODES)
-def test_listeners_receive_only_authorized_events(install, mode):
-    manager, pid = _loaded(install, mode)
-    entry = platform_registry.get("courier")
-    assert entry is not None
-    assert not entry.trusted_inbound and not entry.allowlist_suppresses_pairing
-    client = _PrivateClient()
-    adapter = platform_registry.create_adapter(
-        "courier", PlatformConfig(enabled=True, extra={"client": client})
-    )
-    assert adapter is not None
-
-    def rewire():
-        wire_platform_handlers(
-            adapter, client, snapshot_platform_factories(manager, "discord")
-        )
-
-    async def exercise():
-        adapter._plugin_handlers_wired = {}
-        rewire()
-        rewire()
-        (receive,) = client.extra_events["on_message"]
-        dm = SimpleNamespace(
-            channel=SimpleNamespace(id=42, type=SimpleNamespace(name="private")),
-            author=SimpleNamespace(id=9, bot=False),
-            id=13,
-            content="hello",
-            client=client,
-        )
-        await receive(dm)  # No authorization check: fail closed.
-        adapter.set_authorization_check(
-            lambda user, kind, chat: (user, kind, chat) == ("7", "dm", "42")
-        )
-        await receive(dm)
-        dm.author.id = 7
-        dm.author.bot = True
-        await receive(dm)
-        dm.author.bot = False
-        dm.channel.type.name = "group"
-        await receive(dm)
-        dm.channel.type.name = "private"
-        await receive(dm)
-        assert (await adapter.get_chat_info("inbox"))["name"] == f"{pid}:42:7:13:hello"
-        graph = MSGraphWebhookAdapter(
-            PlatformConfig(enabled=True, extra={"client_state": "fixture"})
-        )
-        graph._wire_plugin_handlers()
-        graph.rewire_plugin_handlers()
-        notice = {
-            "id": "n1",
-            "resource": "meetings/42",
-            "resourceData": {"meetingId": "42"},
-        }
-        assert await graph._ingest_notification(notice) == "auth"
-        notice["clientState"] = "fixture"
-        assert await graph._ingest_notification(notice) == "accepted"
-        assert await graph._ingest_notification(notice) == "duplicate"
-        assert (await adapter.get_chat_info("changes"))["name"] == f"{pid}:n1:42"
-
-        assert manager.unload("courier")
-        assert not manager.get_platform_handler_factories("discord")
-        assert not manager.get_platform_handler_factories("msgraph_webhook")
-        assert graph._notification_scheduler is None
-        await receive(object())  # A stale listener must exit before touching the event.
-        rewire()
-        assert not client.extra_events.get("on_message")
-
-    asyncio.run(exercise())
-    assert platform_registry.get("courier") is None
+    assert callable(Plugin.platform) and not hasattr(Plugin, "platform_handler")
+    assert not any(hasattr(platform, name) for name in ("DirectMessage", "GraphNotification", "PlatformHandler"))
 
 
 def test_host_still_refuses_native_factory(install):

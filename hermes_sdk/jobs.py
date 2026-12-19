@@ -57,7 +57,7 @@ class StaleClaim(Job):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class TaskUpdated(Job):
-    changed_fields: tuple[str, ...]
+    changed_fields: list[str]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

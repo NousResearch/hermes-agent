@@ -26,7 +26,7 @@ class SdkCallback:
         try:
             event = self.hook.snapshot(kwargs)
         except (UnrepresentableValue, TypeError):
-            if self.hook.phase == "edit":
+            if self.hook.phase in ("edit", "observe"):
                 return None
             raise
         return self.callback(event, str(kwargs.get("session_id") or ""))
@@ -54,48 +54,68 @@ class Delivery:
         self.callbacks = tuple(callbacks)
         self.payload = payload
         self.results: list[Any] = []
-        typed = tuple(cb for cb in self.callbacks if isinstance(cb, SdkCallback))
-        # A non-holding subscriber must not change a native holder's first-winner rule.
-        chain = any(cb.hold_stream for cb in typed) if held else bool(typed)
-        self.field = _TRANSFORM_FIELDS.get(name) if chain else None
-        self.policy = name == "pre_tool_call" and bool(typed)
-        self.validated = False
-        self.legacy_approval = False
-        if self.policy:
-            # A native callback can return either an edit or a verdict. Run it once,
-            # after explicit edits and before the read-only decision subscribers.
-            self.callbacks = tuple(sorted(self.callbacks, key=_phase))
+        self.field = _TRANSFORM_FIELDS.get(name)
+        if held and not any(isinstance(cb, SdkCallback) and cb.hold_stream for cb in self.callbacks):
+            self.field = None
 
     def calls(self) -> Iterator[tuple[Callable, dict[str, Any]]]:
-        for callback in self.callbacks:
-            if self.policy and _phase(callback) == 2 and not self._validate():
-                return
+        if self.field:
+            for callback in self.callbacks:
+                if not isinstance(callback, SdkCallback):
+                    yield callback, self.payload
+            # Native transforms all see the original. Their first usable answer feeds the SDK chain.
+            for value in self.results:
+                if isinstance(value, str) and (value or self.field != "response_text"):
+                    self.payload = {**self.payload, self.field: value}
+                    break
+            for callback in self.callbacks:
+                if isinstance(callback, SdkCallback):
+                    yield callback, self.payload
+            return
+        if self.name != "pre_tool_call":
+            yield from self._calls(self.callbacks)
+            return
+        subscribers = [cb for cb in self.callbacks if isinstance(cb, SdkCallback)]
+        for editor in subscribers:
+            if editor.hook.phase == "edit":
+                yield editor, self.payload
+        edited = bool(self.results)
+        native = (cb for cb in self.callbacks if not isinstance(cb, SdkCallback))
+        start = len(self.results)
+        yield from self._calls(native)
+        if not subscribers:
+            return
+        for answer in self.results[start:]:
+            self._apply_edit(answer)
+        decisions = [cb for cb in subscribers if cb.hook.phase == "decide"]
+        for observer in subscribers:
+            if observer.hook.phase == "observe":
+                yield observer, self.payload
+        if (edited or decisions) and self._validate():
+            for decision in decisions:
+                yield decision, self.payload
+
+    def _calls(self, callbacks: Iterable[Callable]) -> Iterator[tuple[Callable, dict[str, Any]]]:
+        # Native pre-tool callbacks see the same inputs even when one returns an edit.
+        payload = self.payload
+        for callback in callbacks:
             if (
-                self.name in ("pre_tool_call", "on_tool_start")
-                and "args" in self.payload
+                self.name not in ("pre_tool_call", "on_tool_start")
+                or "args" not in payload
+                or isinstance(callback, SdkCallback)
             ):
-                try:
-                    isolated = deepcopy(self.payload["args"])
-                except (Exception, SystemExit):
-                    logger.exception("Cannot isolate arguments for %s", self.name)
-                    if self.name == "pre_tool_call":
-                        self.results.append(
-                            {
-                                "action": "block",
-                                "message": "Cannot isolate tool arguments",
-                            }
-                        )
-                    return
-                yield callback, {**self.payload, "args": isolated}
-            else:
-                yield callback, self.payload
-        if self.policy and any(isinstance(r, dict) and r.get("action") == "modify" for r in self.results):
-            self._validate()
+                yield callback, payload
+                continue
+            try:
+                isolated = deepcopy(payload["args"])
+            except (Exception, SystemExit):
+                logger.exception("Cannot isolate arguments for %s", self.name)
+                if self.name == "pre_tool_call":
+                    self.results.append({"action": "block", "message": "Cannot isolate tool arguments"})
+                return
+            yield callback, {**payload, "args": isolated}
 
     def _validate(self) -> bool:
-        if self.validated:
-            return True
-        self.validated = True
         if any(
             isinstance(r, dict) and r.get("action") == "block" for r in self.results
         ):
@@ -126,36 +146,15 @@ class Delivery:
     def accept(self, callback: Callable, answer: Any) -> None:
         if answer is None:
             return
-        if self.field:
+        if self.field and isinstance(callback, SdkCallback):
             if isinstance(answer, str) and (answer or self.field != "response_text"):
                 self.payload = {**self.payload, self.field: answer}
                 self.results[:] = [answer]
             return
-        if self.policy and isinstance(answer, dict):
-            if answer.get("action") == "approve" and not isinstance(
-                callback, SdkCallback
-            ):
-                self.legacy_approval = True
-            if answer.get("action") == "modify" and isinstance(
-                answer.get("args"), dict
-            ):
-                if self.legacy_approval:
-                    self.results.append(
-                        {
-                            "action": "block",
-                            "message": "Tool arguments changed after approval was requested",
-                        }
-                    )
-                    return
-                answer = deepcopy(answer)
-                self.payload = {
-                    **self.payload,
-                    "args": {**self.payload["args"], **answer["args"]},
-                }
+        if self.name == "pre_tool_call" and isinstance(callback, SdkCallback):
+            self._apply_edit(answer)
         self.results.append(answer)
 
-
-def _phase(callback: Callable) -> int:
-    if not isinstance(callback, SdkCallback):
-        return 1
-    return 0 if callback.hook.phase == "edit" else 2
+    def _apply_edit(self, answer: object) -> None:
+        if isinstance(answer, dict) and answer.get("action") == "modify" and isinstance(answer.get("args"), dict):
+            self.payload = {**self.payload, "args": {**self.payload.get("args", {}), **answer["args"]}}

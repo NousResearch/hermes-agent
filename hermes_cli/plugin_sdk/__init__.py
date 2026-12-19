@@ -86,7 +86,6 @@ def publish_profiles(
         or declaration.subscriptions
         or declaration.wrappers
         or declaration.platforms
-        or declaration.platform_handlers
         or declaration.surfaces
         or declaration.extensions
         or declaration.initializer

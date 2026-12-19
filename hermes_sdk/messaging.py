@@ -27,7 +27,7 @@ class Inbound(Event):
     message_id: str | int | None = None
     text: str
     kind: str | None = None
-    media_descriptors: tuple[str, ...] | None = None
+    media_descriptors: list[str] | None = None
     reply_ref: str | int | None = None
 
 
@@ -55,7 +55,7 @@ class Approval(Event):
     command: str
     description: str | None = None
     pattern_key: str | None = None
-    pattern_keys: tuple[str, ...] | None = None
+    pattern_keys: list[str] | None = None
     session_id: SessionId | None = None
     turn_id: TurnId | None = None
     tool_call_id: ToolCallId | None = None

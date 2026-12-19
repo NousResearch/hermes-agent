@@ -11,7 +11,7 @@ Public imports from `hermes_sdk` and its submodules.
 
 ## [Plugin and profile services](./plugin.md)
 
-[`HookContext`](./plugin.md#hook-context), [`Plugin`](./plugin.md#plugin), [`ToolCall`](./plugin.md#tool-call), [`ToolError`](./plugin.md#tool-error), [`ToolParams`](./plugin.md#tool-params)
+[`API_VERSION`](./plugin.md#api-version), [`HookContext`](./plugin.md#hook-context), [`Plugin`](./plugin.md#plugin), [`ToolCall`](./plugin.md#tool-call), [`ToolError`](./plugin.md#tool-error), [`ToolParams`](./plugin.md#tool-params)
 
 ## [Commands and RPC](./commands.md)
 
@@ -51,7 +51,7 @@ Public imports from `hermes_sdk` and its submodules.
 
 ## [Gateway platforms](./platform.md)
 
-[`ApprovalCard`](./platform.md#approval-card), [`Attachment`](./platform.md#attachment), [`CardAdapter`](./platform.md#card-adapter), [`ChatInfo`](./platform.md#chat-info), [`ClarifyCard`](./platform.md#clarify-card), [`DirectMessage`](./platform.md#direct-message), [`Dispatch`](./platform.md#dispatch), [`GraphNotification`](./platform.md#graph-notification), [`Inbound`](./platform.md#inbound), [`Media`](./platform.md#media), [`Outbound`](./platform.md#outbound), [`Platform`](./platform.md#platform), [`PlatformAdapter`](./platform.md#platform-adapter), [`PlatformHandler`](./platform.md#platform-handler), [`PluginAdapter`](./platform.md#plugin-adapter), [`Receipt`](./platform.md#receipt), [`ReportFailure`](./platform.md#report-failure)
+[`ApprovalCard`](./platform.md#approval-card), [`Attachment`](./platform.md#attachment), [`CardAdapter`](./platform.md#card-adapter), [`ChatInfo`](./platform.md#chat-info), [`ClarifyCard`](./platform.md#clarify-card), [`Dispatch`](./platform.md#dispatch), [`Inbound`](./platform.md#inbound), [`Media`](./platform.md#media), [`Outbound`](./platform.md#outbound), [`Platform`](./platform.md#platform), [`PlatformAdapter`](./platform.md#platform-adapter), [`PluginAdapter`](./platform.md#plugin-adapter), [`Receipt`](./platform.md#receipt), [`ReportFailure`](./platform.md#report-failure)
 
 ## [Provider interfaces](./providers.md)
 

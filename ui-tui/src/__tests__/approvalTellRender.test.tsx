@@ -10,8 +10,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { $overlayState, patchOverlayState, resetOverlayState } from '../app/overlayStore.js'
 import { patchUiState, resetUiState } from '../app/uiStore.js'
 import { approvalAnswers } from '../app/useApprovalAnswers.js'
-import { ApprovalPrompt } from '../components/prompts.js'
-import { DEFAULT_THEME } from '../theme.js'
+import { PromptZone } from '../components/appOverlays.js'
 
 // Drives a real Ink ApprovalPrompt through "No, and tell Hermes what to do instead" when the
 // fallback queue save fails: the typed words must stay in the mounted prompt, no deny may go out,
@@ -60,7 +59,8 @@ afterEach(() => {
 it('a failed queue save keeps the typed instruction in the rendered prompt; Enter then denies once', async () => {
   patchUiState({ sid: 'owner' })
   const approval = { command: 'rm -rf build', description: 'recursive delete', requestId: 'r1' }
-  patchOverlayState({ approval })
+  const next = { command: 'pwd', description: 'second request', requestId: 'r2', smartDenied: true }
+  patchOverlayState({ approval, queuedApprovals: [next] })
 
   let full = true
   const respondWith = vi.fn((_id: string, _result: unknown, done: () => void) => done())
@@ -88,12 +88,17 @@ it('a failed queue save keeps the typed instruction in the rendered prompt; Ente
     })
 
     return (
-      <ApprovalPrompt
+      <PromptZone
         cols={80}
-        onChoice={choice => void answerApproval(choice)}
-        onTell={answerApprovalTell}
-        req={overlay.approval}
-        t={DEFAULT_THEME}
+        onApprovalChoice={choice => void answerApproval(choice)}
+        onApprovalTell={answerApprovalTell}
+        onClarifyCancel={vi.fn()}
+        onClarifyQuestionAnswer={vi.fn()}
+        onSecretSubmit={vi.fn()}
+        onSudoSubmit={vi.fn()}
+        onVaultCodeSubmit={vi.fn()}
+        onVaultSaveLoginSubmit={vi.fn()}
+        onVaultUnlockSubmit={vi.fn()}
       />
     )
   }
@@ -143,6 +148,13 @@ it('a failed queue save keeps the typed instruction in the rendered prompt; Ente
     expect(enqueue).toHaveBeenCalledTimes(2)
     expect(enqueue.mock.calls.at(-1)?.[0]).toBe('do Y instead!')
     expect(respondWith.mock.calls.map(([, result]) => result)).toEqual([{ choice: 'deny' }])
+    expect($overlayState.get().approval).toBe(next)
+
+    // Enter on the promoted card must choose its first row, not submit the previous Tell again.
+    stdin.send('\r')
+    await settle(80)
+    expect(respondWith.mock.calls.at(-1)?.slice(0, 2)).toEqual(['r2', { choice: 'once' }])
+    expect(enqueue).toHaveBeenCalledTimes(2)
     expect($overlayState.get().approval).toBeNull()
   } finally {
     instance.unmount()

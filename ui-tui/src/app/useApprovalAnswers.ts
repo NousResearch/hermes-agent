@@ -5,7 +5,7 @@ import { useMemo } from 'react'
 import { t } from '../i18n/runtime.js'
 
 import type { ComposerActions, GatewayRpc, OverlayState } from './interfaces.js'
-import { capturePromptResponseGuard, patchOverlayState } from './overlayStore.js'
+import { capturePromptResponseGuard, settleApprovalOverlay } from './overlayStore.js'
 import { steerOrQueue } from './steerOrQueue.js'
 import { captureDestination } from './submissionDestination.js'
 import { patchTurnState } from './turnStore.js'
@@ -42,7 +42,8 @@ export function approvalAnswers({ approval, canonical, enqueue, respondWith, rpc
         return
       }
 
-      patchOverlayState({ approval: null })
+      settleApprovalOverlay(approval.requestId)
+      if (approval.lifetime === 'dispatch') { return }
       patchTurnState({
         outcome: choice === 'deny' ? t('session.approval.denied') : t('session.approval.approved', choice)
       })

@@ -94,6 +94,7 @@ export interface ApprovalRequest extends KeyedPrompt {
   description: string
   /** What the card asks for; absent means a command (`ApprovalRequestParams.kind`). */
   kind?: ApprovalKind
+  lifetime?: 'dispatch'
   requestId?: string
   /** One short line under the folder or site. */
   risk?: string
@@ -122,7 +123,7 @@ export interface ApprovalNetworkTarget {
 
 export type ApprovalTarget = ApprovalAccessTarget | ApprovalNetworkTarget
 
-type ApprovalKindFields = Pick<ApprovalRequest, 'kind' | 'risk' | 'target'>
+type ApprovalKindFields = Pick<ApprovalRequest, 'kind' | 'lifetime' | 'risk' | 'target'>
 
 // Code points that draw nothing, end the line or reorder the text around them: controls, format
 // characters (zero-width, bidirectional marks, overrides and isolates), unassigned and private-use
@@ -171,7 +172,7 @@ export const withSpaceRuns = (name: string): string =>
  *  as a command, so an older or newer backend never gets a blank card. */
 export function approvalKindFields(raw: Record<string, unknown> | null | undefined): ApprovalKindFields {
   if (!raw || (raw.kind !== 'access' && raw.kind !== 'network')) {
-    return {}
+    return raw?.lifetime === 'dispatch' ? { lifetime: 'dispatch' } : {}
   }
 
   const risk = wireText(raw.risk)
@@ -192,6 +193,9 @@ export function approvalKindFields(raw: Record<string, unknown> | null | undefin
 
 export const isCommandApproval = (request: Pick<ApprovalRequest, 'kind'>): boolean =>
   !request.kind || request.kind === 'command'
+
+export const isTurnOwnedApproval = (request: ApprovalKindFields): boolean =>
+  request.lifetime !== 'dispatch' && isCommandApproval(request)
 
 /** A folder or site request that names no folder or site. It is refused and never parked:
  *  its card would offer Allow for something the user cannot read. */
@@ -261,7 +265,7 @@ const $approvalQueues = atom<Record<string, ApprovalRequest[]>>({})
 $approvalQueues.listen(queues => {
   setSessionsWaitingOnCard(
     Object.entries(queues)
-      .filter(([sessionId, queue]) => sessionId && queue.some(request => !isCommandApproval(request)))
+      .filter(([sessionId, queue]) => sessionId && queue.some(request => !isTurnOwnedApproval(request)))
       .map(([sessionId]) => sessionId)
   )
 })
@@ -574,7 +578,7 @@ export const sessionApprovalRequest = (sessionId: string | null) =>
 /** True while the session holds a command approval. Folder and site cards are
  *  not about the turn's tool rows, so they never stand in for them. */
 export const sessionCommandApprovalPending = (sessionId: string | null) =>
-  computed($approvalQueues, all => (all[keyFor(sessionId)] ?? EMPTY_APPROVALS).some(isCommandApproval))
+  computed($approvalQueues, all => (all[keyFor(sessionId)] ?? EMPTY_APPROVALS).some(isTurnOwnedApproval))
 /** One key's sudo card. The sessionless one (a Bot Screen package install) renders in the app
  *  shell (`AppPromptOverlays`), which is mounted outside any chat. */
 export const sessionSudoRequest = (sessionId: string | null) =>
@@ -704,9 +708,9 @@ export function sessionAwaitingInput(sessionId: string | null) {
 // Drop in-flight prompts for `sessionId` across every kind — or every parked
 // prompt when no session is given (global reset / tests). `turn-end` is for a
 // turn that ended on its own (complete, error, running→false): folder and site
-// approvals outlive it because the sandbox, not the turn, waits on them. Stop,
-// close and reclaim use `all`.
-export type ClearPromptsMode = 'all' | 'turn-end'
+// approvals outlive it because the sandbox, not the turn, waits on them. A
+// foreground Stop keeps only dispatch cards. Session teardown withdraws all.
+export type ClearPromptsMode = 'all' | 'turn-end' | 'turn-stop'
 
 export function clearAllPrompts(sessionId?: string | null, mode: ClearPromptsMode = 'all'): void {
   if (sessionId === undefined) {
@@ -721,7 +725,8 @@ export function clearAllPrompts(sessionId?: string | null, mode: ClearPromptsMod
     return
   }
 
-  approval.clear(sessionId, undefined, mode === 'turn-end' ? isCommandApproval : undefined)
+  const drop = mode === 'turn-stop' ? (card: ApprovalRequest) => card.lifetime !== 'dispatch' : undefined
+  approval.clear(sessionId, undefined, mode === 'turn-end' ? isTurnOwnedApproval : drop)
   sudo.clear(sessionId)
   secret.clear(sessionId)
   vaultUnlock.clear(sessionId)

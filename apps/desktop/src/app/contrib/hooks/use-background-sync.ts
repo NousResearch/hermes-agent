@@ -857,6 +857,7 @@ export const TRANSCRIPT_RETURN_REFRESH_MIN_GAP_MS = 5_000
 interface LiveSessionStatusItem {
   id?: string
   last_active?: number
+  pending_dispatch_approval?: boolean
   session_key?: string
   source?: null | string
   status?: 'idle' | 'starting' | 'waiting' | 'working'
@@ -898,6 +899,10 @@ function remainingTypingQuietMs(nowMs: number): number {
  *  resetLiveRuntimeTracking). */
 export function resetTypingActivityTracking(): void {
   lastRendererInputAt = 0
+}
+
+function hasLiveStatusToClear(state: ClientSessionState): boolean {
+  return Boolean(state.busy || state.needsInput || state.awaitingResponse || state.pendingDispatchApproval)
 }
 
 /** Restore sidebar liveness after a renderer/backend reconnect. Stream events
@@ -962,12 +967,14 @@ export function rehydrateLiveSessionStatuses(
       !existing ||
       existing.storedSessionId !== storedSessionId ||
       existing.busy !== busy ||
-      existing.needsInput !== needsInput
+      existing.needsInput !== needsInput ||
+      existing.pendingDispatchApproval !== session.pending_dispatch_approval
     ) {
       publishSessionState(runtimeSessionId, {
         ...(existing ?? createClientSessionState(storedSessionId)),
         busy,
         needsInput,
+        pendingDispatchApproval: session.pending_dispatch_approval,
         storedSessionId
       })
     }
@@ -1020,12 +1027,13 @@ export function rehydrateLiveSessionStatuses(
         continue
       }
 
-      if (existing?.busy || existing?.needsInput || existing?.awaitingResponse) {
+      if (existing && hasLiveStatusToClear(existing)) {
         publishSessionState(runtimeSessionId, {
           ...existing,
           awaitingResponse: false,
           busy: false,
           needsInput: false,
+          pendingDispatchApproval: false,
           streamId: null,
           turnStartedAt: null,
           turnLive: false,

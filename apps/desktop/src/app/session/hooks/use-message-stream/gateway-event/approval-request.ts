@@ -6,7 +6,7 @@ import {
   approvalKindFields,
   approvalNamesNothing,
   type ApprovalRequest,
-  isCommandApproval,
+  isTurnOwnedApproval,
   networkTarget,
   networkTargetName,
   receiveApprovalRequest,
@@ -26,11 +26,11 @@ export const approval: Handler = ctx => {
   const command = str(p.command)
   const description = str(p.description) || 'dangerous command'
 
-  if (declineIfSessionStopped(ctx)) {
+  const kindFields = approvalKindFields(p)
+
+  if (declineIfSessionStopped(ctx, kindFields.lifetime)) {
     return
   }
-
-  const kindFields = approvalKindFields(p)
 
   // A folder or site request that names no folder or site is refused: its sender gets an error
   // and no card is shown.
@@ -61,7 +61,7 @@ export const approval: Handler = ctx => {
 
   // A command approval blocks its turn, and the turn lowers the flag again. A folder or site
   // card marks its session by being parked, for as long as it is parked.
-  if (isCommandApproval(parked)) {
+  if (isTurnOwnedApproval(parked)) {
     markNeedsInput(ctx)
   } else if (sessionId) {
     // The store's views find the chat through its published state.

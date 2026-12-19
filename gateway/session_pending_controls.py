@@ -1,14 +1,21 @@
-"""Generation-bound projection/control of the existing blocking approval queue.
+"""Turn- and dispatch-owned projections of the existing blocking approval queue.
 
 Ordinary approvals and clarify prompts share the existing native waiters.
 Secret/sudo prompts remain native; no response is published or journaled here.
 """
+from collections.abc import Awaitable, Callable
 from copy import deepcopy
 import time
+from typing import TYPE_CHECKING
 
+from gateway.session_contract import SUBSCRIPTION_REQUIRED, SessionActor
 from gateway.session_prompt_hooks import PromptTable
 from persistence.core.errors import AuthorityRefusal
-from approval.gate import list_gateway_approvals, resolve_gateway_approval
+from approval.gate import ack_gateway_approval, list_gateway_approvals, observe_gateway_settle, resolve_gateway_approval
+
+
+if TYPE_CHECKING:
+    from gateway.session_authority import LiveSession
 
 
 def _stamps(created_at, deadline_at):
@@ -26,6 +33,7 @@ def _remaining(prompt):
 class PendingControls:
     def __init__(self, events):
         self.events = events
+        self.dispatch_stamps = {}  # The frame stamp belongs to the request, not the turn now executing.
         self.pending = PromptTable()  # a prompt leaving it is settled for observers
         self.remote_responders = {}
         self.restored = {}  # prompt id -> generation of the restored questions an attach showed
@@ -43,7 +51,8 @@ class PendingControls:
                 self.events.publish(session_id, {'prompt_id': key, 'execution_generation': generation},
                                     event_type='clarify.settled')
 
-    def register(self, session_id, route, generation, data, *, timeout_s=None, created_at=None, deadline_at=None):
+    def register(self, session_id, route, generation, data, *, timeout_s=None, created_at=None, deadline_at=None,
+                 dispatch=None):
         """Publish one approval prompt; returns a copy of what viewers were sent. ``created_at`` and
         ``deadline_at`` (``gateway/session_prompt_restore.py``) let a reconnecting viewer count down from
         the original deadline."""
@@ -65,10 +74,34 @@ class PendingControls:
                 prompt['choices'] = ['once', 'deny']
             if timeout_s is not None:
                 prompt['timeout_s'] = timeout_s
+            if dispatch is not None:
+                lease, epoch = dispatch
+
+                def settled(_reason: str) -> None:
+                    with self.events.lock:
+                        self._settle(session_id, prompt_id)
+
+                if not observe_gateway_settle(route, prompt_id, settled, owner=lease):
+                    raise AuthorityRefusal('stale_generation')
+                self.dispatch_stamps[prompt_id] = {'execution': {'authority_epoch': epoch, 'execution_generation': generation}}
+                prompt['lifetime'] = 'dispatch'
+                # Its lease and deadline live in this owner only, not the turn's restart ledger.
+                if created_at is None and deadline_at is None and isinstance(timeout_s, (int, float)) and timeout_s > 0:
+                    created_at = time.time()
+                    deadline_at = created_at + timeout_s
             prompt.update(_stamps(created_at, deadline_at))
             self.pending[prompt_id] = (route, prompt)
-            self.events.publish(session_id, prompt, event_type='approval.request')
+            self.events.publish(session_id, prompt, event_type='approval.request', **self.dispatch_stamps.get(prompt_id, {}))
             return deepcopy(prompt)
+
+    def _settle(self, session_id, prompt_id):
+        entry = self.pending.pop(prompt_id, None)
+        if entry is not None:
+            prompt = entry[1]
+            self.remote_responders.pop(prompt_id, None)
+            stamp = {k: prompt[k] for k in ('prompt_id', 'execution_generation', 'lifetime') if k in prompt}
+            self.events.publish(session_id, stamp, event_type=prompt['kind'] + '.settled',
+                                **self.dispatch_stamps.pop(prompt_id, {}))
 
     def register_clarify(self, session_id, generation, entry, *, timeout_s=None, created_at=None, deadline_at=None):
         """Publish one clarify prompt; returns a copy of what viewers were sent (stamps as ``register``)."""
@@ -87,13 +120,19 @@ class PendingControls:
             return deepcopy(prompt)
 
     def waiting_kinds(self):
-        """Kinds of the prompts still parked on the user, without pruning or publishing (the
+        """Kinds still holding the session's turn (not its background children), without pruning or publishing (the
         teammate-wait strip polls this from another bot's chat; ``snapshot`` stays the viewer's)."""
         with self.events.lock:
             return sorted({prompt['kind'] for prompt_id, (route, prompt) in self.pending.items()
+                           if prompt.get('lifetime') != 'dispatch'
                            if prompt_id in self.remote_responders or (
                                not route.event.is_set() if prompt['kind'] == 'clarify' else
                                any(p['request_id'] == prompt_id for p in list_gateway_approvals(route)))})
+
+    def has_dispatch_approval(self) -> bool:
+        with self.events.lock:
+            return any(ack_gateway_approval(route, prompt_id) for prompt_id, (route, prompt) in self.pending.items()
+                       if prompt.get('lifetime') == 'dispatch')
 
     def snapshot(self, session_id, generation):
         with self.events.lock:
@@ -101,11 +140,8 @@ class PendingControls:
                 active = (prompt_id in self.remote_responders or
                           (not route.event.is_set() if prompt['kind'] == 'clarify' else
                            any(p['request_id'] == prompt_id for p in list_gateway_approvals(route))))
-                if prompt['execution_generation'] != generation or not active:
-                    del self.pending[prompt_id]
-                    self.remote_responders.pop(prompt_id, None)
-                    self.events.publish(session_id, {'prompt_id': prompt_id,
-                        'execution_generation': prompt['execution_generation']}, event_type=prompt['kind'] + '.settled')
+                if not active or (prompt.get('lifetime') != 'dispatch' and prompt['execution_generation'] != generation):
+                    self._settle(session_id, prompt_id)
             return tuple(_remaining(deepcopy(prompt)) for _, prompt in self.pending.values())
 
     def respond(self, session_id, generation, prompt_id, response, *, kind="approval"):
@@ -138,10 +174,38 @@ class PendingControls:
                 resolved = resolve_gateway_clarify(prompt_id, response['answer'] if response['answer'].strip() else SKIPPED)
                 self.snapshot(session_id, generation)
                 return {'status': 'resolved' if resolved else 'already_resolved', 'prompt_id': prompt_id}
-            if not isinstance(response, dict) or set(response) != {'choice'} or response['choice'] not in prompt['choices']:
-                raise AuthorityRefusal('invalid_params')
-            # The tools lock arbitrates native taps versus attached responders;
-            # an exact request ID can never consume the next FIFO approval.
-            resolved = resolve_gateway_approval(route, response['choice'], request_id=prompt_id)
-            self.snapshot(session_id, generation)
-            return {'status': 'resolved' if resolved else 'already_resolved', 'prompt_id': prompt_id}
+            return self._answer_approval(session_id, route, prompt, response)
+
+    async def respond_for_viewer(
+        self, session_id: str, live: "LiveSession", actor: SessionActor, generation: int,
+        prompt_id: str, response: dict, kind: str, answer_turn: Callable[[], Awaitable[dict]],
+    ) -> dict:
+        """Only a registered dispatch prompt can be answered outside the running turn."""
+        with self.events.lock:
+            if actor not in live.subscribers.values():
+                raise AuthorityRefusal('permission_denied', **SUBSCRIPTION_REQUIRED)
+            if type(generation) is not int:
+                raise AuthorityRefusal('stale_generation')
+            entry = self.pending.get(prompt_id) if isinstance(prompt_id, str) else None
+            if entry is not None and entry[1].get('lifetime') == 'dispatch':
+                route, prompt = entry
+                if route != live.route or prompt['execution_generation'] != generation:
+                    raise AuthorityRefusal('stale_generation')
+                if prompt['kind'] != kind:
+                    raise AuthorityRefusal('invalid_params')
+                if prompt.get('deadline_at') is not None and time.time() >= prompt['deadline_at']:
+                    raise AuthorityRefusal('stale_generation', field='deadline_at')
+                return self._answer_approval(session_id, route, prompt, response)
+        return await answer_turn()
+
+    def _answer_approval(self, session_id, route, prompt, response):
+        if not isinstance(response, dict) or set(response) != {'choice'} or response['choice'] not in prompt['choices']:
+            raise AuthorityRefusal('invalid_params')
+        # Lease revocation and exact-ID resolution share the approval lock.
+        prompt_id = prompt['prompt_id']
+        resolved = resolve_gateway_approval(route, response['choice'], request_id=prompt_id)
+        if prompt.get('lifetime') == 'dispatch':
+            self._settle(session_id, prompt_id)
+        else:
+            self.snapshot(session_id, prompt['execution_generation'])
+        return {'status': 'resolved' if resolved else 'already_resolved', 'prompt_id': prompt_id}

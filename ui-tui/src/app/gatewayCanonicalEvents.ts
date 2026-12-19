@@ -3,8 +3,8 @@ import type {
   SessionInfo
 } from '@hermes/shared/gateway-types'
 
-import { patchOverlayState } from './overlayStore.js'
-import { patchUiState } from './uiStore.js'
+import { getOverlayState, patchOverlayState, settleApprovalOverlay } from './overlayStore.js'
+import { getUiState, patchUiState } from './uiStore.js'
 
 // Canonical-gateway event handling extracted from createGatewayEventHandler:
 // the owner-epoch lifecycle fence and the generation-bound shared controls
@@ -53,12 +53,12 @@ export function fenceLifecycleEvent(ev: AnyGatewayEvent, current: null | Session
 /** Clears the shared approval/clarify card a settled event names. Returns true when handled. */
 export function settleSharedPrompt(ev: AnyGatewayEvent): boolean {
   if (ev.type === 'approval.settled' || ev.type === 'clarify.settled') {
-    const kind = ev.type === 'approval.settled' ? 'approval' : 'clarify'
     const promptId = ev.payload?.prompt_id
-
-    patchOverlayState(previous =>
-      previous[kind]?.sharedControl?.prompt_id === promptId ? { ...previous, [kind]: null } : previous
-    )
+    if (ev.type === 'approval.settled') {
+      if (promptId) { settleApprovalOverlay(promptId) }
+    } else {
+      patchOverlayState(previous => previous.clarify?.sharedControl?.prompt_id === promptId ? { ...previous, clarify: null } : previous)
+    }
 
     return true
   }
@@ -133,7 +133,12 @@ export function openCanonicalApproval(
 ): void {
   const shared = ev.payload
 
-  if (!shared?.prompt_id || !ev.session_id || typeof shared.execution_generation !== 'number') {
+  const { approval, queuedApprovals } = getOverlayState()
+  const overlap = shared?.lifetime === 'dispatch' || approval?.lifetime === 'dispatch' || queuedApprovals.length > 0
+  const current = getUiState().info
+  if (!shared?.prompt_id || !ev.session_id || typeof shared.execution_generation !== 'number' ||
+      (overlap && shared.execution_epoch !== undefined && current?.execution_epoch !== undefined && shared.execution_epoch !== current.execution_epoch) ||
+      (overlap && shared.lifetime !== 'dispatch' && shared.execution_generation < (current?.execution_generation ?? -1))) {
     return
   }
 
@@ -143,18 +148,22 @@ export function openCanonicalApproval(
     prompt_id: shared.prompt_id
   }
 
-  patchOverlayState({
-    approval: {
-      // Only an explicit false (tirith warning) drops the permanent-allow option.
-      allowPermanent: shared.allow_permanent !== false,
-      choices: shared.choices,
-      command: String(shared.command ?? ''),
-      description: String(shared.description ?? 'dangerous command'),
-      requestId: shared.prompt_id,
-      sharedControl,
-      smartDenied: shared.smart_denied === true
-    }
-  })
+  const card = {
+    lifetime: shared.lifetime,
+    allowPermanent: shared.allow_permanent !== false,
+    choices: shared.choices,
+    command: String(shared.command ?? ''),
+    description: String(shared.description ?? 'dangerous command'),
+    requestId: shared.prompt_id,
+    sharedControl,
+    smartDenied: shared.smart_denied === true
+  }
+  if (approval && overlap) {
+    if ([approval, ...queuedApprovals].some(p => p.requestId === card.requestId)) { return }
+    patchOverlayState({ queuedApprovals: [...queuedApprovals, card] })
+  } else {
+    patchOverlayState({ approval: card })
+  }
   setStatus('approval needed')
   ringPromptBell()
 }

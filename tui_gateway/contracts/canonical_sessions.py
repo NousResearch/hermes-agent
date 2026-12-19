@@ -126,6 +126,7 @@ class CanonicalPendingAdmission(AdmissionStatus):
 
 class CanonicalPendingPrompt(Result):
     kind: Literal['approval', 'clarify']
+    lifetime: Literal['dispatch'] | None = None
     prompt_id: str
     execution_generation: int
     choices: list[str]

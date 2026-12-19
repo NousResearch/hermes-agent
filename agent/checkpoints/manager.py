@@ -61,6 +61,7 @@ import time
 from pathlib import Path, PurePosixPath
 from hermes_constants import get_hermes_home
 from hermes_cli._subprocess_compat import selected_git_env, windows_hide_flags
+from hermes_platform.host.facts import os_family
 from hermes_platform.resolver.git import resolve_usable_git
 from typing import Optional
 
@@ -430,7 +431,29 @@ def _git_env(
     env["GIT_CONFIG_GLOBAL"] = os.devnull
     env["GIT_CONFIG_SYSTEM"] = os.devnull
     env["GIT_CONFIG_NOSYSTEM"] = "1"
+    if os_family() == "win32":
+        _append_git_config(env, "core.longpaths", "true")
     return env
+
+
+def _append_git_config(env: dict, key: str, value: str) -> None:
+    """Add one command-scope config entry, keeping any inherited ones.
+
+    Git for Windows refuses a path past MAX_PATH (260) unless
+    ``core.longpaths`` is set, and the isolation above hides any global or
+    system setting the user made, so ``add -A`` failed with "Filename too
+    long" and no checkpoint of that directory could be taken. ``_init_store``
+    returns early for an existing store, so a store-local setting would never
+    reach stores created before it; the env channel (git 2.31+) applies to
+    every store on every call.
+    """
+    try:
+        count = max(int(env.get("GIT_CONFIG_COUNT", "0")), 0)
+    except ValueError:
+        count = 0
+    env[f"GIT_CONFIG_KEY_{count}"] = key
+    env[f"GIT_CONFIG_VALUE_{count}"] = value
+    env["GIT_CONFIG_COUNT"] = str(count + 1)
 
 
 def _run_git(

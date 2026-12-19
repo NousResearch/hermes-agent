@@ -960,9 +960,8 @@ export function useGatewayBoot({
       }
 
       let switchToken: null | ReturnType<typeof beginGatewaySwitch> = null
-
+      const previousProfile = normalizeProfileKey($activeGatewayProfile.get())
       const openChat = snapshotOpenChat()
-
       try {
         // Barrier up + machine-context reset + session wipe, in one synchronous
         // step — the shared commit point of every connection switch. Keep this
@@ -1004,17 +1003,17 @@ export function useGatewayBoot({
           return
         }
 
-        restoreSameBackendTranscript(primaryConnection, conn, normalizeProfileKey(primaryProfileOverride(conn)) === normalizeProfileKey($activeGatewayProfile.get()), openChat)
-
         // A connection apply re-homes the primary: resolve the profile it
         // serves there first so connection and profile publish as one pair.
         const profileLookup = lookupPrimaryProfile(conn)
-        const primaryProfile = await profileLookup.catch(() => normalizeProfileKey(primaryProfileOverride(conn)))
+        const resolvedProfile = await profileLookup.catch(() => null)
+        const primaryProfile = resolvedProfile ?? normalizeProfileKey(primaryProfileOverride(conn))
 
         if (!ownsSwitch()) {
           return
         }
 
+        restoreSameBackendTranscript(primaryConnection, conn, resolvedProfile === previousProfile, openChat)
         publish(conn)
         recordPrimaryConnection(conn, primaryProfile)
 

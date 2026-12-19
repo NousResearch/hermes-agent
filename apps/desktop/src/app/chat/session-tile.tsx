@@ -514,7 +514,10 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
   const tile = tiles.find(t => t.storedSessionId === storedSessionId)
   const ownerRoute = tile?.ownerRoute
   const runtimeId = tile?.runtimeId ?? null
-  const machineOpen = useMachineState(ownerRoute?.connectionId ?? null) === 'open'
+  const machine = useMachineState(ownerRoute?.connectionId ?? null)
+  const machineOpen = machine === 'open'
+  // A secondary with no socket or roster report needs its first resume to dial.
+  const canResume = machineOpen || (machine === 'idle' && Boolean(ownerRoute?.connectionId))
   const delegateRevision = useStore($sessionTileDelegateRevision)
   const resumingRef = useRef(false)
   // The last runtime this pane painted. `resetTileRuntimeBindings` clears the
@@ -631,7 +634,7 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
   useEffect(() => {
     if (
       !shouldResumeSessionTile({
-        gatewayOpen: machineOpen,
+        gatewayOpen: canResume,
         removalPending: isSessionRemovalPending(storedSessionId),
         resuming: resumingRef.current,
         runtimeId,
@@ -684,7 +687,7 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
       .finally(() => {
         resumingRef.current = false
       })
-  }, [delegateRevision, machineOpen, ownerRoute, runtimeId, storedSessionId, tile?.error])
+  }, [canResume, delegateRevision, ownerRoute, runtimeId, storedSessionId, tile?.error])
 
   // The gateway (re)opening invalidates any latched error — it likely came
   // from a not-yet-open gateway or the previous connection. Clearing it

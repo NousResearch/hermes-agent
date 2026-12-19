@@ -730,6 +730,7 @@ gateway:
     previous_turn_cleanup: "⚠️ Níor próiseáladh do theachtaireacht (bhí an seal roimhe seo fós á ghlanadh). Seol í arís le do thoil."
     unexpected_silence: "⚠️ Níor chuir an tsamhail ar ais ach marcóir tosta do theachtaireacht a raibh freagra de dhíth uirthi. Bain triail eile as nó athfhoclaigh í."
     empty_response_model_label: "An tsamhail"
+    empty_response_final: "Níor thug {model} freagra deiridh, fiú tar éis atrialacha. Seol `continue` chun triail eile a bhaint as, nó athraigh an tsamhail le /model."
     hint_auth: " Tá do shíniú isteach i seirbhís na samhla AI imithe in éag nó tá an eochair API mícheart. Úsáid /login anseo, nó rith `{relogin}` ar an óstach."
     hint_quota: " Tá iarmhéid nó cuóta do sheirbhíse samhla AI ídithe. Cuir breis leis ar shuíomh gréasáin na seirbhíse, nó úsáid /model chun samhail eile a roghnú."
     hint_overloaded: " Tá seirbhís na samhla AI ró-ualaithe go sealadach. Fan nóiméad, ansin úsáid /retry."

@@ -740,6 +740,7 @@ gateway:
     previous_turn_cleanup: "⚠️ Az üzeneted nem lett feldolgozva (az előző kör lezárása még tartott). Küldd el újra."
     unexpected_silence: "⚠️ A modell csak csendjelzőt adott vissza egy olyan üzenetre, amely választ igényelt. Próbáld újra, vagy fogalmazd át."
     empty_response_model_label: "A modell"
+    empty_response_final: "{model} ezúttal az újrapróbálkozások után sem adott végső választ. Küldj egy `continue` üzenetet az újrapróbáláshoz, vagy válts modellt a /model paranccsal."
     hint_auth: " Az AI-modellszolgáltatásba való bejelentkezésed lejárt, vagy hibás az API-kulcs. Használd itt a /login parancsot, vagy futtasd a `{relogin}` parancsot a gépen."
     hint_quota: " Az AI-modellszolgáltatásnál elfogyott az egyenleged vagy a kereted. Töltsd fel a szolgáltatás weboldalán, vagy válts modellt a /model paranccsal."
     hint_overloaded: " Az AI-modellszolgáltatás átmenetileg túlterhelt. Várj egy kicsit, majd használd a /retry parancsot."

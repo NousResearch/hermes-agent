@@ -730,6 +730,7 @@ gateway:
     previous_turn_cleanup: "⚠️ 你的訊息未被處理（上一輪仍在清理中）。請重新傳送。"
     unexpected_silence: "⚠️ 對於需要回覆的訊息，模型只回傳了靜默標記。請重試或換個說法。"
     empty_response_model_label: "模型"
+    empty_response_final: "{model} 這次沒有產生最終回覆，重試後仍然如此。傳送 `continue` 再試一次，或用 /model 切換模型。"
     hint_auth: " 你在 AI 模型服務的登入已逾期，或 API 金鑰有誤。請在此使用 /login，或在主機上執行 `{relogin}`。"
     hint_quota: " 你的 AI 模型服務餘額或配額已用完。請到該服務網站儲值，或使用 /model 切換模型。"
     hint_overloaded: " AI 模型服務暫時過載。請稍候，再使用 /retry。"

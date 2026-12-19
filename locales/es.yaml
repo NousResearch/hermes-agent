@@ -730,6 +730,7 @@ gateway:
     previous_turn_cleanup: "⚠️ Tu mensaje no se procesó (el turno anterior aún se estaba limpiando). Envíalo de nuevo."
     unexpected_silence: "⚠️ El modelo devolvió solo un marcador de silencio para un mensaje que necesitaba respuesta. Inténtalo de nuevo o reformúlalo."
     empty_response_model_label: "El modelo"
+    empty_response_final: "{model} no produjo una respuesta final, ni siquiera tras los reintentos. Envía `continue` para intentarlo de nuevo, o cambia de modelo con /model."
     hint_auth: " Tu inicio de sesión en el servicio del modelo de IA expiró o la clave de API es incorrecta. Usa /login aquí o ejecuta `{relogin}` en el host."
     hint_quota: " Se agotó tu saldo o cuota del servicio del modelo de IA. Recárgalo en el sitio web del servicio o usa /model para cambiar de modelo."
     hint_overloaded: " El servicio del modelo de IA está sobrecargado temporalmente. Espera un momento y luego usa /retry."

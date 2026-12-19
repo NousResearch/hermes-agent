@@ -730,6 +730,7 @@ gateway:
     previous_turn_cleanup: "⚠️ あなたのメッセージは処理されませんでした (前のターンの後処理がまだ進行中でした)。もう一度送信してください。"
     unexpected_silence: "⚠️ 返答が必要なメッセージに対して、モデルは沈黙マーカーのみを返しました。もう一度試すか、言い換えてください。"
     empty_response_model_label: "モデル"
+    empty_response_final: "{model} は再試行後も最終回答を生成しませんでした。`continue` を送信して再試行するか、/model でモデルを切り替えてください。"
     hint_auth: " AI モデルサービスへのサインインが期限切れか、API キーが誤っています。ここで /login を使うか、ホストで `{relogin}` を実行してください。"
     hint_quota: " AI モデルサービスの残高または割り当てを使い切りました。サービスのウェブサイトでチャージするか、/model でモデルを切り替えてください。"
     hint_overloaded: " AI モデルサービスが一時的に過負荷状態です。少し待ってから /retry を使ってください。"

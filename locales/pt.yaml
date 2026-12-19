@@ -1,5 +1,7 @@
 approval:
   dangerous_header: "⚠️  COMANDO PERIGOSO: {description}"
+  protected_instruction_description: "Escrever no(s) arquivo(s) de instruções protegidos do agente: {targets}. Esses arquivos orientam o comportamento futuro do agente; a aprovação do usuário é sempre necessária (a aprovação automática não a contorna)."
+  protected_instruction_preview: "<escrever em {targets}>"
   choose_long: "      [o]uma vez  |  [s]sessão  |  [a]sempre  |  [d]negar"
   choose_short: "      [o]uma vez  |  [s]sessão  |  [d]negar"
   prompt_long: "      Escolha [o/s/a/D]: "

@@ -1,5 +1,7 @@
 approval:
   dangerous_header: "⚠️  GEFÄHRLICHER BEFEHL: {description}"
+  protected_instruction_description: "In geschützte Agent-Anweisungsdatei(en) schreiben: {targets}. Diese Dateien steuern das zukünftige Verhalten des Agents; eine Bestätigung ist immer erforderlich (auch eine automatische Genehmigung hebt sie nicht auf)."
+  protected_instruction_preview: "<in {targets} schreiben>"
   choose_long: "      [o]einmal  |  [s]sitzung  |  [a]immer  |  [d]ablehnen"
   choose_short: "      [o]einmal  |  [s]sitzung  |  [d]ablehnen"
   prompt_long: "      Auswahl [o/s/a/D]: "

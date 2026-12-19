@@ -1,5 +1,7 @@
 approval:
   dangerous_header: "⚠️  危險指令： {description}"
+  protected_instruction_description: "寫入受保護的代理指示檔案：{targets}。這些檔案會影響代理未來的行為；始終需要使用者核准（自動核准也不能略過此要求）。"
+  protected_instruction_preview: "<寫入 {targets}>"
   choose_long: "      [o]僅此一次  |  [s]本次工作階段  |  [a]永久允許  |  [d]拒絕"
   choose_short: "      [o]僅此一次  |  [s]本次工作階段  |  [d]拒絕"
   prompt_long: "      選擇 [o/s/a/D]: "

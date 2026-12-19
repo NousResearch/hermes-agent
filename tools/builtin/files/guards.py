@@ -15,6 +15,7 @@ import os
 import unicodedata
 from pathlib import Path
 
+from agent.i18n import t
 from agent.file_safety import deny_key, get_nt_namespace_error, is_pseudo_filesystem_write_path
 from hermes_constants import get_hermes_home, named_profile_home
 from tools.builtin.files import state as file_state
@@ -279,11 +280,8 @@ def _request_protected_instruction_approval(reasons: list[str], task_id: str = "
     scope, fail-closed without a human channel.
     """
     targets = ", ".join(dict.fromkeys(reasons))
-    description = (
-        f"Write to protected agent-instruction file(s): {targets}. "
-        "These files steer future agent behavior; approval is always "
-        "required (not bypassed by auto-approve).")
-    display = f"<write to {targets}>"
+    description = t("approval.protected_instruction_description", targets=targets)
+    display = t("approval.protected_instruction_preview", targets=targets)
     blocked = (
         f"BLOCKED: write to protected agent-instruction file(s) ({targets}) "
         "{why} The user has NOT consented to this write. Do NOT retry it or "

@@ -1,5 +1,7 @@
 approval:
   dangerous_header: "⚠️  НЕБЕЗПЕЧНА КОМАНДА: {description}"
+  protected_instruction_description: "Запис до захищених файлів інструкцій агента: {targets}. Ці файли визначають майбутню поведінку агента; підтвердження користувача потрібне завжди (автоматичне схвалення цього не скасовує)."
+  protected_instruction_preview: "<записати до {targets}>"
   choose_long: "      [o]один раз  |  [s]сеанс  |  [a]завжди  |  [d]відхилити"
   choose_short: "      [o]один раз  |  [s]сеанс  |  [d]відхилити"
   prompt_long: "      Вибір [o/s/a/D]: "

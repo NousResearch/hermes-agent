@@ -1,5 +1,7 @@
 approval:
   dangerous_header: "⚠️  TEHLİKELİ KOMUT: {description}"
+  protected_instruction_description: "Korunan ajan yönerge dosyalarına yazma: {targets}. Bu dosyalar gelecekteki ajan davranışını yönlendirir; her zaman kullanıcı onayı gerekir (otomatik onay bu gerekliliği geçersiz kılmaz)."
+  protected_instruction_preview: "<{targets} konumuna yaz>"
   choose_long: "      [b]ir kez  |  [o]turum  |  [h]er zaman  |  [r]eddet"
   choose_short: "      [b]ir kez  |  [o]turum  |  [r]eddet"
   prompt_long: "      Seçim [b/o/h/R]: "

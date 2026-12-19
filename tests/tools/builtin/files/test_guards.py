@@ -23,6 +23,7 @@ from tools.builtin.files import (
 from tools.builtin.files.operations import ExecuteResult, ShellFileOperations
 from tools.builtin.files.guards import _check_sensitive_path
 from tools.builtin.files.tool import patch_tool, read_file_tool, write_file_tool
+from tools.registry import discover_builtin_tools, registry
 from tools.terminal_tool import set_approval_callback
 
 
@@ -34,6 +35,34 @@ def _bind_local(monkeypatch, tmp_path):
     monkeypatch.setenv("TERMINAL_ENV", "local")
     monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+
+
+def test_protected_instruction_approval_copy_uses_display_language(tmp_path, monkeypatch):
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / "config.yaml").write_text("display:\n  language: tr\n", encoding="utf-8")
+    from agent import i18n
+    i18n.reset_language_cache()
+
+    prompts = []
+    set_approval_callback(lambda command, description, **kw: prompts.append((command, description)) or "deny")
+    try:
+        discover_builtin_tools()
+        dispatched = registry.dispatch(
+            "write_file", {"path": str(tmp_path / "AGENTS.md"), "content": "updated\n"}, task_id="ti18n")
+        result = dispatched if isinstance(dispatched, dict) else _j(dispatched)
+    finally:
+        set_approval_callback(None)
+        i18n.reset_language_cache()
+
+    assert prompts == [(
+        "<AGENTS.md konumuna yaz>",
+        "Korunan ajan yönerge dosyalarına yazma: AGENTS.md. "
+        "Bu dosyalar gelecekteki ajan davranışını yönlendirir; her zaman kullanıcı onayı gerekir "
+        "(otomatik onay bu gerekliliği geçersiz kılmaz).",
+    )]
+    assert result.get("error") and "was denied by the user" in result["error"]
 
 
 class LiveWriteGuardMachine(RuleBasedStateMachine):

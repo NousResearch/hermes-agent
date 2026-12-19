@@ -12,7 +12,9 @@ import logging
 from agent.redact import redact_sensitive_text
 from approval import context as approval_context
 from approval import decision_model, decision_model_feedback, decision_model_notify
-from approval.detection.patterns import detect_content_rule_keys, detect_dangerous_command, hardline_scan_incomplete
+from approval.detection import parser_budget as _parser_budget
+from approval.detection import patterns as _patterns
+from approval.detection.patterns import detect_content_rule_keys, hardline_scan_incomplete
 
 logger = logging.getLogger("approval.gate")
 
@@ -80,6 +82,39 @@ def _statement_texts(command: str) -> list[str]:
     return [text.strip() for text in statements if text.strip()]
 
 
+_SCAN_SENTINEL_DESCRIPTIONS = frozenset({
+    _patterns._PARSER_LIMIT_DESCRIPTION, _patterns._SCAN_INCOMPLETE_DESCRIPTION})
+
+
+def _all_classes(text: str) -> tuple[set[str], bool]:
+    """``(keys, incomplete)``: every dangerous class *text* matches, and whether the scan ran out.
+
+    Mirrors :func:`approval.detection.patterns.detect_dangerous_command` exactly — the same parser
+    budget, the same failure handling — but drains the whole iterator instead of taking its first
+    verb-level match. A single statement holding two classes (``rm -rf build | curl … | sh``) would
+    otherwise report only the first, and a class listing for it would wave the second through.
+    The parser-limit and scan-incomplete descriptions still count as a class key, and they also
+    mark the scan incomplete so the caller refuses a model pass on a text it could not read.
+    """
+    keys: set[str] = set()
+    incomplete = False
+    try:
+        with _parser_budget.parser_budget(text):
+            for description in _patterns._iter_dangerous_descriptions(text):
+                keys.add(str(description))
+                if description in _SCAN_SENTINEL_DESCRIPTIONS:
+                    incomplete = True
+    except _parser_budget.ParserBudgetExceeded:
+        keys.add(_patterns._SCAN_INCOMPLETE_DESCRIPTION)
+        incomplete = True
+    except RecursionError:
+        keys.add(_patterns._PARSER_LIMIT_DESCRIPTION)
+        incomplete = True
+    if hardline_scan_incomplete(text):
+        incomplete = True
+    return keys, incomplete
+
+
 def dangerous_class_scan(command: str) -> tuple[set[str], bool]:
     """``(keys, complete)``: every dangerous class *command* matches, and whether the scan read it all.
 
@@ -87,30 +122,33 @@ def dangerous_class_scan(command: str) -> tuple[set[str], bool]:
     reads but wrong as an auto-pass test: ``rm -rf build; curl … | sh`` would list only
     ``recursive delete`` and a class listing for it would wave the fetch-and-run through. This is the
     independent scan the decision step uses, never the gate's finding list: the whole command plus
-    each statement is run through the same verb-level detector and the content-rule key detector, and
-    the keys are unioned. ``complete`` is False when the hardline scan could not read any of that
-    text to the end; the caller then refuses a model pass.
+    each statement is read in full through the same verb-level detector (every class, not the first)
+    and the content-rule key detector, and the keys are unioned. ``complete`` is False when the
+    hardline scan or the detector could not read any of that text to the end; the caller then
+    refuses a model pass.
     """
     text = str(command or "")
     keys: set[str] = set()
     complete = not hardline_scan_incomplete(text)
-    found, key, _ = detect_dangerous_command(text)
-    if found and key:
-        keys.add(str(key))
+    found, incomplete = _all_classes(text)
+    keys.update(found)
+    if incomplete:
+        complete = False
     keys.update(str(found_key) for found_key in detect_content_rule_keys(text))
     for statement in _statement_texts(text):
         if statement == text.strip():
             continue
         if hardline_scan_incomplete(statement):
             complete = False
-        found, key, _ = detect_dangerous_command(statement)
-        if found and key:
-            keys.add(str(key))
-    if "$(" in text or "`" in text:
-        # A command substitution body is a command the statement walker cannot see: the
-        # whole-text detector keeps only its first verb-level match, so a dangerous class inside
-        # the substitution would be hidden from an auto-pass test keyed on the outer class.
-        # Never call such a scan complete, so no class listing can wave it through.
+        found, incomplete = _all_classes(statement)
+        keys.update(found)
+        if incomplete:
+            complete = False
+    if "$(" in text or "`" in text or "<(" in text or ">(" in text:
+        # A command substitution body is a command the statement walker cannot see: a dangerous
+        # class inside the substitution would be hidden from an auto-pass test keyed on the outer
+        # class. A process substitution (``<(…)`` / ``>(…)``) runs a command the same way. Never
+        # call such a scan complete, so no class listing can wave it through.
         complete = False
     return keys, complete
 

@@ -37,7 +37,17 @@ def _bot_chat_tip(home: Path) -> str | None:
         return None
     with open_persistence_reader(home) as store:
         row = store.sessions.get_by_title('Bot Chat')
-        return store.lineage.tip(row.session_id) if row else None
+        return bot_chat_target(store, row.session_id) if row else None
+
+
+def bot_chat_target(store, session_id):
+    """Physical transcript of the titled chat, not necessarily the row holding the title.
+
+    Like session.list by title, follow the local creation receipt across resets. Only
+    receipt members resolve to its owner; unbound chats retain compression-only behavior.
+    """
+    owner = store.bindings.lineage_owner(session_id)
+    return store.lineage.current_segments([owner]).get(owner, session_id)
 
 
 def find_canonical_live_owner(profile_home: Path | str) -> dict[str, Any] | None:

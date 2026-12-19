@@ -180,11 +180,13 @@ def _grant_via_bundled_host(binary: str, app_path: str, daemon_mod: Any, *, daem
     asked_screen_recording = _granted(status, "accessibility") or not daemon_already_running
     deadline = time.monotonic() + wait_s
     while True:
+        polled = None
         with suppress(Exception):  # poll first: the daemon reports grants the request above just produced
             polled = _json_out(binary, "permissions", "status", "--json", timeout=10)
-            status = polled if isinstance(polled, dict) else status
-        if _granted(status, "accessibility", "screen_recording"):
-            break
+        if isinstance(polled, dict):
+            status = polled
+            if _granted(polled, "accessibility", "screen_recording"):
+                break  # only a successful poll ends the wait early, as in cli.rs; a failed one keeps polling
         if _granted(status, "accessibility") and not asked_screen_recording:
             asked_screen_recording = True
             print("Accessibility is on. Next: Screen Recording.")

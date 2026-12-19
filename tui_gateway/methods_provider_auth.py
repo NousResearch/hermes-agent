@@ -1,7 +1,7 @@
 """JSON-RPC handlers and live-session hot-swap for OAuth provider auth health.
 
 Exposes ``provider.auth.status`` and ``provider.auth.refresh`` and forwards
-``ProviderAuthHealth`` transitions onto the gateway global event stream as
+``ProviderAuthHealth`` transitions onto the gateway event stream as
 ``provider.auth.changed``. Bodies are rebound onto server.py's globals
 (``method_ctx.bind_module``).
 """
@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from contextlib import suppress
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from .method_ctx import HandlerRegistry, bind_module
@@ -29,53 +29,126 @@ _listener_lock = threading.Lock()
 _listener_unsubscribe: Optional[Callable[[], None]] = None
 logger = logging.getLogger(__name__)
 
+_PROVIDER_REFRESHER_SPEC: dict[str, tuple[str, dict[str, Any]]] = {
+    "openai-codex": ("_try_refresh_codex_client_credentials", {"force": False}),
+    "nous": ("_try_refresh_nous_client_credentials", {"force": False}),
+    "anthropic": ("_try_refresh_anthropic_client_credentials", {}),
+}
 
-def _hot_swap_live_sessions(provider: str) -> int:
-    """Refresh cached auth clients on open sessions bound to *provider* so they recover in place."""
+
+def _session_matches_home(rec: Any, owner_home_key: Optional[str]) -> bool:
+    if not owner_home_key:
+        return True
+    rec_home = rec.get("profile_home") if isinstance(rec, dict) else getattr(rec, "profile_home", None)
+    if not rec_home:
+        return True
+    try:
+        from hermes_constants import hermes_home_key
+
+        return hermes_home_key(Path(rec_home)) == owner_home_key
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def _hot_swap_live_sessions(provider: str, *, owner_home: Optional[Path] = None) -> int:
+    """Refresh cached auth clients on open sessions matching *(provider, owner_home)*."""
     slug = (provider or "").strip().lower()
-    if not slug:
+    spec = _PROVIDER_REFRESHER_SPEC.get(slug)
+    if not spec:
         return 0
+    method_name, kwargs = spec
+    owner_key: Optional[str] = None
+    if owner_home is not None:
+        from hermes_constants import hermes_home_key
+
+        owner_key = hermes_home_key(owner_home)
+
     swapped = 0
-    sessions = list(globals().get("_sessions", {}).values())
+    sessions_lock = globals().get("_sessions_lock")
+    if sessions_lock is not None:
+        with sessions_lock:
+            sessions = list(globals().get("_sessions", {}).values())
+    else:
+        sessions = list(globals().get("_sessions", {}).values())
+
     for rec in sessions:
+        if not _session_matches_home(rec, owner_key):
+            continue
         agent = rec.get("agent") if isinstance(rec, dict) else getattr(rec, "agent", None)
         if agent is None:
             continue
         agent_provider = str(getattr(agent, "provider", "") or "").strip().lower()
         if agent_provider != slug:
             continue
-        if slug == "openai-codex":
-            refresher = getattr(agent, "_try_refresh_codex_client_credentials", None)
-            if callable(refresher):
-                with suppress(Exception):
-                    if refresher(force=False):
-                        swapped += 1
-        elif slug == "nous":
-            refresher = getattr(agent, "_try_refresh_nous_client_credentials", None)
-            if callable(refresher):
-                with suppress(Exception):
-                    if refresher(force=False):
-                        swapped += 1
-        elif slug == "anthropic":
-            refresher = getattr(agent, "_try_refresh_anthropic_client_credentials", None)
-            if callable(refresher):
-                with suppress(Exception):
-                    if refresher(force=False):
-                        swapped += 1
+        refresher = getattr(agent, method_name, None)
+        if not callable(refresher):
+            continue
+        try:
+            if refresher(**kwargs):
+                swapped += 1
+        except Exception:
+            logger.warning("Live session hot-swap failed for %s", slug, exc_info=True)
     return swapped
+
+
+def _deliver_provider_auth_event(health: Any, owner_home: Path) -> None:
+    """Route ``provider.auth.changed`` only to peers authorized for *owner_home*."""
+    payload = health.to_payload()
+    try:
+        from hermes_constants import get_process_hermes_home, hermes_home_key
+
+        owner_key = hermes_home_key(owner_home)
+        launch_key = hermes_home_key(get_process_hermes_home())
+        transports_lock = globals().get("_live_transports_lock")
+        live_transports = globals().get("_live_transports")
+        event_frame = globals().get("_event_frame")
+        if transports_lock is not None and live_transports is not None and callable(event_frame):
+            with transports_lock:
+                peers = list(live_transports)
+            by_home: list[Any] = []
+            host_scoped: list[Any] = []
+            skip: set[Any] = set()
+            for peer in peers:
+                if getattr(peer, "host_scoped", False):
+                    host_scoped.append(peer)
+                    skip.add(peer)
+                elif bound := getattr(peer, "skin_home", None):
+                    skip.add(peer)
+                    if hermes_home_key(Path(bound)) == owner_key:
+                        by_home.append(peer)
+            frame = event_frame("provider.auth.changed", "", payload)
+            for peer in (*by_home, *host_scoped):
+                try:
+                    peer.write(frame)
+                except Exception:
+                    logger.debug("Peer write failed for provider.auth.changed", exc_info=True)
+            if owner_key == launch_key:
+                _broadcast_global_event("provider.auth.changed", payload, skip=skip)
+            return
+    except Exception:
+        logger.debug("Scoped provider.auth.changed routing fell back to global broadcast", exc_info=True)
+    _broadcast_global_event("provider.auth.changed", payload)
 
 
 def _ensure_monitor_started() -> None:
     global _listener_unsubscribe
     with _listener_lock:
-        if _listener_unsubscribe is not None:
-            return
         from hermes_cli.provider_auth_monitor import register_health_listener, start_provider_auth_monitor
 
+        if _listener_unsubscribe is not None:
+            start_provider_auth_monitor()
+            return
+
         def _on_health(health: Any) -> None:
+            from hermes_constants import get_hermes_home
+
+            owner_home = get_hermes_home().resolve()
             if health.status.value == "healthy":
-                _hot_swap_live_sessions(health.provider)
-            _broadcast_global_event("provider.auth.changed", health.to_payload())
+                try:
+                    _hot_swap_live_sessions(health.provider, owner_home=owner_home)
+                except Exception:
+                    logger.warning("Hot-swap hook failed for %s", health.provider, exc_info=True)
+            _deliver_provider_auth_event(health, owner_home)
 
         unsub = register_health_listener(_on_health)
         try:
@@ -92,12 +165,11 @@ def _(rid, params: dict) -> dict:
     from hermes_cli.provider_auth_monitor import snapshot_provider_auth_health
 
     _ensure_monitor_started()
-    profile = params.get("profile")
     try:
-        items = snapshot_provider_auth_health(profile=profile if isinstance(profile, str) else None)
+        items = snapshot_provider_auth_health()
         return _ok(rid, {"providers": [item.to_payload() for item in items]})
     except Exception as exc:
-        logger.debug("provider.auth.status failed", exc_info=True)
+        logger.warning("provider.auth.status failed", exc_info=True)
         return _err(rid, _AUTH_HEALTH_ERR, str(exc))
 
 
@@ -110,16 +182,11 @@ def _(rid, params: dict) -> dict:
     provider = str(params.get("provider") or "").strip().lower()
     if not provider:
         return _err(rid, 4002, "provider is required")
-    profile = params.get("profile")
     try:
-        health = report_provider_auth_restored(
-            provider,
-            newly_minted=False,
-            profile=profile if isinstance(profile, str) else None,
-        )
+        health = report_provider_auth_restored(provider, newly_minted=False)
         return _ok(rid, {"health": health.to_payload()})
     except Exception as exc:
-        logger.debug("provider.auth.refresh failed for %s", provider, exc_info=True)
+        logger.warning("provider.auth.refresh failed for %s", provider, exc_info=True)
         return _err(rid, _AUTH_HEALTH_ERR, str(exc))
 
 

@@ -1303,6 +1303,7 @@ class GatewayAgent:
             apply_provider_auth_event,
             format_restored_cli_notice,
             format_stale_cli_notice,
+            provider_auth_notice_key,
         )
 
         track = getattr(self, "_provider_auth_track", None)
@@ -1313,7 +1314,8 @@ class GatewayAgent:
         if not changed:
             return
         provider = str(payload.get("provider") or "").strip().lower()
-        key = f"provider.auth.{provider}"
+        profile = payload.get("profile") if isinstance(payload.get("profile"), str) else None
+        key = provider_auth_notice_key(provider, profile)
         if restored is not None:
             if self.notice_clear_callback is not None:
                 deliver_notice_clear(self.notice_clear_callback, key, "account")

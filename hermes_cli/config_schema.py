@@ -358,8 +358,17 @@ class FallbackSection(SectionSchema):
             min_value=0,
             hint="Set fallback.min_switch_reset_seconds to a non-negative number (0 disables).",
         ),
+        FieldSpec(
+            "quota_wall_failfast_seconds",
+            600,
+            FieldKind.FLOAT,
+            min_value=0,
+            hint="Set fallback.quota_wall_failfast_seconds to a non-negative number "
+                 "(a reset farther out than this switches to the fallback chain at once).",
+        ),
     )
     min_switch_reset_seconds: float
+    quota_wall_failfast_seconds: float
 
 
 class DatabaseSection(SectionSchema):

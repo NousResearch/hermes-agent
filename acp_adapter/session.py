@@ -184,6 +184,12 @@ def _stamp_rows(history: list[dict[str, Any]], rows: Any) -> None:
             msg["_db_row_snapshot"] = row.db_row_snapshot
 
 
+def _new_idle_event() -> threading.Event:
+    ev = threading.Event()
+    ev.set()
+    return ev
+
+
 @dataclass
 class SessionState:
     """Tracks per-session state for an ACP-managed Hermes agent."""
@@ -195,6 +201,23 @@ class SessionState:
     history: list[dict[str, Any]] = field(default_factory=list)
     cancel_event: Any = None  # threading.Event
     is_running: bool = False
+    turn_idle: threading.Event = field(default_factory=_new_idle_event)
+    closed: bool = False
+    deferred_memory_shutdown: bool = False
+
+    def release(self, *, clear_running: bool = False, clear_command: bool = False) -> bool:
+        """Clear busy flag(s) under ``runtime_lock`` and return True if deferred memory shutdown must run."""
+        if clear_running:
+            self.is_running = False
+        if clear_command:
+            self.command_op = False
+        if self.is_running or self.command_op:
+            return False
+        self.turn_idle.set()
+        if not self.deferred_memory_shutdown:
+            return False
+        self.deferred_memory_shutdown = False
+        return True
     # A state-mutating slash command (/reset, /compress, /model) is in flight. Turn claims
     # must queue behind it: /compress's LLM call and /model's agent rebuild take seconds, so
     # a bare is_running check in the slash thread would leave a check-then-act window where

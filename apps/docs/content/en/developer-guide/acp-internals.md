@@ -162,12 +162,16 @@ repair is session rotation, not another row.
 
 ### Closing
 
-`session/close` (advertised as `sessionCapabilities.close`) is the editor closing one thread while it
-keeps running. Hermes cancels its own work in that thread first, as `session/cancel` does, then stops
-viewing it: the gateway releases the editor's MCP servers for it and ends the session row once its
-queue is idle (`end_reason: acp_disconnect`, the same end an editor quitting gives). The transcript
-stays, and a later `session/load` attaches again. Without it, a closed thread stayed attached until
-the whole editor exited.
+`session/close` (advertised as `sessionCapabilities.close`) lets the editor close one thread while it
+keeps running:
+
+- **Gateway-backed (`GatewayACPAgent`)**: cancels this editor's work in the thread, detaches its
+  subscription, and cleans local state; the gateway releases the editor's MCP servers and ends the
+  session row once its queue is idle (`end_reason: acp_disconnect`). The transcript stays, and a
+  later `session/load` attaches again.
+- **In-process (`HermesACPAgent`)**: drops the session from memory, interrupts any active turn,
+  waits for active turns or mutating commands to release it, and commits memory providers via
+  `shutdown_memory_provider`.
 
 ### Forking
 

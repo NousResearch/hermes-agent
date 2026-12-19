@@ -67,6 +67,7 @@ _LANGUAGE_ALIASES: dict[str, str] = {
 _catalog_cache: dict[tuple[str, str], dict[str, str]] = {}
 _supported_cache: dict[str, tuple[str, ...]] = {}
 _catalog_lock = threading.Lock()
+_refresh_lock = threading.Lock()
 
 
 def _locales_dir() -> Path:
@@ -100,10 +101,12 @@ def supported_languages(home: str | None = None) -> tuple[str, ...]:
         cached = _supported_cache.get(home)
         if cached is not None:
             return cached
+    version = i18n_layers.overlay_version(home)
     langs = set(SUPPORTED_LANGUAGES) | i18n_layers.layered_languages(home)
     result = (DEFAULT_LANGUAGE, *sorted(langs - {DEFAULT_LANGUAGE}))
     with _catalog_lock:
-        _supported_cache[home] = result
+        if i18n_layers.overlay_version(home) is version:
+            _supported_cache[home] = result
     return result
 
 
@@ -177,11 +180,13 @@ def _load_catalog(lang: str, home: str | None = None) -> dict[str, str]:
         cached = _catalog_cache.get(key)
         if cached is not None:
             return cached
+    version = i18n_layers.overlay_version(home)
     merged = _load_bundled(lang)
     merged.update(i18n_layers.overlay_layer(home, lang))
     merged.update(i18n_layers.pack_layer(lang))
     with _catalog_lock:
-        _catalog_cache[key] = merged
+        if i18n_layers.overlay_version(home) is version:
+            _catalog_cache[key] = merged
     return merged
 
 
@@ -211,6 +216,23 @@ def _config_language_cached(hermes_home: str) -> str | None:
     except Exception as exc:
         logger.debug("Could not read display.language from config: %s", exc)
         return None
+
+
+def refresh_language_overlays() -> None:
+    """Refresh the current profile before resolving a renderer's language or catalog.
+
+    Desktop requests the two concurrently. Finish invalidating derived values before the
+    other request can see an unchanged directory, without blocking translations on file I/O.
+    """
+    home = _current_home()
+    with _refresh_lock:
+        if i18n_layers.refresh_overlays(home):
+            with _catalog_lock:
+                _supported_cache.pop(home, None)
+                for key in tuple(_catalog_cache):
+                    if key[0] == home:
+                        del _catalog_cache[key]
+            _config_language_cached.cache_clear()
 
 
 def reset_language_cache() -> None:
@@ -270,6 +292,7 @@ __all__ = [
     "get_language",
     "language_options",
     "language_surfaces",
+    "refresh_language_overlays",
     "reset_language_cache",
     "resolve_language_id",
     "supported_languages",

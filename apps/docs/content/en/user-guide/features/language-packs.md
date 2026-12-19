@@ -141,8 +141,10 @@ approval:
 ```
 
 The overlay applies to that agent only (`~/.hermes/profiles/<name>/locales/` for a named agent).
-Overlay files for a language Hermes does not bundle make that language selectable too. Edits are read
-on the next start or the next `display.language` change.
+Overlay files for a language Hermes does not bundle make that language selectable too. Desktop
+checks for changes when it reconnects to the gateway, switches profiles or changes language.
+You can reconnect after editing an overlay without restarting the gateway. Other clients read
+edits on the next start or the next `display.language` change.
 
 ## Troubleshooting
 

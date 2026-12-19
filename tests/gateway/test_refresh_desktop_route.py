@@ -191,7 +191,7 @@ def test_refresh_while_a_turn_runs_is_refused_visibly_and_writes_nothing(tmp_pat
         peer.server_close()
         thread.join(timeout=5)
     sid = out["sid"]
-    busy = "A turn is running. /refresh waits until the session is idle"
+    busy = "Agent is running — `/refresh` can't run mid-turn"
     for form in ("bare", "prefix", "all"):
         reply = out[form]
         assert "error" not in reply, (form, reply)

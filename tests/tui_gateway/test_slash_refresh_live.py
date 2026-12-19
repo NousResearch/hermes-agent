@@ -93,7 +93,7 @@ def test_refresh_while_the_session_runs_is_refused_with_the_busy_text(live):
     session["running"] = True
     for arg in ("", "r111", "all", "--all"):
         out = server._live_slash_command_output("sid", session, "refresh", arg)
-        assert out == t("gateway.refresh.busy"), (arg, out)
+        assert out == t("gateway.busy.slash_rejected", command="refresh"), (arg, out)
         assert HINT not in out, (arg, out)
     assert persistence.sessions.requests == []
 

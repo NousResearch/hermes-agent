@@ -93,10 +93,10 @@ class TestRegistry:
         dispatcher answers its own catalog key — not the idle-path /refresh-all hint, not a confirm."""
         runner = object.__new__(gateway_run.GatewayRunner)
         assert runner._busy_slash_route(resolve_command("refresh")) == (
-            "reject", "gateway.refresh.busy")
-        assert t("gateway.refresh.busy") == (
-            "A turn is running. /refresh waits until the session is idle — try again once the current "
-            "turn finishes.")
+            "reject", None)
+        assert t("gateway.busy.slash_rejected", command="refresh") == (
+            "⏳ Agent is running — `/refresh` can't run mid-turn. Wait for the current response or "
+            "`/stop` first.")
 
 
 def _make_runner(fake_db: _FakeDB, stored_session: str = "sess-conv-1") -> Any:

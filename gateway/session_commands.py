@@ -568,8 +568,12 @@ async def execute_command(connection, ref, params, *, dispatch=False):
     # confirm when idle, but busy is the reason once a turn is running.
     busy_route = (authority.runner._busy_slash_route(definition)
                   if definition is not None and authority._handle(ref).execution_state != 'idle' else None)
-    _refuse_unsupported(connection, ref, verdict, canonical, arg, definition,
-                        busy_text=busy_route[1] if busy_route and busy_route[0] == 'reject' else None)
+    busy_text = None
+    if busy_route and busy_route[0] == 'reject':
+        # No table entry means the shared mid-turn template owns the message — same shape as /usage.
+        from agent.i18n import t as _t
+        busy_text = busy_route[1] or _t("gateway.busy.slash_rejected", command=canonical)
+    _refuse_unsupported(connection, ref, verdict, canonical, arg, definition, busy_text=busy_text)
     from gateway.session_history_mount import is_history_mount, read_only
     if is_history_mount(live):
         raise read_only()  # no policy or agent to run even a read command against

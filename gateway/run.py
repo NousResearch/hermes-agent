@@ -3452,11 +3452,7 @@ class GatewayRunner(
     _BUSY_REJECT_TEXT: dict[str, str] = {
         "model": "gateway.busy.reject_model",
         "codex-runtime": "gateway.busy.reject_codex_runtime",
-        "moa": "gateway.busy.reject_moa",
-        # Every /refresh form (bare, <prefix>, all, --all) waits for an idle session: the epoch would
-        # land while the running turn holds the prompt, and the profile-wide form's confirm has no chat
-        # to answer in mid-run. Busy means busy, so the refusal names the turn, not the missing confirm.
-        "refresh": "gateway.refresh.busy"}
+        "moa": "gateway.busy.reject_moa"}
 
     def _active_profile_name(self) -> str:
         """Return the profile name this gateway represents."""

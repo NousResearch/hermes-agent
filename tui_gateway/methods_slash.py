@@ -392,7 +392,7 @@ def _format_live_refresh_output(sid: str, session: Optional[dict], arg: str) -> 
         if session is not None and session.get("running"):
             # Busy means busy: no form queues while this session's turn is generating, and the epoch
             # would land against the prompt the running turn holds.
-            return t("gateway.refresh.busy")
+            return t("gateway.busy.slash_rejected", command="refresh")
         if raw.lower() in {"all", "--all"}:
             return t("gateway.refresh.all_refused")
         if session is None:

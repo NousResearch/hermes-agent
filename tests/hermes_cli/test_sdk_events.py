@@ -26,7 +26,7 @@ def closed(ctx, event):
 
 @plugin.on(turn.steer_drained)
 def steered(ctx, event):
-    log.append(["steer", event.session_id, event.turn_id, event.stage, event.text])
+    log.append(["steer", event.session_id, event.turn_id, event.platform, event.stage, event.text])
 
 @plugin.on(tool.before_call)
 def ask(ctx, event):
@@ -112,8 +112,8 @@ def test_native_moments_reach_typed_subscribers(tmp_path, monkeypatch, mode):
         ["close", "tui-resumed", "closed"],
     ]
     assert log[4:8] == [
-        ["steer", "chat", "turn-7", "after_tools", "use staging"],
-        ["steer", "chat", "turn-7", "before_request", "skip tests"],
+        ["steer", "chat", "turn-7", "cli", "after_tools", "use staging"],
+        ["steer", "chat", "turn-7", "cli", "before_request", "skip tests"],
         ["approval", "guarded", "call-1"],
         ["approval", "terminal", "call-2"],
     ]

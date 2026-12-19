@@ -18,5 +18,5 @@ capabilities:
   requires_env: []
 known_issues:
   - "OAuth needs explicit configuration after plugin installation: hermes mcp add village --url https://mcp.village.ai/mcp --auth oauth. This config takes precedence over the portable MCP entry."
-  - "plugin.json marks the village server trust: untrusted, so Hermes asks before each tool call not annotated read-only. The OAuth step above replaces that entry, trust included: set trust: untrusted on the village server in config.yaml to keep the prompts."
+  - "plugin.json marks the village server trust: untrusted, so Hermes applies its approval policy. On older versions the OAuth step can replace the entry including trust: set trust: untrusted on the village server in config.yaml to keep the prompts."
   - "Both manifests pass the Agent Plugins 1.0.0 JSON schemas; end-to-end OAuth, search and intro paths in Hermes have not been tested by the submitter."

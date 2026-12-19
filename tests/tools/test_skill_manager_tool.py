@@ -448,6 +448,27 @@ class TestPatchSkill:
         assert grown["success"] is True
         assert "oversized-body" in {w["rule"] for w in grown["lint_warnings"]}
 
+    def test_patch_loader_compatible_legacy_frontmatter(self, tmp_path):
+        content = (
+            "---\n"
+            "name: demo\n"
+            "description: Use when testing: keep legacy skills maintainable.\n"
+            "---\n\n"
+            "# Demo\n\n"
+            "Old body.\n"
+        )
+        skill_dir = tmp_path / "demo"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(content, encoding="utf-8")
+
+        with _skill_dir(tmp_path):
+            result = _patch_skill("demo", "Old body.", "New body.")
+
+        assert result["success"] is True
+        updated = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+        frontmatter, body = parse_frontmatter(updated)
+        assert frontmatter["description"] == "Use when testing: keep legacy skills maintainable."
+        assert "New body." in body
 
     def test_patch_ambiguous_match_rejected(self, tmp_path):
         content = """\

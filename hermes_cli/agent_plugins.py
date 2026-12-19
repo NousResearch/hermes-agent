@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, Mapping, Tuple
 from urllib.parse import urlsplit
 
-from agent.skill_utils import yaml_load
+from agent.skill_utils import load_frontmatter_yaml
 from hermes_platform.declaration import Declaration, parse_declaration
 
 _HERMES_EXTENSION = "com.nousresearch.hermes"
@@ -291,7 +291,7 @@ def _parse_skill_frontmatter(skill_md: Path) -> dict:
     if end_match is None:
         raise ValueError("unterminated YAML frontmatter")
     try:
-        parsed = yaml_load(content[3 : end_match.start() + 3])
+        parsed = load_frontmatter_yaml(content[3 : end_match.start() + 3])
     except Exception as exc:
         raise ValueError(f"invalid YAML frontmatter: {exc}") from exc
     if not isinstance(parsed, dict):

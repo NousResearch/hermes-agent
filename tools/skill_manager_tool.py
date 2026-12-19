@@ -30,6 +30,7 @@ from agent.skill_utils import (
     is_excluded_skill_path,
     is_skill_description_truncated_for_prompt,
     iter_skill_index_files,
+    load_frontmatter_yaml,
     parse_frontmatter as _parse_frontmatter,
     SKILL_PROMPT_DESC_LIMIT)
 from tools.skill_manager_guards import (
@@ -174,7 +175,7 @@ def _validate_frontmatter(content: str) -> Optional[str]:
     if not end_match:
         return "SKILL.md frontmatter is not closed. Ensure you have a closing '---' line."
     try:
-        parsed = yaml.safe_load(content[3:end_match.start() + 3])
+        parsed = load_frontmatter_yaml(content[3:end_match.start() + 3])
     except yaml.YAMLError as e:
         return f"YAML frontmatter parse error: {e}"
     if not isinstance(parsed, dict):
@@ -224,9 +225,8 @@ def _description_of(content: Optional[str]) -> Optional[str]:
 def _description_preview(content: str) -> str:
     """First 120 chars of the frontmatter description; '' on any failure."""
     with suppress(Exception):
-        fm_end = _FRONTMATTER_END_RE.search(content[3:])
-        if fm_end:
-            return str(yaml.safe_load(content[3:fm_end.start() + 3]).get("description", ""))[:120]
+        frontmatter, _ = _parse_frontmatter(content)
+        return str(frontmatter.get("description", ""))[:120]
     return ""
 
 

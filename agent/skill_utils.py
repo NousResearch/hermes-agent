@@ -68,6 +68,53 @@ def yaml_load(content: str):
     return _yaml_load_fn(content)
 
 
+# A top-level ``key: value`` line whose plain (unquoted, inline) value holds ": ",
+# e.g. ``description: Use when: ...``. Strict YAML rejects it; quoting it is the
+# reading the author meant. Values that open a quote/flow/block/anchor/tag or a
+# sequence/mapping entry, or carry a comment, are left alone so a genuinely broken
+# file stays broken.
+_COLON_SCALAR_RE = re.compile(
+    r"([A-Za-z_][\w-]*):[ \t]+((?![-?][ \t])[^'\"\[{|>&*!#\s][^\r\n]*?: [^\r\n]*?)[ \t]*(\r?)")
+_COMMENT_RE = re.compile(r"[ \t]#")
+_MAX_COLON_REPAIRS = 8
+
+
+def _repair_error_line(yaml_content: str, error: Exception) -> Optional[str]:
+    """Quote the one line the YAML error points at when it is a colon-bearing plain
+    scalar; None when that line is anything else."""
+    mark = getattr(error, "problem_mark", None) or getattr(error, "context_mark", None)
+    lines = yaml_content.split("\n")
+    if mark is None or not 0 <= mark.line < len(lines):
+        return None
+    m = _COLON_SCALAR_RE.fullmatch(lines[mark.line])
+    if m is None or _COMMENT_RE.search(m.group(2)):
+        return None
+    escaped = m.group(2).replace("\\", "\\\\").replace('"', '\\"')
+    lines[mark.line] = f'{m.group(1)}: "{escaped}"{m.group(3)}'
+    return "\n".join(lines)
+
+
+def load_frontmatter_yaml(yaml_content: str):
+    """Strict YAML load of frontmatter text. When it fails on a top-level plain scalar
+    holding ": ", quote exactly that line and retry (a few times, one line each); any
+    other failure raises the original YAMLError."""
+    from hermes_yaml import YAMLError
+    try:
+        return yaml_load(yaml_content)
+    except YAMLError as strict_error:
+        error: Exception = strict_error
+        for _ in range(_MAX_COLON_REPAIRS):
+            repaired = _repair_error_line(yaml_content, error)
+            if repaired is None:
+                raise strict_error from None
+            yaml_content = repaired
+            try:
+                return yaml_load(yaml_content)
+            except YAMLError as retry_error:
+                error = retry_error
+        raise strict_error from None
+
+
 def parse_frontmatter(content: str) -> tuple[dict[str, Any], str]:
     """Parse YAML frontmatter from markdown; returns (frontmatter_dict, body).
     Malformed YAML falls back to key:value line splitting. A leading UTF-8 BOM
@@ -80,7 +127,7 @@ def parse_frontmatter(content: str) -> tuple[dict[str, Any], str]:
     body = content[end_match.end() + 3 :]
     frontmatter: dict[str, Any] = {}
     try:
-        parsed = yaml_load(yaml_content)
+        parsed = load_frontmatter_yaml(yaml_content)
         if isinstance(parsed, dict):
             frontmatter = parsed
     except Exception:

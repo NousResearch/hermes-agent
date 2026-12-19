@@ -12,7 +12,8 @@ from urllib.parse import unquote, urlsplit
 
 import httpx
 import hermes_yaml as yaml
-from agent.skill_utils import EXCLUDED_SKILL_DIRS
+
+from agent.skill_utils import EXCLUDED_SKILL_DIRS, load_frontmatter_yaml
 
 logger = logging.getLogger("tools.skills_hub")
 
@@ -180,7 +181,7 @@ def _parse_frontmatter(content: str) -> dict:
     if not match:
         return {}
     try:
-        parsed = yaml.safe_load(content[3:match.start() + 3])
+        parsed = load_frontmatter_yaml(content[3:match.start() + 3])
         return parsed if isinstance(parsed, dict) else {}
     except yaml.YAMLError:
         return {}

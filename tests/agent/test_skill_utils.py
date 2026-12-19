@@ -536,6 +536,25 @@ class TestParseFrontmatterBOM:
 
 
 
+def test_colon_in_a_plain_value_keeps_the_whole_frontmatter_structured():
+    """``description: Use when: ...`` is not strict YAML. The loader quotes that value and keeps
+    lists/maps intact (the old line-split fallback turned ``platforms`` into a string, hiding the
+    skill on every OS). Only the line the YAML error names is touched; a file broken some other
+    way is still refused."""
+    from agent.skill_utils import load_frontmatter_yaml, parse_frontmatter, skill_matches_platform
+
+    fm, body = parse_frontmatter(
+        "---\nname: colon-check\ndescription: Use when: someone asks.\r\n"
+        "platforms: [linux, macos, windows]\nmetadata:\n  hermes:\n    tags: [demo]\n---\nBody.\n")
+    assert fm == {"name": "colon-check", "description": "Use when: someone asks.",
+                  "platforms": ["linux", "macos", "windows"], "metadata": {"hermes": {"tags": ["demo"]}}}
+    assert skill_matches_platform(fm) and body == "Body.\n"
+    for broken in ("name: a\ndescription: x: y # note\n", "name: a\nlist: [open\ndescription: a: b\n",
+                   "name: a\ndescription: a: b\nmetadata: - name: [open\n"):
+        with pytest.raises(Exception):
+            load_frontmatter_yaml(broken)
+
+
 class TestBOMToleranceSiblingSites:
     """The BOM fix must cover every independent frontmatter parser, not just
     the canonical ``parse_frontmatter`` — several modules reimplement the

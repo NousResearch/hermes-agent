@@ -14,6 +14,9 @@
     <link rel="icon" type="image/png" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="shortcut icon" href="/apple-touch-icon.png" />
+    <!-- Without a manifest the browser installs a plain shortcut: Chrome then opens the Webapp
+         in a Custom Tab, with its title strip and three-dot menu, instead of a standalone app. -->
+    <link rel="manifest" href="/manifest.json" />
     <title>Hermes</title>
     <script>
       // Pre-paint the themed background before the app bundle loads. Without

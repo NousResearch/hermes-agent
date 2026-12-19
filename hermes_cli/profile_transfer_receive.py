@@ -265,13 +265,18 @@ def publish_new(staging: Path, profile_dir: Path, exists_error: Callable[[], Exc
 def _own_chats(staged: Path, source: str, canon: str) -> None:
     """Stamp the copied chats with the agent's new name: a chat stays resumable only by the profile
     its ``profile_name`` names (or none), and the copy still names its source profile. The same rekey
-    ``hermes profile rename`` runs, on the staged copy's own store, which nothing serves yet."""
+    ``hermes profile rename`` runs, on the staged copy's own store, which nothing serves yet.
+
+    Routing already under the new name's namespace is another source agent's (a multiplexed gateway
+    records every agent it serves in one store: copying ``default`` as ``main`` finds the source's
+    own ``main`` there); it is dropped first, never mistaken for a collision with this agent."""
     from persistence_assembly import open_persistence, profile_scope, store_exists
     scope = profile_scope(home=staged)
     if source == canon or not store_exists(scope):
         return
     store = open_persistence(scope)
     try:
+        store.profile_identity.purge_profile(canon)
         store.profile_identity.rekey_profile(source, canon)
     finally:
         store.close()
@@ -311,6 +316,9 @@ def _rehome_media(staged: Path, homes: list[str], published: Path) -> None:
     scope = profile_scope(home=staged)
     if not homes or not store_exists(scope):
         return
+    # The home as the cloud machine will resolve it (``profile_scope`` resolves symlinks): a frozen
+    # credential reference naming the unresolved path is refused there.
+    published = published.parent.resolve() / published.name
     pairs: dict[str, str] = {}
     for home in homes:
         base = str(home).rstrip("/\\")

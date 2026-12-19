@@ -12,6 +12,7 @@ Both verbs are one write transaction:
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, fields
 from typing import Mapping, Optional, Protocol, runtime_checkable
 
@@ -23,7 +24,36 @@ __all__ = [
     "ProfilePurgeCounts",
     "ProfileRekeyCounts",
     "profile_namespace",
+    "rehome_text",
 ]
+
+#: A path's remainder after a moved prefix: up to whitespace, a quote or a bracket.
+_REST = r"[^\s\"'<>|*?()\[\]]*"
+#: What may come right before a path: anything but a character of a longer path.
+_START = r"(?<![\w.~-])"
+
+
+def rehome_text(text: str, pairs: list[tuple[str, str]]) -> str:
+    """*text* with each path starting with a pair's old prefix moved under its new one, in one pass
+    (the longest prefix wins, so a nested media directory is never split by its parent). A prefix only
+    matches where a path starts (``file://<old home>`` too), never inside a longer one
+    (``/mnt/mirror<old home>/...`` stays), and
+    the rest of the path takes the new prefix's separator: ``C:\\Users\\a\\images\\sub\\cat.png``
+    moved to ``/home/b/images/`` becomes ``/home/b/images/sub/cat.png``."""
+    live = sorted(((old, new) for old, new in pairs if old in text), key=lambda pair: -len(pair[0]))
+    if not live:
+        return text
+    targets = dict(live)
+    pattern = re.compile(_START + "(" + "|".join(re.escape(old) for old, _new in live) + ")(" + _REST + ")")
+
+    def moved(match: re.Match[str]) -> str:
+        old, rest = match.group(1), match.group(2)
+        new = targets[old]
+        if old[-1:] in "/\\" and new[-1:] in "/\\" and old[-1] != new[-1]:
+            rest = rest.replace(old[-1], new[-1])
+        return new + rest
+
+    return pattern.sub(moved, text)
 
 
 def profile_namespace(profile: str) -> str:

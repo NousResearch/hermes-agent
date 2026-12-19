@@ -10,7 +10,9 @@ import dataclasses
 import time
 from typing import Any, Mapping, Optional
 
-from persistence.housekeeping.profile_identity import ProfileIdentityCollision, ProfilePurgeCounts, ProfileRekeyCounts, profile_namespace
+from persistence.housekeeping.profile_identity import (
+    ProfileIdentityCollision, ProfilePurgeCounts, ProfileRekeyCounts, profile_namespace, rehome_text,
+)
 
 from .._authority import authority_state
 from ..authority.bindings_lineage import RECEIPT_PREFIX, decode
@@ -47,9 +49,7 @@ def _rekeyed_receipt(raw: Any, old: str, new: str, old_ns: str, new_ns: str) -> 
 def _strings_replaced(value: Any, pairs: list[tuple[str, str]]) -> Any:
     """*value* (a message's decoded content: text or structured parts) with each pair replaced in every string."""
     if isinstance(value, str):
-        for old, new in pairs:
-            value = value.replace(old, new)
-        return value
+        return rehome_text(value, pairs)
     if isinstance(value, list):
         return [_strings_replaced(item, pairs) for item in value]
     if isinstance(value, dict):

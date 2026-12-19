@@ -9,8 +9,10 @@ backup, and is deleted here once sent (a token in ``config.yaml`` must still sta
 Added to that:
 
 - every SQLite store of the agent (its chats in ``state.db``, :data:`AGENT_ROOT_DBS`, and any other
-  ``*.db`` the copy would carry), each taken with SQLite's online backup API: a raw copy of a live
-  WAL database can be torn;
+  SQLite ``*.db`` the copy would carry), each taken with SQLite's online backup API: a raw copy of a
+  live WAL database can be torn;
+- its projects, ids kept, out of this host's shared project store
+  (:func:`~hermes_cli.projects_db.clone_profile_projects`): the other agents' projects stay here;
 - its chat media (:func:`media_dirs`), which saved messages point at by path; the receiver
   rewrites those paths to the profile's new home;
 - ``.env``, the profile's API keys, without the names that machine provisions itself
@@ -40,8 +42,10 @@ from typing import Iterable, Optional
 MANIFEST = "manifest.json"
 FORMAT = 1
 #: Each agent's own SQLite stores at its home's root, carried for every agent (the default profile's
-#: export allow-list has none of them): chats, projects, holographic memory, verification evidence.
-AGENT_ROOT_DBS = ("state.db", "projects.db", "memory_store.db", "verification_evidence.db")
+#: export allow-list has none of them): chats, holographic memory, verification evidence. Projects
+#: live in the host's shared store; the agent's own go as a per-profile ``projects.db`` (see
+#: :func:`stage_profile`).
+AGENT_ROOT_DBS = ("state.db", "memory_store.db", "verification_evidence.db")
 _SQLITE_SIDECARS = (".db-wal", ".db-shm", ".db-journal")
 _NAME_MAX = 64
 #: Sign-ins the cloud machine provides itself, never listed to redo there.
@@ -134,7 +138,7 @@ def suggest_name(profile: LocalProfile, taken: Iterable[str], host: Optional[str
     if profile.name == "default":
         base = valid_name(_slug(profile.display_name)) or valid_name(host) or "agent"
     else:
-        base = valid_name(f"{profile.name}-{host}"[:_NAME_MAX]) or profile.name
+        base = valid_name(_slug(f"{profile.name}-{host}")) or profile.name
     candidate, number = base, 2
     while candidate in taken or valid_name(candidate) is None:
         suffix = f"-{number}"
@@ -181,6 +185,15 @@ def media_dirs() -> tuple[str, ...]:
     return (*MEDIA_ROOT_DIRS, *(f"cache/{sub}" for sub in sorted(_KEPT_CACHE_SUBDIRS)))
 
 
+def _is_sqlite(path: Path) -> bool:
+    """Whether *path* is a SQLite database (its file header), not a user's file named ``*.db``."""
+    try:
+        with path.open("rb") as handle:
+            return handle.read(16) == b"SQLite format 3\x00"
+    except OSError:
+        return False
+
+
 def _without_databases(ignore, found: list[Path]):
     """*ignore* that also leaves out every SQLite store and its sidecars, noting each store the copy
     would have carried in *found*: those are added through :func:`backup_database`, never copied raw."""
@@ -191,7 +204,7 @@ def _without_databases(ignore, found: list[Path]):
                 continue
             if entry.endswith(_SQLITE_SIDECARS):
                 ignored.add(entry)
-            elif entry.endswith(".db") and (Path(directory) / entry).is_file():
+            elif entry.endswith(".db") and _is_sqlite(Path(directory) / entry):
                 found.append(Path(directory) / entry)
                 ignored.add(entry)
         return ignored
@@ -223,11 +236,14 @@ def stage_profile(name: str, staged: Path) -> Path:
         fd = os.open(staged / ".env", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as out:
             out.write(without_host_env(read_env_text(env)))
+    from hermes_cli.projects_db import clone_profile_projects
     stores = set(found) | {profile_dir / rel for rel in AGENT_ROOT_DBS if (profile_dir / rel).is_file()}
+    stores.discard(profile_dir / "projects.db")  # a named agent's pre-shared-store file: superseded
     for source in sorted(stores):
         target = staged / source.relative_to(profile_dir)
         target.parent.mkdir(parents=True, exist_ok=True)
         backup_database(source, target)
+    clone_profile_projects(profile_dir, staged, keep_ids=True)
     return profile_dir
 
 

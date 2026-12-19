@@ -21,10 +21,8 @@ from pathlib import Path
 
 LOG = logging.getLogger(__name__)
 
-# Packages whose packaged dirs a sealed Windows payload swaps for writable copies. Git's
-# cmd and usr\bin dirs carry git, ssh, scp and sftp, which any program the terminal starts
-# resolves by name (#161495).
-COPIED = ("npm", "node", "python", "git")
+# Packages whose packaged dirs a sealed Windows payload swaps for writable copies.
+COPIED = ("npm", "node", "python")
 
 
 def applies() -> bool:
@@ -107,19 +105,23 @@ def _copy_dirs(name: str) -> list[str]:
     return _dirs(*location, name) if location is not None else []
 
 
+def in_package() -> bool:
+    """True when the sealed store lies inside an installed MSIX package (the Store build): only
+    there can a program the terminal starts not run packaged Git."""
+    from hermes_platform.resolver.windows_package import package_full_name
+    from pm import paths
+    from pm.install import sealed
+
+    return sealed() and package_full_name(str(paths.store_root()), os.environ) is not None
+
+
 def git_path_for_children(path: str) -> str:
     """Keep PATH order, substituting only inherited MSIX Git dirs for their verified copies.
 
     The kernel can run packaged Git, but an external program it starts cannot. Unlike
     the terminal, a kernel must not add store tools to a client's own toolchain.
     """
-    if "windowsapps" not in path.casefold():
-        return path
-    from hermes_platform.resolver.windows_package import package_full_name
-    from pm import paths
-    from pm.install import sealed
-
-    if not sealed() or not package_full_name(str(paths.store_root()), os.environ):
+    if "windowsapps" not in path.casefold() or not in_package():
         return path
     entries = path.split(os.pathsep)
     packaged = [Path(d) for d in _sealed_dirs("git")]
@@ -134,11 +136,13 @@ def git_path_for_children(path: str) -> str:
 
 def copies(dirs: list[str]) -> list[str]:
     """*dirs* with each packaged npm, node and python dir swapped for its writable copy on a
-    sealed Windows payload. A packaged dir stays when PM may not copy it (lazy installs off)."""
+    sealed Windows payload, and Git's dirs too inside an MSIX package, where they carry git, ssh,
+    scp and sftp for every program the terminal starts (#161495). A packaged dir stays when PM
+    may not copy it (lazy installs off)."""
     if not applies():
         return list(dirs)
     swap: dict[str, list[str]] = {}
-    for name in COPIED:
+    for name in COPIED + (("git",) if in_package() else ()):
         sealed = _sealed_dirs(name)
         copied = _copy_dirs(name) if sealed else []
         if copied:

@@ -65,6 +65,7 @@ def test_terminal_git_and_ssh_resolve_outside_the_package(child_env, monkeypatch
     ssh first for every program the terminal starts (#161495)."""
     import shutil
 
+    from hermes_platform.resolver.windows_package import package_full_name
     from pm import user_facing
     from terminal_backends import local
 
@@ -80,8 +81,8 @@ def test_terminal_git_and_ssh_resolve_outside_the_package(child_env, monkeypatch
     monkeypatch.setattr(paths, "writable_store_root", lambda: child_env / "writable")
     monkeypatch.setattr(install, "lazy_installs_allowed", lambda: True)
     monkeypatch.setattr(package, "verify", lambda entry, target: "")
-    monkeypatch.setattr(user_facing, "applies", lambda: True)  # this store is the sealed payload
-    monkeypatch.setattr(local, "_git_bash_bin_dirs_cache", None)
+    # The same sealed payload twice: first outside every installed-package root (a non-Store bundle),
+    # then with ProgramFiles naming its WindowsApps root, so package_full_name finds the package.
     store = child_env / "WindowsApps/Hermes_1.0.0.0_x64__publisher/payload/tools"
     shipped = store / package.store_entry("test", target)
     shutil.copytree(system_git, shipped, ignore=shutil.ignore_patterns("doc", "man", "locale", "info", "*.html"))
@@ -91,13 +92,23 @@ def test_terminal_git_and_ssh_resolve_outside_the_package(child_env, monkeypatch
     monkeypatch.setenv("HERMES_RUNTIME_DIR", str(store))
     monkeypatch.setenv("PATH", install.store_first_path(os.environ["PATH"]))
 
-    result = local.LocalEnvironment(cwd=str(tmp_path), timeout=120).execute(
-        'for p in "$BASH" "$(type -P git)" "$(type -P ssh)"; do cygpath -w "$p"; done')
+    def resolved():
+        local._git_bash_bin_dirs_cache = None
+        result = local.LocalEnvironment(cwd=str(tmp_path), timeout=120).execute(
+            'for p in "$BASH" "$(type -P git)" "$(type -P ssh)"; do cygpath -w "$p"; done')
+        found = [Path(line.strip()).resolve() for line in result["output"].splitlines() if line.strip()]
+        assert len(found) == 3, result
+        return found
 
-    resolved = [Path(line.strip()).resolve() for line in result["output"].splitlines() if line.strip()]
-    assert len(resolved) == 3, result
-    assert not [p for p in resolved if p.is_relative_to(shipped.resolve())], resolved
-    assert all(p.is_relative_to((child_env / "writable").resolve()) for p in resolved), resolved
+    monkeypatch.setattr(local, "_git_bash_bin_dirs_cache", None)
+    assert user_facing.applies() and package_full_name(str(store), os.environ) is None
+    assert all(p.is_relative_to(shipped.resolve()) for p in resolved())  # unchanged outside a package
+
+    monkeypatch.setenv("ProgramFiles", str(child_env))  # spelled as HERMES_RUNTIME_DIR is
+    assert package_full_name(str(store), os.environ) == "Hermes_1.0.0.0_x64__publisher"
+    found = resolved()
+    assert not [p for p in found if p.is_relative_to(shipped.resolve())], found
+    assert all(p.is_relative_to((child_env / "writable").resolve()) for p in found), found
 
 
 @pytest.mark.platforms("posix")

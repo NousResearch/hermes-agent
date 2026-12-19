@@ -48,13 +48,13 @@ def _copied_bash() -> str | None:
 
     Programs the terminal starts cannot start an executable inside the package, and a
     login bash puts its own ``/usr/bin`` first, so the packaged bash hands every child the
-    packaged git and ssh. ``None`` when the payload is not sealed or PM may not copy.
+    packaged git and ssh. ``None`` outside an MSIX package or when PM may not copy.
     """
     from pm.package import InstallError
-    from pm.user_facing import applies, writable_copy
+    from pm.user_facing import applies, in_package, writable_copy
 
     try:
-        location = writable_copy("git") if applies() else None
+        location = writable_copy("git") if applies() and in_package() else None
     except (InstallError, OSError):
         return None
     if location is None:

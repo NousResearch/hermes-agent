@@ -50,6 +50,8 @@ export interface ToolsListProps {
   signedOut?: boolean
   summaryTitle?: string
   tools: ToolRowModel[]
+  /** The hosted rules could not be read: each tool's state is unknown, shown as such, never as a switch. */
+  unknown?: boolean
 }
 
 export function ToolsList(props: ToolsListProps) {
@@ -96,7 +98,8 @@ function ToolsListBody(props: ToolsListProps) {
     rulesSignedOut = false,
     signedOut = false,
     summaryTitle,
-    tools
+    tools,
+    unknown = false
   } = props
 
   const frozen = readOnly || preview || appOff
@@ -144,6 +147,7 @@ function ToolsListBody(props: ToolsListProps) {
           rows={summary}
           title={summaryTitle}
           total={tools.length}
+          unknown={unknown}
         />
       )}
 
@@ -165,6 +169,7 @@ function ToolsListBody(props: ToolsListProps) {
           preview={preview}
           readOnly={frozen}
           tools={visible}
+          unknown={unknown}
         />
       ) : null}
 
@@ -342,7 +347,8 @@ function ToolViewport({
   onToggle,
   preview,
   readOnly,
-  tools
+  tools,
+  unknown
 }: {
   isOn: (slug: string) => boolean
   label: string
@@ -350,6 +356,7 @@ function ToolViewport({
   preview: boolean
   readOnly: boolean
   tools: ToolRowModel[]
+  unknown: boolean
 }) {
   const { t } = useI18n()
   const [scrollTop, setScrollTop] = useState(0)
@@ -434,6 +441,7 @@ function ToolViewport({
                 preview={preview}
                 readOnly={readOnly}
                 tool={tool}
+                unknown={unknown}
               />
             </div>
           ))}

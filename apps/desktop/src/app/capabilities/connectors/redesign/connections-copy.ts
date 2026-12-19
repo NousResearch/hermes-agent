@@ -179,10 +179,11 @@ export interface ConnectionsCopy {
     findArea: string
     futureArriveOn: (app: string) => string
     futureNoReview: string
-    futureOrgAllowsOnly: (tags: string) => string
-    futureOrgBlocks: (tags: string) => string
+    futureOrgAllowsOnly: (app: string, tags: string) => string
+    futureOrgBlocks: (app: string, tags: string) => string
+    futureOrgBlocksToo: (tags: string) => string
     futurePresets: string
-    futureRulesUnknown: string
+    futureRulesUnknown: (app: string) => string
     futureTitle: string
     loading: string
     lockedByOrg: string
@@ -205,6 +206,8 @@ export interface ConnectionsCopy {
     summary: (on: number, total: number) => string
     title: string
     toolNamePrefix: string
+    toolUnknown: string
+    toolUnknownLabel: (name: string) => string
     whatItDoes: string
     whatItDoesHint: string
   }
@@ -452,11 +455,14 @@ export const en: ConnectionsCopy = {
     findArea: 'Find an area',
     futureArriveOn: app => `New actions ${app} adds later turn on by themselves.`,
     futureNoReview: 'Keeping new actions off until you review them isn’t supported for hosted apps.',
-    futureOrgAllowsOnly: tags =>
-      `Your organisation lets a new action on only when it’s marked ${tags}; anything else stays off.`,
-    futureOrgBlocks: tags => `Your organisation keeps new actions marked ${tags} off.`,
+    futureOrgAllowsOnly: (app, tags) =>
+      `New ${app} actions stay off unless they’re marked ${tags}: your organisation’s rule. Marked ones turn on by themselves.`,
+    futureOrgBlocks: (app, tags) =>
+      `New ${app} actions marked ${tags} stay off: your organisation’s rule. Other new actions turn on by themselves.`,
+    futureOrgBlocksToo: tags => `New actions marked ${tags} also stay off.`,
     futurePresets: 'Presets change only the actions listed now.',
-    futureRulesUnknown: 'Your organisation’s rules for new actions could not be read.',
+    futureRulesUnknown: app =>
+      `Whether new ${app} actions turn on is unknown: your organisation’s rules could not be read.`,
     futureTitle: 'New actions',
     loading: 'Loading tools',
     lockedByOrg: 'Turned off by your organisation',
@@ -482,6 +488,8 @@ export const en: ConnectionsCopy = {
     summary: (on, total) => `${on} of ${total} on`,
     title: 'All tools',
     toolNamePrefix: 'Tool name:',
+    toolUnknown: 'Unknown',
+    toolUnknownLabel: name => `Whether ${name} is on is unknown`,
     whatItDoes: 'What it does',
     whatItDoesHint: 'Choose one or more. All clears other choices.'
   }

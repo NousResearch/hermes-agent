@@ -95,6 +95,7 @@ export function HostedToolsPanel({
         rulesSignedOut={rulesSignedOut}
         signedOut={tools.signedOut}
         tools={rows}
+        unknown={!rulesReadable}
       />
       {ready ? (
         <FutureActionsNote appName={card.name} future={future} presets={availableQuickActions(rows).length > 1} />

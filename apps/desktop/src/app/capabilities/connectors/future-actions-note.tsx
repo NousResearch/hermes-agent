@@ -14,8 +14,8 @@ export interface FutureActionsNoteProps {
 /**
  * What a hosted app's future actions do, beside the per-action switches and presets. Only what the
  * hosted policy enforces is stated: new actions arrive on, review-before-on is marked unsupported rather
- * than imitated locally, and organisation tag rules are quoted because the server applies them to
- * actions it has never listed.
+ * than imitated locally, and organisation tag rules lead because the server applies them to actions it
+ * has never listed. Unreadable rules make the outcome unknown, so the note says that instead.
  */
 export function FutureActionsNote({ appName, future, presets = false }: FutureActionsNoteProps) {
   const copy = useConnectionsCopy()
@@ -23,17 +23,23 @@ export function FutureActionsNote({ appName, future, presets = false }: FutureAc
   const tags = (raw: readonly string[]) =>
     raw.map(tag => tagCopy(vocabularyTag(tag), t.connectorsPage.vocabulary).label).join(', ')
 
-  const lines = [
-    copy.tools.futureArriveOn(appName),
-    copy.tools.futureNoReview,
-    presets ? copy.tools.futurePresets : null,
-    ...(future.rulesKnown
+  // Lead with the rule that actually decides a new action; never say "they turn on" and then take it back.
+  const lead = !future.rulesKnown
+    ? [copy.tools.futureRulesUnknown(appName)]
+    : future.orgAllowsOnly.length > 0
       ? [
-          ...future.orgAllowsOnly.map(layer => copy.tools.futureOrgAllowsOnly(tags(layer))),
-          future.orgBlocks.length > 0 ? copy.tools.futureOrgBlocks(tags(future.orgBlocks)) : null
+          ...future.orgAllowsOnly.map(layer => copy.tools.futureOrgAllowsOnly(appName, tags(layer))),
+          future.orgBlocks.length > 0 ? copy.tools.futureOrgBlocksToo(tags(future.orgBlocks)) : null
         ]
-      : [copy.tools.futureRulesUnknown])
-  ].filter((line): line is string => line !== null)
+      : [
+          future.orgBlocks.length > 0
+            ? copy.tools.futureOrgBlocks(appName, tags(future.orgBlocks))
+            : copy.tools.futureArriveOn(appName)
+        ]
+
+  const lines = [...lead, copy.tools.futureNoReview, presets ? copy.tools.futurePresets : null].filter(
+    (line): line is string => line !== null
+  )
 
   return (
     <div

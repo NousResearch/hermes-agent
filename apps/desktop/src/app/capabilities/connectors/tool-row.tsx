@@ -9,6 +9,7 @@ import { cn } from '@/lib/utils'
 
 import { describesNothingNew } from './derive-tools'
 import { hintTags, tagCopy, vocabularyTag, type VocabularyTone } from './hint-vocabulary'
+import { useConnectionsCopy } from './redesign/connections-copy'
 import type { ToolRowModel } from './types'
 
 export const TOOL_ROW_HEIGHT = 30
@@ -30,10 +31,21 @@ export interface ToolRowProps {
   preview?: boolean
   readOnly?: boolean
   tool: ToolRowModel
+  unknown?: boolean
 }
 
-export function ToolRow({ expanded, on, onExpand, onToggle, preview = false, readOnly = false, tool }: ToolRowProps) {
+export function ToolRow({
+  expanded,
+  on,
+  onExpand,
+  onToggle,
+  preview = false,
+  readOnly = false,
+  tool,
+  unknown = false
+}: ToolRowProps) {
   const { t } = useI18n()
+  const connections = useConnectionsCopy()
   const copy = t.connectorsPage.tools
   const locked = tool.lockedBy !== null
   const struck = locked || tool.deprecated
@@ -77,11 +89,21 @@ export function ToolRow({ expanded, on, onExpand, onToggle, preview = false, rea
     <div
       className={cn('grid', locked && 'bg-muted/40', expanded && 'bg-(--ui-row-open-background)')}
       data-slot="tool-row"
+      data-state={unknown ? 'unknown' : on ? 'on' : 'off'}
       data-tool={tool.slug}
     >
       <div className="flex items-center gap-2.5 px-3.5" style={{ height: TOOL_ROW_HEIGHT }}>
         <span className="flex w-7 shrink-0 items-center">
-          {preview ? null : locked ? (
+          {preview ? null : unknown ? (
+            <span
+              aria-label={connections.tools.toolUnknownLabel(tool.name)}
+              className="whitespace-nowrap text-[0.65rem] text-(--ui-text-tertiary)"
+              data-slot="tool-state-unknown"
+              role="status"
+            >
+              {connections.tools.toolUnknown}
+            </span>
+          ) : locked ? (
             <Lock aria-hidden className="size-3 text-(--ui-text-quaternary)" />
           ) : (
             <Switch

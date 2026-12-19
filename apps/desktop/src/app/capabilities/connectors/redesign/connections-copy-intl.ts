@@ -243,11 +243,14 @@ export const ja: ConnectionsCopy = {
     findArea: '領域を検索',
     futureArriveOn: app => `${app} が後から追加する新しいアクションは自動でオンになります。`,
     futureNoReview: '確認するまで新しいアクションをオフにしておく設定は、ホスト型アプリではサポートされていません。',
-    futureOrgAllowsOnly: tags =>
-      `組織は ${tags} と示された新しいアクションだけを許可します。それ以外はオフのままです。`,
-    futureOrgBlocks: tags => `組織は ${tags} と示された新しいアクションをオフにしています。`,
+    futureOrgAllowsOnly: (app, tags) =>
+      `${app} の新しいアクションは ${tags} と示されていない限りオフのままです（組織のルール）。示されたものは自動でオンになります。`,
+    futureOrgBlocks: (app, tags) =>
+      `${tags} と示された ${app} の新しいアクションはオフのままです（組織のルール）。その他の新しいアクションは自動でオンになります。`,
+    futureOrgBlocksToo: tags => `${tags} と示された新しいアクションもオフのままです。`,
     futurePresets: 'プリセットが変更するのは、現在一覧にあるアクションだけです。',
-    futureRulesUnknown: '新しいアクションに関する組織のルールを読み取れませんでした。',
+    futureRulesUnknown: app =>
+      `${app} の新しいアクションがオンになるかは不明です。組織のルールを読み取れませんでした。`,
     futureTitle: '新しいアクション',
     loading: 'ツールを読み込み中',
     lockedByOrg: '組織によってオフ',
@@ -273,6 +276,8 @@ export const ja: ConnectionsCopy = {
     summary: (on, total) => `${on}/${total} 件オン`,
     title: 'すべてのツール',
     toolNamePrefix: 'ツール名:',
+    toolUnknown: '不明',
+    toolUnknownLabel: name => `${name} がオンかどうかは不明です`,
     whatItDoes: 'できること',
     whatItDoesHint: '1つ以上選択してください。「すべて」を選ぶと他の選択は解除されます。'
   }
@@ -520,11 +525,14 @@ export const zh: ConnectionsCopy = {
     findArea: '查找领域',
     futureArriveOn: app => `${app} 之后新增的操作会自动开启。`,
     futureNoReview: '托管应用不支持在你审核前让新操作保持关闭。',
-    futureOrgAllowsOnly: tags =>
-      `你的组织只允许标记为 ${tags} 的新操作开启，其他操作保持关闭。`,
-    futureOrgBlocks: tags => `你的组织会让标记为 ${tags} 的新操作保持关闭。`,
+    futureOrgAllowsOnly: (app, tags) =>
+      `${app} 的新操作除非标记为 ${tags}，否则保持关闭：这是你的组织的规则。已标记的会自动开启。`,
+    futureOrgBlocks: (app, tags) =>
+      `${app} 中标记为 ${tags} 的新操作保持关闭：这是你的组织的规则。其他新操作会自动开启。`,
+    futureOrgBlocksToo: tags => `标记为 ${tags} 的新操作也保持关闭。`,
     futurePresets: '预设只会更改当前列出的操作。',
-    futureRulesUnknown: '无法读取你的组织针对新操作的规则。',
+    futureRulesUnknown: app =>
+      `无法确定 ${app} 的新操作是否会开启：无法读取你的组织的规则。`,
     futureTitle: '新操作',
     loading: '正在加载工具',
     lockedByOrg: '已被你的组织关闭',
@@ -550,6 +558,8 @@ export const zh: ConnectionsCopy = {
     summary: (on, total) => `${total} 个中有 ${on} 个已开启`,
     title: '所有工具',
     toolNamePrefix: '工具名称：',
+    toolUnknown: '未知',
+    toolUnknownLabel: name => `无法确定 ${name} 是否开启`,
     whatItDoes: '功能',
     whatItDoesHint: '选择一个或多个。“全部”会清除其他选择。'
   }
@@ -797,11 +807,14 @@ export const zhHant: ConnectionsCopy = {
     findArea: '尋找領域',
     futureArriveOn: app => `${app} 之後新增的操作會自動開啟。`,
     futureNoReview: '託管應用程式不支援在你審核前讓新操作保持關閉。',
-    futureOrgAllowsOnly: tags =>
-      `你的組織只允許標記為 ${tags} 的新操作開啟，其他操作保持關閉。`,
-    futureOrgBlocks: tags => `你的組織會讓標記為 ${tags} 的新操作保持關閉。`,
+    futureOrgAllowsOnly: (app, tags) =>
+      `${app} 的新操作除非標記為 ${tags}，否則保持關閉：這是你的組織的規則。已標記的會自動開啟。`,
+    futureOrgBlocks: (app, tags) =>
+      `${app} 中標記為 ${tags} 的新操作保持關閉：這是你的組織的規則。其他新操作會自動開啟。`,
+    futureOrgBlocksToo: tags => `標記為 ${tags} 的新操作也保持關閉。`,
     futurePresets: '預設只會變更目前列出的操作。',
-    futureRulesUnknown: '無法讀取你的組織針對新操作的規則。',
+    futureRulesUnknown: app =>
+      `無法確定 ${app} 的新操作是否會開啟：無法讀取你的組織的規則。`,
     futureTitle: '新操作',
     loading: '正在載入工具',
     lockedByOrg: '已被你的組織關閉',
@@ -827,6 +840,8 @@ export const zhHant: ConnectionsCopy = {
     summary: (on, total) => `${total} 個中有 ${on} 個已開啟`,
     title: '所有工具',
     toolNamePrefix: '工具名稱：',
+    toolUnknown: '未知',
+    toolUnknownLabel: name => `無法確定 ${name} 是否開啟`,
     whatItDoes: '功能',
     whatItDoesHint: '選擇一或多個。「全部」會清除其他選擇。'
   }
@@ -1094,11 +1109,14 @@ export const ru: ConnectionsCopy = {
     findArea: 'Найти область',
     futureArriveOn: app => `Новые действия, которые ${app} добавит позже, включаются сами.`,
     futureNoReview: 'Оставлять новые действия выключенными до вашей проверки для размещённых приложений не поддерживается.',
-    futureOrgAllowsOnly: tags =>
-      `Ваша организация разрешает новое действие, только если оно помечено как ${tags}; остальные остаются выключенными.`,
-    futureOrgBlocks: tags => `Ваша организация держит выключенными новые действия с пометкой ${tags}.`,
+    futureOrgAllowsOnly: (app, tags) =>
+      `Новые действия ${app} остаются выключенными, если они не помечены как ${tags}: правило вашей организации. Помеченные включаются сами.`,
+    futureOrgBlocks: (app, tags) =>
+      `Новые действия ${app} с пометкой ${tags} остаются выключенными: правило вашей организации. Остальные новые действия включаются сами.`,
+    futureOrgBlocksToo: tags => `Новые действия с пометкой ${tags} тоже остаются выключенными.`,
     futurePresets: 'Наборы настроек меняют только действия, показанные сейчас.',
-    futureRulesUnknown: 'Не удалось прочитать правила вашей организации для новых действий.',
+    futureRulesUnknown: app =>
+      `Неизвестно, включатся ли новые действия ${app}: не удалось прочитать правила вашей организации.`,
     futureTitle: 'Новые действия',
     loading: 'Загрузка инструментов',
     lockedByOrg: 'Отключено вашей организацией',
@@ -1125,6 +1143,8 @@ export const ru: ConnectionsCopy = {
     summary: (on, total) => `${on} из ${total} включено`,
     title: 'Все инструменты',
     toolNamePrefix: 'Название инструмента:',
+    toolUnknown: 'Неизвестно',
+    toolUnknownLabel: name => `Неизвестно, включено ли ${name}`,
     whatItDoes: 'Что делает',
     whatItDoesHint: 'Выберите один или несколько. «Все» сбрасывает остальные варианты.'
   }
@@ -1373,11 +1393,14 @@ export const ar: ConnectionsCopy = {
     findArea: 'ابحث عن مجال',
     futureArriveOn: app => `الإجراءات الجديدة التي يضيفها ${app} لاحقًا تُفعَّل تلقائيًا.`,
     futureNoReview: 'إبقاء الإجراءات الجديدة متوقفة حتى تراجعها غير مدعوم للتطبيقات المستضافة.',
-    futureOrgAllowsOnly: tags =>
-      `تسمح مؤسستك بالإجراء الجديد فقط إذا كان موسومًا بـ ${tags}؛ ويبقى غيره متوقفًا.`,
-    futureOrgBlocks: tags => `تُبقي مؤسستك الإجراءات الجديدة الموسومة بـ ${tags} متوقفة.`,
+    futureOrgAllowsOnly: (app, tags) =>
+      `تبقى الإجراءات الجديدة في ${app} متوقفة ما لم تكن موسومة بـ ${tags}: هذه قاعدة مؤسستك. أما الموسومة فتُفعَّل تلقائيًا.`,
+    futureOrgBlocks: (app, tags) =>
+      `تبقى الإجراءات الجديدة في ${app} الموسومة بـ ${tags} متوقفة: هذه قاعدة مؤسستك. وتُفعَّل الإجراءات الجديدة الأخرى تلقائيًا.`,
+    futureOrgBlocksToo: tags => `تبقى الإجراءات الجديدة الموسومة بـ ${tags} متوقفة أيضًا.`,
     futurePresets: 'الإعدادات المسبقة تغيّر الإجراءات المدرجة الآن فقط.',
-    futureRulesUnknown: 'تعذّرت قراءة قواعد مؤسستك للإجراءات الجديدة.',
+    futureRulesUnknown: app =>
+      `لا يُعرف ما إذا كانت الإجراءات الجديدة في ${app} ستُفعَّل: تعذّرت قراءة قواعد مؤسستك.`,
     futureTitle: 'الإجراءات الجديدة',
     loading: 'جارٍ تحميل الأدوات',
     lockedByOrg: 'أوقفتها مؤسستك',
@@ -1403,6 +1426,8 @@ export const ar: ConnectionsCopy = {
     summary: (on, total) => `${on} من ${total} مفعّلة`,
     title: 'كل الأدوات',
     toolNamePrefix: 'اسم الأداة:',
+    toolUnknown: 'غير معروف',
+    toolUnknownLabel: name => `لا يُعرف ما إذا كان ${name} مفعّلًا`,
     whatItDoes: 'ما تفعله',
     whatItDoesHint: 'اختر واحدة أو أكثر. «الكل» يمسح الخيارات الأخرى.'
   }

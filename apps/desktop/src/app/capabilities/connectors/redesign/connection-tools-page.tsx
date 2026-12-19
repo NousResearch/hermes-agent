@@ -224,6 +224,7 @@ export function ConnectionToolsPage({
               filter={filter}
               onClearFilter={() => setFilter(EMPTY_CONNECTION_TOOLS_FILTER)}
               rows={rows}
+              unknown={!localMode && hosted.rulesFailed}
             />
             {localMode ? (
               <NewToolsPolicy
@@ -394,6 +395,8 @@ function ToolsSkeleton({ copy }: { copy: ConnectionsCopy }) {
 
 interface ConnectionToolsBodyProps {
   canEdit: boolean
+  /** The hosted rules could not be read: a row's state is unknown, never shown as on or off. */
+  unknown: boolean
   copy: ConnectionsCopy
   editor: ConnectionToolsEditor
   filter: ConnectionToolsFilterState
@@ -407,7 +410,8 @@ function ConnectionToolsBody({
   editor,
   filter,
   onClearFilter,
-  rows
+  rows,
+  unknown
 }: ConnectionToolsBodyProps) {
   const filtered = useMemo(() => filterConnectionTools(rows, filter), [filter, rows])
   const groups = useMemo(() => groupToolsByArea(filtered), [filtered])
@@ -453,6 +457,7 @@ function ConnectionToolsBody({
           group={group}
           key={group.area}
           onToggleExpanded={toggleExpanded}
+          unknown={unknown}
         />
       ))}
     </div>
@@ -465,7 +470,8 @@ function AreaGroup({
   editor,
   expanded,
   group,
-  onToggleExpanded
+  onToggleExpanded,
+  unknown
 }: {
   canEdit: boolean
   copy: ConnectionsCopy
@@ -473,6 +479,7 @@ function AreaGroup({
   expanded: ReadonlySet<string>
   group: ConnectionToolAreaGroup
   onToggleExpanded: (slug: string) => void
+  unknown: boolean
 }) {
   const area = group.area === UNCATEGORISED ? copy.toolFilters.uncategorised : categoryLabel(group.area)
   const mutable = group.tools.filter(tool => tool.lockedBy === null)
@@ -510,6 +517,7 @@ function AreaGroup({
             key={tool.slug}
             onToggleExpanded={() => onToggleExpanded(tool.slug)}
             tool={tool}
+            unknown={unknown}
           />
         ))}
       </div>
@@ -529,7 +537,8 @@ function ToolRowItem({
   editor,
   expanded,
   onToggleExpanded,
-  tool
+  tool,
+  unknown
 }: {
   canEdit: boolean
   copy: ConnectionsCopy
@@ -537,18 +546,24 @@ function ToolRowItem({
   expanded: boolean
   onToggleExpanded: () => void
   tool: ToolRowModel
+  unknown: boolean
 }) {
   const { t } = useI18n()
   const strings = t.connectorsPage.tools
   const name = toolDisplayName(tool.name || tool.slug)
   const on = editor.isOn(tool.slug)
   const badge =
-    on && isKnownFacet(tool.facet)
+    !unknown && on && isKnownFacet(tool.facet)
       ? { ...FACET_BADGES[tool.facet], label: copy.badges[tool.facet] }
       : null
 
   return (
-    <div className="conn-tools-row" data-off={on ? undefined : ''} data-tool={tool.slug}>
+    <div
+      className="conn-tools-row"
+      data-off={on || unknown ? undefined : ''}
+      data-state={unknown ? 'unknown' : on ? 'on' : 'off'}
+      data-tool={tool.slug}
+    >
       <div className="conn-tools-row-main">
         <button
           aria-expanded={expanded}
@@ -574,12 +589,23 @@ function ToolRowItem({
             <span className={badge.className}>
               <span aria-hidden>{badge.symbol}</span> {badge.label}
             </span>
-          ) : on ? null : (
+          ) : on || unknown ? null : (
             <span className="conn-badge conn-badge-off">{copy.badges.off}</span>
           )}
         </span>
 
-        <ToolSwitch canEdit={canEdit} copy={copy} editor={editor} tool={tool} />
+        {unknown ? (
+          <span
+            aria-label={copy.tools.toolUnknownLabel(name)}
+            className="conn-badge conn-badge-off conn-tools-switch"
+            data-slot="tool-state-unknown"
+            role="status"
+          >
+            {copy.tools.toolUnknown}
+          </span>
+        ) : (
+          <ToolSwitch canEdit={canEdit} copy={copy} editor={editor} tool={tool} />
+        )}
       </div>
 
       {expanded ? (

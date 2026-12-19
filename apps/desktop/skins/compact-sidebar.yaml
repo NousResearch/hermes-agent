@@ -1,0 +1,56 @@
+# Compact Sidebar Skin
+# Reduces sidebar visual weight: hides status dots, tightens spacing,
+# puts agent name + chat count on one line, shrinks avatars.
+#
+# Usage: copy to ~/.hermes/skins/compact-sidebar.yaml and set
+#   display.skin: compact-sidebar
+# in ~/.hermes/config.yaml, then restart the Desktop app.
+
+name: compact-sidebar
+description: "Compact sidebar: single-line agents, smaller logos, tighter spacing"
+
+customCSS: |
+  /* Hide the green status dot before machine names */
+  :root .portal-machine-row:before {
+    display: none !important;
+  }
+  /* Section headers (Pinned, Agents): match machine name style */
+  :root .portal-section-header {
+    padding-inline: 8px .25rem !important;
+  }
+  :root .portal-section-title {
+    color: var(--ui-text-primary) !important;
+    font-family: var(--portal-font-body) !important;
+    font-size: inherit !important;
+    font-weight: var(--portal-sidebar-row-weight) !important;
+    letter-spacing: normal !important;
+    text-transform: none !important;
+  }
+  /* Single-line agent rows: name + chat count on same line */
+  :root [data-slot=agent-heading] .portal-agent-text {
+    flex-direction: row !important;
+    align-items: baseline !important;
+    gap: 0.4rem !important;
+  }
+  /* Smaller avatars and tighter spacing */
+  :root {
+    --portal-sidebar-agent-avatar: 1rem !important;
+    --portal-sidebar-agent-pad-block: 0.2rem !important;
+    --portal-sidebar-agent-gap: 0.4rem !important;
+    --portal-sidebar-machine-head: 1.8rem !important;
+  }
+  :root .portal-agent-subtitle {
+    flex: 0 0 auto !important;
+    text-align: end !important;
+    font-size: 0.7rem !important;
+  }
+  :root .portal-agent-name {
+    font-size: 0.8rem !important;
+    font-weight: 500 !important;
+  }
+  :root .portal-agent-header-slot {
+    padding-block: 0.15rem !important;
+  }
+  :root .portal-agent-orb > :is(.portal-agent-orb-art, .portal-agent-orb-photo) {
+    transform: scale(1.0) !important;
+  }

@@ -25,10 +25,11 @@ import math
 import re
 import threading
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from hermes_cli import config as hermes_config
+from hermes_cli import config as hermes_config, plugins
 from hermes_cli.config_defaults import DEFAULT_CONFIG
 from tools.registry import tool_error
 from tools.toolsets import _HERMES_CORE_TOOLS, CLIENT_SURFACE_TOOLSETS, TOOLSET_SESSION_PLATFORMS
@@ -972,6 +973,49 @@ def resolve_underlying_call(args: dict[str, Any], session_tool_names: Optional[I
     return name, raw_args, None
 
 
+class CatalogBusy(RuntimeError):
+    """A pre-execution lookup overlapped a plugin reload."""
+
+
+@contextmanager
+def stable_catalog():
+    """Discard mixed lookups without replaying remote searches or holding the lock across them."""
+    manager = plugins.get_plugin_manager()
+    # An updated gateway can still have the previous plugin manager loaded.
+    settled = getattr(manager, "settled_tool_generation", None)
+    generation = settled() if settled is not None else 0
+    if generation is None:
+        raise CatalogBusy("Plugin discovery is in progress. No tool was dispatched. Try again shortly.")
+    yield
+    if settled is not None and generation != manager.tool_reload_generation:
+        raise CatalogBusy("Plugins reloaded during lookup. No tool was dispatched. Try again.")
+
+
+@dataclass(frozen=True)
+class DeferredCall:
+    """A local target, a wrapper-owned call, or a refusal before execution."""
+
+    name: str | None
+    args: dict[str, Any]
+    error: str | None = None
+    scope_block: str | None = None
+    probe_error: str | None = None
+
+
+def resolve_session_call(args: dict[str, Any], current_defs: list[dict[str, Any]]) -> DeferredCall:
+    """Check the session catalog and the concrete schema before either executor unwraps a call.
+
+    Unresolved names and connector batches retain wrapper policy. A parked MCP name
+    may still be revived by the bridge, after its separate scope and approval checks.
+    """
+    name, params, error = resolve_underlying_call(args, session_tool_names(current_defs))
+    if error or not name or name == CONNECTOR_BATCH_SENTINEL:
+        return DeferredCall(name, params, error=error)
+    if name not in scoped_deferrable_names(current_defs):
+        return DeferredCall(name, params, scope_block=scope_block_reason(name))
+    return DeferredCall(name, params, probe_error=validate_deferred_call_args(name, params))
+
+
 __all__ = [
     "BRIDGE_TOOL_NAMES",
     "CONNECTOR_BATCH_SENTINEL",
@@ -979,6 +1023,7 @@ __all__ = [
     "TOOL_DESCRIBE_NAME",
     "TOOL_SEARCH_NAME",
     "AssemblyResult",
+    "CatalogBusy",
     "CatalogEntry",
     "ToolSearchConfig",
     "assemble_tool_defs",
@@ -996,11 +1041,13 @@ __all__ = [
     "load_config",
     "normalize_tool_call_entries",
     "out_of_scope_reason",
+    "resolve_session_call",
     "resolve_underlying_call",
     "scope_block_reason",
     "scoped_deferrable_names",
     "search_catalog",
     "should_activate",
+    "stable_catalog",
     "validate_deferred_call_args",
 ]
 

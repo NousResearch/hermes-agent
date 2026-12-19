@@ -8,6 +8,7 @@ import {
   $repoStatusByCwd,
   $repoStatusLoading,
   _resetCodingStatusForTests,
+  openWorktreeDialog,
   refreshAllRepoStatuses,
   refreshRepoStatus,
   registerRepoStatusCwd,
@@ -15,7 +16,14 @@ import {
   repoStatusForCwd,
   repoWorktreesForCwd
 } from './coding-status'
-import { $currentCwd, $selectedStoredSessionId } from './session'
+import { $projectScope, ALL_PROJECTS } from './project-scope'
+import { $worktreeDialog } from './projects'
+import {
+  $activeSessionId,
+  $currentCwd,
+  $selectedStoredSessionId,
+  commitWorkspaceCwdForSelectedSession
+} from './session'
 
 const sampleStatus: HermesRepoStatus = {
   branch: 'feature/login',
@@ -256,6 +264,26 @@ describe('refreshRepoStatus', () => {
     expect(repoStatusForCwd('/main').get()).toEqual(sampleStatus)
 
     release?.()
+  })
+})
+
+describe('openWorktreeDialog', () => {
+  afterEach(() => {
+    $worktreeDialog.set(null)
+    commitWorkspaceCwdForSelectedSession('')
+    _resetCodingStatusForTests()
+  })
+
+  it('opens for the repository selected in an unsent chat outside a project', async () => {
+    $projectScope.set(ALL_PROJECTS)
+    $selectedStoredSessionId.set(null)
+    $activeSessionId.set(null)
+    commitWorkspaceCwdForSelectedSession('/draft-repo')
+    $repoStatusByCwd.set({ '/draft-repo': sampleStatus })
+
+    await openWorktreeDialog()
+
+    expect($worktreeDialog.get()?.repoPath).toBe('/draft-repo')
   })
 })
 

@@ -174,6 +174,7 @@ def test_stop_arriving_during_turn_end_settlement_is_not_cleared(tmp_path, end_t
     from agent.interrupt_control import is_user_stop
 
     db = SessionDB(tmp_path / "state.db")
+    agent = None
     try:
         agent = _agent(db)
         drain = agent._drain_leftover_steer
@@ -191,4 +192,9 @@ def test_stop_arriving_during_turn_end_settlement_is_not_cleared(tmp_path, end_t
         assert is_user_stop(agent) is True
         assert agent.withdraw_steer("transfer-1") is True  # never read: its owner still withdraws it
     finally:
+        # The pending Stop is the point of this test, but its tool-level bit is per THREAD: the turn ran
+        # on pytest's main thread, so leaving it set makes every later test in the same process see
+        # is_interrupted() and return from its waits at once. The next turn would clear it; end it here.
+        if agent is not None:
+            agent.clear_interrupt(hard_cancel=True)
         db.close()

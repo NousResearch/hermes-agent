@@ -212,7 +212,13 @@ export const jaOverrides = {
       openaiRejectedApiKey: 'OpenAI が API キーを拒否しました。',
       openaiTtsNeedsKey: 'OpenAI TTS には VOICE_TOOLS_OPENAI_KEY または OPENAI_API_KEY が必要です。',
       codeSkewRestartRequired:
-        'アップデート後、このバックエンドは古いコードのままです。再起動して新しいコードを読み込んでください。'
+        'アップデート後、このバックエンドは古いコードのままです。再起動して新しいコードを読み込んでください。',
+      gatewayNoReply: 'Hermes の応答に時間がかかっています。混み合っている可能性があります。少し待ってから再度お試しください。',
+      gatewayDisconnected: 'Hermes との接続が切れました。自動的に再接続します。少し待ってから再度お試しください。',
+      gatewayConnectionChanged: '処理中に Hermes が再接続しました。再度お試しください。',
+      gatewayNotConnected: 'Hermes はまだ接続されていません。少し待ってから再度お試しください。',
+      gatewayUnreachable: 'Hermes に接続できません。起動していることを確認してから再度お試しください。',
+      gatewayRestarting: 'Hermes を再起動しています。少し待ってから再度お試しください。'
     },
     voice: {
       configureSpeechToText: '音声モードを使用するには音声認識を設定してください。',
@@ -695,6 +701,8 @@ export const jaOverrides = {
       backdropDesc: '会話の背後に表示される淡い彫像の画像。',
       edgeHoverRevealTitle: 'ウィンドウ端のホバーで隠れたサイドバーを表示',
       edgeHoverRevealDesc: 'ウィンドウの端にポインターを合わせると、非表示のサイドバーやファイルペインがスライド表示されます。オフにすると、切り替えボタンやショートカットを使うまで開きません。',
+      composerAutopredictTitle: '入力欄の自動予測',
+      composerAutopredictDesc: '入力中に、過去のプロンプトからの続きと次のメッセージの候補をゴーストテキストで表示します。',
       userBubbleTitle: 'メッセージの吹き出し',
       userBubbleDesc: '自分のメッセージの透け具合。0 で不透明、100 で枠線だけが残ります。',
       textDirectionTitle: 'テキストの方向',
@@ -1482,6 +1490,28 @@ export const jaOverrides = {
       clearDirFailed: 'デフォルトディレクトリをクリアできませんでした'
     },
     backup: {
+      sourceChanged: '転送元のアドレスが変更されたか、確認できませんでした。最初からやり直して、転送前に転送元を確認してください。',
+      allowAccessTitle: 'Hermes Cloud マシンへのアクセスを許可',
+      allowAccessHelp: 'Nous Portal にはサインイン済みです。この Hermes が Hermes Cloud マシンを開くことを一度許可すると、ここに表示されます。',
+      allowAccess: 'Hermes Cloud マシンへのアクセスを許可',
+      machinesNotListed: 'クラウドマシンの一覧をまだ取得できません。',
+      newAgentTitle: '新しいクラウドマシン',
+      pitchTitle: 'Hermes Cloud に移す理由',
+      pitchPoints: [
+        '常に稼働：このコンピューターがスリープ中や電源オフでも、エージェントは作業し、返信し、ルーチンを実行し続けます。',
+        'モバイルアプリでもシームレス：スマホから、履歴も含めて同じエージェントとチャットできます。',
+        'どこでも同じエージェント：デスクトップ、Web、モバイルがすべて同じ場所につながります。',
+        'このコンピューターはそのまま：エージェントをコピーするだけで、ここから移動はしません。'
+      ],
+      agentsTitle: 'コピーするエージェント',
+      collision: (cloud, name) => `${cloud} にはすでに ${name} という名前のエージェントがあります。このエージェントの新しい名前を選んでください。`,
+      invalidName: '小文字、数字、- と _ を使ってください（「default」は不可）。',
+      duplicateName: 'ここにある別のエージェントがすでにこの名前になっています。',
+      renameLabel: agent => `${agent} の新しい名前`,
+      copyAgents: (count, cloud) => `${count} 件のエージェントを ${cloud} にコピー`,
+      doneAgents: (count, cloud) => `${count} 件のエージェントが、既存のエージェントと並んで ${cloud} に追加されました。`,
+      signInsAgain: (providers, cloud) => `${cloud} で ${providers} に再度サインインしてください。サインイン情報はこのコンピューターから出ません。`,
+      notAdded: (name, error) => `追加されませんでした：${name}。${error}`,
       unavailableHere:
         'このエージェントでは使用できません。設定はマシン上の設定ファイルではなくリモート構成に保存されており、バックアップと転送はそのファイルをコピーするためです。'
     },
@@ -2680,6 +2710,7 @@ export const jaOverrides = {
     placeholderStarting: 'Hermes を起動中...',
     placeholderReconnecting: 'Hermes に再接続中…',
     placeholderFollowUp: 'フォローアップを送信',
+    useSuggestion: '提案を使う',
     browseAllSessions: 'すべてのセッションを表示…',
     newSessionPlaceholders: [
       '何を作りますか？',
@@ -3404,6 +3435,7 @@ export const jaOverrides = {
       xhigh: '特高',
       max: '最大',
       ultra: 'ウルトラ',
+      persistent: '持続',
       sendsOnRoute: (level: string) => `このルートでは ${level} を送信`,
       updateFailed: 'モデルオプションの更新に失敗しました',
       fastFailed: '高速モードの更新に失敗しました',
@@ -3431,6 +3463,7 @@ export const jaOverrides = {
       machineStatus: (machine, status) => `${machine} の状態: ${status}`,
 
       address: 'アドレス',
+      cloudMachine: 'Hermes Cloud マシン',
       deviceActions: device => `${device} のデバイス詳細と操作`,
       expandAgentsFor: device => `${device} のエージェントを展開`,
       collapseAgentsFor: device => `${device} のエージェントを折りたたむ`,
@@ -3862,6 +3895,11 @@ export const jaOverrides = {
       moreActions: 'その他のアクション',
       branchNewChat: '新しいチャットでブランチ',
       react: 'リアクション',
+      reply: '返信',
+      replyingTo: author => `${author}への返信`,
+      replyTargetUser: 'あなた',
+      replyTargetAgent: 'Hermes',
+      cancelReply: '返信をキャンセル',
       dismissError: 'エラーを閉じる',
       errorGenericProvider: 'AI サービス',
       ...jaErrorCard,
@@ -3943,6 +3981,10 @@ export const jaOverrides = {
       errorChooseModelLink: '別のモデルを選ぶ',
       errorRetryAtResetShort: time => `${time} に再試行`,
       errorRateLimitResetBody: (provider, time) => `${provider} のレート制限に達しました。${time} にリセットされます。`,
+      errorRateLimitQuotaTitle: provider => `${provider} の利用上限に達しました`,
+      errorRateLimitQuotaResetBody: provider =>
+        `${provider} の利用上限がリセットされました。再試行すると再送信します。`,
+      errorResolvedNote: title => `${title} · 解決済み：その後の返信は届きました。`,
       errorRetry: '再試行',
       errorSwitchToModel: (model, note) => (note ? `${model} に切り替え（${note}）` : `${model} に切り替え`),
       errorSwitchModelFailed: 'モデルを切り替えられませんでした',
@@ -4181,10 +4223,8 @@ export const jaOverrides = {
     promptFailed: 'プロンプトに失敗しました',
     providerCredentialRequired: '最初のメッセージを送信する前にプロバイダー認証情報を追加してください。',
     emptySlashCommand: '空のスラッシュコマンド',
-    slashCommandIgnoredTitle: 'コマンドが送信されませんでした',
-    slashCommandIgnoredBody:
-      'スラッシュコマンドと添付ファイルを同時に使用することはできません。添付ファイルを削除するか、コマンドを別途送信してください。',
-    steerAttachmentsIgnoredBody: 'ステアには添付ファイルを含められません。/queue を使うか、ターン終了後に送信してください。',
+    slashCommandIgnoredTitle: '添付ファイルは未送信です',
+    slashCommandIgnoredBody: 'このコマンドでは添付ファイルは送信されませんでした。入力欄に残っています。',
     desktopCommands: 'デスクトップコマンド',
     skillCommandsAvailable: count => `${count} 件のスキルコマンドが利用可能です。`,
     warningLine: message => `警告: ${message}`,
@@ -4200,8 +4240,10 @@ export const jaOverrides = {
     newChatsProfile: name => `新しいチャットはプロファイル ${name} を使用します。`,
     setProfileFailed: 'プロファイルの設定に失敗しました',
     sttDisabled: '音声認識は設定で無効になっています。',
+    sttCheckFailed: 'このエージェントで音声認識が有効か確認できませんでした。もう一度お試しください。',
     stopFailed: '停止に失敗しました',
     stopRetry: '再試行',
+    stopHoldNotStored: '停止しましたが、キューの一時停止を保存できませんでした。Hermes を再起動すると、キュー内のメッセージが実行されます。',
     regenerateFailed: '再生成に失敗しました',
     editFailed: '編集に失敗しました',
     editTurnUnavailable: 'このターンはサーバー履歴にありません（圧縮で削除された可能性があります）。',
@@ -4210,6 +4252,8 @@ export const jaOverrides = {
     readOnlyTranscriptBody:
       'この古いチャットを所有するバックエンドがまだ接続されていないため、読み取り専用のトランスクリプトとして開きました。履歴は無事です。バックエンドが所有を認識するまで送信は無効です。',
     readOnlyTranscriptSendBlocked: 'このチャットは読み取り専用トランスクリプトとして開いています。送信は無効です。',
+    machineUnreachable: machine => (machine ? `${machine} に接続できません` : 'マシンに接続できません'),
+    sessionReconnectFailed: 'このセッションに再接続できませんでした',
     resumeStrandedTitle: 'このセッションを読み込めませんでした',
     resumeStrandedBody:
       'このセッションへの接続に失敗し、自動再試行も停止しました。ゲートウェイが実行中か確認してから、もう一度お試しください。',

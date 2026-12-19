@@ -121,3 +121,163 @@ it('keeps ordinary search matches but routes the reserved canonical chat through
   await waitFor(() => expect(result.current.pending).toBe(false))
   expect(result.current.rows.map(row => row.id)).toEqual(['ordinary', 'untitled'])
 })
+
+it('skips unreachable roster agents and queries targetProfile instead of failing search', async () => {
+  $apiRequestScope.set({ connectionId: 'local', profile: 'default' })
+  $profiles.set([{ name: 'default', is_default: true }] as typeof $profiles.value)
+  $fleetRoster.set({
+    primaryConnectionId: 'local',
+    sources: [
+      { connectionId: 'local', kind: 'local', label: 'This device', reachable: true },
+      { connectionId: 'remote-up', kind: 'remote', label: 'Online', reachable: true },
+      { connectionId: 'remote-down', kind: 'remote', label: 'Offline', reachable: false }
+    ],
+    agents: [
+      {
+        connectionId: 'remote-up',
+        connectionKind: 'remote',
+        connectionLabel: 'Online',
+        profile: 'alias-name',
+        targetProfile: 'actual-backend',
+        handle: 'alias-name',
+        reachable: true
+      },
+      {
+        connectionId: 'remote-up',
+        connectionKind: 'remote',
+        connectionLabel: 'Online',
+        profile: 'sleeping',
+        handle: 'sleeping',
+        reachable: false
+      },
+      {
+        connectionId: 'remote-down',
+        connectionKind: 'remote',
+        connectionLabel: 'Offline',
+        profile: 'default',
+        handle: 'default'
+      }
+    ]
+  })
+  const search = vi.spyOn(api, 'hermesApi').mockResolvedValue({
+    results: [{ ...hit, session_id: 'remote-hit', profile: 'actual-backend' }]
+  })
+  const { result } = renderHook(() => useSimplifiedSessionSearch('found'))
+  await waitFor(() => expect(result.current.pending).toBe(false))
+
+  expect(result.current.failed).toBe(false)
+  expect(search).toHaveBeenCalledTimes(2)
+  expect(search).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'remote-up', profile: 'actual-backend' }))
+  expect(search).not.toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'remote-down' }))
+  expect(search).not.toHaveBeenCalledWith(expect.objectContaining({ profile: 'sleeping' }))
+})
+
+it('keeps search successful when one scope rejects while another returns hits', async () => {
+  $apiRequestScope.set({ connectionId: 'local', profile: 'default' })
+  $profiles.set([
+    { name: 'default', is_default: true },
+    { name: 'uninitialized', is_default: false }
+  ] as typeof $profiles.value)
+  vi.spyOn(api, 'hermesApi').mockImplementation(async request => {
+    if (String(request.path).includes('profile=uninitialized')) {
+      throw new Error('503 Session store is not initialized')
+    }
+
+    return { results: [{ ...hit, session_id: 'ok-hit', profile: 'default' }] }
+  })
+  const { result } = renderHook(() => useSimplifiedSessionSearch('found'))
+  await waitFor(() => expect(result.current.pending).toBe(false))
+
+  expect(result.current.failed).toBe(false)
+  expect(result.current.rows.map(row => row.id)).toEqual(['ok-hit'])
+})
+
+it('skips connect-on-demand, needsSignIn, and unserved local profiles even when cached in $profiles', async () => {
+  $apiRequestScope.set({ connectionId: 'local', profile: 'default' })
+  $profiles.set([
+    { name: 'default', is_default: true },
+    { name: 'unserved-local', is_default: false },
+    { name: 'local-alias', is_default: false }
+  ] as typeof $profiles.value)
+  $fleetRoster.set({
+    primaryConnectionId: 'local',
+    sources: [
+      { connectionId: 'local', kind: 'local', label: 'This device', reachable: true },
+      { connectionId: 'cloud-asleep', kind: 'cloud', label: 'Cloud', reachable: true, error: 'connect-on-demand' },
+      { connectionId: 'cloud-auth', kind: 'cloud', label: 'Cloud Auth', reachable: true, needsSignIn: true }
+    ],
+    agents: [
+      {
+        connectionId: 'local',
+        connectionKind: 'local',
+        connectionLabel: 'This device',
+        profile: 'unserved-local',
+        handle: 'unserved-local',
+        reachable: false
+      },
+      {
+        connectionId: 'local',
+        connectionKind: 'local',
+        connectionLabel: 'This device',
+        profile: 'local-alias',
+        targetProfile: 'default',
+        handle: 'local-alias',
+        reachable: true
+      },
+      {
+        connectionId: 'cloud-asleep',
+        connectionKind: 'cloud',
+        connectionLabel: 'Cloud',
+        profile: 'default',
+        handle: 'default',
+        reachable: true
+      },
+      {
+        connectionId: 'cloud-auth',
+        connectionKind: 'cloud',
+        connectionLabel: 'Cloud Auth',
+        profile: 'default',
+        handle: 'default',
+        reachable: true
+      }
+    ]
+  })
+  const search = vi.spyOn(api, 'hermesApi').mockResolvedValue({
+    results: [{ ...hit, session_id: 'local-only', profile: 'default' }]
+  })
+  const { result } = renderHook(() => useSimplifiedSessionSearch('found'))
+  await waitFor(() => expect(result.current.pending).toBe(false))
+
+  expect(result.current.failed).toBe(false)
+  expect(search).toHaveBeenCalledTimes(1)
+  expect(search).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'local', profile: 'default' }))
+  expect(search).not.toHaveBeenCalledWith(expect.objectContaining({ profile: 'unserved-local' }))
+  expect(search).not.toHaveBeenCalledWith(expect.objectContaining({ profile: 'local-alias' }))
+  expect(search).not.toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'cloud-asleep' }))
+  expect(search).not.toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'cloud-auth' }))
+})
+
+it('skips cached $profiles when the active owner connection is deferred or unreachable', async () => {
+  $apiRequestScope.set({ connectionId: 'ssh-box', profile: 'default' })
+  $profiles.set([{ name: 'default', is_default: true }] as typeof $profiles.value)
+  $fleetRoster.set({
+    primaryConnectionId: 'ssh-box',
+    sources: [{ connectionId: 'ssh-box', kind: 'remote', label: 'SSH Box', reachable: true, error: 'connect-on-demand' }],
+    agents: [
+      {
+        connectionId: 'ssh-box',
+        connectionKind: 'remote',
+        connectionLabel: 'SSH Box',
+        profile: 'default',
+        handle: 'default',
+        reachable: true
+      }
+    ]
+  })
+  const search = vi.spyOn(api, 'hermesApi').mockResolvedValue({ results: [] })
+  const { result } = renderHook(() => useSimplifiedSessionSearch('found'))
+  await waitFor(() => expect(result.current.pending).toBe(false))
+
+  expect(result.current.failed).toBe(false)
+  expect(search).not.toHaveBeenCalled()
+})

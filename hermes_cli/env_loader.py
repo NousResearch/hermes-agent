@@ -10,7 +10,7 @@ import logging
 import os
 import sys
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 # Kept at module level on purpose: importing this module must fail when the dotenv install is
@@ -89,6 +89,19 @@ _RELEASED_BRIDGE_CLAIMS_BY_HOME: dict[str, dict[str, tuple[str, str]]] = {}
 # re-parse + ASCII sweep re-run each time (Bitwarden's own cache only saves the network call).
 _APPLIED_HOMES: set[str] = set()
 _SECRET_SOURCE_CACHE_LOCK = threading.RLock()
+# One hydration lock per canonical home: concurrent callers for one home still fetch once, while a slow
+# pull for one home never blocks another home's hydration (#152902).
+_HYDRATE_HOME_LOCKS: dict[str, threading.RLock] = {}
+# Bumped (under the record lock) by every reset: a hydration commits its snapshot only when neither its
+# home's generation nor the global one moved since it started, so a reset during a pull is never undone
+# by that pull's stale result (it is discarded and re-pulled).
+_HOME_GENERATIONS: dict[str, int] = {}
+_GLOBAL_GENERATION = [0]
+_STALE = object()
+_STALE_RETRIES = 3
+# Leaf lock (nothing is taken under it): every write, pop or clear of a home's values and restore records holds
+# it, so a reader never sees half a change.
+_SECRET_SOURCE_RECORD_LOCK = threading.Lock()
 
 # What THIS process has published from dotenv files, per variable: (value before our first publish, or
 # None if absent; last value we published; load pass that published it). Reloads run per gateway turn and
@@ -240,6 +253,22 @@ def get_secret_source_values(hermes_home: str | os.PathLike) -> dict[str, str]:
     return dict(_SECRET_SOURCE_VALUES_BY_HOME.get(hermes_home_key(hermes_home), {}))
 
 
+def get_secret_source_record(hermes_home: str | Path) -> tuple[dict[str, str], frozenset[str]]:
+    """The home's source values (``get_secret_source_values``) and the names among them a source applied over the
+    ``.env`` (``AppliedVar.authoritative``), read as one pair under the record lock. A name holds authority only
+    where both records hold the same value, so a values record replaced without its restore record (as tests
+    do) lends no stale value authority."""
+    with _SECRET_SOURCE_RECORD_LOCK:
+        values = get_secret_source_values(hermes_home)
+        restore = _SECRET_SOURCE_RESTORE_BY_HOME.get(hermes_home_key(hermes_home), {})
+    return values, frozenset(n for n, v in restore.items() if values.get(n) == v)
+
+
+def _applied_over_dotenv(report, values: dict[str, str]) -> dict[str, str]:
+    """The recorded *values* a source applied over the ``.env`` (``AppliedVar.authoritative``)."""
+    return {n: values[n] for n, a in report.provenance.items() if a.authoritative and n in values}
+
+
 def hydrate_profile_secret_sources(hermes_home: str | os.PathLike) -> dict[str, str]:
     """Resolve one profile's configured sources without mutating ``os.environ``: multiplex gateways route
     turns to profiles that never ran the process-global dotenv path, so resolve against a private mapping
@@ -247,24 +276,74 @@ def hydrate_profile_secret_sources(hermes_home: str | os.PathLike) -> dict[str, 
     Fail-open / once-per-home like ``_apply_external_secret_sources``; never returns plaintext .env entries.
     The one fail-closed case is D32's: under the remote config backend, a source that supplies a
     protected name raises :class:`ConfigBackendUnavailable` and records nothing for the home."""
-    with _SECRET_SOURCE_CACHE_LOCK:
-        return _hydrate_profile_secret_sources(Path(hermes_home))
-
-
-def _hydrate_profile_secret_sources(home: Path) -> dict[str, str]:
-    """Locked implementation for :func:`hydrate_profile_secret_sources`."""
     from agent.safe_worker_policy import worker_config_snapshot
 
     if worker_config_snapshot() is not None:
         return {}
+    home = Path(hermes_home)
     home_key = hermes_home_key(home)
-    if home_key in _APPLIED_HOMES:
-        return get_secret_source_values(home)
+    # Loop-side callers (sender authorization, dashboard handlers) land here on every request. A home
+    # already loaded must never wait, and a pull holds only ITS home's lock: one profile's slow vault
+    # fetch never stalls another profile's scope (#152902).
+    loaded = _loaded_snapshot(home_key)
+    if loaded is not None:
+        return loaded
+    with _SECRET_SOURCE_RECORD_LOCK:
+        home_lock = _HYDRATE_HOME_LOCKS.setdefault(home_key, threading.RLock())
+    with home_lock:
+        result: object = _STALE
+        for _attempt in range(_STALE_RETRIES):
+            result = _hydrate_profile_secret_sources(home, home_key)
+            if result is not _STALE:
+                break
+        return {} if result is _STALE else result  # type: ignore[return-value]
+
+
+def secret_sources_ready(hermes_home: str | os.PathLike) -> bool:
+    """Whether a hydrate of *hermes_home* would pull no source now: it is loaded, or its current config has
+    no ``secrets:`` section (read through the signature-cached loader, so one added later is seen at once).
+    A section whose sources are all inactive still counts as not ready: activation is each source's own
+    rule (``SecretSource.is_enabled``), so preparing it is the safe answer. A gateway check that cannot
+    await reads this before binding the profile on the loop (#152902)."""
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+
+    home = Path(hermes_home)
+    with _SECRET_SOURCE_RECORD_LOCK:
+        if hermes_home_key(home) in _APPLIED_HOMES:
+            return True
+    try:
+        cfg = _load_secrets_config(home)
+    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- unreadable: a hydrate would retry it
+        return False
+    return not cfg
+
+
+def _loaded_snapshot(home_key: str) -> dict[str, str] | None:
+    """The home's values when it is marked loaded, read together with the marker (None when not loaded)."""
+    with _SECRET_SOURCE_RECORD_LOCK:
+        if home_key not in _APPLIED_HOMES:
+            return None
+        return dict(_SECRET_SOURCE_VALUES_BY_HOME.get(home_key, {}))
+
+
+def _generation(home_key: str) -> tuple[int, int]:
+    return _GLOBAL_GENERATION[0], _HOME_GENERATIONS.get(home_key, 0)
+
+
+def _hydrate_profile_secret_sources(home: Path, home_key: str):
+    """Implementation for :func:`hydrate_profile_secret_sources`, under *home*'s hydration lock. The
+    source fetch runs outside ``_SECRET_SOURCE_CACHE_LOCK``; only the process-wide bookkeeping takes it.
+    Returns ``_STALE`` when a reset landed during the attempt (nothing of it is recorded)."""
+    loaded = _loaded_snapshot(home_key)
+    if loaded is not None:
+        return loaded
 
     # A retry must not keep serving a partial result after the source is removed, disabled, or can no
     # longer be evaluated. Publish only the snapshot established by this attempt.
-    _SECRET_SOURCE_VALUES_BY_HOME.pop(home_key, None)
-    _SECRET_SOURCE_RESTORE_BY_HOME.pop(home_key, None)
+    with _SECRET_SOURCE_RECORD_LOCK:
+        _SECRET_SOURCE_VALUES_BY_HOME.pop(home_key, None)
+        _SECRET_SOURCE_RESTORE_BY_HOME.pop(home_key, None)
+        generation = _generation(home_key)
 
     try:
         cfg = _load_secrets_config(home)
@@ -297,6 +376,19 @@ def _hydrate_profile_secret_sources(home: Path) -> dict[str, str]:
     except Exception:
         return {}
 
+    from hermes_cli.config_backend import get_config_backend
+
+    # The fetch above ran under this home's lock alone; the process-wide maps are written under the
+    # shared lock, held only for this in-memory bookkeeping. The backend is resolved before it: its
+    # first call may import a module, and nothing that can wait on a home lock runs under the shared one.
+    backend = get_config_backend()
+    with _SECRET_SOURCE_CACHE_LOCK:
+        return _record_hydrated_sources(home, home_key, report, local_env, env_before, backend, generation)
+
+
+def _record_hydrated_sources(home: Path, home_key: str, report, local_env: dict, env_before: dict,
+                             backend, generation: tuple[int, int]):
+    """Record one finished hydration of *home* (see :func:`_hydrate_profile_secret_sources`)."""
     if not report.sources:  # every source disabled: nothing is applied any more, so stop masking it
         from agent.redact_secret_sources import publish_secret_source_values
 
@@ -307,15 +399,8 @@ def _hydrate_profile_secret_sources(home: Path) -> dict[str, str]:
     # profile's secret scope, which the Portal/plane resolvers read). Checked before anything of
     # this attempt is recorded: the remote backend refuses the profile (raises, nothing cached, so
     # every retry refuses again until the mapping is removed); the file backend drops the selector.
-    from hermes_cli.config_backend import get_config_backend
+    _refuse_protected_env_from_sources(report, backend, env_before, env=local_env, routed_home=home)
 
-    _refuse_protected_env_from_sources(report, get_config_backend(), env_before, env=local_env, routed_home=home)
-
-    # Routed profiles have no runtime reset path. Keep a failed source retryable so correcting its
-    # profile-local bootstrap credentials takes effect on the next turn; successful sources from a
-    # mixed report are still snapshotted below and can be used while the failed source recovers.
-    if all(src.result.ok for src in report.sources):
-        _APPLIED_HOMES.add(home_key)
     # Same ownership bookkeeping as the process-global path: a name this profile's source supplied — applied,
     # or skipped because the private mapping already had it — is a source-owned name the routed-child scrub
     # must know about, or a sibling still inherits the launch value for it (review on f5f88d5058).
@@ -327,7 +412,18 @@ def _hydrate_profile_secret_sources(home: Path) -> dict[str, str]:
             continue
         _SECRET_SOURCES[name] = applied.source
         values[name] = value
-    _SECRET_SOURCE_VALUES_BY_HOME[home_key] = values
+    # Values and the loaded marker commit together, and only when no reset landed since this attempt
+    # began: a reset mid-pull otherwise leaves its old values, or a loaded marker with none, in place.
+    # Routed profiles have no runtime reset path. Keep a failed source retryable so correcting its
+    # profile-local bootstrap credentials takes effect on the next turn; successful sources from a
+    # mixed report are still snapshotted and can be used while the failed source recovers.
+    with _SECRET_SOURCE_RECORD_LOCK:
+        if _generation(home_key) != generation:
+            return _STALE
+        _SECRET_SOURCE_VALUES_BY_HOME[home_key] = values
+        _SECRET_SOURCE_RESTORE_BY_HOME[home_key] = _applied_over_dotenv(report, values)
+        if all(src.result.ok for src in report.sources):
+            _APPLIED_HOMES.add(home_key)
     from agent.redact_secret_sources import publish_secret_source_values
 
     publish_secret_source_values(home, values)
@@ -342,19 +438,23 @@ def reset_secret_source_cache(hermes_home: str | os.PathLike | None = None) -> N
     a sibling's hydrated snapshot — the sibling's next scope build would run empty until it re-hydrated
     (#102041)."""
     if hermes_home is None:
-        _APPLIED_HOMES.clear()
         _SECRET_SOURCES.clear()
         _SOURCE_SUPPLIED_NAMES.clear()
-        _SECRET_SOURCE_VALUES_BY_HOME.clear()
-        _SECRET_SOURCE_RESTORE_BY_HOME.clear()
+        with _SECRET_SOURCE_RECORD_LOCK:
+            _GLOBAL_GENERATION[0] += 1
+            _APPLIED_HOMES.clear()
+            _SECRET_SOURCE_VALUES_BY_HOME.clear()
+            _SECRET_SOURCE_RESTORE_BY_HOME.clear()
         _SECRET_SOURCE_WRITES_BY_HOME.clear()
         _SKIPPED_SOURCE_VALUES_BY_HOME.clear()
         _RELEASED_BRIDGE_CLAIMS_BY_HOME.clear()
         return
     home_key = hermes_home_key(hermes_home)
-    _APPLIED_HOMES.discard(home_key)
-    _SECRET_SOURCE_VALUES_BY_HOME.pop(home_key, None)
-    _SECRET_SOURCE_RESTORE_BY_HOME.pop(home_key, None)
+    with _SECRET_SOURCE_RECORD_LOCK:
+        _HOME_GENERATIONS[home_key] = _HOME_GENERATIONS.get(home_key, 0) + 1
+        _APPLIED_HOMES.discard(home_key)
+        _SECRET_SOURCE_VALUES_BY_HOME.pop(home_key, None)
+        _SECRET_SOURCE_RESTORE_BY_HOME.pop(home_key, None)
 
 
 def format_secret_source_suffix(env_var: str) -> str:
@@ -391,7 +491,7 @@ def _format_offending_chars(value: str, limit: int = 3) -> str:
     return ", ".join(seen)
 
 
-def _cleaned_credential(key: str, value: str) -> str:
+def cleaned_credential(key: str, value: str) -> str:
     """*value* as ``_sanitize_loaded_credentials`` leaves it: non-ASCII stripped from a credential name."""
     if value.isascii() or not any(key.endswith(suffix) for suffix in _CREDENTIAL_SUFFIXES):
         return value
@@ -406,7 +506,7 @@ def _sanitize_loaded_credentials() -> None:
     provider-side "invalid API key" errors (see #6843).
     """
     for key, value in list(os.environ.items()):
-        cleaned = _cleaned_credential(key, value)
+        cleaned = cleaned_credential(key, value)
         if cleaned == value:
             continue
         os.environ[key] = cleaned
@@ -524,7 +624,7 @@ def launch_supplied(name: str) -> bool:
         if name in _LOADED_DOTENV_KEYS:
             return False
         launch = (_LAUNCH_ENVIRON or {}).get(name)
-        return launch is not None and os.environ.get(name) in (launch, _cleaned_credential(name, launch))
+        return launch is not None and os.environ.get(name) in (launch, cleaned_credential(name, launch))
 
 
 def environ_before_dotenv(name: str) -> str | None:
@@ -579,10 +679,14 @@ def resolve_home_dotenv(home: Path, *, include_managed: bool = True, process_hom
 def resolve_home_dotenv_layers(home: Path, *, include_managed: bool = True, process_home: bool | None = None,
                                lookup_env: dict[str, str] | None = None,
                                live_names: Callable[[str], bool] | None = None,
+                               source_fill: Mapping[str, str] | None = None,
+                               source_overrides: Mapping[str, str] | None = None,
                                ) -> tuple[dict[str, str], dict[str, str]]:
     """*home*'s ``.env`` and the administrator-managed ``.env`` as ``load_hermes_dotenv`` would publish them,
     read-only and each on its own: both with override and ``${VAR}`` expanded by the same rules, the managed
-    layer seeing the home's. External secret sources and the project ``.env`` are not included.
+    layer seeing the home's. Before managed expansion, *source_fill* fills missing or empty profile values
+    and *source_overrides* replaces existing ones. Neither mapping is returned as file content. The project
+    ``.env`` is not included.
 
     A home whose profile a plugin runs elsewhere has no layer of its own (its ``.env`` is that backend's), as in
     the load. *include_managed=False* leaves the managed layer out, for a check about the profile's own file.
@@ -636,6 +740,12 @@ def resolve_home_dotenv_layers(home: Path, *, include_managed: bool = True, proc
         return values
 
     own = layer(own_path)
+    if source_fill:
+        for name, value in source_fill.items():
+            if not cleaned_credential(name, own.get(name, "")):
+                lookup_env[name] = value
+    if source_overrides:
+        lookup_env.update(source_overrides)
     return own, layer(managed_path)
 
 
@@ -1370,11 +1480,11 @@ def _apply_external_secret_sources(home_path: Path) -> None:
             values[name] = os.environ[name]
             _release_bridge_claim(name)  # a value a source supplies is the operator's, even one it skipped
     _record_secret_source_writes(home_key, report, supplied, environ_before, staged, launch_env_captured)
-    if values:
-        _SECRET_SOURCE_VALUES_BY_HOME[home_key] = values
+    with _SECRET_SOURCE_RECORD_LOCK:
+        if values:
+            _SECRET_SOURCE_VALUES_BY_HOME[home_key] = values
+        _SECRET_SOURCE_RESTORE_BY_HOME[home_key] = _applied_over_dotenv(report, values)
     _publish_live_source_values(home_key, home_path, values, report.sources)
-    _SECRET_SOURCE_RESTORE_BY_HOME[home_key] = {
-        n: values[n] for n, a in report.provenance.items() if a.authoritative and n in values}
 
     for src in report.sources:
         if src.applied:
@@ -1437,9 +1547,7 @@ def _publish_live_source_values(home_key: str, home_path: Path, values: dict[str
 def _published_value(name: str, staged: dict) -> str | None:
     """The value this pass published for *name*, in the form ``_sanitize_loaded_credentials`` leaves it."""
     value = staged.get(name)
-    if value is None or value.isascii() or not name.endswith(_CREDENTIAL_SUFFIXES):
-        return value
-    return value.encode("ascii", errors="ignore").decode("ascii")
+    return None if value is None else cleaned_credential(name, value)
 
 
 def _launch_policy():

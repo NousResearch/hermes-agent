@@ -232,6 +232,11 @@ Provider-supplied `reset_at` timestamps override these default cooldowns; a per-
 
 The `has_retried_429` flag resets on every successful API call, so a single transient 429 doesn't trigger rotation.
 
+**Codex quota checks.** If Codex rejects a sign-in while Hermes checks whether your allowance has
+reset, Hermes tries to refresh that login once, even if its token has not expired. If the new login
+is also rejected, sign in again rather than waiting for the old reset time. A successful refresh
+alone does not clear a usage limit: Hermes checks the allowance again first.
+
 **Quota benches are temporary for the live session too.** When a 429/402 rotates a session off a
 credential, that session checks at the start of each turn whether the benched credential is back in
 rotation and moves back to it as soon as its cooldown lifts — the same choice a new session would make.

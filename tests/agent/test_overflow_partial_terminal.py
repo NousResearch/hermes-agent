@@ -151,9 +151,8 @@ class TestRecoverFromTruncationOverflowTerminal:
         result = verdict.result or {}
         assert result.get("failed") is True
         assert result.get("final_response") == _CONTEXT_OVERFLOW_PARTIAL_FINAL
-        # #98722 typed bit: the gateway consumes this to reset/move future input
-        # to a clean session instead of leaving the bloated one authoritative.
-        assert result.get("compression_exhausted") is True
+        # No compression ran, so the gateway must keep the session (no exhaustion bit).
+        assert "compression_exhausted" not in result
         # The interrupted tool tail is closed so the next user turn alternates;
         # no fragment or nudge was appended.
         assert messages[-1]["role"] == "assistant"

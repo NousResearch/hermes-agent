@@ -213,6 +213,11 @@ class CLISessionMixin:
     """Session lifecycle for the interactive CLI: new/resume/save, undo/retry rewinds, yolo
     persistence, manual compression, and exit summary."""
 
+    # Set by CLIInitMixin before the compact startup line is rendered.
+    api_key: Any
+    base_url: str | None
+    _provider_source: str | None
+
     def _restore_session_cwd(self, session_meta: dict, *, quiet: bool = False) -> None:
         """Relaunch a resumed session in the directory it was started from.
 
@@ -291,6 +296,8 @@ class CLISessionMixin:
         if len(model_short) > 30:
             model_short = model_short[:27] + "..."
         api_indicator = "[green bold]●[/]" if self.api_key else "[red bold]●[/]"
+        if not self.api_key and self.base_url and self._provider_source is None:
+            api_indicator = "[dim]○[/]"
         try:
             from hermes_cli.skin_engine import get_active_skin
             skin = get_active_skin()

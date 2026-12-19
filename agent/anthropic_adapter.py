@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from contextlib import suppress
 from copy import copy as _shallow_copy
 from typing import Any, Dict, List, Optional
@@ -80,7 +81,7 @@ THINKING_BUDGET = {"xhigh": 32000, "high": 16000, "medium": 8000, "low": 4000}
 # low/medium/high/xhigh/max; Opus/Sonnet 4.6 have no xhigh, so callers downgrade xhigh->max
 # there (see _supports_xhigh_effort). "minimal" is a legacy alias for low on every model.
 ADAPTIVE_EFFORT_MAP = {
-    "ultra": "max", "max": "max", "xhigh": "xhigh", "high": "high", "medium": "medium", "low": "low",
+    "persistent": "max", "ultra": "max", "max": "max", "xhigh": "xhigh", "high": "high", "medium": "medium", "low": "low",
     "minimal": "low",
 }
 
@@ -878,8 +879,86 @@ def buffer_anthropic_tool_input(api_kwargs: dict[str, Any], base_url: str | None
         tool["eager_input_streaming"] = False
 
 
+_POST_STOP_EOF_DRAIN_SECONDS = 0.05
+
+
+def _raw_stream_conn_and_releaser(inner: Any) -> tuple[Any, Any]:
+    """Return ``(httpcore_conn, stream_with_close)`` for a sync httpx/httpcore stream, if present.
+    ``stream_with_close`` is the outermost httpcore stream whose ``close()`` returns the connection
+    to the pool."""
+    obj = getattr(getattr(inner, "response", None), "stream", None)
+    releaser = None
+    for _ in range(6):
+        if obj is None:
+            return None, None
+        if releaser is None and getattr(obj, "_pool", None) is not None and callable(getattr(obj, "close", None)):
+            releaser = obj
+        conn = getattr(obj, "_connection", None)
+        if conn is not None:
+            return conn, releaser or obj
+        nxt = None
+        for attr in ("_httpcore_stream", "_stream"):
+            candidate = getattr(obj, attr, None)
+            if candidate is not None and candidate is not obj:
+                nxt = candidate
+                break
+        obj = nxt
+    return None, None
+
+
+def _drain_eof_briefly(inner: Any, iterator: Any) -> None:
+    """Finish reading a compliant HTTP/1.1 server's trailing EOF/zero-chunk so httpx returns the
+    socket to the keep-alive pool, enforcing a hard ~50 ms total deadline across every underlying
+    read so a proxy that withholds the terminating chunk (or sends heartbeats) never stalls.
+    Skipped for HTTP/2 or non-h11 transports so multiplexed streams are never affected."""
+    conn, releaser = _raw_stream_conn_and_releaser(inner)
+    h11_state = getattr(conn, "_h11_state", None)
+    net = getattr(conn, "_network_stream", None)
+    orig_read = getattr(net, "read", None)
+    if h11_state is None or net is None or not callable(orig_read):
+        return
+    deadline = time.monotonic() + _POST_STOP_EOF_DRAIN_SECONDS
+
+    def _restore() -> None:
+        if net.read is _bounded_read:
+            net.read = orig_read
+
+    def _bounded_read(max_bytes: int, timeout: float | None = None) -> bytes:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            _restore()
+            raise TimeoutError("post-message_stop EOF drain deadline expired")
+        bounded = remaining if timeout is None else min(timeout, remaining)
+        return orig_read(max_bytes, timeout=bounded)
+
+    # Restore net.read BEFORE httpcore's stream close() releases the connection back to the pool,
+    # even if a buffered zero-chunk finishes without calling _bounded_read.
+    orig_close = getattr(releaser, "close", None) if releaser is not None else None
+    if callable(orig_close):
+        def _close_then_release() -> None:
+            _restore()
+            releaser.close = orig_close
+            orig_close()
+        releaser.close = _close_then_release
+
+    net.read = _bounded_read
+    try:
+        for _ in iterator:
+            if time.monotonic() >= deadline:
+                break
+    except Exception:
+        logger.debug("Anthropic stream held open after message_stop; closing without waiting for EOF", exc_info=True)
+    finally:
+        _restore()
+        if callable(orig_close) and getattr(releaser, "close", None) is not orig_close:
+            releaser.close = orig_close
+
+
 class _AnthropicStreamGuard:
-    """Raw SSE proxy that normalizes null usage and validates completed tool input JSON."""
+    """Normalize usage, validate completed tool arguments, and finish at message_stop.
+
+    A brief EOF drain after message_stop preserves HTTP keep-alive reuse.
+    """
 
     def __init__(self, inner):
         self._inner = inner
@@ -894,7 +973,8 @@ class _AnthropicStreamGuard:
         tool_input_json: dict[int, str] = {}
         input_error: MalformedToolInputError | None = None
         stop_reason = None
-        for event in self._inner:
+        it = iter(self._inner)
+        for event in it:
             etype = getattr(event, "type", None)
             if etype == "message_start":
                 message = getattr(event, "message", None)
@@ -936,16 +1016,17 @@ class _AnthropicStreamGuard:
                             parse_completed_tool_input(raw_json, index=index)
                 tool_input_json.clear()
             yield event
+            if etype == "message_stop":
+                _drain_eof_briefly(self._inner, it)
+                return
 
 
 def normalize_stream_usage(message_stream: Any) -> Any:
-    """Guard raw SSE events before the SDK accumulates them.
+    """Wrap the SDK raw stream to normalize usage and validate completed tool arguments.
 
-    Anthropic-compatible providers (MiniMax) send ``usage: null`` on message_start and/or
-    message_delta; the SDK's accumulate_event() then dies on ``usage.output_tokens`` mid-
-    iteration (#60683). Completed tool_use input buffers are also parsed strictly because the
-    SDK's partial-mode parser can seal truncated parallel arguments as valid-looking calls.
-    Wraps ``MessageStream._raw_stream`` in place; no-op for other shapes."""
+    Some Anthropic-compatible providers send null usage before accumulation (#60683).
+    The proxy also ends promptly after message_stop.
+    """
     raw = getattr(message_stream, "_raw_stream", None)
     if raw is None or not hasattr(raw, "__iter__"):
         return message_stream

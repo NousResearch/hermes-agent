@@ -175,6 +175,34 @@ class TestComposeGuard:
 
         assert mock_phase.called
 
+    @pytest.mark.platforms("posix")
+    def test_compose_probe_and_recipe_share_filtered_environment(self, tmp_path, monkeypatch):
+        docker = tmp_path / "docker"
+        docker.write_text(
+            "#!/bin/sh\n"
+            'echo "$VERIFY_PROJECT:${OPENAI_API_KEY+set}" > "$2.env"\n'
+        )
+        docker.chmod(0o755)
+        monkeypatch.setenv("PATH", str(tmp_path))
+        monkeypatch.setenv("VERIFY_PROJECT", "demo")
+        monkeypatch.setenv("OPENAI_API_KEY", "test-only")
+
+        def wait_for_start(url, timeout):
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                marker = tmp_path / "up.env"
+                if marker.exists() and marker.read_text().endswith("\n"):
+                    return True, 200, None
+                time.sleep(0.01)
+            return False, None, "start did not finish"
+
+        monkeypatch.setattr("agent.verify.runner._poll_readiness", wait_for_start)
+        result = run_verify(tmp_path, self._compose_recipe(), ready_timeout=5)
+        assert result.ok
+        steps = ("ps", "build", "up")
+        observed = {step: (tmp_path / f"{step}.env").read_text().strip() for step in steps}
+        assert observed == dict.fromkeys(steps, "demo:")
+
     def test_guard_skipped_when_no_mutating_phase_selected(self, tmp_path, monkeypatch):
         probe = MagicMock()
         monkeypatch.setattr("agent.verify.runner._compose_live_state_reason", probe)

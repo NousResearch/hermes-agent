@@ -652,7 +652,9 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
     serving aggregator's detail overrides models.dev (adds ``can_disable_reasoning``). ``supported_efforts``
     is deliberately NOT forwarded — it under-reports levels that work. ``reasoning_efforts`` is the
     model's explicit declaration (config ``reasoning_efforts`` or the managed catalog), present only then."""
-    from agent.codex_service_tiers import daybreak_offered, extended_context_window, ultrafast_offered
+    from agent.codex_service_tiers import (
+        daybreak_offered, extended_context_window, persistent_offered, ultrafast_offered,
+    )
     from agent.reasoning_effort import explicit_route_efforts
     from hermes_cli.models import model_supports_ultrafast, resolve_fast_mode_overrides
 
@@ -702,6 +704,8 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
                 entry["daybreak"] = True
             if (window := extended_context_window(model, provider=slug, base_url=row.get("api_url"))):
                 entry["context_window"] = window  # the Desktop 900K toggle labels this account's real budget
+            if reasoning and persistent_offered(model, provider=slug, base_url=row.get("api_url")):
+                entry["persistent_reasoning"] = True
             if reasoning and (levels := _explicit_efforts(slug, model, row.get("api_url"))):
                 # The model's own declared levels (#164122): the same answer the entry clamp uses.
                 entry["reasoning_efforts"] = list(levels)
@@ -1074,6 +1078,7 @@ def _apply_pricing(rows: list[dict], *, force_fresh_nous_tier: bool = False, cac
                    allow_nous_plan: bool = True) -> None:
     """Set ``row["pricing"] = {model_id: {input, output, cache | None, free}}``; for Nous also
     ``free_tier`` (account is free-tier) and ``unavailable_models`` (paid models a free user can't pick).
+    A usage-window row keeps ``pricing`` alongside ``plan_usage``: the picker decides which to paint.
     ``cached_only`` never hits the network: unknown Nous entitlement fails closed (``free_tier_pending``,
     all models locked) and missing pricing is marked ``pricing_pending``."""
     from hermes_cli.models_pricing import (
@@ -1177,8 +1182,9 @@ def _apply_pricing(rows: list[dict], *, force_fresh_nous_tier: bool = False, cac
                 # Rows that draw nothing from the window (never dimmed; "Free" unless subscription-billed).
                 row["usage_free_models"] = usage_free_models(list(models), raw_pricing)
                 row["plan_usage"] = plan_usage.with_pricing({m: raw_pricing.get(m) for m in models}).to_payload()
-                # Window plans: the picker shows the multiplier, not per-token prices.
-                row.pop("pricing", None)
+                # Window plans keep their formatted pricing too: the CLI picker keys on
+                # ``plan_usage`` and still shows the gateway multiplier, while a client that opts
+                # into per-million-token prices renders both.
 
 
 def inject_local_runtime_row(rows: list[dict], ctx: ConfigContext) -> tuple[list[dict], dict | None]:

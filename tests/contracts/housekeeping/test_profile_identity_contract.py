@@ -314,3 +314,19 @@ def test_profile_identity_is_scope_isolated(backend, scope_a, scope_b):
     assert store_a.profile_identity.purge_profile(NEW).gateway_routing == 2
     assert keys_of(backend, scope_b, OLD, "t1")["binding_key"] == profile_namespace(OLD) + f"{NS}:t1"
     assert store_b.profile_identity.purge_profile(OLD).telegram_dm_topic_bindings == 1
+
+
+def test_rehome_paths_rewrites_saved_media_paths_once_and_leaves_the_rest(backend, scope_a):
+    """A profile copied to another home: its messages' paths under the old home move to the new one."""
+    from persistence.conversation.messages import NewMessage
+    store = backend.open(scope_a)
+    sid = SessionId("media-1")
+    store.sessions.create(NewSession(session_id=sid, source=NS))
+    store.messages.append(sid, NewMessage(role="user", content="@image:/old/home/images/a.png\n\nwhat is it?"))
+    store.messages.append(sid, NewMessage(role="assistant", content="A cat, in /elsewhere/images/a.png."))
+    identity = store.profile_identity
+
+    assert identity.rehome_paths({"/old/home/images/": "/new/home/images/", "": "/x/", "/same/": "/same/"}) == 1
+    contents = [row.content for row in store.messages.read_transcript(sid)]
+    assert contents == ["@image:/new/home/images/a.png\n\nwhat is it?", "A cat, in /elsewhere/images/a.png."]
+    assert identity.rehome_paths({"/old/home/images/": "/new/home/images/"}) == 0

@@ -52,8 +52,8 @@ class SelectionChanged(ValueError):
     caller re-reads the selection and proposes again (nothing was published)."""
 
 
-# config.yaml bytes -> their projection: every publication snapshots every home's selection twice, so a pass of
-# one or two requests per home re-parsed each unchanged config.yaml O(homes) times.
+# Each publication snapshots every home's selection repeatedly. Cache projections by bytes
+# to avoid re-parsing each unchanged config.yaml O(homes) times in a pass over profiles.
 _PROJECTIONS: dict[bytes, bytes] = {}
 _PROJECTIONS_MAX = 4096
 
@@ -187,15 +187,19 @@ def _refresh_edits(previews: list[ConfigEdit], render: Callable[[Path, bytes | N
     return sorted(edits.values(), key=_link_depth, reverse=True)
 
 
+def _check_selection(configs: dict[Path, bytes | None]) -> None:
+    if selection_snapshot() != configs:
+        raise SelectionChanged("plugin configuration changed while preparing publication; retry")
+
+
 def publish_configs(project: Path, configs: dict[Path, bytes | None], previews: list[ConfigEdit],
                     render: Callable[[Path, bytes | None], bytes]) -> None:
-    """Publish one selection or a batch of evictions. Never lock homes during the build or the scan."""
+    """Publish one selection or a batch of evictions. Lock only edited homes, after the build."""
     # The tool-only build stage imports PM before hermes_cli is available.
     from hermes_cli.runtime_state import config_write_locks
     from hermes_constants import mkdir_under_hermes_home
 
-    if selection_snapshot() != configs:
-        raise SelectionChanged("plugin configuration changed while preparing publication; retry")
+    _check_selection(configs)
     for path, previous, _ in previews:
         if previous is None:
             if path.is_symlink():
@@ -203,7 +207,10 @@ def publish_configs(project: Path, configs: dict[Path, bytes | None], previews: 
             if not path.parent.exists():
                 mkdir_under_hermes_home(path.parent)
     with config_write_locks(path for path, _, _ in previews):
-        _write_configs(project, _refresh_edits(previews, render))
+        edits = _refresh_edits(previews, render)
+        # An unedited profile can change the shared environment while we wait.
+        _check_selection(configs)
+        _write_configs(project, edits)
 
 
 def _write_configs(project: Path, edits: list[ConfigEdit]) -> None:
@@ -348,8 +355,6 @@ class StagedPlugin:
         from hermes_cli.auth import _file_lock
         from pm.store import tree_digest
 
-        if selection_snapshot() != self.configs:
-            raise SelectionChanged("Plugin enablement changed while preparing the update; retry.")
         if tree_digest(self.staged) != self.staged_digest:
             raise ValueError("Staged plugin files changed while preparing the update; retry.")
         lock = self.metadata.with_name(f"{self.metadata.name}.lock")
@@ -364,6 +369,8 @@ class StagedPlugin:
             current = tree_digest(self.target) if self.target.exists() else None
             if current != self.target_digest:
                 raise ValueError("Plugin files changed while preparing the update; retry.")
+            if selection_snapshot() != self.configs:
+                raise SelectionChanged("Plugin enablement changed while preparing the update; retry.")
             backup = self.target.parent / f".previous-{uuid.uuid4().hex}"
             row = {
                 "kind": "plugin", "target": str(self.target), "backup": str(backup), "metadata": str(self.metadata),

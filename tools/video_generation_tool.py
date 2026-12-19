@@ -27,6 +27,7 @@ from agent.video_gen_provider import (
     checked_media_str,
     error_response)
 from tools.registry import registry, tool_error
+from utils.booleans import parse_bool_token
 
 logger = logging.getLogger(__name__)
 
@@ -136,10 +137,6 @@ def _missing_provider_error(configured: Optional[str]) -> str:
         error_type="no_provider_configured"))
 
 
-_BOOL_WORDS = {"true": True, "1": True, "yes": True, "on": True,
-               "false": False, "0": False, "no": False, "off": False}
-
-
 def _coerce_int(value: Any) -> Optional[int]:
     try:
         return None if value is None or value == "" else int(value)
@@ -150,7 +147,7 @@ def _coerce_int(value: Any) -> Optional[int]:
 def _coerce_bool(value: Any) -> Optional[bool]:
     if isinstance(value, bool):
         return value
-    return _BOOL_WORDS.get(value.strip().lower()) if isinstance(value, str) else None
+    return parse_bool_token(value) if isinstance(value, str) else None
 
 
 # Reference lists the tool accepts, keyed by the capabilities() count that advertises each one.

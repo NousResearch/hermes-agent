@@ -323,6 +323,25 @@ def test_a_late_answer_never_reopens_a_finished_move(portal, monkeypatch):
     assert len(portal.claims) == 2 and _only_record()["state"] == "gone"
 
 
+def test_a_busy_store_during_cohort_refresh_preserves_the_claim(portal, monkeypatch):
+    from hermes_cli import guest_handoff
+
+    portal.claim_answers = [httpx.Response(200, json={**CLAIMED, "cohort_carried": True})]
+    _mint_guest()
+    _save(_account())
+    real_bearer = guest_handoff._bearer
+
+    def busy_on_refresh(*, force=False):
+        if force:
+            raise TimeoutError("busy")
+        return real_bearer()
+
+    monkeypatch.setattr(guest_handoff, "_bearer", busy_on_refresh)
+    assert guest_handoff.drain()[0]["state"] == "claimed"
+    assert guest_handoff.drain() == []
+    assert len(portal.claims) == 1
+
+
 def test_a_busy_store_lock_leaves_the_move_for_a_later_run(portal, monkeypatch):
     from hermes_cli import guest_handoff
     _mint_guest()

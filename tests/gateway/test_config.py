@@ -45,6 +45,18 @@ def test_a_malformed_legacy_extra_does_not_discard_yaml_switches(tmp_path, monke
     assert not bots[Platform.DISCORD].enabled
 
 
+@pytest.mark.parametrize("thread,echo", [("[true]", "[]"), ("{x: true}", "{}")])
+def test_gateway_collection_flags_keep_yaml_truthiness(tmp_path, monkeypatch, thread, echo):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text(
+        f"gateway:\n  thread_sessions_per_user: {thread}\n  stt_echo_transcripts: {echo}\n",
+        encoding="utf-8",
+    )
+    cfg = load_gateway_config(strict=True)
+    assert cfg.thread_sessions_per_user is True
+    assert cfg.stt_echo_transcripts is False
+
+
 @pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
 def test_gateway_file_layers_preserve_unicode_and_fallback(tmp_path, monkeypatch, encoding):
     import json

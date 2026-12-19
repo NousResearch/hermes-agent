@@ -129,7 +129,7 @@ def _(rid, params, pdb, conn) -> dict:
 def _(rid, params, pdb, conn) -> dict:
     proj = _require_project(pdb, conn, params)
     updated = pdb.set_project_agents(conn, proj.id, _validated_agents(params) or [])
-    return _ok(rid, {"project": updated.to_dict()})
+    return _ok(rid, {"project": updated.to_dict()})  # ty: ignore[unresolved-reference]
 
 
 @_projects_method("projects.archive")

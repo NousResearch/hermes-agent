@@ -94,7 +94,7 @@ export const enProjects: Translations['sidebar']['projects'] = {
   back: 'All projects',
   shareAgents: 'Share with agents…',
   shareAgentsTitle: name => `Share “${name}”`,
-  shareAgentsHint: 'Choose which agents on this machine can see this project.',
+  shareAgentsHint: 'Choose which agents here can see this project.',
   shareAgentsRequired: 'Keep at least one agent attached.',
   shareAgentsSave: 'Save',
   sharedWith: agents => `Shared with ${agents}`,

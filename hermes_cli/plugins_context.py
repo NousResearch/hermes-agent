@@ -104,9 +104,9 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         """Resolve only an environment name declared by the loaded package."""
         from agent.secret_scope import get_secret
 
-        entries = self.manifest.requires_env + self.manifest.optional_env
-        if not name or not any(name == (v.get("name") if isinstance(v, dict) else v) for v in entries):
-            raise ValueError(f"{self.plugin_id}: declare {name} in requires_env or optional_env")
+        from hermes_cli.plugins_manifest import require_declared_env
+
+        require_declared_env(self.manifest, name)
         return get_secret(name)
 
     def get_config(self, key: str, default: Any = None) -> Any:

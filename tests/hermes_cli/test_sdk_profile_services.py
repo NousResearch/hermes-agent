@@ -8,7 +8,7 @@ import httpx
 import pytest
 
 import providers
-from agent.runtime_scope import bind_profile_scope
+from agent.runtime_scope import bind_profile_scope, bind_state, scope_for_profile
 from hermes_cli import plugins
 from hermes_cli.plugins_state import PluginState
 from tests._fixtures.provider_registry_isolation import isolated_provider_registry
@@ -46,7 +46,14 @@ plugin = Plugin()
 def build(services):
     class Local(ProviderProfile):
         def build_extra_body(self, **kwargs):
-            return {"pid": os.getpid(), "folder": str(services.data_dir)}
+            try:
+                services.secrets.get("UNDECLARED_FLAG")
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("undeclared name accepted")
+            return {"pid": os.getpid(), "folder": str(services.data_dir),
+                    "matches": services.secrets.get("LISTING_VARIANT") == kwargs.get("variant")}
     return Local(name="listing")
 
 plugin.model_provider(build)
@@ -99,14 +106,19 @@ def test_model_storage_uses_the_package_id_in_the_serving_profile(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
 ) -> None:
     home = _home_with_plugins(tmp_path, monkeypatch, {"sample-model": _MODEL}, isolation=mode)
-    (home / "plugins" / "sample-model" / "plugin.yaml").write_text("name: sample-model\nkind: model-provider\n")
+    (home / "plugins" / "sample-model" / "plugin.yaml").write_text(
+        "name: sample-model\nkind: model-provider\nrequires_env: [LISTING_VARIANT]\n"
+    )
     manager = plugins.get_plugin_manager()
     with isolated_provider_registry():
         try:
             manager.discover_and_load(force=True)
             profile = providers.get_provider_profile("listing")
             assert profile is not None, providers.plugin_load_errors()
-            reply = profile.build_extra_body()
+            for variant in ("short", "long"):
+                with bind_state(scope_for_profile(home), secrets={"LISTING_VARIANT": variant}, terminal=False):
+                    reply = profile.build_extra_body(variant=variant)
+                    assert reply and reply["matches"]
             assert reply and (reply["pid"] != os.getpid()) == (mode == "host")
             assert Path(reply["folder"]) == home / "plugin-data" / "sample-model"
             if mode == "in_process":

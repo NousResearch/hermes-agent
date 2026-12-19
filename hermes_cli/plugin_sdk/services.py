@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, TypeVar
 from urllib.parse import unquote
 
 if TYPE_CHECKING:
+    from hermes_cli.plugins_manifest import PluginManifest
     from hermes_sdk import NavigationDecision, OAuthResponse, OAuthStatus, Services
     from .activation import Registrar
 
@@ -120,6 +121,33 @@ class _Settings:
 
     def provider(self, family: str, name: str, key: str, default: object = None) -> object:
         return self._ctx.provider_setting(family, name, key, default)
+
+
+def model_manifest(directory: Path) -> "PluginManifest":
+    from hermes_cli.plugins_manifest import parse_manifest_file
+    from .manifest import _manifest
+
+    manifest = parse_manifest_file(_manifest(directory), directory, "user", "")
+    if manifest is None or manifest.kind != "model-provider":
+        raise ValueError("Expected a model-provider manifest")
+    return manifest
+
+
+class ModelSecrets:
+    def __init__(self, manifest: "PluginManifest", read: Callable[[str], str | None]) -> None:
+        self._manifest = manifest
+        self._read = read
+
+    def get(self, name: str) -> str | None:
+        from hermes_cli.plugins_manifest import require_declared_env
+
+        require_declared_env(self._manifest, name)
+        return self._read(name)
+
+    def location(self) -> str:
+        from hermes_constants import display_hermes_home
+
+        return f"{display_hermes_home()}/.env"
 
 
 class _Secrets:

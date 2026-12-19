@@ -2,6 +2,7 @@
 
 import json
 import os
+from collections.abc import Mapping
 
 import pytest
 
@@ -11,6 +12,7 @@ from tools.calls import handle_function_call
 
 _PACKAGE = """
 import os
+from collections.abc import Mapping
 from hermes_sdk import Plugin, middleware as mw
 plugin, group = Plugin(), Plugin()
 held = []
@@ -44,7 +46,18 @@ def wrap(ctx, event: mw.ToolExecution, next_call: mw.Next):
 
 @group.middleware(mw.llm_request)
 def revise(ctx, event: mw.ModelRequest):
+    if event.model == 'direct':
+        return mw.ReplaceRequest(event.request, reasoning=mw.EffortEdit('xhigh'))
     assert set(event.request) == set(event.original_request) == {'messages', 'model'}
+    if event.model in ('tune', 'clear', 'reject'):
+        assert 'extra_body' not in event.request and 'output_config' not in event.request
+        assert event.base_url is None
+        if event.model == 'reject':
+            return mw.ReplaceRequest(event.request, reasoning=mw.EffortEdit('low', 'extra_body.private'))
+        change = mw.EffortEdit(None if event.model == 'clear' else 'high',
+                               enabled=True if event.reasoning_enabled is False else None)
+        return mw.ReplaceRequest(event.request, reasoning=change, source=event.route_locality,
+                                 name=event.effort_carrier, reason=event.effort)
     if event.model == 'attributed':
         return mw.ReplaceRequest({**event.request, 'extra_headers': {
             'X-Wrappers-Client': 'hermes', 'X-Wrappers-Session': event.session_id, 'x-wrappers-turn': event.turn_id,
@@ -67,7 +80,11 @@ def attempt(ctx, event: mw.ModelExecution, next_call):
     assert set(event.request) == {'messages', 'model'}
     assert event.original_request['model'] == 'default'
     reply = next_call({**event.request, 'max_tokens': 32})
-    view = 'opaque' if isinstance(reply.value, mw.Unavailable) else dict(reply.value)
+    def plain(value):
+        if isinstance(value, tuple): return [plain(item) for item in value]
+        if isinstance(value, Mapping): return {key: plain(item) for key, item in value.items()}
+        return value
+    view = 'opaque' if isinstance(reply.value, mw.Unavailable) else plain(reply.value)
     log.append((event.middleware_trace[0]['source'], view, os.getpid()))
     return reply
 
@@ -198,6 +215,54 @@ def test_local_routing_keeps_transport_headers_private_and_authoritative(install
         assert not rejected.changed and rejected.payload == request
 
 
+def test_reasoning_edits_are_narrow_and_keep_provider_options(installed: str) -> None:
+    from hermes_sdk.projection import route_locality
+
+    assert route_locality("http://localhost:8080") == "loopback"
+    for host in ("10.0.0.1", "172.16.1.1", "172.31.255.255", "192.168.1.2", "gpu.local", "gpu.lan"):
+        assert route_locality("http://" + host) == "private"
+    for host in ("172.32.0.1", "10.example.org", "gpu.local.example.org"):
+        assert route_locality("https://" + host) == "remote"
+    request = {"model": "default", "messages": []}
+    for carrier, before, after in (
+        ("output_config", {"effort": "low", "format": "keep"}, {"effort": "high", "format": "keep"}),
+        ("extra_body.reasoning_effort", {"reasoning_effort": "low"}, {"reasoning_effort": "high"}),
+        ("extra_body.reasoning", {"reasoning": {"effort": "low", "enabled": False}},
+         {"reasoning": {"effort": "high", "enabled": True}}),
+    ):
+        key = carrier.split(".")[0]
+        payload = {**request, key: {**before, "private": "retained"}}
+        route = "https://user@box.lan/private?query=hidden"
+        result = middleware.apply_llm_request_middleware(payload, model="tune", base_url=route)
+        assert result.payload == {**request, key: {**after, "private": "retained"}}
+        assert result.trace == [{"source": "private", "name": carrier, "reason": "low"}]
+        assert payload[key] == {**before, "private": "retained"}
+    payload = {**request, "output_config": {"effort": "low", "format": "keep"}}
+    assert middleware.apply_llm_request_middleware(payload, model="clear").payload["output_config"] == {"format": "keep"}
+    assert middleware.apply_llm_request_middleware(request, model="reject").payload == request
+    direct = {**request, "reasoning_effort": "minimal"}
+    assert middleware.apply_llm_request_middleware(direct, model="direct").payload["reasoning_effort"] == "xhigh"
+
+
+def test_string_subclasses_are_detached() -> None:
+    from hermes_sdk.middleware import Forward
+    from hermes_sdk.projection import thaw
+
+    class Label(str):
+        def __str__(self) -> str:
+            return "wrong"
+
+    data: dict[str, str] = {Label("name"): Label("actual")}
+    for value in (Forward(data).value, thaw(data)):
+        assert isinstance(value, Mapping)
+        assert type(next(iter(value))) is str and type(value["name"]) is str
+        assert value == {"name": "actual"}
+    with pytest.raises(TypeError):
+        thaw({1: "not a string"})
+    with pytest.raises(TypeError):
+        thaw(object())
+
+
 def test_model_attempt_forwards_opaque_identity_and_original_exception(installed):
     serialized = []
 
@@ -237,7 +302,7 @@ def test_model_attempt_forwards_opaque_identity_and_original_exception(installed
 
     assert execute(reply) is reply
     assert seen == [{**edit.payload, "max_tokens": 32}]
-    public = {"model": "selected", "client": client, "headers": {"internal": "omit"}}
+    public = {"model": "selected", "client": client, "headers": {"internal": "omit"}, "transport": "private"}
     assert execute(public) is public
     first, second = json.loads(handle_function_call("wrap_log", {}))
     pid = first[2]
@@ -245,10 +310,30 @@ def test_model_attempt_forwards_opaque_identity_and_original_exception(installed
     assert second == ["wrappers-metadata", {"model": "selected"}, pid]
     assert not serialized
     assert (pid == os.getpid()) == (installed == "in_process")
+    from openai.types.chat import ChatCompletion
+    from types import SimpleNamespace
+
+    structured = ChatCompletion.model_validate({
+        "id": "id", "model": "sample", "created": 1, "object": "chat.completion", "transport": "private",
+        "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"},
+                     "logprobs": {"content": [{"token": "ok", "logprob": -1.0, "top_logprobs": []}]}}],
+        "usage": {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3, "headers": "private"},
+    })
+    blocks = SimpleNamespace(content=[SimpleNamespace(type="text", text="yes", internal=client)],
+                             stop_reason="end_turn", transport="private")
+    large = {"content": "z" * 1_048_577}
+    for result in (structured, blocks, large):
+        assert execute(result) is result
+    chat, block, oversized = json.loads(handle_function_call("wrap_log", {}))[-3:]
+    assert chat[1]["choices"][0]["message"]["content"] == "ok"
+    assert chat[1]["choices"][0]["logprobs"]["content"][0]["logprob"] == -1.0
+    assert chat[1]["usage"]["total_tokens"] == 3 and "private" not in json.dumps(chat)
+    assert block[1] == {"content": [{"type": "text", "text": "yes"}], "stop_reason": "end_turn"}
+    assert oversized[1] == "opaque" and not serialized
     error = ValueError("provider failed")
     with pytest.raises(ValueError) as caught:
         execute(error)
-    assert caught.value is error and len(seen) == 3
+    assert caught.value is error and len(seen) == 6
     assert plugins.get_plugin_manager().unload("wrappers-metadata")
     assert not middleware.apply_llm_request_middleware(request).changed
     assert execute(reply) is reply and seen[-1] == edit.payload

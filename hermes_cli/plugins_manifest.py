@@ -355,6 +355,12 @@ def _resolve_module_source(module_name: str, limit: int = 8192) -> str:
     return _read_source_from_origin(resolve_module_origin(module_name), limit)
 
 
+def require_declared_env(manifest: PluginManifest, name: str) -> None:
+    entries = manifest.requires_env + manifest.optional_env
+    if not name or not any(name == (v.get("name") if isinstance(v, dict) else v) for v in entries):
+        raise ValueError(f"{manifest_key(manifest)}: declare {name} in requires_env or optional_env")
+
+
 def manifest_key(manifest: PluginManifest) -> str:
     """Registry id of a manifest: the path-derived ``key`` when set, else the bare ``name``."""
     return manifest.key or manifest.name

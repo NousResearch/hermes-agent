@@ -209,6 +209,7 @@ class HostRuntime:
         self.asgi_apps: dict[str, _ApiCache] = {}
         self.profiles: dict[tuple[str, str], dict[str, Any]] = {}
         self._profile_lock = threading.Lock()
+        self._profile_readers: dict[int, Callable[[str], str | None]] = {}
         self.instance_modules: dict[str, Any] = {}
         self.stopped = threading.Event()
         self.loop = asyncio.new_event_loop()
@@ -450,14 +451,26 @@ class HostRuntime:
         """Run one overridden method (or callable field) of a model-provider profile, loading the
         plugin on first use. A held proxy and its replacement share a path, not a module version."""
         key = str(params["path"]), str(params["module_name"])
-        # Capture temporarily redirects the process-wide provider registrar.
-        with self._profile_lock:
-            profiles = self.profiles.get(key)
-            if profiles is None:
-                profiles = self.profiles[key] = {p.name: p for p in capture_profiles(*key)}
-        target = getattr(profiles[str(params["profile"])], str(params["attr"]))
-        args, kwargs = self._decode_args(params)
-        return encode(self._run(target(*args, **kwargs)))
+        request = serving_request()
+        if request is None:
+            raise RuntimeError("Missing provider request")
+        self._profile_readers[request] = self._host_callable_proxy({"__callable__": params["secret_reader"]})
+        try:
+            with self._profile_lock:
+                profiles = self.profiles.get(key)
+                if profiles is None:
+                    captured = capture_profiles(*key, read_secret=self._profile_secret)
+                    profiles = self.profiles[key] = {p.name: p for p in captured}
+            target = getattr(profiles[str(params["profile"])], str(params["attr"]))
+            args, kwargs = self._decode_args(params)
+            return encode(self._run(target(*args, **kwargs)))
+        finally:
+            self._profile_readers.pop(request, None)
+
+    def _profile_secret(self, name: str) -> str | None:
+        request = serving_request()
+        read = self._profile_readers.get(request) if request is not None else None
+        return read(name) if read is not None else None
 
     def _asgi_app(self, params: dict[str, Any], *, strict: bool = False) -> Any:
         """Stage validated updates separately until a request carries the new revision.
@@ -761,7 +774,7 @@ def _take_protocol_streams():
     return reader, writer
 
 
-def capture_profiles(path: str, module_name: str) -> list[Any]:
+def capture_profiles(path: str, module_name: str, *, read_secret: Callable[[str], str | None] = lambda name: None) -> list[Any]:
     """Import a model-provider plugin and return the profiles it passes to ``register_provider``."""
     import providers
     providers.list_providers()  # bundled + known profiles register before the capture window
@@ -771,7 +784,7 @@ def capture_profiles(path: str, module_name: str) -> list[Any]:
     providers_mod.register_provider = captured.append
     try:
         module = _import_plugin({"path": path, "module_name": module_name, "name": Path(path).name})
-        publish_profiles(module, captured.append)
+        publish_profiles(module, captured.append, read_secret=read_secret)
     finally:
         providers_mod.register_provider = original  # type: ignore[assignment]
     return captured

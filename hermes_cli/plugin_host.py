@@ -418,9 +418,21 @@ class PluginHost:
     def profile_call(self, plugin_dir: str, module_name: str, profile: str, attr: str,
                      args: tuple, kwargs: dict) -> Any:
         """Run a model-provider profile's overridden method / callable field in the host."""
-        self.ensure_started()
-        return self._call("profile_call", {"path": plugin_dir, "module_name": module_name, "profile": profile,
-                                           "attr": attr, "args": encode(list(args)), "kwargs": encode(kwargs)})
+        from agent.secret_scope import get_secret
+        from hermes_cli.plugin_sdk.services import ModelSecrets, model_manifest
+
+        def read_secret(name: str) -> str | None:
+            return ModelSecrets(model_manifest(Path(plugin_dir)), get_secret).get(name)
+
+        channel = self.ensure_started()
+        ref = -1 - secrets.randbits(128)
+        self._host_callables[ref] = _ContinuationRef(read_secret, channel)
+        try:
+            return self._call("profile_call", {"path": plugin_dir, "module_name": module_name, "profile": profile,
+                                               "attr": attr, "args": encode(list(args)), "kwargs": encode(kwargs),
+                                               "secret_reader": ref}, generation=self._generation)
+        finally:
+            self._host_callables.pop(ref, None)
 
     def asgi_request(self, plugin_name: str, dashboard_dir: str, api_file: str, method: str, path: str,
                      query: str, headers: list, body: bytes, *, timeout: Optional[float] = None,

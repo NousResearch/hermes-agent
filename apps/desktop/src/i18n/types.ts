@@ -38,6 +38,7 @@ import type { NotificationSettingsTranslations } from './types_notifications'
 import type { OnboardingTranslations } from './types_onboarding'
 import type { PersonalitiesTranslations } from './types_personalities'
 import type { PluginPreviewAccessTranslations } from './types_plugin_preview_access'
+import type { PluginSettingsFormCopy } from './types_plugin_settings_form'
 import type {
   DesktopHalfMismatchTranslations,
   PluginUpdateAllTranslations,
@@ -2129,15 +2130,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         deepLinkCatalogUnknown: (name: string) => string
         deepLinkCatalogUnavailable: string
         settingsToggle: (name: string) => string
-        settingsForm: {
-          save: string
-          saved: (name: string) => string
-          saveFailed: (name: string) => string
-          required: string
-          optional: string
-          secretSet: string
-          secretStoredAs: (env: string) => string
-        }
+        settingsForm: PluginSettingsFormCopy
       }
     officialCatalog: string
     officialPill: string

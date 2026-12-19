@@ -23,6 +23,7 @@ import { deNotifications } from './de_notifications'
 import { deOnboarding } from './de_onboarding'
 import { dePersonalities } from './de_personalities'
 import { dePluginPreviewAccess } from './de_plugin_preview_access'
+import { dePluginSettingsForm } from './de_plugin_settings_form'
 import { dePluginUpdate } from './de_plugin_update'
 import { dePluginUpdateAll } from './de_plugin_update_all'
 import { dePreviewWeb } from './de_preview_web'
@@ -2812,15 +2813,7 @@ export const deOverrides = {
       deepLinkCatalogUnavailable:
         'Der Hermes-Plugin-Katalog konnte nicht geladen werden. Prüfen Sie Ihre Verbindung und öffnen Sie den Link erneut.',
       settingsToggle: (name: string) => `Einstellungen: ${name}`,
-      settingsForm: {
-        save: 'Einstellungen speichern',
-        saved: (name: string) => `Einstellungen von ${name} gespeichert.`,
-        saveFailed: (name: string) => `Einstellungen von ${name} konnten nicht gespeichert werden`,
-        required: 'Erforderlich',
-        secretSet: '•••••••• (gesetzt)',
-        secretStoredAs: (env: string) =>
-          `Wird in der .env des Profils als ${env} gespeichert, nie in config.yaml; leer lassen, um den aktuellen Wert zu behalten.`
-      }
+      settingsForm: dePluginSettingsForm
     },
     officialCatalog: 'Verfügbar zum Installieren',
     officialPill: 'Offiziell',

@@ -41,7 +41,8 @@ def send_error_kind(error: Exception) -> str:
     if tg._is_bad_request_error(error) or tg._looks_like_auth_error(error):
         return REFUSED
     if (tg._looks_like_connect_timeout(error) or tg._looks_like_pool_timeout(error)
-            or tg._exception_graph_matches(error, "connecterror")):
+            or tg._exception_graph_matches(error, "connecterror")
+            or tg._exception_graph_matches(error, "proxyerror", "proxyerror", "proxy error")):
         return UNSENT
     # A timeout (PTB TimedOut, the send deadline, a 504 Gateway Timeout) or a raw socket error that
     # may have failed mid-write.

@@ -134,6 +134,7 @@ class StoredSessionRow(OpenModel):
     parent_session_id: str | None = None
     pinned: bool | None = None
     unread: bool | None = None
+    last_read_at: float | None = None
     archived: bool | None = None
     actual_cost_usd: float | None = None
     estimated_cost_usd: float | None = None

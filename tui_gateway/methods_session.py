@@ -110,6 +110,10 @@ def _session_row_summary(row: dict, *, tip_row: dict | None = None, resolved_id=
             # projects (api_server._session_response); RPC consumers (desktop pinning /
             # lineage dedup) group on it. #66663.
             "_lineage_root_id": row.get("_lineage_root_id"),
+            # Shared read state with REST /api/sessions (#171466): the durable
+            # last_read_at watermark (lineage-stamped) and the derived unread flag.
+            "unread": bool(tip_row.get("unread", row.get("unread", False))),
+            "last_read_at": row.get("last_read_at"),
             **({} if persistence is None
                else _display_count_field(persistence, row["id"] if resolved_id is None else resolved_id))}
 
@@ -436,6 +440,11 @@ def _session_list_by_title(rid, persistence, title_lookup: str) -> dict:
         # Real compression continuation only: the resolver's unmarked-child fallback could redirect Bot Chat.
         tip = persistence.lineage.tip(row["id"]) or row["id"]
     tip_row = (_row_of(persistence.sessions.get(tip)) or row) if tip != row["id"] else row
+    # ``as_session_row()`` carries the ``last_read_at`` watermark but not the listing's derived
+    # ``unread`` flag; take it from the live tip's listing summary so this row matches session.list.
+    tip_summary = persistence.sessions.summary(tip, compact_rows=True)
+    if tip_summary is not None:
+        tip_row = {**tip_row, "unread": tip_summary.unread}
     return _ok(rid, {"sessions": [_session_row_summary(row, tip_row=tip_row, resolved_id=tip,
                                                        persistence=persistence)]})
 

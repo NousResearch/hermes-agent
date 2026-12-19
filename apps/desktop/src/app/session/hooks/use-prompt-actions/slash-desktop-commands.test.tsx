@@ -1,6 +1,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { getAllSessionMessages, getLatestSessionMessages } from '@/hermes'
 import { resolveTranslations } from '@/i18n/registry'
 import { setRuntimeI18nLocale } from '@/i18n/runtime'
 import { toChatMessages } from '@/lib/chat-messages'
@@ -18,8 +19,12 @@ import { formatHistory } from './slash-desktop-commands'
 // T11 (#134889): Desktop commands the shared gateway refused as `slash.exec`, or that Desktop never
 // offered, run on the owner's existing verbs instead.
 
+const rest = vi.hoisted(() => ({ rows: [] as unknown[] }))
+
 vi.mock('@/hermes', () => ({
-  getLatestSessionMessages: vi.fn(async () => ({ messages: [], session_id: 'session' })),
+  getAllSessionMessages: vi.fn(async () => ({ messages: rest.rows, session_id: 'session' })),
+  getLatestSessionMessages: vi.fn(async () => ({ messages: rest.rows, session_id: 'session' })),
+  getOlderSessionMessages: vi.fn(async () => ({ messages: [], session_id: 'session' })),
   getProfiles: vi.fn(async () => ({ profiles: [] })),
   getHermesConfig: vi.fn(async () => ({ display: { timestamps: false } })),
   getHermesConfigDefaults: vi.fn(async () => ({})),
@@ -80,6 +85,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  rest.rows = []
   cleanup()
   $connection.set(null)
   dropSessionState(RUNTIME_SESSION_ID)
@@ -188,10 +194,9 @@ describe('/rollback', () => {
           : { success: true, restored_to: 'aaaa1111', history_removed: 2 }
       }
 
-      if (method === 'session.resume') {
-        return { messages: rows.slice(0, 2) }
-      }
     })
+
+    rest.rows = rows.slice(0, 2)
 
     const handle = await mount(requestGateway, toChatMessages(rows as never))
 
@@ -199,8 +204,10 @@ describe('/rollback', () => {
     expect(callsOf(requestGateway, 'session.resume')).toEqual([])
     expect(renderedText(handle)).toContain('REMOVED QUESTION')
 
+    vi.mocked(getLatestSessionMessages).mockClear()
     await handle.submitText('/rollback 1')
-    expect(callsOf(requestGateway, 'session.resume')).toEqual([{ session_id: RUNTIME_SESSION_ID }])
+    expect(callsOf(requestGateway, 'session.resume')).toEqual([])
+    expect(vi.mocked(getLatestSessionMessages)).toHaveBeenCalledTimes(1)
     const text = renderedText(handle)
     expect(text).toContain('KEPT ANSWER')
     expect(text).not.toContain('REMOVED QUESTION')
@@ -363,28 +370,64 @@ describe('/config', () => {
 
 describe('/history', () => {
   it("renders the owner's transcript snapshot", async () => {
-    const requestGateway = gateway(method =>
-      method === 'session.resume'
-        ? {
-            messages: [
-              { role: 'user', content: 'first question', row_id: 1 },
-              { role: 'assistant', content: [{ type: 'text', text: 'first answer' }], row_id: 2 },
-              { role: 'tool', content: 'tool noise', row_id: 3 }
-            ]
-          }
-        : undefined
-    )
+    rest.rows = [
+      { role: 'user', content: 'first question', id: 1 },
+      { role: 'assistant', content: [{ type: 'text', text: 'first answer' }], id: 2 },
+      { role: 'tool', content: 'tool noise', id: 3 }
+    ]
+
+    const requestGateway = gateway(() => undefined)
 
     const handle = await mount(requestGateway)
 
     await handle.submitText('/history')
 
-    expect(callsOf(requestGateway, 'session.resume')).toEqual([{ session_id: RUNTIME_SESSION_ID }])
+    // History is a paginated REST read: no session.resume at all (no inlined transcript, no 4130, no attach).
+    expect(callsOf(requestGateway, 'session.resume')).toEqual([])
+    expect(vi.mocked(getAllSessionMessages)).toHaveBeenCalledWith('rt-abc123', undefined)
     expect(callsOf(requestGateway, 'slash.exec')).toEqual([])
     const text = renderedText(handle)
     expect(text).toContain(`${copy.historyYou}: first question`)
     expect(text).toContain(`${copy.historyHermes}: first answer`)
     expect(text).not.toContain('tool noise')
+  })
+
+  it('falls back to the legacy sidecar resume snapshot when the REST route is missing (non-canonical)', async () => {
+    $connection.set({ mode: 'remote', wsUrl: 'ws://localhost/ws' } as never)
+    vi.mocked(getAllSessionMessages).mockRejectedValueOnce(new Error('404: {"detail":"No such API endpoint"}'))
+
+    const requestGateway = gateway(method =>
+      method === 'session.resume' ? { messages: [{ role: 'user', text: 'legacy prompt', row_id: 1 }] } : undefined
+    )
+
+    const handle = await mount(requestGateway)
+    await handle.submitText('/history')
+
+    expect(callsOf(requestGateway, 'session.resume')).toEqual([{ session_id: RUNTIME_SESSION_ID }])
+    expect(renderedText(handle)).toContain('legacy prompt')
+  })
+
+  it('does not fall back to session.resume on an ordinary handler 404 (unknown session)', async () => {
+    $connection.set({ mode: 'remote', wsUrl: 'ws://localhost/ws' } as never)
+    vi.mocked(getAllSessionMessages).mockRejectedValueOnce(new Error('404: {"detail":"Session not found"}'))
+
+    const requestGateway = gateway(() => undefined)
+    const handle = await mount(requestGateway)
+    await handle.submitText('/history')
+
+    expect(callsOf(requestGateway, 'session.resume')).toEqual([])
+    expect(renderedText(handle)).toContain('error:')
+  })
+
+  it('never re-introduces a bare session.resume on a canonical gateway when REST is missing', async () => {
+    vi.mocked(getAllSessionMessages).mockRejectedValueOnce(new Error('404: {"detail":"No such API endpoint"}'))
+
+    const requestGateway = gateway(() => undefined)
+    const handle = await mount(requestGateway)
+    await handle.submitText('/history')
+
+    expect(callsOf(requestGateway, 'session.resume')).toEqual([])
+    expect(renderedText(handle)).toContain('error:')
   })
 
   it('uses the transcript projection: archived turns shown, hidden rows skipped, display_content preferred', () => {
@@ -924,7 +967,7 @@ describe('desktop command notices follow the app language', () => {
     setRuntimeI18nLocale('fr')
     const { $displayTimestamps } = await import('@/store/display-timestamps')
     $displayTimestamps.set(false)
-    const handle = await mount(gateway(method => (method === 'session.resume' ? { messages: [] } : undefined)))
+    const handle = await mount(gateway(() => undefined))
 
     await handle.submitText('/timestamps status')
     await handle.submitText('/rollback diff')

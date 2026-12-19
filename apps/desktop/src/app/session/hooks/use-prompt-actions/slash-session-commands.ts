@@ -11,6 +11,7 @@ import { flushStreamDeltas } from '@/store/stream-delta-flush'
 
 import { sealLiveStream } from './rewind'
 import type { createSlashMessage } from './slash-message'
+import { asSnapshotRow, isSelectableUserTurn, readRecentStoredRows, type SelectableRow } from './stored-history'
 import type { SubmissionDestination } from './submission-destination'
 import {
   type GatewayRequest,
@@ -26,17 +27,10 @@ import {
 // /undo and /retry as the revision-fenced `session.mutate rewind` (Desktop's `session.rewind`),
 // /steer as `session.steer`, and /queue on the composer queue the busy composer already uses.
 
-const COMPACTION_MARKERS = ['[CONTEXT COMPACTION', '[CONTEXT SUMMARY]:', '[END OF PRIOR CONTEXT']
 const TEXT_PARTS = new Set(['input_text', 'output_text', 'text'])
 const PREVIEW_CHARS = 50
 
-interface SnapshotRow {
-  archived?: unknown
-  content?: unknown
-  display_kind?: unknown
-  role?: unknown
-  row_id?: unknown
-}
+type SnapshotRow = SelectableRow
 
 interface RewindReceipt {
   /** Client-side: the target was derived but not rewound; the resend is a separate turn. */
@@ -94,19 +88,6 @@ const rewindErrorText = (err: unknown, command: 'retry' | 'undo') =>
       ? copy().busy(command)
       : errorText(err)
 
-/** A human-authored user turn (`split_user_originated_turn`): no display-only kind other than a
- *  typed /steer, a durable row id, and not a compaction handoff carrier. */
-function isUserTurn(row: SnapshotRow): boolean {
-  return (
-    row.role === 'user' &&
-    (!row.display_kind || row.display_kind === 'steer') &&
-    Number.isSafeInteger(row.row_id) &&
-    // A live row only: a row a compression archived is history the snapshot shows, never a turn to rewind to.
-    !row.archived &&
-    !(typeof row.content === 'string' && COMPACTION_MARKERS.some(marker => String(row.content).includes(marker)))
-  )
-}
-
 /** Lossless /retry text (`retryable_user_text`): '' when the turn has no text, null when it carries
  *  media, unknown or annotated parts (no replay protocol: fail closed). */
 export function retryText(content: unknown): null | string {
@@ -134,7 +115,7 @@ export function retryText(content: unknown): null | string {
 
 /** The Nth newest user turn of the owner's snapshot, or null when there are fewer. */
 export function userTurnFromEnd(rows: readonly SnapshotRow[], turnsBack: number): null | SnapshotRow {
-  const turns = rows.filter(isUserTurn)
+  const turns = rows.filter(isSelectableUserTurn)
 
   return turns.length >= turnsBack ? turns[turns.length - turnsBack] : null
 }
@@ -234,12 +215,24 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
     intent: 'retry' | 'undo',
     deferred = false
   ): Promise<RewindReceipt | undefined> {
-    const { render, sessionId } = out
+    const { render, sessionId, storedSessionId } = out
     const nothing = intent === 'retry' ? copy().retryNothing : copy().undoNothing
-    // The resume snapshot carries every row's durable id and primes the CAS revision/generation the
-    // rewind mutation presents, as Ink's mutateCanonical does.
-    const snapshot = await requestGateway<{ messages?: SnapshotRow[] }>('session.resume', { session_id: sessionId })
-    const target = userTurnFromEnd(Array.isArray(snapshot?.messages) ? snapshot.messages : [], turnsBack)
+    // Prime the CAS revision/generation the rewind mutation presents (as Ink's mutateCanonical does)
+    // with a metadata-only attach: `omit_messages` keeps the transcript out of the RPC response (a bare
+    // resume inlines it all and is refused with 4130 past the resume guard, #173070). Primed BEFORE the
+    // read, so a commit landing in between conflicts the rewind instead of rewinding a stale target.
+    // Its revision/generation are the fence the target is derived under: a commit (and its WS metadata
+    // event) landing while the REST read is in flight must conflict the rewind, not re-stamp the new
+    // fence on this older target.
+    const resumed = await requestGateway<{ execution_generation?: unknown; revision?: unknown }>('session.resume', {
+      session_id: sessionId,
+      omit_messages: true
+    })
+
+    // The durable row ids come from the paginated REST transcript on the owner's connection + profile,
+    // widened page by page only until it holds the Nth newest user turn.
+    const rows = storedSessionId ? await readRecentStoredRows(storedSessionId, destination.owner, turnsBack) : []
+    const target = userTurnFromEnd(rows.map(asSnapshotRow) as SnapshotRow[], turnsBack)
 
     if (!target) {
       return void render(nothing)
@@ -267,7 +260,9 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
     const receipt = await requestGateway<RewindReceipt>('session.rewind', {
       session_id: sessionId,
       target_message_id: target.row_id,
-      derived_target: true
+      derived_target: true,
+      ...(typeof resumed?.revision === 'number' ? { expected_revision: resumed.revision } : {}),
+      ...(typeof resumed?.execution_generation === 'number' ? { expected_generation: resumed.execution_generation } : {})
     })
 
     return { ...receipt, derivedRowId: target.row_id as number }

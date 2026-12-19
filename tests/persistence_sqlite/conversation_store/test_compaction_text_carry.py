@@ -97,3 +97,24 @@ def test_rotation_only_folds_old_stripped_copies_for_display(tmp_path):
         if view != TranscriptView.DISPLAY:
             expected.append("ask")
         assert [m["content"] for m in rows] == expected
+
+
+def test_rotated_lineage_active_view_preserves_live_model_only_merge(tmp_path):
+    from session_rules.turns import MODEL_ONLY_DISPLAY_METADATA_KEY
+
+    db = StoreHolder(tmp_path / "state.db")
+    create_session(db, "parent", source="cli")
+    append_message(db, "parent", "user", "early", timestamp=1)
+    publish_compression_child(db, parent_session_id="parent", child_session_id="child", source="cli",
+                              messages=[{"role": "assistant", "content": "summary", "timestamp": 2}],
+                              require_compression_lease=False)
+    append_message(
+        db, "child", "user", "Q1\n\nQ2", timestamp=3,
+        display_metadata={MODEL_ONLY_DISPLAY_METADATA_KEY: True},
+    )
+    append_message(db, "child", "assistant", "merged reply", timestamp=4)
+
+    active_rows, _, _ = get_messages_page(db, "child", view=TranscriptView.ACTIVE, include_ancestors=True, latest=True, limit=10)
+    display_rows, _, _ = get_messages_page(db, "child", view=TranscriptView.DISPLAY, include_ancestors=True, latest=True, limit=10)
+    assert [m["content"] for m in active_rows] == ["early", "summary", "Q1\n\nQ2", "merged reply"]
+    assert [m["content"] for m in display_rows] == ["early", "summary", "merged reply"]

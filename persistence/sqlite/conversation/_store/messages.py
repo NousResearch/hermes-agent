@@ -1151,6 +1151,7 @@ def _fold_summary_carrier(row, key: Any, first_by_uid: dict) -> Any:
 
 
 def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool = False,
+                                drop_model_only: bool = True,
                                 first_ids: Optional[dict] = None, sort_positions: Optional[dict] = None,
                                 members: Optional[dict] = None):
     """Collapse compaction generations so each logical message appears once (the protected tail is copied
@@ -1196,7 +1197,7 @@ def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool
                 for copy in copies:
                     removed_first.setdefault(copy, row["id"])
                 continue
-        if _is_model_only_row(holder, row) or row["id"] in later_copies:
+        if (drop_model_only and _is_model_only_row(holder, row)) or row["id"] in later_copies:
             continue
         key = key or _display_dedupe_key(holder, row)
         # Only the summary carrier folds by uid: other rewritten copies (a pruned tool stub) must keep

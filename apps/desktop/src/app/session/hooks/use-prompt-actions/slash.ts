@@ -865,7 +865,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           updateSessionState,
           withSlashOutput
         }),
-        ...desktopReadCommandHandlers<SlashActionCtx>({ requestGateway, updateSessionState, withSlashOutput }),
+        ...desktopReadCommandHandlers<SlashActionCtx>({ owner: destination.owner, requestGateway, updateSessionState, withSlashOutput }),
         // `/new <name>` titles the new chat, as in the CLI and TUI.
         new: async ({ arg }) => {
           // `/new` typed in a chat starts the next chat with that chat's agent,

@@ -1529,7 +1529,8 @@ class SessionAuthority:
                 raise AuthorityRefusal("permission_denied", **SUBSCRIPTION_REQUIRED)
             if not isinstance(prompt_id, str) or not prompt_id:
                 raise AuthorityRefusal("invalid_params")
-            return live.controls.respond(ref.session_id, generation, prompt_id, response, kind=kind)
+            return live.controls.respond(ref.session_id, generation, prompt_id, response,
+                                         kind=kind, session_key=live.route)
 
         from gateway.session_prompt_restore import gate_answer  # an answer is taken once, across restarts too
         return await gate_answer(self, actor, ref, generation, prompt_id, response, kind,

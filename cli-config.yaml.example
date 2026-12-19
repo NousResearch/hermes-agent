@@ -1270,6 +1270,13 @@ agent:
   # still fire). Default 3.
   # sanitizer_heal_escalation_threshold: 3
 
+  # Provider safety refusals (finish_reason=content_filter or a content-policy
+  # 400). Default true: the refused turn leaves the model context (it stays on
+  # screen as refused), so a filter that judges the whole thread can't lock the
+  # chat. false keeps the refused turn in the model context; run /undo to remove
+  # it if later messages keep getting refused.
+  # drop_refused_turns: true
+
   # Related in-agent compression timeouts (they live under the top-level
   # compression: block, shown here for discoverability next to the stall
   # watchdog they complement — a hung compression is a common stall cause):

@@ -604,8 +604,10 @@ class CLIChatTurnMixin:
             # out of this session's MODEL context so a later /resume isn't re-sent the blocked
             # content and locked, while KEEPING the user's message visible in the chat as a greyed
             # refused notice. The in-memory history (result["messages"]) is already the clean
-            # pre-refusal history; this makes the durable model read match it.
-            if (turn.result or {}).get("failure_reason") == "content_policy_blocked":
+            # pre-refusal history; this makes the durable model read match it. A turn kept in the
+            # model context (``agent.drop_refused_turns: false``) is left in place.
+            from agent.refused_turns import should_drop_refused_turn
+            if should_drop_refused_turn(turn.result or {}):
                 from agent.agent_init_session import agent_interface
                 from agent.turn_failure_copy import CONTENT_REFUSED_NOTICE
                 _store, _refused_sid = agent_interface(self.agent), getattr(self.agent, "session_id", None)

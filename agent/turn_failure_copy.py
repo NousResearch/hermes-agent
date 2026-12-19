@@ -310,6 +310,14 @@ CONTENT_POLICY_NEXT_STEPS = (
     "new chat with /new (in a Bot Chat, Archive it from its tab menu)."
 )
 
+# ``agent.drop_refused_turns: false``: the refused turn stays in the model context, so the user
+# owns the cleanup. Some safety filters judge the whole thread, so /undo is the way out of a lock.
+CONTENT_POLICY_KEPT_NEXT_STEPS = (
+    "That message is still part of this conversation (agent.drop_refused_turns is off). If later "
+    "messages get refused too, run /undo to remove it. Rewording it, removing any sensitive "
+    "attachments, or switching models with /model can also help."
+)
+
 # ---- one reason → "what happened" gloss, shared by cron, subagent and chat notices ------------
 
 # FailoverReason / site code → one clause (no HTTP codes, no "provider" jargon). ``{subject}``
@@ -660,10 +668,12 @@ def nonretryable_copy(
     return f"{body}\n\nProvider said: {summary}"
 
 
-def content_policy_copy(*, label: str, summary: str) -> str:
+def content_policy_copy(*, label: str, summary: str, kept: bool = False) -> str:
+    """``kept``: the refused turn stayed in the model context (``agent.drop_refused_turns: false``)."""
+    next_steps = CONTENT_POLICY_KEPT_NEXT_STEPS if kept else CONTENT_POLICY_NEXT_STEPS
     return (
         f"{label}'s safety filter refused this request, so the model didn't answer. "
-        f"{CONTENT_POLICY_NEXT_STEPS}\n\nProvider said: {summary}"
+        f"{next_steps}\n\nProvider said: {summary}"
     )
 
 

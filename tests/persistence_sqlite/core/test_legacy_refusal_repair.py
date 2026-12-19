@@ -237,3 +237,24 @@ def test_rotated_refusal_is_left_alone_and_other_failures_stay_in_the_context(tm
         assert session_row(db, "mixed")["message_count"] == 4
     finally:
         db.close()
+
+
+def test_a_refused_turn_kept_on_purpose_stays_in_the_context(tmp_path):
+    """``agent.drop_refused_turns: false`` writes the legacy refusal shape on purpose, with
+    ``refused_turn_kept`` on its boundary: the repair must leave that turn to the user's /undo."""
+    db = _open(tmp_path)
+    seed_session(db, "kept", "cli")
+    _append(db, "kept", "user", "hello")
+    _append(db, "kept", "assistant", "hi")
+    _append(db, "kept", "user", "the blocked ask")
+    _append(db, "kept", "assistant", _BOUNDARY, display_kind="failed_turn",
+            display_metadata={**_REFUSAL_CARD, "refused_turn_kept": True})
+    kept = _model(db, "kept")
+    _as_legacy_store(db)
+
+    db = _open(tmp_path)
+    try:
+        assert _model(db, "kept") == kept
+        assert ("user", "the blocked ask") in kept
+    finally:
+        db.close()

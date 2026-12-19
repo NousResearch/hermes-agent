@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { computed } from 'nanostores'
-import { type ComponentType, createContext, use } from 'react'
+import { type ComponentType, createContext, use, useEffect } from 'react'
 import { useNavigate } from 'react-router'
 
 import { FreeTierNoticePill } from '@/components/free-tier/notice-pill'
@@ -17,9 +17,11 @@ import { $cronJobs } from '@/store/cron'
 import { $firstTimeSplashReopenable, reopenFirstTimeSplash } from '@/store/first-time-splash'
 import { $trayFreeTierNotice, dismissFreeTierNotice, sanitizePortalNoticeUrl } from '@/store/free-tier-notices'
 import { openFreeTierSignIn } from '@/store/free-tier-sign-in'
+import { $mobileAppPaidPlan, checkMobileAppPaidPlan, cloudMoveApplies, HERMES_MOBILE_URL } from '@/store/mobile-app-notice'
 import { $newVersionReady } from '@/store/new-version'
-import { createNotificationTray, type TrayItemSource } from '@/store/notification-tray'
+import { createNotificationTray, type TrayItemSource, type TrayItemState } from '@/store/notification-tray'
 import { $renameSplashReopenable, reopenRenameSplash } from '@/store/rename-splash'
+import { $connection } from '@/store/session'
 import { $updateSignal } from '@/store/update-signal'
 import { $backendUpdateApply, $updateOverlayOpen, openUpdateOverlayFor, startActiveUpdate } from '@/store/updates'
 import { $usageStatsOfferPlace, clearUsageStatsOffer, openUsageStatsDetails } from '@/store/usage-stats-offer'
@@ -31,6 +33,8 @@ import { latestRoutineResult, routineTitle } from '../routines/routine-model'
 import { useAgentLabel } from '../routines/routine-parts'
 import { formatMoment } from '../routines/routine-schedule'
 import { refOf, selectRoutine } from '../routines/routines-store'
+import { BACKUP_SETTINGS_HREF } from '../settings/backup-palette'
+import { useBillingApi } from '../settings/billing/api'
 
 import { useDiscoveryCopy } from './discovery-copy'
 import { useFirstTimeCopy } from './first-time-copy'
@@ -61,6 +65,8 @@ interface TrayCardViewProps {
   title: string
   description?: string
   action: { label: string; run: () => void }
+  /** A second way on, listed under the first in the same row language. */
+  secondaryAction?: { label: string; run: () => void }
   /** What the row's × does and says, for an item that has its own way out (it answers a question,
    *  say). Every other row's × clears it from the tray until it has news again. */
   clear?: { label: string; run: () => void }
@@ -70,10 +76,31 @@ interface TrayCardViewProps {
 /** The tray's one row shape (Figma E6 18677:29931): a glyph, the title and its line, the action at
  *  the end with its chevron, in the welcome card's row language. Items compose it so every entry
  *  reads alike; an item that needs a different shape renders its own. */
-export function TrayCard({ action, clear: ownClear, description, glyph, title, unseen }: TrayCardViewProps) {
+export function TrayCard({
+  action,
+  clear: ownClear,
+  description,
+  glyph,
+  secondaryAction,
+  title,
+  unseen
+}: TrayCardViewProps) {
   const copy = useDiscoveryCopy()
   const clearFromTray = use(TrayItemClearContext)
   const clear = ownClear ?? (clearFromTray && { label: copy.tray.dismiss, run: clearFromTray })
+
+  const actionButton = ({ label, run }: { label: string; run: () => void }) => (
+    <Button
+      className="discovery-check-in-action discovery-tray-card-action"
+      key={label}
+      onClick={run}
+      size="inline"
+      variant="text"
+    >
+      {label}
+      <Codicon aria-hidden className="discovery-check-in-chevron" name="chevron-right" />
+    </Button>
+  )
 
   return (
     <article className="discovery-tray-card" data-slot="tray-card" data-unseen={unseen || undefined}>
@@ -85,15 +112,14 @@ export function TrayCard({ action, clear: ownClear, description, glyph, title, u
         </h3>
         {description && <p className="discovery-welcome-place-line">{description}</p>}
       </div>
-      <Button
-        className="discovery-check-in-action discovery-tray-card-action"
-        onClick={action.run}
-        size="inline"
-        variant="text"
-      >
-        {action.label}
-        <Codicon aria-hidden className="discovery-check-in-chevron" name="chevron-right" />
-      </Button>
+      {secondaryAction ? (
+        <div className="discovery-tray-card-actions">
+          {actionButton(action)}
+          {actionButton(secondaryAction)}
+        </div>
+      ) : (
+        actionButton(action)
+      )}
       {clear && (
         <Tip label={clear.label}>
           <Button
@@ -419,6 +445,55 @@ function RoutineResultCard({ close, unseen }: TrayCardProps) {
   )
 }
 
+/** Hermes Mobile is out (store/mobile-app-notice.ts): news once for every install that reaches this
+ *  version, once it has a backend whose agents the phone could reach, and its × clears it for good
+ *  (the token never changes). */
+const $mobileAppItem = computed($connection, (connection): null | TrayItemState =>
+  connection ? { news: 'v1' } : null
+)
+
+/** The mobile app's download page, and for a person on a paid Nous Portal plan a way to move their
+ *  agents to Hermes Cloud, where they stay on for the app. The plan is read once the row shows. */
+function MobileAppCard({ close, unseen }: TrayCardProps) {
+  const copy = useDiscoveryCopy().mobileApp
+  const api = useBillingApi()
+  const navigate = useNavigate()
+  const paid = useStore($mobileAppPaidPlan)
+  const connection = useStore($connection)
+  const offerCloud = paid && cloudMoveApplies(connection)
+
+  useEffect(() => {
+    void checkMobileAppPaidPlan(api)
+  }, [api])
+
+  return (
+    <TrayCard
+      action={{
+        label: copy.action,
+        run: () => {
+          close()
+          openExternalLink(HERMES_MOBILE_URL)
+        }
+      }}
+      description={offerCloud ? copy.cloudDescription : copy.description}
+      glyph="device-mobile"
+      secondaryAction={
+        offerCloud
+          ? {
+              label: copy.cloudAction,
+              run: () => {
+                close()
+                void navigate(BACKUP_SETTINGS_HREF)
+              }
+            }
+          : undefined
+      }
+      title={copy.title}
+      unseen={unseen}
+    />
+  )
+}
+
 /** The tray's items, in the order they list. */
 export const TRAY_ITEMS: readonly TrayItemDefinition[] = [
   { id: 'sign-up', $state: $signUpItem, Card: SignUpCard },
@@ -449,7 +524,8 @@ export const TRAY_ITEMS: readonly TrayItemDefinition[] = [
     id: 'check-in',
     $state: computed($checkInReopenable, reopenable => (reopenable ? { news: 'v1' } : null)),
     Card: CheckInCard
-  }
+  },
+  { id: 'mobile-app', $state: $mobileAppItem, Card: MobileAppCard }
 ]
 
 export const notificationTray = createNotificationTray(TRAY_ITEMS)

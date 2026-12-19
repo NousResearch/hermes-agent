@@ -886,6 +886,11 @@ async def _deliver(connection, params):
             ref, live, entry = await _target(authority, actor)
             pinned = params.get('session_id', entry.session_id)
             if pinned != entry.session_id and not _moved_aside_by_this_door(authority, holder, pinned):
+                # A mismatched pin alone may just be a race. Only the stored
+                # session can prove the pinned transcript was reset by /new.
+                previous = authority_persistence(authority).sessions.get(pinned) if isinstance(pinned, str) else None
+                if previous is not None and previous.end_reason == 'session_reset':
+                    raise AuthorityRefusal('admission_conflict', field='session_id', detail='session_reset')
                 raise AuthorityRefusal('admission_conflict')
             return await _admit(authority, actor, home, root, key, message, ref, live, entry, author=author,
                                 notification_category=category)

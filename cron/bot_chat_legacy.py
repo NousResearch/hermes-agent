@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
+from time import time as _now
 from hermes_dir_acl import make_user_dir
 
 from hermes_constants import get_hermes_home
@@ -34,7 +35,7 @@ def defer(key: str, job: dict, content: str, home: Path, *, for_failure: bool) -
             home=str(home), for_failure=for_failure, sequence=time.time_ns()), fsync_dir=True, mode=0o600)
 
 
-def _queued(root: Path) -> list[tuple[Path, dict]]:
+def _records(root: Path, statuses: tuple[str, ...]) -> list[tuple[Path, dict]]:
     found = []
     for path in root.glob("*.json"):
         try:
@@ -46,17 +47,40 @@ def _queued(root: Path) -> list[tuple[Path, dict]]:
                 _warned.add(path)
                 logger.error("Unreadable legacy Bot Chat pending record %s kept as evidence: %s", path, exc)
             continue
-        if record.get("status") == "queued":
+        if record.get("status") in statuses:
             found.append((path, record))
     return sorted(found, key=lambda item: (item[1].get("sequence", 0), item[0].name))
 
 
-def parked_execution(execution_id: str) -> bool:
-    """True while a run's Bot Chat output still waits here: its delivery reached nobody yet, so the
-    run must not settle as delivered (``cron.delivery_outcome``)."""
+def parked_outcome(execution_id: str) -> tuple[str, str | None] | None:
+    """An accepted queue row is not a delivery while parked or after a final refusal."""
     root = get_hermes_home().resolve() / "cron" / "bot_chat_pending"
-    return root.is_dir() and any(
-        (record.get("job") or {}).get("execution_id") == execution_id for _, record in _queued(root))
+    failure = None
+    for _, record in _records(root, ("queued", "failed")):
+        if (record.get("job") or {}).get("execution_id") == execution_id:
+            if record["status"] == "queued":
+                return "queued", None
+            failure = ("failed", record["error"])
+    return failure
+
+
+def _retry(record: dict, exc: Exception) -> None:
+    """Only a definite rejection spends budget. Persist backoff separately."""
+    from hermes_cli.gateway_client import GatewayRPCError
+
+    if isinstance(exc, GatewayRPCError) and exc.data.get("admitted") is not True:
+        reason = str(exc)
+        if reason == "admission_conflict" and exc.data.get("field") == "session_id":
+            reason = exc.data.get("detail")
+        if reason in ("permission_denied", "invalid_params", "not_found", "session_reset"):
+            record["refusals"] = record.get("refusals", 0) + 1
+            if record["refusals"] >= 3:
+                record.update(status="failed", error=f"Bot Chat delivery refused: {reason}")
+                return
+    # Allow one retry on the next tick, then space repeated failures up to 15 minutes.
+    record["delay"] = min(900, max(30, record.get("delay", 0) * 2))
+    if record["delay"] > 30:
+        record["retry_at"] = _now() + record["delay"]
 
 
 def deferrable_failure(exc: Exception) -> str | None:
@@ -129,7 +153,8 @@ def _dispose(path: Path, record: dict) -> bool:
             logger.log(logging.DEBUG if path in _warned else logging.WARNING,
                        "Legacy Bot Chat pending record %s not handed off yet: %s", path, exc, exc_info=True)
             _warned.add(path)
-            return False
+            _retry(record, exc)
+            return True
         receipt_status = receipt.get("status") if isinstance(receipt, dict) else None
         record.update(status="transferred", error=None, receipt_status=receipt_status)
     return True
@@ -144,9 +169,9 @@ def drain_legacy_pending() -> None:
     root = get_hermes_home().resolve() / "cron" / "bot_chat_pending"
     if not root.is_dir():
         return
-    for path, record in _queued(root):
+    for path, record in _records(root, ("queued",)):
         try:
-            if not _dispose(path, record):
+            if record.get("retry_at", 0) > _now() or not _dispose(path, record):
                 continue
             atomic_json_write(path, record, fsync_dir=True, mode=0o600)
         except Exception as exc:
@@ -154,9 +179,11 @@ def drain_legacy_pending() -> None:
                        "Legacy Bot Chat pending record %s left queued: %s", path, exc, exc_info=True)
             _warned.add(path)
             continue
+        if record["status"] == "queued":
+            continue
         logger.info("Legacy Bot Chat pending record %s -> %s", path.name, record["status"])
         job = record.get("job") or {}
-        if record["status"] in ("transferred", "suppressed") and job.get("execution_id"):
+        if record["status"] in ("transferred", "suppressed", "failed") and job.get("execution_id"):
             # The run was held at ``delivery_queued`` while parked; the hand-off is its outcome.
             from cron.delivery_outcome import settle_quietly
             settle_quietly(job.get("id"), job["execution_id"])

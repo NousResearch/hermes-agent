@@ -10,7 +10,6 @@ cannot see a stop, so it does not run either. The child stays continuable on pur
 import pytest
 import json
 import threading
-import time
 from unittest.mock import patch
 
 from tests.tools.test_delegate_auto_resume import _enable, _settled
@@ -51,7 +50,7 @@ def test_a_stop_during_the_continue_claim_keeps_the_child_from_running(tmp_path)
     assert [r['status'] for r in done['results']] == ['interrupted']  # one terminal outcome for the continue
 
 
-@pytest.mark.parametrize("stopped", [False, True], ids=["no-stop", "stop-recorded"])
+@pytest.mark.parametrize("stopped", [None, "claimed", "registered"])
 def test_a_continue_whose_run_record_was_refused_never_runs(tmp_path, stopped):
     import agent.subagents.resumable as dr
     from agent.subagents.spawn import delegate_task
@@ -63,13 +62,17 @@ def test_a_continue_whose_run_record_was_refused_never_runs(tmp_path, stopped):
 
     def hold_then_stop(child, parent_agent, s, record):
         real_hold(child, parent_agent, s, record)
-        if stopped:
+        if stopped == "claimed":
             delegate_task(action='stop', subagent_id=s, parent_agent=parent)
 
     real_write = dr._write
 
     def refuse_run_start(target, fn):  # the run-start transaction fails (a busy or failing store)
-        return None if fn.__qualname__ == 'record_start.<locals>._do' else real_write(target, fn)
+        if fn.__qualname__ != 'record_start.<locals>._do':
+            return real_write(target, fn)
+        if stopped == "registered":
+            delegate_task(action='stop', subagent_id=sid, parent_agent=parent)
+        return None
 
     model = _ScriptedModel()
     with patch.object(dr, 'hold_claim', hold_then_stop), patch.object(dr, '_write', refuse_run_start), \
@@ -162,9 +165,9 @@ def _ui_stop(server, ui_session, sid):
     transport.write = lambda frame: frames.append(frame) or True
     resp = server.dispatch({"id": 1, "method": "subagent.interrupt",
                             "params": {"session_id": ui_session, "subagent_id": sid}}, transport=transport)
-    deadline = time.monotonic() + 10
-    while resp is None and not frames and time.monotonic() < deadline:  # answered on a worker thread
-        time.sleep(0.02)
+    if resp is None:
+        from tests.waiting import wait_until
+        wait_until(lambda: frames, timeout=10, what="subagent.interrupt response")
     return SimpleNamespace(**((resp or frames[-1])["result"]))
 
 

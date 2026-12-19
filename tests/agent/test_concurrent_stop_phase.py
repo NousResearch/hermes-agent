@@ -101,6 +101,17 @@ def test_a_batch_deadline_is_named_as_the_issuer_and_keeps_tool_timeout(agent, m
     assert disposition == ("unknown" if started else "none")
 
 
+def test_refused_batch_never_attributes_effects_to_a_parked_worker(agent, monkeypatch):
+    from agent.tool_executor import _ToolCallRef, _unfinished_tool_result
+    hooks = _capture_hooks(monkeypatch)
+    text, _, disposition = _unfinished_tool_result(
+        agent, _ToolCallRef("web_search", {}, "task-1", "c1", []), timed_out=False, timeout_s=None, started=False,
+        refused=True)
+    (post,) = [kw for name, kw in hooks if name == "post_tool_call"]
+    assert disposition == "none" and "skipped" in text
+    assert post["cancellation"] == {"issuer": "session_persistence_failed", "phase": "not_started"}
+
+
 def test_a_sequential_call_abandoned_mid_run_names_the_system_issuer(agent, monkeypatch):
     hooks = _capture_hooks(monkeypatch)
     running, release = threading.Event(), threading.Event()

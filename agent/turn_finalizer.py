@@ -728,7 +728,6 @@ def finalize_turn(
     # left alone: ``_recover_final_from_stream`` owns that recovery (#95514).
     if (
         not final_response
-        and _turn_exit_reason != "session_persistence_failed"
         and not interrupted
         # A known storage failure keeps its cause and warning; a synthetic tail result must not relabel it.
         and _turn_exit_reason != "session_persistence_failed"

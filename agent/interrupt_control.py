@@ -26,9 +26,13 @@ USER_INTERRUPT_REASONS = frozenset({_REASON_HARD_STOP, _REASON_NEW_MESSAGE, _REA
 _REASON_GATEWAY_SHUTDOWN = "gateway shutdown"
 
 
+def _interrupt_reason(agent) -> Optional[str]:
+    return getattr(agent, "_tool_interrupt_reason", None)
+
+
 def interrupt_issuer(agent) -> Optional[str]:
     """Slug of the system producer behind the pending interrupt, or ``None`` for a human stop."""
-    reason = getattr(agent, "_tool_interrupt_reason", None)
+    reason = _interrupt_reason(agent)
     if not reason or reason in USER_INTERRUPT_REASONS:
         return None
     return str(reason).strip().replace(" ", "_")
@@ -42,7 +46,7 @@ def is_user_stop(agent) -> bool:
     is_set = getattr(hard, "is_set", None)
     return (
         callable(is_set) and bool(is_set())
-        and getattr(agent, "_tool_interrupt_reason", None) == _REASON_HARD_STOP
+        and _interrupt_reason(agent) == _REASON_HARD_STOP
     )
 
 
@@ -76,7 +80,7 @@ def interrupt_skip_wording(agent) -> str:
 
     Derived from the RECORDED reason rather than the call site, so a system-initiated
     abort reads as one instead of asserting a user message that never existed (#130207)."""
-    reason = getattr(agent, "_tool_interrupt_reason", None)
+    reason = _interrupt_reason(agent)
     if not reason:
         return "Turn interrupted"
     if reason in USER_INTERRUPT_REASONS:
@@ -99,7 +103,7 @@ def cancellation_metadata(agent, *, started: bool) -> dict[str, Any]:
     issuer = interrupt_issuer(agent)
     if issuer is not None:
         error_type = "tool_interrupted"
-    elif getattr(agent, "_tool_interrupt_reason", None) == _REASON_USER_INTERRUPT:
+    elif _interrupt_reason(agent) == _REASON_USER_INTERRUPT:
         error_type = "keyboard_interrupt"
     else:
         error_type = "user_interrupt"

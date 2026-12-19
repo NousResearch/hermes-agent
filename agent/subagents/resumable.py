@@ -685,9 +685,9 @@ def release_unstarted(child: Any, *, admission_failed: bool = False) -> bool:
     if not isinstance(claim, tuple) or (isinstance(durable, dict) and durable.get("pending") is None):
         return True
     path, sid, state, promised = claim
-    # A stop that reached this registered child before it ran (an automatic run failing closed) is the parent's
+    # A stop that reached this registered child before its run was admitted is the parent's
     # decision: the row ends ``stopped``, never handed back for the scheduler to resume.
-    stopped = (getattr(child, "_delegate_run_origin", None) == "auto"
+    stopped = (getattr(child, "_delegate_run_origin", None) in ("auto", "continue")
                and getattr(child, "_delegate_stop_requested", False) is True)
     # A missing start write alone does not prove the manual continue never ran.
     restore = promised if admission_failed and getattr(child, "_delegate_run_origin", None) == "continue" else None

@@ -315,7 +315,7 @@ class _ToolCallRef:
         result = json.dumps({"error": message, "status": "cancelled"}, ensure_ascii=False)
         self.emit_post(
             agent, result, duration_ms=int((time.time() - start_time) * 1000),
-            status="cancelled", error_type="keyboard_interrupt", error_message=message, cancellation=cancellation_cause(agent, started=True),
+            status="cancelled", **cancellation_metadata(agent, started=True),
         )
         return result
 
@@ -1314,7 +1314,7 @@ class _StartOrderGate:
 
 class _WorkerStartOnce:
     """One worker's handle on the start-order gate: advances at most once, raising
-    ``_BatchAbandoned`` when the batch was abandoned. A callback means a real dispatch begins:
+    ``_BatchAbandoned`` when the batch was abandoned. A callback means a real dispatch begins.
     The deadline check records it under the lock ``abandon()`` takes, so an unrecorded slot never ran."""
 
     def __init__(self, gate: _StartOrderGate, order: int, tool_name: str) -> None:
@@ -1556,7 +1556,8 @@ class _ConcurrentBatch:
             executor.shutdown(wait=not abandon_executor, cancel_futures=abandon_executor)
 
 
-def _unfinished_tool_result(agent, ref: _ToolCallRef, *, timed_out: bool, timeout_s: float | None, started: bool) -> tuple[str, float, Optional[str]]:
+def _unfinished_tool_result(agent, ref: _ToolCallRef, *, timed_out: bool, timeout_s: float | None,
+                            started: bool, refused: bool = False) -> tuple[str, float, Optional[str]]:
     """Synthesize the result for a slot no worker filled (deadline, interrupt, or a thread that never returned),
     emit its terminal post_tool_call; ``(function_result, tool_duration, effect_disposition)``. ``started`` = may have acted."""
     if timed_out:
@@ -1571,10 +1572,15 @@ def _unfinished_tool_result(agent, ref: _ToolCallRef, *, timed_out: bool, timeou
             f"[Tool execution cancelled — {ref.name} was skipped. {why}]")
         outcome = dict(status="cancelled", **cancellation_metadata(agent, started=started))
         tool_duration, effect_disposition = 0.0, "unknown" if started else "none"
+    elif refused and not started:
+        function_result = f"[Tool execution cancelled — {ref.name} was skipped because a tool result could not be saved.]"
+        outcome = dict(status="cancelled", error_type="tool_interrupted", error_message=function_result,
+                       cancellation=cancellation_cause(agent, started=False, issuer="session_persistence_failed"))
+        tool_duration, effect_disposition = 0.0, "none"
     else:
         function_result = f"Error executing tool '{ref.name}': thread did not return a result"
         outcome = dict(status="error", error_type="thread_missing_result", error_message=function_result)
-        tool_duration, effect_disposition = 0.0, None
+        tool_duration, effect_disposition = 0.0, "unknown" if started else "none"
     ref.emit_post(agent, function_result, **outcome)
     return function_result, tool_duration, effect_disposition
 
@@ -1613,11 +1619,10 @@ def execute_tool_calls_concurrent(agent, assistant_message, messages: list, effe
     agent._current_tool = tool_names_str
     agent._touch_activity(f"executing {num_tools} tools concurrently: {tool_names_str}")
     landing = ConcurrentBatchLanding(agent, messages, effective_task_id, batch, _tool_budget)
-    batch.on_progress = landing.on_progress
 
     spinner = _start_quiet_tool_spinner(agent, "", {}, label=f"⚡ running {num_tools} tools concurrently")
     try:
-        batch.run()
+        landing.run()
     finally:
         if spinner:
             finished = [r for r in batch.results if r is not None]

@@ -147,6 +147,8 @@ class ShellHookSpec(_ToolMatcherMixin):
     timeout: int = DEFAULT_TIMEOUT_SECONDS
     fail_closed: bool = False
     compiled_matcher: Optional[re.Pattern] = field(default=None, repr=False)
+    # A malformed setting defaults to false on first load, but must not disarm a live guard.
+    _valid_fail_closed: bool = field(default=True, repr=False, compare=False)
 
 
 # --- Public API ---
@@ -185,8 +187,8 @@ def register_from_config(cfg: Optional[dict[str, Any]], *, accept_hooks: bool = 
 def sync_from_config(load_cfg: Callable[[], dict[str, Any]]) -> None:
     """Bring this home's registered shell hooks in step with its config (``load_cfg()``) and
     consent, for a long-lived process (the gateway) that must behave as a new process would: hooks
-    configured and consented since start register, hooks removed from config or revoked are
-    unregistered. Consent is the allowlist, an opt-in in force (``hooks_auto_accept`` /
+    configured and consented since start register, existing hooks pick up changed settings, and
+    removed or revoked hooks stop firing. Consent is the allowlist, an opt-in in force (``hooks_auto_accept`` /
     ``HERMES_ACCEPT_HOOKS`` / this process's own ``--accept-hooks``), or a launch's ``--accept-hooks``
     whose allowlist write failed (``accept_for_launch``). Never prompts or writes. An empty config
     (a loader that failed open), a malformed ``hooks:`` entry or an unreadable allowlist must never
@@ -228,7 +230,14 @@ def sync_from_config(load_cfg: Callable[[], dict[str, Any]]) -> None:
             # In-memory consent ends with the hook's config entry, so a removed-and-re-added hook asks again.
             configured = {(home_key, spec.event, spec.command) for spec in specs}
             _launch_consent.difference_update({c for c in _launch_consent if c[0] == home_key and c not in configured})
-            keep = {_key(home_key, spec) for spec in wanted}
+            # Like _wire, the first entry wins when the same hook is listed twice.
+            keep = {_key(home_key, spec): spec for spec in reversed(wanted)}
+            for event in {k[1] for k in keep}:
+                for cb in manager._hooks.get(event, ()):
+                    spec = keep.get(getattr(cb, "shell_hook_key", None))
+                    if spec is not None and spec._valid_fail_closed and cb.shell_hook_spec != spec:
+                        # Keep callback order and the dispatcher's per-callback timeout guard.
+                        cb.shell_hook_spec = spec
             stale = {k for k in _registered if k[0] == home_key and k not in keep}
             _registered.difference_update(stale)
             for event in {k[1] for k in stale}:
@@ -440,14 +449,16 @@ def _parse_single_entry(event: str, index: int, raw: Any) -> Optional[ShellHookS
         timeout = MAX_TIMEOUT_SECONDS
     # ``fail_closed`` (canonical) wins over ``failClosed`` (Cursor/Claude-Code compat).
     fail_closed = raw.get("fail_closed", raw.get("failClosed", False))
-    if not isinstance(fail_closed, bool):
+    valid_fail_closed = isinstance(fail_closed, bool)
+    if not valid_fail_closed:
         warn(".fail_closed must be a boolean (got %r); using default false (fail open)", fail_closed)
         fail_closed = False
     if fail_closed and event not in _BLOCKING_EVENTS:
         warn(".fail_closed=true will be ignored at runtime — fail_closed only applies to blocking-capable "
              "events (%s).  The hook will fail open on %s like any other hook.", ", ".join(sorted(_BLOCKING_EVENTS)), event)
         fail_closed = False
-    return ShellHookSpec(event=event, command=command.strip(), matcher=matcher, timeout=timeout, fail_closed=fail_closed)
+    return ShellHookSpec(event=event, command=command.strip(), matcher=matcher, timeout=timeout,
+                         fail_closed=fail_closed, _valid_fail_closed=valid_fail_closed)
 
 
 # --- Subprocess callback ---
@@ -550,10 +561,14 @@ def _make_callback(spec: ShellHookSpec) -> Callable[..., Optional[dict[str, Any]
         # A hosted scope's events carry the tenant's payload; a shell hook is a process on this host.
         if safe_worker_enabled() or not host_feature_enabled("shell_hooks"):
             return None
+        # One snapshot per invocation: a re-sync while the child runs must not change
+        # how we interpret its response (or its timeout).
+        spec = _callback.shell_hook_spec  # type: ignore[attr-defined]
         if spec.event in _TOOL_EVENTS and not spec.matches_tool(kwargs.get("tool_name")):
             return None
         return _evaluate_result(spec, _spawn(spec, _serialize_payload(spec.event, kwargs)))
 
+    _callback.shell_hook_spec = spec  # type: ignore[attr-defined]
     _callback.__name__ = _callback.__qualname__ = f"shell_hook[{spec.event}:{spec.command}]"
     return _callback
 

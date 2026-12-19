@@ -103,6 +103,93 @@ def test_gateway_resync_follows_config_and_allowlist_without_prompting(home, tmp
     assert _wired() == []
 
 
+def test_gateway_resync_refreshes_the_running_hook_timeout(home, tmp_path, monkeypatch):
+    """#168739: the next CLI session uses the new timeout, not the first registration's."""
+    from gateway import run
+    from gateway.session_policy import build_policy, refresh_profile_hooks
+    from hermes_cli.plugins import get_plugin_manager
+
+    guard = _script(tmp_path, "guard.sh")
+    cfg = _cfg(guard)
+    entry = cfg["hooks"]["pre_tool_call"][0]
+    entry.update(matcher="^terminal$", fail_closed=True)
+    cfg["hooks"]["pre_tool_call"].append({**entry, "timeout": 1})  # first entry wins
+    shell_hooks._record_approval("pre_tool_call", guard)
+    monkeypatch.setattr(run, "_load_gateway_config", lambda: cfg)
+    policy = build_policy({"source": "cli", "cwd": str(tmp_path)}, {})
+    manager = get_plugin_manager()
+    seen = []
+
+    def timed_out(spec, stdin_json):
+        seen.append(spec.timeout)
+        return {"error": None, "timed_out": True, "elapsed_seconds": spec.timeout}
+
+    monkeypatch.setattr(shell_hooks, "_spawn", timed_out)
+    refresh_profile_hooks(policy)
+    callbacks = manager._hooks["pre_tool_call"]
+    callbacks.append(lambda **kw: seen.append("after"))
+    initial = list(callbacks)
+    for configured, expected in [(300, 300), (60, 60), (301, 300), (None, 60)]:
+        if configured is None:
+            del entry["timeout"]  # back to the default
+        else:
+            entry["timeout"] = configured
+        refresh_profile_hooks(policy)
+        refresh_profile_hooks(policy)
+        # A callback's identity also carries the dispatcher's timeout suppression.
+        assert manager._hooks["pre_tool_call"] == initial
+        seen.clear()
+        assert manager.invoke_hook("pre_tool_call", tool_name="terminal") == [
+            {"action": "block", "message": f"hook {guard} failed closed: timed out after {expected}s"}
+        ]
+        assert seen == [expected, "after"]
+    seen.clear()
+    assert manager.invoke_hook("pre_tool_call", tool_name="read_file") == []
+    assert seen == ["after"]  # matcher still applies
+
+
+def test_resync_does_not_change_an_inflight_hook_decision(home, tmp_path, monkeypatch):
+    from hermes_cli.plugins import get_plugin_manager
+
+    guard = _script(tmp_path, "guard.sh")
+    cfg = _cfg(guard)
+    entry = cfg["hooks"]["pre_tool_call"][0]
+    entry.update(timeout=60, fail_closed=True)
+    shell_hooks.register_from_config(cfg, accept_hooks=True)
+    manager = get_plugin_manager()
+
+    def timed_out(spec, stdin_json):
+        # A new session opens while this invocation is waiting on the subprocess.
+        entry.update(timeout=300, fail_closed=False)
+        shell_hooks.sync_from_config(lambda: cfg)
+        return {"error": None, "timed_out": True, "elapsed_seconds": spec.timeout}
+
+    monkeypatch.setattr(shell_hooks, "_spawn", timed_out)
+    assert manager.invoke_hook("pre_tool_call", tool_name="terminal") == [
+        {"action": "block", "message": f"hook {guard} failed closed: timed out after 60s"}
+    ]
+    assert manager.invoke_hook("pre_tool_call", tool_name="terminal") == []
+
+
+def test_malformed_fail_closed_keeps_guard_but_does_not_prevent_revocation(home, tmp_path, monkeypatch):
+    from hermes_cli.plugins import get_plugin_manager
+
+    guard, other = _script(tmp_path, "guard.sh"), _script(tmp_path, "other.sh")
+    cfg = _cfg(guard, other)
+    entry = cfg["hooks"]["pre_tool_call"][0]
+    entry["failClosed"] = True
+    shell_hooks.register_from_config(cfg, accept_hooks=True)
+    shell_hooks.revoke(other)
+    entry["failClosed"] = "invalid"
+    shell_hooks.sync_from_config(lambda: cfg)
+    assert _wired() == [f"shell_hook[pre_tool_call:{guard}]"]
+
+    monkeypatch.setattr(shell_hooks, "_spawn", lambda *a: {"error": "failed", "timed_out": False})
+    assert get_plugin_manager().invoke_hook("pre_tool_call", tool_name="terminal") == [
+        {"action": "block", "message": f"hook {guard} failed closed: failed"}
+    ]
+
+
 def test_resync_keeps_in_memory_consent_and_never_disarms_on_bad_input(home, tmp_path, monkeypatch):
     """Review of #139067: a launch's --accept-hooks survives a failed allowlist write; the gateway's
     own --accept-hooks covers hooks added later; a malformed hooks: entry never disarms a guard and

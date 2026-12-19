@@ -14,6 +14,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Awaitable, Callable, Sequence
+from urllib.parse import urlparse
 
 from agent.file_safety import HOME_CREDENTIAL_DIRS, deny_key, deny_path_under
 from agent.model_metadata import CHARS_PER_TOKEN, estimate_tokens_rough
@@ -135,6 +136,20 @@ _SENSITIVE_HOME_FILES = tuple(Path(p) for p in (
     ".profile", ".bash_profile", ".zprofile", ".netrc", ".pgpass", ".npmrc", ".pypirc",
 ))
 _TEXT_EXTENSIONS = (".py", ".md", ".txt", ".json", ".yaml", ".yml", ".toml", ".js", ".ts")
+# `@url:` payloads the scrape backend must not pull at all (#173175): model weights,
+# archives, executables. mimetypes cannot guess these suffixes, so the list is explicit;
+# MIME-guessable binaries are caught by the MIME check instead. PDFs stay fetchable —
+# the extract path turns them into text.
+_BINARY_URL_EXTENSIONS = frozenset({
+    ".safetensors", ".bin", ".pt", ".pth", ".gguf", ".ggml", ".ckpt", ".onnx",
+    ".joblib", ".pkl", ".pickle", ".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz",
+    ".7z", ".rar", ".iso", ".exe", ".msi", ".dll", ".so", ".dylib", ".dmg",
+    ".pkg", ".deb", ".rpm", ".apk", ".whl", ".jar", ".class", ".wasm",
+})
+_URL_EXTRACTABLE_MIMES = frozenset({"application/pdf"})
+# A HEAD probe is a decision aid, not a new wall: fail or miss, and the old
+# extract path runs unchanged.
+_URL_HEAD_TIMEOUT_S = 5.0
 # Bound the work one message can force: each expanded ref reads at most a bounded prefix /
 # window, and at most this many refs are expanded per message.
 _MAX_EXPANDED_REFERENCES = 16
@@ -385,6 +400,15 @@ async def _expand_reference(
             git_args = _GIT_REFERENCE_ARGS[ref.kind](ref)
             return _expand_git_reference(ref, cwd, git_args, "git " + " ".join(git_args), own_home=own_home)
         if ref.kind == "url":
+            # Gate BEFORE the scrape backend (#173175): a full extract of a binary or
+            # oversized payload stalls the turn for the backend's full timeout.
+            # Parity with `@file:`: binary → stub; known-size over the inline budget → stub.
+            size_bytes = await _head_content_length(ref.target)
+            if _url_is_binary(ref.target):
+                return None, _skipped_url_block(ref, _url_mime(ref.target) or "binary file", size_bytes)
+            if max_inline_tokens is not None and size_bytes is not None \
+                    and size_bytes > max_inline_tokens * CHARS_PER_TOKEN:
+                return None, _skipped_url_block(ref, _url_mime(ref.target) or "text file", size_bytes)
             content = await _fetch_url_content(ref.target, url_fetcher=url_fetcher)
             if not content:
                 return f"{ref.raw}: no content extracted", None
@@ -581,6 +605,48 @@ def _expand_git_reference(ref: ContextReference, cwd: Path, args: list[str], lab
         return f"{ref.raw}: {(result.stderr or '').strip() or 'git command failed'}", None
     content = result.stdout.strip() or "(no output)"
     return None, f"🧾 {label} ({estimate_tokens_rough(content)} tokens)\n```diff\n{content}\n```"
+
+
+def _url_mime(url: str) -> str | None:
+    return mimetypes.guess_type(urlparse(url).path)[0]
+
+
+def _url_is_binary(url: str) -> bool:
+    path = urlparse(url).path.lower()
+    if path.endswith(tuple(_BINARY_URL_EXTENSIONS)):
+        return True
+    mime = _url_mime(url)
+    return bool(mime and not mime.startswith("text/") and not path.endswith(_TEXT_EXTENSIONS)
+                and mime not in _URL_EXTRACTABLE_MIMES)
+
+
+async def _head_content_length(url: str) -> int | None:
+    """Best-effort HEAD probe: Content-Length in bytes, ``None`` when unknown.
+
+    A refused, failed or slow HEAD keeps the old behaviour (backend extract): the
+    probe only decides when it CAN answer. URLs the house gates refuse to probe
+    (secret-carrying, private, policy-blocked); the extract path reports those
+    refusals to the user with its own visible warning."""
+    try:
+        from tools.browser_url_policy import evaluate_url_safety
+        if evaluate_url_safety(url) is not None:
+            return None
+        import httpx
+        async with httpx.AsyncClient(timeout=_URL_HEAD_TIMEOUT_S, follow_redirects=True) as client:
+            response = await client.head(url)
+        if response.status_code >= 400:
+            return None
+        raw = response.headers.get("content-length")
+        return int(raw) if raw and raw.isdigit() else None
+    except Exception:  # health: allow BLE001 -- advisory probe: any failure answers "unknown size" and the extract path runs unchanged; a traceback per unreachable host would be noise
+        return None
+
+
+def _skipped_url_block(ref: ContextReference, descriptor: str, size_bytes: int | None) -> str:
+    size = format_bytes(size_bytes) if size_bytes is not None else "unknown size"
+    return (f"🔗 {ref.raw} ({descriptor}, {size}) — not fetched: inlining it would stall the turn. "
+            "If you need the file itself, download it with terminal tools (curl/wget) to a local path, "
+            "then use file tools on the download; do not tell the user the URL is unsupported.")
 
 
 async def _fetch_url_content(url: str, *, url_fetcher: UrlFetcher = None) -> str:

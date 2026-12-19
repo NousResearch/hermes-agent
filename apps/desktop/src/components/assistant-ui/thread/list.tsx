@@ -64,7 +64,7 @@ import { useStickyPromptClip } from './use-sticky-prompt-clip'
 import { useThreadBottomFollow } from './use-thread-bottom-follow'
 import { useThreadResizePin } from './use-thread-resize-pin'
 import { useTimelineReveal } from './use-timeline-reveal'
-import { useNewerPagePin, useTranscriptEdgePaging } from './use-transcript-edge-paging'
+import { newerPagePinMode, useNewerPagePin, useTranscriptEdgePaging } from './use-transcript-edge-paging'
 import { useWheelScrollHoverRest } from './use-wheel-scroll-hover-rest'
 
 type ThreadMessageComponents = ComponentProps<typeof ThreadPrimitive.MessageByIndex>['components']
@@ -766,7 +766,7 @@ function isScrollbackReleaseBusy(
   )
 }
 
-function useTranscriptPaneBudget() {
+function usePaneBudget(hasGroups: boolean, sessionKey: ThreadMessageListProps['sessionKey']) {
   useEffect(() => {
     $mountedTranscriptPanes.set($mountedTranscriptPanes.get() + 1)
 
@@ -780,7 +780,10 @@ function useTranscriptPaneBudget() {
   // screen budget; a reveal backfills older rows in bounded transition steps.
   const paneHidden = paneLifecycle === 'hot-hidden'
 
-  return { paneBudget: transcriptPaneBudget(mountedPanes, paneHidden), paneHidden, paneVisible }
+  const paneBudget = transcriptPaneBudget(mountedPanes, paneHidden)
+  const [renderBudget, setRenderBudget] = useTranscriptRenderBudget({ hasGroups, paneBudget, paneHidden, sessionKey })
+
+  return { paneBudget, paneHidden, paneVisible, renderBudget, setRenderBudget }
 }
 
 const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
@@ -826,11 +829,8 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   )
   const { contentRef, scrollRef, stopScroll } = stick
 
-  const { paneBudget, paneHidden, paneVisible } = useTranscriptPaneBudget()
-
   const hasGroups = groups.length > 0
-
-  const [renderBudget, setRenderBudget] = useTranscriptRenderBudget({ hasGroups, paneBudget, paneHidden, sessionKey })
+  const { paneBudget, paneHidden, paneVisible, renderBudget, setRenderBudget } = usePaneBudget(hasGroups, sessionKey)
 
   const {
     baselineKeys: prependBaselineKeys,
@@ -937,11 +937,11 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   const groupKeys = useMemo(() => groups.map(group => groupRowKey(group, rowKeys)), [groups, rowKeys])
   const budgetCut = firstVisibleGroupIndex(weightedGroups, renderBudget, fullPage ? MIN_VISIBLE_GROUPS : 0, fullPage)
 
-  const { growBudget, hiddenCount, pinFirstMountedRow } = useNewerPagePin({
+  const { growBudget, hiddenCount, pinFirstMountedRow, releasedTargetBehindCut } = useNewerPagePin({
     budgetCut,
     groupKeys,
     groups: weightedGroups,
-    holding: (reading || isHistorical) && !paneHidden,
+    mode: newerPagePinMode(isHistorical || (reading && !paneHidden), paneHidden),
     sessionKey
   })
 
@@ -1724,7 +1724,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     const el = scrollRef.current
     const restoreFromBottom = restoreFromBottomRef.current
 
-    if (!el || restoreFromBottom == null || el.scrollHeight >= restoreFromBottom) {
+    if (!el || windowRequestRef.current || restoreFromBottom == null || el.scrollHeight >= restoreFromBottom) {
       return
     }
 
@@ -1738,13 +1738,15 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
 
     const action = resolveShowEarlierAction(hiddenCount, olderAvailable)
 
-    if (!action || autoGrowPagesRef.current >= PARKED_OFFSET_MAX_PAGES) {
+    // A hidden history pane releases its pin. Recover its already-loaded
+    // rows one DOM page at a time, even when that needs more than the usual
+    // cap. This exception ends at the old pin and cannot fetch extra pages.
+    if (
+      !action ||
+      (autoGrowPagesRef.current >= PARKED_OFFSET_MAX_PAGES && !(action === 'dom' && releasedTargetBehindCut))
+    ) {
       releaseParkedRestore()
 
-      return
-    }
-
-    if (windowRequestRef.current) {
       return
     }
 
@@ -1756,6 +1758,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     }
   }, [
     restoreGrowTick,
+    releasedTargetBehindCut,
     scrollRef,
     renderBudget,
     groups.length,

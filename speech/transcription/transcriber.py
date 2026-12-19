@@ -34,7 +34,7 @@ from speech.transcription.audio import (
 from speech.transcription.chunking import exceeds_upload_limit, transcribe_oversized, upload_limit
 from speech.transcription.local import (
     _get_idle_unload_seconds, _has_local_command, _join_confident_segments,
-    _load_local_whisper_model, _looks_like_cuda_lib_error, _normalize_local_model, mark_cuda_unusable,
+    _load_local_whisper_model, cuda_failure_falls_back_to_cpu, _normalize_local_model, mark_cuda_unusable,
     _normalize_local_stt_language, _transcribe_local_command, _try_lazy_install_stt,
     build_local_transcribe_kwargs, lazy_install_failure)
 # The ``_transcribe_<provider>`` handlers are looked up in this module's globals by _dispatch_stt_provider.
@@ -70,6 +70,9 @@ _local_model: Optional[object] = None
 _local_model_name: Optional[str] = None
 # See #24767.
 _local_model_lock = threading.Lock()
+# Models evicted after a CUDA failure, held for the life of the process: releasing one whose CUDA
+# context faulted can abort in CTranslate2's native destructors (#172290).
+_cuda_failed_models: list[object] = []
 
 # Idle unload: one daemon thread releases the model (hundreds of MB of RAM/VRAM) after a
 # configurable idle period, then exits; the next voice message reloads and restarts it.
@@ -436,11 +439,12 @@ def _transcribe_local(
             # retries on CPU exactly like a load-time failure does.
             segments = list(segments)
         except Exception as exc:
-            # CUDA libs can fail at dlopen-on-first-use, AFTER loading: evict the poisoned
-            # cached model, reload on CPU and retry once, else every later message fails.
-            if not _looks_like_cuda_lib_error(exc):
+            # CUDA libs can fail at dlopen-on-first-use, AFTER loading, and a CUDA fault poisons the
+            # model: evict it, reload on CPU and retry once, else every later message fails.
+            if not cuda_failure_falls_back_to_cpu(exc, local_cfg.get("device", "auto")):
                 raise
             mark_cuda_unusable(exc)
+            _cuda_failed_models.append(model)
             model = _replace_cached_model_on_cpu(model_name)
             segments, info = model.transcribe(file_path, **transcribe_kwargs)
             segments = list(segments)

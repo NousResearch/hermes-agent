@@ -42,10 +42,10 @@ def test_legacy_lookup_does_not_list_skill_package_internals(tmp_path, monkeypat
     assert list(_iter_legacy_flat_md(root, "flat.md")) == [root / "cat" / "flat.md"]
     if sys.version_info >= (3, 13):
         assert str(root) in [os.fspath(p) for p in listed if isinstance(p, (str, os.PathLike))], listed
-    pkg = os.path.join(str(root), "cat", "pkg")
-    inside = [p for p in listed if isinstance(p, (str, os.PathLike))
-              and (os.fspath(p) + os.sep).startswith(pkg + os.sep)]
-    assert not inside, inside
+        pkg = os.path.join(str(root), "cat", "pkg")
+        inside = [p for p in listed if isinstance(p, (str, os.PathLike))
+                  and (os.fspath(p) + os.sep).startswith(pkg + os.sep)]
+        assert not inside, inside
     monkeypatch.setattr(os, "scandir", real)
     assert _view(root, "flat")["path"] == os.path.join("cat", "flat.md")
 

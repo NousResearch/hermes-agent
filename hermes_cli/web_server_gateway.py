@@ -749,7 +749,7 @@ def _restart_gateway_after(profile: Optional[str], *, what: str, label: str) -> 
     if refusal:
         return {"restart_started": False, "restart_error": refusal, "restart_busy": True}
     try:
-        proc, reused = _spawn_gateway_restart(profile)
+        proc, reused = _spawn_gateway_restart(profile, after_config_save=True)
     except Exception as exc:
         _log.exception("Failed to auto-restart gateway after %s", what)
         return {"restart_started": False, "restart_error": str(exc)}

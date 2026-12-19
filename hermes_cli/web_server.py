@@ -710,8 +710,17 @@ GATEWAY_RESTART_COOLDOWN_SECONDS = 10.0
 # NOT read from ``_ACTION_PROCS``: entries there vanish when the child exits.
 _LAST_GATEWAY_RESTART: Optional[tuple[float, subprocess.Popen, tuple[str, ...]]] = None
 
+# A config save that lands inside the window rides a restart spawned BEFORE the save, so the gateway
+# that restart boots never loads it. Such a save books one follow-up restart per command for when
+# the window ends; every save in the same window shares it. Config routes run on worker threads, so
+# one lock covers the spawn-or-reuse decision and the bookings.
+_PENDING_GATEWAY_RESTARTS: dict[tuple[str, ...], threading.Timer] = {}
+_GATEWAY_RESTART_LOCK = threading.Lock()
 
-def _spawn_gateway_restart(profile: Optional[str] = None, *, interrupt: bool = False) -> tuple[subprocess.Popen, bool]:
+
+def _spawn_gateway_restart(
+    profile: Optional[str] = None, *, interrupt: bool = False, after_config_save: bool = False,
+) -> tuple[subprocess.Popen, bool]:
     """Spawn ``hermes gateway restart``, reusing an in-flight or recent restart.
 
     Concurrent children race each other on the kill-and-start path, so a live
@@ -721,24 +730,77 @@ def _spawn_gateway_restart(profile: Optional[str] = None, *, interrupt: bool = F
     (``_cmd_restart``'s multiplexer guard), so the orphan reap (#77276) runs
     there, after that guard — reaping here killed the profile's gateway and then
     the child refused to start a replacement (#125394). Returns ``(proc, reused)``.
+
+    ``interrupt``: ``POST /api/gateway/restart`` is the user-commanded force path that supersedes a
+    drain (D6 of the safe-shutdown plan, 19b26244046); a config-save auto-restart is not, and its
+    child refuses while sessions are live. ``after_config_save``: the caller has just written config
+    the gateway reads at boot, so a reused restart books a follow-up for when the window ends.
     """
+    subcommand = tuple(_gateway_mod._gateway_subcommand(profile, "restart") + ["--interrupt"] * interrupt)
+    with _GATEWAY_RESTART_LOCK:
+        proc, reused = _spawn_or_reuse_gateway_restart(subcommand)
+        if reused and after_config_save and subcommand not in _PENDING_GATEWAY_RESTARTS:
+            recent = _LAST_GATEWAY_RESTART
+            age = time.monotonic() - recent[0] if recent is not None and recent[2] == subcommand else 0.0
+            _book_follow_up_gateway_restart(subcommand, proc, GATEWAY_RESTART_COOLDOWN_SECONDS - age)
+    return proc, reused
+
+
+def _book_follow_up_gateway_restart(subcommand: tuple[str, ...], stale: subprocess.Popen, delay: float) -> None:
+    timer = threading.Timer(max(0.0, delay), lambda: _run_follow_up_gateway_restart(subcommand, stale, timer))
+    timer.daemon = True
+    _PENDING_GATEWAY_RESTARTS[subcommand] = timer
+    timer.start()
+
+
+def _run_follow_up_gateway_restart(
+    subcommand: tuple[str, ...], stale: subprocess.Popen, booking: threading.Timer,
+) -> None:
+    """The restart a config save booked. *stale* is the restart the save rode: while that child (or
+    another profile's restart) is still in flight it is never raced, so the booking waits another
+    window. Any other restart of this profile was spawned after the save and boots on the saved
+    config, a user's ``--interrupt`` restart included: the follow-up reuses it instead of spawning."""
+    with _GATEWAY_RESTART_LOCK:
+        if _PENDING_GATEWAY_RESTARTS.get(subcommand) is not booking:
+            return  # cancelled after it fired, while it waited for the lock
+        del _PENDING_GATEWAY_RESTARTS[subcommand]
+        recent = _LAST_GATEWAY_RESTART
+        if recent is not None and recent[1] is not stale:
+            if tuple(arg for arg in recent[2] if arg != "--interrupt") == subcommand:
+                return
+        try:
+            proc, reused = _spawn_or_reuse_gateway_restart(subcommand)
+        except RuntimeError:  # another profile's restart is in flight
+            proc, reused = stale, True
+        except OSError:
+            _log.exception("Follow-up gateway restart after a config save failed to spawn")
+            return
+        if reused and proc is stale:
+            _book_follow_up_gateway_restart(subcommand, stale, GATEWAY_RESTART_COOLDOWN_SECONDS)
+
+
+def cancel_follow_up_gateway_restarts() -> None:
+    """Drop every booked follow-up restart, so none fires after its caller is gone."""
+    with _GATEWAY_RESTART_LOCK:
+        for timer in _PENDING_GATEWAY_RESTARTS.values():
+            timer.cancel()
+        _PENDING_GATEWAY_RESTARTS.clear()
+
+
+def _spawn_or_reuse_gateway_restart(subcommand: tuple[str, ...]) -> tuple[subprocess.Popen, bool]:
     global _LAST_GATEWAY_RESTART
 
-    # ``interrupt``: ``POST /api/gateway/restart`` is the user-commanded force path that supersedes a
-    # drain (D6 of the safe-shutdown plan, 19b26244046); a config-save auto-restart is not, and its
-    # child refuses while sessions are live.
-    subcommand = _gateway_mod._gateway_subcommand(profile, "restart") + ["--interrupt"] * interrupt
     existing = _gateway_mod._ACTION_PROCS.get("gateway-restart")
     if existing is not None and existing.poll() is None:
         existing_command = _gateway_mod._ACTION_COMMANDS.get("gateway-restart")
-        if existing_command is None or existing_command == tuple(subcommand):
+        if existing_command is None or existing_command == subcommand:
             return existing, True
         raise RuntimeError("gateway restart already in progress for another profile")
 
     recent = _LAST_GATEWAY_RESTART
     if recent is not None:
         spawned_at, recent_proc, recent_command = recent
-        age = time.monotonic() - spawned_at if recent_command == tuple(subcommand) else None
+        age = time.monotonic() - spawned_at if recent_command == subcommand else None
         if age is not None and age < GATEWAY_RESTART_COOLDOWN_SECONDS:
             _log.info(
                 "Coalescing gateway restart: one was started %.1fs ago "
@@ -749,8 +811,8 @@ def _spawn_gateway_restart(profile: Optional[str] = None, *, interrupt: bool = F
             )
             return recent_proc, True
 
-    proc = _gateway_mod._spawn_hermes_action(subcommand, "gateway-restart")
-    _LAST_GATEWAY_RESTART = (time.monotonic(), proc, tuple(subcommand))
+    proc = _gateway_mod._spawn_hermes_action(list(subcommand), "gateway-restart")
+    _LAST_GATEWAY_RESTART = (time.monotonic(), proc, subcommand)
     return proc, False
 
 

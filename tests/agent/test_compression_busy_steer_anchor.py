@@ -249,18 +249,19 @@ def test_consume_matches_legacy_marker_shape():
     the buffered part never had; shape-aware matching must still retire it, or
     duplication silently survives and settlement re-queues."""
     import agent.conversation_compression as cc
+    from session_rules import turns
     from agent.interrupt_control import InterruptControlMixin, consume_buffered_steer
 
     agent = InterruptControlMixin()
     agent.steer(STEER_B, ticket="adm-1")
 
-    legacy_open = "[OUT-OF-BAND USER MESSAGE (legacy)]\nThe user sent a new message while Hermes was working:"
+    legacy_lead = "[OUT-OF-BAND USER MESSAGE (legacy)]"
     legacy_close = "[/OUT-OF-BAND USER MESSAGE (legacy)]"
     legacy_row = {"role": "tool", "tool_call_id": "c",
-                  "content": f"ok\n\n{legacy_open}\n{STEER_B}\n{legacy_close}"}
+                  "content": f"ok\n\n{legacy_lead}\nThe user sent a new message while Hermes was working:\n{STEER_B}\n{legacy_close}"}
     with (
-        unittest.mock.patch.object(cc, "_STEER_FALLBACK_OPEN", legacy_open),
-        unittest.mock.patch.object(cc, "_STEER_FALLBACK_CLOSE", legacy_close),
+        unittest.mock.patch.object(turns, "_STEER_MARKER_LEAD", legacy_lead),
+        unittest.mock.patch.object(turns, "STEER_MARKER_CLOSE", legacy_close),
     ):
         legacy_extracted = cc._extract_steer_text_from_message(legacy_row)
         assert legacy_extracted == f"The user sent a new message while Hermes was working:\n{STEER_B}"

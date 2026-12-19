@@ -238,11 +238,11 @@ def consume_buffered_steer(agent, steer_text: str) -> bool:
     target = steer_text.strip()
     with _ic_lock(agent, "_pending_steer_lock"):
         parts = _steer_parts(agent)
-        for _i, (_ticket, _text) in enumerate(parts):
-            if _text == steer_text or _steer_suffix_match(target, _text):
+        for _i, _part in enumerate(parts):
+            if _part.text == steer_text or _steer_suffix_match(target, _part.text):
                 _set_steer_parts(agent, parts[:_i] + parts[_i + 1:])
-                if _ticket is not None:
-                    _steer_fates(agent)[_ticket] = True
+                if _part.ticket is not None:
+                    _steer_fates(agent)[_part.ticket] = True
                 return True
     return False
 

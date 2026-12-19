@@ -876,11 +876,62 @@ def buffer_anthropic_tool_input(api_kwargs: dict[str, Any], base_url: str | None
         tool["eager_input_streaming"] = False
 
 
+_POST_STOP_EOF_DRAIN_SECONDS = 0.05
+
+
+def _raw_stream_conn(inner: Any) -> Any:
+    """Return the underlying httpcore connection for a sync httpx/httpcore stream, if present."""
+    obj = getattr(getattr(inner, "response", None), "stream", None)
+    for _ in range(6):
+        if obj is None:
+            return None
+        conn = getattr(obj, "_connection", None)
+        if conn is not None:
+            return conn
+        nxt = None
+        for attr in ("_httpcore_stream", "_stream"):
+            candidate = getattr(obj, attr, None)
+            if candidate is not None and candidate is not obj:
+                nxt = candidate
+                break
+        obj = nxt
+    return None
+
+
+def _drain_eof_briefly(inner: Any, iterator: Any) -> None:
+    """Finish reading a compliant server's trailing EOF/zero-chunk so httpx returns the socket to the
+    keep-alive pool, while exiting within ~50 ms when a proxy holds the body open."""
+    import select
+    conn = _raw_stream_conn(inner)
+    if conn is None:
+        return
+    h11_state = getattr(conn, "_h11_state", None)
+    buf = getattr(getattr(h11_state, "_receive_buffer", None), "_data", None)
+    their_state = getattr(getattr(h11_state, "their_state", None), "name", None)
+    sock = getattr(getattr(conn, "_network_stream", None), "_sock", None)
+    pending_fn = getattr(sock, "pending", None)
+    has_buffered = bool(buf) or their_state == "DONE" or (callable(pending_fn) and pending_fn() > 0)
+    if not has_buffered:
+        if sock is None:
+            return
+        try:
+            ready, _, _ = select.select([sock], [], [], _POST_STOP_EOF_DRAIN_SECONDS)
+        except (OSError, ValueError):
+            return
+        if not ready:
+            return
+    try:
+        for _ in iterator:
+            pass
+    except Exception:
+        logger.debug("Anthropic stream EOF drain after message_stop failed", exc_info=True)
+
+
 class _UsageNormalizingStream:
     """Raw SSE iterator proxy that fills ``usage: null`` before the SDK accumulates it (#60683)
-    and ends at ``message_stop``: the message is complete there, but the SDK keeps reading the
-    body until the server closes it, so an endpoint that holds the connection open stalls a
-    finished reply until the stale-stream timeout."""
+    and ends promptly at ``message_stop``: the message is complete there, so an endpoint that
+    holds the body open cannot stall a finished reply until a read/stale timeout fires, while a
+    brief EOF drain preserves HTTP keep-alive reuse for compliant servers."""
 
     def __init__(self, inner):
         self._inner = inner
@@ -892,7 +943,8 @@ class _UsageNormalizingStream:
         # Lazy: the SDK import is deliberately kept off module import (see _anthropic_sdk).
         from anthropic.types import MessageDeltaUsage, Usage
         output_tokens = 0
-        for event in self._inner:
+        it = iter(self._inner)
+        for event in it:
             etype = getattr(event, "type", None)
             if etype == "message_start":
                 message = getattr(event, "message", None)
@@ -907,16 +959,17 @@ class _UsageNormalizingStream:
                 event.usage = MessageDeltaUsage(output_tokens=output_tokens)
             yield event
             if etype == "message_stop":
+                _drain_eof_briefly(self._inner, it)
                 return
 
 
 def normalize_stream_usage(message_stream: Any) -> Any:
-    """Patch ``usage: null`` on raw SSE events before the SDK accumulates them.
+    """Normalize ``usage: null`` events (#60683) and end promptly at ``message_stop``.
 
     Anthropic-compatible providers (MiniMax) send ``usage: null`` on message_start and/or
     message_delta; the SDK's accumulate_event() then dies on ``usage.output_tokens`` mid-
-    iteration (#60683). Also ends iteration at ``message_stop`` (see ``_UsageNormalizingStream``).
-    Wraps ``MessageStream._raw_stream`` in place; no-op for other shapes."""
+    iteration. Also ends iteration after ``message_stop`` with a brief EOF drain for keep-alive
+    reuse (see ``_UsageNormalizingStream``). Wraps ``MessageStream._raw_stream`` in place."""
     raw = getattr(message_stream, "_raw_stream", None)
     if raw is None or not hasattr(raw, "__iter__"):
         return message_stream

@@ -46,7 +46,7 @@ from agent.turn_scripted_prelude import Prelude, play_prelude
 from agent.turn_api_call import handle_api_interrupt, nous_rate_limit_guard, perform_api_call
 from agent.turn_api_error import handle_api_error
 from agent.turn_api_request import build_api_request
-from agent.turn_failure_copy import FAILED_TURN_DISPLAY_KIND, OPEN_TURN_TAIL_ROLES, failed_turn_notice, site_copy
+from agent.turn_failure_copy import failed_turn_notice, site_copy
 from agent.turn_final_response import finish_text_response
 from agent.turn_finalizer import finalize_turn
 from agent.turn_iteration_prep import (
@@ -66,8 +66,8 @@ from hermes_logging import set_session_context
 from tools.skill_provenance import set_current_write_origin
 from utils import base_url_host_matches
 from session_rules.turns import (
-    _CODEX_ACK_CONTINUATION_NUDGE,
-    _CODEX_INCOMPLETE_NUDGE,
+    FAILED_TURN_DISPLAY_KIND, OPEN_TURN_TAIL_ROLES,
+    _CODEX_ACK_CONTINUATION_NUDGE, _CODEX_INCOMPLETE_NUDGE,
     _DEGENERATE_FINAL_NUDGE,
     _DROPPED_TOOLCALL_NUDGE_CONTENT,
     _EMPTY_TOOL_RESPONSE_NUDGE,
@@ -1833,6 +1833,7 @@ def run_conversation(
     from agent import turn_tool_tally
     from agent.voice_turn_route import end_voice_turn_route
     from agent.turn_observer_lifecycle import observe_turn_completion
+    from agent.message_metadata import turn_token_scope
     from tools.vision_tools_history_budget import native_turn_images
 
     agent._hold_silence_reply = hold_silence_reply is True
@@ -1842,7 +1843,7 @@ def run_conversation(
     agent._voice_review_reasoning = None
     # Images attached natively to this user turn stay visible to vision_analyze for the turn, so
     # it does not embed the same pixels a second time into the same request (#76411).
-    with native_turn_images(user_message), observe_turn_completion(agent) as observation:
+    with native_turn_images(user_message), observe_turn_completion(agent) as observation, turn_token_scope():
         try:
             result = _run_conversation_turn(
                 agent,

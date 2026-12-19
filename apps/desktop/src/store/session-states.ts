@@ -69,7 +69,6 @@ import {
   $connection,
   $cronSessions,
   $currentCwd,
-  $lastReadAtBySessionId,
   $messagingSessions,
   $selectedStoredSessionId,
   $sessions,
@@ -123,7 +122,7 @@ import {
 } from './session-tile-identity'
 import { nextWorkspaceSession, orderTilesByTree } from './session-tile-order'
 import { flushSettledTranscriptTail } from './session-transcript-tail-flush'
-import { ackSessionWithOwnerHints, isMessagingCompletion, markSessionUnreadFinished } from './session-unread'
+import { ackSessionWithOwnerHints, beginBotChatTurn, lightUnreadCompletion, rotateBotChatUnread } from './session-unread'
 import { $sessionListSpansProfiles } from './shell-policy'
 import { $portalShell } from './shell-variant'
 import { migrateTranscriptTailsForProfile } from './transcript-tail-cache'
@@ -695,6 +694,7 @@ function handleTransition(previous: ClientSessionState | null, next: ClientSessi
   // runtime id, so a fast A -> B switch while A is still busy does not get
   // pulled back to A's new tip (#86106).
   if (previous?.storedSessionId && next.storedSessionId && previous.storedSessionId !== next.storedSessionId) {
+    rotateBotChatUnread(previous.storedSessionId, next.storedSessionId, runtimeSessionOwner(runtimeId))
     if (runtimeId === $activeSessionId.get() && isSessionInForeground(previous.storedSessionId)) {
       setActiveSessionStoredIdRotation({
         nextStoredSessionId: next.storedSessionId,
@@ -747,14 +747,13 @@ function handleTransition(previous: ClientSessionState | null, next: ClientSessi
   const wasWorking = previous?.busy ?? false
 
   if (next.busy && !wasWorking) {
+    // A new turn can finish in the same millisecond as the last read.
+    // Neither the roster's prior finish nor the read baseline covers it.
+    beginBotChatTurn(storedId, runtimeSessionOwner(runtimeId))
     clearSettled(storedId)
     // The turn is live (or a new one starts): a reconnect downgrade that was
     // waiting for the snapshot's verdict was a socket blip, not a completion.
     unconfirmedReconnectSettles.delete(storedId)
-    // A NEW turn is starting: the read baseline guarded the PREVIOUS
-    // completion's re-asserts. Dropping it here means this turn's finish
-    // re-lights even if it lands within the same millisecond as the last
-    // read (same-tick submit → finish in tests and fast local models).
     clearReadBaseline(storedId)
   } else if (!next.busy && wasWorking) {
     markSettled(storedId)
@@ -774,41 +773,7 @@ function handleTransition(previous: ClientSessionState | null, next: ClientSessi
       return
     }
 
-    lightUnreadCompletion(storedId, runtimeId)
-  }
-}
-
-/** Mark a completed turn unread unless the user is already looking at it. */
-function lightUnreadCompletion(storedId: string, runtimeId?: string) {
-  // The marker's profile bucket comes from the loaded row when there is one;
-  // with no row, the socket-proven owner profile keeps a background profile's
-  // finish out of the ACTIVE profile's bucket (#91710). The same owner decides
-  // whether the completion is a messaging conversation's.
-  const owner = runtimeId ? runtimeSessionOwner(runtimeId) : undefined
-
-  const profileHint =
-    typeof owner === 'string'
-      ? owner
-      : typeof owner?.profile === 'string' && owner.profile.trim()
-        ? owner.profile
-        : undefined
-
-  // FOCUSED, not selected: a session finishing in the tile the user is
-  // watching is already seen, and a tile is never the primary selection.
-  if (storedId === $focusedStoredSessionId.get() || isMessagingCompletion(storedId, profileHint)) {
-    return
-  }
-
-  // Re-light only genuinely new completions: if the user already viewed
-  // this session (or its family) at or after this settle moment, a
-  // re-assert of the same completion must not re-arm the dot. `-1` for
-  // "never read" (not `0`) so fake-timer tests pinned to t=0 still light.
-  const lastReadAt = $lastReadAtBySessionId.get()[storedId] ?? -1
-
-  if (Date.now() > lastReadAt) {
-    // Flags the transient atom AND persists a marker, so the green dot
-    // survives an app restart (see session-unread.ts).
-    markSessionUnreadFinished(storedId, profileHint)
+    lightUnreadCompletion(storedId, runtimeSessionOwner(runtimeId))
   }
 }
 
@@ -832,7 +797,7 @@ export function confirmReconnectSettlesExcept(workingStoredIds: ReadonlySet<stri
   for (const [storedId, runtimeId] of unconfirmedReconnectSettles) {
     if (!workingStoredIds.has(storedId)) {
       unconfirmedReconnectSettles.delete(storedId)
-      lightUnreadCompletion(storedId, runtimeId)
+      lightUnreadCompletion(storedId, runtimeSessionOwner(runtimeId))
     }
   }
 }

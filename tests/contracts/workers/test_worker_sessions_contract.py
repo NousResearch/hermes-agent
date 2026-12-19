@@ -383,8 +383,9 @@ def test_transcript_rows_carry_the_worker_wire_fields(backend, scope_a):
         worker.append_transcript(messages=[dict(row, unknown=1)])
     with refused("invalid_params"):
         worker.append_transcript(messages=[dict(row, _compressed_summary_has_user_turn=True)])
-    with refused("invalid_params"):
-        worker.append_transcript(messages=[user("x")] * 1001)
+    # No row-count cap (#150588): a long batch is bounded only by the receipt's byte cap.
+    # Sequence 2: the refused calls above never advanced the receipt stream.
+    assert worker.append_transcript(messages=[user(f"x{n}") for n in range(1001)], sequence=2).count == 1001
 
 
 def test_a_row_the_flush_marked_restored_is_accepted_and_not_stored_again(backend, scope_a):

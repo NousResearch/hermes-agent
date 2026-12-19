@@ -175,6 +175,12 @@ def _session_search(agent, args: dict, ctx: InlineToolContext) -> Any:
 
 
 def _memory(agent, args: dict, ctx: InlineToolContext) -> Any:
+    from tools.memory_tool_store import (
+        consume_last_committed_scope_version,
+        reset_last_committed_scope_version,
+    )
+
+    reset_last_committed_scope_version()
     result = _call_tool(
         "tools.memory_tool", "memory_tool", args,
         (
@@ -183,9 +189,16 @@ def _memory(agent, args: dict, ctx: InlineToolContext) -> Any:
         ),
         store=agent._memory_store,
     )
+    captured_version = consume_last_committed_scope_version()
     # Mirror built-in memory writes to external providers; gating lives in
     # MemoryManager.notify_memory_tool_write.
     if agent._memory_manager:
+        store = agent._memory_store
+        scope_version = captured_version
+        if scope_version is None:
+            committed_version = getattr(store, "committed_version", None)
+            if callable(committed_version):
+                scope_version = committed_version(str(args.get("target") or "memory"))
         agent._memory_manager.notify_memory_tool_write(
             result,
             args,
@@ -193,6 +206,7 @@ def _memory(agent, args: dict, ctx: InlineToolContext) -> Any:
                 task_id=ctx.effective_task_id,
                 tool_call_id=ctx.tool_call_id,
             ),
+            scope_version=scope_version,
         )
     return result
 

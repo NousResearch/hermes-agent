@@ -3,7 +3,15 @@
 
 A user message ending in ``[[user-terminal: <command>]]`` is answered instead with one ``terminal`` call
 on the user's computer (``device: "user"``), so a scenario can drive a remote agent's reach for the
-Desktop's computer; the turn's next request (the tool result) gets "done".
+Desktop's computer; the turn's next request (the tool result) gets "done". A user message containing
+``[[stream: N]]`` is answered with N lines streamed a few per second, for mid-reply scroll scenarios.
+
+A user message containing ``[[tool-loop: <n>]]`` starts a slow working turn: each request after it is
+answered, after a 3 s "thinking" pause, with a line of text plus one local ``terminal`` call until <n>
+tool results follow the message, then "done", so a scenario can act on a turn mid-work (interrupt,
+steer, stop) while a model request or a tool runs. ``[[bg-tool-loop: <n>]]`` instead starts one background
+``terminal`` command and ends the turn; the turn its completion notice wakes runs that same loop. ``[[slow: <s>]]`` in the latest user message delays
+every reply by <s> seconds.
 
 Usage: fake_provider.py <port> <requests.jsonl>. Streams when asked to; logs each request's
 path, message count and last role so a scenario can assert a turn reached the model.
@@ -18,7 +26,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 PORT = int(sys.argv[1])
 LOG = sys.argv[2]
 MODEL = "fake-model"
+SLOW = re.compile(r"\[\[slow: (\d+)\]\]")
+TOOL_LOOP = re.compile(r"\[\[tool-loop: (\d+)\]\]")
+BG_TOOL_LOOP = re.compile(r"\[\[bg-tool-loop: (\d+)\]\]")
+BG_NOTICE = "[IMPORTANT: Background process"
 USER_TERMINAL = re.compile(r"\[\[user-terminal: (.+?)\]\]\s*$", re.DOTALL)
+STREAM = re.compile(r"\[\[stream: (\d+)\]\]")
 
 
 def _text(message: dict) -> str:
@@ -28,14 +41,37 @@ def _text(message: dict) -> str:
     return content if isinstance(content, str) else ""
 
 
-def _tool_call(msgs: list) -> dict | None:
-    """The scripted ``terminal(device="user")`` call the last user message asks for, if any."""
-    match = USER_TERMINAL.search(_text(msgs[-1])) if msgs[-1].get("role") == "user" else None
-    if not match:
-        return None
-    args = json.dumps({"command": match.group(1).strip(), "device": "user"})
+def _call(args: dict) -> dict:
     return {"id": f"call_{int(time.time() * 1000)}", "type": "function",
-            "function": {"name": "terminal", "arguments": args}}
+            "function": {"name": "terminal", "arguments": json.dumps(args)}}
+
+
+def _tool_call(msgs: list) -> tuple[dict, str | None] | None:
+    """The scripted ``terminal`` call (and the text before it) the conversation asks for, if any."""
+    match = USER_TERMINAL.search(_text(msgs[-1])) if msgs[-1].get("role") == "user" else None
+    if match:
+        return _call({"command": match.group(1).strip(), "device": "user"}), None
+    last_user = max((i for i, m in enumerate(msgs) if m.get("role") == "user"), default=None)
+    if last_user is None:
+        return None
+    text = _text(msgs[last_user])
+    after = msgs[last_user + 1:]
+    if BG_TOOL_LOOP.search(text):
+        if any(m.get("role") == "tool" for m in after):
+            return None
+        return (_call({"command": "sleep 1 && echo started", "background": True, "notify_on_complete": True}),
+                "Starting it in the background.")
+    loop = TOOL_LOOP.search(text)
+    if not loop and BG_NOTICE in text:
+        loop = next((found for m in reversed(msgs[:last_user]) if m.get("role") == "user"
+                     for found in [BG_TOOL_LOOP.search(_text(m))] if found), None)
+    if not loop:
+        return None
+    step = sum(1 for m in after if m.get("role") == "tool") + 1
+    if step > int(loop.group(1)):
+        return None
+    time.sleep(3)
+    return _call({"command": f"sleep 1 && echo step {step}"}), f"Working on step {step}."
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -56,10 +92,17 @@ class Handler(BaseHTTPRequestHandler):
         with open(LOG, "a", encoding="utf-8") as log:
             log.write(json.dumps({"t": time.time(), "path": self.path, "messages": len(msgs),
                                   "last_role": msgs[-1].get("role")}) + "\n")
+        last_user = next((m for m in reversed(msgs) if m.get("role") == "user"), {})
+        slow = SLOW.search(_text(last_user))
+        if slow:
+            time.sleep(int(slow.group(1)))
         usage = {"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11}
-        call = _tool_call(msgs)
-        if call is not None:
-            return self._tool_reply(req, call, usage)
+        scripted = _tool_call(msgs)
+        if scripted is not None:
+            return self._tool_reply(req, *scripted, usage)
+        lines = STREAM.search(_text(msgs[-1])) if msgs[-1].get("role") == "user" else None
+        if lines and req.get("stream"):
+            return self._slow_stream(int(lines.group(1)), usage)
         if req.get("stream"):
             base = {"id": "x", "object": "chat.completion.chunk", "created": 0, "model": MODEL}
             chunks = [dict(base, choices=[{"index": 0, "delta": {"role": "assistant", "content": "done"}, "finish_reason": None}]),
@@ -70,18 +113,37 @@ class Handler(BaseHTTPRequestHandler):
                  "choices": [{"index": 0, "message": {"role": "assistant", "content": "done"}, "finish_reason": "stop"}]}
         return self._send("application/json", json.dumps(reply).encode())
 
-    def _tool_reply(self, req: dict, call: dict, usage: dict) -> None:
+    def _tool_reply(self, req: dict, call: dict, text: str | None, usage: dict) -> None:
         if req.get("stream"):
             base = {"id": "x", "object": "chat.completion.chunk", "created": 0, "model": MODEL}
-            delta = {"role": "assistant", "content": None, "tool_calls": [{"index": 0, **call}]}
+            delta = {"role": "assistant", "content": text, "tool_calls": [{"index": 0, **call}]}
             chunks = [dict(base, choices=[{"index": 0, "delta": delta, "finish_reason": None}]),
                       dict(base, choices=[{"index": 0, "delta": {}, "finish_reason": "tool_calls"}], usage=usage)]
             body = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
             return self._send("text/event-stream", body.encode())
-        message = {"role": "assistant", "content": None, "tool_calls": [call]}
+        message = {"role": "assistant", "content": text, "tool_calls": [call]}
         reply = {"id": "x", "object": "chat.completion", "created": 0, "model": MODEL, "usage": usage,
                  "choices": [{"index": 0, "message": message, "finish_reason": "tool_calls"}]}
         return self._send("application/json", json.dumps(reply).encode())
+
+    def _slow_stream(self, count: int, usage: dict) -> None:
+        """Stream ``count`` numbered lines, a few per second, so a scenario can act mid-reply."""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        base = {"id": "x", "object": "chat.completion.chunk", "created": 0, "model": MODEL}
+        for index in range(count):
+            text = f"Line {index + 1} of the long reply.\n\n"
+            delta = {"role": "assistant", "content": text} if index == 0 else {"content": text}
+            chunk = dict(base, choices=[{"index": 0, "delta": delta, "finish_reason": None}])
+            self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+            self.wfile.flush()
+            time.sleep(0.25)
+        done = dict(base, choices=[{"index": 0, "delta": {}, "finish_reason": "stop"}], usage=usage)
+        self.wfile.write(f"data: {json.dumps(done)}\n\ndata: [DONE]\n\n".encode())
+        self.wfile.flush()
+        self.close_connection = True
 
     def log_message(self, format, *args) -> None:
         pass

@@ -97,7 +97,15 @@ class CanonicalInterruptResult(CanonicalSessionHandle):
     hold_stored: bool | None = None
 
 
+class CanonicalDetachedHold(Result):
+    """Epoch seconds and time left on the owner clock. Expiry ends checks, not the hold."""
+    first_detected_at: float
+    check_deadline_at: float
+    remaining_s: float
+
+
 class CanonicalPendingAdmission(AdmissionStatus):
+    detached_hold: CanonicalDetachedHold | None = None
     input_id: str
     text: str
     # The queued-row verbs the owner serves for this row: ``steer`` (``prompt.steer_queued``) and
@@ -344,8 +352,8 @@ class CanonicalControlParams(CanonicalSessionParams):
 
 
 class CanonicalInterruptParams(CanonicalControlParams):
-    # A person's Stop: the input queued now stays queued until ``prompt.resume_queue`` or their next
-    # ``prompt.submit`` (an interrupt that exists to reach the queue, like send-now, omits it).
+    # A person's Stop pauses the running goal. True also parks queued input until ``prompt.resume_queue``
+    # or their next ``prompt.submit``; false leaves it flowing. Non-Stop interrupts (send-now) omit it.
     hold_queue: bool | None = None
 
 

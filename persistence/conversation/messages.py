@@ -749,10 +749,11 @@ class ConversationMessage:
 
 @dataclass(frozen=True, slots=True)
 class ResumeConversations:
-    """The two projections a resume loads from one read: ``model``, the tip's active rows alternation-repaired with row ids, and ``display``, the lineage's deduped display history with row ids."""
+    """Resume projections from one lineage read: ``model`` (tip's active rows, alternation-repaired with row ids), ``display`` (lineage's deduped display history with row ids), and optional ``ancestor_prefix`` (``ancestor_display_prefix`` from the same read; ``None`` unless requested via ``read_resume_with_prefix``)."""
 
     model: tuple[ConversationMessage, ...]
     display: tuple[ConversationMessage, ...]
+    ancestor_prefix: Optional[tuple[ConversationMessage, ...]] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1329,6 +1330,10 @@ class MessageRepository(Protocol):
 
     def read_resume_conversations(self, session_id: SessionId) -> ResumeConversations:
         """Both resume projections from one read, each equal to its separate ``read_conversation``."""
+        ...
+
+    def read_resume_with_prefix(self, session_id: SessionId) -> ResumeConversations:
+        """``read_resume_conversations`` plus ``ancestor_prefix`` (equal to ``lineage.ancestor_display_prefix``) from the same lineage read, decoded independently of ``display``."""
         ...
 
     def assert_resume_safe(self, session_id: SessionId, *, max_messages: int, tip_only: bool = False) -> int:

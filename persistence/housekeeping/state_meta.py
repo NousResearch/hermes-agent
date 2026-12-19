@@ -2,7 +2,7 @@
 
 The production store keeps a small ``state_meta`` table of core-owned bookkeeping keys: scheduler and repair gates (``cli.py`` startup repairs, the kanban retag gate), per-session goal, loop, and heartbeat state (``hermes_cli/goals/``, ``hermes_cli/loops.py``, ``hermes_cli/heartbeat.py``), and storage-version stamps. Callers reach those keys through ``StateMetaRepository``, a typed, scope-aware get and set.
 
-Scope of the promise: this is a store for keys the CORE OWNS, addressed by literal string, scope-isolated like every other capability. It is NOT a plugin escape hatch and NOT a generic query surface: there is no enumeration of the whole table, no typed values, no expiry, and no transactional composition with other capabilities (the retag verb that gates itself on a meta key owns that atomicity inside ``SessionRepository.retag_worker_sessions``). A plugin needing durable state uses its own storage; a new core key is a code change in the owning module, never a runtime registration.
+Scope of the promise: this is a store for keys the CORE OWNS, addressed by literal string, scope-isolated like every other capability. It is NOT a plugin escape hatch and NOT a generic query surface: there is no enumeration of the whole table, no typed values, no expiry, and no general transactional composition with other capabilities (the retag verb that gates itself on a meta key owns that atomicity inside ``SessionRepository.retag_worker_sessions``). A plugin needing durable state uses its own storage; a new core key is a code change in the owning module, never a runtime registration.
 
 Prefix listing (caller ``hermes_cli/loops.py`` reading the ``loop:`` rows): ``list_prefix`` is the ONE bounded read the family admits, because the /loop registry stores one core-owned key per session under a fixed prefix and must find them all without knowing the session ids. It is a read over a caller-named literal prefix, never an enumeration: the prefix is required (empty is a ``ValueError``, so the no-enumeration rule is "a prefix is required"), and in matching wildcard characters in it are literal (``%`` and ``_`` never match anything but themselves) and ASCII letters match either case (``loop:`` also reads ``LOOP:x``), every other character only itself. Entries come back as records in the order the keys were first stored (``set`` on a stored key keeps its place); an unknown prefix reads an empty tuple.
 
@@ -15,7 +15,7 @@ Error taxonomy: a store failure surfaces as the store errors (``TransientStoreEr
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional, Protocol, runtime_checkable
+from typing import Callable, Optional, Protocol, runtime_checkable
 
 
 __all__ = ["StateMetaEntry", "StateMetaRepository"]
@@ -46,6 +46,14 @@ class StateMetaRepository(Protocol):
         ``False`` (nothing written) when the key holds anything else or was never set. The check and the write are one
         store operation, so a writer that read ``expected`` loses cleanly to any write made since. Empty ``key`` raises
         ``ValueError`` before any store access; a read-only assembly refuses with a typed store error."""
+        ...
+
+    def set_at_admission_boundary(self, key: str, encode: Callable[[int], str], *, expected: str | None = None) -> bool:
+        """Atomically store encode(highest admission sequence), optionally only over expected.
+
+        Later admissions have strictly greater sequences. The encoder must be safe to retry
+        and must not perform I/O. A failed comparison writes nothing and returns False.
+        """
         ...
 
     def list_prefix(self, prefix: str) -> tuple[StateMetaEntry, ...]:

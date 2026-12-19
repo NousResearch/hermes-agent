@@ -16,7 +16,7 @@ from tui_gateway.hosted_room_service import HostedRoomService
 # What the Stop of an attempt asks its admitting home after the profile moved: never create, submit or approve.
 _STOP_READS = frozenset({'resolve_exact', 'resume', 'info', 'interrupt', 'history', 'results', 'discard'})
 # A hosted attempt whose room task has moved past it: its queued member input can never run.
-_RETIRED_ATTEMPT_STATUSES = frozenset({'queued', 'deferred', 'settled', 'failed', 'cancelled'})
+_RETIRED_ATTEMPT_STATUSES = frozenset({'queued', 'deferred', 'settled', 'failed', 'cancelled', 'indeterminate'})
 
 
 def _check_claim(actor_subject, room_id):
@@ -29,10 +29,15 @@ def _check_claim(actor_subject, room_id):
 
 
 def attempt_retired(task, generation):
-    """Whether *task* has conclusively left attempt *generation*: deferred, finished or requeued at it,
-    or restarted under a newer one. Running, stopping and indeterminate attempts may still run. Only
-    a member on another gateway reopens a deferred generation on Retry; this checks members admitted on
-    this host, whose Retry mints a new generation (``requeue_deferred_task``)."""
+    """Whether a still-QUEUED admission for attempt *generation* of *task* can never run: the task is
+    deferred, finished or requeued at it, restarted under a newer one, or ``indeterminate`` at it.
+    Both callers check a queued admission before claim, and a member's turn executes only while its
+    exact task is ``running`` at that generation (``member_authorized``). An attempt leaves
+    ``indeterminate`` only by settling, being cancelled or deferred, or a Retry that requeues and then
+    starts it under generation + 1, so it never runs at that generation again (#150885). Only a member
+    on another gateway reopens a deferred generation on Retry; this checks members admitted on this
+    host, whose Retry mints a new generation (``requeue_deferred_task``). A stopping attempt is left to
+    its Stop, which withdraws the queued admission itself."""
     if type(generation) is not int:
         return False
     current = int(task['execution_generation'])

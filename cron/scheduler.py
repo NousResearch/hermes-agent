@@ -540,24 +540,8 @@ from cron.fire_claim_loss import adopt_worker_fire_claim, record_discarded_resul
 from cron.cancellation import (CancelRequest, _CancelEventLike, _CombinedCancelEvent, cancel_reason,
                                clear_cancel, finish_lost_execution,
                                run_job_unless_cancelled as _run_job_unless_cancelled)
-from cron.scheduler_turn_verdict import CRON_FAILURE_MARKER, _cron_failure_marker_error, refused_turn_error
-
-# Response marker that suppresses delivery (output is still saved locally for audit).
-SILENT_MARKER = "[SILENT]"
-
-def _is_cron_silence_response(text: str) -> bool:
-    """True when a cron final response should suppress delivery: ``[SILENT]`` (or SILENT /
-    NO_REPLY / NO REPLY) as the whole response OR its own first/last line — NOT mid-sentence.
-    Shares the webhook-lane matcher in :mod:`gateway.response_filters` so the two cannot drift.
-
-    Recognizes the bracketed ``[SILENT]`` sentinel (whole-response, first line, or last line) plus the
-    bracketless ``SILENT`` / ``NO_REPLY`` / ``NO REPLY`` variants the model emits when it drops the brackets
-    (#51438, #46917). Whitespace-trimmed and case-insensitive. A token buried mid-sentence is treated as
-    real content and delivered.
-    """
-    from gateway.response_filters import is_autonomous_silence_response
-
-    return is_autonomous_silence_response(text)
+from cron.scheduler_turn_verdict import (CRON_FAILURE_MARKER, SILENT_MARKER, _cron_failure_marker_error,
+                                         _is_cron_silence_response, refused_turn_error)
 
 # Persistent pool for parallel cron jobs: tick() submits and returns; long jobs never block it.
 # Keyed by profile home: one host gateway multiplexes every profile, and ``max_parallel_jobs`` is a
@@ -2477,13 +2461,17 @@ def run_job(
             agent, prompt, job, job_id, job_name, scope.task_id, cancel_event,
             worker_state=_worker_state)
         final_response = _final_response_from_result(result, job_id, job_name, AIAgent)
-        if (setup.fallback_notice and final_response.strip() and not _is_cron_silence_response(final_response)
-                and _cron_failure_marker_error(final_response) is None):
-            # Pre-agent provider switch (#74349) rides with the delivered report; silence and the
-            # agent-declared failure marker keep their first-line/whole-response contract.
-            final_response = f"{setup.fallback_notice}\n\n{final_response}"
         # Keep final_response clean for delivery logic (empty = no delivery).
         logged_response = final_response if final_response else "(No response generated)"
+        if (setup.fallback_notice and final_response.strip() and not _is_cron_silence_response(final_response)
+                and _cron_failure_marker_error(final_response) is None):
+            # Pre-agent provider switch (#74349); silence and the agent-declared failure marker keep their
+            # first-line/whole-response contract. The run document always records it; being an engine
+            # warning, it rides with the report only when no delivery target hides warning notifications.
+            logged_response = f"{setup.fallback_notice}\n\n{final_response}"
+            from gateway.warning_notifications import warning_notifications_enabled
+            if all(warning_notifications_enabled(t["platform"], _cfg) for t in _resolve_delivery_targets(job)):
+                final_response = logged_response
         # Text-file reads normalize newlines; count the same characters the
         # context_from reader sees so quoted markers can never become boundaries.
         framed_prompt = _normalize_newlines(prompt)

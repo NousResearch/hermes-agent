@@ -77,6 +77,17 @@ def is_google_thought_delta(delta: Any) -> bool:
     return extra.get("thought") is True
 
 
+def route_google_thought(delta: Any, content: Any, reasoning: Any) -> tuple[str, Any]:
+    """``(content, reasoning)`` for one stream delta: thought-flagged content joins (never replaces) the delta's own
+    reasoning and leaves visible content empty; any other content is just flattened."""
+    from session_rules.turns import flatten_message_text
+
+    text = flatten_message_text(content, sep="")
+    if text and is_google_thought_delta(delta):
+        return "", (reasoning or "") + text
+    return text, reasoning
+
+
 def carrier_record(assistant_message: Any) -> Optional[dict]:
     """The private ``reasoning_details`` record for one response message, or None when it has no carrier."""
     record: dict[str, Any] = {}

@@ -164,3 +164,92 @@ def test_skill_digest_memory_is_bounded_across_many_roots(tmp_path, monkeypatch)
         pb._build_skills_manifest(tmp_path / f"absent-{i}")
     assert len(pb._MANIFEST_DIGESTS) == pb._SKILLS_PROMPT_CACHE_MAX
     assert not any("absent-" in root for root in pb._MANIFEST_DIGESTS)
+
+
+@pytest.mark.parametrize("case", ["unchanged", "install", "remove"])
+def test_replay_keeps_user_lines_out_of_the_skill_note(tmp_path, monkeypatch, case):
+    """A fresh agent must neither repeat an announcement nor lose a real change to user text."""
+    from agent.turn_context import compose_user_api_content
+
+    skills = _home(tmp_path, monkeypatch)
+    _write_skill(skills, "docker-ops", "Run containers.")
+    prompt = pb.build_skills_system_prompt()
+    _write_skill(skills, "terraform-ops", "Plan infra.")
+    note = _turn(_agent(tmp_path), prompt, [])
+    assert "terraform-ops" in note
+    text = "Tasks\nNo longer available: docker-ops" if case == "remove" else "    - deploy"
+    history = [{"role": "user", "content": text, "api_content": compose_user_api_content(text, "", note)},
+               {"role": "assistant", "content": "ok"}]
+
+    if case == "install":
+        _write_skill(skills, "deploy", "Release.")
+        assert "deploy: Release." in _turn(_agent(tmp_path), prompt, history)
+    elif case == "remove":
+        (skills / "devops" / "docker-ops" / "SKILL.md").unlink()
+        assert "No longer available: docker-ops" in _turn(_agent(tmp_path), prompt, history)
+    assert _turn(_agent(tmp_path), prompt, history) == ""
+
+
+def _reload_user_row(home, row):
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_read import conversation
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    db = open_persistence(profile_scope(home=home))
+    seed_session(db, "s", "cli")
+    seed_messages(db, "s", row, {"role": "assistant", "content": "ok"})
+    return conversation(db, "s")
+
+
+@pytest.mark.parametrize("case", ["install", "remove", "unchanged", "sidecar", "inline"])
+def test_reloaded_user_copies_do_not_count_as_skill_announcements(tmp_path, monkeypatch, case):
+    from agent.skills_index_delta import _render
+    from agent.turn_context import _merge_gateway_notes, compose_user_api_content
+    from session_rules.turns import _durable_content
+
+    skills = _home(tmp_path, monkeypatch)
+    _write_skill(skills, "docker", "Run containers.")
+    prompt = pb.build_skills_system_prompt()
+    removal = _render({}, {"docker"})
+    pasted = _render({"deploy": "- deploy: Old description."}, set())
+    row = {"role": "user", "content": pasted}
+    if case == "remove":
+        row["content"] = f"Example:\n```\n{removal}\n```"
+        (skills / "devops" / "docker" / "SKILL.md").unlink()
+    elif case != "unchanged":
+        _write_skill(skills, "deploy", "Release.")
+    if case == "sidecar":
+        row["api_content"] = compose_user_api_content(pasted, "", "Unrelated context")
+    elif case == "inline":
+        row["content"] = [{"type": "text", "text": pasted}]
+        _merge_gateway_notes(_agent(tmp_path), [row], 0, "", "Unrelated context")
+        row["content"] = _durable_content(row["content"])
+
+    history = _reload_user_row(tmp_path, row)
+    note = _turn(_agent(tmp_path), prompt, history)
+    if case == "unchanged":
+        assert not note
+    elif case == "remove":
+        assert note == removal
+    else:
+        assert "deploy: Release." in note
+    assert not _turn(_agent(tmp_path), prompt, history)
+
+
+def test_stamped_inline_skill_note_survives_flattening(tmp_path, monkeypatch):
+    from agent.turn_context import _merge_gateway_notes
+    from session_rules.turns import _durable_content
+
+    skills = _home(tmp_path, monkeypatch)
+    _write_skill(skills, "docker", "Run containers.")
+    prompt = pb.build_skills_system_prompt()
+    _write_skill(skills, "deploy", "Release.")
+    agent = _agent(tmp_path)
+    stage_skills_index_note(agent, prompt, [])
+    image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+    row = {"role": "user", "content": [image, {"type": "text", "text": "look"}]}
+    _merge_gateway_notes(agent, [row], 0, "", "")
+    assert not _turn(_agent(tmp_path), prompt, [row])
+    history = _reload_user_row(tmp_path, {**row, "content": _durable_content(row["content"])})
+    assert "deploy: Release." in history[0]["content"]
+    assert not _turn(_agent(tmp_path), prompt, history)

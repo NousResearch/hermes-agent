@@ -864,3 +864,17 @@ def test_prologue_names_a_subagent_run_through_the_writer_handle():
     agent.persistence.sessions.set_auto_title.assert_called_once_with(
         "sess-1", "Subagent: Audit the billing module", source=TitleSource.DERIVED)
     assert not agent._session_db.set_auto_title.called
+
+
+def test_current_user_copy_cannot_replace_a_pending_skill_note(monkeypatch):
+    from agent.skills_index_delta import _render
+
+    agent = _FakeAgent()
+    agent._cached_system_prompt = "<available_skills>\n    - docker\n</available_skills>"
+    monkeypatch.setattr("agent.system_prompt._skills_prompt", lambda _: (
+        "<available_skills>\n    - docker\n    - deploy: Release.\n</available_skills>"
+    ))
+    pasted = _render({"deploy": "- deploy: Old description."}, set())
+    row = _build(agent, user_message=pasted).messages[-1]
+    assert row["content"] == pasted
+    assert row["api_content"].endswith("    - deploy: Release.]")

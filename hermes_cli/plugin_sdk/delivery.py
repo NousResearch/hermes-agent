@@ -76,10 +76,18 @@ class Delivery:
             yield from self._calls(self.callbacks)
             return
         subscribers = [cb for cb in self.callbacks if isinstance(cb, SdkCallback)]
+        if subscribers and isinstance(args := self.payload.get("args"), dict):
+            from tools.arg_coercion import coerce_tool_args
+
+            repaired = coerce_tool_args(self.payload["tool_name"], args.copy())
+            if repaired != args:
+                self.payload = {**self.payload, "args": repaired}
+                self.results.append({"action": "modify", "args": repaired})
+        before_edits = len(self.results)
         for editor in subscribers:
             if editor.hook.phase == "edit":
                 yield editor, self.payload
-        edited = bool(self.results)
+        edited = len(self.results) > before_edits
         native = (cb for cb in self.callbacks if not isinstance(cb, SdkCallback))
         start = len(self.results)
         yield from self._calls(native)

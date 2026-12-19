@@ -1,4 +1,4 @@
-import { type RefObject, useEffect } from 'react'
+import { type RefObject, useEffect, useRef } from 'react'
 import type { StickToBottomInstance, StickToBottomState } from 'use-stick-to-bottom'
 
 import {
@@ -228,7 +228,8 @@ export function useThreadResizePin({
   paneVisible,
   restoringReply,
   stick
-}: UseThreadResizePinOptions): void {
+}: UseThreadResizePinOptions) {
+  const foldReader = useRef<() => HTMLElement | null>(() => null)
   const { contentRef, scrollRef, scrollToBottom, state: stickState } = stick
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- DOM-event cache (scroll/ResizeObserver callbacks), not an atom mirror
   useEffect(() => {
@@ -286,6 +287,24 @@ export function useThreadResizePin({
         pendingGrowDelta = null
       }, 1)
     }
+
+    let lastScrollInput = readerInput.get(el)
+
+    // A completion may fold work above the held answer. Reuse the scroll
+    // owner's input guards; never compensate a navigation or bottom follow.
+    foldReader.current = () =>
+      hold.active &&
+      loadSettledRef.current &&
+      !isHistorical &&
+      !activePress &&
+      !stickState.animation &&
+      (readerInput.get(el) === lastScrollInput || (!readerMoved(el, 'up') && !readerMoved(el, 'down'))) &&
+      !isEditing(el) &&
+      !isSelecting(el) &&
+      !isTimelineJumping(el) &&
+      lastTop === el.scrollTop
+        ? el
+        : null
 
     const onWheelIntent = (event: WheelEvent) => {
       if (event.deltaY !== 0) {
@@ -457,6 +476,7 @@ export function useThreadResizePin({
       }
 
       lastTop = top
+      lastScrollInput = readerInput.get(el)
 
       const isStaleOwnPin =
         ownPinnedScrollTop !== null &&
@@ -626,6 +646,7 @@ export function useThreadResizePin({
       document.removeEventListener('lostpointercapture', onPressEnd, { capture: true })
       document.removeEventListener('mouseup', onPressEnd, { capture: true })
       document.removeEventListener('keydown', onKeyIntent, { capture: true })
+      foldReader.current = () => null
       observer.disconnect()
     }
   }, [
@@ -643,4 +664,6 @@ export function useThreadResizePin({
     scrollToBottom,
     stickState
   ])
+
+  return foldReader
 }

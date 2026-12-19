@@ -161,6 +161,7 @@ def test_dangling_reference_still_flags_skill_relative_prefixes(tmp_path):
         ("references/sub.md", "See `qa/references/sub.md`."),
         ("assets/music/cue.mp3", "Play `<skill-dir>/assets/music/cue.mp3`."),
         ("templates/flag.yaml", "Run `--template=templates/flag.yaml`."),
+        ("references/cjk.md", "详见references/cjk.md。"),
     )
     content = CLEAN + "\n" + "\n".join(line for _, line in refs) + "\n"
     findings = [f for f in lint_content(content, skill_dir=skill_dir) if f.rule == "dangling-reference"]

@@ -102,7 +102,10 @@ def _is_skill_relative_ref(body: str, start: int) -> bool:
     Rejects mid-segment suffix matches (``Preferences/``, ``static-assets/``), URLs
     (``https://...``, ``file:///...``), and absolute or home paths (``/...``, ``~/...``, ``C:/...``).
     """
-    if start > 0 and (body[start - 1].isalnum() or body[start - 1] in "_-."):
+    if start > 0 and (
+        (body[start - 1].isascii() and body[start - 1].isalnum())
+        or body[start - 1] in "_-."
+    ):
         return False
     begin = start
     while begin > 0 and body[begin - 1] not in _REF_TOKEN_DELIMS:

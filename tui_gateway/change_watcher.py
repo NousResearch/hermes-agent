@@ -622,10 +622,10 @@ def _sessions_sig():
 def _seed_sessions_fingerprints(sigs: dict) -> None:
     """Populate initial row fingerprints once at watcher seed so the first post-boot write
     attributes exact changed ``session_id``s without scanning on idle or heartbeat ticks."""
-    from tui_gateway.change_notice_log import read_session_fingerprints
+    from tui_gateway.change_notice_log import seed_session_baseline
 
     for entry in sigs.values():
-        entry.fingerprints = {} if entry.sig is None else read_session_fingerprints(entry.db_path)
+        seed_session_baseline(entry)
 
 
 def _sessions_changed_payload(before: dict, after: dict) -> dict | None:
@@ -641,7 +641,7 @@ def _sessions_changed_payload(before: dict, after: dict) -> dict | None:
         curr = after.get(profile)
         if prev == curr:
             if prev is not None and curr is not None:
-                curr.fingerprints = prev.fingerprints
+                curr.inherit_baseline(prev)
             continue
         if prev is None and curr is not None and curr.sig is None:
             curr.fingerprints = {}
@@ -662,24 +662,39 @@ def _sessions_changed_payload(before: dict, after: dict) -> dict | None:
 
 
 def _projects_sig():
-    """Per-profile stat signature of projects.db (+ WAL) for the watcher home and every served
-    sibling profile. The CLI and other windows write projects.db directly — nothing in
-    their process touches this gateway's transports — so the file is the only shared
-    signal, exactly like state.db (#53046, #56757).
+    """Per-profile signature of every projects store the watcher cares about.
+
+    Profiles on one host share ``<host_root>/projects.db`` (the CLI and other windows write it
+    directly), so a change there names every profile of that host. Each sibling profile's legacy
+    pre-shared ``projects.db`` is still watched when present, so an old writer keeps refreshing
+    the one profile it belongs to until its data is migrated.
 
     An empty WAL is skipped: every WAL-mode reader creates one and the last close deletes it, so
     counting it turned each projects.tree read into a projects.changed that triggered more reads.
     A commit still moves the signature, as WAL frames and then as the checkpointed DB file."""
-    sigs: dict[str, tuple] = {}
-    for profile, root in _watched_profile_homes().items():
+    from hermes_constants import profile_layout_root
+
+    homes = _watched_profile_homes()
+    shared: dict[Path, list[str]] = {}
+    for profile, home in homes.items():
+        shared.setdefault(profile_layout_root(home), []).append(profile)
+
+    def _store_sig(root: Path) -> tuple:
         paths = [root / "projects.db"]
         wal = root / "projects.db-wal"
         with contextlib.suppress(OSError):
             if wal.stat().st_size:
                 paths.append(wal)
-        fsig = _files_sig(paths)
-        if fsig:
-            sigs[profile] = fsig
+        return _files_sig(paths)
+
+    shared_sigs = {root: _store_sig(root) for root in shared}
+    sigs: dict[str, tuple] = {}
+    for profile, home in homes.items():
+        root = profile_layout_root(home)
+        legacy_sig = _store_sig(home) if home != root else ()
+        combined = (shared_sigs[root], legacy_sig)
+        if any(combined):
+            sigs[profile] = combined
     return sigs
 
 
@@ -696,6 +711,16 @@ def _projects_changed_payload(before: dict, after: dict) -> dict | None:
         "full_refresh": True,
         "broadcast_id": f"{replay_epoch()}:{next(_projects_broadcast_count)}",
     }
+
+
+def _model_catalog_sig() -> tuple:
+    """mtimes of each watched profile's cached model catalog manifest and of the OpenRouter list
+    filtered from it. The manifest moves only when a fetch replaces it (a 304 renews a sidecar and
+    leaves the file alone); the OpenRouter list is rebuilt in the background after that, so an open
+    picker re-reads twice."""
+    return tuple(sorted((profile, *(_watcher_mtime_ns(root / "cache" / name)
+                                    for name in ("model_catalog.json", "openrouter_curated_catalog.json")))
+                        for profile, root in _watched_profile_homes().items()))
 
 
 def _pairing_sig():
@@ -752,9 +777,9 @@ def _bot_relay_outbox_sig():
     global _bot_relay_outbox_seen
     # Local on purpose: bots.relay pulls ~55 modules (~24 ms) that importing change_watcher does not
     # load today; after the first poll this is a sys.modules lookup.
-    from bots.relay import OUTBOX_DIR, relay_mailbox_root, relay_root
+    from bots.relay import OUTBOX_DIR, relay_root
     with contextlib.suppress(OSError):
-        for entry in (relay_root(relay_mailbox_root(_watcher_home())) / OUTBOX_DIR).iterdir():
+        for entry in (relay_root(_watcher_home()) / OUTBOX_DIR).iterdir():
             if entry.name.endswith(".json"):
                 _bot_relay_outbox_seen = max(_bot_relay_outbox_seen, _watcher_mtime_ns(entry) or 0)
     return _bot_relay_outbox_seen or None
@@ -919,6 +944,8 @@ _CHANGE_WATCHES: dict[str, tuple[float, Any, Any] | tuple[float, Any, Any, Any]]
     "projects.changed": (2.0, _projects_sig, dict, _projects_changed_payload),
     "pairing.changed": (2.0, _pairing_sig, dict),
     "skills.changed": (5.0, _skills_sig, dict, _skills_changed_payload),
+    # A stale /model open revalidates the manifest off-thread; an open picker re-reads model.options on this.
+    "model_catalog.changed": (2.0, _model_catalog_sig, dict),
     # 1s so a queued DM envelope reaches the Desktop's push-triggered drain fast.
     "bot_relay.outbox.pending": (1.0, _bot_relay_outbox_sig, dict),
     # An open room view re-reads its log delta + status on this; its slow poll is only the backstop.
@@ -1055,6 +1082,9 @@ def _ensure_skin_watcher() -> None:
     if _skin_watcher_started:
         return
     _skin_watcher_started = True
+    # Startup can warm the catalog before the first tick, which otherwise seeds silently.
+    with contextlib.suppress(OSError, RuntimeError):
+        _change_sigs["model_catalog.changed"] = _model_catalog_sig()
     _note_skin_broadcast()  # seed the baseline so only a real change repaints
 
     def _loop() -> None:

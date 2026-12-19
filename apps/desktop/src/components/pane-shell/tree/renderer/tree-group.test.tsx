@@ -457,7 +457,8 @@ describe('TreeGroup', () => {
     expect(screen.getAllByRole('menuitem', { name: /close/i }).length).toBeGreaterThan(0)
     expect(screen.getByRole('menuitem', { name: /new (chat|session)/i })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: /settings/i })).toBeTruthy()
-    expect(screen.getByRole('menuitem', { name: /update/i })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: /reload/i })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: /update/i })).toBeNull()
   })
 
   // A redesign page draws no tab strip, so the body menu's disabled tab verbs

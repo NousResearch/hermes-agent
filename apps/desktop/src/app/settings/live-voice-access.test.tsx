@@ -21,10 +21,22 @@ const engine = (credentials: { apiKey: boolean; subscription: boolean }) => ({
 const status: VoiceLiveStatus = {
   available: true,
   engines: {
-    'elevenlabs-live': { ...engine({ apiKey: false, subscription: false }), auth: 'api_key' },
-    'gemini-live': { ...engine({ apiKey: true, subscription: false }), auth: 'api_key' },
-    'gpt-live': { ...engine({ apiKey: true, subscription: true }), auth: 'auto' },
-    'grok-live': { ...engine({ apiKey: true, subscription: false }), auth: 'auto' }
+    'elevenlabs-live': {
+      ...engine({ apiKey: false, subscription: false }),
+      auth: 'api_key'
+    },
+    'gemini-live': {
+      ...engine({ apiKey: true, subscription: false }),
+      auth: 'api_key'
+    },
+    'gpt-live': {
+      ...engine({ apiKey: true, subscription: true }),
+      auth: 'auto'
+    },
+    'grok-live': {
+      ...engine({ apiKey: true, subscription: false }),
+      auth: 'auto'
+    }
   },
   greeting: true,
   mode: 'gpt-live',
@@ -57,6 +69,9 @@ function renderPanel(config: Record<string, string>, onAuthChange = vi.fn()) {
   return onAuthChange
 }
 
+// Auto's chain: each held credential is used when the one before can't take the call.
+const EACH = "each used when the one before can't take the call"
+
 const row = async (mode: string) => {
   const panel = await screen.findByTestId('live-voice-access')
 
@@ -70,7 +85,10 @@ describe('LiveVoiceAccess', () => {
 
     expect(gpt.getByText('ChatGPT sign-in: connected')).toBeTruthy()
     expect(gpt.getByText('OpenAI API key: added')).toBeTruthy()
-    expect(gpt.getByText('Next call: your ChatGPT plan, then your API key if it runs out')).toBeTruthy()
+    expect(gpt.getByText(`Next call: your ChatGPT plan, then your OpenAI API key, ${EACH}`)).toBeTruthy()
+    expect(
+      screen.getByText(/Under Auto your own sign-in goes first, then your API key, then Nous credits/)
+    ).toBeTruthy()
 
     fireEvent.click(gpt.getByRole('combobox', { name: 'GPT-Live runs on' }))
     fireEvent.click(await screen.findByRole('option', { name: 'OpenAI API key only' }))
@@ -78,7 +96,10 @@ describe('LiveVoiceAccess', () => {
   })
 
   it('names the credential each preference leaves the next call on', async () => {
-    renderPanel({ 'voice.gpt_live.auth': 'api_key', 'voice.grok_live.auth': 'subscription' })
+    renderPanel({
+      'voice.gpt_live.auth': 'api_key',
+      'voice.grok_live.auth': 'subscription'
+    })
 
     expect((await row('gpt-live')).getByText('Next call: your OpenAI API key (billed per minute)')).toBeTruthy()
     // Grok pinned to a subscription nobody signed in to: nothing to start on, and a sign-in to fix it.
@@ -109,7 +130,15 @@ describe('LiveVoiceAccess against other backends and slow replies', () => {
   it('shows nothing for a backend that predates the choice (no credentials reported)', async () => {
     const legacy = {
       ...status,
-      engines: { 'gpt-live': { available: true, model: '', reason: null, source: null, voice: '' } }
+      engines: {
+        'gpt-live': {
+          available: true,
+          model: '',
+          reason: null,
+          source: null,
+          voice: ''
+        }
+      }
     }
     vi.mocked(fetchVoiceLiveStatus).mockResolvedValueOnce(legacy)
     renderPanel({})
@@ -123,14 +152,20 @@ describe('LiveVoiceAccess against other backends and slow replies', () => {
       ...status,
       engines: {
         ...status.engines,
-        'grok-live': { ...status.engines['grok-live']!, credentials: { apiKey: true, subscription: false } }
+        'grok-live': {
+          ...status.engines['grok-live']!,
+          credentials: { apiKey: true, subscription: false }
+        }
       }
     }
     const signedIn = {
       ...status,
       engines: {
         ...status.engines,
-        'grok-live': { ...status.engines['grok-live']!, credentials: { apiKey: true, subscription: true } }
+        'grok-live': {
+          ...status.engines['grok-live']!,
+          credentials: { apiKey: true, subscription: true }
+        }
       }
     }
     vi.mocked(fetchVoiceLiveStatus)
@@ -141,5 +176,210 @@ describe('LiveVoiceAccess against other backends and slow replies', () => {
     expect((await row('grok-live')).getByText('xAI sign-in: connected')).toBeTruthy()
     await act(async () => finishOld(signedOut))
     expect((await row('grok-live')).getByText('xAI sign-in: connected')).toBeTruthy()
+  })
+})
+
+const nousOnly: VoiceLiveStatus = {
+  ...status,
+  available: false,
+  engines: {
+    'elevenlabs-live': {
+      ...engine({ apiKey: false, subscription: false }),
+      auth: 'api_key'
+    },
+    'gemini-live': {
+      ...engine({ apiKey: false, subscription: false }),
+      auth: 'api_key'
+    },
+    'gpt-live': {
+      ...engine({ apiKey: false, subscription: false }),
+      auth: 'auto'
+    },
+    'grok-live': {
+      ...engine({ apiKey: false, subscription: false }),
+      auth: 'auto'
+    }
+  },
+  mode: 'chained'
+}
+
+describe('LiveVoiceAccess: live voice vs Voice Chat', () => {
+  it('says the call button starts Voice Chat and what each live engine needs when none is ready', async () => {
+    vi.mocked(fetchVoiceLiveStatus).mockResolvedValueOnce(nousOnly)
+    renderPanel({})
+
+    expect((await screen.findByTestId('voice-call-summary')).textContent).toBe(
+      'The call button starts Voice Chat (not live).'
+    )
+    expect(screen.getByText(/No live voice is set up yet/)).toBeTruthy()
+    expect((await row('gpt-live')).getByText('Not set up')).toBeTruthy()
+    expect((await row('gpt-live')).getByText('Needs: ChatGPT sign-in or OpenAI API key')).toBeTruthy()
+    expect((await row('gemini-live')).getByText('Needs: Gemini API key')).toBeTruthy()
+  })
+
+  it('names the live engine the call button starts once one is ready, and marks it ready', async () => {
+    renderPanel({})
+
+    expect((await screen.findByTestId('voice-call-summary')).textContent).toBe(
+      'The call button starts live voice with GPT-Live.'
+    )
+    expect(screen.queryByText(/No live voice is set up yet/)).toBeNull()
+    expect((await row('gpt-live')).getByText('Ready')).toBeTruthy()
+    expect((await row('gpt-live')).queryByTestId('voice-engine-needs')).toBeNull()
+    expect((await row('elevenlabs-live')).getByText('Needs: ElevenLabs API key')).toBeTruthy()
+  })
+
+  it('says a pinned engine that is not ready leaves calls on Voice Chat', async () => {
+    vi.mocked(fetchVoiceLiveStatus).mockResolvedValueOnce({
+      ...nousOnly,
+      mode: 'grok-live',
+      selected: 'grok-live'
+    })
+    renderPanel({})
+
+    expect((await screen.findByTestId('voice-call-summary')).textContent).toBe(
+      'The call button is set to Grok Voice, which is not ready yet, so calls use Voice Chat.'
+    )
+  })
+})
+
+describe('LiveVoiceAccess: GPT-Live on Nous credits', () => {
+  const nousOnly: VoiceLiveStatus = {
+    ...status,
+    engines: {
+      ...status.engines,
+      'gpt-live': {
+        auth: 'auto',
+        available: true,
+        credentials: { apiKey: false, nous: true, subscription: false },
+        model: 'gpt-live-1.1',
+        reason: null,
+        source: 'Nous subscription',
+        voice: 'cedar'
+      }
+    }
+  }
+
+  afterEach(() => {
+    vi.mocked(fetchVoiceLiveStatus).mockImplementation(async () => status)
+  })
+
+  it('marks GPT-Live ready on the Nous sign-in alone, and Auto calls on it', async () => {
+    vi.mocked(fetchVoiceLiveStatus).mockResolvedValue({ ...nousOnly, mode: 'gpt-live', selected: 'auto' })
+    renderPanel({})
+    const gpt = await row('gpt-live')
+
+    expect((await screen.findByTestId('voice-call-summary')).textContent).toBe(
+      'The call button starts live voice with GPT-Live.'
+    )
+    expect(gpt.getByText('Ready: signed in to Nous')).toBeTruthy()
+    expect(gpt.getByText('Next call: your Nous credits (billed per second)')).toBeTruthy()
+  })
+
+  it('says GPT-Live needs a Nous sign-in, a ChatGPT sign-in or a key when it has none', async () => {
+    vi.mocked(fetchVoiceLiveStatus).mockResolvedValue({
+      ...nousOnly,
+      engines: {
+        ...nousOnly.engines,
+        'gpt-live': {
+          ...nousOnly.engines['gpt-live']!,
+          available: false,
+          credentials: { apiKey: false, nous: false, subscription: false },
+          source: null
+        }
+      }
+    })
+    renderPanel({})
+
+    expect((await row('gpt-live')).getByText('Needs: Nous sign-in, ChatGPT sign-in or OpenAI API key')).toBeTruthy()
+  })
+
+  it('says an expired Nous login refreshes when a call starts', async () => {
+    vi.mocked(fetchVoiceLiveStatus).mockResolvedValue({
+      ...nousOnly,
+      engines: { ...nousOnly.engines, 'gpt-live': { ...nousOnly.engines['gpt-live']!, nousLogin: 'refresh' } }
+    })
+    renderPanel({})
+
+    expect((await row('gpt-live')).getByText('Nous credits: your Nous login refreshes when a call starts')).toBeTruthy()
+  })
+
+  it('runs the next call on Nous credits when the user holds no sign-in or key of their own', async () => {
+    vi.mocked(fetchVoiceLiveStatus).mockResolvedValue({ ...nousOnly, selected: 'gpt-live' })
+    const onAuthChange = renderPanel({})
+    const gpt = await row('gpt-live')
+
+    expect(gpt.getByText('Nous credits: available (paid Nous account)')).toBeTruthy()
+    expect(gpt.getByText('Next call: your Nous credits (billed per second)')).toBeTruthy()
+
+    fireEvent.click(gpt.getByRole('combobox', { name: 'GPT-Live runs on' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Nous credits only' }))
+    expect(onAuthChange).toHaveBeenCalledWith('voice.gpt_live.auth', 'nous')
+  })
+
+  it("puts the user's own sign-in and key before Nous under Auto, and keeps a pinned pick", async () => {
+    const withCredentials = (held: { apiKey: boolean; subscription: boolean }): VoiceLiveStatus => ({
+      ...nousOnly,
+      engines: {
+        ...nousOnly.engines,
+        'gpt-live': { ...nousOnly.engines['gpt-live']!, credentials: { ...held, nous: true } }
+      }
+    })
+
+    vi.mocked(fetchVoiceLiveStatus).mockResolvedValue(withCredentials({ apiKey: false, subscription: true }))
+    renderPanel({})
+    expect(
+      (await row('gpt-live')).getByText(`Next call: your ChatGPT plan, then your Nous credits, ${EACH}`)
+    ).toBeTruthy()
+    expect((await row('gpt-live')).getByText('Subscription first, then API key, then Nous')).toBeTruthy()
+    cleanup()
+
+    vi.mocked(fetchVoiceLiveStatus).mockResolvedValue(withCredentials({ apiKey: true, subscription: false }))
+    renderPanel({})
+    expect(
+      (await row('gpt-live')).getByText(`Next call: your OpenAI API key, then your Nous credits, ${EACH}`)
+    ).toBeTruthy()
+    cleanup()
+
+    const signedIn = withCredentials({ apiKey: true, subscription: true })
+    vi.mocked(fetchVoiceLiveStatus).mockResolvedValue(signedIn)
+    renderPanel({})
+    expect(
+      (await row('gpt-live')).getByText(
+        `Next call: your ChatGPT plan, then your OpenAI API key, then your Nous credits, ${EACH}`
+      )
+    ).toBeTruthy()
+    cleanup()
+
+    renderPanel({ 'voice.gpt_live.auth': 'nous' })
+    expect((await row('gpt-live')).getByText('Next call: your Nous credits (billed per second)')).toBeTruthy()
+    cleanup()
+
+    renderPanel({ 'voice.gpt_live.auth': 'subscription' })
+    expect((await row('gpt-live')).getByText('Next call: your ChatGPT plan')).toBeTruthy()
+    expect((await row('gpt-live')).getByText('Ready')).toBeTruthy()
+    cleanup()
+
+    renderPanel({ 'voice.gpt_live.auth': 'api_key' })
+    expect((await row('gpt-live')).getByText('Next call: your OpenAI API key (billed per minute)')).toBeTruthy()
+  })
+
+  it('offers no Nous choice against a backend that does not report Nous credits', async () => {
+    renderPanel({})
+    const gpt = await row('gpt-live')
+
+    expect(gpt.queryByText(/Nous credits/)).toBeNull()
+    fireEvent.click(gpt.getByRole('combobox', { name: 'GPT-Live runs on' }))
+    expect(screen.queryByRole('option', { name: 'Nous credits only' })).toBeNull()
+  })
+
+  it('offers Nous credits only to the engine the Nous gateway serves', async () => {
+    vi.mocked(fetchVoiceLiveStatus).mockResolvedValue(nousOnly)
+    renderPanel({})
+    const grok = await row('grok-live')
+
+    expect(grok.queryByText(/Nous credits/)).toBeNull()
+    fireEvent.click(grok.getByRole('combobox', { name: 'Grok Voice runs on' }))
+    expect(screen.queryByRole('option', { name: 'Nous credits only' })).toBeNull()
   })
 })

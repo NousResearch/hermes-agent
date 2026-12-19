@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 import time
-from typing import Optional
+from typing import Mapping, Optional
 
 from persistence.housekeeping.profile_identity import (
     ProfileIdentityCollision, ProfilePurgeCounts, ProfileRekeyCounts,
@@ -274,6 +274,23 @@ class SQLiteProfileIdentityRepository:
         with translated():
             self._store.holder()._execute_write(_do)
         return ProfilePurgeCounts(**counts)
+
+    def rehome_paths(self, prefixes: Mapping[str, str]) -> int:
+        pairs = [(old, new) for old, new in prefixes.items() if old and new and old != new]
+        changed: set[int] = set()
+        if not pairs:
+            return 0
+
+        def _do(conn):
+            for old, new in pairs:
+                changed.update(row[0] for row in conn.execute(
+                    "SELECT id FROM messages WHERE instr(content, ?) > 0", (old,)).fetchall())
+                conn.execute("UPDATE messages SET content = replace(content, ?, ?) WHERE instr(content, ?) > 0",
+                             (old, new, old))
+
+        with translated():
+            self._store.holder()._execute_write(_do)
+        return len(changed)
 
 
 register_repository("profile_identity", SQLiteProfileIdentityRepository)

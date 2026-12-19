@@ -424,6 +424,32 @@ export function withPendingInputLock<T>(home: string | undefined, run: () => T):
   }
 }
 
+/**
+ * Run `run` holding the journal locks of every profile in `homes`: one per journal directory (the
+ * path that names the lock, after path.join normalises it), taken in that directory's order for
+ * every client, so two clients taking their locks cannot each wait on the other, and released in
+ * reverse. Reentrant: a lock this process already holds is not taken again. A symlinked or
+ * case-variant spelling of one home would still take two locks, which can only fail the write,
+ * never lose a row.
+ */
+export function withPendingInputLocks<T>(homes: (string | undefined)[], run: () => T): T {
+  const byDirectory = new Map<string, string | undefined>()
+
+  for (const home of homes) {
+    const dir = directory(home)
+
+    if (!byDirectory.has(dir)) {
+      byDirectory.set(dir, home)
+    }
+  }
+
+  const ordered = [...byDirectory.keys()].sort().map(dir => byDirectory.get(dir))
+  const hold = (index: number): T =>
+    index < ordered.length ? withPendingInputLock(ordered[index], () => hold(index + 1)) : run()
+
+  return hold(0)
+}
+
 // Removes `lock` if it still holds `owner`: a lock taken over from it is another client's now.
 function removeOwnLock(lock: string, owner: string): void {
   if (readText(lock) === owner) {

@@ -13,7 +13,7 @@ import json
 import logging
 import os
 import shlex
-from typing import Literal, Optional, Union
+from typing import Any, Literal, Optional, Union
 
 from agent.i18n import t
 from agent.prepared_compaction import hand_over
@@ -134,7 +134,7 @@ def _branch_message(msg: dict):
     """/branch child row; keeps the api_content sidecar so the branch's first turn replays the
     parent's exact wire bytes (warm provider prompt cache) instead of a cold prefill."""
     from persistence.conversation.messages import NewMessage
-    row = {k: msg.get(k) for k in _BRANCH_COPIED_FIELDS}
+    row: dict[str, Any] = {k: msg.get(k) for k in _BRANCH_COPIED_FIELDS}
     row["tool_calls"] = tuple(row["tool_calls"] or ())
     row["data_use"] = tuple(row["data_use"] or ())
     return NewMessage(role=msg.get("role", "user"), tool_name=msg.get("tool_name") or msg.get("name"),
@@ -333,7 +333,7 @@ class GatewaySessionCommandsMixin:
         event.accept_interrupt()  # past admission and slash access: the adapter may cancel the turn
         source = event.source
         session_key = self._session_key_for_source(source)
-        await self._hm_stop_owner_turn(session_key)  # idle and confirmed resets too (N53)
+        await self._hm_stop_owner_turn(session_key, arrival=getattr(event, '_relay_arrival', None))
         self._invalidate_session_run_generation(session_key, reason="session_reset")
         # Evict the running-agent slot now that the generation is bumped: the in-flight run's own
         # guarded release (old generation) returns False and would leave a zombie slot that silently

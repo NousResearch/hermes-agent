@@ -50,12 +50,64 @@ def test_build_records_the_extra_list_as_the_store_selection(install, monkeypatc
     assert fact == {"stamp": "stamp:all,messaging,otlp", "extras": ["all", "messaging", "otlp"]}
 
 
-def test_record_selection_refuses_builds_without_an_extra_list(install):
+def _all_extras_image(root: Path) -> None:
+    """Build the image the way the Dockerfile does: every extra but the opt-in ones, recorded."""
+    import pm
+    from pm import build_env
+
+    (root / "pyproject.toml").write_text(PYPROJECT + 'kittentts=[]\n[tool.hermes]\nopt-in-extras=["kittentts"]\n',
+                                         encoding="utf-8")
+    pm.build_environment = lambda **kwargs: root / "venv/bin/python"
+    assert build_env.main(["--source", str(root), "--out", str(root / "venv"), "--record-selection",
+                           "--all-extras"]) == 0
+
+
+def test_all_extras_build_records_every_extra_but_the_opt_in_ones(install, monkeypatch):
+    """Recorded as given, meta extras included: an inventory would drop ``all``."""
+    import pm
+    from pm.lock import Facts
+
+    root, store = install
+    monkeypatch.setattr(pm, "build_environment", pm.build_environment)  # restored after the test
+    monkeypatch.setattr("pm.features.installed_extras", lambda *a, **k: pytest.fail("no inventory expected"))
+    _all_extras_image(root)
+    fact = Facts(store / "facts.json").get("venv")
+    assert fact == {"stamp": "stamp:all,azure-identity,fal,messaging,otlp",
+                    "extras": ["all", "azure-identity", "fal", "messaging", "otlp"]}
+
+
+@pytest.mark.parametrize("volume", [
+    ["all", "messaging", "otlp"],  # an agent whose volume an earlier image's --extra list recorded
+    ["all", "fal", "messaging", "otlp"],  # ...that also installed an extra on use
+    [],  # a volume recorded before images recorded anything
+])
+def test_an_upgrade_to_the_all_extras_image_boots_it_without_a_rebuild(install, monkeypatch, volume):
+    """Existing agents keep booting straight from the new image: no rebuild on their volume."""
+    import pm
+    import pm.client
+    import pm.install
+    from pm.environments import runtime_facts_path
+    from pm.lock import Facts
+    from pm.recovery import refresh_dependencies
+
+    root, _ = install
+    monkeypatch.setattr(pm, "build_environment", pm.build_environment)  # restored after the test
+    _all_extras_image(root)
+    Facts(runtime_facts_path(root)).record_state("venv", "previous-image", volume)
+    monkeypatch.setattr(pm.client, "sync_venv", lambda *a, **k: pytest.fail("no rebuild expected"))
+    monkeypatch.setattr(pm.install, "venv_is_current", lambda **kwargs: False)
+
+    assert refresh_dependencies(root) == "image"
+    assert Facts(runtime_facts_path(root)).get("venv") is None
+
+
+@pytest.mark.parametrize("selection", [[], ["--group", "dev"]])
+def test_record_selection_refuses_builds_with_no_extras_to_record(install, selection):
     from pm import build_env
 
     root, _ = install
     with pytest.raises(SystemExit):
-        build_env.main(["--source", str(root), "--out", str(root / "venv"), "--record-selection", "--all-extras"])
+        build_env.main(["--source", str(root), "--out", str(root / "venv"), "--record-selection", *selection])
 
 
 @pytest.mark.parametrize("store_extras, expected", [

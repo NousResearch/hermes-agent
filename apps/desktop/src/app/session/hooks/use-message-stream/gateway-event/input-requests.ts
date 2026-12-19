@@ -289,9 +289,12 @@ function cancelParkedCredentialRequest(ctx: GatewayEventContext, key: string, id
 }
 
 function clearParkedCard({ deps, sessionId }: GatewayEventContext, requestId: string) {
-  const device = clearDeviceConsent(requestId)
+  // The first-use card clears its chat's needs-input mark itself.
+  if (clearDeviceConsent(requestId)) {
+    return
+  }
 
-  if (sessionId && (device || clearThemePick(requestId, sessionId) || clearSetupBeat(requestId, sessionId))) {
+  if (sessionId && (clearThemePick(requestId, sessionId) || clearSetupBeat(requestId, sessionId))) {
     deps.updateSessionState(sessionId, state => ({ ...state, needsInput: false }))
   }
 }

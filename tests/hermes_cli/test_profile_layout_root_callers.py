@@ -47,23 +47,20 @@ def _repo_aliases(monkeypatch, home, root):
 
 
 def _bot_relay_mailbox(monkeypatch, home, root):
-    """The relay mailbox readers (the outbox watch, the hourly sweep, the stdio drain) find what message_agent
-    queued in the sender's own folder, so they stay off the layout root, and all of them read
-    ``relay.relay_mailbox_root(home)``. A plain ``profiles/w`` home pins main's choice, ``<root>``'s mailbox:
-    that it misses w's own folder is older than this change."""
+    """The relay mailbox readers (the outbox watch, the hourly sweep, the stdio drain) read the folder
+    message_agent queues in, the sender's own ``profile_dir``, for every spelling: they stay off the layout
+    root, a plain ``profiles/w`` home included."""
     (root / "profiles" / "w" / "sub").mkdir()  # the OS opens <root>/profiles/w/sub/.. only when sub exists
     monkeypatch.setenv("HERMES_HOME", home)
     monkeypatch.setattr(change_watcher, "_watcher_home", lambda: Path(home))
     monkeypatch.setattr(change_watcher, "_bot_relay_outbox_seen", 0)
-    folder = root if Path(home) == root / "profiles" / "w" else profile_scope(home=Path(home)).profile_dir
-    mailbox = relay.relay_mailbox_root(home)
-    env = relay.enqueue_envelope(mailbox, target={"connection_id": "c", "profile": "p", "handle": "p"}, message="hi",
+    folder = profile_scope(home=Path(home)).profile_dir
+    env = relay.enqueue_envelope(folder, target={"connection_id": "c", "profile": "p", "handle": "p"}, message="hi",
                                  sender_profile="w", sender_handle="w")
     signaled = change_watcher._bot_relay_outbox_sig() is not None
     old = time.time() - relay.STALE_AFTER_SECONDS - 1
-    os.utime(relay.relay_root(mailbox) / relay.OUTBOX_DIR / f"{env['id']}.json", (old, old))
-    return ((mailbox.resolve(), signaled, relay.cleanup_bot_relay_artifacts(), _relay_root()),
-            (folder, True, 1, mailbox))
+    os.utime(relay.relay_root(folder) / relay.OUTBOX_DIR / f"{env['id']}.json", (old, old))
+    return (_relay_root().resolve(), signaled, relay.cleanup_bot_relay_artifacts()), (folder, True, 1)
 
 
 def _roster(monkeypatch, home, root):

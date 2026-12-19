@@ -191,6 +191,7 @@ class TestTranscribeOpenAI:
 
     def test_no_key(self, monkeypatch):
         monkeypatch.delenv("VOICE_TOOLS_OPENAI_KEY", raising=False)
+        monkeypatch.setattr("tools.tool_backend_helpers.read_selection", lambda *_a, **_k: "openai")  # an explicit OpenAI pick
         from speech.transcription.transcriber import _transcribe_openai
         result = _transcribe_openai("/tmp/test.ogg", "whisper-1")
         assert result["success"] is False
@@ -199,6 +200,7 @@ class TestTranscribeOpenAI:
 
     def test_unset_language_omits_argument(self, monkeypatch, tmp_path):
         monkeypatch.setenv("VOICE_TOOLS_OPENAI_KEY", "sk-test")
+        monkeypatch.setattr("tools.tool_backend_helpers.read_selection", lambda *_a, **_k: "openai")  # an explicit OpenAI pick
         audio_file = tmp_path / "test.ogg"
         audio_file.write_bytes(b"fake audio")
 

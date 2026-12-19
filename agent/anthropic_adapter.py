@@ -78,7 +78,7 @@ THINKING_BUDGET = {"xhigh": 32000, "high": 16000, "medium": 8000, "low": 4000}
 # low/medium/high/xhigh/max; Opus/Sonnet 4.6 have no xhigh, so callers downgrade xhigh->max
 # there (see _supports_xhigh_effort). "minimal" is a legacy alias for low on every model.
 ADAPTIVE_EFFORT_MAP = {
-    "ultra": "max", "max": "max", "xhigh": "xhigh", "high": "high", "medium": "medium", "low": "low",
+    "persistent": "max", "ultra": "max", "max": "max", "xhigh": "xhigh", "high": "high", "medium": "medium", "low": "low",
     "minimal": "low",
 }
 
@@ -268,10 +268,12 @@ _claude_code_version_cache: Optional[str] = None
 # so a PATH-only lookup finds nothing there even with the CLI installed — detection then returns
 # the stale fallback and Anthropic 400s with "Claude Code X does not support this model".
 # These are additive: on Windows none resolve to a file and detection falls back to the PATH
-# lookup (which handles PATHEXT), leaving current behaviour there unchanged.
+# lookup (which handles PATHEXT), leaving current behaviour there unchanged. Version managers'
+# shim dirs come last: a systemd unit's fixed PATH replaces the user manager's, which carries them (#150427).
 _CLAUDE_CODE_PREFIXES = (
     "~/.local/bin", "~/.claude/local", "~/bin", "~/.npm-global/bin", "~/.bun/bin",
     "~/.volta/bin", "/opt/homebrew/bin", "/usr/local/bin",
+    "~/.local/share/mise/command-wrappers/bin", "~/.local/share/mise/shims", "~/.asdf/shims", "~/.nix-profile/bin",
 )
 
 

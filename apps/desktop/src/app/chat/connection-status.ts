@@ -1,0 +1,163 @@
+import { useStore } from '@nanostores/react'
+import { useCallback } from 'react'
+
+import { useI18n } from '@/i18n'
+import { $backendTransitions, transitionProfileKey } from '@/store/backend-transition'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $activeConnectionId } from '@/store/connections'
+import { ensureGatewayForAgent } from '@/store/gateway'
+import { reconnectGateway } from '@/store/gateway-reconnect'
+import { useMachineState } from '@/store/machine-status'
+import { $activeGatewayProfile } from '@/store/profile'
+import { $resumeExhaustedSessionId } from '@/store/session'
+
+export interface ChatConnectionStatus {
+  /** The machine is offline/unreachable (not merely reconnecting or restarting). */
+  connectionLost: boolean
+  /** Saved name of this chat's machine, null when the row has none. */
+  connectionName: null | string
+  /** This chat's machine cannot take a send (offline, dialing, or a dead resume). */
+  connectionUnusable: boolean
+  /** Inline copy for the composer strip, null when the chat can send. */
+  notice: null | string
+  /** The bounded retry gave up with nothing painted: the full-pane wall owns it. */
+  blocksFullPane: boolean
+  /** A resume the bounded retry gave up on; a painted chat reports it inline. */
+  resumeExhausted: boolean
+  /** Reconnect this chat's machine and re-arm its parked resume, one click. */
+  retry: () => void
+}
+
+function isResumeExhausted(isPrimary: boolean, resumeId: null | string, exhaustedSessionId: null | string): boolean {
+  return isPrimary && Boolean(resumeId) && exhaustedSessionId === resumeId
+}
+
+function isRestarting(transition: string | undefined): boolean {
+  return transition === 'restarting'
+}
+
+function machineLost(state: string, restarting: boolean): boolean {
+  return !restarting && (state === 'closed' || state === 'error')
+}
+
+function machineUnusable(state: string, restarting: boolean, resumeFailed: boolean): boolean {
+  return !restarting && (state === 'closed' || state === 'error' || state === 'connecting' || resumeFailed)
+}
+
+function isWindowMachine(connectionId: null | string, activeConnectionId: null | string, primary: null | string): boolean {
+  return !connectionId || connectionId === 'local' || connectionId === (activeConnectionId ?? primary)
+}
+
+function connectionNotice({
+  connectionLost,
+  connectionName,
+  hasPaintedTranscript,
+  restarting,
+  resumeError,
+  resumeExhausted,
+  t
+}: {
+  connectionName: null | string
+  connectionLost: boolean
+  hasPaintedTranscript: boolean
+  restarting: boolean
+  resumeError: string | undefined
+  resumeExhausted: boolean
+  t: ReturnType<typeof useI18n>['t']
+}): null | string {
+  if (restarting) {
+    return null
+  }
+
+  if (connectionLost) {
+    return t.desktop.machineUnreachable(connectionName ?? '')
+  }
+
+  return (resumeError || resumeExhausted) && hasPaintedTranscript ? t.desktop.sessionReconnectFailed : null
+}
+
+/** The composer's own pull of the machine flag: a helper, so ChatBar's branch
+ *  budget stays flat. */
+export function composerConnectionUnusable(connection: ChatConnectionStatus | undefined): boolean {
+  return connection?.connectionUnusable ?? false
+}
+
+/**
+ * This chat surface's OWN machine, not the window's ambient gateway: a tile
+ * owned by a dead secondary must disable its Send and say so even while the
+ * primary gateway is open. A null id is the window's own machine, keyed on its
+ * live gateway exactly as the sidebar dot reads it.
+ *
+ * A planned backend restart (`restarting`) is not an unreachable machine: its
+ * sends queue in the chat until the same backend returns, so the notice and
+ * read-only transcript stand down for its duration.
+ *
+ * `notice` reports a machine that cannot answer now, or a painted session
+ * whose resume failed. The transcript stays visible under both — the composer
+ * strip carries the error instead of a full-pane wall.
+ */
+export function useChatConnectionStatus({
+  connectionId,
+  hasPaintedTranscript,
+  isPrimary,
+  onRetryResume,
+  ownerConnectionId,
+  ownerRoute,
+  profile,
+  resumeError,
+  resumeId
+}: {
+  connectionId: null | string | undefined
+  hasPaintedTranscript: boolean
+  isPrimary: boolean
+  onRetryResume: (sessionId: string) => void
+  ownerConnectionId: null | string | undefined
+  ownerRoute?: null | { profile?: null | string }
+  resumeError: string | undefined
+  resumeId: null | string
+  profile: null | string | undefined
+}): ChatConnectionStatus {
+  const { t } = useI18n()
+  const resolvedConnectionId = connectionId ?? ownerConnectionId ?? null
+  const resolvedProfile = profile ?? ownerRoute?.profile
+  const state = useMachineState(resolvedConnectionId)
+  const connections = useStore($connectionsRegistry)
+  const activeConnectionId = useStore($activeConnectionId)
+  const activeProfile = useStore($activeGatewayProfile)
+  const transition = useStore($backendTransitions)[transitionProfileKey(resolvedProfile || activeProfile)]?.kind
+  const restarting = isRestarting(transition)
+  const exhaustedSessionId = useStore($resumeExhaustedSessionId)
+  const effectiveProfile = String(resolvedProfile || activeProfile).trim() || 'default'
+  // The bounded auto-retry in use-route-resume gave up on this routed session
+  // (gateway RPC + REST fallback failed through every attempt). Gated on the
+  // route matching so a stale latch from another session can't blank this one.
+  const resumeExhausted = isResumeExhausted(isPrimary, resumeId, exhaustedSessionId)
+  const resumeFailed = Boolean(resumeError || resumeExhausted)
+  const blocksFullPane = resumeExhausted && !hasPaintedTranscript
+  const connectionName =
+    connections?.connections.find(row => row.id === (resolvedConnectionId ?? connections.primary))?.label.trim() || null
+  const connectionLost = machineLost(state, restarting)
+  // Connecting (and a dead resume) cannot take a send either; the composer
+  // still keeps its draft editable. A restart queues instead.
+  const connectionUnusable = machineUnusable(state, restarting, resumeFailed)
+  const notice = connectionNotice({
+    connectionLost, connectionName, hasPaintedTranscript, restarting, resumeError, resumeExhausted, t
+  })
+  const retry = useCallback(() => {
+    if (resumeId) {
+      onRetryResume(resumeId)
+    }
+
+    if (isWindowMachine(resolvedConnectionId, activeConnectionId, connections?.primary ?? null)) {
+      void reconnectGateway().catch(() => undefined)
+
+      return
+    }
+
+    // A secondary/remote machine is re-dialed on its own; reconnecting the
+    // primary here would tear down a healthy window socket.
+    void ensureGatewayForAgent(resolvedConnectionId, effectiveProfile, { wake: true }).catch(() => undefined)
+  }, [activeConnectionId, connections?.primary, effectiveProfile, onRetryResume, resumeId, resolvedConnectionId])
+
+  return { blocksFullPane, connectionLost, connectionName, connectionUnusable, notice, resumeExhausted, retry }
+}

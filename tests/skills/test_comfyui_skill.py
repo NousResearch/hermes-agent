@@ -13,9 +13,41 @@ import sys
 import textwrap
 from pathlib import Path
 
+import pytest
+
 
 REPO = Path(__file__).resolve().parent.parent.parent
 SCRIPTS = REPO / "optional-skills" / "creative" / "comfyui" / "scripts"
+
+
+@pytest.mark.platforms("posix")
+def test_rest_download_uses_separate_cloud_and_storage_requests(tmp_path):
+    reference = (SCRIPTS.parent / "references" / "rest-api.md").read_text(encoding="utf-8")
+    section = reference.split("### Download Output", 1)[1]
+    example = section.split("```bash", 1)[1].split("```", 1)[0]
+    # Record argument boundaries and supply curl's redirect output without any network I/O.
+    stub = r"""
+    curl() {
+        printf '%s\0' "$@" >&2
+        printf '\n' >&2
+        if [[ "$*" == *'%{redirect_url}'* ]]; then printf '%s' "$SIGNED_URL"; fi
+    }
+    PATH=''
+    """
+    signed = "https://storage.example/output?part=1&sig=example"
+    result = subprocess.run(
+        ["bash", "-eu", "-c", stub + example], cwd=tmp_path, capture_output=True,
+        env={"COMFY_CLOUD_API_KEY": "example", "SIGNED_URL": signed}, text=True, check=True,
+    )
+    calls = [line.split("\0") for line in result.stderr.splitlines()]
+    assert len(calls) == 3  # Local example, Cloud lookup, signed download.
+    _, cloud, storage = calls
+    assert any(arg.startswith("https://cloud.comfy.org/api/view?") for arg in cloud)
+    assert "X-API-Key: example" in cloud
+    assert not any(arg.startswith("--location") or (arg.startswith("-") and "L" in arg) for arg in cloud)
+    assert signed in storage and "output.png" in storage
+    assert "x-api-key" not in " ".join(storage).lower()
+
 
 # Text reads that must not depend on the host locale. The workflow and schema
 # JSON are user-authored files (exported by ComfyUI or hand-edited), so they

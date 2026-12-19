@@ -21,11 +21,12 @@ from session_rules.turns import (
 # stored-row CAS digest and the durable row adopted onto the live dict. Never transcript payload.
 DB_ROW_SNAPSHOT = "_db_row_snapshot"
 CANONICAL_ROW = "_canonical_row"
-# Set by the agent flush on a batch row (never a live dict) whose ``message_uid`` the agent itself saw durable in
-# this session (written by an earlier flush, or loaded from the store with its marker). Only such a row, with no
-# row address or snapshot, may be skipped as a re-insert of an ACTIVE uid; a bare copied uid proves nothing.
+# Set on a batch row, never a live dict, for a known durable UID or a retry of a locally reserved
+# tool-batch UID. The writer still checks the active row and payload; a copied UID proves nothing.
 RESTORED_FROM_STORE = "_restored_from_store"
-REPAIR_BOOKKEEPING_FIELDS = frozenset({DB_ROW_SNAPSHOT, CANONICAL_ROW, RESTORED_FROM_STORE})
+# Set beside it, on a batch row only, while the reserved tool-batch write it retries is unacknowledged.
+TOOL_WRITE_RETRY = "_tool_write_retry"
+REPAIR_BOOKKEEPING_FIELDS = frozenset({DB_ROW_SNAPSHOT, CANONICAL_ROW, RESTORED_FROM_STORE, TOOL_WRITE_RETRY})
 # Unanswered text a merged user row held before the current turn was absorbed
 # (session_rules.turns._merge_consecutive_users); the persist override keeps it.
 # It repeats the row's own content, so pricing it would double the estimate.

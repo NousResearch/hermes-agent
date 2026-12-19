@@ -1,7 +1,16 @@
-import { capabilityScoped, type OwnerScope, ownerScoped, type ProfileScope, profileScoped } from '@/api/client'
+import {
+  capabilityScoped,
+  hermesApiAs,
+  type OwnerScope,
+  type ProfileScope,
+  profileScoped,
+  type ResolvedOwner,
+  resolveOwnerNow
+} from '@/api/client'
 import { hermesApi } from '@/hermes'
 import { LiveCommentaryQueue } from '@/lib/voice-live-commentary'
 import { LiveUtteranceHold } from '@/lib/voice-live-utterance-hold'
+import { decodeServerEvent, encodeClientEvent, type LiveWireProtocol, parseWireProtocol } from '@/lib/voice-live-wire'
 import { openTalkOverTap, TalkOverHold, type TalkOverTap } from '@/lib/voice-talk-over'
 
 /**
@@ -30,14 +39,21 @@ export type LiveEngineMode = (typeof LIVE_ENGINE_MODES)[number]
 /** The subscription sign-in that also runs an engine (GPT-Live on ChatGPT, Grok Voice on a
  *  SuperGrok / X Premium+ account). Gemini Live has none: no Google plan covers Live. */
 export const LIVE_ENGINE_SIGN_IN: Partial<
-  Record<LiveEngineMode, { account: string; authKey: string; plan: string; provider: string }>
+  Record<LiveEngineMode, { account: string; authKey: string; nous?: boolean; plan: string; provider: string }>
 > = {
-  'gpt-live': { account: 'ChatGPT', authKey: 'voice.gpt_live.auth', plan: 'ChatGPT', provider: 'openai-codex' },
+  // `nous`: the Nous tool gateway also runs GPT-Live on the user's paid Nous credits.
+  'gpt-live': {
+    account: 'ChatGPT',
+    authKey: 'voice.gpt_live.auth',
+    nous: true,
+    plan: 'ChatGPT',
+    provider: 'openai-codex'
+  },
   'grok-live': { account: 'xAI', authKey: 'voice.grok_live.auth', plan: 'SuperGrok / X Premium+', provider: 'xai-oauth' }
 }
 
-/** The env key each live engine reads: none of them is served by a Nous subscription, so a
- *  missing-key row opens Providers → API keys on that vendor's card. */
+/** The env key each live engine reads; a missing-key row opens Providers → API keys on that
+ *  vendor's card (GPT-Live's Nous-credits route needs no key of the user's). */
 const ENGINE_KEY: Record<LiveEngineMode, string> = {
   'elevenlabs-live': 'ELEVENLABS_API_KEY',
   'gemini-live': 'GEMINI_API_KEY',
@@ -65,8 +81,9 @@ export function isLiveEngineMode(mode: unknown): mode is LiveEngineMode {
   return typeof mode === 'string' && (LIVE_ENGINE_MODES as readonly string[]).includes(mode)
 }
 
-/** `voice.<engine>.auth`: which credential a live engine runs on (`speech/voice/live_auth.py`). */
-export const LIVE_AUTH_MODES = ['auto', 'subscription', 'api_key'] as const
+/** `voice.<engine>.auth`: which credential a live engine runs on (`speech/voice/live_auth.py`);
+ *  `nous` only for an engine whose `LIVE_ENGINE_SIGN_IN` row says `nous`. */
+export const LIVE_AUTH_MODES = ['auto', 'subscription', 'api_key', 'nous'] as const
 
 export type LiveAuthMode = (typeof LIVE_AUTH_MODES)[number]
 
@@ -80,14 +97,31 @@ export interface LiveEngineStatus {
   /** The configured preference; `api_key` for an engine no subscription covers. Absent from a
    *  backend that predates the choice. */
   auth?: LiveAuthMode
-  /** Which credentials the profile holds (never the credentials). */
-  credentials?: { apiKey: boolean; subscription: boolean }
+  /** Which credentials the profile holds (never the credentials); `nous` from an engine with a
+   *  Nous route (a paid Nous account can run it). */
+  credentials?: { apiKey: boolean; nous?: boolean; subscription: boolean }
+  /** `refresh`: the Nous login has expired and the next call refreshes it (not verified yet). */
+  nousLogin?: 'ready' | 'refresh'
 }
 
-/** A call that moved off the subscription onto the API key (`auth_fallback` on the session answer). */
+/** A credential a live engine runs on (`speech/voice/live_auth.py` `KIND_*`). */
+export type LiveCredentialKind = 'api_key' | 'nous' | 'subscription'
+
+const LIVE_CREDENTIAL_KINDS: readonly LiveCredentialKind[] = ['api_key', 'nous', 'subscription']
+
+/** A call that moved off a credential Auto tried earlier (`auth_fallback` on the session answer):
+ *  that credential could not take it, so it runs on the next one. */
 export interface LiveAuthFallback {
   reason: 'quota' | 'refused'
   detail: string
+  /** Which credential could not take the call. */
+  from: LiveCredentialKind
+  /** Where the call moved. */
+  to: LiveCredentialKind
+}
+
+function credentialKind(raw: unknown, otherwise: LiveCredentialKind): LiveCredentialKind {
+  return LIVE_CREDENTIAL_KINDS.find(kind => kind === raw) ?? otherwise
 }
 
 export function parseAuthFallback(raw: unknown): LiveAuthFallback | null {
@@ -99,7 +133,9 @@ export function parseAuthFallback(raw: unknown): LiveAuthFallback | null {
 
   return {
     detail: typeof record.detail === 'string' ? record.detail : '',
-    reason: record.reason === 'quota' ? 'quota' : 'refused'
+    from: credentialKind(record.from, 'subscription'),
+    reason: record.reason === 'quota' ? 'quota' : 'refused',
+    to: credentialKind(record.to, 'api_key')
   }
 }
 
@@ -194,13 +230,18 @@ export interface VoiceLiveHandlers {
   /** Live voice model asked the backend (Hermes) for help. `context` is the recent
    *  transcript window, newest last — GPT-Live delegations carry no text, while
    *  Gemini Live passes the explicit request/action via `options`. */
-  onDelegation: (delegationId: string, context: LiveTranscriptFragment[], options?: VoiceLiveDelegationOptions) => void
+  onDelegation: (delegationId: string, context: LiveTranscriptFragment[], options?: VoiceLiveDelegationOptions) => Promise<void> | void
   /** Vendor-side error. `fatal` when the session is gone. */
   onError: (message: string, fatal: boolean) => void
   /** `session.closed` arrived (or the transport dropped without it). */
   onClosed: (reason: string, usageSeconds: null | number) => void
   /** Transcript deltas, for captions / live UI. */
   onTranscript?: (fragment: LiveTranscriptFragment) => void
+  /** The vendor's cumulative live hypothesis of the user's words before their transcript (Grok's
+   *  `input_audio_transcription.updated`); display only, the next user `onTranscript` replaces it. */
+  onUserHearing?: (text: string) => void
+  /** The call's (echo-cancelled) microphone capture is open: the live UI's level meter reads it. */
+  onMicStream?: (stream: MediaStream) => void
   /** The user cut the voice off: of item `item`'s words only `heard` were played (its transcript
    *  ran ahead of the audio). */
   onTranscriptCut?: (item: string, heard: string) => void
@@ -237,7 +278,14 @@ function parseEngineStatus(raw: unknown): LiveEngineStatus | undefined {
 
   return {
     ...((LIVE_AUTH_MODES as readonly unknown[]).includes(record.auth) && { auth: record.auth as LiveAuthMode }),
-    ...(held && { credentials: { apiKey: held.api_key === true, subscription: held.subscription === true } }),
+    ...(held && {
+      credentials: {
+        apiKey: held.api_key === true,
+        ...(typeof held.nous === 'boolean' && { nous: held.nous }),
+        subscription: held.subscription === true
+      }
+    }),
+    ...((record.nous_login === 'ready' || record.nous_login === 'refresh') && { nousLogin: record.nous_login }),
     available: Boolean(record.available),
     model: typeof record.model === 'string' ? record.model : '',
     reason: typeof record.reason === 'string' ? record.reason : null,
@@ -483,6 +531,8 @@ export class VoiceLiveSession implements VoiceLiveTransport {
   private started = false
   /** `voice.greeting` from the session response; said once on the first `session.started`. */
   private greeting = ''
+  /** The call's data-channel dialect, named by the backend when it opened the call. */
+  private wireProtocol: LiveWireProtocol = 'live'
   private eventCounter = 0
   private transcript: LiveTranscriptFragment[] = []
   private speakingProbe: null | number = null
@@ -497,8 +547,12 @@ export class VoiceLiveSession implements VoiceLiveTransport {
    *  goes quiet, after TALK_OVER_CONFIRM_MS with no words (a cough), or at the latest 3 s after
    *  words GPT-Live kept talking through (a backchannel). */
   private readonly talkOver = new TalkOverHold(silenced => {
-    this.audio.muted = silenced
+    // Hung up: the voice stays silent whatever the hold says.
+    this.audio.muted = silenced || this.hangingUp
   })
+  /** The user hung up: terminal for media. Set before any release starts; every unmute path and
+   *  every late capture checks it. */
+  private hangingUp = false
   /** The newest task note, held until the user next speaks (see `think`). */
   private heldNote: null | { delegationId: null | string; text: string } = null
   /** Utterance tracking and the delegation hold (`voice-live-utterance-hold.ts`). */
@@ -512,12 +566,22 @@ export class VoiceLiveSession implements VoiceLiveTransport {
   /** How far the call's clock runs behind wall time, from the least-delayed event seen so far. */
   private clockLagMs: null | number = null
   /** Results wait here while the voice is still voicing the previous one (voice-live-commentary.ts). */
-  private readonly commentary = new LiveCommentaryQueue((delegationId, content) => {
-    this.relaying = true
-    this.relayFromMs = this.callClockNow()
-    this.appendCommentary(delegationId, content)
-  })
+  private readonly commentary = new LiveCommentaryQueue(
+    (delegationId, content) => {
+      this.relaying = true
+      this.relayFromMs = this.callClockNow()
+      this.appendCommentary(delegationId, content)
+    },
+    () => this.utterances.pending
+  )
   sessionId: null | string = null
+  /** A call on Nous credits: the gateway session the backend ends at hang-up (`release_id` in the
+   *  session answer; `handleStarted` replaces `sessionId` with the vendor's own id). Cleared once
+   *  the release is asked for, so it is asked for once. */
+  private releaseId: null | string = null
+  /** Where the session was created (connection + profile, resolved once), so the release reaches
+   *  that backend profile even if the app switched gateways or profiles before the call tore down. */
+  private releaseOwner: null | ResolvedOwner = null
   /** The delegation currently being answered by Hermes; late results for an
    *  older id are dropped by the conversation hook. */
   activeDelegationId: null | string = null
@@ -527,6 +591,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     this.owner = owner
     this.utterances = new LiveUtteranceHold({
       activeDelegationId: () => this.activeDelegationId,
+      asideExpired: () => this.commentary.clear(),
       contextWindow: () => this.contextWindow(),
       delegationRecovered: id => this.delegationOpened(id),
       finalized: () => this.finalized,
@@ -551,7 +616,9 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       return false
     }
 
-    this.events.send(JSON.stringify(event))
+    for (const frame of encodeClientEvent(this.wireProtocol, event)) {
+      this.events.send(JSON.stringify(frame))
+    }
 
     return true
   }
@@ -577,6 +644,10 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     this.peer = connection
 
     connection.addEventListener('track', event => {
+      if (this.hangingUp) {
+        return
+      }
+
       const stream = new MediaStream([event.track])
       this.audio.srcObject = stream
       void this.audio.play().catch(() => undefined)
@@ -593,22 +664,27 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     })
 
     // A hangup during any await below already ran finish(): stop what arrived late, go no further.
-    if (this.finalized) {
+    if (this.finalized || this.hangingUp) {
       microphone.getTracks().forEach(track => track.stop())
 
       return
     }
 
     this.microphone = microphone
+    this.handlers.onMicStream?.(microphone)
     const tapIO = {
       muted: () => this.micMuted,
-      onTalkOver: () => this.talkOver.heard(),
+      onTalkOver: () => {
+        if (!this.hangingUp && !this.finalized) {
+          this.talkOver.heard()
+        }
+      },
       // The probe's speaking read (sound within the last ~0.4 s): one 10 ms analyser window every
       // 100 ms misses quiet syllables, and talk-over needs the voice audible on consecutive frames.
       voiceAudible: () => this.lastSpeaking && !this.talkOver.silenced
     }
     void openTalkOverTap(microphone, tapIO).then(tap => {
-      if (this.finalized) {
+      if (this.finalized || this.hangingUp) {
         tap?.close()
       } else {
         this.talkOverTap = tap
@@ -643,21 +719,35 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       throw new Error('Missing local SDP offer')
     }
 
-    const response = await hermesApi<{
+    // Resolved once, ambient connection included: the create and the release must reach the same
+    // backend profile even when the user switches gateways mid-call.
+    const requestOwner = resolveOwnerNow(this.owner ?? undefined)
+
+    const response = await hermesApiAs<{
       auth_fallback?: unknown
       greeting?: string
       ok: boolean
+      protocol?: string
+      release_id?: string
       session?: { id: string }
       transport?: { sdp: string; type: string }
-    }>({
-      ...ownerScoped(this.owner ?? undefined),
+    }>(requestOwner, {
       body: { engine: 'gpt-live', history, sdp },
       method: 'POST',
       path: '/api/audio/voice-live/session',
+      // Above the backend's whole-start budget (speech/voice/live_auth.py STARTUP_BUDGET_S, 40 s,
+      // fallbacks included), so a session it opens is never answered after this wait gave up.
       timeoutMs: 45_000
     })
 
+    // A session the backend opened on Nous credits is billed until it is released, also when
+    // the hangup landed during the request.
+    this.releaseId = typeof response?.release_id === 'string' && response.release_id ? response.release_id : null
+    this.releaseOwner = requestOwner
+
     if (this.finalized) {
+      this.release()
+
       return
     }
 
@@ -666,6 +756,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     }
 
     this.sessionId = response.session?.id ?? null
+    this.wireProtocol = parseWireProtocol(response.protocol)
     this.greeting = response.greeting?.trim() ?? ''
     const fallback = parseAuthFallback(response.auth_fallback)
 
@@ -732,8 +823,14 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     let event: LiveServerEvent
 
     try {
-      event = JSON.parse(raw) as LiveServerEvent
+      event = decodeServerEvent(JSON.parse(raw) as Record<string, unknown>) as unknown as LiveServerEvent
     } catch {
+      return
+    }
+
+    // Hung up: only the server's close still matters. A transcript or error the channel delivers
+    // while the call winds down belongs to a call the user already left.
+    if (this.hangingUp && event.type !== 'session.closed') {
       return
     }
 
@@ -876,6 +973,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
   }
 
   dropQueuedSpeech(): void {
+    this.utterances.releaseAsides()
     this.commentary.clear()
   }
 
@@ -941,15 +1039,45 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     })
   }
 
-  /** Graceful close: ask for `session.closed`, tear down after it (or a timeout). */
+  /** Hang up: the user's media stops now (mic, both captures, the talk-over detector, the voice),
+   *  `session.close` goes out on the data channel at once, and the call tears down on
+   *  `session.closed` (or a timeout). On Nous credits the gateway close runs beside it, never
+   *  gating it. */
   close(): void {
-    if (this.finalized) {
+    if (this.finalized || this.hangingUp) {
       return
     }
 
     this.commentary.dispose()
     // Nothing is handed to Hermes from a call that is hanging up (a recovery due inside the close).
     this.utterances.dispose()
+    this.stopMedia()
+    this.release()
+    this.closeOverDataChannel()
+  }
+
+  /** Terminal for what the user hears and what the call hears; safe to repeat. */
+  private stopMedia(): void {
+    this.hangingUp = true
+    this.microphone?.getTracks().forEach(track => track.stop())
+    this.talkOverTap?.close()
+    this.talkOverTap = null
+    this.talkOver.release()
+
+    if (this.speakingProbe) {
+      window.clearInterval(this.speakingProbe)
+      this.speakingProbe = null
+    }
+
+    this.analyser?.disconnect()
+    this.audio.muted = true
+    this.audio.pause()
+  }
+
+  private closeOverDataChannel(): void {
+    if (this.finalized) {
+      return
+    }
 
     if (!this.send({ type: 'session.close' })) {
       this.finish('close_requested', null)
@@ -958,6 +1086,25 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     }
 
     this.closeTimer = window.setTimeout(() => this.finish('close_requested', null), CLOSE_TIMEOUT_MS)
+  }
+
+  /** End a Nous-credits session on the gateway through the backend (which holds the credential
+   *  that opened it): once, best effort. A missed close is billed at most until the gateway's
+   *  5-minute sweep, so nothing retries it or waits on it. */
+  private release(): void {
+    const releaseId = this.releaseId
+
+    if (!releaseId) {
+      return
+    }
+
+    this.releaseId = null
+    void hermesApiAs(this.releaseOwner ?? resolveOwnerNow(), {
+      body: { engine: 'gpt-live', release_id: releaseId },
+      method: 'POST',
+      path: '/api/audio/voice-live/release',
+      timeoutMs: 25_000
+    }).catch(() => undefined)
   }
 
   private finish(reason: string, usageSeconds: null | number): void {
@@ -974,22 +1121,13 @@ export class VoiceLiveSession implements VoiceLiveTransport {
 
     this.utterances.dispose()
     this.commentary.dispose()
-    this.talkOverTap?.close()
-    this.talkOverTap = null
-    this.talkOver.release()
-
-    if (this.speakingProbe) {
-      window.clearInterval(this.speakingProbe)
-      this.speakingProbe = null
-    }
-
-    this.analyser?.disconnect()
+    this.stopMedia()
     void this.audioContext?.close().catch(() => undefined)
-    this.microphone?.getTracks().forEach(track => track.stop())
     this.events?.close()
     this.peer?.close()
     this.audio.srcObject = null
-    this.audio.pause()
+    // A call that dropped on Nous credits is still released.
+    this.release()
     this.handlers.onClosed(reason, usageSeconds)
   }
 }

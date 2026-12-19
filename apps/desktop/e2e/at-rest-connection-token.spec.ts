@@ -70,6 +70,7 @@
  * Prerequisite: `pnpm run build` must have been run so dist/ exists.
  */
 
+import { execFileSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as http from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -286,21 +287,90 @@ function storedTokenEncoding(connectionFile: string): string {
  * blob to any other local account. Encryption and permissions are independent
  * halves of "at rest", and only one of them was covered here.
  *
- * Asserted as `mode & 0o077 === 0` rather than `=== 0o600`: the requirement is
- * that nobody else can reach the file, and pinning the exact bits would make
- * this a change-detector against a future 0400 or a setgid-dir umask.
+ * POSIX: `mode & 0o077 === 0` rather than `=== 0o600`: the requirement is that
+ * nobody else can reach the file, and pinning the exact bits would make this a
+ * change-detector against a future 0400 or a setgid-dir umask.
  *
- * POSIX only. `tightenSecretFileMode` no-ops on Windows deliberately (Node maps
- * chmod to the read-only bit there, and userData is already ACL'd to the user
- * profile — see the docstring in electron/hardening.ts, and PR #77527 for the
- * one place ACLs are being handled). Mode bits are advisory on Windows, so
- * asserting them would go red for behaviour the fix never claimed. The suite
- * runs ubuntu-latest today (.github/workflows/e2e-desktop.yml); nothing else in
- * this spec is platform-specific, and this assertion should not be what
- * changes that.
+ * Windows: mode bits are advisory, so the DACL is what matters. `icacls` must
+ * report no inherited ACE and only the current user, SYSTEM and Administrators
+ * — the same set a file created 0600 by the OS gets. The current user's display
+ * name comes from `whoami /user` (SIDs from `whoami /groups` localize the
+ * Administrators name, so the name is resolved rather than hardcoded).
  */
+function windowsAclEntries(filePath: string): { inherited: boolean; principal: string }[] {
+  const output = execFileSync('icacls', [filePath], { encoding: 'utf8', timeout: 30_000, windowsHide: true })
+  // The first ACE line is prefixed with the echoed path; later ones are indented.
+  const text = output.startsWith(filePath) ? output.slice(filePath.length) : output
+  const entries: { inherited: boolean; principal: string }[] = []
+
+  for (const rawLine of text.split(/\r?\n/)) {
+    const match = /^(.+?):(\(.*)$/.exec(rawLine.trim())
+
+    if (match) {
+      entries.push({ inherited: /\(I\)/.test(match[2]), principal: match[1].trim() })
+    }
+  }
+
+  return entries
+}
+
+function windowsCurrentUser(): { admins: string; sid: string; user: string } {
+  const options = { encoding: 'utf8' as const, timeout: 30_000, windowsHide: true }
+  // Git for Windows ships a GNU `whoami` that rejects /USER; ask System32 first.
+  const whoami = process.env.SystemRoot ? path.join(process.env.SystemRoot, 'System32', 'whoami.exe') : 'whoami'
+  const userCsv = String(execFileSync(whoami, ['/user', '/fo', 'csv', '/nh'], options)).trim()
+  const userCells = userCsv.split(',').map(cell => cell.trim().replace(/^"|"$/g, ''))
+  // whoami localizes the built-in group name; resolve it from the SID column.
+  const adminRow = String(execFileSync(whoami, ['/groups', '/fo', 'csv', '/nh'], options))
+    .split(/\r?\n/)
+    .find(line => line.includes('S-1-5-32-544'))
+
+  return {
+    admins: adminRow?.split(',')[0]?.trim().replace(/^"|"$/g, '') || 'BUILTIN\\Administrators',
+    sid: userCells[1] || '',
+    user: userCells[0] || ''
+  }
+}
+
+function expectWindowsOwnerOnlyAcl(filePath: string, why: string): void {
+  const { admins, sid, user } = windowsCurrentUser()
+  const allowed = new Set(
+    [
+      user,
+      admins,
+      'NT AUTHORITY\\SYSTEM',
+      'SYSTEM',
+      'BUILTIN\\Administrators',
+      sid,
+      `*${sid}`,
+      'S-1-5-18',
+      '*S-1-5-18',
+      'S-1-5-32-544',
+      '*S-1-5-32-544'
+    ].map(value => value.toLowerCase())
+  )
+  const currentUserPrincipals = new Set([user, sid, `*${sid}`].filter(Boolean).map(value => value.toLowerCase()))
+  const entries = windowsAclEntries(filePath)
+
+  expect(entries.length, `${why} (no ACEs read; ACL unknown)`).toBeGreaterThan(0)
+  expect(
+    entries.filter(entry => entry.inherited).map(entry => entry.principal),
+    `${why} (inherited ACEs)`
+  ).toEqual([])
+  expect(
+    entries.filter(entry => !allowed.has(entry.principal.toLowerCase())).map(entry => entry.principal),
+    `${why} (non-owner ACEs)`
+  ).toEqual([])
+  expect(
+    entries.some(entry => currentUserPrincipals.has(entry.principal.toLowerCase())),
+    `${why} (current user has no ACE)`
+  ).toBe(true)
+}
+
 function expectOwnerOnlyMode(filePath: string, why: string): void {
   if (process.platform === 'win32') {
+    expectWindowsOwnerOnlyAcl(filePath, why)
+
     return
   }
 

@@ -20,7 +20,7 @@ method = _registry.method
 
 #: Wire order of ``groups.capabilities.methods``; every one runs on the RPC pool.
 _METHODS = (
-    "groups.capabilities", "groups.list", "groups.create", "groups.state", "groups.send",
+    "groups.capabilities", "groups.list", "groups.list_all", "groups.create", "groups.state", "groups.send",
     "groups.rename", "groups.members.update", "groups.context", "groups.log", "groups.disband", "groups.replicate", "groups.replica_state",
     "groups.promote", "groups.demote", "groups.stop", "groups.continue", "groups.retry", "groups.approve",
     "groups.peer.invite", "groups.peer.revoke", "groups.peer.register", "groups.attachment.upload",
@@ -438,18 +438,31 @@ def _(rid, params: dict, service) -> dict:
         "target_install_id": catalog.installation_id, "target_profile": target_profile})
 
 
-@_room_method("groups.list", code=5110, store=True)
-def _(rid, params: dict, store) -> dict:
-    """List rooms hosted by this gateway."""
+def _shared_room_page(params: dict, store) -> dict:
     from gateway.hosted_rooms import MAX_ROOM_LIST_LIMIT, list_rooms
+    from tui_gateway.methods_groups_forward import local_rooms
     limit = params.get("limit", MAX_ROOM_LIST_LIMIT)
     offset = params.get("offset", 0)
     rooms = list_rooms(
         store, placement="shared", include_disbanded=params.get("include_disbanded") is True, limit=limit,
         offset=offset)
-    next_offset = offset + limit if len(rooms) == limit else None
-    from tui_gateway.methods_groups_forward import local_rooms
-    return _ok(rid, {"rooms": local_rooms(rooms), "next_offset": next_offset})
+    return {"rooms": local_rooms(rooms), "next_offset": offset + limit if len(rooms) == limit else None}
+
+
+@_room_method("groups.list", code=5110, store=True)
+def _(rid, params: dict, store, _page=_shared_room_page) -> dict:
+    """List rooms hosted by this gateway."""
+    return _ok(rid, _page(params, store))
+
+
+@_room_method("groups.list_all", code=5110, store=True)
+def _(rid, params: dict, store, _page=_shared_room_page, _profile=_requested_profile) -> dict:
+    """``groups.list`` for every profile at once. This backend keeps one shared room store, so the
+    rows are the same and each names the asking profile; an owning gateway answers per profile."""
+    page = _page(params, store)
+    profile = _profile(params)
+    rooms = [{**room, "profile": profile} for room in page["rooms"]]
+    return _ok(rid, {**page, "rooms": rooms})  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
 
 
 @_room_method(

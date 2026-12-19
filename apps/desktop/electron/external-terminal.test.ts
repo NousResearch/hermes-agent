@@ -9,6 +9,7 @@ import { test } from 'vitest'
 import {
   buildTerminalScript,
   isOpenInTerminalRequest,
+  launchExternalTerminal,
   posixQuote,
   resolveTerminalLaunch,
   terminalScriptEnv,
@@ -16,6 +17,23 @@ import {
   tuiResumeArgs,
   windowsQuote
 } from './external-terminal'
+
+test('a missing terminal rejects with the spawn error for the IPC handler', async () => {
+  await assert.rejects(
+    launchExternalTerminal({ command: path.join(process.execPath, '..', 'missing-hermes-terminal'), args: [] }),
+    { code: 'ENOENT' }
+  )
+})
+
+test('launch resolves while the terminal is still running', async () => {
+  const child = await launchExternalTerminal({ command: process.execPath, args: ['-e', 'setTimeout(() => {}, 30000)'] })
+  try {
+    assert.ok(child.pid)
+    assert.equal(child.exitCode, null)
+  } finally {
+    child.kill()
+  }
+})
 
 const never = () => null
 const always = (command: string) => `/usr/bin/${command}`

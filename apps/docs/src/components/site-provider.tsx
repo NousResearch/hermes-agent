@@ -1,10 +1,11 @@
 "use client";
 
-import type { ReactNode } from 'react';
+import { lazy, type ReactNode } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { RootProvider } from 'fumadocs-ui/provider/next';
-import { DocSearchDialog } from './doc-search';
 import { localizedHref, type Locale } from '@/lib/urls';
+
+const SearchDialog = lazy(() => import('./fumadocs-search-dialog'));
 
 export function SiteProvider({ children, locale, translations }: { children: ReactNode; locale: Locale; translations?: Record<string, string> }) {
   const pathname = usePathname();
@@ -12,7 +13,7 @@ export function SiteProvider({ children, locale, translations }: { children: Rea
   return (
     <RootProvider
       theme={{ defaultTheme: 'dark', enableSystem: true }}
-      search={{ SearchDialog: DocSearchDialog }}
+      search={{ SearchDialog, preload: false }}
       i18n={{
         locale,
         translations,

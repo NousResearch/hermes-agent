@@ -14,6 +14,7 @@ import logging
 import re
 import threading
 import time
+from contextvars import copy_context
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -480,7 +481,13 @@ def _start_background_refresh_models_dev() -> None:
         if _models_dev_refresh_in_flight:
             return
         _models_dev_refresh_in_flight = True
-    thread = threading.Thread(target=_background_refresh_models_dev, name="models-dev-refresh", daemon=True)
+    # Keep the initiating profile for the cache write and conditional ETag read.
+    thread = threading.Thread(
+        target=copy_context().run,
+        args=(_background_refresh_models_dev,),
+        name="models-dev-refresh",
+        daemon=True,
+    )
     try:
         thread.start()
     except Exception as e:

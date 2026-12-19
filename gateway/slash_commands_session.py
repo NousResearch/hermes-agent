@@ -314,7 +314,7 @@ class GatewaySessionCommandsMixin:
     async def _handle_discard_command(self, event: MessageEvent) -> str:
         """``/discard``: drop this chat's turn lost in a gateway restart so its queue runs again."""
         from gateway.session_authorities import active_authority
-        if not self._is_user_authorized_for_source(event.source):
+        if not await self._authorize_source_prepared(event.source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             return t("gateway.discard.nothing")
         authority = active_authority(self)
         session_key = self._session_key_for_source(event.source)
@@ -1065,7 +1065,7 @@ class GatewaySessionCommandsMixin:
 
         # Defense in depth: /topic mutates SQLite side tables, so re-check the allowlist here.
         try:
-            if not self._is_user_authorized_for_source(source):
+            if not await self._authorize_source_prepared(source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                 return t("gateway.topic.unauthorized")
         except Exception:
             logger.debug("Topic auth check failed", exc_info=True)
@@ -1366,6 +1366,9 @@ class GatewaySessionCommandsMixin:
         # #10702, one-turn restores, model notes, last-resolved cache #58403, /queue overflow) + security
         # state in one funnel call. See _CONVERSATION_SCOPED_STATE in gateway/run.py.
         self._clear_conversation_scope(session_key, reason="resume")
+        from agent.shell_hooks import cancel_session
+        # Its async_rewake hooks stop waiting, as on the CLI (off-loop: signalling walks the process tree).
+        await asyncio.to_thread(cancel_session, (current_entry.session_id,))
         # switch_session keeps the route's persisted /model pin (a re-pin is not a boundary,
         # #119864); /resume IS one, and the funnel above clears only in-memory state — without this
         # the next turn's _rehydrate_session_model_override resurrects the pin it just cleared.
@@ -1509,6 +1512,8 @@ class GatewaySessionCommandsMixin:
         self._clear_session_boundary_security_state(dest_key)
         self._evict_cached_agent(dest_key)
         if in_place:
+            from agent.shell_hooks import cancel_session
+            await asyncio.to_thread(cancel_session, (parent_session_id,))  # this chat left it: its hooks stop
             await self._rename_telegram_topic_after_switch(dest_source, new_entry, branch_title)
         msg_count = len([m for m in history if m.get("role") == "user"])
         if in_place:

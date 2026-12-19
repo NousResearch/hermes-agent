@@ -3,7 +3,7 @@ import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 import { createGlobalRemoteSessionRoute, probeRemoteAuthMode } from './global-remote-session-route'
 import { createHermesCloudRuntime, lateCloudTokenRoute, registerHermesCloudIpc } from './hermes-cloud-runtime'
 import type { GatewayEndpoint } from './local-gateway'
-import { configurePythonGatewayTicketClient, createLocalGatewayDials, createStaleGatewayRestarter, ensureLocalGateway, localGatewayDial, nativeGatewayHttpHeaders, registerRemoteGatewayTickets, restartLocalGatewayBehind, runGatewayEnsure, runGatewayOwnerRestart } from './local-gateway'
+import { configurePythonGatewayTicketClient, createLocalGatewayDials, createStaleGatewayRestarter, ensureLocalGateway, localGatewayDial, nativeGatewayHttpHeaders, primaryGatewayLaunch, registerRemoteGatewayTickets, restartLocalGatewayBehind, runGatewayEnsure, runGatewayOwnerRestart } from './local-gateway'
 import { closeGatewayTicketBridges, createGatewayTicketResolver } from './local-gateway-python'
 import { looksBinary } from './looks-binary'
 import { createPluginWsUrlHandler } from './plugin-ws-url'
@@ -695,7 +695,7 @@ import type { ElectronUpdaterClientDeps } from './updater/electron-updater-clien
 import { ExternalStrategy } from './updater/external'
 import { readUpdatesFeedBaseFromConfig, resolveFeedBaseUrl } from './updater/feed-config'
 import { UpdateOperation } from './updater/operation'
-import { packageUpdateGateways, type PackageUpdateHandoff } from './updater/package-update-gateways'
+import { packageUpdateGateways, type PackageUpdateHandoff, STORE_GATEWAY_EXIT_WAIT_SECONDS, STORE_RELAUNCH_WAITER_SECONDS } from './updater/package-update-gateways'
 import { createDesktopPrestageController, registerPrestageIpc } from './updater/prestage-controller'
 import {
   type ConsumedRelaunch,
@@ -3373,7 +3373,7 @@ async function createPackagedUpdateStrategy(): Promise<UpdaterStrategy | null> {
 
     if (storeMod) {
       const payload: PayloadInfo = requireBundledPayload(mechanism)
-      const handoff = packageUpdateHandoff(payload)
+      const handoff = packageUpdateHandoff(payload, STORE_GATEWAY_EXIT_WAIT_SECONDS)
 
       return storeMod.createStoreStrategy({
         python: payload.storePython, module: 'hermes_cli.windows_store_update',
@@ -3383,7 +3383,7 @@ async function createPackagedUpdateStrategy(): Promise<UpdaterStrategy | null> {
         emitProgress: emitUpdateProgress, quit: () => app.quit(),
         registerPendingRelaunch: (fromVersion: string): Promise<RelaunchRegistration> =>
           registerUpdateRelaunch(app, fromVersion, {
-            relaunch: () => startUpdateRelaunchWaiter(PRODUCT_IDENTITY.storeMsix!.identityName, process.resourcesPath, rememberLog, 1860)
+            relaunch: () => startUpdateRelaunchWaiter(PRODUCT_IDENTITY.storeMsix!.identityName, process.resourcesPath, rememberLog, STORE_RELAUNCH_WAITER_SECONDS)
           })
       })
     }
@@ -3531,14 +3531,14 @@ async function teardownBundledBackend(): Promise<void> {
   }
 }
 
-function packageUpdateHandoff(payload: PayloadInfo): PackageUpdateHandoff {
+function packageUpdateHandoff(payload: PayloadInfo, waitForExitSeconds?: number): PackageUpdateHandoff {
   return packageUpdateGateways({
     python: payload.storePython, pythonPath: payloadPythonPath(payload), env: process.env, hermesHome: HERMES_HOME,
-    ownerPid: process.pid, log: rememberLog, teardown: teardownBundledBackend, restore: restoreBundledBackend
+    ownerPid: process.pid, log: rememberLog, teardown: teardownBundledBackend, restore: restoreBundledBackend, waitForExitSeconds
   })
 }
 
-async function restoreBundledBackend(): Promise<void> {
+async function restoreBundledBackend(mode?: 'store-rollback'): Promise<void> {
   try {
     // A failed stop retains its process handle. Retry before enabling a new start.
     await teardownBundledBackend()
@@ -3548,7 +3548,7 @@ async function restoreBundledBackend(): Promise<void> {
   }
 
   backendStartFailure = null
-  await startHermes()
+  await startHermes(undefined, false, mode)
 }
 
 // Set to true when the desktop is about to quit so a detached swap/install/
@@ -10912,7 +10912,7 @@ function latchedBootFailure(): Error | null {
   return bootstrapFailure ?? backendStartFailure ?? remoteReauthFailure ?? null
 }
 
-async function startHermes(requestedProfile?: string, inheritsPrimary = false) {
+async function startHermes(requestedProfile?: string, inheritsPrimary = false, mode?: 'store-rollback') {
   // Only the single-instance lock holder may reap/spawn/claim the desktop
   // backend. A lock-losing instance must stay inert even if some path reaches
   // here (e.g. the deferred-quit window before `ready`): its reapOrphans()
@@ -11037,7 +11037,7 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false) {
       rememberLog(`[env] login-shell PATH resolution unavailable (${loginShellPath.reason}); keeping inherited PATH`)
     }
 
-    const backendArgs = ['gateway', 'ensure', '--json']
+    const { args: backendArgs, restartStale } = primaryGatewayLaunch(restartStaleLocalGateway, mode)
 
     // Pin the desktop's chosen profile via the global --profile flag. This is
     // deterministic (it wins over the sticky ~/.hermes/active_profile file) and
@@ -11112,7 +11112,7 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false) {
         onAfter: async () => { localBackendLifecycle.assertCanStart(); backendConnectionState.assertCurrentAttempt(connectionAttempt); await advanceBootProgress('backend.starting', 'Starting Hermes gateway...', 55) }
       }),
       undefined,
-      restartStaleLocalGateway
+      restartStale
     )
 
     backendConnectionState.assertCurrentAttempt(connectionAttempt)

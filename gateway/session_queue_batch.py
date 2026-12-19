@@ -123,6 +123,15 @@ def _join(rows, *, api=False):
     return '\n\n'.join(parts)
 
 
+def claimed_goal_reply(row) -> tuple[tuple[int, str], ...]:
+    """Keep a singleton's receipt too. A missing batch projection is never human evidence."""
+    if 'goal_reply' in row:
+        return row['goal_reply']
+    if row.get('batch_ids') or 'seq' not in row:
+        return ()
+    return ((row['seq'], row['payload']['text']),)
+
+
 def compile_claim(claim, batch):
     if not claim or not batch:
         return claim
@@ -151,6 +160,7 @@ def compile_claim(claim, batch):
         if any(d.get('resumes_parent') and not d.get('wakes_parent') for d in descriptors):
             merged.pop('wakes_parent', None)
     return dict(claim, payload=payload, batch_ids=tuple(r['admission_id'] for r in batch[1:]),
+                goal_reply=tuple((r['seq'], r['payload']['text']) for r in prompts),
                 submission_ids=[r['request_id'] for r in prompts if is_viewer_input(r)])
 
 
@@ -190,7 +200,7 @@ async def claim_ready(authority, store, ref, live, prepared, batch):
                 return 'held'
         row = admission_row(claimed) if claimed else claimed
         if row and batch:
-            row.update(payload=prepared['payload'], batch_ids=followers,
+            row.update(payload=prepared['payload'], batch_ids=followers, goal_reply=prepared['goal_reply'],
                        batch_rows=[admission_row(member) for member in claimed.batch],
                        submission_ids=prepared['submission_ids'])
         return authority._stamp_claim(ref, live, row)

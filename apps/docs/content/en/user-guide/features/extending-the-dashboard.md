@@ -733,6 +733,29 @@ The bundle still calls `register()` with a placeholder component (good practice 
 
 ### Backend API routes
 
+For request-scoped session summaries, export `dashboard_backend` instead of `router`.
+Its `build_router(services)` method returns a FastAPI `APIRouter` in either isolation mode.
+Call `recent_sessions` inside a request handler so the selected profile supplies the rows.
+The result includes session IDs, titles, sources and message counts, not message text.
+
+```python
+from fastapi import APIRouter
+from hermes_cli.plugin_events import DashboardServices
+
+class Panel:
+    def build_router(self, services: DashboardServices) -> APIRouter:
+        routes = APIRouter()
+
+        @routes.get("/recent")
+        def recent():
+            return services.recent_sessions(10)
+
+        return routes
+
+dashboard_backend = Panel()
+```
+
+
 Plugins can register FastAPI routes by setting `api` in the manifest. Create the file and export a `router`:
 
 ```python

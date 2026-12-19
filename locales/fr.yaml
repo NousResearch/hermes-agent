@@ -519,6 +519,8 @@ gateway:
     state_yes: "Oui ⚡"
     state_no: "Non"
     queued: "**Suivis en file :** {count}"
+    network_wait: "**Attente réseau enregistrée :** {since} ; échéance initiale : {deadline}."
+    network_wait_interrupted: "**Tour non résolu :** attente réseau enregistrée à {since}."
     platforms: "**Plateformes connectées :** {platforms}"
   discard:
     nothing: "Rien à ignorer : ce chat n'a aucun tour perdu lors d'un redémarrage."

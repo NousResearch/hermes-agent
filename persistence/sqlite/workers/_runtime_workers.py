@@ -26,6 +26,9 @@ _DETACHED_RECORD_KEYS = frozenset(_RESERVATION_KEYS) | {'boot_id'}
 _DETACHED_HOLD_KEYS = _DETACHED_RECORD_KEYS | frozenset({
     'target_session_id', 'first_detected_at', 'check_deadline_at',
 })
+# A Stop accepted for the held generation rides the hold, and the reservation it is promoted to,
+# across a restart: the in-memory latch is gone by then. Optional, so older rows still load.
+_STOP_KEY = 'stop_generation'
 
 
 def declare_detached_worker(conn, scope, admission_id, socket_path):
@@ -38,7 +41,9 @@ def declare_detached_worker(conn, scope, admission_id, socket_path):
 
 
 def _valid_base_record(key, prefix, record, expected_keys):
-    if not isinstance(record, dict) or set(record) != expected_keys:
+    if not isinstance(record, dict) or set(record) - {_STOP_KEY} != expected_keys:
+        return None
+    if _STOP_KEY in record and type(record[_STOP_KEY]) is not int:
         return None
     if (type(record['pid']) is not int or record['pid'] <= 0
             or type(record['birth']) not in (int, float) or not math.isfinite(record['birth'])):
@@ -217,7 +222,7 @@ def _promote_hold_to_reservation(conn, epoch, key, record, old_epoch, worker_sta
         "WHERE execution_id>=? AND execution_id<? AND kind='child' AND owner_epoch=?",
         (epoch, *descendant_range(record['execution_id']), old_epoch),
     )
-    stored = {key: record[key] for key in _DETACHED_RECORD_KEYS}
+    stored = {key: record[key] for key in _DETACHED_RECORD_KEYS | {_STOP_KEY} if key in record}
     conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
                  (DETACHED_RECORD_PREFIX + record['execution_id'], json.dumps(stored)))
     conn.execute('DELETE FROM state_meta WHERE key=?', (key,))
@@ -225,19 +230,22 @@ def _promote_hold_to_reservation(conn, epoch, key, record, old_epoch, worker_sta
     return _public(stored)
 
 
-def _hold_reservation(conn, key, record, target_session_id, now):
+def _hold_reservation(conn, key, record, target_session_id, now, stop_generation=None):
     hold = dict(record, target_session_id=target_session_id, first_detected_at=now,
                 check_deadline_at=now + UNVERIFIED_CHECK_WINDOW_S)
+    if type(stop_generation) is int and stop_generation == record['generation']:
+        hold[_STOP_KEY] = stop_generation
     conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
                  (DETACHED_HOLD_PREFIX + record['execution_id'], json.dumps(hold)))
     conn.execute('DELETE FROM state_meta WHERE key=?', (key,))
 
 
-def hold_unverified_loss(conn, execution_id, *, require_exit=False) -> bool:
+def hold_unverified_loss(conn, execution_id, *, require_exit=False, stop_generation=None) -> bool:
     """A lost detached worker this owner cannot inspect may still run: hold it (as boot recovery
     does) instead of letting its loss settle into a discardable turn. With ``require_exit`` (a failed
     reattach left no handle, so the owner's signal is no proof of exit) a verifiably live worker is
-    held too. True when held; the caller then leaves the declaration's compaction to the hold's verdict."""
+    held too. A ``stop_generation`` equal to the worker's generation (a Stop accepted for it) is kept
+    on the hold. True when held; the caller then leaves the declaration's compaction to the hold's verdict."""
     key = DETACHED_RECORD_PREFIX + execution_id
     saved = conn.execute('SELECT value FROM state_meta WHERE key=?', (key,)).fetchone()
     if saved is None:
@@ -252,11 +260,33 @@ def hold_unverified_loss(conn, execution_id, *, require_exit=False) -> bool:
     verdict = _detached_worker_liveness(record)
     if verdict == 'dead' or (verdict == 'alive' and not require_exit):
         return False
-    _hold_reservation(conn, key, record, link[1], time.time())
+    _hold_reservation(conn, key, record, link[1], time.time(), stop_generation)
     conn.execute("UPDATE worker_executions SET status='unknown' WHERE status IN ('registered','running') "
                  "AND (execution_id=? OR (execution_id>=? AND execution_id<?))",
                  (execution_id, *descendant_range(execution_id)))
     return True
+
+
+def record_hold_stop(holder, *, epoch: int, execution_id: str, generation: int) -> bool:
+    """Write a Stop accepted for *generation* onto the exact active hold this owner's loss wrote."""
+    key = DETACHED_HOLD_PREFIX + str(execution_id)
+
+    def write(conn):
+        _epoch(conn, epoch)
+        row = conn.execute('SELECT value FROM state_meta WHERE key=?', (key,)).fetchone()
+        try:
+            record = json.loads(row[0]) if row is not None else {}
+        except (ValueError, TypeError):
+            record = {}
+        link = _detached_hold_link(conn, key, record)
+        if link is None or link[0] != epoch or type(generation) is not int or record['generation'] != generation:
+            return False
+        if record.get(_STOP_KEY) != generation:
+            record[_STOP_KEY] = generation
+            conn.execute('UPDATE state_meta SET value=? WHERE key=?', (json.dumps(record), key))
+        return True
+
+    return holder._execute_write(write)
 
 
 def transfer_detached_workers(conn, epoch):
@@ -448,6 +478,11 @@ def compact_terminal_receipts(conn, execution_id, *, keep_detached_reservation=F
 
 
 def _compact(conn, execution_id):
+    # A terminal execution reads no more pages: its annotation page cache goes here (normal finish,
+    # epoch recovery, orphan discard and child retirement all end here). Its stored receipts still
+    # replay by sequence, and a page read of one rebuilds the page from the stored result.
+    from ._receipt import drop_annotation_pages
+    drop_annotation_pages(conn, execution_id)
     conn.execute("UPDATE worker_receipts SET result_json=? WHERE execution_id=? AND json_valid(result_json) "
                  "AND (json_type(result_json, '$.messages') IS NOT NULL "
                  "OR json_type(result_json, '$.session') IS NOT NULL)",

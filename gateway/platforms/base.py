@@ -3706,12 +3706,12 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     def _start_session_processing(self, event: MessageEvent, session_key: str, *,
                                   interrupt_event: Optional[asyncio.Event] = None) -> bool:
-        """Spawn a background processing task under the session guard; True on success. If
-        ``create_task`` is stubbed with a non-Task sentinel (tests), the guard is rolled back
-        (False)."""
+        """Spawn a background processing task under the session guard; True on success. If ``create_task``
+        is stubbed with a non-Task sentinel (tests), the guard is rolled back (False)."""
         guard = interrupt_event or asyncio.Event()
         self._active_sessions[session_key] = guard
-        task = asyncio.create_task(self._process_message_background(event, session_key))
+        from gateway.session_ingress_burst import start_held
+        task = start_held(self, event, self._process_message_background(event, session_key))
         if not self._track_session_task(session_key, task):
             self._session_tasks.pop(session_key, None)
             self._release_session_guard(session_key, guard=guard)

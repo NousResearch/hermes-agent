@@ -792,7 +792,8 @@ class SessionAuthority:
     async def admit_native(self, event, *, after_prepare=None):
         """Await current connector policy, then commit before ACK or scheduling execution."""
         from gateway.session_ingress_media import abandon_capture, capture_lease
-        async with self._route_turn(event) as fence:
+        from gateway.ingress_retry import admission_budget, retry_ingress
+        async def attempt():
             with capture_lease(self) as scope:  # captured bytes are held until commit or refusal
                 try:
                     return await self._admit_native(event, fence, after_prepare)
@@ -802,6 +803,9 @@ class SessionAuthority:
                     if not scope.write_started:
                         await abandon_capture(scope)
                     raise
+        # Tried again inside the route's turn: a later input of the chat stays behind it and /stop fences it.
+        async with self._route_turn(event) as fence:
+            return await retry_ingress(attempt, 'Admission of an inbound message', admission_budget(event))
 
     @contextlib.asynccontextmanager
     async def _route_turn(self, event):

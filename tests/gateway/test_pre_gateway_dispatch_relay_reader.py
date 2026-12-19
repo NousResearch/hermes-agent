@@ -121,8 +121,10 @@ async def test_relay_answers_a_question_opened_during_admission(tmp_path, monkey
     else:
         from gateway import session_envelope
         prepare = session_envelope.prepare_native
+        prepared = []
 
         async def open_question(runner, event):
+            prepared.append(event.message_id)
             if not clarify.get_pending("relay-late"):
                 await hook(event, runner)
             return await prepare(runner, event)
@@ -134,6 +136,9 @@ async def test_relay_answers_a_question_opened_during_admission(tmp_path, monkey
         await async_wait_until(lambda: _acked(outgoing), timeout=10, what="answer acknowledged")
         assert clarify.wait_for_response("relay-late", 0.01) == "b"
         assert not raw_holder(authority.persistence)._read_all("SELECT 1 FROM session_admissions")
+        if during == "preparation":
+            # Leaving for the live question is a decision, not a fault: no retry prepares it again.
+            assert len(prepared) == 2, prepared
 
 
 @pytest.mark.asyncio

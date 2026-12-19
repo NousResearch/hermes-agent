@@ -1,17 +1,29 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 
+import { CopyButton } from '@/components/ui/copy-button'
 import { useI18n } from '@/i18n'
-import { Activity, ChevronDown, ChevronUp, Monitor, Power, RefreshCw, Settings, SlidersHorizontal, X } from '@/lib/icons'
+import {
+  Activity,
+  ChevronDown,
+  ChevronUp,
+  Monitor,
+  Power,
+  RefreshCw,
+  Settings,
+  SlidersHorizontal,
+  X
+} from '@/lib/icons'
 import type { RuntimeReadinessResult } from '@/lib/runtime-readiness'
 import { cn } from '@/lib/utils'
-import { confirm } from '@/store/confirm'
 import { $activeConnectionId, $connectionsRegistry, selectConnection } from '@/store/connections'
 import { $fleetRoster, refreshFleetRoster } from '@/store/fleet-roster'
 import { requestGatewayForAgent } from '@/store/gateway'
 import { reconnectGateway } from '@/store/gateway-reconnect'
 import { recordIaAction } from '@/store/ia-metrics'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
+import { type MachineState, useMachineState } from '@/store/machine-status'
 import { notifyError } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
@@ -25,6 +37,8 @@ interface GatewayMenuPanelProps {
   /** The machine's name as the machine row shows it. */
   name: string
   gatewayState: string
+  /** The machine's status every surface shows (`useMachineState`). */
+  machineStatus?: MachineState
   inferenceStatus: RuntimeReadinessResult | null
   /** The inspected device's read-only address; Simple hides it. */
   address?: string
@@ -41,6 +55,7 @@ interface GatewayMenuPanelProps {
 export function PortalGatewayMenuPanel({
   name,
   gatewayState,
+  machineStatus = gatewayState as MachineState,
   inferenceStatus,
   address,
   onClose,
@@ -82,20 +97,12 @@ export function PortalGatewayMenuPanel({
     ;(onOpenLogs ?? onOpenSystem)()
   }
 
-  // A restart drops every running turn on the machine, so it asks first. The shared helper never
-  // rejects and reports progress in the gateway indicator.
-  const restart = async () => {
-    const confirmed = await confirm({
-      title: copy.restartTitle,
-      description: copy.restartBody,
-      confirmLabel: t.commandCenter.restartGateway,
-      destructive: true
-    })
-
-    if (confirmed) {
-      onClose()
-      void runGatewayRestart()
-    }
+  // A restart drops every running turn on the machine, so the shared helper asks first: one dialog
+  // naming the machine (and every agent on a shared gateway). It never rejects and reports progress
+  // in the gateway indicator.
+  const restart = () => {
+    onClose()
+    void runGatewayRestart(undefined, { confirm: true })
   }
 
   const reconnect = () => {
@@ -111,11 +118,14 @@ export function PortalGatewayMenuPanel({
   }
 
   const gatewayOpen = gatewayState === 'open'
-  const gatewayConnecting = gatewayState === 'connecting'
   const inferenceKnown = inferenceStatus && inferenceStatus.source !== 'fallback'
   const inferenceReady = gatewayOpen && inferenceStatus?.ready === true
 
-  const connectionLabel = gatewayOpen ? copy.connected : gatewayConnecting ? copy.connecting : copy.offline
+  // The machine's status is the one every surface shows (`useMachineState`): a Cloud machine parked
+  // on its Sign in again prompt is Connected here as in the sidebar; inference reads the socket.
+  const machineOpen = machineStatus === 'open'
+  const machineConnecting = machineStatus === 'connecting'
+  const connectionLabel = machineOpen ? copy.connected : machineConnecting ? copy.connecting : copy.offline
   const inferenceLabel = !gatewayOpen
     ? copy.inferenceNotReady
     : !inferenceKnown
@@ -131,7 +141,7 @@ export function PortalGatewayMenuPanel({
         <DetailRow
           dot
           label={copy.connectionLabel}
-          tone={gatewayOpen ? 'online' : gatewayConnecting ? 'pending' : 'offline'}
+          tone={machineOpen ? 'online' : machineConnecting ? 'pending' : 'offline'}
           value={connectionLabel}
         />
         <DetailRow
@@ -193,6 +203,7 @@ export function ActiveMachineStatusPanel({
 
   const scopeKey = `${connectionId ?? ''}\0${profile}`
   const { inferenceStatus } = useStatusSnapshot(gatewayState, requestStatus, scopeKey)
+  const machineStatus = useMachineState(connectionId)
 
   return (
     <PortalGatewayMenuPanel
@@ -200,6 +211,7 @@ export function ActiveMachineStatusPanel({
       gatewayState={gatewayState}
       inferenceStatus={inferenceStatus}
       key={scopeKey}
+      machineStatus={machineStatus}
       moveDownDisabled={moveDownDisabled}
       moveUpDisabled={moveUpDisabled}
       name={name}
@@ -265,7 +277,9 @@ export function MachineStatusPanel({
       .finally(() => setSwitching(false))
   }
 
-  const state = source ? (source.reachable ? 'open' : 'closed') : 'connecting'
+  // A null id here is "This device", never the window's own machine (useMachineState's null).
+  const status = useMachineState(connectionId ?? LOCAL_CONNECTION_ID)
+  const state = status === 'open' ? 'open' : status === 'closed' || status === 'error' ? 'closed' : 'connecting'
 
   return (
     <DeviceMenu name={label} onClose={onClose}>
@@ -278,7 +292,7 @@ export function MachineStatusPanel({
           value={state === 'open' ? copy.connected : state === 'closed' ? copy.offline : copy.connecting}
         />
       </div>
-      {source?.error && <DeviceNote>{source.error}</DeviceNote>}
+      {state !== 'open' && source?.error && <DeviceNote>{source.error}</DeviceNote>}
       <DeviceDivider />
       <DeviceGroup label={copy.troubleshootConnection}>
         <ActionRow
@@ -372,10 +386,16 @@ function DetailRow({
   return (
     <div className="portal-device-detail">
       <span className="portal-device-detail-label">{label}</span>
-      <span className={cn('portal-device-detail-value', mono && 'portal-device-address')} data-tone={tone}>
-        {dot && <span aria-hidden className="portal-device-connection-dot" />}
-        {value}
-      </span>
+      {mono ? (
+        <CopyButton appearance="inline" className="portal-device-address" iconClassName="shrink-0" text={value} title={value}>
+          <span className="truncate">{value}</span>
+        </CopyButton>
+      ) : (
+        <span className="portal-device-detail-value" data-tone={tone}>
+          {dot && <span aria-hidden className="portal-device-connection-dot" />}
+          {value}
+        </span>
+      )}
     </div>
   )
 }

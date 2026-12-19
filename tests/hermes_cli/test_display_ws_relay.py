@@ -152,7 +152,7 @@ class TestRelayedViewer:
             viewer.send_bytes(upload)
             assert viewer.receive_bytes() == upload
             viewer.close(code=1000)
-        _wait(gateway.done)
+            _wait(gateway.done)  # before the client's exit cancels the relay mid-close
         assert gateway.received == [upload]
         assert gateway.peer_close == [1000]  # the gateway's bridge hands control back on a clean close
         assert _query(gateway.requests[0]) == {"display_ticket": ["gw-ticket"]}
@@ -176,7 +176,7 @@ class TestRelayedViewer:
         with TestClient(app).websocket_connect(_viewer_url("gw-ticket")) as viewer:
             assert viewer.receive_bytes() == _FRAME
             viewer.close(code=4001)
-        _wait(gateway.done)
+            _wait(gateway.done)  # before the client's exit cancels the relay mid-close
         assert gateway.peer_close == [4001]
 
     def test_the_ticket_cannot_add_query_parameters_or_a_path(self, boundary, gateway, resolves, tmp_path):
@@ -186,7 +186,7 @@ class TestRelayedViewer:
         with TestClient(app).websocket_connect(_viewer_url(nasty, profile="")) as viewer:
             assert viewer.receive_bytes() == _FRAME
             viewer.close(code=1000)
-        _wait(gateway.done)
+            _wait(gateway.done)  # before the client's exit cancels the relay mid-close
         path = gateway.requests[0]
         assert urllib.parse.urlsplit(path).path == "/api/display/ws"
         assert _query(path) == {"display_ticket": [nasty]}
@@ -584,7 +584,6 @@ class TestLeaseOverRealSockets:
     def _run(monkeypatch, action, *, streaming: bool) -> tuple[list, str]:
         import asyncio
         import contextlib
-        import socket
         import tempfile
         from pathlib import Path
 
@@ -593,11 +592,7 @@ class TestLeaseOverRealSockets:
 
         from bots.desktop import lease
         from tests.bot_desktop_lease import reset_lease
-
-        def free_port() -> int:
-            with socket.socket() as sock:
-                sock.bind(("127.0.0.1", 0))
-                return sock.getsockname()[1]
+        from tests.loopback_ports import listen_port as free_port
 
         async def start(app: FastAPI, port: int):
             server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error",

@@ -1,15 +1,23 @@
 """Shutdown counts managed claims and retains profile ownership until actual threads stop."""
 import asyncio
+import json
 import threading
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
 from tests.waiting import async_wait_until
 
-from gateway import run_runtime
+from agent import provider_outage_budget as budget
+from agent.interrupt_compat import request_hard_interrupt
+from agent.turn_finalizer import _settle_leftover_steer
+from gateway import run_runtime, session_runtime_workers
 from gateway.run_shutdown import GatewayShutdownMixin
 from gateway.session_authorities import SessionAuthorities
+from gateway.session_authority import SessionAuthority
+from persistence_assembly import open_persistence, profile_scope
+from run_agent import AIAgent
 
 
 @pytest.mark.asyncio
@@ -64,7 +72,8 @@ async def test_profile_timeout_keeps_authority_until_physical_worker_exits(tmp_p
     agent = SimpleNamespace(hard_interrupt=lambda message: stopped.set())
     live = SimpleNamespace(task=task, route='beta-route', event_stream=SimpleNamespace(execution={'execution_generation': 2}))
     authority = SimpleNamespace(sessions={'s': live}, profile_id=str(beta), pending_stops={}, adopted={},
-        waiters={}, native_waiters=set(), agent=lambda ref: agent, _turn_workers={1: (SimpleNamespace(worker_done=done), [agent])})
+        waiters={}, native_waiters=set(), admission_raw={}, agent=lambda ref: agent,
+        _turn_workers={1: (SimpleNamespace(worker_done=done), [agent])})
     registry.add(beta, authority, name='beta')
     runner = SimpleNamespace(session_authorities=registry, session_runtime_descriptor={},
                              session_ticket_store=SimpleNamespace(profile_ids=registry.profile_ids()))
@@ -158,6 +167,7 @@ async def test_persisted_work_count_returns_to_zero_when_the_drain_ends():
                              _persist_active_agents=lambda: persisted.append(uncounted_runtime_work(runner)))
     live = SimpleNamespace(task=None, route='route', event_stream=SimpleNamespace(execution={'execution_generation': 1}))
     authority.runner, authority.sessions, authority._managed_workers = runner, {'s': live}, {}
+    authority.detached_resume_slots = {}
 
     async def drain(_ref):
         await release.wait()
@@ -193,7 +203,7 @@ async def test_side_agent_is_owner_work_until_its_thread_unwinds(monkeypatch):
     runner = SimpleNamespace(_running_agents={}, session_authority=authority,
                              _persist_active_agents=lambda: persisted.append(uncounted_runtime_work(runner)))
     authority.runner = runner
-    monkeypatch.setattr(session_tui_side, '_admit', lambda *_: (None, None, 'task', 'bg_x'))
+    monkeypatch.setattr(session_tui_side, '_admit', lambda *_, attachments=False: (None, None, 'task', 'bg_x'))
     monkeypatch.setattr(session_tui_side, '_side_scope', lambda *_: contextlib.nullcontext())
     monkeypatch.setattr(session_tui_side, '_side_agent', lambda *_: agent)
     persist_work_count(authority)  # an earlier end's publish window is open: the start must not wait for it
@@ -266,7 +276,8 @@ async def test_btw_side_question_does_not_hold_profile_retirement(monkeypatch, p
             interrupts.append(message)
             release.set()
 
-    def answer(question, history, *, parent_agent=None, main_runtime=None, on_fork=None, should_stop=None):
+    def answer(question, history, *, parent_agent=None, main_runtime=None, on_fork=None, should_stop=None,
+               attachments=None):
         if path == 'fork':
             on_fork(Fork())
             started.set()
@@ -283,7 +294,7 @@ async def test_btw_side_question_does_not_hold_profile_retirement(monkeypatch, p
                                 agent=lambda ref: SimpleNamespace(_session_messages=[{'role': 'user', 'content': 'hi'}]))
     runner = SimpleNamespace(_running_agents={}, session_authority=authority, _persist_active_agents=lambda: None)
     authority.runner = runner
-    monkeypatch.setattr(session_tui_side, '_admit', lambda *_: (None, None, 'why?', 'btw_x'))
+    monkeypatch.setattr(session_tui_side, '_admit', lambda *_, attachments=False: (None, None, 'why?', 'btw_x'))
     monkeypatch.setattr(session_tui_side, '_side_scope', lambda *_: contextlib.nullcontext())
     monkeypatch.setattr(session_tui_side, '_resolve_runtime', lambda *_: ('m', {}))
     monkeypatch.setattr(side_question, 'answer_side_question', answer)
@@ -317,3 +328,60 @@ def test_shutdown_interrupt_reaches_counted_side_agents():
                              _interrupt_deferred_agent_workers=lambda reason: 0)
     GatewayShutdownMixin._interrupt_running_agents(runner, 'Gateway shutting down')
     assert interrupts == ['Gateway shutting down']
+
+
+def _stored_agent(home):
+    with patch("model_tools.get_tool_definitions", return_value=[]), \
+         patch("model_tools.check_toolset_requirements", return_value={}), \
+         patch("agent.process_bootstrap.OpenAI"), \
+         patch("agent.model_metadata.fetch_model_metadata", return_value={}):
+        agent = AIAgent(api_key="test-key-1234567890", base_url="https://openrouter.ai/api/v1", model="test/model",
+                        quiet_mode=True, skip_context_files=True, skip_memory=True, session_id="tg-runtime-stop")
+    agent.persistence = open_persistence(profile_scope(home=home), eager=True)
+    return agent
+
+
+def _profile_retire(agent):
+    live = SimpleNamespace(route='route', event_stream=SimpleNamespace(execution={'execution_generation': 2}))
+    authority = SimpleNamespace(sessions={'s': live}, pending_stops={}, adopted={}, _managed_workers={},
+                                _turn_workers={1: (SimpleNamespace(worker_done=threading.Event()), [agent])},
+                                _side_agents={}, runner=SimpleNamespace(_running_agents={'route': agent}))
+    session_runtime_workers.stop_authority_work(authority)
+
+
+def _pre_adoption_latch(agent):
+    """The retire lands while the turn is still building its agent: the Stop is latched, then fired on adoption."""
+    live = SimpleNamespace(route='route', event_stream=SimpleNamespace(execution={'execution_generation': 2},
+                                                                       lock=threading.Lock()))
+    authority = SimpleNamespace(sessions={'s': live}, pending_stops={}, pending_stop_causes={}, adopted={},
+                                delivered_stops={}, pending_steers={}, _managed_workers={},
+                                runner=SimpleNamespace(_running_agents={}))
+    run_runtime.stop_authority_turns(authority, in_process=True)
+    assert authority.pending_stops == {'s': 2}
+    SessionAuthority.adopt_agent(authority, 's', 2, agent)
+
+
+def _shutdown_drain(agent):
+    authority = SimpleNamespace(sessions={}, pending_stops={}, adopted={}, _side_agents={object(): [agent]})
+    request_hard_interrupt(agent, 'Gateway shutting down', tool_reason='gateway shutdown')
+    session_runtime_workers.interrupt_side_agents(SimpleNamespace(session_authority=authority), 'Gateway shutting down')
+
+
+@pytest.mark.parametrize('stop', [_profile_retire, _pre_adoption_latch, _shutdown_drain],
+                         ids=['profile-retire', 'pre-adoption-latch', 'shutdown-drain'])
+def test_a_runtime_stop_is_not_the_persons_stop(tmp_path, stop):
+    """A profile retire (also one latched before the turn adopted its agent) or shutdown drain interrupts the turn as
+    a shutdown: the leftover steer is handed back and the chat's open provider outage stays open for the next boot,
+    as after any gateway restart."""
+    agent = _stored_agent(tmp_path)
+    try:
+        charged = budget.charge_for_agent(agent, 5)
+        assert charged is not None and charged.allowed
+        assert agent.steer('leftover') is True
+        stop(agent)
+        result = {}
+        assert _settle_leftover_steer(agent, result) is False
+        assert result.get('pending_steer') == 'leftover'
+        assert json.loads(agent.persistence.state_meta.get(charged.route.key))['closed_reason'] is None
+    finally:
+        agent.persistence.close()

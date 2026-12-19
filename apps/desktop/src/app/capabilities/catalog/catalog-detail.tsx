@@ -139,7 +139,8 @@ export function CatalogDetail({
       {management}
 
       {Boolean(entry.screenshots?.length) && (
-        <section className="space-y-2">
+        // One lightbox gallery: an open screenshot steps to its siblings.
+        <section className="space-y-2" data-lightbox-gallery="">
           <h4 className="text-xs font-medium">{c.screenshots}</h4>
           <Reel className={cn(dialog && '-mx-4 scroll-px-4 px-4')}>
             {entry.screenshots?.map((url, index) => (

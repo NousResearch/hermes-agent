@@ -124,6 +124,27 @@ def _worker_finish(holder, conn, session_id, payload):
     return {'status': 'terminal'}
 
 
+def _worker_tool_dispatch(holder, conn, session_id, payload):
+    """Writes nothing: the receipt the transaction stores is the evidence (``worker_tool_dispatches``)."""
+    import time
+    if not isinstance(payload, dict) or set(payload) != {'tool_call_id', 'tool_name'}:
+        raise AuthorityRefusal('invalid_params')
+    return {'tool_dispatch': {'session_id': session_id, 'tool_call_id': _text(payload['tool_call_id']),
+                              'tool_name': _text(payload['tool_name']), 'dispatched_at': time.time()}}
+
+
+def worker_tool_dispatches(holder, session_id):
+    """The ``tool.dispatch`` receipts of the executions now on ``session_id``, by execution then sequence."""
+    with holder._read_ctx() as conn:
+        rows = conn.execute(
+            "SELECT r.execution_id, r.sequence, r.result_json, w.generation FROM worker_executions w "
+            "JOIN worker_receipts r ON r.execution_id=w.execution_id WHERE w.session_id=? "
+            "AND json_valid(r.result_json) AND json_type(r.result_json, '$.tool_dispatch')='object' "
+            "ORDER BY r.execution_id, r.sequence", (session_id,)).fetchall()
+    return [dict(json.loads(row[2])['tool_dispatch'], execution_id=row[0], sequence=row[1], generation=row[3])
+            for row in rows]
+
+
 def mutate_worker_execution(holder, *, epoch, execution_id, session_id, generation,
                             sequence, operation, payload):
     """One closed durable mutation and receipt; never call a self-committing API here."""
@@ -140,6 +161,7 @@ def mutate_worker_execution(holder, *, epoch, execution_id, session_id, generati
         'session.row_role': worker_row_role,
         'transcript.append': _worker_append,
         'execution.finish': _worker_finish,
+        'tool.dispatch': _worker_tool_dispatch,
         'usage.main': _worker_usage,
         'usage.auxiliary': lambda holder, conn, sid, p: _worker_usage(holder, conn, sid, p, auxiliary=True),
         **{name: (lambda holder, conn, sid, p, op=name: _worker_turn(holder, conn, sid, p, op))
@@ -200,6 +222,8 @@ def apply_worker_receipt(holder, *, epoch, execution_id, session_id, generation,
             conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (session_id,))
         if operation == 'execution.finish':
             from ._runtime_workers import compact_terminal_receipts
-            compact_terminal_receipts(conn, execution_id)
+            # Close writes, not the admission: a still-live detached producer can replay
+            # this exact receipt after handoff until admission settlement clears it.
+            compact_terminal_receipts(conn, execution_id, keep_detached_reservation=True)
         return result
     return holder._execute_write(write, patience_s=holder._TRANSCRIPT_WRITE_PATIENCE_S)

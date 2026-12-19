@@ -190,7 +190,7 @@
   margin-bottom: 0.75rem;
   padding: 0.25rem 0.25rem 0.25rem 0.75rem;
   border: 0;
-  border-radius: var(--portal-radius-surface);
+  border-radius: var(--portal-radius-card);
   background: color-mix(in srgb, var(--portal-status-online) 14%, transparent);
   color: var(--ui-text-primary);
   font-size: var(--portal-type-ui-size);
@@ -211,24 +211,14 @@
 /* ── Detail ── */
 
 /* Routine detail reuses the shared .portal-page-breadcrumb contract (portal-page-header.css). */
-/* The name and its status chip on the H1 line: a long name wraps, the chip rides its last line. The
-   shared header keeps an H1 to one clipped line (portal-page-header.css); a routine's name is the
-   person's own sentence, so here it wraps instead. The header shares the stage column with the
-   cards below (the stage owns the inline padding). */
-.routines-detail-header .portal-page-header-title > h1 {
-  display: flex;
-  min-width: 0;
-  flex-wrap: wrap;
-  align-items: center;
-  column-gap: 0.75rem;
-  row-gap: 0.25rem;
+/* The name and its status chip (PageHeader's badge): the chip sits beside the H1, outside the
+   heading's own name (DESIGN.md §Page header). A routine's name is the person's own sentence, so
+   here the H1 wraps instead of taking the shared header's one clipped line. The header shares the
+   stage column with the cards below (the stage owns the inline padding). */
+.routines-detail-header .portal-page-header-name > h1 {
   overflow: visible;
-  white-space: normal;
-}
-
-.routines-title {
-  min-width: 0;
   overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .routines-detail .portal-page-header-actions {
@@ -258,16 +248,17 @@
   background-color: color-mix(in srgb, var(--portal-raw-pure-white) 12%, transparent);
 }
 
-/* A routine whose last run went wrong (1383:21029): lifted surface card with crisp 1px danger
-   stroke, 32px inset, which run, its chip, the reason in one plain sentence, and Retry. */
+/* A routine whose last run went wrong (1383:21029): the danger tint under a crisp 1px danger stroke
+   (color.css: "banners" are the 8% tint with the 50% stroke), 32px inset, which run, its chip, the
+   reason in one plain sentence, and Retry. */
 .routines-banner {
   display: flex;
   align-items: center;
   gap: 1.5rem;
   padding: 1rem 1.5rem;
   border: 1px solid var(--portal-stroke-danger);
-  border-radius: var(--portal-radius-surface);
-  background: var(--portal-surface-card);
+  border-radius: var(--portal-radius-card);
+  background: var(--portal-surface-danger);
 }
 .routines-banner-text {
   display: grid;
@@ -388,7 +379,9 @@
   overflow-wrap: anywhere;
 }
 
-/* ── Run history (HADESK-379): sits inside shared borderless PageCard, columns flush on text edges ── */
+/* ── Run history (HADESK-379): one table in a shared borderless PageCard. The card-table hook
+   (page-section.css) gives the table the card's whole bleed, so a row's fill and the hairline above
+   it run edge to edge, while every column stays on the page's text edge. */
 
 .routines-runs-table-card {
   overflow-x: auto;
@@ -400,11 +393,11 @@
   border-spacing: 0;
 }
 .routines-runs-table th {
-  padding: 0.75rem 1rem 0.5rem;
+  padding: calc(var(--portal-card-pad-block) + 0.75rem) 1rem 0.5rem;
   border-bottom: 1px solid var(--portal-stroke-divider);
   color: var(--ui-text-tertiary);
   font-family: var(--portal-font-signal);
-  font-size: var(--portal-type-micro-size);
+  font-size: var(--portal-type-caption-size);
   font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-caption);
   line-height: 1.4;
@@ -421,14 +414,6 @@
   vertical-align: middle;
 }
 
-.routines-runs-table :is(th, td):first-child {
-  padding-inline-start: 0;
-}
-
-.routines-runs-table :is(th, td):last-child {
-  padding-inline-end: 0;
-}
-
 .routines-runs-table thead td {
   border-bottom: 1px solid var(--portal-stroke-divider);
 }
@@ -437,11 +422,23 @@
   padding-top: 0.625rem;
 }
 
+/* The card's own block padding (the hook zeroes it) lands on the table's first and last rows, so
+   the header starts where it used to and a fill on the last row reaches the card's bottom edge. */
 .routines-runs-table tbody tr:last-child td {
-  padding-bottom: 0.75rem;
+  padding-bottom: calc(var(--portal-card-pad-block) + 0.75rem);
 }
 
-.routines-runs-row:hover td {
+/* Grouped rows in one card, divided by hairlines (DESIGN.md §Visual language 6), the header's own
+   rule above the first. */
+.routines-runs-table tbody .routines-runs-row:not(:first-child) td {
+  border-top: 1px solid var(--portal-stroke-divider);
+}
+
+/* The row's fill is the row itself, card-wide: the whole band lights up under the pointer or while
+   it holds focus, and an open reason keeps its run's band, so the pair reads as one row. */
+.routines-runs-row:is(:hover, :focus-within) td,
+.routines-runs-row:has(+ .routines-runs-reason) td,
+.routines-runs-row + .routines-runs-reason td {
   background: var(--portal-surface-row-hover);
 }
 .routines-runs-muted {
@@ -955,17 +952,11 @@ button.routines-template:focus-visible {
     flex-basis: 100%;
   }
 
+  /* Interior cells tighten to 12; the first and last keep the hook's own inset (16 at Compact). */
   .routines-runs-table :is(th, td) {
     padding-inline: 0.75rem;
   }
 
-  .routines-runs-table :is(th, td):first-child {
-    padding-inline-start: 0;
-  }
-
-  .routines-runs-table :is(th, td):last-child {
-    padding-inline-end: 0;
-  }
   .routines-sheet-scroll {
     padding: 3.5rem 1rem 1.5rem;
   }

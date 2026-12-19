@@ -15,8 +15,10 @@ import { $subagentsBySession, type SubagentProgress } from '@/store/subagents'
 
 import { SubagentControls } from './subagent-controls'
 import { SubagentTranscript } from './subagent-transcript'
+import { useSessionWorktrees } from './use-session-worktrees'
 
 interface SubagentSectionProps {
+  defaultCollapsed?: boolean
   sessionId: null | string
   /** Durable roster count for the STORED conversation, used while the live
    *  runtime slice is still empty after a session switch. */
@@ -57,6 +59,7 @@ function seedRowModels(
 }
 
 interface SeededSubagentSectionProps {
+  defaultCollapsed?: boolean
   durableId: null | string
   runtimeBelongsToRoute: boolean
   seeded: boolean
@@ -67,6 +70,7 @@ interface SeededSubagentSectionProps {
 /** The shelf's subagent group for the routed chat: live rows when the runtime
  *  is bound, otherwise the stored summary's roster rows paint at 0ms. */
 export function SeededSubagentSection({
+  defaultCollapsed,
   durableId,
   runtimeBelongsToRoute,
   seeded,
@@ -75,6 +79,7 @@ export function SeededSubagentSection({
 }: SeededSubagentSectionProps) {
   return (
     <SubagentSection
+      defaultCollapsed={defaultCollapsed}
       key={(runtimeBelongsToRoute ? sessionId : null) ?? durableId ?? 'subagents'}
       seedCount={seeded ? (summary?.activeCount ?? 0) : 0}
       seedTasks={seeded ? (summary?.tasks ?? []) : []}
@@ -83,33 +88,53 @@ export function SeededSubagentSection({
   )
 }
 
+function ElapsedSince({ startedAt }: { startedAt: number }) {
+  const [nowMs, setNowMs] = useState(Date.now)
+  useViewedInterval(() => setNowMs(Date.now()), 1000, true)
+
+  return (
+    <ActivityTimerText
+      className="shrink-0 text-[0.65rem]"
+      seconds={Math.max(0, Math.floor((nowMs - startedAt) / 1000))}
+    />
+  )
+}
+
+function LiveSubagentDetailRow({ detail }: { detail: SubagentProgress }) {
+  const [nowMs, setNowMs] = useState(Date.now)
+  useViewedInterval(() => setNowMs(Date.now()), 1000, true)
+
+  return <SubagentRow node={{ ...detail, children: [] }} nowMs={nowMs} />
+}
+
 /** A composer-local roster: never borrow the global Agents panel's scope. */
-export function SubagentSection({ seedCount = 0, seedTasks = [], sessionId }: SubagentSectionProps) {
+export function SubagentSection({ defaultCollapsed, seedCount = 0, seedTasks = [], sessionId }: SubagentSectionProps) {
   const { t } = useI18n()
   const items = useSessionSlice($subagentsBySession, sessionId)
+  // The branch each child works on, from the conversation's checkout record (`session.worktrees`).
+  // Polled here too: the coding row (and its chip) is hidden while the chat's own folder is no checkout.
+  const worktrees = useSessionWorktrees(sessionId)
   const live = items.filter(item => item.status === 'running' || item.status === 'queued')
   const seeds = live.length === 0 && seedCount > 0 ? seedRowModels(sessionId, seedCount, seedTasks) : []
-  const [nowMs, setNowMs] = useState(Date.now)
   const [selected, setSelected] = useState<string | null>(null)
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const hasLive = live.length > 0
   const count = hasLive ? live.length : seedCount
 
-  // Seeds can carry real roster start times, so both live and seeded rows need
-  // the timer tick; a synthetic seed without a start time renders no timer.
-  useViewedInterval(() => setNowMs(Date.now()), 1000, hasLive || seeds.length > 0)
-
   if (count === 0) {
     return null
   }
 
+  const branchOf = (id: string) => worktrees.findLast(row => row.subagent_id === id && row.branch)?.branch
+
   const presentRow = (model: {
+    branch?: string
     expanded?: boolean
     goal: string
     id: string
     line: string
     onActivate?: () => void
-    seconds?: number
+    startedAt?: number
     status: 'queued' | 'running'
   }) => (
     <StatusRow
@@ -124,8 +149,18 @@ export function SubagentSection({ seedCount = 0, seedTasks = [], sessionId }: Su
       }
       onActivate={model.onActivate}
       trailing={
-        model.seconds === undefined ? undefined : (
-          <ActivityTimerText className="shrink-0 text-[0.65rem]" seconds={model.seconds} />
+        model.branch === undefined && model.startedAt === undefined ? undefined : (
+          <>
+            {model.branch && (
+              <span
+                className="max-w-32 shrink truncate text-[0.65rem] text-(--ui-text-tertiary)"
+                data-slot="composer-subagent-branch"
+              >
+                {model.branch}
+              </span>
+            )}
+            {model.startedAt !== undefined && <ElapsedSince startedAt={model.startedAt} />}
+          </>
         )
       }
       trailingVisible
@@ -141,12 +176,13 @@ export function SubagentSection({ seedCount = 0, seedTasks = [], sessionId }: Su
 
   const row = (item: SubagentProgress) =>
     presentRow({
+      branch: branchOf(item.id) ?? undefined,
       expanded: selected === item.id,
       goal: item.goal,
       id: item.id,
       line: item.stream.at(-1)?.text || (item.status === 'queued' ? t.agents.queued : t.agents.waitingActivity),
       onActivate: () => setSelected(selected === item.id ? null : item.id),
-      seconds: Math.max(0, Math.floor((nowMs - item.startedAt) / 1000)),
+      startedAt: item.startedAt,
       status: item.status === 'queued' ? 'queued' : 'running'
     })
 
@@ -157,7 +193,7 @@ export function SubagentSection({ seedCount = 0, seedTasks = [], sessionId }: Su
       goal: seed.goal || t.statusStack.subagent,
       id: seed.id,
       line: seed.status === 'queued' ? t.agents.queued : t.agents.waitingActivity,
-      seconds: seed.startedAt > 0 ? Math.max(0, Math.floor((nowMs - seed.startedAt) / 1000)) : undefined,
+      startedAt: seed.startedAt > 0 ? seed.startedAt : undefined,
       status: seed.status
     })
 
@@ -175,6 +211,7 @@ export function SubagentSection({ seedCount = 0, seedTasks = [], sessionId }: Su
             spinner="braille"
           />
         }
+        defaultCollapsed={defaultCollapsed}
         icon={<Codicon className="text-(--ui-purple)" name="agent" size="0.8rem" />}
         label={t.statusStack.subagents(count)}
       >
@@ -193,7 +230,7 @@ export function SubagentSection({ seedCount = 0, seedTasks = [], sessionId }: Su
               subagentId={detail.id}
               text={drafts[detail.id] ?? ''}
             />
-            <SubagentRow node={{ ...detail, children: [] }} nowMs={nowMs} />
+            <LiveSubagentDetailRow detail={detail} />
             <SubagentTranscript key={`tail:${sessionId}:${detail.id}`} sessionId={sessionId} subagentId={detail.id} />
           </div>
         )}

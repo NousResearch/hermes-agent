@@ -28,9 +28,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
-from xml.etree import ElementTree as ET
 
 import pytest
+from defusedxml import ElementTree as SafeET
 
 from scripts.releases import r2
 from scripts.releases.r2 import (
@@ -461,6 +461,10 @@ class _R2StubHandler(BaseHTTPRequestHandler):
             state.attempts[number] = state.attempts.get(number, 0) + 1
             if state.failure == "part":
                 return self._send(400, b"InvalidRequest")
+            if state.attempts[number] <= state.outage.get(number, 0):
+                # A dropped link: no response at all, as a runner losing its network sees it.
+                self.close_connection = True
+                return
             if number == 2 and state.attempts[number] == 1:
                 return self._send(503, b"")
             etag = '"' + hashlib.md5(data, usedforsecurity=False).hexdigest() + '"'
@@ -504,7 +508,7 @@ class _R2StubHandler(BaseHTTPRequestHandler):
             return
         if self.headers.get("If-None-Match") == "*" and key in server.store:
             return self._send(412, b"")
-        parts = ET.fromstring(body).findall("{*}Part")
+        parts = SafeET.fromstring(body).findall("{*}Part")
         numbers = [int(part.findtext("{*}PartNumber", "0")) for part in parts]
         assert numbers == sorted(state.parts)
         assert [part.findtext("{*}ETag") for part in parts] == [state.parts[n][1] for n in numbers]
@@ -557,7 +561,7 @@ def r2_server(monkeypatch):
     server.copy_failure = None
     server.copy_attempts = 0
     server.multipart = SimpleNamespace(parts={}, attempts={}, failure=None, created=0,
-                                       completed=0, aborted=0, reject_existing=False)
+                                       completed=0, aborted=0, reject_existing=False, outage={})
 
     def listing_xml(query):
         keys = sorted(key for key in server.store if key.startswith(query.get('prefix', [''])[0]))
@@ -625,6 +629,51 @@ def test_multipart_publication_is_atomic_and_retryable(r2_server, tmp_path, fail
     with pytest.raises(ValueError, match="checksum mismatch"):
         upload()
     assert r2_server.store[key][0] == payload
+
+
+def test_multipart_outage_resumes_the_same_upload_without_resending_parts(r2_server, tmp_path, monkeypatch):
+    from scripts.releases import r2_multipart
+
+    monkeypatch.setattr(r2.time, "sleep", lambda _seconds: None)
+    path = tmp_path / "Hermes.dmg"
+    part = 5 * 1024 * 1024
+    payload = b"a" * part + b"b" * part + b"c" * part + b"tail"
+    path.write_bytes(payload)
+    state = r2_server.multipart
+    # Part 3 stays unreachable for longer than one round of per-part retries.
+    state.outage = {3: r2_multipart.UPLOAD_PART_ATTEMPTS + 1}
+    key = "releases/tag/v1.0.0/Hermes.dmg"
+    creds, base, bucket = r2.credentials()
+
+    r2.put_object(creds, base, bucket, key, path, r2.amz_timestamp(), None,
+                  {"If-None-Match": "*"}, multipart_part_size=part)
+
+    assert r2_server.store[key][0] == payload
+    assert state.created == 1 and state.aborted == 0
+    # Part 1 and 4 succeed once and are never resent; part 2's 503 retries in its own loop.
+    assert state.attempts[1] == 1 and state.attempts[4] == 1
+    assert state.attempts[3] == r2_multipart.UPLOAD_PART_ATTEMPTS + 2
+
+
+def test_multipart_outage_longer_than_every_round_fails_and_aborts(r2_server, tmp_path, monkeypatch):
+    from scripts.releases import r2_multipart
+
+    monkeypatch.setattr(r2.time, "sleep", lambda _seconds: None)
+    path = tmp_path / "Hermes.dmg"
+    part = 5 * 1024 * 1024
+    path.write_bytes(b"a" * part + b"b")
+    state = r2_server.multipart
+    state.outage = {1: 10_000}
+    creds, base, bucket = r2.credentials()
+
+    with pytest.raises((OSError, http.client.HTTPException)):
+        r2.put_object(creds, base, bucket, "releases/tag/v1.0.0/Hermes.dmg", path, r2.amz_timestamp(), None,
+                      {"If-None-Match": "*"}, multipart_part_size=part)
+
+    rounds = len(r2_multipart.UPLOAD_ROUND_PAUSES) + 1
+    assert state.attempts[1] == rounds * r2_multipart.UPLOAD_PART_ATTEMPTS
+    # Part 2 (one stub 503, then accepted) is never sent again across rounds.
+    assert state.attempts[2] == 2 and state.aborted == 1
 
 
 def test_cli_reuses_an_immutable_multipart_object(r2_server, tmp_path):
@@ -1261,7 +1310,7 @@ def test_ranged_download_retries_single_failed_or_truncated_part_and_chunk0_time
     original_get = _R2StubHandler.do_GET
     counts: dict[str, int] = {}
     lock = threading.Lock()
-    monkeypatch.setattr(r2.time, "sleep", lambda _: None)
+    monkeypatch.setattr(r2, "_wait_for_retry", lambda _delay, events: not any(e.is_set() for e in events))
     stamp_counter = [0]
 
     def fresh_stamp():
@@ -1420,7 +1469,7 @@ def test_ranged_download_rejects_nonzero_200_and_mismatched_content_range(r2_ser
     key = "releases/tag/v1.2.3/badpart.msix"
     r2_server.store[key] = (payload, '"bp"')
     original_get = _R2StubHandler.do_GET
-    monkeypatch.setattr(r2.time, "sleep", lambda _: None)
+    monkeypatch.setattr(r2, "_wait_for_retry", lambda _delay, events: not any(e.is_set() for e in events))
 
     target = tmp_path / "out" / "badpart.msix"
     target.parent.mkdir()
@@ -1877,7 +1926,7 @@ def test_ranged_slot_outlives_every_socket_opened_under_it(r2_server, tmp_path, 
     monkeypatch.setattr(_R2StubHandler, "do_GET", faulty_get)
     monkeypatch.setattr(r2_multipart, "_RANGED_SLOTS", CheckedPool(6))
     monkeypatch.setattr(r2, "_connection", connection)
-    monkeypatch.setattr(r2.time, "sleep", lambda _: None)
+    monkeypatch.setattr(r2, "_wait_for_retry", lambda _delay, events: not any(e.is_set() for e in events))
     target = tmp_path / "slot.msix"
     r2.download_public_object(
         f"http://127.0.0.1:{r2_server.server_port}/hermes-releases", key, target,

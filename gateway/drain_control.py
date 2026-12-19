@@ -54,7 +54,8 @@ def restart_wait_open(runner) -> bool:
 # listener's auth gate still runs on them. Every other write and route keeps that refusal. The
 # prompt itself (approval.pending / *.respond) rides the WebSocket.
 _RESTART_WAIT_READS = re.compile(
-    r"/api/(?:health|status|profiles/sessions(?:/sidebar)?"
+    r"/api/(?:health|status|actions/hermes-update/status|hermes/update/active-work"
+    r"|profiles/sessions(?:/sidebar)?"
     r"|sessions/[^/]+(?:/messages(?:/around|/\d+)?|/timeline)?)")
 
 
@@ -64,14 +65,30 @@ def restart_wait_read(runner, method, path) -> bool:
             and restart_wait_open(runner))
 
 
-def restart_wait_socket_ticket(runner, method, path, query) -> bool:
-    """True for a gateway-socket ticket mint while *runner* is in a restart's after-turn wait.
+def restart_wait_socket_ticket(runner, method, path, query, body: bytes | None = None) -> bool:
+    """True for a gateway-socket ticket mint (single or gateway-only batch) while *runner* is in
+    a restart's after-turn wait.
 
     Exempts the request from the drain's refusal only: it does not authenticate it."""
     from urllib.parse import parse_qs
-    from hermes_cli.web_session_sockets import GATEWAY_SOCKET
-    return (method == "POST" and path == "/api/webapp/socket-ticket"
-            and parse_qs(query or "").get("socket") == [GATEWAY_SOCKET] and restart_wait_open(runner))
+    from hermes_cli.web_session_sockets import (
+        GATEWAY_SOCKET,
+        BatchTicketParseError,
+        parse_socket_ticket_batch,
+    )
+    if method != "POST" or path != "/api/webapp/socket-ticket" or not restart_wait_open(runner):
+        return False
+    query_sockets = parse_qs(query or "").get("socket")
+    if not body:
+        return query_sockets == [GATEWAY_SOCKET]
+    default_socket = query_sockets[0] if query_sockets and len(query_sockets) == 1 else ""
+    try:
+        names = parse_socket_ticket_batch(body, default_socket)
+    except BatchTicketParseError:
+        return False
+    if names is None:  # ``{}`` is the single-ticket query form, like no body.
+        return query_sockets == [GATEWAY_SOCKET]
+    return bool(names) and all(name == GATEWAY_SOCKET for name in names)
 
 # The WebSocket verbs an interactive client may still call during that wait: attach to and read the
 # parked session, answer its prompt (or interrupt the turn so the restart can finish) and commit
@@ -82,6 +99,9 @@ RESTART_WAIT_WS_METHODS = frozenset({
     "ping", "runtime.describe", "session.resume", "session.detach", "session.events.since",
     "session.info", "session.list", "prompt.submit", "prompt.receipt", "session.interrupt",
     "approval.pending", "approval.received", "approval.respond", "clarify.respond", "clarify.lock",
+    # The folded handshake a reconnecting interactive client opens with: it reads replay and applies
+    # the connection's capabilities, what ``session.events.since`` above may already do in the wait.
+    "client.hello",
 })
 
 

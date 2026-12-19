@@ -49,11 +49,12 @@ export const BROWSER_BRIDGE_STUBS = {
   // Rendering an untrusted link must not contact its destination. PrettyLink
   // uses the URL slug when no title is available; Electron keeps its resolver.
   fetchLinkTitle: async () => '',
-  claimAmbientCue: async () => true,
   cloud: {
     agentSignIn: async (dashboardUrl: string) => ({ baseUrl: dashboardUrl, connected: false }),
+    cancelLogin: async () => ({ cancelled: false }),
     discover: async () => ({ agents: [] }),
     login: async () => ({ ok: false, portalBaseUrl: '', signedIn: false }),
+    loginUrl: async () => ({ url: null }),
     logout: async () => ({ ok: true, portalBaseUrl: '', signedIn: false }),
     status: async () => ({ portalBaseUrl: '', signedIn: false })
   },
@@ -81,7 +82,6 @@ export const BROWSER_BRIDGE_STUBS = {
   onBootProgress: noopUnsubscribe,
   onBootstrapEvent: noopUnsubscribe,
   onFoundInPage: noopUnsubscribe,
-  onPreviewFileChanged: noopUnsubscribe,
   probeConnectionConfig: async (remoteUrl: string) => ({
     authMode: 'unknown' as const,
     baseUrl: remoteUrl,
@@ -104,7 +104,6 @@ export const BROWSER_BRIDGE_STUBS = {
   sshConfigHosts: async () => ({ hosts: [] }),
   sshResolveHost: async () => ({ hostname: null, identityFile: null, port: null, user: null }),
   stopFindInPage: async () => undefined,
-  stopPreviewFileWatch: async () => true,
   themes: {
     fetchMarketplace: async (id: string) => ({ displayName: id, extensionId: id, themes: [] }),
     searchMarketplace: async () => []
@@ -146,6 +145,5 @@ export const BROWSER_BRIDGE_STUBS = {
       supported: false
     }),
     onProgress: noopUnsubscribe
-  },
-  watchPreviewFile: async (url: string) => ({ id: `browser:${url}`, path: url })
+  }
 } satisfies Partial<Window['hermesDesktop']>

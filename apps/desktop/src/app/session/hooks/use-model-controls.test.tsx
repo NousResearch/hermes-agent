@@ -13,6 +13,8 @@ import {
   $currentProvider,
   $currentReasoningEffortWire,
   getCurrentModelSource,
+  setComposerSelectionOwner,
+  setConnection,
   setCurrentModel,
   setCurrentModelSource,
   setCurrentProvider,
@@ -23,6 +25,9 @@ import * as SessionStates from '@/store/session-states'
 import { deferred } from '../../../test/deferred'
 
 import { useModelControls } from './use-model-controls'
+
+const startManualProviderOAuth = vi.hoisted(() => vi.fn())
+vi.mock('@/store/onboarding', () => ({ startManualProviderOAuth }))
 
 const setGlobalModel = vi.fn()
 const tile = vi.hoisted(() => ({ delegate: null as unknown }))
@@ -146,8 +151,13 @@ describe('useModelControls', () => {
       })
     )
 
+    const key = modelOptionsQueryKey('beta', null, 'source-a')
+    const row = { models: ['a/model'], name: 'A', slug: 'a' }
+
+    queryClient.setQueryData(key, { providers: [{ ...row, usage: { windows: [] }, plan_usage: {} }] })
     await act(() => result.current.selectModel({ model: 'a/model', provider: 'a' }))
 
+    expect(queryClient.getQueryData<{ providers: unknown[] }>(key)?.providers).toEqual([row])
     expect(queryClient.getQueryData(modelOptionsQueryKey('beta', null, 'source-a'))).toMatchObject({
       model: 'a/model',
       provider: 'a'
@@ -333,6 +343,25 @@ describe('useModelControls', () => {
     expect(invalidate).not.toHaveBeenCalled()
     expect(notifyError).not.toHaveBeenCalled()
     expect(notify).toHaveBeenCalledWith(expect.objectContaining({ message: 'grok-4.5 applies from your next message' }))
+  })
+
+  it('offers sign-in on the original owner after a refused switch', async () => {
+    $activeSessionId.set('session-1')
+    const detail = 'Session for test@gmail.com expired. Reconnect to resume.'
+    const reason = 'provider_reauth_required'
+    const error = Object.assign(new Error(reason), { data: { detail, field: 'google-ai-ultra', reason } })
+    const { result } = renderHook(() => useModelControls({
+      cacheOwnerConnectionId: 'machine-b',
+      cacheProfile: 'target',
+      setupProfile: 'beta',
+      queryClient: new QueryClient(),
+      requestGateway: vi.fn().mockRejectedValue(error)
+    }))
+    await expect(result.current.selectModel({ model: 'gemini', provider: 'alias' })).resolves.toBe(false)
+    const toast = notify.mock.lastCall?.[0]
+    expect(toast).toMatchObject({ action: { label: 'Sign in again' }, message: detail, title: 'Google AI Ultra plan sign-in expired' })
+    toast.action.onClick()
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('google-ai-ultra', { connectionId: 'machine-b', profile: 'beta' })
   })
 
   it('names the owner refusal of a pick in the failure toast', async () => {
@@ -669,6 +698,28 @@ describe('useModelControls', () => {
     expect(getCurrentModelSource()).toBe('manual')
   })
 
+  it('drops a model refresh if its composer owner changed before the reply', async () => {
+    const previous = deferred<Awaited<ReturnType<typeof getGlobalModelInfo>>>()
+    vi.mocked(getGlobalModelInfo).mockReturnValueOnce(previous.promise)
+    setComposerSelectionOwner('studio', 'previous')
+
+    try {
+      const { result } = renderHook(() => useModelControls({ queryClient: new QueryClient(), requestGateway: vi.fn() }))
+      const pending = result.current.refreshCurrentModel(true)
+
+      setComposerSelectionOwner('studio', 'project')
+      setCurrentModel('project-model')
+      setCurrentProvider('project-provider')
+      previous.resolve({ model: 'previous-model', provider: 'previous-provider' })
+      await pending
+
+      expect($currentModel.get()).toBe('project-model')
+      expect($currentProvider.get()).toBe('project-provider')
+    } finally {
+      setConnection({ mode: 'local', baseUrl: '' } as never)
+    }
+  })
+
   it('does not let an older profile refresh overwrite a newer profile', async () => {
     const profileB = deferred<Awaited<ReturnType<typeof getGlobalModelInfo>>>()
     const profileC = deferred<Awaited<ReturnType<typeof getGlobalModelInfo>>>()
@@ -757,6 +808,7 @@ describe('useModelControls', () => {
     expect(queryClient.getQueryData(modelOptionsQueryKey('profile-a', 'runtime-b'))).toBeUndefined()
     expect(queryClient.getQueryData(modelOptionsQueryKey('profile-b', 'runtime-b', 'connection-a'))).toBeUndefined()
     expect(invalidateQueries).toHaveBeenCalledWith({
+      exact: true,
       queryKey: modelOptionsQueryKey('profile-b', 'runtime-b', 'connection-b')
     })
   })

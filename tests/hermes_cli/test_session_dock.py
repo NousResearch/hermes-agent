@@ -12,8 +12,7 @@ from agent.i18n import t
 def hermes_home(tmp_path, monkeypatch):
     from pathlib import Path
 
-    from hermes_cli import goals
-
+    from hermes_cli.goals import manager as goals
     home = tmp_path / ".hermes"
     home.mkdir()
     monkeypatch.setattr(Path, "home", lambda: tmp_path)

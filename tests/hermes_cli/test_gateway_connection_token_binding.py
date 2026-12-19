@@ -48,6 +48,13 @@ def _oauth(label: str, url: str, **extra) -> dict:
     return store.save_connection({"kind": "remote", "label": label, "url": url, "authMode": "oauth", **extra})[0]
 
 
+def test_a_machine_pass_requires_its_original_link_even_if_detach_missed_the_token_file(home):
+    saved = _oauth("Hand", "https://hand.example")
+    store.write_tokens(saved["id"], {"accessToken": "old", "provider": "hermes-cloud-agent",
+                                     "machinePassSource": {"accountId": "u:o", "machineId": "m1"}})
+    assert store.dial_snapshot(saved["id"])["tokens"] is None
+
+
 def test_a_re_pointed_or_re_added_connection_never_carries_the_old_gateways_sign_in(home):
     saved = _oauth("Mac mini", "https://a.example")
     store.write_tokens(saved["id"], {"accessToken": "AT-for-A", "refreshToken": "RT-for-A",

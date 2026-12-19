@@ -339,6 +339,7 @@ def _full_guard_triggers(
                 "hermes_state_loop_guard.py",
                 "tools/session_search_tool.py",
                 "scripts/ci/check_backend_imports.py",
+                "scripts/ci/state_db_access_allowlist.tsv",
             }
             for p in changed
         ),
@@ -603,7 +604,8 @@ def _plan_js_jobs(
             if ws.diff_scoped_oxlint and oxlint_check_script.is_file():
                 cmd = ("node", str(oxlint_check_script), "--base", base, *ws_files)
             else:
-                cmd = ("node", str(oxlint), "--deny-warnings", *ws_files)
+                # A push touching only files the workspace config ignores (generated contracts) selects none.
+                cmd = ("node", str(oxlint), "--deny-warnings", "--no-error-on-unmatched-pattern", *ws_files)
             jobs.append(CheckJob(f"oxlint ({ws.name}, {len(ws_files)} file(s))", cmd, ws_dir))
         if ws in typecheck_ws:
             jobs.append(CheckJob(f"typecheck ({ws.name})", ("pnpm", "--dir", ws.root, "run", "typecheck"), repo))

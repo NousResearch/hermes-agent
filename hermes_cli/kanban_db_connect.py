@@ -19,6 +19,7 @@ import time
 from dataclasses import dataclass
 from dataclasses import field
 from agent.deadline import poll_until
+from hermes_cli.kanban_db_schedule import backfill_scheduled_deadlines
 from hermes_cli.sqlite_util import add_column_if_missing as _add_column_if_missing
 from pathlib import Path
 from typing import Any
@@ -910,6 +911,8 @@ _LATER_TASK_COLUMNS = (
     ("block_recurrences", "block_recurrences INTEGER NOT NULL DEFAULT 0"),
     # Spawn-time start fingerprint of worker_pid (PID-reuse guard; NULL = legacy row).
     ("worker_started_at", "worker_started_at INTEGER"),
+    # Wake deadline (epoch) of a ``scheduled`` park; NULL = woken only by unblock.
+    ("scheduled_until", "scheduled_until INTEGER"),
 )
 
 _NOTIFY_SUB_COLUMNS = (
@@ -964,7 +967,10 @@ def _migrate_add_optional_columns(conn: sqlite3.Connection) -> None:
                 conn.execute(copy_sql)
     for name, ddl in _LATER_TASK_COLUMNS:
         if name not in cols:
-            _add_column_if_missing(conn, "tasks", name, ddl)
+            if name == "scheduled_until":
+                _add_scheduled_until(conn, ddl)
+            else:
+                _add_column_if_missing(conn, "tasks", name, ddl)
 
     # Indexes over additive ``tasks`` columns must be created AFTER the columns
     # exist: ``executescript`` parses each statement against the live schema,
@@ -1145,6 +1151,25 @@ def _table_has_drifted(conn: sqlite3.Connection, table: str) -> bool:
     if id_col is None:
         return False
     return not ((id_col["type"] or "").upper() == "INTEGER" and id_col["pk"])
+
+
+def _add_scheduled_until(conn: sqlite3.Connection, ddl: str) -> None:
+    """Add ``tasks.scheduled_until`` and, first add only, arm parks made before
+    the timer existed from their reason marker. One transaction: an upgrade
+    interrupted between the two would otherwise find the column present on the
+    next open, skip the backfill, and leave those parks asleep forever."""
+    # A bare SAVEPOINT, not write_txn: it nests under a caller's transaction,
+    # and a fenced read-only opener must still be able to migrate its board.
+    conn.execute("SAVEPOINT scheduled_until_add")
+    try:
+        if _add_column_if_missing(conn, "tasks", "scheduled_until", ddl) and _table_exists(conn, "task_events"):
+            backfill_scheduled_deadlines(conn)
+    except Exception:
+        with contextlib.suppress(sqlite3.OperationalError):
+            conn.execute("ROLLBACK TO scheduled_until_add")
+            conn.execute("RELEASE scheduled_until_add")
+        raise
+    conn.execute("RELEASE scheduled_until_add")
 
 
 def _rebuild_drifted_tables(conn: sqlite3.Connection) -> None:

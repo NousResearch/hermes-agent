@@ -105,14 +105,14 @@
   padding: 0.5rem 0.5rem 0.75rem;
   border: 0;
   border-radius: var(--portal-radius-tile);
-  background: var(--ui-bg-card);
+  background: var(--portal-surface-card);
   text-align: start;
 }
 
 .library-card:hover {
   background:
     linear-gradient(var(--portal-surface-row-hover), var(--portal-surface-row-hover)),
-    var(--ui-bg-card);
+    var(--portal-surface-card);
 }
 
 .library-card:focus-visible,
@@ -432,7 +432,7 @@
   padding: 0.75rem;
   border: 0;
   border-radius: var(--portal-radius-settings-card);
-  background: var(--ui-bg-card);
+  background: var(--portal-surface-card);
 }
 
 .library-preview-image {
@@ -472,7 +472,7 @@
   padding: 0.75rem 1rem;
   border: 0;
   border-radius: var(--portal-radius-settings-card);
-  background: var(--ui-bg-card);
+  background: var(--portal-surface-card);
 }
 
 .library-preview-meta dl {
@@ -589,6 +589,18 @@
   outline: none;
 }
 
+/* The self-drawn - □ × (Windows/Linux/WSLg) paints over the lightbox: start its header below the
+   34px bar, or the 54px cluster in Portal desktop (portal-shell.css), so Close never sits under it. */
+:root[data-window-controls-end] .library-lightbox {
+  padding-block-start: calc(2.125rem + 0.5rem);
+}
+
+@media (min-width: 640px) {
+  :root[data-shell='portal'][data-window-controls-end] .library-lightbox {
+    padding-block-start: calc(var(--portal-workspace-inset-top) + var(--portal-chat-bar-height) + 0.5rem);
+  }
+}
+
 .library-lightbox-head {
   display: flex;
   align-items: center;
@@ -697,7 +709,7 @@
   padding: 1.5rem;
   border: 0;
   border-radius: var(--portal-radius-settings-card);
-  background: var(--ui-bg-card);
+  background: var(--portal-surface-card);
 }
 
 .library-markdown-skeleton {

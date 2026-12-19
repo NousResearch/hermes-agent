@@ -463,9 +463,9 @@ def _lazy_model(authority, policy):
     if json.loads(policy.request_json).get('base_url') or uses_local_endpoint(route) or provider not in {'', 'auto', 'nous'}:
         return model
     from gateway.session_authorities import owner_scope
-    from hermes_cli.anon_auth import GUEST_MODEL, free_tier_route
+    from hermes_cli.anon_auth import GUEST_MODEL
     with owner_scope(authority):
-        welcome = nous_welcome_selected(model) if provider == 'nous' else free_tier_route()
+        welcome = nous_welcome_selected(model, auto=provider != 'nous')
         return GUEST_MODEL if welcome else model
 
 

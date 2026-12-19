@@ -528,9 +528,12 @@ def test_lazy_nous_pick_reflects_the_selected_endpoint(tmp_path, monkeypatch):
 
     monkeypatch.setenv('HERMES_HOME', str(tmp_path))
     monkeypatch.setattr(anon_auth, 'has_free_tier_account', lambda: True)
+    monkeypatch.setattr(anon_auth, 'free_tier_route', lambda: True)
     monkeypatch.setattr(runtime_provider, 'load_pool', lambda _: None)
     authority = SimpleNamespace(runner=None, profile_id='fixture')
-    policies = [build_policy({'model': 'pick', 'provider': 'nous'}, {}),
+    policies = [build_policy({'model': 'pick'}, {}),
+                build_policy({'model': 'pick', 'provider': 'auto'}, {}),
+                build_policy({'model': 'pick', 'provider': 'nous'}, {}),
                 build_policy({'model': 'pick'}, {'model': {'provider': 'nous'}})]
     for policy in policies:
         assert _lazy_model(authority, policy) == anon_auth.GUEST_MODEL

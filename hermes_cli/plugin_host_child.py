@@ -28,11 +28,15 @@ import threading
 import types
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
+
+if TYPE_CHECKING:
+    from cron.execution_identity import CronExecution
+    from hermes_cli.plugin_events import PluginInventory, SubagentEvent
 
 from hermes_cli.plugin_host_wire import (
     Channel, HostCallableReleased, Opaque, PROTOCOL_VERSION, PluginHostUnsupported, bind_serving_request,
-    declared_member, decode, describe_signature, encode, is_async_callable, restore_arguments, serving_request,
+    declared_member, decode, describe_signature, encode, is_async_callable, restore, restore_arguments, serving_request,
 )
 
 logger = logging.getLogger("hermes_cli.plugin_host_child")
@@ -132,6 +136,25 @@ class RemotePluginContext:
         with self._runtime._lock:
             if self._runtime.loads.get(self._plugin_key) == self._load:
                 self._runtime.unload_callbacks.setdefault(self._plugin_key, []).append(callback)
+
+    def current_cron_execution(self) -> CronExecution | None:
+        from cron.execution_identity import CronExecution
+        return restore(self._runtime.ctx_call(self._plugin_key, self._load, "current_cron_execution"), CronExecution)
+
+    def inventory(self) -> PluginInventory:
+        from hermes_cli.plugin_events import PluginInventory
+        value = self._runtime.ctx_call(self._plugin_key, self._load, "inventory")
+        if value is None:
+            raise RuntimeError("The plugin is no longer loaded")
+        return restore(value, PluginInventory)
+
+    def register_subagent_observer(self, callback: Callable[[SubagentEvent], None]) -> None:
+        from hermes_cli.plugin_events import SubagentEvent
+
+        def receive(event: object) -> None:
+            callback(restore(event, SubagentEvent))
+
+        self._runtime.ctx_call(self._plugin_key, self._load, "register_subagent_observer", receive)
 
     def cron_delivery_platforms(self, job_id: Optional[str] = None) -> Optional[tuple[str, ...]]:
         result = self._runtime.ctx_call(self._plugin_key, self._load, "cron_delivery_platforms", job_id)

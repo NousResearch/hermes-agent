@@ -585,9 +585,9 @@ class ToolRegistry:
     def _toolset_entries(self, toolset: str, scope: Optional[str]) -> list[ToolEntry]:
         return self._grouped(list(self._merged_tools(scope).values())).get(toolset, [])
 
-    def _snapshot_entries(self) -> list[ToolEntry]:
+    def _snapshot_entries(self, scope: Optional[str] = None) -> list[ToolEntry]:
         with self._lock:
-            return list(self._merged_tools(None).values())
+            return list(self._merged_tools(scope).values())
 
     def _toolset_has_exposable_tools(self, toolset: str, entries: list[ToolEntry]) -> bool:
         """True when at least one tool in *toolset* would be exposed. Mirrors
@@ -624,8 +624,8 @@ class ToolRegistry:
     def get_registered_toolset_names(self) -> list[str]:
         return sorted(self._grouped(self._snapshot_entries()))
 
-    def get_all_entries(self) -> list[ToolEntry]:
-        return self._snapshot_entries()
+    def get_all_entries(self, *, scope: Optional[str] = None) -> list[ToolEntry]:
+        return self._snapshot_entries(scope)
 
     def get_tool_names_for_toolset(self, toolset: str) -> list[str]:
         return sorted(e.name for e in self._grouped(self._snapshot_entries()).get(toolset, []))

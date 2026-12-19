@@ -270,16 +270,21 @@ def _no_shrink(entry: PreparedSummary, messages: list[dict[str, Any]], start: in
 
 def _undersized(
     entry: PreparedSummary, messages: list[dict[str, Any]], start: int, fresh_end: Optional[int],
+    price: Optional[Callable[[int], int]] = None,
 ) -> Optional[_Miss]:
     """Why *entry* must not splice although its messages match: the transcript grew so far past the pass's
     window that the splice would reclaim under half of what the fresh window reclaims. Everything after the
     pass's boundary stays verbatim, so the compacted prompt lands back near the threshold and the next few
-    compactions strike the anti-thrash breaker (#170975). The fresh window is summarised inline instead."""
+    compactions strike the anti-thrash breaker (#170975). The fresh window is summarised inline instead.
+    *price* is the window planner's per-row pricer, so stale reasoning a route never replays is not counted."""
     if fresh_end is None or fresh_end <= entry.compress_end:
         return None
     summary = estimate_messages_tokens_rough([{"role": "user", "content": entry.summary}])
-    prepared = estimate_messages_tokens_rough(messages[start:entry.compress_end]) - summary
-    fresh = estimate_messages_tokens_rough(messages[start:fresh_end]) - summary
+    if price is None:
+        def price(i: int) -> int:
+            return estimate_messages_tokens_rough(messages[i:i + 1])
+    prepared = sum(map(price, range(start, entry.compress_end))) - summary
+    fresh = sum(map(price, range(start, fresh_end))) - summary
     if prepared >= fresh * _MIN_RECLAIM_SHARE:
         return None
     return _Miss("undersized", "prepared window reclaims under half of what the fresh window would")
@@ -450,7 +455,7 @@ class PreparedCompaction:
 
     def take(
         self, messages: list[dict[str, Any]], session_id: str, start: int, *, eligible: bool,
-        fresh_end: Optional[int] = None,
+        fresh_end: Optional[int] = None, price: Optional[Callable[[int], int]] = None,
     ) -> Optional[PreparedSummary]:
         """The completed candidate when it still covers the same messages after ``compress()``'s head, else
         what a running pass whose window does publishes while this compaction waits for it, else None. Either way the state is
@@ -482,7 +487,7 @@ class PreparedCompaction:
                         "running_not_fit", "running pass does not fit",
                     ) if pending is not None else _Miss("none", "no candidate")
             if reason is None and entry is not None:
-                reason = _no_shrink(entry, messages, start) or _undersized(entry, messages, start, fresh_end)
+                reason = _no_shrink(entry, messages, start) or _undersized(entry, messages, start, fresh_end, price)
         finally:
             with self._lock:
                 if self._pending is pending:

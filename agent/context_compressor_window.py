@@ -294,6 +294,7 @@ class CompactionWindowMixin:
             self.prepared_compaction.stop_for_provider_context()
         prepared = self.prepared_compaction.take(
             messages, self._session_id, compress_start, eligible=not (fresh or provider_context), fresh_end=compress_end,
+            price=cast("ContextCompressor", self)._tail_row_pricer(messages),
         )
         if prepared is not None and self._user_leading_tail_cut(messages, compress_start, prepared.compress_end) != prepared.compress_end:
             # A newer user turn arrived after the background pass planned its cut, leaving

@@ -344,6 +344,25 @@ def test_a_candidate_reclaiming_under_half_of_the_fresh_window_is_summarised_inl
     assert cc.prepared_compaction._entry is None
 
 
+def test_stale_reasoning_a_strict_route_never_sends_does_not_size_the_candidate():
+    """The half-reclaim check prices rows as the window planner does: reasoning a strict route drops from older
+    turns does not make a candidate whose visible rows are tiny look worth splicing."""
+    cc = _compressor()
+    cc.api_mode, cc.provider, cc.model, cc.base_url = "chat_completions", "mistral", "deepseek-r1", "https://api.mistral.ai/v1"
+    msgs = _messages(12, size=100)
+    msgs = [{**m, "reasoning_content": "r" * 12000} if m["role"] == "assistant" and i < 8 else m for i, m in enumerate(msgs)]
+    entry = _prepare(cc, msgs)
+    later = _grow(msgs, 12)
+    assert cc._plan_compaction_window(later)[3] > entry.compress_end
+
+    events = []
+    with patch.object(pc, "_record", side_effect=lambda event, **dims: events.append((event, dims.get("reason")))):
+        cc.compress(later, current_tokens=cc.threshold_tokens + 1)
+
+    assert [c["worker"] for c in cc.calls] == [True, False]
+    assert ("discarded", "undersized") in events
+
+
 def test_in_place_text_rewrite_of_summarised_messages_keeps_the_candidate():
     """Plugins rewrite message text in place (redaction, pre-compaction notes): still the same messages."""
     cc = _compressor()

@@ -54,8 +54,9 @@ async def test_invalid_params_names_the_failing_clause(tmp_path, monkeypatch, ca
 async def test_messaging_user_sees_named_refusal_not_generic_error(tmp_path, monkeypatch):
     authority, source = await _authority(tmp_path, monkeypatch)
     try:
-        reply = await admit_message(authority, MessageEvent(text='hi', source=source, message_id='m1',
-                                                            media_urls='https://example.com/a.png'))
+        event = MessageEvent(text='hi', source=source, message_id='m1', media_urls='https://example.com/a.png')
+        reply = await admit_message(authority, event)
+        assert (event.gateway_status, event.gateway_drop_reason) == ('DROP', 'invalid_params')
         # The named refusal, not the generic "Sorry, I encountered an error (...)" reply of an escaped one.
         assert 'invalid_params' in reply and 'media_urls' in reply, reply
         # Refused before commit: nothing is queued for a retry or a drain to run.

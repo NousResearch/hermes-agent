@@ -58,8 +58,10 @@ async def admit_message(authority, event):
             committed.set_result(None)  # the row is durable (any status): a barrier may go on
     except AuthorityRefusal as exc:
         if exc.reason == 'stale_generation' and exc.field == 'route':
+            event._gateway_drop_reason = "stale_generation"
             return None  # a later /stop or /new of the chat fenced it, as main cancels a queued row
         if exc.reason == 'invalid_params' and exc.field:
+            event._gateway_drop_reason = "invalid_params"
             # Refused before commit (_validate_native): a refusal notice instead of a generic turn error.
             # The reply reaches the whole chat, so only content clauses are named; trust and provenance
             # clauses (and any new one) stay generic, and gateway.log keeps the clause (``_refuse``).
@@ -73,6 +75,7 @@ async def admit_message(authority, event):
             from agent.i18n import t
             return t('gateway.busy.drain_rejected_new_work', action=runner._status_action_gerund())
         if exc.reason == 'admission_conflict' and exc.field == ADMITTED_REQUEST_CONFLICT['field']:
+            event._gateway_drop_reason = "admission_conflict"
             # The provider id is already admitted with other content (a redelivery of the same message
             # resolves to its row in ``reconcile_native_retry``): the earlier message is the one that runs.
             logger.warning('Native message %s refused: its id is already admitted with other content',

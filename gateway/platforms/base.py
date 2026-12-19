@@ -3778,7 +3778,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     async def handle_message(self, event: MessageEvent) -> None:
         """Process an incoming message; returns quickly by spawning a background
         task so new messages (and interrupts) can arrive while an agent runs."""
-        event._gateway_accepted = False
+        event._gateway_accepted, event._gateway_drop_reason = False, None
         if not self._message_handler:
             # No handler = every inbound silently discarded on an adapter that still polls and sends;
             # say so once per adapter (#102260).
@@ -3793,7 +3793,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             coerce_plaintext_gateway_command(event)
         # Identity FIRST: every key below (routing check, guard lookup, batch lane) derives from it.
         if self._drop_unresolved(event):
-            return
+            return event._gateway_drop("profile_rejected")
         expected_session_key = str((event.metadata or {}).get("gateway_session_key") or "").strip()
         # Explicitly routed events already name their destination; recovering a
         # different topic would redirect them and yield before the session claim.
@@ -3804,7 +3804,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         if expected_session_key and session_key != expected_session_key:
             logger.warning("Dropping internally routed event: expected session=%s derived=%s",
                            expected_session_key, session_key)
-            return
+            return event._gateway_drop("session_mismatch")
         from gateway.session_ingress_burst import burst_gate
         behind_burst = await burst_gate(self, event, session_key)  # a serial reader's command waits too
         # On-entry self-heal: clear a guard whose owner task already exited.
@@ -3922,13 +3922,13 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         if event.message_type == MessageType.PHOTO:
             logger.debug("[%s] Queuing photo follow-up for session %s without interrupt", self.name, session_key)
             merge_pending_message_event(self._pending_messages, session_key, event)
-            event._gateway_accepted = True
-            return
+            return event._gateway_accept()
         if self._is_queue_text_debounce_candidate(event):
             logger.debug("[%s] New text message while session %s is active — "
                          "debouncing follow-up (busy_text_mode=queue, window=%.2fs)", self.name,
                          session_key, self._busy_text_debounce_seconds)
             await self._queue_text_debounce(session_key, event)
+            event._gateway_accepted = True
         else:
             logger.debug("[%s] New message while session %s is active — queuing follow-up "
                          "(no interrupt, will cascade after current turn)", self.name, session_key)

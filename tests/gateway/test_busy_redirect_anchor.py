@@ -68,6 +68,7 @@ async def test_refused_or_foreign_redirect_leaves_the_anchor_on_the_opening_mess
     opening, ctx, redirecting, _ = _running_turn(runner, "key", refusing)
     outcome = await runner._resolve_busy_steer_or_redirect(redirecting, "key", "interrupt", refusing)
     assert outcome.redirected is False
+    assert redirecting.gateway_status == "RETRY"
     assert _reply_anchor_for_event(opening) == "A" and opening.ledger_message_id is None
     assert ctx.event_message_id == "A"
 
@@ -76,6 +77,7 @@ async def test_refused_or_foreign_redirect_leaves_the_anchor_on_the_opening_mess
     displaced = Receiver()
     opening2, ctx2, redirecting2, _ = _running_turn(runner, "key2", Receiver())
     assert await runner._resolve_busy_steer_or_redirect(redirecting2, "key2", "interrupt", displaced)
+    assert redirecting2.gateway_status == "ACK"
     assert _reply_anchor_for_event(opening2) == "A" and ctx2.event_message_id == "A"
 
 
@@ -101,4 +103,6 @@ async def test_a_turn_that_takes_in_an_addressed_message_keeps_the_silence_fallb
         outcome = await runner._resolve_busy_steer_or_redirect(incoming, "key", route[5:], receiver)
         assert outcome.redirected or outcome.steered
 
+    assert incoming.gateway_status == "ACK"
+    assert incoming._gateway_accepted is True
     assert (opening.reply_expected, ctx.reply_expected) == (True, True)

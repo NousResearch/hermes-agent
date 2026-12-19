@@ -87,7 +87,13 @@ def busy_gateway():
 async def test_identityless_external_input_is_still_rejected():
     adapter, runner, source, key = busy_gateway()
     for _ in range(2):
-        await adapter.handle_message(MessageEvent(text="external", message_type=MessageType.TEXT, source=source))
+        event = MessageEvent(text="external", message_type=MessageType.TEXT, source=source)
+        assert await adapter.handle_message(event) is None
+        assert (event.gateway_status, event.gateway_drop_reason) == ("DROP", "unauthorized")
+        adapter.set_message_handler(None)
+        await adapter.handle_message(event)
+        assert (event.gateway_status, event.gateway_drop_reason) == ("RETRY", None)
+        adapter.set_message_handler(unused_handler)
     assert key not in adapter._pending_messages
     assert not runner._overflow_queue(key)
     assert not adapter.sent

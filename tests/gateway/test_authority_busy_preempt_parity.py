@@ -70,12 +70,14 @@ async def test_busy_voice_note_steers_with_transcript_folds_and_acks(tmp_path, m
     voice = tmp_path / 'note.ogg'
     voice.write_bytes(b'OggS')
     try:
-        handled = asyncio.ensure_future(runner._handle_message(MessageEvent(
+        event = MessageEvent(
             text='', message_type=MessageType.VOICE, source=source, message_id='v1', reply_expected=True,
-            media_urls=[str(voice)], media_types=['audio/ogg'])))
+            media_urls=[str(voice)], media_types=['audio/ogg'])
+        handled = asyncio.ensure_future(runner._handle_message(event))
         done, _ = await asyncio.wait({handled}, timeout=10)
         handled.cancel()
         assert done, 'the voice note was admitted as a turn behind the running one instead of steering'
+        assert event.gateway_status == "ACK"
         assert len(agent.steers) == 1 and agent.steers[0].endswith('TRANSCRIBED voice follow-up'), agent.steers
         assert turn.event.reply_expected is True  # addressed steer folded: a silence marker can't end it
         assert sent, 'no busy ack'

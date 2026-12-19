@@ -1056,6 +1056,9 @@ class GatewayBusySessionMixin:
         it the turn has no single actor (approvals raised after it fail closed). Returns the turn,
         or None when a newer turn already owns the slot. A plugin turn waiting for the session's
         background work stops waiting, as for a person's queued input."""
+        # Steer or redirect already accepted this input, even if the turn
+        # owner changes before the bookkeeping below. Do not replay it.
+        event._gateway_accepted = True
         from gateway.run_plugin_injection import person_input_joined_turn
         person_input_joined_turn(self, session_key)
         turn = self._session_state(session_key).turn
@@ -1201,13 +1204,18 @@ class GatewayBusySessionMixin:
                 "user=%s, platform=%s, session=%s", event.source.user_id,
                 event.source.platform.value if event.source.platform else "unknown", session_key,
             )
+            event._gateway_drop_reason = "unauthorized"
             return True  # handled (silently dropped); do not fall through
         # A steered or queued follow-up never reaches _hm_admit_event, so the budget is charged here.
         if not (self._admit_bot_message_for_source(event.source) and self._admit_bot_chain(event)):
+            event._gateway_drop_reason = "bot_policy"
             return True
         event._bot_loop_admitted = True
         if self._mute_drops(event):  # never steers, interrupts or queues; a bare yes/no still answers
-            await self._route_plaintext_approval_while_busy(event, session_key)
+            if await self._route_plaintext_approval_while_busy(event, session_key):
+                event._gateway_accepted = True
+            else:
+                event._gateway_drop_reason = "muted"
             return True
 
         effective_mode = self._effective_busy_input_mode(event.source)
@@ -1215,6 +1223,7 @@ class GatewayBusySessionMixin:
             await self._send_busy_drain_notice(event, session_key, effective_mode)
             return True
         if await self._route_plaintext_approval_while_busy(event, session_key):
+            event._gateway_accepted = True
             return True
         adapter = self._delivery_adapter_for(event.source)
         if not adapter:

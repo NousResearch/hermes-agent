@@ -3805,16 +3805,16 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             logger.warning("Dropping internally routed event: expected session=%s derived=%s",
                            expected_session_key, session_key)
             return
-        from gateway.session_ingress_burst import burst_gate
+        from gateway.session_ingress_burst import burst_gate, held_while_starting
         behind_burst = await burst_gate(self, event, session_key)  # a serial reader's command waits too
         # On-entry self-heal: clear a guard whose owner task already exited.
         if session_key in self._active_sessions:
             self._heal_stale_session_lock(session_key)
-        if session_key in self._active_sessions or behind_burst:
-            await self._handle_message_while_active(event, session_key)
-            return
-        # Guard installed synchronously BEFORE the task spawns so a second message can't race in.
-        event._gateway_accepted = self._start_session_processing(event, session_key)
+        with held_while_starting(self, event, session_key):
+            if session_key in self._active_sessions or behind_burst:
+                await self._handle_message_while_active(event, session_key)
+            else:  # Guard installed synchronously BEFORE the task spawns so a second message can't race in.
+                event._gateway_accepted = self._start_session_processing(event, session_key)
 
     def _shared_runtime_owns_input(self, event: MessageEvent) -> bool:
         """True when a non-command input belongs to the shared runtime's session authority."""

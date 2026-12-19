@@ -13,6 +13,7 @@ most one uncommitted burst (the next one waits for that commit, main's backpress
 command first waits until every earlier input of that reader has committed (``burst_gate``).
 """
 import asyncio
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import partial
 import logging
@@ -175,12 +176,57 @@ def _settle(burst, task):
 
 
 def _undurable(adapter):
-    """Inputs the reader already returned on that are not committed yet: held bursts, burst commits
-    and busy inputs released before their commit (``session_ingress._hold_until_committed``)."""
+    """Inputs the reader already returned on that are not committed yet: held bursts, burst commits,
+    busy inputs released before their commit (``session_ingress._hold_until_committed``) and inputs
+    received while the startup gate is closed (``held_while_starting``)."""
     pending = [burst.done for burst in adapter.__dict__.get('_shared_bursts', {}).values()]
     pending += [*adapter.__dict__.get('_shared_burst_commits', {}).values(),
-                *adapter.__dict__.get('_uncommitted_inputs', ())]
+                *adapter.__dict__.get('_uncommitted_inputs', ()),
+                *adapter.__dict__.get('_startup_held_inputs', ())]
     return [future for future in pending if not future.done()]
+
+
+@contextmanager
+def held_while_starting(adapter, event, session_key):
+    """Around ``handle_message``'s dispatch of one input. While the startup-restore gate is closed the
+    input goes on to ``_startup_restore_queue``, which is memory only, so a serial reader's saved cursor
+    must stay behind it (``when_returned_inputs_durable``) until it is durably admitted or finished
+    without needing admission; else a restart loses it for good. Delivered again after one, an input
+    that was admitted after all resolves to its row by message id. A replay keeps the hold it arrived
+    with. Not in ``_uncommitted_inputs``: a command waits for those, and the gate would not open for it."""
+    runner = getattr(adapter._message_handler, '__self__', None)
+    if (getattr(runner, '_startup_restore_in_progress', False) is True
+            and getattr(adapter, 'serial_receive_loop', False) and not event.internal
+            and event._startup_hold is None):
+        hold = event._startup_hold = asyncio.get_running_loop().create_future()
+        held = adapter.__dict__.setdefault('_startup_held_inputs', set())
+        held.add(hold)
+        hold.add_done_callback(held.discard)
+    if event._startup_hold is None:
+        yield
+        return
+
+    def ended(task=None):
+        # Still owed: parked by the gate, or cut off by a shutdown before its commit.
+        cut_off = task is not None and task.cancelled() and getattr(runner, '_draining', False)
+        if not event._startup_parked and not cut_off:
+            release_startup_input(event)
+    before = adapter._session_tasks.get(session_key)
+    try:
+        yield
+    finally:
+        task = adapter._session_tasks.get(session_key)
+        if task is not before and isinstance(task, asyncio.Task):
+            task.add_done_callback(ended)  # its dispatch goes on there
+        else:
+            ended()
+
+
+def release_startup_input(event):
+    """``event`` is durably admitted, or nothing more is owed for it."""
+    hold = getattr(event, '_startup_hold', None)
+    if hold is not None and not hold.done():
+        hold.set_result(None)
 
 
 async def when_returned_inputs_durable(adapter, persist):

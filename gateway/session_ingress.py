@@ -48,6 +48,7 @@ ALREADY_ADMITTED_REPLY = ('⚠️ Hermes already received a different message un
 
 async def admit_message(authority, event):
     from gateway.session_authority import messaging_admission
+    from gateway.session_ingress_burst import release_startup_input
     accepted, committed = busy_acceptance.get(), busy_commit.get()
     busy_acceptance.set(None)  # the drain task this schedules must not inherit the busy caller's future
     busy_commit.set(None)
@@ -56,6 +57,7 @@ async def admit_message(authority, event):
         receipt = await authority.admit_native(event)
         if committed is not None and not committed.done():
             committed.set_result(None)  # the row is durable (any status): a barrier may go on
+        release_startup_input(event)
     except AuthorityRefusal as exc:
         if exc.reason == 'stale_generation' and exc.field == 'route':
             return None  # a later /stop or /new of the chat fenced it, as main cancels a queued row

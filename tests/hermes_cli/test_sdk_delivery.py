@@ -65,8 +65,28 @@ def edit(ctx, event):
     normal = handle_function_call("mixed_input", bad, skip_pre_tool_call_hook=True)
     assert "count" in json.loads(normal)["error"]
     assert handle_function_call("mixed_input", bad) == normal
-    for value in (float("nan"), float("inf"), json.loads("[" * 70 + "0" + "]" * 70)):
+    for value in (b"buffer", {1, 2}, {1: "key"}, float("nan"), float("inf"), json.loads("[" * 70 + "0" + "]" * 70)):
         assert manager.invoke_hook("pre_tool_call", tool_name="unrelated", args={"x": value}) == []
+
+
+def test_strict_tool_repairs_only_json_container_items(install):
+    install("""
+from hermes_sdk import Plugin, ToolParams
+plugin = Plugin()
+
+class Part(ToolParams):
+    notes: list[int]
+    label: str | list[int]
+
+@plugin.tool
+def play_parts(parts: list[Part]):
+    return [part.model_dump() for part in parts]
+""")
+    part = {"notes": [1, 3], "label": "[2]"}
+    for parts in ([json.dumps(part)], [{**part, "notes": "[1, 3]"}], json.dumps([json.dumps(part)])):
+        assert json.loads(handle_function_call("play_parts", {"parts": parts})) == [part]
+    for invalid in (part, ["{broken"], [{**part, "notes": ["1"]}]):
+        assert "error" in json.loads(handle_function_call("play_parts", {"parts": invalid}))
 
 
 _VOICE = """

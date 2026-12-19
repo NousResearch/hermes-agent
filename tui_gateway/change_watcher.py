@@ -1058,23 +1058,42 @@ def _push_approval_mode_changes() -> None:
 
 
 _skin_watcher_started = False
+_change_watcher_stop = threading.Event()
+_change_watcher_lock = threading.Lock()
+_change_watcher_thread: threading.Thread | None = None
+
+
+def _stop_change_watcher() -> threading.Thread | None:
+    """Seal startup and wake the poller. The gateway waits for the last read before closing its stores."""
+    with _change_watcher_lock:
+        _change_watcher_stop.set()
+        return _change_watcher_thread
+
+
+def _release_change_watcher_stop() -> None:
+    """An embedded successor may start its own watcher after store teardown."""
+    global _change_watcher_thread, _skin_watcher_started
+    with _change_watcher_lock:
+        if _change_watcher_thread is not None and _change_watcher_thread.is_alive():
+            return
+        _change_watcher_thread = None
+        _skin_watcher_started = False
+        _change_watcher_stop.clear()
 
 
 def _ensure_skin_watcher() -> None:
     """Start the process's one change watcher (named for its original skin-only duty): cheap
     on-disk signatures → broadcast events, so changes go live without client polling. Idempotent."""
-    global _skin_watcher_started
-    if _skin_watcher_started:
+    global _skin_watcher_started, _change_watcher_thread
+    if _skin_watcher_started or _change_watcher_stop.is_set():
         return
-    _skin_watcher_started = True
     # Startup can warm the catalog before the first tick, which otherwise seeds silently.
     with contextlib.suppress(OSError, RuntimeError):
         _change_sigs["model_catalog.changed"] = _model_catalog_sig()
     _note_skin_broadcast()  # seed the baseline so only a real change repaints
 
     def _loop() -> None:
-        while True:
-            time.sleep(0.5)
+        while not _change_watcher_stop.wait(0.5):
             # A failed skin pass or wake must never end this thread: every push (skin, sessions,
             # groups...) runs on it.
             with contextlib.suppress(Exception):  # health: allow BLE001 -- the next pass re-reads every skin signature
@@ -1082,7 +1101,13 @@ def _ensure_skin_watcher() -> None:
             _broadcast_watched_changes()
             with contextlib.suppress(Exception):  # health: allow BLE001 -- the driver's own idle poll still runs
                 _wake_room_drivers()
-    threading.Thread(target=_loop, name="hermes-change-watcher", daemon=True).start()
+
+    with _change_watcher_lock:
+        if _skin_watcher_started or _change_watcher_stop.is_set():
+            return
+        _change_watcher_thread = threading.Thread(target=_loop, name="hermes-change-watcher", daemon=True)
+        _change_watcher_thread.start()
+        _skin_watcher_started = True
 
 
 def register(server) -> None:

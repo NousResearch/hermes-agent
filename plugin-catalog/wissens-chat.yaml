@@ -1,0 +1,14 @@
+name: wissens-chat
+repo: https://github.com/Goitonthefloor/hermes-wissens-chat.git
+sha: ef2f5011a137adb74be47d16a9ebf1460d52aedd
+description: Markdown knowledge base for Hermes Desktop — browse and search notes, open a chat on any note.
+maintainer: Rolf Greger
+tier: community
+category: desktop
+version: "1.1.0"
+docs_url: https://github.com/Goitonthefloor/hermes-wissens-chat#readme
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -791,14 +791,23 @@ def expire_idle_daemon(daemon: tuple[str, ...], idle_s: float) -> bool:
             if not idle:
                 return False
             # Keep tracking until --reload confirms the stop (or pid_file.stat() confirms ENOENT),
-            # so a transient CLI or stat failure retries on the next janitor sweep instead of leaking.
+            # so a transient CLI or stat failure retries on a later sweep instead of leaking. Pushing
+            # _daemon_last_use forward backs off the janitor by one idle_s so persistent failures do not
+            # hammer --reload and hold the expiry gate every 30 s.
             if _reload_daemons([daemon]) is False:
                 try:
                     pid_file.stat()
-                    return False
                 except FileNotFoundError:
                     pass
                 except OSError:
+                    with _driven_daemons_lock:
+                        if daemon in _driven_daemons:
+                            _daemon_last_use[daemon] = time.monotonic()
+                    return False
+                else:
+                    with _driven_daemons_lock:
+                        if daemon in _driven_daemons:
+                            _daemon_last_use[daemon] = time.monotonic()
                     return False
             with _driven_daemons_lock:
                 _driven_daemons.pop(daemon, None)
@@ -857,7 +866,7 @@ def _reload_daemons(daemons) -> bool:  # each ``daemon_identity`` daemon, with i
                 )
                 stopped = proc.returncode == 0
         except (OSError, subprocess.SubprocessError):
-            stopped = False
+            pass
         if not stopped:
             all_ok = False
         with _owned_daemon_groups_lock:

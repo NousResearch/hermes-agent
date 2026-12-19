@@ -428,8 +428,13 @@ def test_failed_reload_keeps_daemon_tracked_for_retry(isolated_sessions, monkeyp
         mp.setattr(bu_cli, "_find_cli", lambda: [sys.executable, str(bad_cli)])
         assert bu_cli.expire_idle_daemon(daemon, 10.0) is False
         assert daemon in bu_cli._driven_daemons
+        # Backoff: _daemon_last_use was pushed forward so an immediate retry skips --reload.
+        assert bu_cli._daemon_last_use[daemon] > 0.0
+        assert bu_cli.expire_idle_daemon(daemon, 10.0) is False
 
-    # Non-ENOENT OSError on pid_file.stat() after a failed --reload must also keep tracking.
+    # Non-ENOENT OSError on pid_file.stat() after a failed --reload must also keep tracking and back off.
+    with bu_cli._driven_daemons_lock:
+        bu_cli._daemon_last_use[daemon] = 0.0
     real_stat = Path.stat
     with monkeypatch.context() as mp:
         mp.setattr(bu_cli, "_reload_daemons", lambda ds: False)
@@ -442,8 +447,11 @@ def test_failed_reload_keeps_daemon_tracked_for_retry(isolated_sessions, monkeyp
         )
         assert bu_cli.expire_idle_daemon(daemon, 10.0) is False
         assert daemon in bu_cli._driven_daemons
+        assert bu_cli._daemon_last_use[daemon] > 0.0
 
-    # Once --reload succeeds on the retry sweep, the daemon is untracked.
+    # Once idle_s elapses and --reload succeeds on the retry sweep, the daemon is untracked.
+    with bu_cli._driven_daemons_lock:
+        bu_cli._daemon_last_use[daemon] = 0.0
     good_cli = tmp_path / "good_cli.py"
     good_cli.write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
     with monkeypatch.context() as mp:
@@ -472,13 +480,12 @@ def test_expiry_window_sees_concurrent_owner_case_variant_lease(isolated_session
 
     from tools import browser_harness_lease as hl
 
-    # 1. Distinct gates on a case-sensitive filesystem: Demo does not block demo.
+    # 1. Case-variant lease: blocks only if the gates share an inode; distinct gates stay isolated.
     rt_distinct = tmp_path / "distinct"
     rt_distinct.mkdir(parents=True, exist_ok=True)
     lower_pid = rt_distinct / "demo.pid"
     upper_pid = rt_distinct / "Demo.pid"
     hl.release(hl.acquire(lower_pid))
-    os.utime(f"{lower_pid}.activity", (time.time() - 120, time.time() - 120))
     other = subprocess.Popen(
         [sys.executable, "-c",
          "import sys; from pathlib import Path; from tools import browser_harness_lease as l\n"
@@ -488,6 +495,8 @@ def test_expiry_window_sees_concurrent_owner_case_variant_lease(isolated_session
     try:
         assert other.stdout is not None
         assert other.stdout.readline().strip() == "held"
+        # Age after acquire() so on case-insensitive volumes a False result proves lease matching, not fresh activity.
+        os.utime(f"{lower_pid}.activity", (time.time() - 120, time.time() - 120))
         same_fs = False
         try:
             same_fs = os.path.samefile(Path(f"{lower_pid}.expiry"), Path(f"{upper_pid}.expiry"))

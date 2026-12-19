@@ -60,7 +60,8 @@ function onGatewayReady(
   const launchIsActive = activeSource && (!launchProfile || launchProfile === activeProfile)
 
   if (activeSource) {
-    void hydrateProviderAuthHealth()
+    const hydrateProfile = launchProfile && launchProfile !== 'default' ? launchProfile : undefined
+    void hydrateProviderAuthHealth(hydrateProfile)
   }
 
   // Seed the active skin into the desktop theme registry without applying,

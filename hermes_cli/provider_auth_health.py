@@ -106,6 +106,9 @@ def make_health(
     checked_at: Optional[float] = None,
 ) -> ProviderAuthHealth:
     label, flow, cli_cmd = _provider_meta(provider)
+    norm_profile = (profile or "").strip()
+    if norm_profile == "default":
+        norm_profile = ""
     return ProviderAuthHealth(
         provider=provider,
         provider_label=label,
@@ -115,11 +118,12 @@ def make_health(
         flow=flow,
         cli_command=cli_cmd,
         checked_at=time.time() if checked_at is None else checked_at,
-        profile=profile,
+        profile=norm_profile or None,
     )
 
 
 def _evaluate_codex(*, attempt_refresh: bool, profile: Optional[str]) -> ProviderAuthHealth:
+    from agent.credential_pool import AUTH_TYPE_OAUTH
     from hermes_cli.auth import AuthError, _load_auth_store, _load_provider_state, read_credential_pool
     from hermes_cli.auth_codex import (
         CODEX_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
@@ -129,7 +133,10 @@ def _evaluate_codex(*, attempt_refresh: bool, profile: Optional[str]) -> Provide
 
     store = _load_auth_store()
     state = _load_provider_state(store, "openai-codex")
-    pool_rows = [r for r in read_credential_pool("openai-codex") if isinstance(r, dict) and r.get("auth_type") == "oauth"]
+    pool_rows = [
+        r for r in read_credential_pool("openai-codex")
+        if isinstance(r, dict) and r.get("auth_type") == AUTH_TYPE_OAUTH
+    ]
     if not state and not pool_rows:
         return make_health("openai-codex", AuthHealthStatus.ABSENT, profile=profile)
 
@@ -148,17 +155,17 @@ def _evaluate_codex(*, attempt_refresh: bool, profile: Optional[str]) -> Provide
         if access and not _codex_access_token_is_expiring(access, CODEX_ACCESS_TOKEN_REFRESH_SKEW_SECONDS):
             return make_health("openai-codex", AuthHealthStatus.HEALTHY, profile=profile)
     except AuthError as exc:
-        if exc.relogin_required and not attempt_refresh:
+        if exc.relogin_required:
             return make_health(
                 "openai-codex", AuthHealthStatus.STALE,
                 reason=StaleReason.REFRESH_REJECTED, detail=str(exc), profile=profile,
             )
+        # Non-relogin AuthError (e.g. quota exhaustion) is NOT an expired sign-in.
+        return make_health("openai-codex", AuthHealthStatus.HEALTHY, profile=profile)
 
     if not attempt_refresh:
-        return make_health(
-            "openai-codex", AuthHealthStatus.STALE,
-            reason=StaleReason.EXPIRED_NO_REFRESH, detail="Codex access token expired.", profile=profile,
-        )
+        # Expiring-but-refreshable access token is not yet a terminal sign-in failure.
+        return make_health("openai-codex", AuthHealthStatus.HEALTHY, profile=profile)
 
     try:
         resolve_codex_runtime_credentials(refresh_if_expiring=True)
@@ -176,49 +183,71 @@ def _evaluate_codex(*, attempt_refresh: bool, profile: Optional[str]) -> Provide
         return make_health("openai-codex", AuthHealthStatus.HEALTHY, profile=profile)
 
 
-def _anthropic_hermes_oauth_state() -> tuple[bool, Optional[dict[str, Any]], bool, bool]:
-    """Return ``(has_oauth, hermes_creds, has_live_pool, has_dead_only)`` for Hermes-owned OAuth grants.
+def _anthropic_hermes_oauth_state() -> tuple[bool, Optional[dict[str, Any]], Optional[str], bool]:
+    """Return ``(has_oauth, hermes_creds, live_pool_token, has_dead_only)`` for Hermes-owned OAuth grants.
 
-    Deliberately excludes external ``~/.claude/.credentials.json`` from background polling so Hermes
-    never burns another CLI's single-use refresh token for users who never set up Anthropic OAuth in Hermes.
+    Excludes borrowed ``claude_code`` entries so Hermes never burns another CLI's single-use refresh token
+    on background polling.
     """
-    from agent.anthropic_credentials import read_hermes_oauth_credentials
-    from hermes_cli.auth import read_credential_pool
+    from agent.anthropic_credentials import _anthropic_pool_token_from_entries, read_hermes_oauth_credentials
+    from agent.credential_pool import AUTH_TYPE_OAUTH, load_pool
 
     hermes_creds = read_hermes_oauth_credentials()
-    pool_oauth = [
-        r for r in read_credential_pool("anthropic")
-        if isinstance(r, dict) and r.get("auth_type") == "oauth"
-    ]
-    if not hermes_creds and not pool_oauth:
-        return False, None, False, False
-    has_live_pool = any(r.get("last_status") != "dead" and r.get("access_token") for r in pool_oauth)
-    has_dead_only = bool(pool_oauth) and not has_live_pool and not hermes_creds
-    return True, hermes_creds, has_live_pool, has_dead_only
+    pool_entries: list[Any] = []
+    try:
+        pool = load_pool("anthropic")
+        if pool:
+            pool_entries = [
+                e for e in pool.entries()
+                if getattr(e, "auth_type", None) == AUTH_TYPE_OAUTH and getattr(e, "source", None) != "claude_code"
+            ]
+    except Exception:
+        logger.debug("Failed to read Anthropic pool entries", exc_info=True)
+
+    if not hermes_creds and not pool_entries:
+        return False, None, None, False
+
+    live_pool_token = _anthropic_pool_token_from_entries(pool_entries, skip_borrowed=True)
+    has_dead_only = bool(pool_entries) and not live_pool_token and not hermes_creds
+    return True, hermes_creds, live_pool_token, has_dead_only
+
+
+def _refresh_hermes_anthropic_pkce(creds: dict[str, Any]) -> Optional[str]:
+    """Refresh Hermes's own PKCE OAuth file (never touching Claude Code's external credential store)."""
+    from agent.anthropic_credentials import (
+        _oauth_token_state,
+        _write_hermes_oauth_credentials,
+        refresh_anthropic_oauth_pure,
+    )
+
+    refresh_token = str(creds.get("refreshToken") or "").strip()
+    if not refresh_token:
+        return None
+    refreshed = refresh_anthropic_oauth_pure(refresh_token)
+    state = _oauth_token_state(refreshed, fallback_refresh_token=refresh_token)
+    access_token = str(state.get("accessToken") or "").strip()
+    if not access_token:
+        return None
+    _write_hermes_oauth_credentials(
+        access_token,
+        str(state.get("refreshToken") or refresh_token),
+        int(state.get("expiresAt") or 0),
+    )
+    return access_token
 
 
 def _resolve_anthropic_oauth_bearer_only(*, allow_refresh: bool) -> str:
-    """Resolve an Anthropic OAuth bearer token without falling back to ``ANTHROPIC_API_KEY``."""
-    from agent.anthropic_credentials import (
-        _refresh_oauth_token,
-        is_claude_code_token_valid,
-        read_hermes_oauth_credentials,
-    )
-    from hermes_cli.auth import read_credential_pool
+    """Resolve a Hermes-owned Anthropic OAuth bearer without touching ``ANTHROPIC_API_KEY`` or Claude Code."""
+    from agent.anthropic_credentials import is_claude_code_token_valid
 
-    creds = read_hermes_oauth_credentials()
+    _, creds, live_pool_token, _ = _anthropic_hermes_oauth_state()
     if creds and is_claude_code_token_valid(creds):
         return str(creds.get("accessToken") or "").strip()
     if creds and allow_refresh:
-        refreshed = _refresh_oauth_token(creds)
-        if isinstance(refreshed, str) and refreshed.strip():
-            return refreshed.strip()
-    for row in read_credential_pool("anthropic"):
-        if isinstance(row, dict) and row.get("auth_type") == "oauth" and row.get("last_status") != "dead":
-            tok = str(row.get("access_token") or "").strip()
-            if tok:
-                return tok
-    return ""
+        refreshed = _refresh_hermes_anthropic_pkce(creds)
+        if refreshed:
+            return refreshed
+    return (live_pool_token or "").strip()
 
 
 def _evaluate_anthropic(*, attempt_refresh: bool, profile: Optional[str]) -> ProviderAuthHealth:
@@ -227,7 +256,7 @@ def _evaluate_anthropic(*, attempt_refresh: bool, profile: Optional[str]) -> Pro
         is_terminal_anthropic_refresh_error,
     )
 
-    has_oauth, creds, has_live_pool, has_dead_only = _anthropic_hermes_oauth_state()
+    has_oauth, creds, live_pool_token, has_dead_only = _anthropic_hermes_oauth_state()
     if not has_oauth:
         return make_health("anthropic", AuthHealthStatus.ABSENT, profile=profile)
     if has_dead_only:
@@ -237,15 +266,10 @@ def _evaluate_anthropic(*, attempt_refresh: bool, profile: Optional[str]) -> Pro
             detail="Anthropic OAuth grant requires sign-in again.",
             profile=profile,
         )
-    if (creds and is_claude_code_token_valid(creds)) or (not creds and has_live_pool):
+    if (creds and is_claude_code_token_valid(creds)) or (not creds and live_pool_token):
         return make_health("anthropic", AuthHealthStatus.HEALTHY, profile=profile)
     if not attempt_refresh:
-        return make_health(
-            "anthropic", AuthHealthStatus.STALE,
-            reason=StaleReason.EXPIRED_NO_REFRESH,
-            detail="Anthropic OAuth access token expired.",
-            profile=profile,
-        )
+        return make_health("anthropic", AuthHealthStatus.HEALTHY, profile=profile)
     try:
         token = _resolve_anthropic_oauth_bearer_only(allow_refresh=True)
         if token:
@@ -285,12 +309,7 @@ def _evaluate_nous(*, attempt_refresh: bool, profile: Optional[str]) -> Provider
     if status.get("logged_in") and not status.get("grant_expiring") and not status.get("expiring"):
         return make_health("nous", AuthHealthStatus.HEALTHY, profile=profile)
     if not attempt_refresh:
-        return make_health(
-            "nous", AuthHealthStatus.STALE,
-            reason=StaleReason.EXPIRED_NO_REFRESH,
-            detail="Nous Portal OAuth token expired.",
-            profile=profile,
-        )
+        return make_health("nous", AuthHealthStatus.HEALTHY, profile=profile)
     try:
         resolve_nous_runtime_credentials(timeout_seconds=_PROBE_TIMEOUT_SECONDS)
         return make_health("nous", AuthHealthStatus.HEALTHY, profile=profile)
@@ -350,6 +369,7 @@ def _probe_codex_active(access_token: str, base_url: str) -> tuple[ProbeOutcome,
 
 def _probe_anthropic_active(access_token: str) -> tuple[ProbeOutcome, str]:
     import httpx
+    from agent.anthropic_adapter import _OAUTH_ONLY_BETAS
 
     try:
         with httpx.Client(timeout=_PROBE_TIMEOUT_SECONDS) as client:
@@ -358,7 +378,7 @@ def _probe_anthropic_active(access_token: str) -> tuple[ProbeOutcome, str]:
                 headers={
                     "Authorization": f"Bearer {access_token}",
                     "anthropic-version": "2023-06-01",
-                    "anthropic-beta": "oauth-2025-04-20",
+                    "anthropic-beta": ",".join(_OAUTH_ONLY_BETAS),
                     "Accept": "application/json",
                 },
             )
@@ -378,14 +398,7 @@ def verify_and_restore_provider_auth(
     newly_minted: bool = False,
     profile: Optional[str] = None,
 ) -> ProviderAuthHealth:
-    """Hybrid verification used by manual ``provider.auth.refresh`` and post-OAuth completion.
-
-    - ``newly_minted=True`` (in-app sign-in just completed): return healthy immediately without
-      an extra network round-trip.
-    - ``newly_minted=False`` (manual Refresh click): re-read store, refresh if due, run a
-      lightweight read-only active probe so a server-revoked token never false-greens, and
-      distinguish accepted (2xx) vs rejected (401/403) vs unknown (5xx/timeout).
-    """
+    """Hybrid verification used by manual ``provider.auth.refresh`` and post-OAuth completion."""
     slug = (provider or "").strip().lower()
     if newly_minted:
         return make_health(slug, AuthHealthStatus.HEALTHY, profile=profile)

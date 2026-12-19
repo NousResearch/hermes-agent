@@ -107,21 +107,21 @@ def _publish_if_changed(home_key: str, health: ProviderAuthHealth, *, force: boo
         try:
             cb(health)
         except Exception:
-            logger.debug("Provider auth health listener failed", exc_info=True)
+            logger.warning("Provider auth health listener failed", exc_info=True)
     return True
 
 
 def snapshot_provider_auth_health(*, profile: Optional[str] = None) -> list[ProviderAuthHealth]:
     """Return current health for all watched OAuth providers (evaluating lazily if unseen)."""
+    del profile  # Always derive canonical profile from the bound hermes home.
     home_key, derived_prof = _register_watched_home()
-    prof = profile if profile is not None else derived_prof
     results: list[ProviderAuthHealth] = []
     for provider in WATCHED_OAUTH_PROVIDERS:
         key = (home_key, provider)
         with _state_lock:
             cached = _health_by_key.get(key)
         if cached is None:
-            evaluated = evaluate_provider_auth_health(provider, attempt_refresh=False, profile=prof)
+            evaluated = evaluate_provider_auth_health(provider, attempt_refresh=False, profile=derived_prof)
             with _state_lock:
                 # Atomic insert-if-absent so a concurrent live 401/restore is never overwritten.
                 existing = _health_by_key.get(key)
@@ -143,16 +143,17 @@ def report_provider_auth_failure(
     profile: Optional[str] = None,
 ) -> ProviderAuthHealth:
     """Immediately flip *provider* to STALE (called on live 401 / terminal auth failure)."""
+    del profile  # Always derive canonical profile from the bound hermes home.
     slug = (provider or "").strip().lower()
     home_key, derived_prof = _register_watched_home()
-    prof = profile if profile is not None else derived_prof
-    health = make_health(slug, AuthHealthStatus.STALE, reason=reason, detail=detail, profile=prof)
+    health = make_health(slug, AuthHealthStatus.STALE, reason=reason, detail=detail, profile=derived_prof)
     _publish_if_changed(home_key, health)
     return health
 
 
 def notify_auth_surface_failure(error_surface: Optional[dict], error_detail: object = "") -> None:
     """Flag OAuth staleness immediately when a turn fails with an OAuth auth descriptor."""
+    del error_detail  # Never leak raw turn error text across clients; use bounded public copy.
     if not isinstance(error_surface, dict):
         return
     if error_surface.get("layer") != "auth" or error_surface.get("auth_kind") != "oauth":
@@ -161,11 +162,12 @@ def notify_auth_surface_failure(error_surface: Optional[dict], error_detail: obj
     if provider not in WATCHED_OAUTH_PROVIDERS:
         return
     try:
-        # Use a stable user-safe summary rather than raw per-turn error text so dedup works.
-        summary = str(error_surface.get("summary") or error_surface.get("title") or error_detail or "").strip()
-        report_provider_auth_failure(provider, summary)
+        from agent.turn_failure_copy import provider_label_for
+
+        label = provider_label_for(provider) or provider
+        report_provider_auth_failure(provider, f"{label} rejected the OAuth token. Sign in again.")
     except Exception:
-        logger.debug("Failed to record OAuth surface failure for %s", provider, exc_info=True)
+        logger.warning("Failed to record OAuth surface failure for %s", provider, exc_info=True)
 
 
 def report_provider_auth_restored(
@@ -175,12 +177,10 @@ def report_provider_auth_restored(
     profile: Optional[str] = None,
 ) -> ProviderAuthHealth:
     """Verify/restore *provider* and broadcast its new health across all listeners."""
+    del profile  # Always derive canonical profile from the bound hermes home.
     slug = (provider or "").strip().lower()
     home_key, derived_prof = _register_watched_home()
-    prof = profile if profile is not None else derived_prof
-    health = verify_and_restore_provider_auth(slug, newly_minted=newly_minted, profile=prof)
-    # Only force broadcast on explicit manual Refresh returning healthy; routine token saves
-    # only broadcast when transitioning out of a non-healthy state.
+    health = verify_and_restore_provider_auth(slug, newly_minted=newly_minted, profile=derived_prof)
     _publish_if_changed(home_key, health, force=(not newly_minted and health.status == AuthHealthStatus.HEALTHY))
     return health
 
@@ -189,11 +189,15 @@ def schedule_provider_auth_restored_async(provider: str, *, newly_minted: bool =
     """Notify health restoration off-thread so callers holding store locks never block on I/O."""
     from agent.memory_provider import spawn_context_thread
 
+    with _state_lock:
+        if not _listeners and not _health_by_key:
+            return
+
     def _run() -> None:
         try:
             report_provider_auth_restored(provider, newly_minted=newly_minted)
         except Exception:
-            logger.debug("Async provider auth restore notification failed for %s", provider, exc_info=True)
+            logger.warning("Async provider auth restore notification failed for %s", provider, exc_info=True)
 
     spawn_context_thread(_run, name=f"hermes-auth-restored-{provider}").start()
 
@@ -206,27 +210,30 @@ def _evaluate_home_once(
 ) -> None:
     from agent.runtime_scope import bind_profile_scope
 
-    home_key, prof = _home_key_and_profile(home)
-    targets = tuple(p for p in WATCHED_OAUTH_PROVIDERS if changed_providers is None or p in changed_providers)
-    with bind_profile_scope(home):
-        for provider in targets:
-            try:
-                health = evaluate_provider_auth_health(provider, attempt_refresh=attempt_refresh, profile=prof)
-                with _state_lock:
-                    prev = _health_by_key.get((home_key, provider))
-                # Do not silently clear a live 401 rejection on a timer tick or unrelated file change;
-                # only an explicit Refresh probe or a change to that provider's own credential file clears it.
-                if (
-                    prev is not None
-                    and prev.status == AuthHealthStatus.STALE
-                    and prev.reason == StaleReason.API_REJECTED_401
-                    and health.status == AuthHealthStatus.HEALTHY
-                    and changed_providers is None
-                ):
-                    continue
-                _publish_if_changed(home_key, health)
-            except Exception:
-                logger.debug("Provider auth monitor check failed for %s", provider, exc_info=True)
+    try:
+        home_key, prof = _home_key_and_profile(home)
+        targets = tuple(p for p in WATCHED_OAUTH_PROVIDERS if changed_providers is None or p in changed_providers)
+        with bind_profile_scope(home):
+            for provider in targets:
+                try:
+                    health = evaluate_provider_auth_health(provider, attempt_refresh=attempt_refresh, profile=prof)
+                    with _state_lock:
+                        prev = _health_by_key.get((home_key, provider))
+                    # Preserve unresolved live-401 or probe-unreachable stale states on timer ticks;
+                    # only explicit Refresh or that provider's own credential file changing clears them.
+                    if (
+                        prev is not None
+                        and prev.status == AuthHealthStatus.STALE
+                        and prev.reason in (StaleReason.API_REJECTED_401, StaleReason.PROBE_UNREACHABLE)
+                        and health.status == AuthHealthStatus.HEALTHY
+                        and changed_providers is None
+                    ):
+                        continue
+                    _publish_if_changed(home_key, health)
+                except Exception:
+                    logger.warning("Provider auth monitor check failed for %s", provider, exc_info=True)
+    except Exception:
+        logger.warning("Provider auth monitor home scope failed for %s", home, exc_info=True)
 
 
 def _evaluate_all_once(*, attempt_refresh: bool) -> None:
@@ -268,7 +275,7 @@ def _monitor_loop(stop_event: threading.Event) -> None:
                     changed.add("anthropic")
                 if changed:
                     _evaluate_home_once(home, attempt_refresh=False, changed_providers=changed)
-            elif now - last_proactive_by_home.get(home_key, 0.0) >= _PROACTIVE_CHECK_INTERVAL_SECONDS:
+            if now - last_proactive_by_home.get(home_key, 0.0) >= _PROACTIVE_CHECK_INTERVAL_SECONDS:
                 last_proactive_by_home[home_key] = now
                 _evaluate_home_once(home, attempt_refresh=True)
 

@@ -151,8 +151,14 @@ export async function refreshProviderAuth(provider: string, profile?: string): P
   const current = $providerAuthHealth.get().entries[entryKey]
 
   if (current?.status === 'stale') {
-    showStaleNotification(current, true)
+    queueMicrotask(() => {
+      if (refreshingKeys.has(entryKey)) {
+        showStaleNotification(current, true)
+      }
+    })
   }
+
+  let errorDetail: null | string = null
 
   try {
     const result = (await gw.request('provider.auth.refresh', {
@@ -164,12 +170,7 @@ export async function refreshProviderAuth(provider: string, profile?: string): P
       handleProviderAuthChanged(result.health)
     }
   } catch (err) {
-    const detail = err instanceof Error ? err.message : 'Refresh failed. Try again.'
-    const after = $providerAuthHealth.get().entries[entryKey]
-
-    if (after?.status === 'stale') {
-      showStaleNotification({ ...after, detail }, false)
-    }
+    errorDetail = err instanceof Error ? err.message : 'Refresh failed. Try again.'
   } finally {
     refreshingKeys.delete(entryKey)
 
@@ -178,7 +179,9 @@ export async function refreshProviderAuth(provider: string, profile?: string): P
     if (after?.status === 'stale') {
       const key = providerAuthBannerKey(after)
 
-      if (key && !$providerAuthHealth.get().dismissedKeys.has(key)) {
+      if (errorDetail) {
+        showStaleNotification({ ...after, detail: errorDetail }, false)
+      } else if (key && !$providerAuthHealth.get().dismissedKeys.has(key)) {
         showStaleNotification(after, false)
       }
     }

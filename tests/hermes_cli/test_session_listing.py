@@ -74,6 +74,79 @@ class TestQuerySessionListingSearch:
         assert rows[0]["is_current_session"] is True
 
 
+class TestQuerySessionListingOrder:
+    """The listing is always ranked by lineage activity, never by start time."""
+
+    def test_session_started_days_ago_but_active_today_ranks_first(self, tmp_path):
+        """A session started days ago but continued today must not fall to the end of the page —
+        nor past the limit applied after ordering (the browse bug this guards)."""
+        import glob
+        import sqlite3
+        import time
+
+        from persistence_assembly import open_persistence, profile_scope
+        from tests.fixtures.storage_seed import seed_session
+
+        db = open_persistence(profile_scope(home=tmp_path))
+        try:
+            seed_session(db, "old_but_active", "cli")
+            db.sessions.set_title("old_but_active", "Continued today")
+            seed_session(db, "new_but_idle", "cli")
+            db.sessions.set_title("new_but_idle", "Started later, untouched")
+            now = time.time()
+            path = min(glob.glob(str(tmp_path / "**" / "*.db"), recursive=True))
+            with sqlite3.connect(path) as connection:
+                connection.execute(
+                    "UPDATE sessions SET started_at=?, last_activity_at=? WHERE id='old_but_active'",
+                    (now - 5 * 86400, now - 3600),
+                )
+                connection.execute(
+                    "UPDATE sessions SET started_at=?, last_activity_at=? WHERE id='new_but_idle'",
+                    (now - 2 * 86400, now - 2 * 86400),
+                )
+
+            rows = query_session_listing(
+                None, persistence=db, source="cli", include_unnamed=True, limit=10,
+            )
+            assert [row["id"] for row in rows] == ["old_but_active", "new_but_idle"]
+            # The limit is applied after ordering: with a single row per page the active one wins.
+            first = query_session_listing(
+                None, persistence=db, source="cli", include_unnamed=True, limit=1,
+            )
+            assert [row["id"] for row in first] == ["old_but_active"]
+        finally:
+            db.close()
+
+
+class TestQuerySessionListingRichBranch:
+    """Without a persistence handle the listing goes through ``list_sessions_rich`` — the branch the
+    CLI browse (``_list_recent_sessions``, which passes the store positionally) actually takes. It
+    must rank by last activity too, not only the persistence path."""
+
+    class _RecordingStore:
+        def __init__(self, rows):
+            self.rows = rows
+            self.calls = []
+
+        def list_sessions_rich(self, **kwargs):
+            self.calls.append(kwargs)
+            return list(self.rows)
+
+    def test_browse_without_persistence_requests_last_active_order(self):
+        store = self._RecordingStore([{"id": "old_but_active", "title": "Continued today"}])
+        rows = query_session_listing(store, source="cli", include_unnamed=True)
+        assert [row["id"] for row in rows] == ["old_but_active"]
+        assert len(store.calls) == 1
+        assert store.calls[0]["order_by_last_active"] is True
+        assert store.calls[0]["source"] == "cli"
+
+    def test_explicit_order_by_last_active_false_is_ignored(self):
+        """Accepted for caller compatibility, but it no longer changes the order."""
+        store = self._RecordingStore([{"id": "sess", "title": "t"}])
+        query_session_listing(store, source="cli", include_unnamed=True, order_by_last_active=False)
+        assert store.calls[0]["order_by_last_active"] is True
+
+
 class TestFormatGatewaySessionListing:
 
 

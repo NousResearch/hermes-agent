@@ -625,7 +625,7 @@ def forget(skill_name: str) -> None:
 # --- Archive / restore ---
 def _relocate(src: Path, dest: Path, skill_name: str, action: str, **capture_kwargs: Any) -> tuple[bool, str]:
     """Move *src* to *dest* for *action* ("archive" | "restore") inside a best-effort audit-ledger entry, then apply
-    suppression + state side effects; rename falls back to shutil.move across devices."""
+    suppression + state side effects; rename falls back to copy-then-delete across devices."""
     try:
         from tools import skill_ledger as _ledger
         _ledger_before = _ledger.capture_before(src, **capture_kwargs)
@@ -640,16 +640,21 @@ def _relocate(src: Path, dest: Path, skill_name: str, action: str, **capture_kwa
         if e.errno != errno.EXDEV:
             return False, f"failed to {action}: {e}"
         import shutil
+        # Copy and delete separately: only a copytree failure means dest is a partial copy that is
+        # safe to drop. If deleting src fails after the copy finished, dest may hold the only
+        # complete copy (rmtree deletes bottom-up), so it must be kept.
         dest_existed = dest.exists()
         try:
-            shutil.move(str(src), str(dest))
-        except Exception as move_e:
-            if dest.exists() and not dest_existed:
-                if (src / "SKILL.md").exists():
-                    shutil.rmtree(dest, ignore_errors=True)  # partial copy; the source is intact
-                else:
-                    return False, f"failed to {action}: {move_e}; the only complete copy is at {dest}"
-            return False, f"failed to {action}: {move_e}"
+            shutil.copytree(src, dest, symlinks=True)
+        except Exception as copy_e:
+            if not dest_existed:
+                shutil.rmtree(dest, ignore_errors=True)
+            return False, f"failed to {action}: {copy_e}"
+        try:
+            shutil.rmtree(src)
+        except Exception as delete_e:
+            return False, (f"failed to {action}: copied to {dest} but could not remove {src}: "
+                           f"{delete_e}; both copies kept")
     archiving = action == "archive"
     if archiving:
         # `curator purge` ages archives by mtime; a move keeps the skill's last-edit mtime, so an
@@ -740,6 +745,11 @@ def restore_skill(skill_name: str) -> tuple[bool, str]:
         p for p in dirs if (p / "SKILL.md").is_file() and read_skill_name(p / "SKILL.md", fallback=p.name) == skill_name]
     if not candidates:
         return False, f"skill '{skill_name}' not found in archive"
+    # A live skill with this name anywhere (flat or another category) would make the restored
+    # copy a second, ambiguous skill with the same name; refuse rather than duplicate it.
+    live = _find_skill_dir(skill_name)
+    if live is not None:
+        return False, f"a live skill named '{skill_name}' already exists at {live}; restore would duplicate it"
     dest = _archived_from_dest(skill_name) or _skills_dir() / skill_name
     if dest.exists():
         return False, f"destination already exists: {dest}"

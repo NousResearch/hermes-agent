@@ -21,7 +21,7 @@ MESSAGES = [{"role": "system", "content": "sys"}, {"role": "user", "content": "g
 
 
 def _profile(monkeypatch, effort):
-    import hermes_cli.config as config
+    from hermes_cli import config
     monkeypatch.setattr(config, "load_config_readonly", lambda: {"agent": {"reasoning_effort": effort}})
 
 
@@ -58,20 +58,47 @@ def test_the_chats_own_turn_stays_persistent(parent):
     assert getattr(parent, "_persistent_set_aside", False) is False
 
 
-def test_a_delegated_subagent_runs_at_the_ordinary_effort(parent):
+def _reported_effort(child):
+    from agent.subagents.child_run import _route_report
+    route = _route_report(child)
+    assert route is not None
+    return route["reasoning_effort"]
+
+
+@pytest.mark.parametrize("runtime", ["codex_responses", "codex_app_server"])
+def test_a_delegated_subagent_runs_at_the_ordinary_effort(parent, monkeypatch, runtime):
     child = child_of(parent)
     try:
         assert child.reasoning_config == PERSISTENT and child._delegate_depth > 0  # the level is inherited
-        sent = request(child)
-        assert sent["reasoning"]["effort"] == "high" and persistent_items(sent) == []
-        assert child._wire_reasoning_config == {"enabled": True, "effort": "high"}
-        assert _codex_turn_effort(child, "gpt-6.3-astra") == "high"  # the app-server runtime follows the same rule
-        from agent.subagents.child_run import _route_report
         child._delegate_route = {"backend": "default", "label": "worker"}
-        assert _route_report(child)["reasoning_effort"] == "high"  # the delegation report names what was sent
+        child.api_mode = runtime
+        if runtime == "codex_app_server":
+            assert _codex_turn_effort(child, child.model) == "high"
+        else:
+            sent = request(child)
+            assert sent["reasoning"]["effort"] == "high" and persistent_items(sent) == []
+            assert child._wire_reasoning_config == {"enabled": True, "effort": "high"}
+        _profile(monkeypatch, "low")
+        assert _reported_effort(child) == "high"
     finally:
         child.close()
     assert request(parent)["reasoning"]["effort"] == "disabled"
+
+
+def test_delegation_distinguishes_disabled_from_default_effort(parent, monkeypatch):
+    child = child_of(parent)
+    try:
+        child._delegate_route = {"backend": "default", "label": "worker"}
+        assert _reported_effort(child) is None  # no request yet
+        _profile(monkeypatch, False)
+        request(child)
+        _profile(monkeypatch, "persistent")
+        assert _reported_effort(child) == "none"
+        request(child)
+        _profile(monkeypatch, "low")
+        assert _reported_effort(child) is None  # provider default
+    finally:
+        child.close()
 
 
 def test_a_profile_that_says_persistent_gives_side_requests_the_default_effort(parent, monkeypatch):
@@ -203,3 +230,44 @@ def test_the_iteration_limit_summary_runs_at_the_ordinary_effort(parent, monkeyp
     # No removal notice was recorded for the chat: its next turn is Persistent on the same prefix.
     back = request(parent)
     assert back["reasoning"]["effort"] == "disabled" and back["input"] == first["input"]
+
+
+def test_desktop_auth_fallback_stays_ordinary_after_the_notice(monkeypatch, tmp_path):
+    from tui_gateway import server
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_IGNORE_RULES", "1")
+    monkeypatch.setattr(server, "_hermes_home", tmp_path)
+    monkeypatch.setattr(server, "_get_db", lambda: None)
+    (tmp_path / "config.yaml").write_text(
+        "model: {default: gpt-6.3-astra, provider: missing-primary}\n"
+        "agent: {reasoning_effort: high}\n"
+        "fallback_providers:\n"
+        "  - {provider: openai-codex, model: gpt-6.3-astra, api_key: fake}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(tiers, "persistent_messages_for_model",
+                        lambda *args: tiers._advertised_persistent_messages(CATALOG))
+    agent = server._make_agent(
+        "sid", "key", model_override=ROUTE["model"], provider_override="missing-primary",
+        reasoning_config_override=dict(PERSISTENT), context_cwd_is_launch_artifact=False,
+    )
+    try:
+        assert agent.provider == "openai-codex" and agent._pending_fallback_notice
+        agent._emit_pending_fallback_notice()
+        assert not agent._pending_fallback_notice
+        sent = request(agent)
+        assert sent["reasoning"]["effort"] == "high" and not persistent_items(sent)
+        assert getattr(agent, cpt.STATE_ATTR, None) is None
+
+        # An explicit one-turn pick is not itself a fallback. Restoring the old route is.
+        snapshot = server._snapshot_agent_model_runtime(agent)
+        agent.switch_model(new_model=ROUTE["model"], new_provider=ROUTE["provider"],
+                           api_key=ROUTE["api_key"], base_url=CODEX_URL, api_mode=ROUTE["api_mode"])
+        agent.reasoning_config = dict(PERSISTENT)
+        assert len(persistent_items(request(agent))) == 2
+        server._restore_agent_model_runtime(agent, snapshot)
+        restored = request(agent)
+        assert restored["reasoning"]["effort"] == "high" and not persistent_items(restored)
+    finally:
+        agent.close()

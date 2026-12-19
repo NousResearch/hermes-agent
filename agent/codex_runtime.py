@@ -606,7 +606,10 @@ def _codex_turn_effort(agent, model: str | None) -> str | None:
     "Unsupported value"). ``ultra`` stays ``ultra`` where the model reaches ``max``: codex runs it as its
     harness mode. Disabled reasoning goes out as ``none`` where the route accepts it."""
     from agent.codex_persistent_turn import request_reasoning
-    reasoning_config, _set_aside = request_reasoning(agent)
+    reasoning_config, set_aside = request_reasoning(agent)
+    if set_aside:
+        # App-server bypasses the chat request builder that records this for delegation reports.
+        agent._wire_reasoning_config = reasoning_config
     # Guard first: _resolve_reasoning fills an unset config with "medium", which would override codex's default.
     if not isinstance(reasoning_config, dict) or not (
             reasoning_config.get("enabled") is False or reasoning_config.get("effort")):

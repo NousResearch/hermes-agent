@@ -111,24 +111,25 @@ def render_persistent_instructions(template: str, kwargs: dict[str, Any]) -> str
             .replace("{{ async_message_tool }}", async_tool))
 
 
-# A sentence that points the model at Codex's hosted ``clock`` tool.
-_CLOCK_SENTENCE = re.compile(r"[^.!?\n<>]*clock\.curr_time[^.!?\n<>]*[.!?]?")
+# Match only the hint, not the surrounding sentence: it can contain the deadline.
+_CLOCK_HINT = (
+    r"\b(?:[Yy]ou can )?(?:[Uu]se|[Cc]heck) clock\.curr_time\b"
+    r"(?: to check current time after long periods of thinking| to see what is left| before you stop)?"
+)
 
 
 def _clock_wording(text: str, kwargs: dict[str, Any]) -> str:
-    """An update as it is first sent in a request that carries no hosted ``clock`` tool: a sentence that
-    names ``clock.curr_time`` says to run ``date -u`` when the request has a terminal tool, and goes when
-    it has none. Decided once, when the update enters the ledger; replays send the stored text."""
+    """Adapt clock hints once when the update enters the ledger. Replays send the stored text."""
     if "clock.curr_time" not in text or any(
             isinstance(tool, dict) and tool.get("type") == "clock" for tool in kwargs.get("tools") or ()):
         return text
-    terminal = "terminal" in _tool_names(kwargs)
+    if "terminal" in _tool_names(kwargs):
+        return text.replace("use clock.curr_time", "run `date -u`").replace("clock.curr_time", "`date -u`")
 
-    def reword(match: re.Match) -> str:
-        if not terminal:
-            return ""
-        return match.group(0).replace("use clock.curr_time", "run `date -u`").replace("clock.curr_time", "`date -u`")
-    return _CLOCK_SENTENCE.sub(reword, text)
+    # Inline hints take their leading separator, leaving the sentence punctuation intact.
+    text = re.sub(r"(?:[;,] *| and )" + _CLOCK_HINT, "", text)
+    text = re.sub(r" ?" + _CLOCK_HINT + r"(?:[;,] *|[.!?]?)", "", text)
+    return text.replace("clock.curr_time", "")
 
 
 def persistent_turn_eligible(agent: Any, model: Any) -> bool:

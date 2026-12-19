@@ -218,6 +218,28 @@ the input while any read-only rule exists. Any value other than `read` or
   directly (for example with `osascript` or `xdotool`). Desktop only offers to add
   a read-only app while both are off for that profile, and names them otherwise.
 
+### Read-only chats
+
+To make a whole agent read-only, turn on **Read-only chats** in the same card, or
+set it in that profile's `config.yaml`:
+
+```yaml
+computer_use:
+  read_only_session: true
+```
+
+New chats for that profile then get no `terminal`, `code_execution` or `browser`
+tools (subagents inherit this), and `computer_use` refuses every input action on
+every app with `read_only_session`. Capturing the screen still works.
+
+- **Turning it off is reviewed and not immediate.** Desktop shows what new chats
+  get back before it saves. Chats and computer-use sessions that started while it
+  was on stay read-only; start a new chat or restart Hermes.
+- **Hermes enforces it, not the driver.** The cua-driver process itself is not
+  restarted in a narrower mode; the boundary is Hermes's tool list and its
+  `computer_use` dispatch. File tools stay available.
+- **Other profiles are unchanged.**
+
 ## `hermes computer-use doctor` — your first triage stop
 
 `hermes computer-use doctor` runs cua-driver's structured
@@ -521,6 +543,7 @@ computer_use:
   permission_mode: standard        # standard (default) | bounded
   capability_manifest: ""          # capability manifest path, required for bounded
   app_access: {}                   # e.g. {Notes: read}; see Read-only apps above
+  read_only_session: false         # true = Read-only chats (see above)
 ```
 
 On Linux, native Wayland support remains an explicit opt-in. Hermes passes the

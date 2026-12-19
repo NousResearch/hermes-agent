@@ -104,8 +104,10 @@ def dock_exec_line(exe: str, user_data_dir: str, *, sandbox_bypass: Optional[boo
     """The ``Exec=`` line of the dock's ``.desktop`` entry. Every argument is double-quoted per the
     Desktop Entry spec (a browser under ``/opt/Google Chrome/`` or a profile under a spaced HERMES_HOME
     otherwise splits into garbage): inside the quotes ``" ` $ \\`` are backslash-escaped, and because the
-    value is itself a string field, each of those backslashes is escaped once more."""
+    value is itself a string field, each of those backslashes is escaped once more. A literal ``%`` is
+    written ``%%``: a bare one starts a field code, and the launcher would eat it and the character after
+    it (a percent-encoded proxy URL in ``browser.chromium_args``)."""
     def quote(arg: str) -> str:
         quoted = "".join("\\" + ch if ch in '"`$\\' else ch for ch in arg)
-        return '"' + quoted.replace("\\", "\\\\") + '"'
+        return '"' + quoted.replace("\\", "\\\\").replace("%", "%%") + '"'
     return "Exec=" + " ".join(quote(arg) for arg in dock_argv(exe, user_data_dir, sandbox_bypass=sandbox_bypass))

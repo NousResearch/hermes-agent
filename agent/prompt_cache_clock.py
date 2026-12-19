@@ -6,6 +6,8 @@ proved (Anthropic ``ephemeral_5m/1h_input_tokens``, OpenAI Responses ``ttl_30m/1
 the resulting COVERAGE: one deadline per tier the cached prefix holds. Every consumer (``/context``
 today; keep-alive, cold-cache pruning and idle compaction later) reads :func:`cache_window` (or
 :func:`stored_cache_window` with no live agent) instead of re-deriving a TTL.
+On Hermes' own managed llama-server every reply is recorded, cached tokens or none: its prompt
+stays in the slot that answered until the idle model is unloaded.
 
 The cache spec follows the API spec the request was sent on, not the vendor (two specs, no
 per-vendor lifetime table):
@@ -321,6 +323,30 @@ def _managed_unload_end(base_url: str, idle_from: float) -> Optional[float]:
     return idle_from + LlamaServerSupervisor.IDLE_UNLOAD_S + 2 * _SWEEP_EVERY_S
 
 
+def _managed_idle_end(provider: str, base_url: str, idle_from: float) -> Optional[float]:
+    """:func:`_managed_unload_end` for a route on that clock: None for a hosted route (answered without
+    reading the local runtime's state), a provider that declares its cache spec, and a user's own local
+    server."""
+    from agent.model_metadata import is_local_endpoint
+
+    if not is_local_endpoint(base_url) or declared_cache_spec(provider, base_url) is not None:
+        return None
+    return _managed_unload_end(base_url, idle_from)
+
+
+def request_out_end(agent: Any) -> Optional[float]:
+    """The managed server's unload counted from the turn's latest request, while its reply is not on the
+    clock yet: the model is busy from that send, so its idle wait starts no earlier. None on every other
+    route, before the session's first reply, and once the reply is folded (its event counts from the
+    reply's completion)."""
+    attempt, event = getattr(agent, "_prompt_cache_attempt", None), getattr(agent, "_prompt_cache_clock", None)
+    sent_at = attempt.get("sent_at") if isinstance(attempt, dict) else None
+    if not isinstance(event, CacheEvent) or not isinstance(sent_at, (int, float)) or sent_at <= event.sent_at:
+        return None
+    return _managed_idle_end(str(getattr(agent, "provider", "") or ""), str(getattr(agent, "base_url", "") or ""),
+                             float(sent_at))
+
+
 def _confidence(verdict: _Verdict, previous: Optional[CacheEvent], carried: bool, write: int) -> tuple[str, str]:
     """A pure read keeps the carried proof (the entry it hit was written at that tier); a write on
     top of carried coverage is only as sure as the weaker of the two."""
@@ -525,12 +551,16 @@ def record_cache_response(agent: Any, usage: Any, *, model: str, provider: str, 
     are for a request sent outside the loop (a keep-alive): the event is stamped with the context
     that request was built from, so a rewrite committed meanwhile leaves the window unknown.
     ``upstream`` is :func:`response_upstream` of the reply. Called as the response completes.
-    Returns the new event, or None when the response touched no cache (the previous window stands)."""
+    Returns the new event, or None when the response touched no cache (the previous window stands).
+    A reply from Hermes' managed server always counts, cached tokens or none: it leaves its prompt in
+    the slot that answered and restarts the model's idle wait."""
     read, write = int(getattr(usage, "cache_read_tokens", 0) or 0), int(getattr(usage, "cache_write_tokens", 0) or 0)
-    if read + write <= 0:
+    touched = read + write > 0
+    if not touched:
         _learn_silent_miss(agent, usage, model=model, provider=provider, base_url=base_url, attempt=attempt,
                            upstream=upstream)
-        return None
+        if _managed_idle_end(provider, base_url, 0.0) is None:
+            return None
     moa_route, moa_attempt = _moa_destination(agent)
     if moa_route is not None:
         model, provider = moa_route.get("model") or model, moa_route.get("provider") or provider
@@ -552,7 +582,8 @@ def record_cache_response(agent: Any, usage: Any, *, model: str, provider: str, 
     if previous is not None and (previous.destination != destination or previous.route_class != ctx.route_class):
         previous = None
     at = float(attempt.get("sent_at") or time.time())
-    _learn(previous, provider, base_url, model, attempt, read, write, at, upstream=upstream, session_id=session_id)
+    if touched:  # a reply that reported nothing was weighed above (:func:`_learn_silent_miss`)
+        _learn(previous, provider, base_url, model, attempt, read, write, at, upstream=upstream, session_id=session_id)
     coverage, carried = _fold_coverage(previous, verdict, ctx.route_class, at, read, write)
     guaranteed = _ends(coverage)[0]
     estimated = _estimated_end(coverage, provider=provider, base_url=base_url, retention=ctx.retention, at=at,
@@ -878,12 +909,14 @@ _REWRITTEN_REASONS = frozenset({"compacted", "route_changed", "session_rotated"}
 def prompt_cache_warm_until(agent: Any) -> Optional[float]:
     """When the session's prompt cache goes cold (epoch seconds), for the live/cold indicator the status
     bars and ``/usage`` show: the window's estimated end, where ``/context`` says expired, pushed on by a
-    keep-alive still awaiting its reply. ``0.0`` when the next request certainly rewrites the prefix
+    keep-alive still awaiting its reply, or by a request out on Hermes' managed server
+    (:func:`request_out_end`). ``0.0`` when the next request certainly rewrites the prefix
     (compaction, route switch, new session); None when no cache was touched or its lifetime is unknown
     (an unknown route, a local server with no expiry), so surfaces show nothing rather than guess."""
     from agent.prompt_cache_lifecycle.warmer import cache_touch_snapshot
 
-    return _warm_until(*cache_touch_snapshot(agent))
+    end = _warm_until(*cache_touch_snapshot(agent))
+    return max(end, request_out_end(agent) or 0.0) if end else end
 
 
 def stored_prompt_cache_warm_until(raw_clock: Any, *, session_id: str, generation: Optional[int],

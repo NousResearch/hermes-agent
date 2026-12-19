@@ -80,10 +80,13 @@ function ghostFor(editor: HTMLElement, entries: readonly string[]): Ghost | null
  * ({@link HistoryGhost} paints it and owns the keys).
  */
 export function useHistorySuggestion({
+  enabled = true,
   gateway,
   profile,
   sessionId
 }: {
+  /** False while composer autopredict is off: nothing paints, so do not fetch the history. */
+  enabled?: boolean
   gateway: HermesGateway | null | undefined
   profile: null | string | undefined
   sessionId: null | string | undefined
@@ -93,10 +96,10 @@ export function useHistorySuggestion({
   argsRef.current = { gateway, profile, sessionId }
 
   useEffect(() => {
-    if (gateway) {
+    if (enabled && gateway) {
       loadPromptHistory(gateway, completionOwner(sessionId), profile)
     }
-  }, [gateway, profile, sessionId])
+  }, [enabled, gateway, profile, sessionId])
 
   // Read per call: the session's owner can resolve after mount, and this chat's
   // newest prompts lead (they may not have reached the shared file yet).

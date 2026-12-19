@@ -344,7 +344,11 @@ class SteerGateTestCase(unittest.TestCase):
         async def _with_running(_sid, _generation, apply_cb):
             return apply_cb()
         authority.with_running_generation_async = _with_running
-        with mock.patch.object(sbc, "authorize", lambda *a, **k: None), \
+        import gateway.session_control_actions as session_control_actions
+        # v1.0.7 defers steers while a goal runs; the harness has no store.
+        with mock.patch.object(session_control_actions, "has_running_goal",
+                               lambda *a, **k: False), \
+        mock.patch.object(sbc, "authorize", lambda *a, **k: None), \
                 mock.patch.object(desktop_screen, "side_agent_gate_notice",
                                   _steer_hold_notice), \
                 mock.patch.object(authority, "steer_agent") as steer_agent:

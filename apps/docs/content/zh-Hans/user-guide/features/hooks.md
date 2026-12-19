@@ -379,7 +379,7 @@ def register(ctx):
 | Hook | 类别 | 精确时机与返回行为 | 显式 payload 字段 | 隐私/敏感性 |
 |---|---|---|---|---|
 | `pre_tool_call` | 指令/控制 | 执行前一次；第一个有效 `block` 或 `approve` 指令生效。 | `tool_name`, `args`, `task_id`, `session_id`, `tool_call_id`, `turn_id`, `api_request_id`, `middleware_trace` | 原始参数可能含用户内容、路径、命令或 secret。 |
-| `post_tool_call` | 观察者 | 阻断、错误或成功结果产生后；忽略返回值。 | `tool_name`, `args`, `result`, `task_id`, `session_id`, `tool_call_id`, `turn_id`, `api_request_id`, `duration_ms`, `status`, `error_type`, `error_message`, `middleware_trace` | 结果/错误文本可能含任意工具或用户内容及 secret。 |
+| `post_tool_call` | 观察者 | 阻断、错误或成功结果产生后；忽略返回值。 | `tool_name`, `args`, `result`, `task_id`, `session_id`, `tool_call_id`, `turn_id`, `api_request_id`, `duration_ms`, `status`, `error_type`, `error_message`, `middleware_trace`；因停止、超时而中断或因保存失败而跳过的调用另带 `cancellation` | 结果/错误文本可能含任意工具或用户内容及 secret。 |
 | `transform_tool_result` | Transform | `post_tool_call` 后、写入会话前；第一个字符串替换结果。 | `tool_name`, `args`, `result`, `task_id`, `session_id`, `tool_call_id`, `turn_id`, `api_request_id`, `duration_ms`, `status`, `error_type`, `error_message` | 暴露完整的 model-bound 结果和参数。 |
 | `transform_terminal_output` | Transform | 前台进程输出完成有界捕获后、最终 output limit 前；第一个字符串替换输出。 | `command`, `output`, `returncode`, `task_id`, `env_type` | 命令/输出可能含凭据。 |
 | `pre_llm_call` | 指令/控制 | 每轮 loop 前一次；所有有效字符串或 `{"context": ...}` 会拼接并注入用户消息。 | `session_id`, `task_id`, `turn_id`, `user_message`, `conversation_history`, `is_first_turn`, `model`, `platform`, `parent_session_id`, `sender_id` | 完整用户消息和会话历史。 |
@@ -485,6 +485,7 @@ def my_callback(tool_name: str, args: dict, result: str, task_id: str,
 | `result` | `str` | 工具的返回值（始终为 JSON 字符串） |
 | `task_id` | `str` | 会话/任务标识符。未设置时为空字符串。 |
 | `duration_ms` | `int` | 工具分发耗时，单位毫秒（使用 `time.monotonic()` 在 `registry.dispatch()` 前后测量）。 |
+| `cancellation` | `dict` | 适用于被停止或超时打断的调用，以及因工具结果保存失败而跳过的调用（`issuer="session_persistence_failed"`、`phase="not_started"`、`error_type="tool_interrupted"`）（`status="cancelled"` 或 `"timeout"`）：`{"issuer": ..., "phase": ...}`。`issuer` 为 `user`（用户停止）、`timeout`（工具超时），或系统发起方的标识（`gateway_shutdown`、`terminal_batch_timeout` 等）。`phase` 为 `not_started`（调用从未到达工具，没有任何效果）或 `in_flight`（调用已在运行，可能已产生效果）。`error_type` 随原因而定：只有普通的用户中断（Ctrl+C）是 `keyboard_interrupt`，其他用户停止是 `user_interrupt`，系统发起方（以及因停止请求而在分派前或分派后被放弃的串行调用）是 `tool_interrupted`，超时是 `tool_timeout`。不要依赖被放弃的任务完成后再次触发 `post_tool_call`。迟到的结果不会替换已记录给模型的结果。 |
 
 **触发位置：** `tools/calls.py` 中的 `handle_function_call()` 内，工具处理器返回后。每次工具调用触发一次。若工具抛出未处理异常，**不会**触发（错误被捕获并以错误 JSON 字符串返回，`post_tool_call` 以该错误字符串作为 `result` 触发）。
 

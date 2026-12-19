@@ -112,6 +112,11 @@ async def probe(mode, peer):
         unknown_event = replace(restored, source=replace(restored.source, chat_id='unknown-media'), message_id='unknown-1')
         unknown = await authority.admit_native(unknown_event)
         assert authority.persistence.admissions.claim(epoch=authority.epoch, session_id=unknown.ref.session_id)
+        # While the lost admission is pending, its retained file keeps the original bytes (after the
+        # restart it settles interrupted and may then be released).
+        pending = rows(unknown.ref.session_id)[0]
+        assert pending['status'] == 'started', pending
+        assert Path(restore_native(pending['payload']).media_urls[0]).read_text() == 'ORIGINAL_DOCUMENT_BYTES'
         evidence = dict(sid=receipt.ref.session_id, saved=saved, unknown_sid=unknown.ref.session_id,
                         retained=str(retained), unknown=rows(unknown.ref.session_id))
         # Published by rename: the parent SIGKILLs this process the moment the file exists.
@@ -142,16 +147,17 @@ async def probe(mode, peer):
             retained.write_bytes(original_bytes)
         result = await authority.recover_native_sessions([binding, (
             before['unknown_sid'], replace(source, chat_id='unknown-media'), adapter)])
-        assert result[before['unknown_sid']] == 'unknown_execution', result
+        # A chat message lost mid-turn settles at recovery (never replayed) instead of pausing (#164405).
+        assert result[before['unknown_sid']] == 'ready', result
         task = authority.sessions[sid].task
         if task:
             await asyncio.wait_for(task, 35)
         after = rows(sid)
         assert after[0]['status'] == 'terminal' and after[0]['outcome'] == 'completed', after
         assert after[0]['payload'] == before['saved']['payload']
-        assert rows(before['unknown_sid'])[0]['status'] == 'unknown'
-        for row in [after[0], rows(before['unknown_sid'])[0]]:
-            assert Path(restore_native(row['payload']).media_urls[0]).read_text() == 'ORIGINAL_DOCUMENT_BYTES'
+        lost = rows(before['unknown_sid'])[0]
+        assert (lost['status'], lost['outcome']) == ('terminal', 'interrupted'), lost
+        assert Path(restore_native(after[0]['payload']).media_urls[0]).read_text() == 'ORIGINAL_DOCUMENT_BYTES'
         if initial[0]['status'] != 'terminal':
             assert len(peer.requests) == 1, peer.requests
             wire = json.dumps(peer.requests[0]['messages'])

@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 import { mainComposerScope } from '@/store/composer'
+import { setComposerAutopredict } from '@/store/composer-autopredict'
 import { $promptSuggestionTracks, notePromptSuggestionFrame } from '@/store/prompt-suggestion'
 
 import { RICH_INPUT_SLOT } from './rich-editor'
@@ -30,12 +31,14 @@ const state: ChatBarState = {
 
 beforeEach(() => {
   $promptSuggestionTracks.set({})
+  setComposerAutopredict(true)
   SID = `session-${++sessionCounter}`
 })
 
 afterEach(() => {
   cleanup()
   mainComposerScope.clear()
+  setComposerAutopredict(true)
   $promptSuggestionTracks.set({})
 })
 
@@ -191,6 +194,33 @@ describe('composer next-prompt suggestion', () => {
 
     finishTurn('turn-2', 'open the report')
     expect(editor.getAttribute('data-placeholder')).toBe('open the report')
+  })
+
+  it('stays off while composer autopredict is disabled and returns when re-enabled', () => {
+    setComposerAutopredict(false)
+    const { container, editor } = openComposer()
+
+    finishTurn('turn-1')
+
+    expect(editor.hasAttribute('data-prompt-suggestion')).toBe(false)
+    expect(hint(container)).toBeNull()
+
+    // Tab belongs to the editor again while the ghost is off.
+    let defaultAllowed = false
+    act(() => {
+      defaultAllowed = fireEvent.keyDown(editor, { key: 'Tab' })
+    })
+    expect(defaultAllowed).toBe(true)
+    expect(editor.textContent).toBe('')
+
+    act(() => setComposerAutopredict(true))
+    expect(editor.getAttribute('data-placeholder')).toBe(SUGGESTION)
+    expect(hint(container)?.textContent).toBe('Tab')
+
+    // Turning it back off takes the painted suggestion away at once.
+    act(() => setComposerAutopredict(false))
+    expect(editor.hasAttribute('data-prompt-suggestion')).toBe(false)
+    expect(hint(container)).toBeNull()
   })
 
   it('never paints a suggestion for an older turn, or for another session', () => {

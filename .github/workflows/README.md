@@ -171,6 +171,15 @@ No workflow runs on Intel macOS. Jobs that only run `docker buildx imagetools`
 and `driver: docker`, never `useblacksmith/setup-docker-builder`: its no-`cache-key`
 fallback builder marks docker.io plain-HTTP, so the manifest PUT is redirected into a
 GET and the commit 404s.
+Image builds (`docker.yml` build, `sandbox-image.yml` build) pass one `cache-key` per
+variant and architecture for every event. Blacksmith sticky disks are repo-wide per key,
+so this relies on the org's sticky-disk **Branch Protection** (dashboard → Caching):
+only default-branch push, schedule and `workflow_dispatch` jobs commit a disk, and a pull
+request builds on a private clone that Blacksmith discards when the job ends.
+PR checks can use a key before the workflow that names it merges, so a key first used
+while protection was off may hold a PR-written snapshot: give the disk a new key (bump
+the `image-vN` segment) rather than trusting it, unless protection was on from its
+first use.
 
 ---
 
@@ -386,7 +395,8 @@ tags stay until someone deletes them; no job here deletes anything.
 To request a preview, review the PR's head commit, then comment `/preview <sha>` on the open PR
 (forks included), where `<sha>` is that commit's full 40-character SHA in lowercase, as GitHub's
 copy button gives it. The comment must be exactly `/preview`, one space and the SHA, with nothing
-else: no other text or link, no space or line break before or after it. The commit must be the
+else: no other text or link and no space or line break before it. Spaces or line breaks after the
+SHA are ignored, so pressing Enter before posting is fine. The commit must be the
 PR's head when `auth` reads it: an older commit of the PR, or any commit that is not the PR's,
 builds nothing. If you are an active `all-of-nous` member, the workflow replies once: "Preview
 build started …" with the commit and run link, and edits that same comment when the run ends
@@ -411,7 +421,7 @@ workflow never overwrites a tag it finds (see L11 for the remaining race). A run
 |---|---|---|
 | `auth` | environment `trusted-automation` (the repository's GitHub App, token limited to `members: read`), `contents: read`, `pull-requests: read` | Checks that a newly created comment by a user (not a bot) on attempt 1 is `/preview` and the full SHA, the commenter's `active` membership of `NousResearch/all-of-nous` with an App token limited to `members: read`, and that the named commit is the PR's head SHA (else no build, and the head for `notify`'s reply). |
 | `admit` | `actions: read` | Decides whether another admitted run of the PR is still unfinished (ignored) or whether it cannot tell (could not start). One decision per PR at a time (group `docker-preview-admit-pr-<N>`, never cancelled); its own success is what the next decision looks for. |
-| `ack`, `notify`, `finish` | `issues: write` | Post the "started" comment, post the "ignored", "could not start" or "not started" (with the PR's current head) reply, and edit the "started" comment (by the id `ack` returned) when the run ends. |
+| `ack`, `notify`, `finish` | `pull-requests: write` | Post the "started" comment, post the "ignored", "could not start" or "not started" (with the PR's current head) reply, and edit the "started" comment (by the id `ack` returned) when the run ends. |
 | `plan` | `contents: read` | Base, version and tags from git data of the head; which variants the registry does not hold yet. |
 | `build` | nothing | Runs the release pipeline's profile-export check (`scripts/ci/check_profile_archive_boundary.py` of the trusted checkout) on the PR tree, then builds each missing variant with BuildKit on `blacksmith-8vcpu-ubuntu-2404` into an OCI archive (a run artifact kept 1 day). Skipped on a re-run. |
 | `publish` | environment `container-publish` (the release Docker Hub credentials), `contents: read`, `pull-requests: read` | Validates the archives offline, then per variant checks the PR is open at the same head, pushes the image by digest with no tag (`skopeo copy --preserve-digests`, digest verified), checks again that the PR is open at the same head and that the tag is absent, and only then writes this run's preview tag on that manifest (digest verified). A tag that already exists is never overwritten: it is `existing` when it holds the manifest digest this run built, or, for a variant this run did not build, when its platform and its six build metadata values (revision, source, version, PR, variant and base) are this head's (a metadata match, not a byte comparison); anything else is `conflict`. |
@@ -444,7 +454,7 @@ Security notes:
   whatever the token request asks for. `auth` runs no PR code and passes the key only to the
   pinned `actions/create-github-app-token`. Adding Members: Read-only to the App also gives that
   read to every other workflow's token from that App (`catalog-core-imports.yml`,
-  `catalog-dead-repos.yml`, `deploy-site.yml`, `js-autofix.yml`, `skills-index.yml`,
+  `catalog-dead-repos.yml`, `deploy-site.yml`, `js-autofix.yml`, `language-packs-pin.yml`, `skills-index.yml`,
   `skills-index-freshness.yml`); the org owner should know this before accepting it.
 - Each `auth` and `publish` run records a deployment in `trusted-automation` and
   `container-publish` next to the release deployments; nothing reads them.
@@ -562,6 +572,45 @@ merge:
 
 ## Scheduled monitors
 
+`language-packs-pin.yml` checks the public `NousResearch/hermes-language-packs` main
+manifest every eight hours. Enable `LANGUAGE_PACKS_PIN=on` in core only after the
+initial catalog entry lands and the packs are public. The main-only `trusted-automation`
+App opens or updates `i18n/pin-language-packs-<current-pin>` for review; it never merges. The job
+reads metadata only, not remote scripts. Preview against the local catalog with
+`python3 scripts/ci/language_packs_pin.py --dry-run` from the repository root; the dry run
+performs every check below and writes nothing.
+
+Before proposing, the job stages the exact candidate pin with core's own native helper
+(`scripts/bundles/language_packs.py`, the step native builds run). It fetches the pinned commit
+into a bare repository with hooks off and copies only allowlisted data, so pack files never
+run. A pin the helper rejects (an undeclared file, a new locale surface, a non-data manifest
+key) is never proposed. Until that helper is on `main` the job refuses to propose at all.
+
+Each run first closes proposals the pin has moved past, whether through a merged proposal or a
+manual bump. It closes a PR only when the PR is open against `main` from this repository's
+`i18n/pin-language-packs-<sha>` branch, `<sha>` is not the current pin, a bot opened it with
+the workflow's title, and its commits are all by that bot. Its diff must change exactly the
+`sha:` and `version:` lines of the catalog entry, starting from `<sha>`. Any PR a person edited
+stays open for a maintainer. Branches are left in place; the next proposal uses a new name.
+
+**Language pack handoff.** What a pin bump ships depends on the pack repository's sync, which
+this repository does not run:
+
+1. A core change adds or edits English strings on `main`.
+2. `language-packs-sync.yml` in `NousResearch/hermes-language-packs` translates what changed
+   since its `tools/language-packs/.source-sha` and pushes to the pack's `main`. Its
+   `LANGUAGE_PACKS_SYNC` variable controls when it runs: `on` runs every eight hours,
+   `manual` runs only on `workflow_dispatch`, and any other value runs nothing.
+3. This workflow proposes the new pack commit. The PR body names the core commit the
+   translations came from and links the English changes that are not yet synced.
+4. A maintainer reviews the upstream compare link and merges. Native builds stage that pin.
+
+Owner: when merging English changes, ask the pack maintainers to include them in the next sync.
+In `manual` mode a pack maintainer reviews the preview and dispatches the sync before a pin
+request (`gh workflow run language-packs-sync.yml -R NousResearch/hermes-language-packs`).
+Until then new strings use the English fallback. Pack repository admins own that variable. Changes to locales or `requires_hermes`
+are never proposed automatically; update `plugin-catalog/hermes-language-packs.yaml` by hand.
+
 | Workflow | Schedule (UTC) | Other triggers | What it does |
 |---|---|---|---|
 | `canary-release.yml` | daily 06:41 | dispatch | See [Canary](#canary-releases) |
@@ -621,7 +670,9 @@ Long-form reference: `apps/docs/content/en/developer-guide/stable-releases.md`.
 - **Flow:** the same three calls `stable-release.yml` makes for its `ci`,
   `install-e2e` and `windows-live` lanes, with the same inputs, permissions
   and secrets (none), on the dispatched commit.
-- **Effect:** reporting only; nothing is published.
+- **Effect:** reporting only; nothing is published. Its calls save Actions caches in the
+  dispatched ref's scope, so `commit` must be in that ref's history; test an unmerged
+  commit from its own branch (`--ref <branch>`).
 - **Manual:** `gh workflow run canary-e2e.yml -f commit=<sha>`.
 
 ### Stable releases

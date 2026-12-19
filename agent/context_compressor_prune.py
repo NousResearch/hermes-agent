@@ -31,6 +31,79 @@ def _cc():
     return context_compressor
 
 
+def excerpt_running_turn(rows: list[dict[str, Any]], engine: Any) -> None:
+    """Shrink a UID-less engine's restored tool round, not its ask, call IDs or loaded skills.
+
+    Apply the engine's threshold to the aggregate: many modest results can fill the
+    window together. Keep the newest output whole once the round fits the budget.
+    """
+    tools = [i for i, row in enumerate(rows) if isinstance(row, dict) and row.get("role") == "tool"
+             and isinstance(row.get("content"), str)]
+    size = sum(len(rows[i]["content"]) for i in tools)
+    configured = getattr(engine, "proactive_prune_min_result_chars", None)
+    budget = configured if isinstance(configured, int) and configured > 0 else 8000
+    if size <= budget:
+        return
+    cc = _cc()
+    calls = cc._tool_calls_by_id(rows)
+    protected = cc._collect_protected_skill_names(rows, 0)
+    from agent.compression_marker import ELISION_MARKER_MAX_LEN, elide_middle
+
+    # A full unread stub per call can itself overflow a wide parallel round.
+    # Keep both ends even at the expense of the target when markers alone won't fit.
+    share = budget // len(tools)
+    edge = max(1, (share - ELISION_MARKER_MAX_LEN) // 2)
+    for i in tools:
+        original = rows[i]
+        body = original["content"]
+        name, args = calls.get(original.get("tool_call_id", ""), ("unknown", ""))
+        if cc._is_protected_skill_row(name, args, protected) or not cc._is_demotable_text(body, 0):
+            continue
+        if len(body) <= share:
+            continue
+        excerpt = body if is_unread_excerpt(original) else unread_excerpt_stub(name, args, body)
+        if len(excerpt) > share:
+            excerpt = elide_middle(body, edge, edge)
+        if len(excerpt) >= len(body):
+            continue
+        rows[i] = {**original, "content": excerpt}
+        mark_unread_excerpt(rows[i])
+        rows[i].pop("api_content", None)
+        size -= len(body) - len(excerpt)
+        if size <= budget:
+            break
+
+
+def _search_fields(content: str) -> dict:
+    # Project instructions are appended after dispatch, outside the result JSON.
+    body = content.partition("\n\n[Subdirectory context discovered: ")[0]
+    if body.startswith("<persisted-output>\n"):
+        preview = re.search(r"\nPreview \(first \d+ chars\):\n", body)
+        if not preview:
+            return {}
+        body = body[preview.end():]
+    # Dense search previews keep scalar fields before the untrusted match text.
+    if body.startswith("<tool-result-metadata>\n"):
+        header, end, _ = body.partition("\n</tool-result-metadata>")
+        return _cc()._json_dict(header.split("\n", 1)[1]) if end else {}
+    return _cc()._json_dict(body)
+
+
+def search_stub(args: dict, content: str) -> str:
+    """A paged search may have counted only one match beyond the returned page."""
+    result = _search_fields(content)
+    count = result.get("total_count")
+    if type(count) is not int or count < 0:
+        count = "?"
+    elif result.get("total_count_is_lower_bound") is True:
+        count = f"at least {count}"
+    suffix = " (truncated)" if result.get("truncated") is True else ""
+    return (
+        f"[search_files] {args.get('target', 'content')} search for "
+        f"'{args.get('pattern', '?')}' in {args.get('path', '.')} -> {count} matches{suffix}"
+    )
+
+
 def terminal_stub(args: dict, content: str, line_count: int) -> str:
     """One-line terminal stub. Lines are counted on the decoded ``output`` (the JSON envelope has no
     literal newlines), and a failed command keeps its last non-empty output line. The whole stub stays

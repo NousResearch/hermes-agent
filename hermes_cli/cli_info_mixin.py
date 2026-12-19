@@ -103,6 +103,19 @@ class BannerPlan(NamedTuple):
     banner_kw: dict | None  # build_welcome_banner's common kwargs; None → the compact banner
 
 
+def startup_info(cli) -> dict:
+    """Before the first agent exists, show the opened session's model without changing launch flags."""
+    from hermes_cli.gateway_tools_notify import gateway_store
+    store = gateway_store(cli)
+    snapshot = (store.current or {}) if store is not None else {}
+    if snapshot and snapshot.get("stored_session_id") == cli.session_id and getattr(cli, "agent", None) is None:
+        info = snapshot.get("info") or {}
+        if info.get("provider") == "auto":  # a routing policy, not a provider name
+            return {**info, "provider": None}
+        return info
+    return {}
+
+
 def banner_plan(cli, console) -> BannerPlan:
     """The welcome banner's plan. The compact banner (``banner_kw`` None) is for a narrow terminal,
     ``display.compact``, or a gateway session with no snapshot yet."""
@@ -115,10 +128,11 @@ def banner_plan(cli, console) -> BannerPlan:
     ctx_len = compressor.context_length if compressor is not None else None
     if cli.compact or shutil.get_terminal_size().columns < 80 or (store is not None and inventory is None):
         return BannerPlan(store, inventory, ctx_len, None)
+    info = startup_info(cli)
     return BannerPlan(store, inventory, ctx_len, dict(
-        console=console, model=cli.model, cwd=os.getenv("TERMINAL_CWD", os.getcwd()),
+        console=console, model=info.get("model") or cli.model, cwd=os.getenv("TERMINAL_CWD", os.getcwd()),
         enabled_toolsets=cli.enabled_toolsets, session_id=cli.session_id, context_length=ctx_len,
-        provider=cli.provider, context_marker=agent_context_marker(agent) if agent is not None else ""))
+        provider=info.get("provider") or cli.provider, context_marker=agent_context_marker(agent) if agent is not None else ""))
 
 
 class CLIInfoMixin:
@@ -222,6 +236,9 @@ class CLIInfoMixin:
                     daemon=True).start()
             else:
                 self._show_tool_availability_warnings()
+
+        if warning := startup_info(self).get("config_warning"):
+            self._console_print(_escape(warning))  # ty: ignore[missing-attribute]  # HermesCLI supplies the printer
 
         # Low context warning — tied to the runtime guard so guidance cannot drift.
         from agent.model_metadata import MINIMUM_CONTEXT_LENGTH

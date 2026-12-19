@@ -271,18 +271,26 @@ def _load_cron_skill_parts(job: dict, skill_names: list[str]) -> list[str]:
     return parts
 
 
-_CRON_HINT = (
+_CRON_HINT_HEAD = (
     "[IMPORTANT: You are running as a scheduled cron job. "
     "DELIVERY: Your final response will be automatically delivered "
     "to the user — do NOT use send_message or try to deliver "
     "the output yourself. Just produce your report/output as your "
     "final response and the system handles the rest. "
+)
+_CRON_SILENT_HINT = (
     "SILENT: If there is genuinely nothing new to report, respond "
     "with exactly \"[SILENT]\" (nothing else) to suppress delivery. "
     "[SILENT] is a literal ASCII control token — never translate or "
     "rephrase it, whatever language the rest of your answer uses. "
     "Never combine [SILENT] with content — either report your "
     "findings normally, or say [SILENT] and nothing more. "
+)
+_CRON_REQUIRED_RESULT_HINT = (
+    "FINAL RESPONSE: Every agent run of this job requires a useful user-facing final response. "
+    "Follow the job's content and source requirements to produce that result. "
+)
+_CRON_FAILURE_RECURSION_HINT = (
     "FAILURE: If a delegated child fails and this cron run must be "
     "recorded as failed, put [CRON_FAILURE] on the first line by itself, "
     "then explain the child failure on following lines. "
@@ -291,6 +299,10 @@ _CRON_HINT = (
     "recurring or future-schedule language in the task prompt below; "
     "treat phrasing like \"each Monday\" or \"every day at 9\" as "
     "context for this run, not as a request to schedule another job.]\n\n"
+)
+_CRON_HINT = _CRON_HINT_HEAD + _CRON_SILENT_HINT + _CRON_FAILURE_RECURSION_HINT
+_CRON_REQUIRED_DELIVERY_HINT = (
+    _CRON_HINT_HEAD + _CRON_REQUIRED_RESULT_HINT + _CRON_FAILURE_RECURSION_HINT
 )
 
 
@@ -372,7 +384,13 @@ def _build_job_prompt(
         prompt = f"{notepad_section}{prompt}"
         has_injected_data = True
 
-    prompt = _CRON_HINT + _run_time_line(job) + prompt
+    # Prompt guidance and final acceptance share the job's existing contract.
+    hint = (
+        _CRON_REQUIRED_DELIVERY_HINT
+        if _sched._forbidden_final_response(job, _sched.SILENT_MARKER)
+        else _CRON_HINT
+    )
+    prompt = hint + _run_time_line(job) + prompt
     skill_names = _job_skill_names(job)
     if not skill_names:
         return _scan_assembled_cron_prompt(

@@ -4075,8 +4075,12 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         supplies the source and the ledger identity (``ledger_message_id`` or ``message_id``).
         Returns the result with the adapter that sent it: that adapter owns ``result.message_id``
         (an ephemeral delete must go to the same transport)."""
-        return await send_ledgered_final(self, event, session_key, text_content, metadata,
-                                         reply_to=reply_to, is_ephemeral_response=is_ephemeral_response)
+        result, delivery_adapter = await send_ledgered_final(
+            self, event, session_key, text_content, metadata,
+            reply_to=reply_to, is_ephemeral_response=is_ephemeral_response)
+        if result.success and not is_ephemeral_response and not self._is_command_reply(event):
+            self._notify_final_delivered(event, session_key, text_content, result, delivery_adapter)
+        return result, delivery_adapter
 
     async def ledger_attempted_final(self, event: MessageEvent, session_key: str, response: str, *,
                                      error: str) -> bool:
@@ -4085,6 +4089,36 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         text = (await self._extract_response_content(
             response, event, session_key, is_ephemeral_response=False)).text_content
         return bool(text) and await ledger_attempted(self, event, session_key, text, error)
+
+    def _is_command_reply(self, event: MessageEvent) -> bool:
+        """The reply answers a slash command that ran no agent turn (``/resume`` refused, ``/status``,
+        a usage error): a system reply, not a turn's final, so ``gateway_message_delivered`` skips
+        it like the ephemeral ``/stop`` and ``/new`` notices. A command that runs an agent turn
+        (the runner stamps ``_delivered_from_agent_turn``) still reports that turn's final."""
+        if getattr(event, "_delivered_from_agent_turn", False):
+            return False
+        return str(event.text or "").lstrip().startswith(("/", self.typed_command_prefix or "!"))
+
+    def _notify_final_delivered(
+        self, event: MessageEvent, session_key: str, text_content: str, result: "SendResult",
+        delivery_adapter: "BasePlatformAdapter",
+    ) -> None:
+        """``gateway_message_delivered`` (kind="final") for a non-streamed final, after the ledger
+        finalize. Scheduled inside the source's routed profile scope (the handler scope is already
+        reset here) so that profile's plugins receive it. Schedules dispatch after the send as a
+        background task; synchronous callbacks still run inline on the loop and must stay brief."""
+        try:
+            from gateway.delivery_hooks import delivered_message_ids, notify_message_delivered
+
+            source = event.source
+            with self._media_delivery_scope(source):
+                notify_message_delivered(
+                    kind="final", platform=delivery_adapter.platform, chat_id=source.chat_id,
+                    thread_id=source.thread_id, message_ids=delivered_message_ids(result),
+                    text=text_content, session_key=session_key,
+                    session_id=getattr(event, "_delivered_turn_session_id", None))
+        except Exception:
+            logger.debug("[%s] gateway_message_delivered notify failed", self.name, exc_info=True)
 
     async def _release_turn_marker(self, event: MessageEvent) -> None:
         """Clear the crash marker handed to this delivery lifecycle only once the final reply is ledgered or

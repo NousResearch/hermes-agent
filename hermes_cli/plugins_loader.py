@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextvars
 import hashlib
 import importlib
+import importlib.machinery
 import importlib.metadata
 import importlib.util
 import logging
@@ -169,6 +170,68 @@ def _evict_modules(module_name: str) -> None:
     for name in list(sys.modules):  # snapshot first — never iterate the live mapping
         if name == module_name or name.startswith(prefix):
             sys.modules.pop(name, None)
+
+
+class _PackageSource(importlib.machinery.SourceFileLoader):
+    """A completed SDK import belongs to one source tree and profile namespace."""
+
+    revision: str | None = None
+
+    def get_code(self, fullname: str) -> types.CodeType:
+        # Equal-size releases installed within a second share a timestamp-based pyc.
+        path = self.get_filename(fullname)
+        return self.source_to_code(self.get_data(path), path)
+
+
+def release_package(module_name: str) -> None:
+    """Keep declarative packages importable between activations, including lazy relative imports."""
+    package = sys.modules.get(module_name)
+    if package is None or not isinstance(package.__loader__, _PackageSource) or package.__loader__.revision is None:
+        _evict_modules(module_name)
+
+
+def load_package(plugin_dir: Path, module_name: str) -> types.ModuleType:
+    """Import one directory package. Registration and setup still run on every activation."""
+    from hermes_cli.plugin_sdk import _declaration
+
+    init_file = plugin_dir / "__init__.py"
+    if not init_file.is_file():
+        raise FileNotFoundError(f"No __init__.py in {plugin_dir}")
+    previous = sys.modules.get(module_name)
+    if previous is not None and isinstance(previous.__loader__, _PackageSource):
+        source = previous.__loader__
+        if source.revision is not None and source.path == str(init_file):
+            from providers.plugin_reload import tree_fingerprint
+
+            if source.revision == tree_fingerprint(plugin_dir):
+                return previous
+    _evict_modules(module_name)
+    parts = module_name.split(".")[:-1]
+    for i in range(1, len(parts) + 1):
+        parent = ".".join(parts[:i])
+        if parent not in sys.modules:
+            ns = types.ModuleType(parent)
+            ns.__path__ = []
+            ns.__package__ = parent
+            sys.modules[parent] = ns
+    loader = _PackageSource(module_name, str(init_file))
+    spec = importlib.util.spec_from_file_location(
+        module_name, init_file, loader=loader, submodule_search_locations=[str(plugin_dir)])
+    if spec is None:
+        raise ImportError(f"Cannot create module spec for {init_file}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    try:
+        loader.exec_module(module)
+        if _declaration(module) is not None:
+            from providers.plugin_reload import tree_fingerprint
+
+            loader.revision = tree_fingerprint(plugin_dir)
+    except BaseException:
+        if sys.modules.get(module_name) is module:
+            _evict_modules(module_name)
+        raise
+    return module
 
 
 def _serialized_replacement(method):
@@ -958,37 +1021,9 @@ class PluginLoaderMixin:
     ) -> types.ModuleType:
         """Import a directory plugin as ``hermes_plugins.<slug>`` (slug from ``manifest.key`` so
         ``image_gen/openai`` cannot collide with ``tts/openai``)."""
-        plugin_dir = Path(manifest.path)  # type: ignore[arg-type]
-        init_file = plugin_dir / "__init__.py"
-        if not init_file.exists():
-            raise FileNotFoundError(f"No __init__.py in {plugin_dir}")
-        if _NS_PARENT not in sys.modules:
-            ns_pkg = types.ModuleType(_NS_PARENT)
-            ns_pkg.__path__ = []  # type: ignore[attr-defined]
-            ns_pkg.__package__ = _NS_PARENT
-            sys.modules[_NS_PARENT] = ns_pkg
-        module_name = module_name or self._directory_module_name(manifest)
-        # Evict stale entries for this slug (same slug cached from another Hermes home, or an earlier force
-        # reload). Replacing only sys.modules[module_name] is not enough: the plugin's relative imports are
-        # cached as "module_name.sub" and resolve from sys.modules first, so a stale submodule would keep
-        # serving the previous load's code/state.
-        _evict_modules(module_name)
-        spec = importlib.util.spec_from_file_location(
-            module_name, init_file, submodule_search_locations=[str(plugin_dir)])
-        if spec is None or spec.loader is None:
-            raise ImportError(f"Cannot create module spec for {init_file}")
-        module = importlib.util.module_from_spec(spec)
-        module.__package__ = module_name
-        module.__path__ = [str(plugin_dir)]  # type: ignore[attr-defined]
-        sys.modules[module_name] = module
-        try:
-            spec.loader.exec_module(module)
-        except BaseException:
-            # Don't leave a half-initialized module (or its partially imported relative submodules) cached — a
-            # retry or a same-slug plugin in another profile would inherit broken state.
-            _evict_modules(module_name)
-            raise
-        return module
+        if manifest.path is None:
+            raise ValueError("A directory plugin requires a path")
+        return load_package(Path(manifest.path), module_name or self._directory_module_name(manifest))
 
     def _load_entrypoint_module(self, manifest: PluginManifest) -> types.ModuleType | Callable[..., Any]:
         """Load a pip-installed plugin via its entry-point reference: the module for a bare ``module`` target,

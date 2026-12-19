@@ -165,6 +165,10 @@ class SubagentEvent:
 class _Observer:
     notify: Callable[[SubagentEvent], None]
 
+    def attach(self, register: Callable[[str, Callable[..., None]], object]) -> None:
+        register("subagent_start", self.start)
+        register("subagent_stop", self.stop)
+
     def start(self, *, parent_session_id: str | None, child_session_id: str | None,
               parent_turn_id: str = "", child_role: str | None = None) -> None:
         self.notify(SubagentEvent("start", parent_session_id, parent_turn_id, child_session_id, child_role))

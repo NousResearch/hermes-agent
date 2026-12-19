@@ -234,9 +234,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
     def register_subagent_observer(self, callback: Callable[[SubagentEvent], None]) -> None:
         """Observe child lifecycle metadata until plugin unload."""
         from hermes_cli.plugin_events import _Observer
-        observer = _Observer(callback)
-        self.register_hook("subagent_start", observer.start)
-        self.register_hook("subagent_stop", observer.stop)
+        _Observer(callback).attach(self.register_hook)
 
     def current_cron_execution(self) -> CronExecution | None:
         """The cron run executing now (``cron.execution_identity.CronExecution``), else ``None``."""

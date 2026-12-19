@@ -12,18 +12,53 @@ from hermes_cli.left_core_migration.homes import _auth_store, _home_env
 logger = logging.getLogger(__name__)
 
 
+def _auxiliary_route_slots(auxiliary: dict) -> list[dict]:
+    """Each ``auxiliary.<task>`` block plus its ``fallback_chain`` entries (all real routes: the task
+    chain is walked when the primary provider fails or has no credentials)."""
+    slots: list[dict] = []
+    for value in auxiliary.values():
+        if not isinstance(value, dict):
+            continue
+        slots.append(value)
+        continuation = value.get("fallback_chain")
+        if isinstance(continuation, dict):
+            continuation = [continuation]
+        if isinstance(continuation, list):
+            slots.extend(entry for entry in continuation if isinstance(entry, dict))
+    return slots
+
+
+def _moa_route_slots(moa_cfg: object) -> list[dict]:
+    """User-configured MoA slot routes only. ``normalize_moa_config({})`` synthesizes a default
+    preset naming openai-codex, which every home inherits from DEFAULT_CONFIG and is not a route
+    choice; require an explicit preset map or legacy flat MoA fields before reading slots."""
+    from hermes_cli.moa_config import normalize_moa_config
+    if not isinstance(moa_cfg, dict) or not moa_cfg:
+        return []
+    presets = moa_cfg.get("presets")
+    configured = (isinstance(presets, dict) and bool(presets)) or any(
+        key in moa_cfg for key in ("reference_models", "aggregator"))
+    if not configured:
+        return []
+    slots: list[dict] = []
+    for preset in normalize_moa_config(moa_cfg)["presets"].values():
+        slots += [*(x for x in (preset.get("reference_models") or []) if isinstance(x, dict)),
+                  *([preset["aggregator"]] if isinstance(preset.get("aggregator"), dict) else [])]
+    return slots
+
+
 def _route_slots(home: Path) -> list[dict]:
     """Every inference route *home* configures, read with core's own loaders: config.yaml with the managed
     overlay (``read_yaml_layers``): ``model``, the fallback chain (``get_fallback_chain``: legacy
-    ``fallback_model`` merged), each ``auxiliary.<task>``, ``delegation`` and its fallback chain, every
-    delegation backend route (:func:`_delegation_backend_routes`) and its chain, every MoA preset's reference
-    models and aggregator (``normalize_moa_config``), the cron-wide ``cron.model_provider``, each cron job's pin
-    and the user's own ``providers:`` / ``custom_providers:`` endpoints (``get_compatible_custom_providers``)."""
+    ``fallback_model`` merged), each ``auxiliary.<task>`` (plus its ``fallback_chain``), ``delegation`` and
+    its fallback chain, every delegation backend route (:func:`_delegation_backend_routes`) and its chain,
+    every configured MoA preset's reference models and aggregator (``normalize_moa_config``), the cron-wide
+    ``cron.model_provider``, each cron job's pin and the user's own ``providers:`` / ``custom_providers:``
+    endpoints (``get_compatible_custom_providers``)."""
     from cron.scheduler_preflight import cron_default_provider
     from gateway import config_loader
     from hermes_cli.config_providers import get_compatible_custom_providers
     from hermes_cli.fallback_config import get_fallback_chain
-    from hermes_cli.moa_config import normalize_moa_config
     try:
         cfg = config_loader.read_yaml_layers(home)
     except Exception:  # malformed config.yaml: the agent reads nothing from it either
@@ -37,10 +72,10 @@ def _route_slots(home: Path) -> list[dict]:
     def with_chain(slot: dict) -> list[dict]:
         return [slot, *get_fallback_chain({"fallback_providers": slot.get("fallback_providers")})]
     delegation = block(cfg.get("delegation"))
-    slots = [block(cfg.get("model")), *get_fallback_chain(cfg), *map(block, block(cfg.get("auxiliary")).values()),
+    slots = [block(cfg.get("model")), *get_fallback_chain(cfg),
+             *_auxiliary_route_slots(block(cfg.get("auxiliary"))),
              *with_chain(delegation), {"provider": cron_default_provider(cfg)}]
-    for preset in normalize_moa_config(cfg.get("moa"))["presets"].values():
-        slots += [*map(block, preset.get("reference_models") or []), block(preset.get("aggregator"))]
+    slots += _moa_route_slots(cfg.get("moa"))
     for route in _delegation_backend_routes(delegation):
         slots += with_chain(route)
     slots += [{"base_url": entry.get("base_url")} for entry in get_compatible_custom_providers(cfg)]
@@ -58,6 +93,30 @@ def _provider_choices(home: Path) -> set[str]:
     chosen = {str(slot.get("provider") or "").strip().lower() for slot in _route_slots(home)}
     chosen.add(str(_auth_store(home).get("active_provider") or "").strip().lower())
     return chosen - {""}
+
+
+def route_provider_ids(home: Path, *, process_env: bool = False) -> set[str]:
+    """Canonical runtime provider ids *home* routes inference through, read-only.
+
+    Built from the shared route inventory (:func:`_route_slots`), the ``auth.json`` ``active_provider``
+    (an anonymous Nous free-tier guest is not a login), and ``HERMES_INFERENCE_PROVIDER`` from the
+    home's dotenv/scope layers (plus the process env for the launch home with *process_env*). Names
+    resolve aliases through :func:`hermes_cli.auth.canonical_provider_id` — the runtime alias table.
+    """
+    from hermes_cli.auth import canonical_provider_id
+    raw = {str(slot.get("provider") or "").strip() for slot in _route_slots(home)}
+    raw.add(_home_env(home, "HERMES_INFERENCE_PROVIDER", process_env=process_env))
+    store = _auth_store(home)
+    active = str(store.get("active_provider") or "").strip()
+    if active and canonical_provider_id(active) == "nous":
+        providers = store.get("providers")
+        state = providers.get("nous") if isinstance(providers, dict) else None
+        if isinstance(state, dict) and (
+            state.get("auth_method") == "anonymous" or state.get("account_tier") == "anonymous"
+        ):
+            active = ""
+    raw.add(active)
+    return {canonical_provider_id(name) for name in raw} - {""}
 
 
 def routes_at_hosts(home: Path, hosts: tuple[str, ...]) -> bool:

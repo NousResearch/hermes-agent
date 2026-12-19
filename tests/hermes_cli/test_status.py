@@ -146,6 +146,7 @@ class TestShowStatusXaiOAuth:
         """Nous/Codex/MiniMax rows must still appear when xAI import fails."""
         import hermes_cli.auth as auth_mod
         status_mod = _base_xai_mocks(monkeypatch, tmp_path)
+        (tmp_path / "config.yaml").write_text("model:\n  provider: minimax-oauth\n", encoding="utf-8")
         monkeypatch.setattr(auth_mod, "get_nous_auth_status_local",
                             lambda: {"logged_in": True}, raising=False)
         monkeypatch.delattr(auth_mod, "get_xai_oauth_auth_status", raising=False)
@@ -160,6 +161,7 @@ class TestShowStatusXaiOAuth:
         """show_status must not propagate an exception raised by get_xai_oauth_auth_status."""
         import hermes_cli.auth as auth_mod
         status_mod = _base_xai_mocks(monkeypatch, tmp_path)
+        (tmp_path / "config.yaml").write_text("model:\n  provider: openai-codex\n", encoding="utf-8")
 
         def _raises():
             raise RuntimeError("backend unreachable")
@@ -170,11 +172,13 @@ class TestShowStatusXaiOAuth:
         out = capsys.readouterr().out
 
         assert "◆ Auth Providers" in out
+        assert "OpenAI Codex" in out
 
     def test_status_function_returns_none_does_not_crash(self, monkeypatch, capsys, tmp_path):
         """get_xai_oauth_auth_status returning None must be handled gracefully."""
         import hermes_cli.auth as auth_mod
         status_mod = _base_xai_mocks(monkeypatch, tmp_path)
+        (tmp_path / "config.yaml").write_text("model:\n  provider: xai-oauth\n", encoding="utf-8")
         monkeypatch.setattr(auth_mod, "get_xai_oauth_auth_status",
                             lambda: None, raising=False)
 
@@ -182,6 +186,61 @@ class TestShowStatusXaiOAuth:
         out = capsys.readouterr().out
 
         assert "xAI OAuth" in out
+
+
+def test_status_auth_providers_omit_unconfigured_oauth_rows_and_section(monkeypatch, capsys, tmp_path):
+    """Parity with doctor: optional OAuth rows (and the section) stay silent when unconfigured."""
+    import json
+
+    import hermes_cli.auth as auth_mod
+    from hermes_cli import status as status_mod
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(status_mod, "get_hermes_home", lambda: tmp_path, raising=False)
+    (tmp_path / "config.yaml").write_text("model:\n  provider: gemini\n", encoding="utf-8")
+    (tmp_path / "auth.json").write_text(json.dumps({
+        "version": 1,
+        "providers": {"nous": {"auth_method": "anonymous", "account_tier": "anonymous"}},
+    }), encoding="utf-8")
+    monkeypatch.setattr(auth_mod, "get_nous_auth_status_local",
+                        lambda: {"logged_in": False, "free_tier": True}, raising=False)
+    monkeypatch.setattr(auth_mod, "get_codex_auth_status",
+                        lambda: {"logged_in": False, "error": "No Codex credentials stored."}, raising=False)
+    monkeypatch.setattr(auth_mod, "get_qwen_auth_status", lambda: {"logged_in": False}, raising=False)
+    monkeypatch.setattr(auth_mod, "get_minimax_oauth_auth_status", lambda: {"logged_in": False}, raising=False)
+    monkeypatch.setattr(auth_mod, "get_xai_oauth_auth_status",
+                        lambda: {"logged_in": False, "error": "No xAI OAuth credentials stored."}, raising=False)
+
+    status_mod._render_auth_providers(SimpleNamespace(
+        config={}, nous_logged_in=False, nous_inference_present=False, nous_account_info=None))
+
+    out = capsys.readouterr().out
+    assert out == ""
+    assert "Auth Providers" not in out
+
+
+def test_status_auth_providers_show_configured_oauth_row(monkeypatch, capsys, tmp_path):
+    import hermes_cli.auth as auth_mod
+    from hermes_cli import status as status_mod
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(status_mod, "get_hermes_home", lambda: tmp_path, raising=False)
+    (tmp_path / "config.yaml").write_text("model:\n  provider: xai-oauth\n", encoding="utf-8")
+    monkeypatch.setattr(auth_mod, "get_nous_auth_status_local", lambda: {"logged_in": False}, raising=False)
+    monkeypatch.setattr(auth_mod, "get_codex_auth_status", lambda: {"logged_in": False}, raising=False)
+    monkeypatch.setattr(auth_mod, "get_qwen_auth_status", lambda: {"logged_in": False}, raising=False)
+    monkeypatch.setattr(auth_mod, "get_minimax_oauth_auth_status", lambda: {"logged_in": False}, raising=False)
+    monkeypatch.setattr(auth_mod, "get_xai_oauth_auth_status", lambda: {"logged_in": False}, raising=False)
+
+    status_mod._render_auth_providers(SimpleNamespace(
+        config={}, nous_logged_in=False, nous_inference_present=False, nous_account_info=None))
+
+    out = capsys.readouterr().out
+    assert "◆ Auth Providers" in out
+    xai_line = next(line for line in out.splitlines() if "xAI OAuth" in line)
+    assert "not logged in" in xai_line
+    for hidden in ("Nous Portal", "OpenAI Codex", "Qwen OAuth", "MiniMax OAuth"):
+        assert hidden not in out
 
 
 def test_show_status_reports_gateway_session_last_activity(monkeypatch, capsys, tmp_path):

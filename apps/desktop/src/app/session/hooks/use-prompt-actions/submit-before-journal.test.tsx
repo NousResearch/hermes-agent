@@ -159,7 +159,9 @@ const settle = () =>
 // refuses that write refuses the send instead of letting it out unrecoverable.
 it('journals a payload the outbox cannot rebuild before sending it', async () => {
   let land: () => void = () => undefined
-  const held = existingChat((_key, value) => (value === null ? Promise.resolve() : new Promise(resolve => (land = resolve))))
+  const held = existingChat((_key, value) =>
+    value === null ? Promise.resolve() : new Promise(resolve => (land = resolve))
+  )
 
   const sent = held.send('with a note', { submission_id: 'note-send', composerScope: 'stored-a', agentNote: 'ctx' })
   await settle()

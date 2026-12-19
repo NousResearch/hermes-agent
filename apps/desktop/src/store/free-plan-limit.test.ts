@@ -5,12 +5,13 @@ import type { SubscriptionStateResponse } from '@/app/settings/billing/types'
 
 import { attachFreePlanRecovery } from './free-plan-limit'
 
-const subscriptions = (paid: boolean | null, org = 'blocked-org') => ({
-  ok: true,
-  logged_in: true,
-  org_id: org,
-  paid_plan: paid
-}) as SubscriptionStateResponse
+const subscriptions = (paid: boolean | null, org = 'blocked-org') =>
+  ({
+    ok: true,
+    logged_in: true,
+    org_id: org,
+    paid_plan: paid
+  }) as SubscriptionStateResponse
 
 const host = () => ({
   current: vi.fn(() => true),

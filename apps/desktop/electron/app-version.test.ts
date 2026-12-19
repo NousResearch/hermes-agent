@@ -99,10 +99,18 @@ describe('artifact version identity', (): void => {
   // (status bar client item, About, version details) never takes the backend's version.
   it.each([
     ['a source install', null],
-    ['a bootstrap payload', { payload: 'bootstrap', displayVersion: '1.0.3', source: 'local', updateMechanism: 'self' }],
-    ['a bundled payload', { payload: 'bundled', tag: 'v1.0.3', displayVersion: '1.0.3', source: 'ci', updateMechanism: 'external' }]
+    [
+      'a bootstrap payload',
+      { payload: 'bootstrap', displayVersion: '1.0.3', source: 'local', updateMechanism: 'self' }
+    ],
+    [
+      'a bundled payload',
+      { payload: 'bundled', tag: 'v1.0.3', displayVersion: '1.0.3', source: 'ci', updateMechanism: 'external' }
+    ]
   ])('labels %s with its own client version while on an older remote backend', (_shape, stamp): void => {
-    expect(desktopVersionInfo(stamp as InstallStamp | null, { backend: '1.0.2', client: '1.0.3' }, '0.0.0')).toMatchObject({
+    expect(
+      desktopVersionInfo(stamp as InstallStamp | null, { backend: '1.0.2', client: '1.0.3' }, '0.0.0')
+    ).toMatchObject({
       appVersion: '1.0.3',
       backendVersion: '1.0.2',
       clientVersion: '1.0.3'

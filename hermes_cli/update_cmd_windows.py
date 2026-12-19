@@ -1064,7 +1064,9 @@ def _rollback_socket_pauses(intended: dict, adopted: dict | None, dispatched: se
         if adopted:
             adopted = record.retire_restored(adopted, intended, exited - owed)
     if owed:
-        adopted = record.merge_into(adopted, subset(owed))
+        # As in record_pause, the current incarnation wins over an older unverified relaunch
+        # of the same profile. Otherwise recovery can mistake a draining gateway for a restart.
+        adopted = record.merge_into(subset(owed), adopted or {})
     record.abandon_pause(intended, adopted)
 
 

@@ -178,8 +178,8 @@ def test_force_during_final_busy_probe_wins_the_deadline(tmp_path, action, monke
     assert resolve_shutdown_watchdog_delay(0) < windows._gateway_drain_timeout(acks) < float("inf")
 
 
-@pytest.mark.parametrize("late,restored,retry", [(True, True, False), (False, True, False),
-                                                 (True, False, False), (True, True, True)])
+@pytest.mark.parametrize("late,restored,retry", [(True, True, None), (False, True, None),
+                                                 (True, False, None), (True, True, 31), (True, True, 33)])
 def test_partial_socket_failure_restarts_only_exited_siblings(tmp_path, action, monkeypatch, capsys, late, restored, retry):
     from hermes_cli import update_cmd
 
@@ -195,8 +195,8 @@ def test_partial_socket_failure_restarts_only_exited_siblings(tmp_path, action, 
              "identities": {str(pid): record.identity()["ct"], "31": "ct:0.000"}}
     adopted = None
     if retry:
-        adopted = {"profiles": {"exited": 31, "other": 44}, "identities": {"31": "ct:0.000", "44": "ct:0.000"},
-                   "stop_prepared": ["31", "44"], "stop_requested": ["31", "44"], "stop_sent": []}
+        adopted = {"profiles": {"exited": retry, "other": 44}, "identities": {str(retry): "ct:0.000", "44": "ct:0.000"},
+                   "stop_prepared": [str(retry), "44"], "stop_requested": [str(retry), "44"], "stop_sent": []}
         record.merge_into(token, adopted)
     record.mark_stop_requested(token, fleet)
     sent = []
@@ -206,7 +206,7 @@ def test_partial_socket_failure_restarts_only_exited_siblings(tmp_path, action, 
     def wait(pids, timeout):
         assert 0 < timeout < float("inf")
         body = record.read()
-        assert body and set(body["token"]["stop_prepared"]) == {str(p) for p in pids} | ({"44"} if retry else set())
+        assert body and set(body["token"]["stop_prepared"]) == {str(p) for p in pids} | ({str(retry), "44"} if retry else set())
         waits.append(set(pids))
         return {pid} & set(pids)
 
@@ -259,6 +259,26 @@ def test_partial_socket_failure_restarts_only_exited_siblings(tmp_path, action, 
         assert str(pid) not in owed["stop_sent"]
         recovered, _ = record.adopt_orphans()
         assert recovered is not None and recovered["profiles"] == expected
+
+
+def test_retry_holds_the_current_gateway_not_its_previous_pid(action):
+    # The previous updater died before verifying the replacement. Our stop is still in flight.
+    pid = os.getpid()
+    adopted = {"profiles": {"default": 5000001, "other": 5000002},
+               "identities": {"5000001": "ct:0.000", "5000002": "ct:0.000"},
+               "stop_requested": ["5000001", "5000002"], "stop_sent": ["5000001", "5000002"]}
+    token = {"profiles": {"default": pid}, "identities": {str(pid): record.identity()["ct"]}}
+    record.record_pause(token, adopted, [])
+    record.mark_stop_requested(token, [pid])
+    record.mark_stop_prepared(token, pid)
+    windows._rollback_socket_pauses(token, adopted, {pid})
+
+    recovered, _ = record.adopt_orphans()
+    assert recovered is not None
+    draining = record.split_draining(recovered)
+    assert draining["profiles"] == {"default": pid}
+    assert draining["stop_prepared"] == [str(pid)] and not draining["stop_sent"]
+    assert recovered["profiles"] == {"other": 5000002}
 
 
 def test_in_flight_socket_debt_survives_split_then_adoption(action):

@@ -33,7 +33,7 @@ from agent.stream_diag import turn_trace_mark
 from agent.prompt_refresh import refresh_warm_prompt
 from agent.prompt_cache_lifecycle.tier import maybe_upgrade_cache_tier
 from agent.message_metadata import (
-    PERSISTENCE_ONLY_MESSAGE_FIELDS, append_message, stamp_message_timestamp,
+    PERSISTENCE_ONLY_MESSAGE_FIELDS, append_message, begin_turn_token, stamp_message_timestamp,
     TYPED_ASK, stamp_typed_ask, typed_ask_fields, typed_ask_text, REQUEST_REASONING_TOKENS, stamped_reasoning_tokens,
     data_use_requirement, MERGED_TURN_PREFIX,
 )
@@ -688,6 +688,7 @@ def _bind_turn_identity(
     agent._stream_callback = stream_callback  # picked up by _interruptible_api_call
     agent._persist_user_message_idx = agent._current_turn_message_uid = agent._current_turn_staged = None
     agent._current_turn_uids = set()  # every message_uid issued this turn (staged row, flushed output rows)
+    begin_turn_token(agent)  # rows this turn appends carry it; only those count as its output
     agent._persist_user_message_override = persist_user_message
     agent._persist_user_message_timestamp = persist_user_timestamp
     agent._persist_user_message_platform_id = persist_user_platform_id

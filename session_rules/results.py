@@ -77,9 +77,12 @@ def result_turn_start(value: dict, user_message: Any) -> tuple[int, Any]:
     return anchor + 1, anchor if anchor >= 0 else None
 
 
+_LIVE_TURN_KEYS = frozenset({MERGED_TURN_SPANS, "_turn_token"})  # in-memory turn bookkeeping, never stored
+
+
 def _without_turn_layout(messages: list) -> list:
-    """Copies of the rows a stored result keeps, without the in-memory constituent layout (live rows untouched)."""
-    return [{k: v for k, v in m.items() if k != MERGED_TURN_SPANS} if isinstance(m, dict) and MERGED_TURN_SPANS in m
+    """Copies of the rows a stored result keeps, without the in-memory turn bookkeeping (live rows untouched)."""
+    return [{k: v for k, v in m.items() if k not in _LIVE_TURN_KEYS} if isinstance(m, dict) and _LIVE_TURN_KEYS & m.keys()
             else m for m in messages]
 
 

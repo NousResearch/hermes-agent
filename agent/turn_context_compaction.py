@@ -119,36 +119,11 @@ def _reanchor(agent: Any, messages: list[Any], user_message: Any) -> int:
     api_content stamp, injection site and persist-override row hit the same dict."""
     from agent.turn_context import reanchor_current_turn_user_idx
 
+    # The staged uid is immutable: a projection without it (a context engine that rebuilt the rows) leaves the
+    # turn unproven (-1), so no override lands; build_api_messages still sends the turn's context on the wire.
     idx = reanchor_current_turn_user_idx(messages, user_message, agent._current_turn_message_uid)
-    if idx < 0 and isinstance(agent._current_turn_message_uid, str):
-        idx = _rebind_staged_turn(agent, messages)
     agent._persist_user_message_idx = idx
     return idx
-
-
-def _rebind_staged_turn(agent: Any, messages: list[Any]) -> int:
-    """A context engine that rebuilt rows without uids still ends on this turn's own staged message: the
-    projection's LAST row, a user row that is the staged dict or holds its content (a folded todo snapshot aside).
-    That row takes the turn's
-    identity (its own uid when the store issued one); anything else stays unproven (-1). Never a text search of
-    history: only the final row, compared with the agent's own staged input."""
-    from agent.conversation_compression import _strip_stale_todo_snapshot
-
-    staged, last = agent._current_turn_staged, messages[-1] if messages else None
-    if not (isinstance(staged, dict) and isinstance(last, dict) and last.get("role") == "user"):
-        return -1
-    # Compaction may have folded the todo snapshot onto it: compare with that fold undone.
-    if last is not staged and last.get("content") != staged.get("content") and _strip_stale_todo_snapshot(
-            last.get("content")) != _strip_stale_todo_snapshot(staged.get("content")):
-        return -1
-    from agent.message_metadata import MESSAGE_UID
-    from session_rules.turns import message_uid_or_none
-
-    if (uid := message_uid_or_none(last)) is None:
-        uid = last[MESSAGE_UID] = agent._current_turn_message_uid
-    agent._current_turn_message_uid = uid
-    agent._current_turn_uids.add(uid)
-    return len(messages) - 1
 
 
 # ── Turn-start passes ──

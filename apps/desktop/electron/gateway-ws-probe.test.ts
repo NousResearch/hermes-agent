@@ -14,6 +14,7 @@ import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, test, vi } from 'vitest'
 
 import {
+  checkGatewayWebSocket,
   DEFAULT_CONNECT_TIMEOUT_MS,
   DEFAULT_PROGRESS_CHECK_INTERVAL_MS,
   probeGatewayWebSocket,
@@ -107,6 +108,30 @@ test('probe fails when the gateway accepts then immediately closes (auth rejecte
   assert.match(result.reason, /credential rejected/)
   assert.match(result.reason, /4403/)
   assert.match(result.reason, /forbidden/)
+})
+
+const authAdvice = /credential|auth|firewall/i
+
+test.each([
+  { code: 4513, reason: 'gateway_unavailable: dial_failed', message: /session relay could not connect/i, omit: authAdvice },
+  { code: 4514, reason: 'gateway_lost', message: /session relay lost/i, omit: authAdvice },
+  { code: 4403, reason: 'forbidden', message: /credential rejected.*firewall/i, omit: /session relay/i }
+])('connection test distinguishes relay and credential failures ($code)', async ({ code, reason, message, omit }) => {
+  const { FakeWs, instances } = makeFakeWs()
+  vi.stubGlobal('WebSocket', FakeWs)
+  try {
+    const pending = checkGatewayWebSocket('ws://host/api/ws', {})
+    instances[0].emit('open')
+    instances[0].emit('close', { code, reason })
+    await assert.rejects(pending, (error: Error) => {
+      assert.match(error.message, message)
+      assert.ok(error.message.includes(`code ${code}: ${reason}`))
+      assert.doesNotMatch(error.message, omit)
+      return true
+    })
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })
 
 test('probe times out when the socket never opens', async () => {

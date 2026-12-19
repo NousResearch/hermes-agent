@@ -30,6 +30,8 @@
  * See ``spawnedBackendProbeOptions``.
  */
 
+import { isRelayGatewayCloseCode, WS_CLOSE_GATEWAY_UNAVAILABLE } from '../../shared/src/gateway-failure'
+
 const DEFAULT_CONNECT_TIMEOUT_MS = 10_000
 // After the upgrade is accepted, a gateway that rejects the credential
 // post-handshake closes the socket almost immediately. Wait a short grace
@@ -43,7 +45,7 @@ const DEFAULT_PROGRESS_CHECK_INTERVAL_MS = 1_000
  * Attempt a live WebSocket connection and classify the outcome.
  *
  * @param {string} wsUrl - Fully-formed ws(s):// URL including the credential.
- * @returns {Promise<{ ok: boolean, reason?: string }>}
+ * @returns {Promise<{ ok: boolean, reason?: string, relayFailure?: boolean }>}
  */
 function probeGatewayWebSocket<T>(
   wsUrl: string,
@@ -167,6 +169,16 @@ function probeGatewayWebSocket<T>(
         return
       }
 
+      if (isRelayGatewayCloseCode(event?.code)) {
+        const message =
+          event.code === WS_CLOSE_GATEWAY_UNAVAILABLE
+            ? 'The session relay could not connect to the Hermes gateway.'
+            : 'The session relay lost its connection to the Hermes gateway.'
+
+        finish({ ok: false, relayFailure: true, reason: closeReason(event, message) })
+        return
+      }
+
       if (opened) {
         // Opened, then closed inside the grace window: the upgrade was accepted
         // but the session was refused (e.g. ws-ticket/token rejected, or a
@@ -242,6 +254,29 @@ function probeGatewayWebSocket<T>(
       connectTimer = setTimeout(check, connectTimeoutMs)
     }
   })
+}
+
+async function checkGatewayWebSocket(wsUrl: string | null, headers: Record<string, string>) {
+  // Older runtimes without WebSocket can only perform the HTTP check.
+  if (!wsUrl || typeof globalThis.WebSocket !== 'function') {
+    return
+  }
+
+  const probe = await probeGatewayWebSocket(wsUrl, { WebSocketImpl: globalThis.WebSocket, headers })
+
+  if (probe.ok) {
+    return
+  }
+
+  // A relay close means the client already reached the server over WebSocket.
+  if (probe.relayFailure) {
+    throw new Error(`${probe.reason} Check the Hermes logs on the server.`)
+  }
+
+  throw new Error(
+    `Reached the gateway over HTTP, but the live WebSocket (/api/ws) connection failed: ${probe.reason} ` +
+      'The HTTP check can pass while the WebSocket is blocked by a proxy, firewall, or gateway auth/origin guard.'
+  )
 }
 
 function addListener(socket, type, handler) {
@@ -322,6 +357,7 @@ function spawnedBackendProbeOptions(isChildAlive: () => boolean) {
 }
 
 export {
+  checkGatewayWebSocket,
   DEFAULT_CONNECT_TIMEOUT_MS,
   DEFAULT_PROGRESS_CHECK_INTERVAL_MS,
   DEFAULT_READY_GRACE_MS,

@@ -15,13 +15,22 @@ import { $backendUpdateWait } from '@/store/backend-update-wait'
 import { $checkInReopenable, reopenCheckIn } from '@/store/check-in'
 import { $cronJobs } from '@/store/cron'
 import { $firstTimeSplashReopenable, reopenFirstTimeSplash } from '@/store/first-time-splash'
+import { $freeTierRoute } from '@/store/free-tier'
 import { $trayFreeTierNotice, dismissFreeTierNotice, sanitizePortalNoticeUrl } from '@/store/free-tier-notices'
 import { openFreeTierSignIn } from '@/store/free-tier-sign-in'
-import { $mobileAppPaidPlan, checkMobileAppPaidPlan, cloudMoveApplies, HERMES_MOBILE_URL } from '@/store/mobile-app-notice'
+import {
+  $mobileAppPlan,
+  $mobileAppPlanEpoch,
+  $mobileAppRoute,
+  checkMobileAppPaidPlan,
+  cloudMoveApplies,
+  HERMES_MOBILE_URL,
+  mobileAppPaidHere
+} from '@/store/mobile-app-notice'
 import { $newVersionReady } from '@/store/new-version'
 import { createNotificationTray, type TrayItemSource, type TrayItemState } from '@/store/notification-tray'
 import { $renameSplashReopenable, reopenRenameSplash } from '@/store/rename-splash'
-import { $connection } from '@/store/session'
+import { $connection, $gatewayState } from '@/store/session'
 import { $updateSignal } from '@/store/update-signal'
 import { $backendUpdateApply, $updateOverlayOpen, openUpdateOverlayFor, startActiveUpdate } from '@/store/updates'
 import { $usageStatsOfferPlace, clearUsageStatsOffer, openUsageStatsDetails } from '@/store/usage-stats-offer'
@@ -446,25 +455,31 @@ function RoutineResultCard({ close, unseen }: TrayCardProps) {
 }
 
 /** Hermes Mobile is out (store/mobile-app-notice.ts): news once for every install that reaches this
- *  version, once it has a backend whose agents the phone could reach, and its × clears it for good
- *  (the token never changes). */
-const $mobileAppItem = computed($connection, (connection): null | TrayItemState =>
-  connection ? { news: 'v1' } : null
+ *  version, listed while a backend whose agents the phone could reach is connected. Its × clears it
+ *  for good: the token never changes, and the tray keeps it while the item is away. */
+const $mobileAppItem = computed($gatewayState, (state): null | TrayItemState =>
+  state === 'open' ? { news: 'v1' } : null
 )
 
 /** The mobile app's download page, and for a person on a paid Nous Portal plan a way to move their
- *  agents to Hermes Cloud, where they stay on for the app. The plan is read once the row shows. */
+ *  agents to Hermes Cloud, where they stay on for the app. The plan is read while the row shows,
+ *  again for each route or account the window moves to. */
 function MobileAppCard({ close, unseen }: TrayCardProps) {
   const copy = useDiscoveryCopy().mobileApp
   const api = useBillingApi()
   const navigate = useNavigate()
-  const paid = useStore($mobileAppPaidPlan)
+  const plan = useStore($mobileAppPlan)
+  const epoch = useStore($mobileAppPlanEpoch)
   const connection = useStore($connection)
-  const offerCloud = paid && cloudMoveApplies(connection)
+  const freeTierRoute = useStore($freeTierRoute)
+  const route = useStore($mobileAppRoute)
+  // A boolean, not the descriptor: window state (fullscreen, maximize) rides on it too.
+  const cloudApplies = cloudMoveApplies(connection)
+  const offerCloud = mobileAppPaidHere(plan, route, connection)
 
   useEffect(() => {
-    void checkMobileAppPaidPlan(api)
-  }, [api])
+    void checkMobileAppPaidPlan({ fetchSubscriptionState: api.fetchSubscriptionState })
+  }, [api, cloudApplies, epoch, freeTierRoute, route])
 
   return (
     <TrayCard
@@ -525,7 +540,7 @@ export const TRAY_ITEMS: readonly TrayItemDefinition[] = [
     $state: computed($checkInReopenable, reopenable => (reopenable ? { news: 'v1' } : null)),
     Card: CheckInCard
   },
-  { id: 'mobile-app', $state: $mobileAppItem, Card: MobileAppCard }
+  { id: 'mobile-app', $state: $mobileAppItem, Card: MobileAppCard, keepWhileAbsent: true }
 ]
 
 export const notificationTray = createNotificationTray(TRAY_ITEMS)

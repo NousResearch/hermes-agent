@@ -647,6 +647,7 @@ def _init_anthropic_client(agent, api_key, base_url, _provider_timeout):
     from agent.anthropic_credentials import native_anthropic_fallback_token
     agent.client = None
     agent._client_kwargs = {}
+    agent.base_url = base_url or ""
     agent._anthropic_base_url = base_url
     if agent.provider == "bedrock":
         # AnthropicBedrock SDK for full feature parity (prompt caching, thinking budgets).

@@ -18,7 +18,7 @@ from typing import Any, Callable, Iterator, Mapping, NoReturn
 from persistence.authority.vocabulary import admission_fingerprint
 from persistence.core.canonical import canonical_json
 from persistence.core.errors import AuthorityRefusal, FenceStale, PermanentStoreError, ProofRejected, StaleFenceKind
-from persistence.workers.vocabulary import CHILD_SEPARATOR, RECEIPT_PAYLOAD_MAX_BYTES
+from persistence.workers.vocabulary import CHILD_SEPARATOR, RECEIPT_PAYLOAD_MAX_BYTES, RECEIPT_RESULT_MAX_BYTES
 
 from .._authority import _AUTHORITY_KEY, Staged, authority_state, session_runtime
 from ..authority.admissions_rows import _bound_id
@@ -197,7 +197,10 @@ def apply(store: Any, operation: str, payload: Any, handler: Handler, *, epoch: 
             result = handler(step, decoded)
         changed = operation not in READ_ONLY and (step.wrote or (staged.scope, authority) != before) or operation == "execution.finish"
         state.failpoints.hit(WRITE_FAILPOINT)
-        authority["receipts"][(worker["execution_id"], sequence)] = {"digest": digest, "result": json.loads(json.dumps(result, ensure_ascii=True, allow_nan=False))}
+        stored = json.dumps(result, ensure_ascii=True, allow_nan=False)
+        if len(stored) > RECEIPT_RESULT_MAX_BYTES:
+            raise AuthorityRefusal("receipt_result_too_large", field="result", detail=f"{operation} result {len(stored)} bytes")
+        authority["receipts"][(worker["execution_id"], sequence)] = {"digest": digest, "result": json.loads(stored)}
         worker["last_sequence"] = sequence
         worker["status"] = "terminal" if operation == "execution.finish" else "running"
         if changed:

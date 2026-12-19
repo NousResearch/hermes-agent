@@ -17,8 +17,10 @@ __all__ = [
     "PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY",
     "REASONING_REJECTED_CARRIERS_MODEL_CONFIG_KEY",
     "RECEIPT_PAYLOAD_MAX_BYTES",
+    "RECEIPT_RESULT_MAX_BYTES",
     "ROW_ANNOTATION_KEYS",
     "SIDECAR_KEYS",
+    "TRANSCRIPT_APPEND_CHUNK_ROWS",
     "USAGE_ANCHOR_MODEL_CONFIG_KEY",
     "WORKER_CONSTRUCTOR_CONFIG_KEYS",
     "WORKER_MESSAGE_FIELDS",
@@ -87,6 +89,17 @@ WORKER_CONSTRUCTOR_CONFIG_KEYS = frozenset({"max_iterations", "max_tokens", "rea
 #: worker journal holds two such entries (``agent/runtime_session_store.py``). No row-count cap: a
 #: long transcript is no larger for having more rows (#150588).
 RECEIPT_PAYLOAD_MAX_BYTES = 64 * 1024 * 1024
+
+#: The largest stored result one worker receipt may commit. The reply carries one annotation per row
+#: (identity, digest and possibly the stored row), so it is not bounded by the request: the owner
+#: measures it inside the receipt transaction and refuses (``receipt_result_too_large``) before
+#: anything commits. It is the worker's receive cap (the owner listener's 384 MiB frame) less 8 MiB
+#: for the reply's envelope, so no reply the worker could receive before is refused now.
+RECEIPT_RESULT_MAX_BYTES = 376 * 1024 * 1024
+
+#: The most rows one ``transcript.append`` receipt carries: the worker splits a longer batch into
+#: receipts of this size, so each one's annotation reply stays far below the result cap.
+TRANSCRIPT_APPEND_CHUNK_ROWS = 5000
 
 
 def row_annotations(messages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:

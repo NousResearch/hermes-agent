@@ -526,6 +526,20 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
                     self.journal = candidate
                     results.append(result)
             except Exception as exc:
+                if str(exc) == 'receipt_result_too_large' and len(self.journal['pending']) == 1:
+                    # The owner refused before committing (its sequence is not consumed): the entry
+                    # can never be answered, so it leaves the journal instead of being resent forever.
+                    # A refused prune is released (the original transcript stays); any other write
+                    # stays a loud, sticky failure, as a refused append always is (#150588).
+                    refused = self.journal['pending'][0]
+                    candidate = dict(self.journal, pending=self.journal['pending'][1:],
+                                     next_sequence=refused['sequence'])
+                    self._save(candidate)
+                    self.journal = candidate
+                    if refused['operation'] in _CAPACITY_RELEASABLE:
+                        self.failure = None
+                        self._failure_retryable = False
+                        raise WorkerPersistenceError('receipt_result_too_large') from exc
                 self._record_failure(exc)
                 raise
             self.failure = None
@@ -595,9 +609,16 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         if compression_lock_holder is not None or turn_lease_ttl_seconds != 300.0:
             return self._append_compression_messages(session_id, messages, compression_lock_holder,
                 turn_lease_holder, turn_lease_ttl_seconds)
-        result = self._apply('transcript.append', {'messages': messages, 'turn_lease_holder': turn_lease_holder})
-        apply_row_annotations(messages, result['annotations'])
-        return result['count']
+        # One receipt per chunk: a receipt's reply carries an annotation per row, so a long batch in
+        # one receipt could outgrow the reply the owner may commit (RECEIPT_RESULT_MAX_BYTES).
+        from persistence.workers.vocabulary import TRANSCRIPT_APPEND_CHUNK_ROWS
+        count = 0
+        for start in range(0, max(len(messages), 1), TRANSCRIPT_APPEND_CHUNK_ROWS):
+            chunk = messages[start:start + TRANSCRIPT_APPEND_CHUNK_ROWS]
+            result = self._apply('transcript.append', {'messages': chunk, 'turn_lease_holder': turn_lease_holder})
+            apply_row_annotations(chunk, result['annotations'])
+            count += result['count']
+        return count
 
     def try_acquire_session_turn_lease(self, session_id, holder, *, ttl_seconds=300.0, patience_s=None):
         self._session(session_id)

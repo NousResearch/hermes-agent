@@ -1,4 +1,5 @@
-"""What a profile export scrubs from its staged copy, and the saved-gateways stores profiles never carry.
+"""What a profile export scrubs from its staged copy, the saved-gateways stores profiles never
+carry, and how a profile copy snapshots SQLite databases without dropping a live holder's locks.
 
 Split out of :mod:`hermes_cli.profiles` (its facade over the clone/export paths).
 """
@@ -6,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 from pathlib import Path
 
 # The machine's saved-gateways list and its OAuth sign-ins (``hermes_cli.gateway_connections``), with
@@ -81,3 +83,67 @@ def scrub_export_secrets(staged: Path) -> None:
         if is_link:
             path.unlink()
         path.write_text(redacted, encoding="utf-8")
+
+
+# SQLite databases a profile copy (export, --clone-all, cloned plugins/skills) must snapshot
+# rather than plain-copy, and the sidecars that must never travel beside the snapshot: pairing
+# a fresh snapshot with the live -wal/-shm/-journal is a torn restore (hermes_cli.backup drops
+# them for the same reason), and merely opening a sidecar to copy it is itself the lock hazard
+# below.
+_SQLITE_DB_SUFFIXES = (".db", ".sqlite", ".sqlite3")
+_SQLITE_SIDECAR_SUFFIXES = tuple(
+    f"{suffix}-{sidecar}" for suffix in _SQLITE_DB_SUFFIXES for sidecar in ("wal", "shm", "journal"))
+
+
+def is_sqlite_sidecar(name: str) -> bool:
+    """True for a SQLite ``-wal``/``-shm``/``-journal`` sidecar name (any case spelling)."""
+    return name.casefold().endswith(_SQLITE_SIDECAR_SUFFIXES)
+
+
+def _looks_like_sqlite(path: Path) -> bool:
+    """True when *path* carries the SQLite header magic, or is empty (SQLite's own spelling of
+    an empty database, whose committed rows may still live only in its ``-wal``). The caller
+    holds the lock guard, so this raw open/close cannot cancel a live holder's locks."""
+    with open(path, "rb") as handle:
+        header = handle.read(16)
+    return not header or header == b"SQLite format 3\x00"
+
+
+def copy_profile_file(src: str, dst: str) -> str:
+    """``shutil.copytree`` copy function for profile trees: plain copy, except SQLite databases.
+
+    A plain copy of a database this process holds open (a plugin store during ``/export`` or a
+    dashboard clone) cancels that connection's POSIX locks — ``close()`` drops them process-wide
+    (sqlite.org/howtocorrupt.html §2.2) — so the next foreign process to close the database
+    unlinks the still-live ``-wal`` and later commits land in a nameless file. Snapshotting with
+    SQLite's backup API alone does not fix that: the snapshot connection's own ``close()``
+    cancels the same locks. So the holder's ranges are first re-held as OFD locks
+    (``persistence.sqlite._state.lockguard``, the guard ``state.db`` already carries), which a
+    stray close cannot cancel; releasing afterwards swaps them back for the POSIX locks SQLite
+    believes it holds. A database that cannot be snapshotted fails the copy rather than
+    shipping a torn or lock-stripping plain copy; a ``.db``-named file without the SQLite
+    header is not a database and copies plainly.
+    """
+    source, dest = Path(src), Path(dst)
+    if source.suffix.casefold() not in _SQLITE_DB_SUFFIXES:
+        return shutil.copy2(src, dst)
+    from hermes_cli.backup_sqlite import _safe_copy_db
+    from persistence.sqlite._state import lockguard
+
+    held = lockguard.hold(source)
+    try:
+        if not _looks_like_sqlite(source):
+            return shutil.copy2(src, dst)
+        copied = _safe_copy_db(source, dest)
+        # A connection opened while the snapshot ran had its POSIX locks cancelled by the
+        # snapshot's close without ever being guarded; guard it now so release() re-takes
+        # its POSIX locks instead of leaving it unlocked.
+        lockguard.hold(source, held)
+    finally:
+        lockguard.release(held)
+    if not copied:
+        raise OSError(
+            f"could not snapshot SQLite database {source} for the profile copy; "
+            "refusing to plain-copy a live database")
+    shutil.copystat(src, dst)
+    return dst

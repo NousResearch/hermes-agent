@@ -259,7 +259,14 @@ export function roomCycle(
   const thread = owning.find(row => row.thread_id !== undefined)?.thread_id ?? focus
   const live = owning.filter(isLive).map(row => row.member_id)
   const current = rounds.length ? Math.max(...rounds) : guessedRound(events, thread === undefined ? undefined : discussions.get(thread), live)
-  const max = typeof maxRounds === 'number' && maxRounds > 0 ? maxRounds : undefined
+  // A Continue opens another full budget for this same discussion. `max_rounds` is the base
+  // budget the gateway reports, so showing it alone makes a valid resumed round look impossible.
+  const discussion = thread === undefined ? undefined : discussions.get(thread)
+
+  const continues = discussion === undefined ? 0 : events.filter(event =>
+    event.kind === 'room.continued' && str(event.payload.discussion_event_id) === discussion).length
+
+  const max = typeof maxRounds === 'number' && maxRounds > 0 ? maxRounds * (continues + 1) : undefined
 
   return { kind: 'working', round: current + 1, maxRounds: max, members: live }
 }

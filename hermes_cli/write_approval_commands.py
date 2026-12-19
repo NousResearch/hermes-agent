@@ -3,10 +3,15 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
-from typing import List, Optional
+import logging
+import uuid
+from typing import Any, List, Optional
 
 from approval import write_approval as wa
+
+logger = logging.getLogger(__name__)
 
 
 def _fmt_state(subsystem: str) -> str:
@@ -33,13 +38,18 @@ def _fmt_pending_list(subsystem: str) -> str:
 
 
 def handle_pending_subcommand(
-    subsystem: str, args: list[str], *, memory_store=None, set_mode_fn=None) -> Optional[str]:
+    subsystem: str, args: list[str], *, memory_store=None, set_mode_fn=None, memory_manager=None,
+    platform: str = "cli") -> Optional[str]:
     """Dispatch a /memory or /skills write-approval subcommand.
 
     ``memory_store`` applies approved memory writes (CLI passes its live store; gateway a freshly
-    loaded one); ``set_mode_fn`` persists the write_approval boolean. Returns text for the user,
-    or None when the args are not a write-approval subcommand so the caller falls through to its
-    other handling (e.g. /skills search).
+    loaded one); ``set_mode_fn`` persists the write_approval boolean. ``memory_manager`` is the live
+    agent's ``MemoryManager`` (CLI/TUI): an approved memory write is mirrored to its external
+    providers once it lands, as an ungated write is at tool-call time. Without one (gateway,
+    hermes-write-judge) the profile's configured provider is opened just for the mirror;
+    ``platform`` names the surface for that provider's scoping. Returns text for the user, or None
+    when the args are not a write-approval subcommand so the caller falls through to its other
+    handling (e.g. /skills search).
     """
     if not args:
         return f"{_fmt_state(subsystem)}\n\n" + _fmt_pending_list(subsystem)
@@ -47,7 +57,7 @@ def handle_pending_subcommand(
     if sub == "pending":
         return _fmt_pending_list(subsystem)
     if sub in {"approve", "apply"}:
-        return _approve(subsystem, rest, memory_store)
+        return _approve(subsystem, rest, memory_store, memory_manager, platform)
     if sub in {"reject", "deny", "drop"}:
         return _reject(subsystem, rest)
     if sub == "diff" and subsystem == wa.SKILLS:
@@ -61,7 +71,7 @@ def _usage(subsystem: str) -> str:
     return f"Usage: /{subsystem} approve|reject <id>  (or 'all')"
 
 
-def _approve(subsystem: str, rest: list[str], memory_store) -> str:
+def _approve(subsystem: str, rest: list[str], memory_store, memory_manager=None, platform: str = "cli") -> str:
     if not rest:
         return _usage(subsystem)
     target = rest[0]
@@ -77,16 +87,23 @@ def _approve(subsystem: str, rest: list[str], memory_store) -> str:
         targets = [rec]
 
     applied, failed, overwritten, patched, removed = 0, [], [], [], []
-    for rec in targets:
-        ok, msg, result = _apply_one(subsystem, rec, memory_store)
-        if ok:
-            wa.discard_pending(subsystem, rec["id"])
-            applied += 1
-            overwritten.extend(f"  {rec['id']}: {text}" for text in _changed_entries(result, "replaced"))
-            patched.extend(f"  {rec['id']}: {text}" for text in _changed_entries(result, "patched"))
-            removed.extend(f"  {rec['id']}: {text}" for text in _changed_entries(result, "removed"))
-        else:
-            failed.append(f"{rec['id']}: {msg}")
+    mirror = _ProviderMirror(memory_manager, platform) if subsystem == wa.MEMORY else None
+    try:
+        for rec in targets:
+            ok, msg, result = _apply_one(subsystem, rec, memory_store)
+            if ok:
+                wa.discard_pending(subsystem, rec["id"])
+                applied += 1
+                if mirror is not None:
+                    mirror.notify(rec, result)
+                overwritten.extend(f"  {rec['id']}: {text}" for text in _changed_entries(result, "replaced"))
+                patched.extend(f"  {rec['id']}: {text}" for text in _changed_entries(result, "patched"))
+                removed.extend(f"  {rec['id']}: {text}" for text in _changed_entries(result, "removed"))
+            else:
+                failed.append(f"{rec['id']}: {msg}")
+    finally:
+        if mirror is not None:
+            mirror.close()
 
     out = [f"Approved {applied} {subsystem} write(s)."]
     if overwritten:
@@ -140,6 +157,92 @@ def _apply_one(subsystem: str, rec, memory_store):
         return bool(result.get("success")), result.get("error", ""), result
     except Exception as e:
         return False, str(e), {}
+
+
+class _ProviderMirror:
+    """Mirrors approved memory writes to external memory providers, as the tool-call bridge
+    (``MemoryManager.notify_memory_tool_write``) mirrors an ungated write. A staged write is skipped
+    there (it has not landed), so the approve path is the one place it can reach a provider.
+
+    Uses the live agent's manager when the caller has one; otherwise opens the profile's configured
+    provider on first use and shuts it down in ``close`` (which drains its queued writes). The
+    manager keeps its own gates: profile scope, redaction, and each provider's own settings (e.g.
+    Hindsight's ``mirror_builtin_memory``). The write has already landed in MEMORY.md/USER.md, so
+    a mirror failure is logged and never reported as a failed approval.
+    """
+
+    def __init__(self, manager: Any = None, platform: str = "cli") -> None:
+        self._manager = manager
+        self._platform = platform or "cli"
+        self._owned: Any = None
+        self._resolved = manager is not None
+
+    def notify(self, rec: dict, result: dict) -> None:
+        try:
+            manager = self._resolve()
+            if manager is None:
+                return
+            metadata = {
+                "write_origin": "write_approval",
+                "execution_context": rec.get("origin") or "foreground",
+                "pending_id": rec.get("id") or "",
+                "platform": self._platform,
+                "tool_name": "memory",
+            }
+            manager.notify_memory_tool_write(result, rec.get("payload") or {},
+                                             build_metadata=lambda: dict(metadata))
+        except Exception:
+            logger.warning("Approved memory write %s was applied, but mirroring it to the memory provider failed",
+                           rec.get("id"), exc_info=True)
+
+    def _resolve(self) -> Any:
+        if not self._resolved:
+            self._resolved = True
+            self._owned = _open_profile_memory_manager(self._platform)
+        return self._manager if self._manager is not None else self._owned
+
+    def close(self) -> None:
+        owned, self._owned = self._owned, None
+        if owned is not None:
+            with contextlib.suppress(Exception):
+                owned.shutdown_all()
+
+
+def _open_profile_memory_manager(platform: str) -> Any:
+    """A ``MemoryManager`` holding this profile's configured external memory provider, initialized
+    for the profile's own home; None when the profile uses built-in memory only or the provider is
+    unavailable. The caller shuts it down."""
+    from tools.memory_tool import get_builtin_memory_config
+    from agent.memory_provider import is_core_memory_provider
+    name = str(get_builtin_memory_config().get("provider") or "").strip()
+    if is_core_memory_provider(name):
+        return None
+    from agent import agent_init_memory_provider as provider_init
+    from agent.memory_manager import MemoryManager
+    from hermes_constants import get_hermes_home
+    provider = provider_init.resolve_memory_provider(name)
+    if provider is None:
+        return None
+    manager = MemoryManager()
+    manager.add_provider(provider)
+    kwargs: dict[str, Any] = {
+        "session_id": f"memory-approve-{uuid.uuid4().hex[:12]}",
+        "platform": platform or "cli",
+        "hermes_home": str(get_hermes_home()),
+        "agent_context": "primary",
+        "agent_workspace": "hermes",
+    }
+    with contextlib.suppress(Exception):
+        from hermes_cli.profiles import get_active_profile_name
+        kwargs["agent_identity"] = get_active_profile_name()
+    try:
+        if manager.initialize_for_agent(**kwargs):
+            return manager
+    except Exception:
+        logger.warning("Memory provider %r failed to initialize for an approved memory write", name, exc_info=True)
+    with contextlib.suppress(Exception):
+        manager.shutdown_all()
+    return None
 
 
 def _reject(subsystem: str, rest: list[str]) -> str:

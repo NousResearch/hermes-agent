@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
+
+from tests.waiting import wait_until
 
 ROOT = Path(__file__).resolve().parents[3] / "integrations" / "ci_review"
 sys.path.insert(0, str(ROOT))
@@ -59,16 +60,23 @@ def test_timeout_is_a_failure_and_kills_the_run(tmp_path, monkeypatch):
 def test_timeout_kills_a_helper_that_left_the_process_group(tmp_path, monkeypatch):
     # Real `hermes chat` starts its sessions-only gateway with setsid, out of reach of killpg.
     monkeypatch.setenv("HERMES_REVIEW_API_KEY", "k")
-    marker = tmp_path / "helper-survived"
-    helper = f"import time, pathlib\ntime.sleep(6)\npathlib.Path({str(marker)!r}).write_text('x')\n"
+    pid_file = tmp_path / "helper.pid"
     script = tmp_path / "hermes_with_helper.py"
-    script.write_text("import subprocess, sys, time\n"
-                      f"subprocess.Popen([sys.executable, '-c', {helper!r}], start_new_session=True)\n"
+    script.write_text("import pathlib, subprocess, sys, time\n"
+                      "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True)\n"
+                      f"pathlib.Path({str(pid_file)!r}).write_text(str(p.pid))\n"
                       "time.sleep(30)\n", encoding="utf-8")
     rc, report = _run(tmp_path, f"{sys.executable} {script}", "--timeout", "2")
     assert rc == 4 and report["status"] == "timeout"
-    time.sleep(6)
-    assert not marker.exists()
+    pid = int(pid_file.read_text())
+
+    def gone() -> bool:
+        try:
+            return Path(f"/proc/{pid}/stat").read_text().split(")")[1].split()[0] in ("Z", "X")
+        except OSError:
+            return True
+
+    wait_until(gone, timeout=5, what="the detached helper to be killed")
 
 
 def test_missing_provider_key_skips_without_running_hermes(tmp_path, monkeypatch):

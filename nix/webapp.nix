@@ -16,6 +16,8 @@ hermesNpmLib.buildPnpmPackage {
     "scripts/build/node-deps-relay.mjs"
     "scripts/build/freshness.mjs"
     "scripts/build/frontend-common.mjs"
+    "scripts/build/react-compiler-cache.mjs"
+    "scripts/build/react-compiler-worker.mjs"
   ];
   pname = "hermes-webapp";
 

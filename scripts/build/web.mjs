@@ -5,8 +5,9 @@ import { cpSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { frontendArgs, isMain, productOutput, repoRoot, withProduct, workspaceTool } from './frontend-common.mjs'
+import { frontendArgs, isInside, isMain, productOutput, repoRoot, withProduct, workspaceTool } from './frontend-common.mjs'
 import { recordProduct, buildInputs } from './freshness.mjs'
+import { COMPILER_CACHE_ROOT_PLUGIN } from './react-compiler-cache.mjs'
 import { resolveSourceTsrs, typecheckWithTsrs } from './run-tsrs.mjs'
 
 // --- Bounded build (#63338) -------------------------------------------------
@@ -134,6 +135,12 @@ export async function buildWeb(options) {
   const inputs = buildInputs(source, 'web', { icons: publicIcons })
   const shouldTypecheck = options.typecheck !== false
   const { build } = await import(pathToFileURL(workspaceTool(source, 'web', 'vite')).href)
+  // Only persist the compiler cache inside `source` when publishing into `source`
+  // (developer / `hermes update` builds). Builds whose output lives outside `source`
+  // (Nix, release staging, isolated tests) treat `source` as strictly read-only.
+  const compilerCacheRoot = isInside(source, out)
+    ? path.join(source, '.cache/hermes-react-compiler-web')
+    : null
   await withProduct(out, async (product, scratch) => {
     if (shouldTypecheck) await runTypecheck(source, root, scratch)
     const publicDir = path.join(scratch, 'public')
@@ -147,6 +154,7 @@ export async function buildWeb(options) {
       configLoader: 'runner',
       cacheDir: path.join(scratch, 'vite-cache'),
       publicDir,
+      plugins: [{ name: COMPILER_CACHE_ROOT_PLUGIN, api: { cacheRoot: compilerCacheRoot } }],
       build: { outDir: product, emptyOutDir: true, reportCompressedSize: false }
     })
     if (!existsSync(path.join(product, 'index.html'))) throw new Error('Web build did not produce index.html')

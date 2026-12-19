@@ -4,8 +4,9 @@
 import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { frontendArgs, isMain, productOutput, withProduct, workspaceTool } from './frontend-common.mjs'
+import { frontendArgs, isInside, isMain, productOutput, withProduct, workspaceTool } from './frontend-common.mjs'
 import { buildInputs, outputIntact, recordProduct, sourceHash } from './freshness.mjs'
+import { COMPILER_CACHE_ROOT_PLUGIN } from './react-compiler-cache.mjs'
 
 // Vite's build manifest (apps/desktop/vite.config.ts names it too): the files a generation emitted.
 const manifestName = 'renderer-manifest.json'
@@ -83,12 +84,20 @@ export async function buildWebapp({ source, workspace, out }) {
   const { build } = await import(pathToFileURL(workspaceTool(workspace, app, 'vite')).href)
   // Webapp-only, so not in vite.config.ts (Electron's build); from the workspace, like the rest of what compiles.
   const { preloadMainBundle } = await import(pathToFileURL(join(workspace, app, 'scripts/preload-main-bundle.mjs')).href)
+  // Only persist the compiler cache inside `source` when publishing into `source`;
+  // out-of-tree builds (Nix, release staging, isolated tests) treat `source` as read-only.
+  const compilerCacheRoot = isInside(source, out)
+    ? join(source, '.cache/hermes-react-compiler')
+    : null
   await withProduct(out, async (product, scratch) => {
     await build({
       root: join(workspace, app),
       configLoader: 'runner',
       cacheDir: join(scratch, 'vite-cache'),
-      plugins: [preloadMainBundle()],
+      plugins: [
+        preloadMainBundle(),
+        { name: COMPILER_CACHE_ROOT_PLUGIN, api: { cacheRoot: compilerCacheRoot } },
+      ],
       build: { outDir: product, emptyOutDir: true, manifest: manifestName, reportCompressedSize: false },
     })
     if (!existsSync(join(product, 'index.html'))) throw new Error('Webapp build did not produce index.html')

@@ -56,10 +56,13 @@ def parked_outcome(execution_id: str) -> tuple[str, str | None] | None:
     """An accepted queue row is not a delivery while parked or after a final refusal."""
     root = get_hermes_home().resolve() / "cron" / "bot_chat_pending"
     failure = None
-    for _, record in _records(root, ("queued", "failed")):
-        if (record.get("job") or {}).get("execution_id") == execution_id:
+    for _, record in _records(root, ("queued", "failed", "ambiguous", "claimed")):
+        job = record.get("job")
+        if isinstance(job, dict) and job.get("execution_id") == execution_id:
             if record["status"] == "queued":
                 return "queued", None
+            # Like an unknown queue send, an uncertain legacy hand-off is
+            # never replayed and cannot inherit the queue's delivery ACK.
             failure = ("failed", str(record.get("error") or "Bot Chat delivery failed"))
     return failure
 
@@ -130,13 +133,17 @@ def _dispose(path: Path, record: dict) -> bool:
     from bots.live_delivery import deliver_to_live_owner, find_canonical_live_owner
 
     if reason := _malformed(record):
-        record.update(status="ambiguous", error=reason)
+        job = record.get("job")
+        tracked = isinstance(job, dict) and job.get("execution_id")
+        record.update(status="failed" if tracked else "ambiguous", error=reason)
         return True
     home = Path(record["home"]).resolve()
     for_failure = bool(record.get("for_failure"))
     if not (home / "state.db").is_file():
-        record.update(status="ambiguous", error=f"bot-chat delivery target no longer exists: {home}")
-    elif for_failure and not warning_notifications_enabled(
+        # No send attempted: an inaccessible store is not evidence of a
+        # missing session. Retry discovery next tick without spending budget.
+        return False
+    if for_failure and not warning_notifications_enabled(
             BOT_CHAT_POLICY_PLATFORM, load_user_config_effective(home / "config.yaml")):
         record.update(status="suppressed", error=None)
     else:

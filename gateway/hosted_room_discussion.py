@@ -609,7 +609,15 @@ def _scheduled_job(event: _ValidatedEvent | None) -> str | None:
     return str(event.actor.get("display_name") or event.actor.get("id"))
 
 
-def _format_message(event: _ValidatedEvent) -> str:
+def _member_label(handle: str, display_name: str) -> str:
+    """``@handle (Display Name)`` for the turn prompt; the handle stays the mention key, so a missing name or
+    one that only repeats the handle adds nothing (the router prompt's rule)."""
+    if display_name and display_name.casefold() != handle.casefold():
+        return f"@{handle} ({display_name})"
+    return f"@{handle}"
+
+
+def _format_message(event: _ValidatedEvent, display_names: Mapping[str, str]) -> str:
     if event.kind == "message.user" and (job := _scheduled_job(event)) is None:
         return f"User (user): {event.payload['text']}"
     # Scheduled output is agent-written too (often a summary of fetched content), so it gets the same
@@ -617,7 +625,9 @@ def _format_message(event: _ValidatedEvent) -> str:
     text = _MEMBER_CONTROL_FRAME_RE.sub(_MEMBER_CONTROL_FRAME_RELABEL, event.payload["text"])
     if event.kind == "message.user":
         return f'Scheduled job "{job}" (automated post, not the user): {text}'
-    return f"@{event.member_handle}: {text}"
+    # A member who has since left the room has no current name: keep its bare handle.
+    name = display_names.get(str(event.payload["member_id"]), "")
+    return f"{_member_label(str(event.member_handle), name)}: {text}"
 
 
 def _truncate_utf8_text(value: Any, *, max_bytes: int, suffix: str = "") -> str:
@@ -645,9 +655,11 @@ def _build_prompt(
     seen_through_seq: int, reply_required: bool = False, context: Mapping[str, str] | None = None,
     addressed_by_job: str | None = None, assigned_by: DiscussionMember | None = None, routed: bool = False) -> str:
     delta = [event for event in messages if watermark < event.seq <= seen_through_seq][- MAX_DISCUSSION_DELTA_LINES:]
-    peers = ", ".join(f"@{candidate.handle}" for candidate in room.members if candidate.member_id != member.member_id)
+    peers = ", ".join(_member_label(candidate.handle, candidate.display_name)
+                      for candidate in room.members if candidate.member_id != member.member_id)
+    display_names = {candidate.member_id: candidate.display_name for candidate in room.members}
     opening = [
-        f'[Discussion: "{room.name}"] You are @{member.handle}, one participant '
+        f'[Discussion: "{room.name}"] You are {_member_label(member.handle, member.display_name)}, one participant '
         f"with {peers or 'no other members'} and the user.", "", *_context_lines(context),
         "New messages in this thread since your last turn (oldest first):"]
     addressed = (f"- The room lead @{assigned_by.handle} gave the user's message to you." if assigned_by
@@ -668,7 +680,7 @@ def _build_prompt(
     available = max(0, driver.MAX_PROMPT_BYTES - fixed_bytes - 1)
     selected: list[str] = []
     for event in reversed(delta):
-        line = f"  {_format_message(event)}"
+        line = f"  {_format_message(event, display_names)}"
         if (line_bytes := len(line.encode("utf-8")) + 1) > available:
             if not selected and available > 32:
                 selected.append(_truncate_utf8_text(line, max_bytes=available))

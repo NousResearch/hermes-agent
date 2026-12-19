@@ -321,6 +321,43 @@ def test_end_to_end_staleness_and_full_baseline_lifecycle(tmp_path, monkeypatch)
     assert target.read_text() == "from t2\n"
 
 
+def test_patch_refused_after_sibling_write_since_read(tmp_path, monkeypatch):
+    _bind_local(monkeypatch, tmp_path)
+    target = tmp_path / "state.json"
+    target.write_text('{\n  "WMT": [2027, 3]\n}\n', encoding="utf-8")
+    p = str(target)
+    assert not _j(read_file_tool(p, task_id="cron")).get("error")
+    assert not _j(read_file_tool(p, task_id="chat")).get("error")
+    assert not _j(patch_tool(path=p, old_string='  "WMT": [2027, 3]\n',
+                             new_string='  "WMT": [2027, 3],\n  "GAP": [2026, 3]\n', task_id="chat")).get("error")
+    after_sibling = target.read_text()
+
+    # The cron task's patch was built from its older read: refused, file untouched.
+    r = _j(patch_tool(path=p, old_string='  "GAP": [2026, 3]\n',
+                      new_string='  "GAP": [2026, 3],\n  "GAP": [2026, 3]\n', task_id="cron"))
+    assert r.get("stale_write_blocked") is True, r
+    assert "sibling subagent 'chat'" in r["error"]
+    assert target.read_text() == after_sibling
+    assert after_sibling.count('"GAP"') == 1
+
+    # After a re-read the same task may patch again.
+    assert not _j(read_file_tool(p, task_id="cron")).get("error")
+    r = _j(patch_tool(path=p, old_string='"GAP": [2026, 3]', new_string='"GAP": [2026, 4]', task_id="cron"))
+    assert not r.get("error"), r
+    assert '"GAP": [2026, 4]' in target.read_text()
+
+
+def test_patch_without_sibling_write_still_applies(tmp_path, monkeypatch):
+    _bind_local(monkeypatch, tmp_path)
+    target = tmp_path / "solo.txt"
+    target.write_text("alpha\n", encoding="utf-8")
+    assert not _j(read_file_tool(str(target), task_id="agentA")).get("error")
+    assert not _j(read_file_tool(str(target), task_id="agentB")).get("error")
+    r = _j(patch_tool(path=str(target), old_string="alpha", new_string="beta", task_id="agentA"))
+    assert not r.get("error") and "_warning" not in r, r
+    assert target.read_text() == "beta\n"
+
+
 def test_paged_read_baseline_survives_compaction_and_partial_read_does_not_refresh(tmp_path, monkeypatch):
     _bind_local(monkeypatch, tmp_path)
     target = tmp_path / "big.txt"

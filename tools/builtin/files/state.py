@@ -397,6 +397,31 @@ class FileLedger:
             )
         return None
 
+    def sibling_wrote_after_read(
+        self,
+        task_id: str,
+        path: str,
+        current_version: Version | None,
+        *,
+        scope: str | None = None,
+    ) -> str | None:
+        """``decide``'s sibling message, only when another task wrote *path* after this
+        task's last read of it; ``None`` for every other kind of staleness."""
+        if current_version is None or current_version == UNKNOWN:
+            return None
+        s = self._scope(scope)
+        with self._state_lock:
+            view = self._views.get((s, task_id), {}).get(path)
+            writer = self._writers.get((s, path))
+        if view is None or writer is None or writer[0] == task_id or writer[1] <= view.seq:
+            return None
+        return (
+            f"{path} was modified by sibling subagent "
+            f"{writer[0]!r} at {_fmt_ts(writer[2])} — after "
+            f"this agent's last read at {_fmt_ts(view.read_ts)}. "
+            "Re-read the file before writing."
+        )
+
     def known_reads(self, task_id: str, *, scope: str | None = None) -> list[str]:
         s = self._scope(scope)
         with self._state_lock:

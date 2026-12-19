@@ -63,7 +63,8 @@ re-reads the PR head/base. Optional failed/skipped telemetry does not veto accep
 required checks. Missing, pending, failed, cancelled, timed-out, stale, skipped or
 neutral **required** evidence cannot complete the card. Neither can zero-run
 acceptance, unreadable policy or GitHub API failures. A repository without required
-checks needs a local-only contract. `gh` must be authenticated with read access to
+checks needs a local-only contract (see below for private repositories whose plan
+lacks branch rules). `gh` must be authenticated with read access to
 the repository's checks and rules; no remote writes are performed by this gate.
 Acceptance reads run as the **assignee agent's** `gh` login — its `GH_TOKEN` /
 `GH_CONFIG_DIR` from the agent's own `.env`, never the ambient login of the
@@ -77,6 +78,62 @@ falling through to `~/.config/gh`; unassigned cards still use the ambient
 login. A login that cannot see the repository is rejected with
 `classification=auth`, naming the agent and repository, instead of a
 retryable infra failure.
+
+On some private repositories, GitHub doesn't serve branch rules because the plan
+lacks them. The rules read then returns HTTP 403 with exactly `Upgrade to GitHub
+Pro or make this repository public to enable this feature.` GitHub sends no
+required checks in that case, so the card is blocked with
+`classification=plan_unavailable` unless an operator has declared them for that
+repository and base branch in [managed config](../managed-scope.md):
+
+```yaml
+kanban:
+  pr_acceptance:
+    plan_limited_required_checks:
+      OWNER/REPO:
+        main:
+          - context: test          # check-run name on the PR head
+            app_id: 15368          # the GitHub App that must produce it (15368 = GitHub Actions)
+```
+
+This is a Hermes completion policy, not GitHub branch protection. Hermes checks
+it before a card can complete. GitHub doesn't enforce it: a person or tool
+outside Hermes can still merge the PR without these checks.
+
+Only managed config is read, and it is read fresh at every completion. An
+agent's `config.yaml` is never consulted, because agents can write their own
+config. A policy declared there is ignored, and agents must not
+author this policy anywhere. A missing managed `config.yaml`, one whose root is
+not a mapping, or one without an entry for the repository and base blocks the
+card. An unreadable or malformed managed `config.yaml` also blocks it. A
+managed worker's frozen session config is never used. The `gh` reads still
+use the assignee agent's login, as above.
+
+Values are literal; `${VAR}` references are not expanded. Quote branch names
+that YAML would otherwise read as numbers or booleans (`"1.0"`, `"on"`). A base
+branch containing `/` is written as-is (`release/2026:`) and matches only that
+exact name.
+
+Every entry needs a nonempty context and a positive GitHub App ID. A commit
+status can never satisfy one, because the status API does not report the App
+that produced it. An empty, malformed or ambiguous entry, or one for another
+repository or base, blocks the card. The fallback applies only to that exact
+structured plan response on the branch-rules read of a repository GraphQL
+reports as private. Any other 401/403/404 is still `auth`, and other API
+failures are still `infra`. Requirements GitHub still reports, such as classic
+protection read through GraphQL, are kept and the local entries are added to
+them. The same context pinned to a different App on each side needs a passing
+run from both Apps. The receipt's `policy` field records the fallback, its
+managed source, and that Hermes rather than GitHub enforces it. Hermes never
+infers requirements from green runs or workflow files. The exact-head, App-pin,
+pagination, stale-head and final head/base re-read rules above apply unchanged.
+
+This policy is trusted operator configuration. Agents are blocked from reading
+an agent's `config.yaml`, but they aren't blocked from writing it. On a backend
+without OS isolation, a worker could add an entry for its own card and satisfy
+it with a workflow in its own PR. Managed config is the only location agents
+cannot write, and declaring the policy there shuts the user layer out entirely.
+Don't add a policy because a card says it needs one.
 
 Rejection retains the active card and workspace. Durable `pr_acceptance` events
 store PR URL, SHA, required contexts, check IDs/URLs, classifications and recovery

@@ -633,6 +633,9 @@ gateway:
     channel_not_joined: "음성 채널에 참여하고 있지 않아요."
     channel_left: "음성 채널에서 나갔어요."
     transcript_echo: "**[음성]** <@{user}>: {text}"
+  nolearn:
+    enabled: "이 채팅에서는 학습이 **꺼져** 있습니다. 저장된 메모리와 스킬은 계속 사용할 수 있지만 새로 저장되는 것은 없고, 다른 채팅의 검색에서도 이 채팅은 찾을 수 없습니다. 학습을 다시 켜려면 /nolearn 을 다시 보내세요."
+    disabled: "이 채팅의 학습이 다시 **켜졌습니다**."
   yolo:
     disabled: "⚠️ 이 세션에서 YOLO 모드 **꺼짐** — 위험한 명령은 승인이 필요합니다."
     enabled: "⚡ 이 세션에서 YOLO 모드 **켜짐** — 모든 명령이 자동 승인됩니다. 주의해서 사용하세요."
@@ -1629,6 +1632,8 @@ slash:
     description: "도구 진행 표시 순환: off -> new -> all -> verbose"
   footer:
     description: "최종 답변의 게이트웨이 런타임 메타데이터 푸터 전환"
+  nolearn:
+    description: "이 채팅의 학습 끄기: 메모리와 스킬을 읽기만 하고 아무것도 저장하지 않음"
   yolo:
     description: "YOLO 모드 전환 (모든 위험 명령 승인 건너뛰기)"
   approvals:

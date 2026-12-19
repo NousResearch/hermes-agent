@@ -51,6 +51,7 @@
   "/model": false,
   "/mute": false,
   "/new": false,
+  "/nolearn": true,
   "/palette": false,
   "/paste": false,
   "/pause": true,

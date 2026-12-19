@@ -722,6 +722,9 @@ gateway:
     channel_not_joined: "Pas dans un canal vocal."
     channel_left: "Canal vocal quitté."
     transcript_echo: "**[Voix]** <@{user}> : {text}"
+  nolearn:
+    enabled: "L'apprentissage est **désactivé** pour cette conversation. Je peux toujours utiliser la mémoire et les compétences enregistrées, mais rien de nouveau n'est enregistré et les recherches des autres conversations ne trouveront pas celle-ci. Envoyez /nolearn à nouveau pour réactiver l'apprentissage."
+    disabled: "L'apprentissage est de nouveau **activé** pour cette conversation."
   yolo:
     disabled: "⚠️ Mode YOLO **DÉSACTIVÉ** pour cette session — les commandes dangereuses nécessiteront une approbation."
     enabled: "⚡ Mode YOLO **ACTIVÉ** pour cette session — toutes les commandes sont auto-approuvées. À utiliser avec prudence."
@@ -1869,6 +1872,8 @@ slash:
     description: "Faire défiler l'affichage de progression des outils : off -> new -> all -> verbose"
   footer:
     description: "Afficher/masquer le pied de page de métadonnées du gateway sur les réponses finales"
+  nolearn:
+    description: "Désactiver l'apprentissage pour cette conversation : lit la mémoire et les compétences sans rien enregistrer"
   yolo:
     description: "Activer/désactiver le mode YOLO (ignorer toutes les approbations de commandes dangereuses)"
   approvals:

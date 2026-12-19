@@ -1185,6 +1185,31 @@ class GatewaySessionCommandsMixin:
                 os.remove(temp_path)
                 os.rmdir(temp_dir)
 
+    async def _handle_nolearn_command(self, event: MessageEvent) -> str:
+        """Handle /nolearn: toggle this chat's learning switch (``agent.learning_policy``). The live
+        agent flips at once; the session row carries it across restarts and resumes."""
+        from types import SimpleNamespace
+        from agent.learning_policy import NO_LEARN_KEY, is_no_learn, set_no_learn
+        from gateway.run import _cached_agent_for_hygiene
+        source = event.source
+        session_id = (await self.async_session_store.get_or_create_session(source)).session_id  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if (store := self.persistence) is None:  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return self._session_db_unavailable_reply()  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        agent = _cached_agent_for_hygiene(self, self._session_key_for_source(source))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if getattr(agent, "session_id", None) != session_id:  # no live agent: act on the row alone
+            agent = SimpleNamespace(session_id=session_id, persistence=store, _session_db=store,
+                                    _session_init_model_config={})
+            if await store.aio.sessions.get(session_id) is None:
+                # First command in a new chat: create the row carrying the flag; the agent's first turn adopts it.
+                from persistence.conversation.sessions import NewSession
+                await store.aio.sessions.create(NewSession(
+                    session_id=session_id, source=source.platform.value if source.platform else "unknown",
+                    user_id=source.user_id, chat_id=source.chat_id, chat_type=source.chat_type,
+                    thread_id=source.thread_id, model_config={NO_LEARN_KEY: True}))
+                return t("gateway.nolearn.enabled")
+        enabled = await asyncio.to_thread(lambda: set_no_learn(agent, not is_no_learn(agent)))
+        return t("gateway.nolearn.enabled" if enabled else "gateway.nolearn.disabled")
+
     async def _handle_title_command(self, event: MessageEvent) -> str:
         """Handle /title command — set or show the current session's title."""
         source = event.source

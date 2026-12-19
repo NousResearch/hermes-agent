@@ -982,6 +982,17 @@ class CLISessionMixin:
             state = f"{_Colors.BOLD}{_Colors.RED}{t('cli.shared.label_off_upper')}{_Colors.RESET}"
             _cprint(f"  {t('cli.session.yolo_off', state=state)}")
 
+    def _handle_nolearn_command(self, cmd_original: str = ""):
+        """Toggle this chat's learning switch on an in-process agent (``agent.learning_policy``). On the
+        shared gateway the owner runs it instead (``hermes_cli/gateway_setting_commands.py``)."""
+        from cli import _cprint
+        from agent.learning_policy import is_no_learn, set_no_learn
+        if (agent := getattr(self, "agent", None)) is None:
+            _cprint("  " + t("cli.shared.no_active_agent"))
+            return
+        enabled = set_no_learn(agent, not is_no_learn(agent))
+        _cprint("  " + t("gateway.nolearn.enabled" if enabled else "gateway.nolearn.disabled"))
+
     def _manual_compress(self, cmd_original: str = ""):
         """Manually trigger context compression.
 

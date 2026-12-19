@@ -23,7 +23,7 @@ OUT = ROOT / "apps" / "docs" / "content" / "en" / "developer-guide" / "gateway-c
 
 # Per-session settings: slash.exec runs their messaging handler, which applies a setting to the local
 # session it came from (gateway/session_setting_commands.py; tests/gateway/test_session_setting_commands.py).
-TOGGLES = frozenset({"fast", "reasoning", "yolo", "footer", "personality", "busy", "voice", "approvals",
+TOGGLES = frozenset({"fast", "reasoning", "yolo", "nolearn", "footer", "personality", "busy", "voice", "approvals",
                      "verbose"})
 # Why a command with a gateway handler is NOT a read for a local session (probe: the real handler
 # run through slash.exec against a local session, tests/gateway/test_session_read_commands.py).

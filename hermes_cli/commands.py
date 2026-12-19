@@ -144,6 +144,8 @@ COMMAND_REGISTRY: list[CommandDef] = [
     CommandDef("journey", "Open the learning journey timeline",
                "Session", aliases=("learning", "memory-graph"), cli_only=True,
                args_hint="[list|delete <id>|edit <id>]", subcommands=("list", "delete", "edit")),
+    CommandDef("nolearn", "Toggle learning off for this chat: it reads memory and skills but saves nothing",
+               "Session", busy_policy="dispatch"),
     CommandDef("queue", "Queue a prompt for the next turn, or list/edit/rm/move/clear queued prompts", "Session",
                aliases=("q",), args_hint="[<prompt>|list|edit N <prompt>|rm N|move A B|clear]",
                subcommands=("list", "edit", "rm", "move", "clear", "add"),

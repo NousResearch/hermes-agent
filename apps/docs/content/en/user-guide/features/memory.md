@@ -280,6 +280,23 @@ Beyond viewing, the journey is also where you **prune and correct** what Hermes 
 
 The same `list` / `delete <id>` / `edit <id>` subcommands work from the in-chat `/journey` command on the CLI, and the desktop panel offers edit/delete on nodes directly.
 
+## Chats that never learn (`/nolearn`)
+
+Send `/nolearn` in any chat (CLI, TUI, desktop app or a messaging chat) to turn learning off for that chat only.
+While it is off, the chat still uses what Hermes already knows: your saved memory stays in its prompt and skills
+can still be read. It just adds nothing:
+
+- `memory` and `skill_manage` calls are refused, so "remember this" is declined and the agent says so;
+- the background memory/skill review and the external memory provider's per-turn sync and end-of-session
+  extraction are skipped;
+- `session_search` from any other chat never returns it, by search, by browse or by its id.
+
+Other chats keep learning as usual. The switch is stored with the chat, so it survives `--resume`, restarts and
+context compression. Send `/nolearn` again to turn learning back on; the chat is then searchable again.
+
+This is not a temporary chat: the transcript is still saved (and still listed in your own session list), and the
+model provider still receives the conversation as in any chat.
+
 ## Configuration
 
 ```yaml

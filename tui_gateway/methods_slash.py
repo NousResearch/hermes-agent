@@ -379,6 +379,16 @@ def _format_live_status_output(sid: str, session: dict, arg: str) -> str:
     return str(response.get("result", {}).get("output") or "")
 
 
+def _toggle_live_no_learn(sid: str, session: dict, arg: str) -> str:
+    """``/nolearn``: flip this chat's learning switch on the live agent and its session row."""
+    from agent.i18n import t
+    from agent.learning_policy import is_no_learn, set_no_learn
+    agent = session.get("agent")
+    if agent is None:
+        return _NO_AGENT
+    return t("gateway.nolearn.enabled" if set_no_learn(agent, not is_no_learn(agent)) else "gateway.nolearn.disabled")
+
+
 # name → (reply when there is no session, formatter(sid, session, arg) or a fixed reply).
 # A None no-session reply means the formatter handles a missing session itself.
 _LIVE_SLASH_OUTPUT = {
@@ -396,7 +406,8 @@ _LIVE_SLASH_OUTPUT = {
     "clear": (None, "Screen clear is terminal-only; desktop/TUI chat left unchanged."),
     "models": (None, "Use /model to view or switch the current model; desktop users can also open the model picker."),
     "rename": (None, "Use /title <name> to rename this session."),
-    "effort": (None, "Use /reasoning <effort> to change reasoning effort.")}
+    "effort": (None, "Use /reasoning <effort> to change reasoning effort."),
+    "nolearn": (_NO_AGENT, _toggle_live_no_learn)}
 
 
 def _live_slash_command_output(sid: str, session: Optional[dict], name: str, arg: str) -> Optional[str]:

@@ -633,6 +633,9 @@ gateway:
     channel_not_joined: "Níl mé i gcainéal gutha."
     channel_left: "D'fhág mé an cainéal gutha."
     transcript_echo: "**[Guth]** <@{user}>: {text}"
+  nolearn:
+    enabled: "Tá foghlaim **múchta** don chomhrá seo. Is féidir liom cuimhne agus scileanna sábháilte a úsáid fós, ach ní shábháiltear aon rud nua agus ní aimseoidh cuardaigh ó chomhráite eile an ceann seo. Seol /nolearn arís chun foghlaim a chasadh air arís."
+    disabled: "Tá foghlaim **ar siúl** arís don chomhrá seo."
   yolo:
     disabled: "⚠️ Mód YOLO **AS** don seisiún seo — beidh cead de dhíth d'orduithe contúirteacha."
     enabled: "⚡ Mód YOLO **AR** don seisiún seo — gach ordú ceadaithe go huathoibríoch. Úsáid go cúramach."
@@ -1629,6 +1632,8 @@ slash:
     description: "Rothlaigh taispeáint dul chun cinn uirlisí: off -> new -> all -> verbose"
   footer:
     description: "Scoránaigh buntásc meiteashonraí am rite an gateway ar fhreagraí deiridh"
+  nolearn:
+    description: "Múch foghlaim don chomhrá seo: léann sé cuimhne agus scileanna ach ní shábháileann sé faic"
   yolo:
     description: "Scoránaigh mód YOLO (scipeáil gach ceadú ordaithe chontúirtigh)"
   approvals:

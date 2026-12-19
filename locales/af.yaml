@@ -633,6 +633,9 @@ gateway:
     channel_not_joined: "Nie in 'n stemkanaal nie."
     channel_left: "Stemkanaal verlaat."
     transcript_echo: "**[Stem]** <@{user}>: {text}"
+  nolearn:
+    enabled: "Leer is **af** vir hierdie klets. Ek kan steeds gestoorde geheue en vaardighede gebruik, maar niks nuuts word gestoor nie en ander kletse se soektogte sal hierdie een nie vind nie. Stuur weer /nolearn om leer weer aan te skakel."
+    disabled: "Leer is weer **aan** vir hierdie klets."
   yolo:
     disabled: "⚠️ YOLO-modus **AF** vir hierdie sessie — gevaarlike opdragte sal goedkeuring vereis."
     enabled: "⚡ YOLO-modus **AAN** vir hierdie sessie — alle opdragte word outomaties goedgekeur. Gebruik versigtig."
@@ -1629,6 +1632,8 @@ slash:
     description: "Wissel gereedskap-vorderingsvertoon: off -> new -> all -> verbose"
   footer:
     description: "Wissel die gateway se looptyd-metadata-voetstuk op finale antwoorde"
+  nolearn:
+    description: "Skakel leer af vir hierdie klets: dit lees geheue en vaardighede maar stoor niks"
   yolo:
     description: "Wissel YOLO-modus (slaan alle goedkeurings vir gevaarlike opdragte oor)"
   approvals:

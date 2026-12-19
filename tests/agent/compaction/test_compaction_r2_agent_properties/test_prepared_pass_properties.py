@@ -67,6 +67,8 @@
 #        pass); ``/compress <focus>`` and ``/compress here N`` write their own.
 #   P18. A candidate that would reclaim under half of what the fresh window would (an early pass, then fast
 #        growth) does not splice: the compaction summarises its fresh window inline and lands under the trigger.
+#   P19. P18 prices rows as the window planner does: stale reasoning keeps a candidate worth splicing only on a
+#        route that replays it, not on a strict route that never sends it.
 #
 # Kept legacy test (see the coordinator report): test_join_counts_only_loopback_sleep_during_silent_prefill needs
 # the machine to suspend (or an injected monotonic clock inside ``_PendingPass``) to make ``CompressionClock``
@@ -1135,3 +1137,32 @@ def test_p18_undersized_candidate_is_dropped_and_the_fresh_window_summarised(r2b
         assert "Summary 2" in _summary_text(compressed)
         assert estimate_messages_tokens_rough(compressed) < _THRESHOLD
         assert _empty(cc.prepared_compaction)
+
+
+# -- P19. stale reasoning sizes the candidate only where the route replays it -----------------------------------
+
+_ROUTES = {
+    "strict": ("custom", "gpt-oss-120b", "https://api.groq.com/openai/v1"),
+    "replays": ("openrouter", "deepseek/deepseek-r1", "https://openrouter.ai/api/v1"),
+}
+
+
+@_PINNED
+@example(route="strict")
+@example(route="replays")
+@given(route=st.sampled_from(sorted(_ROUTES)))
+def test_p19_stale_reasoning_sizes_the_candidate_as_the_planner_prices_it(r2b_llm, route):
+    srv, _home = r2b_llm
+    with _agent(srv) as (agent, _store, summariser):
+        cc = agent.context_compressor
+        msgs = [{**m, "reasoning_content": "r" * 12_000} if m["role"] == "assistant" else m for m in _transcript(26)]
+        entry = _prepared(agent, msgs)
+        later = msgs + _rows(24, "new")
+        # Only the splice decision runs on this route: nothing is sent to it.
+        cc.provider, cc.model, cc.base_url = _ROUTES[route]
+        cc.api_mode = "chat_completions"
+        _, _, start, end = cc._plan_compaction_window(later)
+        assert start == entry.compress_start and end > entry.compress_end
+        taken = cc._take_prepared_summary(later, start, end, fresh=False, provider_context=False)
+        assert (taken is not None) == (route == "replays")
+        assert summariser.count == 1

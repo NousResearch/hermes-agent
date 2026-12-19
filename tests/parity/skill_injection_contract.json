@@ -1,0 +1,151 @@
+{
+  "family": "skill_injection_contract",
+  "upstream_sha": "45b4acabd014fb2f57db0a4d14857d809522617e",
+  "description": "Slash-skill name and argument extraction, whitespace trimming, accepted ASCII name characters, and fail-closed malformed invocation rejection.",
+  "cases": [
+    {
+      "name": "plain_no_args",
+      "input": "/deploy",
+      "expected": {
+        "matched": true,
+        "skill_name": "deploy",
+        "args": ""
+      }
+    },
+    {
+      "name": "args_with_internal_spacing_and_outer_whitespace",
+      "input": "  /release   prod  now  ",
+      "expected": {
+        "matched": true,
+        "skill_name": "release",
+        "args": "prod  now"
+      }
+    },
+    {
+      "name": "leading_whitespace_and_no_args",
+      "input": "\t\n /deploy \t",
+      "expected": {
+        "matched": true,
+        "skill_name": "deploy",
+        "args": ""
+      }
+    },
+    {
+      "name": "uppercase_name_preserved",
+      "input": "/DEPLOY now",
+      "expected": {
+        "matched": true,
+        "skill_name": "DEPLOY",
+        "args": "now"
+      }
+    },
+    {
+      "name": "mixed_case_hyphenated_name_preserved",
+      "input": "/Deploy-Prod   blue  green",
+      "expected": {
+        "matched": true,
+        "skill_name": "Deploy-Prod",
+        "args": "blue  green"
+      }
+    },
+    {
+      "name": "underscored_numeric_name_preserved",
+      "input": "/Skill_42_beta task",
+      "expected": {
+        "matched": true,
+        "skill_name": "Skill_42_beta",
+        "args": "task"
+      }
+    },
+    {
+      "name": "hyphen_and_underscore_name_preserved",
+      "input": "/sh-out_1 now",
+      "expected": {
+        "matched": true,
+        "skill_name": "sh-out_1",
+        "args": "now"
+      }
+    },
+    {
+      "name": "numeric_leading_name_preserved",
+      "input": "/9lives run",
+      "expected": {
+        "matched": true,
+        "skill_name": "9lives",
+        "args": "run"
+      }
+    },
+    {
+      "name": "empty_input_rejected",
+      "input": "",
+      "expected": {
+        "matched": false,
+        "skill_name": null,
+        "args": null
+      }
+    },
+    {
+      "name": "missing_leading_slash_rejected",
+      "input": "deploy now",
+      "expected": {
+        "matched": false,
+        "skill_name": null,
+        "args": null
+      }
+    },
+    {
+      "name": "bare_slash_rejected",
+      "input": "/",
+      "expected": {
+        "matched": false,
+        "skill_name": null,
+        "args": null
+      }
+    },
+    {
+      "name": "slash_followed_by_space_rejected",
+      "input": "/ deploy now",
+      "expected": {
+        "matched": false,
+        "skill_name": null,
+        "args": null
+      }
+    },
+    {
+      "name": "punctuation_in_name_rejected",
+      "input": "/bad!name now",
+      "expected": {
+        "matched": false,
+        "skill_name": null,
+        "args": null
+      }
+    },
+    {
+      "name": "traversal_rejected",
+      "input": "/../sandbox/traversal",
+      "expected": {
+        "matched": false,
+        "skill_name": null,
+        "args": null
+      }
+    },
+    {
+      "name": "leading_hyphen_rejected",
+      "input": "/-deploy",
+      "expected": {
+        "matched": false,
+        "skill_name": null,
+        "args": null
+      }
+    },
+    {
+      "name": "leading_underscore_rejected",
+      "input": "/_deploy",
+      "expected": {
+        "matched": false,
+        "skill_name": null,
+        "args": null
+      }
+    }
+  ]
+}

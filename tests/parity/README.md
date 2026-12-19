@@ -9,7 +9,7 @@ Each fixture is a UTF-8 JSON object under `tests/parity/` consumed directly by a
 
 `storage_wal_quarantine_contract.json` also carries an integer `version` field, currently `1`.
 
-The 19 checked-in fixture families are:
+The 20 checked-in fixture families are:
 
 | Fixture | Golden test | Covered contract |
 |---|---|---|
@@ -23,6 +23,7 @@ The 19 checked-in fixture families are:
 | `platform_media_markers_contract.json` | `crates/hermes-platforms/tests/parity_golden_media_markers.rs` | Fail-closed MEDIA marker extraction with exact text stripping, first-seen deduplication, and policy filtering for remote, local, credential, traversal, and Hermes-store targets. |
 | `project_verify_contract.json` | `crates/hermes-terminal/tests/parity_golden_verify.rs` | Exact argv-only recipe, loopback readiness URL, and container service output parsing contracts. |
 | `session_rules_wire_strings.json` | `crates/hermes-core/tests/parity_golden.rs` | Ordered continuation-reason wire identifiers. |
+| `skill_injection_contract.json` | `crates/hermes-skills/tests/parity_golden_skill_injection.rs` | Slash-skill name and argument parsing, whitespace trimming, permitted ASCII name characters, and fail-closed rejection of malformed invocations. |
 | `slack_socket_contract.json` | `crates/hermes-gateway/tests/parity_golden_slack.rs` | Socket Mode envelope parsing and fail-closed interactive clicker allowlist contracts. |
 | `steer_ticket_contract.json` | `crates/hermes-agent/tests/parity_golden_steer_tickets.rs` | Ticketed steering queue IDs, origins, withdrawal, hold parking, FIFO draining, and limits |
 | `storage_wal_dedupe_contract.json` | `crates/hermes-storage/tests/parity_golden_wal_dedupe.rs` | Insert-once deduplication, presence lookup, timestamp pruning, key validation, and state-store quick-check contracts on an in-memory store. |

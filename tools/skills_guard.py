@@ -1119,7 +1119,9 @@ def scan_skill(skill_path: Path, source: str = "community", *, trust_level: str 
 def _content_digest(skill_path: Path) -> str:
     """Canonical SHA-256 over (POSIX relative path, file bytes) ORDERED by the rel-path STRING — Path sorting is
     case-insensitive on Windows and diverged from ``skills_hub.bundle_content_hash`` (every installed skill then
-    reported ``update_available`` forever). String order keeps both sides byte-symmetric.
+    reported ``update_available`` forever). String order keeps both sides byte-symmetric. Both parts are
+    length-prefixed: path + NUL + bytes was ambiguous, so moving a path prefix into the previous file's bytes
+    produced the same digest for two different trees (#172151).
 
     Ordering by ``sorted(rglob(...))`` diverged from the bundle side on Windows: Path comparison is
     case-insensitive there (normcase), while ``bundle_content_hash`` sorts plain strings — the same skill
@@ -1129,8 +1131,12 @@ def _content_digest(skill_path: Path) -> str:
         return hashlib.sha256(skill_path.read_bytes()).hexdigest()
     h = hashlib.sha256()
     for rel, p in sorted((p.relative_to(skill_path).as_posix(), p) for p in skill_path.rglob("*") if p.is_file()):
-        h.update(rel.encode("utf-8") + b"\x00")
-        h.update(p.read_bytes())
+        rel_bytes = rel.encode("utf-8")
+        content = p.read_bytes()
+        h.update(len(rel_bytes).to_bytes(8, "big"))
+        h.update(rel_bytes)
+        h.update(len(content).to_bytes(8, "big"))
+        h.update(content)
     return h.hexdigest()
 
 
@@ -1138,6 +1144,19 @@ def content_hash(skill_path: Path) -> str:
     """Short integrity hash (paths mixed in, so swapping two files' contents changes it). MUST stay symmetric
     with ``tools.skills_hub_install.bundle_content_hash`` — change both at once."""
     return f"sha256:{_content_digest(skill_path)[:16]}"
+
+
+def legacy_content_hash(skill_path: Path) -> str:
+    """``content_hash`` as written before #172151 (unframed records). A matching lock value only identifies
+    a pre-fix entry; the legacy digest cannot tell an unchanged tree from a colliding edit, so callers must
+    verify the tree against the upstream bundle instead of trusting it as an edit-state baseline."""
+    if not skill_path.is_dir():
+        return f"sha256:{hashlib.sha256(skill_path.read_bytes()).hexdigest()[:16]}"
+    h = hashlib.sha256()
+    for rel, p in sorted((p.relative_to(skill_path).as_posix(), p) for p in skill_path.rglob("*") if p.is_file()):
+        h.update(rel.encode("utf-8") + b"\x00")
+        h.update(p.read_bytes())
+    return f"sha256:{h.hexdigest()[:16]}"
 
 
 def scan_skill_cached(skill_path: Path, source: str = "community", *, source_url: str = "",

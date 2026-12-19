@@ -1181,6 +1181,8 @@ def _has_local_edits(installed: dict) -> bool:
     recorded_hash = installed.get("content_hash", "")
     skill_path = SKILLS_DIR / installed.get("install_path", "")
     try:
+        # A pre-#172151 digest is not accepted here: a colliding edit shares its value, so an
+        # unverified legacy entry must read as edited rather than as untouched (#172151).
         return (bool(recorded_hash) and skill_path.is_dir()
                 and content_hash(skill_path) != recorded_hash)
     except OSError:

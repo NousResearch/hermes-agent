@@ -1146,7 +1146,16 @@ class AuthorityConnection:
         return result
 
     async def receipt(self, ref, params):
-        receipt = await self.authority.receipt(self.actor, ref, params.get('admission_id'))
+        from pydantic import ValidationError
+        from tui_gateway.contracts.canonical import PromptReceiptParams, SubmissionReceiptParams
+        try:
+            query = PromptReceiptParams.model_validate(params).root
+        except ValidationError as exc:
+            raise AuthorityRefusal('invalid_params') from exc
+        if isinstance(query, SubmissionReceiptParams):
+            receipt = await self.authority.receipt(self.actor, ref, submission_id=query.submission_id)
+        else:
+            receipt = await self.authority.receipt(self.actor, ref, query.admission_id)
         out = asdict(receipt)
         if params.get('include_result') is True and receipt.status == 'terminal':
             # The exact structured result the turn committed with settlement (`finish_result`):

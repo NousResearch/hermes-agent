@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, RootModel
 
 from .base import JsonValue, Params, Result
 from .common import McpServerStatus, OpenModel, PlanGauge, ProfileParams, ProjectRef, Usage
@@ -43,10 +43,23 @@ class AdmissionStatus(Result):
     execution_generation: int | None
 
 
-class PromptReceiptParams(Params):
+class ReceiptOptions(Params):
     session_id: str
-    admission_id: str
     include_result: bool | None = None
+
+
+class AdmissionReceiptParams(ReceiptOptions):
+    admission_id: str = Field(min_length=1, max_length=1024)
+
+
+class SubmissionReceiptParams(ReceiptOptions):
+    """A client whose ``prompt.submit`` reply was lost asks by the ``submission_id`` it sent."""
+
+    submission_id: str = Field(min_length=1, max_length=1024)
+
+
+class PromptReceiptParams(RootModel[AdmissionReceiptParams | SubmissionReceiptParams]):
+    """Exactly one durable identity; generated clients carry the same exclusive union."""
 
 
 class PromptReceiptResult(AdmissionStatus):

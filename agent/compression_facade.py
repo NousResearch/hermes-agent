@@ -312,7 +312,12 @@ class CompressionFacadeMixin:
             direct_path = commit_fence is not None
             if not direct_path:
                 idle_timeout, total_ceiling = resolve_context_compression_timeouts()
-                direct_path = idle_timeout <= 0
+                if idle_timeout <= 0 and hard_deadline is not None:
+                    # Keep the explicit hard ceiling active even when the idle watchdog is disabled,
+                    # without introducing a shorter idle timeout than the hard ceiling itself.
+                    idle_timeout = hard_ceiling
+                    total_ceiling = hard_ceiling
+                direct_path = idle_timeout <= 0 and hard_deadline is None
             if direct_path:
                 result = _run(active_fence)
             else:

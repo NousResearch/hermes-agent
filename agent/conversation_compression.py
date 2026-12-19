@@ -1145,6 +1145,10 @@ def run_compress_context_with_progress_timeout(
     # the Desktop for 10 minutes per turn).
     if request_exceeds_window:
         ceiling = idle
+    # Preserve pre-hard-cap budgets so deterministic fallback keeps its independent budget
+    # after clearing hard_deadline_monotonic.
+    unclamped_ceiling = ceiling
+    unclamped_idle = idle
     wait_started = time.monotonic()
     if precommit_deadline_monotonic is None:
         precommit_deadline_monotonic = wait_started + ceiling
@@ -1229,7 +1233,7 @@ def run_compress_context_with_progress_timeout(
         if stall_fallback:
             recovered = _retry_compression_on_fallback_chain(
                 worker=fallback_worker or worker, messages=messages, system_prompt_fallback=system_prompt_fallback,
-                idle_timeout_seconds=idle, total_ceiling_seconds=ceiling,
+                idle_timeout_seconds=unclamped_idle, total_ceiling_seconds=unclamped_ceiling,
                 # Prompt reading moves the fence deadline after the primary armed it.
                 precommit_deadline_monotonic=fence.deadline_monotonic or precommit_deadline_monotonic,
                 on_commit_overrun=on_commit_overrun,

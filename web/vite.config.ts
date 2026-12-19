@@ -6,6 +6,7 @@ import path from "path";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { withReactCompilerCache } from "../scripts/build/react-compiler-cache.mjs";
+import { directIconImports } from "../scripts/build/direct-icon-imports.mjs";
 
 const configFile: string = fileURLToPath(import.meta.url);
 const configDir: string = path.dirname(configFile);
@@ -22,10 +23,7 @@ function compilerPreset() {
     ...preset,
     rolldown: {
       ...preset.rolldown,
-      filter: {
-        ...preset.rolldown?.filter,
-        code: /\/>|<\/|from\s*['"][^'"]*react/,
-      },
+      filter: { ...preset.rolldown.filter, code: /\/>|<\/|from\s*['"][^'"]*react/ },
     },
   };
 }
@@ -202,6 +200,7 @@ export default defineConfig({
     postcss: { plugins: [] },
   },
   plugins: [
+    directIconImports({ cwd: configDir }),
     react(),
     cachedCompilerPass(),
     tailwindcss(),

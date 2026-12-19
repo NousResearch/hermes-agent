@@ -37,6 +37,7 @@ const tuiInputs = [
 const sharedViteBuildHelpers = [
   'scripts/build/react-compiler-cache.mjs',
   'scripts/build/react-compiler-worker.mjs',
+  'scripts/build/direct-icon-imports.mjs',
 ]
 
 // The dashboard compiles web/ and apps/shared with prepared icons passed separately.

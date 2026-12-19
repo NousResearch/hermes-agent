@@ -8,6 +8,7 @@ import tailwindcss from '@tailwindcss/vite'
 import react, { reactCompilerPreset } from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 
+import { directIconImports } from '../../scripts/build/direct-icon-imports.mjs'
 import { withReactCompilerCache } from '../../scripts/build/react-compiler-cache.mjs'
 
 // The runner loads this as ESM without the default bundler's CJS globals.
@@ -154,7 +155,13 @@ const emojibaseAssets = () => ({
 
 export default defineConfig(({ command }) => ({
   base: './',
-  plugins: [react(), cachedCompilerPass(), tailwindcss(), emojibaseAssets()],
+  plugins: [
+    directIconImports({ cwd: __dirname }),
+    react(),
+    cachedCompilerPass(),
+    tailwindcss(),
+    emojibaseAssets()
+  ],
   css: {
     // Pin an explicit (empty) PostCSS config. Tailwind is handled entirely by
     // `@tailwindcss/vite`, so the renderer needs no PostCSS plugins — and

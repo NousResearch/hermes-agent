@@ -88,6 +88,7 @@ _store = get_runtime_store()
 
 
 _KEEPALIVE_RPC_TIMEOUT = 30.0
+_FIRST_PINGLESS_PROTOCOL_VERSION = "2026-07-28"
 
 
 def _ping_error_rules_out_fallback(exc: BaseException, ping_statuses: dict) -> bool:
@@ -178,6 +179,29 @@ class MCPServerTask:
         # SEP-2549 cache hints from the last tools/list (ttl_ms, cache_scope).
         self._list_cache_meta: dict = {}
         self._ping_unsupported: bool = False
+        self._http_has_session_id: bool = False
+
+    def _mark_http_session_id(self) -> None:
+        self._http_has_session_id = True
+
+    def _negotiated_protocol_version(self) -> Optional[str]:
+        version = getattr(self.session, "protocol_version", None)
+        if isinstance(version, str) and version:
+            return version
+        init = self.initialize_result
+        version = getattr(init, "protocol_version", None)
+        if isinstance(version, str) and version:
+            return version
+        supported = getattr(init, "supported_versions", None)
+        if isinstance(supported, (list, tuple)):
+            modern = [v for v in supported if isinstance(v, str) and v >= _FIRST_PINGLESS_PROTOCOL_VERSION]
+            if modern:
+                return max(modern)
+        return None
+
+    def _session_is_pingless(self) -> bool:
+        version = self._negotiated_protocol_version()
+        return version is not None and version >= _FIRST_PINGLESS_PROTOCOL_VERSION
 
 
 
@@ -332,6 +356,12 @@ class MCPServerTask:
         if session is None:
             raise RuntimeError(f"MCP server '{self.name}' has no active session")
 
+        version = self._negotiated_protocol_version()
+        if version is not None and version >= _FIRST_PINGLESS_PROTOCOL_VERSION:
+            if hasattr(session, "send_discover"):
+                await asyncio.wait_for(session.send_discover(version), timeout=_KEEPALIVE_RPC_TIMEOUT)
+            return
+
         async def list_tools():
             await asyncio.wait_for(session.list_tools(), timeout=_KEEPALIVE_RPC_TIMEOUT)
 
@@ -451,7 +481,8 @@ class MCPServerTask:
         is_http = self._is_http()
         configured = self._config.get("keepalive_interval")
         keepalive_interval = None
-        if is_http or configured is not None:
+        needs_http_keepalive = is_http and (not self._session_is_pingless() or self._http_has_session_id)
+        if needs_http_keepalive or configured is not None:
             keepalive_interval = max(
                 _models._MIN_KEEPALIVE_INTERVAL,
                 float(_models._DEFAULT_KEEPALIVE_INTERVAL if configured is None else configured),
@@ -1156,6 +1187,7 @@ class MCPServerTask:
                 oauth_auth=auth,
                 rejection_sink=self._http_rejection,
                 server_name=self.name,
+                on_session_id=self._mark_http_session_id,
             )
 
         return sse_client(
@@ -1188,6 +1220,7 @@ class MCPServerTask:
                 configured_header_names=configured_header_names,
                 rejection_sink=self._http_rejection,
                 server_name=self.name,
+                on_session_id=self._mark_http_session_id,
             ) as http_client:
                 async with streamable_http_client(
                     url,
@@ -1288,6 +1321,7 @@ class MCPServerTask:
         url, headers = inputs
         logger.debug("MCP server '%s': connecting to %s", self.name, url)
         self._http_rejection = {}
+        self._http_has_session_id = False
         mode = str(config.get("protocol", "auto")).lower().strip()
         if mode in ("legacy", "handshake") and not any(key.lower() == "mcp-protocol-version" for key in headers):
             headers["mcp-protocol-version"] = LATEST_HANDSHAKE_VERSION

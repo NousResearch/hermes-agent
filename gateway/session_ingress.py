@@ -399,9 +399,10 @@ async def _execute_claimed(authority, ref, row):
     payload = row['payload']
     if (admission_author.get() is None and not payload.get('unattended') and 'kanban_card_v1' not in payload
             and (is_viewer_input(row) or 'native_text_v1' in payload)):
-        event._goal_reply = row.get('goal_reply', event.text)
+        from gateway.session_queue_batch import claimed_goal_reply
+        event._goal_reply = claimed_goal_reply(row)
     else:
-        event._goal_reply = ''
+        event._goal_reply = ()
     api_token = api_execution.set(None)
     captured = {}
     result_token = execution_result.set(captured)

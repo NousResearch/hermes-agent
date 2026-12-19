@@ -102,7 +102,7 @@ class CLITuiRuntimeMixin:
         """Route one submitted input: file drop, /resume pick, ! shell, slash command, or a chat turn."""
         from cli import _DIM, _PASTE_REF_RE, _RST, _cprint, _detect_file_drop, _looks_like_slash_command, _strip_leaked_bracketed_paste_wrappers, _strip_leaked_terminal_responses_with_meta
         from agent.completion_notices.rendering import TimelineNotification
-        from hermes_cli.cli_loops_mixin import AutomaticPrompt
+        from hermes_cli.cli_loops_mixin import AutomaticPrompt, SubmittedPrompt
         original = user_input[0] if isinstance(user_input, tuple) else user_input
         original = getattr(original, "text", original)
         automatic = original if isinstance(original, AutomaticPrompt) else None
@@ -188,6 +188,8 @@ class CLITuiRuntimeMixin:
             self.chat(notification_preview or user_input, images=submit_images or None, voice_input=is_voice_input)
         finally:
             reply = automatic.human_text if automatic else ("" if notification_preview else user_input)
+            if isinstance(original, SubmittedPrompt):
+                reply = SubmittedPrompt(reply, submitted_at=original.submitted_at)
             self._tui_after_turn(user_message=reply, verify_at=automatic.verify_at if automatic else 0.0)
 
     def _tui_run_slash_input(self, user_input: str):

@@ -180,7 +180,8 @@ class GatewayGoalManager(_Remote):
                             active_delegations=0, count_reply_misses=True, user_message="", verify_at=0.0):
         """The gateway checks its own live delegations before asking the goal judge."""
         decision = self._rpc("evaluate_after_turn", last_response or "", count_reply_misses=count_reply_misses,
-                             user_initiated=user_initiated, user_message=user_message, verify_at=verify_at)
+                             user_initiated=user_initiated, user_message=user_message, verify_at=verify_at,
+                             submitted_at=getattr(user_message, "submitted_at", None))
         if not isinstance(decision, dict):
             return {"status": None, "should_continue": False, "continuation_prompt": None,
                     "verdict": "inactive", "reason": "gateway unavailable", "message": ""}

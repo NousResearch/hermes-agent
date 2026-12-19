@@ -261,12 +261,14 @@ def _secondaries_batch(runner, tmp_path, home):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("listener_without_route", [False, True])
-async def test_secondary_profile_install_does_not_hold_the_boot_batch(tmp_path, monkeypatch, listener_without_route):
+@pytest.mark.parametrize("case", ["plain", "listener_without_route", "disabled_mid_install"])
+async def test_secondary_profile_install_does_not_hold_the_boot_batch(tmp_path, monkeypatch, case):
     """#147606 for a multiplexed profile: boot's secondary batch no longer waits for one platform's install.
     Once it lands, the platform's first connect is boot's (a cold connect with ``--replace``, in its profile)
     and reuses the install's verdict (the installer runs once even when its passive check stays False). A
-    port binder with no listener of its own and no default one is refused as boot refuses it."""
+    port binder with no listener of its own and no default one is refused as boot refuses it, and a rescan
+    that disables the platform while it installs retires it: it never connects on the config boot read."""
+    listener_without_route = case == "listener_without_route"
     runner, release, installed, installs, slow, _healthy = _boot_with_slow_install(tmp_path, monkeypatch)
     home = _secondary_profile(runner, tmp_path, monkeypatch, slow)
     entry = platform_registry._entries["slowdeps"]
@@ -287,11 +289,19 @@ async def test_secondary_profile_install_does_not_hold_the_boot_batch(tmp_path, 
         assert not installed.is_set(), "the secondary batch waited for the dependency install"
         runner._platform_lock_takeover_on_start = False  # boot over: only the deferred first connect keeps it
         runner._running = True
+        if case == "disabled_mid_install":  # the user disables it in a NEW config read while it installs
+            disabled = GatewayConfig(multiplex_profiles=True, platforms={slow: PlatformConfig(enabled=False, token="t")})
+            monkeypatch.setattr(runner, "_load_secondary_profile_config", AsyncMock(return_value=disabled))
+            monkeypatch.setattr("gateway.config.load_gateway_config", lambda: disabled)
+            await asyncio.wait_for(runner._start_one_profile_adapters("profile-b", home, {}), timeout=10)
     finally:
         release.set()
-    await asyncio.wait_for(asyncio.gather(*runner._deferred_install_tasks), timeout=30)
+    await asyncio.wait_for(asyncio.gather(*runner._deferred_install_tasks, return_exceptions=True), timeout=30)
     assert installs == [True], "the install ran again"
-    if listener_without_route:
+    if case == "disabled_mid_install":
+        assert slow not in runner._profile_adapters.get("profile-b", {}) and connects == []
+        assert runner._secondary_platform_states("profile-b").get("slowdeps") != "connected"
+    elif listener_without_route:
         assert slow not in runner._profile_adapters.get("profile-b", {}) and connects == []
     else:
         assert slow in runner._profile_adapters["profile-b"]

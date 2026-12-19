@@ -47,11 +47,11 @@ def test_evaluate_absent_for_unconfigured_providers():
 
 def test_hybrid_verify_newly_minted_returns_healthy_without_probe():
     with patch("hermes_cli.provider_auth_health._probe_codex_active") as probe, \
-         patch("hermes_cli.provider_auth_health._clear_dead_pool_rows", return_value=1) as clear_pool:
+         patch("hermes_cli.provider_auth_health._clear_dead_pool_rows") as clear_pool:
         health = verify_and_restore_provider_auth("openai-codex", newly_minted=True)
     assert health.status is AuthHealthStatus.HEALTHY
     probe.assert_not_called()
-    clear_pool.assert_called_once_with("openai-codex")
+    clear_pool.assert_not_called()
 
 
 def test_hybrid_verify_manual_refresh_catches_server_revoked_401():

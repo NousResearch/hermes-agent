@@ -16,21 +16,19 @@ import time
 import uuid
 from typing import Any, Dict, List, Optional, Tuple, cast
 
+from hermes_cli.config_schema import LoopsSection
 from hermes_cli.heartbeat import interval_seconds as heartbeat_interval_seconds
 from session_rules.automation import LoopState as _StoredLoopState
 
 logger = logging.getLogger(__name__)
 
 
+_LOOPS_DEFAULTS = LoopsSection.defaults()
 # Floor for fixed intervals. Claude Code allows 30s; anything tighter is almost always an
-# accident that burns tokens polling unchanged state. Config loops.min_interval_seconds (clamped ≥ 5).
-DEFAULT_MIN_INTERVAL_SECONDS = 30
+# accident that burns tokens polling unchanged state. Config loops.min_interval_seconds (clamped >= 5).
+DEFAULT_MIN_INTERVAL_SECONDS = int(_LOOPS_DEFAULTS["min_interval_seconds"])
 # Backstop tick budget so an unattended loop can't run forever. 0 = unlimited; config loops.max_ticks.
-DEFAULT_MAX_TICKS = 100
-# Self-paced mode: start at the floor, double while replies are unchanged, cap at the
-# ceiling, snap back to the floor on any change.
-DEFAULT_SELF_PACED_FLOOR_SECONDS = 60
-DEFAULT_SELF_PACED_CEILING_SECONDS = 15 * 60
+DEFAULT_MAX_TICKS = int(_LOOPS_DEFAULTS["max_ticks"])
 
 # Completion sentinel the wakeup prompt teaches the agent to emit.
 LOOP_COMPLETE_MARKER = "LOOP_COMPLETE"
@@ -150,39 +148,31 @@ def format_interval(seconds: float) -> str:
     return "".join(parts)
 
 
-def _loops_config() -> dict[str, Any]:
+def _loops_view():
     try:
         from hermes_cli.config import load_config
 
-        section = (load_config() or {}).get("loops") or {}
-        return section if isinstance(section, dict) else {}
-    except Exception:
-        return {}
-
-
-def _config_int(key: str, default: int, floor: int) -> int:
-    """``loops.<key>`` as an int clamped to ``floor``; ``default`` on any bad value."""
-    try:
-        return max(floor, int(_loops_config().get(key, default)))
-    except Exception:
-        return default
+        cfg = load_config()
+    except Exception:  # health: allow BLE001 -- preserve main's fallback: an unreadable loops config falls back to defaults
+        cfg = None
+    return LoopsSection.from_config(cfg)
 
 
 def min_interval_seconds() -> int:
-    return _config_int("min_interval_seconds", DEFAULT_MIN_INTERVAL_SECONDS, 5)
+    return _loops_view().min_interval_seconds
 
 
 def max_ticks_default() -> int:
-    return _config_int("max_ticks", DEFAULT_MAX_TICKS, 0)
+    return _loops_view().max_ticks
 
 
 def self_paced_floor_seconds() -> int:
-    return _config_int("self_paced_floor_seconds", DEFAULT_SELF_PACED_FLOOR_SECONDS, 10)
+    return _loops_view().self_paced_floor_seconds
 
 
 def self_paced_ceiling_seconds() -> int:
-    floor = self_paced_floor_seconds()
-    return _config_int("self_paced_ceiling_seconds", max(floor, DEFAULT_SELF_PACED_CEILING_SECONDS), floor)
+    view = _loops_view()
+    return max(view.self_paced_floor_seconds, view.self_paced_ceiling_seconds)
 
 
 class LoopState(_StoredLoopState):

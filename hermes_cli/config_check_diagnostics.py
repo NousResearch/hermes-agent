@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from hermes_cli.config_schema import validate_registered_sections
+
 
 def config_check_diagnostics(config: dict[str, Any], get_env_value: Callable[[str], str | None]) -> list[str]:
     """Report saved selections that would otherwise be lost in startup output.
@@ -14,13 +16,14 @@ def config_check_diagnostics(config: dict[str, Any], get_env_value: Callable[[st
     ``plugins_discovery.gate_manifest``. A configured credential is only a reason to *mention* a
     disabled platform; disabling it may have been intentional.
     """
-    from hermes_cli.config import _platform_manifest_env_entries, _platform_plugin_manifests
+    from hermes_cli.config import _platform_manifest_env_entries, _platform_plugin_manifests, load_config_readonly
     from hermes_cli.plugins_discovery import _get_disabled_plugins
     from hermes_cli.toolset_validation import saved_toolset_resolver, validate_platform_toolsets
 
     from hermes_cli.config_value_checks import _validate_voice
 
     diagnostics = validate_platform_toolsets(config.get("platform_toolsets"), saved_toolset_resolver(config))
+    diagnostics.extend(issue.hint for issue in validate_registered_sections(load_config_readonly()))
     voice_issues: list = []
     _validate_voice(config, voice_issues)
     diagnostics += [f"{issue.message}. {issue.hint}." for issue in voice_issues]

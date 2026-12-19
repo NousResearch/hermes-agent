@@ -67,8 +67,11 @@ class FieldSpec:
     strict_type: bool = False  # reject string/float coercion (e.g. runtime.* ints)
     invalid_value: Any = _USE_DEFAULT  # fallback when invalid (_USE_DEFAULT -> spec.default)
     choices: Optional[frozenset[str]] = None  # lowercase canonical choices for STR
+    aliases: tuple[tuple[Any, Any], ...] = ()  # exact-type/value raw rewrites (e.g. YAML 1.1 False -> "off")
     min_value: Optional[int | float] = None
     max_value: Optional[int | float] = None
+    clamp_min: bool = False  # clamp < min_value to min_value (still records a warning)
+    allow_digit_separators: bool = False  # accept single '_' between digits in string ints
     hint: str = ""
 
 
@@ -186,6 +189,11 @@ def _parse_field_value(
 ) -> Any:
     if raw is _MISSING:
         return _freeze(copy.deepcopy(spec.default))
+    alias_value = raw.strip() if spec.kind is FieldKind.BOOL and isinstance(raw, str) else raw
+    for alias_raw, alias_target in spec.aliases:
+        if type(alias_value) is type(alias_raw) and alias_value == alias_raw:
+            raw = alias_target
+            break
     if raw is None:
         if spec.nullable:
             return None
@@ -193,7 +201,10 @@ def _parse_field_value(
     if spec.false_as_none and raw is False:
         return None
 
-    parsed = _parse_kind(spec.kind, raw, strict_type=spec.strict_type)
+    value = raw
+    if spec.allow_digit_separators and isinstance(raw, str):
+        value = re.sub(r"(?<=[0-9])_(?=[0-9])", "", raw)
+    parsed = _parse_kind(spec.kind, value, strict_type=spec.strict_type)
     if parsed is _BAD:
         dotted = ".".join((*section_path, spec.name))
         fallback, action = _fallback_for(spec)
@@ -229,7 +240,11 @@ def _parse_field_value(
     if isinstance(parsed, (int, float)) and not isinstance(parsed, bool):
         if spec.min_value is not None and parsed < spec.min_value:
             dotted = ".".join((*section_path, spec.name))
-            fallback, action = _fallback_for(spec)
+            if spec.clamp_min:
+                fallback = int(spec.min_value) if spec.kind is FieldKind.INT else float(spec.min_value)
+                action = f"clamping to {fallback!r}"
+            else:
+                fallback, action = _fallback_for(spec)
             problems.append(
                 SchemaProblem(
                     path=dotted,
@@ -459,6 +474,169 @@ class AttachmentsSection(SectionSchema):
         ),
     )
     storage: str
+
+
+# ---- Wave 2 registered sections -----------------------------------------------------------------
+
+
+class ToolOutputSection(SectionSchema):
+    SECTION_PATH = ("tool_output",)
+    FIELDS = (
+        FieldSpec(
+            "max_bytes",
+            50_000,
+            FieldKind.INT,
+            allow_digit_separators=True,
+            min_value=1,
+            hint="Set tool_output.max_bytes to a positive integer.",
+        ),
+        FieldSpec(
+            "max_lines",
+            2000,
+            FieldKind.INT,
+            allow_digit_separators=True,
+            min_value=1,
+            hint="Set tool_output.max_lines to a positive integer.",
+        ),
+        FieldSpec(
+            "max_line_length",
+            2000,
+            FieldKind.INT,
+            allow_digit_separators=True,
+            min_value=1,
+            hint="Set tool_output.max_line_length to a positive integer.",
+        ),
+    )
+    max_bytes: int
+    max_lines: int
+    max_line_length: int
+
+
+class PrivacySection(SectionSchema):
+    SECTION_PATH = ("privacy",)
+    FIELDS = (
+        FieldSpec(
+            "redact_pii",
+            False,
+            FieldKind.BOOL,
+            aliases=(("1", True), ("0", False)),
+            hint="Set privacy.redact_pii to true or false.",
+        ),
+    )
+    redact_pii: bool
+
+
+class HumanDelaySection(SectionSchema):
+    SECTION_PATH = ("human_delay",)
+    FIELDS = (
+        FieldSpec(
+            "mode",
+            "off",
+            FieldKind.STR,
+            choices=frozenset({"off", "natural", "custom"}),
+            # Unquoted YAML 1.1 `mode: off` loads as bool False; preserve empty/0 as off too.
+            aliases=((False, "off"), ("", "off"), (0, "off")),
+            invalid_value="natural",
+            hint="Set human_delay.mode to 'off', 'natural', or 'custom'.",
+        ),
+        FieldSpec(
+            "min_ms",
+            800,
+            FieldKind.INT,
+            allow_digit_separators=True,
+            aliases=(("", None),),
+            min_value=0,
+            hint="Set human_delay.min_ms to a non-negative integer.",
+        ),
+        FieldSpec(
+            "max_ms",
+            2500,
+            FieldKind.INT,
+            allow_digit_separators=True,
+            aliases=(("", None),),
+            min_value=0,
+            hint="Set human_delay.max_ms to a non-negative integer.",
+        ),
+    )
+    mode: str
+    min_ms: int
+    max_ms: int
+
+
+class GoalsSection(SectionSchema):
+    SECTION_PATH = ("goals",)
+    FIELDS = (
+        FieldSpec(
+            "max_turns",
+            250,
+            FieldKind.INT,
+            allow_digit_separators=True,
+            min_value=1,
+            hint="Set goals.max_turns to a positive integer.",
+        ),
+    )
+    max_turns: int
+
+
+class LoopsSection(SectionSchema):
+    SECTION_PATH = ("loops",)
+    FIELDS = (
+        FieldSpec(
+            "min_interval_seconds",
+            30,
+            FieldKind.INT,
+            allow_digit_separators=True,
+            min_value=5,
+            clamp_min=True,
+            hint="Set loops.min_interval_seconds to an integer >= 5.",
+        ),
+        FieldSpec(
+            "max_ticks",
+            100,
+            FieldKind.INT,
+            allow_digit_separators=True,
+            min_value=0,
+            clamp_min=True,
+            hint="Set loops.max_ticks to a non-negative integer (0 = unlimited).",
+        ),
+        FieldSpec(
+            "self_paced_floor_seconds",
+            60,
+            FieldKind.INT,
+            allow_digit_separators=True,
+            min_value=10,
+            clamp_min=True,
+            hint="Set loops.self_paced_floor_seconds to an integer >= 10.",
+        ),
+        FieldSpec(
+            "self_paced_ceiling_seconds",
+            900,
+            FieldKind.INT,
+            allow_digit_separators=True,
+            min_value=10,
+            clamp_min=True,
+            hint="Set loops.self_paced_ceiling_seconds to an integer >= 10.",
+        ),
+    )
+    min_interval_seconds: int
+    max_ticks: int
+    self_paced_floor_seconds: int
+    self_paced_ceiling_seconds: int
+
+
+class DoctorSection(SectionSchema):
+    SECTION_PATH = ("doctor",)
+    FIELDS = (
+        FieldSpec(
+            "live_probe_timeout",
+            10,
+            FieldKind.FLOAT,
+            min_value=1.0,
+            clamp_min=True,
+            hint="Set doctor.live_probe_timeout to a number >= 1.",
+        ),
+    )
+    live_probe_timeout: float
 
 
 def validate_registered_sections(config: Mapping[str, Any]) -> list[ConfigIssue]:

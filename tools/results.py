@@ -45,6 +45,7 @@ from uuid import uuid4
 from agent.model_metadata import CHARS_PER_TOKEN
 from session_rules.recovery import NO_EFFECT_TOOL_NAMES, tool_may_have_side_effect
 from agent.redaction.exact_stream import redact_exact_values
+from hermes_cli.config_schema import ToolOutputSection
 from hermes_constants import hermes_home_key
 from session_rules.media import PRUNED_SUBDIR, SPILLOVER_SUBDIR, archive_refs_in_text
 from tools.registry import _MAX_TOOL_ERROR_CHARS as _TOOL_ERROR_MAX_LEN, registry
@@ -164,9 +165,10 @@ def budget_for_context_window(context_length: int | None) -> BudgetConfig:
 
 # --- Output limits ---
 
-DEFAULT_MAX_BYTES = 50_000       # terminal_tool.MAX_OUTPUT_CHARS
-DEFAULT_MAX_LINES = 2000         # file_operations.MAX_LINES
-DEFAULT_MAX_LINE_LENGTH = 2000   # file_operations.MAX_LINE_LENGTH
+_TOOL_OUTPUT_DEFAULTS = ToolOutputSection.defaults()
+DEFAULT_MAX_BYTES = int(_TOOL_OUTPUT_DEFAULTS["max_bytes"])             # terminal_tool.MAX_OUTPUT_CHARS
+DEFAULT_MAX_LINES = int(_TOOL_OUTPUT_DEFAULTS["max_lines"])             # file_operations.MAX_LINES
+DEFAULT_MAX_LINE_LENGTH = int(_TOOL_OUTPUT_DEFAULTS["max_line_length"])  # file_operations.MAX_LINE_LENGTH
 # Keyed by profile home: the multiplexed gateway serves every profile from one process, so a
 # single slot would hand the launch profile's limits to every other profile.
 _cached_limits: dict[str, dict[str, int]] = {}
@@ -194,17 +196,15 @@ def get_tool_output_limits() -> dict[str, int]:
         return cached
     try:
         from hermes_cli.config import load_config
-        cfg = load_config() or {}
-        section = cfg.get("tool_output") if isinstance(cfg, dict) else None
+        cfg = load_config()
     except Exception:
-        section = None
-    if not isinstance(section, dict):
-        section = {}
+        cfg = None
+    view = ToolOutputSection.from_config(cfg if isinstance(cfg, dict) else None)
     _cached_limits[key] = limits = {
-        "max_bytes": _coerce_positive_int(section.get("max_bytes"), DEFAULT_MAX_BYTES),
-        "max_lines": _coerce_positive_int(section.get("max_lines"), DEFAULT_MAX_LINES),
-        "max_line_length": _coerce_positive_int(
-            section.get("max_line_length"), DEFAULT_MAX_LINE_LENGTH)}
+        "max_bytes": view.max_bytes,
+        "max_lines": view.max_lines,
+        "max_line_length": view.max_line_length,
+    }
     return limits
 
 

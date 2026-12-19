@@ -10,9 +10,15 @@ from hermes_cli.config_defaults_voice import VOICE_DEFAULTS
 from hermes_cli.config_schema import (
     AttachmentsSection,
     DatabaseSection,
+    DoctorSection,
     FallbackSection,
+    GoalsSection,
+    HumanDelaySection,
+    LoopsSection,
+    PrivacySection,
     RuntimeSection,
     SessionSection,
+    ToolOutputSection,
 )
 
 #: Image every container terminal backend (docker/modal/daytona, the singularity plugin) uses unless the
@@ -533,7 +539,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # Tool-output truncation. max_bytes: terminal_tool output cap in chars (head+tail kept; 50_000 ≈
     # 12-15K tokens). max_lines: max `limit` one read_file call may request before clamping.
     # max_line_length: per-line cap in read_file's line-numbered view (chars).
-    "tool_output": {"max_bytes": 50000, "max_lines": 2000, "max_line_length": 2000},
+    "tool_output": ToolOutputSection.defaults(),
     # Tool loop guardrails: warnings and the identical-call steer (not run again, turn continues) are
     # on everywhere; hard_stop_enabled only governs the same_tool_failure turn halt.
     "tool_loop_guardrails": {
@@ -1042,9 +1048,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "public_url": "",
     },
 
-    "privacy": {
-        "redact_pii": False,  # hash user IDs and strip phone numbers from LLM context
-    },
+    # redact_pii: hash user IDs and strip phone numbers from LLM context
+    "privacy": PrivacySection.defaults(),
     # Text-to-speech. Each provider accepts an optional `max_text_length:` override for the
     # per-request input-character cap; omit to use the provider's documented limit (OpenAI 4096, xAI
     # 15000, MiniMax 10000, ElevenLabs 5k-40k model-aware, Gemini 32000, Edge 5000, Mistral 4000,
@@ -1234,7 +1239,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         },
     },
 
-    "human_delay": {"mode": "off", "min_ms": 800, "max_ms": 2500},
+    "human_delay": HumanDelaySection.defaults(),
 
     # Context engine — how the context window is managed near the token limit. "compressor" =
     # built-in lossy summarization; or a plugin name (e.g. "lcm") installed in
@@ -1341,20 +1346,15 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # Goals — persistent cross-turn /goal loop: after each turn an aux-model judge checks if the
     # goal is satisfied, else a continuation prompt re-enters the session until done, budget
     # exhausted, or paused. Judge failures fail OPEN; the budget is the backstop.
-    "goals": {
-        # Max continuation turns before auto-pause (/goal resume) — guards against judge false
-        # negatives and unbounded spend.
-        "max_turns": 250,
-    },
+    # max_turns: max continuation turns before auto-pause (/goal resume) — guards against judge
+    # false negatives and unbounded spend.
+    "goals": GoalsSection.defaults(),
     # Loops — /loop re-runs a prompt or slash command on a cadence in-session. Fixed interval fires
     # on the user's clock; self-paced (no interval) starts at the floor and backs off exponentially
-    # while replies stop changing.
-    "loops": {
-        "min_interval_seconds": 30,  # smallest fixed interval; tighter cadences raised to it
-        "max_ticks": 100,  # auto-pause after this many wakeups unless --times set; 0 = unlimited
-        "self_paced_floor_seconds": 60,  # Self-paced cadence bounds (seconds).
-        "self_paced_ceiling_seconds": 900,
-    },
+    # while replies stop changing. min_interval_seconds: smallest fixed interval; max_ticks: auto-
+    # pause after this many wakeups unless --times set (0 = unlimited); self_paced_floor_seconds /
+    # self_paced_ceiling_seconds: self-paced cadence bounds (seconds).
+    "loops": LoopsSection.defaults(),
     # Mixture of Agents — named presets used by /moa. A preset is an execution mode around the main
     # model, not a model itself: references + aggregator synthesize private guidance before each
     # main-model iteration.
@@ -2277,10 +2277,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         },
     },
 
-    "doctor": {
-        # Per-probe timeout (seconds) for `hermes doctor --live` real-call probes.
-        "live_probe_timeout": 10,
-    },
+    # live_probe_timeout: per-probe timeout (seconds) for `hermes doctor --live` real-call probes.
+    "doctor": DoctorSection.defaults(),
 
     "updates": {
         # Passive version/banner checks only; explicit `hermes update --check` remains enabled.

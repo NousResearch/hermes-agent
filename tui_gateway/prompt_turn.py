@@ -99,7 +99,8 @@ def _active_goal_manager(session: dict, *, judging: bool = False):
     whose blocker this turn may clear), else None."""
     from hermes_cli.goals import GoalManager
     try:
-        max_turns = int((_load_cfg().get("goals") or {}).get("max_turns", DEFAULT_MAX_TURNS) or DEFAULT_MAX_TURNS)
+        from hermes_cli.config_schema import GoalsSection
+        max_turns = GoalsSection.from_config(_load_cfg()).max_turns
     except Exception:
         max_turns = DEFAULT_MAX_TURNS
     goal_mgr = GoalManager(

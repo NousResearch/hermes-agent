@@ -77,3 +77,21 @@ def test_config_check_reports_disabled_platform_only_when_runtime_disables_it(tm
         if reported:
             assert "hermes plugins enable platforms/fakechat" in output
         assert "synthetic-test-token" not in output
+
+
+def test_config_check_surfaces_registered_section_hints_without_echoing_env_values(tmp_path, monkeypatch, capsys):
+    """`hermes config check` validates effective registered sections and prints hints only."""
+    bad_value = "-735197"
+    monkeypatch.setenv("TEST_GOAL_BAD", bad_value)
+    monkeypatch.setenv("TEST_GOAL_OK", "17")
+
+    bad_literal = _write_home(tmp_path / "bad_literal", "goals:\n  max_turns: -1\n")
+    bad_env = _write_home(tmp_path / "bad_env", 'goals:\n  max_turns: "${TEST_GOAL_BAD}"\n')
+    good_env = _write_home(tmp_path / "good_env", 'goals:\n  max_turns: "${TEST_GOAL_OK}"\n')
+
+    assert "Set goals.max_turns to a positive integer." in _check(bad_literal, monkeypatch, capsys)
+    out_env = _check(bad_env, monkeypatch, capsys)
+    assert "Set goals.max_turns to a positive integer." in out_env
+    assert "TEST_GOAL_BAD" not in out_env
+    assert bad_value not in out_env
+    assert "Set goals.max_turns to a positive integer." not in _check(good_env, monkeypatch, capsys)

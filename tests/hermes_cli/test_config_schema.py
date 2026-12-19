@@ -192,3 +192,124 @@ def test_validate_config_structure_and_runtime_readers_share_one_parser(monkeypa
     assert any("database.journal_mode" in m for m in messages)
     assert any("attachments.storage" in m for m in messages)
     assert any("fallback.min_switch_reset_seconds" in m for m in messages)
+
+
+def test_wave2_sections_defaults_parsing_and_validation(tmp_path):
+    """Wave 2 sections own DEFAULT_CONFIG, parse coerced/invalid values safely, and surface issues."""
+    from hermes_cli.config_defaults import DEFAULT_CONFIG
+    from hermes_cli.config_schema import (
+        DoctorSection,
+        GoalsSection,
+        HumanDelaySection,
+        LoopsSection,
+        PrivacySection,
+        ToolOutputSection,
+    )
+    from hermes_cli.config_store import ConfigStore
+
+    for key, cls in (
+        ("tool_output", ToolOutputSection),
+        ("privacy", PrivacySection),
+        ("human_delay", HumanDelaySection),
+        ("goals", GoalsSection),
+        ("loops", LoopsSection),
+        ("doctor", DoctorSection),
+    ):
+        assert DEFAULT_CONFIG[key] == cls.defaults()
+
+    # Privacy handles YAML/env string booleans & numeric switches accurately (never bool("false") == True).
+    assert PrivacySection.from_config({"privacy": {"redact_pii": "false"}}).redact_pii is False
+    assert PrivacySection.from_config({"privacy": {"redact_pii": "0"}}).redact_pii is False
+    assert PrivacySection.from_config({"privacy": {"redact_pii": " 0 "}}).redact_pii is False
+    assert PrivacySection.from_config({"privacy": {"redact_pii": 0}}).redact_pii is False
+    assert PrivacySection.from_config({"privacy": {"redact_pii": "yes"}}).redact_pii is True
+    assert PrivacySection.from_config({"privacy": {"redact_pii": "1"}}).redact_pii is True
+    assert PrivacySection.from_config({"privacy": {"redact_pii": " 1 "}}).redact_pii is True
+    assert PrivacySection.from_config({"privacy": {"redact_pii": "1\n"}}).redact_pii is True
+    assert PrivacySection.from_config({"privacy": {"redact_pii": 1}}).redact_pii is True
+
+    # Wave 2 integer fields preserve single-underscore digit separators from quoted/env strings,
+    # while rejecting malformed separators (_1200, 1__200, 1200_).
+    assert LoopsSection.from_config({"loops": {"min_interval_seconds": "1_200"}}).min_interval_seconds == 1200
+    assert ToolOutputSection.from_config({"tool_output": {"max_bytes": "1_200"}}).max_bytes == 1200
+    assert HumanDelaySection.from_config({"human_delay": {"mode": "custom", "min_ms": "1_200"}}).min_ms == 1200
+    assert GoalsSection.from_config({"goals": {"max_turns": "1_200"}}).max_turns == 1200
+    for bad_sep in ("_1200", "1__200", "1200_"):
+        bad_view = LoopsSection.from_config({"loops": {"min_interval_seconds": bad_sep}})
+        assert bad_view.min_interval_seconds == 30
+        assert len(bad_view.problems) == 1
+
+    # Parity with leaf-layer constants that cannot import hermes_cli.
+    from session_rules.automation import DEFAULT_MAX_TICKS, DEFAULT_MAX_TURNS
+
+    assert GoalsSection.defaults()["max_turns"] == DEFAULT_MAX_TURNS
+    assert LoopsSection.defaults()["max_ticks"] == DEFAULT_MAX_TICKS
+
+    # Unquoted `mode: off` through Hermes's real ConfigStore loader AND YAML 1.1 (`False`) stays off.
+    from ruamel.yaml import YAML
+    from gateway.run_config_loaders import GatewayConfigLoadersMixin
+
+    (tmp_path / "config.yaml").write_text("human_delay:\n  mode: off\n", encoding="utf-8")
+    loaded_store = ConfigStore.for_home(tmp_path).read()
+    assert HumanDelaySection.from_config(loaded_store).mode == "off"
+    assert GatewayConfigLoadersMixin._human_delay_from_config(loaded_store) is None
+
+    loaded_v11 = YAML(typ="safe", pure=True)
+    loaded_v11.version = (1, 1)
+    loaded_off = loaded_v11.load("human_delay:\n  mode: off\n")
+    assert loaded_off == {"human_delay": {"mode": False}}
+    off_view = HumanDelaySection.from_config(loaded_off)
+    assert off_view.mode == "off"
+    assert off_view.problems == ()
+    assert GatewayConfigLoadersMixin._human_delay_from_config(loaded_off) is None
+
+    # Invalid human_delay.mode resolves to "natural" consistently in both schema and gateway.
+    bogus_view = HumanDelaySection.from_config({"human_delay": {"mode": "turbo"}})
+    assert bogus_view.mode == "natural"
+    assert any("human_delay.mode" in p.message and "'natural'" in p.message for p in bogus_view.problems)
+
+    # Floor-clamped sections preserve legacy clamping while still recording warnings.
+    low_loops = LoopsSection.from_config(
+        {
+            "loops": {
+                "min_interval_seconds": 2,
+                "max_ticks": -1,
+                "self_paced_floor_seconds": 3,
+                "self_paced_ceiling_seconds": 5,
+            }
+        }
+    )
+    assert low_loops.min_interval_seconds == 5
+    assert low_loops.max_ticks == 0
+    assert low_loops.self_paced_floor_seconds == 10
+    assert low_loops.self_paced_ceiling_seconds == 10
+    assert len(low_loops.problems) == 4
+
+    low_doctor = DoctorSection.from_config({"doctor": {"live_probe_timeout": 0.5}})
+    assert low_doctor.live_probe_timeout == 1.0
+    assert len(low_doctor.problems) == 1
+
+    # Bounds and invalid values fall back or clamp and report structured ConfigIssues.
+    issues = validate_config_structure(
+        {
+            "tool_output": {"max_bytes": 0, "max_lines": -5},
+            "privacy": {"redact_pii": "maybe"},
+            "human_delay": {"mode": "turbo", "min_ms": -1},
+            "goals": {"max_turns": 0},
+            "loops": {"min_interval_seconds": 2, "self_paced_floor_seconds": 3},
+            "doctor": {"live_probe_timeout": 0.5},
+        }
+    )
+    messages = [i.message for i in issues]
+    for path in (
+        "tool_output.max_bytes",
+        "tool_output.max_lines",
+        "privacy.redact_pii",
+        "human_delay.mode",
+        "human_delay.min_ms",
+        "goals.max_turns",
+        "loops.min_interval_seconds",
+        "loops.self_paced_floor_seconds",
+        "doctor.live_probe_timeout",
+    ):
+        assert any(path in m for m in messages), f"Missing ConfigIssue for {path}: {messages}"

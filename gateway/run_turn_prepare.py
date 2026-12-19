@@ -899,7 +899,8 @@ class GatewayTurnPrepareMixin:
         persist_user_display_kind = display_kind_for_event(event)
         _redact_pii = False  # privacy.redact_pii, re-read per message
         with suppress(Exception):
-            _redact_pii = bool((_load_gateway_config().get("privacy") or {}).get("redact_pii", False))
+            from hermes_cli.config_schema import PrivacySection
+            _redact_pii = PrivacySection.from_config(_load_gateway_config()).redact_pii
 
         # The context prompt render is pinned per session, keyed by a hash of the renderer inputs, so
         # the system prompt cannot drift turn-over-turn; a miss (thread rename, /sethome) re-renders.

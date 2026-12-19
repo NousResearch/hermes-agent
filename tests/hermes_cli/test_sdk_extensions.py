@@ -326,6 +326,42 @@ def outer(ctx: ToolCall, deny: bool = False): return ctx.services.tools.call('in
         set_interrupt(False)
 
 
+def test_factory_and_background_work_follow_activation(package):
+    from tests.waiting import wait_until
+
+    folder, activate, expected_pid = package
+    activate("""
+import asyncio, os
+from hermes_sdk import Plugin
+from hermes_sdk.providers import DelegationProvider
+feature = Plugin()
+class Routes(DelegationProvider):
+    name = 'service-route'
+    def __init__(self, services): self.services = services
+    def route_task(self, task, config):
+        return {'profile': self.services.profile, 'pid': os.getpid()}
+feature.provider(Routes)
+plugin = Plugin()
+plugin.include(feature)
+@plugin.setup
+def start(ctx):
+    async def watch():
+        marker = ctx.services.profile_home / 'state'
+        try:
+            marker.write_text(asyncio.current_task().get_name())
+            await asyncio.Event().wait()
+        finally:
+            marker.write_text('stopped')
+    ctx.spawn(watch(), name='watching')
+""")
+    marker = folder.parents[1] / "state"
+    wait_until(lambda: marker.exists() and marker.read_text() == "watching")
+    routes = delegation_registry.get_active_provider({"backend": "service-route"})
+    assert routes.route_task({}, {}) == {"profile": "default", "pid": expected_pid()}
+    assert plugins.get_plugin_manager().unload("soundcheck")
+    wait_until(lambda: marker.read_text() == "stopped")
+
+
 class _Terminal(io.StringIO):
     def __init__(self) -> None:
         super().__init__()

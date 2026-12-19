@@ -296,19 +296,19 @@ class Activation:
         self.bind_extensions(declaration)
         for provider in declaration.providers:
             self.bind_provider(provider)
-        if declaration.speech_factories:
+        if declaration.provider_factories or declaration.speech_factories:
             from hermes_sdk.providers import TTSProvider, TranscriptionProvider, identity
 
             seen = {identity(provider) for provider in declaration.providers}
-            for factory in declaration.speech_factories:
-                speech = factory(self.services)
-                if not isinstance(speech, (TTSProvider, TranscriptionProvider)):
+            for factory in (*declaration.provider_factories, *declaration.speech_factories):
+                provider = factory(self.services)
+                if factory in declaration.speech_factories and not isinstance(provider, (TTSProvider, TranscriptionProvider)):
                     raise TypeError("Expected a TTSProvider or TranscriptionProvider")
-                key = identity(speech)
+                key = identity(provider)
                 if key in seen:
                     raise ValueError(f"Duplicate provider: {key[1]}")
                 seen.add(key)
-                self.bind_provider(speech)
+                self.bind_provider(provider)
         for tool in declaration.tools:
             self.ctx.register_tool(
                 name=tool.name,
@@ -340,9 +340,11 @@ class Activation:
 
         setup = declaration.initializer
         if setup is not None:
-            cleanup = setup(
-                SetupContext(self.ctx.plugin_id, self.services, self.ctx.on_unload)
-            )
+            from .tasks import SetupTasks
+
+            tasks = SetupTasks(self.ctx.plugin_id)
+            self.ctx.on_unload(tasks.close)
+            cleanup = setup(SetupContext(self.ctx.plugin_id, self.services, self.ctx.on_unload, tasks.spawn))
             if cleanup is not None:
                 self.ctx.on_unload(cleanup)
         self.bind(declaration)

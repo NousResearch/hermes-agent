@@ -28,7 +28,7 @@ from hermes_cli._startup_fast import project_root_str
 logger = logging.getLogger(__name__)
 
 _EXTRACT_TIMEOUT_SECS = 60.0
-_CACHE_VERSION = 1
+_CACHE_VERSION = 2
 
 
 def load_hosted_profiles(plugin_dir: Path, module_name: str) -> tuple[list[Any], dict[str, str]]:
@@ -218,6 +218,12 @@ def _profile_proxy(base: type, plugin_dir: str, module_name: str, entry: dict[st
     namespace: dict[str, Any] = {"__module__": __name__,
                                  "__repr__": lambda self_: f"<plugin-host profile {name!r}>"}
     fields = {key: decode(value) for key, value in (entry.get("fields") or {}).items()}
+    if fields.get("acp_options") is not None:
+        from hermes_cli.plugin_sdk.services import ProfileModelHost, model_manifest
+        from providers.model import AcpOptions
+
+        fields["acp_options"] = AcpOptions(**fields["acp_options"])
+        fields["_acp_env"] = ProfileModelHost(model_manifest(Path(plugin_dir))).process_env
     for attr, meta in (entry.get("calls") or {}).items():
         call = _host_call(plugin_dir, module_name, name, attr)
         if meta.get("async"):

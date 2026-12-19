@@ -2,7 +2,7 @@
 
 import importlib
 import json
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol, TypedDict, get_args
@@ -799,6 +799,12 @@ class SetupContext:
     plugin_id: str
     services: Services
     _on_unload: Callable[[Callable[[], None]], object] = field(repr=False)
+
+    _spawn: Callable[[Coroutine[object, object, object], str | None], None] = field(repr=False)
+
+    def spawn(self, coro: Coroutine[object, object, object], name: str | None = None) -> None:
+        """Run a coroutine until it completes or this activation unloads. Cleanup cancels pending tasks."""
+        self._spawn(coro, name)
 
     def on_cleanup(self, callback: Callable[[], None]) -> None:
         """Release an acquired resource even if a later setup step fails."""

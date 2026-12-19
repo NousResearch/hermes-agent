@@ -7,6 +7,7 @@ not exist when Hermes installed the bundle under ~/.hermes/tools/ and may be ano
 from __future__ import annotations
 
 import asyncio
+import os
 import subprocess
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -219,44 +220,107 @@ def test_standard_session_starts_the_pinned_daemon_before_spawning_mcp(tmp_path,
     assert order == ["ensure /opt/cua-driver", "spawn /opt/cua-driver mcp"]
 
 
-@pytest.mark.parametrize("case", ["daemon_answers", "daemon_never_answers", "applications_copy_present"])
-def test_a_bundled_nous_signed_driver_runs_standard_mode_without_an_applications_copy(monkeypatch, tmp_path, case):
-    """#167160: on a Mac with only the CuaDriver.app bundled in Hermes Agent.app (re-signed by Nous, team
-    763K57MW7Z) and no /Applications copy, standard mode starts the shared daemon from the bundled app through the
-    real signature check, so `cua-driver mcp` finds it running (cua-driver-rs 0.52.0 `run_mcp_via_daemon_proxy`
-    only launches /Applications/CuaDriver.app when no daemon listens). When that daemon cannot start, the session
-    fails with the reason instead of the driver's opaque "launching /Applications/CuaDriver.app exited Some(1)";
-    with an /Applications copy present the driver's own fallback is left as it was."""
+def _bundled_nous_mac(monkeypatch, tmp_path, *, applications_copy=False):
+    """A Mac with only the CuaDriver.app bundled in Hermes Agent.app (re-signed by Nous, team 763K57MW7Z):
+    the real signature check reads this codesign output; /Applications/CuaDriver.app exists only if asked."""
     monkeypatch.setattr(cua_backend_daemon.facts, "os_family", lambda: "darwin")
     monkeypatch.setattr(cua_backend_daemon.shutil, "which", lambda name: "/usr/bin/codesign")
     monkeypatch.setattr(cua_backend_daemon._driver, "_mcp_args_with_overlay_flag", lambda args, driver_cmd="": list(args))
     fallback = tmp_path / "Applications" / "CuaDriver.app"
-    if case == "applications_copy_present":
+    if applications_copy:
         fallback.mkdir(parents=True)
     monkeypatch.setattr(cua_backend_daemon, "_DRIVER_FALLBACK_APP", str(fallback), raising=False)
     now = [0.0]  # the readiness poll's clock: each sleep advances it
     monkeypatch.setattr(cua_backend_daemon.time, "monotonic", lambda: now[0])
     monkeypatch.setattr(cua_backend_daemon.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
-    fake = _FakeDriver(running=False, comes_up=case == "daemon_answers")
+    return fallback
 
+
+def _codesign_nous(fake):
     def run(argv, *args, **kwargs):
         if str(argv[0]) == "/usr/bin/codesign":  # what codesign -dv reports for the bundled app
             fake.calls.append([str(a) for a in argv])
             return subprocess.CompletedProcess(argv, 0, stdout="", stderr=(
                 "Executable=.../CuaDriver.app/Contents/MacOS/cua-driver\nIdentifier=com.trycua.driver\n"
                 "Authority=Developer ID Application: Nous Research (763K57MW7Z)\nTeamIdentifier=763K57MW7Z\n"))
-        return fake(argv)
+        return fake(argv, *args, **kwargs)
+    return run
 
-    monkeypatch.setattr(cua_backend.subprocess, "run", run)
+
+@pytest.mark.parametrize("case", ["daemon_answers", "still_down", "ready_late", "applications_copy_present"])
+def test_a_bundled_nous_signed_driver_runs_standard_mode_without_an_applications_copy(monkeypatch, tmp_path, case):
+    """#167160: standard mode starts the shared daemon from the bundled app through the real signature check, so
+    `cua-driver mcp` finds it (cua-driver-rs 0.52.0 `run_mcp_via_daemon_proxy` relaunches /Applications/
+    CuaDriver.app only when no daemon listens). Each start returns its own result. It explains a failed connect
+    only while it still does: no /Applications copy and, rechecked, no daemon; a daemon that came up late is
+    used, and with an /Applications copy the driver's own fallback is left as it was."""
+    import threading
+
+    fallback = _bundled_nous_mac(monkeypatch, tmp_path, applications_copy=case == "applications_copy_present")
+    fake = _FakeDriver(running=False, comes_up=case == "daemon_answers")
+    monkeypatch.setattr(cua_backend.subprocess, "run", _codesign_nous(fake))
     driver, app = _pinned_driver(tmp_path)
 
-    started = cua_backend_daemon.ensure_standard_daemon_from_pinned_app(driver)
+    failure = cua_backend_daemon.start_standard_daemon(driver)
     assert fake.opens() == [["/usr/bin/open", "-n", "-g", "-a", app, "--args", "serve"]]  # the bundled app
-    if case == "daemon_never_answers":
-        with pytest.raises(RuntimeError, match="did not answer") as raised:
-            cua_backend_daemon.raise_if_no_standard_daemon(driver)
-        assert app in str(raised.value)
+    if case == "daemon_answers":
+        assert failure == "" and cua_backend_daemon.connect_failure_reason(driver, failure) == ""
     else:
-        cua_backend_daemon.raise_if_no_standard_daemon(driver)  # mcp proceeds (to the daemon, or the fallback)
-        assert started is (case == "daemon_answers")
+        assert "did not answer" in failure and app in failure
+        other: list = []  # another session's start meanwhile has its own result and leaves this one's alone
+        fake.running = True
+        worker = threading.Thread(target=lambda: other.append(cua_backend_daemon.start_standard_daemon(driver)))
+        worker.start()
+        worker.join()
+        assert other == [""]
+        fake.running = case == "ready_late"
+        reason = cua_backend_daemon.connect_failure_reason(driver, failure)
+        assert reason == (failure if case == "still_down" else "")
     assert not any(str(fallback) in " ".join(c) for c in fake.calls)
+
+
+@pytest.mark.parametrize("applications_copy", [False, True], ids=["bundled-only", "applications-copy"])
+def test_permissions_grant_on_a_bundled_only_mac_runs_the_bundled_permission_host(monkeypatch, tmp_path,
+                                                                                    applications_copy):
+    """#167160: `cua-driver permissions grant` (0.52.0 through 0.76.3) always opens /Applications/CuaDriver.app
+    as its permission host. With only the bundled app, Hermes runs that host from the bundled app itself
+    (`open -n -W -g <app> --args __permissions-host-request --result-file <darwin temp>/cua-driver-permissions-*.json`),
+    asks for Screen Recording once Accessibility is on, and verifies with a test screenshot. With an /Applications
+    copy the driver's own `permissions grant` runs as before."""
+    import json
+
+    _bundled_nous_mac(monkeypatch, tmp_path, applications_copy=applications_copy)
+    monkeypatch.setattr(permissions.sys, "platform", "darwin")
+    monkeypatch.setattr(permissions.os, "confstr", lambda name: str(tmp_path), raising=False)
+    driver, app = _pinned_driver(tmp_path)
+    monkeypatch.setattr("tools.computer_use.cua_backend_driver.resolve_cua_driver_cmd", lambda cmd=None: driver)
+    fake = _FakeDriver(running=True)
+    hosts: list = []
+    granted = {"accessibility": False, "screen_recording": False}
+
+    def run(argv, *args, **kwargs):
+        argv = [str(a) for a in argv]
+        if argv[:5] == ["/usr/bin/open", "-n", "-W", "-g", app]:  # the permission host: one grant per run
+            hosts.append(argv)
+            result = argv[argv.index("--result-file") + 1]
+            assert os.path.dirname(result) == str(tmp_path) and os.path.basename(result).startswith("cua-driver-permissions-")
+            granted["screen_recording" if granted["accessibility"] else "accessibility"] = True
+            status = {**granted, "screen_recording_capturable": "--probe-direct-capture" in argv}
+            with open(result, "w", encoding="utf-8") as fh:
+                json.dump({"structuredContent": status}, fh)
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+        if argv[1:] == ["permissions", "status", "--json"]:
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(granted), stderr="")
+        return _codesign_nous(fake)(argv, *args, **kwargs)
+
+    monkeypatch.setattr(cua_backend.subprocess, "run", run)
+    monkeypatch.setattr(permissions.subprocess, "run", run)
+
+    assert permissions.request_permissions_grant() == 0
+    cli_grant = [c for c in fake.calls if c[1:] == ["permissions", "grant"]]
+    if applications_copy:
+        assert hosts == [] and len(cli_grant) == 1
+    else:
+        assert cli_grant == [] and len(hosts) == 3  # Accessibility, Screen Recording, the test screenshot
+        assert all(h[5:7] == ["--args", "__permissions-host-request"] for h in hosts)
+        assert hosts[-1][-1] == "--probe-direct-capture"

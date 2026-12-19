@@ -30,6 +30,7 @@ from tools.mcp import transport as _transport
 from tools.mcp.auth import HermesTokenStorage, _oauth_interactive_enabled
 from tools.mcp.auth.flows import contextvar_set
 from tools.mcp.elicitation import ElicitationHandler, SamplingHandler
+from tools.mcp.cache_hints import install_cache_hint_defaults
 from tools.mcp.structured_output import install_lenient_output_validation
 from tools.mcp.errors import (
     _MCP_HTTP_MAX_BODY_BYTES,
@@ -1081,6 +1082,7 @@ class MCPServerTask:
         # Before any tools/call: an outputSchema mismatch is a reachable server answering, so it must
         # serve the result's content, not raise a RuntimeError that strikes the breaker (#101330).
         install_lenient_output_validation(session, self.name)
+        install_cache_hint_defaults(session, self.name)
         self.initialize_result = await self._negotiate_session(session, connect_timeout)
         self._reconnecting = False
         self.session = session

@@ -2483,6 +2483,9 @@ cli:
     change_unknown: "Шлюз не ответил по элементу очереди {index} ({error}); проверьте /queue list, прежде чем пробовать снова."
   reload:
     env_reloaded: "Файл .env перезагружен (обновлено переменных: {count})"
+  restart:
+    no_gateway: "Для этого профиля не запущен ни один шлюз. Запустите его с помощью `hermes gateway start` (служба) или `hermes gateway run` (фоновый режим)."
+    failed: "Не удалось перезапустить: {error}"
   steer:
     usage: "Использование: /steer <промпт>"
     failed: "Корректировка не удалась: {error}"

@@ -2483,6 +2483,9 @@ cli:
     change_unknown: "O gateway não respondeu sobre o item {index} da fila ({error}); confira /queue list antes de tentar de novo."
   reload:
     env_reloaded: ".env recarregado ({count} variável(is) atualizada(s))"
+  restart:
+    no_gateway: "Nenhuma gateway está em execução para este perfil. Inicie uma com `hermes gateway start` (serviço) ou `hermes gateway run` (primeiro plano)."
+    failed: "Falha ao reiniciar: {error}"
   steer:
     usage: "Uso: /steer <prompt>"
     failed: "Falha no redirecionamento: {error}"

@@ -2483,6 +2483,9 @@ cli:
     change_unknown: "閘道未回應佇列項目 {index}（{error}）；請先查看 /queue list 再重試。"
   reload:
     env_reloaded: "已重新載入 .env（更新了 {count} 個變數）"
+  restart:
+    no_gateway: "此設定檔沒有執行中的閘道。請以 `hermes gateway start`（服務）或 `hermes gateway run`（前景）啟動。"
+    failed: "重新啟動失敗：{error}"
   steer:
     usage: "用法：/steer <prompt>"
     failed: "引導失敗：{error}"

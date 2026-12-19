@@ -2483,6 +2483,9 @@ cli:
     change_unknown: "Níor fhreagair an geata faoi mhír {index} den scuaine ({error}); seiceáil /queue list sula ndéanann tú iarracht arís."
   reload:
     env_reloaded: "Athlódáladh .env ({count} athróg nuashonraithe)"
+  restart:
+    no_gateway: "Níl gateway ar bith ag rith don phróifíl seo. Tosaigh ceann le `hermes gateway start` (seirbhís) nó `hermes gateway run` (tularchéad)."
+    failed: "Theip ar an athtosaú: {error}"
   steer:
     usage: "Úsáid: /steer <prompt>"
     failed: "Theip ar an stiúradh: {error}"

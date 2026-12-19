@@ -2500,6 +2500,9 @@ cli:
     change_unknown: "Az átjáró nem válaszolt a(z) {index}. sorelemről ({error}); nézd meg a /queue list kimenetét, mielőtt újra próbálod."
   reload:
     env_reloaded: ".env újratöltve ({count} változó frissült)"
+  restart:
+    no_gateway: "Ehhez a profilhoz nem fut gateway. Indíts egyet a `hermes gateway start` (szolgáltatás) vagy a `hermes gateway run` (előtér) paranccsal."
+    failed: "Az újraindítás nem sikerült: {error}"
   steer:
     usage: "Használat: /steer <prompt>"
     failed: "Az irányítás nem sikerült: {error}"

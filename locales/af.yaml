@@ -2483,6 +2483,9 @@ cli:
     change_unknown: "Die gateway het nie oor tou-item {index} geantwoord nie ({error}); kyk na /queue list voordat jy weer probeer."
   reload:
     env_reloaded: ".env herlaai ({count} veranderlike(s) opgedateer)"
+  restart:
+    no_gateway: "Daar loop geen gateway vir hierdie profiel. Begin een met `hermes gateway start` (diens) of `hermes gateway run` (voorground)."
+    failed: "Herbegin het misluk: {error}"
   steer:
     usage: "Gebruik: /steer <prompt>"
     failed: "Stuur het misluk: {error}"

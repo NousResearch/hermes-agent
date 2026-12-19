@@ -2483,6 +2483,9 @@ cli:
     change_unknown: "Шлюз не відповів щодо елемента черги {index} ({error}); перевірте /queue list, перш ніж пробувати знову."
   reload:
     env_reloaded: "Перезавантажено .env (оновлено змінних: {count})"
+  restart:
+    no_gateway: "Для цього профілю не запущено жодного шлюзу. Запустіть його за допомогою `hermes gateway start` (служба) або `hermes gateway run` (передній план)."
+    failed: "Не вдалося перезапустити: {error}"
   steer:
     usage: "Використання: /steer <prompt>"
     failed: "Не вдалося скерувати: {error}"

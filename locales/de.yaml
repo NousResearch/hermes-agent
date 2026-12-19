@@ -2483,6 +2483,9 @@ cli:
     change_unknown: "Das Gateway hat zu Warteschlangeneintrag {index} nicht geantwortet ({error}); prüfe /queue list, bevor du es erneut versuchst."
   reload:
     env_reloaded: ".env neu geladen ({count} Variable(n) aktualisiert)"
+  restart:
+    no_gateway: "Für dieses Profil läuft kein Gateway. Starte eines mit `hermes gateway start` (Dienst) oder `hermes gateway run` (Vordergrund)."
+    failed: "Neustart fehlgeschlagen: {error}"
   steer:
     usage: "Verwendung: /steer <prompt>"
     failed: "Steer fehlgeschlagen: {error}"

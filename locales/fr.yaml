@@ -2744,6 +2744,9 @@ cli:
     change_unknown: "Le gateway n'a pas répondu pour l'élément {index} de la file ({error}) ; vérifiez /queue list avant de réessayer."
   reload:
     env_reloaded: ".env rechargé ({count} variable(s) mise(s) à jour)"
+  restart:
+    no_gateway: "Aucune passerelle ne fonctionne pour ce profil. Lancez-en une avec `hermes gateway start` (service) ou `hermes gateway run` (premier plan)."
+    failed: "Échec du redémarrage : {error}"
   steer:
     usage: "Usage : /steer <prompt>"
     failed: "Échec de l'orientation : {error}"

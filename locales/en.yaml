@@ -2579,6 +2579,9 @@ cli:
     change_unknown: "The gateway did not answer about queue item {index} ({error}); check /queue list before trying again."
   reload:
     env_reloaded: "Reloaded .env ({count} var(s) updated)"
+  restart:
+    no_gateway: "No gateway is running for this profile. Start one with `hermes gateway start` (service) or `hermes gateway run` (foreground)."
+    failed: "Restart failed: {error}"
   steer:
     usage: "Usage: /steer <prompt>"
     failed: "Steer failed: {error}"

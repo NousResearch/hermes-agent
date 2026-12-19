@@ -2483,6 +2483,9 @@ cli:
     change_unknown: "ゲートウェイからキュー項目 {index} の応答がありません ({error})。再試行する前に /queue list を確認してください。"
   reload:
     env_reloaded: ".env を再読み込みしました（{count} 件の変数を更新）"
+  restart:
+    no_gateway: "このプロファイルで実行中のゲートウェイはありません。`hermes gateway start`（サービス）または `hermes gateway run`（フォアグラウンド）で起動してください。"
+    failed: "再起動に失敗しました: {error}"
   steer:
     usage: "使い方: /steer <prompt>"
     failed: "ステアに失敗しました: {error}"

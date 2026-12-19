@@ -754,11 +754,15 @@ class GatewaySlashCommandsMixin(
             return data
 
         # Save the requester's routing info so the new gateway process can notify them once back.
-        await _write_marker(".restart_notify.json", _notify_payload, "notify file")
-        # Record the triggering platform + update_id in a dedicated dedup marker. Unlike
-        # .restart_notify.json (unlinked once the new gateway sends its notification) this persists
-        # so a delayed Telegram redelivery is still detectable. Overwritten on every /restart.
-        await _write_marker(".restart_last_processed.json", _dedup_payload, "dedup marker")
+        # A local session (Ink/Desktop/ACP on the shared gateway) has no chat route to notify: the
+        # requester reads the returned ack, and a LOCAL notify marker would only log a dead boot-pass
+        # send. The dedup marker guards Telegram redeliveries, which LOCAL cannot produce either.
+        if event.source.platform is not Platform.LOCAL:
+            await _write_marker(".restart_notify.json", _notify_payload, "notify file")
+            # Record the triggering platform + update_id in a dedicated dedup marker. Unlike
+            # .restart_notify.json (unlinked once the new gateway sends its notification) this persists
+            # so a delayed Telegram redelivery is still detectable. Overwritten on every /restart.
+            await _write_marker(".restart_last_processed.json", _dedup_payload, "dedup marker")
         active_agents = self._running_agent_count()
         # Idle: teardown is immediate and a RETURNED ack raced the adapter disconnect (lost on a real
         # Bot API round trip, #65057), so deliver it first. Draining: the drain waits, the reply lands.

@@ -1858,6 +1858,25 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         from hermes_cli.debug import run_debug_slash
         run_debug_slash(cmd_original)
 
+    def _handle_restart_command(self, cmd_original: str = ""):
+        """Handle /restart — restart the gateway through ``hermes gateway restart``'s own
+        orchestration (service manager, external supervisor, or the manual stop-and-start
+        fallback), never a signal to one discovered PID."""
+        from hermes_cli.gateway import find_gateway_pids, gateway_command
+        if not find_gateway_pids():
+            _cp(f"  {t('cli.restart.no_gateway')}")
+            return
+        from types import SimpleNamespace
+        with self._busy_command(t("gateway.restart.restarting")):
+            try:
+                gateway_command(SimpleNamespace(
+                    gateway_command="restart", system=False, all=False, force=False,
+                    interrupt=True, detach=True))
+            except SystemExit:
+                pass  # a refused restart already printed its reason; keep the session alive
+            except (RuntimeError, OSError) as exc:  # gateway_command's own failure boundary: a failed systemctl/orphan-reap, printed as guidance, then sys.exit(1)
+                _cp(f"  ✗ {t('cli.restart.failed', error=exc)}")
+
     def _handle_update_command(self) -> bool:
         """Handle /update — exit the session and relaunch as ``hermes update``. Returns True when
         confirmed (the caller exits the app; the relaunch runs on the main thread after

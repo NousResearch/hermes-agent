@@ -2483,6 +2483,9 @@ cli:
     change_unknown: "网关未回应队列项 {index}（{error}）；请先查看 /queue list 再重试。"
   reload:
     env_reloaded: "已重新加载 .env（更新了 {count} 个变量）"
+  restart:
+    no_gateway: "此配置档没有正在运行的网关。请使用 `hermes gateway start`（服务）或 `hermes gateway run`（前台）启动一个。"
+    failed: "重启失败：{error}"
   steer:
     usage: "用法：/steer <prompt>"
     failed: "引导失败：{error}"

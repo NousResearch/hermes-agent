@@ -2483,6 +2483,9 @@ cli:
     change_unknown: "게이트웨이가 대기열 항목 {index}에 응답하지 않았습니다 ({error}). 다시 시도하기 전에 /queue list를 확인하세요."
   reload:
     env_reloaded: ".env를 다시 불러왔어요 (변수 {count}개 업데이트됨)"
+  restart:
+    no_gateway: "이 프로필에서 실행 중인 게이트웨이가 없습니다. `hermes gateway start`(서비스) 또는 `hermes gateway run`(포그라운드)으로 시작하세요."
+    failed: "재시작 실패: {error}"
   steer:
     usage: "사용법: /steer <prompt>"
     failed: "조정 실패: {error}"

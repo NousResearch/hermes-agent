@@ -2483,6 +2483,9 @@ cli:
     change_unknown: "لم تُجب البوابة بشأن عنصر الطابور {index} ({error})؛ راجع /queue list قبل المحاولة مجددًا."
   reload:
     env_reloaded: "أُعيد تحميل .env (تم تحديث {count} متغيّر)"
+  restart:
+    no_gateway: "لا يوجد بوابة تعمل لهذا الملف الشخصي. شغّل واحدة باستخدام `hermes gateway start` (خدمة) أو `hermes gateway run` (أمامي)."
+    failed: "فشلت إعادة التشغيل: {error}"
   steer:
     usage: "الاستخدام: /steer <prompt>"
     failed: "فشل التوجيه: {error}"

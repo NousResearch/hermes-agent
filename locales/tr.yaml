@@ -2483,6 +2483,9 @@ cli:
     change_unknown: "Ağ geçidi kuyruk öğesi {index} için yanıt vermedi ({error}); yeniden denemeden önce /queue list ile kontrol edin."
   reload:
     env_reloaded: ".env yeniden yüklendi ({count} değişken güncellendi)"
+  restart:
+    no_gateway: "Bu profil için çalışan bir ağ geçidi yok. `hermes gateway start` (servis) veya `hermes gateway run` (ön plan) ile bir tane başlatın."
+    failed: "Yeniden başlatma başarısız oldu: {error}"
   steer:
     usage: "Kullanım: /steer <prompt>"
     failed: "Yönlendirme başarısız oldu: {error}"

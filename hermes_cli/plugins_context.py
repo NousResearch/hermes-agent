@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from hermes_cli.plugin_oauth import PluginOAuth
     from hermes_cli.plugin_sdk.services import HostPolicy
     from hermes_cli.plugins import PluginManager
+    from hermes_sdk.services import ProcessRole
 
 _UNSET = object()
 
@@ -289,6 +290,25 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
             return get_active_profile_name()
         except Exception:
             return "default"
+
+    def sdk_profiles(self) -> tuple[list[str], str]:
+        """List live profiles without opening another profile's settings."""
+        from hermes_cli.profiles import list_profile_names
+
+        with _facade()._plugin_home_scope(self._manager.owner_home):
+            return list_profile_names(), self.profile_name
+
+    def process_role(self) -> ProcessRole:
+        """The process running Hermes rather than the plugin subprocess."""
+        import os
+
+        if os.environ.get("HERMES_KANBAN_TASK"):
+            return "worker"
+        if self._manager.has_gateway_message_injector or os.environ.get("_HERMES_GATEWAY") == "1":
+            return "gateway"
+        if os.environ.get("HERMES_GATEWAY_SESSION") == "1":
+            return "tui"
+        return "cli"
 
     def inventory(self) -> PluginInventory:
         """List registered tools and discovered plugins for this context's profile."""
@@ -673,6 +693,18 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         }
         return self._register_entry("command", clean, self._manager._plugin_commands, entry,
                                     "Plugin %s registered command: /%s", clean)
+
+    def tool_interrupted(self) -> bool:
+        """Read the interrupt bit of the thread waiting on this tool."""
+        from tools.context import is_interrupted
+
+        return is_interrupted()
+
+    def call_tool(self, name: str, args: dict[str, object]) -> object:
+        """Re-enter checked execution with the caller's tool selection."""
+        from tools.calls import call_nested_tool
+
+        return call_nested_tool(name, args, self._manager.scope_key)
 
     def dispatch_tool(self, tool_name: str, args: dict, **kwargs) -> Any:
         """Dispatch a tool call through the registry with the parent agent (when available)

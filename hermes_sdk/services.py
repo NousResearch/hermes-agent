@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from hermes_cli.plugin_media import NativeImage, SpeechAudio, SpeechSettings, Transcript
 
 __all__ = [
+    "Choice",
     "CronExecution",
     "LlmService",
     "MediaKind",
@@ -28,6 +29,8 @@ __all__ = [
     "OAuthStatus",
     "PluginInventory",
     "PolicyService",
+    "ProcessRole",
+    "Profiles",
     "RedactionService",
     "RegisteredPlugin",
     "RegisteredTool",
@@ -38,10 +41,39 @@ __all__ = [
     "SetupContext",
     "SpeechAudio",
     "SpeechSettings",
+    "ToolsService",
     "Transcript",
 ]
 
 MediaKind = Literal["audio", "images", "videos"]
+
+
+@dataclass(frozen=True, slots=True)
+class Choice:
+    """An answer displayed by label and returned by value."""
+
+    value: str
+    label: str
+    description: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class Profiles:
+    """Profile names on this machine and the profile serving this activation."""
+
+    names: tuple[str, ...]
+    active: str
+
+
+ProcessRole = Literal["gateway", "tui", "cli", "worker"]
+
+
+class ToolsService(Protocol):
+    """Call another tool with the current invocation's grants and approvals."""
+
+    def call(self, name: str, args: Mapping[str, object]) -> object:
+        """Return a decoded tool result or its original plain text. Requires a running tool."""
+        ...
 
 
 class SettingsService(Protocol):
@@ -316,10 +348,28 @@ class Services:
     _has_provider: Callable[[str, str], bool] = field(repr=False)
     _inventory: Callable[[], "PluginInventory"] = field(repr=False)
 
+    tools: ToolsService
+    _profiles: Callable[[], Profiles] = field(repr=False)
+    _process_role: Callable[[], ProcessRole] = field(repr=False)
+
     @property
     def media(self) -> MediaService:
         """Speech, cached media and inline images for the serving profile."""
         return self._media_service()
+
+    @property
+    def profile(self) -> str:
+        """Name of the serving profile, never a profile selector."""
+        return self.profiles.active
+
+    @property
+    def profiles(self) -> Profiles:
+        return self._profiles()
+
+    @property
+    def process_role(self) -> ProcessRole:
+        """Role of the Hermes parent, including when this plugin runs in a child."""
+        return self._process_role()
 
     def inventory(self) -> "PluginInventory":
         """Plugins and tools registered in this profile now. Listing a tool does not grant a call."""

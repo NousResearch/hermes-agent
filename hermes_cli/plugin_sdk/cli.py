@@ -88,6 +88,41 @@ def _echo(text: str) -> None:
     print(text, flush=True)
 
 
+def _choose(title: str, items: list[str], selected: int) -> int | None:
+    from hermes_cli.curses_ui import curses_single_select
+
+    return curses_single_select(title, items, selected)
+
+
+def _checklist(title: str, items: list[str], selected: list[int]) -> list[int] | None:
+    from hermes_cli.curses_ui import curses_checklist
+
+    answer = curses_checklist(title, items, set(selected), cancel_returns={-1})
+    return None if -1 in answer else sorted(answer)
+
+
+def _ask(prompt: str, default: str, secret: bool) -> str | None:
+    from hermes_cli.cli_output import line_input, masked_secret_prompt
+
+    suffix = f" [{default}]" if default and not secret else ""
+    try:
+        answer = (masked_secret_prompt if secret else line_input)(f"{prompt}{suffix}: ")
+    except (KeyboardInterrupt, EOFError):
+        return None
+    return answer or default
+
+
+def _confirm(prompt: str, default: bool) -> bool:
+    answer = _ask(prompt + (" [Y/n]" if default else " [y/N]"), "y" if default else "n", False)
+    return answer is not None and answer.strip().lower() in {"y", "yes"}
+
+
+def _model(models: list[str], current: str, title: str) -> str | None:
+    from hermes_cli.auth_model_picker import prompt_model_selection
+
+    return prompt_model_selection(models, current_model=current, title=title)
+
+
 def _run_interruptible(handler: Callable[..., CliOutcome], values: dict[str, Any]) -> CliOutcome:
     from agent.memory_provider import spawn_context_thread
 
@@ -96,7 +131,10 @@ def _run_interruptible(handler: Callable[..., CliOutcome], values: dict[str, Any
 
     def work() -> None:
         try:
-            outcome.set_result(handler(values, cli_echo=_echo, cli_wait=interrupted.wait))
+            outcome.set_result(handler(
+                values, cli_echo=_echo, cli_wait=interrupted.wait, cli_choose=_choose,
+                cli_checklist=_checklist, cli_ask=_ask, cli_confirm=_confirm, cli_model=_model,
+            ))
         except BaseException as exc:  # health: allow BLE001 -- the main thread re-raises it, SystemExit included
             outcome.set_exception(exc)
 

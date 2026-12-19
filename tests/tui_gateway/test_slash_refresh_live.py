@@ -70,15 +70,14 @@ def test_refresh_all_is_refused_with_the_hint_instead_of_a_worker_line(live):
 def test_bare_refresh_queues_the_epoch_for_the_live_session(live):
     session, persistence = live
     out = server._live_slash_command_output("sid", session, "refresh", "")
-    assert "sess-live" in out and "Refresh requested" in out, out
-    assert "next turn" in out, out
+    assert "Context refreshed" in out, out
     assert persistence.sessions.requests == ["sess-live"]
 
 
 def test_prefix_refresh_redirects_to_the_compression_tip_and_rejects_a_miss(live):
     session, persistence = live
     out = server._live_slash_command_output("sid", session, "refresh", "r111")
-    assert "sess-tip" in out, out
+    assert "Context refreshed" in out, out
     assert persistence.sessions.requests[-1] == "sess-tip"
     miss = server._live_slash_command_output("sid", session, "refresh", "zzz-99")
     assert "zzz-99" in miss, miss

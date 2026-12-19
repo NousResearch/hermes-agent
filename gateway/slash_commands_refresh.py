@@ -56,10 +56,7 @@ class GatewayRefreshCommandsMixin:
         count = 1 if record is not None and record.system_prompt else 0
         epoch = db.sessions.request_prompt_refresh(session_id)
         logger.info("Slash /refresh queued epoch %s for scope=%s", epoch, source_scope)
-        return "\n".join([
-            t("gateway.refresh.queued", scope=source_scope, count=count),
-            t("gateway.refresh.how"),
-        ])
+        return t("gateway.refresh.done")
 
     async def _handle_refresh_command(self, event: MessageEvent, *, session_id: str | None = None) -> str:
         """``session_id``: the bare form's target when the caller already knows it (the desktop route
@@ -75,10 +72,7 @@ class GatewayRefreshCommandsMixin:
             async def _execute() -> str:
                 epoch = db.sessions.request_prompt_refresh(None)
                 logger.info("Slash /refresh all queued epoch %s (profile-wide)", epoch)
-                return "\n".join([
-                    t("gateway.refresh.queued", scope=t("gateway.refresh.scope_profile"), count=count_all),
-                    t("gateway.refresh.how"),
-                ])
+                return t("gateway.refresh.done_all", count=count_all)
 
             return await self._maybe_confirm_destructive_slash(
                 event=event, command="refresh", title="/refresh all",

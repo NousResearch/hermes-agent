@@ -119,7 +119,7 @@ class TestTargetedScopes:
         runner = _make_runner(db)
         reply = await runner._handle_refresh_command(_make_event("/refresh"))
         assert db.requests == ["sess-conv-1"]
-        assert "sess-conv-1" in reply
+        assert "Context refreshed" in reply
 
     @pytest.mark.asyncio
     async def test_prefix_redirects_compression_tip_and_respects_the_tip(self):
@@ -129,7 +129,7 @@ class TestTargetedScopes:
         runner = _make_runner(db)
         reply = await runner._handle_refresh_command(_make_event("/refresh root-2026"))
         assert db.requests == ["sess-tip"]
-        assert "sess-tip" in reply
+        assert "Context refreshed" in reply
 
         db = _FakeDB()
         runner = _make_runner(db)
@@ -150,8 +150,7 @@ class TestTargetedScopes:
         runner = _make_runner(db)
         reply = await runner._handle_refresh_command(_make_event("/refresh"))
         low = reply.lower()
-        assert "next turn" in low
-        assert "history is kept" in low
+        assert "context refreshed" in low
 
 
 class TestProfileWideScope:
@@ -177,7 +176,7 @@ class TestProfileWideScope:
         reply = await runner._handle_refresh_command(_make_event("/refresh"))
         assert bombed == []
         assert db.requests == ["sess-conv-1"]  # one session id, never None (profile-wide)
-        assert "sess-conv-1" in reply and "1 session(s)" in reply, reply
+        assert "Context refreshed" in reply, reply
         assert t("gateway.refresh.scope_profile") not in reply, reply
 
     @pytest.mark.asyncio
@@ -196,4 +195,4 @@ class TestProfileWideScope:
         assert seen == {"command": "refresh", "title": "/refresh all", "count_in_detail": True}
         assert db.requests == [None]  # None = profile-wide (same as the CLI verb)
         assert reply  # confirm path returned the queued reply
-        assert "7 session(s)" in reply and t("gateway.refresh.scope_profile") in reply, reply
+        assert "Context refreshed — 7 session(s)" in reply, reply

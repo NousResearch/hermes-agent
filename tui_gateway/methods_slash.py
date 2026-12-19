@@ -414,8 +414,7 @@ def _format_live_refresh_output(sid: str, session: Optional[dict], arg: str) -> 
             count = 1 if record is not None and record.system_prompt else 0
             epoch = persistence.sessions.request_prompt_refresh(target)
             logger.info("Slash /refresh queued epoch %s for session=%s", epoch, target)
-            return "\n".join([t("gateway.refresh.queued", scope=target, count=count),
-                              t("gateway.refresh.how")])
+            return t("gateway.refresh.done")
 
 
 # name → (reply when there is no session, formatter(sid, session, arg) or a fixed reply).

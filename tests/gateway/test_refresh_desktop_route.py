@@ -126,10 +126,10 @@ def test_hosted_desktop_session_refreshes_its_own_stored_prompt(tmp_path):
     assert out["all"]["error"]["message"] == "unsupported_command", out["all"]
     assert "hermes sessions refresh-prompts" in json.dumps(out["all"]), out["all"]
     # /refresh <prefix> resolves through the serving profile's real store and names the session.
-    assert sid in out["prefix"]["result"]["output"], out["prefix"]
-    assert "Refresh requested" in out["prefix"]["result"]["output"], out["prefix"]
+    assert "Context refreshed" in out["prefix"]["result"]["output"], out["prefix"]
+    assert "Context refreshed" in out["prefix"]["result"]["output"], out["prefix"]
     # Bare /refresh targets the session the command was typed in (the id the desktop route handed over).
-    assert sid in out["bare"]["result"]["output"], out["bare"]
+    assert "Context refreshed" in out["bare"]["result"]["output"], out["bare"]
     # Two requests landed on the profile's state_meta, each one epoch above the last.
     assert out["epoch_after_prefix"] == 1 and out["epoch_after_bare"] == 2, out
     # The next turn rebuilt the prompt from the current SOUL.md and skill, and kept the history.
@@ -203,8 +203,8 @@ def test_refresh_while_a_turn_runs_is_refused_visibly_and_writes_nothing(tmp_pat
     assert not out["epoch_before"], out["epoch_before"]
     assert not out["epoch_while_busy"], out["epoch_while_busy"]
     # Once the session is idle the same command queues its one epoch, naming this session.
-    assert sid in out["idle"]["result"]["output"], out["idle"]
-    assert "Refresh requested" in out["idle"]["result"]["output"], out["idle"]
+    assert "Context refreshed" in out["idle"]["result"]["output"], out["idle"]
+    assert "Context refreshed" in out["idle"]["result"]["output"], out["idle"]
     assert out["epoch_after_idle"] == 1, out["epoch_after_idle"]
 
 
@@ -224,6 +224,6 @@ async def test_the_refresh_epoch_lands_in_the_serving_profiles_store_only(tmp_pa
         platform=Platform.TELEGRAM, user_id="user-fixture", chat_id="555000111", user_name="fixture", chat_type="dm"))
     with gateway_run._profile_runtime_scope(beta):
         reply = await runner._handle_refresh_command(event, session_id="sess-beta-1")
-    assert "sess-beta-1" in reply, reply
+    assert "Context refreshed" in reply, reply
     assert _epoch(beta, "sess-beta-1") == 1, _epoch(beta, "sess-beta-1")
     assert not _epoch(alpha, "sess-beta-1"), _epoch(alpha, "sess-beta-1")

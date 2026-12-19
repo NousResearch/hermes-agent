@@ -84,6 +84,10 @@ def local_segment_owner(authority, actor, ref):
     chat_id = str(row.chat_id or '')
     if not (row.source in LEGACY_LOCAL_SOURCES | {Platform.LOCAL.value} or chat_id.startswith('local-')):
         return ref
+    if chat_id and ref.session_id == chat_id:
+        # The caller already names the owner: a compression tip outside its receipt's lineage is still
+        # the read's own business (``transcript_target``/``_context_id``), as before this mapping.
+        return ref
     marks = store.bindings.binding_marks(row.chat_id or sid, lineage_of=sid if row.chat_id else None)
     if not (marks.policy or marks.legacy or chat_id.startswith('local-')):
         return ref  # an unbound legacy row: read paths never adopt it

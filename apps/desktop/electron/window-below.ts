@@ -16,7 +16,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-import { app } from 'electron'
+import { app, BrowserWindow, type IpcMain, systemPreferences } from 'electron'
 
 import { readHyprlandWindows } from './hyprland'
 
@@ -334,4 +334,25 @@ export async function readWindowBelow(
   }
 
   return result
+}
+
+/** Other apps' window titles on macOS need Screen Recording ALREADY granted; never prompt for it. */
+export const windowTitlesAvailable = (): boolean =>
+  process.platform !== 'darwin' || systemPreferences.getMediaAccessStatus?.('screen') === 'granted'
+
+// read_window_below tool: which OS window is directly underneath the asking
+// Hermes window. Metadata only (app, title, bounds) — never pixels.
+export function registerWindowBelowIpc(ipcMain: IpcMain): void {
+  ipcMain.handle('hermes:window:readBelow', async event => {
+    const win = BrowserWindow.fromWebContents(event.sender)
+
+    if (!win || win.isDestroyed()) {
+      return null
+    }
+
+    const [x, y] = win.getPosition()
+    const [width, height] = win.getSize()
+
+    return readWindowBelow(process.pid, { x, y, width, height }, windowTitlesAvailable())
+  })
 }

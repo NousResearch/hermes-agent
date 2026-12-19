@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import secrets
 import shutil
 import subprocess
@@ -208,6 +209,9 @@ def _start_machines(run: Run, python: str) -> None:
         _wait_listening(port, serve, 120)
 
 
+FIXTURE_ENV = ("HERMES_DESKTOP_NOTE_READER_FIXTURE",)
+
+
 def _electron_env(run: Run, leg: dict, node_env: dict) -> dict:
     root = run.dir / "legs" / leg["name"]
     dirs = seed.home_dirs(root)
@@ -222,7 +226,9 @@ def _electron_env(run: Run, leg: dict, node_env: dict) -> dict:
             "HERMES_DESKTOP_USER_DATA_DIR": str(root / "ud"), "HERMES_DESKTOP_IGNORE_EXISTING": "1",
             "HERMES_DESKTOP_APP_NAME": f"HermesRig-{run.id}-{leg['name']}",
             "HERMES_DESKTOP_HERMES_ROOT": leg["tree"], "HERMES_DESKTOP_PYTHON": leg["python"],
-            "HERMES_DESKTOP_DEV_SERVER": leg["dev_server"], "HERMES_DESKTOP_CDP_PORT": str(leg["cdp_port"])}
+            "HERMES_DESKTOP_DEV_SERVER": leg["dev_server"], "HERMES_DESKTOP_CDP_PORT": str(leg["cdp_port"]),
+            # Dev-build synthetic native boundaries a scenario may point at (never real user data).
+            **{k: os.environ[k] for k in FIXTURE_ENV if os.environ.get(k)}}
 
 
 def _start_leg(run: Run, leg: dict, node_env: dict) -> None:

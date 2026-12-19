@@ -11,13 +11,15 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { FileText, FolderOpen, Link } from '@/lib/icons'
+import { FileText, FolderOpen, Link, NotebookTabs } from '@/lib/icons'
 import { formatCombo } from '@/lib/keybinds/combo'
 import { cn } from '@/lib/utils'
 import { DESKTOP_BUTTON_ACTIONS, recordAction } from '@/store/desktop-metrics'
 
 import { useComposerAttachmentProviders } from '../contrib'
 import { GHOST_ICON_BTN } from '../control-classes'
+import { useNoteSelection } from '../note-selection'
+import { useComposerScope } from '../scope'
 import { usePaneGatedMenu } from '../use-pane-gated-menu'
 
 import { PORTAL_TIP_DELAY } from './tip'
@@ -51,77 +53,89 @@ export function PortalAttachMenu({
   const { t } = useI18n()
   const c = t.composer
   const providers = useComposerAttachmentProviders()
+  const noteSelection = useNoteSelection(useComposerScope().attachments.add)
   const menu = usePaneGatedMenu()
   const pickFilesOrPhotos = onPickFilesOrPhotos ?? onPickFiles ?? onPickImages
   // Any row that can still do something keeps the menu open: Link never needs the OS picker, and
   // plugin providers and Advanced's Folder do not either, so a missing picker must not lock them.
-  const anyAction = Boolean(pickFilesOrPhotos || onOpenUrlDialog || (advanced && onPickFolders) || providers.length)
+  const anyAction = Boolean(
+    pickFilesOrPhotos || onOpenUrlDialog || (advanced && onPickFolders) || providers.length || noteSelection.read
+  )
 
   return (
-    <DropdownMenu
-      onOpenChange={open => {
-        menu.setOpen(open)
+    <>
+      <DropdownMenu
+        onOpenChange={open => {
+          menu.setOpen(open)
 
-        if (open && menu.paneVisible) {
-          recordAction(DESKTOP_BUTTON_ACTIONS.composerAttach, 'click')
-        }
-      }}
-      open={menu.open}
-    >
-      <Tip delayDuration={PORTAL_TIP_DELAY} hoverable label={c.addFilesOrLinks} placement="control">
-        <DropdownMenuTrigger asChild>
-          <Button
-            aria-label={c.addFilesOrLinks}
-            className={cn(GHOST_ICON_BTN, 'portal-composer-attach')}
-            disabled={disabled || !anyAction}
-            size="icon"
-            type="button"
-            variant="ghost"
-          >
-            <Codicon name="add" size="1rem" />
-          </Button>
-        </DropdownMenuTrigger>
-      </Tip>
-      <DropdownMenuContent
-        align="start"
-        className={cn('w-60', composerPanelCard)}
-        onCloseAutoFocus={event => {
-          if (!menu.paneVisible) {
-            event.preventDefault()
+          if (open && menu.paneVisible) {
+            recordAction(DESKTOP_BUTTON_ACTIONS.composerAttach, 'click')
           }
         }}
-        side="top"
-        sideOffset={6}
+        open={menu.open}
       >
-        <DropdownMenuLabel className="px-2 pb-0.5 pt-0.5 text-ds-micro font-semibold uppercase tracking-wider text-(--ui-text-tertiary)">
-          {c.attachLabel}
-        </DropdownMenuLabel>
-        <DropdownMenuItem disabled={!pickFilesOrPhotos} onSelect={pickFilesOrPhotos}>
-          <FileText />
-          <span>{c.filesAndPhotos}</span>
-        </DropdownMenuItem>
-        <DropdownMenuItem onSelect={onOpenUrlDialog}>
-          <Link />
-          <span>{c.link}</span>
-        </DropdownMenuItem>
-        {advanced && (
-          <DropdownMenuItem disabled={!onPickFolders} onSelect={onPickFolders}>
-            <FolderOpen />
-            <span>{c.folder}</span>
+        <Tip delayDuration={PORTAL_TIP_DELAY} hoverable label={c.addFilesOrLinks} placement="control">
+          <DropdownMenuTrigger asChild>
+            <Button
+              aria-label={c.addFilesOrLinks}
+              className={cn(GHOST_ICON_BTN, 'portal-composer-attach')}
+              disabled={disabled || !anyAction}
+              size="icon"
+              type="button"
+              variant="ghost"
+            >
+              <Codicon name="add" size="1rem" />
+            </Button>
+          </DropdownMenuTrigger>
+        </Tip>
+        <DropdownMenuContent
+          align="start"
+          className={cn('w-60', composerPanelCard)}
+          onCloseAutoFocus={event => {
+            if (!menu.paneVisible) {
+              event.preventDefault()
+            }
+          }}
+          side="top"
+          sideOffset={6}
+        >
+          <DropdownMenuLabel className="px-2 pb-0.5 pt-0.5 text-ds-micro font-semibold uppercase tracking-wider text-(--ui-text-tertiary)">
+            {c.attachLabel}
+          </DropdownMenuLabel>
+          <DropdownMenuItem disabled={!pickFilesOrPhotos} onSelect={pickFilesOrPhotos}>
+            <FileText />
+            <span>{c.filesAndPhotos}</span>
           </DropdownMenuItem>
-        )}
-        {providers.length > 0 && <DropdownMenuSeparator />}
-        {providers.map(provider => (
-          <DropdownMenuItem key={provider.key} onSelect={() => void provider.run({ insertText: onInsertText })}>
-            <Codicon name={provider.icon ?? 'plug'} size="0.875rem" />
-            <span>{provider.label}</span>
+          <DropdownMenuItem onSelect={onOpenUrlDialog}>
+            <Link />
+            <span>{c.link}</span>
           </DropdownMenuItem>
-        ))}
-        <DropdownMenuSeparator />
-        <div className="px-2 py-1 text-ds-caption text-(--ui-text-secondary)" data-slot="portal-composer-attach-tip">
-          {advanced ? c.attachTipAdvanced : c.attachTipSimple(formatCombo('mod+v'))}
-        </div>
-      </DropdownMenuContent>
-    </DropdownMenu>
+          {noteSelection.read && (
+            <DropdownMenuItem onSelect={() => void noteSelection.read?.()}>
+              <NotebookTabs />
+              <span>{c.noteSelection.menu}</span>
+            </DropdownMenuItem>
+          )}
+          {advanced && (
+            <DropdownMenuItem disabled={!onPickFolders} onSelect={onPickFolders}>
+              <FolderOpen />
+              <span>{c.folder}</span>
+            </DropdownMenuItem>
+          )}
+          {providers.length > 0 && <DropdownMenuSeparator />}
+          {providers.map(provider => (
+            <DropdownMenuItem key={provider.key} onSelect={() => void provider.run({ insertText: onInsertText })}>
+              <Codicon name={provider.icon ?? 'plug'} size="0.875rem" />
+              <span>{provider.label}</span>
+            </DropdownMenuItem>
+          ))}
+          <DropdownMenuSeparator />
+          <div className="px-2 py-1 text-ds-caption text-(--ui-text-secondary)" data-slot="portal-composer-attach-tip">
+            {advanced ? c.attachTipAdvanced : c.attachTipSimple(formatCombo('mod+v'))}
+          </div>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {noteSelection.dialog}
+    </>
   )
 }

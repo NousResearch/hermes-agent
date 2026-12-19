@@ -1539,6 +1539,7 @@ export function ChatBar({
 
   const contextMenu = (
     <ContextMenu
+      onAddAttachment={scope.attachments.add}
       onInsertText={insertText}
       onOpenUrlDialog={openUrlDialog}
       onPasteClipboardImage={onPasteClipboardImage}

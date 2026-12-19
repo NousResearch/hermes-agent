@@ -6,7 +6,7 @@ description: "Set a standing goal and let Hermes keep working across turns until
 
 # Persistent Goals (`/goal`)
 
-`/goal` gives Hermes a standing objective that survives across turns. After a turn, a lightweight judge model checks whether the goal is satisfied by the assistant's last response. If not, Hermes automatically feeds a continuation prompt back into the same session and keeps working — until the goal is achieved, you pause or clear it, or the turn budget runs out.
+`/goal` gives Hermes a standing objective that survives across turns. After a turn, a lightweight judge model checks whether the goal is satisfied by the latest response together with progress recorded on earlier turns. If not, Hermes automatically feeds a continuation prompt back into the same session and keeps working — until the goal is achieved, you pause or clear it, or the turn budget runs out.
 
 It's our take on the **Ralph loop**, directly inspired by [Codex CLI 0.128.0's `/goal`](https://github.com/openai/codex) by Eric Traut (OpenAI). The core idea — keep a goal alive across turns and don't stop until it's achieved — is theirs. The implementation here is independent and adapted to Hermes' architecture.
 
@@ -192,10 +192,13 @@ While subagents from this session are working, Hermes lets them finish instead o
 After every turn, Hermes calls an auxiliary model with:
 
 - The standing goal text
-- The agent's most recent final response (last ~4 KB of text)
+- The latest final response (the beginning and end for reports over 4,000 characters)
+- Earlier results for checklist items, including short quotes from the reports that established them
 - A system prompt telling the judge to reply with strict one-line JSON: `{"verdict": "done" | "blocked" | "needs_user" | "continue" | "wait", "reason": "<one-sentence rationale>"}` (wait verdicts add `wait_on_session` / `wait_on_pid` / `wait_for_seconds`; the legacy `{"done": <bool>, "reason": "..."}` shape is still accepted)
 
-The judge is deliberately conservative: it marks a goal `done` only when the response **explicitly** confirms the goal is complete, when the final deliverable is clearly produced. When the agent can't go on, the judge says why, and the goal **pauses** instead of burning budget or being waved through as complete:
+For a multi-part objective, the first successful evaluation can extract a checklist directly from your goal. Open the goal card or run `/goal subgoals` to inspect it. A ✓ means the judge found supporting evidence in an agent report, not that Hermes independently verified the result. A later failure can reopen an item. You can add or remove criteria; clearing the checklist prevents automatic recreation for this goal. Replacing the goal starts fresh.
+
+For example, if the first report confirms the PRs were opened and the next confirms the last recordings were attached, the judge can finish without asking for the PR count again. The original goal, manual criteria, completion contract and quality gates still apply. When the agent can't go on, the judge says why, and the goal **pauses** instead of burning budget or being waved through as complete:
 
 - **`needs_user`** — the agent is waiting on something only you can do or answer (sign in over VNC, paste a key, pick an option). The goal pauses with `⏸ Goal waiting on you`, and the status line reads `⏸ Goal (waiting on you — resumes when you reply that it is done, or /goal resume, N/M turns — <blocker>)`. Each reply you send afterwards gets one judge call asking whether the blocker is cleared. In the classic CLI the goal also checks on its own about 2, 5 and 10 minutes later: each check is one short goal turn (`⟳ Checking whether the blocker is cleared (1/3)…`) in which the agent tests the blocker with its tools (say, tries the sign-in) and takes no other action, and the judge reads its report. Those turns count against the goal's turn budget, and one that fails or is interrupted counts as a check that didn't find the blocker cleared. When a check finds the blocker cleared you see `▶ Blocker cleared, resuming the goal.` and the goal carries on with its turn budget where it left off. After three automatic checks that don't find it cleared, it stops checking and holds until `/goal resume` (the status line switches to `/goal resume to continue`). In the classic CLI only those timed check turns count toward the three; in the TUI, Desktop and messaging platforms, which have no timed checks, each reply's check counts instead.
 - **`blocked`** — the goal is **unachievable** as stated (impossible, out of scope). It pauses with `🚫 Goal judged unachievable — paused` and stays paused until you `/goal resume` or replace it with `/goal <text>`: replying never restarts it.

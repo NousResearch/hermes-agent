@@ -56,7 +56,7 @@ def _safe_goal_snapshot(state) -> dict | None:
         "turns_used": state.turns_used,
         "max_turns": state.max_turns,
         "contract": state.contract.to_dict(),
-        "subgoals": list(state.subgoals),
+        "subgoals": state.display_subgoals(),
         "gates": [
             {
                 "command": gate.command,

@@ -38,7 +38,7 @@ from hermes_cli.session_listing import subagent_listing_scope
 from hermes_cli.web_deps import late
 from hermes_cli.config import get_process_hermes_home
 from hermes_cli.isolated_scope import scope_to_launch_profile
-from hermes_cli.managed_scope import get_managed_dir
+from hermes_cli.managed_scope import get_managed_dir, managed_config_files
 from hermes_cli.profiles import ProfileIdentitySettlementPending
 from hermes_cli.web_server_gateway import _strip_session_list_rows
 from hermes_cli.web_server_profiles import (
@@ -288,7 +288,7 @@ def _managed_config_fingerprint():
     managed_dir = get_managed_dir()
     if managed_dir is None:
         return None
-    return (str(managed_dir), _stat_fingerprint(managed_dir / "config.yaml"))
+    return (str(managed_dir), tuple(_stat_fingerprint(p) for p in managed_config_files(managed_dir)))
 
 
 def _sidebar_targets_fingerprint(

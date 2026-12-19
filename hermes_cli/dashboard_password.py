@@ -234,17 +234,27 @@ def _managed_config_refusal(username: str) -> Optional[str]:
     managed_dir = managed_scope.get_managed_dir()
     if not pinned or managed_dir is None:
         return None
-    source = managed_dir / "config.yaml"
+    origins = managed_scope.managed_config_report().origins
 
     def is_pinned(key: str) -> bool:
         return any(key == item or key.startswith(item + ".") for item in pinned)
 
+    def source_of(key: str):
+        """The managed file pinning *key* (or the section holding it)."""
+        while key:
+            if key in origins:
+                return origins[key]
+            key = key.rpartition(".")[0]
+        return managed_dir / "config.yaml"
+
     if is_pinned("dashboard.basic_auth.password_hash"):
+        source = source_of("dashboard.basic_auth.password_hash")
         return f"dashboard.basic_auth.password_hash is managed by your administrator ({source})"
     section = (managed_scope.load_managed_config().get("dashboard") or {}).get("basic_auth") or {}
     # The value in effect, expanded by the config loader's own rules (a ``${VAR}`` pin is not a rename).
     pinned_user = str(_expand_env_vars(section.get("username") or "")).strip() if isinstance(section, dict) else ""
     if is_pinned("dashboard.basic_auth.username") and pinned_user != username:
+        source = source_of("dashboard.basic_auth.username")
         return (f"dashboard.basic_auth.username is managed by your administrator ({source}) as "
                 f"'{pinned_user}'; leave out --username to keep it")
     return None

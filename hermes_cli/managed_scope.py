@@ -12,6 +12,7 @@ import copy
 import logging
 import os
 import threading
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Optional
 
@@ -43,6 +44,7 @@ _CACHE_LOCK = threading.Lock()
 # path_key -> (*file_cache_version, parsed)
 _CONFIG_CACHE: dict[str, tuple] = {}
 _ENV_CACHE: dict[str, tuple] = {}
+_WARNED: set[tuple[str, str]] = set()  # (file, error) parse failures already logged
 
 
 def _under_pytest() -> bool:
@@ -87,6 +89,7 @@ def invalidate_managed_cache() -> None:
     with _CACHE_LOCK:
         _CONFIG_CACHE.clear()
         _ENV_CACHE.clear()
+        _WARNED.clear()
 
 
 def _cached_read(path: Path, cache: dict[str, tuple], parse, *, strict: bool = False):
@@ -142,15 +145,151 @@ def _load_managed_file(name: str, cache: dict[str, tuple], parse, *, strict: boo
     return {}
 
 
-def load_managed_config(*, strict: bool = False) -> dict:
-    """Parsed managed config.yaml, or {} when absent/malformed (fail-open). Always {} under a config
-    backend that takes config and locks from elsewhere (remote mode, D18; boot warns about the file).
-    *strict* raises on an unreadable or malformed file instead of returning {}."""
+CONFIG_FRAGMENT_DIR = "config.d"
+_FRAGMENT_SUFFIXES = (".yaml", ".yml")
+
+
+@dataclass
+class ManagedConfigReport:
+    """The composed managed config and where each pinned leaf came from.
+
+    ``origins`` maps a dotted leaf key to the file whose value won; ``conflicts`` lists
+    ``(key, winner, overridden files)`` where an earlier file set a different value for that key (or
+    a parent/child of it); ``problems`` lists ``(file, error)`` for files that could not be applied."""
+    config: dict = field(default_factory=dict)
+    sources: list = field(default_factory=list)
+    origins: dict = field(default_factory=dict)
+    conflicts: list = field(default_factory=list)
+    problems: list = field(default_factory=list)
+
+
+def managed_config_files(managed_dir: Optional[Path] = None, *, strict: bool = False) -> list[Path]:
+    """Managed config files in merge order, without parsing: ``config.yaml``, then every
+    ``config.d/*.yaml`` / ``*.yml`` sorted by file name (hidden files skipped). Later files win per key.
+    *strict* raises when ``config.d`` exists but cannot be listed."""
+    if managed_dir is None:
+        managed_dir = get_managed_dir()
+    if managed_dir is None:
+        return []
+    base = managed_dir / "config.yaml"
+    try:
+        base.stat()  # config-reader: ok — managed overlay, existence probe only
+        files = [base]
+    except FileNotFoundError:
+        files = []
+    except OSError:
+        files = [base]  # unreadable is not absent: the read reports it (or raises under strict)
+    try:
+        entries = sorted(os.scandir(managed_dir / CONFIG_FRAGMENT_DIR), key=lambda e: e.name)
+    except (FileNotFoundError, NotADirectoryError):
+        return files
+    except OSError:
+        if strict:
+            raise
+        logger.warning("managed scope: cannot list %s — its policy fragments are NOT being applied",
+                       managed_dir / CONFIG_FRAGMENT_DIR, exc_info=True)
+        return files
+    return files + [Path(e.path) for e in entries
+                    if not e.name.startswith(".") and e.name.endswith(_FRAGMENT_SUFFIXES) and e.is_file()]
+
+
+def managed_config_signature() -> tuple:
+    """A cache key that changes when any managed config file is added, removed or edited."""
+    managed_dir = get_managed_dir()
+    if managed_dir is None:
+        return ()
+    sig = []
+    for path in managed_config_files(managed_dir):
+        try:
+            sig.append((path.name, file_cache_version(path)))
+        except OSError as exc:
+            sig.append((path.name, type(exc).__name__))
+    return (str(managed_dir), tuple(sig))
+
+
+def _read_config_layer(path: Path, strict: bool, problems: list) -> Optional[dict]:
+    try:
+        parsed = _cached_read(path, _CONFIG_CACHE, _parse_managed_config, strict=True)
+        if parsed is not None and not isinstance(parsed, dict):
+            raise ValueError(f"managed {path.name}: the top level must be a mapping")
+        return parsed
+    except Exception as exc:
+        if strict:
+            raise
+        if (str(path), str(exc)) not in _WARNED:  # once per file and error, not on every config read
+            _WARNED.add((str(path), str(exc)))
+            logger.warning(
+                "managed scope: failed to parse %s: %s — IGNORING this managed file. "
+                "Admin policy from this file is NOT being applied. Fix and restart.", path, exc)
+        problems.append((path, str(exc)))
+        return None
+
+
+def _leaf_value(d: dict, dotted: str):
+    for part in dotted.split("."):
+        if not isinstance(d, dict) or part not in d:
+            return _MISSING
+        d = d[part]
+    return d
+
+
+_MISSING = object()
+
+
+def _record_origins(report: ManagedConfigReport, layers: list[tuple[Path, dict]]) -> None:
+    """Fill ``origins`` and ``conflicts`` from the layers in merge order (later wins per leaf)."""
+    flat = [(path, layer, _flatten_keys(layer)) for path, layer in layers]
+    for key in sorted(_flatten_keys(report.config)):
+        writers = [i for i, (_p, _l, keys) in enumerate(flat) if key in keys]
+        if not writers:
+            continue
+        win = writers[-1]
+        value = _leaf_value(flat[win][1], key)
+        lost = tuple(path for i, (path, layer, keys) in enumerate(flat[:win])
+                     if (key in keys and _leaf_value(layer, key) != value)
+                     or any(k.startswith(key + ".") or key.startswith(k + ".") for k in keys))
+        report.origins[key] = flat[win][0]
+        if lost:
+            report.conflicts.append((key, flat[win][0], lost))
+
+
+def managed_config_report(*, strict: bool = False) -> ManagedConfigReport:
+    """Compose ``config.yaml`` and ``config.d`` fragments (see :func:`managed_config_files`).
+
+    Mappings merge per key; any other value (string, number, list) from a later file replaces the
+    earlier one. A file that cannot be read or parsed is skipped with a loud warning and listed in
+    ``problems`` (the others still apply), or raises under *strict*, so a security gate fails closed.
+    Empty under a config backend that takes config and locks from elsewhere (remote mode, D18; boot
+    warns about the files)."""
     from hermes_cli.config_backend import get_config_backend
 
+    report = ManagedConfigReport()
     if not get_config_backend().honors_managed_config():
-        return {}
-    return _load_managed_file("config.yaml", _CONFIG_CACHE, _parse_managed_config, strict=strict)
+        return report
+    managed_dir = get_managed_dir()
+    if managed_dir is None:
+        if strict:
+            _raise_if_managed_dir_unreadable()
+        return report
+    report.sources = managed_config_files(managed_dir, strict=strict)
+    layers = [(p, layer) for p in report.sources
+              if (layer := _read_config_layer(p, strict, report.problems)) is not None]
+    if len(layers) == 1 and layers[0][0].parent == managed_dir:
+        report.config = layers[0][1]  # config.yaml alone: returned exactly as written
+    elif layers:
+        from hermes_cli.config import _deep_merge  # lazy: config imports managed_scope
+        promoted = [(p, promote_bare_models({}, layer)[1]) for p, layer in layers]
+        for _path, layer in promoted:
+            report.config = _deep_merge(report.config, layer)
+        layers = promoted
+    _record_origins(report, layers)
+    return report
+
+
+def load_managed_config(*, strict: bool = False) -> dict:
+    """The composed managed config (``config.yaml`` + ``config.d`` fragments), or {} when absent.
+    Always {} in remote mode. *strict* raises on an unreadable or malformed file instead of skipping it."""
+    return managed_config_report(strict=strict).config
 
 
 def _parse_managed_config(path: Path):
@@ -220,6 +359,11 @@ def _flatten_keys(d: dict, prefix: str = "") -> set:
 def managed_config_keys() -> set:
     """Dotted leaf keys pinned by the managed config (e.g. {'model.default'})."""
     return _flatten_keys(load_managed_config())
+
+
+def managed_config_origin(dotted_key: str) -> Optional[Path]:
+    """The managed file whose value for the exact dotted key wins, or None when unpinned."""
+    return managed_config_report().origins.get(dotted_key)
 
 
 def is_key_managed(dotted_key: str) -> bool:

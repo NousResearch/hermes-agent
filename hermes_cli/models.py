@@ -66,6 +66,10 @@ from hermes_cli.models_local import (
     _ollama_probe_cache_key,
     _root_for_ollama_native_api,
     fetch_ollama_cloud_models)
+from hermes_cli.models_ai_gateway import (
+    _ai_gateway_model_is_free,
+    ai_gateway_model_ids,
+    fetch_ai_gateway_models)
 
 logger = logging.getLogger(__name__)
 
@@ -717,50 +721,6 @@ def get_curated_nous_model_ids() -> list[str]:
     except Exception:
         remote = None
     return list(remote or _PROVIDER_MODELS.get("nous", []))
-
-
-def _ai_gateway_model_is_free(pricing: Any) -> bool:
-    return _zero_priced(pricing, ("input", "output"), "0")
-
-
-def fetch_ai_gateway_models(
-    timeout: float = 8.0, *, force_refresh: bool = False) -> list[tuple[str, str]]:
-    """Return the curated AI Gateway picker list, refreshed from the live catalog when possible."""
-    global _ai_gateway_catalog_cache
-
-    if _ai_gateway_catalog_cache is not None and not force_refresh:
-        return list(_ai_gateway_catalog_cache)
-
-    from hermes_constants import AI_GATEWAY_BASE_URL
-
-    fallback = list(VERCEL_AI_GATEWAY_MODELS)
-    live = _fetch_live_catalog_index(f"{AI_GATEWAY_BASE_URL.rstrip('/')}/models", timeout, _urlopen_model_catalog_request)
-    if live is None:
-        return list(_ai_gateway_catalog_cache or fallback)
-    _, live_by_id = live
-
-    curated = [
-        (pid, "free" if _ai_gateway_model_is_free(live_by_id[pid].get("pricing")) else "")
-        for pid, _ in fallback if pid in live_by_id]
-    if not curated:
-        return list(_ai_gateway_catalog_cache or fallback)
-
-    # A free Moonshot model in the live catalog is auto-promoted to #1 as "recommended".
-    free_moonshot = next(
-        (mid for mid, item in live_by_id.items()
-         if mid.startswith("moonshotai/") and _ai_gateway_model_is_free(item.get("pricing"))),
-        None)
-    if free_moonshot:
-        curated = [(free_moonshot, "recommended")] + [(mid, desc) for mid, desc in curated if mid != free_moonshot]
-    else:
-        curated[0] = (curated[0][0], "recommended")
-    _ai_gateway_catalog_cache = curated
-    return list(curated)
-
-
-def ai_gateway_model_ids(*, force_refresh: bool = False) -> list[str]:
-    """Return just the AI Gateway model-id strings."""
-    return [mid for mid, _ in fetch_ai_gateway_models(force_refresh=force_refresh)]
 
 
 # ---------------------------------------------------------------------------

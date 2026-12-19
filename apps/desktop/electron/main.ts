@@ -288,6 +288,7 @@ import {
   stopFind
 } from './find-in-page'
 import { createFirstRunSetupGate, type LocalSetupKind } from './first-run-setup-gate'
+import { rosterDialGuard } from './fleet-roster-policy'
 import { registerFsIpc } from './fs-ipc'
 import { directoryExists, fileExists, isGitCheckout } from './fs-probes'
 import { createDesktopGatewayConnectionsStore } from './gateway-connections-store'
@@ -14036,48 +14037,63 @@ async function enumerateRegistryAgentSources(registry = readDesktopConnectionsRe
               return { connection, ...rememberSshEnumeration(deferred, sshRosterCache.get(connection.id), rosterSourceKind(connection)) }
             }
 
-            // Claim-guarded (#90812): this ~5s roster poll can race a renderer's
-            // own reconnect dial for the same connection; coalescing avoids
-            // bootstrapping a second SSH tunnel / remote dashboard.
-            const descriptor: any = await withRosterEnumerationDeadline(
-              Promise.resolve(
-                backendDialClaims.run(backendScopeKey(connection.id, null), () =>
-                  launchedProfiles.rosterBackend(connection.kind, () => ensureRegistryBackend(connection.id, null))
-                )
-              ),
-              rosterSourceEnumerationTimeoutMs(connection)
-            )
+            const rosterSkip = rosterDialGuard.skipReason(connection.id)
 
-            const { body, installId } = await fetchRosterSourceData(
-              () => fetchJsonForBackend(descriptor, '/api/profiles', { timeoutMs: 8_000 }),
-              () => probeConnectionInstallId(connection.id, descriptor)
-            )
+            if (rosterSkip) {
+              raw = {
+                connection,
+                profiles: null,
+                error:
+                  rosterSkip === 'cooldown'
+                    ? rosterSourceErrors.get(connection.id) || 'connect-on-demand'
+                    : 'connect-on-demand'
+              }
+            } else {
+              // Claim-guarded (#90812): this ~5s roster poll can race a renderer's
+              // own reconnect dial for the same connection; coalescing avoids
+              // bootstrapping a second SSH tunnel / remote dashboard.
+              const descriptor: any = await withRosterEnumerationDeadline(
+                Promise.resolve(
+                  backendDialClaims.run(backendScopeKey(connection.id, null), () =>
+                    launchedProfiles.rosterBackend(connection.kind, () => ensureRegistryBackend(connection.id, null))
+                  )
+                ),
+                rosterSourceEnumerationTimeoutMs(connection)
+              )
 
-            // The install-id probe is TTL-cached, so the 5s roster poll usually
-            // pays zero extra requests; on a miss it runs beside /api/profiles.
+              const { body, installId } = await fetchRosterSourceData(
+                () => fetchJsonForBackend(descriptor, '/api/profiles', { timeoutMs: 8_000 }),
+                () => probeConnectionInstallId(connection.id, descriptor)
+              )
 
-            const profiles = Array.isArray(body?.profiles)
-              ? body.profiles.map(p => String(p?.name || '').trim()).filter(Boolean)
-              : []
+              // The install-id probe is TTL-cached, so the 5s roster poll usually
+              // pays zero extra requests; on a miss it runs beside /api/profiles.
 
-            const profileMetadata = Array.isArray(body?.profiles)
-              ? profileMetadataFromApiProfiles(body.profiles)
-              : undefined
+              const profiles = Array.isArray(body?.profiles)
+                ? body.profiles.map(p => String(p?.name || '').trim()).filter(Boolean)
+                : []
 
-            // The root HERMES_HOME is an agent too; enumerations that omit it
-            // (older backends list only named profiles) still get a default row.
-            if (!profiles.includes('default')) {
-              profiles.unshift('default')
-            }
+              const profileMetadata = Array.isArray(body?.profiles)
+                ? profileMetadataFromApiProfiles(body.profiles)
+                : undefined
 
-            raw = {
-              connection,
-              profiles,
-              ...(installId ? { installId } : {}),
-              ...(profileMetadata ? { profileMetadata } : {})
+              // The root HERMES_HOME is an agent too; enumerations that omit it
+              // (older backends list only named profiles) still get a default row.
+              if (!profiles.includes('default')) {
+                profiles.unshift('default')
+              }
+
+              raw = {
+                connection,
+                profiles,
+                ...(installId ? { installId } : {}),
+                ...(profileMetadata ? { profileMetadata } : {})
+              }
+              rosterDialGuard.recordSuccess(connection.id)
             }
           }
         } catch (error: any) {
+          rosterDialGuard.recordFailure(connection.id)
           sourceFailureDetail = [error?.statusCode, error?.cause?.message].filter(Boolean).join(' | ')
           raw = {
             connection,

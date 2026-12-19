@@ -931,6 +931,19 @@ def test_commands_catalog_survives_an_unreadable_usage_sidecar(monkeypatch):
     )
 
 
+def test_commands_catalog_includes_copy_on_select():
+    resp = server.handle_request(
+        {"id": "1", "method": "commands.catalog", "params": {}}
+    )
+
+    pairs = dict(resp["result"]["pairs"])
+    tui_cat = next(c for c in resp["result"]["categories"] if c["name"] == "TUI")
+    tui_pairs = dict(tui_cat["pairs"])
+
+    assert "/copy-on-select" in pairs
+    assert "/copy-on-select" in tui_pairs
+
+
 def test_commands_catalog_has_no_duplicate_or_alias_colliding_names():
     """No command may be advertised twice, and no advertised command may
     shadow an alias of a different command (e.g. the historical /compact

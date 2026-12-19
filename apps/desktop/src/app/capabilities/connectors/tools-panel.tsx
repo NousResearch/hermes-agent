@@ -17,7 +17,7 @@ import {
 import { useConnectorToolsSave } from './data/mutations'
 import type { ConnectorToolsView } from './data/queries'
 import { localServerName } from './derive'
-import { availableQuickActions, conflictDifference, toolRows } from './derive-tools'
+import { availableQuickActions, conflictDifference, isTinyConnector, toolRows } from './derive-tools'
 import { FutureActionsNote } from './future-actions-note'
 import { NewToolsPolicy } from './new-tools-policy'
 import { useLocalTools } from './redesign/connection-sheet-parts'
@@ -76,6 +76,8 @@ export function HostedToolsPanel({
 
   const future = useMemo(() => connectorFutureActions(policy, rulesReadable), [policy, rulesReadable])
   const ready = tools.status === null && rows.length > 0
+  // The same rule ToolsList uses to draw the preset chips: a tiny or frozen list shows none.
+  const presets = !readOnly && !isTinyConnector(rows) && availableQuickActions(rows).length > 1
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -98,7 +100,7 @@ export function HostedToolsPanel({
         unknown={!rulesReadable}
       />
       {ready ? (
-        <FutureActionsNote appName={card.name} future={future} presets={availableQuickActions(rows).length > 1} />
+        <FutureActionsNote appName={card.name} future={future} presets={presets} />
       ) : null}
     </div>
   )

@@ -190,13 +190,31 @@ Verify: `curl -s http://127.0.0.1:8888/api/repos` should return the indexed repo
 
 ### 6. Tunnel with Cloudflare (optional — for remote access)
 
+**Ask the user before starting the tunnel.** It publishes the repo's graph (file paths, symbols,
+call chains) at a public URL with no authentication. Start it only when the user has asked to
+share the explorer remotely, and tell them the URL is public.
+
 ```bash
-# Install cloudflared if needed (no sudo)
+# Install cloudflared if needed (no sudo): pick the build for this OS and CPU
 if ! command -v cloudflared &>/dev/null; then
   mkdir -p ~/.local/bin
-  curl -sL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 \
-    -o ~/.local/bin/cloudflared
-  chmod +x ~/.local/bin/cloudflared
+  case "$(uname -s)-$(uname -m)" in
+    Linux-x86_64)               asset=cloudflared-linux-amd64 ;;
+    Linux-aarch64)              asset=cloudflared-linux-arm64 ;;
+    Darwin-x86_64)              asset=cloudflared-darwin-amd64.tgz ;;
+    Darwin-arm64)               asset=cloudflared-darwin-arm64.tgz ;;
+    MINGW*-x86_64|MSYS*-x86_64) asset=cloudflared-windows-amd64.exe ;;
+    *) echo "No cloudflared build for $(uname -sm); install it from" \
+            "https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/" >&2
+       exit 1 ;;
+  esac
+  url="https://github.com/cloudflare/cloudflared/releases/latest/download/$asset"
+  case "$asset" in
+    *.tgz) curl -sL "$url" | tar -xz -C ~/.local/bin cloudflared ;;
+    *.exe) curl -sL "$url" -o ~/.local/bin/cloudflared.exe ;;
+    *)     curl -sL "$url" -o ~/.local/bin/cloudflared ;;
+  esac
+  chmod +x ~/.local/bin/cloudflared*
   export PATH="$HOME/.local/bin:$PATH"
 fi
 
@@ -205,7 +223,8 @@ cloudflared tunnel --config /dev/null --url http://127.0.0.1:8888 --no-autoupdat
 ```
 
 The tunnel URL (e.g., `https://random-words.trycloudflare.com`) is printed to stderr.
-Share it — anyone with the link can explore the graph.
+Anyone with the link can explore the graph, so share it only with the people the user names, and
+stop the tunnel (step 7) when they are done.
 
 ### 7. Cleanup
 

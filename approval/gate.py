@@ -1657,8 +1657,9 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
         return _approved_with_provenance(findings, scopes)
     keys, description = pending
     # The model's opinion rides the card a person is shown, in log-only mode too; it never reaches the
-    # guardian LLM and never decides instead of the person.
-    return ask(keys, description, model_reason=model_reason)
+    # guardian LLM and never decides instead of the person. When the model forced this prompt, the
+    # guardian is skipped as at every other model-forced ask: only a person may answer it.
+    return ask(keys, description, by_model=model_prompts, model_reason=model_reason)
 
 
 _EXECUTE_CODE_DESCRIPTION = (

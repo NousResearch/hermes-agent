@@ -251,7 +251,7 @@ def _event_type(family: Optional[str], headers, payload) -> str:
     only the timestamp and body: there the body's ``event_type``/``type`` comes first, because a header
     is what a replayer of that signed request can add to get past the route's ``events:``."""
     declared = headers.get("X-GitHub-Event", "") or headers.get("X-GitLab-Event", "")
-    signed = payload.get("event_type", "") or payload.get("type", "")
+    signed = (payload.get("event_type", "") or payload.get("type", "")) if isinstance(payload, dict) else ""
     first, second = (signed, declared) if family == "v2" else (declared, signed)
     return first or second or "unknown"
 

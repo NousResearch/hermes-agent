@@ -77,7 +77,7 @@ import {
   REAP_PROBE_TIMEOUT_MS
 } from './backend-claim'
 import { createBackendConnectionState } from './backend-connection-state'
-import { assertDescriptorStillOwned, forgetFailedDescriptor, forgetStaleConnectionDescriptor, sameGatewayDescriptor } from './backend-descriptor-cache'
+import { assertDescriptorStillOwned, forgetFailedDescriptor, forgetStaleConnectionDescriptor, retireFailedDescriptor, sameGatewayDescriptor } from './backend-descriptor-cache'
 import { BackendDialClaims } from './backend-dial-claim'
 import { buildDesktopBackendEnv, POSIX_SANE_PATH_ENTRIES, profileBackendParentEnv } from './backend-env'
 import { isNousCloudAgentUrl, isReauthRequiredError, waitForHermesReady } from './backend-health'
@@ -554,6 +554,7 @@ import {
   probeCachedConnectionInstallId,
   rememberConnectionInstallId
 } from './registry-backend-identity'
+import { ensureRegistryLocalBackend, type RegistryLocalBackendDeps, registryLocalDescriptorKeys } from './registry-local-backend'
 import { collectRegistrySessionSources } from './registry-session-sources'
 import { releaseHolderRetry } from './release-holder-consent'
 import * as remoteLifecycle from './remote-lifecycle'
@@ -9690,7 +9691,9 @@ async function forgetRemoteGatewayDescriptor(connectionId, profile, failed?: unk
 // Registry twin of forgetLocalGatewayDescriptor: a 'local' registry connection
 // either delegates to the v1 profile route or pools a forced-local child under
 // its composite key, so the stale descriptor lives wherever ensureRegistryBackend
-// put it.
+// put it. With the failed descriptor in hand, that is found by identity: the
+// route re-resolved here lacks the request's scope (This device, auth host) and
+// may name a different entry than the one that failed, such as the primary.
 async function forgetRegistryLocalGatewayDescriptor(connectionId, profile, failed?) {
   const profileKey = String(profile ?? '').trim() || 'default'
 
@@ -9698,6 +9701,16 @@ async function forgetRegistryLocalGatewayDescriptor(connectionId, profile, faile
   // own key, or rides the primary: retire exactly the one that failed. This machine's route stays.
   if (backendScopeKey(connectionId, profile) !== profileKey) {
     return forgetRemoteGatewayDescriptor(connectionId, profile, failed)
+  }
+
+  if (failed !== undefined) {
+    const retired = await retireFailedDescriptor(backendPool, registryLocalDescriptorKeys(profileKey, primaryProfileKey()), failed, backendConnectionState)
+
+    if (retired) {
+      rememberLog(`[gateway] forgot stale canonical endpoint "${retired}" for connection "${String(connectionId || '').trim() || 'primary'}"; re-ensuring`)
+    }
+
+    return
   }
 
   const localRoute = resolveRegistryLocalRoute(profileKey, {
@@ -9773,6 +9786,13 @@ async function ensureBackend(
   return connection
 }
 
+const registryLocalBackendDeps: RegistryLocalBackendDeps<PoolEntry> = {
+  assertCanStart: key => profileDeletionGate.assertCanStart(key), backendPool, delegate: ensureBackend,
+  dialForcedLocal: dialPoolBackend, globalRemote: globalRemoteActive, logSpawnFailure: logPoolSpawnFailure, newEntry: newPoolEntry,
+  localProfileExists: raw => directoryExists(path.join(HERMES_HOME, 'profiles', raw.toLowerCase())),
+  profileRemoteOverride: key => Boolean(profileHasRemoteOverride(key))
+}
+
 // ── Registry-scoped backends (multi-connection, PR 2 of the campaign) ──────
 // Resolve a backend for (connectionId, profile) against the v2 registry.
 // The LOCAL connection routes through ensureBackend() when the v1 route is
@@ -9784,7 +9804,7 @@ async function ensureRegistryBackend(
   connectionId,
   profile,
   managedUpdateCorrelation = '',
-  opts: { authHost?: boolean; passive?: boolean } = {}
+  opts: { authHost?: boolean; passive?: boolean; thisDeviceOnly?: boolean } = {}
 ) {
   const passive = Boolean(opts.passive)
   const registry = readDesktopConnectionsRegistry()
@@ -9793,6 +9813,11 @@ async function ensureRegistryBackend(
 
   if (!source) {
     throw new Error(`No connection with id "${id}".`)
+  }
+
+  // A This device mutation never falls back to another source (the primary, an SSH host).
+  if (opts.thisDeviceOnly && source.kind !== 'local') {
+    throw new Error(`Connection "${id}" is not This device; refusing a This device operation.`)
   }
 
   if (source.kind === 'ssh') {
@@ -9863,61 +9888,7 @@ async function ensureRegistryBackend(
   }
 
   if (source.kind === 'local') {
-    // The registry's 'local' entry means THIS machine's runtime — always.
-    // ensureBackend() follows the v1 routing table, which resolves to a
-    // REMOTE descriptor when the v1 global mode is remote (or the profile
-    // has its own remote override). A migrated remote-mode user would then
-    // see the roster's "This device" rows enumerate + dial the remote box
-    // (every profile duplicated, -slug handles forced). Delegate only when
-    // the v1 route is genuinely local; otherwise spawn/reuse a forced-local
-    // child pooled under the composite 'conn:local::<profile>' key so it
-    // can't collide with the v1 remote descriptor cached at the bare key.
-    profileDeletionGate.assertCanStart(profileKey)
-
-    const rawProfile = String(profile ?? '').trim()
-
-    const localProfileExists = rawProfile
-      ? directoryExists(path.join(HERMES_HOME, 'profiles', rawProfile.toLowerCase()))
-      : undefined
-
-    // Pass the raw profile, not profileKey: profileKey collapses null to
-    // 'default' and would refuse an unprofiled enumeration as a concrete dial.
-    const localRoute = resolveRegistryLocalRoute(rawProfile || null, {
-      authHost: opts.authHost, globalRemote: globalRemoteActive(),
-      profileRemoteOverride: Boolean(profileHasRemoteOverride(profileKey)),
-      ...(rawProfile ? { localProfileExists } : {})
-    })
-
-    if (localRoute.refuse) {
-      throw new Error(localRoute.refuse)
-    }
-
-    if (localRoute.delegate) {
-      return ensureBackend(profile, { passive })
-    }
-
-    const existingLocal = backendPool.get(localRoute.poolKey)
-
-    if (existingLocal) {
-      return existingLocal.connectionPromise
-    }
-
-    assertNotPassiveSpawn(passive, localRoute.poolKey)
-    const localEntry = newPoolEntry()
-
-    localEntry.connectionPromise = dialPoolBackend(profileKey, localEntry, {
-      forceLocal: true,
-      poolKey: localRoute.poolKey
-    }).catch(error => {
-      // Same trace rule as the v1 path: a forced-local dial that rejects must
-      // still land in desktop.log.
-      logPoolSpawnFailure(`"${profileKey}" (forced-local)`, error)
-      forgetFailedPoolEntry(localRoute.poolKey, localEntry)
-      throw error
-    })
-    backendPool.set(localRoute.poolKey, localEntry)
-
-    return localEntry.connectionPromise
+    return ensureRegistryLocalBackend(registryLocalBackendDeps, profile, { authHost: opts.authHost, passive, thisDeviceOnly: opts.thisDeviceOnly })
   }
 
   const key = backendScopeKey(id, profile)
@@ -15026,15 +14997,12 @@ async function dispatchRegistryApiRequest(
   request,
   registryConnectionId,
   routeProfile = request?.profile,
-  requestProfile = request?.profile
+  requestProfile = request?.profile,
+  { thisDeviceOnly = false }: { thisDeviceOnly?: boolean } = {}
 ) {
-  // Claim-guarded (#90812): every registry-scoped REST call funnels through here, so it can race a
-  // renderer's own WS reconnect dial for the same (connectionId, profile) scope; coalescing avoids
-  // bootstrapping a second SSH tunnel / remote dashboard. A passive read never dials, so it stays OUT
-  // of the claim: an interactive open coalescing onto an in-flight passive read would otherwise inherit
-  // its "no warm backend" rejection; it is background contact, so it never reaches a Cloud machine the
-  // listing has not confirmed awake (as the roster), before any probe. A local descriptor a gateway restart
-  // retired re-ensures once (sendRegistryApiRequest). The Cloud Nous sign-in gets this machine's default.
+  // Coalesce interactive dials only within the same route (#90812). A local mutation must
+  // never share a remote dial. Passive reads neither start backends nor wake Cloud machines;
+  // sendRegistryApiRequest retries a retired local descriptor once.
   if (request?.passive) {
     const row = readDesktopConnectionsRegistry().connections.find(c => c.id === registryConnectionId)
 
@@ -15049,8 +15017,8 @@ async function dispatchRegistryApiRequest(
     expectedTransferUrl: request?.expectedTransferUrl,
     savedRow: () => readDesktopConnectionsRegistry().connections.find(c => c.id === registryConnectionId),
     ensure: () => request?.passive
-      ? ensureRegistryBackend(registryConnectionId, routeProfile, '', { authHost, passive: true })
-      : backendDialClaims.run(`${backendScopeKey(registryConnectionId, routeProfile)}${authHost ? '#auth-host' : ''}`, () => ensureRegistryBackend(registryConnectionId, routeProfile, '', { authHost })),
+      ? ensureRegistryBackend(registryConnectionId, routeProfile, '', { authHost, passive: true, thisDeviceOnly })
+      : backendDialClaims.run(`${backendScopeKey(registryConnectionId, routeProfile)}${authHost ? '#auth-host' : ''}${thisDeviceOnly ? '#this-device' : ''}`, () => ensureRegistryBackend(registryConnectionId, routeProfile, '', { authHost, thisDeviceOnly })),
     fetch: (current, currentPath) => fetchJsonForBackend(current, currentPath, { method: request?.method, body: request?.body,
       upload: request?.upload, timeoutMs: resolveTimeoutMs(request?.timeoutMs, DEFAULT_FETCH_TIMEOUT_MS) }),
     forget: failed => forgetRegistryLocalGatewayDescriptor(registryConnectionId, routeProfile, failed),
@@ -15224,8 +15192,8 @@ ipcMain.handle('hermes:api', withCloudSignInSentinel(async (_event, request) => 
       return await dispatchConnectionScopedProfileDelete(request, {
         acquire: profile => profileDeletionGate.acquire(profile),
         connectionKind: connectionId => registryConnectionKind(connectionId),
-        dispatch: routeProfile =>
-          dispatchRegistryApiRequest(request, registryConnectionId, routeProfile, deletingProfile),
+        dispatch: (routeProfile, scope) =>
+          dispatchRegistryApiRequest(request, registryConnectionId, routeProfile, deletingProfile, scope),
         isDefaultProfile: profile => profile === 'default',
         isValidProfileName: profile => PROFILE_NAME_RE.test(profile),
         prepareLocal: localRequest => prepareProfileDeleteRequest(localRequest).then(() => undefined),

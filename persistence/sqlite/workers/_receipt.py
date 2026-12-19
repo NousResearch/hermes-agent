@@ -11,7 +11,8 @@ from typing import Any
 
 from persistence.authority.vocabulary import admission_fingerprint
 from persistence.core.errors import AuthorityRefusal
-from persistence.workers.vocabulary import RECEIPT_PAYLOAD_MAX_BYTES, WORKER_MESSAGE_FIELDS, row_annotations
+from persistence.workers.vocabulary import (
+    RECEIPT_PAYLOAD_MAX_BYTES, RECEIPT_RESULT_MAX_BYTES, WORKER_MESSAGE_FIELDS, row_annotations)
 
 from ..authority._runtime import _epoch, _json, _text
 
@@ -214,8 +215,14 @@ def apply_worker_receipt(holder, *, epoch, execution_id, session_id, generation,
         # closes): a read-only receipt (context, history, lineage, lifecycle) must not make a
         # client's mutation built on the pre-read revision fail revision_conflict.
         changed = conn.total_changes != changes or operation == 'execution.finish'
+        stored = json.dumps(result, ensure_ascii=True, allow_nan=False)
+        if len(stored) > RECEIPT_RESULT_MAX_BYTES:
+            # Raised inside the write: the handler's rows roll back with it, the sequence is not
+            # consumed, and no reply the worker could never receive (or replay) is committed (#150588).
+            raise AuthorityRefusal('receipt_result_too_large', field='result',
+                                   detail=f'{operation} result {len(stored)} bytes')
         conn.execute('INSERT INTO worker_receipts(execution_id,sequence,payload_digest,result_json) VALUES(?,?,?,?)',
-                     (execution_id, sequence, digest, json.dumps(result, ensure_ascii=True, allow_nan=False)))
+                     (execution_id, sequence, digest, stored))
         conn.execute("UPDATE worker_executions SET last_sequence=?,status=? WHERE execution_id=?",
                      (sequence, 'terminal' if operation == 'execution.finish' else 'running', execution_id))
         if changed:

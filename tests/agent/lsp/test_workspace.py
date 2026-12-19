@@ -66,14 +66,20 @@ def test_relocated_sibling_scratch_tracks_new_profiles_and_retargeting(tmp_path,
     beta.mkdir(parents=True)
     token = set_hermes_home_override(beta)
     try:
-        link = profiles / "alpha" / "cache" / "scratch"
+        alpha = profiles / "alpha"
+        staged = profiles / ".staged"
+        (staged / "cache").mkdir(parents=True)
+        link = alpha / "cache" / "scratch"
         for name in ("one", "two"):
             root = tmp_path / name
             (root / ".git").mkdir(parents=True)
             file = root / "edit.py"
             file.touch()
             assert resolve_workspace_for_file(str(file), cwd=str(root)) == (str(root), True)
-            link.parent.mkdir(parents=True, exist_ok=True)
+            if name == "one":
+                # A rename can change membership without changing the entry
+                # count or advancing a coarse filesystem clock.
+                staged.rename(alpha)
             link.unlink(missing_ok=True)
             link.symlink_to(root, target_is_directory=True)
             assert resolve_workspace_for_file(str(file), cwd=str(root)) == (None, False)

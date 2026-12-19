@@ -33,32 +33,30 @@ def _spread_salt():
         return ""
 
 
-def _spread_grace_seconds(schedule, grace_minutes, instant_iso):
-    """Grace window anchored to *instant_iso* (not wall clock) so irregular cron schedules keep the
-    exact same jitter bound and offset across restarts."""
-    from cron.jobs import (
-        _MAX_GRACE_SECONDS,
-        _MIN_GRACE_SECONDS,
-        _compute_grace_seconds,
-        _ensure_croniter,
-        croniter,
-    )
-    from cron import jobs_time
+def _spread_grace_seconds(job, schedule, grace_minutes, raw_instant, instant_iso):
+    """Grace window anchored to the slot in the job's schedule timezone (not wall clock) so
+    irregular cron schedules keep the exact same jitter bound and offset across restarts."""
+    from cron import jobs as _jobs, jobs_time
 
     override = jobs_time.grace_seconds_override(grace_minutes)
     if override is not None:
-        return max(override, _MIN_GRACE_SECONDS)
+        return max(override, _jobs._MIN_GRACE_SECONDS)
     expr = schedule.get("expr") if isinstance(schedule, dict) else None
-    if expr and _ensure_croniter() and croniter is not None:
+    if expr and _jobs._ensure_croniter() and _jobs.croniter is not None:
         try:
-            anchor = datetime.fromisoformat(instant_iso)
-            next_slot = croniter(expr, anchor).get_next(datetime)
+            anchor = _jobs._parse_aware(raw_instant) if isinstance(raw_instant, str) else None
+            if anchor is None:
+                anchor = datetime.fromisoformat(instant_iso)
+            zone = jobs_time.zone_for_job(job)
+            if zone is not None:
+                anchor = anchor.astimezone(zone)
+            next_slot = _jobs.croniter(expr, anchor).get_next(datetime)
             gap = (next_slot.astimezone(UTC) - anchor.astimezone(UTC)).total_seconds()
             if gap > 0:
-                return max(_MIN_GRACE_SECONDS, min(int(gap / 2), _MAX_GRACE_SECONDS))
+                return max(_jobs._MIN_GRACE_SECONDS, min(int(gap / 2), _jobs._MAX_GRACE_SECONDS))
         except Exception:
             pass
-    return _compute_grace_seconds(schedule, grace_minutes)
+    return _jobs._compute_grace_seconds(schedule, grace_minutes)
 
 
 def spread_offset_seconds(job, instant):
@@ -69,12 +67,13 @@ def spread_offset_seconds(job, instant):
     the job's catch-up window so a spread run is never booked as missed. Zero for one-shots and
     interval jobs (their next slot follows the run), for manual fires, and for jobs that did not
     opt in."""
+    raw_instant = instant
     instant = scheduled_instant(instant)
     schedule = job.get("schedule") or {}
     if (not job.get("jitter_seconds") or instant is None or schedule.get("kind") != "cron"
             or job.get("manual_run_at") == job.get("next_run_at")):
         return 0
-    cap = _spread_grace_seconds(schedule, job.get("grace_minutes"), instant) - _SPREAD_TICK_SLACK_SECONDS
+    cap = _spread_grace_seconds(job, schedule, job.get("grace_minutes"), raw_instant, instant) - _SPREAD_TICK_SLACK_SECONDS
     bound = min(int(job["jitter_seconds"]), max(0, cap))
     key = f"{_spread_salt()}|{job['id']}|{instant}".encode()
     return int.from_bytes(hashlib.sha256(key).digest()[:8], "big") % (bound + 1)

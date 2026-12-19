@@ -675,8 +675,15 @@ def _print_active_jobs_summary(jobs) -> None:
     # job its configured zone), so order by instant, never by ISO text; display the stored stamp.
     # `_parse_aware` hands back one shared ZoneInfo, and Python compares same-tzinfo datetimes
     # by wall clock (wrong across a DST fold) — normalise to UTC before ordering.
-    next_runs = [(parsed.astimezone(UTC), j["next_run_at"], j) for j in jobs
-                 if (parsed := _parse_aware(j.get("next_run_at"))) is not None]
+    from datetime import timedelta
+    from cron.occurrences import spread_offset_seconds
+
+    next_runs = [
+        (parsed.astimezone(UTC) + timedelta(seconds=spread_offset_seconds(j, j["next_run_at"])),
+         j["next_run_at"], j)
+        for j in jobs
+        if (parsed := _parse_aware(j.get("next_run_at"))) is not None
+    ]
     print(f"  {len(jobs)} active job(s)")
     if next_runs:
         _, earliest, earliest_job = min(next_runs, key=lambda run: run[0])

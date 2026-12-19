@@ -115,7 +115,7 @@ def test_startup_entry_relaunches_75_under_a_rolling_cap_every_logon_shares(
                                   "logon-over-two-generation-lines", "logon-over-a-tab-prefixed-generation",
                                   "stop-when-the-login-item-lookup-fails",
                                   "stop-during-an-update-wait-over-a-damaged-generation",
-                                  "generation-directory-update-at-logon"])
+                                  "generation-directory-update-at-logon", "record-unreadable-during-the-update-wait"])
 def test_startup_entry_stays_off_a_stopped_gateway_and_a_live_update(tmp_path, monkeypatch, case):
     """``pause-for-update`` drains to 75 too, and a stop leaves no PID to drain in the pause after a
     75: neither may be undone by a relaunch. The marker is the one ``update_lock`` names for this
@@ -161,6 +161,18 @@ def test_startup_entry_stays_off_a_stopped_gateway_and_a_live_update(tmp_path, m
 
     if case == "stop-over-a-damaged-generation":  # never aborts the stop; read as no generation
         gateway_windows.get_task_script_path().with_suffix(".relaunch-generation").write_bytes(b"\xff\xfe" + b"9" * 40)
+    if case == "record-unreadable-during-the-update-wait":  # a read that fails is no stop: keep waiting
+        generation.write_bytes(b"5\r\n")
+        marker.write_text(live, encoding="ascii", newline="")
+        chainer = _chainer(entry)
+        time.sleep(2)  # health: allow HX013 -- the entry must be waiting on the update; nothing signals it
+        generation.unlink()
+        generation.mkdir()  # unreadable from here on
+        time.sleep(1)  # health: allow HX013 -- at least one poll must read the unreadable record
+        marker.unlink()
+        assert chainer.wait(timeout=90) == 75  # launched; its 75 then meets the still-unreadable record
+        assert _runs(runs) == ["run"], "an unreadable record during the wait was taken for a stop"
+        return
     if case == "generation-directory-update-at-logon":  # damaged as Hermes reads it: never a stop
         generation.mkdir()
     logon_update = case in ("update-at-logon", "delegated-update-at-logon", "generation-directory-update-at-logon")

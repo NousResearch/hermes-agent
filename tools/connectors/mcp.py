@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextvars
 import json
 import logging
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -48,7 +49,7 @@ NOTE = (
 
 NO_CARD_NOTE = (
     "No connection card is drawn for this turn. Show any connect_url to the user so they "
-    "open it in a browser, then ask them to say when they are done. Connected targets' tools are "
+    "open it in a browser. Connected targets' tools are "
     "available now through tool_describe/tool_call and are named under tools_listing. A target with "
     "discovery_error is authorized but its tools are unavailable; retry discovery with "
     "manage_connections using that target's authorize or enable action without asking for consent "
@@ -93,6 +94,9 @@ def validate_mcp_names(action: str, names: Sequence[str]) -> Optional[str]:
 
 
 class _McpBackend:
+    def __init__(self, public_base: Optional[str] = None, **kwargs: Any):
+        super().__init__(**kwargs)
+        self.public_base = public_base
 
     def start_oauth(
         self,
@@ -111,6 +115,7 @@ class _McpBackend:
             cfg=cfg,
             env=env,
             on_commit=on_commit,
+            public_base=self.public_base,
         )
 
     def install(self, name: str, cfg: dict[str, Any], submitted_env: dict[str, str]) -> McpInstallOutcome:
@@ -643,6 +648,32 @@ def retry(operation: ConnectionOperation, names: list[str]) -> Optional[str]:
 # ---------------------------------------------------------------------------
 
 
+def _chat_public_base() -> Optional[str]:
+    runner_ref = getattr(sys.modules.get("gateway.run"), "_gateway_runner_ref", None)
+    runner = runner_ref() if callable(runner_ref) else None
+    if runner is None or getattr(runner, "webapp_status", {}).get("state") != "serving":
+        return None
+    # The dashboard mounts lazily; the listener knows its public address before the first request.
+    return getattr(getattr(getattr(runner, "session_api", None), "app", None), "public_url", None) or None
+
+
+def _chat_oauth_note(runner: _Runner) -> str:
+    public_base = getattr(runner.backend, "public_base", None)
+    redirects = [getattr(getattr(work.attempt, "flow", None), "redirect_uri", "")
+                 for work in runner.work.values() if work.attempt is not None and work.attempt.auth_url]
+    public = [bool(public_base and uri.startswith(f"{public_base}/api/mcp/oauth/callback/"))
+              for uri in redirects]
+    note = NO_CARD_NOTE
+    if any(public):
+        note += (" After they finish signing in through the Webapp, the tools become available on "
+                 "their next message; do not ask them to confirm.")
+    if public and not all(public):
+        note += (" A loopback sign-in link only completes in a browser on the gateway machine. "
+                 "For public callbacks the operator must enable the Webapp and set webapp.public_url; "
+                 "a provider's pinned loopback redirect still requires the gateway browser.")
+    return note
+
+
 def _build_card_targets(action: str, targets: Sequence[McpTarget], plans: Mapping[str, McpInstallPlan]) -> list[Target]:
     rows: list[Target] = []
     for item in targets:
@@ -680,6 +711,8 @@ def _no_card_result(
                 "Add them from Hermes Desktop, CLI, or Tern."
             )
 
+    if isinstance(runner.backend, _McpBackend):
+        runner.backend.public_base = _chat_public_base()
     card_targets = _build_card_targets(action, targets, plans)
     operation = DetachedOperation(card_targets, session_key=session_key)
     for target in operation.targets:
@@ -696,10 +729,12 @@ def _no_card_result(
             _move(operation, target, TargetState.skipped, Actor.user, detail="Denied by user")
             continue
         runner.run(_APPROVE, operation, target)
-
+    for name, work in runner.work.items():
+        if work.attempt is not None:
+            _LATE_ATTEMPTS.setdefault(_late_key(operation), {})[name] = work.attempt
     payload = operation.result(with_urls=True)
     payload["status"] = "initiated" if any(t.state == TargetState.initiated for t in operation.targets) else "settled"
-    payload["note"] = NO_CARD_NOTE
+    payload["note"] = _chat_oauth_note(runner)
     return json.dumps(payload, ensure_ascii=False)
 
 

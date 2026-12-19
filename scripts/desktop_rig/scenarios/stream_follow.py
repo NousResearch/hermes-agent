@@ -5,13 +5,14 @@ answers ``[[stream: N]]`` with N lines, four a second):
 
 1. Layout drift: the transcript's scrollTop drops 60px with no input, the way the browser's
    scroll anchoring / clamping moves it when rows above settle.
-2. A draft: three lines typed into the composer mid-reply, then cleared.
+2. A draft: typed into the composer in three quick bursts mid-reply, then cleared.
+3. A stationary click on the reply's text, then the same no-input drop.
 
 After each, ``*_gap`` is the distance from the newest line to the bottom of the view a few
 seconds later (0 = still following), and ``*_pill`` whether the jump-to-bottom pill shows:
 
     just desktop-rig shoot --run "$RUN" scripts/desktop_rig/scenarios/stream_follow.py \\
-        --expect "head.drift_gap=0" --expect "head.draft_gap=0"
+        --expect "head.drift_gap=0" --expect "head.draft_gap=0" --expect "head.click_drift_gap=0"
 """
 
 import time
@@ -84,8 +85,10 @@ def run(leg):
     leg.record("draft_gap_before", leg.eval(GAP))
     leg.record("clearance_before", leg.eval(CLEARANCE))
     leg.wait_for(COMPOSER, 30, "the composer")
-    # Long enough to wrap the composer onto several lines.
-    leg.cdp("Input.insertText", text="a draft typed while the reply streams " * 12)
+    # Typed in three bursts 50 ms apart, each wrapping the composer one step taller.
+    for _ in range(3):
+        leg.cdp("Input.insertText", text="a draft typed while the reply streams " * 4)
+        time.sleep(0.05)
     settle(leg, 3)
     leg.record("draft_gap_while_typing", leg.eval(GAP))
     leg.record("clearance_while_typing", leg.eval(CLEARANCE))
@@ -96,4 +99,23 @@ def run(leg):
     leg.record("draft_gap", leg.eval(GAP))
     leg.record("draft_pill", leg.eval(PILL))
     leg.shot("2-after-draft-cleared")
+    wait_idle(leg, 60)
+    leg.eval("(async () => (await import('/src/store/thread-scroll.ts')).requestScrollToBottom())()")
+    if leg.eval(PILL):
+        leg.click(selector=".thread-jump-button")
+    settle(leg, 2)
+
+    # 3. A stationary click on reply text, then the same no-input drop.
+    send(leg, f"{token} click [[stream: 60]]")
+    settle(leg, 8)
+    point = leg._center("[...document.querySelectorAll('p')].filter(p => /Line \\d+ of the long reply/.test(p.innerText)"
+                        " && p.getBoundingClientRect().bottom < innerHeight - 200).pop()")
+    leg.record("click_on_text", point is not None)
+    if point is not None:
+        leg._press(point)
+    leg.eval(f"(() => {{ const v = {VIEWPORT}; v.scrollTop = v.scrollTop - 60; return v.scrollTop }})()")
+    settle(leg, 5)
+    leg.record("click_drift_gap", leg.eval(GAP))
+    leg.record("click_drift_pill", leg.eval(PILL))
+    leg.shot("3-after-click-then-drift")
     wait_idle(leg, 60)

@@ -1568,7 +1568,16 @@ pub fn build_router_with_a2a(
     auth: crate::a2a::A2AAuthConfig,
     backend: Arc<dyn crate::a2a::A2AExecutionBackend>,
 ) -> Router {
-    build_router(state).merge(crate::a2a::build_a2a_router(card, auth, backend))
+    merge_a2a_router(build_router(state), card, auth, backend)
+}
+
+fn merge_a2a_router(
+    router: Router,
+    card: crate::a2a::A2AAgentCard,
+    auth: crate::a2a::A2AAuthConfig,
+    backend: Arc<dyn crate::a2a::A2AExecutionBackend>,
+) -> Router {
+    router.merge(crate::a2a::build_a2a_router(card, auth, backend))
 }
 
 /// Construct all gateway routes around shared state with an optional explicit
@@ -1661,6 +1670,67 @@ fn runtime_from_gateway(
 #[cfg(test)]
 pub(crate) fn runtime_controls_for_gateway(state: &Arc<GatewayState>) -> Arc<TurnControls> {
     Arc::clone(&runtime_from_gateway(state, None, None, false).controls)
+}
+
+struct GatewayA2ABackend {
+    runtime: Arc<RuntimeState>,
+}
+
+impl GatewayA2ABackend {
+    fn new(runtime: Arc<RuntimeState>) -> Self {
+        Self { runtime }
+    }
+}
+
+fn sanitize_a2a_backend_error(error: HermesError) -> HermesError {
+    let sanitized = sanitize_hermes_error_message(&error);
+    match error {
+        HermesError::Storage(_) => HermesError::Storage(sanitized),
+        HermesError::Config(_) => HermesError::Config(sanitized),
+        HermesError::Io(io) => HermesError::Io(std::io::Error::new(io.kind(), sanitized)),
+        HermesError::Serialization(_) => HermesError::Serialization(sanitized),
+        other => other,
+    }
+}
+
+#[async_trait]
+impl crate::a2a::A2AExecutionBackend for GatewayA2ABackend {
+    async fn execute_task(&self, task_id: &str, prompt: &str) -> HermesResult<String> {
+        let _turn_permit = Arc::clone(&self.runtime.turn_permits)
+            .try_acquire_owned()
+            .map_err(|_| HermesError::Conflict("too many concurrent turns".to_owned()))?;
+        let session_id = a2a_session_id(task_id);
+        let model = self.runtime.agent.current_model();
+        ensure_session_for_agent(&self.runtime, &session_id, "a2a", &model)
+            .await
+            .map_err(sanitize_a2a_backend_error)?;
+        let (cancel, _active) = self
+            .runtime
+            .controls
+            .begin(session_id.clone())
+            .map_err(sanitize_a2a_backend_error)?;
+        let output = self
+            .runtime
+            .agent
+            .execute_turn(&session_id, prompt, None, cancel)
+            .await
+            .map_err(sanitize_a2a_backend_error)?;
+        Ok(output.content)
+    }
+}
+
+fn a2a_session_id(task_id: &str) -> SessionId {
+    let digest = Sha256::digest(task_id.as_bytes());
+    SessionId(format!("a2a-{}", &hex::encode(digest)[..32]))
+}
+
+fn router_from_runtime_with_a2a(
+    runtime: Arc<RuntimeState>,
+    a2a: crate::a2a::A2ARuntimeConfig,
+) -> Router {
+    let backend: Arc<dyn crate::a2a::A2AExecutionBackend> =
+        Arc::new(GatewayA2ABackend::new(Arc::clone(&runtime)));
+    merge_a2a_router(router_from_runtime(runtime), a2a.card, a2a.auth, backend)
 }
 
 fn router_from_runtime(state: Arc<RuntimeState>) -> Router {
@@ -5088,7 +5158,18 @@ pub async fn serve_with_home(
     hermes_home: Option<PathBuf>,
     shutdown: watch::Receiver<bool>,
 ) -> HermesResult<()> {
-    serve_with_session_mode(state, hermes_home, shutdown, false).await
+    serve_with_session_mode(state, hermes_home, shutdown, false, None).await
+}
+
+/// Bind and serve the gateway with the opt-in A2A adapter mounted alongside
+/// the normal HTTP and WebSocket routes.
+pub async fn serve_with_home_and_a2a(
+    state: Arc<GatewayState>,
+    hermes_home: Option<PathBuf>,
+    shutdown: watch::Receiver<bool>,
+    a2a: crate::a2a::A2ARuntimeConfig,
+) -> HermesResult<()> {
+    serve_with_session_mode(state, hermes_home, shutdown, false, Some(a2a)).await
 }
 
 /// Bind and serve the HTTP and WebSocket gateway with strict `session.create`
@@ -5100,7 +5181,7 @@ pub async fn serve_strict_session_create(
     hermes_home: Option<PathBuf>,
     shutdown: watch::Receiver<bool>,
 ) -> HermesResult<()> {
-    serve_with_session_mode(state, hermes_home, shutdown, true).await
+    serve_with_session_mode(state, hermes_home, shutdown, true, None).await
 }
 
 async fn serve_with_session_mode(
@@ -5108,6 +5189,7 @@ async fn serve_with_session_mode(
     hermes_home: Option<PathBuf>,
     shutdown: watch::Receiver<bool>,
     strict_session_create: bool,
+    a2a: Option<crate::a2a::A2ARuntimeConfig>,
 ) -> HermesResult<()> {
     let ip: IpAddr = state.config.bind.parse().map_err(|error| {
         HermesError::Config(format!(
@@ -5136,7 +5218,7 @@ async fn serve_with_session_mode(
         Some(shutdown.clone()),
         strict_session_create,
     );
-    serve_runtime(listener, runtime, shutdown).await
+    serve_runtime(listener, runtime, shutdown, a2a).await
 }
 
 fn reclaim_all_stale_webhook_events(store: &StateStore, lease_secs: i64) -> HermesResult<usize> {
@@ -5192,6 +5274,7 @@ async fn serve_runtime(
     listener: TcpListener,
     runtime: Arc<RuntimeState>,
     mut shutdown: watch::Receiver<bool>,
+    a2a: Option<crate::a2a::A2ARuntimeConfig>,
 ) -> HermesResult<()> {
     let reclaimed = {
         let store = Arc::clone(&runtime.store);
@@ -5210,7 +5293,11 @@ async fn serve_runtime(
         shutdown.clone(),
     );
     let controls = Arc::clone(&runtime.controls);
-    let serve_result = axum::serve(listener, router_from_runtime(runtime))
+    let router = match a2a {
+        Some(a2a) => router_from_runtime_with_a2a(runtime, a2a),
+        None => router_from_runtime(runtime),
+    };
+    let serve_result = axum::serve(listener, router)
         .with_graceful_shutdown(async move {
             wait_for_shutdown(&mut shutdown).await;
             controls.begin_shutdown();
@@ -5487,7 +5574,7 @@ pub(crate) async fn serve_for_test(
         strict_session_create: false,
         ws_read_hook: None,
     });
-    serve_runtime(listener, runtime, shutdown).await
+    serve_runtime(listener, runtime, shutdown, None).await
 }
 
 #[cfg(test)]
@@ -7014,6 +7101,87 @@ mod hs16_35_tests {
         }
     }
 
+    #[derive(Clone, Copy, Debug)]
+    enum InternalErrorKind {
+        Storage,
+        Config,
+        Io,
+        Serialization,
+    }
+
+    impl InternalErrorKind {
+        const MARKER: &str = "a2a-internal-error-detail";
+
+        fn error(self) -> HermesError {
+            match self {
+                Self::Storage => HermesError::Storage(format!(
+                    "sqlite /var/lib/hermes/state.db {}",
+                    Self::MARKER
+                )),
+                Self::Config => {
+                    HermesError::Config(format!("config /etc/hermes/config.yaml {}", Self::MARKER))
+                }
+                Self::Io => HermesError::Io(std::io::Error::other(format!(
+                    "open /etc/hermes/config.yaml: {}",
+                    Self::MARKER
+                ))),
+                Self::Serialization => {
+                    HermesError::Serialization(format!("serde_json failed for {}", Self::MARKER))
+                }
+            }
+        }
+
+        fn sanitized_message(self) -> &'static str {
+            match self {
+                Self::Storage => "Internal storage error",
+                Self::Config => "Internal configuration error",
+                Self::Io => "Internal I/O error",
+                Self::Serialization => "Internal serialization error",
+            }
+        }
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum InternalFailureStage {
+        CreateSession,
+        ExecuteTurn,
+    }
+
+    struct InternalErrorAgent {
+        kind: InternalErrorKind,
+        stage: InternalFailureStage,
+    }
+
+    #[async_trait]
+    impl GatewayAgent for InternalErrorAgent {
+        async fn execute_turn(
+            &self,
+            _session_id: &SessionId,
+            _prompt: &str,
+            _events: Option<EventSender>,
+            _cancel: watch::Receiver<bool>,
+        ) -> HermesResult<TurnOutput> {
+            match self.stage {
+                InternalFailureStage::ExecuteTurn => Err(self.kind.error()),
+                InternalFailureStage::CreateSession => Ok(TurnOutput {
+                    content: "unexpected success".to_owned(),
+                    usage: TokenUsage::default(),
+                }),
+            }
+        }
+
+        async fn create_session(
+            &self,
+            _session_id: &SessionId,
+            _platform: &str,
+        ) -> HermesResult<()> {
+            match self.stage {
+                InternalFailureStage::CreateSession => Err(self.kind.error()),
+                InternalFailureStage::ExecuteTurn => Ok(()),
+            }
+        }
+    }
+
     fn test_pairing() -> Arc<Mutex<PairingGate>> {
         Arc::new(Mutex::new(PairingGate::new(b"hs16-35-pairing").unwrap()))
     }
@@ -7600,6 +7768,48 @@ mod hs16_35_tests {
         let response = ws_session_create(&lenient, &json!({"source": "gui\r\ninjected"})).await;
         assert_eq!(response["result"]["platform"], json!("ws"));
     }
+
+    #[tokio::test]
+    async fn gateway_a2a_backend_sanitizes_internal_errors() {
+        use crate::a2a::A2AExecutionBackend as _;
+
+        for kind in [
+            InternalErrorKind::Storage,
+            InternalErrorKind::Config,
+            InternalErrorKind::Io,
+            InternalErrorKind::Serialization,
+        ] {
+            for stage in [
+                InternalFailureStage::CreateSession,
+                InternalFailureStage::ExecuteTurn,
+            ] {
+                let runtime = build_runtime_for_test_with_options(
+                    Arc::new(InternalErrorAgent { kind, stage }),
+                    test_pairing(),
+                    TestRouterOptions::default(),
+                )
+                .unwrap();
+                let backend = GatewayA2ABackend::new(runtime);
+                let error = backend
+                    .execute_task("internal-error", "hello")
+                    .await
+                    .unwrap_err();
+                let message = error.to_string();
+                assert!(
+                    message.contains(kind.sanitized_message()),
+                    "{kind:?}/{stage:?}: {message}"
+                );
+                assert!(
+                    !message.contains(InternalErrorKind::MARKER),
+                    "{kind:?}/{stage:?}: {message}"
+                );
+                assert!(
+                    !message.contains("/var/lib/hermes") && !message.contains("/etc/hermes"),
+                    "{kind:?}/{stage:?}: {message}"
+                );
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -7705,6 +7915,21 @@ mod tests {
         let GatewayFixture { state, directory } = gateway_fixture();
         (
             build_router_with_a2a(state, card(), auth(), backend),
+            directory,
+        )
+    }
+
+    fn production_mounted_router() -> (Router, TempDir) {
+        let GatewayFixture { state, directory } = gateway_fixture();
+        let runtime = runtime_from_gateway(&state, None, None, false);
+        (
+            router_from_runtime_with_a2a(
+                runtime,
+                crate::a2a::A2ARuntimeConfig {
+                    card: card(),
+                    auth: auth(),
+                },
+            ),
             directory,
         )
     }
@@ -7861,5 +8086,24 @@ mod tests {
         assert_eq!(body["result"]["state"], "completed");
         assert_eq!(body["result"]["output"], "a2a:hello");
         assert_eq!(backend.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn production_runtime_mounts_a2a_and_executes_agent_task() {
+        let (router, _directory) = production_mounted_router();
+        let server = TestServer::new(router).await;
+
+        let response = server
+            .client
+            .post(server.url("/a2a"))
+            .bearer_auth(A2A_TEST_TOKEN)
+            .json(&tasks_send_request("production-task", "hello"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["result"]["state"], "completed");
+        assert_eq!(body["result"]["output"], "gateway test response");
     }
 }

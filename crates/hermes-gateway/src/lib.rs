@@ -20,9 +20,10 @@ pub mod telegram_media;
 pub mod telegram_poller;
 
 pub use a2a::{
-    A2AAgentCard, A2AAuthConfig, A2AAuthScheme, A2AExecutionBackend, A2ASkill, A2ATask,
-    A2ATaskState, DEFAULT_A2A_TASK_TIMEOUT, MAX_A2A_OUTPUT_BYTES, MAX_A2A_PROMPT_BYTES,
+    A2AAgentCard, A2AAuthConfig, A2AAuthScheme, A2AExecutionBackend, A2ARuntimeConfig, A2ASkill,
+    A2ATask, A2ATaskState, DEFAULT_A2A_TASK_TIMEOUT, MAX_A2A_OUTPUT_BYTES, MAX_A2A_PROMPT_BYTES,
     MAX_A2A_REQUEST_BYTES, MAX_A2A_TASK_ID_BYTES, MAX_A2A_TASKS, build_a2a_router,
+    resolve_a2a_runtime_config,
 };
 pub use acp::*;
 pub use adapters::*;

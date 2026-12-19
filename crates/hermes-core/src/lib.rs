@@ -17,8 +17,8 @@ pub mod types;
 pub mod yaml;
 
 pub use config::{
-    ApprovalConfig, ApprovalMode, AuxiliaryRouteConfig, CompressionConfig, DisplayConfig,
-    GatewayConfig, HermesConfig, McpServerConfig, MemoryConfig, SecurityConfig,
+    A2AConfig, ApprovalConfig, ApprovalMode, AuxiliaryRouteConfig, CompressionConfig,
+    DisplayConfig, GatewayConfig, HermesConfig, McpServerConfig, MemoryConfig, SecurityConfig,
     TerminalBackendKind, TerminalConfig, ToolsetsConfig,
 };
 pub use context::{

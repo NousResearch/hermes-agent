@@ -278,6 +278,32 @@ impl Default for MemoryConfig {
     }
 }
 
+/// Opt-in Agent-to-Agent (A2A) protocol adapter settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct A2AConfig {
+    /// Mount the authenticated A2A discovery and JSON-RPC routes.
+    pub enabled: bool,
+    /// Absolute public URL advertised for the `/a2a` endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_url: Option<String>,
+    /// Human-readable agent name advertised in the agent card.
+    pub agent_name: String,
+    /// Human-readable agent description advertised in the agent card.
+    pub agent_description: String,
+}
+
+impl Default for A2AConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            public_url: None,
+            agent_name: "hermes".to_owned(),
+            agent_description: "Hermes agent exposed over the Agent-to-Agent protocol".to_owned(),
+        }
+    }
+}
+
 /// Gateway HTTP/WS control plane and messaging bridge configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -298,6 +324,8 @@ pub struct GatewayConfig {
     /// Optional Microsoft Graph `tenantId` required on inbound webhooks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub msgraph_tenant_id: Option<String>,
+    /// Opt-in A2A adapter configuration.
+    pub a2a: A2AConfig,
 }
 
 impl Default for GatewayConfig {
@@ -310,6 +338,7 @@ impl Default for GatewayConfig {
             allow_admin_from: Vec::new(),
             whatsapp_phone_number_id: None,
             msgraph_tenant_id: None,
+            a2a: A2AConfig::default(),
         }
     }
 }

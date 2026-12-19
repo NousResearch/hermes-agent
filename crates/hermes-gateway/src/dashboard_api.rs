@@ -2618,6 +2618,7 @@ mod tests {
             allow_admin_from: vec!["telegram:private-admin-id".to_owned()],
             whatsapp_phone_number_id: Some("whatsapp-phone-id".to_owned()),
             msgraph_tenant_id: Some("msgraph-tenant-id".to_owned()),
+            ..GatewayConfig::default()
         };
         let fixture = dashboard_fixture_with_config(
             Some("dashboard-token"),

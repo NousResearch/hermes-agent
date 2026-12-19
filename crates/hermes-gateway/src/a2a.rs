@@ -15,7 +15,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use hermes_core::{HermesError, HermesResult};
+use hermes_core::{A2AConfig, HermesError, HermesResult};
 use hermes_security::Redactor;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -179,6 +179,96 @@ impl fmt::Debug for A2AAuthConfig {
             .field("bearer_token", &"[REDACTED]")
             .finish()
     }
+}
+
+/// Validated A2A metadata and authentication ready for a gateway listener.
+#[derive(Clone, Debug)]
+pub struct A2ARuntimeConfig {
+    /// Public agent card served at `/.well-known/agent.json`.
+    pub card: A2AAgentCard,
+    /// Independent bearer authentication for `POST /a2a`.
+    pub auth: A2AAuthConfig,
+}
+
+/// Resolve opt-in A2A settings into validated startup metadata.
+///
+/// Returns `None` when A2A is disabled. Once enabled, a strong
+/// `HERMES_A2A_BEARER_TOKEN` and an absolute, credential-free HTTP(S)
+/// `public_url` are mandatory so startup fails closed instead of exposing an
+/// unauthenticated or unusable endpoint.
+pub fn resolve_a2a_runtime_config(
+    config: &A2AConfig,
+    bearer_token: Option<&str>,
+) -> HermesResult<Option<A2ARuntimeConfig>> {
+    if !config.enabled {
+        return Ok(None);
+    }
+    let bearer_token = bearer_token
+        .filter(|token| !token.trim().is_empty())
+        .ok_or_else(|| {
+            HermesError::Security(
+                "A2A is enabled but HERMES_A2A_BEARER_TOKEN is not configured".to_owned(),
+            )
+        })?;
+    let public_url = config
+        .public_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .ok_or_else(|| {
+            HermesError::Config("gateway.a2a.public_url is required when A2A is enabled".to_owned())
+        })?;
+    let public_url = validate_a2a_public_url(public_url)?;
+    let agent_name = config.agent_name.trim();
+    if agent_name.is_empty() {
+        return Err(HermesError::Config(
+            "gateway.a2a.agent_name must not be empty".to_owned(),
+        ));
+    }
+    let agent_description = config.agent_description.trim();
+    if agent_description.is_empty() {
+        return Err(HermesError::Config(
+            "gateway.a2a.agent_description must not be empty".to_owned(),
+        ));
+    }
+    let auth = A2AAuthConfig::new(bearer_token)?;
+    Ok(Some(A2ARuntimeConfig {
+        card: A2AAgentCard {
+            name: agent_name.to_owned(),
+            description: agent_description.to_owned(),
+            url: public_url,
+            version: crate::CRATE_VERSION.to_owned(),
+            skills: vec![A2ASkill {
+                id: "chat".to_owned(),
+                name: "Chat".to_owned(),
+                description: "Execute conversational agent prompts".to_owned(),
+            }],
+            authentication: A2AAuthScheme::bearer(),
+        },
+        auth,
+    }))
+}
+
+fn validate_a2a_public_url(raw: &str) -> HermesResult<String> {
+    let parsed = reqwest::Url::parse(raw).map_err(|error| {
+        HermesError::Config(format!("gateway.a2a.public_url is invalid: {error}"))
+    })?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err(HermesError::Config(
+            "gateway.a2a.public_url must be an absolute http(s) URL".to_owned(),
+        ));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(HermesError::Config(
+            "gateway.a2a.public_url must not contain credentials".to_owned(),
+        ));
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(HermesError::Config(
+            "gateway.a2a.public_url must not contain a query or fragment".to_owned(),
+        ));
+    }
+    Ok(parsed.to_string())
 }
 
 /// Backend capable of executing validated A2A prompts.
@@ -998,6 +1088,56 @@ mod tests {
         let debug = format!("{config:?}");
         assert!(debug.contains("[REDACTED]"));
         assert!(!debug.contains(TEST_TOKEN));
+    }
+
+    #[test]
+    fn startup_resolution_is_opt_in_and_rejects_incomplete_settings() {
+        let disabled = A2AConfig::default();
+        assert!(
+            resolve_a2a_runtime_config(&disabled, Some(TEST_TOKEN))
+                .unwrap()
+                .is_none()
+        );
+
+        let mut enabled = A2AConfig {
+            enabled: true,
+            public_url: Some("https://agent.example.invalid/a2a".to_owned()),
+            ..A2AConfig::default()
+        };
+        assert!(matches!(
+            resolve_a2a_runtime_config(&enabled, None).unwrap_err(),
+            HermesError::Security(_)
+        ));
+        assert!(resolve_a2a_runtime_config(&enabled, Some("short")).is_err());
+
+        for invalid_url in [
+            None,
+            Some(String::new()),
+            Some("/a2a".to_owned()),
+            Some("ftp://agent.example.invalid/a2a".to_owned()),
+            Some("https://user:password@agent.example.invalid/a2a".to_owned()),
+            Some("https://agent.example.invalid/a2a?tenant=secret".to_owned()),
+        ] {
+            enabled.public_url = invalid_url;
+            assert!(resolve_a2a_runtime_config(&enabled, Some(TEST_TOKEN)).is_err());
+        }
+
+        enabled.public_url = Some("https://agent.example.invalid/a2a".to_owned());
+        enabled.agent_name = "  ".to_owned();
+        assert!(resolve_a2a_runtime_config(&enabled, Some(TEST_TOKEN)).is_err());
+        enabled.agent_name = "Hermes Startup".to_owned();
+        enabled.agent_description.clear();
+        assert!(resolve_a2a_runtime_config(&enabled, Some(TEST_TOKEN)).is_err());
+
+        enabled.agent_description = "Startup wiring test".to_owned();
+        let resolved = resolve_a2a_runtime_config(&enabled, Some(TEST_TOKEN))
+            .unwrap()
+            .unwrap();
+        assert_eq!(resolved.card.name, "Hermes Startup");
+        assert_eq!(resolved.card.url, "https://agent.example.invalid/a2a");
+        assert_eq!(resolved.card.version, crate::CRATE_VERSION);
+        assert_eq!(resolved.card.authentication.schemes, ["Bearer"]);
+        assert!(!format!("{:?}", resolved.auth).contains(TEST_TOKEN));
     }
 
     #[tokio::test]

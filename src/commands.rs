@@ -20,8 +20,8 @@ use hermes_core::{
 };
 use hermes_cron::{CronExpr, CronScheduler, JobExecutor, MissedRunPolicy, parse_schedule_input};
 use hermes_gateway::{
-    GatewayApprovalBroker, GatewayState, SessionTurnCoordinator, TelegramAdapter, TelegramPoller,
-    TelegramPollerConfig, TurnControls,
+    A2ARuntimeConfig, GatewayApprovalBroker, GatewayState, SessionTurnCoordinator, TelegramAdapter,
+    TelegramPoller, TelegramPollerConfig, TurnControls,
 };
 use hermes_providers::{ModelCatalog, ModelInfo};
 use hermes_security::{PairingGate, Redactor, SsrfPolicy};
@@ -36,8 +36,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use crate::app::{
-    AgentJobExecutor, Environment, build_full_native_registry, canonical_workspace, ensure_session,
-    initial_tui_state, resolve_home, resolve_web_dist_dir, selected_theme,
+    AgentJobExecutor, AgentRuntime, Environment, build_full_native_registry, canonical_workspace,
+    ensure_session, initial_tui_state, resolve_home, resolve_web_dist_dir, selected_theme,
 };
 use crate::driver::{AgentTuiDriver, InteractiveApprovalHandler};
 use crate::output::{
@@ -2889,6 +2889,102 @@ pub(crate) fn apply_gateway_env_settings(
     config
 }
 
+fn gateway_secret_setting(secrets: &SecretScope, name: &str) -> Option<String> {
+    secrets
+        .get(name)
+        .map(|value| value.as_str().trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+fn gateway_bool_setting(secrets: &SecretScope, name: &str) -> HermesResult<Option<bool>> {
+    let Some(value) = secrets.get(name) else {
+        return Ok(None);
+    };
+    match value.as_str().trim().to_ascii_lowercase().as_str() {
+        "1" | "true" => Ok(Some(true)),
+        "0" | "false" => Ok(Some(false)),
+        _ => Err(HermesError::Config(format!(
+            "{name} must be one of 1, 0, true, or false"
+        ))),
+    }
+}
+
+pub(crate) fn resolve_gateway_a2a(
+    config: &GatewayConfig,
+    secrets: &SecretScope,
+) -> HermesResult<Option<A2ARuntimeConfig>> {
+    let mut a2a = config.a2a.clone();
+    if let Some(enabled) = gateway_bool_setting(secrets, "HERMES_A2A_ENABLED")? {
+        a2a.enabled = enabled;
+    }
+    if let Some(public_url) = gateway_secret_setting(secrets, "HERMES_A2A_PUBLIC_URL") {
+        a2a.public_url = Some(public_url);
+    }
+    if let Some(agent_name) = gateway_secret_setting(secrets, "HERMES_A2A_AGENT_NAME") {
+        a2a.agent_name = agent_name;
+    }
+    if let Some(agent_description) = gateway_secret_setting(secrets, "HERMES_A2A_AGENT_DESCRIPTION")
+    {
+        a2a.agent_description = agent_description;
+    }
+    let bearer_token = secrets.get("HERMES_A2A_BEARER_TOKEN");
+    hermes_gateway::resolve_a2a_runtime_config(
+        &a2a,
+        bearer_token.as_ref().map(|value| value.as_str()),
+    )
+}
+
+/// Construct the outbound-only Telegram poller when a bot token is configured.
+async fn build_gateway_telegram_poller(
+    environment: &Environment,
+    runtime: &AgentRuntime,
+    pairing_secret: &[u8],
+    pairing: &Arc<Mutex<PairingGate>>,
+    approval_broker: &Arc<GatewayApprovalBroker>,
+    coordinator: &Arc<SessionTurnCoordinator>,
+    controls: &Arc<TurnControls>,
+) -> HermesResult<Option<Arc<TelegramPoller>>> {
+    let Some(token) = environment.secrets.get("TELEGRAM_BOT_TOKEN") else {
+        return Ok(None);
+    };
+    if token.trim().is_empty() {
+        return Ok(None);
+    }
+    let allowed_users = environment
+        .secrets
+        .get("TELEGRAM_ALLOWED_USERS")
+        .map_or_else(String::new, |value| value.as_str().to_owned());
+    let allowed_chats_value = environment.secrets.get("TELEGRAM_ALLOWED_CHATS");
+    let chat_restriction_configured = allowed_chats_value.is_some()
+        || std::env::var_os("TELEGRAM_ALLOWED_CHATS").is_some()
+        || std::env::var_os("TELEGRAM_ALLOWED_CHATS_FILE").is_some();
+    let allowed_chats =
+        allowed_chats_value.map_or_else(String::new, |value| value.as_str().to_owned());
+    let poller_config = apply_telegram_poller_env_settings(
+        build_telegram_poller_config(&allowed_users, &allowed_chats, chat_restriction_configured)?,
+        environment.secrets.as_ref(),
+    )?
+    .with_offset_path(environment.home.root().join("telegram_offset"));
+    let adapter = Arc::new(TelegramAdapter::new(
+        token.as_str(),
+        build_pairing_gate_from_secret(pairing_secret)?,
+    )?);
+    let poller = Arc::new(
+        TelegramPoller::new(
+            adapter,
+            Arc::clone(&runtime.agent),
+            Arc::clone(&runtime.store),
+            Arc::clone(pairing),
+            Arc::clone(approval_broker),
+            poller_config,
+        )
+        .with_turn_controls(Arc::clone(controls))
+        .with_coordinator(Arc::clone(coordinator)),
+    );
+    poller.validate_offset_store().await?;
+    Ok(Some(poller))
+}
+
 /// Start the shared HTTP/WebSocket/Webhook gateway and cron scheduler until Ctrl+C.
 pub(crate) async fn serve_gateway(
     cli: &Cli,
@@ -2923,6 +3019,7 @@ pub(crate) async fn serve_gateway(
         config.port = port;
     }
     config_port_is_valid(config.port)?;
+    let a2a = resolve_gateway_a2a(&config, environment.secrets.as_ref())?;
     let cron = Arc::new(
         CronScheduler::new(Arc::clone(&runtime.store), 4, MissedRunPolicy::RunOnce)?
             .with_secret_scope((*environment.secrets).clone()),
@@ -2931,48 +3028,16 @@ pub(crate) async fn serve_gateway(
     let coordinator = Arc::new(SessionTurnCoordinator::new());
     let controls = Arc::new(TurnControls::default());
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-    let telegram_poller = match environment.secrets.get("TELEGRAM_BOT_TOKEN") {
-        Some(token) if !token.trim().is_empty() => {
-            let allowed_users = environment
-                .secrets
-                .get("TELEGRAM_ALLOWED_USERS")
-                .map_or_else(String::new, |value| value.as_str().to_owned());
-            let allowed_chats_value = environment.secrets.get("TELEGRAM_ALLOWED_CHATS");
-            let chat_restriction_configured = allowed_chats_value.is_some()
-                || std::env::var_os("TELEGRAM_ALLOWED_CHATS").is_some()
-                || std::env::var_os("TELEGRAM_ALLOWED_CHATS_FILE").is_some();
-            let allowed_chats =
-                allowed_chats_value.map_or_else(String::new, |value| value.as_str().to_owned());
-            let poller_config = apply_telegram_poller_env_settings(
-                build_telegram_poller_config(
-                    &allowed_users,
-                    &allowed_chats,
-                    chat_restriction_configured,
-                )?,
-                environment.secrets.as_ref(),
-            )?
-            .with_offset_path(environment.home.root().join("telegram_offset"));
-            let adapter = Arc::new(TelegramAdapter::new(
-                token.as_str(),
-                build_pairing_gate_from_secret(pairing_secret.as_ref())?,
-            )?);
-            let poller = Arc::new(
-                TelegramPoller::new(
-                    adapter,
-                    Arc::clone(&runtime.agent),
-                    Arc::clone(&runtime.store),
-                    Arc::clone(&pairing),
-                    Arc::clone(&approval_broker),
-                    poller_config,
-                )
-                .with_turn_controls(Arc::clone(&controls))
-                .with_coordinator(Arc::clone(&coordinator)),
-            );
-            poller.validate_offset_store().await?;
-            Some(poller)
-        }
-        _ => None,
-    };
+    let telegram_poller = build_gateway_telegram_poller(
+        &environment,
+        &runtime,
+        pairing_secret.as_ref(),
+        &pairing,
+        &approval_broker,
+        &coordinator,
+        &controls,
+    )
+    .await?;
     drop(pairing_secret);
     let state = Arc::new(GatewayState {
         agent: Arc::clone(&runtime.agent),
@@ -3020,11 +3085,21 @@ pub(crate) async fn serve_gateway(
             ))?;
         }
     }
-    let server_task = tokio::spawn(hermes_gateway::serve_with_home(
-        state,
-        Some(environment.home.root().to_path_buf()),
-        shutdown_rx,
-    ));
+    let hermes_home = Some(environment.home.root().to_path_buf());
+    let server_task = if let Some(a2a) = a2a {
+        tokio::spawn(hermes_gateway::serve_with_home_and_a2a(
+            state,
+            hermes_home,
+            shutdown_rx,
+            a2a,
+        ))
+    } else {
+        tokio::spawn(hermes_gateway::serve_with_home(
+            state,
+            hermes_home,
+            shutdown_rx,
+        ))
+    };
     run_gateway_supervised(
         server_task,
         cron_task,
@@ -4249,6 +4324,51 @@ mod gateway_supervision_tests {
             err.to_string().contains("cron scheduler task did not exit"),
             "{err}"
         );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod a2a_wiring_tests {
+    use super::*;
+
+    const A2A_TOKEN: &str = "a2a-startup-wiring-token-123456";
+    const A2A_URL: &str = "https://agent.example.invalid/a2a";
+
+    #[test]
+    fn config_enabled_a2a_requires_scoped_token_and_public_url() {
+        let mut config = GatewayConfig::default();
+        let mut secrets = SecretScope::in_memory();
+        assert!(resolve_gateway_a2a(&config, &secrets).unwrap().is_none());
+
+        config.a2a.enabled = true;
+        config.a2a.public_url = Some(A2A_URL.to_owned());
+        assert!(matches!(
+            resolve_gateway_a2a(&config, &secrets).unwrap_err(),
+            HermesError::Security(_)
+        ));
+
+        secrets.set("HERMES_A2A_BEARER_TOKEN", A2A_TOKEN).unwrap();
+        let resolved = resolve_gateway_a2a(&config, &secrets).unwrap().unwrap();
+        assert_eq!(resolved.card.url, A2A_URL);
+        assert_eq!(resolved.card.authentication.schemes, ["Bearer"]);
+        assert!(!format!("{:?}", resolved.auth).contains(A2A_TOKEN));
+    }
+
+    #[test]
+    fn env_overrides_enable_a2a_and_fail_closed_on_invalid_boolean() {
+        let config = GatewayConfig::default();
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("HERMES_A2A_ENABLED", "1").unwrap();
+        secrets.set("HERMES_A2A_PUBLIC_URL", A2A_URL).unwrap();
+        secrets.set("HERMES_A2A_BEARER_TOKEN", A2A_TOKEN).unwrap();
+        assert!(resolve_gateway_a2a(&config, &secrets).unwrap().is_some());
+
+        secrets.set("HERMES_A2A_ENABLED", "yes").unwrap();
+        assert!(matches!(
+            resolve_gateway_a2a(&config, &secrets).unwrap_err(),
+            HermesError::Config(_)
+        ));
     }
 }
 

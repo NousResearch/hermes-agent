@@ -1,8 +1,12 @@
 """Streamed tool-call delta assembly for the chat-completions stream (and Relay's accumulator)."""
 
-from typing import Optional
-
 from agent.reasoning_carriers import field
+
+
+def _completed_tool_names(choice) -> list[str]:
+    if choice.finish_reason not in ("tool_calls", "function_call", "stop"):
+        return []
+    return [call.function.name for call in choice.message.tool_calls or () if call.function.name]
 
 
 class _ToolCallAccumulator:
@@ -13,9 +17,10 @@ class _ToolCallAccumulator:
 
     def __init__(self):
         self.acc: dict = {}
-        self._notified: set = set()
         self._last_id_at_idx: dict = {}      # raw_index -> last seen non-empty id
         self._active_slot_by_idx: dict = {}  # raw_index -> current slot in acc
+        self._name_parts: dict[int, list[str]] = {}
+        self._mixed_name_slots: set[int] = set()
         # Argument deltas are collected per slot and joined once in ``materialize`` —
         # ``+=`` per chunk rebuilds the whole string every delta (quadratic on big args).
         self._argument_parts: dict[int, list[str]] = {}
@@ -23,10 +28,25 @@ class _ToolCallAccumulator:
         self._arg_scan: dict[int, tuple] = {}
 
     def materialize(self) -> dict:
-        """Join buffered argument deltas into each entry's ``arguments``; idempotent. Returns ``acc``."""
+        """Join buffered name and argument fragments into each entry; idempotent."""
+        for idx in self._name_parts:
+            self.acc[idx]["function"]["name"] = self._assembled_name(idx)
         for idx, parts in self._argument_parts.items():
             self.acc[idx]["function"]["arguments"] = "".join(parts)
         return self.acc
+
+    def diagnostic_names(self) -> list[str]:
+        """Report names received before the end of the stream."""
+        names = (self._assembled_name(slot) for slot in self.acc)
+        return [f"received name {name!r}" if name else "tool name pending" for name in names]
+
+    def _assembled_name(self, slot: int) -> str:
+        parts = self._name_parts.get(slot)
+        if not parts:
+            return ""
+        # Some providers resend the full name. An all-identical sequence is
+        # indistinguishable from repeated fragments, so treat it as a resend.
+        return "".join(parts) if slot in self._mixed_name_slots else parts[0]
 
     def _starts_new_call(self, tc_delta, slot: int) -> bool:
         """Whether a fresh id at a reused raw index opens a new call (Ollama parallel batch) or
@@ -37,7 +57,7 @@ class _ToolCallAccumulator:
         name = getattr(getattr(tc_delta, "function", None), "name", None)
         if not name:
             return False
-        if name != self.acc.get(slot, {}).get("function", {}).get("name"):
+        if name != self._assembled_name(slot):
             return True
         return self._arguments_closed(slot)
 
@@ -64,8 +84,8 @@ class _ToolCallAccumulator:
         self._arg_scan[slot] = (len(parts), depth, in_string, escaped, started)
         return started and depth == 0 and not in_string
 
-    def feed(self, tc_delta) -> Optional[str]:
-        """Merge one delta; return the tool name the first time it is complete."""
+    def feed(self, tc_delta) -> None:
+        """Buffer one delta. The final name is available after materialization."""
         raw_idx = getattr(tc_delta, "index", None)
         if raw_idx is None:
             raw_idx = 0
@@ -91,11 +111,13 @@ class _ToolCallAccumulator:
         if tc_id:
             entry["id"] = tc_id
         tc_function = getattr(tc_delta, "function", None)
+        name = getattr(tc_function, "name", None)
         if tc_function:
-            if getattr(tc_function, "name", None):
-                # Assignment, not +=: names arrive complete and some providers (MiniMax via
-                # NVIDIA NIM) resend the full name every chunk — += gives "read_fileread_file".
-                entry["function"]["name"] = tc_function.name
+            if name:
+                name_parts = self._name_parts.setdefault(idx, [])
+                if name_parts and name != name_parts[0]:
+                    self._mixed_name_slots.add(idx)
+                name_parts.append(name)
             if getattr(tc_function, "arguments", None):
                 parts.append(tc_function.arguments)
             # Some gateways sign Gemini 3 calls inside ``function``.
@@ -107,8 +129,3 @@ class _ToolCallAccumulator:
         if extra is not None:
             from agent.chat_completion_helpers import _dump_if_model
             entry["extra_content"] = _dump_if_model(extra)
-        name = entry["function"]["name"]
-        if name and idx not in self._notified:
-            self._notified.add(idx)
-            return name
-        return None

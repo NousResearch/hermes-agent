@@ -3061,7 +3061,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                 effective_runtime = self._effective_turn_runtime(runtime_request, result, usage)
                 # Terminal status and flags come from the result (interrupted -> cancelled,
                 # unfinished -> failed); a late steer rides along as ``pending_steer`` for replay.
-                status, fields = _api_runs.terminal_run_status(result if is_dict else {})
+                status, fields = _api_runs.terminal_run_status(result if is_dict else {}, redact_error=_redact_api_error_text)
                 await queue.put(_event_payload("assistant.completed", {
                     "session_id": effective_session_id, "message_id": message_id,
                     "content": final_response, **fields, "runtime": effective_runtime}))
@@ -3142,7 +3142,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                     await task
             return
         with suppress(Exception):
-            agent.interrupt(interrupt_message)
+            agent.interrupt(interrupt_message, tool_reason=interrupt_message.lower())
         if not task.done():
             with suppress(Exception):
                 await (asyncio.shield(task) if shield_wait else task)

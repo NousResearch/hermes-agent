@@ -1,9 +1,11 @@
 """An upgrade resets old LSP choices once, not on every startup."""
+import json
+
 from hermes_cli.config_defaults import DEFAULT_CONFIG
 from hermes_cli.config_migrations import plan_migrations
 
 
-def test_lsp_upgrade_requires_fresh_consent():
+def test_lsp_upgrade_requires_fresh_consent(tmp_path, monkeypatch):
     custom = {"ty": {"command": ["my-ty", "server"]}}
     old = {"lsp": {"enabled": True, "install_strategy": "auto", "servers": custom}}
     for version, unstamped in ((59, False), (0, True)):
@@ -11,3 +13,17 @@ def test_lsp_upgrade_requires_fresh_consent():
         assert updated == {"enabled": False, "install_strategy": "manual", "servers": custom}
     assert DEFAULT_CONFIG["lsp"]["enabled"] is False
     assert plan_migrations(old, 60, target_ver=60).document == old
+
+    from hermes_cli.config import load_config, read_raw_config, save_config
+    from hermes_cli.post_update import step_migrate_config
+
+    for route in ("boot", "first-save"):
+        home = tmp_path / route
+        home.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        (home / "config.yaml").write_text(json.dumps(old), encoding="utf-8")
+        if route == "boot":
+            assert step_migrate_config()["ok"]
+        else:
+            save_config(load_config())
+        assert read_raw_config()["lsp"] == updated

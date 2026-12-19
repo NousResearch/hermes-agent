@@ -73,7 +73,10 @@ def find_git_worktree(start: str) -> Optional[str]:
                 break
         except OSError:
             break  # permission error on a parent dir — bail out cleanly
-    _workspace_cache[str(start_path)] = (resolved, resolved is not None)
+    # A task may initialize a checkout after its first edit. Do not pin a miss or
+    # a rejected parent for the lifetime of the gateway.
+    if resolved is not None and not is_shared_root(resolved):
+        _workspace_cache[str(start_path)] = (resolved, True)
     if len(_workspace_cache) > _WORKSPACE_CACHE_CAP:
         _workspace_cache.clear()  # a stat cache: resetting is a few re-stats, and one atomic op is thread-safe
     return resolved

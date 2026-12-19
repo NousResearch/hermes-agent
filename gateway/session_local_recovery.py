@@ -19,11 +19,10 @@ from persistence.core.errors import AuthorityRefusal
 _LEGACY_LOCAL_PREFIX = 'agent:main:local:'
 _LEGACY_NAMESPACE = 'agent:main'
 
-# Display history is rebuilt from the full lineage on every request: on a 500-message room that is
-# 100-350 ms, and a client polling history pays it on every poll. The revision fingerprint below
-# changes on every message insert/update (its SQLite trigger bumps ``transcript_revision``) and on
-# a lineage change, so a cache entry can be reused exactly while the transcript it describes is
-# unchanged. Entries hold a private copy; callers always receive a copy of their own.
+# History polls happen constantly, but the transcript changes rarely. Rebuilding the
+# display projection on every poll costs 100-350 ms on a mid-size room. The revision
+# fingerprint changes on any insert, rewrite or lineage change, so a cached entry is
+# reused exactly while nothing changed. Callers always get their own copy.
 _DISPLAY_ROWS_CACHE: OrderedDict[tuple, tuple[frozenset[str], tuple[dict, ...], bool]] = OrderedDict()
 _DISPLAY_ROWS_CACHE_LOCK = Lock()
 _DISPLAY_ROWS_CACHE_MAX = 16
@@ -398,14 +397,14 @@ def display_rows(store, target):
     live rows leave of ``RESUME_HISTORY_BYTES`` (``truncated`` when older ones were left out). A lineage
     over the resume cap shows only the live rows.
 
-    The result is cached by the lineage revision: a poll of unchanged history costs one revision read
-    instead of rebuilding the whole display projection.
+    The result is cached by the lineage revision: polling unchanged history costs one
+    revision read instead of rebuilding the whole projection.
     """
     from persistence.conversation.messages import ConversationRequest, ResumeTooLarge, TranscriptView
     from storage_limits import resolved_max_resume_messages
     max_messages = resolved_max_resume_messages()
-    # A write racing the reads below can only produce rows newer than this key. The revision counters
-    # are monotonic, so that newer state is never served under the older fingerprint on a later call.
+    # Key first, then read: a write racing the reads lands under a newer key, so the older
+    # entry can never serve the newer state.
     revision = store.messages.conversation_revision(target, include_lineage=True)
     key = _display_rows_cache_key(store, target, revision, max_messages)
     with _DISPLAY_ROWS_CACHE_LOCK:
@@ -442,9 +441,13 @@ def _fit_archive(live_rows, display):
     kept, used, truncated = [], sum(len(json.dumps(row, default=str)) for row in live_rows), False
     for row in reversed(display):
         if row['_row_id'] not in live:
-            used += len(json.dumps(row, default=str))
-            truncated = truncated or used > RESUME_HISTORY_BYTES
             if truncated:
+                # Over budget: nothing older fits either. Skip the JSON sizing — on a long
+                # lineage that was ~300 ms of work per rebuild, all discarded.
+                continue
+            used += len(json.dumps(row, default=str))
+            if used > RESUME_HISTORY_BYTES:
+                truncated = True
                 continue
         kept.append(row)
     return kept[::-1], truncated

@@ -60,6 +60,15 @@ def current_turn_user_index(result, messages) -> int | None:
     return None
 
 
+def result_turn_start(value: dict, user_message: Any) -> tuple[int, int | None]:
+    """Return the output start and optional opening user index in a conversation result."""
+    messages = value['messages']
+    anchor = current_turn_user_index(value, messages)
+    if anchor is None:
+        anchor = reanchor_current_turn_user_idx(messages, user_message)
+    return anchor + 1, anchor if anchor >= 0 else None
+
+
 def compact_result(result, *, user_message=None):
     """Retain replay/accounting and current-turn API output, never cumulative history."""
     result = dict(result)
@@ -77,11 +86,9 @@ def compact_result(result, *, user_message=None):
         # is the exception: its replacement snapshot is the only immutable record of the
         # rewritten prefix for this turn. A later live transcript may include a successor.
         if not value.get('_compressed') and not value.get('_messages_are_turn_suffix'):
-            anchor = current_turn_user_index(value, messages)
-            if anchor is None:
-                anchor = reanchor_current_turn_user_idx(messages, user_message)
-            value['messages'] = messages[anchor + 1:]
-            if anchor >= 0 and isinstance(messages[anchor], dict) and messages[anchor].get('api_content'):
+            start, anchor = result_turn_start(value, user_message)
+            value['messages'] = messages[start:]
+            if anchor is not None and isinstance(messages[anchor], dict) and messages[anchor].get('api_content'):
                 # The user row as the model saw it (memory prefetch, plugin context): a chained
                 # Responses turn replays it instead of a row rebuilt from the raw request text.
                 value['_turn_user_row'] = {k: messages[anchor][k] for k in ('role', 'content', 'api_content')}

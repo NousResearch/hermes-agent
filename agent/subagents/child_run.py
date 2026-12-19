@@ -662,8 +662,9 @@ def _validate_child_output_schema(
         with child_profile_scope(child), delegated_child_context(
             str(getattr(child, "session_id", "") or ""), delegation_id=_kernel_owner_session_id(child),
         ):
+            _retry_prompt = append_output_contract(build_retry_message(_schema_errors), _output_schema)
             _retry_result = child.run_conversation(
-                user_message=append_output_contract(build_retry_message(_schema_errors), _output_schema),
+                user_message=_retry_prompt,
                 task_id=child_task_id,
                 stream_callback=relay_child_text, conversation_history=_history,
             )
@@ -679,11 +680,15 @@ def _validate_child_output_schema(
             pass
         _retry_messages = _retry_result.get("messages")
         if isinstance(_retry_messages, list) and _history is not None:
-            # A compaction inside the retry rewrites the history it was given: keep the first turn whole.
-            # The loop exports where the correction turn starts; a steer inside it adds a later user row.
-            _start = _retry_result.get("current_turn_user_idx")
-            if not isinstance(_start, int):
-                _start = max((i for i, m in enumerate(_retry_messages) if m.get("role") == "user"), default=0)
+            from session_rules.results import result_turn_start
+
+            # Unlike stored API output, the child trace includes the correction opener.
+            _start, _opener = result_turn_start(_retry_result, _retry_prompt)
+            if _opener is not None:
+                _start = _opener
+            # A missing opener can leave the fallback pointing into unchanged history.
+            if _start < len(_history) and _retry_messages[:len(_history)] == _history:
+                _start = len(_history)
             result["messages"] = _history + _retry_messages[_start:]
         _schema_valid, _schema_errors = validate_output(_retry_text, _output_schema)
     return _SchemaOutcome(_output_schema, _schema_valid, _schema_errors, 1)

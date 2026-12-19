@@ -36,6 +36,18 @@ import { zhUpdateChannel } from './zh_update_channel'
 import { zhUpdateWait } from './zh_update_wait'
 
 export const zhOverrides = {
+  visualProof: {
+    title: '视觉证据',
+    match: '与基准一致',
+    changed: '有变化',
+    inconclusive: '无法判定',
+    staleCommit: '已过期：此截图之后有新提交',
+    staleWorktree: '已过期：此截图之后文件有改动',
+    allStale: '已过期',
+    regions: (count: number) => `${count} 个变化区域`,
+    masked: (count: number) => `已遮罩 ${count} 个`,
+    regionMap: (step: string) => `${step} 的变化区域`
+  },
   githubPrLink: {
     stateMerged: '已合并',
     stateOpen: '开放',

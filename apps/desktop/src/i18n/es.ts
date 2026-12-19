@@ -45,6 +45,18 @@ export const esOverrides = {
     showAllCategories: (count: number) => `Mostrar las ${count}`,
     relevance: 'Relevancia'
   },
+  visualProof: {
+    title: 'Prueba visual',
+    match: 'Coincide con la referencia',
+    changed: 'Cambiado',
+    inconclusive: 'No concluyente',
+    staleCommit: 'Desactualizado: hubo un commit nuevo después de esta captura',
+    staleWorktree: 'Desactualizado: cambiaron archivos después de esta captura',
+    allStale: 'Desactualizado',
+    regions: (count: number) => (count === 1 ? '1 región cambiada' : `${count} regiones cambiadas`),
+    masked: (count: number) => `${count} enmascaradas`,
+    regionMap: (step: string) => `Regiones cambiadas de ${step}`
+  },
   githubPrLink: {
     stateMerged: 'Fusionado',
     stateOpen: 'Abierto',

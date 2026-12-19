@@ -46,6 +46,7 @@ import { PaneEmptyState, RightSidebarSectionHeader } from '../index'
 import { ReviewFileTree } from './file-tree'
 import { ReviewScopeRow } from './scope-row'
 import { ReviewShipBar } from './ship-bar'
+import { ReviewVisualProof } from './visual-proof'
 
 // Compact header/diff action buttons — micro hit targets packed tight, matching
 // the rest of the app's icon-action rows.
@@ -161,6 +162,7 @@ export function ReviewPane() {
         <>
           <ReviewPinnedChat />
           <ReviewScopeRow />
+          <ReviewVisualProof />
         </>
       )}
 

@@ -383,6 +383,12 @@ def _reg_journey(sp, _p, _h: CliHandlers) -> None:
     build_journey_parser(sp)
 
 
+def _reg_visual_proof(sp, _p, _h: CliHandlers) -> None:
+    from hermes_cli.subcommands.visual_proof import build_visual_proof_parser
+
+    build_visual_proof_parser(sp)
+
+
 def _reg_memory(sp, _p, h: CliHandlers) -> None:
     from hermes_cli.subcommands.memory import build_memory_parser
 
@@ -535,6 +541,7 @@ SUBCOMMAND_ENTRIES: tuple[SubcommandEntry, ...] = (
     SubcommandEntry(("hooks",), _reg_hooks),
     SubcommandEntry(("doctor",), _reg_doctor),
     SubcommandEntry(("verify",), _reg_verify),
+    SubcommandEntry(("visual-proof",), _reg_visual_proof),
     SubcommandEntry(("security",), _reg_security),
     SubcommandEntry(("approvals",), _reg_approvals),
     SubcommandEntry(("dump",), _reg_dump),

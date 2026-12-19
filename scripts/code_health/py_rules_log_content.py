@@ -23,7 +23,7 @@ import ast
 import re
 from collections.abc import Iterable
 
-from scripts.code_health.py_ast import Ctx, _dotted
+from scripts.code_health.py_ast import Ctx, _dotted, tree_index
 
 _LEVELS = {"info", "warning", "warn", "error", "critical", "exception"}
 _CONTENT = re.compile(
@@ -88,6 +88,6 @@ def _is_log_call(node: ast.AST) -> bool:
 
 
 def user_content_in_log(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and _is_log_call(node) and any(map(_prints_content, node.args)):
+    for node in tree_index(tree).calls:
+        if _is_log_call(node) and any(map(_prints_content, node.args)):
             yield node.lineno

@@ -50,6 +50,8 @@ _FAKE_TRANSPORT = textwrap.dedent("""\
             return {"targetId": "T2"}
         if method == "Target.attachToTarget":
             return {"sessionId": "S2"}
+        if method == "Page.navigate":
+            return {}
         if method == "Page.captureScreenshot":
             if params.get("format") == "png" and state["hidden"]:
                 raise h._IPCResponseTimeout(f"{method} timed out after {_response_timeout:g}s")
@@ -57,7 +59,18 @@ _FAKE_TRANSPORT = textwrap.dedent("""\
         raise AssertionError(method)
 
     h.cdp = cdp
-    h._send = lambda req: {}
+    def send(req, **kwargs):
+        if req.get("meta") != "new_tab":
+            return {}
+        # Like the daemon, publish creation separately: a reused blank user tab is owned, not created.
+        tid = "T1" if req["reuse"] and not state.get("navigated") else "T2"
+        state["navigated"] = True
+        h.ipc.state_path(h.NAME).write_text(json.dumps({h.OWNER: {
+            "tabs": ["T1", "T2"], "created": [] if tid == "T1" else [tid],
+        }}))
+        return {"target_id": tid}
+
+    h._send = send
     h.current_tab = lambda: {"targetId": "T1", "target_id": "T1", "url": "about:blank", "title": ""}
     import browser_harness.admin as admin, browser_harness.telemetry as telemetry
     admin.ensure_daemon = admin.print_update_banner = lambda *a, **k: None
@@ -151,6 +164,20 @@ def test_new_tab_is_brought_to_front_only_on_a_cloud_browser(run_exec, cloud):
     activations = [c for c in calls if c["method"] == "Target.activateTarget"]
     # nobody watches a cloud browser; on the user's own Chrome the visible tab stays put
     assert activations == ([{"method": "Target.activateTarget", "timeout": 5.0, "targetId": "T2"}] if cloud else [])
+
+
+def test_new_tab_tracks_creation_but_not_reuse_of_a_users_blank_tab(run_exec):
+    result, _, _ = run_exec(True, code="""
+import os
+from pathlib import Path
+log = Path(os.environ['HERMES_BROWSER_CREATED_TARGETS_FILE'])
+before = log.read_text().splitlines()
+assert new_tab('about:blank#first') == 'T1'
+assert new_tab('about:blank#second') == 'T2'
+print('CREATED', log.read_text().splitlines()[len(before):])
+""")
+    assert result.get("success") is True, result
+    assert "CREATED ['T2']" in result.get("output", "") + result.get("stdout", ""), result
 
 
 def test_cloud_new_tab_survives_a_provider_rejecting_activation(run_exec):

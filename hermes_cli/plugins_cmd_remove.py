@@ -178,7 +178,7 @@ def dashboard_remove_user_plugin(name: str) -> dict[str, Any]:
     if not exact_broken and any(n == name and src == "bundled" for n, _ver, _d, src, _path, _key in entries):
         return {"ok": False, "error": "Bundled plugins cannot be removed from the dashboard."}
     if target is None:
-        return {"ok": False, "error": f"Plugin '{name}' was not found under {plugins_dir}."}
+        return _pc()._dashboard_missing_plugin(name, plugins_dir)
     try:
         return _remove_user_plugin(plugins_dir, name, target)
     except (OSError, _pc().PluginOperationError) as exc:

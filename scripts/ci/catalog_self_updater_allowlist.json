@@ -68,5 +68,26 @@
     "path": "tools/build-dictionaries.mjs",
     "sha256": "31c15fd40646114dc7f6d7baaee2df70cd726f7f348e55a34d3a6afee7a96cf7",
     "why": "maintainer-only build script (run by hand with node, per README) that downloads the FrequencyWords word lists and regenerates desktop/plugin.js from tools/plugin.template.js; nothing in the plugin imports or runs it, and the catalog installs the committed desktop/plugin.js at the pinned sha (PR #160009)"
+  },
+  {
+    "repo": "https://github.com/hajimemanila/hermes-pilot",
+    "sha": "79c2dcdc05df13258a16acb37102cdea73376fd4",
+    "path": "scripts/sync-github-wiki.mjs",
+    "sha256": "543e5a9d6ae703f331d1e0ed061c175789da5912c97abf3fff264ba067c133cf",
+    "why": "author-run docs script (node scripts/sync-github-wiki.mjs --out <dir>): reads docs/wiki/<lang>/*.md and writes rewritten copies into the --out directory the author names (a checked-out *.wiki.git); the raw.githubusercontent.com URLs are image links it writes into that markdown, never fetched, and nothing in the plugin runs it (PR #167253)"
+  },
+  {
+    "repo": "https://github.com/hajimemanila/hermes-pilot",
+    "sha": "79c2dcdc05df13258a16acb37102cdea73376fd4",
+    "path": "apps/bridge/test/wikiDocs.test.js",
+    "sha256": "8a4848d284a83f77cc620c6e015c3484cf4ccede80590599f9ee9fd59e9143ee",
+    "why": "node:test file for the wiki checker: the raw.githubusercontent.com URL is an expected string in an assertion on transformWikiPage output, never fetched; it writes fixture pages and fake PNGs only under fs.mkdtempSync(os.tmpdir()) and runs scripts/check-wiki.mjs read-only; nothing in the plugin runs it (PR #167253)"
+  },
+  {
+    "repo": "https://github.com/Cloeille/pstack",
+    "sha": "42c60ec50d91fe343ffa083260dce9a4a935bdf0",
+    "path": "skills/statechart/scripts/run.ts",
+    "sha256": "fb6ec4a1835a15e6e72df28bb932b8df5a4c04c5de6f9c270fd63ff5cd148dc7",
+    "why": "same blob as the reviewed pstack-hermes row (PR #158523) at the moved repo: statechart skill's model-check runner asks the user's mise to install TLA+ tla2tools v1.7.4 (sha256-pinned in the spec string) and java@temurin-25 (resolved by mise, not pinned) into mise's own store outside HERMES_HOME, unless TLA2TOOLS/JAVA are set; writes only temporary .cfg/.tla files under an os.tmpdir() mkdtemp dir it removes; never fetches or replaces plugin code (PR #162049)"
   }
 ]

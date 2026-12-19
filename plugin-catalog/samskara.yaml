@@ -1,8 +1,8 @@
 name: samskara
 title: Samskara
 repo: https://github.com/SebaWag/hermes-samskara
-sha: d807e875da3176301db9955e0352c9c8adb6cb01
-version: "0.3.1"
+sha: 8cec8569cb1ea945354e7960f080755c5ace5f6a
+version: "0.3.2"
 description: >-
   Relational memory provider backed by a knowledge graph (MillenniumDB or any
   SPARQL endpoint): multi-hop recall with provenance on every fact, an ontology
@@ -31,12 +31,12 @@ maintainer: SebaWag
 requires_hermes: ">=0.19.0"
 tier: community
 category: memory
-docs_url: https://github.com/SebaWag/hermes-samskara/blob/d807e875da3176301db9955e0352c9c8adb6cb01/README.md
-image: https://raw.githubusercontent.com/SebaWag/hermes-samskara/d807e875da3176301db9955e0352c9c8adb6cb01/docs/demo/banner.png
+docs_url: https://github.com/SebaWag/hermes-samskara/blob/8cec8569cb1ea945354e7960f080755c5ace5f6a/README.md
+image: https://raw.githubusercontent.com/SebaWag/hermes-samskara/8cec8569cb1ea945354e7960f080755c5ace5f6a/docs/demo/banner.png
 screenshots:
-  - https://raw.githubusercontent.com/SebaWag/hermes-samskara/d807e875da3176301db9955e0352c9c8adb6cb01/docs/demo/01-status.jpg
-  - https://raw.githubusercontent.com/SebaWag/hermes-samskara/d807e875da3176301db9955e0352c9c8adb6cb01/docs/demo/02-weights.jpg
-  - https://raw.githubusercontent.com/SebaWag/hermes-samskara/d807e875da3176301db9955e0352c9c8adb6cb01/docs/demo/03-conflict.jpg
+  - https://raw.githubusercontent.com/SebaWag/hermes-samskara/8cec8569cb1ea945354e7960f080755c5ace5f6a/docs/demo/01-status.jpg
+  - https://raw.githubusercontent.com/SebaWag/hermes-samskara/8cec8569cb1ea945354e7960f080755c5ace5f6a/docs/demo/02-weights.jpg
+  - https://raw.githubusercontent.com/SebaWag/hermes-samskara/8cec8569cb1ea945354e7960f080755c5ace5f6a/docs/demo/03-conflict.jpg
 readme: true
 capabilities:
   provides_tools:

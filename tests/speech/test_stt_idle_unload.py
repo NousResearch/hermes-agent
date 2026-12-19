@@ -232,8 +232,9 @@ class TestUnloadDuringTranscriptionRace:
              patch.object(tt, "_load_stt_config", return_value={"local": {}}), \
              patch.object(tt, "build_local_transcribe_kwargs",
                           side_effect=kwargs_then_unload), \
-             patch.object(tt, "_local_model", mock_model), \
-             patch.object(tt, "_local_model_name", "base"):
+             patch.object(tt, "_local_model", None), \
+             patch.object(tt, "_load_local_whisper_model", return_value=mock_model), \
+             patch.object(tt, "_local_model_name", None):
             from speech.transcription.transcriber import _transcribe_local
             result = _transcribe_local(str(wav_path), "base")
 

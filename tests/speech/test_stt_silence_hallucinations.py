@@ -108,8 +108,9 @@ class TestTranscribeLocalWiring:
                 return iter(segments or [_seg(" hi")]), info
 
         monkeypatch.setattr(tt, "_HAS_FASTER_WHISPER", True)
-        monkeypatch.setattr(tt, "_local_model", FakeModel())
-        monkeypatch.setattr(tt, "_local_model_name", "base")
+        monkeypatch.setattr(tt, "_local_model", None)
+        monkeypatch.setattr(tt, "_local_model_name", None)
+        monkeypatch.setattr(tt, "_load_local_whisper_model", lambda *args, **kwargs: FakeModel())
         monkeypatch.setattr(tt, "_load_stt_config", lambda: stt_config)
         monkeypatch.delenv("HERMES_LOCAL_STT_LANGUAGE", raising=False)
         result = tt._transcribe_local("/tmp/fake.wav", "base")

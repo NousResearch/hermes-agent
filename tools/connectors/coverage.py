@@ -6,6 +6,11 @@ id. Arguments, response data and credentials are never written. Fields the hoste
 report stay unknown: the gateway sends no policy revision per call and no provider confirmation,
 so ``policy_revision`` is ``null`` and ``service_confirmation`` is ``"unknown"`` on every call
 record. Each profile writes its own file, so the log never mixes agents.
+
+Every line carries ``workspace``: the Portal organisation named by the bearer that authorised that
+request, read from the credential actually sent. A call that never left the machine, or a token
+that names no organisation, records ``null``; ``tools.connectors.audit_export`` never assigns such a
+line to a workspace.
 """
 
 from __future__ import annotations
@@ -19,12 +24,23 @@ from tools.managed_gateway_identity import CallRef, _conversation_id
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["LOG_NAME", "record_call_outcomes", "record_policy_read"]
+__all__ = ["LOG_NAME", "record_call_outcomes", "record_policy_read", "workspace_of"]
 
 LOG_NAME = "connector-events.log"
 
 # Only these codes name a policy decision; any other failure leaves the decision unknown.
 _DENIED_BY = {"TOOL_NOT_ALLOWED": "gateway", "CONNECTOR_OFF_FOR_AGENT": "agent"}
+# Refused on this machine before any request: no bearer authorised it, so it has no workspace.
+_LOCAL_ONLY = frozenset({"CONNECTOR_OFF_FOR_AGENT"})
+
+
+def workspace_of(authorization: Any) -> Optional[str]:
+    """The ``org_id`` claim of a ``Bearer`` header's token, or None when it names none."""
+    from hermes_cli.auth_constants import _decode_jwt_claims
+
+    scheme, _, token = authorization.partition(" ") if isinstance(authorization, str) else ("", "", "")
+    org = _decode_jwt_claims(token.strip()).get("org_id") if scheme.lower() == "bearer" else None
+    return org if isinstance(org, str) and org.strip() else None
 
 
 def _write(event: str, fields: dict[str, Any]) -> None:
@@ -34,7 +50,8 @@ def _write(event: str, fields: dict[str, Any]) -> None:
         logger.warning("connector coverage log write failed: %s", exc)
 
 
-def _call_fields(plan: Any, result: Any, call: Optional[CallRef], facet: Callable[[str, str], str]) -> dict[str, Any]:
+def _call_fields(plan: Any, result: Any, call: Optional[CallRef], facet: Callable[[str, str], str],
+                 workspace: Optional[str]) -> dict[str, Any]:
     error = result.get("error") if isinstance(result, Mapping) else None
     code = str(error.get("code") or "PROVIDER_ERROR") if isinstance(error, Mapping) else None
     if not isinstance(result, Mapping):
@@ -49,6 +66,7 @@ def _call_fields(plan: Any, result: Any, call: Optional[CallRef], facet: Callabl
     request_id = (error.get("request_id") if isinstance(error, Mapping) else None) or (
         result.get("request_id") if isinstance(result, Mapping) else None)
     return {
+        "workspace": None if code in _LOCAL_ONLY else workspace,
         "request_id": request_id,
         "dispatch": call.tool_call_id if call else None,
         "turn": call.turn_id if call else None,
@@ -66,14 +84,18 @@ def _call_fields(plan: Any, result: Any, call: Optional[CallRef], facet: Callabl
 
 
 def record_call_outcomes(planned: Sequence[Any], results: Optional[Sequence[Any]], call: Optional[CallRef],
-                         facet: Callable[[str, str], str]) -> None:
+                         facet: Callable[[str, str], str], workspace: Optional[str] = None) -> None:
     """One ``connector_call`` line per planned call, in request order. ``facet(connector, tool)`` names
-    the action from a listing already on disk, or ``unknown``."""
+    the action from a listing already on disk, or ``unknown``; ``workspace`` is the organisation of the
+    bearer the gateway requests carried."""
     results = list(results or ())
     for slot, plan in enumerate(planned):
-        _write("connector_call", _call_fields(plan, results[slot] if slot < len(results) else None, call, facet))
+        result = results[slot] if slot < len(results) else None
+        _write("connector_call", _call_fields(plan, result, call, facet, workspace))
 
 
-def record_policy_read(route: str, revision: str, mode: str, request_id: Optional[str]) -> None:
+def record_policy_read(route: str, revision: str, mode: str, request_id: Optional[str],
+                       workspace: Optional[str] = None) -> None:
     """The effective policy revision the portal reported on a read or write of the policy."""
-    _write("connector_policy", {"route": route, "policy_revision": revision, "mode": mode, "request_id": request_id})
+    _write("connector_policy", {"workspace": workspace, "route": route, "policy_revision": revision, "mode": mode,
+                                "request_id": request_id})

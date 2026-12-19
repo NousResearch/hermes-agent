@@ -157,8 +157,9 @@ def _execute(connect: Callable[[], Any], planned: list, task_id: Optional[str],
              ref: CallRef) -> list[dict[str, Any]]:
     dispatch_id = ref.tool_call_id
     try:
-        results = execute_with_files(connect(), planned, task_id)
-        record_call_outcomes(planned, results, ref, cached_facet)
+        client = connect()
+        results = execute_with_files(client, planned, task_id)
+        record_call_outcomes(planned, results, ref, cached_facet, getattr(client, "sent_workspace", None))
         return splice_remote_results(planned, results)
     except ToolGatewayError as exc:
         logger.warning("Connector execute for dispatch %s failed (%s): %s", dispatch_id, exc.code, exc)

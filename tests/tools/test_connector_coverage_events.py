@@ -41,8 +41,9 @@ class _Transport:
         return _Response(*self.replies.pop(0))
 
 
-def _jwt(sub):
-    claims = base64.urlsafe_b64encode(json.dumps({"sub": sub}).encode()).decode().rstrip("=")
+def _jwt(sub, org=None):
+    body = {"sub": sub, **({"org_id": org} if org else {})}
+    claims = base64.urlsafe_b64encode(json.dumps(body).encode()).decode().rstrip("=")
     return f"e30.{claims}.sig"
 
 
@@ -130,3 +131,45 @@ def test_agent_off_write_is_recorded_as_a_local_denial_in_this_profile_only(home
         None, "denied", "agent", "CONNECTOR_OFF_FOR_AGENT", "unknown")
     other = tmp_path_factory.mktemp("other-profile")
     assert _events(other) == []
+
+
+def test_export_keeps_only_the_signed_in_workspace_and_refuses_an_unknown_one(home, monkeypatch, capsys):
+    from argparse import Namespace
+
+    from hermes_cli.connectors_cmd import cmd_connectors
+
+    def dispatch(token, call_id, *replies, policy=None):
+        if policy:
+            PortalConnectorClient(transport=_Transport(policy), endpoint_resolver=lambda: "https://portal.test",
+                                  header_provider=lambda url: {"Authorization": f"Bearer {token}"}).policy()
+        client = ConnectorClient(transport=_Transport(*replies), endpoint_resolver=lambda: "https://tool-gateway.test",
+                                 header_provider=lambda url: {"Authorization": f"Bearer {token}"})
+        names = ["connectors__gmail__fetch_emails", "connectors__gmail__send_email"][:len(replies)]
+        run_remote(partition_calls([{"name": n, "arguments": {"body": SECRET_ARG}} for n in names]).remote, call_id,
+                   availability=lambda: True, client_factory=lambda: client)
+
+    ok = {"result": {"connector": "gmail", "tool": "GMAIL_FETCH_EMAILS", "data": {"body": SECRET_DATA}}}
+    policy = (200, {"layers": [], "effective": {"version": 1, "revision": "rev-a", "issuedAtMs": 1, "mode": "allow",
+                                                "connectors": ["gmail"], "tools": {}}}, "req-policy-a")
+    token_a, token_b = _jwt("member", "org-a"), _jwt("member", "org-b")
+    dispatch(token_a, "call-a", (200, ok, "req-read-a"), (403, {"code": "TOOL_NOT_ALLOWED", "message": "m"},
+                                                           "req-write-a"), policy=policy)
+    dispatch(token_b, "call-b", (200, ok, "req-read-b"))
+    dispatch(_jwt("member"), "call-none", (200, ok, "req-read-none"))
+
+    monkeypatch.setenv("TOOL_GATEWAY_USER_TOKEN", token_a)
+    assert cmd_connectors(Namespace(connectors_action="audit-export", output=None)) == 0
+    summary, policy_row, read, write = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert (summary["workspace"], summary["excluded_other_workspace"], summary["excluded_no_workspace"]) == (
+        "org-a", 1, 1)
+    assert policy_row["request_id"] == "req-policy-a"
+    assert [(c["request_id"], c["decision"], c["outcome"]) for c in (read, write)] == [
+        ("req-read-a", "allowed", "ok"), ("req-write-a", "denied", "TOOL_NOT_ALLOWED")]
+    for c in (read, write):
+        assert c["policy_last_reported"]["request_id"] == "req-policy-a" and c["policy_revision"] is None
+        assert c["service_confirmation"] == "unknown" and "workspace" not in c
+
+    monkeypatch.setenv("TOOL_GATEWAY_USER_TOKEN", _jwt("member"))
+    assert cmd_connectors(Namespace(connectors_action="audit-export", output=None)) == 1
+    out = capsys.readouterr()
+    assert out.out == "" and "names no workspace" in out.err

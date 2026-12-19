@@ -46,6 +46,10 @@ def homes(tmp_path, monkeypatch):
     def use(home: Path) -> None:
         monkeypatch.setenv("HERMES_HOME", str(home))
 
+    user_home = tmp_path / "user-home"  # listing profiles reads ~/.local/bin: never the real home's
+    user_home.mkdir()
+    monkeypatch.setenv("HOME", str(user_home))
+    monkeypatch.setenv("USERPROFILE", str(user_home))
     source, target = tmp_path / "source", tmp_path / "target"
     source.mkdir()
     target.mkdir()
@@ -393,6 +397,7 @@ def test_a_direct_cli_import_waits_for_a_copy_running_here(homes, monkeypatch):
     assert restored == []
 
 
+@pytest.mark.platforms("posix")
 def test_the_pack_holding_api_keys_is_owner_only(homes):
     import os
     import stat
@@ -671,3 +676,175 @@ def test_an_image_a_copied_chat_points_at_opens_at_its_new_path(http, homes):
     assert str(new_home / "cache" / "images" / "sent.jpg") in content
     assert (new_home / "cache" / "images" / "sent.jpg").read_bytes() == b"jpeg bytes"
     assert str(homes.source) not in content
+
+
+@pytest.mark.platforms("posix")
+def test_a_copied_default_agents_chats_resume_there_under_its_new_name(http, homes, tmp_path):
+    """Everything the store says about the agent's old home and name moves with it, to the home as
+    the cloud machine resolves it (here behind a symlink): the messaging chats' key namespace
+    (``agent:main:`` for the default agent, ``agent:main~:`` for one named ``main``), the frozen
+    config credentials a local chat runs on, and the image path in the copy the model replays. A
+    route the multiplexed source store keeps for its own ``main`` agent is that agent's, not a clash."""
+    import sqlite3
+
+    from gateway.session_policy_credentials import PREFIX
+    from hermes_state import SessionDB
+    from persistence.sqlite.conversation._store.local import POLICY_PREFIX
+    from persistence_assembly import open_persistence, profile_scope
+    homes.use(homes.source)
+    picture = homes.source / "images" / "sub" / "cat.png"
+    picture.parent.mkdir(parents=True)
+    picture.write_bytes(b"cat")
+    db = SessionDB(db_path=homes.source / "state.db")
+    db.create_session("tg", "telegram", session_key="agent:main:telegram:dm:42")
+    db.create_session("local", "cli")
+    db.append_message("local", "user", "what is it?", api_content=f"[context]\n@image:{picture}\nwhat is it?")
+    ref = {"home": str(homes.source), "profile": str(homes.source), "session": "local", "entries": []}
+    db.set_meta(POLICY_PREFIX + "local", json.dumps({"policy": {"config_secret_ref": PREFIX + json.dumps(ref)}}))
+    db.close()
+    store = open_persistence(profile_scope(home=homes.source))
+    try:
+        for ns in ("agent:main:", "agent:main~:"):
+            key = ns + "telegram:dm:42"
+            store.routing.upsert_routing_entry(key, json.dumps({"session_key": key, "session_id": "tg"}),
+                                               routing_scope="/root/sessions")
+    finally:
+        store.close()
+    cloud_profiles = homes.target / "profiles"
+    cloud_profiles.mkdir(exist_ok=True)
+    cloud_profiles.rename(tmp_path / "cloud-profiles")
+    cloud_profiles.symlink_to(tmp_path / "cloud-profiles", target_is_directory=True)
+
+    assert _send(http, homes, [("default", "main")])["result"]["failed"] == []
+
+    new_home = tmp_path / "cloud-profiles" / "main"
+    con = sqlite3.connect(f"file:{new_home / 'state.db'}?mode=ro", uri=True)
+    key = con.execute("select session_key from sessions where id='tg'").fetchone()[0]
+    routes = sorted(row[0] for row in con.execute("select session_key from gateway_routing"))
+    replay = con.execute("select api_content from messages where session_id='local'").fetchone()[0]
+    stored = json.loads(con.execute("select value from state_meta where key=?", (POLICY_PREFIX + "local",)).fetchone()[0])
+    con.close()
+    assert key == "agent:main~:telegram:dm:42" and routes == ["agent:main~:telegram:dm:42"]
+    assert f"@image:{new_home / 'images' / 'sub' / 'cat.png'}" in replay and str(homes.source) not in replay
+    moved = json.loads(stored["policy"]["config_secret_ref"][len(PREFIX):])
+    assert (moved["home"], moved["profile"]) == (str(new_home), str(new_home))
+
+
+def test_every_store_and_file_arrives_as_the_user_has_it(http, homes):
+    """Each SQLite store comes from an online backup (rows still in the WAL included), the default
+    agent's own stores too; each agent takes only its own projects out of the host's shared store, ids
+    kept; a bot token in config.yaml and attachments (a ``*.db`` file too) arrive unchanged."""
+    import sqlite3
+
+    from hermes_cli import profiles
+    homes.use(homes.source)
+    alpha = profiles.get_profile_dir("alpha")
+    live = {}
+    from hermes_cli import projects_db
+    with projects_db.connect_closing() as conn:  # the host's shared store: every agent's projects
+        mine = {owner: projects_db.create_project(conn, name=f"{owner}-only", folders=[str(homes.source / owner)],
+                                                  profile=owner) for owner in ("default", "alpha")}
+    with projects_db.connect_closing(alpha / "projects.db") as conn:  # alpha's file the store has not imported
+        legacy_id = projects_db.create_project(conn, name="alpha-legacy", folders=[str(alpha / "old")])
+    sender = {path.name: path.read_bytes() for path in homes.source.glob("projects.db*") if not path.name.endswith("-shm") and path.stat().st_size}
+    sender["legacy"] = (alpha / "projects.db").read_bytes()
+    for home, store in ((alpha, "verification_evidence.db"), (alpha, "cron/executions.db"),
+                        (homes.source, "memory_store.db")):
+        (home / store).parent.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(home / store)
+        con.execute("pragma journal_mode=wal")
+        con.execute("pragma wal_autocheckpoint=0")
+        con.execute("create table t (v text)")
+        con.execute("insert into t values ('kept')")
+        con.commit()
+        live[(home, store)] = con  # held open: the row lives only in the WAL
+    token = "123456:abcdefghijklmnopqrstuvwxyz0123456789"
+    (alpha / "config.yaml").write_text(f"telegram:\n  enabled: true\n  token: {token}\n", encoding="utf-8")
+    attachment = '{"api_key": "sk-proj-0123456789abcdefghijklmnop", "note": "mine"}'
+    (alpha / "attachments").mkdir()
+    (alpha / "attachments" / "keys.json").write_text(attachment, encoding="utf-8")
+    (alpha / "attachments" / "photo.db").write_bytes(b"not a database")
+    try:
+        assert _send(http, homes, [("alpha", "alpha-two"), ("default", "laptop")])["result"]["failed"] == []
+    finally:
+        for con in live.values():
+            con.close()
+
+    for home, store in (("alpha-two", "verification_evidence.db"), ("alpha-two", "cron/executions.db"),
+                        ("laptop", "memory_store.db")):
+        con = sqlite3.connect(f"file:{homes.target / 'profiles' / home / store}?mode=ro", uri=True)
+        assert con.execute("select v from t").fetchall() == [("kept",)], (home, store)
+        con.close()
+    copied = homes.target / "profiles" / "alpha-two"
+    assert token in (copied / "config.yaml").read_text(encoding="utf-8")
+    assert (copied / "attachments" / "keys.json").read_text(encoding="utf-8") == attachment
+    assert (copied / "attachments" / "photo.db").read_bytes() == b"not a database"
+    assert {path.name: path.read_bytes() for path in homes.source.glob("projects.db*") if not path.name.endswith("-shm") and path.stat().st_size} | {
+        "legacy": (alpha / "projects.db").read_bytes()} == sender  # read, nothing written here
+    homes.use(homes.target)
+    for name, want in (("alpha-two", {(mine["alpha"], "alpha-only"), (legacy_id, "alpha-legacy")}),
+                       ("laptop", {(mine["default"], "default-only")})):  # its own projects, ids kept
+        with projects_db.connect_closing(profile=name) as conn:
+            got = {(p.id, p.name) for p in projects_db.list_projects(conn, profile=name)}
+        assert got == want, name
+
+
+def test_the_cli_offers_distinct_names_undoes_nothing_unknown_and_refuses_without_a_terminal():
+    from hermes_cli.cloud_agents import cli_profiles, transfer, transfer_profiles
+    from hermes_cli.profile_transfer import LocalProfile
+    work_default, work = LocalProfile("default", "Work"), LocalProfile("work", "")
+    names = [c.name for c in transfer_profiles.plan([work_default, work], ["default"], host="box")]
+    assert len(set(names)) == 2 and "work" in names
+
+    class Gone:
+        def call(self, *args, **kwargs):
+            raise transfer._HttpError(404, {"code": "unknown_action", "message": "no record"})
+    assert transfer_profiles.undo(Gone(), "never-arrived") == {"ok": True, "removed": [], "failed": []}
+
+    clash = transfer_profiles.Choice(work, "work")
+    with pytest.raises(transfer.TransferError, match="--only work="):
+        cli_profiles.settle_names([clash], ["work"], {"work"}, ask=False)
+
+
+def test_a_windows_computers_media_paths_land_whole_on_the_cloud(tmp_path):
+    """Paths from a Windows home are moved file by file, so where each ends in free text (a space in a
+    folder name, the next path) never has to be guessed, and other paths are left alone."""
+    from hermes_cli.profile_transfer_receive import _rehome_media
+    from hermes_state import SessionDB
+    staged, published = tmp_path / "staged", tmp_path / "profiles" / "work"
+    for rel in ("images/My Family Pics/cat.png", "images/a.png"):
+        (staged / rel).parent.mkdir(parents=True, exist_ok=True)
+        (staged / rel).write_bytes(b"x")
+    old = "C:\\Users\\bob\\.hermes\\images\\"
+    db = SessionDB(db_path=staged / "state.db")
+    db.create_session("s", "cli")
+    db.append_message("s", "user", f"{old}My Family Pics\\cat.png {old}a.png D:\\work\\x.txt")
+    db.close()
+
+    _rehome_media(staged, ["C:\\Users\\bob\\.hermes"], published)
+
+    db = SessionDB(db_path=staged / "state.db")
+    text = db.get_messages("s")[0]["content"]
+    db.close()
+    new = published.parent.resolve() / published.name / "images"
+    assert text == f"{new / 'My Family Pics' / 'cat.png'} {new / 'a.png'} D:\\work\\x.txt"
+
+
+def test_a_project_store_that_stays_locked_fails_the_pack(homes, tmp_path):
+    """An agent's projects are never silently left out: a store the pack cannot copy in time fails it."""
+    import sqlite3
+
+    from hermes_cli import profiles, projects_db
+    from hermes_cli.profile_transfer import pack_profiles
+    homes.use(homes.source)
+    legacy = profiles.get_profile_dir("alpha") / "projects.db"
+    with projects_db.connect_closing(legacy) as conn:
+        projects_db.create_project(conn, name="alpha-legacy", folders=[str(tmp_path / "old")])
+        conn.execute("pragma journal_mode=delete")
+    holder = sqlite3.connect(legacy, isolation_level=None)
+    holder.execute("begin exclusive")
+    try:
+        with pytest.raises(OSError, match="consistent copy"):
+            pack_profiles(["alpha"], tmp_path / "pack.tar")
+    finally:
+        holder.close()

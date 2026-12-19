@@ -394,6 +394,15 @@ async def _execute_claimed(authority, ref, row):
     author_token = admission_author.set(author if author is not None else row_turn_author(local_policy, row))
     from gateway.session_operator import is_viewer_input
     viewer_token = viewer_turn.set(live if is_viewer_input(row) else None)
+    # Capture human text before the handler adds turn context. A mixed claim has a separate
+    # human-only projection, even if its first receipt belonged to a process completion.
+    payload = row['payload']
+    if (admission_author.get() is None and not payload.get('unattended') and 'kanban_card_v1' not in payload
+            and (is_viewer_input(row) or 'native_text_v1' in payload)):
+        from gateway.session_queue_batch import claimed_goal_reply
+        event._goal_reply = claimed_goal_reply(row)
+    else:
+        event._goal_reply = ()
     api_token = api_execution.set(None)
     captured = {}
     result_token = execution_result.set(captured)

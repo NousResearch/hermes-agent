@@ -44,11 +44,12 @@ import { useHostSupport } from '../hooks/use-host-support'
 
 import { useAgentPick } from './backup-agent-pick'
 import { installLogin } from './backup-install-login'
-import { CLOUD_AGENT_PARAM } from './backup-palette'
+import { BACKUP_SECTION_PARAM, CLOUD_AGENT_PARAM, TRANSFER_SECTION, TRANSFER_SECTION_ID } from './backup-palette'
 import { AgentList, AgentsPanel, OrgPicker, Outcome, PitchCard, ProgressSteps } from './backup-transfer-views'
 import { cloudMachinesBridge } from './cloud-machines-state'
 import { ListRow, SettingsContent, SettingsSection } from './primitives'
 import { SettingsCard, SettingsGroup, SettingsOverview, SettingsPageDescription } from './settings-card'
+import { useDeepLinkHighlight } from './use-deep-link-highlight'
 import { WebappOauthPasteField } from './webapp-oauth-paste-field'
 
 type Copy = BackupTransferTranslations
@@ -544,7 +545,7 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
     // The pick step connects to the machine already (to read its agents' names): a Webapp sign-in
     // it starts must be finishable there too, not only while copying.
     return (
-      <SettingsGroup description={copy.transferHelp} title={copy.transferTitle}>
+      <SettingsGroup description={copy.transferHelp} id={TRANSFER_SECTION_ID} title={copy.transferTitle}>
         <SettingsCard>
           <PitchCard copy={copy} />
         </SettingsCard>
@@ -570,6 +571,8 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
   )
 }
 
+const transferSectionId = () => TRANSFER_SECTION_ID
+
 /**
  * Settings ▸ Backup & Transfer. Acts on the profile Settings is editing on the active connection;
  * the mount site keys it by that owner, so a scope switch remounts it and a flow never splits.
@@ -589,11 +592,20 @@ export function BackupSettings() {
   const support = useHostSupport(profile)
   const unavailable = !support.configFile
 
+  // `?section=transfer` (the tray's Hermes Mobile offer): scroll to the transfer section and focus it
+  // once it renders. Its machine step is that section's first control.
+  useDeepLinkHighlight({
+    block: 'start',
+    elementId: transferSectionId,
+    param: BACKUP_SECTION_PARAM,
+    ready: useCallback((target: string) => target === TRANSFER_SECTION && transfer && !support.pending, [support.pending, transfer])
+  })
+
   const transferSection = transfer
     ? unavailable
       ? redesign
         ? (
-            <SettingsGroup description={copy.transferHelp} title={copy.transferTitle}>
+            <SettingsGroup description={copy.transferHelp} id={TRANSFER_SECTION_ID} title={copy.transferTitle}>
               <SettingsCard>
                 <div className="global-settings-card-body py-1">
                   <UnavailableNote copy={copy} />

@@ -344,8 +344,8 @@ class CanonicalControlParams(CanonicalSessionParams):
 
 
 class CanonicalInterruptParams(CanonicalControlParams):
-    # A person's Stop: the input queued now stays queued until ``prompt.resume_queue`` or their next
-    # ``prompt.submit`` (an interrupt that exists to reach the queue, like send-now, omits it).
+    # A person's Stop pauses the running goal. True also parks queued input until ``prompt.resume_queue``
+    # or their next ``prompt.submit``; false leaves it flowing. Non-Stop interrupts (send-now) omit it.
     hold_queue: bool | None = None
 
 

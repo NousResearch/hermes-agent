@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import json
+import math
 import re
 import secrets
 import shlex
@@ -165,7 +166,7 @@ def webhook_command(args):
     """Entry point for 'hermes webhook' subcommand."""
     sub = getattr(args, "webhook_action", None)
     if not sub:
-        print("Usage: hermes webhook {subscribe|list|remove|test}")
+        print("Usage: hermes webhook {subscribe|list|remove|test|pending|flush}")
         print("Run 'hermes webhook --help' for details.")
         return
     if not _is_webhook_enabled():
@@ -221,7 +222,9 @@ def _repair_command(name: str, route: dict) -> str:
     return " ".join(parts)
 
 
-def _subscribe_input_error(name: str, deliver: str) -> str | None:
+def _subscribe_input_error(name: str, deliver: str, args=None) -> str | None:
+    if args is not None and (batch_error := _route_batch(args)[1]):
+        return batch_error
     if not re.match(r'^[a-z0-9][a-z0-9_-]*$', name):
         return f"Error: Invalid name '{name}'. Use lowercase alphanumeric with hyphens/underscores."
     if not _is_known_delivery_target(deliver):
@@ -232,7 +235,7 @@ def _subscribe_input_error(name: str, deliver: str) -> str | None:
 
 def _cmd_subscribe(args):
     name = args.name.strip().lower().replace(" ", "-")
-    if error := _subscribe_input_error(name, args.deliver or "log"):
+    if error := _subscribe_input_error(name, args.deliver or "log", args):
         print(error)
         return 1
 
@@ -305,6 +308,7 @@ def _cmd_subscribe(args):
             print(f"Error: no cron job matches '{cron_job}'. List jobs with: hermes cron list")
             return 1
         route["cron_job"] = job["id"]
+    route.update(_route_batch(args)[0])  # validated with the other inputs above
     script = (getattr(args, "script", "") or "").strip()
     if script:
         route["script"] = script
@@ -354,6 +358,21 @@ def _resolve_route_cron_job(profile: str, reference: str):
         return resolve_job_ref(reference)
 
 
+def _route_batch(args) -> tuple[dict, str | None]:
+    """The ``batch`` key from --batch-window/--batch-max, or an error line."""
+    window, max_events = getattr(args, "batch_window", None), getattr(args, "batch_max", None)
+    if window is None and max_events is None:
+        return {}, None
+    if not (getattr(args, "cron_job", "") or "").strip():
+        return {}, "Error: --batch-window/--batch-max queue events for one cron job run; they need --cron-job."
+    if (window is not None and (not math.isfinite(window) or window <= 0)) or (
+        max_events is not None and not 1 <= max_events <= 200
+    ):
+        return {}, "Error: --batch-window must be positive and --batch-max between 1 and 200."
+    return {"batch": {k: v for k, v in (("window_seconds", window), ("max_events", max_events))
+                      if v is not None}}, None
+
+
 def _cmd_list(args):
     subs = _load_subscriptions()
     if not subs:
@@ -386,6 +405,10 @@ def _cmd_list(args):
             print("             (subscribe replaces the whole route; adjust the platform and chat ID as needed)")
         if route.get("script"):
             print(f"    Script:  {route['script']}")
+        if isinstance(batch := route.get("batch"), dict):
+            win = 30 if batch.get("window_seconds") is None else batch["window_seconds"]
+            cap = 20 if batch.get("max_events") is None else batch["max_events"]
+            print(f"    Batch:   one run per {win:g}s quiet window, up to {cap} events")
         print()
 
 
@@ -432,6 +455,43 @@ def _cmd_test(args):
         print("  Is the gateway running? (hermes gateway run)")
 
 
+def _cmd_batch(args, action: str):
+    """Read the pending count of a batched cron route, or start its queued batch now."""
+    name = args.name.strip().lower()
+    route = _load_subscriptions().get(name)
+    if route is None:
+        print(f"  No subscription named '{name}'.")
+        return 1
+    if not isinstance(route.get("batch"), dict):
+        print(f"  Route '{name}' does not batch events (subscribe with --cron-job and --batch-window).")
+        return 1
+    body = json.dumps({"action": action}).encode()
+    headers = {"Content-Type": "application/json",
+               **_test_signature_headers(route.get("signature"), route.get("secret", ""), body)}
+    try:
+        req = urllib.request.Request(_route_url(name, route) + "/batch", data=body, headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            state = json.loads(resp.read().decode())
+    except (OSError, ValueError) as e:  # URLError/HTTPError/timeouts are OSError; a bad body is ValueError
+        print(f"  Error: {e}")
+        print("  Is the gateway running? (hermes gateway run)")
+        return 1
+    running = " (a batched run is in progress)" if state.get("running") else ""
+    if action == "flush":
+        if state.get("started"):
+            print(f"  Started a run of '{state['cron_job']}' with {state['flushed']} queued event(s).")
+        elif state.get("flushed"):
+            print(f"  {state['flushed']} queued event(s) will start as soon as the current run of "
+                  f"'{state['cron_job']}' finishes.")
+        else:
+            print(f"  Nothing queued for '{name}'{running}.")
+        return 0
+    print(f"  {name}: {state['pending']} event(s) waiting for '{state['cron_job']}'{running}")
+    for delivery_id in state.get("delivery_ids", []):
+        print(f"    - {delivery_id}")
+    return 0
+
+
 def _test_signature_headers(scheme, secret: str, body: bytes) -> dict[str, str]:
     """Sign like the route's pinned provider would; generic and unpinned routes get timestamp-bound V2."""
     body_mac = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
@@ -450,4 +510,6 @@ _ACTIONS = {
     "subscribe": _cmd_subscribe, "add": _cmd_subscribe,
     "list": _cmd_list, "ls": _cmd_list,
     "remove": _cmd_remove, "rm": _cmd_remove,
-    "test": _cmd_test}
+    "test": _cmd_test,
+    "pending": lambda args: _cmd_batch(args, "status"),
+    "flush": lambda args: _cmd_batch(args, "flush")}

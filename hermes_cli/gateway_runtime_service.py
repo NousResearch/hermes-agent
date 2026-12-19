@@ -216,15 +216,18 @@ def _launchd(home: Path, deadline: float) -> ExistingService | None:
     domains = [f"gui/{os.getuid()}", f"user/{os.getuid()}"]  # windows-footgun: ok — native launchd only
     found = []
     loaded = []
+    hosting = []  # domains that can host a job (not 125): a headless account has no gui/<uid>
     for domain in domains:
         result = _run(["launchctl", "print", f"{domain}/{label}"], deadline)
+        if result.returncode != 125:
+            hosting.append(domain)
         if result.returncode == 0:
             loaded.append(result.stdout)
             found.append(ExistingService("launchd", ("launchctl", "kickstart", f"{domain}/{label}"),
                                          "state = running" in result.stdout))
             continue
-        # launchctl's native absent-service code; other errors retain uncertainty.
-        if result.returncode != 113:
+        # A missing service (113) or unsupported domain (125) cannot host this job.
+        if result.returncode not in {113, 125}:
             raise RuntimeStartError("service_manager_unavailable")
     if len(found) > 1:
         raise RuntimeStartError("service_scope_conflict", "conflict")
@@ -235,7 +238,8 @@ def _launchd(home: Path, deadline: float) -> ExistingService | None:
         definition = _verify_binding(plistlib.loads, read_definition(plist))
         _verify_binding(verify_launchd_plist, definition, label, home)
         # Load ONLY the existing file, never bootout/rewrite or kickstart -k.
-        return ExistingService("launchd", ("launchctl", "bootstrap", domains[0], str(plist)))
+        # Same domain the installer picks (``gateway_launchd``): user/<uid> when gui/<uid> can't host.
+        return ExistingService("launchd", ("launchctl", "bootstrap", (hosting or domains[1:])[0], str(plist)))
     return None
 
 

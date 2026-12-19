@@ -1,16 +1,21 @@
 """The owner's re-checks of a detached worker it could not verify at boot (``gateway.detached_workers``)."""
 
 import asyncio
+import json
 import logging
+import sqlite3
 import subprocess
 import sys
+import threading
 import time
+from contextlib import closing
 from types import SimpleNamespace
 
 import psutil
 import pytest
 
 from gateway import session_detached_workers as detached, session_managed_worker as managed
+from gateway import session_worker_reservation as reservation
 from gateway.config import GatewayConfig, Platform
 from gateway.session import SessionSource, SessionStore
 from gateway.session_authority import LiveSession, initialize_session_authority
@@ -271,7 +276,7 @@ async def test_a_stop_accepted_before_the_hold_reaches_the_same_generation_s_rea
 
         with monkeypatch.context() as inspection:
             inspection.setattr(psutil, 'Process', denied_process)
-            await managed._settle_lost(authority, {'admission_id': claimed.admission_id}, {
+            await managed._settle_lost(authority, {'admission_id': claimed.admission_id, 'target_session_id': 's'}, {
                 'epoch': epoch, 'execution_id': scope.execution_id, 'generation': scope.generation,
                 'require_exit': True}, None)
             await asyncio.sleep(0)
@@ -287,5 +292,150 @@ async def test_a_stop_accepted_before_the_hold_reaches_the_same_generation_s_rea
         authority._stamp_claim, authority._run_claimed = (lambda *args: None), run_claimed
         await detached._resume(authority, SessionRef('p', 's'), None, row, record)
         assert latched == [claimed.generation if stop == 'matching' else None]
+    finally:
+        store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.platforms('linux')
+@pytest.mark.parametrize('stop', ['matching', 'none', 'stale', 'legacy_row'])
+async def test_a_stop_accepted_before_the_hold_survives_a_restart_before_the_reattach(
+        tmp_path, monkeypatch, held_worker, stop):
+    """The Stop latch lives in the owner's memory. When the gateway restarts while the turn is held,
+    the next owner promotes the hold and resumes the same generation: the Stop the user had accepted
+    must be latched again from the durable hold. No Stop, a Stop for another generation, or a hold
+    row an earlier release wrote (no ``stop_generation``) latches nothing and still loads."""
+    store = open_persistence(profile_scope(home=tmp_path))
+    try:
+        seed_session(store, 's', 'gui')
+        epoch = store.runtime.begin_epoch(instance_id='owner')
+        store.admissions.admit(epoch=epoch, principal_id='fixture', session_id='s', request_id='r',
+                               payload={'text': 'turn'})
+        claimed = store.admissions.claim(epoch=epoch, session_id='s')
+        scope = store.worker_executions.reserve_for_admission(
+            epoch=epoch, admission_id=claimed.admission_id, principal_id='fixture', profile_id='p',
+            pid=held_worker.pid, birth=worker_birth(psutil.Process(held_worker.pid)), secret='unused-by-this-test',
+            owner=None, detach_socket='/fixture/worker.sock')
+        authority = _authority(store, {})
+        authority.epoch, authority.sessions, authority.retiring = epoch, {}, True  # no in-process re-check
+        authority.pending_stops = {} if stop == 'none' else {'s': claimed.generation - (stop == 'stale')}
+        real_process = psutil.Process
+
+        def denied_process(pid=None):
+            if pid == held_worker.pid:
+                raise psutil.AccessDenied(pid)
+            return real_process(pid)
+
+        with monkeypatch.context() as inspection:
+            inspection.setattr(psutil, 'Process', denied_process)
+            await managed._settle_lost(authority, {'admission_id': claimed.admission_id, 'target_session_id': 's'}, {
+                'epoch': epoch, 'execution_id': scope.execution_id, 'generation': scope.generation,
+                'require_exit': True}, None)
+            (hold,) = store.worker_executions.detached_holds(epoch=epoch)
+        assert hold.get('stop_generation') == (claimed.generation if stop in ('matching', 'legacy_row') else None)
+    finally:
+        store.close()
+    if stop == 'legacy_row':
+        key = 'gateway.detached_worker_hold.v1.' + scope.execution_id
+        with closing(sqlite3.connect(tmp_path / 'state.db')) as connection, connection:
+            (raw,) = connection.execute('SELECT value FROM state_meta WHERE key=?', (key,)).fetchone()
+            legacy = {k: v for k, v in json.loads(raw).items() if k != 'stop_generation'}
+            connection.execute('UPDATE state_meta SET value=? WHERE key=?', (json.dumps(legacy), key))
+
+    store = open_persistence(profile_scope(home=tmp_path))  # the next owner: a fresh store and authority
+    try:
+        new = store.runtime.begin_epoch(instance_id='next-owner')
+        if stop == 'legacy_row':
+            (loaded,) = store.worker_executions.detached_holds(epoch=new)
+            assert loaded['execution_id'] == scope.execution_id and 'stop_generation' not in loaded
+        store.admissions.recover(epoch=new)
+        assert store.admissions.get(admission_id=claimed.admission_id).status == 'started'
+        assert await _stop_latched_on_reattach(store, new) == [claimed.generation if stop == 'matching' else None]
+    finally:
+        store.close()
+
+
+async def _stop_latched_on_reattach(store, epoch):
+    """The Stop the next owner's reattach of the one resumable turn latches for its adoption."""
+    authority = _authority(store, {})
+    authority.epoch, authority.pending_stops = epoch, {}
+    (row, record), = detached.read_resume_slots(authority).values()
+    latched = []
+
+    async def run_claimed(ref, live, row, resume):
+        latched.append(authority.pending_stops.get(ref.session_id))
+        return False
+
+    authority._stamp_claim, authority._run_claimed = (lambda *args: None), run_claimed
+    await detached._resume(authority, SessionRef('p', 's'), None, row, record)
+    return latched
+
+
+@pytest.mark.asyncio
+@pytest.mark.platforms('linux')
+@pytest.mark.parametrize('retiring', [False, True])
+async def test_a_stop_accepted_while_the_hold_is_written_is_stored_before_it_is_acknowledged(
+        tmp_path, monkeypatch, held_worker, retiring):
+    """A Stop can land after the loss took its Stop snapshot, while the hold write waits on SQLite.
+    It is acknowledged only once that exact hold carries it, also when the owner begins retiring
+    meanwhile, so a restart before the worker reattaches still sends the Stop."""
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    sessions = SessionStore(tmp_path / 'sessions', GatewayConfig())
+    db = sessions.persistence
+    runner = SimpleNamespace(_session_db=db, session_store=sessions, _draining=False, _handle_message=None,
+                             _adapter_for_source=lambda source: None, _cached_agent_for=lambda key: None)
+    try:
+        seed_session(db, 's', 'telegram')
+        owner = await initialize_session_authority(runner, profile_id='p', instance_id='owner')
+        db.admissions.admit(epoch=owner.epoch, principal_id='human', session_id='s', request_id='r',
+                            payload={'text': 'turn'})
+        claimed = db.admissions.claim(epoch=owner.epoch, session_id='s')
+        scope = db.worker_executions.reserve_for_admission(
+            epoch=owner.epoch, admission_id=claimed.admission_id, principal_id='human', profile_id='p',
+            pid=held_worker.pid, birth=worker_birth(psutil.Process(held_worker.pid)), secret='unused-by-this-test',
+            owner=None, detach_socket='/fixture/worker.sock')
+        owner.sessions['s'] = LiveSession(SessionSource(platform=Platform.TELEGRAM, chat_id='held'), 's')
+        actor = AuthorityConnection(owner, _Peer(), {'user_id': 'human'}).actor
+        real_process, lose = psutil.Process, reservation.lose_admission_worker
+        writing, release = threading.Event(), threading.Event()
+
+        def denied_process(pid=None):
+            if pid == held_worker.pid:
+                raise psutil.AccessDenied(pid)
+            return real_process(pid)
+
+        def paused_lose(*args):
+            writing.set()  # after the loss took its Stop snapshot
+            release.wait(10)
+            return lose(*args)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(psutil, 'Process', denied_process)
+            patched.setattr(reservation, 'lose_admission_worker', paused_lose)
+            settle = asyncio.create_task(managed._settle_lost(
+                owner, {'admission_id': claimed.admission_id, 'target_session_id': 's'},
+                {'epoch': owner.epoch, 'execution_id': scope.execution_id, 'generation': scope.generation,
+                 'require_exit': True}, None))
+            await asyncio.to_thread(writing.wait, 5)
+            stop = asyncio.create_task(owner.interrupt(actor, SessionRef('p', 's'), claimed.generation))
+            await async_wait_until(lambda: owner.pending_stops.get('s') == claimed.generation, what='the Stop latch')
+            await asyncio.sleep(0)
+            assert not stop.done()
+            owner.retiring = retiring
+            release.set()
+            await asyncio.wait_for(stop, 10)
+            (hold,) = db.worker_executions.detached_holds(epoch=owner.epoch)
+            assert hold['stop_generation'] == claimed.generation
+            await asyncio.wait_for(settle, 10)
+            for check in owner._detached_hold_checks.values():
+                check.cancel()
+    finally:
+        sessions.close_all_db_handles()
+
+    store = open_persistence(profile_scope(home=tmp_path))  # the next owner: a fresh store and authority
+    try:
+        new = store.runtime.begin_epoch(instance_id='next-owner')
+        store.admissions.recover(epoch=new)
+        assert await _stop_latched_on_reattach(store, new) == [claimed.generation]
     finally:
         store.close()

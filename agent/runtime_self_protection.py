@@ -229,6 +229,10 @@ def _version_spec_matches(spec: str, version: str, uv_root_name: str) -> bool:
     return spec == version or (version.startswith(spec) and version[len(spec):len(spec) + 1] == ".")
 
 
+# `$PWD` / `${PWD}` (not `$PWD_X`): the shell's own directory, which a `cd` moves.
+_PWD_VAR_RE = re.compile(r"\$(?:PWD(?!\w)|\{PWD\})")
+
+
 def _resolve_target(raw: str, cwd: str) -> str:
     """A delete target as the shell would spell it from ``cwd``.
 
@@ -236,8 +240,18 @@ def _resolve_target(raw: str, cwd: str) -> str:
     unambiguous; anything else is joined onto ``cwd`` so a preceding ``cd`` is
     honoured. When ``cwd`` is unknown (``""``) the word is returned verbatim and
     ``_normalize_path`` resolves it against the process cwd, as it always did.
+    ``$PWD`` reads as that same directory (``cwd``, else the process cwd): the
+    shell keeps it in step with ``cd``, while the Hermes process's own ``PWD``
+    names some other directory (#163732).
     """
     word = (raw or "").strip().strip("\"'")
+    if _PWD_VAR_RE.search(word):
+        try:
+            shell_dir = cwd or os.getcwd()
+        except OSError:  # the process cwd was removed under us: keep the old reading
+            shell_dir = ""
+        if shell_dir:
+            word = _PWD_VAR_RE.sub(lambda _m: shell_dir, word)
     if not word or os.path.isabs(os.path.expandvars(os.path.expanduser(word))):
         return word  # `$HOME/...` is as absolute as `~/...`
     return os.path.join(cwd, word) if cwd else word
@@ -331,11 +345,12 @@ def command_deletes_runtime(command: str) -> Optional[str]:
     Covers ``rm``/``rmdir``/``rd``/``del``/``erase``/``Remove-Item`` (any flags —
     the interpreter is a file, so no recursion is needed to kill it), the
     ``find <roots> -delete`` form, and ``uv python uninstall``. A relative
-    target is resolved against the directory an earlier ``cd``/``pushd`` moved
-    the shell to, falling back to the process cwd when that cannot be known
-    statically (``cd -``, ``cd "$DIR"``, ``popd``). Known limits: paths
-    assembled by ``xargs``/command substitution are invisible here, and
-    ``shutil.rmtree`` inside executed *code* is a different sandbox.
+    target (or one spelled with ``$PWD``) is resolved against the directory an
+    earlier ``cd``/``pushd`` moved the shell to, falling back to the process cwd
+    when that cannot be known statically (``cd -``, ``cd "$DIR"``, ``popd``).
+    Known limits: paths assembled by ``xargs``/command substitution are
+    invisible here, and ``shutil.rmtree`` inside executed *code* is a different
+    sandbox.
     """
     if not command or not command.strip():
         return None

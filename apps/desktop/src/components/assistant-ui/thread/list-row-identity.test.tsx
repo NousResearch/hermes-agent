@@ -253,6 +253,50 @@ describe('transcript row identity', () => {
     expect(container.textContent).not.toContain('first paragraph')
   })
 
+  it('keeps an inline image in place while rebinding the reply and its sibling to stored ids', async () => {
+    const messages = (phase: 'live' | 'bound' | 'stored') => {
+      const [prompt, answer] = settlingTurn(phase)
+      const stored = phase === 'stored'
+
+      return [
+        prompt!,
+        {
+          ...answer!,
+          content: [{ type: 'text', text: 'Above\n\n![chart](https://example.org/chart.png)\n\nBelow' }]
+        },
+        {
+          ...answer!,
+          id: stored ? 'stored-second' : 'live-second',
+          metadata: assistantMeta(phase === 'live' ? {} : { rowId: 15 }),
+          content: [{ type: 'text', text: stored ? 'Updated sibling' : 'Initial sibling' }]
+        }
+      ] as ThreadMessage[]
+    }
+    const { container, rerender } = render(<Harness isRunning messages={messages('live')} />)
+    const image = await within(container).findByAltText('chart')
+    const frame = image.closest<HTMLElement>('[data-slot="aui_markdown-image"]')!
+    const size = frame.style.cssText
+    Object.defineProperties(image, { naturalWidth: { value: 526 }, naturalHeight: { value: 292 } })
+    fireEvent.load(image)
+    rerender(<Harness messages={messages('bound')} />)
+    await waitFor(() => expect(image.closest('[data-reply-row-id]')?.getAttribute('data-reply-row-id')).toBe('14'))
+    rerender(<Harness messages={messages('stored')} />)
+    const sibling = await within(container).findByText('Updated sibling')
+    const chart = within(container).getByAltText('chart')
+    expect(chart.closest('[data-message-id]')?.getAttribute('data-message-id')).toBe('1796608030.58-1-assistant')
+    expect(sibling.closest('[data-message-id]')?.getAttribute('data-message-id')).toBe('stored-second')
+    expect(container.textContent).not.toContain('Initial sibling')
+    expect(chart.closest<HTMLElement>('[data-slot="aui_markdown-image"]')!.style.cssText).toBe(size)
+    // The runtime must rebind. A genuinely new row with the same source gets warm geometry.
+    const [prompt, answer] = messages('stored')
+    const next = { ...answer!, id: 'next-answer', metadata: assistantMeta({ rowId: 16 }) } as ThreadMessage
+    rerender(<Harness messages={[prompt!, next]} />)
+    await waitFor(() => expect(container.querySelector('[data-message-id="next-answer"]')).not.toBeNull())
+    expect(
+      within(container).getByAltText('chart').closest<HTMLElement>('[data-slot="aui_markdown-image"]')!.style.cssText
+    ).not.toBe(size)
+  })
+
   it('keeps a settling turn mounted and its live reasoning open while its ids change', async () => {
     // Remounted at settle, the reasoning preview the reader watched snapped shut
     // above them and everything below jumped up.

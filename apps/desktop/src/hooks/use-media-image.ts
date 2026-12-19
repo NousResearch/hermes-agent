@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type CSSProperties, useEffect, useMemo, useRef, useState } from 'react'
+import { createContext, type CSSProperties, use, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { useComposerScope } from '@/app/chat/composer/scope'
 import { useSessionView } from '@/app/chat/session-view'
@@ -15,6 +15,10 @@ import {
   resolveMediaDisplaySrc
 } from '@/lib/media'
 import { $connection } from '@/store/session'
+
+// Only committed reservations cross a renderer-id replacement. The incoming
+// image reads the outgoing frame during render, before layout cleanup removes it.
+export const ImageFramesContext = createContext<Map<string, CSSProperties> | null>(null)
 
 /** Keep a frame for one source/owner for its mounted lifetime. Hints are not
  * intrinsic dimensions: a cold image is contained in that frame, not allowed
@@ -47,6 +51,8 @@ export function useMediaImage(
   const key = mediaImageKey(path, connection, owner, sessionId)
   const ownerKey = mediaImageKey('', connection, owner, sessionId)
 
+  const frames = use(ImageFramesContext)
+  const reservations = preservePendingFrame || intrinsic ? null : frames
   const initialState = () => {
     const dimensions = intrinsic ?? getMediaImageDimensions(key)
     const ratio = dimensions ? dimensions.width / dimensions.height : fallbackRatio
@@ -60,10 +66,11 @@ export function useMediaImage(
       frameStyle:
         !dimensions && !preservePendingFrame && isKnownBrokenMediaImage(key)
           ? undefined
-          : ({
+          : (reservations?.get(key) ??
+            ({
               aspectRatio: ratio,
               width: `min(calc(var(--image-preview-height) * ${ratio}), var(--image-preview-max-width), 100%${dimensions ? `, ${dimensions.width}px` : ''})`
-            } satisfies CSSProperties),
+            } satisfies CSSProperties)),
       src: path && isInlineMediaSrc(path) ? path : '',
       loaded: false,
       failed: false
@@ -71,6 +78,21 @@ export function useMediaImage(
   }
 
   const [state, setState] = useState(initialState)
+
+  useLayoutEffect(() => {
+    const frameStyle = state.frameStyle
+
+    if (!reservations || !frameStyle || state.failed) {
+      return
+    }
+
+    reservations.set(key, frameStyle)
+    return () => {
+      if (reservations.get(key) === frameStyle) {
+        reservations.delete(key)
+      }
+    }
+  }, [reservations, key, state.frameStyle, state.failed])
 
   // Source changes must not paint the previous image/geometry even for one
   // commit. React retries this component before committing its children.

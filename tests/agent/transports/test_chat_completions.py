@@ -488,6 +488,18 @@ class TestChatCompletionsKimi:
         )
         assert kw["tools"][0]["function"]["parameters"]["properties"]["q"]["type"] == "string"
 
+    @pytest.mark.parametrize("model,cut", [("google/gemini-3.5-flash", True), ("gpt-5.4", False)])
+    def test_gemini_routes_cut_required_ref_loops_by_model_name(self, transport, model, cut):
+        """Gemini (direct /openai or via an aggregator) 400s every turn when one MCP tool has a
+        required-only $ref loop; other models keep the schema byte-identical."""
+        loop = {"type": "object", "required": ["items"], "properties": {
+            "items": {"anyOf": [{"type": "string"}, {"$ref": "#"}]}}}
+        tools = [{"type": "function", "function": {"name": "nest", "description": "d", "parameters": loop}}]
+        kw = transport.build_kwargs(model=model, messages=[{"role": "user", "content": "Hi"}], tools=tools,
+                                    max_tokens_param_fn=lambda n: {"max_tokens": n})
+        branch = kw["tools"][0]["function"]["parameters"]["properties"]["items"]["anyOf"][1]
+        assert branch == ({} if cut else {"$ref": "#"})
+
     def test_moonshot_outgoing_schema_carries_required_array(self, transport):
         """Moonshot 400s on object schemas without an explicit `required` array
         (#66835). Assert the wire-level tool schema — what actually leaves the

@@ -32,8 +32,10 @@ from hermes_cli import config as hermes_config
 from hermes_cli.config_defaults import DEFAULT_CONFIG
 from tools.registry import tool_error
 from tools.toolsets import _HERMES_CORE_TOOLS, CLIENT_SURFACE_TOOLSETS, TOOLSET_SESSION_PLATFORMS
-# 原生路徑修復函式（封閉未封閉結構／修剪尾逗號／逃脫控制字符）——橋接層不得比
-# 原生路徑更嚴格（#122711）；供 normalize_tool_call_entries 兩個解析點複用。
+# Native-path repair helper (close unclosed structures, strip trailing commas, escape
+# control characters). The bridge must never be stricter than the native path (#122711),
+# so both parse sites in normalize_tool_call_entries reuse it. The private (underscore)
+# import is deliberate: it is an internal repair primitive, not a public API.
 from agent.message_sanitization import _repair_tool_call_arguments
 from tools.tool_search_catalog import (
     BRIDGE_TOOL_NAMES, CHARS_PER_TOKEN, TOOL_CALL_NAME, TOOL_DESCRIBE_NAME, TOOL_SEARCH_NAME,
@@ -210,7 +212,7 @@ def validate_deferred_call_args(name: str, args: dict[str, Any]) -> Optional[str
         return None
 
 
-def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, Any]], Optional[str]]:
+def normalize_tool_call_entries(args: dict[str, Any] | list[Any]) -> tuple[list[dict[str, Any]], Optional[str]]:
     """Normalize ``tool_call`` arguments into a ``calls[]`` list of entries.
 
     Accepts the advertised batch shape ``{"calls": [{"name", "arguments"}, ...]}``
@@ -220,8 +222,9 @@ def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, An
     or ``([], error_message)``.
     """
     if isinstance(args, list):
-        # 裸串列批次形狀：模型直接 emit calls 串列、漏掉 {"calls": ...} 信封——
-        # 把串列本身視為 calls 陣列（#122711 路由寬容）。
+        # Bare-list batch shape: the model emits the calls array directly, dropping the
+        # {"calls": ...} envelope -- treat the list itself as the calls array (#122711
+        # routing tolerance).
         raw_calls = args
     else:
         raw_calls = args.get("calls")

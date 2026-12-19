@@ -172,12 +172,15 @@ def test_normalize_rejects_malformed_batches(bad, expected_fragment):
 
 
 def test_normalize_repairs_malformed_via_native_path():
-    """橋接層修復對齊原生路徑（#122711）：未封閉結構封閉、unrepairable arguments→{}。
+    """Bridge-layer repair aligned with the native path (#122711): unclosed structures
+    are closed, and unrepairable arguments become {}.
 
-    - 信封缺結尾 ']'（典型 dropped-separator）→ 原生 _rebalance_json_closers 封閉 → 解析成功。
-    - per-entry arguments 為 unrepairable 字串 → 原生路徑回傳 '{}' sentinel → arguments={}。
+    - Envelope missing its trailing ']' (typical dropped-separator) -> the native
+      _rebalance_json_closers closes it -> parsing succeeds.
+    - per-entry arguments is an unrepairable string -> the native path returns the '{}'
+      sentinel -> arguments={}.
     """
-    # 信封缺 ']'：修復後解析為正確 entry
+    # Envelope missing ']': parses to the correct entry after repair
     malformed_envelope = (
         '[{"name": "walle_knowledge_search", "arguments": {"query": "x", "top_k": 3}}'
     )
@@ -185,7 +188,7 @@ def test_normalize_repairs_malformed_via_native_path():
     assert err is None
     assert entries == [{"name": "walle_knowledge_search", "arguments": {"query": "x", "top_k": 3}}]
 
-    # arguments unrepairable → {} sentinel（原生路徑語義：request succeeds）
+    # arguments unrepairable -> {} sentinel (native-path semantics: the request succeeds)
     entries2, err2 = normalize_tool_call_entries(
         {"calls": [{"name": "x", "arguments": "not json {}"}]}
     )
@@ -194,16 +197,18 @@ def test_normalize_repairs_malformed_via_native_path():
 
 
 def test_repair_premature_closer_then_normalize_bare_list():
-    """重現載荷回歸：中段過早閉合（模型在內層 dict 後寫 }}、過早閉合外層 dict、使兄弟鍵
-    淪為串列內裸鍵值對、並留一個多餘閉合）——原生 Pass 6 parse-tested 閉合移除修復之；
-    修復後為裸串列、normalize 容忍為 entries（Fix A＋Fix B1、#122711）。"""
+    """Reproduction-payload regression: a mid-string premature closer (the model writes
+    }} after the inner dict, prematurely closing the outer dict so sibling keys degenerate
+    into bare key-value pairs inside the array, leaving one extra closer) is repaired by
+    the native Pass 6 parse-tested closer removal; after repair it is a bare list, which
+    normalize tolerates as entries (Fix A + Fix B1, #122711)."""
     from agent.message_sanitization import _repair_tool_call_arguments
     payload = (
         '[{"arguments": {"document_id": "7c659b27", "query": "Kurzweil Menschen verändern Jahrzehnten", '
         '"top_k": 3}}, "name": "walle_knowledge_search"}]'
     )
     repaired = _repair_tool_call_arguments(payload, "calls")
-    assert repaired != "{}"  # 非降級 sentinel
+    assert repaired != "{}"  # not the degradation sentinel
     entries, err = normalize_tool_call_entries(json.loads(repaired))
     assert err is None
     assert entries == [{
@@ -213,8 +218,9 @@ def test_repair_premature_closer_then_normalize_bare_list():
 
 
 def test_normalize_accepts_bare_list_batch_shape():
-    """裸串列批次形狀（模型直接 emit calls 串列、漏掉 {"calls": ...} 信封）：
-    normalize_tool_call_entries 把串列本身視為 calls 陣列（Fix B1、#122711 路由寬容）。"""
+    """Bare-list batch shape (the model emits the calls array directly, dropping the
+    {"calls": ...} envelope): normalize_tool_call_entries treats the list itself as the
+    calls array (Fix B1, #122711 routing tolerance)."""
     bare = [{"name": "walle_knowledge_search", "arguments": {"query": "x", "top_k": 3}}]
     entries, err = normalize_tool_call_entries(bare)
     assert err is None

@@ -21,8 +21,10 @@ def _response(calls=None):
 
 
 def test_expand_recognizes_calls_alias_and_repairs_malformed_envelope():
-    """B2 路由：搞亂為 "calls" 名＋中段過早閉合畸形信封的單條目批次仍被識別（別名）、
-    經原生 Pass 6 修復、正規化為 tool_call 名＋合法 {"calls": entries} args（Fix B2、#122711）。"""
+    """B2 routing: a single-entry batch garbled to the "calls" name with a mid-string
+    premature-closer malformed envelope is still recognised (alias), repaired via the
+    native Pass 6, and normalised to the tool_call name with valid {"calls": entries}
+    args (Fix B2, #122711)."""
     from agent.tool_call_batches import expand_local_tool_batches
     malformed = '[{"arguments": {"query": "Kurzweil"}, "name": "walle_knowledge_search"}]'
     call = SimpleNamespace(id="garbled", type="function", function=SimpleNamespace(
@@ -30,8 +32,8 @@ def test_expand_recognizes_calls_alias_and_repairs_malformed_envelope():
     expanded = expand_local_tool_batches([call])
     assert len(expanded) == 1
     child = expanded[0]
-    assert child.function.name == "tool_call"  # 別名正規化為元工具名
-    assert json.loads(child.function.arguments) == {  # args 修復為合法 JSON
+    assert child.function.name == "tool_call"  # alias normalised to the meta-tool name
+    assert json.loads(child.function.arguments) == {  # args repaired to valid JSON
         "calls": [{"name": "walle_knowledge_search", "arguments": {"query": "Kurzweil"}}]
     }
 

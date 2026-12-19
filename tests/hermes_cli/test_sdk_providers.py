@@ -5,10 +5,29 @@ from typing import get_type_hints
 
 import pytest
 
-from agent import context_engine, image_gen_provider, memory_provider, video_gen_provider
+from agent import (
+    context_engine,
+    image_gen_provider,
+    memory_provider,
+    terminal_env_provider,
+    video_gen_provider,
+)
 from agent.browser_page_registry import backend_for_task
-from hermes_sdk import context, memory, providers
-from hermes_cli import plugins
+from agent.credential_pool import logins
+from cron.execution_identity import CronExecution
+from gateway.platforms import plugin as gateway_plugin
+from hermes_cli import plugin_events, plugin_media, plugins
+from hermes_sdk import (
+    context,
+    hooks,
+    memory,
+    models,
+    platform,
+    providers,
+    services,
+    terminal,
+)
+from providers import model
 from tests.hermes_cli.plugin_host_support import _home_with_plugins
 
 
@@ -24,6 +43,34 @@ def test_public_contracts_are_the_host_types() -> None:
         assert getattr(providers, name) is getattr(image_gen_provider, name)
     assert providers.video_error is video_gen_provider.error_response
     assert providers.save_url_video is video_gen_provider.save_url_video
+
+
+
+def test_terminal_exports() -> None:
+    assert terminal.transform_output is hooks.terminal.transform_output
+    for name in (
+        "HostLaunch", "HostSandbox", "ProcessHandle", "ScriptBackend", "ShellPolicy", "ShellScript",
+        "TerminalEnvironment", "TerminalEnvironmentProvider",
+    ):
+        assert getattr(terminal, name) is getattr(terminal_env_provider, name)
+
+
+def test_model_exports() -> None:
+    for name in ("ApiEndpoint", "ExternalProcess", "ModelProvider", "ClientFactory", "ProcessClient", "ClientOptions"):
+        assert getattr(models, name) is getattr(model, name)
+    for name in ("ExternalLogin", "ExternalLogins", "LoginState"):
+        assert getattr(models, name) is getattr(logins, name)
+
+
+def test_service_exports() -> None:
+    assert services.CronExecution is CronExecution
+    for name in ("PluginInventory", "RegisteredTool", "RegisteredPlugin"):
+        assert getattr(services, name) is getattr(plugin_events, name)
+    for name in ("SpeechSettings", "Transcript", "SpeechAudio", "NativeImage"):
+        assert getattr(services, name) is getattr(plugin_media, name)
+    assert not hasattr(services, "SubagentEvent")
+    assert platform.CardAdapter is gateway_plugin.CardAdapter
+    assert platform.PluginAdapter is gateway_plugin.PluginAdapter
 
 
 _PAGES = """

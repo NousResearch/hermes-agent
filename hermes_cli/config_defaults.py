@@ -1268,8 +1268,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     # Subagent delegation: `backend` = task-routing strategy ("default": keys below), `backends.<name>` = its settings.
     "delegation": {
-        "backend": "default",
-        "backends": {},
+        "backend": "default", "backends": {},
+        "executors": {},  # /execute presets: name -> {provider, model, base_url, api_key, api_mode}; no fallback
         "model": "",  # e.g. "google/gemini-3-flash-preview" (empty = inherit parent)
         "provider": "",  # e.g. "openrouter" (empty = inherit parent provider + credentials)
         # Fallback chain for delegated children (same entry format as the top-level list).

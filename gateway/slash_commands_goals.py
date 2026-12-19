@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from typing import Any
 
 from agent.i18n import t
 from gateway.platforms.event import MessageEvent, MessageType
@@ -277,6 +278,54 @@ class GatewayGoalCommandsMixin:
         self._mark_attachments_used(carried)
         from agent.review_engine import format_dispatch_note
         return format_dispatch_note(result, args)
+
+    async def _handle_execute_command(self, event: MessageEvent) -> str:
+        """Handle /execute — propose, accept, reject or check a plan handoff to a named executor
+        (``agent/plan_execution.py``). Accept spawns the executor like /review spawns its reviewer."""
+        args = (event.get_command_args() or "").strip()
+        from gateway.config import Platform
+        runner: Any = self  # the GatewayRunner this mixin is part of
+        source = event.source
+        if source is None:
+            return "No chat for this handoff."
+        messaging = source.platform != Platform.LOCAL
+        sender = ""
+        if messaging and source.chat_type != "dm":
+            sender = source.user_id or ""
+            if not sender:
+                return "A verified sender is required for a group handoff."
+        quick_key = runner._session_key_for_source(source) or ""
+        if quick_key in runner._running_agents:
+            return t("gateway.shared.agent_running_retry_later", command="execute")
+        agent = runner._cached_agent_for(quick_key) if quick_key else None
+        cold_session_id = None
+        if agent is None and quick_key:
+            # The cached agent was evicted (idle TTL, pressure, /moa) but the chat goes on: hand off from a
+            # fresh parent on the session's own route and session id, as a cold /review does.
+            from gateway.session_cold_review import cold_review_history
+            from gateway.session_transcript import TranscriptReadError
+            try:
+                session_id, history = await cold_review_history(runner, event.source)
+            except TranscriptReadError:
+                from gateway.slash_commands_status import history_unreadable
+                return history_unreadable()
+            cold_session_id = session_id if history else None
+        from approval.context import reset_current_session_key, set_current_session_key
+
+        def _dispatch():
+            from agent.plan_execution import execute_for_agent
+            from gateway.session_cold_review import cold_review_parent
+            token = set_current_session_key(quick_key)
+            try:
+                if cold_session_id is None:
+                    return execute_for_agent(agent, args, quick_key, sender=sender, saved_only=messaging)
+                with cold_review_parent(runner, event.source, quick_key, cold_session_id) as parent:
+                    return execute_for_agent(parent, args, quick_key, sender=sender, saved_only=messaging)
+            finally:
+                reset_current_session_key(token)
+
+        # With context: the executor subagent must spawn under this session's profile scope.
+        return await runner._run_in_executor_with_context(_dispatch)
 
     async def _handle_loop_command(self, event: MessageEvent) -> str:
         """Handle /loop — recurring in-session wakeups, via ``dispatch_loop_command`` (CLI mirror)."""

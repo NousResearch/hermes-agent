@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import uuid
+from typing import Any, Optional
 
 from .method_ctx import HandlerRegistry, bind_module
 
@@ -33,42 +34,60 @@ _NO_AGENT_USAGE = "(._.) No active agent -- send a message first."
 _NO_AGENT = "No active agent -- send a message first."
 
 
+def _on_live_agent(sid: str, session: Optional[dict], verb: str, nothing_yet: str, run):
+    """``run(agent, session)``'s result for an off-turn slash command (/review, /execute) that spawns a subagent
+    from the live session's agent, or the refusal text a turn would give instead."""
+    if session is None:
+        return nothing_yet
+    if _session_uses_compute_host(session):
+        return f"/{verb} runs on the local agent only for now — this session's agent lives on a remote compute host."
+    if (agent := session.get("agent")) is None:
+        return nothing_yet
+    if session.get("running"):
+        return f"session busy — wait for the current turn to finish, then /{verb}"
+    # slash.exec runs on the RPC pool, not inside a turn: bind the same session identity a turn binds
+    # (HERMES_UI_SESSION_ID + steer authority), or delegate_task registers the child with no owner
+    # and `subagent.list` hides it — the Desktop status stack then shows nothing for it.
+    tokens = _set_session_context(session["session_key"], ui_session_id=sid)
+    runtime_token = _current_runtime_session_record.set(session)
+    try:
+        # Off-turn, resolve_runtime_provider reads HERMES_CODEX_BASE_URL via get_secret; under multiplex that
+        # raises UnscopedSecretError unless the same runtime scope a turn binds is here
+        # (#117544; same wrap as _compress_live_with_feedback / #116611).
+        with _session_profile_runtime_scope(session):
+            return run(agent, session)
+    finally:
+        _current_runtime_session_record.reset(runtime_token)
+        _clear_session_context(tokens)
+
+
+def _review_snapshot(agent, live: dict) -> list:
+    with live.get("history_lock") or contextlib.nullcontext():
+        snapshot = list(live.get("history", []))
+    return snapshot or list(getattr(agent, "_session_messages", None) or [])
+
+
 def _format_live_review_output(sid: str, session: Optional[dict], arg: str) -> str:
     """Dispatch /review against the live session's agent. The reviewer runs on the async
     delegation rail; its completion is stamped with the parent's durable session_id, which
     ``_session_owns_notification_event`` matches to drain it back into this chat."""
-    if session is None:
-        return "Nothing to review yet — send a message first."
-    if _session_uses_compute_host(session):
-        return "/review runs on the local agent only for now — this session's agent lives on a remote compute host."
-    if (agent := session.get("agent")) is None:
-        return "Nothing to review yet — send a message first."
-    if session.get("running"):
-        return "session busy — wait for the current turn to finish, then /review"
-    with session.get("history_lock") or contextlib.nullcontext():
-        snapshot = list(session.get("history", []))
-    snapshot = snapshot or list(getattr(agent, "_session_messages", None) or [])
-    # slash.exec runs on the RPC pool, not inside a turn: bind the same session identity a turn binds
-    # (HERMES_UI_SESSION_ID + steer authority), or delegate_task registers the reviewer with no owner
-    # and `subagent.list` hides it — the Desktop status stack then shows nothing for /review.
-    tokens = _set_session_context(session["session_key"], ui_session_id=sid)
-    runtime_token = _current_runtime_session_record.set(session)
+    from agent.review_engine import format_dispatch_note, start_review
     try:
-        from agent.review_engine import format_dispatch_note, start_review
-        # slash.exec is off-turn (RPC pool). start_review → resolve_runtime_provider
-        # reads HERMES_CODEX_BASE_URL via get_secret; under multiplex that raises
-        # UnscopedSecretError unless the same runtime scope a turn binds is here
-        # (#117544; same wrap as _compress_live_with_feedback / #116611).
-        with _session_profile_runtime_scope(session):
-            result = start_review(agent, snapshot, arg or "")
+        result = _on_live_agent(sid, session, "review", "Nothing to review yet — send a message first.",
+                                lambda agent, live: start_review(agent, _review_snapshot(agent, live), arg or ""))
     except ValueError as exc:
         return str(exc)
     except Exception as exc:
         return f"/review failed to start: {exc}"
-    finally:
-        _current_runtime_session_record.reset(runtime_token)
-        _clear_session_context(tokens)
-    return format_dispatch_note(result, arg or "")
+    return result if isinstance(result, str) else format_dispatch_note(result, arg or "")
+
+
+def _format_live_execute_output(sid: str, session: Optional[dict], arg: str) -> str:
+    """/execute against the live session's agent (agent/plan_execution.py); accept spawns the executor on the
+    same async delegation rail /review uses."""
+    from agent.plan_execution import execute_for_agent
+    return _on_live_agent(sid, session, "execute", "Send a message first: /execute works on an existing chat.",
+                          lambda agent, live: execute_for_agent(agent, arg or "", live["session_key"]))
 
 
 def _format_live_refine_output(sid: str, session: Optional[dict], arg: str) -> str:
@@ -381,11 +400,12 @@ def _format_live_status_output(sid: str, session: dict, arg: str) -> str:
 
 # name → (reply when there is no session, formatter(sid, session, arg) or a fixed reply).
 # A None no-session reply means the formatter handles a missing session itself.
-_LIVE_SLASH_OUTPUT = {
+_LIVE_SLASH_OUTPUT: dict[str, tuple[Optional[str], Any]] = {
     "compress": ("no active session for /compress",
                  lambda sid, session, arg: _mirror_slash_side_effects(sid, session, f"/compress {arg}".strip())),
     "usage": (_NO_AGENT_USAGE, _format_live_usage_output),
     "review": (None, _format_live_review_output),
+    "execute": (None, _format_live_execute_output),
     "history": ("No conversation history yet.", _format_live_history_output),
     "refine": (None, _format_live_refine_output),
     "status": (None, _format_live_status_output),

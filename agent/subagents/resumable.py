@@ -268,6 +268,19 @@ def _spec(child: Any) -> Optional[dict[str, Any]]:
             "session_id": session_id, "route_request": getattr(route, "request", None)}
 
 
+_RUN_UNITS_KEPT = 16
+
+
+def _run_units(prev: dict[str, Any], unit: Any, origin: str) -> list[dict[str, str]]:
+    """Every run of this child in start order, ``{"unit", "origin"}``: which run followed which, and who started
+    it, survives a later run replacing ``unit_id``/``run_origin`` (a report waiting on a resume reads it)."""
+    runs = [r for r in (prev.get("run_units") or []) if isinstance(r, dict)]
+    entry = {"unit": str(unit or ""), "origin": origin}
+    if not (entry["unit"] and runs and runs[-1] == entry):  # a retried start write must not record the run twice
+        runs.append(entry)
+    return runs[-_RUN_UNITS_KEPT:]
+
+
 def record_start(run: Any) -> None:
     """A child began (or resumed) running: durable identity, rebuild spec, owner and starting workspace. A write
     that fails stays pending on the run (``_flush``) and is retried, whole, at the next checkpoint and at the stop."""
@@ -318,7 +331,8 @@ def record_start(run: Any) -> None:
                       # Kept across continues: a tree the child made in an earlier run is still its own.
                       "worktrees_at_start": prev.get("worktrees_at_start") or start_trees,
                       # A promise belongs to one stop: this run's own stop (or boot recovery) makes it afresh.
-                      "run_origin": origin, "run_started_at": time.time(), "auto_promised": False, **auto}
+                      "run_origin": origin, "run_started_at": time.time(), "auto_promised": False, **auto,
+                      "run_units": _run_units(prev, getattr(child, "_delegation_unit_id", None), origin)}
             record["repo_baselines"] = durable["baselines"]
             # A running record pins too (its paths are resolved at sweep time): a crash before boot recovery ran
             # must not hand its tree to the sweep. Bounded by the same TTL.

@@ -52,6 +52,20 @@ def test_refine_and_review_run_on_the_gateway_sessions_agent(monkeypatch, capsys
     assert "Busy input mode: queue" in capsys.readouterr().out  # the owner's reply is printed
 
 
+def test_execute_runs_on_the_gateway_sessions_agent(monkeypatch, capsys):
+    """/execute (EDGE-023): accept spawns the executor on the async rail, so like /review it must run on the
+    gateway session's agent, whose completions drain back into the chat; none runs in the CLI process."""
+    conn = _Conn()
+    monkeypatch.setattr("hermes_cli.gateway_side.connection_for", lambda cli: conn)
+
+    def local_execute(*_a, **_k):
+        raise AssertionError("the executor must not be spawned from the CLI process")
+    monkeypatch.setattr("agent.plan_execution.execute_for_agent", local_execute)
+    cli = SimpleNamespace(session_id="local-s")
+    assert gateway_setting_commands.run(cli, "execute", "/execute accept") is True
+    assert conn.calls == [("slash.exec", {"session_id": "local-s", "command": "execute accept"})]
+
+
 def test_cron_writes_run_on_the_gateway_not_in_the_cli(monkeypatch, capsys):
     """T1 (#134889): /cron add|pause|remove go to the gateway's handler (one writer to the profile's
     cron store), with no answer deadline (a /cron run lasts as long as its job); nothing writes here."""

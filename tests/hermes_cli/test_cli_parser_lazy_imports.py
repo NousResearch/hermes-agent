@@ -134,3 +134,18 @@ def test_lazy_dispatch_preserves_ambiguous_option_values(monkeypatch):
     ):
         parser, subs = _build_cli_parser(only_command=_single_subcommand_target(argv))
         assert _parse_cli_args(parser, subs, argv).command == expected
+
+
+def test_speculative_parse_skips_unknown_command_hint_lookup(monkeypatch):
+    """Speculative parse_cli_args attempts whose errors are discarded must not scan plugin-catalog."""
+    from hermes_cli import _parser as parser_mod
+    from hermes_cli import main
+
+    hint_calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        parser_mod, "_plugin_command_install_hint", lambda prog, val: hint_calls.append((prog, val)) or None
+    )
+    parser, subparsers = main._build_cli_parser(only_command="model")
+    args = main._parse_cli_args(parser, subparsers, ["-c", "model"])
+    assert args.continue_last == "model"
+    assert hint_calls == []

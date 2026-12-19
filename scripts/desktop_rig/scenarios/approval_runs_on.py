@@ -19,8 +19,11 @@ import os
 import time
 from pathlib import Path
 
+from scripts.desktop_rig.scenarios.rig_recorder import Recorder
+
 CARD = '[data-slot="tool-approval-card"]'
 LINE = '[data-slot="tool-approval-runs-on"]'
+FACTS = '[data-slot="tool-approval-boundary"]'
 EDITOR = '[data-slot="composer-rich-input"]'
 VISIBLE = f"[...document.querySelectorAll('{EDITOR}')].find(e => e.getBoundingClientRect().width > 0)"
 
@@ -36,6 +39,19 @@ def _manual_approvals(leg) -> None:
         text = config.read_text(encoding="utf-8-sig")
         if "\napprovals:" not in text:
             config.write_text(text + "approvals:\n  mode: manual\n", encoding="utf-8")
+
+
+def _docker_sandbox(leg) -> None:
+    """Turn 1 runs in a Docker sandbox that mounts one synthetic folder read-only, network off.
+    The card is Rejected, so no container is ever started (guards run before the backend)."""
+    for home in _machine_homes(leg):
+        config = home / "config.yaml"
+        text = config.read_text(encoding="utf-8-sig")
+        if "\nterminal:" not in text:
+            data = home / "rig-sandbox-data"
+            data.mkdir(exist_ok=True)
+            config.write_text(text + f"terminal:\n  backend: docker\n  docker_volumes: ['{data}:/data:ro']\n"
+                              "  docker_network: false\n", encoding="utf-8")
 
 
 def _key(leg, key, code, vk):
@@ -58,8 +74,9 @@ def _card(leg, timeout=90):
     time.sleep(1.0)
     return leg.eval(f"""(() => {{ const c = [...document.querySelectorAll('{CARD}')]
         .find(e => e.getBoundingClientRect().width > 0); const l = c.querySelector('{LINE}');
+        const f = c.querySelector('{FACTS}');
         return {{ text: c.innerText, runs_on: l ? l.getAttribute('data-runs-on') : null,
-                  line: l ? l.innerText : null }} }})()""")
+                  line: l ? l.innerText : null, facts: f ? f.innerText : null }} }})()""")
 
 
 def _reject(leg):
@@ -74,6 +91,15 @@ def run(leg):
     if not machine:
         raise ValueError(f"Set {key} to the remote machine for this leg before shooting")
     _manual_approvals(leg)
+    _docker_sandbox(leg)
+    recorder = Recorder(leg, "flow")  # continuous frames from entry through both cards
+    try:
+        _flow(leg, machine)
+    finally:
+        leg.record("video_frames", recorder.stop())
+
+
+def _flow(leg, machine):
     leg.switch_machine(machine)
     leg.goto("/")
     time.sleep(1.5)
@@ -85,6 +111,7 @@ def run(leg):
     agent = _card(leg)
     leg.record("agent_runs_on", agent["runs_on"])
     leg.record("agent_line", agent["line"])
+    leg.record("agent_facts", agent["facts"])
     leg.shot("1-agent-machine-card")
     _reject(leg)
 
@@ -93,6 +120,7 @@ def run(leg):
     device = _card(leg)
     leg.record("device_runs_on", device["runs_on"])
     leg.record("device_line", device["line"])
+    leg.record("device_facts", device["facts"])
     leg.shot("2-your-computer-card")
     _reject(leg)
     leg.shot("3-after-reject")

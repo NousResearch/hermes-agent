@@ -133,7 +133,10 @@ def test_exact_ref_installs_old_commit_and_normalizes_uppercase(monkeypatch, tmp
     }
 
 
-@pytest.mark.parametrize("ref", ["", "main", "abc", "g" * 40, "a" * 39, "a" * 41])
+@pytest.mark.parametrize(
+    "ref",
+    ["", "main", "abc", "g" * 40, "a" * 39, "a" * 41, "g" * 64, "a" * 63, "a" * 65],
+)
 def test_invalid_ref_is_rejected_before_any_install_state(monkeypatch, tmp_path, ref):
     from hermes_cli.plugins_cmd import PluginOperationError, _install_plugin_core
 
@@ -141,7 +144,7 @@ def test_invalid_ref_is_rejected_before_any_install_state(monkeypatch, tmp_path,
     home = tmp_path / "home"
     monkeypatch.setenv("HERMES_HOME", str(home))
 
-    with pytest.raises(PluginOperationError, match="40-character commit SHA"):
+    with pytest.raises(PluginOperationError, match="full commit SHA"):
         _install_plugin_core(repo.as_uri(), force=False, ref=ref)
 
     assert not (home / "plugins" / "demo").exists()
@@ -581,3 +584,71 @@ def test_install_saves_an_https_update_url_tag(monkeypatch, tmp_path):
     _install_plugin_core(repo.as_uri(), force=False)
 
     assert _metadata(home)["demo"]["update_url"] == "https://feed.example/f.yml"
+
+
+def _plugin_repo_sha256(root: Path, name: str = "demo-sha256") -> tuple[Path, str, str]:
+    repo = root / "repo-sha256"
+    repo.mkdir()
+    _git(repo, "init", "-q", "--object-format=sha256", "-b", "main")
+    _git(repo, "config", "user.email", "fixture@example.com")
+    _git(repo, "config", "user.name", "Fixture")
+    (repo / "plugin.yaml").write_text(
+        yaml.safe_dump({"name": name, "version": "1.0.0"}), encoding="utf-8"
+    )
+    old_sha = _commit(repo, "old", "old")
+    new_sha = _commit(repo, "new", "new")
+    assert len(old_sha) == 64 and len(new_sha) == 64
+    return repo, old_sha, new_sha
+
+
+def test_sha256_repo_pinned_install_force_retain_and_move_pin(monkeypatch, tmp_path):
+    from hermes_cli.plugins_cmd import _install_plugin_core
+
+    repo, old_sha, new_sha = _plugin_repo_sha256(tmp_path)
+    home = tmp_path / "home"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+
+    # 1. Pinned install with uppercase 64-char SHA-256 commit.
+    target, _manifest, name = _install_plugin_core(
+        repo.as_uri(), force=False, ref=old_sha.upper()
+    )
+    assert name == "demo-sha256"
+    assert _git(target, "rev-parse", "HEAD") == old_sha
+    assert _metadata(home)["demo-sha256"] == {
+        "pinned": True,
+        "revision": old_sha,
+        "source": repo.as_uri(),
+    }
+
+    # 2. Force reinstall without --ref preserves the 64-char pin.
+    target, _manifest, _name = _install_plugin_core(repo.as_uri(), force=True)
+    assert _git(target, "rev-parse", "HEAD") == old_sha
+    assert _metadata(home)["demo-sha256"]["pinned"] is True
+
+    # 3. Moving pin with --force --ref <new 64-char sha> updates HEAD and revision.
+    target, _manifest, _name = _install_plugin_core(
+        repo.as_uri(), force=True, ref=new_sha
+    )
+    assert _git(target, "rev-parse", "HEAD") == new_sha
+    assert _metadata(home)["demo-sha256"]["revision"] == new_sha
+
+
+def test_sha256_repo_reviewed_commit_inspected_sha(monkeypatch, tmp_path):
+    from hermes_cli.plugins_cmd import PluginSourceMoved, _install_plugin_core
+
+    repo, old_sha, new_sha = _plugin_repo_sha256(tmp_path)
+    home = tmp_path / "home"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+
+    with pytest.raises(PluginSourceMoved):
+        _install_plugin_core(repo.as_uri(), force=False, inspected_sha=old_sha)
+
+    target, _manifest, _name = _install_plugin_core(
+        repo.as_uri(), force=False, inspected_sha=new_sha
+    )
+    assert _git(target, "rev-parse", "HEAD") == new_sha
+    assert _metadata(home)["demo-sha256"] == {
+        "pinned": False,
+        "revision": new_sha,
+        "source": repo.as_uri(),
+    }

@@ -264,6 +264,19 @@ def resolve_session_by_title(holder: StoreHolder, title: str) -> Optional[str]:
     return numbered[0]["id"] if numbered else (exact["id"] if exact else None)
 
 
+def normalized_title_session_ids(holder: StoreHolder, normalized: str) -> list[str]:
+    """Ids whose title equals ``normalized`` after whitespace collapse + casefold.
+
+    Unbounded by design: a windowed listing can push the real row out (a busy
+    profile mints ``"Weekly Report #N"`` lineages), so the caller must see
+    every candidate before choosing. ``normalized`` is expected to be already
+    collapsed and casefolded by the caller.
+    """
+    rows = holder._read_all("SELECT id, title FROM sessions WHERE title IS NOT NULL")
+    return [row["id"] for row in rows
+            if " ".join(str(row["title"]).split()).casefold() == normalized]
+
+
 def get_next_title_in_lineage(holder: StoreHolder, base_title: str) -> str:
     """Next title in a lineage ("my session" -> "my session #2")."""
     return holder._read_retrying_ioerr(lambda conn: next_title_in_lineage(conn, base_title))

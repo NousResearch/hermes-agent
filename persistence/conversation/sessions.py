@@ -1175,6 +1175,12 @@ class SessionRepository(Protocol):
         """The row with exactly this title. An archived row titled :data:`CANONICAL_BOT_CHAT_TITLE` reads as absent when its archive is deliberate: not ``auto_archived`` and its compression tip's ``end_reason`` not recoverable (:data:`RECOVERABLE_END_REASONS`)."""
         ...
 
+    def ids_by_normalized_title(self, normalized: str) -> tuple[SessionId, ...]:
+        """Ids whose title equals ``normalized`` after whitespace collapse + casefold; empty when none.
+        Unbounded on purpose: a windowed listing can push the real row out, and a caller must see every
+        candidate before choosing, so an ambiguous match can be refused instead of guessed by recency."""
+        ...
+
     def resolve_by_title(self, title: str) -> Optional[SessionId]:
         """The newest ``"<title> #N"`` row, else the exact title; the canonical Bot Chat title resolves exactly, through ``get_by_title``, never to a numbered row."""
         ...

@@ -16,7 +16,7 @@ from persistence.sqlite._schema_ddl import (
     _RESET_CHILD_SQL, _RESET_END_REASONS, _legacy_reset_child_sql, _non_continuation_child_sql, _sql_json_extract,
 )
 from persistence.sqlite.conversation._store.sql_common import (
-    _LISTABLE_CHILD_SQL, _RECOVERABLE_END_REASONS, _RECOVERABLE_END_REASONS_SQL, _SUBAGENT_CHILD_CLAUSE,
+    sender_scope_sql, _LISTABLE_CHILD_SQL, _RECOVERABLE_END_REASONS, _RECOVERABLE_END_REASONS_SQL, _SUBAGENT_CHILD_CLAUSE,
     _not_pinned_sql, _sql_preview_raw, QUEUED_PROMPT_METADATA_KEY, _sql_in_window, _sql_session_last_active,
     _sql_session_last_active_by_id, escape_like as _escape_like, _SQL_IN_CHUNK, _id_chunks,
     _placeholders as _session_ids_placeholders, _source_match_clause, launch_stub_filter_sql,
@@ -1142,7 +1142,7 @@ def list_recent_sessions_bounded(
     exclude_sources: list[str] | None = None,
     timeout_seconds: float = 3.0,
     candidate_limit: int | None = None,
-    lineage_limit: int | None = None,
+    lineage_limit: int | None = None, sender_scope: Any = None,
 ) -> list[dict[str, Any]]:
     """Latency-bounded recent-conversation browse (``session_search()``): preselect a small candidate set
     from the indexed durable activity timestamp (fallback ``started_at``), resolve only those across
@@ -1171,6 +1171,10 @@ def list_recent_sessions_bounded(
         placeholders = ",".join("?" for _ in exclude_sources)
         candidate_clauses.append(f"s.source NOT IN ({placeholders})")
         candidate_params.extend(exclude_sources)
+    # A sender scope holds on each candidate and on the tip row the browse shows.
+    (scope_sql, scope_params), (tip_scope_sql, tip_scope_params) = (sender_scope_sql(sender_scope, a) for a in ("s", "tip"))
+    candidate_clauses.append(scope_sql)
+    candidate_params.extend(scope_params)
     candidate_where = " AND ".join(candidate_clauses)
 
     # A compression continuation is an implementation edge, unlike /new
@@ -1269,14 +1273,14 @@ def list_recent_sessions_bounded(
               AND s.archived = 0
               AND s.hidden = 0
               AND {_LISTABLE_CHILD_SQL}
-              AND {_delegate_from_json('s.model_config')} IS NULL
+              AND {_delegate_from_json('s.model_config')} IS NULL AND {tip_scope_sql}
             ORDER BY rt.activity DESC, s.started_at DESC, tip.id DESC
             LIMIT ?
         """
     params = candidate_params + [
         candidate_limit,
         lineage_limit,
-        lineage_limit,
+        lineage_limit, *tip_scope_params,
         limit,
     ]
     deadline = time.monotonic() + timeout_seconds

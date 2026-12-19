@@ -61,6 +61,54 @@ def test_gateway_history_uses_same_display_projection():
     assert row["reasoning"].endswith("I will inspect the files.")
 
 
+def test_telegram_verification_attachment_shows_once_on_desktop_resume(hermes_home):
+    from gateway.session_controls import display_projection
+    from gateway.session_local_recovery import display_rows
+    from hermes_cli.web_routers.sessions import get_session_messages
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_read import transcript_rows
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    draft = "First pass\nMEDIA:/tmp/report.pdf"
+    final = "Corrected report\nMEDIA:/tmp/report.pdf"
+    store = open_persistence(profile_scope(home=hermes_home.path))
+    try:
+        sid = seed_session(store, "verified", "telegram")
+        seed_messages(store, sid, {"role": "user", "content": "Report"},
+                      {"role": "assistant", "content": draft, "finish_reason": "verify_hook_continue",
+                       "reasoning": "Checking the draft"},
+                      {"role": "assistant", "content": final, "finish_reason": "stop"})
+        original = transcript_rows(store, sid)
+        page = asyncio.run(get_session_messages(
+            sid, limit=120, offset=0, order="latest", include_compacted=True, inline_images=False))
+        _, rows, _ = display_rows(store, sid)
+        resumed = display_projection(rows, hermes_home.path)
+        assert page["pagination"]["returned"] == 3
+        assert page["messages"][1]["display_reasoning"] == ""
+        assert [m["content"] for m in page["messages"] if m.get("display_kind") != "hidden"] == ["Report", final]
+        assert [m["text"] for m in resumed] == ["Report", final]
+        assert [m["content"] for m in rows] == ["Report", draft, final]
+        assert transcript_rows(store, sid) == original
+    finally:
+        store.close()
+
+
+def test_history_keeps_incomplete_verification_and_ordinary_replies():
+    draft = {"role": "assistant", "content": "Draft\nMEDIA:/tmp/report one.pdf", "finish_reason": "verify_hook_continue"}
+    final = {**draft, "finish_reason": "stop"}
+    tool = {"role": "tool", "content": "ok", "tool_name": "read_file"}
+    for rows in (
+        [draft], [draft, {**final, "content": " "}], [draft, {**final, "display_kind": "hidden"}],
+        [draft, tool, final], [draft, {**final, "content": "MEDIA:/tmp/report two.pdf"}],
+        [draft, {"role": "user", "content": "Again"}, final],
+        [{**draft, "display_metadata": {"interrupted": True}}, final],
+        [{**draft, "tool_calls": _row()["tool_calls"]}, final],
+        [final, final], [{**draft, "finish_reason": None}, final],
+    ):
+        assert _project_for_display(rows) == rows
+        assert _history_to_messages(rows) == [m for row in rows for m in _history_to_messages([row])]
+
+
 def test_rest_history_shows_a_steer_as_the_users_own_words():
     from agent.prompt_builder import steer_user_row
 

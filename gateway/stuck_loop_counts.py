@@ -141,9 +141,11 @@ def suspend_stuck_loop_sessions(path: Path, store: Any, threshold: int) -> int:
     if not stuck_keys:
         return 0
     suspended_keys: list[str] = []
+    ok = False
     if callable(getattr(store, "suspend_sessions", None)) and not hasattr(store, "_mock_name"):
         with suppress(Exception):
             suspended_keys = store.suspend_sessions(stuck_keys)
+            ok = True
     else:
         for session_key in stuck_keys:
             with suppress(Exception):
@@ -154,10 +156,14 @@ def suspend_stuck_loop_sessions(path: Path, store: Any, threshold: int) -> int:
         if suspended_keys:
             with suppress(Exception):
                 store._save()
+                ok = True
+        else:
+            ok = True
     for session_key in suspended_keys:
         logger.warning(
             "Auto-suspended stuck session %s (active across %d consecutive restarts — likely a stuck loop)",
             session_key, counts[session_key],
         )
-    drop_restart_failure_counts(path, stuck_keys)
+    if ok:
+        drop_restart_failure_counts(path, stuck_keys)
     return len(suspended_keys)

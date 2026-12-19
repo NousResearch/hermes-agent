@@ -737,7 +737,9 @@ def _option_invocation() -> bool:
 
 
 def _main_lives_in(root: Path) -> bool:
-    """Whether ``__main__`` — the script or package Python ran — is inside *root*."""
+    """Whether ``__main__`` — the script or package Python ran — is inside *root*, and is not
+    an in-tree venv's own module: pre-PM installs keep ``<root>/venv/``, whose
+    site-packages can run ``-m`` a foreign program that imports hermes as a library (#173100)."""
     main_module = sys.modules.get("__main__")
     origin = getattr(main_module, "__file__", None) or getattr(
         getattr(main_module, "__spec__", None), "origin", None)
@@ -747,7 +749,8 @@ def _main_lives_in(root: Path) -> bool:
         resolved = Path(origin).resolve()
     except OSError:
         return False
-    return resolved.is_relative_to(root)
+    return resolved.is_relative_to(root) and not {"site-packages", "dist-packages"} & set(
+        resolved.relative_to(root).parts)
 
 
 def _on_store_python(root: Path) -> bool:

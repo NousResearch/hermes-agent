@@ -371,7 +371,7 @@ def reanchor_current_turn_user_idx(messages: list[Any], user_message: Any, turn_
 
 
 def history_before_current_turn(
-    messages: Any, current_turn_user_idx: Any, fallback: Any = None,
+    messages: Any, current_turn_user_idx: Any, fallback: Any = None, *, agent: Any = None,
 ) -> list[Any]:
     """The pre-turn boundary: the conversation history BEFORE the current turn's user row.
 
@@ -380,27 +380,31 @@ def history_before_current_turn(
     baseline, which in-place compaction rewrites into ``list(messages)`` — the WHOLE poisoned working
     set, including the current (refused) turn (#149708 review). ``messages`` is already the compacted
     working set and ``current_turn_user_idx`` the re-anchored index of this turn's user row, so the
-    slice before it is the real clean prefix. Falls back to ``fallback`` only when the index is
-    unusable.
+    slice before it is the real clean prefix. When the index is unusable (no row proves the turn), the
+    pre-turn history ``agent`` recorded at staging, before any projection; ``fallback`` only without it.
     """
     if (isinstance(messages, list) and isinstance(current_turn_user_idx, int)
             and 0 <= current_turn_user_idx <= len(messages)):
         return list(messages[:current_turn_user_idx])
+    if agent is not None and isinstance(agent._pre_turn_history, list):
+        return list(agent._pre_turn_history)
     return list(fallback) if isinstance(fallback, list) else []
 
 
-def refused_turn_boundary_row_id(messages: Any, current_turn_user_idx: Any) -> Optional[int]:
+def refused_turn_boundary_row_id(messages: Any, current_turn_user_idx: Any, *, agent: Any = None) -> Optional[int]:
     """The durable row id that STARTED the current (refused) turn, or ``None``.
 
     The owner uses it to soft-delete the EXACT refused run from the transcript: the newest user turn
     is the wrong target when a mid-turn steer appended a newer user row, or the refused input was a
-    hidden/internal row (#149708 review). Reads the committed row id of this turn's user message.
+    hidden/internal row (#149708 review). Reads the committed row id of this turn's user message; when no
+    row proves the turn, the staged row's own (recorded when the turn-start flush wrote it).
     """
     from agent.persisted_turn_receipt import committed_row_id
     if (isinstance(messages, list) and isinstance(current_turn_user_idx, int)
             and 0 <= current_turn_user_idx < len(messages)):
         return committed_row_id(messages[current_turn_user_idx])
-    return None
+    staged = agent._current_turn_staged if agent is not None else None
+    return committed_row_id(staged) if isinstance(staged, dict) else None
 
 
 def export_current_turn_boundary(agent: Any, result: Any, user_message: Any) -> Any:
@@ -688,6 +692,7 @@ def _bind_turn_identity(
     agent._stream_callback = stream_callback  # picked up by _interruptible_api_call
     agent._persist_user_message_idx = agent._current_turn_message_uid = agent._current_turn_staged = None
     agent._current_turn_uids = set()  # every message_uid issued this turn (staged row, flushed output rows)
+    agent._request_context_row = None  # the wire-only context row of a turn no row proves (build_api_messages)
     begin_turn_token(agent)  # rows this turn appends carry it; only those count as its output
     agent._persist_user_message_override = persist_user_message
     agent._persist_user_message_timestamp = persist_user_timestamp
@@ -1406,6 +1411,7 @@ def build_turn_context(
 
     # Copy so the caller's list is never mutated.
     messages = list(conversation_history) if conversation_history else []
+    agent._pre_turn_history = list(messages)  # the proven pre-turn boundary for refusal rollback, before any projection
     user_msg, pending_cli_message = _stage_turn_user_message(
         agent, user_message, persist_user_message, persist_user_timestamp,
         persist_user_platform_id, persist_user_display_kind, persist_user_display_metadata,
@@ -1591,6 +1597,20 @@ def _backfill_committed_api_content(agent: Any, msg: dict[str, Any], composed: s
         return updated
 
 
+def _request_context_row(agent: Any, messages: list, has_context: Any) -> Any:
+    """The row that carries this turn's ephemeral context on the wire when no row proves the turn: the request's
+    final user message when first chosen, kept for every later iteration while that row is still in the
+    projection (a replaced projection chooses again). Request-only: it is never bound, stamped or persisted."""
+    row = agent._request_context_row
+    if not (has_context and agent._current_turn_message_uid):
+        return None
+    if not any(m is row for m in messages):
+        last = messages[-1] if messages else None
+        row = last if isinstance(last, dict) and last.get("role") == "user" else None
+    agent._request_context_row = row
+    return row
+
+
 def build_api_messages(
     agent: Any, messages: list[dict[str, Any]], *, current_turn_user_idx: Any,
     ext_prefetch_cache: Any, plugin_user_context: Any, active_system_prompt: Any,
@@ -1611,6 +1631,7 @@ def build_api_messages(
 
     has_current = isinstance(current_turn_user_idx, int) and 0 <= current_turn_user_idx < len(messages)
     current_turn_message = messages[current_turn_user_idx] if has_current else None
+    overlay = None if has_current else _request_context_row(agent, messages, plugin_user_context or ext_prefetch_cache)
 
     # Replay consumers canonicalize the persisted prefix on read; the request copy must
     # carry the same bytes or a resume diverges mid-prefix. Only the rows BEFORE this
@@ -1659,10 +1680,9 @@ def build_api_messages(
                 )
                 if _composed is not None and _backfill_committed_api_content(agent, msg, _composed):
                     api_msg["content"] = _composed
-        elif (not has_current and (plugin_user_context or ext_prefetch_cache) and idx == len(canonical_messages) - 1
-              and msg.get("role") == "user" and agent._current_turn_message_uid):
+        elif msg is overlay:
             # No row proves this turn (a context engine rebuilt the rows): nothing durable is overridden, but the
-            # turn's ephemeral context still reaches the request's final user message (wire copy only).
+            # turn's ephemeral context still reaches the request (wire copy only), on every iteration.
             api_msg["content"] = _with_ephemeral_context(api_msg.get("content"), ext_prefetch_cache, plugin_user_context)
         elif (
             isinstance(_api_content, str) and _api_content

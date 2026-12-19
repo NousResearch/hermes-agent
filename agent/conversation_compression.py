@@ -35,6 +35,7 @@ from agent.context_engine.host import (
 )
 from agent.conversation_compression_codex import _compress_context_via_codex_app_server
 from agent.native_manual_compaction import has_new_native_compaction_checkpoint, wrap_compress_with_native_manual
+from agent.turn_identity_projection import compress_keeping_turn
 from agent.conversation_compression_deadline import (
     CompressionClock, _prior_timeout_failures, request_exceeds_model_window, resolve_context_compression_timeouts,
 )
@@ -2846,7 +2847,7 @@ def _run_summary_dispatch(
                 # no-op entry claims (lock sit-outs, gates, the cancelled-fence skip above) cannot supersede
                 # the candidate this run produces (#112482).
                 _mark_compressor_working_attempt(agent.context_compressor, attempt_generation)
-                compressed = compress_fn(messages, **compress_kwargs)
+                compressed = compress_keeping_turn(agent, compress_fn, messages, compress_kwargs)
                 # Freeze a hard stop that arrived after the last provider attempt but before session state rotates.
                 if hard_cancel_event is not None and hard_cancel_event.is_set():
                     raise AuxiliaryExplicitCancellation()

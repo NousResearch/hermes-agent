@@ -1833,6 +1833,7 @@ def run_conversation(
     from agent import turn_tool_tally
     from agent.voice_turn_route import end_voice_turn_route
     from agent.turn_observer_lifecycle import observe_turn_completion
+    from agent.message_metadata import turn_token_scope
     from tools.vision_tools_history_budget import native_turn_images
 
     agent._hold_silence_reply = hold_silence_reply is True
@@ -1842,7 +1843,7 @@ def run_conversation(
     agent._voice_review_reasoning = None
     # Images attached natively to this user turn stay visible to vision_analyze for the turn, so
     # it does not embed the same pixels a second time into the same request (#76411).
-    with native_turn_images(user_message), observe_turn_completion(agent) as observation:
+    with native_turn_images(user_message), observe_turn_completion(agent) as observation, turn_token_scope():
         try:
             result = _run_conversation_turn(
                 agent,

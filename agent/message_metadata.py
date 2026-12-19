@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar
 from time import time as wall_time
 from typing import overload, Any, List, Mapping, MutableMapping, Optional, TypeVar
@@ -318,6 +320,16 @@ def begin_turn_token(agent: Any) -> None:
     """A fresh token for the turn ``agent`` starts; rows it appends on this thread carry it (``append_message``)."""
     agent._current_turn_token = token = mint_uid()
     _CURRENT_TURN_TOKEN.set(token)
+
+
+@contextmanager
+def turn_token_scope() -> Iterator[None]:
+    """Scope the running turn's token (``begin_turn_token``) to one turn: the enclosing value is restored after."""
+    outer = _CURRENT_TURN_TOKEN.set(_CURRENT_TURN_TOKEN.get())
+    try:
+        yield
+    finally:
+        _CURRENT_TURN_TOKEN.reset(outer)
 
 
 def current_turn_token() -> Optional[str]:

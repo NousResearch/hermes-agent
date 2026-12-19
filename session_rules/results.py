@@ -77,12 +77,12 @@ def result_turn_start(value: dict, user_message: Any) -> tuple[int, Any]:
     return anchor + 1, anchor if anchor >= 0 else None
 
 
-_LIVE_TURN_KEYS = frozenset({MERGED_TURN_SPANS, "_turn_token"})  # in-memory turn bookkeeping, never stored
+LIVE_TURN_KEYS = frozenset({MERGED_TURN_SPANS, "_turn_token"})  # in-memory turn bookkeeping, never stored
 
 
-def _without_turn_layout(messages: list) -> list:
+def without_live_turn_keys(messages: list) -> list:
     """Copies of the rows a stored result keeps, without the in-memory turn bookkeeping (live rows untouched)."""
-    return [{k: v for k, v in m.items() if k not in _LIVE_TURN_KEYS} if isinstance(m, dict) and _LIVE_TURN_KEYS & m.keys()
+    return [{k: v for k, v in m.items() if k not in LIVE_TURN_KEYS} if isinstance(m, dict) and LIVE_TURN_KEYS & m.keys()
             else m for m in messages]
 
 
@@ -102,7 +102,7 @@ def compact_result(result, *, user_message=None):
         # assistant/tool suffix; previous_response_id stores its own history. Compression
         # is the exception: its replacement snapshot is the only immutable record of the
         # rewritten prefix for this turn. A later live transcript may include a successor.
-        value['messages'] = messages = _without_turn_layout(messages)
+        value['messages'] = messages = without_live_turn_keys(messages)
         if not value.get('_compressed') and not value.get('_messages_are_turn_suffix'):
             start, anchor = result_turn_start(value, user_message)
             value['messages'] = messages[start:]

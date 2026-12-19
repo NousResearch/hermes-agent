@@ -177,11 +177,12 @@ class ConcurrentBatchLanding:
         def land(tool_message: dict, subdir_hints: str, notices: str) -> bool:
             from agent import tool_executor as te
 
+            tag_turn_row(tool_message, self.turn_token)  # before it is held or flushed ahead
             if held is not None:  # held before the write: a failed one is retried at turn end
                 held.row, held.subdir_hints, held.notices = tool_message, subdir_hints, notices
                 self.ahead[index] = held
             else:
-                self.messages.append(tag_turn_row(tool_message, self.turn_token))
+                self.messages.append(tool_message)
             if self.failed:
                 return False
             landed = te._flush_session_db_after_tool_progress(

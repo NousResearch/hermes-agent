@@ -62,9 +62,17 @@ for the separate MSIX/App Installer package and its update ownership.
 
 After installation:
 
+**Linux, macOS, WSL2:** reload your shell, then run hermes:
+
 ```bash
-source ~/.bashrc    # reload shell (or: source ~/.zshrc)
+source ~/.bashrc    # reload shell (or: source ~/.zshrc on zsh)
 hermes              # start chatting!
+```
+
+**Windows (native PowerShell):** open a new terminal window, then run:
+
+```powershell
+hermes
 ```
 
 ### Troubleshooting
@@ -243,3 +251,5 @@ MIT — see [LICENSE](LICENSE).
 **Forks & third-party credentials:** Open-source forks and redistributions of Hermes Agent need their own Google Cloud OAuth client and must not reuse Nous Research's Client ID. A fork's own client will not get Connect with Gemini access unless Google approves it.
 
 Built by [Nous Research](https://nousresearch.com).
+
+

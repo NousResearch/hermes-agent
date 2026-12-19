@@ -304,3 +304,22 @@ def try_fast_version(argv: list[str] | None = None) -> bool:
 
     print_fast_version_info()
     return True
+
+
+def _collect_then_freeze() -> None:
+    """Collect real garbage while modules are intact, then freeze the rest so exit doesn't walk the heap."""
+    import gc
+
+    gc.collect()
+    gc.freeze()
+
+
+def freeze_startup_heap() -> None:
+    """Freeze live startup objects once per CLI process and skip the redundant exit heap walk."""
+    import atexit
+    import gc
+
+    atexit.unregister(_collect_then_freeze)
+    atexit.register(_collect_then_freeze)
+    if not gc.get_freeze_count():
+        gc.freeze()

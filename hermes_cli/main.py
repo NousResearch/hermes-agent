@@ -8,7 +8,14 @@ Usage:
     hermes <cmd> --help        # Per-command help
 """
 
-# hermes_bootstrap must be the very first import — it sets up UTF-8 stdio on
+# Loading the CLI's modules runs ~25 collections (~7 ms) that find next to no garbage, so
+# collection stays off until the end of this module.
+import gc
+
+_GC_WAS_ENABLED = gc.isenabled()
+gc.disable()
+
+# hermes_bootstrap must be the very first Hermes import — it sets up UTF-8 stdio on
 # Windows (no-op on POSIX). Guarded: after a ``git pull`` / interrupted
 # ``hermes update`` the editable install's ``.pth`` may not list it yet; crashing
 # here would block ``hermes update``.
@@ -588,7 +595,6 @@ from hermes_cli.main_platform_setup import (
     cmd_whatsapp,
     cmd_whatsapp_cloud,
 )
-from hermes_cli.process_identity import is_desktop_owned_backend as _is_desktop_owned_backend
 from hermes_cli.main_dashboard import (
     _attach_to_host_backend,
     _finalize_update_output,
@@ -2190,7 +2196,8 @@ def _dashboard_sanitize_desktop_env(headless_backend) -> None:
     HERMES_DASHBOARD_SESSION_TOKEN, which the terminal pane never receives and
     the terminal tool's env policy strips from agent children.
     """
-    desktop_owned_child = _is_desktop_owned_backend()
+    from hermes_cli.process_identity import is_desktop_owned_backend
+    desktop_owned_child = is_desktop_owned_backend()
     if (
         not headless_backend
         and not desktop_owned_child
@@ -2283,7 +2290,8 @@ def _dashboard_prepare_runtime(args, headless_backend) -> bool:
     # wait_for_mcp_discovery covers a server still connecting at first turn.
     # A standalone (non-Desktop) dashboard may sit idle and unvisited for days
     # (#58733): it arms discovery instead and the first /api/ws client fires it.
-    desktop = _is_desktop_owned_backend()
+    from hermes_cli.process_identity import is_desktop_owned_backend
+    desktop = is_desktop_owned_backend()
     if headless_backend and desktop:
         return True
     try:
@@ -3035,6 +3043,7 @@ def _default_to_chat(args) -> None:
 @survives_full_disk
 def main():
     """Main entry point for hermes CLI."""
+    _startup_fast.freeze_startup_heap()
     _set_process_title()
     _warn_if_unsupervised_pid1()
     _advertise_agent_env()
@@ -3151,6 +3160,11 @@ def main():
     else:
         parser.print_help()
 
+
+if _GC_WAS_ENABLED:
+    gc.freeze()
+    gc.unfreeze()
+    gc.enable()
 
 if __name__ == "__main__":
     main()

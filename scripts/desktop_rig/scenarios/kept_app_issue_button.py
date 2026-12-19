@@ -40,7 +40,7 @@ for (const type of ['apps.issue.file', 'hermes-kept-app-action', 'hermes-kept-ap
 
 def hits() -> list:
     log = Path(os.environ["ISSUE_RECEIVER_LOG"])
-    return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line.strip()] if log.exists() else []
+    return [json.loads(line) for line in log.read_text(encoding="utf-8-sig").splitlines() if line.strip()] if log.exists() else []
 
 
 def issues_store(leg) -> dict:

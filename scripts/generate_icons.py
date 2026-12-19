@@ -28,7 +28,10 @@ Sources of truth — two axes, composed per target:
   package of canvas-filling layers (girl light/dark, plus a grayscale mono
   layer for Clear and Tinted) that the system masks into its own squircle;
   electron-builder compiles it to Assets.car next to the .icns, which
-  macOS <= 15 keeps showing.
+  macOS <= 15 keeps showing. The document is a real Liquid Glass composition:
+  a system-rendered gradient field and a glass glyph with specular, edge
+  refraction, translucency and a neutral shadow, not a flat raster over a
+  solid fill.
 
 Desktop build identity comes from HERMES_PAYLOAD_TAG / HERMES_BUILD_COMMIT:
 Canary uses yellow/dark-yellow backgrounds. Commit builds use red/dark-red
@@ -647,11 +650,24 @@ def icon_art_svg(art: IconArt, girl: str) -> str:
     )
 
 
-def icon_color(hex_color: str) -> str:
-    """Icon Composer colour literal for an opaque sRGB hex colour."""
+def icon_gradient(hex_color: str, alpha: float = 0.82) -> dict:
+    """A two-stop fill the system renders itself (top lit, bottom deep).
+
+    A gradient field rather than a solid rectangle lets the Liquid Glass
+    material read as a lit surface.
+    """
     value = hex_color.lstrip("#")
     r, g, b = (int(value[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
-    return f"srgb:{r:.5f},{g:.5f},{b:.5f},1.00000"
+    top = tuple(min(1.0, c + (1.0 - c) * 0.14) for c in (r, g, b))
+    bottom = tuple(c * 0.86 for c in (r, g, b))
+
+    def literal(rgb: tuple[float, float, float]) -> str:
+        return f"srgb:{rgb[0]:.5f},{rgb[1]:.5f},{rgb[2]:.5f},{alpha:.5f}"
+
+    return {
+        "linear-gradient": [literal(top), literal(bottom)],
+        "orientation": {"start": {"x": 0.15, "y": 0.0}, "stop": {"x": 0.85, "y": 1.0}},
+    }
 
 
 # Mono (Clear/Tinted) materials, as luminance + opacity: the dark-ink parts of
@@ -685,9 +701,15 @@ def icon_mono_image(art: IconArt) -> Image.Image:
 
 
 def icon_manifest(art: IconArt) -> str:
-    """icon.json: flat brand fill (flavoured for canary/commit builds), the
-    art layer (and ring, when enabled) with light/dark variants, and the mono
-    layer that replaces them under Clear and Tinted."""
+    """icon.json: a Liquid Glass document.
+
+    A system-rendered gradient field, the girl as a glass glyph (light/dark
+    image specializations, plus the mono annotation that replaces her under
+    Clear and Tinted) inside a group that asks for specular highlights, edge
+    refraction, a neutral shadow and low translucency. `features` opts the
+    document into refractivity and automatic specular placement; without them
+    Icon Composer ignores those keys.
+    """
     light, dark = art.colors or ("#ffffff", DARK_HEX)
 
     def layer(name: str) -> dict:
@@ -700,7 +722,7 @@ def icon_manifest(art: IconArt) -> str:
                 {"value": f"{name}-light.png"},
                 {"appearance": "dark", "value": f"{name}-dark.png"},
             ],
-            "glass": False,
+            "glass": True,
             "hidden-specializations": [{"value": False}, {"appearance": "tinted", "value": True}],
         }
 
@@ -715,19 +737,22 @@ def icon_manifest(art: IconArt) -> str:
     layers = ([layer("border")] if BORDER_ENABLED else []) + [layer("art"), mono]
 
     manifest = {
+        "features": ["refractivity", "specular-location"],
         "fill-specializations": [
-            {"value": {"solid": icon_color(light)}},
-            {"appearance": "dark", "value": {"solid": icon_color(dark)}},
+            {"value": icon_gradient(light)},
+            {"appearance": "dark", "value": icon_gradient(dark)},
         ],
         "groups": [{
+            "name": "Glyph",
             "lighting": "individual",
-            "specular": False,
-            "translucency": {"enabled": False, "value": 0},
-            "shadow": {"kind": "none", "opacity": 0},
-            "blur-material": None,
+            "specular": True,
+            "specular-highlight-placement": "automatic",
+            "refractivity": {"enabled": True, "strength": 0.6, "depth": 0.5},
+            "shadow": {"kind": "neutral", "opacity": 0.55},
+            "translucency": {"enabled": True, "value": 0.18},
             "layers": layers,
         }],
-        "supported-platforms": {"squares": "shared"},
+        "supported-platforms": {"squares": ["macOS", "iOS"]},
     }
     return json.dumps(manifest, indent=2) + "\n"
 

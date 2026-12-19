@@ -401,10 +401,18 @@ def _should_parallelize_tool_batch(tool_calls) -> bool:
 
 def _canonical_path(raw_path: str, execution_cwd: Optional[Path] = None) -> Path:
     """Canonical, OS-aware path for overlap detection (realpath + normcase); relative paths
-    resolve against *execution_cwd* or ``Path.cwd()``."""
+    resolve against *execution_cwd* or the process cwd, falling back to ``~`` if the process
+    cwd was deleted (e.g. a long-running gateway whose launch directory was removed)."""
     expanded = Path(raw_path).expanduser()
-    base = execution_cwd if execution_cwd is not None else Path.cwd()
-    candidate = expanded if expanded.is_absolute() else base / expanded
+    if expanded.is_absolute():
+        candidate = expanded
+    else:
+        if execution_cwd is None:
+            try:
+                execution_cwd = Path.cwd()
+            except OSError:
+                execution_cwd = Path.home()
+        candidate = execution_cwd / expanded
     return Path(os.path.normcase(os.path.realpath(os.path.abspath(str(candidate)))))
 
 

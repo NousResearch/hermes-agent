@@ -1048,7 +1048,12 @@ class GatewayAgent:
                     continue  # the previous connection's loss, already reported; this turn is live
                 return frame
             params = frame.get("params") if isinstance(frame, dict) else None
-            if not isinstance(params, dict) or params.get("session_id") != self.session_id:
+            if not isinstance(params, dict):
+                continue
+            event_type = params.get("type")
+            if params.get("session_id") != self.session_id and not (
+                event_type == "provider.auth.changed" and not params.get("session_id")
+            ):
                 continue
             if frame.get("method") in _SERVER_REQUESTS and "id" in frame:
                 self._answer_request(frame)

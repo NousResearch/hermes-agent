@@ -13,6 +13,7 @@ import {
   EMPTY_PROVIDER_AUTH_HEALTH_STATE,
   hydrateProviderAuthState,
   providerAuthBannerKey,
+  providerAuthEntryKey,
   type ProviderAuthHealthEntry,
   type ProviderAuthHealthState
 } from '@hermes/shared'
@@ -25,10 +26,23 @@ import { startManualProviderOAuth } from '@/store/onboarding'
 
 export const $providerAuthHealth = atom<ProviderAuthHealthState>(EMPTY_PROVIDER_AUTH_HEALTH_STATE)
 
-const refreshingProviders = new Set<string>()
+const refreshingKeys = new Set<string>()
+const programmaticWithdrawals = new Set<string>()
 
-function toastId(provider: string): string {
-  return `provider-auth:${provider}`
+function toastId(provider: string, profile?: null | string): string {
+  const scope = profile?.trim()
+
+  return scope ? `provider-auth:${scope}:${provider}` : `provider-auth:${provider}`
+}
+
+function withdrawToast(id: string): void {
+  programmaticWithdrawals.add(id)
+
+  try {
+    dismissNotification(id)
+  } finally {
+    programmaticWithdrawals.delete(id)
+  }
 }
 
 function showStaleNotification(entry: ProviderAuthHealthEntry, refreshing = false): void {
@@ -36,18 +50,25 @@ function showStaleNotification(entry: ProviderAuthHealthEntry, refreshing = fals
   const profile = entry.profile ?? undefined
   const detail = entry.detail?.trim()
   const message = detail || `${label} sign-in expired. Sign in again, then click Refresh.`
+  const id = toastId(entry.provider, profile)
 
   notify({
     action: {
       label: 'Sign in',
       onClick: () => {
+        programmaticWithdrawals.add(id)
+        queueMicrotask(() => programmaticWithdrawals.delete(id))
         void startManualProviderOAuth(entry.provider, profile)
       }
     },
-    id: toastId(entry.provider),
+    id,
     kind: 'warning',
     message,
     onDismiss: () => {
+      if (programmaticWithdrawals.has(id)) {
+        return
+      }
+
       $providerAuthHealth.set(dismissProviderAuthBanner($providerAuthHealth.get(), entry))
     },
     persistent: true,
@@ -55,6 +76,8 @@ function showStaleNotification(entry: ProviderAuthHealthEntry, refreshing = fals
     secondaryAction: {
       label: refreshing ? 'Refreshing…' : 'Refresh',
       onClick: () => {
+        programmaticWithdrawals.add(id)
+        queueMicrotask(() => programmaticWithdrawals.delete(id))
         void refreshProviderAuth(entry.provider, profile)
       }
     },
@@ -74,9 +97,11 @@ export function handleProviderAuthChanged(payload: unknown): void {
   $providerAuthHealth.set(state)
 
   if (restored) {
-    dismissNotification(toastId(restored.provider))
+    const id = toastId(restored.provider, restored.profile)
+
+    withdrawToast(id)
     notify({
-      id: `${toastId(restored.provider)}:restored`,
+      id: `${id}:restored`,
       kind: 'success',
       message: `${restored.provider_label || restored.provider} reconnected.`,
       placement: 'bottom-right'
@@ -86,12 +111,14 @@ export function handleProviderAuthChanged(payload: unknown): void {
   }
 
   const record = payload as ProviderAuthHealthEntry
+  const entryKey = providerAuthEntryKey(record.provider, record.profile)
   const key = providerAuthBannerKey(record)
+  const id = toastId(record.provider, record.profile)
 
   if (key && !state.dismissedKeys.has(key)) {
-    const wasAlreadyStale = prev.entries[record.provider]?.status === 'stale'
+    const wasAlreadyStale = prev.entries[entryKey]?.status === 'stale'
 
-    showStaleNotification(record, refreshingProviders.has(record.provider))
+    showStaleNotification(record, refreshingKeys.has(entryKey))
 
     if (!wasAlreadyStale) {
       dispatchNativeNotification({
@@ -101,13 +128,15 @@ export function handleProviderAuthChanged(payload: unknown): void {
       })
     }
   } else if (record.status === 'healthy' || record.status === 'absent') {
-    dismissNotification(toastId(record.provider))
+    withdrawToast(id)
   }
 }
 
 /** Ask the gateway to re-read, verify, and hot-swap credentials for *provider*. */
 export async function refreshProviderAuth(provider: string, profile?: string): Promise<void> {
-  if (refreshingProviders.has(provider)) {
+  const entryKey = providerAuthEntryKey(provider, profile)
+
+  if (refreshingKeys.has(entryKey)) {
     return
   }
 
@@ -117,9 +146,9 @@ export async function refreshProviderAuth(provider: string, profile?: string): P
     return
   }
 
-  refreshingProviders.add(provider)
+  refreshingKeys.add(entryKey)
 
-  const current = $providerAuthHealth.get().entries[provider]
+  const current = $providerAuthHealth.get().entries[entryKey]
 
   if (current?.status === 'stale') {
     showStaleNotification(current, true)
@@ -134,10 +163,17 @@ export async function refreshProviderAuth(provider: string, profile?: string): P
     if (result?.health) {
       handleProviderAuthChanged(result.health)
     }
-  } finally {
-    refreshingProviders.delete(provider)
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : 'Refresh failed. Try again.'
+    const after = $providerAuthHealth.get().entries[entryKey]
 
-    const after = $providerAuthHealth.get().entries[provider]
+    if (after?.status === 'stale') {
+      showStaleNotification({ ...after, detail }, false)
+    }
+  } finally {
+    refreshingKeys.delete(entryKey)
+
+    const after = $providerAuthHealth.get().entries[entryKey]
 
     if (after?.status === 'stale') {
       const key = providerAuthBannerKey(after)
@@ -166,15 +202,22 @@ export async function hydrateProviderAuthHealth(profile?: string): Promise<void>
       return
     }
 
-    const next = hydrateProviderAuthState($providerAuthHealth.get(), result.providers)
+    const prev = $providerAuthHealth.get()
+    const next = hydrateProviderAuthState(prev, result.providers, profile)
 
     $providerAuthHealth.set(next)
 
-    for (const entry of Object.values(next.entries)) {
+    for (const [key, oldEntry] of Object.entries(prev.entries)) {
+      if (!next.entries[key] || next.entries[key].status === 'healthy') {
+        withdrawToast(toastId(oldEntry.provider, oldEntry.profile))
+      }
+    }
+
+    for (const [entryKey, entry] of Object.entries(next.entries)) {
       const key = providerAuthBannerKey(entry)
 
       if (key && !next.dismissedKeys.has(key)) {
-        showStaleNotification(entry, refreshingProviders.has(entry.provider))
+        showStaleNotification(entry, refreshingKeys.has(entryKey))
       }
     }
   } catch {
@@ -183,6 +226,7 @@ export async function hydrateProviderAuthHealth(profile?: string): Promise<void>
 }
 
 export function resetProviderAuthHealthForTests(): void {
-  refreshingProviders.clear()
+  refreshingKeys.clear()
+  programmaticWithdrawals.clear()
   $providerAuthHealth.set(EMPTY_PROVIDER_AUTH_HEALTH_STATE)
 }

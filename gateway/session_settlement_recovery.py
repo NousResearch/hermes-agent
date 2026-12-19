@@ -88,6 +88,9 @@ def completion_payload(row, settled, response, captured):
             model=str(captured_result.get('model') or ''))
     if isinstance(surface, dict):
         complete['error_surface'] = surface
+        if complete['status'] == 'error':
+            from hermes_cli.provider_auth_monitor import notify_auth_surface_failure
+            notify_auth_surface_failure(surface, captured_result.get('warning') or '')
     if captured_result.get('local_viewer'):
         if (final := _local_viewer_streamed_final(response, captured_result)) is not None:
             complete['text'] = complete['content'] = final

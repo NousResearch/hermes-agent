@@ -836,20 +836,30 @@ class GatewayPlatformReconcileMixin:
         from gateway.run import _async_profile_runtime_scope, _dispose_unused_adapter
         scope = (_async_profile_runtime_scope(self._primary_platform_home()) if self._multiplex_on()
                  else nullcontext())
+        primary = getattr(self, "_primary_profile_name", None) or "default"
+        holder = object()  # this start's hold on the bots it checked, until they publish or fail
         async with scope:
             pending = []
-            for platform, platform_config, build_print in items:
-                self.config.platforms[platform] = platform_config
-                adapter = await self._prepare_primary_adapter(platform, platform_config, build_print,
-                                                              deps_verdicts=deps_verdicts)
-                if adapter is None:
-                    continue
-                if self._primary_claim_refused(platform, adapter):
-                    await _dispose_unused_adapter(adapter)
-                    continue
-                pending.append((platform, platform_config, adapter))
-            raw = await self._start_connect_pending(pending)
-            await self._start_aggregate_connect_results(raw or [], [], [])
+            try:
+                for platform, platform_config, build_print in items:
+                    self.config.platforms[platform] = platform_config
+                    adapter = await self._prepare_primary_adapter(platform, platform_config, build_print,
+                                                                  deps_verdicts=deps_verdicts)
+                    if adapter is None:
+                        continue
+                    if self._primary_claim_refused(platform, adapter):
+                        await _dispose_unused_adapter(adapter)
+                        continue
+                    # Held from the check (no await between) through publication: a secondary profile's
+                    # reconnect checking the same bot meanwhile sees it owned, so one bot never gets two
+                    # consumers (a deferred secondary install landing beside this start, #147606).
+                    self._hold_secondary_claims(primary, platform, holder, self._adapter_claims(platform, adapter))
+                    pending.append((platform, platform_config, adapter))
+                raw = await self._start_connect_pending(pending)
+                await self._start_aggregate_connect_results(raw or [], [], [])
+            finally:
+                for platform, _config, _adapter in pending:
+                    self._release_secondary_claims(primary, platform, holder)
         self.delivery_router.adapters = self.adapters
         if getattr(self, "_failed_platforms", None):
             self._ensure_reconnect_watcher_running()

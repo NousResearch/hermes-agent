@@ -31,12 +31,13 @@ import {
 import { $unreadFinishedMarkers, markSessionUnreadFinished } from '@/store/session-unread'
 
 import { BotRow, GroupRow } from './bot-row'
-import { rosterWatermarks } from './bot-state'
+import { $openBotChat, rosterWatermarks } from './bot-state'
 import { openBotCanonicalChat } from './canonical-chat'
 import { $botMeta, $lastRoster, botMetaKey } from './data'
 import { $groupChats } from './group-chat'
 import { translateBotsIn } from './i18n-test-helper'
 import { deleteBot } from './profile-ops'
+import { hydrateRemoteRoster } from './remote-roster'
 import type * as RosterActions from './roster-actions'
 import type * as ScreenOpen from './screen-open'
 import type { RosterRow } from './types'
@@ -123,6 +124,239 @@ describe('remote Bot Chat status', () => {
     canonical_session: { id: 'shared', last_active }
   })
 
+  async function liveStudio() {
+    const actions = await vi.importActual<typeof RosterActions>('./roster-actions')
+    const { clearAllSessionStates, publishSessionState, recordSessionEventScope } = await import('@/store/session-states')
+    const { createClientSessionState } = await import('@/lib/chat-runtime')
+    const unbind = actions.bindRosterReads()
+    recordSessionEventScope({ connectionId: 'studio', profile: 'research', session_id: 'rt-studio' })
+
+    return {
+      ...actions,
+      publish: (busy: boolean, id = 'shared') =>
+        publishSessionState('rt-studio', { ...createClientSessionState(id), busy }),
+      dispose() {
+        unbind()
+        clearAllSessionStates()
+        $selectedStoredSessionId.set(null)
+        forgetSessionOwnerHintsForSession('shared')
+        $openBotChat.set(null)
+        $lastRoster.set([])
+        rosterWatermarks.clear()
+        $unreadFinishedSessionIds.set([])
+        $unreadFinishedMarkers.set({})
+      }
+    }
+  }
+
+  it.each([4, 6])('only marks replies after a watched live finish when leaving before the idle poll (%i)', async count => {
+    const { dispose, publish, trackInboundActivity } = await liveStudio()
+    const snapshot = (message_count: number) => ({
+      ...peer(1),
+      canonical_session: { id: 'shared', last_active: 1, message_count }
+    })
+    try {
+      $lastRoster.set([snapshot(2)])
+      trackInboundActivity($lastRoster.get())
+      setSessionOwnerHint('shared', peer(1).route!)
+      $selectedStoredSessionId.set('shared')
+      publish(true)
+      trackInboundActivity([{ ...snapshot(3), remoteTurn: 'working' }])
+      requestProfile.mockResolvedValue({ profiles: [snapshot(4)] })
+      await act(async () => {
+        publish(false)
+        $selectedStoredSessionId.set(null)
+        trackInboundActivity([snapshot(count)])
+      })
+      expect.soft($unreadFinishedSessionIds.get()).toHaveLength(count === 4 ? 0 : 1)
+      trackInboundActivity([snapshot(6)])
+      expect($unreadFinishedSessionIds.get()).toHaveLength(1)
+    } finally {
+      dispose()
+    }
+  })
+
+  it.each(['before', 'during', 'after'])('does not replay an older working poll %s a watched read', async order => {
+    const { dispose, publish, trackInboundActivity } = await liveStudio()
+    const push = (bot: RosterRow) => {
+      $lastRoster.set([bot])
+      trackInboundActivity([bot])
+    }
+    const workingPoll = async () => {
+      requestProfile.mockResolvedValueOnce({ profiles: [peer(2)] })
+      requestProfile.mockResolvedValueOnce({ sessions: [{ session_key: 'shared', status: 'working' }] })
+
+      return (await hydrateRemoteRoster([peer(1)], noop))[0]!
+    }
+    try {
+      push(peer(1))
+      setSessionOwnerHint('shared', peer(1).route!)
+      $selectedStoredSessionId.set('shared')
+      publish(true)
+      push(await workingPoll())
+      const pending = await workingPoll()
+      requestProfile.mockResolvedValueOnce({ profiles: [peer(2)] })
+      requestProfile.mockResolvedValueOnce({ sessions: [] })
+      if (order === 'before') {
+        push(pending)
+      }
+      await act(async () => {
+        publish(false)
+        $selectedStoredSessionId.set(null)
+        if (order === 'during') {
+          push(pending)
+        }
+      })
+      if (order === 'after') {
+        push(pending)
+      }
+      push(peer(2))
+      expect.soft($unreadFinishedSessionIds.get()).toHaveLength(0)
+      // A new turn can carry the very same timestamp on an older gateway.
+      push(await workingPoll())
+      push(peer(2))
+      expect($unreadFinishedSessionIds.get()).toHaveLength(1)
+    } finally {
+      dispose()
+    }
+  })
+
+  it.each(['draft', 'missing', 'delayed', 'fresh'])('routes a live finish after a %s snapshot', async source => {
+    const { dispose, openRosterBot: open, publish, trackInboundActivity } = await liveStudio()
+    const bot = source === 'missing' ? peer(1) : { ...peer(1), canonical_session: null }
+    try {
+      $lastRoster.set([bot])
+      trackInboundActivity([bot])
+      if (source !== 'missing') {
+        requestProfile.mockResolvedValue({ profiles: [bot] })
+        const pending = await hydrateRemoteRoster([peer(1)], noop)
+        vi.mocked(openBotCanonicalChat).mockResolvedValue({ registryId: 'shared', openedId: 'shared' })
+        expect(await open(bot)).toBe(true)
+        $openBotChat.set(null)
+        if (source === 'draft') {
+          $lastRoster.set([{ ...bot, retained: true }])
+        } else {
+          $lastRoster.set(source === 'fresh' ? await hydrateRemoteRoster([peer(1)], noop) : pending)
+        }
+      } else {
+        $lastRoster.set([{ ...bot, canonical_session: undefined }])
+      }
+      trackInboundActivity($lastRoster.get())
+      publish(true)
+      publish(false)
+      if (source === 'fresh') {
+        expect($unreadFinishedSessionIds.get()).toEqual(['shared'])
+
+        return
+      }
+      expect.soft($unreadFinishedSessionIds.get()).toHaveLength(1)
+      expect.soft($unreadFinishedSessionIds.get()).not.toContain('shared')
+      trackInboundActivity([peer(2)])
+      expect($unreadFinishedMarkers.get().research).toHaveLength(1)
+    } finally {
+      dispose()
+    }
+  })
+
+  it.each([false, true])('keeps running work on its active gateway (idle twin: %s)', async twin => {
+    const { publishSessionState, recordSessionEventScope, setSessionStalled } = await import('@/store/session-states')
+    const { $subagentsBySession } = await import('@/store/subagents')
+    const { $backgroundStatusBySession } = await import('@/store/composer-status')
+    const { dispose, publish } = await liveStudio()
+    const active = { ...peer(1), remoteSource: false }
+    $lastRoster.set([active])
+    if (twin) {
+      const { createClientSessionState } = await import('@/lib/chat-runtime')
+      recordSessionEventScope({ connectionId: 'peer', profile: 'research', session_id: 'rt-twin' })
+      publishSessionState('rt-twin', createClientSessionState('shared'))
+    }
+    const row = renderRow(active)
+    try {
+      act(() => {
+        publish(true)
+        setSessionStalled('shared', true)
+      })
+      expect.soft(within(row).getByRole('status').getAttribute('title')).toBe('Session running')
+      act(() => {
+        publish(false)
+        $subagentsBySession.set({
+          'rt-studio': [
+            {
+              id: 'child',
+              parentId: null,
+              goal: 'Check the roster',
+              status: 'running',
+              taskCount: 1,
+              taskIndex: 0,
+              startedAt: 1,
+              updatedAt: 2,
+              filesRead: [],
+              filesWritten: [],
+              stream: []
+            }
+          ]
+        })
+      })
+      expect.soft(within(row).getByRole('status').getAttribute('aria-label')).toBe('Background task running')
+      const tasks = $subagentsBySession.get()['rt-studio']!
+      const process = { id: 'one', title: 'Check', state: 'running', type: 'background' } as const
+      act(() => {
+        $subagentsBySession.set({})
+        $backgroundStatusBySession.set({ 'rt-studio': [process] })
+      })
+      expect.soft(within(row).getByRole('status').getAttribute('aria-label')).toBe('Background task running')
+      act(() => {
+        $subagentsBySession.set(twin ? { 'rt-twin': tasks } : {})
+        $backgroundStatusBySession.set(twin ? { 'rt-twin': [process] } : {})
+      })
+      expect(within(row).getByRole('status', { name: 'Finished — unread' })).toBeTruthy()
+    } finally {
+      act(() => {
+        $backgroundStatusBySession.set({})
+        $subagentsBySession.set({})
+        dispose()
+      })
+    }
+  })
+
+  it.each(['live', 'poll'])('counts one Studio reply with a same-id local row (%s first)', async first => {
+    const { dispose, publish, trackInboundActivity } = await liveStudio()
+    const local = { name: 'research', connectionId: 'local', canonical_session: { id: 'shared' } }
+    const remote = (at: number) => ({
+      ...peer(at),
+      canonical_session: { id: 'root', resolved_id: 'shared', last_active: at }
+    })
+    const props = { onDelete: noop, onEdit: noop, onGroup: noop, onNewSection: noop }
+    const rows = render(
+      <>
+        <BotRow {...props} bot={local} />
+        <BotRow {...props} bot={remote(2)} />
+      </>
+    )
+    const statuses = () =>
+      [...rows.container.querySelectorAll('[data-roster-key]')].map(row =>
+        row.querySelector('[role=status]')?.getAttribute('aria-label')
+      )
+    try {
+      act(() => {
+        $lastRoster.set([local, remote(1)])
+        trackInboundActivity($lastRoster.get())
+        publish(true)
+      })
+      expect.soft(statuses()[0]).toBeUndefined()
+      const finish = () => publish(false)
+      const poll = () => trackInboundActivity([local, remote(2)])
+      act(first === 'live' ? finish : poll)
+      act(first === 'live' ? poll : finish)
+      expect.soft(statuses()).toEqual([undefined, 'Finished — unread'])
+      expect($unreadFinishedMarkers.get().research).toHaveLength(1)
+      expect($unreadFinishedSessionIds.get()).toHaveLength(1)
+    } finally {
+      rows.unmount()
+      dispose()
+    }
+  })
+
   it('keeps an unread reply with its gateway across a transient reset and a same-id local open', async () => {
     const actions = await vi.importActual<typeof RosterActions>('./roster-actions')
     vi.mocked(openBotCanonicalChat).mockResolvedValue({ registryId: 'shared', openedId: 'shared' })
@@ -205,30 +439,43 @@ describe('remote Bot Chat status', () => {
     }
   })
 
-  it('counts one unread Bot Chat across compression and retires it when the new tip opens', async () => {
-    const actions = await vi.importActual<typeof RosterActions>('./roster-actions')
+  it.each(['live', 'poll'])('counts one unread across compression until the new tip opens (%s first)', async first => {
+    const { dispose, openRosterBot: open, publish, trackInboundActivity } = await liveStudio()
     const moved = (last_active: number, resolved_id: string) => ({
       ...peer(last_active),
       canonical_session: { id: 'root', resolved_id, last_active }
     })
     vi.mocked(openBotCanonicalChat).mockResolvedValue({ registryId: 'root', openedId: 'b' })
     try {
-      actions.trackInboundActivity([moved(1, 'a')])
-      actions.trackInboundActivity([moved(2, 'a')])
-      actions.trackInboundActivity([moved(3, 'b')])
+      const before = moved(1, 'shared')
+      const after = moved(3, 'b')
+      $lastRoster.set([before])
+      trackInboundActivity([before])
+      if (first === 'live') {
+        requestProfile.mockResolvedValue({ profiles: [before], sessions: [] })
+        const pending = await hydrateRemoteRoster([peer(1)], noop)
+        publish(true)
+        publish(true, 'a')
+        $lastRoster.set(pending)
+        publish(false, 'b')
+        expect.soft($unreadFinishedSessionIds.get()).toHaveLength(1)
+        expect.soft($unreadFinishedSessionIds.get()).not.toContain('b')
+      } else {
+        trackInboundActivity([moved(2, 'a')])
+      }
+      $lastRoster.set([after])
+      trackInboundActivity([after])
       expect($unreadFinishedSessionIds.get()).toHaveLength(1)
-      const row = renderRow(moved(3, 'b'))
+      const row = renderRow(after)
       expect(within(row).getByRole('status', { name: 'Finished — unread' })).toBeTruthy()
       await act(async () => {
-        expect(await actions.openRosterBot(moved(3, 'b'))).toBe(true)
+        expect(await open(after)).toBe(true)
         $sessions.set([])
       })
       expect($unreadFinishedSessionIds.get()).toEqual([])
       expect($unreadFinishedMarkers.get().research).toBeUndefined()
     } finally {
-      rosterWatermarks.clear()
-      $unreadFinishedSessionIds.set([])
-      $unreadFinishedMarkers.set({})
+      act(dispose)
     }
   })
 
@@ -296,10 +543,80 @@ describe('remote Bot Chat status', () => {
     }
   })
 
+  it('does not replay a reply read on the active source when it becomes inactive before the next poll', async () => {
+    const { dispose, openRosterBot: open, trackInboundActivity } = await liveStudio()
+    const snapshot = (message_count: number) => ({
+      ...peer(1),
+      canonical_session: { id: 'shared', last_active: 1, message_count }
+    })
+    const active = { ...snapshot(2), remoteSource: false }
+    vi.mocked(openBotCanonicalChat).mockResolvedValue({ registryId: 'shared', openedId: 'shared' })
+    requestProfile.mockResolvedValue({ profiles: [snapshot(4)] })
+    try {
+      $lastRoster.set([active])
+      trackInboundActivity([active])
+      expect(await open(active)).toBe(true)
+      $openBotChat.set(null)
+      trackInboundActivity([snapshot(4)])
+      expect($unreadFinishedSessionIds.get()).toEqual([])
+      trackInboundActivity([snapshot(6)])
+      expect($unreadFinishedSessionIds.get()).toHaveLength(1)
+    } finally {
+      dispose()
+    }
+  })
+
+  it.each([3, 4])('acknowledges only the messages available at open (read through %i)', async count => {
+    const actions = await vi.importActual<typeof RosterActions>('./roster-actions')
+    const snapshot = (message_count: number) => ({
+      ...peer(2),
+      canonical_session: { id: 'shared', last_active: 2, message_count }
+    })
+    const running = { ...snapshot(3), remoteTurn: 'working' as const }
+    vi.mocked(openBotCanonicalChat).mockResolvedValue({ registryId: 'shared', openedId: 'shared' })
+    requestProfile.mockResolvedValue({ profiles: [snapshot(count)] })
+    try {
+      actions.trackInboundActivity([snapshot(2)])
+      actions.trackInboundActivity([running])
+      expect(await actions.openRosterBot(running)).toBe(true)
+      actions.trackInboundActivity([snapshot(4)])
+      expect($unreadFinishedMarkers.get().research ?? []).toHaveLength(count === 3 ? 1 : 0)
+    } finally {
+      rosterWatermarks.clear()
+      $unreadFinishedSessionIds.set([])
+      $unreadFinishedMarkers.set({})
+    }
+  })
+
+  it.each(['working', 'waiting', 'unknown', 'idle'])('preserves unfinished no-count turns at open (%s)', async turn => {
+    const actions = await vi.importActual<typeof RosterActions>('./roster-actions')
+    vi.mocked(openBotCanonicalChat).mockResolvedValue({ registryId: 'shared', openedId: 'shared' })
+    requestProfile.mockImplementation(async (_route, method) => {
+      if (method === 'profiles.list') {
+        return { profiles: [peer(2)] }
+      }
+
+      return turn === 'unknown' ? {} : { sessions: [{ session_key: 'shared', status: turn }] }
+    })
+    try {
+      actions.trackInboundActivity([peer(2)])
+      if (turn === 'unknown' || turn === 'idle') {
+        actions.trackInboundActivity([{ ...peer(2), remoteTurn: 'working' }])
+      }
+      expect(await actions.openRosterBot(peer(2))).toBe(true)
+      actions.trackInboundActivity([peer(2)])
+      expect($unreadFinishedMarkers.get().research ?? []).toHaveLength(turn === 'idle' ? 0 : 1)
+    } finally {
+      rosterWatermarks.clear()
+      $unreadFinishedSessionIds.set([])
+      $unreadFinishedMarkers.set({})
+    }
+  })
+
   it.each(['working', undefined] as const)('does not re-light a reply read between polls (last turn: %s)', async turn => {
     const actions = await vi.importActual<typeof RosterActions>('./roster-actions')
     vi.mocked(openBotCanonicalChat).mockResolvedValue({ registryId: 'shared', openedId: 'shared' })
-    requestProfile.mockResolvedValue({ profiles: [peer(3)] })
+    requestProfile.mockResolvedValue({ profiles: [peer(3)], sessions: [] })
     const running = { ...peer(2), remoteTurn: turn }
     try {
       actions.trackInboundActivity([peer(1)])

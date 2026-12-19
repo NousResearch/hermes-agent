@@ -128,6 +128,7 @@ describe('new activity after the seed', () => {
     })
 
     trackInboundActivity([chatting('research', 100)])
+    trackInboundActivity([{ ...remote(100), remoteTurn: 'unknown' }])
     trackInboundActivity([remote(100)])
     trackInboundActivity([{ ...remote(200), remoteTurn: 'working' }])
     trackInboundActivity([{ ...remote(200), remoteTurn: 'unknown' }])
@@ -136,6 +137,55 @@ describe('new activity after the seed', () => {
     trackInboundActivity([remote(200)])
     trackInboundActivity([remote(200)])
     expect(markUnreadMock.mock.calls).toEqual([['remote-root', 'research', 'studio']])
+  })
+
+  it('detects a whole remote turn between polls without replaying stale snapshots', async () => {
+    const { trackInboundActivity } = await loadActions()
+    const remote = (message_count: number): RosterRow => ({
+      name: 'research',
+      connectionId: 'studio',
+      remoteSource: true,
+      canonical_session: { id: 'root', resolved_id: 'tip', last_active: 100, message_count }
+    })
+    for (const count of [2, 4, 2, 4]) {
+      trackInboundActivity([remote(count)])
+    }
+    expect(markUnreadMock.mock.calls).toEqual([['root', 'research', 'studio']])
+  })
+
+  it('does not replay activity observed on the active gateway after a switch', async () => {
+    const { trackInboundActivity } = await loadActions()
+    const bot = (message_count: number, remoteSource: boolean) => ({
+      name: 'research',
+      connectionId: 'studio',
+      sourceScoped: true,
+      remoteSource,
+      canonical_session: { id: 'chat', last_active: 100, message_count },
+      last_session: { id: 'side', last_active: 200 }
+    })
+    trackInboundActivity([bot(2, true)])
+    hostMock.setFocused('chat', { connectionId: 'studio', profile: 'research' })
+    trackInboundActivity([bot(4, false)])
+    expect(markUnreadMock).not.toHaveBeenCalled()
+    trackInboundActivity([{ ...bot(4, false), last_session: { id: 'side', last_active: 201 } }])
+    expect(markUnreadMock.mock.calls).toEqual([['side', 'research']])
+    hostMock.setFocused('')
+    markUnreadMock.mockClear()
+    trackInboundActivity([bot(4, true)])
+    expect(markUnreadMock).not.toHaveBeenCalled()
+    trackInboundActivity([bot(6, true)])
+    expect(markUnreadMock.mock.calls).toEqual([['chat', 'research', 'studio']])
+  })
+
+  it('uses the observed turn edge on peers without a message count', async () => {
+    const { trackInboundActivity } = await loadActions()
+    const remote = { ...chatting('research', 100), connectionId: 'studio', remoteSource: true }
+    trackInboundActivity([remote])
+    trackInboundActivity([{ ...remote, remoteTurn: 'working' }])
+    expect(markUnreadMock).not.toHaveBeenCalled()
+    trackInboundActivity([remote])
+    trackInboundActivity([remote])
+    expect(markUnreadMock.mock.calls).toEqual([['research-chat', 'research', 'studio']])
   })
 
   it('marks the canonical chat unread through core’s store', async () => {

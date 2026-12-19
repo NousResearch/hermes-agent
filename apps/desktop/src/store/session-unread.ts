@@ -16,11 +16,13 @@ import {
   $sessions,
   $unlistedSessionOwnerRows,
   $unreadFinishedSessionIds,
+  getSessionOwnerHint,
   getSessionOwnerHints,
   sessionMatchesStoredId,
   sessionPinId
 } from './session'
 import { $focusedSessionIsTile, $focusedStoredSessionId } from './session-focus'
+import type { SessionOwnerScope } from './session-request-router'
 // Cycle (session-states imports this module): $sessionTiles is read only inside functions.
 import { $sessionTiles } from './session-states'
 import { isBrowserWindow, isSecondaryWindow } from './windows'
@@ -456,6 +458,77 @@ const OWNER_MARKER = '\u0000owner:'
 
 export function ownerUnreadId(id: string, profile: string, connectionId: string) {
   return OWNER_MARKER + JSON.stringify([connectionId, profile, id])
+}
+
+interface BotChatUnreadOwner {
+  connectionId: string
+  profile: string
+  alias: string
+  id: string
+  tip?: string
+  onRead?: () => void
+  onRotate: (tip: string) => void
+}
+
+// Hidden chats have no session-list row to map a runtime tip back to its
+// durable root. This window's current roster is for unread identity only.
+let botChats: readonly BotChatUnreadOwner[] = []
+
+export function setBotChatUnreadOwners(owners: readonly BotChatUnreadOwner[]) {
+  botChats = owners
+}
+
+function botChatUnreadOwner(id: string, owner: SessionOwnerScope) {
+  const route = owner ?? getSessionOwnerHint(id)
+  if (!route || typeof route === 'string') {
+    return undefined
+  }
+
+  const profile = route.targetProfile || route.profile
+
+  return botChats.find(
+    chat =>
+      chat.connectionId === route.connectionId &&
+      (chat.profile === profile || chat.alias === profile) &&
+      (chat.id === id || chat.tip === id)
+  )
+}
+
+/** A runtime can compress and finish before the roster learns its new tip. */
+export function rotateBotChatUnread(previous: string, next: string, owner: SessionOwnerScope) {
+  if (owner && typeof owner !== 'string') {
+    botChatUnreadOwner(previous, owner)?.onRotate(next)
+  }
+}
+
+/** Both the live finish and a reconnect confirmation use the same identity as the roster poll. */
+export function lightUnreadCompletion(storedId: string, owner: SessionOwnerScope) {
+  const chat = botChatUnreadOwner(storedId, owner)
+  if (chat) {
+    // A namesake in focus is not a read. The roster checks both the root and the current tip.
+    if (chat.onRead) {
+      chat.onRead()
+    } else {
+      markSessionUnreadFinished(chat.id, chat.profile, chat.connectionId)
+    }
+
+    return
+  }
+
+  // With no listed row the socket-proven owner keeps a background profile's
+  // finish out of the active profile's bucket (#91710).
+  const profileHint = typeof owner === 'string' ? owner : owner?.profile?.trim() || undefined
+
+  // FOCUSED, not selected: a tile is never the primary selection.
+  if (storedId === $focusedStoredSessionId.get() || isMessagingCompletion(storedId, profileHint)) {
+    return
+  }
+
+  // A re-assert of a completion already read must not re-arm the dot.
+  const lastReadAt = $lastReadAtBySessionId.get()[storedId] ?? -1
+  if (Date.now() > lastReadAt) {
+    markSessionUnreadFinished(storedId, profileHint)
+  }
 }
 
 // Undefined means a legacy bare id. A malformed scoped marker must never

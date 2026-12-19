@@ -14,9 +14,15 @@ import { botRosterKey, botSelectionKey } from './data'
 import { getPluginCtx } from './shared'
 import type { RosterRow } from './types'
 
-// last_active watermark per source-qualified bot, seeded on first poll so a
-// fresh mount doesn't mark ancient history unread.
-export const rosterWatermarks = new Map<string, number>()
+// Per-owner observations, never used to resolve or open a chat. Message counts
+// are comparable only within one compression tip.
+interface RosterWatermark {
+  lastActive: number
+  canonical?: { tip: string; at: number; count?: number } | null
+  pending?: string
+}
+
+export const rosterWatermarks = new Map<string, RosterWatermark>()
 
 // Last preview text we actually surfaced (toasted) per bot, used to suppress
 // duplicate activity toasts when last_active keeps advancing (a busy bridge

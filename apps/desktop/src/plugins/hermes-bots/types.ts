@@ -46,6 +46,7 @@ export interface CanonicalSession {
   /** Compression-lineage tip — the live session a durable id currently maps to. */
   resolved_id?: string
   last_active?: number
+  message_count?: number
   preview?: string
   root_title?: string
   title?: string
@@ -123,6 +124,8 @@ export interface RosterRow {
   /** Kept from an earlier paint because its source did not answer this
    *  fetch: shown, but never evidence of what the backend holds now. */
   retained?: boolean
+  /** Renderer-local ordering, independent of the gateway's last_active precision. */
+  rosterRevision?: number
   route?: ProfileRoute
   sourceError?: null | string
   sourceMissing?: boolean

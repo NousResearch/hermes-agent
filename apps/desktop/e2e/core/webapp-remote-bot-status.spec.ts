@@ -39,6 +39,7 @@ test('a secondary gateway reports only its own Bot Chat as running, then unread 
     writeProviderHome(other.hermesHome, provider.url)
     const remote = await startRemoteBackend(other)
     const finish = gate()
+    const second = gate()
     try {
       const id = execFileSync(
         process.env.HERMES_E2E_PYTHON || 'python3',
@@ -137,7 +138,21 @@ print(save_connection(json.load(sys.stdin))[0]['id'])
       await expect(row.getByRole('status')).toHaveCount(0)
       await expect(row.getByTitle(draft)).toHaveCount(0)
       await expect(local.getByTitle(draft)).toBeVisible()
+
+      // Reading the first reply must not consume another in the same activity heartbeat.
+      await local.click()
+      await expect(local).toHaveClass(/ui-row-active-background/)
+      await expect(local).not.toHaveAttribute('aria-busy', 'true', { timeout: 15000 })
+      provider.script('U2-second', [{ text: ['Rechecking ', 'the studio roster.'], holdAfterFirstChunk: second }])
+      await send(sender, 'U2-second another reply', 'Enter', wire)
+      await provider.streamStarted('U2-second')
+      await expect(row.getByRole('status', { name: 'Session running' })).toBeVisible({ timeout: 20000 })
+      await expect(local).toHaveClass(/ui-row-active-background/)
+      second.open()
+      await expect(row.getByRole('status', { name: 'Finished — unread' })).toBeVisible({ timeout: 20000 })
+      await expect(local.getByRole('status')).toHaveCount(0)
     } finally {
+      second.open()
       finish.open()
       await remote.kill()
       other.cleanup()

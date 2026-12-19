@@ -1230,6 +1230,28 @@ def resolve_codex_catalog_credentials() -> tuple[str, str]:
     return "", ""
 
 
+def codex_token_may_reach_chatgpt(access_token: Any) -> bool:
+    """Whether ``access_token`` may be sent to chatgpt.com: a ChatGPT OAuth JWT, or an opaque Codex
+    access token stored as an ``openai-codex`` pool row whose own route is chatgpt.com.
+
+    The opaque case is a token added with ``hermes auth add openai-codex --type api-key`` for the
+    direct backend: the chat route already sends it there, so a catalog or context probe exposes it
+    to no new host. A key that is not stored, or whose row routes to a gateway (the row's URL,
+    ``HERMES_CODEX_BASE_URL`` or ``model.base_url``), stays off chatgpt.com (#121486)."""
+    token = _stripped(access_token)
+    if not token:
+        return False
+    if _decode_jwt_claims(token):
+        return True
+    from hermes_cli.auth import read_credential_pool
+    from utils import base_url_host_matches
+    for entry in _codex_pool_dicts(read_credential_pool("openai-codex")):
+        if _stripped(entry.get("access_token")) == token:
+            route = _codex_pool_route_base_url(_stripped(entry.get("base_url")))
+            return base_url_host_matches(route, "chatgpt.com")
+    return False
+
+
 def _login_openai_codex(args, pconfig: ProviderConfig, *, force_new_login: bool = False) -> None:
     """OpenAI Codex login: device code by default, browser PKCE when opted in (``--browser`` /
     ``auth.codex_login_flow``). Tokens stored in ~/.hermes/auth.json."""

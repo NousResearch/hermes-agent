@@ -24,9 +24,11 @@ afterEach(() => {
 })
 
 const statusArgs = {
+  connectionId: null,
   hasPaintedTranscript: true,
   isPrimary: true,
   onRetryResume: () => undefined,
+  ownerConnectionId: null,
   profile: null,
   resumeError: undefined,
   resumeId: 'stored-1'

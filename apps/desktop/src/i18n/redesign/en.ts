@@ -973,7 +973,8 @@ export const enRedesign: RedesignOverlay = {
     cwdStagedMessage: 'Restart the desktop backend to apply cwd changes to this active chat.',
     sessionExported: 'Chat exported',
     sessionExportFailed: 'Could not export chat',
-    sessionOpenFailed: "Couldn't open this chat"
+    sessionOpenFailed: "Couldn't open this chat",
+    sessionReconnectFailed: "Couldn't reconnect to this chat"
   },
   tips: {
     items: {

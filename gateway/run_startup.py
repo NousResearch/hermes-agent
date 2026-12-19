@@ -1567,6 +1567,8 @@ class GatewayStartupMixin:
         from gateway.run import _planned_restart_notification_pending, _restart_notification_pending
         from gateway.shutdown_flush import recover_gateway_pending
         await self._start_post_connect_services(connected_count)
+        from hermes_cli.mem_trim import freeze_boot_heap  # later idle full collections skip the boot heap (#153727)
+        freeze_boot_heap(reason="gateway boot")
         # Let fresh adapters settle before lifecycle sends (helps Discord thread deliveries).
         if connected_count > 0:
             await asyncio.sleep(1.0)

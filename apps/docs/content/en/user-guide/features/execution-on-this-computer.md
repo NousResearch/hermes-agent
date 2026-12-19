@@ -110,6 +110,12 @@ process tree on a timeout or when the agent's turn is interrupted.
   the Off setting, other connections and other chats; which commands run is the approvals' call.
 - Requests go only to the app window that turned the setting on: another viewer of the same chat
   (the web dashboard, a second window) never receives them and cannot answer them.
+- Only chats that started in Desktop, the CLI, or the TUI (local sessions) can reach your computer,
+  and only through the Desktop window that turned the setting on. Every messaging-platform conversation
+  (a Slack channel, a Telegram group, or any messaging DM — including your own) is excluded: neither
+  its turns nor any subagents those turns start get the `device` parameter, and nothing asked there
+  runs on your computer. The same holds immediately when you `/handoff` a local chat to a messaging
+  platform: any bound device route is withdrawn and can no longer execute requests on your computer.
 - If the Desktop app is closed or disconnected, the agent's calls with `device="user"` fail with a
   clear "not connected" error; nothing falls back to running on the agent's machine.
 - Hermes's dangerous-command approvals are judged on the command text before it is sent, exactly as

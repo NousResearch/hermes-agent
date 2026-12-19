@@ -583,7 +583,8 @@ export const jaOverrides = {
         disabledDesc: '検出済みですが、Hermes では無効になっています。',
         lockedDesc:
           '検出済み。エージェントがログイン情報を必要とするときにロック解除を求めます。今すぐ解除することもできます。',
-        unlockedDesc: 'このセッションでロック解除済み。30分間操作がないか Hermes を閉じると自動的にロックされます。',
+        unlockedDesc:
+          '「ロック」を選択するか Hermes が停止するまでロック解除状態が続くため、定期実行タスクやチャットで引き続き使えます。1Password の対話型セッションはそれより早く期限切れになることがあります。',
         statusLocked: 'ロック中',
         statusNotDetected: '未検出',
         statusOff: 'オフ',
@@ -1490,9 +1491,28 @@ export const jaOverrides = {
       clearDirFailed: 'デフォルトディレクトリをクリアできませんでした'
     },
     backup: {
-      restoreUnknown:
-        '復元が完了したか確認できませんでした。エージェントは引き続き予約されています。「再確認」では復元を再開せず、状態のみを確認します。',
       sourceChanged: '転送元のアドレスが変更されたか、確認できませんでした。最初からやり直して、転送前に転送元を確認してください。',
+      allowAccessTitle: 'Hermes Cloud マシンへのアクセスを許可',
+      allowAccessHelp: 'Nous Portal にはサインイン済みです。この Hermes が Hermes Cloud マシンを開くことを一度許可すると、ここに表示されます。',
+      allowAccess: 'Hermes Cloud マシンへのアクセスを許可',
+      machinesNotListed: 'クラウドマシンの一覧をまだ取得できません。',
+      newAgentTitle: '新しいクラウドマシン',
+      pitchTitle: 'Hermes Cloud に移す理由',
+      pitchPoints: [
+        '常に稼働：このコンピューターがスリープ中や電源オフでも、エージェントは作業し、返信し、ルーチンを実行し続けます。',
+        'モバイルアプリでもシームレス：スマホから、履歴も含めて同じエージェントとチャットできます。',
+        'どこでも同じエージェント：デスクトップ、Web、モバイルがすべて同じ場所につながります。',
+        'このコンピューターはそのまま：エージェントをコピーするだけで、ここから移動はしません。'
+      ],
+      agentsTitle: 'コピーするエージェント',
+      collision: (cloud, name) => `${cloud} にはすでに ${name} という名前のエージェントがあります。このエージェントの新しい名前を選んでください。`,
+      invalidName: '小文字、数字、- と _ を使ってください（「default」は不可）。',
+      duplicateName: 'ここにある別のエージェントがすでにこの名前になっています。',
+      renameLabel: agent => `${agent} の新しい名前`,
+      copyAgents: (count, cloud) => `${count} 件のエージェントを ${cloud} にコピー`,
+      doneAgents: (count, cloud) => `${count} 件のエージェントが、既存のエージェントと並んで ${cloud} に追加されました。`,
+      signInsAgain: (providers, cloud) => `${cloud} で ${providers} に再度サインインしてください。サインイン情報はこのコンピューターから出ません。`,
+      notAdded: (name, error) => `追加されませんでした：${name}。${error}`,
       unavailableHere:
         'このエージェントでは使用できません。設定はマシン上の設定ファイルではなくリモート構成に保存されており、バックアップと転送はそのファイルをコピーするためです。'
     },
@@ -2889,6 +2909,15 @@ export const jaOverrides = {
     queueSend: '送信',
     queueDelete: '削除',
     queueLostNote: '再起動中にターンが失われました',
+    workerChecking: '前回の実行状況を確認中',
+    workerPaused: 'チャットを一時停止しました。前回の処理がまだ続いている可能性があります。',
+    workerStillPaused: '一時停止中です。前回の処理がまだ続いている可能性があります。',
+    workerCheckAgain: '再確認',
+    workerInspect: '進捗を確認',
+    workerLeavePaused: '一時停止のままにする',
+    workerCheckFailed: '前回の実行状況を確認できませんでした。チャットは一時停止のままです。',
+    workerNoProgress: '保存された進捗はまだありません。',
+    workerReadFailed: '保存された進捗を読み取れませんでした。',
     restoreImageDraft: '画像の下書きを復元',
     queueCancelFailed: 'キュー内のターンを削除できませんでした',
     queueLostDiscard: '破棄',
@@ -4233,6 +4262,8 @@ export const jaOverrides = {
     readOnlyTranscriptBody:
       'この古いチャットを所有するバックエンドがまだ接続されていないため、読み取り専用のトランスクリプトとして開きました。履歴は無事です。バックエンドが所有を認識するまで送信は無効です。',
     readOnlyTranscriptSendBlocked: 'このチャットは読み取り専用トランスクリプトとして開いています。送信は無効です。',
+    machineUnreachable: machine => (machine ? `${machine} に接続できません` : 'マシンに接続できません'),
+    sessionReconnectFailed: 'このセッションに再接続できませんでした',
     resumeStrandedTitle: 'このセッションを読み込めませんでした',
     resumeStrandedBody:
       'このセッションへの接続に失敗し、自動再試行も停止しました。ゲートウェイが実行中か確認してから、もう一度お試しください。',

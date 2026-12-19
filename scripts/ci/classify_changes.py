@@ -368,6 +368,7 @@ _UPDATE_PIPELINE = (
     "gateway/code_skew.py",
     "gateway/host_rendezvous.py",
     "gateway/shutdown_forensics.py",
+    "gateway/shutdown_watchdog.py",  # Windows pause waits for gateway teardown after Force
     "gateway/restart.py",
     "gateway/host_topology.py",  # update --force: the served homes of a host multiplexer
     "gateway/systemd_scope.py",  # update --force: stops the scopes of a killed gateway's children

@@ -31,6 +31,49 @@ def _cc():
     return context_compressor
 
 
+def excerpt_running_turn(rows: list[dict[str, Any]], engine: Any) -> None:
+    """Shrink a UID-less engine's restored tool round, not its ask, call IDs or loaded skills.
+
+    Apply the engine's threshold to the aggregate: many modest results can fill the
+    window together. Keep the newest output whole once the round fits the budget.
+    """
+    tools = [i for i, row in enumerate(rows) if isinstance(row, dict) and row.get("role") == "tool"
+             and isinstance(row.get("content"), str)]
+    size = sum(len(rows[i]["content"]) for i in tools)
+    configured = getattr(engine, "proactive_prune_min_result_chars", None)
+    budget = configured if isinstance(configured, int) and configured > 0 else 8000
+    if size <= budget:
+        return
+    cc = _cc()
+    calls = cc._tool_calls_by_id(rows)
+    protected = cc._collect_protected_skill_names(rows, 0)
+    from agent.compression_marker import ELISION_MARKER_MAX_LEN, elide_middle
+
+    # A full unread stub per call can itself overflow a wide parallel round.
+    # Keep both ends even at the expense of the target when markers alone won't fit.
+    share = budget // len(tools)
+    edge = max(1, (share - ELISION_MARKER_MAX_LEN) // 2)
+    for i in tools:
+        original = rows[i]
+        body = original["content"]
+        name, args = calls.get(original.get("tool_call_id", ""), ("unknown", ""))
+        if cc._is_protected_skill_row(name, args, protected) or not cc._is_demotable_text(body, 0):
+            continue
+        if len(body) <= share:
+            continue
+        excerpt = body if is_unread_excerpt(original) else unread_excerpt_stub(name, args, body)
+        if len(excerpt) > share:
+            excerpt = elide_middle(body, edge, edge)
+        if len(excerpt) >= len(body):
+            continue
+        rows[i] = {**original, "content": excerpt}
+        mark_unread_excerpt(rows[i])
+        rows[i].pop("api_content", None)
+        size -= len(body) - len(excerpt)
+        if size <= budget:
+            break
+
+
 def _search_fields(content: str) -> dict:
     # Project instructions are appended after dispatch, outside the result JSON.
     body = content.partition("\n\n[Subdirectory context discovered: ")[0]

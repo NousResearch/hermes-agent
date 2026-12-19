@@ -479,6 +479,8 @@ gateway:
     state_yes: "نعم ⚡"
     state_no: "لا"
     queued: "**المتابعات في الطابور:** {count}"
+    network_wait: "**سُجّل انتظار الشبكة:** {since}؛ المهلة الأصلية {deadline}."
+    network_wait_interrupted: "**دور لم يُحسم:** سُجّل انتظار الشبكة في {since}."
     platforms: "**المنصّات المتصلة:** {platforms}"
   discard:
     nothing: "لا شيء لتجاهله: لا توجد في هذه المحادثة جولة فُقدت أثناء إعادة التشغيل."

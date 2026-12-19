@@ -1,33 +1,24 @@
 name: browserpaw
+title: "BrowserPaw"
 repo: https://github.com/GoldenLoaf24h/browserpaw
-sha: 66a7349532a5ab6251b2090d2a4ab347aa07ad45
-subdir: "plugins/browserpaw"
-description: >-
-  Drive your own Chrome from Hermes through a BrowserPaw MCP server you configure: 16 browserpaw_* tools for navigation, indexed DOM reading, click/fill, batch actions, screenshots and tabs. Disclosure — a thin wrapper over a BrowserPaw MCP server you add yourself (mcp_servers.browserpaw, plus plugins.entries.browserpaw.mcp_allowlist: [browserpaw]); it drives your real Chrome profile (logged-in sessions, cookies) through the separately installed BrowserPaw extension and native host on 127.0.0.1:12306, whose credential lives in ~/.chrome-mcp/bridge-token; the agent can click, fill, submit and read pages without a Hermes approval prompt unless you set trust: untrusted on that server (the README sample enables the full 50-tool profile, including in-page JavaScript, HttpOnly cookie reads and raw CDP, as native Hermes MCP tools); the optional Jev remote mode sends structured page state to TypeSafe AI or a base URL you set, and its local model download contacts hf-mirror.com/aifasthub.com/huggingface.co (probing baidu.com/bilibili.com first).
+sha: df6425d3d4e8448fd7ea511d04c3b8519dc852c5
+subdir: "plugins/browserpaw-hermes"
+description: "Run the local BrowserPaw CLI as one Hermes tool and register its canonical Agent Skill for controlling the user's existing Chrome or Microsoft Edge profile, fast web search/fetch, and learned workflows in ~/.browserpaw. Disclosure — runs the separately installed browserpaw npm CLI (not covered by this entry's pin) with its Chrome/Edge extension and loopback native host, passing it the Hermes process environment; without a Hermes approval prompt the agent can drive your real browser profile and logged-in sessions: navigate, click, fill and submit forms, run in-page JavaScript and raw CDP commands, fetch/search web pages, read cookie values, history and bookmarks, upload local files to sites, download files, save/run learned workflows, and turn on opt-in local site memory under ~/.browserpaw; output files are confined to ~/.browserpaw/out, file reads and writes are checked against Hermes' file-safety rules, the agent cannot run setup, uninstall, doctor --fix, downloads reveal, or stdin placeholders, and its calls turn off CLI self-updates; it reads no credentials itself and sends no telemetry."
 maintainer: GoldenLoaf24h
 tier: community
 category: web
 requires_hermes: ">=0.21.5"
-docs_url: "https://github.com/GoldenLoaf24h/browserpaw#readme"
-version: "4.0.0"
+docs_url: "https://github.com/GoldenLoaf24h/browserpaw/tree/df6425d3d4e8448fd7ea511d04c3b8519dc852c5/plugins/browserpaw-hermes#readme"
+version: "5.1.1"
+image: "https://raw.githubusercontent.com/GoldenLoaf24h/browserpaw/df6425d3d4e8448fd7ea511d04c3b8519dc852c5/docs/images/readme/hero-light.png"
+screenshots:
+  - "https://raw.githubusercontent.com/GoldenLoaf24h/browserpaw/df6425d3d4e8448fd7ea511d04c3b8519dc852c5/docs/images/readme/overview.png"
+  - "https://raw.githubusercontent.com/GoldenLoaf24h/browserpaw/df6425d3d4e8448fd7ea511d04c3b8519dc852c5/docs/images/readme/control-policy.png"
+  - "https://raw.githubusercontent.com/GoldenLoaf24h/browserpaw/df6425d3d4e8448fd7ea511d04c3b8519dc852c5/docs/images/readme/learning.png"
+  - "https://raw.githubusercontent.com/GoldenLoaf24h/browserpaw/df6425d3d4e8448fd7ea511d04c3b8519dc852c5/docs/images/readme/marketplace.png"
 capabilities:
   provides_tools:
-    - browserpaw_act_toward_goal
-    - browserpaw_navigate
-    - browserpaw_read_dom
-    - browserpaw_interact_index
-    - browserpaw_fill_index
-    - browserpaw_batch_actions
-    - browserpaw_screenshot
-    - browserpaw_smart_scroll
-    - browserpaw_scroll_until_found
-    - browserpaw_inspect_media
-    - browserpaw_grep
-    - browserpaw_get_markdown
-    - browserpaw_switch_tab
-    - browserpaw_close_tabs
-    - browserpaw_get_windows_and_tabs
-    - browserpaw_tool_docs
+    - browserpaw
   provides_hooks: []
   provides_middleware: []
   requires_env: []

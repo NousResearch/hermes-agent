@@ -133,11 +133,12 @@ def test_completion_preflight_runs_in_target_profile_scope(mux):
     """An async-delegation completion for a secondary session must be classified against THAT
     profile's state.db (the watcher runs unscoped, where the row does not exist → ``terminal``)."""
     from gateway import run as run_module
-    from hermes_state import SessionDB
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_session
 
     db_home = mux.home / "profiles" / "team_b"
-    SessionDB(db_path=db_home / "state.db").create_session(
-        session_id="sess-b", source="telegram", session_key="agent:team_b:telegram:dm:1", profile_name="team_b")
+    with open_persistence(profile_scope(home=db_home)) as store:
+        seed_session(store, "sess-b", "telegram", session_key="agent:team_b:telegram:dm:1", profile_name="team_b")
     runner = mux.runner
     runner._session_db_pinned = run_module._SESSION_DB_UNPINNED
     runner._session_db_handles, runner._session_db_handles_lock = {}, threading.Lock()
@@ -163,7 +164,8 @@ def test_raw_api_server_child_notice_follows_the_served_profile_policy(
     from typing import cast
 
     from gateway import run as run_module
-    from hermes_state import SessionDB
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_session
 
     home = tmp_path / "home"
     served = home / "profiles" / "builder"
@@ -172,8 +174,8 @@ def test_raw_api_server_child_notice_follows_the_served_profile_policy(
     policy = "delegation:\n  surface_child_process_notifications: {}\ndisplay:\n  background_process_notifications: all\n"
     (home / "config.yaml").write_text(policy.format(str(launch_policy).lower()))
     (served / "config.yaml").write_text(policy.format(str(served_policy).lower()))
-    db = SessionDB(db_path=served / "state.db")
-    db.create_session(session_id="raw-session", source="api_server", profile_name="builder")
+    db = open_persistence(profile_scope(home=served))
+    seed_session(db, "raw-session", "api_server", profile_name="builder")
     turns = []
 
     async def api_turn(**kw):
@@ -205,3 +207,201 @@ def test_raw_api_server_child_notice_follows_the_served_profile_policy(
     finally:
         db.close()
     assert turns == ([("raw-session", "builder")] if served_policy else [])
+
+
+def _pair(store, user_id):
+    code = store.generate_code("telegram", user_id, "")
+    assert store.approve_code("telegram", code)
+
+
+def test_unregistered_secondary_ignores_launch_profile_pairing_grants(mux):
+    """A secondary adapter is live before its PairingStore is registered (and stays so when the store
+    cannot be created); a grant in the launch profile's store must not authorize its senders, while
+    the launch profile and unstamped sources keep using that store."""
+    _pair(mux.runner.pairing_store, "555")
+    via_team_b = mux.team_b.build_source(chat_id="555", chat_type="dm", user_id="555")
+    assert via_team_b.profile == "team_b"
+    assert mux.runner._pairing_store_for(via_team_b) is None
+    assert mux.runner._is_user_authorized(via_team_b) is False
+
+    unstamped = SessionSource(platform=Platform.TELEGRAM, chat_id="555", chat_type="dm", user_id="555")
+    launch = SessionSource(platform=Platform.TELEGRAM, chat_id="555", chat_type="dm", user_id="555",
+                           profile="default")
+    for source in (unstamped, launch):
+        assert mux.runner._pairing_store_for(source) is mux.runner.pairing_store
+        assert mux.runner._is_user_authorized(source) is True
+
+    own = PairingStore(profile="team_b")
+    mux.runner.pairing_stores["team_b"] = own
+    assert mux.runner._is_user_authorized(via_team_b) is False
+    _pair(own, "555")
+    assert mux.runner._is_user_authorized(via_team_b) is True
+
+
+def test_sender_authorization_never_waits_for_another_profiles_vault_pull(mux, tmp_path, monkeypatch):
+    """#152902: team_b's sender check enters team_b's scope on the event loop while another profile's
+    secret-source pull is in flight; it must finish without waiting for that pull."""
+    from agent.secret_sources import registry
+    from hermes_cli import env_loader
+
+    vault = tmp_path / "vault_home"
+    vault.mkdir()
+    (vault / "config.yaml").write_text("secrets:\n  command:\n    enabled: true\n    command: \"true\"\n")
+    entered, release = threading.Event(), threading.Event()
+
+    def _slow_pull(cfg, home, environ=None):
+        entered.set()
+        release.wait(timeout=20)
+        raise RuntimeError("vault unreachable")
+
+    monkeypatch.setattr(registry, "apply_all", _slow_pull)
+    env_loader.reset_secret_source_cache()
+    source = mux.team_b.build_source(chat_id="72719239", chat_type="dm", user_id="72719239")
+    puller = threading.Thread(target=env_loader.hydrate_profile_secret_sources, args=(vault,), daemon=True)
+    puller.start()
+    result, done = {}, threading.Event()
+
+    def _authorize():
+        result["allowed"] = mux.runner._is_user_authorized_for_source(source)
+        done.set()
+
+    try:
+        assert entered.wait(timeout=10)
+        threading.Thread(target=_authorize, daemon=True).start()
+        assert done.wait(timeout=5), "sender authorization waited for another profile's vault pull"
+    finally:
+        release.set()
+        puller.join(timeout=10)
+        env_loader.reset_secret_source_cache()
+    assert result["allowed"] is True
+
+
+def _vault_allowlist(mux, monkeypatch):
+    """team_b's allowlist for sender 99 comes only from its secret source; every pull records its thread."""
+    from agent.secret_sources import registry
+    from hermes_cli import env_loader
+
+    team_b = mux.home / "profiles" / "team_b"
+    (team_b / "config.yaml").write_text(
+        "secrets:\n  command:\n    enabled: true\n    command: \"printf TELEGRAM_ALLOWED_USERS=99\"\n")
+    (team_b / ".env").write_text("")
+    pulls, real = [], registry.apply_all
+
+    def _spy(cfg, home, environ=None):
+        pulls.append(threading.current_thread())
+        return real(cfg, home, environ=environ)
+
+    monkeypatch.setattr(registry, "apply_all", _spy)
+    env_loader.reset_secret_source_cache()
+    source = mux.team_b.build_source(chat_id="99", chat_type="dm", user_id="99")
+    return team_b, source, pulls
+
+
+@pytest.mark.platforms("posix")  # the real secrets.command provider resolves nothing on Windows
+def test_platform_event_on_a_cold_profile_waits_off_loop_and_is_delivered(mux, monkeypatch):
+    """#152902: the secondary platform-event wrapper on a cold profile pulls its secret source off the
+    loop, then authorizes the vault-allowlisted sender and dispatches the hook (never on-loop, never dropped)."""
+    from hermes_cli import lifecycle
+
+    _, source, pulls = _vault_allowlist(mux, monkeypatch)
+    delivered = []
+    monkeypatch.setattr(lifecycle, "has_hook", lambda name: name == "gateway_platform_event")
+    monkeypatch.setattr(lifecycle, "invoke_hook", lambda name, **kw: delivered.append(kw))
+    handler = mux.runner._make_profile_platform_event_handler("team_b")
+
+    async def _run():
+        loop_thread = threading.current_thread()
+        await handler({"kind": "reaction"}, source)
+        return loop_thread
+
+    loop_thread = asyncio.run(_run())
+    assert delivered == [{"kind": "reaction"}]
+    assert pulls and loop_thread not in pulls
+
+
+@pytest.mark.platforms("posix")  # the real secrets.command provider resolves nothing on Windows
+def test_sync_check_during_a_reload_binds_the_prepared_policy_without_pulling_on_loop(mux, monkeypatch):
+    """#152902: once an async entry prepared team_b, a reload (``.env`` memo invalidated, then the source
+    reset) leaves synchronous on-loop checks (revived loops, the secondary bot's button callback) judging
+    on that policy while it re-pulls off the loop."""
+    from gateway import profile_scope_prefetch as prefetch
+    from hermes_cli import env_loader
+    from hermes_cli.profile_env import invalidate_env_file_cache
+    from hermes_constants import hermes_home_key
+
+    team_b, source, pulls = _vault_allowlist(mux, monkeypatch)
+    callback = mux.runner._make_adapter_auth_check(Platform.TELEGRAM, profile_name="team_b")
+
+    async def _run():
+        loop_thread = threading.current_thread()
+        async with prefetch.prefetched_profile_scopes([team_b]):  # an earlier event's off-loop preparation
+            pass
+        invalidate_env_file_cache()  # reload_env's order: the memo first, then the source pull
+        env_loader.reset_secret_source_cache(team_b)
+        assert mux.runner._revived_sender_authorized(source, "loop", "sid") is True
+        assert callback("99", "dm", "99") is True
+        assert loop_thread not in pulls
+        await asyncio.wait_for(prefetch._REFRESHING[hermes_home_key(team_b)], timeout=20)  # refreshed off-loop
+        assert env_loader.secret_sources_ready(team_b)
+
+    asyncio.run(_run())
+
+
+@pytest.mark.platforms("posix")  # the real secrets.command provider resolves nothing on Windows
+def test_off_loop_refresh_config_backend_unavailable_does_not_crash_loop_and_clears_stale_policy(mux, monkeypatch):
+    """ConfigBackendUnavailable (a SystemExit) in a background refresh must neither terminate the
+    shared gateway event loop nor leave a stale fallback policy cached forever."""
+    from gateway import profile_scope_prefetch as prefetch
+    from hermes_cli import env_loader
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+    from hermes_constants import hermes_home_key
+
+    team_b, _source, _pulls = _vault_allowlist(mux, monkeypatch)
+
+    async def _run():
+        async with prefetch.prefetched_profile_scopes([team_b]):
+            pass
+        assert prefetch._last_prepared(team_b) is not None
+        env_loader.reset_secret_source_cache(team_b)
+
+        async def _boom(_home, *, fresh=False):
+            raise ConfigBackendUnavailable("remote backend unavailable")
+
+        monkeypatch.setattr(prefetch, "prepare_profile_scope", _boom)
+        with prefetch.authorization_scope(team_b, hydrate_secrets=False):
+            pass
+        task = prefetch._REFRESHING.get(hermes_home_key(team_b))
+        assert task is not None
+        await asyncio.wait_for(task, timeout=5)
+        # Event loop survived (SystemExit did not escape) and stale policy was cleared.
+        await asyncio.sleep(0)
+        assert prefetch._last_prepared(team_b) is None
+
+    asyncio.run(_run())
+
+
+@pytest.mark.platforms("posix")  # the real secrets.command provider resolves nothing on Windows
+def test_async_auth_does_not_admit_on_stale_policy_when_preparation_fails(mux, monkeypatch):
+    """When async preparation fails with ConfigBackendUnavailable, authorize_prepared clears
+    _LAST_PREPARED and fails closed (returns False) without hydrating inline on the event loop."""
+    from gateway import profile_scope_prefetch as prefetch
+    from hermes_cli import env_loader
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+
+    team_b, source, _pulls = _vault_allowlist(mux, monkeypatch)
+
+    async def _run():
+        async with prefetch.prefetched_profile_scopes([team_b]):
+            pass
+        assert prefetch._last_prepared(team_b) is not None
+        env_loader.reset_secret_source_cache(team_b)
+
+        async def _boom(_home, *, fresh=False):
+            raise ConfigBackendUnavailable("remote backend unavailable")
+
+        monkeypatch.setattr(prefetch, "prepare_profile_scope", _boom)
+        verdict = await prefetch.authorize_prepared(mux.runner, source)
+        assert verdict is False
+        assert prefetch._last_prepared(team_b) is None
+
+    asyncio.run(_run())

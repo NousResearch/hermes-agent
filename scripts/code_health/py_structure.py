@@ -124,7 +124,7 @@ def body_hash(node: ast.AST) -> str:
     finally:
         for ref, original in saved:
             _rename(ref, original)
-    return hashlib.sha1(dumped.encode("utf-8")).hexdigest()[:16]
+    return hashlib.sha1(dumped.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
 
 
 def _rename(ref: ast.Name | ast.Attribute, value: str) -> None:
@@ -134,7 +134,7 @@ def _rename(ref: ast.Name | ast.Attribute, value: str) -> None:
         ref.attr = value
 
 
-def _first_line(node: ast.AST) -> int:
+def _first_line(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> int:
     """A def/class starts at its first decorator: decorator code belongs to it (and moves
     with it), not to the module."""
     return min([node.lineno, *(d.lineno for d in getattr(node, "decorator_list", []))])

@@ -16,12 +16,12 @@ import json
 import threading
 from unittest.mock import MagicMock, patch
 
-from tools.delegate_tool import (
-    DELEGATE_TASK_SCHEMA,
+from tools.delegate_task_tool import DELEGATE_TASK_SCHEMA
+from agent.subagents.spawn import (
     _run_single_child,
     delegate_task,
 )
-from tools.delegation_output_schema import (
+from agent.subagents.output_schema import (
     append_output_contract,
     build_retry_message,
     validate_output,
@@ -163,6 +163,28 @@ def _run(child):
     return _run_single_child(0, "produce the address", child, _StubParent())
 
 
+def test_child_trace_counts_occurrences_not_replayed_rows_or_provider_ids():
+    from agent.subagents.child_run import _build_tool_trace
+
+    call = {"id": "x", "function": {"name": "lookup"}}
+    first = {"role": "assistant", "tool_calls": [call], "_tool_call_uids": {"x": "a"}}
+    folded = {"role": "assistant", "tool_calls": [call, call], "_tool_call_uids": {"x": ["a", "b"]}}
+    result = {"role": "tool", "tool_call_id": "x"}
+    trace = _build_tool_trace([first, folded, {**result, "_tool_call_uid": "b", "content": "BB"},
+                               {**result, "_tool_call_uid": "a", "content": "A"}])
+    assert [entry.get("result_bytes") for entry in trace] == [1, 2]
+    orphan = {**result, "_tool_call_uid": "gone", "content": "unrelated"}
+    assert "result_bytes" not in _build_tool_trace([first, orphan])[0]
+    legacy = {"role": "assistant", "tool_calls": [call]}
+    assert len(_build_tool_trace([legacy, legacy])) == 2
+    # An id repeated in a single response may share one uid. Keep both slots on replay.
+    repeated = {**first, "tool_calls": [call, call]}
+    failed = {**result, "_tool_call_uid": "a", "content": '{"error":"failed"}'}
+    ok = {**result, "_tool_call_uid": "a", "content": "ok"}
+    trace = _build_tool_trace([repeated, failed, ok, repeated, failed, ok])
+    assert [entry.get("status") for entry in trace] == ["error", "ok"]
+
+
 class TestRunSingleChildSchemaValidation:
     def test_valid_first_try_no_retry(self):
         child = _StubChild(['{"city": "Berlin"}'])
@@ -262,7 +284,7 @@ class TestRunSingleChildSchemaValidation:
         so the kanban stop guard nudges the child toward a board tool it does not have
         (#109735 / #87671)."""
         from agent.delegation_context import is_delegated_child_context
-        from tools.delegate_tool_child_run import _validate_child_output_schema
+        from agent.subagents.child_run import _validate_child_output_schema
 
         monkeypatch.setenv("HERMES_KANBAN_TASK", "t_parent")
         seen: list = []
@@ -297,9 +319,9 @@ def _make_mock_parent():
 class TestDelegateTaskDispatch:
     def test_non_dict_output_schema_rejected(self):
         with (
-            patch("tools.delegate_tool._load_config", return_value={}),
+            patch("agent.subagents.config._load_config", return_value={}),
             patch(
-                "tools.delegate_tool._resolve_delegation_credentials",
+                "agent.subagents.routes._resolve_delegation_credentials",
                 return_value={
                     "provider": None,
                     "model": None,
@@ -322,9 +344,9 @@ class TestDelegateTaskDispatch:
 
     def test_invalid_json_schema_rejected_at_dispatch(self):
         with (
-            patch("tools.delegate_tool._load_config", return_value={}),
+            patch("agent.subagents.config._load_config", return_value={}),
             patch(
-                "tools.delegate_tool._resolve_delegation_credentials",
+                "agent.subagents.routes._resolve_delegation_credentials",
                 return_value={
                     "provider": None,
                     "model": None,
@@ -356,9 +378,9 @@ class TestDelegateTaskDispatch:
             return child
 
         with (
-            patch("tools.delegate_tool._load_config", return_value={}),
+            patch("agent.subagents.config._load_config", return_value={}),
             patch(
-                "tools.delegate_tool._resolve_delegation_credentials",
+                "agent.subagents.routes._resolve_delegation_credentials",
                 return_value={
                     "provider": None,
                     "model": None,
@@ -368,7 +390,7 @@ class TestDelegateTaskDispatch:
                 },
             ),
             patch(
-                "tools.delegate_tool._build_child_preserving_parent_tools",
+                "agent.subagents.spawn._build_child_preserving_parent_tools",
                 side_effect=fake_build,
             ),
         ):

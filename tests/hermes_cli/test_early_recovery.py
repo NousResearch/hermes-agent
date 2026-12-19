@@ -46,7 +46,10 @@ def test_marker_requests_pm_repair_then_clears(tmp_path, monkeypatch, capsys, ma
     assert capsys.readouterr().out == ""
 
 
-@pytest.mark.parametrize("body", ["", "not json", '{"attempts": 1}', "started=1\npid=0\n"])
+@pytest.mark.parametrize("body", [
+    "", "not json", '{"attempts": 1}', "started=1\npid=0\n",
+    '{"attempts": ' + "[" * 100_000 + "0" + "]" * 100_000 + "}",  # nesting past the JSON decoder's recursion
+], ids=["empty", "not-json", "json", "key-value", "deep-nesting"])
 def test_failed_repair_keeps_marker_and_stops_at_retry_limit(tmp_path, monkeypatch, capsys, body):
     root = _project(tmp_path)
     marker = root / ".update-incomplete"
@@ -119,6 +122,101 @@ def test_pm_commands_and_healthy_startup_do_not_repair(tmp_path, monkeypatch):
 
 
 
+def _bundle_without_committed_environment(tmp_path, monkeypatch, *, current: bool, steward="desktop-app"):
+    """A sealed desktop payload whose fresh install key has no facts.json (#168385)."""
+    import pm.environments as env
+    import pm.paths as pm_paths
+    import hermes_cli.steward as steward_mod
+    from pm import client
+    from pm.lock import Facts
+
+    root = _project(tmp_path)
+    monkeypatch.setattr(env, "payload_root", lambda _root: root)
+    monkeypatch.setattr(pm_paths, "repo_root", lambda: root)
+    monkeypatch.setattr(steward_mod, "sealed_steward", lambda _root: steward)
+    monkeypatch.setattr(pm_paths, "facts_path", lambda: tmp_path / "baked-facts.json")
+    Facts(tmp_path / "baked-facts.json").record_state("venv", "baked", [])
+    import pm
+    from hermes_cli import venv_sync
+
+    probes = []
+    monkeypatch.setattr(client, "venv_is_current", lambda **kw: probes.append(kw) or current)
+    monkeypatch.setattr(pm, "venv_is_current", client.venv_is_current, raising=False)
+    monkeypatch.setattr(venv_sync, "_LAUNCH_CURRENCY", {})
+    return root, probes
+
+
+@pytest.mark.parametrize("case, owed", [
+    ("stale", True), ("plugin-free", False), ("current", False), ("docker", False), ("foreign-root", False),
+])
+def test_startup_retries_only_an_unadopted_stale_desktop_bundle(tmp_path, monkeypatch, case, owed):
+    """Automatic, bounded, never explicit; judged on the bare store interpreter and only for this install."""
+    from hermes_cli import venv_sync
+    from pm.environments import install_state_dir
+
+    root, probes = _bundle_without_committed_environment(
+        tmp_path, monkeypatch, current=case == "current", steward="docker" if case == "docker" else "desktop-app")
+    monkeypatch.setitem(sys.modules, "pm.install", None)  # ``import pm.install`` -> ImportError, as on the store
+    if case == "plugin-free":
+        monkeypatch.setattr(venv_sync, "_in_process_venv_is_current", lambda _root: True)
+    target = root
+    if case == "foreign-root":
+        target = tmp_path / "other"
+        target.mkdir()
+        (target / "pyproject.toml").write_text((root / "pyproject.toml").read_text(encoding="utf-8-sig"), encoding="utf-8")
+    calls = []
+
+    def offline(*args, **kwargs):
+        calls.append((args, kwargs))
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(recovery, "repair_dependencies", offline)
+    for _ in range(er._EARLY_CORE_INSTALL_MAX_ATTEMPTS + 2):
+        assert er.recover_if_needed(target, argv=[]) is False
+    assert calls == ([((root,), {})] * er._EARLY_CORE_INSTALL_MAX_ATTEMPTS if owed else [])
+    assert (install_state_dir(target) / ".repair-incomplete").exists() is owed
+    if case in ("plugin-free", "foreign-root"):
+        assert probes == []  # no extra PM worker on a plugin-free launch or for another bundle
+    if case == "plugin-free":
+        assert venv_sync._LAUNCH_CURRENCY == {root.resolve(): True}  # kept for check_runtime
+
+
+@pytest.mark.parametrize("entry, current, facts, expected", [
+    ("startup", False, False, {"explicit": False, "repair": False}),
+    ("pm repair", False, False, {"explicit": True, "repair": False}),
+    ("pm repair", True, False, {"explicit": False, "repair": True}),  # damaged files: a sync is a no-op
+    ("pm repair", False, True, {"explicit": False, "repair": True}),  # recorded facts: restore, never widen
+])
+def test_disabled_lazy_installs_yield_only_to_pm_repair(tmp_path, monkeypatch, entry, current, facts, expected):
+    """Drive the real entry points into PM's policy gate with security.allow_lazy_installs off."""
+    from pm import cli, client, install
+    import pm.environments as env
+    from hermes_cli import venv_sync
+
+    root, _ = _bundle_without_committed_environment(tmp_path, monkeypatch, current=current)
+    monkeypatch.setattr(venv_sync, "collect_superseded_generations", lambda _root: None)
+    monkeypatch.setattr("pm.nix_admission.nix_package", lambda: None)
+    monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "1")
+    assert install.lazy_installs_allowed() is False
+    if facts:
+        env.runtime_facts_path(root).parent.mkdir(parents=True, exist_ok=True)
+        env.runtime_facts_path(root).write_text("{}", encoding="utf-8")
+    seen = []
+
+    def policy_gate(*_a, explicit=False, repair=False, **_k):
+        seen.append({"explicit": explicit, "repair": repair})
+        if not explicit and not repair and not install.lazy_installs_allowed():
+            raise install.InstallError("venv", "lazy installs are disabled")
+
+    monkeypatch.setattr(client, "sync_venv", policy_gate)
+    if entry == "pm repair":
+        assert cli.cmd_repair(None) == 0
+    else:
+        assert er.recover_if_needed(root, argv=[]) is False  # refused, not bypassed
+        assert (env.install_state_dir(root) / ".repair-incomplete").is_file()
+    assert seen == [expected]
+
+
 def test_pid_liveness_recognizes_current_process():
     assert er._pid_is_running(os.getpid()) is True
     assert er._pid_is_running(0) is False
@@ -135,7 +233,7 @@ def test_pid_liveness_counts_a_zombie_as_dead():
     pid = os.fork()
     assert pid >= 0
     if pid == 0:
-        os._exit(0)  # noqa: P111 — child exits without running pytest teardown
+        os._exit(0)  # child exits without running pytest teardown
 
     # Do NOT wait() yet: the child must linger unreaped (a zombie). Poll until
     # the state probe actually reports 'Z' so the assertion can't race the exit.
@@ -164,6 +262,15 @@ def test_process_state_reports_a_letter_for_a_live_pid():
 def test_process_state_is_none_for_a_dead_pid():
     state = er._process_state(4294967294)
     assert state is None, "an unprobeable pid must degrade to None (unknown)"
+
+
+@pytest.mark.platforms("posix")
+def test_marker_naming_a_pid_beyond_the_native_range_has_no_live_owner(tmp_path):
+    """``os.kill`` raises OverflowError past a C int; every launch printed it as a failed repair."""
+    marker = tmp_path / ".update-incomplete"
+    marker.write_text(f"pid={2 ** 70}\n", encoding="utf-8")
+
+    assert er._marker_owner_is_live(marker) is False
 
 
 def test_marker_owner_liveness_uses_recorded_pid(tmp_path, monkeypatch):

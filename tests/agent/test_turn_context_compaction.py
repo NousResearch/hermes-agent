@@ -17,7 +17,7 @@ def _agent(**kw):
     )
     base = dict(
         compression_enabled=False, context_compressor=compressor, session_id="s1",
-        model="m", _clear_context_overflow_warn=MagicMock(),
+        model="m", _clear_context_overflow_warn=MagicMock(), _interrupt_requested=False,
     )
     base.update(kw)
     return SimpleNamespace(**base)

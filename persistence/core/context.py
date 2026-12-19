@@ -1,0 +1,85 @@
+"""Profile scope for the persistence boundary.
+
+``ProfileScope`` names the one profile a store handle is bound to: ``PersistenceBackend.open(scope)`` returns that profile's store handle, and no repository verb takes a scope. ``profile_dir`` is the profile's home folder resolved once, when the scope is built, by the ``hermes_constants.hermes_home_key`` rule (``expanduser``, strict ``resolve`` with a lenient fallback for a folder not on disk yet); every path a backend derives for the profile starts from it, so repointing a symlink on the given path later moves no scope already built. ``hermes_home_key`` is that folder's ``normcase``, and equality and hashing use that key only. ``name`` is a label: it never selects storage and is not part of equality, so two scopes on one folder with different labels are the same scope. A caller working on several profiles opens one handle per profile.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+__all__ = ["ProfileScope", "canonical_home_key"]
+
+#: ``abspath`` -> (``(st_dev, st_ino)`` the path led to, resolved). The change watcher builds scopes for
+#: the same homes every 0.5 s and ``resolve`` stats every component (11 % of an idle Windows gateway,
+#: #168783). A remembered answer is reused only while ``os.stat`` of the path (links followed, so a link
+#: anywhere along it, the path itself or a parent or a link inside its target, counts) still lands on that
+#: directory, and while the remembered spelling is that directory too. A missing path, or a filesystem
+#: reporting no file id (``st_ino == 0``), is never cached. (Re-checked shape from #164754 by @jackgraziano.)
+_resolve_cache: dict[str, tuple[tuple, Path]] = {}
+
+
+def _resolve(expanded: Path) -> Path:
+    try:
+        return expanded.resolve(strict=True)
+    except OSError:
+        return expanded.resolve(strict=False)
+
+
+def _canonical_dir(path: Path) -> Path:
+    expanded = Path(path).expanduser()
+    key = os.path.normcase(os.path.abspath(expanded))
+    try:
+        st = os.stat(expanded)
+    except (OSError, ValueError):
+        return _resolve(expanded)
+    if not st.st_ino:
+        return _resolve(expanded)
+    identity = (st.st_dev, st.st_ino)
+    hit = _resolve_cache.get(key)
+    if hit is not None and hit[0] == identity:
+        with contextlib.suppress(OSError):
+            if os.path.normcase(str(hit[1])) == key or os.path.samestat(os.stat(hit[1]), st):
+                return hit[1]
+    resolved = _resolve(expanded)
+    try:
+        if not os.path.samestat(os.stat(resolved), st):  # moved while resolving: answer, don't remember
+            return resolved
+    except OSError:
+        return resolved
+    if len(_resolve_cache) >= 1024:
+        _resolve_cache.clear()
+    _resolve_cache[key] = (identity, resolved)
+    return resolved
+
+
+def canonical_home_key(path: Path) -> str:
+    """The canonical store key of a profile home: the ``hermes_constants.hermes_home_key`` rule without its memo."""
+    return os.path.normcase(str(_canonical_dir(path)))
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class ProfileScope:
+    """The profile a store handle is bound to: its resolved home folder and a label."""
+
+    profile_dir: Path
+    name: str = field(compare=False)
+    hermes_home_key: str = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if not str(self.profile_dir):
+            raise ValueError("ProfileScope.profile_dir must be non-empty")
+        if not self.name:
+            raise ValueError("ProfileScope.name must be non-empty")
+        object.__setattr__(self, "profile_dir", _canonical_dir(self.profile_dir))
+        object.__setattr__(self, "hermes_home_key", os.path.normcase(str(self.profile_dir)))
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, ProfileScope):
+            return NotImplemented
+        return self.hermes_home_key == other.hermes_home_key
+
+    def __hash__(self) -> int:
+        return hash(self.hermes_home_key)

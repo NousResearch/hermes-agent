@@ -1,6 +1,6 @@
 name: singularity
 repo: https://github.com/NousResearch/hermes-official-plugins
-sha: d46aced3031a8f533fdbf0806bc4cf0d0b28be07
+sha: f814c83d070944b376f16b20379867d64cef3d4b
 subdir: singularity
 description: 'Singularity/Apptainer terminal backend: Hermes''s terminal, file and code tools run inside a
   hardened, rootless container on this machine (--containall --no-home), with CPU/memory limits and an
@@ -15,8 +15,8 @@ maintainer: NousResearch
 tier: official
 category: tools
 requires_hermes: ">=0.21.6"
-version: "1.0.0"
-image: https://raw.githubusercontent.com/NousResearch/hermes-official-plugins/d46aced3031a8f533fdbf0806bc4cf0d0b28be07/assets/singularity.jpg
+version: "1.0.1"
+image: https://raw.githubusercontent.com/NousResearch/hermes-official-plugins/f814c83d070944b376f16b20379867d64cef3d4b/assets/singularity.jpg
 docs_url: https://github.com/NousResearch/hermes-official-plugins/tree/main/singularity
 platforms:
   - linux

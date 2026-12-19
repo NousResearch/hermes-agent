@@ -28,12 +28,20 @@ export const frModelMenu = {
   modelResets: (time: string) => `de retour à ${time}`,
   modelLimitedTip: (time: string) =>
     `Ce modèle a atteint sa propre limite et revient à ${time}. Les autres modèles ici fonctionnent toujours.`,
+  allowanceUsed: (percent: string) => `${percent} % utilisés`,
+  allowanceRemaining: (percent: string) => `${percent} % restants`,
+  modelShares: 'Part de consommation par modèle',
+  usageUnavailable: 'Consommation temporairement indisponible',
+  usageLastKnown: (percent: number, ago: string) => `${percent}% restant, relevé ${ago}`,
   usageLeft: (percent: number, time: null | string) =>
     time ? `${percent} % restant · réinit. ${time}` : `${percent} % restant`,
   poolAccounts: (count: number) => `${count} ${count === 1 ? 'compte' : 'comptes'}`,
   poolLimited: (limited: number, total: number) => `${limited}/${total} comptes limités`,
   poolAccount: (number: number) => `Compte ${number}`,
   poolUnknown: 'Utilisation indisponible',
+  sessionExpired: 'Session expirée',
+  sessionExpiredDetail: 'Votre session a expiré. Reconnectez-vous pour continuer.',
+  signInExpired: (provider: string) => (provider ? `Connexion à ${provider} expirée` : 'Connexion expirée'),
   poolUnavailable: 'Reconnectez-vous',
   usageTip: (provider: string) => `${provider} approche de sa limite d’utilisation.`,
   usageWindow: (label: string, percent: number, time: null | string) =>

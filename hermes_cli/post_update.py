@@ -45,6 +45,9 @@ def _backup_existing(paths: Iterable[Path]) -> dict:
             continue
         dest = _backup_path(path, stamp)
         shutil.copy2(path, dest)
+        from hermes_cli.config import _secure_file  # copy2 keeps the source's (possibly 0644) mode
+
+        _secure_file(dest)
         backups[path] = dest
     return backups
 
@@ -77,6 +80,7 @@ def step_migrate_config() -> dict:
     )
     from hermes_cli.config_migrations import (
         SUPPORT_FLOOR_VERSION,
+        migration_due,
         support_floor_message,
     )
     from hermes_cli.config_migrations_browser import agent_browser_env_pending
@@ -85,7 +89,7 @@ def step_migrate_config() -> dict:
     stamp_missing_config()  # a missing config.yaml reads as current below
     stamp, latest_ver = read_config_version_stamp()
     current_ver = 0 if stamp is None else stamp
-    if current_ver >= latest_ver:
+    if not migration_due(current_ver, latest_ver):
         return {"ok": True, "skipped": "up-to-date"}
     if current_ver < SUPPORT_FLOOR_VERSION and not (stamp is None and agent_browser_env_pending()):
         # migrate_config() refuses sub-floor configs and leaves the file
@@ -175,6 +179,8 @@ def step_state_db_guard() -> dict:
     result = verify_sqlite_integrity(state_path, check_header=True, run_pragma=True)
     if result.get("valid"):
         return {"ok": True}
+    if result.get("valid") is None:  # locked or held right now; not evidence of corruption (#147938)
+        return {"ok": True, "skipped": "integrity-indeterminate"}
     message = result.get("message", "unknown error")
     logger.error(
         "state.db failed integrity check after a code update: %s — "

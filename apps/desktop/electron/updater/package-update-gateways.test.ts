@@ -110,3 +110,33 @@ test('a cancel that leaves a paused gateway down still restores the app, then fa
     assert.equal(restored, true)
   }
 })
+
+test('a cancel that could not withdraw the update marker is retried before the app restores', async (): Promise<void> => {
+  const outcomes = (...stdouts: string[]) => {
+    const calls: string[] = []
+
+    const run = (async (_python: string, _module: string, options: { args?: readonly string[] }) => {
+      calls.push((options.args ?? [])[0])
+
+      return { code: 0, stdout: stdouts.shift() ?? '{"gateways": []}' }
+    }) as unknown as typeof runAppInstallerChecker
+
+    return [run, calls] as const
+  }
+
+  const [retried, retriedCalls] = outcomes('{"gateways": [], "marker_withdrawn": false}', '{"gateways": []}')
+  await packageUpdateGateways({
+    python: 'python.exe', pythonPath: 'payload', env: {}, hermesHome: 'home', ownerPid: 77,
+    log: () => {}, run: retried, record: 'pause.json', teardown: () => {}, restore: async () => {}
+  }).restore()
+  assert.deepEqual(retriedCalls, ['cancel', 'cancel'])
+
+  const [stuck] = outcomes('{"gateways": [], "marker_withdrawn": false}', '{"gateways": [], "marker_withdrawn": false}')
+  let restored = false
+  const verdict = await packageUpdateGateways({
+    python: 'python.exe', pythonPath: 'payload', env: {}, hermesHome: 'home', ownerPid: 77,
+    log: () => {}, run: stuck, record: 'pause.json', teardown: () => {}, restore: async () => { restored = true }
+  }).restore().then(() => 'resumed', (error: Error) => error.message)
+  assert.equal(restored, true)
+  assert.match(verdict, /Restart Hermes/)
+})

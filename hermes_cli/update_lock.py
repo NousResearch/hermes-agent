@@ -1750,7 +1750,9 @@ def marker_holds(body: bytes, *, path: Path | None = None) -> bool:
     """Whether the marker still holds exactly ``body``: a claim :func:`withdraw_marker_claim` could not remove."""
     path = path or update_marker_path()
     try:
-        return _read_bytes(path) == body
+        return path.read_bytes() == body
+    except FileNotFoundError:
+        return False
     except OSError:
         return True  # unreadable: assume it stands, so the caller keeps what withdraws it
 

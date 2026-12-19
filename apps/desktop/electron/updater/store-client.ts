@@ -1,26 +1,6 @@
 import { APPINSTALLER_CHECK_TIMEOUT_MS, runAppInstallerChecker } from '../appinstaller-checker'
 
-import { STORE_GATEWAY_EXIT_WAIT_SECONDS } from './package-update-gateways'
 import { type StoreResult, StoreStrategy, type StoreStrategyDeps } from './store'
-
-export const STORE_INSTALL_TIMEOUT_MS = 1_830_000
-/**
- * Base Store relaunch waiter budget (1,830 s Store install allowance plus 30 s margin).
- * Callers add the pre-install gateway exit wait so a slow drain followed by a late
- * successful Store install still quits before the waiter times out.
- */
-export const STORE_RELAUNCH_WAITER_BASE_TIMEOUT_SECONDS = 1860
-
-export function storeRelaunchWaiterTimeoutSeconds(
-  gatewayExitWaitSeconds: number = STORE_GATEWAY_EXIT_WAIT_SECONDS
-): number {
-  const extraSeconds =
-    typeof gatewayExitWaitSeconds === 'number' && Number.isFinite(gatewayExitWaitSeconds) && gatewayExitWaitSeconds > 0
-      ? Math.ceil(gatewayExitWaitSeconds)
-      : 0
-
-  return STORE_RELAUNCH_WAITER_BASE_TIMEOUT_SECONDS + extraSeconds
-}
 
 export interface StoreClientDeps extends Omit<StoreStrategyDeps, 'run'> {
   python: string
@@ -88,7 +68,7 @@ export function createStoreStrategy(deps: StoreClientDeps): StoreStrategy {
       const result = await run(deps.python, deps.module, {
         args,
         env,
-        timeoutMs: mode === 'check' ? APPINSTALLER_CHECK_TIMEOUT_MS : STORE_INSTALL_TIMEOUT_MS,
+        timeoutMs: mode === 'check' ? APPINSTALLER_CHECK_TIMEOUT_MS : 1_830_000,
         waitForExit: mode !== 'check'
       })
 

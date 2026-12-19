@@ -1,6 +1,8 @@
 """The packaged desktop app's update pause for the gateways that run from its MSIX package."""
 
 import json
+import shutil
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -259,3 +261,48 @@ def test_cancel_leaves_a_gateway_that_went_back_to_its_own_planned_restart(tmp_p
     assert release.cancel(record) == {"gateways": [{"pid": 41, "cancelled": False, "plan_restored": True}]}
     assert touched == []
     assert not record.exists()
+
+
+@pytest.fixture
+def start(tmp_path, monkeypatch):
+    """Start a real process whose executable lies in this package's folder (a copy of ``sleep``)."""
+    folder = tmp_path / "pf" / "WindowsApps" / OLD
+    folder.mkdir(parents=True)
+    monkeypatch.setenv("ProgramFiles", str(tmp_path / "pf"))
+    monkeypatch.setattr("sys.executable", str(folder / "python"))
+    procs = []
+
+    def _start(exe: str, seconds: float) -> subprocess.Popen:
+        if not (folder / exe).exists():
+            shutil.copy(shutil.which("sleep") or "/bin/sleep", folder / exe)
+        procs.append(subprocess.Popen([str(folder / exe), str(seconds)], stdin=subprocess.DEVNULL))
+        return procs[-1]
+
+    yield _start
+    for proc in procs:
+        proc.kill()
+        proc.wait()
+
+
+@pytest.mark.platforms("posix")
+def test_store_wait_returns_once_the_packages_other_processes_exit(tmp_path, start):
+    app = start("Hermes", 600)
+    start("Hermes", 600)  # the app's own helper processes share its executable and never block
+    gateway = start("gateway", 1.5)
+
+    result = release.pause(app.pid, tmp_path / "pause.json", wait_seconds=30)
+
+    assert gateway.poll() is not None
+    assert (result["all_exited"], result["remaining"]) == (True, [])
+
+
+@pytest.mark.platforms("posix")
+def test_store_wait_fails_on_a_package_process_no_profile_scan_found(tmp_path, start):
+    # A gateway of an unreadable profile, or one restarted mid-drain: never paused, never exits.
+    app = start("Hermes", 600)
+    stray = start("gateway", 600)
+
+    result = release.pause(app.pid, tmp_path / "pause.json", wait_seconds=1)
+
+    assert stray.poll() is None  # reported, never stopped
+    assert (result["all_exited"], result["remaining"]) == (False, [{"pid": stray.pid, "exe": "gateway"}])

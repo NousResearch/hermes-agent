@@ -20,6 +20,10 @@ A sideloaded model's companions come from, in order:
    generic one (``mmproj-F16.gguf``) only in a folder that holds that one model, since a projector
    attached to the wrong model fails the model's load. A co-located companion whose recorded width
    differs from the model's is skipped either way (``fits_model``).
+
+Deleting a model removes only the companions Hermes downloaded for it (recorded in
+``<runtimes_root>/sideload_downloads.json``, apart from the declarations) and only once no remaining
+model loads them (``in_use``).
 """
 
 from __future__ import annotations
@@ -27,12 +31,14 @@ from __future__ import annotations
 import functools
 import json
 import logging
+import os
 import re
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
 SIDELOAD_ASSETS_FILE = "sideload_assets.json"
+SIDELOAD_DOWNLOADS_FILE = "sideload_downloads.json"
 KINDS = ("mmproj", "mtp_head")
 
 _MMPROJ_RE = re.compile(r"(?:^|[-_.])mmproj(?:[-_.]|$)", re.IGNORECASE)
@@ -195,11 +201,23 @@ def load_declared() -> dict[str, dict[str, str]]:
             for k, v in data.items() if isinstance(v, dict)}
 
 
-def _declared_path(value: str) -> Path:
+def _declared_path(value: str) -> Path | None:
     from hermes_cli.local_runtime.bootstrap import assets_dir
 
-    path = Path(value).expanduser()
+    try:
+        path = Path(value).expanduser()
+    except (RuntimeError, ValueError) as exc:  # ``~nosuchuser/...`` in a hand edit
+        logger.warning("declared companion %r skipped: %s", value, exc)
+        return None
     return path if path.is_absolute() else assets_dir() / path
+
+
+def canonical(path: Path) -> Path:
+    """One identity per file however a path spells it (``../assets/x``, a symlink, case on Windows)."""
+    try:
+        return Path(os.path.normcase(path.resolve()))
+    except (OSError, RuntimeError):
+        return path
 
 
 def declared_companion(model_id: str, kind: str) -> Path | None:
@@ -207,6 +225,8 @@ def declared_companion(model_id: str, kind: str) -> Path | None:
     if not value:
         return None
     path = _declared_path(value)
+    if path is None:
+        return None
     if not path.is_file():
         logger.warning("declared %s for %s not found: %s", kind, model_id, path)
         return None
@@ -254,25 +274,74 @@ def declare(model_id: str, kind: str, value: str | Path) -> None:
     _write_declared(data)
 
 
+def _downloads_path() -> Path:
+    from hermes_cli.local_runtime.binaries import runtimes_root
+
+    return runtimes_root() / SIDELOAD_DOWNLOADS_FILE
+
+
+def _load_downloads() -> dict[str, list[str]]:
+    try:
+        data = json.loads(_downloads_path().read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {str(k): [str(n) for n in v] for k, v in data.items() if isinstance(v, list)}
+
+
+def _write_downloads(data: dict[str, list[str]]) -> None:
+    from utils import atomic_write_text
+
+    path = _downloads_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(path, json.dumps(data, indent=2, sort_keys=True) + "\n",
+                      tmp_prefix=f".{path.name}_")
+
+
+def record_download(model_id: str, name: str) -> None:
+    """Note that Hermes downloaded assets/``name`` for ``model_id``: the only companions a delete may remove."""
+    data = _load_downloads()
+    names = data.setdefault(model_id, [])
+    if name not in names:
+        names.append(name)
+    _write_downloads(data)
+
+
 def forget(model_id: str) -> list[Path]:
-    """Drop ``model_id``'s declarations. Returns the files Hermes fetched for it (named
-    ``<model_id>.<file>`` in assets/) that no other model declares, which the caller removes with
-    the model. Anything else is the user's own or a catalog model's, and stays."""
+    """Drop ``model_id``'s declarations and download records. Returns the companions Hermes
+    downloaded for it; the caller removes those no remaining model uses (``in_use``)."""
     from hermes_cli.local_runtime.bootstrap import assets_dir
 
     data = load_declared()
-    mine = data.pop(model_id, None)
-    if mine is None:
+    if data.pop(model_id, None) is not None:
+        _write_declared(data)
+    downloads = _load_downloads()
+    names = downloads.pop(model_id, None)
+    if names is None:
         return []
-    _write_declared(data)
-    still_used = {_declared_path(v) for other in data.values() for v in other.values()}
-    owned = []
-    for value in mine.values():
-        path = _declared_path(value)
-        if (path.parent == assets_dir() and path.name.startswith(f"{model_id}.")
-                and path not in still_used):
-            owned.append(path)
-    return owned
+    _write_downloads(downloads)
+    return [assets_dir() / n for n in names if n and Path(n).name == n]
+
+
+def in_use() -> set[Path]:
+    """Canonical paths of every companion a staged model would load now (catalog assets, then a
+    sideloaded model's declared or co-located ones) plus every declared path."""
+    from hermes_cli.local_runtime import catalog
+    from hermes_cli.local_runtime.bootstrap import assets_dir, models_dir, staged_in
+    from hermes_cli.local_runtime.gguf import model_id_from_stem
+
+    used: list[Path] = []
+    for gguf in staged_in(models_dir(), require_complete=False):
+        hit = catalog.find_entry_for_model(model_id_from_stem(gguf.stem))
+        if hit is None:
+            used += companions_for(gguf).values()
+        else:
+            used += [assets_dir() / a.local_name for a in (hit[0].mmproj, hit[0].draft, hit[0].mtp_head)
+                     if a is not None]
+    declared = (_declared_path(v) for entry in load_declared().values() for v in entry.values())
+    used += [p for p in declared if p is not None]
+    return {canonical(p) for p in used}
 
 
 def adopt_beside(src: Path, model_id: str) -> dict[str, Path]:
@@ -291,22 +360,22 @@ def adopt_beside(src: Path, model_id: str) -> dict[str, Path]:
 
 def pick_repo_companions(paths: list[str], model_path: str) -> dict[str, str]:
     """Which companions to fetch with ``model_path`` from a repo listing ``paths``: one projector
-    and one MTP head, preferring ones that name the model, then the model's own folder."""
-    base = name_base(model_path.rsplit("/", 1)[-1])
-    folder = model_path.rsplit("/", 1)[0] if "/" in model_path else ""
+    and one MTP head. One that names the model wins; a generic one only in a repo of that one model
+    (in a repo of several it may belong to any of them). The model's folder, then precision, break ties."""
+    def name(p: str) -> str:
+        return p.rsplit("/", 1)[-1]
+
+    def folder(p: str) -> str:
+        return p.rsplit("/", 1)[0] if "/" in p else ""
+
+    base = name_base(name(model_path))
+    models = {name_base(name(p)) for p in paths
+              if name(p).lower().endswith(".gguf") and companion_kind(name(p)) is None}
     picked: dict[str, str] = {}
     for kind in KINDS:
-        options = [p for p in paths if companion_kind(p.rsplit("/", 1)[-1]) == kind]
-        if not options:
-            continue
-
-        def score(p: str) -> tuple[int, int, tuple[int, str]]:
-            name = p.rsplit("/", 1)[-1]
-            other = bool(name_base(name)) and name_base(name) != base
-            here = (p.rsplit("/", 1)[0] if "/" in p else "") == folder
-            return int(other), int(not here), _rank(Path(name))
-
-        best = min(options, key=score)
-        if score(best)[0] == 0:  # never a companion named for another model in the same repo
-            picked[kind] = best
+        options = [p for p in paths if companion_kind(name(p)) == kind]
+        named = [p for p in options if base and name_base(name(p)) == base]
+        pool = named or ([p for p in options if not name_base(name(p))] if len(models) == 1 else [])
+        if pool:
+            picked[kind] = min(pool, key=lambda p: (folder(p) != folder(model_path), _rank(Path(name(p)))))
     return picked

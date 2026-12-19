@@ -40,10 +40,12 @@ from tools.mcp.auth import (
 from tools.mcp.auth.flows import (
     _is_valid_cimd_url,
     _make_callback_handler,
+    _paste_callback_reader,
     _parse_redirect_query,
+    force_interactive_oauth,
     _pick_cimd_port,
 )
-from tools.mcp.auth.coordinator import get_manager
+from tools.mcp.auth.coordinator import build_provider_kwargs, get_manager
 from tools.mcp.connection import sdk_httpx
 from tools.mcp.manager import register_mcp_servers
 from tools.mcp.runtime import shutdown_mcp_servers
@@ -186,6 +188,55 @@ def test_oauth_callback_server_and_query_parsing() -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.mark.parametrize("forged", ["error=access_denied&state=forged", "code=evil&state=forged",
+                                    "error=access_denied", "code=evil&state=caf%C3%A9"])
+def test_cli_login_listener_ignores_foreign_state_until_real_redirect(hermes_home, monkeypatch, forged) -> None:
+    """Through the handlers a real login wires up: a redirect carrying another state (stray page, another
+    login, missing or non-ASCII value) gets 400 and does not end the flow; its own redirect completes it."""
+    monkeypatch.setattr("webbrowser.open", lambda *a, **k: False)
+    cfg: dict = {"cimd": False}
+    kwargs = build_provider_kwargs(cfg, HermesTokenStorage("probe", hermes_home=hermes_home.path), ssh_proxy_hint=False)
+    cb = f"http://127.0.0.1:{cfg['_resolved_port']}/callback"
+
+    def _get(query: str) -> int:
+        wait_until(lambda: _port_open(cfg["_resolved_port"]), timeout=5.0, what="callback listener")
+        return httpx.get(f"{cb}?{query}", timeout=5.0).status_code
+
+    async def _login():
+        with force_interactive_oauth():
+            await kwargs["redirect_handler"]("http://as.example/authorize?response_type=code&state=st-real")
+            waiter = asyncio.ensure_future(kwargs["callback_handler"]())
+            assert await asyncio.to_thread(_get, forged) == 400
+            assert not waiter.done()
+            assert await asyncio.to_thread(_get, "code=good&state=st-real") == 200
+            return await asyncio.wait_for(waiter, timeout=10.0)
+
+    outcome = asyncio.run(_login())
+    assert (outcome.code, outcome.state) == ("good", "st-real")
+
+
+def _port_open(port: int) -> bool:
+    import socket
+    with socket.socket() as sock:
+        return sock.connect_ex(("127.0.0.1", port)) == 0
+
+
+def test_paste_reader_skips_foreign_state_and_takes_matching_line(monkeypatch) -> None:
+    import io
+    import sys
+    lines = "?error=access_denied&state=other\n?code=c-other&state=other\n?code=c-mine&state=mine\n"
+    monkeypatch.setattr("sys.stdin", io.StringIO(lines))
+    result = {"auth_code": None, "state": None, "error": None, "iss": None}
+    _paste_callback_reader(result, threading.Lock(), "mine")
+    assert (result["auth_code"], result["state"], result["error"]) == ("c-mine", "mine", None)
+
+    # A reader whose flow already timed out reads at most one more line and never claims it.
+    stale = {"auth_code": None, "state": None, "error": None, "iss": None, "ended": True}
+    monkeypatch.setattr("sys.stdin", io.StringIO("?code=c-b&state=other\n?code=c-b2&state=other\n"))
+    _paste_callback_reader(stale, threading.Lock(), "mine")
+    assert stale["auth_code"] is None and sys.stdin.readline() == "?code=c-b2&state=other\n"
 
 
 def test_oauth_pkce_full_handshake_and_live_refresh_on_expiry(hermes_home) -> None:
@@ -417,7 +468,7 @@ def test_oauth_concurrent_401_refresh_storm_and_rejected_refresh(hermes_home) ->
         assert entry is not None
         assert json.loads(json.loads(entry.handler({"item_id": "pre"}))["result"])["item_id"] == "pre"
 
-        from tools.mcp.auth.coordinator import get_manager
+        from tools.mcp.auth.coordinator import build_provider_kwargs, get_manager
 
         provider = get_manager().get_or_build_provider("storm_srv", mcp_srv.url, {})
         assert provider is not None

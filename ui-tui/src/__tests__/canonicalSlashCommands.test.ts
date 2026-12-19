@@ -1,3 +1,4 @@
+import { canonicalResult } from '@hermes/shared/gateway-canonical'
 import { JsonRpcGatewayError } from '@hermes/shared/json-rpc-channel'
 import { beforeEach, expect, it, vi } from 'vitest'
 
@@ -320,6 +321,20 @@ it('/tools enable|disable refuses on the shared gateway instead of listing the u
   expect(page).not.toHaveBeenCalled()
   expect(request.mock.calls.map(([method]) => method)).not.toContain('tools.show')
   expect(request.mock.calls.some(([method]) => LEGACY.includes(method))).toBe(false)
+})
+
+it.each([false, true, undefined])('/stop identifies a human halt only for owners advertising queue_held=%s', async held => {
+  const { request, slash } = harness()
+  const { info } = canonicalResult('session.resume', {
+    session_id: 'owner', authority_epoch: 1, execution_generation: 3, running: true, queue_held: held
+  })
+  patchUiState({ busy: true, info })
+  slash('/stop')
+  await flush()
+  expect(request).toHaveBeenCalledWith('session.interrupt', {
+    session_id: 'owner', execution_generation: 3, ...(held === undefined ? {} : { hold_queue: false })
+  })
+  expect(request).toHaveBeenCalledWith('process.stop', { session_id: 'owner' })
 })
 
 it('/status reads through the gateway', async () => {

@@ -479,6 +479,8 @@ gateway:
     state_yes: "是 ⚡"
     state_no: "否"
     queued: "**排队的后续：** {count}"
+    network_wait: "**网络等待记录：** {since}；原定期限 {deadline}。"
+    network_wait_interrupted: "**尚未解决的回合：** 于 {since} 记录了网络等待。"
     platforms: "**已连接平台：** {platforms}"
   discard:
     nothing: "没有可丢弃的内容：此聊天没有在重启时丢失的回合。"

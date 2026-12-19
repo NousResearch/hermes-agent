@@ -17,7 +17,7 @@ import {
 import { atom, map, type MapStore } from 'nanostores'
 
 import type { HermesApiRequest, HermesConnection } from '@/global'
-import { desktopClientIdentity } from '@/lib/client-identity'
+import { desktopClientIdentity, desktopClientIdentitySync } from '@/lib/client-identity'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { deviceDeclaration, registerDeviceDeclarer } from '@/store/user-device'
 
@@ -476,6 +476,10 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
   protected override isDesktopLocal(): boolean {
     return this.desktopLocal
+  }
+
+  protected override clientIdentitySync(): CanonicalClientIdentity {
+    return desktopClientIdentitySync()
   }
 
   protected override clientIdentity(): Promise<CanonicalClientIdentity> {
@@ -1450,7 +1454,7 @@ export type ProfileScope =
   | undefined
   | null
   | string
-  | { authHost?: true; connectionId?: null | string; profile?: null | string }
+  | { authHost?: true; connectionId?: null | string; pinnedRoute?: true; profile?: null | string }
 
 export function capabilityScoped(scope?: ProfileScope): {
   authHost?: true
@@ -1599,7 +1603,7 @@ export function sessionMutationOwnerPin(
   id: string,
   profile?: ProfileScope
 ): { connectionId?: string; profile?: string } {
-  if (profile && typeof profile === 'object' && String(profile.connectionId ?? '').trim()) {
+  if (profile && typeof profile === 'object' && (profile.pinnedRoute || String(profile.connectionId ?? '').trim())) {
     return {}
   }
 

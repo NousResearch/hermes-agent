@@ -482,6 +482,8 @@ gateway:
     state_yes: "Igen ⚡"
     state_no: "Nem"
     queued: "**Sorban álló folytatások:** {count}"
+    network_wait: "**Hálózati várakozás rögzítve:** {since}; eredeti határidő: {deadline}."
+    network_wait_interrupted: "**Lezáratlan kör:** hálózati várakozás rögzítve ekkor: {since}."
     platforms: "**Csatlakoztatott platformok:** {platforms}"
   discard:
     nothing: "Nincs mit elvetni: ebben a csevegésben nem veszett el kör újraindításkor."

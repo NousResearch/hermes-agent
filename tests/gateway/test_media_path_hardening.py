@@ -117,14 +117,14 @@ def _fixture(path: Path) -> str:
 
 
 @pytest.mark.parametrize("strict", [False, True])
-def test_home_claude_files_are_not_reply_attachments(tmp_path, monkeypatch, strict):
+def test_home_cli_files_are_not_reply_attachments(tmp_path, monkeypatch, strict):
     home = tmp_path / "operator"
     for var in ("HOME", "USERPROFILE"):
         monkeypatch.setenv(var, str(home))
     monkeypatch.setenv("TERMINAL_ENV", "docker")
     _isolate_hermes_root(tmp_path, monkeypatch)
     monkeypatch.setattr("gateway.media_policy.media_delivery_strict", lambda: strict)
-    names = (".claude.json", ".claude/.credentials.json", "report.json")
+    names = (".claude.json", ".claude/.credentials.json", ".codex/auth.json", "report.json")
     files = [_fixture(home / name) for name in names]
     paths, _ = BasePlatformAdapter.extract_local_files("\n".join(f"~/{name}" for name in names))
     assert len(paths) == len(files)

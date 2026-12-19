@@ -479,6 +479,8 @@ gateway:
     state_yes: "はい ⚡"
     state_no: "いいえ"
     queued: "**キュー内の後続:** {count}"
+    network_wait: "**ネットワーク待機の記録:** {since}、当初の待機期限: {deadline}。"
+    network_wait_interrupted: "**未解決のターン:** {since} にネットワーク待機を記録しました。"
     platforms: "**接続プラットフォーム:** {platforms}"
   discard:
     nothing: "破棄するものはありません: このチャットに再起動で失われたターンはありません。"

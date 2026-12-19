@@ -117,7 +117,8 @@ a model-facing tool that returns a password: it would bypass every rule above.
 
 A plugin browser that has no CDP endpoint (Camofox talks to its own REST server) cannot be reached by
 the vault's supervisor, so `browser_vault` would refuse every fill with "Could not determine the
-current page origin". Such a plugin registers an `agent.browser_page_backend.BrowserPageBackend`:
+current page origin". The vault uses the `BrowserBackend` protocol for both plugin pages and
+Desktop previews. Plugins still register an `agent.browser_page_backend.BrowserPageBackend`:
 
 ```python
 from agent.browser_page_backend import BrowserPageBackend
@@ -130,7 +131,7 @@ class MyBrowserPages(BrowserPageBackend):
         ...  # True when this task already has a live tab here; never open one to answer
 
     def evaluate(self, task_id: str, expression: str, *, secret: bool):
-        ...  # run the script on that tab and return its value; raise on failure
+        ...
 
 
 def register(ctx):
@@ -139,7 +140,9 @@ def register(ctx):
 ```
 
 When `has_page(task_id)` is true, the vault reads the page origin, inspects the form and writes the
-password through `evaluate` instead of CDP. Everything else stays core's: the exact-origin pre-check
+password through `evaluate` instead of CDP. `evaluate` returns plain JSON data (`None`, a bool,
+finite number or string, a list, or a dict with string keys); the vault refuses any other value, so an
+object never stands in for the page origin. Everything else stays core's: the exact-origin pre-check
 and in-page re-check, payment confirmation, the Bot Desktop takeover check, redaction of the filled
 value. A secret-bearing script (`secret=True`) arrives wrapped so a page exception is answered in-page,
 and any failure on that path is reported with fixed text, so your exception never reaches the model.

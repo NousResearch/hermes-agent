@@ -8,7 +8,7 @@ capability, local-source, admission and busy rules), answered with the owner's c
 import asyncio
 import logging
 
-from persistence.core.errors import AuthorityRefusal
+from persistence.core.errors import AuthorityRefusal, PersistenceError
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +102,65 @@ async def _subgoal(connection, ref, params, action, args):
         except (RuntimeError, ValueError) as exc:
             raise AuthorityRefusal('invalid_params', detail=str(exc)) from exc
     return {'type': 'exec', 'output': output}
+
+
+def has_running_goal(authority, ref):
+    """A steer should yield a goal's in-flight draft, not finish it before the correction."""
+    from gateway.session_ancillary import physical_target
+    from gateway.session_persistence import authority_persistence
+    from hermes_cli.goals import GoalState
+    store = authority_persistence(authority)
+    try:
+        raw = store.state_meta.get('goal:' + store.lineage.tip(physical_target(authority, ref)))
+        return bool(raw and GoalState.from_json(raw).status == 'active')
+    except (PersistenceError, KeyError, ValueError):
+        # An unavailable binding must not stop a live agent receiving ordinary user input.
+        return False
+
+
+def _pause_current_goal(authority, ref, interrupted_at):
+    """Use the goal card's physical target, including a compression that raced delivery."""
+    from gateway.run_goals import goal_round_key
+    from gateway.session_ancillary import physical_target
+    from gateway.session_persistence import authority_persistence
+    from hermes_cli.goals import GoalState
+
+    store = authority_persistence(authority)
+    for _ in range(3):
+        key = 'goal:' + store.lineage.tip(physical_target(authority, ref))
+        raw = store.state_meta.get(key)
+        if not raw:
+            return None
+        state = GoalState.from_json(raw)
+        if state.status != 'active' or max(state.created_at, state.resumed_at) > interrupted_at:
+            return None
+        state.status = 'paused'
+        state.paused_reason = 'Interrupted by user. Use /goal resume to continue.'
+        state.clear_wait()
+        if store.state_meta.replace(key, raw, state.to_json()):
+            return goal_round_key(state)
+    raise AuthorityRefusal('storage_unavailable')
+
+
+async def pause_interrupted_goal(authority, ref, interrupted_at):
+    """A human correction took precedence. Never replay accepted input on a bookkeeping error."""
+    from gateway.session_automation import queued_goal_wakes, withdraw_queued
+    from gateway.session_persistence import authority_persistence
+
+    live = authority.sessions.get(ref.session_id)
+    if live is None:
+        return
+    try:
+        stopped = await asyncio.to_thread(_pause_current_goal, authority, ref, interrupted_at)
+        if not stopped:
+            return
+        await publish_async(authority, ref.session_id)
+        # The execution-time round check also suppresses a late admission from a racing judge.
+        rows = await asyncio.to_thread(authority_persistence(authority).admissions.list, session_id=ref.session_id)
+        for row in queued_goal_wakes(rows, live.route, stopped):
+            await withdraw_queued(authority, row)
+    except (PersistenceError, ValueError, KeyError, RuntimeError, OSError):
+        logger.warning('Unable to settle goal after user interruption for %s', ref.session_id, exc_info=True)
 
 
 def publish(authority, session_id, *, only_if_present=False, only_if_changed=False):

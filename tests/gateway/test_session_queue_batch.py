@@ -22,6 +22,17 @@ def _row(request_id: str, text: str, **display):
     return {'request_id': request_id, 'payload': payload, 'principal_id': 'human', 'status': 'queued'}
 
 
+def test_a_batched_process_exit_is_not_part_of_a_goal_reply():
+    from gateway.session_queue_batch import compile_claim
+
+    user = dict(_row('human', 'not yet'), seq=1)
+    notice = dict(_row('process', 'approved'), admission_id='process-exit')
+    notice['payload']['local_automation_v1'] = {'identity': 'process-exit'}
+    claim = compile_claim(user, [user, notice])
+    assert 'approved' in claim['payload']['text']
+    assert claim['goal_reply'] == ((1, 'not yet'),)
+
+
 def _live():
     return SimpleNamespace(source=SimpleNamespace(platform=Platform.LOCAL), held_requests=set(),
                            hold_successors={}, subscribers={})

@@ -1,0 +1,19 @@
+name: pixeldojo
+title: PixelDojo
+repo: https://github.com/blovett80/hermes-pixeldojo
+sha: 62e2e3944c65d35a1bbd144b9a29ee1efbd780d4
+version: "1.0.0"
+maintainer: blovett80
+tier: community
+category: models
+requires_hermes: ">=1.0.6"
+description: >-
+  Generate and edit images with P-Image and create video from text or first
+  and last frames with P-Video through the native Hermes media tools.
+  Calls spend PixelDojo credits without an extra confirmation. Prompts,
+  reference URLs and selected images go to PixelDojo.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: [PIXELDOJO_API_KEY]

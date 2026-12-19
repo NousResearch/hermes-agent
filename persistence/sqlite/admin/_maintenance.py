@@ -772,3 +772,7 @@ class MaintenanceAdmin(AdminFile):
         self._require_writable("reconcile_drift_for_browse")
         with translated():
             return _reconcile.reconcile_drift_for_browse(self.db_path)
+
+    def upgrade_declarative_schema(self) -> dict[str, Any]:
+        self._require_writable("upgrade_declarative_schema")
+        return _reconcile.upgrade_declarative_schema(self.db_path)

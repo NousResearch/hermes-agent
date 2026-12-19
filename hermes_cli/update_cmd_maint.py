@@ -1258,6 +1258,20 @@ def _run_post_update_maintenance(
     # state.db integrity guard for root home AND every profile; restore from own snapshot.
     with _best_effort('Post-update state.db integrity check failed: %s'):
         _verify_and_restore_state_dbs_post_update(pre_update_snapshot_id)
+    # Bring every idle profile's state.db schema up to this version; a store a running gateway owns stays with it.
+    # A store over the update path's integrity-check ceiling is not scanned here (#70553); `sessions repair` has no limit.
+    with _best_effort('Post-update session store schema upgrade failed: %s'):
+        from hermes_cli.backup_integrity import DEFAULT_INTEGRITY_CHECK_MAX_BYTES
+        from hermes_cli.profile_store_upgrade import upgrade_idle_profile_stores
+        reports = upgrade_idle_profile_stores(max_scan_bytes=DEFAULT_INTEGRITY_CHECK_MAX_BYTES)
+        for name, report in reports.items():
+            if report.get("deferred"):
+                print(f"  ℹ Session store for profile '{name}' is too large to verify during the update; run "
+                      f"`hermes -p {name} sessions repair` to bring it up to date")
+            elif report["error"]:
+                print(f"  ⚠ Session store for profile '{name}' was not upgraded: {report['error']}")
+            elif report["upgraded"]:
+                print(f"  ✓ Session store for profile '{name}' upgraded to this version's schema")
 
     # Both shallow history and missing tags can hide the release identity.
     # Refresh them before the completion line and install stamp read it.

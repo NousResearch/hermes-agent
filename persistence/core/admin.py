@@ -135,6 +135,10 @@ class StoreAdmin(Protocol):
         """Reconcile schema drift so a read-only browse can proceed; whether it did."""
         ...
 
+    def upgrade_declarative_schema(self) -> dict[str, Any]:
+        """Add the declared tables and columns an idle store lacks, additive only and with no time limit on verifying the store first; ``{"upgraded": bool, "error": str | None}``. A current store reports ``upgraded`` False with no ``error``. Writes nothing when the store is owned by a running gateway, damaged, missing its history tables, or still busy or changing after every locked attempt, and names why in ``error``; never raises for those. Needs a writable handle."""
+        ...
+
     def fts_optimize_available(self) -> bool:
         """Whether ``optimize_fts_storage`` has work: an older search index layout, an interrupted optimize, or an empty index beside stored messages. False when full-text search is unavailable or the handle is read-only; read errors raise the typed store errors."""
         ...

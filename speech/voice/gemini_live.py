@@ -72,6 +72,14 @@ NEW_SESSION_WINDOW_MINUTES = 2
 HTTP_TIMEOUT = 20
 
 _NON_CONVERSATIONAL = re.compile(r"transcribe|translate|robotics", re.IGNORECASE)
+# ``/v1beta/models`` lists the new-generation Live models (``gemini-live-1``,
+# ``gemini-live-duplex-1``) without advertising ``bidiGenerateContent`` in
+# ``supportedGenerationMethods`` (the field is absent), so a filter on the advertised
+# method drops them even though ``gemini-live-1`` accepts the ``bidiGenerateContentSetup``
+# this module locks inside ephemeral tokens. Admit the known bidi-compatible ids
+# explicitly; ``gemini-live-duplex-1`` is Interactions API only and the constrained
+# socket refuses it (close 1007).
+_LIVE_MODELS_WITHOUT_METHOD_METADATA = frozenset({"gemini-live-1"})
 _MODEL_ID_RE = re.compile(r"^[a-z0-9][a-z0-9.\-]{1,80}$")
 _VOICE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{1,40}$")
 _HANDLE_RE = re.compile(r"^[A-Za-z0-9_\-./=+:]{8,2048}$")
@@ -222,10 +230,14 @@ def list_gemini_live_models(api_key: str, include_all: bool = False) -> list[dic
             for item in payload.get("models") or []:
                 if not isinstance(item, dict):
                     continue
-                if "bidiGenerateContent" not in (item.get("supportedGenerationMethods") or []):
-                    continue
                 mid = str(item.get("name") or "").removeprefix("models/")
                 if not mid:
+                    continue
+                methods = item.get("supportedGenerationMethods") or []
+                if (
+                    "bidiGenerateContent" not in methods
+                    and mid not in _LIVE_MODELS_WITHOUT_METHOD_METADATA
+                ):
                     continue
                 models.append({
                     "id": mid,

@@ -950,6 +950,15 @@ class CLISessionMixin:
         # swallow exceptions but would lose every field after the failure.
         return is_session_yolo_enabled(getattr(self, "session_id", None) or "default")
 
+    def _handle_delegation_command(self, cmd: str) -> None:
+        """``/delegation [auto|explicit]`` for this conversation (keyed by its root session id)."""
+        from cli import _cprint
+        from agent.subagents.delegation_mode import handle_command, session_key_for
+        _, _, arg = cmd.strip().partition(" ")
+        agent = getattr(self, "agent", None)
+        key = session_key_for(agent) if agent is not None else self.session_id
+        _cprint(f"  {handle_command(key, arg)}")
+
     def _toggle_yolo(self):
         """Toggle per-session YOLO mode (skip dangerous-command approvals).
 

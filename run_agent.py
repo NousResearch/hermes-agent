@@ -1410,6 +1410,10 @@ class AIAgent(
         """Single call site for delegate_task dispatch; new DELEGATE_TASK_SCHEMA fields are added only here."""
         from tools.delegate_task_tool import _strip_model_hidden_task_fields
         from agent.subagents.spawn import delegate_task as _delegate_task
+        from agent.subagents.delegation_mode import spawn_refusal
+        from tools.registry import tool_error
+        if refusal := spawn_refusal(self, function_args.get("action")):
+            return tool_error(refusal)
         # Top-level MODEL delegations run in the background (handle returned, results re-enter as messages),
         # unless the session's delegate_task is the joined variant (one-shot, delegation.gateway_mode inline).
         # An ORCHESTRATOR SUBAGENT (depth > 0) stays synchronous — it needs results in-turn and owns no gateway

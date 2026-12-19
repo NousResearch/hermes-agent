@@ -1375,6 +1375,9 @@ def build_turn_context(
     append_message(messages, user_msg)
     current_turn_user_idx = len(messages) - 1
     agent._persist_user_message_idx = current_turn_user_idx
+    # What the user typed this turn (synthesized turns carry no request): /delegation explicit reads it.
+    agent._delegation_request_text = "" if persist_user_display_kind else flatten_message_text(
+        persist_user_message if persist_user_message is not None else user_message)
 
     agent._user_turn_count += 1
     # cache_ttl auto: a person's chat moves from 5m to 1h once this message finds its 5m entry expired.

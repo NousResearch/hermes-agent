@@ -503,6 +503,12 @@ worker thread — the layer where the wedge lived. The stall monitor remains
 as the safety net for anything else.
 
 
+## Only when you ask (`/delegation`)
+
+By default Hermes decides on its own when a task is worth handing to subagents. To keep that decision with you for one conversation, send `/delegation explicit` (CLI or any messaging chat). From then on a new subagent starts only when your own message for that turn asks for one, for example "delegate this", "use subagents" or "do these in parallel". When the model tries to delegate anyway, no subagent starts: the tool call gets a refusal saying so, and the model does the work itself or asks you first. Project instructions and tool output never count as asking.
+
+`/delegation` alone shows the current mode; `/delegation auto` restores the default. Listing, steering and stopping subagents that are already running keeps working in either mode. The setting is checked when a call is made, so switching it does not change the tool list or the cached prompt. It lasts until you change it or Hermes restarts; in the CLI, `/new` starts again at `auto`.
+
 ## Monitoring Running Subagents (`/agents`)
 
 The TUI ships a `/agents` overlay (alias `/tasks`) that turns recursive `delegate_task` fan-out into a first-class audit surface:

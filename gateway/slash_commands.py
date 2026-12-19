@@ -1210,6 +1210,12 @@ class GatewaySlashCommandsMixin(
         await asyncio.to_thread(toggle_session_yolo, session_key, enabled=enable, persist=persist)
         return EphemeralReply(t("gateway.yolo.enabled" if enable else "gateway.yolo.disabled"))
 
+    async def _handle_delegation_command(self, event: MessageEvent) -> str:
+        """Handle /delegation [auto|explicit] — when the model may start subagents in this chat."""
+        from agent.subagents.delegation_mode import handle_command
+        session_key = self._session_key_for_source(event.source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        return handle_command(session_key, event.get_command_args())
+
     async def _handle_verbose_command(self, event: MessageEvent) -> str:
         """Handle /verbose — cycle tool progress display mode (off → new → all → verbose → log) per
         *current platform*, saved to ``display.platforms.<platform>.tool_progress``. Gated by

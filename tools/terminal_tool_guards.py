@@ -9,6 +9,7 @@ module re-imports every public helper so ``tools.terminal_tool.<name>``
 keeps resolving.
 """
 
+import bisect
 import functools
 import json
 import logging
@@ -19,7 +20,7 @@ import stat
 from pathlib import Path
 from typing import Any, Optional
 
-from approval.detection.parser_budget import ParserBudgetExceeded, parser_budget
+from approval.detection.parser_budget import ParserBudgetExceeded, charge, parser_budget
 from approval.detection.patterns import _deobfuscate_shell_word_for_detection, _iter_shell_command_word_spans
 from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
 
@@ -722,8 +723,6 @@ _FIND_OPERAND_PRIMARIES = frozenset((
 # options come before it (`xargs -0I {} find {}`, `doas -u bob find`). Reading option grammars
 # instead kept missing clusters and glued values; this rule can only refuse more, never less.
 _FIND_RUNNER_NAMES = frozenset({"xargs", "doas"})
-# Past this many find/runner words the command is left to the approval layer (bounds nested work).
-_FIND_MAX_STARTS = 64
 _SHELL_OP_CHARS = frozenset(";&|<>()`")
 _SINGLE_QUOTED_RE = re.compile(r"'([^']*)'?")
 _DOUBLE_QUOTED_RE = re.compile(r'"((?:[^"\\]|\\.)*)"?', re.DOTALL)
@@ -731,14 +730,16 @@ _DQ_ESCAPE_RE = re.compile(r'\\([\\"$`])')
 
 
 def _shell_words(text: str, i: int = 0):
-    """Yield ``(text, is_operator)`` shell tokens of *text* from offset *i*, lazily, so a caller
+    """Yield ``(text, is_operator, start)`` shell tokens of *text* from offset *i*, lazily, so a caller
     that stops early pays only for what it read. Quotes and backslashes are removed from words
     (`'-delete'` and `\\;` reach find as `-delete` and `;`), a newline or a run of ``;&|<>()` ``
     is one operator, a `#` starting a word comments out the rest of the line, a backslash-newline
     continues the line, and an unclosed quote keeps the rest as one word."""
-    word, in_word, n = [], False, len(text)
+    word, in_word, n, word_at = [], False, len(text), i
     while i < n:
         ch = text[i]
+        if not in_word:
+            word_at = i
         if ch == "\\":
             if text[i + 1:i + 2] != "\n":
                 word.append(text[i + 1:i + 2])
@@ -754,7 +755,7 @@ def _shell_words(text: str, i: int = 0):
             i = n if i < 0 else i
         elif ch in " \t\r\n" or ch in _SHELL_OP_CHARS:
             if in_word:
-                yield "".join(word), False
+                yield "".join(word), False, word_at
             word, in_word = [], False
             if ch in " \t\r":
                 i += 1
@@ -762,45 +763,53 @@ def _shell_words(text: str, i: int = 0):
             j = i + 1
             while ch != "\n" and j < n and text[j] in _SHELL_OP_CHARS:
                 j += 1
-            yield (";" if ch == "\n" else text[i:j]), True
+            yield (";" if ch == "\n" else text[i:j]), True, i
             i = j
         else:
             word.append(ch)
             in_word = True
             i += 1
     if in_word:
-        yield "".join(word), False
-
-
-def _inside_backticks(text: str, end: int) -> bool:
-    """Whether offset *end* sits inside a backtick substitution (an odd count of operator
-    backticks before it)."""
-    return sum(tok.count("`") for tok, is_op in _shell_words(text[:end]) if is_op) % 2 == 1
+        yield "".join(word), False, word_at
 
 
 def _find_expression_words(tokens, in_backticks: bool = False):
     """The words of one find expression, read from *tokens* (find's arguments onward) until the
     shell command ends: a top-level `;`/`&`/`|`/newline, a `)` closing the substitution or
     subshell find sits in, or the backtick closing find's own backtick substitution. A nested
-    `$(…)`, `<(…)`, `>(…)` or backtick pair counts as ONE placeholder word (it can be an operand:
-    a backticked `basename x` after -name), and redirect targets are left out."""
-    depth, ticks, skip_target = 0, 0, False
-    for text, is_op in tokens:
+    `$(…)`, `<(…)`, `>(…)` or backtick pair is ONE word together with a `$` prefix glued to it
+    (it can be an operand: a backticked `basename x` after -name), and redirect targets are left
+    out. Each token read is charged to the active parser budget."""
+    depth, ticks, skip_target, pending, glued = 0, 0, False, None, False
+    for text, is_op, _ in tokens:
+        charge(1)
         if not is_op:
             if depth == 0 and ticks % 2 == 0 and not skip_target:
-                yield text
+                if pending is not None:
+                    yield pending
+                pending = text
             skip_target = skip_target and (depth != 0 or ticks % 2 == 1)
             continue
         nested = depth > 0 or ticks % 2 == 1
+        opens_glued = not nested and pending is not None and pending.endswith("$") and text.startswith("(")
+        if not nested and pending is not None and not opens_glued:
+            yield pending
+            pending = None
         ticks += text.count("`")
         depth += text.count("(") - text.count(")")
         redirect = "<" in text or ">" in text
         if depth < 0 or (in_backticks and ticks) or (
                 depth == 0 and ticks % 2 == 0 and not redirect and text.strip("()`")):
-            return
-        if nested and depth == 0 and ticks % 2 == 0:
-            yield "$(...)"
+            break
+        if opens_glued:
+            pending, glued = f"{pending}(...)", True
+        elif nested and depth == 0 and ticks % 2 == 0:  # a substitution just closed
+            if not glued:
+                yield "$(...)"
+            glued = False
         skip_target = depth == 0 and redirect and "(" not in text
+    if pending is not None:
+        yield pending
 
 
 def _find_prunes_and_deletes(words) -> bool:
@@ -825,25 +834,23 @@ def _find_prunes_and_deletes(words) -> bool:
     return False
 
 
-def _runs_find_with_prune_and_delete(text: str, end: int, name: str) -> bool:
+def _runs_find_with_prune_and_delete(text: str, end: int, name: str, in_backticks: bool) -> bool:
     """For a command word *name* ending at *end*: find itself, or a runner (`xargs`, `doas`) with
     a find among its words; then read that find's expression."""
-    words = _find_expression_words(_shell_words(text, end), _inside_backticks(text, end))
+    words = _find_expression_words(_shell_words(text, end), in_backticks)
     if name in _FIND_RUNNER_NAMES and not any(word.rsplit("/", 1)[-1] in _FIND_NAMES for word in words):
         return False
     return _find_prunes_and_deletes(words)
 
 
 def _command_runs_prune_delete(text: str) -> bool:
-    starts = 0
+    # Offsets of operator backticks, once per command: a start after an odd number of them sits
+    # inside a backtick substitution, whose closing backtick ends that find's expression.
+    ticks = [at for tok, is_op, at in _shell_words(text) if is_op for _ in range(tok.count("`"))]
     for _, end, word in _iter_shell_command_word_spans(text):
         name = os.path.basename(_deobfuscate_shell_word_for_detection(word))
-        if name not in _FIND_NAMES and name not in _FIND_RUNNER_NAMES:
-            continue
-        starts += 1
-        if starts > _FIND_MAX_STARTS:
-            return False
-        if _runs_find_with_prune_and_delete(text, end, name):
+        if (name in _FIND_NAMES or name in _FIND_RUNNER_NAMES) and _runs_find_with_prune_and_delete(
+                text, end, name, bisect.bisect_left(ticks, end) % 2 == 1):
             return True
     return False
 

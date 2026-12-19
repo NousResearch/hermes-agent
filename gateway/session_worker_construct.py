@@ -220,8 +220,17 @@ def worker_route(policy, construct):
     if (api_mode == 'chat_completions' and runtime.get('provider') != 'custom'
             and not (frozen.get('model') or {}).get('api_mode')):
         api_mode = None
-    return {'api_key': construct['api_key'] or runtime.get('api_key'), 'base_url': runtime.get('base_url'),
-            'api_mode': api_mode}
+    route = {'api_key': construct['api_key'] or runtime.get('api_key'), 'base_url': runtime.get('base_url'),
+             'api_mode': api_mode}
+    # Keep the resolved primary pool in this worker, never on the RPC wire. On 401
+    # the existing pool can then adopt a credential rotated by another process.
+    pool = runtime.get('credential_pool')
+    if (pool is not None and runtime.get('provider') == 'google-ai-ultra'
+            and policy.source == 'kanban' and policy.provider == pool.provider == runtime['provider']
+            and not construct['api_key'] and not json.loads(policy.request_json).get('base_url')
+            and route['api_key'] and pool.entry_id_for_api_key(route['api_key'])):
+        route['credential_pool'] = pool
+    return route
 
 
 def checkpoint_agent_kwargs(config):

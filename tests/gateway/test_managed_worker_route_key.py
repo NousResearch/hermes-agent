@@ -5,6 +5,7 @@ the worker's own profile home, never the default one, and a bound launch key sti
 import json
 import secrets
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -167,6 +168,32 @@ def _constructed_agent(frame, monkeypatch):
     _execute(frame, monkeypatch, base=Recorded)
     assert made
     return made[0]
+
+
+def test_kanban_worker_adopts_a_peer_rotated_oauth_token_on_401(tmp_path, monkeypatch, request):
+    """The worker can use a newer pool row without spending the refresh token again."""
+    from hermes_cli.auth import write_credential_pool
+    from providers.base import ProviderProfile
+    from tests.gateway.test_session_oauth_override import _register_temp_provider
+
+    provider = 'google-ai-ultra'
+    url = 'https://oauth.invalid/v1'
+    _register_temp_provider(request, ProviderProfile(
+        name=provider, auth_type='oauth_external', base_url=url,
+        refresh_credential=lambda entry: pytest.fail('unexpected refresh request')))
+    row = {'id': 'login', 'auth_type': 'oauth', 'source': 'manual:oauth', 'access_token': 'test-access-original',
+           'refresh_token': 'unused', 'expires_at_ms': int((time.time() + 3600) * 1000)}
+    frame = _routed_frame(tmp_path, monkeypatch, 'test-model', {'provider': provider, 'base_url': url})
+    frame['policy']['source'] = 'kanban'
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    write_credential_pool(provider, [row])
+    agent = _constructed_agent(frame, monkeypatch)
+    assert agent.api_key == 'test-access-original'
+
+    write_credential_pool(provider, [{**row, 'access_token': 'test-access-rotated'}])
+    recovered, _ = agent._recover_with_credential_pool(status_code=401, has_retried_429=False)
+    assert recovered and agent.api_key == 'test-access-rotated'
+    assert agent._credential_pool.entry_id_for_api_key('test-access-rotated') == 'login'
 
 
 def test_worker_without_a_configured_mode_keeps_the_agents_gpt5_responses_upgrade(tmp_path, monkeypatch):

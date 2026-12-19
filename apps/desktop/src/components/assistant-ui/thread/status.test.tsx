@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { __resetElapsedTimerRegistryForTests } from '@/components/chat/activity-timer'
 import { I18nProvider } from '@/i18n'
-import { $providerWaitSessions, setSessionProviderWait } from '@/store/provider-wait'
+import { $providerWaitSessions, ACP_ACTIVITY_NOTICE, setSessionProviderWait } from '@/store/provider-wait'
 import { $activeSessionId, $currentModel, $turnStartedAt } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 
@@ -70,6 +70,17 @@ describe('ResponseLoadingIndicator timer', () => {
     renderIndicator()
 
     expect(screen.getByText('⏳ waiting on local-model — 30s with no output yet')).toBeTruthy()
+  })
+
+  it('announces staged provider activity only for the current session', () => {
+    $activeSessionId.set('session-a')
+    $turnStartedAt.set(Date.now())
+    setSessionProviderWait('session-a', ACP_ACTIVITY_NOTICE)
+    renderIndicator()
+    expect(screen.getByRole('status', { name: 'Processing prompt' }).textContent).toContain('Processing prompt')
+
+    act(() => $activeSessionId.set('session-b'))
+    expect(screen.queryByText('Processing prompt')).toBeNull()
   })
 
   it('keeps the ticking timer out of the live region accessibility tree', () => {

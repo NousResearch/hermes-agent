@@ -1,4 +1,5 @@
 """Streaming is a provider capability, not an authentication mechanism."""
+import sys
 import threading
 from types import SimpleNamespace
 
@@ -64,7 +65,23 @@ def test_external_process_can_opt_into_streaming(monkeypatch, auth, capability, 
     assert _should_stream(agent) is expected
 
 
-def test_discovered_process_provider_delivers_progress_before_completion(tmp_path, monkeypatch):
+@pytest.mark.platforms("windows")
+def test_shared_stdio_acp_stays_buffered_on_native_windows(tmp_path, monkeypatch):
+    from agent.acp_client import ACPClient
+
+    profile = ProviderProfile(name="stdio-acp", auth_type="external_process", supports_streaming=True)
+    monkeypatch.setattr("providers.get_provider_profile", lambda name: profile)
+    class OptedInACP(ACPClient):
+        supports_streaming = True
+
+    client = OptedInACP(command=sys.executable, acp_cwd=str(tmp_path))
+    agent = SimpleNamespace(provider=profile.name, base_url="acp://fixture", client=client,
+                            _has_stream_consumers=lambda: True)
+    assert not _should_stream(agent)
+
+
+@pytest.mark.parametrize("marker", ["process://fixture", "acp+tcp://fixture"], ids=["process", "custom-acp"])
+def test_discovered_process_provider_delivers_progress_before_completion(tmp_path, monkeypatch, marker):
     """A buffered call deadlocks this handshake; the real streaming consumer releases it.
 
     Load a process profile through the user-plugin registry in an isolated home,
@@ -84,7 +101,7 @@ def test_discovered_process_provider_delivers_progress_before_completion(tmp_pat
         "from providers import register_provider\n"
         "from providers.base import ProviderProfile\n"
         "register_provider(ProviderProfile(name='streaming-fixture', "
-        "auth_type='external_process', base_url='process://fixture', supports_streaming=True))\n")
+        f"auth_type='external_process', base_url={marker!r}, supports_streaming=True))\n")
     profile = get_provider_profile("streaming-fixture")
     assert profile is not None
     progress_seen = threading.Event()

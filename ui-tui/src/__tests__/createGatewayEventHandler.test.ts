@@ -591,20 +591,18 @@ describe('createGatewayEventHandler', () => {
     expect(appended[1]).toMatchObject({ role: 'assistant', text: 'final answer' })
   })
 
-  it('streams legacy thinking.delta into visible reasoning state', () => {
+  it.each([
+    ['short streamed reasoning', true],
+    ['⚙ Model is processing', false]
+  ])('handles thinking.delta %s in the status line and only records real reasoning', (text, reasoning) => {
     vi.useFakeTimers()
-    const appended: Msg[] = []
-    const streamed = 'short streamed reasoning'
-    const onEvent = createGatewayEventHandler(buildCtx(appended))
-
+    const onEvent = createGatewayEventHandler(buildCtx([]))
     try {
       onEvent({ payload: {}, type: 'message.start' } as any)
-      onEvent({ payload: { text: streamed }, type: 'thinking.delta' } as any)
+      onEvent({ payload: { text }, type: 'thinking.delta' } as any)
       vi.runOnlyPendingTimers()
-
-      expect(getTurnState().reasoning).toBe(streamed)
-      expect(getTurnState().reasoningActive).toBe(true)
-      expect(getTurnState().reasoningTokens).toBe(estimateTokensRough(streamed))
+      expect(getUiState().status).toBe(text)
+      expect(getTurnState()).toMatchObject({ reasoning: reasoning ? text : '', reasoningActive: reasoning, reasoningTokens: reasoning ? estimateTokensRough(text) : 0 })
     } finally {
       vi.useRealTimers()
     }

@@ -22,25 +22,36 @@ import os
 import queue
 import re
 import shlex
+import signal
 import subprocess
 import tempfile
 import threading
 import time
 from collections import deque
 from collections.abc import Callable, Iterator
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import IO, Any, cast
 
 from agent.acp_openai_bridge import (
+    ACTIVE_ACP_STREAM,
+    ACPCompletionStream,
     completion_to_stream_chunks as _completion_to_stream_chunks,
+    extract_stream_tool_calls,
     extract_tool_calls_from_text as _extract_tool_calls_from_text,
     render_tool_bridge_sections as _render_tool_bridge_sections,
 )
 from agent.file_safety import (
     get_nt_namespace_error, get_read_block_error, get_write_denied_error, is_write_approval_required)
+from agent.memory_provider import spawn_context_thread
 from agent.redact import redact_sensitive_text
 from agent.runtime_cwd import resolve_agent_cwd
+from hermes_cli.process_identity import (
+    release_process_group_once_empty,
+    spawn_owned,
+    stop_owned_group_survivors,
+)
 
 logger = logging.getLogger(__name__)
 _DEFAULT_TIMEOUT_SECONDS = 900.0
@@ -126,14 +137,22 @@ def _jsonrpc_error(message_id: Any, code: int, message: str) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "id": message_id, "error": {"code": code, "message": message}}
 
 
-def _send_line(process: subprocess.Popen, stdin: IO[str], message: dict[str, Any]) -> None:
+def _send_line(process: subprocess.Popen, stdin: IO[str], message: dict[str, Any], *,
+               check_open: Callable[[], None] | None = None, may_reap: bool = True) -> None:
     """Write one JSON-RPC line to the CLI. A CLI that stopped reading because it is exiting (EPIPE, or
-    EINVAL on a Windows pipe) is left to the caller's exit report; one alive but deaf raises now."""
+    EINVAL on a Windows pipe) is left to the caller's exit report; one alive but deaf raises now.
+
+    ``check_open`` lets a stopped stream claim the broken pipe first. ``may_reap=False`` re-raises
+    instead of waiting: only the teardown owner may reap a stream's process-group leader."""
     try:
         stdin.write(json.dumps(message) + "\n")
         stdin.flush()
     except OSError as exc:
         if not isinstance(exc, BrokenPipeError) and exc.errno != errno.EINVAL:
+            raise
+        if check_open is not None:
+            check_open()
+        if not may_reap:
             raise
         with contextlib.suppress(subprocess.TimeoutExpired):
             process.wait(timeout=5)  # dying: report its exit text, not a bare EPIPE
@@ -230,6 +249,13 @@ def _render_message_content(content: Any) -> str:
     return str(content).strip()
 
 
+def _foreign_session_update(message: dict[str, Any], session_id: Any) -> bool:
+    if message.get("method") != "session/update":
+        return False
+    params = message.get("params")
+    return not isinstance(params, dict) or params.get("sessionId") != session_id
+
+
 def _ensure_path_within_cwd(path_text: str, cwd: str, *, verb: str) -> Path:
     # Raw-string check BEFORE resolve(): resolving an NT-namespace path is the NTLM-leak trigger.
     if nt_error := get_nt_namespace_error(path_text, verb=verb):
@@ -293,6 +319,8 @@ class ACPClient:
     # already a complete client (never re-dispatch through a wire adapter) and async-safe as-is.
     HERMES_SKIP_TRANSPORT_WRAP = True
     HERMES_SKIP_ASYNC_WRAP = True
+    #: Opt in only after checking provider overrides and any retry semantics.
+    supports_streaming = False
 
     #: Binary and argv tail used when the caller passes no command/args; env vars win, in order.
     default_command: str = ""
@@ -358,6 +386,7 @@ class ACPClient:
         # child — a single slot would let one session's teardown kill a sibling's process
         # while its own leaked.
         self._active_processes: set[subprocess.Popen[str]] = set()
+        self._stream_groups: dict[subprocess.Popen[str], bool] = {}  # group already signalled
         self._active_process_lock = threading.Lock()
 
     @staticmethod
@@ -368,31 +397,86 @@ class ACPClient:
         except Exception:
             with contextlib.suppress(Exception):
                 proc.kill()
+                proc.wait(timeout=2)
 
     def _release_process(self, proc: subprocess.Popen[str]) -> None:
         """Reap one session's own child. ``is_closed`` flips only when the last live
         session drains — marking it while siblings still run would tell lifecycle code
         to rebuild a client that is mid-request."""
         with self._active_process_lock:
+            grouped = self._stream_groups.pop(proc, None) is not None
             self._active_processes.discard(proc)
             if not self._active_processes:
                 self.is_closed = True
-        self._terminate_process(proc)
+        if grouped:
+            self._finish_owned_process(proc)
+        else:
+            self._terminate_process(proc)
+
+    @staticmethod
+    def _finish_owned_process(proc: subprocess.Popen[str]) -> None:
+        # Teardown alone owns this process now; Stop cannot signal a reaped leader's PID.
+        # A normal ACP peer can flush state on input EOF, without receiving any signal.
+        if proc.stdin is not None:
+            with contextlib.suppress(OSError):
+                proc.stdin.close()
+        if not release_process_group_once_empty(proc.pid, proc=proc, timeout=0.25):
+            # The registered group's remaining children get TERM before KILL. Survivors
+            # stay registered if even the bounded escalation couldn't make it empty.
+            stop_owned_group_survivors(proc.pid, proc=proc, grace=0.25)
+
+    def _kill_stream_group(self, proc: subprocess.Popen[str]) -> None:
+        # The owner has not reaped the leader, so its PID still reserves this
+        # group ID, even if the leader exited before its pipe-holding children.
+        if os.name != "posix" or self._stream_groups[proc]:
+            return
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)  # windows-footgun: ok — guarded POSIX owned group
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            # Darwin can return EPERM for a zombie-only group. Regardless,
+            # never skip the owner's wait() because a signal could not be sent.
+            logger.debug("ACP process group did not accept a signal", exc_info=True)
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(proc.pid, signal.SIGKILL)  # windows-footgun: ok — guarded POSIX; don't reap here
+            return
+        self._stream_groups[proc] = True
+
+    def _abort_stream_process(self, proc: subprocess.Popen[str]) -> None:
+        with self._active_process_lock:
+            if proc in self._stream_groups:
+                self._kill_stream_group(proc)
+            elif proc in self._active_processes:
+                # Windows / custom spawns: no private POSIX group to signal.
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
 
     def close(self) -> None:
         with self._active_process_lock:
-            procs, self._active_processes = tuple(self._active_processes), set()
-        self.is_closed = True
+            procs = self._active_processes - self._stream_groups.keys()
+            self._active_processes.difference_update(procs)
+            for proc in self._stream_groups:
+                self._kill_stream_group(proc)  # session owner remains responsible for wait()
+            self.is_closed = True
         for proc in procs:
             self._terminate_process(proc)
 
     def _create_chat_completion(
         self, *, model: str | None = None, messages: list[dict[str, Any]] | None = None, timeout: float | None = None,
-        tools: list[dict[str, Any]] | None = None, tool_choice: Any = None, stream: bool = False, **_: Any,
+        tools: list[dict[str, Any]] | None = None, tool_choice: Any = None, stream: bool = False, **extra: Any,
     ) -> Any:
+        if stream and self.supports_streaming is True and os.name == "posix":
+            return self._stream_completion(model=model, messages=messages, timeout=timeout,
+                                           tools=tools, tool_choice=tool_choice, stage=bool(tools), **extra)
         prompt_text = _format_messages_as_prompt(messages or [], model=model, tools=tools, tool_choice=tool_choice)
         response_text, reasoning = self._run_prompt(prompt_text, timeout_seconds=_effective_timeout(timeout), model=model)
-        tool_calls, cleaned_text = _extract_tool_calls_from_text(response_text)
+        active_stream = self._active_stream()
+        if active_stream is None:
+            tool_calls, cleaned_text = _extract_tool_calls_from_text(response_text)
+        else:
+            tool_calls, cleaned_text, malformed = extract_stream_tool_calls(response_text)
+            _, reasoning, _ = extract_stream_tool_calls(reasoning)
         message = SimpleNamespace(
             content=cleaned_text, tool_calls=tool_calls, reasoning=reasoning or None, reasoning_content=reasoning or None,
             reasoning_details=None,
@@ -402,36 +486,62 @@ class ACPClient:
             usage=SimpleNamespace(prompt_tokens=0, completion_tokens=0, total_tokens=0, prompt_tokens_details=SimpleNamespace(cached_tokens=0)),
             model=model or self.placeholder_model,
         )
+        if active_stream is not None:
+            completion.acp_malformed_tool_call = malformed
         return _completion_to_stream_chunks(completion) if stream else completion
 
+    def _active_stream(self) -> ACPCompletionStream | None:
+        stream = ACTIVE_ACP_STREAM.get()
+        return stream if stream is not None and stream.client is self else None
+
+    def _stream_completion(self, *, stage: bool = False, **kwargs: Any) -> ACPCompletionStream:
+        """Reuse the subclass's normal completion path; stage requests that may retry."""
+        kwargs["stream"] = False
+        model = kwargs.get("model") or self.placeholder_model
+        return ACPCompletionStream(self, model, partial(self._create_chat_completion, **kwargs), live=not stage)
+
     def _spawn(self) -> subprocess.Popen[str]:
+        stream = self._active_stream()
         # Fast-fail when the CLI rejects --acp (else the parent waits the full child timeout for stdout that
         # never arrives). ``None`` falls through to the spawn's established start error.
-        if _acp_supported(self._acp_command, self._acp_args) is False:
+        # Streams diagnose EOF themselves; don't start an untracked --help child during Stop.
+        supported = (_acp_supported(self._acp_command, self._acp_args) if stream is None else
+                     _ACP_PROBE_CACHE.get(self._acp_command) if "--acp" in self._acp_args else True)
+        if supported is False:
             preview = " ".join(self._acp_args[:3]) if self._acp_args else "(none)"
             raise RuntimeError(
                 f"ACP transport not supported by '{self._acp_command}': `{preview}` is rejected as an unknown option. This "
                 "usually means the CLI is an older release (e.g. Claude Code v2.x) or a different tool than expected. "
                 + self.unsupported_transport_hint
             )
+        if stream is not None:
+            stream.check_open()
+        private_group = stream is not None and os.name == "posix"
         try:
             from hermes_cli._subprocess_compat import windows_hide_flags  # hide the Windows console flash (#56747); pipes intact for the ACP wire
 
             # Hide the console the CLI child would otherwise flash on Windows (#56747). Hide-only — stdio
             # pipes stay intact for the ACP wire.
-            proc = subprocess.Popen(
+            spawn = partial(spawn_owned, purpose="acp-stream") if private_group else subprocess.Popen
+            # Provider plugins may wrap Popen with a callable for subprocess env policy.
+            proc = cast("subprocess.Popen[str]", spawn(
                 [self._acp_command] + self._acp_args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, encoding='utf-8', errors='replace', bufsize=1, cwd=self._acp_cwd, env=_build_subprocess_env(),
                 creationflags=windows_hide_flags(),
-            )
+            ))
         except FileNotFoundError as exc:
             raise RuntimeError(
                 f"Could not start {self.label} command '{self._acp_command}'. {self._missing_command_hint()}") from exc
         if proc.stdin is None or proc.stdout is None:
-            proc.kill()
+            if private_group:
+                self._finish_owned_process(proc)
+            else:
+                self._terminate_process(proc)
             raise RuntimeError(f"{self.label} process did not expose stdin/stdout pipes.")
         with self._active_process_lock:
             self._active_processes.add(proc)
+            if private_group:
+                self._stream_groups[proc] = False
             self.is_closed = False
         return proc
 
@@ -440,9 +550,14 @@ class ACPClient:
         self, timeout_seconds: float, *, allow_file_requests: bool = True
     ) -> Iterator[tuple[dict[str, Any], Callable[..., Any]]]:
         """Start one ACP process and yield its ``session/new`` result plus request callable."""
+        stream = self._active_stream()
+        if stream is not None:
+            stream.check_open()
         proc = self._spawn()
         stdin = cast(IO[str], proc.stdin)  # _spawn refuses a process without pipes
-        inbox: queue.Queue[dict[str, Any]] = queue.Queue()
+        inbox: queue.Queue[dict[str, Any] | None] = queue.Queue()
+        with self._active_process_lock:
+            grouped = proc in self._stream_groups
         stderr_tail: deque[str] = deque(maxlen=40)
 
         def _decode(line: str) -> dict[str, Any]:
@@ -455,12 +570,15 @@ class ACPClient:
             for line in stream or ():
                 sink(line)
 
-        stdout_pump = threading.Thread(
-            target=_pump, args=(proc.stdout, lambda line: inbox.put(_decode(line))), daemon=True)
-        stdout_pump.start()
-        stderr_pump = threading.Thread(
-            target=_pump, args=(proc.stderr, lambda line: stderr_tail.append(line.rstrip("\n"))), daemon=True)
-        stderr_pump.start()
+        def _pump_stdout() -> None:
+            try:
+                _pump(proc.stdout, lambda line: inbox.put(_decode(line)))
+            finally:
+                inbox.put(None)
+
+        stdout_pump = spawn_context_thread(_pump_stdout, name="acp-stdout-reader")
+        stderr_pump = spawn_context_thread(
+            _pump, args=(proc.stderr, lambda line: stderr_tail.append(line.rstrip("\n"))), name="acp-stderr-reader")
         request_ids = iter(range(1, 1 << 62))
         # One budget for the WHOLE session (initialize + session/new + any prompt), not per
         # request: a hung CLI must not get 2x the caller's timeout on the foreground /model path.
@@ -468,49 +586,90 @@ class ACPClient:
 
         def _request(method: str, params: dict[str, Any], *, text_parts: list[str] | None = None,
                      reasoning_parts: list[str] | None = None) -> Any:
+            if stream is not None:
+                stream.check_open()
             request_id = next(request_ids)
-            _send_line(proc, stdin, {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
+            # Only the teardown owner may reap a grouped stream's leader, so a broken pipe re-raises.
+            _send_line(proc, stdin, {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params},
+                       check_open=stream.check_open if stream is not None else None, may_reap=not grouped)
             deadline = session_deadline
             exit_deadline = None
+            stdout_closed = False
+            prompting = stream is not None and method == "session/prompt"
             while time.monotonic() < min(deadline, exit_deadline or deadline):
-                if exit_deadline is None and proc.poll() is not None:
+                # poll() reaps, so a grouped leader's exit is learned from stdout EOF instead.
+                if exit_deadline is None and not grouped and proc.poll() is not None:
                     # A CLI that replies and exits can be seen dead before the pump queues its
                     # last lines; keep reading what it wrote before calling it an early exit.
                     exit_deadline = time.monotonic() + 1.0
                 try:
                     msg = inbox.get(timeout=0.1)
                 except queue.Empty:
+                    if stream is not None:
+                        stream.check_open()
                     # Check the queue only after seeing the pump finish: its last put can land
                     # between this get's timeout and is_alive(), so a dead pump alone is not EOF.
                     if exit_deadline is not None and not stdout_pump.is_alive() and inbox.empty():
                         break
                     continue
-                if self._handle_server_message(
+                if stream is not None:
+                    stream.check_open()
+                if msg is None:
+                    stdout_closed = True
+                    break
+                if prompting and _foreign_session_update(msg, params.get("sessionId")):
+                    continue
+                text_index = len(text_parts or ()) if prompting else 0
+                reasoning_index = len(reasoning_parts or ()) if prompting else 0
+                handled = self._handle_server_message(
                     msg, process=proc, cwd=self._acp_cwd, text_parts=text_parts,
                     reasoning_parts=reasoning_parts, allow_file_requests=allow_file_requests,
-                ) or msg.get("id") != request_id:
+                )
+                if stream is not None and prompting:
+                    stream.forward_update("".join((text_parts or [])[text_index:]),
+                                          "".join((reasoning_parts or [])[reasoning_index:]))
+                if handled or msg.get("id") != request_id:
                     continue
                 if "error" in msg:
                     raise RuntimeError(self._request_error(method, msg.get("error") or {}))
                 return msg.get("result")
-            if proc.poll() is not None:
+            if stream is not None:
+                stream.check_open()
+            if stdout_closed or (not grouped and proc.poll() is not None):
                 # The pump can still hold the crash text when poll() first sees the exit; reading
                 # it too early turned a dead CLI into a TimeoutError, which retries differently.
                 stderr_pump.join(timeout=1.0)
                 stderr_text = "\n".join(stderr_tail).strip()
                 if (vendor_error := self.early_exit_error(stderr_text)) is not None:
                     raise RuntimeError(vendor_error)
-                raise RuntimeError(f"{self.label} process exited early: {stderr_text or f'exit code {proc.returncode}'}")
+                detail = stderr_text or ("stdout closed" if proc.returncode is None else f"exit code {proc.returncode}")
+                raise RuntimeError(f"{self.label} process exited early: {detail}")
             raise TimeoutError(f"Timed out waiting for {self.label} response to {method}.")
 
         try:
+            if stream is not None:
+                stream.set_process(proc)
+            stdout_pump.start()
+            stderr_pump.start()
             _request("initialize", _INITIALIZE_PARAMS)
             session = _request("session/new", {"cwd": self._acp_cwd, "mcpServers": []}) or {}
             if not str(session.get("sessionId") or "").strip():
                 raise RuntimeError(f"{self.label} did not return a sessionId.")
             yield session, _request
         finally:
-            self._release_process(proc)
+            try:
+                self._release_process(proc)
+            finally:
+                if stream is not None:
+                    stream.set_process(None)
+                    for pump, pipe in ((stdout_pump, proc.stdout), (stderr_pump, proc.stderr)):
+                        if pump.ident is not None:
+                            pump.join(timeout=0.5)
+                        if pipe is not None and not pump.is_alive():
+                            pipe.close()
+                    if proc.stdin is not None:
+                        with contextlib.suppress(BrokenPipeError):
+                            proc.stdin.close()
 
     def list_models(self, *, timeout_seconds: float = 15.0) -> list[str]:
         """Return the enabled models advertised by a short-lived authenticated ACP session."""
@@ -574,5 +733,8 @@ class ACPClient:
                     response = _jsonrpc_error(message_id, -32602, str(exc))
         else:
             response = _jsonrpc_error(message_id, -32601, f"ACP client method '{method}' is not supported by Hermes yet.")
-        _send_line(process, process.stdin, response)
+        with self._active_process_lock:
+            grouped = process in self._stream_groups
+        # A grouped leader is reaped only by its session owner (its PID reserves the group ID).
+        _send_line(process, process.stdin, response, may_reap=not grouped)
         return True

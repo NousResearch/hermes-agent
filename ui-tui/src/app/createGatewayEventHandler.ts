@@ -138,6 +138,8 @@ const noteCompletionWarning = (payload?: { unsaved?: null | string; warning?: nu
   }
 }
 
+// The staged ACP notice belongs only in the status line, not persisted thoughts.
+const hasThinkingText = (text: string) => Boolean(text) && text !== '⚙ Model is processing'
 const statusFromBusy = () => (getUiState().busy ? 'running…' : 'ready')
 
 // The last gateway skin, kept so the theme can be re-derived when the OSC-11
@@ -1333,7 +1335,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
           const value = String(text)
           scheduleThinkingStatus(value || statusFromBusy())
 
-          if (value) {
+          if (hasThinkingText(value)) {
             turnController.recordReasoningDelta(value)
           }
         }

@@ -27,7 +27,7 @@ import { sessionBackgroundResume } from '@/store/background-delegation'
 import { sessionCompacting } from '@/store/compaction'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import { sessionAwaitingInput } from '@/store/prompts'
-import { parseModelLoadWait, sessionProviderWait } from '@/store/provider-wait'
+import { ACP_ACTIVITY_NOTICE, parseModelLoadWait, sessionProviderWait } from '@/store/provider-wait'
 import { $showReasoning } from '@/store/reasoning-disclosure'
 import { $currentModel, $currentProvider } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
@@ -189,6 +189,7 @@ const ProgressHint: FC<{ label: string; percent: null | number }> = ({ label, pe
  *  session-scoped signal comes from that surface's view — a tile must never
  *  show the primary chat's compaction, prompt-wait, or turn timer. */
 function useThreadSessionStatus() {
+  const { t } = useI18n()
   const view = useSessionView()
   const sessionId = useStore(view.$runtimeId)
   // The same turn-busy the composer's arc border and Stop button read. The
@@ -211,7 +212,7 @@ function useThreadSessionStatus() {
     busy,
     compacting,
     drafting,
-    providerWait,
+    providerWait: providerWait === ACP_ACTIVITY_NOTICE ? t.assistant.thread.processingPrompt : providerWait,
     // Epoch ms this surface's turn began, or undefined between turns. The
     // origin for anything measuring the WHOLE turn rather than one phase of
     // it — including the first seconds of a brand-new chat, where the value is

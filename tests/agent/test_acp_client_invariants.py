@@ -440,7 +440,7 @@ def _list_models_reading_the_final_reply_late(tmp_path, monkeypatch, *, timeouts
                 with self.mutex:
                     self.queue.appendleft(msg)
                 wait_until(lambda: all(p.poll() is not None for p in client._active_processes)
-                           and not any(t.name.endswith("(_pump)") for t in threading.enumerate()),
+                           and not any(t.name in {"acp-stdout-reader", "acp-stderr-reader"} for t in threading.enumerate()),
                            what="the ACP CLI to exit and its pumps to reach EOF")
                 held_back.append(True)
                 raise queue_module.Empty

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 from pathlib import Path
 import subprocess
@@ -34,6 +35,21 @@ def _start_source_hermes(source_root: Path, hermes_home: Path, *command: str) ->
     return proc
 
 
+def _kill_tree(proc: subprocess.Popen) -> None:
+    import psutil
+
+    try:
+        children = psutil.Process(proc.pid).children(recursive=True)
+    except psutil.Error:
+        children = []
+    for child in children:
+        with contextlib.suppress(psutil.Error):
+            child.kill()
+    proc.kill()
+    proc.wait(10)
+    psutil.wait_procs(children, timeout=10)
+
+
 @pytest.mark.live_system_guard_bypass  # the "hermes" entry is a throwaway sleep script in tmp_path
 @pytest.mark.platforms("any")
 def test_the_switch_waits_for_the_old_update_then_stops_the_old_dashboard(tmp_path, monkeypatch):
@@ -51,7 +67,9 @@ def test_the_switch_waits_for_the_old_update_then_stops_the_old_dashboard(tmp_pa
                                    stop_pids_fn=lambda pids, _h, _w: (stopped.extend(pids) or list(pids)))
     try:
         found = inspect_source_install(hermes_home, running_bundle_root=bundle)
-        assert (found.running_update_pids, found.running_dashboard_pids) == ((update.pid,), (dashboard.pid,))
+        # A venv's python.exe redirector on Windows runs the interpreter as a child with the same argv: both count.
+        assert update.pid in found.running_update_pids and dashboard.pid in found.running_dashboard_pids
+        assert not set(found.running_update_pids) & set(found.running_dashboard_pids)
 
         held = migrate()
         error = held.error or ""
@@ -59,12 +77,10 @@ def test_the_switch_waits_for_the_old_update_then_stops_the_old_dashboard(tmp_pa
         assert "still running `hermes update`" in error and str(update.pid) in error
         assert not stopped and update.poll() is None  # nothing changed, the update was not killed
 
-        update.kill()
-        update.wait(10)
+        _kill_tree(update)
         switched = migrate()
         assert switched.ok, switched
         assert dashboard.pid in stopped
     finally:
         for proc in (update, dashboard):
-            proc.kill()
-            proc.wait(10)
+            _kill_tree(proc)

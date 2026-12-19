@@ -149,7 +149,8 @@ const COPY: Record<BundledLocale, AgentCapabilityCopy> = {
       onAgent: 'Sur cet agent',
       onAgentDesc: 'La copie de chaque plugin pour cet agent. En retirer un n’affecte pas les autres agents.',
       inApp: 'Dans l’application',
-      inAppDesc: 'Les plugins de bureau valent pour tous les agents à la fois. Activé ou retiré ici, le changement s’applique à tous.'
+      inAppDesc:
+        'Les plugins de bureau valent pour tous les agents à la fois. Activé ou retiré ici, le changement s’applique à tous.'
     }
   },
   de: {
@@ -198,7 +199,8 @@ const COPY: Record<BundledLocale, AgentCapabilityCopy> = {
       onAgent: 'Bei diesem Agenten',
       onAgentDesc: 'Die Kopie jedes Plugins für diesen Agenten. Entfernen betrifft keine anderen Agenten.',
       inApp: 'Läuft in der App',
-      inAppDesc: 'Desktop-Plugins gelten für alle Agenten zugleich. Was hier umgeschaltet oder entfernt wird, gilt für alle.'
+      inAppDesc:
+        'Desktop-Plugins gelten für alle Agenten zugleich. Was hier umgeschaltet oder entfernt wird, gilt für alle.'
     }
   },
   es: {
@@ -247,7 +249,8 @@ const COPY: Record<BundledLocale, AgentCapabilityCopy> = {
       onAgent: 'En este agente',
       onAgentDesc: 'La copia de cada plugin para este agente. Quitar uno no afecta a otros agentes.',
       inApp: 'Se ejecutan en la app',
-      inAppDesc: 'Los plugins de escritorio valen para todos los agentes a la vez. Cambiarlos o quitarlos aquí afecta a todos.'
+      inAppDesc:
+        'Los plugins de escritorio valen para todos los agentes a la vez. Cambiarlos o quitarlos aquí afecta a todos.'
     }
   },
   ja: {
@@ -296,7 +299,8 @@ const COPY: Record<BundledLocale, AgentCapabilityCopy> = {
       onAgent: 'このエージェント',
       onAgentDesc: '各プラグインのこのエージェント用コピー。削除しても他のエージェントには影響しません。',
       inApp: 'アプリで動作',
-      inAppDesc: 'デスクトッププラグインはすべてのエージェントに共通です。ここでの切り替えや削除はすべてに反映されます。'
+      inAppDesc:
+        'デスクトッププラグインはすべてのエージェントに共通です。ここでの切り替えや削除はすべてに反映されます。'
     }
   },
   zh: {
@@ -441,7 +445,8 @@ const COPY: Record<BundledLocale, AgentCapabilityCopy> = {
       onAgent: 'У этого агента',
       onAgentDesc: 'Копия каждого плагина для этого агента. Удаление здесь не затронет других агентов.',
       inApp: 'Работают в приложении',
-      inAppDesc: 'Плагины рабочего стола действуют для всех агентов сразу. Переключение или удаление здесь затрагивает всех.'
+      inAppDesc:
+        'Плагины рабочего стола действуют для всех агентов сразу. Переключение или удаление здесь затрагивает всех.'
     }
   },
   ar: {

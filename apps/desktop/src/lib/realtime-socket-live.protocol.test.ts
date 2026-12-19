@@ -112,7 +112,14 @@ function spokenResponse(id: string, transcript: string): Array<Record<string, un
   return [
     { response: { id, output: [], status: 'in_progress' }, type: 'response.created' },
     { item: { ...item, status: 'in_progress' }, response_id: id, type: 'response.output_item.added' },
-    { content_index: 0, delta: 'AAAA', item_id: item.id, output_index: 0, response_id: id, type: 'response.output_audio.delta' },
+    {
+      content_index: 0,
+      delta: 'AAAA',
+      item_id: item.id,
+      output_index: 0,
+      response_id: id,
+      type: 'response.output_audio.delta'
+    },
     { delta: transcript, item_id: item.id, response_id: id, type: 'response.output_audio_transcript.delta' },
     { item: { ...item, status: 'completed' }, response_id: id, type: 'response.output_item.done' },
     { response: { id, output: [{ ...item, status: 'completed' }], status: 'completed' }, type: 'response.done' }
@@ -128,7 +135,14 @@ function toolCallResponse(id: string, callId: string, request: string, status: '
   return [
     { response: { id, output: [], status: 'in_progress' }, type: 'response.created' },
     { item: { ...item, status: 'in_progress' }, response_id: id, type: 'response.output_item.added' },
-    { arguments: args, call_id: callId, item_id: item.id, name: 'ask_hermes', response_id: id, type: 'response.function_call_arguments.done' },
+    {
+      arguments: args,
+      call_id: callId,
+      item_id: item.id,
+      name: 'ask_hermes',
+      response_id: id,
+      type: 'response.function_call_arguments.done'
+    },
     ...(status === 'cancelled' ? [{ type: 'input_audio_buffer.speech_started' }] : []),
     { item: { ...item, status: itemStatus }, response_id: id, type: 'response.output_item.done' },
     { response: { id, output: [{ ...item, status: itemStatus }], status }, type: 'response.done' }
@@ -191,7 +205,9 @@ describe('ElevenLabs Realtime over a real socket (documented event sequences)', 
     // session.update first, then (on session.updated) the greeting as one spoken line.
     await vi.waitFor(() => expect(sentOfType('response.create')).toHaveLength(1))
     expect(script.received[0]).toEqual({ session: SESSION, type: 'session.update' })
-    expect(userTexts()).toEqual(['<system>Say this to the user now, word for word, then stop: Hey, what can I do?</system>'])
+    expect(userTexts()).toEqual([
+      '<system>Say this to the user now, word for word, then stop: Hey, what can I do?</system>'
+    ])
     const peer = script.peer()
     emit(peer, ...spokenResponse('resp_greet', 'Hey, what can I do?'))
     await vi.waitFor(() => expect(h.onTranscript).toHaveBeenCalled())
@@ -201,7 +217,11 @@ describe('ElevenLabs Realtime over a real socket (documented event sequences)', 
       peer,
       { type: 'input_audio_buffer.speech_started' },
       { type: 'input_audio_buffer.speech_stopped' },
-      { item_id: 'item_u1', transcript: 'delete my old branches', type: 'conversation.item.input_audio_transcription.completed' },
+      {
+        item_id: 'item_u1',
+        transcript: 'delete my old branches',
+        type: 'conversation.item.input_audio_transcription.completed'
+      },
       ...toolCallResponse('resp_cut', 'call_cut', 'delete the old branches', 'cancelled')
     )
     // Then asks again, and this time the call completes: it runs exactly once.
@@ -211,7 +231,9 @@ describe('ElevenLabs Realtime over a real socket (documented event sequences)', 
     expect(h.onDelegation.mock.calls[0][0]).toBe('call_ok')
     expect(h.onDelegation.mock.calls[0][2]).toEqual({ action: 'ask', request: 'list my open pull requests' })
     await vi.waitFor(() => expect(sentOfType('conversation.item.create').length).toBeGreaterThan(1))
-    const outputs = script.received.filter(event => (event.item as { type?: string } | undefined)?.type === 'function_call_output')
+    const outputs = script.received.filter(
+      event => (event.item as { type?: string } | undefined)?.type === 'function_call_output'
+    )
     expect(outputs.map(event => (event.item as { call_id: string }).call_id)).toEqual(['call_ok'])
 
     // The service ends the call at max_duration_seconds with 1000: a normal end, not a lost link.

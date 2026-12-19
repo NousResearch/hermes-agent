@@ -191,8 +191,12 @@ describe('labelOf', () => {
 
   it('takes no part of a copy that a very large tied element was cut short in', () => {
     document.body.innerHTML =
-      '<div id="wrap"><span id="hint">Made-Up-' + '<i></i>'.repeat(2500) + 'Secret-123</span></div>' +
-      '<input id="pw" type="password" aria-describedby="hint" /><div id="plain">Made-Up-' + '<i></i>'.repeat(2500) + '</div>'
+      '<div id="wrap"><span id="hint">Made-Up-' +
+      '<i></i>'.repeat(2500) +
+      'Secret-123</span></div>' +
+      '<input id="pw" type="password" aria-describedby="hint" /><div id="plain">Made-Up-' +
+      '<i></i>'.repeat(2500) +
+      '</div>'
     ;(document.getElementById('pw') as HTMLInputElement).value = 'Made-Up-Secret-123'
 
     expect(naming().labelOf(document.getElementById('wrap')!)).toBe('')
@@ -212,7 +216,9 @@ describe('labelOf', () => {
   it('takes no part of a copy for a tied element from a very large source it is labelled by', () => {
     document.body.innerHTML =
       '<p id="hint"><button aria-labelledby="src" title="Check">Go</button></p>' +
-      '<div id="src">Made-Up-' + '<i></i>'.repeat(2500) + 'Secret-123</div>' +
+      '<div id="src">Made-Up-' +
+      '<i></i>'.repeat(2500) +
+      'Secret-123</div>' +
       '<input id="pw" type="password" aria-describedby="hint" />'
     ;(document.getElementById('pw') as HTMLInputElement).value = 'Made-Up-Secret-123'
 
@@ -275,7 +281,9 @@ describe('valueOf', () => {
   it('names elements when a form around a password fieldset has a control called closest', () => {
     document.body.innerHTML =
       '<button>Continue</button><form><fieldset><input type="password" value="Sample-Value-42" /></fieldset><input name="closest" /></form>'
-    Object.defineProperty(document.querySelector('form')!, 'closest', { value: document.querySelector('[name=closest]') })
+    Object.defineProperty(document.querySelector('form')!, 'closest', {
+      value: document.querySelector('[name=closest]')
+    })
 
     expect(naming().labelOf(document.querySelector('button')!)).toBe('Continue')
   })
@@ -287,7 +295,8 @@ describe('valueOf', () => {
   })
 
   it('reports no value that repeats the password field an output is for', () => {
-    document.body.innerHTML = '<input id="pw" type="password" /><output for="pw">Made-Up-Secret-123</output><output>ok</output>'
+    document.body.innerHTML =
+      '<input id="pw" type="password" /><output for="pw">Made-Up-Secret-123</output><output>ok</output>'
     ;(document.getElementById('pw') as HTMLInputElement).value = 'Made-Up-Secret-123'
     const [tied, free] = Array.from(document.querySelectorAll('output'))
 

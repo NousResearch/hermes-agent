@@ -23,15 +23,22 @@ const DRAG_SLOP_PX = 4
 /** How long after a scroll gesture a scrollTop drop still counts as the reader's. */
 export const READER_INTENT_WINDOW_MS = 800
 
+/** Keys that scroll the transcript up, or activate a control that does (a timeline tick). */
+const READER_SCROLL_KEYS = new Set(['ArrowUp', 'Home', 'Enter', ' ', 'Spacebar'])
+
 /**
  * Whether a keydown can move the transcript. PageUp is a global keybind that
- * pages the thread from anywhere; any other key counts only outside a text
- * field, where it scrolls (arrows, Home, Space) or activates a control that
- * scrolls (Enter/Space on a timeline tick). Typing in the composer never does.
+ * pages the thread from anywhere; the other scroll and activation keys count
+ * only outside a text field, so typing in the composer never does, and a bare
+ * modifier never does.
  */
 export function isReaderScrollKey(event: Pick<KeyboardEvent, 'key' | 'target'>): boolean {
   if (event.key === 'PageUp') {
     return true
+  }
+
+  if (!READER_SCROLL_KEYS.has(event.key)) {
+    return false
   }
 
   const target = event.target as HTMLElement | null

@@ -22,7 +22,7 @@ const SID = 'sess-dead-runtime'
 
 function renderStack() {
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={['/settings']}>
       <I18nProvider configClient={null} initialLocale="en">
         <ComposerStatusStack queue={null} sessionId={SID} />
       </I18nProvider>
@@ -92,7 +92,7 @@ describe('ComposerStatusStack hidden-pane poll', () => {
 
   function renderStackBg(visible: boolean) {
     return render(
-      <MemoryRouter>
+      <MemoryRouter initialEntries={['/settings']}>
         <I18nProvider configClient={null} initialLocale="en">
           <PaneVisibleContext.Provider value={visible}>
             <ComposerStatusStack queue={null} sessionId={SID_BG} />
@@ -142,7 +142,7 @@ describe('ComposerStatusStack hidden-pane poll', () => {
     expect(processListCalls()).toBe(1)
 
     view.rerender(
-      <MemoryRouter>
+      <MemoryRouter initialEntries={['/settings']}>
         <I18nProvider configClient={null} initialLocale="en">
           <PaneVisibleContext.Provider value>
             <ComposerStatusStack queue={null} sessionId={SID_BG} />

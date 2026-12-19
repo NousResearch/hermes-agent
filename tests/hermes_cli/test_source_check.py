@@ -3,6 +3,7 @@ import json
 import shutil
 import subprocess
 import threading
+import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -550,6 +551,44 @@ def test_github_calls_carry_the_configured_token_and_retry_anonymously_on_401(in
     assert github_authorizations(installation, url)[-2:] == ["Bearer ghp_fixture", None]
 
 
+def test_the_desktop_probe_entry_sends_the_home_dotenv_token(installation, monkeypatch, capsys):
+    """The Desktop runs ``main()`` in a bare interpreter whose environment carries no
+    GITHUB_TOKEN while the token lives in ``--home``'s ``.env`` (#139087): the probe must
+    load that file, so the check runs on the authenticated quota."""
+    import json
+    import sys
+
+    from hermes_cli import source_check
+
+    root, _linked, home, _base, head, responses, _requests, _git = installation
+    url = "/repos/fixture/fork/commits/main"
+    responses[url] = (200, head)
+    (home / ".env").write_text("GITHUB_TOKEN=ghp_home_dotenv\n", encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["source_check", "--install-root", str(root), "--home", str(home),
+                                      "--branch", "main", "--force"])
+    source_check.main()
+    assert json.loads(capsys.readouterr().out)["behind"] == 0
+    assert github_authorizations(installation, url) == ["Bearer ghp_home_dotenv"]
+
+
+def test_the_desktop_probe_entry_never_resolves_external_secret_sources(installation, monkeypatch, capsys):
+    """The probe needs only the home ``.env``; a configured password-manager source (up to
+    120s per helper) must not run inside a background update check."""
+    import sys
+
+    from hermes_cli import env_loader, source_check
+
+    root, _linked, home, _base, head, responses, _requests, _git = installation
+    responses["/repos/fixture/fork/commits/main"] = (200, head)
+    resolved = []
+    monkeypatch.setattr(env_loader, "_apply_external_secret_sources", lambda home_path: resolved.append(home_path))
+    monkeypatch.setattr(sys, "argv", ["source_check", "--install-root", str(root), "--home", str(home),
+                                      "--branch", "main", "--force"])
+    source_check.main()
+    capsys.readouterr()
+    assert resolved == []
+
+
 def test_branch_tip_failure_names_the_cause(installation):
     from hermes_cli.source_check import check_for_updates
     root, _linked, home, _base, _head, responses, _requests, _git = installation
@@ -702,6 +741,54 @@ def test_an_unfetched_release_is_judged_from_github(installation, tmp_path, monk
     if ledgered:
         check_for_updates(install_root=root, home=home, channel="stable", force=True)
         assert len([p for p in requests if "/git/trees/" in p]) == 1
+
+
+@pytest.mark.platforms("posix")
+def test_an_unfetched_release_costs_no_missing_object_lookup(installation, tmp_path, monkeypatch):
+    """On a partial clone git 2.39-2.43 spends ~30 s walking every promisor pack before it reports
+    an object missing, lazy fetch disabled or not (#148759), so `hermes --version` took 40 s. The
+    git here behaves that way for the unfetched release; the check, real release resolver included,
+    still holds it, promptly."""
+    from hermes_cli.source_check import check_for_updates
+    from tests.hermes_cli.test_update_downgrade_guard import _ledgered_store
+
+    root, _linked, home, base, _head, responses, _requests, git = installation
+    monkeypatch.setattr("hermes_cli.backup._sibling_profile_homes", lambda h: [])
+    # An unconfigured official checkout rides stable, forward-only (the resolver probes ancestry).
+    monkeypatch.setattr("hermes_cli.update_channel.default_channel", lambda root=None: "stable")
+    # The release lives on origin only: cut in a scratch clone, pushed there, never fetched here.
+    bare, cut = tmp_path / "origin.git", tmp_path / "cut"
+    git("clone", "-q", "--bare", str(root), str(bare), cwd=tmp_path)
+    git("clone", "-q", "--no-local", str(bare), str(cut), cwd=tmp_path)
+    git("checkout", "-q", "-b", "release-line", base, cwd=cut)
+    git("commit", "-q", "--allow-empty", "-m", "release from the older line", cwd=cut)
+    release = git("rev-parse", "HEAD", cwd=cut)
+    git("tag", "v1.2.3", release, cwd=cut)
+    git("push", "-q", "origin", "v1.2.3", cwd=cut)
+    git("remote", "set-url", "origin", str(bare))
+    walking_git = tmp_path / "git"
+    walking_git.write_text(
+        "#!/bin/sh\n"
+        f'case " $* " in *{release}*) case " $* " in *" --missing=print "*) ;; *) sleep 60;; esac;; esac\n'
+        'exec git "$@"\n', encoding="utf-8")
+    walking_git.chmod(0o755)
+    api = "/repos/NousResearch/hermes-agent"
+    responses[f"{api}/releases/latest"] = (200, {"draft": False, "prerelease": False, "tag_name": "v1.2.3"})
+    responses[f"{api}/commits/v1.2.3"] = (200, {"sha": release})
+    # Beside this checkout's history: the default channel's forward-only pin offers it, not HEAD.
+    responses[f"{api}/compare/{release}...{git('rev-parse', 'HEAD')}"] = (200, {"status": "diverged"})
+    responses[f"{api}/git/trees/{release}"] = (200, {"truncated": False, "tree": [
+        {"path": "hermes_state.py", "type": "blob"}]})
+    responses[f"/NousResearch/hermes-agent/{release}/hermes_state.py"] = (
+        200, "SCHEMA_SQL = 'CREATE TABLE IF NOT EXISTS sessions (id)'\n")
+    _ledgered_store(home)
+
+    for force in (True, False):  # a fresh check, then a status-cache hit (which re-runs the guard)
+        started = time.monotonic()
+        status = check_for_updates(install_root=root, home=home, force=force, git=str(walking_git))
+        elapsed = time.monotonic() - started
+        assert status.get("targetSha") == release and status.get("held") == "downgrade", status
+        assert elapsed < 4.5
 
 
 @pytest.mark.parametrize("blocked", ["tree", "modules"])

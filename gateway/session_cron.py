@@ -157,8 +157,9 @@ CRON_SESSION_READ_ONLY_SURFACE = {'layer': 'gateway', 'code': 'cron_session_read
 
 # Run-side verdicts run_job stamps on the job dict for the firing scheduler's bookkeeping tail
 # (cron/quota_hold.py parks past a closed usage window; cron/unreachable_retry.py re-runs a
-# never-reached model). They cross the authority boundary inside the cron result.
-RUN_JOB_FLAGS = ('_model_unreachable', '_quota_hold_seconds')
+# never-reached model or a turn the locked store stopped before any tool ran). They cross the
+# authority boundary inside the cron result.
+RUN_JOB_FLAGS = ('_model_unreachable', '_session_storage_busy', '_quota_hold_seconds')
 
 
 async def operation(authority, name, params, actor=None):
@@ -289,13 +290,49 @@ def _run_identified(run_job, job, execution_id, **kwargs):
         exit_cron_execution(token)
 
 
+def _local_cron_policy(authority, source):
+    """The chat's frozen cron policy from the LOCAL adapter map, or None.
+
+    Read-only on the owner loop: never mutates ``runner._profile_adapters`` and never resolves a
+    transport through ``runner._adapter_for_source`` (execution owns transport resolution and
+    missing-policy reporting)."""
+    from gateway.config import Platform
+    if source is None or source.platform != Platform.LOCAL:
+        return None
+    chat_id = getattr(source, 'chat_id', None)
+    if chat_id is None:
+        return None
+    runner = authority.runner
+    registry = getattr(runner, 'session_authorities', None)
+    name = registry.profile_name(authority) if registry is not None else None
+    adapters = ((getattr(runner, '_profile_adapters', None) or {}).get(name) if name is not None
+                else getattr(runner, 'adapters', None))
+    adapter = (adapters or {}).get(Platform.LOCAL)
+    policy = getattr(adapter, 'policies', {}).get(chat_id)
+    return policy if policy is not None and policy.source == 'cron' else None
+
+
+def refuses_input(authority, ref, row, policy=None):
+    """Whether *row* is input a scheduled job's session refuses read-only: anything but that session's
+    own frozen fire. With no *policy* given, the session's current one decides; a session that is not
+    (or no longer, once an Inbox item is continued) a scheduled job's refuses nothing here."""
+    source = getattr(authority.sessions.get(ref.session_id), 'source', None)
+    if policy is None:
+        policy = _local_cron_policy(authority, source)
+        if policy is None:
+            return False
+    data = json.loads(policy.request_json)
+    return (row['payload'] != {'text': data['extra_prompt'] or ''}
+            or row['request_id'] != data['request_id']
+            or source is None
+            or row['principal_id'] != source.user_id)
+
+
 async def execute(authority, ref, row, policy):
     from cron.scheduler import run_job
     from gateway.run import _profile_runtime_scope
     data = json.loads(policy.request_json)
-    if (row['payload'] != {'text': data['extra_prompt'] or ''}
-            or row['request_id'] != data['request_id']
-            or row['principal_id'] != authority.sessions[ref.session_id].source.user_id):
+    if refuses_input(authority, ref, row, policy):
         # A cron session only runs its own frozen fire; anything else typed into it fails with a
         # descriptor the viewer can render (and offer a new chat for), never a generic failure.
         from agent.i18n import t

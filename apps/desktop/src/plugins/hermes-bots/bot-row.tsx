@@ -77,7 +77,7 @@ import {
   useTurnBusy,
   workerActiveAt
 } from './row-helpers'
-import { openBotScreen } from './screen-open'
+import { openBotScreen, toggleBotScreenAutoOpen } from './screen-open'
 import type { GroupMember, RosterRow } from './types'
 import {
   $botSections,
@@ -100,6 +100,13 @@ interface BotRowProps {
   /** Opens the New section dialog; the bot is filed into it on create. */
   onNewSection: (bot: RosterRow) => void
   showHandle?: boolean
+}
+
+function formatBotRowTooltip(label: string, handle: string, gatewayLabel: string, statusLabel: string): string {
+  const dedupedGateway =
+    gatewayLabel && gatewayLabel.trim().toLowerCase() === label.trim().toLowerCase() ? '' : gatewayLabel
+
+  return [label, `@${handle}`, dedupedGateway, statusLabel].filter(Boolean).join(' · ')
 }
 
 export function BotRow({ bot, onDelete, onEdit, onGroup, onNewSection, showHandle }: BotRowProps) {
@@ -187,9 +194,7 @@ export function BotRow({ bot, onDelete, onEdit, onGroup, onNewSection, showHandl
   const gatewayLabel = bot.connectionLabel || (bot.connectionId === 'local' ? b.bot.thisDevice : '')
   const showDetailsRow = Boolean(showHandle || displayPreview || fromBot)
 
-  const rowTooltip = [displayName(bot, meta), `@${handle}`, gatewayLabel, sourceStatus.label]
-    .filter(Boolean)
-    .join(' · ')
+  const rowTooltip = formatBotRowTooltip(displayName(bot, meta), handle, gatewayLabel, sourceStatus.label)
 
   const warm = () => {
     // Multi-source row: pre-dial the agent's OWN source (feature-detected).
@@ -289,7 +294,7 @@ export function BotRow({ bot, onDelete, onEdit, onGroup, onNewSection, showHandl
             <Tip label={botAttentionHint(attention.reason)}>
               <Codicon
                 aria-label={b.roster.needsAttention}
-                className="shrink-0 text-[0.6875rem] text-amber-600 dark:text-amber-300"
+                className="shrink-0 text-[0.6875rem] text-ds-warning"
                 name="warning"
               />
             </Tip>
@@ -327,20 +332,7 @@ export function BotRow({ bot, onDelete, onEdit, onGroup, onNewSection, showHandl
         <ContextMenuItem onSelect={() => openBotScreen(bot, meta)}>{b.screen.menu}</ContextMenuItem>
         <ContextMenuCheckboxItem
           checked={Boolean(meta?.screenAutoOpen)}
-          onSelect={() => {
-            void ensureBotMetadata(bot)
-              .then(current => {
-                const next = !current.screenAutoOpen
-                void saveBotMeta(bot, { screenAutoOpen: next })
-                host.notify({
-                  kind: 'info',
-                  message: next
-                    ? b.screen.autoOpenOnToast(displayName(bot, current))
-                    : b.screen.autoOpenOffToast(displayName(bot, current))
-                })
-              })
-              .catch(error => host.notifyError?.(error, b.bot.metadataLoadFailed))
-          }}
+          onSelect={() => void toggleBotScreenAutoOpen(bot)}
         >
           {b.screen.autoOpenMenu}
         </ContextMenuCheckboxItem>
@@ -581,7 +573,7 @@ export function GroupRow({ active, group, members, needsYou, onOpen, onDisband, 
           <Tip label={availabilityLabel}>
             <span
               aria-label={availabilityLabel}
-              className="absolute -bottom-0.5 -right-0.5 flex size-4 items-center justify-center rounded-full bg-(--ui-bg-primary) text-[0.625rem] text-amber-600 ring-1 ring-(--ui-stroke-tertiary) dark:text-amber-300"
+              className="absolute -bottom-0.5 -right-0.5 flex size-4 items-center justify-center rounded-full bg-(--ui-bg-primary) text-[0.625rem] text-ds-warning ring-1 ring-(--ui-stroke-tertiary)"
             >
               <Codicon name="debug-disconnect" />
             </span>

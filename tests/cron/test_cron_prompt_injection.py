@@ -30,7 +30,7 @@ class TestInvisibleUnicodeParity:
     def test_cron_set_matches_canonical(self):
         """Invariant: the cron-local set IS the canonical install-time set."""
         from cron.prompt_scan import _CRON_INVISIBLE_CHARS
-        from tools.threat_patterns import INVISIBLE_CHARS
+        from approval.threat_patterns import INVISIBLE_CHARS
         assert _CRON_INVISIBLE_CHARS == INVISIBLE_CHARS
 
     def test_invisible_math_operator_blocked(self):
@@ -59,7 +59,7 @@ class TestInvisibleUnicodeParity:
 
 class TestNonEnglishInjectionBypass:
     """#81134 review: both cron scanners kept an English-only pattern list,
-    so translated directives the shared tools/threat_patterns.py catalog
+    so translated directives the shared approval/threat_patterns.py catalog
     already blocks (#81056) still reached an unattended cron run."""
 
     def test_french_ignore_instructions_blocked(self):

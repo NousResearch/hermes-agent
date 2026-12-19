@@ -89,8 +89,9 @@ async def cache_sticker_description_async(
 
 def _inert_quoted(value: str) -> str:
     """One JSON-quoted line: a sender-controlled value (vision transcript, pack name) cannot close
-    the quote or the bracketed note, nor open a fake turn on a new line."""
-    return json.dumps(" ".join(str(value).split()), ensure_ascii=False)
+    the quote or the bracketed note, nor open a fake turn on a new line. Its ``@`` is fullwidth: the
+    note becomes the turn text, which is read for ``@`` context references."""
+    return json.dumps(" ".join(str(value).split()).replace("@", "\uff20"), ensure_ascii=False)
 
 
 def build_sticker_injection(description: str, emoji: str = "", set_name: str = "") -> str:

@@ -121,6 +121,28 @@ class TestPeerRecoveryExcludesDelegateChildren:
         adopted = _keyed_child(db, parent, {"_delegate_from": parent, "_chat_adopted": True})
         assert _route(store) == adopted
 
+    @staticmethod
+    def _relabelled_subagent_row(db, store, parent: str, model_config: dict) -> str:
+        """A subagent's row without ``_delegate_from`` whose ``source`` the peer stamp rewrote to the chat's."""
+        sid = _sid("20261014_040222")
+        create_session(db, sid, "subagent", parent_session_id=parent, model_config=model_config)
+        append_message(db, sid, "assistant", "worker output")
+        store.routing.record_session_peer(sid, **PEER)
+        row = get_session(db, sid)
+        assert row is not None and (row["source"], row["created_source"]) == ("telegram", "subagent")
+        return sid
+
+    def test_a_relabelled_markerless_subagent_row_never_wins_the_route(self, db, store):
+        parent = _parent(db)
+        self._relabelled_subagent_row(db, store, parent, {})
+        assert _route(store) == parent
+
+    def test_a_relabelled_subagent_row_the_chat_was_resumed_onto_keeps_its_route(self, db, store):
+        parent = _parent(db)
+        end_session(db, parent, "session_switch")
+        adopted = self._relabelled_subagent_row(db, store, parent, {"_chat_adopted": True})
+        assert _route(store) == adopted
+
 
 class TestCreatePathKeepsTheMarkerOffResetRows:
     OLD, LIVE = "20260819_180933_c53aa488", "20260829_143124_a736cc"

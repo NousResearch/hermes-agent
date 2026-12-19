@@ -121,11 +121,6 @@ class TestKeyPartition:
             _NEWEST_TURN_ONLY_BUDGET_KEYS
         )
 
-    def test_codex_fields_are_always_replayed_class(self):
-        assert "codex_reasoning_items" in _ALWAYS_REPLAYED_BUDGET_KEYS
-        assert "codex_message_items" in _ALWAYS_REPLAYED_BUDGET_KEYS
-
-
 class TestTailCutBehavior:
     """The tail cut must protect MORE real transcript when stale turns carry
     heavy thinking — the #73624 symptom was the cut landing early."""

@@ -128,13 +128,13 @@ def _setup_backend_local(config: dict) -> None:
 
 
 def find_docker() -> str | None:
-    # Deferred: tools.environments.docker is heavy and this module loads on every hermes_cli.setup import.
-    from tools.environments.docker import find_docker as _find_docker
+    # Deferred: terminal_backends.docker is heavy and this module loads on every hermes_cli.setup import.
+    from terminal_backends.docker import find_docker as _find_docker
     return _find_docker()
 
 
 def _setup_backend_docker(config: dict) -> None:
-    from tools.environments.docker import docker_runtime_name
+    from terminal_backends.docker import docker_runtime_name
     _setup.print_success("Terminal backend: Docker / Podman")
     docker_exe = find_docker()
     _report_binary(docker_exe, "Docker or Podman not found in PATH!",

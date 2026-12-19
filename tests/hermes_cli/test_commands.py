@@ -23,6 +23,15 @@ def _completions(completer: SlashCommandCompleter, text: str):
 
 class TestCommandRegistry:
 
+    def test_gateway_only_exactly_when_the_cli_has_no_handler(self):
+        """``gateway_only`` hides a command from CLI /help and completion, so it must mean the CLI
+        cannot run it: /discard was flagged although the CLI has a working /discard <admission_id>."""
+        from cli import HermesCLI
+        wrong = [cmd.name for cmd in COMMAND_REGISTRY
+                 if cmd.gateway_only != (HermesCLI._slash_handler(cmd.name) is None)]
+        assert wrong == []
+        assert "/discard" in COMMANDS_BY_CATEGORY["Session"]
+
 
 
     def test_no_duplicate_canonical_names(self):
@@ -77,7 +86,7 @@ class TestCommandRegistry:
 
 class TestResolveCommandAliases:
     """One-letter aliases resolve to their command, never a longer canonical
-    (exact lookup treats the alias as a full name — /s is not a /sessions prefix)."""
+    (exact lookup treats the alias as a full name — /s is not a /status prefix)."""
 
     def test_q_resolves_to_queue(self):
         cmd = resolve_command("q")
@@ -88,8 +97,8 @@ class TestResolveCommandAliases:
         assert cmd is not None and cmd.name == "steer"
 
     def test_exact_names_still_win_over_the_alias(self):
-        cmd = resolve_command("sessions")
-        assert cmd is not None and cmd.name == "sessions"
+        cmd = resolve_command("status")
+        assert cmd is not None and cmd.name == "status"
         cmd = resolve_command("steer")
         assert cmd is not None and cmd.name == "steer"
 
@@ -176,6 +185,14 @@ class TestTelegramBotCommands:
 
 
 class TestSkillBundleGatewayCatalogs:
+    def test_telegram_menu_omits_bundle_shadowed_by_builtin_alias(self, monkeypatch):
+        monkeypatch.setattr("hermes_cli.commands_platforms._gateway_bundles", lambda: [
+            ("/reset", {"description": "My reset bundle"}), ("/snapshot", {"description": "Snapshot"}),
+            ("/research", {"description": "Research"})])
+        menu, _ = telegram_menu_commands(max_commands=1000)
+        assert ("research", "Research") in menu
+        assert not {"reset", "snapshot"}.intersection(dict(menu))
+
     def test_bundle_is_advertised_on_telegram_and_discord_with_precedence(self, tmp_path, monkeypatch):
         bundle_dir = tmp_path / "skill-bundles"
         bundle_dir.mkdir()
@@ -401,12 +418,12 @@ class TestSubcommandCompletion:
     def test_tools_enable_skips_already_listed(self, monkeypatch):
         """If the user already typed a name, don't suggest it again."""
         monkeypatch.setattr(
-            "hermes_cli.tools_config._get_platform_tools",
+            "tools.toolsets._get_platform_tools",
             lambda *_a, **_k: set(),
         )
         monkeypatch.setattr("hermes_cli.config.load_config", dict)
         monkeypatch.setattr(
-            "hermes_cli.tools_config._get_plugin_toolset_keys",
+            "tools.toolsets._get_plugin_toolset_keys",
             lambda: set(),
         )
 

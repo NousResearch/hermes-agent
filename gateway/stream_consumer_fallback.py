@@ -9,7 +9,8 @@ import logging
 from typing import Any, Callable, Optional
 
 from gateway.platforms.base import BasePlatformAdapter as _BasePlatformAdapter
-from gateway.platforms.helpers import reply_file_off
+from gateway.platforms.helpers import reply_file_off, try_reply_file
+from gateway.platform_registry import registered_trait
 from gateway.stream_consumer_fences import ensure_closed_code_fences, open_code_fence_span
 
 logger = logging.getLogger("gateway.stream_consumer")
@@ -22,6 +23,11 @@ def _edit_skipped(result: Any) -> bool:
 
 class StreamFallbackMixin:
     """Non-streaming delivery paths used once progressive edits fail or the turn ends oddly."""
+
+    # Supplied by GatewayStreamConsumer.__init__.
+    adapter: Any
+    chat_id: str
+    _initial_reply_to_id: Optional[str]
 
     async def _send_new_chunk(self, text: str, reply_to_id: Optional[str], *,
                               final: bool = False, first: bool = False) -> Optional[str]:
@@ -547,11 +553,15 @@ class StreamFallbackMixin:
             # thread_id metadata and reply_to on every commentary is spam.
             _plat = getattr(getattr(self.adapter, "platform", None), "value", None)
             _platform_name = str(_plat or getattr(self.adapter, "name", "")).lower()
-            _needs_reply_anchor = _platform_name in ("buzz", "slack", "mattermost", "feishu")
-            with reply_file_off(False):  # a complete message: past the cap it goes out as one file (#152012)
-                result = await self.adapter.send(
-                    chat_id=self.chat_id, content=text,
-                    reply_to=self._initial_reply_to_id if _needs_reply_anchor else None, metadata=_md)
+            _needs_reply_anchor = _platform_name in ("buzz", "slack", "mattermost") or bool(
+                registered_trait(_platform_name, "thread_reply_anchor", False))
+            reply_to = self._initial_reply_to_id if _needs_reply_anchor else None
+            with reply_file_off(False):  # Check the complete commentary before direct or rich sends.
+                tried, result = await try_reply_file(self.adapter, self.chat_id, text, reply_to=reply_to, metadata=_md)
+            if result is None:
+                # Allow a rich-to-plain recount, but never retry a refused upload.
+                with reply_file_off(tried):
+                    result = await self.adapter.send(chat_id=self.chat_id, content=text, reply_to=reply_to, metadata=_md)
             # Do NOT set _already_sent: commentary is interim, and the flag would
             # suppress the real final after multiple tool calls.
             if result.success:

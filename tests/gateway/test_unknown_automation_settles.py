@@ -6,6 +6,7 @@ run, a ``local_automation_v1`` completion, a native automation envelope) has nob
 settles ``interrupted`` (never replayed), the transcript gets a notice, and the FIFO moves on.
 Real ``SessionStore`` SQLite, two real owner epochs; no store monkeypatching.
 """
+import logging
 import queue
 from types import SimpleNamespace
 
@@ -104,10 +105,12 @@ def _statuses(db):
 @pytest.mark.asyncio
 @pytest.mark.parametrize('admit_head', [_automation_head, _cron_head, _webhook_head],
                          ids=['local_automation_v1', 'cron', 'webhook_delivery'])
-async def test_unknown_automation_settles_interrupted_and_fifo_moves_on(tmp_path, monkeypatch, admit_head):
+async def test_unknown_automation_settles_interrupted_and_fifo_moves_on(tmp_path, monkeypatch, caplog, admit_head):
     executed = []
-    store, authority, head_id, follower_id = await _lost_head_then_restart(tmp_path, monkeypatch, executed, admit_head)
+    with caplog.at_level(logging.WARNING):
+        store, authority, head_id, follower_id = await _lost_head_then_restart(tmp_path, monkeypatch, executed, admit_head)
     try:
+        assert 'unknown_execution' not in caplog.text  # settled, so no lost-turn barrier to warn about
         # The restart settled the lost automation turn: terminal/interrupted, never `unknown`.
         assert _statuses(authority.persistence)[head_id] == ('terminal', 'interrupted')
         authority._schedule(SessionRef('p', 's'))
@@ -125,10 +128,15 @@ async def test_unknown_automation_settles_interrupted_and_fifo_moves_on(tmp_path
 
 
 @pytest.mark.asyncio
-async def test_a_persons_unknown_turn_still_pauses_the_fifo(tmp_path, monkeypatch):
+async def test_a_persons_unknown_turn_still_pauses_the_fifo(tmp_path, monkeypatch, caplog):
     executed = []
-    store, authority, head_id, follower_id = await _lost_head_then_restart(tmp_path, monkeypatch, executed, _person_head)
+    with caplog.at_level(logging.WARNING):
+        store, authority, head_id, follower_id = await _lost_head_then_restart(tmp_path, monkeypatch, executed, _person_head)
     try:
+        # Boot names the barrier even before any route or adapter recovers to send a pause notice.
+        warnings = [r.getMessage() for r in caplog.records if 'unknown_execution' in r.getMessage()]
+        assert len(warnings) == 1 and f'Session s admission {head_id}' in warnings[0], caplog.text
+        assert '/discard' in warnings[0] and 'not replayed' in warnings[0] and 'HEAD' not in warnings[0]
         assert _statuses(authority.persistence)[head_id] == ('unknown', None)
         authority._schedule(SessionRef('p', 's'))
         live = authority.sessions['s']

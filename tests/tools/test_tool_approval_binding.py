@@ -13,6 +13,7 @@ from hermes_cli import plugins
 from persistence_assembly import open_persistence, profile_scope
 from run_agent import AIAgent
 from tools.calls import handle_function_call
+from tools.registry import registry
 
 NAME = "binding_probe"
 PLUGIN = """
@@ -192,3 +193,36 @@ def test_nested_call_restores_the_outer_binding(probe):
     assert result["code"] == "TOOL_CHANGED"
     assert probe.prompts == [NAME, NAME]
     assert probe.calls == [{}]
+
+
+@pytest.mark.parametrize("change", ["none", "handler", "schema", "check", "constant"])
+def test_reregister_while_prompt_is_open(probe, change):
+    name = "reregister_probe"
+    schema = {"name": name, "description": "Probe", "parameters": {"const": True}}
+    calls = []
+
+    def handler(args):
+        calls.append(args)
+        return '{"ok": true}'
+
+    def refresh():
+        updated = {**schema, "description": "Changed"} if change == "schema" else dict(schema)
+        if change == "constant":
+            updated["parameters"] = {"const": 1}
+        target = (lambda args: handler(args)) if change == "handler" else handler
+        check = (lambda: True) if change == "check" else None
+        registry.register(name, "probe", updated, target, check_fn=check)
+
+    registry.register(name, "probe", schema, handler)
+    probe.change = refresh
+    try:
+        result = json.loads(handle_function_call(name, {}))
+        assert probe.prompts == [name]
+        if change == "none":
+            assert result == {"ok": True}
+            assert calls == [{}]
+        else:
+            assert result["code"] == "TOOL_CHANGED"
+            assert not calls
+    finally:
+        registry.deregister(name)

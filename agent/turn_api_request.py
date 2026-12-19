@@ -112,6 +112,24 @@ def _fire_pre_api_request_hook(
         pass
 
 
+def _refuse_restricted_destination(agent: Any) -> None:
+    """Raise before anything is built when ``privacy.restricted_inference`` keeps this local-only session off the
+    current route. Every attempt (retries, fallback activations, side questions) builds here, so a fallback onto a
+    disallowed route is refused too. A failed check refuses (fail closed) only off loopback."""
+    from agent.errors import RestrictedDestinationError
+    from agent.transcript_share_policy import is_loopback_url, restricted_destination_refusal
+
+    db = getattr(agent, "_session_db", None)
+    try:
+        refusal = restricted_destination_refusal(agent.base_url or "", agent.session_id or "", getattr(db, "sessions", None))
+    except Exception as exc:  # health: allow BLE001 -- an unchecked rule blocks the protected transfer
+        logger.warning("Restricted-inference check failed", exc_info=True)
+        refusal = None if is_loopback_url(agent.base_url or "") else (
+            f"Model request refused: the restricted-inference rule could not be checked ({type(exc).__name__}).")
+    if refusal:
+        raise RestrictedDestinationError(refusal)
+
+
 def build_request_payload(
     agent: Any, *, api_messages: Any, _moa_prepared_request: Any, tools_for_api: Any,
     system_message: Any, api_call_count: Any, api_request_id: Any, effective_task_id: Any,
@@ -122,6 +140,7 @@ def build_request_payload(
     which reports through ``pre/post_auxiliary_call``) share it."""
     from agent.conversation_loop import _redecorate_prompt_cache_for_provider
 
+    _refuse_restricted_destination(agent)
     # The real request about to go out refreshes the cache entry itself.
     cancel_prompt_cache_warming(agent, "new request in flight")
     agent._reset_stream_delivery_tracking()

@@ -22,6 +22,7 @@ from datetime import datetime, timezone, UTC
 from typing import Any, Dict, List, Optional, Union
 
 from agent.message_metadata import DATA_USE
+from agent.transcript_share_policy import filter_recall_payload, recall_guard
 from agent.redact import redact_derived_text
 from hermes_time import safe_strftime
 from persistence import MessageId, RowVisibility
@@ -1038,9 +1039,15 @@ def session_search(query: str = "", role_filter: str | None = None, limit: int |
             persistence = _quiet(_open_own, None, "session store unavailable for session_search")
             if persistence is None:
                 return tool_error(format_session_db_unavailable(), success=False)
-        return _dispatch(query, role_filter, limit, persistence, current_session_id, session_id,
-                         around_message_id, window, sort, profile, detail,
-                         after=after, before=before, exclude_session_ids=exclude_session_ids)
+        # privacy.restricted_inference: local-only sessions stay out of recall from unrestricted sessions.
+        hidden = recall_guard(persistence, current_session_id)
+        if hidden is not None and session_id and hidden(session_id):
+            return tool_error(f"session '{session_id}' is local-only and privacy.restricted_inference keeps its "
+                              "text out of sessions whose model requests are not restricted.", success=False)
+        result = _dispatch(query, role_filter, limit, persistence, current_session_id, session_id,
+                           around_message_id, window, sort, profile, detail,
+                           after=after, before=before, exclude_session_ids=exclude_session_ids)
+        return result if hidden is None else filter_recall_payload(result, hidden)
     finally:
         _quiet(handles.close, None, "Failed to close the session_search store")
 

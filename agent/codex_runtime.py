@@ -808,6 +808,14 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
         from agent.conversation_compression_checkpoint import _checkpoint_blocked
         raise _checkpoint_blocked("codex_app_server owns the authoritative thread and compacts it "
                                   "without a truthful pre-compaction transcript boundary")
+    # The subprocess picks its own destination, which Hermes cannot establish: a local-only session under
+    # privacy.restricted_inference is refused here, before anything is handed to it.
+    from agent.transcript_share_policy import restricted_destination_refusal
+    db = getattr(agent, "_session_db", None)
+    refusal = restricted_destination_refusal("", getattr(agent, "session_id", "") or "", getattr(db, "sessions", None))
+    if refusal:
+        return _turn_result(_consume_user_interrupt(agent), messages, api_calls=0, completed=False, error=refusal,
+                            final_response=refusal, failure_reason="provider_policy_blocked", failure_retryable=False)
     _ensure_codex_session(agent, messages)
     try:
         _start_codex_thread(agent)

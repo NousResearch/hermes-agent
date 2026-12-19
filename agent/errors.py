@@ -7,6 +7,11 @@ class RedirectRefusedError(Exception):
     configured endpoint: every resend meets the same redirect, so it is not a transport failure to retry."""
 
 
+class RestrictedDestinationError(Exception):
+    """``privacy.restricted_inference`` forbids sending this local-only session to the current route. Raised before
+    any byte is sent; deterministic for the route, so it is never retried, and a fallback route is checked anew."""
+
+
 class MoAPresetNotFoundError(ValueError):
     """Raised when a persisted MoA preset no longer exists in config."""
 

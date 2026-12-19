@@ -464,9 +464,7 @@ def _is_anthropic_thinking_rejection(msg: str) -> bool:
 
 
 # Local MoA streaming adapter-shape bugs (see _moa_special_cases).
-_MOA_ADAPTER_SHAPE_BUGS = (
-    "'types.SimpleNamespace' object is not iterable", "'types.SimpleNamespace' object has no attribute 'index'",
-)
+_MOA_ADAPTER_SHAPE_BUGS = ("'types.SimpleNamespace' object is not iterable", "'types.SimpleNamespace' object has no attribute 'index'")
 
 # OpenRouter 404 when the account data policy excludes the only endpoint. Not
 # model_not_found: the model exists, fallback can't help, body has the fix URL.
@@ -1122,10 +1120,12 @@ def _moa_special_cases(c: _Ctx) -> Optional[Verdict]:
     # back would silently replace the MoA route with a single model (#55933).
     if c.provider_slug == "moa" and any(s in str(c.error) for s in _MOA_ADAPTER_SHAPE_BUGS):
         return _v(_R.format_error, retryable=False)
-    from agent.errors import InvalidProviderResponseError, MoAPresetNotFoundError, RedirectRefusedError
+    from agent.errors import InvalidProviderResponseError, MoAPresetNotFoundError, RedirectRefusedError, RestrictedDestinationError
     typed = ((MoAPresetNotFoundError, _v(_R.model_not_found, retryable=False)),  # renamed/deleted preset: config error
              (InvalidProviderResponseError, _v(_R.incomplete_response, **_ABORT_FALLBACK)),
-             (RedirectRefusedError, _v(_R.unknown, **_ABORT_FALLBACK)))  # every resend meets the same redirect
+             (RedirectRefusedError, _v(_R.unknown, **_ABORT_FALLBACK)),  # every resend meets the same redirect
+             # never sent, so a fallback is tried; the rule's own sentence is the chat copy, not a provider's
+             (RestrictedDestinationError, _v(_R.provider_policy_blocked, **_ABORT_FALLBACK, error_context={"display_message": str(c.error)})))
     return next((verdict for kind, verdict in typed if isinstance(c.error, kind)), None)
 
 

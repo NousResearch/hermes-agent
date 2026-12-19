@@ -111,8 +111,10 @@ end-to-end and exposes no knobs:
 - **Conversation compression follows a growth check.** If a larger window
   cannot fit, generation is too slow, or the native maximum is reached,
   Hermes compresses instead of claiming a window the server did not receive.
-- Idle models are unloaded after 15 minutes to free GPU memory; they
-  reload automatically on the next message.
+- Idle models are unloaded after 15 minutes by default to free GPU memory;
+  they reload automatically on the next message. Change the delay with
+  `local_runtime.model_idle_unload_after_seconds` (seconds; `0` disables
+  idle unloading).
 
 ## The status bar
 
@@ -162,6 +164,8 @@ local_runtime:
   backend: auto      # auto | cuda | metal | vulkan | hip | cpu
   detect_ports: [8081]  # extra ports to probe for a llama-server you run
                         # yourself (the default probe is :8080 only)
+  model_idle_unload_after_seconds: 900  # unload a model idle this long;
+                                        # 0 = never unload
 ```
 
 Running `llama-server` yourself on a fixed port works with the same

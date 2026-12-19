@@ -120,6 +120,7 @@ The second command changes the number of saved output files per job. Use `hermes
 |---|---|---|
 | `local_runtime.models_max` | `4` | Configured resident model cap for the local router. The runtime may size it for available memory. |
 | `local_runtime.port` | `0` | Managed local server port. Zero selects an available port at launch. |
+| `local_runtime.model_idle_unload_after_seconds` | `900` | Seconds a loaded local model may sit idle before it is unloaded to free GPU memory. It reloads on the next request. Zero or a negative value never unloads idle models. |
 | `mcp.auto_reload_on_config_change` | `true` | Reload changed MCP connections in the classic CLI. If off, use `/reload mcp`. |
 | `mcp_discovery_timeout` | `1.5` | Interactive startup wait in seconds for MCP discovery, not a tool execution timeout. |
 | `mcp_single_query_discovery_timeout` | `15.0` | Discovery wait in seconds for a single query, so slower servers can become available before the request. |

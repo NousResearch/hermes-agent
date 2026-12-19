@@ -146,20 +146,25 @@ def _mask_argv_secrets(cmd: list[str]) -> list[str]:
     return masked
 
 
+DEFAULT_IDLE_UNLOAD_S = 15 * 60
+
+
 class LlamaServerSupervisor:
     """Own one llama-server router process for the life of a Hermes session."""
 
-    # A model that has gone quiet gets its VRAM back after this long. A constant, not a knob:
-    # long enough that an active conversation never trips it, short enough that a wandered-off
+    # A model that has gone quiet gets its VRAM back after this long. The default is long
+    # enough that an active conversation never trips it, short enough that a wandered-off
     # session frees ~20 GiB within the hour. No exemptions: demand reloads anything the user
-    # comes back to.
-    IDLE_UNLOAD_S = 15 * 60
+    # comes back to. Override per supervisor via ``idle_unload_s`` (config:
+    # ``local_runtime.model_idle_unload_after_seconds``); a value <= 0 disables idle unloading.
+    IDLE_UNLOAD_S = DEFAULT_IDLE_UNLOAD_S
 
     def __init__(self, binary: Path, models_dir: Path, *,
                  models_max: int = 4, port: int | None = None,
                  extra_args: list[str] | None = None,
                  log_path: Path | None = None,
-                 preset_path: Path | None = None):
+                 preset_path: Path | None = None,
+                 idle_unload_s: float | None = None):
         # The exact engine binary (PM store path, backend-selected), handed
         # in by boot — the supervisor never discovers binaries itself: a
         # legacy-directory scan could resurrect bytes pm did not pin.
@@ -182,6 +187,8 @@ class LlamaServerSupervisor:
         self._watchdog: threading.Thread | None = None
         self._log_handle = None
         self._idle_since: dict[str, float] = {}
+        # None keeps the class default; <= 0 means never unload idle models.
+        self.idle_unload_s = self.IDLE_UNLOAD_S if idle_unload_s is None else idle_unload_s
         self._idle_totals: dict[str, tuple[str, ...]] = {}
         # Launch budget the preset file was last planned against (bootstrap.refit_idle_presets).
         self._refit_budget: tuple[int, int | None] | None = None
@@ -457,13 +464,17 @@ class LlamaServerSupervisor:
             time.sleep(0.3)
 
     def sweep_idle(self, now: float | None = None) -> list[str]:
-        """Unload models idle past IDLE_UNLOAD_S; returns their ids. Idle = no busy slots and no
+        """Unload models idle past ``idle_unload_s``; returns their ids (none when it is <= 0,
+        i.e. idle unloading is disabled). Idle = no busy slots and no
         queued work, tracked per model across calls; a model seen busy, or whose token counters
         moved since the sweep before (a reply that fit between two sweeps), restarts its clock. A
         failed telemetry probe is neither idle nor busy: the clock is kept, so a flaky probe
         cannot pin a resident model (and its VRAM) indefinitely."""
         now = time.monotonic() if now is None else now
         unloaded: list[str] = []
+        if self.idle_unload_s <= 0:
+            self._idle_since.clear()
+            return unloaded
         try:
             statuses = self.models()
         except Exception:
@@ -482,7 +493,7 @@ class LlamaServerSupervisor:
                 self._idle_since.pop(model_id, None)
                 continue
             first_idle = self._idle_since.setdefault(model_id, now)
-            if now - first_idle < self.IDLE_UNLOAD_S:
+            if now - first_idle < self.idle_unload_s:
                 continue
             try:
                 self.unload_model(model_id)

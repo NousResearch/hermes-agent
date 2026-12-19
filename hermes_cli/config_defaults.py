@@ -2648,8 +2648,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "backend": "auto",
         "models_max": 4,  # Router process: how many models may be resident at once.
         "port": 0,  # Port for the managed server. 0 = pick a free port at spawn.
-        # Extra ports detection probes for an external llama-server (besides 8080).
-        "detect_ports": [],
+        "model_idle_unload_after_seconds": 900,  # Idle seconds before a loaded model is unloaded; <= 0 = never.
+        "detect_ports": [],  # Extra ports detection probes for an external llama-server (besides 8080).
     },
     "_config_version": 59,  # Config schema version - bump this when adding new required fields
 }

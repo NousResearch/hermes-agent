@@ -92,6 +92,7 @@ def release(lease: Lease) -> None:
     if lease.fd is not None:
         unlock_fd(lease.fd)
         os.close(lease.fd)
+    if lease.path is not None:
         with contextlib.suppress(OSError):
             lease.path.unlink()
 

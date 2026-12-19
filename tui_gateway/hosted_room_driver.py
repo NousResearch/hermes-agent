@@ -391,20 +391,29 @@ class HostedRoomRuntime:
     def deferred_stop_confirmed(self, room_id: str, task: Mapping[str, Any]) -> bool:
         """Whether a deferred turn of a member on this gateway may be cancelled: always when this
         process serves it. A turn deferred behind another profile's daemon's unconfirmed Stop may
-        still be running there, so that daemon must confirm it is not; unreachable keeps the turn."""
+        still be running there, so that daemon must confirm it is not; unreachable keeps the turn.
+        Either way, a turn a restart lost still heads its member session as an unknown admission
+        that blocks every later turn of that bot, so it is resolved here first (``_stop_outcome``);
+        a captured answer it held is published instead of cancelling the turn."""
         binding = self._binding_for_room(room_id)
         if binding is None:
             return False
-        if not self._served_elsewhere(binding, task):
-            return True
+        elsewhere = self._served_elsewhere(binding, task)
         try:
             transport, _profile, session_id = self._open_session(binding, task)
             if session_id is None:
-                return transport is not None  # that daemon answered: no room session runs anything
-            return self._interrupt_stopping_task(binding, task)
+                # This process: no session, nothing runs. Another daemon: it answered the same.
+                return transport is not None
+            outcome = self._stop_outcome(binding, task)
         except Exception as exc:  # health: allow BLE001 -- an unreachable daemon keeps the turn deferred
             self._record_error(f"stop of deferred task {task['identity'].task_id} is unconfirmed: {exc}")
+            return not elsewhere
+        if isinstance(outcome, _TerminalReceipt):
+            lease = self._ensure_lease(binding)
+            self._resolve_indeterminate(
+                binding, self._fenced(state.reopen_deferred_task, None, task, lease), lease, outcome)
             return False
+        return outcome is True or not elsewhere
 
     def _served_elsewhere(self, binding: HostedRoomBinding, task: Mapping[str, Any]) -> bool:
         """Whether another process serves this member, which can go away without taking this one."""
@@ -538,7 +547,7 @@ class HostedRoomRuntime:
             # absence is a safe Stop acknowledgement (errors raise); a peer stays uncertain.
             return transport is not None and transport is self.rpc
         info = transport.info(**_session_kw(profile, session_id))
-        if (info.get("status") == "unknown" and task["status"] == "stopping"
+        if (info.get("status") == "unknown" and task["status"] in {"stopping", "deferred"}
                 and callable(getattr(transport, "discard", None))):
             return self._discard_unknown_stop(transport, profile, session_id, task, info)
         if not _info_active(info):
@@ -1159,8 +1168,10 @@ class HostedRoomRuntime:
             deadline = self.indeterminate_defer_seconds + float(
                 task.get("indeterminate_at") or task.get("updated_at") or task.get("created_at")
                 or self.clock())
+            local_status = None  # this pass's live state of a local run (no resume, no history)
             if is_local and (attempt_key not in inspected or self.clock() >= deadline):
                 inspection = self._inspect_local_recovery_session(task)
+                local_status = inspection.status
                 inspected.add(attempt_key)
                 # The probe can wait on the profile lock longer than the lease lasts.
                 lease = self._ensure_lease(binding)
@@ -1212,12 +1223,37 @@ class HostedRoomRuntime:
                 # deferring it would drop its reply.
                 self._set_blocked(binding.room_id, True)
                 return True
-            deferred = self._fenced(
-                state.defer_indeterminate_task, None, task, lease, reason="member_unavailable")
             inspected.discard(attempt_key)
+            if (not remote and "unknown" in (local_status, inspection.status)
+                    and self._settled_lost_attempt(binding, task)):
+                continue
+            deferred = self._fenced(
+                state.defer_indeterminate_task, None, task, self._ensure_lease(binding),
+                reason="member_unavailable")
             self._publish(binding, deferred)
         self._set_blocked(binding.room_id, False)
         return False
+
+    def _settled_lost_attempt(self, binding: HostedRoomBinding, task: Mapping[str, Any]) -> bool:
+        """Before a turn a restart lost is deferred, resolve its attempt where it still heads its
+        member session as an unknown admission: left there, it blocks every later turn of that bot
+        (and their Stop). True when the resolution committed the attempt's captured answer, which
+        is then settled instead of deferred; a deferred turn keeps its Retry either way."""
+        try:
+            transport, profile, session_id = self._open_session(binding, task)
+            if transport is None or profile is None or session_id is None or not callable(
+                    getattr(transport, "discard", None)):
+                return False
+            info = transport.info(**_session_kw(profile, session_id))
+            lost = (self._discard_unknown_stop(transport, profile, session_id, task, info)
+                    if info.get("status") == "unknown" else False)
+        except Exception as exc:  # health: allow BLE001 -- unresolved: Stop of the deferred turn retries it
+            self._record_error(f"task {task['identity'].task_id} lost run is unresolved: {exc}")
+            return False
+        if not isinstance(lost, _TerminalReceipt):
+            return False
+        self._resolve_indeterminate(binding, task, self._ensure_lease(binding), lost)
+        return True
 
     def _past_execution_deadline(self, task: Mapping[str, Any]) -> bool:
         """Whether the attempt has run past ``turn_timeout_seconds`` since it started. A retried

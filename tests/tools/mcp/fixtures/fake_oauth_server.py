@@ -17,6 +17,7 @@ class OAuthServerConfig:
     refresh_token: str = "rt-initial-1"
     expires_in: int = 3600
     dcr_status: int = 201
+    cimd_supported: bool = False
     reject_refresh: bool = False
     device_pending_polls: int = 1
     device_final_error: str | None = None
@@ -93,6 +94,7 @@ class RunningFakeOAuthServer:
                         ],
                         "code_challenge_methods_supported": ["S256"],
                         "authorization_response_iss_parameter_supported": True,
+                        "client_id_metadata_document_supported": parent.config.cimd_supported,
                     }
                     if parent.config.advertise_device_endpoint:
                         doc["device_authorization_endpoint"] = f"{parent.issuer}/device/code"

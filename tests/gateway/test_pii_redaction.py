@@ -68,6 +68,15 @@ class TestBuildSessionContextPromptRedaction:
         assert "user-123" not in prompt
 
 
+    def test_telegram_chat_id_hashed_when_redact_pii(self):
+        """Numeric Telegram chat and thread ids are route identity; hash them with the flag."""
+        ctx = _make_context(chat_id="-1009998887776")
+        ctx.source.thread_id = "99"
+        prompt = build_session_context_prompt(ctx, redact_pii=True)
+        assert "-1009998887776" not in prompt
+        assert f"**Telegram Chat ID:** {_hash_chat_id('-1009998887776')}" in prompt
+        assert f"**Telegram Thread ID:** {_hash_chat_id('99')}" in prompt
+
     def test_home_channel_id_preserved_without_redaction(self):
         hc = {
             Platform.TELEGRAM: HomeChannel(

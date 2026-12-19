@@ -1017,6 +1017,13 @@ class _DeadWorker:
     terminal_provider: bool = False
     """``KANBAN_TERMINAL_PROVIDER_EXIT_CODE``: the provider rejected the worker's
     credential/model — trips the breaker on this first occurrence."""
+    owner_interrupted: bool = False
+    """The owner settled this run's admission ``terminal``/``interrupted`` (captured
+    inside the reclaim txn, before the run closes)."""
+    dead_owner_pid: Optional[int] = None
+    """The owning gateway pid when that process is GONE (captured in the reclaim txn).
+    ``_account_crashes`` groups one tick's crashes by it: >= 3 crashes sharing one dead
+    owner is a dead-gateway interruption wave, not a task-level systemic fault."""
 
     @property
     def run_outcome(self) -> str:
@@ -1139,7 +1146,10 @@ def _reclaim_dead_workers(conn: sqlite3.Connection, board: Optional[str] = None)
             "WHERE status = 'running' AND worker_pid IS NOT NULL"
         ).fetchall()
         host_prefix = _kb._host_prefix()
-        from hermes_cli.kanban_owner_recovery import apply_attempt_note, managed_run_exit_code, owner_reclaim_blocked
+        from hermes_cli.kanban_owner_recovery import (
+            apply_attempt_note, dead_owner_pid, managed_run_exit_code,
+            owner_interrupted_stop, owner_reclaim_blocked,
+        )
         for row in rows:
             lock = row["claim_lock"] or ""
             if not lock.startswith(host_prefix):
@@ -1161,6 +1171,18 @@ def _reclaim_dead_workers(conn: sqlite3.Connection, board: Optional[str] = None)
             exit_code = managed_run_exit_code(conn, row["id"], pid, row["claim_lock"])
             dead = _classify_dead_worker(pid, row["claim_lock"], exit_code, task_id=row["id"], board=board)
             apply_attempt_note(conn, row["id"], pid, dead)
+            # Owner evidence must be read HERE: ``_end_run`` below clears
+            # ``tasks.current_run_id``, after which the receipt names no run and
+            # ``_account_crashes`` (which runs outside this txn) cannot re-read it.
+            dead.owner_interrupted = owner_interrupted_stop(conn, row["id"])
+            dead.dead_owner_pid = dead_owner_pid(conn, row["id"])
+            if dead.owner_interrupted:
+                # Durable per-card evidence on the crashed event + run metadata, so the
+                # board can name the owner's interruption even when the wave leaves the
+                # card retryable (no ``gave_up`` event is written in that case).
+                dead.event_payload["owner_interrupted"] = True
+                if dead.dead_owner_pid is not None:
+                    dead.event_payload["dead_owner_pid"] = dead.dead_owner_pid
             retry_status = _kb._retry_status_for_run(conn, row["id"])
             dead.event_payload["retry_status"] = retry_status
             cur = conn.execute(
@@ -1215,6 +1237,19 @@ def _account_crashes(conn: sqlite3.Connection, crash_details: list) -> list[str]
     systemic same-error crashes (>= 3 identical fingerprints this tick) and
     terminal provider errors (credential revoked, model gone — a retry cannot
     heal them) trip immediately.
+
+    The one exception to ``is_systemic`` is a dead-gateway interruption: a crash whose
+    owner settled the admission ``terminal``/``interrupted`` AND whose owning process is
+    GONE (absent, or its pid recycled — the same identity rule ``_owner_process_gone``
+    already applies to the reclaim pause). The gateway died and took the attempt with
+    it, so identical fingerprints across such cards describe the HOST's death, not a
+    shared task fault, and must not sticky-trip every card at ``failure_limit=1``.
+    A surviving owner's settled ``interrupted`` (an unattended-loss settle, a
+    cooperative stop, a restart drain) is that owner's own disposition and still trips
+    systemically. Each crash still books against its own card's
+    ``consecutive_failures`` (the A3 contract), so the normal
+    ``DEFAULT_FAILURE_LIMIT`` bound holds — a real fault that repeats across attempts
+    still blocks the card, and nothing can retry unbounded.
     """
     auto_blocked: list[str] = []
     fp_counts: dict[str, int] = {}
@@ -1268,8 +1303,14 @@ def _account_crashes(conn: sqlite3.Connection, crash_details: list) -> list[str]
                 event_payload_extra={"pid": pid, "claimer": claimer, "terminal_provider": True},
             )
         else:
-            is_systemic = fp_counts.get(_error_fingerprint(error_text), 0) >= 3
+            # A dead gateway stopped this attempt: the host's death, not a task fault,
+            # so it must not trip the systemic sticky breaker (see docstring).
+            dead_gateway = dead.owner_interrupted and dead.dead_owner_pid is not None
+            is_systemic = (not dead_gateway) and fp_counts.get(_error_fingerprint(error_text), 0) >= 3
             extra = {"pid": pid, "claimer": claimer}
+            if dead_gateway:
+                extra["dead_gateway_interruption"] = True
+                extra["dead_owner_pid"] = dead.dead_owner_pid
             if is_systemic:
                 # Trips at 1, below any ``failure_limit``: hold it for an operator.
                 extra["sticky"] = True

@@ -5,7 +5,18 @@
 // How many scrollback lines to serialize for relaunch restore. Mirrors VS Code's
 // terminal.integrated.persistentSessionScrollback default; the store caps the
 // resulting string so a long line-wrapped buffer can't blow the storage budget.
-export const PERSISTENT_SESSION_SCROLLBACK = 200
+const PERSISTENT_SESSION_SCROLLBACK = 200
+
+// The restored history goes into a brand-new shell, so nothing the old program
+// had switched on may come along: its full-screen view (vim, less, htop) would
+// leave the new prompt drawn under that dead screen with no scrollback, and its
+// input modes (mouse, bracketed paste, cursor keys) belong to a process that is
+// gone. Only the main screen's text is history.
+export const REVIVE_SERIALIZE_OPTIONS = {
+  excludeAltBuffer: true,
+  excludeModes: true,
+  scrollback: PERSISTENT_SESSION_SCROLLBACK
+} as const
 
 function readEscapeSequence(data: string, index: number) {
   if (data.charCodeAt(index) !== 0x1b || index + 1 >= data.length) {

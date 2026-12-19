@@ -277,6 +277,22 @@ def test_forget_task_clears_writer_claims_and_known_reads():
     assert ledger.writes_since("t2", now, ["/x"], scope="s1") == {}
 
 
+def test_writes_by_returns_only_that_tasks_last_writes_since():
+    ledger = FileLedger()
+    now = time.time() - 1.0
+    ledger.wrote("t1", "/x", Version("v1"), scope="s1")
+    ledger.wrote("t1", "/y", Version("v1"), scope="s1")
+    ledger.wrote("t2", "/z", Version("v1"), scope="s1")
+    # Last-writer: t2 rewrites /y, so /y no longer counts for t1.
+    ledger.wrote("t2", "/y", Version("v2"), scope="s1")
+
+    assert ledger.writes_by("t1", now, scope="s1") == ["/x"]
+    assert ledger.writes_by("t2", now, scope="s1") == ["/y", "/z"]
+    # A different scope sees nothing; a since-ts after every write sees nothing.
+    assert ledger.writes_by("t1", now, scope="s2") == []
+    assert ledger.writes_by("t1", time.time() + 60, scope="s1") == []
+
+
 def test_end_to_end_staleness_and_full_baseline_lifecycle(tmp_path, monkeypatch):
     _bind_local(monkeypatch, tmp_path)
     target = tmp_path / "app.py"
@@ -440,4 +456,7 @@ def test_module_level_compat_wrappers_for_child_run_consumers(tmp_path):
         file_state.note_write("child", target)
         assert file_state.check_stale("parent", target) is not None
         assert "child" in file_state.writes_since("parent", t0, [target])
+        # The empty-whitelist trap: writes_since("", …, []) matches nothing; writes_by is the direct query.
+        assert file_state.writes_since("", t0, []) == {}
+        assert file_state.writes_by("child", t0) == [str(target)]
 

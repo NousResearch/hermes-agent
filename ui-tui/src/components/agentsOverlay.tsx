@@ -1,5 +1,9 @@
-import { Box, NoSelect, ScrollBox, type ScrollBoxHandle, Text, useInput, useStdout } from '@hermes/ink'
-import type { DelegationPauseResponse, DelegationStatusResponse, SubagentInterruptResponse } from '@hermes/shared/gateway-types'
+import { Box, NoSelect, ScrollBox, type ScrollBoxHandle, stringWidth, Text, useInput, useStdout } from '@hermes/ink'
+import type {
+  DelegationPauseResponse,
+  DelegationStatusResponse,
+  SubagentInterruptResponse
+} from '@hermes/shared/gateway-types'
 import { useStore } from '@nanostores/react'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 
@@ -18,6 +22,7 @@ import type { GatewayClient } from '../gatewayClient.js'
 import { messages } from '../i18n/runtime.js'
 import type { Translations } from '../i18n/types.js'
 import { useT } from '../i18n/useT.js'
+import { agentRouteLabel } from '../lib/agentRows.js'
 import { asRpcResult } from '../lib/rpc.js'
 import { statusGlyph as agentStatusGlyph } from '../lib/subagentGlyph.js'
 import {
@@ -350,6 +355,10 @@ function Field({ name, t, value }: { name: string; t: Theme; value: ReactNode })
   )
 }
 
+/** `claude-haiku-5-5 · anthropic · low` — model, provider and reasoning level ("default" when unset). */
+const modelFieldValue = (item: SubagentProgress): string =>
+  [item.model, item.provider, item.reasoningEffort ?? 'default'].filter(Boolean).join(' · ')
+
 function Detail({ id, node, t }: { id?: string; node: SubagentNode; t: Theme }) {
   const T = useT().hubs.agents
   const D = T.detail
@@ -380,7 +389,7 @@ function Detail({ id, node, t }: { id?: string; node: SubagentNode; t: Theme }) 
 
       <Box flexDirection="column" marginTop={1}>
         <Field name={D.depth} t={t} value={`${item.depth} · ${statusLabel(item.status, T)}`} />
-        {item.model ? <Field name={D.model} t={t} value={item.model} /> : null}
+        {item.model ? <Field name={D.model} t={t} value={modelFieldValue(item)} /> : null}
         {item.toolsets?.length ? <Field name={D.toolsets} t={t} value={item.toolsets.join(', ')} /> : null}
         <Field name={D.tools} t={t} value={D.toolsValue(item.toolCount ?? 0, agg.totalTools)} />
         <Field
@@ -499,7 +508,11 @@ function ListRow({
   const heatIdx = hotnessBucket(node.aggregate.hotness, peak, palette.length)
   const heatMarker = heatIdx >= 2 ? palette[heatIdx]! : null
 
-  const goal = compactPreview(node.item.goal || T.subagentFallback, width - 28 - node.item.depth * 2)
+  const route = agentRouteLabel(node.item)
+  const goal = compactPreview(
+    node.item.goal || T.subagentFallback,
+    width - 28 - node.item.depth * 2 - (route ? stringWidth(route) + 3 : 0)
+  )
   const toolsCount = node.aggregate.totalTools > 0 ? ` ·${node.aggregate.totalTools}t` : ''
   const kids = node.children.length ? ` ·${node.children.length}↓` : ''
   const line = node.item.status === 'running' ? node.item.tools.at(-1) : undefined
@@ -519,6 +532,7 @@ function ListRow({
       {heatMarker ? <Text color={active ? fg : heatMarker}>▍</Text> : null}
       <Text color={active ? fg : color}>{glyph}</Text> {goal}
       <Text color={active ? fg : t.color.muted}>
+        {route ? ` · ${route}` : ''}
         {toolsCount}
         {kids}
         {trailing}
@@ -941,7 +955,9 @@ export function AgentsOverlay({ gw, initialHistoryIndex = 0, onClose, t }: Agent
 
   const mix = Object.entries(
     subagents.reduce<Record<string, number>>((acc, it) => {
-      const key = it.model ? it.model.split('/').pop()! : T.inheritModel
+      const key = it.model
+        ? `${it.model.split('/').pop()}${it.reasoningEffort ? ` (${it.reasoningEffort})` : ''}`
+        : T.inheritModel
       acc[key] = (acc[key] ?? 0) + 1
 
       return acc

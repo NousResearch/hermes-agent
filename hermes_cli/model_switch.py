@@ -456,6 +456,7 @@ class ModelSwitchResult:
     # provider's route. ``resolved_via_alias`` alone is also set by a built-in shortcut, an endpointless
     # entry or a process provider's declared id, which name a model like a plain pick.
     alias_endpoint_applied: bool = False
+    model_recognized: bool = True
 
 
 @dataclass(frozen=True)
@@ -1756,9 +1757,8 @@ def _build_switch_result(st: _Switch) -> ModelSwitchResult:
     if not st.api_mode:
         st.api_mode = determine_api_mode(st.target_provider, st.base_url, model=st.new_model)
 
-    # OpenCode base URLs end with /v1 for OpenAI-compatible models but the Anthropic SDK prepends
-    # its own /v1/messages: strip for anthropic_messages, re-append for
-    # chat_completions/codex_responses (mirrors resolve_runtime_provider).
+    # OpenCode base URLs end with /v1 for OpenAI-compatible models but the Anthropic SDK prepends its own /v1/messages:
+    # strip for anthropic_messages, re-append for chat_completions/codex_responses (mirrors resolve_runtime_provider).
     from hermes_cli.models import normalize_opencode_base_url, opencode_provider_family
     if opencode_provider_family(st.target_provider) is not None and isinstance(st.base_url, str):
         st.base_url = normalize_opencode_base_url(st.target_provider, st.api_mode, st.base_url)
@@ -1774,7 +1774,6 @@ def _build_switch_result(st: _Switch) -> ModelSwitchResult:
 
     # Carry the switched provider's request_overrides (custom_providers ``extra_body`` such as
     # chat_template_kwargs) so the gateway applies them like the default-provider path does.
-    request_overrides = None
     try:
         from hermes_cli.runtime_provider import _get_named_custom_provider, _custom_provider_request_overrides
         cp_for_ro = _get_named_custom_provider(st.target_provider)
@@ -1786,9 +1785,10 @@ def _build_switch_result(st: _Switch) -> ModelSwitchResult:
         provider_changed=st.provider_changed, api_key=st.api_key, base_url=st.base_url, api_mode=st.api_mode,
         request_overrides=dict(request_overrides or {}), warning_message=" | ".join(warnings) if warnings else "",
         provider_label=st.provider_label, resolved_via_alias=st.resolved_alias, capabilities=capabilities,
-        runtime_capabilities={
-            k: v for k, v in runtime_capabilities.items() if isinstance(k, str) and isinstance(v, bool)},
-        model_info=model_info, is_global=st.is_global, alias_endpoint_applied=st.alias_endpoint_applied)
+        runtime_capabilities={k: v for k, v in runtime_capabilities.items() if isinstance(k, str) and isinstance(v, bool)},
+        model_info=model_info, is_global=st.is_global, alias_endpoint_applied=st.alias_endpoint_applied,
+        model_recognized=bool(st.validation.get("recognized") or _config_declares_model(
+            st.new_model, st.target_provider, st.base_url, st.user_providers, st.custom_providers)))
 
 
 def switch_model(

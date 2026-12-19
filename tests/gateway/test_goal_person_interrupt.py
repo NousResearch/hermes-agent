@@ -5,7 +5,7 @@ from gateway.run_goals import goal_round_key
 from gateway.session_authority import LiveSession, SessionAuthority
 from gateway.session_automation import GOAL_WAKE, queued_goal_wakes
 from gateway.session_contract import SessionRef
-from gateway.session_control_actions import _pause_current_goal
+from gateway.session_control_actions import _pause_current_goal, has_running_goal
 from hermes_cli.goals import GoalState
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_seed import seed_session
@@ -25,7 +25,9 @@ def test_interruption_is_scoped_to_the_active_round_and_its_wakes(tmp_path):
             store.admissions.admit(epoch=epoch, principal_id=principal, session_id="s",
                                    request_id=json.dumps([GOAL_WAKE, "route", f"{token}:{principal}"]),
                                    payload={"text": "keep working"})
+        assert has_running_goal(authority, ref)
         assert _pause_current_goal(authority, ref, 20) == key
+        assert not has_running_goal(authority, ref)
         paused = GoalState.from_json(store.state_meta.get("goal:s"))
         assert paused.status == "paused" and not paused.waiting_until
         rows = queued_goal_wakes(store.admissions.list(session_id="s"), "route", key)

@@ -104,6 +104,20 @@ async def _subgoal(connection, ref, params, action, args):
     return {'type': 'exec', 'output': output}
 
 
+def has_running_goal(authority, ref):
+    """A steer should yield a goal's in-flight draft, not finish it before the correction."""
+    from gateway.session_ancillary import physical_target
+    from gateway.session_persistence import authority_persistence
+    from hermes_cli.goals import GoalState
+    store = authority_persistence(authority)
+    try:
+        raw = store.state_meta.get('goal:' + store.lineage.tip(physical_target(authority, ref)))
+        return bool(raw and GoalState.from_json(raw).status == 'active')
+    except (PersistenceError, KeyError, ValueError):
+        # An unavailable binding must not stop a live agent receiving ordinary user input.
+        return False
+
+
 def _pause_current_goal(authority, ref, interrupted_at):
     """Use the goal card's physical target, including a compression that raced delivery."""
     from gateway.run_goals import goal_round_key

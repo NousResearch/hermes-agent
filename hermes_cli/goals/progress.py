@@ -23,7 +23,8 @@ quote the concrete result or remaining work verbatim (max 320 characters each)."
 _DECOMPOSE = """
 For a multi-part goal include "criteria": ["first deliverable", "second deliverable"]
 in the same JSON. Extract 2-8 short, distinct, EXACT verbatim spans of the original goal,
-in order, preserving conditions and alternatives. Never invent requirements or use the
+in order. Split independent deliverables even when joined by “and”; preserve conditions
+and alternatives. Never invent requirements or use the
 agent report as scope. For a single deliverable use an empty list."""
 
 
@@ -74,5 +75,6 @@ def reconcile(state: GoalState, response: str, data: dict) -> None:
         if status == "open":
             state.evidence.pop(key, None)
         if (status in ("open", "done") and isinstance(quote, str) and quote.strip()
-                and len(quote) <= 320 and quote in response):
-            state.evidence[key] = [status, quote]
+                and quote in response):
+            # A judge may copy the entire deliverable. Validate before bounding it, not after.
+            state.evidence[key] = [status, report_excerpt(quote, 320)]

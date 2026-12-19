@@ -531,9 +531,14 @@ class GatewaySlashCommandsMixin(
         pre_keys = [initial_key, initial_run_key]
         deferred_fallback_ids: dict[str, str] = {}
         pre_fallback = self._chat_scoped_run_keys(source, self._same_chat_runs(source, initial_key))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-        # Snapshot answerable confirmation IDs before the auth await so a replacement confirmation
-        # installed during the wait is never revoked by this earlier /stop.
+        # Snapshot answerable confirmation IDs and live fallback run identities before the first
+        # auth await so a replacement confirmation or run installed during the wait is never hit.
         pre_confirm_ids = self._snapshot_slash_confirm_ids(event, *pre_keys, *pre_fallback)
+        initial_fallback_runs = {
+            k: (ag, getattr(ag, "session_id", None))
+            for k in pre_fallback
+            if (ag := self._running_agents.get(k)) is not None  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        }
         if pre_fallback and await self._authorize_source_prepared(source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             if not self._running_agents.get(initial_run_key):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                 pre_keys.extend(pre_fallback)
@@ -581,9 +586,9 @@ class GatewaySlashCommandsMixin(
             else "stop_command_chat_scope"
         )
         expected_fallback = {
-            k: (ag, getattr(ag, "session_id", None))
+            k: initial_fallback_runs[k] if k in initial_fallback_runs else (ag, getattr(ag, "session_id", None))
             for k in fallback_keys
-            if (ag := self._running_agents.get(k)) is not None  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            if k in initial_fallback_runs or (ag := self._running_agents.get(k)) is not None  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         }
         if fallback_keys and await self._authorize_source_prepared(source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             def _still_same_run(k: str) -> bool:

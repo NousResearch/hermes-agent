@@ -49,14 +49,21 @@ def _clear_last_prepared(profile_home: Any) -> None:
             _LAST_EPOCH[key] = _LAST_EPOCH.get(key, 0) + 1
 
 
+class _ScopeInvalidatedError(RuntimeError):
+    """Raised when a profile scope is invalidated while its off-loop preparation is in flight.
+    Inherits Exception (not SystemExit) so callers catching Exception never crash the shared loop."""
+
+
 async def prepare_profile_scope(profile_home: Path, *, fresh: bool = False) -> tuple:
     """``(secrets, terminal policy, scope generation)`` for *profile_home*, read in a worker thread
     (#144883) unless the enclosing body already prepared it (and *fresh* is False)."""
     from gateway.run import _load_profile_secret_scope, _profile_runtime_scope
     from gateway.run_profile_scope import prepare_profile_runtime_scope
-    generation = scope_generation()
-    prepared = None if fresh else prepared_for(profile_home)
-    if prepared is None:
+    for _attempt in range(2):
+        generation = scope_generation()
+        prepared = None if fresh else prepared_for(profile_home)
+        if prepared is not None:
+            return (*prepared, generation)
         key = hermes_home_key(profile_home)
         with _LAST_LOCK:
             epoch = _LAST_EPOCH.get(key, 0)
@@ -64,10 +71,11 @@ async def prepare_profile_scope(profile_home: Path, *, fresh: bool = False) -> t
             prepare_profile_runtime_scope, Path(profile_home), _load_profile_secret_scope, _profile_runtime_scope)
         with _LAST_LOCK:
             if _LAST_EPOCH.get(key, 0) != epoch:
-                raise ConfigBackendUnavailable(f"profile scope for {profile_home} was invalidated during preparation")
+                raise _ScopeInvalidatedError(f"profile scope for {profile_home} was invalidated during preparation")
             if scope_generation() == generation:
                 _LAST_PREPARED[key] = prepared
-    return (*prepared, generation)
+                return (*prepared, generation)
+    raise _ScopeInvalidatedError(f"profile scope generation for {profile_home} changed during preparation")
 
 
 def _last_prepared(profile_home: Path) -> Optional[tuple]:

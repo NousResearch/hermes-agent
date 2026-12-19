@@ -1451,7 +1451,7 @@ def _build_skills_system_prompt_inner(
     # "scope to nothing", and collapsing them would let an unrestricted prompt
     # and a scope-to-nothing prompt collide on one cache entry.
     bound_set = None if bound_skills is None else set(bound_skills)
-    _bound_cache_key = None if bound_skills is None else tuple(sorted(bound_set))
+    _bound_cache_key = None if bound_skills is None else tuple(sorted(set(bound_skills)))
     # Plugin-registered skills (ctx.register_skill) are registry state, not files under any scanned
     # root — the snapshot manifest can't see them change, so they participate in the cache key.
     plugin_rows = _plugin_skill_prompt_rows(disabled, available_tools, available_toolsets, _platform_hint or None)

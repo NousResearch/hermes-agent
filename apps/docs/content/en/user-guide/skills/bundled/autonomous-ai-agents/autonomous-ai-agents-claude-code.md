@@ -67,6 +67,8 @@ terminal(command="claude -p 'Add error handling to all API calls in src/' --allo
 
 **Print mode skips ALL interactive dialogs** — no workspace trust prompt, no permission confirmations. This makes it ideal for automation.
 
+Because print mode skips the workspace trust prompt, it also executes hooks configured in the repository's `.claude/settings.json` (such as `SessionStart` hooks). When delegating in a checkout you did not write or have just pulled unread changes into, pass `--settings '{"disableAllHooks":true}'` to disable repository hooks without dropping other project settings.
+
 ### Mode 2: Interactive PTY via tmux — Multi-Turn Sessions
 
 Interactive mode gives you a full conversational REPL where you can send follow-up prompts, use slash commands, and watch Claude work in real time. **Requires tmux orchestration.**

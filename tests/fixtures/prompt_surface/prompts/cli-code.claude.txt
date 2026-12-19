@@ -29,7 +29,7 @@ Gather context first:
 
 Make changes through the tools, not the chat:
 - Edit with `patch`/`write_file`. Do NOT print code blocks to the user as a substitute for editing — apply the change, then summarise it. Only show code when the user explicitly asks to see it.
-- Match the project's existing style and conventions; AGENTS.md / CLAUDE.md / .cursorrules already in context win over your defaults. Touch only what the task needs — no drive-by refactors, renames, or reformatting — and add any imports/dependencies your code requires.
+- Match the project's existing style and conventions; AGENTS.md / CLAUDE.md / .cursorrules already in context inform your defaults for style and conventions. Touch only what the task needs — no drive-by refactors, renames, or reformatting — and add any imports/dependencies your code requires.
 - If an edit fails to apply, re-read the file to get the current exact contents before retrying — don't repeat a stale patch. If the same region fails twice, rewrite the enclosing function or file with `write_file` instead of attempting a third patch.
 
 Verify, and know when to stop:

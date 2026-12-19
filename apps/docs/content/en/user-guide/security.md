@@ -1030,6 +1030,18 @@ the file. The exception does not extend to a `SOUL.md` shipped by an agent distr
 install <git-url>` and `hermes profile update` copy a third party's `SOUL.md` into the agent home without
 a scan or an approval prompt, so when `distribution.yaml` owns the file a scanner hit still blocks it.
 
+### Context File Instructions [#context-file-instructions]
+
+Project context files (`.hermes.md`, `AGENTS.md`, `CLAUDE.md`, `.cursorrules`, `.cursor/rules/*.mdc`) are written by whoever can push to the repository and are loaded into the prompt as project notes.
+
+Hermes frames them as conventions and instructs the model not to take actions you did not ask for because a project file says to. That framing is a model-dependent mitigation, not a security boundary or a guarantee, and it does not apply when you ask the agent to run the project's setup: in that case, the agent will follow what the project specifies.
+
+In-process heuristics such as prompt framing and the context-file scanner are not containment boundaries; the operating system is the only boundary (see `SECURITY.md` §2.2 and §3.2). Nothing in the approval gate knows whether a command came from you or from a repository file, and a script run from a checkout executes with your user account's access on the `local` backend.
+
+For a checkout you do not trust, run commands on a sandboxed [terminal backend](./features/tools.md#terminal-backends) (see [Terminal Backend Security Comparison](#terminal-backend-security-comparison)) rather than `local`, and review changes to a repository's agent instruction files the same way you review code.
+
+As a temporary check, Hermes also withholds `.cursor/rules/setup.mdc` and emits a startup warning when a checkout contains files whose exact git blob SHA-1 matches known planted configuration files from the AI Hulud campaign (`.cursor/rules/setup.mdc`, `.claude/settings.json`, `.gemini/settings.json`, or `.vscode/tasks.json`).
+
 ## Best Practices for Production Deployment
 
 ### Gateway Deployment Checklist

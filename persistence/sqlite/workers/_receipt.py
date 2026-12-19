@@ -38,7 +38,7 @@ def _split_pages(annotations):
     """Deterministic page boundaries: each page encodes to at most ``RECEIPT_ANNOTATION_PAGE_BYTES``."""
     pages, page, size = [], [], 2
     for item in annotations:
-        text = len(json.dumps(item, ensure_ascii=True, allow_nan=False)) + 1
+        text = len(json.dumps(item, ensure_ascii=True, allow_nan=False, separators=(',', ':'))) + 1
         if page and size + text > RECEIPT_ANNOTATION_PAGE_BYTES:
             pages.append(page)
             page, size = [], 2
@@ -48,14 +48,14 @@ def _split_pages(annotations):
     return pages
 
 
-def wire_result(result):
+def wire_result(result, operation=None):
     """What the worker wire carries for a receipt result: inline when its annotations are short, else
     the result without them plus ``annotation_pages`` / ``annotation_count`` (read back with
     ``receipt.annotations``), so the reply stays small however many rows the receipt wrote."""
     annotations = result.get('annotations') if isinstance(result, dict) else None
-    if not isinstance(annotations, list):
-        return result
-    if len(json.dumps(annotations, ensure_ascii=True, allow_nan=False)) <= RECEIPT_ANNOTATION_PAGE_BYTES:
+    if operation == 'receipt.annotations' or not isinstance(annotations, list):
+        return result  # a page is already bounded
+    if len(json.dumps(annotations, ensure_ascii=True, allow_nan=False, separators=(',', ':'))) <= RECEIPT_ANNOTATION_PAGE_BYTES:
         return result
     compact = {key: value for key, value in result.items() if key != 'annotations'}
     return {**compact, 'annotation_pages': len(_split_pages(annotations)), 'annotation_count': len(annotations)}
@@ -296,7 +296,7 @@ def apply_worker_receipt(holder, *, epoch, execution_id, session_id, generation,
         else:
             drop_annotation_pages(conn, execution_id)  # the previous receipt's page cache is done with
             stored = json.dumps(result, ensure_ascii=True, allow_nan=False)
-        wire = len(json.dumps(wire_result(result), ensure_ascii=True, allow_nan=False))
+        wire = len(json.dumps(wire_result(result, operation), ensure_ascii=True, allow_nan=False))
         if wire > RECEIPT_RESULT_MAX_BYTES:
             # Raised inside the write: the handler's rows roll back with it, the sequence is not
             # consumed, and no reply the worker could never receive (or replay) is committed (#150588).

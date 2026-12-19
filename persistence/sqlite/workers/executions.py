@@ -210,7 +210,8 @@ class SQLiteWorkerExecutionRepository:
             # The worker wire's reply: a long annotation list travels as pages (``receipt.annotations``),
             # never inline, so the frame never grows with the batch. Typed in-process verbs get it whole.
             return wire_result(self._persist(operation, payload, epoch=epoch, execution_id=execution_id,  # type: ignore[no-any-return]
-                                             session_id=session_id, generation=generation, sequence=sequence))
+                                             session_id=session_id, generation=generation, sequence=sequence),
+                               operation)
         except RuntimeError as exc:
             # The publication body's precondition refusals are plain RuntimeErrors; its typed refusals subclass it.
             if operation != 'compression.publish' or type(exc) is not RuntimeError:

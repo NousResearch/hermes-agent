@@ -120,6 +120,7 @@ def test_a_prune_the_owner_would_refuse_is_released_before_it_is_journaled(worke
         return
     first = executions.persist_operation(**append)
     assert 'annotations' not in first and first['annotation_count'] == 45
+    assert sent.count('receipt.annotations') == first['annotation_pages'] > 1, sent  # each page read once, never paged again
     nxt = store.journal['next_sequence']
     executions.persist_operation(**dict(append, sequence=nxt, operation='transcript.append',
                                         payload={'messages': [{'role': 'user', 'content': 'another receipt'}],

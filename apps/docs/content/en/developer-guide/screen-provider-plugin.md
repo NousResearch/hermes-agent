@@ -110,6 +110,23 @@ that does not hold the lease. That is why Take Over works for a provider with no
 pointer, clipboard and `SetDesktopSize` reach the screen only while the profile's lease names the
 viewer.
 
+### What Take Over covers — and what it does not
+
+The lease is core's, and it is enforced by *provenance*, not by which tool is called. While a human
+holds it, everything that reaches their screen or the browser core launched for the profile is
+refused: the viewer's input never passes `RfbClientFilter`, `computer_use` against the profile's
+screen is refused, pane capture and `display.thumbnail` are suppressed, and the browser tools
+(`browser_exec`, the `browser_vault` page operations) are refused when they drive the local browser —
+`browser.session.shares_bot_desktop_browser()` keys on the session, not on the transport, and a
+command whose run a takeover interrupts mid-flight loses its result.
+
+A browser an operator attached with `browser.cdp_url` — another container, a cloud provider session, a
+browser someone else started — is a *different* browser to core: `browser_exec` and `browser_cdp`
+against it are not fenced, and `browser_cdp` dials nothing except that override. So a provider that
+puts a *viewer* on a browser the agent also drives over CDP gives you Take Over over the screen, not
+over those commands. If you need the agent to stop there too, keep the browser on the profile's own
+display (core-launched, so fenced) instead of attaching it by override.
+
 ## Fallbacks, and what "no provider" means
 
 With nothing registered — the default — every hook is a registry lookup that returns `None`, and core

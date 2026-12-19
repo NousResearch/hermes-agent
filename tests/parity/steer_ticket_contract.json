@@ -1,0 +1,176 @@
+{
+  "upstream_sha": "ed4f0e502b7bd81fc336b909868b1aa76098d07b",
+  "family": "steer_ticket_contract",
+  "description": "Deterministic ticketed steering queue lifecycle, refusal, and capacity contract.",
+  "cases": [
+    {
+      "name": "monotonic_ids_and_origin_preservation",
+      "steps": [
+        {"operation": "enqueue", "session": "s1", "text": "a", "origin": "user"},
+        {"operation": "enqueue", "session": "s1", "text": "b", "origin": "queued_command"},
+        {"operation": "enqueue", "session": "s1", "text": "c", "origin": "system"},
+        {"operation": "enqueue", "session": "s2", "text": "d", "origin": "user"},
+        {"operation": "pending", "session": "s1"},
+        {"operation": "pending", "session": "s2"}
+      ],
+      "expected": [
+        1,
+        2,
+        3,
+        4,
+        [
+          {"id": 1, "origin": "user", "text": "a", "read": false, "held": false},
+          {"id": 2, "origin": "queued_command", "text": "b", "read": false, "held": false},
+          {"id": 3, "origin": "system", "text": "c", "read": false, "held": false}
+        ],
+        [
+          {"id": 4, "origin": "user", "text": "d", "read": false, "held": false}
+        ]
+      ]
+    },
+    {
+      "name": "withdraw_unread_matching_session_only",
+      "steps": [
+        {"operation": "enqueue", "session": "s1", "text": "a", "origin": "user"},
+        {"operation": "enqueue", "session": "s1", "text": "b", "origin": "system"},
+        {"operation": "withdraw", "session": "s2", "ticket_id": 1},
+        {"operation": "withdraw", "session": "s1", "ticket_id": 99},
+        {"operation": "withdraw", "session": "s1", "ticket_id": 1},
+        {"operation": "withdraw", "session": "s1", "ticket_id": 1},
+        {"operation": "pending", "session": "s1"}
+      ],
+      "expected": [
+        1,
+        2,
+        null,
+        null,
+        "a",
+        null,
+        [
+          {"id": 2, "origin": "system", "text": "b", "read": false, "held": false}
+        ]
+      ]
+    },
+    {
+      "name": "withdraw_already_drained_ticket_refused",
+      "steps": [
+        {"operation": "enqueue", "session": "s1", "text": "a", "origin": "user"},
+        {"operation": "drain", "session": "s1"},
+        {"operation": "withdraw", "session": "s1", "ticket_id": 1},
+        {"operation": "pending", "session": "s1"}
+      ],
+      "expected": [
+        1,
+        [
+          {"id": 1, "origin": "user", "text": "a", "read": true, "held": false}
+        ],
+        null,
+        []
+      ]
+    },
+    {
+      "name": "hold_returns_newly_held_count_only",
+      "steps": [
+        {"operation": "enqueue", "session": "s1", "text": "a", "origin": "user"},
+        {"operation": "enqueue", "session": "s1", "text": "b", "origin": "queued_command"},
+        {"operation": "hold", "session": "s1"},
+        {"operation": "hold", "session": "s1"},
+        {"operation": "pending", "session": "s1"},
+        {"operation": "drain", "session": "s1"}
+      ],
+      "expected": [
+        1,
+        2,
+        2,
+        0,
+        [
+          {"id": 1, "origin": "user", "text": "a", "read": false, "held": true},
+          {"id": 2, "origin": "queued_command", "text": "b", "read": false, "held": true}
+        ],
+        []
+      ]
+    },
+    {
+      "name": "mixed_fifo_drain_parks_held_in_order",
+      "steps": [
+        {"operation": "enqueue", "session": "s1", "text": "a", "origin": "user"},
+        {"operation": "enqueue", "session": "s1", "text": "b", "origin": "system"},
+        {"operation": "hold", "session": "s1"},
+        {"operation": "enqueue", "session": "s1", "text": "c", "origin": "queued_command"},
+        {"operation": "enqueue", "session": "s1", "text": "d", "origin": "user"},
+        {"operation": "pending", "session": "s1"},
+        {"operation": "drain", "session": "s1"},
+        {"operation": "pending", "session": "s1"},
+        {"operation": "drain", "session": "s1"}
+      ],
+      "expected": [
+        1,
+        2,
+        2,
+        3,
+        4,
+        [
+          {"id": 1, "origin": "user", "text": "a", "read": false, "held": true},
+          {"id": 2, "origin": "system", "text": "b", "read": false, "held": true},
+          {"id": 3, "origin": "queued_command", "text": "c", "read": false, "held": false},
+          {"id": 4, "origin": "user", "text": "d", "read": false, "held": false}
+        ],
+        [
+          {"id": 3, "origin": "queued_command", "text": "c", "read": true, "held": false},
+          {"id": 4, "origin": "user", "text": "d", "read": true, "held": false}
+        ],
+        [
+          {"id": 1, "origin": "user", "text": "a", "read": false, "held": true},
+          {"id": 2, "origin": "system", "text": "b", "read": false, "held": true}
+        ],
+        []
+      ]
+    },
+    {
+      "name": "empty_and_whitespace_rejection",
+      "steps": [
+        {"operation": "enqueue", "session": "s1", "text": "", "origin": "user"},
+        {"operation": "enqueue", "session": "s1", "text": " \n\t", "origin": "system"},
+        {"operation": "pending", "session": "s1"}
+      ],
+      "expected": [
+        {"error": "validation error: steering instruction must not be empty"},
+        {"error": "validation error: steering instruction must not be empty"},
+        []
+      ]
+    },
+    {
+      "name": "oversized_instruction_rejection",
+      "steps": [
+        {"operation": "enqueue_repeat", "session": "s1", "text": "x", "count": 65537, "origin": "user"},
+        {"operation": "pending", "session": "s1"}
+      ],
+      "expected": [
+        {"error": "validation error: steering instruction exceeds maximum length of 65536 bytes"},
+        []
+      ]
+    },
+    {
+      "name": "per_session_cap_fail_closed",
+      "steps": [
+        {"operation": "enqueue_many", "session": "s1", "text": "a", "count": 33, "origin": "user"},
+        {"operation": "pending_ids", "session": "s1"}
+      ],
+      "expected": [
+        [
+          1, 2, 3, 4, 5, 6, 7, 8,
+          9, 10, 11, 12, 13, 14, 15, 16,
+          17, 18, 19, 20, 21, 22, 23, 24,
+          25, 26, 27, 28, 29, 30, 31, 32,
+          {"error": "validation error: session already has 32 queued steering instructions"}
+        ],
+        [
+          1, 2, 3, 4, 5, 6, 7, 8,
+          9, 10, 11, 12, 13, 14, 15, 16,
+          17, 18, 19, 20, 21, 22, 23, 24,
+          25, 26, 27, 28, 29, 30, 31, 32
+        ]
+      ]
+    }
+  ]
+}

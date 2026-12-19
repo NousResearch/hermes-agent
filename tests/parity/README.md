@@ -23,6 +23,7 @@ The 11 checked-in fixture families are:
 | `slack_socket_contract.json` | `crates/hermes-gateway/tests/parity_golden_slack.rs` | Socket Mode envelope parsing and fail-closed interactive clicker allowlist contracts. |
 | `storage_wal_dedupe_contract.json` | `crates/hermes-storage/tests/parity_golden_wal_dedupe.rs` | Insert-once deduplication, presence lookup, timestamp pruning, key validation, and state-store quick-check contracts on an in-memory store. |
 | `storage_wal_quarantine_contract.json` | `crates/hermes-storage/tests/parity_golden_wal_quarantine.rs` | Closed-store WAL quarantine, recovery, and integrity behavior. |
+| `steer_ticket_contract.json` | `crates/hermes-agent/tests/parity_golden_steer_tickets.rs` | Ticketed steering queue IDs, origins, withdrawal, hold parking, FIFO draining, and limits |
 | `telegram_media_contract.json` | `crates/hermes-gateway/tests/parity_golden_telegram_media.rs` | File-path validation and inbound media reference extraction contracts. |
 
 Masking cases contain `input` and `expected` strings. Continuation cases contain `expected` wire strings in contract order. Locale cases contain `top_level_key_count`, `top_level_keys`, `flattened_key_count`, `flattened_keys`, and `required_shared_keys`. Locale key arrays are sorted and duplicate-free; each count equals the corresponding array length.

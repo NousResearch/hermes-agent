@@ -880,15 +880,20 @@ def buffer_anthropic_tool_input(api_kwargs: dict[str, Any], base_url: str | None
 _POST_STOP_EOF_DRAIN_SECONDS = 0.05
 
 
-def _raw_stream_conn(inner: Any) -> Any:
-    """Return the underlying httpcore connection for a sync httpx/httpcore stream, if present."""
+def _raw_stream_conn_and_releaser(inner: Any) -> tuple[Any, Any]:
+    """Return ``(httpcore_conn, stream_with_close)`` for a sync httpx/httpcore stream, if present.
+    ``stream_with_close`` is the outermost httpcore stream whose ``close()`` returns the connection
+    to the pool."""
     obj = getattr(getattr(inner, "response", None), "stream", None)
+    releaser = None
     for _ in range(6):
         if obj is None:
-            return None
+            return None, None
+        if releaser is None and getattr(obj, "_pool", None) is not None and callable(getattr(obj, "close", None)):
+            releaser = obj
         conn = getattr(obj, "_connection", None)
         if conn is not None:
-            return conn
+            return conn, releaser or obj
         nxt = None
         for attr in ("_httpcore_stream", "_stream"):
             candidate = getattr(obj, attr, None)
@@ -896,7 +901,7 @@ def _raw_stream_conn(inner: Any) -> Any:
                 nxt = candidate
                 break
         obj = nxt
-    return None
+    return None, None
 
 
 def _drain_eof_briefly(inner: Any, iterator: Any) -> None:
@@ -904,7 +909,7 @@ def _drain_eof_briefly(inner: Any, iterator: Any) -> None:
     socket to the keep-alive pool, enforcing a hard ~50 ms total deadline across every underlying
     read so a proxy that withholds the terminating chunk (or sends heartbeats) never stalls.
     Skipped for HTTP/2 or non-h11 transports so multiplexed streams are never affected."""
-    conn = _raw_stream_conn(inner)
+    conn, releaser = _raw_stream_conn_and_releaser(inner)
     h11_state = getattr(conn, "_h11_state", None)
     net = getattr(conn, "_network_stream", None)
     orig_read = getattr(net, "read", None)
@@ -912,16 +917,27 @@ def _drain_eof_briefly(inner: Any, iterator: Any) -> None:
         return
     deadline = time.monotonic() + _POST_STOP_EOF_DRAIN_SECONDS
 
+    def _restore() -> None:
+        if net.read is _bounded_read:
+            net.read = orig_read
+
     def _bounded_read(max_bytes: int, timeout: float | None = None) -> bytes:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            net.read = orig_read
+            _restore()
             raise TimeoutError("post-message_stop EOF drain deadline expired")
         bounded = remaining if timeout is None else min(timeout, remaining)
-        chunk = orig_read(max_bytes, timeout=bounded)
-        if not chunk or getattr(getattr(h11_state, "their_state", None), "name", None) == "DONE":
-            net.read = orig_read
-        return chunk
+        return orig_read(max_bytes, timeout=bounded)
+
+    # Restore net.read BEFORE httpcore's stream close() releases the connection back to the pool,
+    # even if a buffered zero-chunk finishes without calling _bounded_read.
+    orig_close = getattr(releaser, "close", None) if releaser is not None else None
+    if callable(orig_close):
+        def _close_then_release() -> None:
+            _restore()
+            releaser.close = orig_close
+            orig_close()
+        releaser.close = _close_then_release
 
     net.read = _bounded_read
     try:
@@ -931,7 +947,9 @@ def _drain_eof_briefly(inner: Any, iterator: Any) -> None:
     except Exception:
         logger.debug("Anthropic stream held open after message_stop; closing without waiting for EOF", exc_info=True)
     finally:
-        net.read = orig_read
+        _restore()
+        if callable(orig_close) and getattr(releaser, "close", None) is not orig_close:
+            releaser.close = orig_close
 
 
 class _UsageNormalizingStream:

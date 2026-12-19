@@ -1,6 +1,6 @@
 """In-memory reference ``UsageAnalytics`` (test fixture).
 
-The reads aggregate the other references' tables the way the store's SQL aggregates its own: session rows through the sessions reference's ``_record`` (which composes the usage reference's counters and the transcript counters), transcript rows of every visibility from the messages reference, and the usage reference's attribution rows (``routes``, ``route_usage``, ``route_costs`` and ``route_last_write``). A ``message_count`` or ``tool_call_count`` cell written on a session row directly (the row-dict seam: a damaged or legacy cell, NULL included) reads as stored.
+The reads aggregate the other references' tables the way the store's SQL aggregates its own: session rows through the sessions reference's ``_record`` (which composes the usage reference's counters and the transcript counters), transcript rows from the messages reference (the insights reads keep display rows, one per logical message), and the usage reference's attribution rows (``routes``, ``route_usage``, ``route_costs`` and ``route_last_write``). A ``message_count`` or ``tool_call_count`` cell written on a session row directly (the row-dict seam: a damaged or legacy cell, NULL included) reads as stored.
 """
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ import json
 import time
 from typing import Any, Callable, Hashable, Iterable, Iterator, Optional
 
+from persistence import RowVisibility
 from persistence.conversation.usage import TokenCounts
 
 from ..backend import InMemoryBackend, register_repository
@@ -114,6 +115,18 @@ class InMemoryUsageAnalytics:
             transcript = transcripts.get(session["id"])
             for stored in transcript.rows if transcript is not None else ():
                 yield session["id"], stored
+
+    def _logical_messages(self, sessions: list[_Row]) -> Iterator[tuple[str, _StoredRow]]:
+        """The display rows of ``sessions`` (rewound rows dropped), one per logical message: the first row, by id, of
+        each ``message_uid`` (the row id when there is none), across every session in the window."""
+        rows = sorted((pair for pair in self._messages(sessions) if pair[1].visibility is not RowVisibility.REWOUND),
+                      key=lambda pair: pair[1].id)
+        seen: set[str] = set()
+        for session_id, stored in rows:
+            identity = stored.message.message_uid or f"row:{stored.id}"
+            if identity not in seen:
+                seen.add(identity)
+                yield session_id, stored
 
     def _calls(self, sessions: list[_Row]) -> list[_Row]:
         """The attribution rows of ``sessions`` as per-call usage rows (unset route fields ``''``, ``last_seen`` the latest write)."""
@@ -246,7 +259,7 @@ class InMemoryUsageAnalytics:
 
     def insight_tool_result_counts(self, *, started_since: float, source: Optional[str] = None) -> list[dict[str, Any]]:
         counts: dict[tuple[str, str], int] = {}
-        for session_id, stored in self._messages(self._started_since(started_since, source)):
+        for session_id, stored in self._logical_messages(self._started_since(started_since, source)):
             if stored.message.role == "tool" and stored.message.tool_name is not None:
                 key = (session_id, stored.message.tool_name)
                 counts[key] = counts.get(key, 0) + 1
@@ -254,7 +267,7 @@ class InMemoryUsageAnalytics:
 
     def _tool_call_rows(self, started_since: float, source: Optional[str]) -> Iterator[tuple[str, _StoredRow, str]]:
         """Assistant rows with tool calls and their stored ``tool_calls`` text (the JSON array as the store encodes it)."""
-        for session_id, stored in self._messages(self._started_since(started_since, source)):
+        for session_id, stored in self._logical_messages(self._started_since(started_since, source)):
             if stored.message.role == "assistant" and stored.message.tool_calls:
                 yield session_id, stored, json.dumps(list(stored.message.tool_calls))
 
@@ -269,12 +282,12 @@ class InMemoryUsageAnalytics:
         ]
 
     def insight_message_stats(self, *, started_since: float, source: Optional[str] = None) -> dict[str, Any]:
-        roles = [stored.message.role for _, stored in self._messages(self._started_since(started_since, source))]
+        roles = [stored.message.role for _, stored in self._logical_messages(self._started_since(started_since, source))]
         return {
             "total_messages": len(roles),
-            "user_messages": _sum(int(role == "user") for role in roles),
-            "assistant_messages": _sum(int(role == "assistant") for role in roles),
-            "tool_messages": _sum(int(role == "tool") for role in roles),
+            "user_messages": roles.count("user"),
+            "assistant_messages": roles.count("assistant"),
+            "tool_messages": roles.count("tool"),
         }
 
     def insight_model_usage(self, *, started_since: float, source: Optional[str] = None) -> list[dict[str, Any]]:

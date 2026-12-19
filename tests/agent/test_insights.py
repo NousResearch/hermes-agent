@@ -443,6 +443,123 @@ class TestInsightsPopulated:
         assert focused["summary"]["total_skill_actions"] == 0
         assert focused["top_skills"] == []
 
+class TestInsightsVisibleTranscript:
+    """Regression for #136585: ``hermes insights`` counted every generation of a rewritten
+    transcript. A message archived by compaction (``active=0, compacted=1``) is still a display row
+    and counts once; one superseded by a rewind (``active=0, compacted=0``) is a stale copy and
+    must not count. A compaction's live copy shares the archived row's ``message_uid``, so the
+    pair is one logical message.
+    """
+
+    @staticmethod
+    def _mark(db, ids, *, compacted):
+        """Flip *ids* to the archived (1) or rewound (0) generation."""
+        placeholders = ",".join("?" * len(ids))
+        _sql(db, f"UPDATE messages SET active = 0, compacted = ? WHERE id IN ({placeholders})",
+             (int(compacted), *ids))
+
+    @pytest.fixture()
+    def generations_db(self, db):
+        """One conversation carried through three generations: live rows, rows archived by a
+        compaction, and rows superseded by a rewind."""
+        seed_session(db, "conv", "cli", model="m")
+        seed_messages(
+            db, "conv",
+            dict(role="user", content="live question"),
+            dict(role="assistant", content="live answer",
+                 tool_calls=[{"function": {"name": "read_file", "arguments": "{}"}}]),
+            dict(role="tool", content="r", tool_name="read_file"),
+            dict(role="assistant", content="live skill",
+                 tool_calls=[{"function": {"name": "skill_view", "arguments": '{"name":"live-skill"}'}}]),
+        )
+        archived = seed_messages(
+            db, "conv",
+            dict(role="user", content="archived question"),
+            dict(role="assistant", content="archived answer",
+                 tool_calls=[{"function": {"name": "patch", "arguments": "{}"}}]),
+            dict(role="tool", content="r", tool_name="patch"),
+            dict(role="assistant", content="archived skill",
+                 tool_calls=[{"function": {"name": "skill_manage", "arguments": '{"name":"archived-skill"}'}}]),
+        )
+        rewound = seed_messages(
+            db, "conv",
+            dict(role="user", content="rewound question"),
+            dict(role="assistant", content="rewound answer",
+                 tool_calls=[{"function": {"name": "terminal", "arguments": "{}"}}]),
+            dict(role="tool", content="r", tool_name="terminal"),
+            dict(role="assistant", content="rewound skill",
+                 tool_calls=[{"function": {"name": "skill_view", "arguments": '{"name":"rewound-skill"}'}}]),
+        )
+        self._mark(db, archived, compacted=1)
+        self._mark(db, rewound, compacted=0)
+        return db
+
+    @pytest.mark.parametrize("source", [None, "cli"])
+    def test_message_stats_and_tool_usage_ignore_rewound_generations(self, generations_db, source):
+        """Overview tallies and the Top Tools/Skills rankings count live and archived rows once
+        each, rewound rows never."""
+        report = InsightsEngine(generations_db, persistence=generations_db).generate(days=30, source=source)
+        overview = report["overview"]
+        assert (overview["user_messages"], overview["assistant_messages"], overview["tool_messages"]) == (2, 4, 2)
+        assert overview["total_messages"] == 8
+
+        tools = {t["tool"]: t["count"] for t in report["tools"]}
+        assert tools == {"read_file": 1, "patch": 1, "skill_view": 1, "skill_manage": 1}
+
+        skills = report["skills"]["summary"]
+        assert skills["total_skill_loads"] == 1
+        assert skills["total_skill_edits"] == 1
+        assert "rewound-skill" not in [s["skill"] for s in report["skills"]["top_skills"]]
+
+        focused = InsightsEngine(generations_db, persistence=generations_db).get_usage_breakdown(days=30, source=source)
+        assert "terminal" not in [t["tool"] for t in focused["tools"]]
+        assert focused["skills"]["summary"]["total_skill_loads"] == 1
+
+    @pytest.mark.parametrize("source", [None, "cli"])
+    def test_shared_identity_pair_counts_each_logical_message_once(self, db, source):
+        """The archived original and the live copy a compaction re-inserts keep one
+        ``message_uid``: one user, two assistant and one tool message tally 1 / 2 / 1, not
+        2 / 4 / 2, with each tool and skill call once."""
+        seed_session(db, "conv", "cli", model="m")
+        messages = (
+            dict(role="user", content="question"),
+            dict(role="assistant", content="answer",
+                 tool_calls=[{"function": {"name": "read_file", "arguments": "{}"}}]),
+            dict(role="assistant", content="load a skill",
+                 tool_calls=[{"function": {"name": "skill_view", "arguments": '{"name":"shared-skill"}'}}]),
+            dict(role="tool", content="file contents", tool_name="read_file"),
+        )
+        archived = seed_messages(db, "conv", *messages)
+        self._mark(db, archived, compacted=1)
+        live = seed_messages(db, "conv", *messages)
+        for index, (old, new) in enumerate(zip(archived, live)):
+            _sql(db, "UPDATE messages SET message_uid = ? WHERE id IN (?, ?)", (f"shared-{index}", old, new))
+
+        report = InsightsEngine(db, persistence=db).generate(days=30, source=source)
+        overview = report["overview"]
+        assert (overview["user_messages"], overview["assistant_messages"], overview["tool_messages"]) == (1, 2, 1)
+        assert overview["total_messages"] == 4
+        assert overview["total_tool_calls"] == 2
+        assert {t["tool"]: t["count"] for t in report["tools"]} == {"read_file": 1, "skill_view": 1}
+        assert report["skills"]["summary"]["total_skill_loads"] == 1
+
+        focused = InsightsEngine(db, persistence=db).get_usage_breakdown(days=30, source=source)
+        assert {t["tool"]: t["count"] for t in focused["tools"]} == {"read_file": 1, "skill_view": 1}
+        assert focused["skills"]["summary"]["total_skill_loads"] == 1
+
+    def test_rows_without_a_message_uid_keep_per_row_identity(self, db):
+        """Rows written before ``message_uid`` existed fall back to the row id: a NULL uid neither
+        merges two rows nor drops them."""
+        seed_session(db, "legacy", "cli", model="m")
+        user, assistant = seed_messages(db, "legacy", dict(role="user", content="old"),
+                                        dict(role="assistant", content="old"))
+        self._mark(db, [assistant], compacted=1)
+        _sql(db, "UPDATE messages SET message_uid = NULL WHERE id IN (?, ?)", (user, assistant))
+
+        overview = InsightsEngine(db, persistence=db).generate(days=30)["overview"]
+        assert (overview["user_messages"], overview["assistant_messages"], overview["total_messages"]) == (1, 1, 2)
+
+
 # =========================================================================
 # Formatting
 # =========================================================================

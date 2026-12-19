@@ -58,7 +58,7 @@ from agent.model_metadata import (
 from agent.replayed_reasoning import codex_reasoning_replay_tokens, strip_opaque_replay_items
 from agent.context_default_record import last_defaulted_context_length
 from agent.redact import redact_derived_text, redact_sensitive_text
-from session_rules import turns as _turns
+from session_rules import channel_state, turns as _turns
 from session_rules.checkpoints import newest_checkpoint_carrier, without_checkpoints
 from session_rules.turns import carry_summary_into_replay_sidecars, drop_stale_api_content
 from persistence.core.errors import PersistenceError
@@ -1166,7 +1166,7 @@ def _pending_tool_round(messages: list[dict[str, Any]]) -> range:
 # stripped, which over-counts the request and keeps the conservative anchor.
 _GATEWAY_REPLY_POINTER_RE = re.compile(
     r'\A(?:\[Triggering message id: [^\n]*\]\n\n)?'
-    r'\[Replying to(?: your previous message| an earlier scheduled cron delivery \([^)\n]*\))?: ".*?"\]\n\n',
+    r'\[Replying to(?: your previous message| an earlier scheduled cron delivery \([^)\n]*\)| [^\n]*?)?: (?:\[unverified\] )?".*?"\]\n\n',
     re.DOTALL,
 )
 
@@ -4960,7 +4960,7 @@ Write only the summary body. Do not include any preamble or prefix."""
                 self._merge_summary_into_tail_row(msg, summary, summary_role, force_user_leading)
                 stamp_data_use(msg, sorted(data_use_requirement([msg, *summarized, *tail_messages[:tail_offset]])))
             compressed.append(msg)
-        return compressed
+        return channel_state.keep_newest_channel_state_on_summary(messages, compressed, COMPRESSED_SUMMARY_METADATA_KEY)
 
 
 def is_user_originated_turn(message: Any) -> bool:

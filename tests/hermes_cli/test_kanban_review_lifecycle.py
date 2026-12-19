@@ -928,3 +928,127 @@ def test_synthesized_run_for_unassigned_card_keeps_null_profile(kanban_home: Pat
             "SELECT profile, outcome FROM task_runs WHERE task_id = ? ORDER BY id DESC LIMIT 1", (tid,),
         ).fetchone()
         assert (run["outcome"], run["profile"]) == ("blocked", None)
+
+
+# ---------------------------------------------------------------------------
+# Drain guard: the implementation process may outlive its review handoff
+# ---------------------------------------------------------------------------
+
+
+def test_unnamed_review_handoff_dispatches_when_implementer_has_exited(
+    kanban_home: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An ordinary reviewerless handoff is dispatchable once its worker is gone."""
+    import hermes_cli.config as cfgmod
+    import hermes_cli.profiles as profmod
+
+    monkeypatch.setattr(profmod, "profile_exists", lambda name: True)
+    monkeypatch.setattr(
+        cfgmod, "load_config", lambda *args, **kwargs: {"kanban": {"review_dispatch": True}},
+    )
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="normal handoff", assignee="reviewer")
+        claimed = kb.claim_task(conn, tid)
+        assert claimed is not None
+        assert kb.request_review(conn, tid, summary="ready", expected_run_id=claimed.current_run_id)
+
+        assert kbd.check_respawn_guard(conn, tid, lane="review") is None
+        assert tid in [task_id for task_id, _profile, _lane in kbd.dispatch_once(conn, dry_run=True).spawned]
+
+
+def test_named_reviewer_handoff_ignores_drain_guard(
+    kanban_home: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An explicit reviewer is independently dispatchable even while the executor drains."""
+    import hermes_cli.config as cfgmod
+    import hermes_cli.profiles as profmod
+
+    monkeypatch.setattr(profmod, "profile_exists", lambda name: True)
+    monkeypatch.setattr(
+        cfgmod, "load_config", lambda *args, **kwargs: {"kanban": {"review_dispatch": True}},
+    )
+    monkeypatch.setattr(kbd, "_worker_alive", lambda _pid, _started_at: True)
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="named handoff", assignee="worker")
+        claimed = kb.claim_task(conn, tid)
+        assert claimed is not None
+        assert kb.request_review(
+            conn, tid, summary="ready", reviewer="reviewer", expected_run_id=claimed.current_run_id,
+        )
+        conn.execute("UPDATE task_runs SET worker_pid = 123 WHERE id = ?", (claimed.current_run_id,))
+
+        assert kbd.check_respawn_guard(conn, tid, lane="review") is None
+        assert tid in [task_id for task_id, _profile, _lane in kbd.dispatch_once(conn, dry_run=True).spawned]
+
+
+def test_late_pid_on_unnamed_handoff_defers_only_while_draining(
+    kanban_home: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The launcher PID that arrives after request_review closes its run prevents a re-dispatch race."""
+    monkeypatch.setattr(kbd, "_process_fingerprint", lambda _pid: "boot:1|123")
+    monkeypatch.setattr(kbd, "_worker_alive", lambda _pid, _started_at: True)
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="draining handoff", assignee="reviewer")
+        claimed = kb.claim_task(conn, tid)
+        assert claimed is not None
+        assert kb.request_review(conn, tid, summary="ready", expected_run_id=claimed.current_run_id)
+
+        kbd._set_worker_pid(conn, tid, 123, run_id=claimed.current_run_id)
+        run = conn.execute(
+            "SELECT worker_pid FROM task_runs WHERE id = ?", (claimed.current_run_id,),
+        ).fetchone()
+        assert run["worker_pid"] == 123
+        assert kbd.check_respawn_guard(conn, tid, lane="review") == "handoff_still_finishing"
+
+        monkeypatch.setattr(kbd, "_worker_alive", lambda _pid, _started_at: False)
+        assert kbd.check_respawn_guard(conn, tid, lane="review") is None
+
+
+def test_changes_requested_supersedes_unnamed_handoff_drain_guard(
+    kanban_home: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A later changes-requested run routes to ready rather than retaining the old handoff hold."""
+    monkeypatch.setattr(kbd, "_worker_alive", lambda _pid, _started_at: True)
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="fix review", assignee="dev")
+        claimed = kb.claim_task(conn, tid)
+        assert claimed is not None
+        assert kb.request_review(conn, tid, summary="ready", expected_run_id=claimed.current_run_id)
+        conn.execute("UPDATE task_runs SET worker_pid = 123 WHERE id = ?", (claimed.current_run_id,))
+        review_run = kb.claim_review_task(conn, tid)
+        assert review_run is not None
+        ok, implementer = kb.request_changes(
+            conn, tid, reason="fix it", expected_run_id=review_run.current_run_id,
+        )
+
+        assert (ok, implementer) == (True, "dev")
+        assert kb.get_task(conn, tid).status == "ready"
+        assert kbd.check_respawn_guard(conn, tid) is None
+
+
+def test_reopen_review_task_supersedes_living_unnamed_handoff_drain(
+    kanban_home: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reopening explicitly returns a still-draining unnamed handoff to ready."""
+    import hermes_cli.config as cfgmod
+    import hermes_cli.profiles as profmod
+
+    monkeypatch.setattr(profmod, "profile_exists", lambda name: True)
+    monkeypatch.setattr(
+        cfgmod, "load_config", lambda *args, **kwargs: {"kanban": {"review_dispatch": True}},
+    )
+    monkeypatch.setattr(kbd, "_worker_alive", lambda _pid, _started_at: True)
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="reopen draining handoff", assignee="dev")
+        claimed = kb.claim_task(conn, tid)
+        assert claimed is not None
+        assert kb.request_review(conn, tid, summary="ready", expected_run_id=claimed.current_run_id)
+        kbd._set_worker_pid(conn, tid, 123, run_id=claimed.current_run_id)
+        assert kbd.check_respawn_guard(conn, tid, lane="review") == "handoff_still_finishing"
+
+        assert kb.reopen_review_task(conn, tid)
+        reopened = kb.get_task(conn, tid)
+        assert reopened is not None
+        assert reopened.status == "ready"
+        assert kbd.check_respawn_guard(conn, tid) is None
+        assert tid in [task_id for task_id, _profile, _lane in kbd.dispatch_once(conn, dry_run=True).spawned]

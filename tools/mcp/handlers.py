@@ -1229,6 +1229,7 @@ class _Candidate:
     origin: str
     schema: dict
     handler: Callable
+    definition: str | None = None
 
     @property
     def is_utility(self) -> bool:
@@ -1247,7 +1248,10 @@ def _tool_candidates(name: str, tools: Iterable[Any], should_register: Callable[
         _schema._scan_mcp_description(name, t.name, t.description or "")
         schema = _schema._convert_mcp_schema(name, t)
         handler = _make_tool_handler(name, t.name, tool_timeout, native_images=True)
-        out.append(_Candidate(schema["name"], f"tool {t.name!r}", schema, handler))
+        # Preserve the raw name and annotations lost in schema conversion. Cache stand-ins
+        # cannot prove live identity and never participate in handler reuse.
+        definition = _models._canonical_digest(t.model_dump(mode="json")) if hasattr(t, "model_dump") else None
+        out.append(_Candidate(schema["name"], f"tool {t.name!r}", schema, handler, definition))
     return out
 
 
@@ -1367,7 +1371,30 @@ def _write_schema_cache(name: str, server: "MCPServerTask", config: dict, should
         logger.debug("MCP schema cache write failed for '%s': %s", name, exc)
 
 
-def _register_server_tools(name: str, server: "MCPServerTask", config: dict) -> list[str]:
+@dataclass
+class _LiveHandlers:
+    generation: int
+    timeout: float
+    check: Callable
+    handlers: dict[str, Callable]
+
+
+def _live_handlers(name, server, candidates, *, refresh):
+    """Reuse generated closures only on a list refresh within one live connection.
+    A reconnect, policy update or replacement server starts a fresh set."""
+    previous = getattr(server, "_live_handlers", None) if refresh else None
+    generation = getattr(server, "_generation", 0)
+    if previous is None or previous.generation != generation or previous.timeout != server.tool_timeout:
+        previous = _LiveHandlers(generation, server.tool_timeout, _make_check_fn(name), {})
+    handlers = {}
+    for candidate in candidates:
+        if candidate.definition is not None:
+            candidate.handler = previous.handlers.get(candidate.definition, candidate.handler)
+            handlers[candidate.definition] = candidate.handler
+    return _LiveHandlers(generation, server.tool_timeout, previous.check, handlers)
+
+
+def _register_server_tools(name: str, server: "MCPServerTask", config: dict, *, refresh: bool = False) -> list[str]:
     """Register a connected server's tools plus utilities (initial discovery and list_changed
     refresh); returns the names. Toolset aliases derive from the live registry, not
     ``tools.toolsets.TOOLSETS``; lossy normalization collisions (``read-file``/``read_file``) fail closed."""
@@ -1387,10 +1414,12 @@ def _register_server_tools(name: str, server: "MCPServerTask", config: dict) -> 
         elif manifest != frozen:
             raise AuthorityRefusal('acp_mcp_schema_changed')
         server._editor_frozen_manifest = frozen
+    candidates = _resolve_name_collisions(name, candidates)
+    live = _live_handlers(name, server, candidates, refresh=refresh)
     registered = _register_candidates(
-        name, _resolve_name_collisions(name, candidates),
-        check_fn=_make_check_fn(name), scope=lambda: _models._server_registry_scope(key), lazy=False, key=key,
+        name, candidates, check_fn=live.check, scope=lambda: _models._server_registry_scope(key), lazy=False, key=key,
         execution_timeout=config.get("timeout"))
+    server._live_handlers = live
     if registered and not (_models._server_registry_scope(key) or '').startswith('editor-session:'):
         _write_schema_cache(name, server, config, should_register)
     return registered

@@ -51,3 +51,18 @@ def test_warm_profile_home_lookups_resolve_nothing_and_follow_a_repointed_link(t
     link.unlink()
     link.symlink_to(coder, target_is_directory=True)
     assert lookups(link)[:2] == ("coder", "coder")
+
+
+def test_a_scope_follows_a_link_switched_inside_its_target(tmp_path):
+    from persistence import ProfileScope
+
+    for name in ("a", "b"):
+        (tmp_path / "storage" / name / "coder").mkdir(parents=True)
+    current = tmp_path / "storage" / "current"
+    current.symlink_to(tmp_path / "storage" / "a", target_is_directory=True)
+    home = tmp_path / "home-link"
+    home.symlink_to(current / "coder", target_is_directory=True)
+    assert ProfileScope(profile_dir=home, name="coder").profile_dir == (tmp_path / "storage" / "a" / "coder").resolve()
+    current.unlink()
+    current.symlink_to(tmp_path / "storage" / "b", target_is_directory=True)  # the home link itself is untouched
+    assert ProfileScope(profile_dir=home, name="coder").profile_dir == (tmp_path / "storage" / "b" / "coder").resolve()

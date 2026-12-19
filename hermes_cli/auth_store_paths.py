@@ -23,9 +23,12 @@ def same_dir(left: Path, right: Path) -> bool:
     times per turn. While either path cannot be stat'ed (a home not created yet) the resolved
     paths are compared, as before. Nothing is remembered: a re-pointed link answers at once."""
     try:
-        return os.path.samestat(os.stat(left), os.stat(right))
+        a, b = os.stat(left), os.stat(right)
     except OSError:
         return _resolved_key(left) == _resolved_key(right)
+    if not (a.st_ino and b.st_ino):  # no file id on this filesystem: compare resolved paths
+        return _resolved_key(left) == _resolved_key(right)
+    return os.path.samestat(a, b)
 
 
 def store_lock_path(auth_path: Path, *, append_suffix: bool = False) -> Path:

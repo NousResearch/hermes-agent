@@ -1,0 +1,145 @@
+"""Project preparation tasks: ``hooks.project_setup`` entries run by ``hermes hooks setup`` only.
+
+A task is a user-configured command (never one read from the repository) that prepares a checkout
+for work: install dependencies, generate files, seed a database. Tasks never run inside an agent turn
+and never make a model call; the setup command selects them by phase and project identity, runs
+them once in order, and reports a machine-readable status. A task runs only while its consent is
+current: the ``(project_setup, command)`` allowlist entry exists AND the script's content hash
+matches the one recorded at approval, so an edited script asks again. One failure stops the run and
+the result is never ``ready``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Optional
+
+from agent import shell_hooks
+from agent.session_worktrees import git_toplevel
+
+EVENT = "project_setup"
+DEFAULT_PHASE = "init"
+DEFAULT_TIMEOUT_SECONDS = 300
+MAX_TIMEOUT_SECONDS = 3600
+
+
+@dataclass(frozen=True)
+class SetupTask:
+    command: str
+    phase: str = DEFAULT_PHASE
+    project: Optional[str] = None  # resolved project root this task is bound to; None = any project
+    timeout: int = DEFAULT_TIMEOUT_SECONDS
+
+    def as_spec(self) -> shell_hooks.ShellHookSpec:
+        return shell_hooks.ShellHookSpec(event=EVENT, command=self.command, timeout=self.timeout)
+
+
+def _resolve_dir(path: str) -> str:
+    return str(Path(os.path.expanduser(path)).resolve())
+
+
+def project_root(path: str) -> str:
+    """The project identity: the checkout (main or linked worktree) containing ``path``, else the
+    directory itself."""
+    start = _resolve_dir(path)
+    return git_toplevel(start) or start
+
+
+def _clamped_timeout(raw: Any) -> int:
+    try:
+        timeout = int(raw if raw is not None else DEFAULT_TIMEOUT_SECONDS)
+    except (TypeError, ValueError):
+        shell_hooks.logger.warning("hooks.project_setup timeout %r is not an int; using %ds", raw, DEFAULT_TIMEOUT_SECONDS)
+        return DEFAULT_TIMEOUT_SECONDS
+    return min(max(timeout, 1), MAX_TIMEOUT_SECONDS)
+
+
+def _parse_entry(index: int, raw: Any) -> Optional[SetupTask]:
+    command = raw.get("command") if isinstance(raw, dict) else None
+    if not isinstance(command, str) or not command.strip():
+        shell_hooks.logger.warning("hooks.project_setup[%d] needs a non-empty 'command'; skipped", index)
+        return None
+    phase = raw.get("phase") or DEFAULT_PHASE
+    project = raw.get("project")
+    return SetupTask(command=command.strip(), phase=str(phase).strip(),
+                     project=_resolve_dir(project) if isinstance(project, str) and project.strip() else None,
+                     timeout=_clamped_timeout(raw.get("timeout")))
+
+
+def configured_tasks(cfg: Optional[dict[str, Any]]) -> list[SetupTask]:
+    """Every well-formed ``hooks.project_setup`` entry of the user's config, in config order."""
+    hooks_cfg = cfg.get("hooks") if isinstance(cfg, dict) else None
+    entries = hooks_cfg.get(EVENT) if isinstance(hooks_cfg, dict) else None
+    if not isinstance(entries, list):
+        return []
+    return [task for i, raw in enumerate(entries) if (task := _parse_entry(i, raw)) is not None]
+
+
+def select_tasks(tasks: list[SetupTask], *, phase: str, root: str) -> list[SetupTask]:
+    return [t for t in tasks if t.phase == phase and (t.project is None or t.project == root)]
+
+
+def consent_state(task: SetupTask) -> str:
+    """``approved`` | ``needs_consent`` (never approved) | ``changed`` (script differs from the approved one)."""
+    entry = shell_hooks.allowlist_entry_for(EVENT, task.command)
+    if not entry:
+        return "needs_consent"
+    return "approved" if entry.get("script_sha256_at_approval") == shell_hooks.script_sha256(task.command) else "changed"
+
+
+def renew_consent(task: SetupTask, *, accept: bool, interactive: bool) -> bool:
+    """Ask (TTY) or apply an explicit opt-in for one task; records the current script hash."""
+    if not (accept or interactive):
+        return False
+    return shell_hooks._prompt_and_record(EVENT, task.command, accept_hooks=accept)
+
+
+def run_task(task: SetupTask, *, root: str, phase: str) -> dict[str, Any]:
+    """Run one task in ``root`` with the shell-hook wire payload; returns a status row."""
+    payload = shell_hooks._payload_fields({"phase": phase, "project_root": root})
+    payload["cwd"] = root
+    stdin_json = json.dumps({"hook_event_name": EVENT, **payload}, ensure_ascii=False, default=str)
+    r = shell_hooks._spawn(task.as_spec(), stdin_json, cwd=root)
+    if r["error"]:
+        status = "error"
+    elif r["timed_out"]:
+        status = "timed_out"
+    else:
+        status = "ok" if r["returncode"] == 0 else "failed"
+    return {"command": task.command, "status": status, "returncode": r["returncode"],
+            "elapsed_seconds": r["elapsed_seconds"], "timeout": task.timeout, "error": r["error"],
+            "stdout": r["stdout"][-2000:], "stderr": r["stderr"][-2000:]}
+
+
+def run_setup(tasks: list[SetupTask], *, root: str, phase: str, accept: bool, interactive: bool) -> dict[str, Any]:
+    """Run the selected tasks in order; stop at the first that is not consented or does not succeed.
+
+    ``status`` is ``ready`` only when every selected task ran and exited 0; ``no_tasks`` when none
+    were selected; otherwise ``needs_consent`` or ``failed``. Tasks after the stop are ``skipped``.
+    """
+    rows: list[dict[str, Any]] = []
+    overall = "ready" if tasks else "no_tasks"
+    for task in tasks:
+        if overall != "ready":
+            rows.append({"command": task.command, "status": "skipped"})
+            continue
+        consent = consent_state(task)
+        if consent != "approved" and not renew_consent(task, accept=accept, interactive=interactive):
+            rows.append({"command": task.command, "status": consent})
+            overall = "needs_consent"
+            continue
+        row = run_task(task, root=root, phase=phase)
+        rows.append(row)
+        if row["status"] != "ok":
+            overall = "failed"
+    return {"status": overall, "phase": phase, "project_root": root, "tasks": rows}
+
+
+def plan(tasks: list[SetupTask], *, root: str, phase: str) -> dict[str, Any]:
+    """What ``run_setup`` would do, without running or approving anything."""
+    rows = [{"command": t.command, "consent": consent_state(t), "timeout": t.timeout,
+             "project": t.project} for t in tasks]
+    return {"status": "plan", "phase": phase, "project_root": root, "tasks": rows}

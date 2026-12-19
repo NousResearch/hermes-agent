@@ -7,6 +7,7 @@ Exit code 2 blocks a ``pre_tool_call`` even without JSON (Claude-Code / Cursor).
 from __future__ import annotations
 
 import difflib
+import hashlib
 import json
 import logging
 import os
@@ -382,7 +383,8 @@ def _parse_hooks(hooks_cfg: Any) -> tuple[list[ShellHookSpec], bool]:
     specs: list[ShellHookSpec] = []
     complete = True
     for event_name, entries in hooks_cfg.items():
-        if event_name in ("output_spill", "outbound"):  # reserved non-event sub-sections under `hooks:`
+        # Reserved non-event sub-sections under `hooks:`; project_setup runs only via `hermes hooks setup`.
+        if event_name in ("output_spill", "outbound", "project_setup"):
             continue
         if event_name in SHELL_UNSUPPORTED_HOOKS:  # _parse_response has no channel for these directives — refuse loudly
             logger.warning("hook event %r is Python-plugin-only: shell hooks cannot return its directive, "
@@ -481,7 +483,7 @@ def _windows_script_argv(argv: list[str]) -> list[str]:
     return [_find_bash(), *argv]
 
 
-def _spawn(spec: ShellHookSpec, stdin_json: str) -> dict[str, Any]:
+def _spawn(spec: ShellHookSpec, stdin_json: str, *, cwd: Optional[str] = None) -> dict[str, Any]:
     """The single subprocess site: run ``spec.command`` with ``stdin_json`` on stdin. Same result keys for every outcome."""
     result: dict[str, Any] = {"returncode": None, "stdout": "", "stderr": "", "timed_out": False, "elapsed_seconds": 0.0, "error": None}
 
@@ -512,7 +514,7 @@ def _spawn(spec: ShellHookSpec, stdin_json: str) -> dict[str, Any]:
         if IS_WINDOWS:
             argv = _windows_script_argv(argv)
         proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                text=True, encoding='utf-8', errors='replace', shell=False,
+                                text=True, encoding='utf-8', errors='replace', shell=False, cwd=cwd,
                                 env=build_subprocess_env(scrub_secrets=is_multiplex_active()), **popen_kwargs)
     except Exception as exc:
         for cls, msg in _POPEN_ERRORS:
@@ -790,7 +792,8 @@ def _prompt_and_record(event: str, command: str, *, accept_hooks: bool) -> bool:
 
 
 def _record_approval(event: str, command: str) -> None:
-    entry = {"event": event, "command": command, "approved_at": _utc_now_iso(), "script_mtime_at_approval": script_mtime_iso(command)}
+    entry = {"event": event, "command": command, "approved_at": _utc_now_iso(),
+             "script_mtime_at_approval": script_mtime_iso(command), "script_sha256_at_approval": script_sha256(command)}
     with _locked_update_approvals() as data:
         data["approvals"] = [e for e in data.get("approvals", []) if not _entry_matches(e, event, command)] + [entry]
 
@@ -843,6 +846,15 @@ def script_mtime_iso(command: str) -> Optional[str]:
     except OSError:
         return None
     return None if mtime is None else datetime.fromtimestamp(mtime, tz=UTC).isoformat().replace("+00:00", "Z")
+
+
+def script_sha256(command: str) -> Optional[str]:
+    """Content hash of the resolved script path, or ``None`` when it is not a readable file."""
+    try:
+        data = Path(os.path.expanduser(_command_script_path(command))).read_bytes()
+    except (OSError, ValueError):
+        return None
+    return hashlib.sha256(data).hexdigest()
 
 
 def script_is_executable(command: str) -> bool:

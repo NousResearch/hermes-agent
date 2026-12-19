@@ -474,6 +474,8 @@ Payload fields below are the exact event-specific fields supplied by each call s
 | `transform_api_error_classification` | Transform | On each failed provider attempt, at the top of the built-in classifier; all callbacks run, then the first dict with a valid `reason` wins (run-all-then-pick-first), and skipped valid results log a runtime warning. Python plugins only. | `provider`, `model`, `status_code`, `error_type`, `error_code`, `error_message`, `error_body`, `error`, `approx_tokens`, `context_length`, `num_messages` | `error_message` and `error_body` may contain raw provider/user data. |
 | `on_session_start` | Observer | First turn of a new session; return ignored. | `session_id`, `model`, `platform` | Identifiers and routing metadata only. |
 | `on_session_open` | Observer | Once each time a client creates or opens a local session (CLI, TUI, Desktop, ACP, kanban/A2A workers), in the gateway under the session's agent, before its first turn; never for messaging chats. Timeout-bounded; return ignored. | `session_id`, `platform`, `reason` (`create` or `resume`) | Session identifiers only. |
+| `on_cwd_changed` | Observer | A TUI/Desktop session's workspace folder changed (a project or worktree switch, or the session settling into another checkout); never for the first folder it opens in. Timeout-bounded; return ignored. | `session_id`, `old_cwd`, `new_cwd` | Folder paths only. |
+| `on_file_changed` | Observer | Opt-in (`hooks_watch.files`): a matching file under a TUI/Desktop session's current workspace folder was created, modified or deleted. Timeout-bounded; return ignored. | `session_id`, `root`, `path` (relative to `root`), `change` (`created`, `modified`, `deleted`) | Paths only, never file contents. |
 | `on_session_end` | Observer | Canonically at each turn finalization; CLI/TUI exits have additional reduced legacy shapes. Return ignored. | Canonical: `session_id`, `task_id`, `turn_id`, `completed`, `failed`, `interrupted`, `turn_exit_reason`, `model`, `platform`, plus `failure_class`, `failure_retryable`, `failure_resets_at`, `failure_attempts` (set only when the provider kept failing, else `null`); exit paths may add `reason`/`api_request_id` and omit fields. | IDs, model/platform, and outcome; canonical payload has no message body. |
 | `on_session_finalize` | Observer | CLI/TUI/gateway teardown through `finalize_session`; gateway shutdown may finalize without a reset. Return ignored. | Surface-dependent `session_id`, `platform`, optionally `reason`, `old_session_id`, `new_session_id` | Session and routing identifiers. |
 | `on_session_reset` | Observer | CLI/TUI session boundary and gateway after the replacement session exists; return ignored. | CLI: `session_id`, `platform`, `reason`; TUI: `session_id`, `platform`; gateway: those plus `reason`, `old_session_id`, `new_session_id` | Session and routing identifiers. |
@@ -1031,6 +1033,48 @@ def warm(session_id, platform, reason, **kwargs):
 def register(ctx):
     ctx.register_hook("on_session_open", warm)
 ```
+
+---
+
+### `on_cwd_changed` and `on_file_changed`
+
+React to the workspace a TUI or Desktop chat is working in, for example to restart a dev server when you switch the chat to another git worktree, or to rebuild when you save a config file from your editor. Both carry paths only, never file contents.
+
+`on_cwd_changed` fires once each time a session's workspace folder moves to a different folder: you pick another project or worktree for the chat, or the chat settles into another checkout the agent was working in. The folder a session first opens in is not a change.
+
+`on_file_changed` is off until you list the files to watch. Patterns are relative to each session's current workspace folder:
+
+```yaml
+hooks_watch:
+  files: ["*.toml", "config/**/*.yaml"]   # empty (the default) = no watcher
+  debounce_ms: 300                        # changes to one file within this window fire once
+```
+
+- One event per changed file per burst: an editor's save-by-rename (write a temp file, rename it over the original) is one `modified` event, and a temp file created and removed inside the window is never reported.
+- Only the session's current folder is watched. After a folder change, files in the old folder are silent, and the new folder is watched from that moment.
+- Patterns stay inside the folder: absolute patterns and `..` are ignored, and a match whose real location is outside the folder (through a symlink) is never reported.
+- A hook rewriting the file it was told about (a formatter reformatting the saved file) does not fire again for that rewrite. Other watched files changed meanwhile are still reported.
+- Closing the session stops its watcher; nothing fires for it afterwards.
+- The watcher polls about four times a second and stops at 5,000 matching files per folder, so keep patterns narrow. A changed `hooks_watch` takes effect on the session's next folder change or for new sessions.
+
+**Callback signatures:**
+
+```python
+def on_cwd(session_id: str, old_cwd: str, new_cwd: str, **kwargs): ...
+def on_file(session_id: str, root: str, path: str, change: str, **kwargs): ...
+```
+
+As shell hooks, the fields arrive under `extra` in the [JSON payload](#json-wire-protocol):
+
+```yaml
+hooks:
+  on_file_changed:
+    - command: "~/.hermes/agent-hooks/rebuild.sh"
+```
+
+**Fires:** In the TUI/Desktop gateway, under the session's own profile. Messaging chats and the classic CLI do not fire either event.
+
+**Return value:** Ignored.
 
 ---
 
@@ -2315,7 +2359,7 @@ Three escape hatches bypass the interactive prompt — any one is sufficient:
 
 Only a foreground `hermes chat` (or `hermes rl`) ever asks. The gateway, cron, `hermes mcp-serve --tools` (the mcp-serve plugin), `hermes acp` and CI never prompt, even when stdin looks like a terminal (a hidden console from a Windows login-item launcher does), so they need one of these three or an allowlist entry. Otherwise a newly-added hook stays un-registered and a warning names the agent's allowlist file it is missing from (`profiles/<name>/shell-hooks-allowlist.json` for a non-default agent). `hermes gateway run --accept-hooks` (like `HERMES_ACCEPT_HOOKS=1` on the gateway) approves the hooks of every agent that gateway serves, including hooks added after it started.
 
-**Script edits are silently trusted.** The allowlist keys on the exact command string, not the script's hash, so editing the script on disk does not invalidate consent. `hermes hooks doctor` flags mtime drift so you can spot edits and decide whether to re-approve.
+**Script edits are silently trusted for event hooks.** The allowlist keys on the exact command string, so editing the script on disk does not invalidate consent for an event hook. `hermes hooks doctor` flags mtime drift so you can spot edits and decide whether to re-approve. Each approval also records the script's SHA-256 (`script_sha256_at_approval`); [project setup tasks](#project-setup-tasks) refuse to run when it no longer matches.
 
 #### Manual allowlisting
 
@@ -2342,6 +2386,43 @@ The command string must match the configured hook command exactly. A path-keyed 
 | `hermes hooks test <event> [--for-tool X] [--payload-file F]` | Fire every matching hook against a synthetic payload and print the parsed response |
 | `hermes hooks revoke <command>` | Remove every allowlist entry matching `<command>` (a running gateway stops running it within about 30 seconds) |
 | `hermes hooks doctor` | For every configured hook: check exec bit, allowlist status, mtime drift, JSON output validity, and rough execution time |
+| `hermes hooks setup [--phase P] [--project DIR] [--plan] [--json] [--accept-hooks]` | Prepare a project: run its approved [project setup tasks](#project-setup-tasks) once, with no model turn |
+
+### Project setup tasks
+
+Preparing a checkout (installing dependencies, generating files, seeding a local database) is a job you run on purpose, not something an agent turn should trigger. Declare those commands under `hooks.project_setup` in your agent's `config.yaml` and run them with `hermes hooks setup`:
+
+```yaml
+hooks:
+  project_setup:
+    - command: "~/.hermes/agent-hooks/setup-webapp.sh"
+      project: "~/code/webapp"   # Optional; only this checkout. Omit to offer it to every project.
+      phase: init                # Optional; default "init". Any name, e.g. "maintenance".
+      timeout: 600               # Optional; seconds, default 300, capped at 3600.
+```
+
+```bash
+cd ~/code/webapp
+hermes hooks setup --plan         # which tasks match, and whether each is approved; runs nothing
+hermes hooks setup                # run them; asks at the terminal for any task not yet approved
+hermes hooks setup --json         # machine-readable status, never prompts
+hermes hooks setup --phase maintenance
+```
+
+- **Selection.** The project is the git checkout (main or linked worktree) containing `--project` (default: the current directory), or that directory when it is not in a checkout. A task runs when its `phase` equals `--phase` and its `project`, if set, is that checkout's root.
+- **Execution.** Each selected task runs once, in config order, with the project root as its working directory and the [shell-hook stdin payload](#json-wire-protocol) (`hook_event_name: "project_setup"`, `cwd` = the project root, `extra.phase`, `extra.project_root`). No agent is built, no session is created and no model is called.
+- **Consent.** Tasks come only from your `config.yaml`; nothing in the repository can add or approve one. A task runs only when its `(project_setup, command)` pair is in the allowlist **and** the script's content hash matches the one recorded at approval. An edited script reports `changed` and must be approved again: at the terminal prompt, or with `--accept-hooks` / `HERMES_ACCEPT_HOOKS=1` / `hooks_auto_accept: true`. `--json` never prompts.
+- **Status.** The run stops at the first task that is not approved or does not exit 0 (later tasks report `skipped`). Overall `status` is `ready` only when every selected task exited 0:
+
+| `status` | Meaning | Exit code |
+|----------|---------|-----------|
+| `ready` | Every selected task ran and exited 0 | 0 |
+| `no_tasks` | No task matches this project and phase | 0 |
+| `plan` | `--plan`: nothing was run or approved | 0 |
+| `failed` | A task exited non-zero, timed out, or could not start | 1 |
+| `needs_consent` | A task was never approved, or its script changed since approval | 2 |
+
+Per-task rows carry `command`, `status` (`ok`, `failed`, `timed_out`, `error`, `needs_consent`, `changed`, `skipped`), `returncode`, `elapsed_seconds`, `timeout`, and the tail of `stdout` / `stderr`. Project setup tasks are never registered as event hooks, so they cannot fire inside a session.
 
 ### Security
 

@@ -525,6 +525,9 @@ def _register_session_cwd(session: dict | None) -> None:
             if profile_home and hc.hermes_home_key(hc.get_hermes_home()) != hc.hermes_home_key(profile_home):
                 stack.callback(hc.reset_hermes_home_override, hc.set_hermes_home_override(str(profile_home)))
                 stack.enter_context(install_and_reset_profile_terminal_scope(profile_home))
+            # Inside the profile scope: workspace hooks and the watcher's config resolve to this session's profile.
+            from agent.workspace_events import observe_session_cwd
+            observe_session_cwd(session["session_key"], session.get("cwd"))
             overrides = {"cwd": cwd, "cwd_source": cwd_source}
             _ensure_terminal_env_bridged()
             try:

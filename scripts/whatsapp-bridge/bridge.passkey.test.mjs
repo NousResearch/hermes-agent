@@ -47,7 +47,7 @@ test('bridge distinguishes interactive pairing failure from a non-retryable gate
       fileURLToPath(bridge), '--session', path.join(dir, 'session'), '--port', '0', ...args];
     const env = extraEnv => ({ PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: dir, TMP: dir, HERMES_HOME: dir,
       // A gateway-spawned bridge always gets its session token; without one it refuses to serve (bridge_auth).
-      HERMES_WHATSAPP_BRIDGE_TOKEN: 'passkey-test-token', ...extraEnv });
+      HERMES_WHATSAPP_BRIDGE_TOKEN: 'passkey-test-token', WHATSAPP_WEB_VERSION: '2.3000.1', ...extraEnv });
     const run = args => spawnSync(process.execPath, argv(args), { encoding: 'utf8', timeout: 15000, windowsHide: true, env: env() });
     // Resolves once the child exits. `alive` is true only when the marker appeared and the child was
     // still running 300 ms later, when this helper killed it; an exit right after the warning, an exit

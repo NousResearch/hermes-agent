@@ -4,9 +4,11 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { firstTimeCopy } from '@/app/discovery/first-time-copy'
 import { en } from '@/i18n/en'
+import { $approvalModes } from '@/store/approval-mode'
 import { beginBackendTransition, resetBackendTransitionsForTests } from '@/store/backend-transition'
 import { NEW_SESSION_DRAFT_KEY } from '@/store/composer'
 import { $guidanceLedger } from '@/store/guidance-ledger'
+import { setInterfaceMode } from '@/store/interface-mode'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $shellChoice } from '@/store/shell-variant'
 
@@ -31,6 +33,8 @@ function renderPlaceholder(initialProps: Props = { scope: fresh, sessionId: null
 }
 
 afterEach(() => {
+  $approvalModes.set({})
+  setInterfaceMode('advanced')
   $shellChoice.set(null)
   $guidanceLedger.set({})
   resetBackendTransitionsForTests()
@@ -134,6 +138,23 @@ const stored = (options: Partial<PlaceholderOptions>): PlaceholderOptions => ({
   scope: 's1',
   sessionId: 's1',
   ...options
+})
+
+it('reports unread approval mode for the connecting Simple-mode agent, but not after a mode is known', () => {
+  $shellChoice.set(true)
+  setInterfaceMode('simple')
+  $approvalModes.set({ 'local::default': 'off' })
+
+  const { result, rerender } = renderHook(props => useComposerPlaceholder(props), {
+    initialProps: stored({ disabled: true, profile: 'work' })
+  })
+  expect(result.current.placeholder).toBe('Approval mode: Unknown · Starting Hermes...')
+
+  rerender(stored({ disabled: true, profile: 'work', reconnecting: true }))
+  expect(result.current.placeholder).toBe('Approval mode: Unknown · Reconnecting to Hermes…')
+
+  rerender(stored({ disabled: true, profile: 'default', reconnecting: true }))
+  expect(result.current.placeholder).toBe('Reconnecting to Hermes…')
 })
 
 it("names the profile's sandbox restart instead of 'Reconnecting to Hermes…' while the socket is down", () => {

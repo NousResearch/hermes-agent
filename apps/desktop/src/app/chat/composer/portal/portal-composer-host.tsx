@@ -13,6 +13,7 @@ import { PortalComposer } from './portal-composer'
  *  stops the already-long ChatBar from growing with the redesign's prop plumbing. */
 interface PortalComposerHostProps {
   announce: (text: string) => void
+  approvalStatusPlaceholder?: string
   attachments: ComposerAttachment[]
   autoSpeak: boolean
   busy: boolean
@@ -68,6 +69,7 @@ export function PortalComposerHost(props: PortalComposerHostProps) {
   return (
     <PortalComposer
       announce={props.announce}
+      approvalStatusPlaceholder={props.approvalStatusPlaceholder}
       attachments={props.attachments}
       autoSpeak={props.autoSpeak}
       busy={props.busy}

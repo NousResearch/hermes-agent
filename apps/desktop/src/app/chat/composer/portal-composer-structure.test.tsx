@@ -127,17 +127,18 @@ describe('portal composer card structure (HADESK-378)', () => {
     expect(await screen.findByRole('menuitemradio', { name: /Manual/i })).toBeTruthy()
   })
 
-  it('keeps a Simple-mode warning while the agent gateway is down and its mode is unread', () => {
-    // No socket is open in this harness: an agent once read as Off whose gateway dropped must
-    // not lose its warning to an assumed Smart.
+  it('shows unread approval mode while connecting without adding a Simple-mode row', () => {
     setInterfaceMode('simple')
     $approvalModes.set({})
+    $shellChoice.set(true)
 
-    const { container } = renderPortal()
-    const chip = container.querySelector<HTMLElement>('.portal-approvals-off')
+    const { container } = render(<Harness disabled />)
 
-    expect(chip).toBeTruthy()
-    expect(chip!.textContent).toContain('Approvals unknown')
+    expect(container.querySelector("[data-slot='portal-composer-simple-row']")).toBeNull()
+    expect(screen.queryByTestId('composer-approval-pill')).toBeNull()
+    expect(container.querySelector("[data-slot='portal-composer-placeholder']")?.textContent).toBe(
+      'Approval mode: Unknown · Reconnecting to Hermes…'
+    )
   })
 
   it('renders nothing under the card in Simple mode while approvals are on', () => {

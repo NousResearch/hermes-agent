@@ -12,8 +12,11 @@ import { $landingMoment, $starterIdeas } from '@/store/starter-ideas'
 
 import { pickPlaceholder } from '../composer-utils'
 
+import { useApprovalStatusPlaceholder } from './use-approval-status-placeholder'
+
 interface UseComposerPlaceholderOptions {
   disabled: boolean
+  guidedChat?: boolean
   /** The composer's profile; the active gateway profile when absent. */
   profile?: null | string
   reconnecting: boolean
@@ -68,11 +71,13 @@ function movedConversation(prev: Identity, next: Identity, created: null | strin
  */
 export function useComposerPlaceholder({
   disabled,
+  guidedChat,
   profile,
   reconnecting,
   scope,
   sessionId
 }: UseComposerPlaceholderOptions): {
+  approvalStatusPlaceholder: string | undefined
   placeholder: string
   sessionCreated: (scope: string) => void
 } {
@@ -135,13 +140,19 @@ export function useComposerPlaceholder({
   // disabled until the gateway is open again. A plugin-run profile's planned
   // start, restart or stop names itself instead, also while the connection is
   // still open (a start: this computer's backend serves the profile meanwhile).
-  const placeholder = transition
+  const connectionPlaceholder = transition
     ? backendTransitionLabel(transition, t.sandbox)
-    : disabled
-      ? reconnecting
-        ? t.composer.placeholderReconnecting
-        : t.composer.placeholderStarting
-      : (newcomerPlaceholder ?? restingPlaceholder)
+    : reconnecting
+      ? t.composer.placeholderReconnecting
+      : t.composer.placeholderStarting
+  const approvalStatusPlaceholder = useApprovalStatusPlaceholder({
+    connection: connectionPlaceholder,
+    guidedChat,
+    profile
+  })
+  const placeholder =
+    approvalStatusPlaceholder ??
+    (transition || disabled ? connectionPlaceholder : (newcomerPlaceholder ?? restingPlaceholder))
 
-  return { placeholder, sessionCreated: created => (createdScopeRef.current = created) }
+  return { approvalStatusPlaceholder, placeholder, sessionCreated: created => (createdScopeRef.current = created) }
 }

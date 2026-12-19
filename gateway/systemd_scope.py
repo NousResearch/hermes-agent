@@ -251,6 +251,82 @@ def _is_supervised_gateway_process() -> bool:
         return False
 
 
+def _proc_status_ppid(pid: int) -> Optional[int]:
+    """``PPid`` from ``/proc/<pid>/status``; ``None`` when unreadable (race or non-Linux)."""
+    try:
+        with open(f"/proc/{pid}/status", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("PPid:"):
+                    return int(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def _proc_cgroup_lines(pid: int) -> Optional[list[str]]:
+    """``/proc/<pid>/cgroup`` lines; ``None`` when unreadable (process exited, non-Linux)."""
+    try:
+        return Path(f"/proc/{pid}/cgroup").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+
+
+def _is_gateway_unit_child_process(max_hops: int = 32) -> bool:
+    """Whether this process is a descendant of the live supervised gateway that still
+    runs inside the gateway unit's own cgroup (a kanban ``agent.managed_worker``).
+
+    Kanban managed workers are direct children of the gateway process — unlike their
+    scoped ``kanban_worker_client`` watchdog — so a terminal command they spawn loads
+    the gateway unit's cgroup exactly like one spawned by the gateway itself, and
+    #70716's per-command scope must cover them or the whole unit (control plane
+    included) stays one OOM away. The env markers prove nothing on their own (every
+    descendant inherits ``_HERMES_GATEWAY``, and so does any CLI a user launches from
+    a gateway-owned shell), so the proof is the PPid walk to the live gateway PID plus
+    cgroup equality with it: a descendant already in its own scope (the watchdog
+    client) is excluded, and so is any process the gateway env-poisoned without
+    parenting. The walk is bounded — a chain inside the unit cannot loop.
+    """
+    if not _IS_LINUX or os.environ.get("_HERMES_GATEWAY") != "1":
+        return False
+    try:
+        from gateway.restart import is_supervised_gateway_launch
+        from gateway.status import get_running_pid
+
+        if not is_supervised_gateway_launch():
+            return False
+        gateway_pid = get_running_pid(cleanup_stale=False)
+    except (ImportError, OSError) as exc:
+        # ImportError: the lazy imports are the circularity boundary at module init;
+        # OSError: the identity queries' pid/lock file and flock I/O.
+        logger.debug("Could not verify supervised gateway identity for a unit child: %s", exc)
+        return False
+    if not gateway_pid or gateway_pid == os.getpid():
+        # The gateway itself is _is_supervised_gateway_process()'s case, and a stale
+        # or missing PID file names no ancestor to walk to.
+        return False
+    pid = os.getpid()
+    for _ in range(max_hops):
+        ppid = _proc_status_ppid(pid)
+        if ppid == gateway_pid:
+            break
+        if ppid is None or ppid <= 1:
+            return False
+        pid = ppid
+    else:
+        return False
+    ours = _proc_cgroup_lines(os.getpid())
+    theirs = _proc_cgroup_lines(gateway_pid)
+    return ours is not None and ours == theirs
+
+
+def _in_supervised_gateway_context() -> bool:
+    """Whether this process is the supervised gateway itself or a descendant of it
+    still inside the gateway unit's cgroup — the two shapes whose terminal commands
+    load that cgroup (#70716): the gateway's own spawns, and a kanban managed
+    worker's (a direct child of the gateway process, without a PID file of its own)."""
+    return _is_supervised_gateway_process() or _is_gateway_unit_child_process()
+
+
 def _build_systemd_scope_argv(shell_argv: list[str], unit_suffix: str, *,
                               prefix: str = "hermes-worker", memory_max: bool = True) -> list[str]:
     """Wrap *shell_argv* in a ``systemd-run --user --scope`` invocation with its own

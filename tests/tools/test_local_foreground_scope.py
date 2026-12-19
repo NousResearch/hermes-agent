@@ -46,7 +46,7 @@ class _FakeProc:
         return None
 
 
-@pytest.mark.parametrize("case", ["scoped", "private_bus", "not_the_gateway", "not_systemd", "no_scope", "no_wrapper",
+@pytest.mark.parametrize("case", ["scoped", "unit_child", "private_bus", "not_the_gateway", "not_systemd", "no_scope", "no_wrapper",
                                   "bus_gone"])
 def test_gateway_command_is_wrapped_recorded_and_given_the_bus_env(monkeypatch, caplog, case):
     seen: dict = {}
@@ -55,7 +55,11 @@ def test_gateway_command_is_wrapped_recorded_and_given_the_bus_env(monkeypatch, 
     monkeypatch.setattr(local_env, "_find_bash", lambda: "/bin/bash")
     probed: list[int] = []
     monkeypatch.setattr(systemd_scope, "_is_supervised_gateway_process",
-                        lambda: probed.append(1) or case != "not_the_gateway")
+                        lambda: probed.append(1) or case not in ("not_the_gateway", "unit_child"))
+    # "unit_child" = a kanban managed_worker: not the PID-file owner, but a gateway
+    # child still inside the unit cgroup — its commands need the same scope.
+    monkeypatch.setattr(systemd_scope, "_is_gateway_unit_child_process",
+                        lambda: case == "unit_child")
     monkeypatch.setattr(systemd_scope, "_systemd_run_user_scope_available", lambda: case != "no_scope")
     # "not_systemd" = an s6/Docker supervised gateway: no systemd unit, nothing to scope into.
     if case == "not_systemd":
@@ -87,7 +91,7 @@ def test_gateway_command_is_wrapped_recorded_and_given_the_bus_env(monkeypatch, 
     proc = env._run_bash("true")
 
     argv, kwargs = seen["argv"], seen["kwargs"]
-    if case not in ("scoped", "private_bus"):
+    if case not in ("scoped", "unit_child", "private_bus"):
         assert argv == ["/bin/bash", "-c", "true"]
         assert getattr(proc, "_hermes_scope_unit", None) is None
         assert kwargs["env"] == local_env._make_run_env(env.env)

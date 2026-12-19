@@ -45,7 +45,7 @@ import { SKILLS_QUERY_KEY, useSkillsQuery } from './skills/skills-data'
 import { SkillsTab } from './skills/skills-tab'
 import { AgentToolsets } from './toolsets/agent-toolsets'
 import { refreshToolCalls } from './toolsets/tool-calls'
-import { TOOLSETS_QUERY_KEY, toolsetSearchTerms, useToolsetsQuery, visibleToolsetCount } from './toolsets/toolsets-data'
+import { TOOLSETS_QUERY_KEY, toolsetSearchTerms, useToolsetsQuery, visibleToolsetMeta } from './toolsets/toolsets-data'
 import { ToolsetsTab } from './toolsets/toolsets-tab'
 import { AgentCapabilitySkeleton } from './ui/agent-capability'
 import { CapabilitySearch } from './ui/capability-search'
@@ -583,9 +583,9 @@ interface CapabilitiesShellMetaInput {
   fixedMode?: CapabilityMode
   modes: readonly CapabilityMode[]
   presentation: CapabilitiesPresentation
-  skills?: unknown[]
+  skills?: { enabled: boolean }[]
   t: Translations
-  toolsets?: Parameters<typeof visibleToolsetCount>[0]
+  toolsets?: Parameters<typeof visibleToolsetMeta>[0]
 }
 
 /** The shell's own title, description and tabs: a drill-down hides the header (its surface draws the
@@ -704,17 +704,19 @@ function useSelectedMode(modes: readonly CapabilityMode[], embedded?: boolean) {
 function capabilityTabs(
   modes: readonly CapabilityMode[],
   t: Translations,
-  skills?: unknown[],
-  toolsets?: Parameters<typeof visibleToolsetCount>[0],
+  skills?: { enabled: boolean }[],
+  toolsets?: Parameters<typeof visibleToolsetMeta>[0],
   /** The redesign calls the surface Connections; classic keeps Connectors. */
   connectorsLabel?: string
 ): PageShellTab[] {
   const tabs: Record<CapabilityMode, Omit<PageShellTab, 'id'>> = {
-    skills: { label: t.skills.tabSkills, meta: skills?.length ?? null },
+    // Pill meta is `enabled/total` — installed alone hides how much is on.
+    // An empty list keeps the bare tab name (the count would read as noise).
+    skills: { label: t.skills.tabSkills, meta: skills?.length ? `${skills.filter(skill => skill.enabled).length}/${skills.length}` : null },
     plugins: { label: t.skills.tabPlugins },
     connectors: { label: connectorsLabel ?? t.connectorsPage.title },
     messaging: { label: t.sidebar.nav.messaging },
-    toolsets: { label: t.skills.tabToolsets, meta: toolsets ? visibleToolsetCount(toolsets) : null }
+    toolsets: { label: t.skills.tabToolsets, meta: toolsets?.length ? visibleToolsetMeta(toolsets) : null }
   }
   return modes.map(id => ({ id, ...tabs[id] }))
 }

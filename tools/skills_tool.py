@@ -39,6 +39,7 @@ from tools.skills_tool_plugin import (
 from tools.skills_tool_dedup import dedup_skill_view, reset_skill_view_dedup
 from tools.gateway_skills import list_gateway_skills, resolve_gateway_skill_view
 from tools.skill_provenance import is_background_review
+from hermes_cli import plugins
 from hermes_cli.profile_env import load_env_file
 
 logger = logging.getLogger(__name__)
@@ -295,6 +296,16 @@ _get_disabled_skill_names = _skill_utils_delegate("get_disabled_skill_names")
 
 def check_skills_requirements() -> bool:
     return True  # always available: the directory is created on first use
+
+
+def _category_text(value: object) -> Optional[str]:
+    """Frontmatter ``category`` as the wire string the desktop renders (its
+    ``asText``). YAML types scalars (``2026`` int, ``2.0`` float, ``yes`` bool);
+    an unconverted value makes the row's category compare unequal to the
+    stringified section name the client sends back on toggle → dead header, 400."""
+    if isinstance(value, (str, int, float)):
+        return str(value) or None
+    return None  # lists/dicts/None: no category, path fallback applies
 
 
 def _category_search_dirs() -> list[Path]:
@@ -585,7 +596,10 @@ def _skill_catalog(
                 "category": _get_category_from_path(skill_md, roots=category_roots), "tier": tier, "root": scan_dir,
                 "path": skill_md, "visible": bool(skill_matches_platform(frontmatter)
                                                   and skill_matches_environment(frontmatter, environment)
-                                                  and skill_matches_apps(frontmatter))})
+                                                  and skill_matches_apps(frontmatter)),
+                # Declared frontmatter category, when the SKILL.md carries one — the config
+                # listing (_find_all_skills) prefers it over the path-derived fallback.
+                "declared_category": _category_text(frontmatter.get("category"))})
     others, revoked = skill_revocation.split_revoked(scanned, _skills_dir().parent)
     skills = [{**s, "revoked": ""} for s in resolve_skill_catalog(others)
               if (s.pop("visible") or include_hidden) and not is_disabled_entry(s, disabled)]
@@ -607,6 +621,40 @@ def find_all_skills(*, skip_disabled: bool = False) -> list[dict[str, Any]]:
     return [{"name": s["load_name"], "description": s["description"], "category": s["category"],
              **({"revoked": s["revoked"]} if s["revoked"] else {})}
             for s in _skill_catalog(skip_disabled=skip_disabled) if s["load_name"]]
+
+
+def _find_all_skills(
+    *, skip_disabled: bool = False, include_gated: bool = False, include_plugin: bool = False,
+) -> list[dict[str, Any]]:
+    """Config-surface rows (name, description, category) — first-wins by name. ``include_gated=True``
+    keeps platform/environment/app-gated skills (the Capabilities tab toggles categories the
+    agent's offer-time gates would hide); ``include_plugin=True`` appends plugin-registered skills
+    under the same flags (disk rows shadow same-named plugin rows). A declared frontmatter
+    category wins over the path-derived fallback (flat skills have no category dir to infer)."""
+    skills: list[dict[str, Any]] = []
+    for s in _skill_catalog(skip_disabled=skip_disabled, include_hidden=include_gated):
+        if not s["load_name"] or any(x["name"] == s["name"] for x in skills):
+            continue
+        skills.append({"name": s["name"], "description": s["description"],
+                       "category": s.get("declared_category") or s["category"]})
+    if include_plugin:
+        try:
+            plugins.discover_plugins()
+            for meta in plugins.get_plugin_manager().list_plugin_skill_metadata():
+                frontmatter = meta.get("frontmatter") or {}
+                if not include_gated and not skill_matches_platform(frontmatter):
+                    continue
+                name = str(meta.get("name", ""))[:MAX_NAME_LENGTH]
+                if not name or any(x["name"] == name for x in skills):
+                    continue
+                skills.append({
+                    "name": name,
+                    "description": _truncate_description(str(meta.get("description") or "")),
+                    "category": _category_text(meta.get("category")),
+                    "provenance": "plugin"})
+        except Exception:
+            logger.debug("Plugin skill listing failed", exc_info=True)
+    return skills
 
 
 def sort_skills(skills: list[dict[str, Any]]) -> list[dict[str, Any]]:

@@ -1696,6 +1696,15 @@ export const esOverrides = {
         unsupported: 'Ajuste no compatible en la configuración, se trata como solo lectura',
         bypass: 'Las apps de solo lectura no se pueden imponer mientras estas herramientas estén activas para este agente, porque pueden controlar apps directamente:',
         relaunch: 'Solo lectura se aplica de inmediato. Volver a permitir la interacción se aplica en chats nuevos.',
+        sessionTitle: 'Sesiones de solo lectura',
+        sessionDescription: 'Los chats nuevos de este perfil no tienen herramientas de terminal, código ni navegador, y Computer Use solo puede mirar las apps. Lo aplica Hermes, no el sistema operativo.',
+        sessionTurnOn: 'Activar',
+        sessionTurnOff: 'Desactivar…',
+        sessionReview: 'Al desactivarlo, los chats nuevos recuperan las herramientas de terminal, código y navegador, y Computer Use puede manejar apps. Los chats en curso siguen en solo lectura hasta que empieces uno nuevo.',
+        sessionConfirmOff: 'Desactivar para chats nuevos',
+        sessionKeep: 'Mantener solo lectura',
+        sessionWithheld: 'Retiradas:',
+        sessionSaveFailed: 'No se guardaron las sesiones de solo lectura',
         saveFailed: 'No se pudo guardar el acceso a apps'
       }
     },

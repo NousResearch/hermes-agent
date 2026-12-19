@@ -1701,6 +1701,15 @@ export const frOverrides = {
         unsupported: 'Réglage non pris en charge dans la configuration, traité comme lecture seule',
         bypass: 'Les apps en lecture seule ne peuvent pas être imposées tant que ces outils sont actifs pour cet agent, car ils peuvent contrôler les apps directement :',
         relaunch: 'La lecture seule s’applique immédiatement. Réautoriser l’interaction prend effet dans les nouvelles discussions.',
+        sessionTitle: 'Sessions en lecture seule',
+        sessionDescription: 'Les nouvelles discussions de ce profil n’ont ni terminal, ni code, ni navigateur, et Computer Use peut seulement regarder les apps. C’est Hermes qui l’impose, pas le système.',
+        sessionTurnOn: 'Activer',
+        sessionTurnOff: 'Désactiver…',
+        sessionReview: 'Désactiver rend aux nouvelles discussions le terminal, le code et le navigateur, et laisse Computer Use piloter les apps. Les discussions en cours restent en lecture seule jusqu’à ce que vous en commenciez une nouvelle.',
+        sessionConfirmOff: 'Désactiver pour les nouvelles discussions',
+        sessionKeep: 'Garder la lecture seule',
+        sessionWithheld: 'Retirés :',
+        sessionSaveFailed: 'Les sessions en lecture seule n’ont pas été enregistrées',
         saveFailed: 'Impossible d’enregistrer l’accès aux apps'
       }
     },

@@ -905,6 +905,15 @@ export const zhHantSettings = {
         unsupported: '設定檔中的設定不受支援，視為唯讀',
         bypass: '這些工具對此智慧代理開啟時無法強制唯讀，因為它們可以直接控制應用程式：',
         relaunch: '唯讀立即生效。重新允許操作會在新對話中生效。',
+        sessionTitle: '唯讀工作階段',
+        sessionDescription: '此設定檔的新對話沒有終端機、程式碼與瀏覽器工具,Computer Use 只能檢視應用程式。由 Hermes 強制執行,而非作業系統。',
+        sessionTurnOn: '開啟',
+        sessionTurnOff: '關閉…',
+        sessionReview: '關閉後,新對話會重新取得終端機、程式碼與瀏覽器工具,Computer Use 可以操作應用程式。進行中的對話在你開始新對話前仍維持唯讀。',
+        sessionConfirmOff: '對新對話關閉',
+        sessionKeep: '維持唯讀',
+        sessionWithheld: '已移除:',
+        sessionSaveFailed: '無法儲存唯讀工作階段設定',
         saveFailed: '無法儲存應用程式存取設定'
       }
     },

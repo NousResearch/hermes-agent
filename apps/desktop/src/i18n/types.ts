@@ -1080,6 +1080,15 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         unsupported: string
         bypass: string
         relaunch: string
+        sessionTitle: string
+        sessionDescription: string
+        sessionTurnOn: string
+        sessionTurnOff: string
+        sessionReview: string
+        sessionConfirmOff: string
+        sessionKeep: string
+        sessionWithheld: string
+        sessionSaveFailed: string
         saveFailed: string
       }
     }

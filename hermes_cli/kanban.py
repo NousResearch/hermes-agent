@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import os
 import shlex
@@ -493,7 +494,9 @@ def _cmd_show(args: argparse.Namespace) -> int:
 
     if want_json:
         _print_json({
-            "task": _task_to_dict(task), "latest_summary": latest_summary, "parents": parents, "children": children,
+            "task": _task_to_dict(task),
+            "completion_contract_sha256": hashlib.sha256((task.completion_contract or "local-only").encode("utf-8")).hexdigest(),
+            "latest_summary": latest_summary, "parents": parents, "children": children,
             "comments": [_obj_dict(c, ("author", "body", "created_at")) for c in comments],
             "events": [_obj_dict(e, ("kind", "payload", "created_at", "run_id")) for e in events],
             "runs": [_obj_dict(r, _SHOW_RUN_FIELDS) for r in runs],
@@ -509,6 +512,9 @@ def _cmd_show(args: argparse.Namespace) -> int:
     if task.tenant:
         field("tenant", task.tenant)
     field("workspace", f"{task.workspace_kind}" + (f" @ {task.workspace_path}" if task.workspace_path else ""))
+    if task.completion_contract:
+        field("completion-contract", task.completion_contract)
+        field("contract-sha256", hashlib.sha256(task.completion_contract.encode("utf-8")).hexdigest())
     if task.branch_name:
         field("branch", task.branch_name)
     if task.skills:

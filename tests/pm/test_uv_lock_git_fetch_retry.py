@@ -18,7 +18,7 @@ from pm.package import InstallError
 def test_a_failed_git_fetch_is_retried_then_named_as_a_network_problem(tmp_path, monkeypatch, streamed):
     uv = shutil.which("uv")
     assert uv, "this test drives the real uv"
-    missing = (tmp_path / "unreachable.git").as_uri()
+    missing = "http://127.0.0.1:9/psutil.git"  # the discard port: git's connection is refused, like a reset link
     source = tmp_path / "source"
     source.mkdir()
     (source / "pyproject.toml").write_text(
@@ -42,3 +42,8 @@ def test_a_failed_git_fetch_is_retried_then_named_as_a_network_problem(tmp_path,
     assert len([w for w in waits if w >= 1]) == GIT_FETCH_ATTEMPTS - 1  # the stream's own polls are shorter
     assert f"could not download {missing}" in caught.value.cause
     assert "network problem" in caught.value.remedy
+    # A missing repository is not a network problem: uv's own error, no retry, no network advice.
+    assert environment.git_fetch_failure(
+        "error: Git operation failed\n  Caused by: failed to clone into: /c/git-v0\n  Caused by: process didn't exit "
+        "successfully: `git fetch file:///nowhere.git`\n--- stderr\nfatal: '/nowhere.git' does not appear to be a "
+        "git repository") is None

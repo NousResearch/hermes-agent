@@ -141,6 +141,7 @@ def end_grace(monkeypatch):
 
     monkeypatch.setattr(app_vault_lock, "Timer", ManualTimer)
     monkeypatch.setattr(app_vault_lock, "_pending", None)
+    monkeypatch.setattr(app_vault_lock, "_apps", set())
 
     def end(count=None):
         for _ in range(len(armed) if count is None else count):
@@ -221,9 +222,26 @@ def test_a_background_connection_does_not_keep_the_unlock_alive(unlocked_from_se
 
 
 @pytest.mark.platforms("posix")
+def test_an_unlock_sent_before_the_hello_still_ends_with_its_app(tmp_path, monkeypatch, end_grace):
+    """Desktop names its kind a moment after connecting: an unlock that beats it, then a quit, still locks."""
+    _bitwarden_home(tmp_path, monkeypatch)
+
+    async def run():
+        app = await _Client.connect(kind=None)
+        app.send("vault.unlock", {"name": "bitwarden", "password": "dummy"})
+        await async_wait_until(_shown_unlocked, what="the unlock returned")
+        await app.leave()
+        end_grace()
+        assert not _shown_unlocked()
+
+    asyncio.run(run())
+    unlock.lock_all_profiles()
+
+
+@pytest.mark.platforms("posix")
 def test_a_slow_unlock_neither_postpones_the_grace_nor_outlives_it(tmp_path, monkeypatch, end_grace):
     """The app quits while ``bw unlock`` is still running: the grace starts at the disconnect, and the
-    token the unlock stores after that grace ended does not survive."""
+    token the unlock stores after that grace ended does not survive, even if an app reconnected since."""
     gate = tmp_path / "gate"
     os.mkfifo(gate)
     _bitwarden_home(tmp_path, monkeypatch, gate=str(gate))
@@ -241,10 +259,12 @@ def test_a_slow_unlock_neither_postpones_the_grace_nor_outlives_it(tmp_path, mon
         leaving = asyncio.create_task(app.leave())
         await async_wait_until(lambda: app_vault_lock._pending is not None, what="the grace started")
         end_grace()
+        back = await _Client.connect()  # an app returning after the lock does not revive the unlock
         os.write(fd, b"go")
         os.close(fd)
         await leaving
         assert not _shown_unlocked()
+        await back.leave()
 
     asyncio.run(run())
     unlock.lock_all_profiles()

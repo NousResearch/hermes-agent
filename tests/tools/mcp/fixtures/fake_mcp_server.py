@@ -62,6 +62,19 @@ def build_stdio_server() -> MCPServer:
         return f"{tag}:{text}" if tag else text
 
     @server.tool(
+        name="slow",
+        description="Work for `seconds`, reporting progress every 0.25s when `progress` is true.",
+        annotations=types.ToolAnnotations(readOnlyHint=True),
+    )
+    async def slow(seconds: float, progress: bool, ctx: Context) -> str:
+        steps = int(seconds / 0.25)
+        for step in range(steps):
+            await asyncio.sleep(0.25)  # health: allow HX013 -- the tool's run time is the behaviour under test
+            if progress:
+                await ctx.report_progress(step + 1, steps)
+        return f"finished after {seconds}s"
+
+    @server.tool(
         name="pid",
         description="Return child process id.",
         annotations=types.ToolAnnotations(readOnlyHint=True),

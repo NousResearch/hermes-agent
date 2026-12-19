@@ -272,6 +272,17 @@ hermes cron edit market-open --grace-minutes 180  # run up to 3h late
 
 `0` means never catch up; `--grace-minutes ""` restores the computed window. It only applies to cron expressions — `once` and `interval` schedules have no missed wall clock to catch up on.
 
+## Jitter
+
+Jobs that share a schedule all start in the same second, which can trip a provider's rate limit. `--jitter-seconds N` (0–3600) makes each scheduled run wait a random 0–N seconds before it starts:
+
+```bash
+hermes cron edit nightly-digest --jitter-seconds 300   # start somewhere in the first 5 minutes
+hermes cron edit nightly-digest --jitter-seconds 0     # back to starting on time
+```
+
+The agent sets the same thing with the `jitter_seconds` field of the `cronjob` tool. Manual runs (`hermes cron run`, Run now) start immediately. A waiting run counts as running: it holds its slot, shows as running, and `hermes cron cancel` stops it before it starts. Keep the jitter shorter than the gap between runs.
+
 ## Editing jobs
 
 You do not need to delete and recreate jobs just to change them.

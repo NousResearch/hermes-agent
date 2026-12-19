@@ -133,3 +133,15 @@ def test_a_subagent_s_unpriced_calls_stop_a_strict_parent_at_any_depth(monkeypat
     middle = agent()
     finish(middle, "unknown", 0.0)
     assert middle.subagent_spend_unmetered and spend_ceiling.stop_before_call(middle, 1) is None  # no ceiling
+
+def test_a_non_strict_unmetered_run_warns_on_stderr_instead_of_ending_silently(capsys):
+    from hermes_cli.cli_single_query import _print_spend_ceiling_record
+    unmetered = {"spend_ceiling": spend_ceiling.tally(_agent(status="unknown"), 14)}
+    _print_spend_ceiling_record(unmetered)
+    lines = capsys.readouterr().err.splitlines()
+    assert [line.split(":", 1)[0] for line in lines] == ["spend_ceiling_warning"]
+    assert "not enforced" in lines[0] and "--require-pricing" in lines[0]
+    for quiet in ({"spend_ceiling": spend_ceiling.tally(_agent(spent=0.01), 1)},  # metered, under the ceiling
+                  {"final_response": "no ceiling bound"}):
+        _print_spend_ceiling_record(quiet)
+        assert capsys.readouterr().err == ""

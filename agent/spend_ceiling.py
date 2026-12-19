@@ -225,6 +225,19 @@ def unenforceable_refusal(agent: Any) -> Optional[dict[str, Any]]:
             "turn_exit_reason": UNENFORCEABLE_EXIT_REASON, "spend_ceiling": report}
 
 
+def unenforced_warning(result: Any) -> Optional[str]:
+    """Why a non-strict ceilinged run that ended without a stop was never measured, else None. Without
+    ``--require-pricing`` an unpriced or unmetered run continues, so the estimate is only a lower bound
+    and the ceiling may never have been checked against real spend: say so instead of ending silently."""
+    report = (result or {}).get("spend_ceiling") if isinstance(result, dict) else None
+    if not isinstance(report, dict) or report.get("stop") or report.get("cost_status") != "unknown":
+        return None
+    return (f"Spend ceiling ${_limit_text(report['ceiling_usd'])} was not enforced: spend for "
+            f"{report.get('model') or 'this route'} could not be metered (no price or no usage), so the "
+            f"estimated ${float(report.get('estimated_usd') or 0.0):.4f} is a lower bound. "
+            "Pass --require-pricing to stop instead.")
+
+
 def exit_code_for(result: Any) -> Optional[int]:
     """The one-shot exit code for a ceiling stop, else None."""
     stop = (result or {}).get("spend_ceiling") if isinstance(result, dict) else None

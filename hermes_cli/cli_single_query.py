@@ -213,6 +213,11 @@ def _print_spend_ceiling_record(result) -> None:
     for both one-shot paths (-Q and -q); the exit code says which stop it was. A running tally alone is not a stop."""
     if isinstance(result, dict) and (result.get("spend_ceiling") or {}).get("stop"):  # a running tally is not a stop
         print("spend_ceiling: " + json.dumps(result["spend_ceiling"], sort_keys=True), file=sys.stderr, flush=True)
+        return
+    from agent.spend_ceiling import unenforced_warning
+    if warning := unenforced_warning(result):  # non-strict and unmetered: never end silently
+        print("spend_ceiling_warning: " + json.dumps({**result["spend_ceiling"], "message": warning}, sort_keys=True),
+              file=sys.stderr, flush=True)
 
 
 def _run_quiet_single_query(cli, effective_query, emitter=None):

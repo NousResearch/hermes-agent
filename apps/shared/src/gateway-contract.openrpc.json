@@ -24500,6 +24500,348 @@
         "title": "KeptAppIdParams",
         "type": "object"
       },
+      "KeptAppIssueBindParams": {
+        "additionalProperties": false,
+        "description": "The destination is chosen here, outside the page: GitHub or a loopback receiver only.",
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "api": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Api"
+          },
+          "app_revision": {
+            "title": "App Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "repo",
+          "app_revision"
+        ],
+        "title": "KeptAppIssueBindParams",
+        "type": "object"
+      },
+      "KeptAppIssueBindResult": {
+        "additionalProperties": false,
+        "properties": {
+          "binding": {
+            "$ref": "#/components/schemas/KeptAppIssueBinding"
+          }
+        },
+        "required": [
+          "binding"
+        ],
+        "title": "KeptAppIssueBindResult",
+        "type": "object"
+      },
+      "KeptAppIssueBinding": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "api": {
+            "title": "Api",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "app_revision": {
+            "title": "App Revision",
+            "type": "integer"
+          },
+          "approved_at": {
+            "title": "Approved At",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "api",
+          "repo",
+          "agent",
+          "app_revision",
+          "approved_at"
+        ],
+        "title": "KeptAppIssueBinding",
+        "type": "object"
+      },
+      "KeptAppIssueBindingStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "api": {
+            "title": "Api",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "app_revision": {
+            "title": "App Revision",
+            "type": "integer"
+          },
+          "approved_at": {
+            "title": "Approved At",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "api",
+          "repo",
+          "agent",
+          "app_revision",
+          "approved_at",
+          "status"
+        ],
+        "title": "KeptAppIssueBindingStatus",
+        "type": "object"
+      },
+      "KeptAppIssueFileParams": {
+        "additionalProperties": false,
+        "description": "Title and body are typed in the host dialog; ``request_id`` is minted once per confirmation.",
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "binding": {
+            "title": "Binding",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "body": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Body"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "binding",
+          "title",
+          "request_id"
+        ],
+        "title": "KeptAppIssueFileParams",
+        "type": "object"
+      },
+      "KeptAppIssueFileResult": {
+        "additionalProperties": false,
+        "properties": {
+          "receipt": {
+            "$ref": "#/components/schemas/KeptAppIssueReceipt"
+          }
+        },
+        "required": [
+          "receipt"
+        ],
+        "title": "KeptAppIssueFileResult",
+        "type": "object"
+      },
+      "KeptAppIssueListResult": {
+        "additionalProperties": false,
+        "properties": {
+          "bindings": {
+            "items": {
+              "$ref": "#/components/schemas/KeptAppIssueBindingStatus"
+            },
+            "title": "Bindings",
+            "type": "array"
+          },
+          "filed": {
+            "items": {
+              "$ref": "#/components/schemas/KeptAppIssueReceipt"
+            },
+            "title": "Filed",
+            "type": "array"
+          }
+        },
+        "required": [
+          "bindings",
+          "filed"
+        ],
+        "title": "KeptAppIssueListResult",
+        "type": "object"
+      },
+      "KeptAppIssueParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "binding": {
+            "title": "Binding",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "binding"
+        ],
+        "title": "KeptAppIssueParams",
+        "type": "object"
+      },
+      "KeptAppIssueReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "binding": {
+            "title": "Binding",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "api": {
+            "title": "Api",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "number": {
+            "title": "Number",
+            "type": "integer"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "at": {
+            "title": "At",
+            "type": "integer"
+          },
+          "repeated": {
+            "default": false,
+            "title": "Repeated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "binding",
+          "repo",
+          "api",
+          "title",
+          "number",
+          "url",
+          "agent",
+          "at"
+        ],
+        "title": "KeptAppIssueReceipt",
+        "type": "object"
+      },
       "KeptAppKeepParams": {
         "additionalProperties": false,
         "description": "``source`` names the preview the page came from; keeping it again adds a revision.",
@@ -55710,6 +56052,78 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/PromptResponseResult"
+        }
+      }
+    },
+    {
+      "name": "apps.issue.bind",
+      "summary": "Owner only: approve a button that files one issue per confirmation in one repo.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/KeptAppIssueBindParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/KeptAppIssueBindResult"
+        }
+      }
+    },
+    {
+      "name": "apps.issue.file",
+      "summary": "Owner only: file one issue per request id; a repeat returns the first receipt.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/KeptAppIssueFileParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/KeptAppIssueFileResult"
+        }
+      }
+    },
+    {
+      "name": "apps.issue.list",
+      "summary": "Owner only: the app's issue buttons with their status, and issues they filed.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/KeptAppIdParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/KeptAppIssueListResult"
+        }
+      }
+    },
+    {
+      "name": "apps.issue.unbind",
+      "summary": "Owner only: withdraw an issue button; filed receipts stay.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/KeptAppIssueParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/OkResult"
         }
       }
     },

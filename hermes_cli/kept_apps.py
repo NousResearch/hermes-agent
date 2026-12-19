@@ -566,6 +566,141 @@ def run_routine(app_id: str, binding_id: str, *, request_id: str, agent: str) ->
         return {**receipt, "repeated": False}
 
 
+# -- Issue buttons (DEV-060) -------------------------------------------------------------------
+#
+# A narrowly typed connector: the owner binds one destination (an issues endpoint and a repo)
+# outside the page, and each confirmed run files at most one issue there with a host-typed title.
+# Authorized like routine buttons (owner on this machine only); the page has no channel here.
+# GitHub gets the owner's token; a loopback receiver (local test) never does. Nothing else is
+# reachable, so the binding cannot become a way to post the token anywhere.
+
+ISSUE_API_GITHUB = "https://api.github.com"
+_LOOPBACK_API_RE = re.compile(r"^http://(127\.0\.0\.1|localhost):\d{2,5}$")
+_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
+MAX_ISSUE_BUTTONS = 4
+MAX_ISSUE_TITLE_CHARS = 256
+MAX_ISSUE_BODY_CHARS = 4000
+
+
+def _issue_destination(api: str, repo: str) -> tuple[str, str]:
+    api, repo = str(api or ISSUE_API_GITHUB).strip().rstrip("/"), str(repo or "").strip()
+    if api != ISSUE_API_GITHUB and not _LOOPBACK_API_RE.match(api):
+        raise RoutineRefused("destination_refused", "issues go to GitHub or a loopback receiver only")
+    if not _REPO_RE.match(repo) or ".." in repo:
+        raise RoutineRefused("destination_refused", "the repository is owner/name")
+    return api, repo
+
+
+def _issues_store(path: Path) -> tuple[list[dict], dict[str, dict]]:
+    store = read_json_or_empty(path / "issues.json")
+    bindings = [b for b in store.get("bindings") or [] if isinstance(b, dict)]
+    receipts = store.get("receipts")
+    return bindings, (receipts if isinstance(receipts, dict) else {})
+
+
+def _save_issues(path: Path, bindings: list[dict], receipts: dict[str, dict]) -> None:
+    kept = dict(sorted(receipts.items(), key=lambda kv: kv[1].get("at", 0))[-MAX_ROUTINE_RECEIPTS:])
+    atomic_json_write(path / "issues.json", {"bindings": bindings, "receipts": kept})
+
+
+def bind_issue_button(app_id: str, *, label: str, api: str, repo: str, app_revision: int,
+                      agent: str) -> dict:
+    """Approve a button that files one issue per confirmation in *repo* at *api*."""
+    label = _clean_title(label)[:60]
+    api, repo = _issue_destination(api, repo)
+    _app_dir(app_id)
+    with _apps_lock():
+        path = _app_dir(app_id)
+        if int(_meta(path).get("revision", 0)) != int(app_revision):
+            raise RoutineRefused("app_changed", "the app changed after this was previewed")
+        bindings, receipts = _issues_store(path)
+        if len(bindings) >= MAX_ISSUE_BUTTONS:
+            raise ValueError(f"an app keeps at most {MAX_ISSUE_BUTTONS} issue buttons")
+        binding = {"id": f"i-{uuid.uuid4().hex[:10]}", "label": label, "api": api, "repo": repo,
+                   "agent": agent, "app_revision": int(app_revision),
+                   "approved_at": int(time.time() * 1000)}
+        _save_issues(path, [*bindings, binding], receipts)
+        return binding
+
+
+def unbind_issue_button(app_id: str, binding_id: str) -> None:
+    _app_dir(app_id)
+    with _apps_lock():
+        path = _app_dir(app_id)
+        bindings, receipts = _issues_store(path)
+        _save_issues(path, [b for b in bindings if b.get("id") != binding_id], receipts)
+
+
+def _issue_problem(binding: dict, app: dict, agent: str) -> RoutineRefused | None:
+    if binding.get("agent") != agent:
+        return RoutineRefused("agent_changed", "this button was approved for another agent")
+    if int(app.get("revision", 0)) != binding.get("app_revision"):
+        return RoutineRefused("app_changed", "the app changed since this button was approved")
+    return None
+
+
+def list_issue_buttons(app_id: str, *, agent: str) -> dict:
+    path = _app_dir(app_id)
+    app, (bindings, receipts) = _meta(path), _issues_store(path)
+    out = [{**b, "status": (p.reason if (p := _issue_problem(b, app, agent)) else "ready")}
+           for b in bindings]
+    filed = sorted(receipts.values(), key=lambda r: r.get("at", 0))
+    return {"bindings": out, "filed": filed}
+
+
+def _post_issue(api: str, repo: str, title: str, body: str) -> dict:
+    import urllib.request
+    headers = {"Accept": "application/vnd.github+json", "Content-Type": "application/json",
+               "User-Agent": "hermes-kept-app"}
+    if api == ISSUE_API_GITHUB:
+        from hermes_cli.github_api import github_token
+        if not (token := github_token()):
+            raise RoutineRefused("issue_failed", "no GitHub token is configured")
+        headers["Authorization"] = f"Bearer {token}"
+    data = json.dumps({"title": title, "body": body}).encode("utf-8")
+    req = urllib.request.Request(f"{api}/repos/{repo}/issues", data=data, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            reply = json.loads(resp.read(65536) or b"{}")
+    except Exception as exc:  # any transport/HTTP failure means nothing was filed by us
+        raise RoutineRefused("issue_failed", f"the issue was not filed ({type(exc).__name__})") from exc
+    if not isinstance(reply.get("number"), int):
+        raise RoutineRefused("issue_failed", "the receiver did not return an issue number")
+    return {"number": reply["number"], "url": str(reply.get("html_url") or "")}
+
+
+def file_issue(app_id: str, binding_id: str, *, title: str, body: str, request_id: str,
+               agent: str) -> dict:
+    """File one issue per *request_id*: a repeat returns the first receipt and posts nothing, and
+    the app lock is held across the post so a second click waits for the first receipt."""
+    if not _REQUEST_ID_RE.match(str(request_id or "")):
+        raise ValueError("an issue needs a request id")
+    title = " ".join(str(title or "").split())
+    body = str(body or "")[:MAX_ISSUE_BODY_CHARS]
+    if not title or len(title) > MAX_ISSUE_TITLE_CHARS:
+        raise ValueError(f"the issue title is 1-{MAX_ISSUE_TITLE_CHARS} characters")
+    _app_dir(app_id)
+    with _apps_lock():
+        path = _app_dir(app_id)
+        bindings, receipts = _issues_store(path)
+        if request_id in receipts:
+            if receipts[request_id].get("binding") != binding_id:
+                raise RoutineRefused("request_reused", "this request id belongs to another button")
+            return {**receipts[request_id], "repeated": True}
+        binding = next((b for b in bindings if b.get("id") == binding_id), None)
+        if binding is None:
+            raise RoutineRefused("not_approved", "this issue button is not approved for this app")
+        if problem := _issue_problem(binding, _meta(path), agent):
+            raise problem
+        api, repo = _issue_destination(binding["api"], binding["repo"])
+        filed = _post_issue(api, repo, title, body)
+        receipt = {"id": uuid.uuid4().hex[:12], "binding": binding_id, "repo": repo, "api": api,
+                   "title": title, **filed, "agent": agent, "at": int(time.time() * 1000)}
+        receipts[request_id] = receipt
+        _save_issues(path, bindings, receipts)
+        return {**receipt, "repeated": False}
+
+
 def remove_app(app_id: str) -> None:
     _app_dir(app_id)
     with _apps_lock():

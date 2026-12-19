@@ -141,3 +141,74 @@ async def test_non_owner_connections_are_refused_before_any_read(tmp_path, monke
     # A button approved for one agent does not run in another's.
     with pytest.raises(kept_apps.RoutineRefused, match="another agent"):
         kept_apps.run_routine(app_id, binding["id"], request_id="click-0002", agent="/elsewhere")
+
+
+@pytest.fixture
+def issue_receiver():
+    """A disposable loopback issues endpoint: records every POST, answers like GitHub."""
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    hits = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            hits.append({"path": self.path, "auth": self.headers.get("Authorization"), **body})
+            reply = json.dumps({"number": len(hits), "html_url": f"http://receiver/{len(hits)}"}).encode()
+            self.send_response(201)
+            self.send_header("Content-Length", str(len(reply)))
+            self.end_headers()
+            self.wfile.write(reply)
+
+        def log_message(self, *args):
+            pass
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield SimpleNamespace(api=f"http://127.0.0.1:{httpd.server_address[1]}", hits=hits)
+    httpd.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_issue_button_files_at_most_one_issue_at_the_owner_destination(tmp_path, monkeypatch,
+                                                                             issue_receiver):
+    import asyncio
+    gw = await _gateway(tmp_path, monkeypatch)
+    owner = _connect(gw)
+    app_id, _ = _setup_app_and_routine()
+    bind = {"id": app_id, "label": "File issue", "repo": "acme/tracker", "api": issue_receiver.api,
+            "app_revision": 1}
+    # The destination is the owner's choice, and only GitHub or loopback is reachable.
+    for api in ("https://evil.example", "http://10.0.0.5:80"):
+        assert (await _call(owner, "apps.issue.bind", {**bind, "api": api}))[1] == "destination_refused"
+    got, err = await _call(owner, "apps.issue.bind", bind)
+    assert err is None
+    binding = got["binding"]["id"]
+    # Cancel = no file call: nothing reached the receiver.
+    listed, _ = await _call(owner, "apps.issue.list", {"id": app_id})
+    assert listed["bindings"][0]["status"] == "ready" and listed["filed"] == [] and issue_receiver.hits == []
+
+    run = {"id": app_id, "binding": binding, "title": "Crash on save", "body": "from Tracker",
+           "request_id": "click-0001"}
+    # A double click sends the same confirmation twice, concurrently: one issue.
+    (a, _), (b, _) = await asyncio.gather(_call(owner, "apps.issue.file", run),
+                                          _call(owner, "apps.issue.file", run))
+    assert sorted([a["receipt"]["repeated"], b["receipt"]["repeated"]]) == [False, True]
+    assert a["receipt"]["number"] == b["receipt"]["number"] == 1
+    assert [(h["path"], h["title"], h["auth"]) for h in issue_receiver.hits] == [
+        ("/repos/acme/tracker/issues", "Crash on save", None)]  # the token never goes to loopback
+    # The page cannot redirect it: no destination rides on a run.
+    assert (await _call(owner, "apps.issue.file", {**run, "request_id": "click-0002",
+                                                     "repo": "x/y"}))[1] == "invalid_params"
+    # A shared viewer or a browser grant is refused before anything is read or posted.
+    for peer in (_connect(gw, operator=False), _connect(gw, native=False)):
+        for method, params in (("apps.issue.file", {**run, "request_id": "click-0003"}),
+                               ("apps.issue.bind", bind), ("apps.issue.list", {"id": app_id})):
+            assert (await _call(peer, method, params))[1] == "permission_denied"
+    assert len(issue_receiver.hits) == 1
+    await _call(owner, "apps.issue.unbind", {"id": app_id, "binding": binding})
+    assert (await _call(owner, "apps.issue.file", {**run, "request_id": "click-0004"}))[1] == "not_approved"
+    listed, _ = await _call(owner, "apps.issue.list", {"id": app_id})
+    assert listed["bindings"] == [] and [r["number"] for r in listed["filed"]] == [1]

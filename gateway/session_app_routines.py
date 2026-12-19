@@ -67,5 +67,28 @@ def _run(kept_apps, params, agent):
                                              request_id=params['request_id'], agent=agent)}
 
 
+def _issue_bind(kept_apps, params, agent):
+    return {'binding': kept_apps.bind_issue_button(
+        params['id'], label=params['label'], api=params.get('api') or '', repo=params['repo'],
+        app_revision=params['app_revision'], agent=agent)}
+
+
+def _issue_unbind(kept_apps, params, agent):
+    kept_apps.unbind_issue_button(params['id'], params['binding'])
+    return {'ok': True}
+
+
+def _issue_list(kept_apps, params, agent):
+    return kept_apps.list_issue_buttons(params['id'], agent=agent)
+
+
+def _issue_file(kept_apps, params, agent):
+    return {'receipt': kept_apps.file_issue(
+        params['id'], params['binding'], title=params['title'], body=params.get('body') or '',
+        request_id=params['request_id'], agent=agent)}
+
+
 _BODIES = {'apps.routine.preview': _preview, 'apps.routine.bind': _bind,
-           'apps.routine.unbind': _unbind, 'apps.routine.list': _list, 'apps.routine.run': _run}
+           'apps.routine.unbind': _unbind, 'apps.routine.list': _list, 'apps.routine.run': _run,
+           'apps.issue.bind': _issue_bind, 'apps.issue.unbind': _issue_unbind,
+           'apps.issue.list': _issue_list, 'apps.issue.file': _issue_file}

@@ -31,7 +31,7 @@ from gateway.session_persistence import authority_persistence
 from gateway.session_busy_controls import accept_person_input
 from gateway.session_runtime_workers import track_mutation, tracked_write
 from gateway.session_producer_lifecycle import drop_producer_turn, mark_producer_admission
-from gateway.user_device_bridge import note_connection as note_device_connection
+from gateway.user_device_bridge import note_connection as note_device_connection, release_if_not_local
 from agent.stream_diag import TurnTrace, park_turn_trace
 from hermes_cli.observability.shared_metrics_busy import busy_row_settled
 from persistence.authority.admissions import AdmissionHold, GateRefusal
@@ -400,10 +400,7 @@ class SessionAuthority:
         if (live := self.sessions.get(sid)) is not None and live.route != route:
             left = live.route if live.detached else None
             live.source, live.route = source, route
-            from gateway.config import Platform
-            if source is None or source.platform != Platform.LOCAL:
-                from gateway.user_device_bridge import release_session_devices
-                release_session_devices(self, [sid])
+            release_if_not_local(self, sid, source)
             if left is not None:
                 forget_detached(self, left)
 

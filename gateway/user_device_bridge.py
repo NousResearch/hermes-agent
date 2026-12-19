@@ -73,10 +73,10 @@ class SessionDeviceRoute:
 
     def request(self, method: str, params: dict, *, timeout: float,
                 cancelled: Callable[[], bool] = lambda: False) -> dict:
-        if not _allows_user_device(self.authority, self.session_id):
+        live = self.authority.sessions.get(self.session_id)
+        if live is not None and not _allows_user_device(self.authority, self.session_id):
             release_session_devices(self.authority, [self.session_id])
             raise DeviceRequestError(0, "Execution on this computer is only available in local chats")
-        live = self.authority.sessions.get(self.session_id)
         if self.withdrawn:
             raise DeviceRequestError(0, "the user turned off Execution on this computer")
         if live is None or not self.connected():
@@ -166,16 +166,26 @@ def declare(transport, device: Optional[Mapping[str, Any]]) -> None:
                 _routes[key] = type(route)(route.authority, route.session_id, device, transport)
 
 
+def _is_local_source(source) -> bool:
+    return source is not None and source.platform == Platform.LOCAL
+
+
 def _allows_user_device(authority, session_id) -> bool:
     """True only when *session_id* is an explicitly local conversation (``Platform.LOCAL``), or belongs
-    to the legacy local-only sidecar (which has no live-session table). Every messaging-platform
-    conversation (channels, groups, DMs — including the operator's own messaging DMs) and any
-    unregistered or source-less authority session fails closed so neither its turns nor delegated
-    children can reach the user's computer."""
+    to an authority that explicitly opts in via ``allows_unregistered_local_device`` (the legacy
+    local-only sidecar). Every messaging-platform conversation (channels, groups, DMs — including the
+    operator's own messaging DMs) and any unregistered or source-less authority session fails closed so
+    neither its turns nor delegated children can reach the user's computer."""
     if getattr(authority, "allows_unregistered_local_device", False):
         return True
     source = getattr(authority.sessions.get(session_id), "source", None)
-    return source is not None and source.platform == Platform.LOCAL
+    return _is_local_source(source)
+
+
+def release_if_not_local(authority, session_id, source) -> None:
+    """Withdraw *session_id*'s sticky device route as soon as its live source stops being local."""
+    if not _is_local_source(source):
+        release_session_devices(authority, [session_id])
 
 
 def withdraw_only(transport, device: Optional[Mapping[str, Any]]) -> None:

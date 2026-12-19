@@ -30,4 +30,23 @@ def build_memory_parser(subparsers, *, cmd_memory: Callable) -> None:
     _reset_parser.add_argument(
         "--target", choices=["all", "memory", "user"], default="all",
         help="Which store to reset: 'all' (default), 'memory', or 'user'")
+    _share_parser = memory_sub.add_parser(
+        "share", help="Copy chosen user-profile entries (e.g. your time zone) to other profiles",
+        description="Copy entries you pick from this profile's USER.md into the profiles you name. "
+            "Shows each profile's result first; a different local value for the same field is only "
+            "replaced if you confirm it, and a profile with memory.write_approval on gets a pending "
+            "write for /memory pending. Agent notes (MEMORY.md) and sessions are never copied, and "
+            "nothing stays in sync afterwards.")
+    _share_parser.add_argument(
+        "--to", action="append", metavar="PROFILE",
+        help="Profile to copy into (repeat for several); required")
+    _share_parser.add_argument(
+        "--entry", action="append", type=int, metavar="N",
+        help="Entry number from --list to copy (repeat for several); omitted = pick interactively")
+    _share_parser.add_argument("--list", action="store_true", help="List this profile's USER.md entries")
+    _share_parser.add_argument(
+        "--replace", action="store_true",
+        help="Replace a recipient's different value for the same field without asking")
+    add_yes_flag(_share_parser, help="Copy without the final confirmation (conflicts are skipped "
+                                     "unless --replace)")
     memory_parser.set_defaults(func=cmd_memory)

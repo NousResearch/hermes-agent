@@ -81,6 +81,8 @@ The most common report looks like this: you tell the agent where something lives
 
 3. **Check you are reading the same memory you wrote.** Memory is per [agent](../profiles.md): `hermes -p work` (or `work chat` / `work gateway start`) reads `~/.hermes/profiles/work/memories/`, not `~/.hermes/memories/`. A CLI session in the default agent and a Telegram bot on another agent do not share notes. `hermes profile list` shows what exists.
 
+   To give another agent one fact you already taught this one (your time zone, say) without sharing everything, use [`hermes memory share`](#sharing-chosen-facts-with-other-agents-hermes-memory-share).
+
 4. **Check memory is enabled.** `memory.memory_enabled: false` (or `memory` under `agent.disabled_toolsets`) removes the tool entirely — the model cannot save anything, whatever it says. See [Configuration](#configuration).
 
 5. **Remember the snapshot is frozen at session start.** A fact saved in the current session is visible to the *next* session, not to another session that was already running. Start a new session (`/new`, or a fresh CLI invocation) after the write.
@@ -367,6 +369,37 @@ the write is refused and stays pending for you to reject. A `replace`/`patch`/`r
 staged before this pinning existed has no verifiable target and is refused too:
 reject it and recreate the change. `/memory approve` lists the full text of
 every entry it overwrote or removed.
+
+## Sharing chosen facts with other agents (`hermes memory share`)
+
+Each [agent](../profiles.md) keeps its own memory, so a fact like your time zone has to be told to every
+agent separately. `hermes memory share` copies only the user-profile (USER.md) entries you pick from the
+current agent into the agents you name:
+
+```bash
+hermes memory share --list                      # number this agent's USER.md entries
+hermes memory share --to family                 # pick entries in a checklist, then preview
+hermes -p work memory share --to family --to coach --entry 2
+```
+
+Before anything is written, each named agent gets a preview line per entry:
+
+```
+  → family  (saved when you confirm)
+      ! differs   has 'Time zone: Europe/Berlin'; replaced with 'Timezone: America/Los_Angeles' only if you confirm
+```
+
+- `+ add`: the entry is new there. `= has it`: the identical entry is already there.
+- `! differs`: that agent already holds a different value for the same field (the text before the
+  first `:`, ignoring case and spaces). You are asked about each one; without a yes (or `--replace`) the
+  local value stays. With `--yes`, conflicts are skipped unless `--replace` is also given.
+- An agent with `memory.write_approval: true` does not get a direct write: the change waits in its own
+  queue (`hermes -p <agent> chat`, then `/memory pending`).
+
+Only the source agent's USER.md is opened, and only the chosen entries are copied. Its agent notes
+(MEMORY.md), chat history and every other file are never read or copied, and nothing stays in sync: a later edit here does
+not reach the other agents. Each agent's new chats load what it was given; running chats keep the
+memory they started with.
 
 ## Background review notifications (`display.memory_notifications`)
 

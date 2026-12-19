@@ -6,10 +6,12 @@ Filesystem-only, so every action works before ``kanban init`` and must ignore th
 from __future__ import annotations
 
 import argparse
+import json
 from typing import Optional
 
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
+from hermes_cli.kanban_db_boards import create_policy_revision, parse_create_policy, set_create_policy
 from hermes_cli.kanban_output import _err, _fmt_counts, _json_out
 
 
@@ -160,6 +162,39 @@ def _cmd_boards_set_default_workdir(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_boards_policy(args: argparse.Namespace) -> int:
+    normed = kb.get_current_board()
+    if args.slug:
+        normed, rc = _board_slug_arg(args, "policy", must_exist=True)
+        if rc:
+            return rc
+    if args.clear or args.require or args.assignee:
+        try:
+            set_create_policy(normed, require=args.require, assignees=args.assignee, clear=args.clear)
+        except ValueError as exc:
+            return _err(f"kanban boards policy: {exc}", 2)
+    policy = kb.read_board_metadata(normed).get("create_policy")
+    revision = create_policy_revision(policy) if policy is not None else None
+    parsed, shape_error = parse_create_policy(policy) if policy is not None else ({}, None)
+    if _json_out(args, {"board": normed, "create_policy": policy, "revision": revision}
+                 | ({"error": shape_error} if shape_error else {})):
+        return 1 if shape_error else 0
+    if policy is None:
+        print(f"Board {normed!r} has no create policy: any card may be created.")
+        return 0
+    if shape_error:
+        print(f"Board {normed!r} create policy ({revision}) is malformed, so every new card "
+              f"is refused: {shape_error}\n  Stored value: {json.dumps(policy)}\n"
+              f"  Fix: hermes kanban boards policy {normed} --clear, then set it again.")
+        return 1
+    print(f"Board {normed!r} create policy ({revision}):")
+    if parsed.get("require"):
+        print("  Every new card needs: " + ", ".join(parsed["require"]))
+    if "assignees" in parsed:
+        print("  Allowed assignees:    " + (", ".join(parsed["assignees"]) or "(none)"))
+    return 0
+
+
 def _cmd_boards_export(args: argparse.Namespace) -> int:
     from hermes_cli import kanban_transfer
     from hermes_cli.sizefmt import format_bytes
@@ -216,4 +251,5 @@ _BOARD_HANDLERS = {
     "set-default-workdir": _cmd_boards_set_default_workdir,
     "export": _cmd_boards_export,
     "import": _cmd_boards_import,
+    "policy": _cmd_boards_policy,
 }

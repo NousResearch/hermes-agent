@@ -25,7 +25,7 @@ Tasks where the agent does one turn and stops don't need `/goal`. Tasks where *y
 
 `/goal` and [Kanban](./kanban) both keep Hermes working without you re-prompting, so it's tempting to assume one flows into the other. It doesn't — the boundary is sharp:
 
-- **`/goal` is single-session.** The loop feeds continuation prompts back into *this* conversation until the judge says done. Setting a goal never creates a kanban card, never assigns work to another agent, and never fans out. There is no handoff to the board, implicit or otherwise.
+- **`/goal` is single-session.** The loop feeds continuation prompts back into *this* conversation until the judge says done. Setting a goal never creates a kanban card, never assigns work to another agent, and never fans out. The only way onto the board is the explicit, reviewed [`/goal handoff`](#handing-a-goal-to-the-board-goal-handoff).
 - **Kanban is a board of many tasks.** Each card is dispatched to its own worker process with its own session. Cards, dependencies, assignees, and handoffs live on the board — not in `/goal`.
 - **The overlap is deliberate, and small.** A kanban card created with `--goal` runs the same Ralph-style continuation engine as `/goal` — but *inside that one card's worker session*. It borrows the engine, not the board. See [Goal-mode cards](./kanban#goal-mode-cards---goal).
 
@@ -36,7 +36,7 @@ Tasks where the agent does one turn and stops don't need `/goal`. Tasks where *y
 | One card on the board that should keep iterating until its acceptance criteria are met | A kanban card with `--goal` |
 
 :::note
-If you want work on the board, put it there yourself (`hermes kanban create …`) — `/goal` won't do it for you. The reverse is also true: pausing, resuming, or clearing a goal in this chat never creates, claims, or moves a kanban card.
+If you want work on the board, put it there yourself (`hermes kanban create …`) or hand the goal over with `/goal handoff` — `/goal` never does it on its own. Pausing, resuming, or clearing a goal in this chat never creates, claims, or moves a kanban card.
 :::
 
 ## Quick start
@@ -72,6 +72,7 @@ What you'll see:
 | `/goal gate` or `/goal gate list` | List the goal's gates and their pass/fail state. |
 | `/goal gate remove <N>` | Remove the Nth gate (1-based). |
 | `/goal gate clear` | Remove all gates. |
+| `/goal handoff <agent> [--board <slug>]` | Preview moving this goal onto a goal-mode Kanban card for `<agent>`; add `--yes` to create it. See [Handing a goal to the board](#handing-a-goal-to-the-board-goal-handoff). |
 
 The classic CLI, TUI, Desktop, dashboard chat, and messaging gateway use one shared `/goal` command handler. This includes draft/show, inline contracts, wait/unwait, quality gates, and the clear/stop/done aliases. Desktop goal controls use the same handler, too. ACP does not currently advertise or implement `/goal`.
 
@@ -80,6 +81,23 @@ On Desktop, a finished goal's card gets a **✕ Dismiss goal** button right away
 `/goal draft <text>` both creates the goal and starts its first turn, including when drafting is unavailable and Hermes falls back to a free-form goal. `draft` is a whole-word subcommand: `/goal drafting docs` keeps `drafting docs` as the literal objective without calling the draft model.
 
 Messaging platforms retain their access rules: `/goal gate add` requires an explicitly configured gateway admin; listing, removing, and clearing gates remain available for recovery. Rendering and turn scheduling are surface-specific, but command parsing and persisted goal changes are shared.
+
+## Handing a goal to the board: `/goal handoff`
+
+When a goal outgrows this chat, hand what is left of it to a [goal-mode Kanban card](./kanban#goal-mode-cards---goal):
+
+```
+/goal handoff analyst                 # preview: title, criteria, remaining budget; nothing is created
+/goal handoff analyst --yes           # create the card on your current board, then pause this goal
+/goal handoff analyst --board research --yes --consent-board   # another board needs your consent
+```
+
+- The card's body carries the goal, its completion contract, the `/goal add` criteria and the gate commands as text; its goal budget is the turns left in this round (`max_turns − turns used`).
+- The chat goal pauses only after the board confirmed the card, and its status names the card (`handed off to card t_… on board …`). `/goal resume` is refused while it is handed off, so only the card's loop runs; `/goal clear` drops it here. The card and the chat goal keep separate state from then on.
+- A retry is safe: confirming again (the reply was lost, or the pause did not save) returns the same card and finishes the pause; it never creates a second card.
+- If the board refuses the card (its [create policy](./kanban) does not allow that agent, say), nothing is created and the chat goal stays as it was.
+- A board other than your current one (`hermes kanban boards switch`) needs `--consent-board`. On messaging platforms `--yes` requires a configured gateway admin, like `/goal gate add`; previews are open to everyone.
+- Gate commands are not run by the card's judge; the worker is told to run them. The card uses the board's default workspace, not this chat's working directory.
 
 ## Completion contracts
 

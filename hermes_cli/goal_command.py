@@ -11,6 +11,7 @@ import re
 from typing import Callable
 
 from hermes_cli import goals
+from hermes_cli.goals import board_handoff
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +56,11 @@ def _resume(mgr, arg, render):
     if turns is not None and not 1 <= turns <= _MAX_CONTINUE_TURNS:
         return GoalCommandResult(render("gateway.goal.continue_range", "/goal continue: N must be 1-{max} turns.",
                                         max=_MAX_CONTINUE_TURNS), error=True)
+    if (mgr.state is not None and mgr.state.status == "paused"
+            and (mgr.state.paused_reason or "").startswith(board_handoff.HANDOFF_PAUSE_PREFIX)):
+        # Resuming would run a second loop beside the card's; the card owns the work now.
+        return GoalCommandResult(f"This goal was {mgr.state.paused_reason}; that card's loop is running it. "
+                                 "Use /goal clear to drop it here, or /goal -- <text> for a new goal.", error=True)
     state = mgr.resume(max_turns=turns)
     if state is None:
         return GoalCommandResult(render("gateway.goal.no_resume", "No goal to resume."))
@@ -168,7 +174,19 @@ _BARE_CONTROL_VERBS = frozenset({"resume", "continue", "unpause", "pause", "stat
 _RESUME_VERBS = frozenset({"resume", "continue", "unpause"})
 _TURN_COUNT = re.compile(r"[+-]?\d+")
 # First words that make a command goal control (the gateway busy path dispatches these).
-_CONTROL_FIRST_WORDS = _BARE_CONTROL_VERBS | {"wait", "gate", *_SUBGOAL_HANDLERS}
+_CONTROL_FIRST_WORDS = _BARE_CONTROL_VERBS | {"wait", "gate", "handoff", *_SUBGOAL_HANDLERS}
+
+
+def _handoff(mgr, arg, authorize_gate):
+    # The card's worker runs as another agent with its own tools: confirming needs the same explicit
+    # approval as adding a gate (messaging: a configured admin). Previews stay open to everyone.
+    if "--yes" in arg.split() and authorize_gate():
+        return GoalCommandResult("⛔ /goal handoff --yes requires an explicitly configured gateway admin.", error=True)
+    try:
+        output, paused, error = board_handoff.handoff(mgr, arg)
+    except ValueError as exc:
+        return GoalCommandResult(f"/goal handoff: {exc}\n{board_handoff.USAGE}", error=True)
+    return GoalCommandResult(output, clear_pending="pause" if paused else None, error=error)
 
 
 def _bare_control(mgr, verb, rest, render):
@@ -283,6 +301,9 @@ def dispatch_goal_command(
         if verb == "gate":
             prefix = "/goal gate"
             return _gate(mgr, rest, authorize_gate)
+        if verb == "handoff":
+            prefix = "/goal handoff"
+            return _handoff(mgr, rest, authorize_gate)
         if subgoal_handler := _SUBGOAL_HANDLERS.get(verb):
             prefix = f"/goal {verb}"
             if not mgr.has_goal():

@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use hermes_core::{HermesError, HermesResult};
+use hermes_security::is_sensitive_home_credential_path;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
@@ -516,6 +517,62 @@ fn clean_media_path(raw: &str) -> Option<String> {
         return None;
     }
     Some(path.to_owned())
+}
+
+/// Filter extracted `MEDIA:` markers, removing malformed markers and local
+/// paths that resolve to sensitive home credential locations.
+///
+/// Markers containing NUL, ASCII control characters, or leading/trailing
+/// whitespace are dropped. Only `http://` and `https://` URLs
+/// (case-insensitive ASCII scheme) are treated as remote URLs; every other URI
+/// scheme (`file:`, `ftp://`, `data:`, `javascript:`, ...) is refused. Safe
+/// local paths keep their original spelling and first-seen order. `home` is
+/// forwarded to [`is_sensitive_home_credential_path`], so callers should pass
+/// the resolved home directory when available; `~` prefixes and lexical
+/// credential components are refused even when `home` is `None`.
+#[must_use]
+pub fn filter_safe_media_markers(markers: Vec<String>, home: Option<&Path>) -> Vec<String> {
+    markers
+        .into_iter()
+        .filter(|marker| !is_blocked_media_marker(marker, home))
+        .collect()
+}
+
+fn is_blocked_media_marker(marker: &str, home: Option<&Path>) -> bool {
+    if marker != marker.trim() || marker.chars().any(|ch| ch == '\0' || ch.is_control()) {
+        return true;
+    }
+    if is_http_media_url(marker) {
+        return false;
+    }
+    if has_disallowed_uri_scheme(marker) {
+        return true;
+    }
+    is_sensitive_home_credential_path(Path::new(marker), home)
+}
+
+fn is_http_media_url(marker: &str) -> bool {
+    marker.split_once("://").is_some_and(|(scheme, _)| {
+        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+    })
+}
+
+fn has_disallowed_uri_scheme(marker: &str) -> bool {
+    let Some((scheme, rest)) = marker.split_once(':') else {
+        return false;
+    };
+    let mut chars = scheme.chars();
+    if !chars.next().is_some_and(|ch| ch.is_ascii_alphabetic()) {
+        return false;
+    }
+    if !chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.')) {
+        return false;
+    }
+    // Windows drive-letter paths such as `C:\chart.png` are local paths.
+    if scheme.len() == 1 && rest.starts_with(['/', '\\']) {
+        return false;
+    }
+    true
 }
 
 /// Outcome of an outbound delivery attempt.
@@ -1536,5 +1593,58 @@ mod tests {
         assert_eq!(media.len(), MAX_MEDIA_ATTACHMENTS);
         assert_eq!(media[0], "/tmp/file_0.png");
         assert_eq!(media[MAX_MEDIA_ATTACHMENTS - 1], "/tmp/file_15.png");
+    }
+
+    #[test]
+    fn filter_safe_media_markers_refuses_home_credentials_and_keeps_safe_targets() {
+        let (_, media) = extract_media_markers(
+            "MEDIA:~/.codex/auth.json\nMEDIA:~/.ssh/id_rsa\nMEDIA:/tmp/chart.png\nMEDIA:https://example.com/a.png\nMEDIA:http://example.com/b.png",
+        );
+        assert_eq!(
+            filter_safe_media_markers(media, None),
+            vec![
+                "/tmp/chart.png".to_owned(),
+                "https://example.com/a.png".to_owned(),
+                "http://example.com/b.png".to_owned(),
+            ]
+        );
+
+        let (_, media) = extract_media_markers(
+            "MEDIA:/home/alice/.aws/credentials\nMEDIA:/home/alice/.azure/accessTokens.json\nMEDIA:/home/alice/.config/gcloud/credentials.db\nMEDIA:/home/alice/.netrc\nMEDIA:/home/alice/_netrc\nMEDIA:/home/alice/chart.png",
+        );
+        assert_eq!(
+            filter_safe_media_markers(media, Some(Path::new("/home/alice"))),
+            vec!["/home/alice/chart.png".to_owned()]
+        );
+    }
+
+    #[test]
+    fn filter_safe_media_markers_rejects_non_http_schemes_and_control_markers() {
+        let markers = vec![
+            "file:///home/alice/.netrc".to_owned(),
+            "FILE:///home/alice/.netrc".to_owned(),
+            "file:/home/alice/.netrc".to_owned(),
+            "ftp://example.com/a.png".to_owned(),
+            "data:image/png;base64,AAAA".to_owned(),
+            "javascript:alert(1)".to_owned(),
+            " /tmp/leading-space.png".to_owned(),
+            "/tmp/trailing-space.png ".to_owned(),
+            "\t/tmp/leading-tab.png".to_owned(),
+            "/tmp/nul\0.png".to_owned(),
+            "/tmp/control\u{1}.png".to_owned(),
+            "/tmp/delete\u{7f}.png".to_owned(),
+            "/tmp/newline\n.png".to_owned(),
+            "/tmp/chart.png".to_owned(),
+            "https://example.com/a.png".to_owned(),
+            "HTTP://example.com/b.png".to_owned(),
+        ];
+        assert_eq!(
+            filter_safe_media_markers(markers, Some(Path::new("/home/alice"))),
+            vec![
+                "/tmp/chart.png".to_owned(),
+                "https://example.com/a.png".to_owned(),
+                "HTTP://example.com/b.png".to_owned(),
+            ]
+        );
     }
 }

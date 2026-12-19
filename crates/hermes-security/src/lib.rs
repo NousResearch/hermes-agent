@@ -27,7 +27,9 @@ pub mod tls;
 use hermes_core::HermesError;
 use thiserror::Error;
 
-pub use approval::{ApprovalDecision, ApprovalEngine, ApprovalMode, RiskLevel};
+pub use approval::{
+    ApprovalDecision, ApprovalEngine, ApprovalMode, RiskLevel, is_sensitive_home_credential_path,
+};
 pub use environment::{is_dangerous_env_key, validate_env_entry, validate_env_key};
 pub use pairing::{
     DEFAULT_LOCKOUT_BASE_SECS, DEFAULT_LOCKOUT_MAX_SECS, DEFAULT_MAX_ATTEMPTS, DEFAULT_TTL_SECS,

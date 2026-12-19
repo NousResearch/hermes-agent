@@ -23,6 +23,8 @@
 
 pub use hermes_core::ApprovalMode;
 
+use std::ffi::OsStr;
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
 use hermes_core::{ApprovalConfig, HermesResult};
@@ -1766,8 +1768,37 @@ const SENSITIVE_SHELL_RC_FILES: &[&str] = &[
     ".bash_profile",
     ".zprofile",
 ];
-const SENSITIVE_HOME_DIRS: &[&str] = &[".ssh", ".codex"];
-const SENSITIVE_CREDENTIAL_FILES: &[&str] = &[".netrc", ".pgpass", ".npmrc", ".pypirc"];
+/// Home-relative directories holding credentials or private keys. Entries may
+/// span multiple components (for example `.config/gh`).
+const SENSITIVE_HOME_DIRS: &[&str] = &[
+    ".ssh",
+    ".aws",
+    ".azure",
+    ".codex",
+    ".gnupg",
+    ".kube",
+    ".docker",
+    ".config/gh",
+    ".config/gcloud",
+];
+/// Credential files that are sensitive when they live directly in home.
+const SENSITIVE_CREDENTIAL_FILES: &[&str] = &[
+    ".netrc",
+    "_netrc",
+    ".pgpass",
+    ".npmrc",
+    ".pypirc",
+    ".git-credentials",
+];
+/// Credential filenames that are sensitive inside a sensitive home directory.
+const SENSITIVE_DIR_CREDENTIAL_FILES: &[&str] = &[
+    ".env",
+    "auth.json",
+    "credentials",
+    "credentials.json",
+    "id_rsa",
+    "id_ed25519",
+];
 const SENSITIVE_HERMES_HOME_FILES: &[&str] = &[".env", ".op.env", "config.yaml"];
 
 fn contains_sensitive_ln_destination(command: &str) -> bool {
@@ -2201,15 +2232,14 @@ fn sensitive_parsed_link_path(path: &NormalizedSensitivePath<'_>) -> bool {
 }
 
 fn sensitive_home_relative_path(relative: &[&str]) -> bool {
-    if relative
-        .first()
-        .is_some_and(|component| SENSITIVE_HOME_DIRS.contains(component))
-    {
+    if relative_contains_sensitive_home_dir(relative) {
         return true;
     }
     if relative.len() == 1
         && (SENSITIVE_SHELL_RC_FILES.contains(&relative[0])
-            || SENSITIVE_CREDENTIAL_FILES.contains(&relative[0]))
+            || SENSITIVE_CREDENTIAL_FILES
+                .iter()
+                .any(|credential| relative[0].eq_ignore_ascii_case(credential)))
     {
         return true;
     }
@@ -2218,11 +2248,275 @@ fn sensitive_home_relative_path(relative: &[&str]) -> bool {
         .is_some_and(|(root, rest)| *root == ".hermes" && sensitive_hermes_home_relative_path(rest))
 }
 
+fn relative_contains_sensitive_home_dir(relative: &[&str]) -> bool {
+    (0..relative.len()).any(|index| sensitive_home_dir_starts_at_str(relative, index))
+}
+
+fn sensitive_home_dir_starts_at_str(relative: &[&str], index: usize) -> bool {
+    SENSITIVE_HOME_DIRS.iter().any(|entry| {
+        entry.split('/').enumerate().all(|(offset, part)| {
+            relative
+                .get(index + offset)
+                .is_some_and(|component| component.eq_ignore_ascii_case(part))
+        })
+    })
+}
+
 fn sensitive_hermes_home_relative_path(relative: &[&str]) -> bool {
     match relative {
         [name] | ["profiles", _, name] => SENSITIVE_HERMES_HOME_FILES.contains(name),
         _ => false,
     }
+}
+
+/// Maximum number of symlink hops followed while inspecting a path.
+const MAX_SYMLINK_RESOLUTION_DEPTH: usize = 16;
+
+/// Reject UNC/device paths and paths containing NUL or control bytes before
+/// any filesystem access.
+fn dangerous_path_is_refused(path: &Path) -> bool {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    bytes.starts_with(b"\\\\")
+        || bytes.starts_with(b"//")
+        || bytes.starts_with(b"\\\\?\\")
+        || bytes.starts_with(b"\\\\.\\")
+        || bytes
+            .iter()
+            .any(|byte| *byte == b'\x00' || byte.is_ascii_control())
+}
+
+/// Return `true` when `path` points at a credential file or sensitive
+/// credential directory under the user's home directory.
+///
+/// `.` and `..` segments are normalized before matching, `~` prefixes are
+/// treated as home-relative, and when `home` is supplied paths beneath that
+/// root are checked relative to it. Sensitive directory components such as
+/// `.ssh`, `.aws`, `.azure`, `.codex`, `.gnupg`, `.kube`, `.docker`,
+/// `.config/gh`, and `.config/gcloud` are compared ASCII case-insensitively,
+/// as are bare home credential files (`.netrc`, `_netrc`, `.pypirc`,
+/// `.npmrc`, `.git-credentials`, and `.pgpass`) and credential filenames
+/// (`.env`, `auth.json`, `credentials`, `credentials.json`, `id_rsa`,
+/// `id_ed25519`) inside sensitive directories.
+///
+/// UNC/device paths and paths containing NUL or control bytes are refused
+/// before any filesystem access. Symlink components are resolved recursively
+/// (bounded to [`MAX_SYMLINK_RESOLUTION_DEPTH`] hops) so dangling symlinks,
+/// parent-directory symlinks, and symlinks into credential locations are
+/// refused; filesystem errors other than `NotFound` fail closed. Non-UTF-8
+/// path components are never decoded and never panic.
+#[must_use]
+pub fn is_sensitive_home_credential_path(path: &Path, home: Option<&Path>) -> bool {
+    if dangerous_path_is_refused(path) || home.is_some_and(dangerous_path_is_refused) {
+        return true;
+    }
+    if lexical_home_credential_path_is_sensitive(path, home) {
+        return true;
+    }
+    let canonical_home = match home {
+        Some(home) => match std::fs::canonicalize(home) {
+            Ok(canonical) => Some(canonical),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => return true,
+        },
+        None => None,
+    };
+    if let Some(canonical_home) = canonical_home.as_deref()
+        && lexical_home_credential_path_is_sensitive(path, Some(canonical_home))
+    {
+        return true;
+    }
+    if symlink_components_are_sensitive(path, home, canonical_home.as_deref(), 0) {
+        return true;
+    }
+    match std::fs::canonicalize(path) {
+        Ok(canonical_path) => {
+            lexical_home_credential_path_is_sensitive(&canonical_path, home)
+                || canonical_home.as_deref().is_some_and(|canonical_home| {
+                    lexical_home_credential_path_is_sensitive(&canonical_path, Some(canonical_home))
+                })
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => true,
+    }
+}
+
+fn symlink_components_are_sensitive(
+    path: &Path,
+    home: Option<&Path>,
+    canonical_home: Option<&Path>,
+    depth: usize,
+) -> bool {
+    let components: Vec<Component<'_>> = path.components().collect();
+    let mut prefix = PathBuf::new();
+    for (index, component) in components.iter().enumerate() {
+        prefix.push(component.as_os_str());
+        match std::fs::symlink_metadata(&prefix) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                if depth >= MAX_SYMLINK_RESOLUTION_DEPTH {
+                    return true;
+                }
+                let Ok(target) = std::fs::read_link(&prefix) else {
+                    return true;
+                };
+                let base = if target.is_absolute() {
+                    target
+                } else {
+                    match prefix.parent() {
+                        Some(parent) => parent.join(&target),
+                        None => target,
+                    }
+                };
+                // A symlink whose target cannot be stat'ed is unresolvable or
+                // dangling; fail closed.
+                if std::fs::symlink_metadata(&base).is_err() {
+                    return true;
+                }
+                let mut resolved = base;
+                for remaining in &components[index + 1..] {
+                    resolved.push(remaining.as_os_str());
+                }
+                if dangerous_path_is_refused(&resolved)
+                    || lexical_home_credential_path_is_sensitive(&resolved, home)
+                    || canonical_home.is_some_and(|canonical_home| {
+                        lexical_home_credential_path_is_sensitive(&resolved, Some(canonical_home))
+                    })
+                    || symlink_components_are_sensitive(&resolved, home, canonical_home, depth + 1)
+                {
+                    return true;
+                }
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(_) => return true,
+        }
+    }
+    false
+}
+
+fn lexical_home_credential_path_is_sensitive(path: &Path, home: Option<&Path>) -> bool {
+    let normalized = normalize_lexical_path(path);
+    if let Some(home) = home {
+        let normalized_home = normalize_lexical_path(home);
+        if let Ok(relative) = normalized.strip_prefix(&normalized_home)
+            && home_relative_components_are_sensitive(&normal_components(relative))
+        {
+            return true;
+        }
+    }
+    if let Ok(relative) = normalized.strip_prefix(Path::new("~"))
+        && home_relative_components_are_sensitive(&normal_components(relative))
+    {
+        return true;
+    }
+    let components = normal_components(&normalized);
+    components_contain_sensitive_home_dir(&components)
+        || trailing_credential_in_sensitive_dir(&components)
+}
+
+fn home_relative_components_are_sensitive(components: &[&OsStr]) -> bool {
+    if components.is_empty() {
+        return false;
+    }
+    if components.len() == 1
+        && components[0].to_str().is_some_and(|name| {
+            SENSITIVE_CREDENTIAL_FILES
+                .iter()
+                .any(|credential| name.eq_ignore_ascii_case(credential))
+                || SENSITIVE_SHELL_RC_FILES.contains(&name)
+        })
+    {
+        return true;
+    }
+    if components_contain_sensitive_home_dir(components)
+        || trailing_credential_in_sensitive_dir(components)
+    {
+        return true;
+    }
+    hermes_home_components_are_sensitive(components)
+}
+
+fn components_contain_sensitive_home_dir(components: &[&OsStr]) -> bool {
+    (0..components.len()).any(|index| sensitive_home_dir_starts_at_os(components, index))
+}
+
+fn trailing_credential_in_sensitive_dir(components: &[&OsStr]) -> bool {
+    let Some((last, parents)) = components.split_last() else {
+        return false;
+    };
+    if !last.to_str().is_some_and(|name| {
+        SENSITIVE_DIR_CREDENTIAL_FILES
+            .iter()
+            .any(|credential| name.eq_ignore_ascii_case(credential))
+    }) {
+        return false;
+    }
+    (0..parents.len()).any(|index| sensitive_home_dir_starts_at_os(parents, index))
+}
+
+fn hermes_home_components_are_sensitive(components: &[&OsStr]) -> bool {
+    let Some((root, rest)) = components.split_first() else {
+        return false;
+    };
+    if !os_component_matches(root, ".hermes") {
+        return false;
+    }
+    let sensitive_leaf = |component: &OsStr| {
+        SENSITIVE_HERMES_HOME_FILES
+            .iter()
+            .any(|file| os_component_matches(component, file))
+    };
+    match rest {
+        [name] => sensitive_leaf(name),
+        [profiles, _, name] => os_component_matches(profiles, "profiles") && sensitive_leaf(name),
+        _ => false,
+    }
+}
+
+fn sensitive_home_dir_starts_at_os(components: &[&OsStr], index: usize) -> bool {
+    SENSITIVE_HOME_DIRS.iter().any(|entry| {
+        entry.split('/').enumerate().all(|(offset, part)| {
+            components
+                .get(index + offset)
+                .is_some_and(|component| os_component_matches(component, part))
+        })
+    })
+}
+
+fn os_component_matches(component: &OsStr, expected: &str) -> bool {
+    component
+        .to_str()
+        .is_some_and(|component| component.eq_ignore_ascii_case(expected))
+}
+
+fn normal_components(path: &Path) -> Vec<&OsStr> {
+    path.components()
+        .filter_map(|component| match component {
+            Component::Normal(part) => Some(part),
+            _ => None,
+        })
+        .collect()
+}
+
+fn normalize_lexical_path(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir => normalized.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if normalized
+                    .file_name()
+                    .is_some_and(|name| name != OsStr::new(".."))
+                {
+                    normalized.pop();
+                } else if !normalized.has_root() {
+                    normalized.push("..");
+                }
+            }
+            Component::Normal(part) => normalized.push(part),
+        }
+    }
+    normalized
 }
 
 fn executable_is(word: &ShellWord, expected: &str) -> bool {
@@ -4563,6 +4857,233 @@ mod tests {
         ] {
             assert_not_sensitive_link(command);
         }
+    }
+
+    #[test]
+    fn sensitive_home_credential_paths_reject_credential_directories_and_files() {
+        for path in [
+            "~/.codex/auth.json",
+            "~/.ssh/id_rsa",
+            "~/.ssh/id_ed25519",
+            "~/.aws/credentials",
+            "~/.aws/credentials.json",
+            "~/.azure/accessTokens.json",
+            "~/.gnupg/secring.gpg",
+            "~/.kube/config",
+            "~/.docker/config.json",
+            "~/.config/gh/hosts.yml",
+            "~/.config/gcloud/credentials.db",
+            "~/.config/gcloud/application_default_credentials.json",
+            "~/.netrc",
+            "~/_netrc",
+            "~/.pypirc",
+            "~/.npmrc",
+            "~/.git-credentials",
+            "~/.hermes/.env",
+            "~/.hermes/config.yaml",
+            "~/.hermes/profiles/work/.env",
+            "~/.SSH/id_rsa",
+            "../.ssh/id_rsa",
+            "foo/./.ssh/../.ssh/id_rsa",
+            "/tmp/work/.codex/auth.json",
+        ] {
+            assert!(
+                is_sensitive_home_credential_path(Path::new(path), None),
+                "{path} must be refused"
+            );
+        }
+        for path in [
+            "/tmp/report.png",
+            "/tmp/aws/credentials",
+            "/tmp/.awsx/credentials",
+            "/tmp/.azurex/credentials",
+            "/tmp/.sshx/id_rsa",
+            "~/.config/gcloudx/credentials",
+            "~/project/auth.json",
+            "~/project/_netrc",
+            "~/.ssh/../report.png",
+        ] {
+            assert!(
+                !is_sensitive_home_credential_path(Path::new(path), None),
+                "{path} must be allowed"
+            );
+        }
+
+        let home = Path::new("/home/alice");
+        for path in [
+            "/home/alice/.codex/auth.json",
+            "/home/alice/.ssh/id_rsa",
+            "/home/alice/.azure/accessTokens.json",
+            "/home/alice/.netrc",
+            "/home/alice/_netrc",
+            "/home/alice/.npmrc",
+            "/home/alice/.config/gcloud/credentials.db",
+            "/home/alice/project/../.aws/credentials",
+        ] {
+            assert!(
+                is_sensitive_home_credential_path(Path::new(path), Some(home)),
+                "{path} must be refused under home"
+            );
+        }
+        for path in [
+            "/home/alice/report.png",
+            "/home/alice/project/auth.json",
+            "/home/alice/project/_netrc",
+            "/home/alice/.azurex/credentials",
+            "/home/alice/.config/gcloudx/credentials",
+            "/home/alice/.ssh/../report.png",
+        ] {
+            assert!(
+                !is_sensitive_home_credential_path(Path::new(path), Some(home)),
+                "{path} must be allowed under home"
+            );
+        }
+    }
+
+    #[test]
+    fn sensitive_home_credential_paths_reject_unc_device_and_control_paths() {
+        for path in [
+            r"\\server\share\file.png",
+            "//server/share/file.png",
+            r"\\?\C:\secret.png",
+            r"\\.\PhysicalDrive0",
+            "/tmp/has\0nul.png",
+            "/tmp/has\u{1}control.png",
+            "/tmp/has\nnewline.png",
+        ] {
+            assert!(
+                is_sensitive_home_credential_path(Path::new(path), None),
+                "{path:?} must be refused"
+            );
+            assert!(
+                is_sensitive_home_credential_path(Path::new(path), Some(Path::new("/home/alice"))),
+                "{path:?} must be refused under home"
+            );
+        }
+    }
+
+    #[test]
+    fn sensitive_home_credential_paths_handle_empty_and_non_utf8_paths() {
+        assert!(!is_sensitive_home_credential_path(Path::new(""), None));
+        assert!(!is_sensitive_home_credential_path(
+            Path::new(""),
+            Some(Path::new("/home/alice"))
+        ));
+
+        #[cfg(unix)]
+        {
+            use std::ffi::OsString;
+            use std::os::unix::ffi::OsStringExt as _;
+
+            let plain = PathBuf::from(OsString::from_vec(b"/tmp/\xffreport.png".to_vec()));
+            assert!(!is_sensitive_home_credential_path(&plain, None));
+
+            let mut nested_bytes = b"/tmp/".to_vec();
+            nested_bytes.push(0xFF);
+            nested_bytes.extend_from_slice(b"/.codex/auth.json");
+            let nested = PathBuf::from(OsString::from_vec(nested_bytes));
+            assert!(is_sensitive_home_credential_path(&nested, None));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sensitive_home_credential_paths_reject_symlinks_into_home_credentials() {
+        use std::os::unix::fs::symlink;
+
+        let temp =
+            tempfile::tempdir().unwrap_or_else(|error| panic!("tempdir must build: {error}"));
+        let home = temp.path().join("home");
+        let codex = home.join(".codex");
+        let ssh = home.join(".ssh");
+        std::fs::create_dir_all(&codex)
+            .unwrap_or_else(|error| panic!("mkdir must succeed: {error}"));
+        std::fs::create_dir_all(&ssh).unwrap_or_else(|error| panic!("mkdir must succeed: {error}"));
+        let auth = codex.join("auth.json");
+        let id_rsa = ssh.join("id_rsa");
+        std::fs::write(&auth, b"{}").unwrap_or_else(|error| panic!("write must succeed: {error}"));
+        std::fs::write(&id_rsa, b"key")
+            .unwrap_or_else(|error| panic!("write must succeed: {error}"));
+        let safe_file = temp.path().join("report.png");
+        std::fs::write(&safe_file, b"png")
+            .unwrap_or_else(|error| panic!("write must succeed: {error}"));
+
+        let auth_link = temp.path().join("avatar.png");
+        let key_link = temp.path().join("key.png");
+        let safe_link = temp.path().join("safe-link.png");
+        symlink(&auth, &auth_link).unwrap_or_else(|error| panic!("symlink must succeed: {error}"));
+        symlink(&id_rsa, &key_link).unwrap_or_else(|error| panic!("symlink must succeed: {error}"));
+        symlink(&safe_file, &safe_link)
+            .unwrap_or_else(|error| panic!("symlink must succeed: {error}"));
+
+        assert!(is_sensitive_home_credential_path(&auth_link, Some(&home)));
+        assert!(is_sensitive_home_credential_path(&auth_link, None));
+        assert!(is_sensitive_home_credential_path(&key_link, Some(&home)));
+        assert!(!is_sensitive_home_credential_path(&safe_link, Some(&home)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sensitive_home_credential_paths_reject_dangling_and_parent_dir_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let temp =
+            tempfile::tempdir().unwrap_or_else(|error| panic!("tempdir must build: {error}"));
+        let home = temp.path().join("home");
+        let ssh = home.join(".ssh");
+        std::fs::create_dir_all(&ssh).unwrap_or_else(|error| panic!("mkdir must succeed: {error}"));
+
+        // Dangling symlink pointing at a missing credential under ~/.ssh.
+        let dangling_ssh = temp.path().join("dangling-ssh.png");
+        symlink(ssh.join("id_rsa"), &dangling_ssh)
+            .unwrap_or_else(|error| panic!("symlink must succeed: {error}"));
+
+        // Dangling symlink pointing at a missing ~/.netrc.
+        let dangling_netrc = temp.path().join("dangling-netrc.png");
+        symlink(home.join(".netrc"), &dangling_netrc)
+            .unwrap_or_else(|error| panic!("symlink must succeed: {error}"));
+
+        // Parent-directory symlink into ~/.ssh with a missing leaf.
+        let ssh_alias = temp.path().join("ssh-alias");
+        symlink(&ssh, &ssh_alias).unwrap_or_else(|error| panic!("symlink must succeed: {error}"));
+        let missing_leaf = ssh_alias.join("id_ed25519");
+
+        // Relative symlink target resolved against the link's parent directory.
+        let links = temp.path().join("links");
+        std::fs::create_dir_all(&links)
+            .unwrap_or_else(|error| panic!("mkdir must succeed: {error}"));
+        let relative_netrc = links.join("relative-netrc.png");
+        symlink("../home/.netrc", &relative_netrc)
+            .unwrap_or_else(|error| panic!("symlink must succeed: {error}"));
+
+        assert!(is_sensitive_home_credential_path(
+            &dangling_ssh,
+            Some(&home)
+        ));
+        assert!(is_sensitive_home_credential_path(&dangling_ssh, None));
+        assert!(is_sensitive_home_credential_path(
+            &dangling_netrc,
+            Some(&home)
+        ));
+        assert!(is_sensitive_home_credential_path(
+            &missing_leaf,
+            Some(&home)
+        ));
+        assert!(is_sensitive_home_credential_path(
+            &relative_netrc,
+            Some(&home)
+        ));
+
+        // Symlink chains deeper than the bound fail closed.
+        let safe = temp.path().join("safe.png");
+        std::fs::write(&safe, b"png").unwrap_or_else(|error| panic!("write must succeed: {error}"));
+        let mut chain = safe;
+        for index in 0..18 {
+            let link = temp.path().join(format!("chain-{index}.png"));
+            symlink(&chain, &link).unwrap_or_else(|error| panic!("symlink must succeed: {error}"));
+            chain = link;
+        }
+        assert!(is_sensitive_home_credential_path(&chain, None));
     }
 
     #[test]

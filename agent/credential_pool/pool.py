@@ -40,6 +40,7 @@ from agent.credential_pool_errors import (
     redact_error_text,
 )
 from agent.credential_pool_model_cooldowns import (
+    FAILURE_REASON_USAGE_WINDOW,
     CredentialPoolModelCooldownMixin,
     model_cooldown_until,
 )
@@ -1463,6 +1464,13 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             # return the NEXT key — the wrong one.
             entry = self._find(lambda e: e.runtime_api_key == api_key_hint)
         return entry
+
+    def record_usage_window(self, entry: PooledCredential, model: str, reset_at: Optional[float]) -> None:
+        """Record just the window. The caller owns retry order and must not rotate into another route."""
+        with self._lock, self._store_synced():
+            current = self._find(lambda row: row.id == entry.id)
+            if current is not None and current.runtime_api_key == entry.runtime_api_key:
+                self._cool_down_model(current, model, {"reset_at": reset_at}, FAILURE_REASON_USAGE_WINDOW)
 
     def mark_exhausted_and_rotate(self, **failure: Any) -> Optional[PooledCredential]:
         """Mark the entry that failed (``_mark_failed_entry``) and rotate to the next usable one; the replacement's

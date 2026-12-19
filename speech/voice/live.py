@@ -43,20 +43,30 @@ import http.client
 import json
 import logging
 import threading
+import time
 import urllib.error
 import urllib.request
 import uuid
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import quote
 
 import httpx
 from typing import Any, Optional
 
 from agent.codex_headers import codex_cloudflare_headers
+from agent.credential_pool import (
+    AUTH_TYPE_OAUTH, STATUS_DEAD, CredentialPool, PooledCredential, credential_pool_entry_serves_endpoint,
+    get_pool_strategy, load_pool, model_cooldown_until, read_credential_pool,
+)
+from agent import credential_pool_bound_refresh
+from agent.credential_pool_model_cooldowns import FEATURE_SCOPE
+from agent.credential_pool_selection import eligible_pool_entries, pick_pool_entry
+from agent.credential_pool_timestamps import _parse_absolute_timestamp
+from agent.retry_utils import parse_retry_after_seconds, reset_delay_from_message
 from agent.voice_turn_route import voice_instructions
 from hermes_cli import auth_codex, nous_account
-from hermes_cli.auth_constants import AuthError
+from hermes_cli.auth_constants import AuthError, CODEX_RATE_LIMITED_CODE
 from hermes_cli.urllib_security import open_credentialed_url
 from hermes_constants import get_hermes_home
 from speech.voice import live_auth
@@ -99,6 +109,8 @@ SESSION_REQUEST_TIMEOUT_S = 30.0
 SOURCE_CONFIG = "voice.gpt_live.api_key"
 SOURCE_API_KEY = "OpenAI API key"
 SOURCE_CHATGPT = "ChatGPT subscription"
+_VOICE_SCOPE = FEATURE_SCOPE + "gpt-live"
+_QUOTA_NOTICE = "GPT-Live: no ChatGPT sign-in has available quota. Try again after usage resets."
 SOURCE_NOUS = "Nous subscription"
 # The Nous tool gateway route for GPT-Live (``tool-gateway.<TOOL_GATEWAY_DOMAIN>/api/passthrough/openai-live``).
 NOUS_GATEWAY_VENDOR = "openai-live"
@@ -118,11 +130,70 @@ _opened: OrderedDict[str, tuple[str, LiveCredential]] = OrderedDict()
 _opened_lock = threading.Lock()
 
 
+@dataclass(frozen=True, kw_only=True)
+class _PoolLogin(LiveCredential):
+    pool: CredentialPool = field(repr=False)
+    entry: PooledCredential = field(repr=False)
+
+
+class _QuotaUnavailable(RuntimeError):
+    """A login exists, but it is cooling down. This is not a request for a new sign-in."""
+
+
+def _next_login(pool: CredentialPool, base_url: str, *, read_only: bool = False,
+                tried: Optional[set[str]] = None, deadline: Optional[float] = None) -> Optional[_PoolLogin]:
+    """Only ChatGPT sign-ins on the same route. Refresh and count just the row we will dial."""
+    entries = pool.entries()
+    rows = [e for e in entries if e.auth_type == AUTH_TYPE_OAUTH and e.last_status != STATUS_DEAD
+            and credential_pool_entry_serves_endpoint(e, base_url)]
+    # The single-credential cooldown policy counts the whole pool, not just this route.
+    ids = {e.id for e in rows}.difference(tried or ())
+    available = eligible_pool_entries(entries, model=_VOICE_SCOPE, ids=ids)
+    if not available and not tried and any(
+            model_cooldown_until(e, _VOICE_SCOPE) or e.last_error_code == 429 for e in rows):
+        raise _QuotaUnavailable(_QUOTA_NOTICE)
+    strategy = get_pool_strategy(pool.provider)
+    while available:
+        row = pick_pool_entry(available, strategy)
+        available.remove(row)
+        if not read_only:
+            row = _commit_login(pool, row, base_url, deadline)
+        if row is not None:
+            return _PoolLogin(row.runtime_api_key, base_url, live_auth.KIND_SUBSCRIPTION, SOURCE_CHATGPT,
+                              pool=pool, entry=row)
+    return None
+
+
+def _commit_login(pool: CredentialPool, row: PooledCredential, base_url: str,
+                  deadline: Optional[float]) -> Optional[PooledCredential]:
+    try:
+        if deadline is not None and deadline - time.monotonic() < live_auth.MIN_ATTEMPT_S:
+            return None
+        if credential_pool_bound_refresh.refresh_bound_entry(pool, row.id) is None:
+            return None
+        if deadline is not None and deadline - time.monotonic() < live_auth.MIN_ATTEMPT_S:
+            return None
+        entry = pool.commit(row.id, model=_VOICE_SCOPE, endpoint_url=base_url)
+        return entry if entry and entry.auth_type == AUTH_TYPE_OAUTH else None
+    except (AuthError, httpx.HTTPError, OSError) as exc:
+        logger.warning("GPT-Live: a pooled ChatGPT sign-in is unavailable (%s)", type(exc).__name__)
+        return None
+
+
 def _chatgpt_sign_in(read_only: bool) -> Optional[LiveCredential]:
     """The profile's ``openai-codex`` sign-in (bearer + Codex base URL), or None."""
     try:
+        rows = read_credential_pool("openai-codex")
+        if rows:
+            # load_pool can seed or persist rows. A status poll must not touch the store.
+            pool = (CredentialPool("openai-codex", [PooledCredential.from_dict("openai-codex", r)
+                                                   for r in rows if isinstance(r, dict)])
+                    if read_only else load_pool("openai-codex"))
+            return _next_login(pool, auth_codex._codex_pool_route_base_url(), read_only=read_only)
         creds = auth_codex.resolve_codex_runtime_credentials(read_only=read_only)
     except (AuthError, httpx.HTTPError, OSError) as exc:
+        if isinstance(exc, AuthError) and exc.code == CODEX_RATE_LIMITED_CODE:
+            raise _QuotaUnavailable(_QUOTA_NOTICE) from exc
         # A refresh the login server cannot answer must not block a working API key (auto).
         logger.warning("GPT-Live: the ChatGPT sign-in is unavailable (%s)", type(exc).__name__)
         return None
@@ -199,6 +270,7 @@ class _Credentials:
     sign_in: Optional[LiveCredential]
     key: Optional[LiveCredential]
     nous: _NousLogin
+    limited: bool
 
 
 def _resolve_credentials(live: dict[str, Any], *, read_only: bool = False) -> _Credentials:
@@ -206,10 +278,15 @@ def _resolve_credentials(live: dict[str, Any], *, read_only: bool = False) -> _C
     try in order. ``read_only`` (status) never refreshes or adopts a sign-in."""
     preference = live_auth.auth_preference(live, live_auth.AUTH_MODES_WITH_NOUS)
     uses = live_auth.kinds(preference)
-    sign_in = _chatgpt_sign_in(read_only) if read_only or live_auth.KIND_SUBSCRIPTION in uses else None
+    limited = False
+    try:
+        sign_in = _chatgpt_sign_in(read_only) if read_only or live_auth.KIND_SUBSCRIPTION in uses else None
+    except _QuotaUnavailable:
+        sign_in, limited = None, True
     key = _api_key(live)
     nous = _nous_login(read_only) if read_only or live_auth.KIND_NOUS in uses else _NousLogin()
-    return _Credentials(preference, live_auth.ordered(preference, sign_in, key, nous.credential), sign_in, key, nous)
+    candidates = live_auth.ordered(preference, sign_in, key, nous.credential)
+    return _Credentials(preference, candidates, sign_in, key, nous, limited)
 
 
 def _chatgpt_voice(live: dict[str, Any]) -> str:
@@ -233,9 +310,14 @@ def gpt_live_status(voice: dict[str, Any]) -> dict[str, Any]:
     creds = _resolve_credentials(live, read_only=True)
     first = creds.candidates[0].kind if creds.candidates else None
     subscription = first == live_auth.KIND_SUBSCRIPTION
+    status = live_auth.access_status(ACCESS, creds.preference, creds.sign_in, creds.key, NO_CREDENTIAL_REASON,
+                                     creds.nous.credential)
+    if creds.limited:
+        status["credentials"]["subscription"] = True
+        if not creds.candidates and live_auth.KIND_SUBSCRIPTION in live_auth.kinds(creds.preference):
+            status["reason"] = _QUOTA_NOTICE
     return {
-        **live_auth.access_status(ACCESS, creds.preference, creds.sign_in, creds.key, NO_CREDENTIAL_REASON,
-                                  creds.nous.credential),
+        **status,
         # "refresh": an expired Nous login the next call refreshes; "ready": a verified one.
         "nous_login": ("refresh" if creds.nous.refresh else "ready") if creds.nous.credential else None,
         "model": CHATGPT_LIVE_MODEL if subscription else str(live.get("model") or DEFAULT_LIVE_MODEL),
@@ -300,23 +382,59 @@ def _api_session(cred: LiveCredential, sdp_offer: str, history: Optional[list], 
         return json.loads(resp.read().decode("utf-8"))
 
 
-def _vendor_detail(raw: str) -> str:
-    """The sentence a person can act on: ChatGPT's voice-limit notice (e.g. "Voice is unavailable
-    until usage resets in 6 hours.") when the subscription call carries one, else the raw body."""
+def _voice_limit(raw: str) -> tuple[str, Optional[float]]:
+    """Only a ChatGPT voice-limit notice identifies a spent allowance, not a generic HTTP 429."""
     try:
-        notice = (json.loads(raw).get("voice_limit_message") or {}).get("description_markdown")
+        notice = json.loads(raw).get("voice_limit_message") or {}
+        detail = notice.get("description_markdown")
     except (ValueError, AttributeError):
-        notice = None
-    return notice.strip() if isinstance(notice, str) and notice.strip() else raw[:600]
+        return "", None
+    if not isinstance(detail, str) or not detail.strip():
+        return "", None
+    reset_at = _parse_absolute_timestamp(notice.get("reset_at") or notice.get("resets_at"))
+    return detail.strip(), reset_at
+
+
+def _call_pool(login: _PoolLogin, sdp_offer: str, history: Optional[list], timeout_s: float) -> dict[str, Any]:
+    """Share the subscription attempt's budget. A refusal is final unless it is a voice quota."""
+    deadline = time.monotonic() + timeout_s
+    tried: set[str] = set()
+    while True:
+        tried.add(login.entry.id)
+        try:
+            return _chatgpt_call(login, sdp_offer, history, timeout_s)
+        except urllib.error.HTTPError as exc:
+            if exc.code != 429:
+                raise
+            raw = exc.read(8192).decode("utf-8", "replace")
+            detail, reset_at = _voice_limit(raw)
+            if not detail:
+                raise live_auth.VendorRefusal(exc.code, raw[:600]) from exc
+            now = time.time()
+            if reset_at is None or reset_at <= now:
+                delay = parse_retry_after_seconds(exc.headers) or reset_delay_from_message(detail)
+                reset_at = now + delay if delay else None
+            login.pool.record_usage_window(login.entry, _VOICE_SCOPE, reset_at)
+            following = None
+            if deadline - time.monotonic() >= live_auth.MIN_ATTEMPT_S:
+                following = _next_login(login.pool, login.base_url, tried=tried, deadline=deadline)
+            timeout_s = deadline - time.monotonic()
+            if not following or timeout_s < live_auth.MIN_ATTEMPT_S:
+                raise live_auth.VendorRefusal(exc.code, detail) from exc
+            login = following
 
 
 def _open(cred: LiveCredential, sdp_offer: str, history: Optional[list], timeout_s: float) -> dict[str, Any]:
     try:
+        if isinstance(cred, _PoolLogin):
+            return _call_pool(cred, sdp_offer, history, timeout_s)
         if cred.kind == live_auth.KIND_SUBSCRIPTION:
             return _chatgpt_call(cred, sdp_offer, history, timeout_s)
         return _api_session(cred, sdp_offer, history, timeout_s)
     except urllib.error.HTTPError as exc:
-        raise live_auth.VendorRefusal(exc.code, _vendor_detail(exc.read(8192).decode("utf-8", "replace"))) from exc
+        raw = exc.read(8192).decode("utf-8", "replace")
+        detail, _ = _voice_limit(raw)
+        raise live_auth.VendorRefusal(exc.code, detail or raw[:600]) from exc
     except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:  # no HTTP answer: DNS, TLS, timeout
         raise live_auth.VendorUnreachable(str(getattr(exc, "reason", None) or exc)) from exc
 
@@ -350,6 +468,8 @@ def create_webrtc_session(sdp_offer: str, history: Optional[list] = None) -> dic
     creds = _resolve_credentials(_live_section())
     candidates = creds.candidates
     if not candidates:
+        if creds.limited:
+            raise _QuotaUnavailable(_QUOTA_NOTICE)
         if creds.nous.refusal and creds.preference in (live_auth.AUTH_AUTO, live_auth.AUTH_NOUS):
             raise RuntimeError(creds.nous.refusal)
         status = live_auth.access_status(ACCESS, creds.preference, creds.sign_in, creds.key, NO_CREDENTIAL_REASON,
@@ -359,6 +479,10 @@ def create_webrtc_session(sdp_offer: str, history: Optional[list] = None) -> dic
         ACCESS, creds.preference, candidates,
         lambda cred, timeout_s: _open_and_track(cred, sdp_offer, history, timeout_s),
         api_key_exists=creds.key is not None, attempt_cap_s=SESSION_REQUEST_TIMEOUT_S)
+    if creds.limited and not fallback:
+        # Auto used a paid credential without dialing the already cooling subscription.
+        fallback = {"reason": "quota", "status": 429, "detail": _QUOTA_NOTICE,
+                    "from": live_auth.KIND_SUBSCRIPTION, "to": candidates[0].kind}
     return {**result, **({"auth_fallback": fallback} if fallback else {})}
 
 

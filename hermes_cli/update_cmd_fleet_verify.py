@@ -218,7 +218,7 @@ def _settle_units_proven_current(restart, fleet_rows: list) -> bool:
     return True
 
 
-def _record_owed_gateway_inventory(plan, stopped_unmapped_pids=()) -> None:
+def _record_owed_gateway_inventory(plan, stopped_unmapped_pids=(), stopped_mapped=None) -> None:
     """Name the pre-update gateways on the obligation once their restart is owed.
 
     The pull arms the obligation before the restart phase knows what it owes. An inventory-less
@@ -244,13 +244,26 @@ def _record_owed_gateway_inventory(plan, stopped_unmapped_pids=()) -> None:
             return
         recorded = inventory["runtimes"]
     from dataclasses import asdict
-    rows = [
+    mapped_rows = [
         asdict(runtime) for runtime in getattr(plan, "runtimes", ()) or ()
         if getattr(runtime, "kind", None) == "gateway"
         and isinstance(getattr(runtime, "profile", None), str)
         and runtime.profile.strip() and runtime.profile != "unknown"
-    ] + [{"kind": "gateway", "profile": None, "pid": pid, "stopped_unmapped": True}
-         for pid in sorted(stopped_unmapped_pids)]
+    ]
+    current_mapped_pids = {
+        row.get("pid") for row in mapped_rows
+        if isinstance(row.get("pid"), int) and not isinstance(row.get("pid"), bool) and row["pid"] > 0
+    }
+    for pid, profile in sorted((stopped_mapped or {}).items()):
+        if (isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 and pid not in current_mapped_pids
+                and isinstance(profile, str) and profile.strip() and profile != "unknown"):
+            mapped_rows.append({"kind": "gateway", "profile": profile.strip(), "pid": pid})
+            current_mapped_pids.add(pid)
+    rows = mapped_rows + [
+        {"kind": "gateway", "profile": None, "pid": pid, "stopped_unmapped": True}
+        for pid in sorted(stopped_unmapped_pids)
+        if not (isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 and pid in current_mapped_pids)
+    ]
     rows = [row for row in rows if row not in recorded]
     if rows:
         # Not armed any more (a pre-restart probe settled an inventory-less record): re-arm, the
@@ -497,7 +510,7 @@ def _verify_fleet_after_update(restart, *, _pre_update_plan, _windows_gateway_re
                 # live to restart this time): keep owing it rather than clearing the obligation.
                 print("  ⚠ A gateway owed a restart by a previous update is still not serving this checkout.")
                 restart.incomplete = _gateway_owed = True
-    if getattr(restart, "stopped_unmapped_pids", None):
+    if getattr(restart, "stopped_unmapped_pids", None) or getattr(restart, "stopped_mapped_gateways", None):
         # A gateway stopped with no successor is owed a restart, not "accounted for": keep the
         # fleet obligation armed so the startup warning names it until someone restarts it.
         restart.incomplete = _gateway_owed = True
@@ -507,11 +520,12 @@ def _verify_fleet_after_update(restart, *, _pre_update_plan, _windows_gateway_re
         # warns about it, and the next `hermes update` retries the restart.
         from hermes_cli.update_receipt import record_followup
         stopped = sorted(getattr(restart, "stopped_unmapped_pids", None) or ())
+        stopped_mapped = getattr(restart, "stopped_mapped_gateways", None) or {}
         record_followup("gateway_restart", _owed_restart_reason(
             restart, stopped, gateway_owed=_gateway_owed, stale_serves=_stale_serves_owed,
             down_serves=set(_dashboards_down or ())))
         with _best_effort('Fleet restart inventory not recorded: %s'):
-            _record_owed_gateway_inventory(_pre_update_plan, stopped)
+            _record_owed_gateway_inventory(_pre_update_plan, stopped, stopped_mapped=stopped_mapped)
     if _units_settled:
         # Credited units changed the restart result; save it with the final verdict so it agrees with
         # the follow-up above.

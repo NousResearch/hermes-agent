@@ -104,11 +104,53 @@ def _in_left_running_unit(pid: int, units) -> bool:
 def stale_fleet_survivor_pids(fleet: list, already_signalled: set) -> list[int]:
     """Live PIDs the fleet matrix stamped ``stale`` that the restart phase never touched."""
     pids: list[int] = []
+    seen: set[int] = set(already_signalled)
     for row in fleet or []:
         pid = row.get("pid") if isinstance(row, dict) else None
-        if row.get("state") == "stale" and isinstance(pid, int) and pid > 0 and pid not in already_signalled:
+        if row.get("state") == "stale" and isinstance(pid, int) and pid > 0 and pid not in seen:
+            seen.add(pid)
             pids.append(pid)
     return pids
+
+
+def _has_identified_profile(profile: object) -> bool:
+    return isinstance(profile, str) and bool(profile.strip()) and profile != "unknown"
+
+
+def _profile_home_for_name(profile: object):
+    if not _has_identified_profile(profile):
+        return None
+    target = str(profile).strip()
+    try:
+        from hermes_cli.update_receipt import _profile_homes
+        for name, home in _profile_homes():
+            if name == target:
+                return home
+    except (OSError, ValueError, RuntimeError):
+        logger.debug("Could not resolve profile home for %r", target, exc_info=True)
+    return None
+
+
+def _is_supervised_stale_gateway(pid: int, service_pids: set[int], *, profile: object = None) -> bool:
+    """True when *pid* is owned by a service manager or external supervisor that will respawn it.
+
+    On macOS launchd runs ``osascript -> stderr_timestamp -> gateway run``, so ``launchctl`` reports
+    the wrapper PID rather than the Python gateway PID; ``_pid_in_service_tree`` catches the
+    wrapped child (same idiom as ``main_dashboard._launchd_job_owning_backend``, #116503), and
+    ``gateway_declares_external_supervisor`` catches custom KeepAlive supervisors (#110637) and
+    launchd's ``--external-supervisor`` flag.
+    """
+    from hermes_cli.gateway_supervised_restart import gateway_declares_external_supervisor, pid_in_service_tree
+    from hermes_cli.update_cmd_fleet import _gateway_home_for_pid
+
+    if pid_in_service_tree(pid, service_pids):
+        return True
+    try:
+        home = _profile_home_for_name(profile) or _gateway_home_for_pid(pid)
+        return gateway_declares_external_supervisor(pid, home=home)
+    except (OSError, ValueError, RuntimeError):
+        logger.debug("Could not probe external supervisor for stale gateway PID %s", pid, exc_info=True)
+        return False
 
 
 def signal_stale_fleet_survivors(fleet: list, restart, drain_budget: float) -> list[int]:
@@ -122,7 +164,9 @@ def signal_stale_fleet_survivors(fleet: list, restart, drain_budget: float) -> l
     from hermes_cli.update_cmd_fleet import _drain_or_signal_gateway_for_update, _restart_left_pending, _signalled_identity
 
     left_running = restart.left_running_units
-    pids = [pid for pid in stale_fleet_survivor_pids(fleet, set(restart.killed_pids))
+    self_pending = getattr(restart, "self_restart_pending_pids", None)
+    already_handled = set(restart.killed_pids) | (set(self_pending) if isinstance(self_pending, set) else set())
+    pids = [pid for pid in stale_fleet_survivor_pids(fleet, already_handled)
             if not _in_left_running_unit(pid, left_running)]
     if not pids:
         return []
@@ -131,32 +175,61 @@ def signal_stale_fleet_survivors(fleet: list, restart, drain_budget: float) -> l
         service_pids = set(_get_service_pids(all_profiles=True))
     except Exception:
         service_pids = set()
-    labels = {row.get("pid"): str(row.get("profile") or "gateway") for row in fleet if isinstance(row, dict)}
+    profile_by_pid: dict[int, object] = {}
+    for row in fleet:
+        if not isinstance(row, dict):
+            continue
+        row_pid = row.get("pid")
+        if not (isinstance(row_pid, int) and row_pid > 0):
+            continue
+        # Multiplexed gateways can emit multiple rows per PID: prefer an identified profile.
+        if row_pid not in profile_by_pid or (
+            not _has_identified_profile(profile_by_pid[row_pid]) and _has_identified_profile(row.get("profile"))
+        ):
+            profile_by_pid[row_pid] = row.get("profile")
+    labels = {pid: str(profile or "gateway") for pid, profile in profile_by_pid.items()}
     print()
     print(f"  ⚠ {len(pids)} gateway process(es) still run the pre-update code — requesting a restart")
     signalled: list[int] = []
     manual: list[int] = []
+    mapped_manual: dict[int, str] = {}
+    unmapped_manual: list[int] = []
     for pid in pids:
+        profile = profile_by_pid.get(pid)
         label = f"{labels.get(pid, 'gateway')} (PID {pid})"
+        supervised = _is_supervised_stale_gateway(pid, service_pids, profile=profile)
         try:
             born = _signalled_identity(pid)
-            if _drain_or_signal_gateway_for_update(pid, drain_budget, label):
+            if _drain_or_signal_gateway_for_update(
+                pid, drain_budget, label, self_restart_pending=self_pending,
+            ):
                 signalled.append(pid)
+                if isinstance(self_pending, set) and pid in self_pending:
+                    # Ancestor gateway draining itself asynchronously (#100179/#119597): still live
+                    # until this updater exits, so never count it as a stopped manual process.
+                    continue
                 restart.killed_pids.add(pid)
-                if pid not in service_pids:
+                if not supervised:
                     manual.append(pid)
+                    if _has_identified_profile(profile):
+                        mapped_manual[pid] = str(profile).strip()
+                    else:
+                        unmapped_manual.append(pid)
             else:
                 # Still running live work past the wait: it restarts itself once idle; never stopped.
-                _restart_left_pending(pid, label, None, born, supervised=pid in service_pids)
+                _restart_left_pending(pid, label, self_pending, born, supervised=supervised)
         except Exception as exc:
             logger.warning("Could not signal stale gateway PID %s: %s", pid, exc)
             print(f"  ⚠ {label}: could not be signalled ({exc}) — restart it by hand")
     if manual:
-        # No successor: the receipt's gateway_restart follow-up names them and the fleet
-        # obligation stays armed, so the stop is never silent (codemap §6 V7).
+        # No successor: profile-mapped stops stay named by profile (never duplicated as unmapped,
+        # which deadlocks single-profile hosts); only profile-less stops join stopped_unmapped_pids.
+        stopped_mapped = getattr(restart, "stopped_mapped_gateways", None)
+        if isinstance(stopped_mapped, dict) and mapped_manual:
+            stopped_mapped.update(mapped_manual)
         stopped = getattr(restart, "stopped_unmapped_pids", None)
-        if isinstance(stopped, set):
-            stopped.update(manual)
+        if isinstance(stopped, set) and unmapped_manual:
+            stopped.update(unmapped_manual)
         print(f"  → Stopped {len(manual)} manual gateway process(es) that had no supervisor to respawn them")
         print("    Restart manually: hermes gateway run")
         if len(manual) > 1:

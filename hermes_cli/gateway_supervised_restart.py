@@ -10,14 +10,41 @@ supervisor (SIGUSR1 drain), and success is a fresh supervised PID — never the 
 
 from __future__ import annotations
 
+import logging
 import sys
 from pathlib import Path
 
 from agent.deadline import poll_until
 
+logger = logging.getLogger(__name__)
+
 # A custom KeepAlive supervisor keeps its own respawn interval (launchd's is ~once per 10s,
 # per LAUNCHD_SUPERVISION_VERIFY_TIMEOUT); 15s matches _wait_for_launchd_service_pid's budget.
 SUPERVISED_REPLACEMENT_VERIFY_TIMEOUT = 15.0
+
+
+def pid_in_service_tree(pid: int, service_pids: set) -> bool:
+    """True when *pid* is directly in *service_pids* or descends from one of them.
+
+    On macOS launchd runs ``osascript -> stderr_timestamp -> gateway run``, so ``launchctl`` reports
+    the wrapper PID rather than the Python gateway PID (same idiom as
+    ``main_dashboard._launchd_job_owning_backend``, #116503).
+    """
+    if pid in service_pids:
+        return True
+    if not service_pids:
+        return False
+    try:
+        from hermes_cli.dashboard_procs import _process_ancestors
+        return any(anc in service_pids for anc in _process_ancestors(pid))
+    except (OSError, ValueError):
+        logger.debug("Could not inspect ancestors for gateway PID %s", pid, exc_info=True)
+        return False
+
+
+def exclude_service_tree_pids(pids, service_pids: set) -> list[int]:
+    """Filter *pids* to drop every PID in *service_pids* or descending from one."""
+    return [pid for pid in pids if not pid_in_service_tree(int(pid), service_pids)]
 
 
 def gateway_declares_external_supervisor(pid: int, home: Path | None = None) -> bool:

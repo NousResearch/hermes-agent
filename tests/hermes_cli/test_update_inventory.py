@@ -150,3 +150,14 @@ class TestReceiptIntegration:
         payload = json.loads(path.read_text(encoding="utf-8"))
         assert payload["plan"]["install_method"] == "git"
         assert len(payload["plan"]["runtimes"]) == 2
+
+
+@pytest.mark.platforms("macos")
+def test_detect_supervisor_recognizes_launchd_wrapper_descendant(monkeypatch):
+    """On macOS launchd agents run osascript -> stderr_timestamp -> gateway run, so launchctl
+    reports the wrapper PID rather than the Python gateway PID."""
+    monkeypatch.setattr("hermes_cli.dashboard_procs._process_ancestors", lambda pid: [90654, 90653] if pid == 90667 else [])
+
+    assert ui._detect_supervisor_for_pid(90667, {90653}) == "launchd"
+    assert ui._detect_supervisor_for_pid(99999, {90653}) == "manual"
+

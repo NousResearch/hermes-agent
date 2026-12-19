@@ -249,10 +249,13 @@ def _discover_bare(service_pids: set[int]) -> tuple[list[dict], list[str]]:
     """``(bare gateways, notices)``: this install's ``gateway run`` processes outside any unit."""
     from gateway.status import get_process_start_time
     from hermes_cli.gateway import _capture_gateway_argv, _get_service_pids, find_gateway_pids
+    from hermes_cli.gateway_supervised_restart import exclude_service_tree_pids
     from hermes_cli.update_cmd_fleet import _scoped_manual_gateway_pids
     from hermes_cli.update_fleet_scope import gateway_pid_home
     exclude = set(service_pids) | set(_get_service_pids(all_profiles=True))
-    pids = _scoped_manual_gateway_pids(find_gateway_pids(exclude_pids=exclude, all_profiles=True))
+    pids = exclude_service_tree_pids(
+        _scoped_manual_gateway_pids(find_gateway_pids(exclude_pids=exclude, all_profiles=True)), exclude,
+    )
     bare, notices = [], []
     for pid in pids:
         pid = int(pid)

@@ -224,6 +224,33 @@ describe('HADESK-420: Hermes Market skill detail lock toggle and Edit visibility
     await waitFor(() => expect(card.querySelector('[data-slot="skill-locked-indicator"]')).toBeNull())
   })
 
+  it('filters to locked skills and clears the constraint without changing the skills', async () => {
+    await renderMarketSkills()
+
+    expect(await screen.findByRole('button', { name: 'arxiv' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /^Filters/ }))
+    const panel = within(await screen.findByRole('dialog', { name: 'Filters' }))
+    const toggle = panel.getByRole('button', { name: TRANSLATIONS.en.skills.locked })
+
+    expect(toggle.getAttribute('aria-pressed')).toBe('false')
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-pressed')).toBe('true')
+    fireEvent.keyDown(globalThis.document.body, { key: 'Escape' })
+
+    const lockedCard = (await screen.findByRole('button', { name: 'path-simulation' })).closest('article')!
+    expect(lockedCard.querySelector('[data-slot="skill-locked-indicator"]')).not.toBeNull()
+    expect(screen.queryByRole('button', { name: 'arxiv' })).toBeNull()
+
+    const search = screen.getByRole('textbox', { name: 'Search skills' })
+    fireEvent.change(search, { target: { value: 'arxiv' } })
+    await screen.findByText('No matches')
+    expect(screen.queryByRole('button', { name: 'arxiv' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove: Locked' }))
+    expect(await screen.findByRole('button', { name: 'arxiv' })).toBeTruthy()
+    expect(setSkillLocked).not.toHaveBeenCalled()
+  })
+
   it('offers the working lock toggle for bundled skills on Hermes Market too', async () => {
     await renderMarketSkills()
 

@@ -20,6 +20,10 @@ _DETAIL_SECTIONS = ('thinking', 'tools', 'subagents', 'activity')
 _DETAIL_MODES = frozenset({'hidden', 'collapsed', 'expanded'})
 _STATUSBAR_MODES = ('off', 'top', 'bottom')
 _BOOL_WORDS = {'on': True, 'true': True, 'yes': True, 'off': False, 'false': False, 'no': False}
+_REASONING_FULL_WORDS = {
+    **dict.fromkeys(('full', 'all'), ('full', True, 'expanded')),
+    **dict.fromkeys(('clamp', 'collapse', 'short'), ('clamp', False, 'collapsed')),
+}
 _WRITE_LOCK = threading.Lock()  # one read-modify-write of config.yaml at a time
 
 
@@ -379,7 +383,7 @@ def _set_approval_mode(connection, value):
 async def _set_command_setting(connection, ref, params):
     """``config.set`` for a setting a slash command owns: the same handler code, so the picker, the
     keybind and the typed command agree. ``reasoning`` is ``/reasoning`` (``scope=global`` =
-    ``--global``; show/hide/reset/levels), ``yolo`` with ``scope=global`` is main's Shift+click zap
+    ``--global``; show/hide/full/clamp/reset/levels), ``yolo`` with ``scope=global`` is main's Shift+click zap
     (``approvals.mode`` off / manual)."""
     if (set(params) - {'session_id', 'profile', 'key', 'value', 'scope'} or not ref.session_id
             or params.get('scope', 'session') not in ('session', 'global')):
@@ -408,6 +412,17 @@ async def _set_command_setting(connection, ref, params):
         return {'key': 'yolo', 'value': '1' if enable else '0', 'scope': 'global'}
     if not value:
         raise AuthorityRefusal('invalid_params')
+    if (full_entry := _REASONING_FULL_WORDS.get(value)) is not None:
+        reported, reasoning_full, thinking = full_entry
+
+        def apply_full(cfg):
+            display = _display(cfg)
+            display['reasoning_full'] = reasoning_full
+            _sections(display)['thinking'] = thinking
+            return None, ('display.reasoning_full', 'display.sections.thinking')
+
+        await asyncio.to_thread(_write_profile_config, connection, apply_full)
+        return {'key': 'reasoning', 'value': reported, 'scope': scope}
     from gateway.run import _profile_runtime_scope
     from hermes_constants import parse_reasoning_effort
     from gateway.slash_commands_model import _REASONING_DISPLAY_TOGGLES

@@ -35,6 +35,11 @@ interface SkillCatalogProps {
   onDetailExit?: () => void
   renderInstalledDetail: (skill: SkillInfo, inDialog?: boolean) => ReactNode
   renderInstalledAction?: (skill: SkillInfo, surface?: 'detail' | 'item') => ReactNode | false
+  /** Grouping for installed rows, keyed off the skill (e.g. its category).
+   *  Rows with no skill behind them — the public feed — stay flat. */
+  groupInstalledBy?: (skill: SkillInfo) => string | null
+  /** Rendered above each group's rows in the browser's views. */
+  renderGroupHeader?: (group: string) => ReactNode
 }
 
 /** The profile's installed skills as catalog rows, with the lookups the browser matches the public
@@ -213,7 +218,9 @@ function ScopedSkillCatalog({
   onDetailEscape,
   onDetailExit,
   renderInstalledDetail,
-  renderInstalledAction
+  renderInstalledAction,
+  groupInstalledBy,
+  renderGroupHeader
 }: SkillCatalogProps) {
   const { t } = useI18n()
   // The redesign keeps the feed's frame still while the hub fills in; rows arrive in place.
@@ -325,6 +332,15 @@ function ScopedSkillCatalog({
       actions={actions}
       agentLayout={agentLayout}
       drilldownActive={drilldownActive}
+      groupInstalledBy={
+        groupInstalledBy
+          ? entry => {
+              const skill = catalog.skillsById.get(entry.id)
+
+              return skill ? groupInstalledBy(skill) : null
+            }
+          : undefined
+      }
       headerActions={headerActions}
       installedEntries={catalog.entries}
       installedPending={installedPending || identityPending}
@@ -373,6 +389,7 @@ function ScopedSkillCatalog({
 
         return skill && renderDetailPane ? renderDetailPane(skill) : null
       }}
+      renderGroupHeader={renderGroupHeader}
       renderInstalledAction={(entry, surface) => {
         const skill = catalog.skillsById.get(entry.id)
 

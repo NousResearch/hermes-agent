@@ -14,6 +14,7 @@ import re
 import time
 from contextvars import ContextVar
 from datetime import datetime, timezone, UTC
+from pathlib import Path
 from weakref import WeakValueDictionary
 from typing import Any, Awaitable, Callable, Dict, Iterator, List, Optional, Set
 from hermes_cli import setup_platforms
@@ -22,27 +23,13 @@ logger = logging.getLogger(__name__)
 
 from agent.deadline import run_bounded_async
 from agent.ssl_verify import platform_ssl_context
+from plugins.platforms.telegram.telegram_media import _file_url_to_path
+
 from gateway.platforms._shared import (
     decode_json_list_literal as _decode_json_list_literal,
     extra_or_secret as _extra_or_secret, get_scoped_secret as _get_scoped_secret,
     mark_live_gate_baseline, platform_gate_env as _scoped_gate_env,
 )
-
-
-def _redact_telegram_error_text(error: object, proxy_url: str | None = None) -> str:
-    """Secret-redacted error text; only type + proxy host:port when the proxy URL holds a secret the text may echo."""
-    if proxy_url and isinstance(error, BaseException) and (shown := describe_proxy_error(error, proxy_url)):
-        return shown
-    text = "" if error is None else str(error)
-    if not text:
-        # httpx timeout exceptions (ConnectTimeout, ReadTimeout, ...) stringify to "" — keep the
-        # class name so failure lines never log an empty reason (#111211).
-        return f"<{type(error).__name__}>" if error is not None else text
-    try:
-        from agent.redact import redact_sensitive_text
-        return redact_sensitive_text(text, force=True)
-    except Exception:
-        return "<telegram error redacted>"
 
 
 def _consume_abandoned_task(task: asyncio.Task) -> None:
@@ -225,7 +212,7 @@ from plugins.platforms.telegram.telegram_network import (
 from plugins.platforms.telegram.telegram_outbound import is_visually_empty, resolve_notifications_mode
 from plugins.platforms.telegram.telegram_send_path_recovery import TelegramSendPathRecoveryMixin, mark_send_path_recovered
 from plugins.platforms.telegram.telegram_flood_cooldown import TelegramFloodCooldownMixin, land_persisted_state
-from plugins.platforms.telegram.telegram_send_errors import LOST, classify_send_exception, explain_username_chat_not_found, is_entity_parse_error, maybe_delivered_result as _maybe_delivered_result, send_error_kind, FLOOD, UNSENT, rich_failure_result
+from plugins.platforms.telegram.telegram_send_errors import LOST, classify_send_exception, explain_username_chat_not_found, is_entity_parse_error, maybe_delivered_result as _maybe_delivered_result, send_error_kind, FLOOD, UNSENT, rich_failure_result, _redact_telegram_error_text
 from plugins.platforms.telegram.telegram_split import (
     REPLY_FILE_MAX_BYTES, reply_message_count, send_reply_document, split_reply_anchor)
 from plugins.platforms.telegram.telegram_typing_gate import claim_ai_action, typing_may_fire
@@ -4891,7 +4878,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
     async def send_multiple_images(
         self, chat_id: str, images: list[tuple], metadata: Optional[dict[str, Any]] = None, human_delay: float = 0.0) -> SendResult:
         """Send images as Telegram albums (``telegram_album.send_photo_album``). Animated GIFs can't join a
-        media group (need ``send_animation``) so they go via the base per-image path."""
+        media group (need ``send_animation``), including a local ``file://`` GIF."""
         if not self._bot:
             return SendResult(success=False, error="Not connected")
         if not images:
@@ -4901,7 +4888,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         except Exception as exc:  # pragma: no cover - missing SDK
             logger.warning("[%s] InputMediaPhoto unavailable, falling back to per-image send: %s", self.name, exc)
             return await super().send_multiple_images(chat_id, images, metadata, human_delay)
-        is_anim = lambda url: not url.startswith("file://") and self._is_animation_url(url)
+        is_anim = self._is_animation_url
         animations = [img for img in images if is_anim(img[0])]
         photos = [img for img in images if not is_anim(img[0])]
         from plugins.platforms.telegram.telegram_album import send_animations, send_photo_album
@@ -4915,6 +4902,11 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         self, chat_id: str, image_path: str, caption: Optional[str] = None, reply_to: Optional[str] = None,
         metadata: Optional[dict[str, Any]] = None, **kwargs) -> SendResult:
         """Send a local image file natively as a Telegram photo."""
+        image_path = _file_url_to_path(image_path) if image_path.lower().startswith("file://") else image_path
+        if os.path.splitext(image_path)[1].lower() == ".gif":
+            return await self.send_animation(
+                chat_id=chat_id, animation_url=(await asyncio.to_thread(Path(image_path).resolve)).as_uri(), caption=caption,
+                reply_to=reply_to, metadata=metadata)
         # Pre-compress large raster images to progressive JPEG once; the photo send and the document
         # fallback both reuse the compressed file so either upload stays under media_write_timeout.
         compressed = self._compress_image_to_jpeg(image_path)
@@ -5042,23 +5034,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
     async def send_animation(
         self, chat_id: str, animation_url: str, caption: Optional[str] = None, reply_to: Optional[str] = None,
         metadata: Optional[dict[str, Any]] = None) -> SendResult:
-        """Send an animated GIF natively as a Telegram animation (auto-plays inline)."""
-        if not self._bot:
-            return SendResult(success=False, error="Not connected")
-        try:
-            msg = await self._send_media(
-                self._bot.send_animation, chat_id, reply_to, metadata, "animation", animation=animation_url,
-                caption=self._caption_1024(caption))
-            return SendResult(success=True, message_id=str(msg.message_id))
-        except Exception as e:
-            if (recovered := await self._media_flood_recover(
-                    e, chat_id, lambda _p: self.send_animation(chat_id, animation_url, caption, reply_to, metadata), "animation", metadata=metadata)
-                    or _unconfirmed(e, "animation", as_failure=True)):
-                return recovered
-            logger.error(
-                "[%s] Failed to send Telegram animation, falling back to photo: %s", self.name,
-                _redact_telegram_error_text(e), exc_info=True)
-            return await self.send_image(chat_id, animation_url, caption, reply_to, metadata=metadata)
+        """Send a remote or local GIF as a Telegram animation (auto-plays inline)."""
+        from plugins.platforms.telegram.telegram_media import send_animation as _deliver_animation
+        return await _deliver_animation(self, chat_id, animation_url, caption, reply_to, metadata)
 
     @staticmethod
     def _is_transient_typing_error(exc: Exception) -> bool:

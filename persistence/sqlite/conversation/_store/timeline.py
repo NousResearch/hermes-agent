@@ -97,8 +97,9 @@ def _display_rows_sql(conn, session_id, *, users_only=False):
     # representative, so it lists nothing).
     prompts = " AND NOT timeline_steer_without_marker({0}content, {0}display_kind)" if users_only else ""
     # One message per uid (uid_projection): only its first occurrence takes a slot, showing its live row.
-    admit = partial(uid_admit_sql, conn, sid=":sid")
-    if indexed:
+    copies = legacy_copy_filter(conn, users_only=users_only)
+    admit = partial(uid_admit_sql, conn, sid=":sid", users_only=users_only, indexed=indexed)
+    if indexed and copies:
         return f"""WITH display_slots AS (
             SELECT (SELECT candidate.id FROM messages candidate
                     WHERE candidate.session_id = :sid
@@ -109,16 +110,19 @@ def _display_rows_sql(conn, session_id, *, users_only=False):
             FROM messages m WHERE session_id = :sid AND (active = 1 OR compacted = 1){filters}{not_a_later_copy_sql('m', users_only=users_only)}{admit('m')}
             GROUP BY sort_id
         ), display_rows AS (SELECT {shown_id_sql('display_slots.slot_id', users_only=users_only)} AS row_id, sort_id FROM display_slots)"""
-    copies = legacy_copy_filter(conn, users_only=users_only)
+    # Pre-UID stores retain payload ranking and direct physical row ids.
+    if copies:
+        copies += admit("messages")
+    shown = shown_id_sql("ranked.id", users_only=users_only, indexed=False) if copies else "ranked.id"
     tools = "" if users_only else ", tool_call_id, tool_calls, tool_name"
     return f"""WITH ranked AS (
         SELECT id, MIN(id) OVER identity AS sort_id,
                ROW_NUMBER() OVER (identity ORDER BY active DESC, id DESC) AS preference
-        FROM messages WHERE session_id = :sid AND (active = 1 OR compacted = 1){filters}{copies}{admit('messages')}{prompts.format('')}
-        WINDOW identity AS (PARTITION BY id, role,
+        FROM messages WHERE session_id = :sid AND (active = 1 OR compacted = 1){filters}{copies}{prompts.format('')}
+        WINDOW identity AS (PARTITION BY {"id, " if copies else ""}role,
             CASE WHEN role = 'user' THEN timeline_identity_content(content, display_kind) ELSE content END,
             timestamp{tools})
-    ), display_rows AS (SELECT {shown_id_sql('ranked.id', users_only=users_only)} AS row_id, sort_id FROM ranked WHERE preference = 1)"""
+    ), display_rows AS (SELECT {shown} AS row_id, sort_id FROM ranked WHERE preference = 1)"""
 
 
 # What the shared display dedupe reads of a row: never reasoning or other payload columns. ``api_content`` only
@@ -264,7 +268,8 @@ def _segment_prompt_page(db, session_id, row_id, limit, tool_preview_chars, extr
                             WHERE sort_id >= :start ORDER BY sort_id LIMIT :limit) AS page
             JOIN messages m ON m.id = page.row_id ORDER BY page.sort_id
         """, row_params).fetchall()
-        rows = with_earliest_timestamps(conn, session_id, rows)
+        if legacy_copy_filter(conn):
+            rows = with_earliest_timestamps(conn, session_id, rows)
     return rows, counts["offset"], counts["total"]
 
 
@@ -318,7 +323,8 @@ def _segment_timeline(db, session_id, *, limit, after_row_id):
         """, params).fetchall()
         total = rows[0]["total"] if rows else conn.execute(
             sql + "SELECT COUNT(*) FROM eligible", params).fetchone()[0]
-        rows = _at_earliest_timestamps(conn, session_id, rows)
+        if legacy_copy_filter(conn, users_only=True):
+            rows = _at_earliest_timestamps(conn, session_id, rows)
     return rows, total
 
 

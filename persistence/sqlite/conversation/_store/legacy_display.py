@@ -47,7 +47,7 @@ def legacy_display_page_with_cursor(
             extra = ""
             if copies:
                 extra = "message_uid, compacted, _compressed_summary, "
-                copies += uid_admit_sql(conn, "messages")
+                copies += uid_admit_sql(conn, "messages", indexed=False)
             rows = conn.execute(
                 "SELECT id, role, content, timestamp, tool_call_id, tool_calls, tool_name, active, api_content, "
                 f"{extra}display_kind, display_metadata FROM messages {index_hint} "

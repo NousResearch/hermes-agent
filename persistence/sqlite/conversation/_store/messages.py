@@ -777,7 +777,7 @@ def _clone_message_rows(holder: StoreHolder, conn, tail_ids: list[int], *, sessi
 def _archive_named_rows(
     holder: StoreHolder, conn, session_id: str, compacted_messages: list[dict[str, Any]], covered: list[int], *,
     tail_count: int, carried_messages: Optional[list[dict[str, Any]]], patched_model_config: Any,
-    patch: bool, merged_away: set[int], originals: dict, legacy: tuple,
+    patch: bool, merged_away: set[int], originals: dict, legacy: tuple, replacements: dict[int, int],
 ) -> int:
     """Archive *covered* as summarized and clone every other active row after the new set.
 
@@ -805,8 +805,7 @@ def _archive_named_rows(
     rewind_ids += [row_id for row_id in unseen if row_id not in weak_claims]
     rewind_ids = list(dict.fromkeys(rewind_ids))
     last_summarised_ts = _max_active_timestamp(conn, session_id, rewind_ids)
-    # Collect active donors before deactivating them (#155151).
-    _carry_uid_timestamps(holder, conn, session_id, compacted_messages, exclude_ids=clone_ids)
+    _carry_uid_timestamps(holder, conn, session_id, compacted_messages, exclude_ids=clone_ids, replacements=replacements)
     if rewind_ids:
         placeholders = _placeholders(rewind_ids)
         conn.execute(
@@ -915,7 +914,7 @@ def _archive_and_compact_on_conn(
             from persistence.sqlite._state.errors import HeldRowRewrittenError
             raise HeldRowRewrittenError(
                 f"a held row of session {session_id} was rewritten in place before the commit")
-    refuse_stale_replacements(holder, conn, session_id,
+    replacements = refuse_stale_replacements(holder, conn, session_id,
                               [*compacted_messages, *(held_for_cas or ()), *(carried_messages or ())])
     proved = _proved_coverage(holder, conn, session_id, covered_ids, unresolved_held, watermark)
     recover_legacy_carry_uids(holder, conn, session_id, compacted_messages, watermark)
@@ -925,7 +924,7 @@ def _archive_and_compact_on_conn(
         return _archive_named_rows(holder,
             conn, session_id, compacted_messages, proved[0], tail_count=tail_count,
             carried_messages=carried_messages, patched_model_config=patched_model_config, patch=patch,
-            merged_away=proved[1], originals=originals, legacy=legacy)
+            merged_away=proved[1], originals=originals, legacy=legacy, replacements=replacements)
     tail_ids: list[int] = [] if watermark is None else [int(row["id"]) for row in conn.execute(
         "SELECT id FROM messages WHERE session_id = ? AND active = 1 AND id > ? ORDER BY id",
         (session_id, int(watermark))).fetchall()]
@@ -952,8 +951,7 @@ def _archive_and_compact_on_conn(
     rewind_ids += [row_id for row_id in tail_ids if row_id not in weak_claims]
     rewind_ids = list(dict.fromkeys(rewind_ids))
     last_summarised_ts = _max_active_timestamp(conn, session_id, rewind_ids)
-    # Collect active donors before deactivating them (#155151).
-    _carry_uid_timestamps(holder, conn, session_id, compacted_messages, exclude_ids=clone_ids)
+    _carry_uid_timestamps(holder, conn, session_id, compacted_messages, exclude_ids=clone_ids, replacements=replacements)
     if rewind_ids:
         placeholders = _placeholders(rewind_ids)
         conn.execute("UPDATE messages SET active = 0, compacted = 0 "
@@ -1165,11 +1163,12 @@ def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool
             key = None if stored else _display_dedupe_key(holder, row)
             hashed = stored or (_display_identity(key) if key is not None and (
                 gone or row["timestamp"] in removed_ts) else None)
-            copies = [*((hashed,) if hashed else ()), *(
+            legacy = hashed and (uid_groups.lineage or not row["message_uid"])
+            copies = [*((hashed,) if legacy else ()), *(
                 ("uid", uid) for uid in (row["message_uid"], *_uid_list(row["absorbed_message_uids"])) if uid)]
             removed.update(dict.fromkeys(copies, gone))
             if gone:
-                for copy in copies:
+                for copy in (*copies, hashed):
                     removed_first.setdefault(copy, row["id"])
                 continue
         if _is_model_only_row(holder, row) or row["id"] in later_copies:
@@ -1262,7 +1261,7 @@ def _ensure_display_order(holder: StoreHolder, session_id: str) -> bool:
     """Backfill one legacy session once, preserving the pre-index display identity exactly."""
     with holder._read_ctx() as conn:
         columns = set(_message_column_names(holder, conn))
-    if not {"display_order", "display_identity"} <= columns:
+    if not {"display_order", "display_identity", "message_uid"} <= columns:
         return False
     if holder._read_one(_DISPLAY_INDEX_MISSING_SQL, (session_id,)) is None:
         return True

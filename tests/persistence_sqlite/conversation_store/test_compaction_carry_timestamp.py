@@ -55,7 +55,7 @@ def test_compaction_writes_each_message_once_by_uid(tmp_path):
     assert sorted(m["timestamp"] for m in replies) == [TS + 10 * n + 1 for n in range(8)], replies
 
     # A concurrent active-only rewrite between the snapshot and the commit re-issues the row ids.
-    for case, change in [("same", {}), ("api", {"api_content": "newer api"}), ("reasoning", {"reasoning_content": "newer"}),
+    for case, change in [("same", {}), ("same-named", {}), ("api", {"api_content": "newer api"}), ("reasoning", {"reasoning_content": "newer"}),
                          ("kind", {"display_kind": "hidden"}), ("text", {"content": "edited"}),
                          ("named", {"display_metadata": {"model_only": True}}),
                          ("watermark", {"display_metadata": {"model_only": True}})]:
@@ -81,10 +81,16 @@ def test_compaction_writes_each_message_once_by_uid(tmp_path):
             assert all(newest[key] == value for key, value in change.items()), (case, newest)
         else:
             archive_and_compact(db, case, compact, watermark=max(m["_row_id"] for m in held), tail_count=2,
-                                carried_messages=carry, held_for_cas=held)
+                                carried_messages=carry, held_for_cas=held,
+                                covered_ids=[m["_row_id"] for m in held] if case == "same-named" else None)
+            expected = {r["message_uid"]: r["timestamp"] for r in held[-2:]}
+            assert {r["message_uid"]: r["timestamp"] for r in _active(db, case)
+                    if r["message_uid"] in expected} == expected, case
         live = Counter(row["message_uid"] for row in _active(db, case) if row["message_uid"])
         assert {uid: count for uid, count in live.items() if count > 1} == {}, (case, live)
 
+    for reverse in (False, True):
+        _assert_rotation(db, reverse)
     _assert_durable_identity(db, tmp_path)
     _assert_reasoning_carry(db, tmp_path)
     _assert_duplicate_replacements(db)
@@ -101,6 +107,78 @@ def test_compaction_writes_each_message_once_by_uid(tmp_path):
         assert len({row["display_order"] for row in _active(db, sid)}) == 6
         assert [m["content"] for m in get_messages(db, sid, include_compacted=True)] == [
             "0", "Hello", "1", "Hello", "2", "Hello"]
+
+
+def _assert_rotation(db, reverse):
+    from persistence.sqlite.conversation._store.compression import publish_compression_child
+
+    parent, child = f"original-{reverse}", f"rotated-{reverse}"
+    create_session(db, parent, source="desktop")
+    for stamp in (100, 200):
+        append_message(db, parent, "assistant", "dup", timestamp=stamp)
+    uid = _active(db, parent)[0]["message_uid"]
+    handoff = [dict(role="assistant", content="dup", message_uid=uid), dict(role="assistant", content="dup")]
+    publish_compression_child(db, parent_session_id=parent, child_session_id=child, source="desktop",
+                              messages=handoff[::-1] if reverse else handoff, require_compression_lease=False)
+    assert [(r["message_uid"] == uid, r["timestamp"]) for r in _active(db, child)] == (
+        [(False, 200), (True, 100)] if reverse else [(True, 100), (False, 200)])
+    assert len(get_messages(db, child, include_compacted=True, include_ancestors=True)) == 2
+
+
+def _assert_undo(db):
+    from persistence.sqlite.conversation._store.messages import rewind_to_message
+
+    sid = "undo-duplicate"
+    create_session(db, sid, source="desktop")
+    first, second = [append_message(db, sid, "user", "dup", timestamp=TS) for _ in range(2)]
+    rewind_to_message(db, sid, second)
+    assert display_message_count(db, sid) == 1
+    assert [r["id"] for r in get_messages(db, sid, include_compacted=True)] == [first]
+    assert [r["_row_id"] for r in get_resume_conversations(db, sid)[1]] == [first]
+    assert [r["_row_id"] for r in get_messages_as_conversation(
+        db, sid, include_compacted=True, include_row_ids=True)] == [first]
+
+
+def _assert_tool_order(folder, indexed):
+    db = StoreHolder(folder / f"tools-{indexed}.db")
+    sid = "pruned"
+    create_session(db, sid, source="desktop")
+    tool = dict(message_uid="a" * 32, tool_call_id="call", tool_name="read_file")
+    first = append_message(db, sid, "tool", "original", timestamp=100, **tool)
+    middle = append_message(db, sid, "user", "middle", timestamp=150)
+    db._execute_write(lambda c: c.execute("UPDATE messages SET active=0, compacted=1 WHERE id=?", (first,)))
+    append_message(db, sid, "tool", "stub", timestamp=100, **tool)
+    last = append_message(db, sid, "tool", "current", timestamp=200, **tool)
+    if not indexed:
+        db._execute_write(lambda c: c.execute("DROP INDEX IF EXISTS idx_messages_session_any_uid"))
+    expected = [(last, 100), (middle, 150)]
+    assert [(r["id"], r["timestamp"]) for r in get_messages(db, sid, include_compacted=True)] == expected
+    assert [(r["_row_id"], r["timestamp"]) for r in get_resume_conversations(db, sid)[1]] == expected
+    db.close()
+
+
+def _assert_pre_uid(folder):
+    from persistence.sqlite.conversation._store.timeline import get_session_messages_around
+
+    path = folder / "pre-uid.db"
+    db = StoreHolder(path)
+    create_session(db, "old", source="desktop")
+    first = append_message(db, "old", "user", "question", timestamp=TS)
+
+    def downgrade(conn):
+        for kind, name in conn.execute("SELECT type, name FROM sqlite_master WHERE type IN ('trigger','index') "
+                                       "AND tbl_name='messages' AND sql LIKE '%message_uid%'").fetchall():
+            conn.execute(f'DROP {kind} "{name}"')
+        conn.execute("ALTER TABLE messages DROP COLUMN message_uid")
+
+    db._execute_write(downgrade)
+    db.close()
+    db = StoreHolder(path, read_only=True)
+    try:
+        assert [r["row_id"] for r in get_session_timeline(db, "old")["entries"]] == [first]
+        assert [r["id"] for r in get_session_messages_around(db, "old", first)["messages"]] == [first]
+    finally:
+        db.close()
 
 
 def _assert_durable_identity(db, folder):
@@ -310,8 +388,12 @@ def test_every_read_shows_each_uid_once_at_its_first_slot(tmp_path):
     from persistence_assembly import open_persistence, profile_scope
     folder = Path(tmp_path)
     db = StoreHolder(folder / "state.db")
+    _assert_undo(db)
+    _assert_pre_uid(folder)
+    for indexed in (True, False):
+        _assert_tool_order(folder, indexed)
     _assert_lineage_and_search(db)
-    for steps in ("LL", "CC", "LCCR", "RCLC", "UCC"):
+    for steps in ("LL", "CC", "LCCR", "RCLC", "UCC", "UL", "ULL", "UUL", "ULC", "CUCL"):
         for backfill in (99, 1, 2):
             _assert_legacy_anchor(db, folder, steps, backfill)
     uid, other = "a" * 32, "b" * 32

@@ -243,7 +243,7 @@ def _uids_active_outside(conn, rows, tail_ids: list[int], named_uids) -> set[str
     }
 
 
-def refuse_stale_replacements(holder: StoreHolder, conn, session_id: str, held: list[Any]) -> None:
+def refuse_stale_replacements(holder: StoreHolder, conn, session_id: str, held: list[Any]) -> dict[int, int]:
     """Abort the commit when a held dict's row was replaced by another write the compactor never saw.
 
     A message is its ``message_uid``. When the row a held dict names (``_row_id``) is no longer active but an
@@ -260,28 +260,30 @@ def refuse_stale_replacements(holder: StoreHolder, conn, session_id: str, held: 
         if isinstance(row_id, int) and not isinstance(row_id, bool) and row_id > 0:
             named.setdefault(row_id, message)
     if not named:
-        return
+        return {}
     alive = _active_named_row_ids(conn, session_id, named)
     gone: dict[str, list[dict[str, Any]]] = {}
     for row_id, message in named.items():
         if row_id not in alive and (uid := message_uid_or_none(message)):
             gone.setdefault(uid, []).append(message)
     if not gone:
-        return
+        return {}
+    replacements = {}
     for chunk in _id_chunks(sorted(gone)):
         for row in conn.execute(f"SELECT * FROM messages WHERE session_id = ? AND active = 1 "
-                                f"AND {MESSAGE_UID} IN ({_placeholders(chunk)})", (session_id, *chunk)).fetchall():
+                                f"AND {MESSAGE_UID} IN ({_placeholders(chunk)}) ORDER BY id", (session_id, *chunk)).fetchall():
             if row["id"] in alive:
                 continue
             pending = gone[row[MESSAGE_UID]]
             for index, message in enumerate(pending):
                 if _same_payload(row, message) and _same_version(holder, row, message):
-                    pending.pop(index)
+                    replacements[pending.pop(index)["_row_id"]] = row["id"]
                     break
             else:
                 from persistence.sqlite._state.errors import HeldRowRewrittenError
                 raise HeldRowRewrittenError(
                     f"a held message of session {session_id} was replaced by a newer write before the commit")
+    return replacements
 
 
 def _same_version(holder: StoreHolder, row, held: dict[str, Any]) -> bool:

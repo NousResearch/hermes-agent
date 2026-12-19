@@ -11,7 +11,7 @@ from persistence.sqlite.conversation._store.sql_common import _id_chunks, _place
 
 
 def _carry_uid_timestamps(holder: StoreHolder, conn, parent_session_id: str, messages: list[dict[str, Any]], *,
-                             exclude_ids: Any = ()) -> None:
+                          exclude_ids: Any = (), replacements: dict[int, int] | None = None) -> set[int]:
     """Give each carried row without a timestamp its message's durable timestamp, so the copy keeps the
     original's display identity (see _display_dedupe_key). A message is its ``message_uid``: the donor is the
     earliest stored row of *parent_session_id* with the SAME uid, never a row matched by content (eight equal
@@ -19,8 +19,9 @@ def _carry_uid_timestamps(holder: StoreHolder, conn, parent_session_id: str, mes
     donate. A dict without a uid, or whose uid has no stored row, keeps its caller-supplied/now_ts value.
     Only active rows about to be archived or superseded can donate. Never borrow from an undo row.
     """
-    wanted = {uid for msg in messages if (uid := message_uid_or_none(msg))
-              and coerce_epoch(msg.get("timestamp"), field="message timestamp") is None}
+    wanted = {uid for msg in messages if (uid := message_uid_or_none(msg))}
+    replacements = replacements or {}
+    consumed = set()
     excluded = set(exclude_ids)
     donors = {}
     for chunk in _id_chunks(sorted(wanted)):
@@ -37,9 +38,14 @@ def _carry_uid_timestamps(holder: StoreHolder, conn, parent_session_id: str, mes
         if not available:
             continue
         rid = msg.get("_row_id")
-        stamp = available.pop(rid if rid is not None else next(iter(available)), None)
+        donor = replacements.get(rid, rid) if rid is not None else next(iter(available))
+        if donor not in available:
+            continue
+        consumed.add(donor)
+        stamp = available.pop(donor)
         if stamp is not None and coerce_epoch(msg.get("timestamp"), field="message timestamp") is None:
             msg["timestamp"] = stamp
+    return consumed
 
 
 def recover_legacy_carry_uids(holder, conn, session_id: str, messages: list[dict[str, Any]], watermark: Any) -> None:
@@ -68,6 +74,7 @@ def legacy_display_copies(holder, conn, sid, messages, watermark, covered):
     """
     from persistence.sqlite.conversation._store.messages import _serialized_message_row
 
+    targets = snapshot_display_links(conn, sid)
     links = []
     claimed = set()
     for msg in messages:
@@ -92,9 +99,21 @@ def legacy_display_copies(holder, conn, sid, messages, watermark, covered):
             continue
         if any(row[k] != value for k, value in data.items() if k not in ("message_uid", "content")):
             continue
+        # A prior UID-preserving carry can leave the link pointing to an
+        # archived sibling. Move the whole proven chain, never a live sibling.
+        if uid := row["message_uid"]:
+            siblings = conn.execute("SELECT id, active FROM messages WHERE session_id = ? AND message_uid = ? "
+                                    "AND (active = 1 OR compacted = 1)", (sid, uid)).fetchall()
+            if sum(active for _, active in siblings) != 1:
+                continue
+            origins = targets.setdefault(rid, (uid, []))[1]
+            for earlier, active in siblings:
+                if not active:
+                    origins.extend(targets.pop(earlier, (None, []))[1])
+                    origins.append(earlier)
         claimed.add(rid)
         links.append((rid, msg))
-    return snapshot_display_links(conn, sid), links
+    return targets, links
 
 
 def snapshot_display_links(conn, sid):
@@ -165,7 +184,7 @@ def _carry_parent_timestamps(holder: StoreHolder, conn, parent_session_id: str, 
 
     # Rotation is a separate lineage contract (#59661). Keep its pre-uid handoff compatibility
     # for callers supplying no identifiers. Never use it for an in-place carry or an identified row.
-    _carry_uid_timestamps(holder, conn, parent_session_id, messages)
+    consumed = _carry_uid_timestamps(holder, conn, parent_session_id, messages)
     try:
         candidates = [i for i, msg in enumerate(messages)
             if not message_uid_or_none(msg) and coerce_epoch(msg.get("timestamp"), field="message timestamp") is None]
@@ -175,6 +194,8 @@ def _carry_parent_timestamps(holder: StoreHolder, conn, parent_session_id: str, 
         for row in conn.execute(
                 "SELECT id, role, content, timestamp, tool_call_id, tool_calls, tool_name FROM messages "
                 "WHERE session_id = ? AND active = 1 ORDER BY id", (parent_session_id,)).fetchall():
+            if row["id"] in consumed:
+                continue
             donors.setdefault((row["role"], row["content"], row["tool_call_id"], row["tool_calls"],
                 row["tool_name"]), []).append(row["timestamp"])
         for i in candidates:

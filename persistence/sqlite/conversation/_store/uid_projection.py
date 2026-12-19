@@ -228,22 +228,25 @@ def slot_sql(alias: str) -> str:
             f"AND {_occurrence_sql(alias)} THEN {alias}.id ELSE {alias}.display_order END")
 
 
-def uid_admit_sql(conn, alias: str, *, sid: str = "?1") -> str:
+def uid_admit_sql(conn, alias: str, *, sid: str = "?1", users_only: bool = False, indexed: bool = True) -> str:
     """Filter keeping the *alias* rows that take a display slot under :func:`choose`.
 
     With ``idx_messages_session_any_uid`` each check is an indexed lookup of the row's own uid, so a page costs
     what its rows cost. Without it (an old database opened read-only, or before the deferred build ran) a
     correlated lookup would scan the session per row; the bound session parameter *sid* selects one grouped pass over the
     session, computed once per statement."""
+    def eligible(name):
+        return _occurrence_sql(name) + not_a_later_copy_sql(name, users_only=users_only, indexed=indexed)
+
     if has_uid_index(conn):
         same = (f"f.session_id = {alias}.session_id AND f.message_uid IS NOT NULL "
-                f"AND f.message_uid = {alias}.message_uid AND {_occurrence_sql('f')}")
+                f"AND f.message_uid = {alias}.message_uid AND {eligible('f')}")
         lives = f"(SELECT COUNT(*) FROM messages AS f WHERE {same} AND f.active = 1)"
         first = f"(SELECT MIN(f.id) FROM messages AS f WHERE {same})"
         return (f" AND (NOT ({_occurrence_sql(alias)}) OR CASE WHEN {lives} > 1 THEN {alias}.active = 1 "
                 f"ELSE {alias}.id = {first} END)")
     grouped = (f"SELECT f.id FROM messages AS f JOIN (SELECT g.message_uid AS uid, MIN(g.id) AS first, "
-               f"SUM(g.active) AS lives FROM messages AS g WHERE g.session_id = {sid} AND {_occurrence_sql('g')} "
+               f"SUM(g.active) AS lives FROM messages AS g WHERE g.session_id = {sid} AND {eligible('g')} "
                f"GROUP BY g.message_uid) AS grp ON f.message_uid = grp.uid "
                f"WHERE f.session_id = {sid} AND {_occurrence_sql('f')} "
                f"AND ((grp.lives > 1 AND f.active = 1) OR (grp.lives <= 1 AND f.id = grp.first))")
@@ -277,9 +280,9 @@ def search_representative_sql(conn) -> str:
     """
     if conn is not None and has_uid_index(conn):
         first = ("m.id = (SELECT MIN(f.id) FROM messages f WHERE f.session_id = m.session_id "
-                 f"AND f.message_uid = m.message_uid AND {_occurrence_sql('f')})")
+                 f"AND f.message_uid = m.message_uid AND {_occurrence_sql('f')}{not_a_later_copy_sql('f')})")
     else:
-        first = (f"m.id IN (SELECT MIN(f.id) FROM messages f WHERE {_occurrence_sql('f')} "
+        first = (f"m.id IN (SELECT MIN(f.id) FROM messages f WHERE {_occurrence_sql('f')}{not_a_later_copy_sql('f')} "
                  "GROUP BY f.session_id, f.message_uid)")
     live = ("SELECT 1 FROM messages f WHERE f.session_id = m.session_id AND f.message_uid = m.message_uid "
             f"AND f.active = 1 AND {_occurrence_sql('f')}{not_a_later_copy_sql('f')}")
@@ -289,12 +292,12 @@ def search_representative_sql(conn) -> str:
             f"{not_a_later_copy_sql('m')}")
 
 
-def shown_id_sql(id_expr: str, *, users_only: bool = False) -> str:
+def shown_id_sql(id_expr: str, *, users_only: bool = False, indexed: bool = True) -> str:
     """SQL expression: the id of the row the slot of row *id_expr* shows under :func:`choose` (its uid's one live
     row, unless the uid has no or several live rows). Only live rows are
     looked up, through ``idx_messages_session_uid``, so it stays bounded with or without the newer index."""
     live = ("FROM messages AS f WHERE f.session_id = c.session_id AND f.message_uid = c.message_uid "
-            f"AND f.active = 1 AND {_occurrence_sql('f')}{not_a_later_copy_sql('f', users_only=users_only)}")
+            f"AND f.active = 1 AND {_occurrence_sql('f')}{not_a_later_copy_sql('f', users_only=users_only, indexed=indexed)}")
     return (f"COALESCE((SELECT CASE WHEN (SELECT COUNT(*) {live}) = 1 THEN (SELECT f.id {live}) END "
             f"FROM messages AS c WHERE c.id = {id_expr} AND {_occurrence_sql('c')}), {id_expr})")
 

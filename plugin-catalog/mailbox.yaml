@@ -1,0 +1,42 @@
+name: mailbox
+repo: https://github.com/x0mh0x/Mailbox
+sha: 149a07e20f591383eca9c2e9ebe4a77690d199a9
+title: Mailbox
+description: >-
+  Zoho Mail mailbox for Hermes Desktop through the user's own Zoho Mail MCP server:
+  inbox, search, conversations, attachments, rich compose/drafts/reply/forward, guarded
+  send, labels/flags/folder moves, recipient autocomplete, Open in Zoho fallback, and
+  user-triggered Hermes AI actions. Registers five read-only agent tools. Disclosure —
+  all Zoho access uses ctx.call_mcp through Hermes
+  (plugins.entries.mailbox.mcp_allowlist: [zoho-mail]); no credentials or MCP URLs are
+  stored in the plugin. Reads email content and attachments from Zoho; optional AI
+  actions send the relevant email or draft text to the configured Hermes model. Opening
+  an unread message marks it read; send/reply/forward require review confirmation;
+  archive/trash/labels/flags/moves/drafts are explicit user actions. Remote images are
+  blocked until loaded. Stores a 24-hour send-idempotency ledger under
+  plugin-data/mailbox. No telemetry, shell commands, or self-updating code.
+maintainer: x0mh0x
+tier: community
+category: desktop
+requires_hermes: ">=1.0.4"
+docs_url: https://github.com/x0mh0x/Mailbox/blob/main/SETUP.md
+version: "0.8.0"
+readme: true
+platforms: []
+screenshots:
+  - https://raw.githubusercontent.com/x0mh0x/Mailbox/149a07e20f591383eca9c2e9ebe4a77690d199a9/screenshots/mailbox-desktop-dark.png
+  - https://raw.githubusercontent.com/x0mh0x/Mailbox/149a07e20f591383eca9c2e9ebe4a77690d199a9/screenshots/mailbox-desktop-light.png
+  - https://raw.githubusercontent.com/x0mh0x/Mailbox/149a07e20f591383eca9c2e9ebe4a77690d199a9/screenshots/mailbox-compose-dark.png
+  - https://raw.githubusercontent.com/x0mh0x/Mailbox/149a07e20f591383eca9c2e9ebe4a77690d199a9/screenshots/mailbox-compose-light.png
+  - https://raw.githubusercontent.com/x0mh0x/Mailbox/149a07e20f591383eca9c2e9ebe4a77690d199a9/screenshots/mailbox-mobile-dark.png
+  - https://raw.githubusercontent.com/x0mh0x/Mailbox/149a07e20f591383eca9c2e9ebe4a77690d199a9/screenshots/mailbox-mobile-light.png
+capabilities:
+  provides_tools:
+    - mailbox_probe
+    - mailbox_status
+    - mailbox_list_folders
+    - mailbox_list_messages
+    - mailbox_get_message
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

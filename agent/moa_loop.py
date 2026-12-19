@@ -561,28 +561,23 @@ def _trim_messages_for_reference(
     """
     if not messages or not slot.get("model"):
         return messages
-    from agent.model_metadata import estimate_messages_tokens_rough
+    from agent.model_metadata import iter_message_token_estimates
 
     context_length = _reference_context_length(slot, runtime, context_length_cache)
     if not isinstance(context_length, int) or context_length <= 0:
         return messages
     reserve = reserve_output_tokens if isinstance(reserve_output_tokens, int) and reserve_output_tokens > 0 else _REFERENCE_DEFAULT_OUTPUT_RESERVE
     budget = int(context_length * (1.0 - _REFERENCE_TRIM_SAFETY_FRACTION)) - reserve
-    estimated = estimate_messages_tokens_rough(messages)
+    # Share one pricing snapshot and one history walk between the budget check and the trim.
+    weights = list(iter_message_token_estimates(messages))
+    estimated = sum(weights)
     if budget <= 0 or estimated <= budget:
         return messages
 
     has_system = bool(messages) and messages[0].get("role") == "system"
     head_count = 1 if has_system else 0
 
-    # estimate_messages_tokens_rough is a pure sum of per-message weights,
-    # so weigh each message once and track a running total while popping
-    # instead of re-estimating head + body after every pop. The naive form
-    # paid one full memo walk per dropped frame (quadratic on long
-    # histories). The pop sequence is unchanged, so the trim result is
-    # identical to the naive loop.
-    weights = [estimate_messages_tokens_rough([m]) for m in messages]
-    total = sum(weights)
+    total = estimated
 
     # Keep the trailing user turn plus at least one preceding turn.
     start = head_count

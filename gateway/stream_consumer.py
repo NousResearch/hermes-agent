@@ -151,6 +151,11 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         self._max_fallback_flood_retry_seconds = 5.0
 
         self._queue: queue.Queue = queue.Queue()
+        # Only finish/flush interrupt the preview cadence. A barrier can sit
+        # behind several segment or commentary ticks, even before run starts.
+        self._barrier_lock = threading.Lock()
+        self._pending_barriers = 0
+        self._poll_waiter: tuple[asyncio.AbstractEventLoop, asyncio.Event] | None = None
         # Every real preview id on screen this response (fresh-final deletes them all);
         # the per-segment set holds only the active segment so failure recovery never
         # deletes an earlier finalized preamble/commentary.
@@ -438,7 +443,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         segment, sets the event.  False on timeout (consumer task may not be running)."""
         evt = threading.Event()
         try:
-            self._queue.put((_FLUSH, evt))
+            self._queue_barrier((_FLUSH, evt))
         except Exception:
             return False
         return evt.wait(timeout=max(0.0, float(timeout)))
@@ -572,7 +577,37 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         loop adopts it as the finalize payload.  Interrupt/error paths call ``finish()`` bare."""
         if final_text is not None:
             self._queue.put((_FINAL_TEXT, final_text))
-        self._queue.put(_DONE)
+        self._queue_barrier(_DONE)
+
+    def _queue_barrier(self, item: object) -> None:
+        """Publish and wake atomically with respect to the consumer entering its wait."""
+        with self._barrier_lock:
+            self._queue.put(item)
+            self._pending_barriers += 1
+            waiter = self._poll_waiter
+        if waiter is not None:
+            loop, event = waiter
+            with contextlib.suppress(RuntimeError):  # loop closed during shutdown
+                loop.call_soon_threadsafe(event.set)
+
+    async def _wait_for_tick(self) -> None:
+        loop = asyncio.get_running_loop()
+        with self._barrier_lock:
+            pending = self._pending_barriers
+            if not pending:
+                # Each wait owns its event so a late callback cannot wake the next tick.
+                event = asyncio.Event()
+                self._poll_waiter = (loop, event)
+        if pending:
+            await asyncio.sleep(0)  # yield between queued boundaries
+            return
+        timer = loop.call_later(0.05, event.set)
+        try:
+            await event.wait()
+        finally:
+            timer.cancel()
+            with self._barrier_lock:
+                self._poll_waiter = None
 
     async def run(self) -> None:
         """Async task that drains the queue and edits the platform message. Its sends are pieces of
@@ -665,7 +700,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                 if tick.got_flush:
                     self._signal_flush(tick.flush_event)
 
-                await asyncio.sleep(0.05)  # Small yield to not busy-loop
+                await self._wait_for_tick()
 
         except asyncio.CancelledError:
             await self._on_cancelled()
@@ -719,6 +754,8 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
             except queue.Empty:
                 return tick
             if item is _DONE:
+                with self._barrier_lock:
+                    self._pending_barriers -= 1
                 tick.got_done = True
                 return tick
             if item is _NEW_SEGMENT:
@@ -742,6 +779,8 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                 return tick
             elif kind is _FLUSH:
                 # Barrier: finalize like a tool boundary, signal at the end of the tick.
+                with self._barrier_lock:
+                    self._pending_barriers -= 1
                 tick.got_flush = tick.got_segment_break = True
                 tick.flush_event = item[1]
                 return tick

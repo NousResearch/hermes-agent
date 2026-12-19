@@ -810,6 +810,21 @@ class TestCatalogProviderAlias:
         assert ctx == 128000
         assert info is not None and info.provider_id == "deepseek" and info.context_window == 128000
 
+    def test_capabilities_use_one_catalog_identity_per_lookup(self):
+        # A profile reload between catalog and fallback must not mix two vendors.
+        aliases = iter(["deepseek", "anthropic"])
+
+        def resolve(name, *, config=None):
+            return next(aliases)
+
+        with patch("agent.models_dev._configured_catalog_provider", side_effect=resolve), \
+             patch("agent.models_dev.fetch_models_dev", return_value={}):
+            first = get_model_capabilities("custom:reseller", "deepseek-v4.1-flash", config={})
+            second = get_model_capabilities("custom:reseller", "deepseek-v4.1-flash", config={})
+
+        assert first is not None and first.supports_vision is True
+        assert second is None
+
     def test_mistyped_alias_warns_once_and_keeps_the_configured_slug(self, caplog):
         """``catalog_provider: deepsek`` is neither a Hermes provider id nor a models.dev id: warn
         once (per process, like the unknown-key warning) and keep ``ModelInfo.provider_id`` on the

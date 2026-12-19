@@ -922,12 +922,13 @@ def _merge_catalog_entry_with_override(raw: dict[str, Any], override: dict[str, 
     return merged
 
 
-def _builtin_model_metadata(
-    provider: str, model: str, *, config: Optional[dict[str, Any]] = None,
+def _catalog_base(
+    provider: str, model: str, mdev_id: Optional[str], entry: Optional[dict[str, Any]],
 ) -> Optional[dict[str, Any]]:
-    """Built-in metadata for a provider/model pair, if Hermes has a vendor-specific entry."""
-    provider_key = _models_dev_id(provider, config=config) or (provider or "").strip()
-    return _BUILTIN_MODEL_METADATA.get((provider_key, (model or "").strip().lower()))
+    """Use the same resolved vendor for catalog lookup and built-in fallback."""
+    if entry is not None:
+        return entry
+    return _BUILTIN_MODEL_METADATA.get((mdev_id or (provider or "").strip(), (model or "").strip().lower()))
 
 
 def _relay_vision_marker_metadata(provider: str, model: str) -> Optional[dict[str, Any]]:
@@ -974,15 +975,13 @@ _CLAUDE_MULTIMODAL_SLUG_RE = re.compile(
 )
 
 
-def _is_claude_vision_fill_gap(
-    provider: str, model: str, *, config: Optional[dict[str, Any]] = None,
-) -> bool:
+def _is_claude_vision_fill_gap(provider: str, model: str, mdev_id: Optional[str]) -> bool:
     """True when *provider* + *model* names a modern Claude 3+ multimodal slug for capability
     fill-gap on a catalog miss (cold/offline cache, dated snapshots, ``-fast``/``:thinking`` SKUs,
     Bedrock named ARNs, or newly launched releases; HADESK-6 / #128928). Applied only to
     ``get_model_capabilities`` so ``get_model_info`` never fabricates a synthetic model record."""
     raw_provider = (provider or "").strip().lower()
-    mdev_provider = (_models_dev_id(provider, config=config) or "").strip().lower()
+    mdev_provider = (mdev_id or "").strip().lower()
     slug = (model or "").strip().lower()
     if not slug:
         return False
@@ -1003,14 +1002,12 @@ def _is_claude_vision_fill_gap(
 
 
 def _apply_overrides(
-    provider: str, model: str, entry: Optional[dict[str, Any]], *, config: Optional[dict[str, Any]] = None,
+    provider: str, model: str, base: Optional[dict[str, Any]], *, config: Optional[dict[str, Any]] = None,
     override_provider: Optional[str] = None,
 ) -> Optional[dict[str, Any]]:
     """Catalog/builtin metadata, patched by the plugin's declaration, then by the explicit user override.
     ``_UNKNOWN_MODEL_BASE`` is the base on a catalog miss; a fill-gap ``_default`` applies only when no
     source knows the model. None when nothing knows it."""
-    builtin = _builtin_model_metadata(provider, model, config=config)
-    base = entry if entry is not None else builtin
     declared = _provider_model_capabilities(provider, model)
     if declared:
         base = _merge_catalog_entry_with_override(base if base is not None else _UNKNOWN_MODEL_BASE, declared)
@@ -1042,15 +1039,14 @@ def get_model_capabilities(
     self-unblock path for custom/local models (#8731) and for models with wrong metadata in models.dev
     (#84482).
     """
-    models = _get_provider_models(provider, allow_network=allow_network, config=config)
+    mdev_id = _models_dev_id(provider, config=config)
+    models = _registry_models(mdev_id, allow_network=allow_network) if mdev_id else None
     entry = _find_model_entry(models, model, provider) if models is not None else None
-    unknown_base = (
-        entry is None
-        and _builtin_model_metadata(provider, model, config=config) is None
-    )
-    raw = _apply_overrides(provider, model, entry, config=config, override_provider=override_provider)
+    base = _catalog_base(provider, model, mdev_id, entry)
+    unknown_base = base is None
+    raw = _apply_overrides(provider, model, base, config=config, override_provider=override_provider)
     if raw is None:
-        if _is_claude_vision_fill_gap(provider, model, config=config):
+        if _is_claude_vision_fill_gap(provider, model, mdev_id):
             return ModelCapabilities(
                 supports_tools=bool(_UNKNOWN_MODEL_BASE.get("tool_call", False)),
                 supports_vision=True,
@@ -1065,7 +1061,7 @@ def get_model_capabilities(
         if unknown_base and "attachment" not in raw and "modalities" not in raw
         else _entry_supports_vision(raw)
     )
-    if supports_vision is None and _is_claude_vision_fill_gap(provider, model, config=config):
+    if supports_vision is None and _is_claude_vision_fill_gap(provider, model, mdev_id):
         supports_vision = True
     return ModelCapabilities(
         supports_tools=bool(raw.get("tool_call", False)),
@@ -1168,9 +1164,11 @@ def get_model_info(
     this boundary, and sub-dicts (``limit``, ``modalities``) are merged rather than clobbered. See #84482,
     #8731.
     """
-    mdev_id = _models_dev_id(provider_id, config=config) or provider_id
+    resolved = _models_dev_id(provider_id, config=config)
+    mdev_id = resolved or provider_id
     models = _registry_models(mdev_id, allow_network=allow_network)
     mid, entry = next(_iter_model_entries(models, model_id, suffix_fallback=False, provider=provider_id), (model_id, None)) if models is not None else (model_id, None)
     # Not in catalog — an override (explicit or _default) may still provide it.
-    raw = _apply_overrides(provider_id, model_id, entry, config=config)
+    base = _catalog_base(provider_id, model_id, resolved, entry)
+    raw = _apply_overrides(provider_id, model_id, base, config=config)
     return _parse_model_info(mid, raw, mdev_id) if raw is not None else None

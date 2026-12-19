@@ -12,7 +12,7 @@ import logging
 import re
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import hermes_yaml as yaml
@@ -2283,18 +2283,21 @@ def estimate_tokens_rough(text: str) -> int:
 
 
 def estimate_messages_tokens_rough(messages: list[dict[str, Any]], *, charge_stale_thinking: bool = True) -> int:
-    """Rough token estimate for a message list (pre-flight only). Images cost the per-image price
-    learned from provider usage (``agent.image_token_cost``; flat default before calibration)
-    rather than their base64 length. ``charge_stale_thinking=False`` mirrors the tail-budget
-    walk (``context_compressor._estimate_msg_budget_tokens``): on non-echo routes stale reasoning
-    rides the wire only for the NEWEST assistant turn, so excluding it keeps the compaction TRIGGER
-    in the same size class as the walk — otherwise reasoning-heavy sessions fire preflight forever."""
+    """Preflight estimate. Match the compaction tail budget on non-echo routes by setting
+    ``charge_stale_thinking=False``: only the newest assistant reasoning reaches the wire,
+    so charging older turns can trigger compaction forever."""
+    if not charge_stale_thinking:
+        messages = _strip_stale_thinking_for_estimate(messages)
+    return sum(iter_message_token_estimates(messages))
+
+
+def iter_message_token_estimates(messages: list[dict[str, Any]]) -> Iterator[int]:
+    """Price the rows together so MoA can reuse the same weights when trimming a request."""
     from agent.image_token_cost import current_image_token_cost
 
     image_cost = current_image_token_cost()
-    if not charge_stale_thinking:
-        messages = _strip_stale_thinking_for_estimate(messages)
-    return sum(_estimate_message_tokens_cached(msg, image_cost) for msg in messages)
+    unpriced = unpriced_replay_fields() if messages else frozenset()
+    return (_estimate_message_tokens_cached(msg, image_cost, unpriced) for msg in messages)
 
 
 def estimate_native_anthropic_messages_tokens_rough(messages: list[dict[str, Any]]) -> int:
@@ -2334,20 +2337,11 @@ def _strip_stale_thinking_for_estimate(messages: list[dict[str, Any]]) -> list[d
     ]
 
 
-# Per-message token-estimate memo keyed by an exact value fingerprint: strings by ``id()`` AND
-# pinned (strong ref in the entry, so the id can't be reused and immutability makes id-equality
-# value-equality); numbers/bools/None by value (floats by repr); dicts/lists structurally in key order
-# (``str(shadow)`` depends on it); any other type aborts the memo. api_messages shallow-copies dicts but shares the strings.
-# ``estimate_messages_tokens_rough`` is called on the full history every loop iteration (conversation_loop
-# preflight), repeatedly during compaction telemetry, and inside an O(n^2) shrink loop in moa_loop. The
-# per-message helpers are pure functions of the message's value, so a memo keyed on a fingerprint that
-# uniquely determines the value is exactly equivalent. Fingerprint design (soundness argument): While the
-# entry lives, that id cannot be reused by another object, so id-equality implies object-equality — strings
-# are immutable, so value-equality too (no #50372-style aliasing). Equal fingerprints therefore imply
-# deep-equal messages built from identical immutable leaves ⇒ identical ``str(shadow)`` bytes ⇒ identical
-# estimate. Because the api_messages build shallow-copies history dicts each iteration, the copies share the
-# same content strings — so unchanged history messages hit the memo even though the outer dicts are fresh
-# objects every turn. Storage, LRU + retained-bytes bounds and release live in ``model_metadata_token_memo``.
+# Equal fingerprints must render identical ``str(shadow)`` bytes. Keep container types, dict order and
+# numeric representations distinct. Compare short strings by value so repeated request normalization
+# hits even when it allocates a new string. Avoid hashing large tool outputs and inline media: their
+# pinned ids cannot be reused while cached. Unsupported values bypass the memo.
+_VALUE_KEY_MAX_CHARS = 2048
 
 
 def _msg_fingerprint(value: Any, pins: list) -> Any:
@@ -2356,7 +2350,7 @@ def _msg_fingerprint(value: Any, pins: list) -> Any:
     t = type(value)
     if t is str:
         pins.append(value)
-        return ("s", id(value))
+        return value if len(value) <= _VALUE_KEY_MAX_CHARS else ("s", id(value))
     if t is int or t is float:  # floats by repr: 0.0 == -0.0 (same hash) yet they render apart
         return ("n", t.__name__, repr(value) if t is float else value)
     if t is dict:
@@ -2366,11 +2360,11 @@ def _msg_fingerprint(value: Any, pins: list) -> Any:
     raise ValueError("unfingerprintable message value")
 
 
-def _estimate_message_tokens_cached(msg: Any, image_cost: int) -> int:
+def _estimate_message_tokens_cached(msg: Any, image_cost: int, unpriced: frozenset[str]) -> int:
     """Text tokens + images x ``image_cost``; the memo holds text and image COUNT so a recalibrated
     per-image price re-prices cached rows without invalidating them."""
     def _compute() -> tuple[int, int]:
-        return _estimate_message_tokens_without_images(msg), _count_image_tokens(msg, 1)
+        return _estimate_message_tokens_without_images(msg, unpriced), _count_image_tokens(msg, 1)
     replay = codex_reasoning_replay_tokens(msg)  # stamp lives in display_metadata, outside the memo key
     try:
         pins = MemoPins()
@@ -2378,6 +2372,9 @@ def _estimate_message_tokens_cached(msg: Any, image_cost: int) -> int:
         # out of the key so stamping them neither costs a walk nor misses the memo.
         key = _msg_fingerprint(
             without_persistence_fields(msg) if type(msg) is dict else msg, pins)
+        # The same row may be priced under different home plugins. Key only the affected fields.
+        if type(msg) is dict and not unpriced.isdisjoint(msg):
+            key = key, unpriced.intersection(msg)
         cached = lookup_message_tokens(key)
     except Exception:
         text, images = _compute()
@@ -2409,7 +2406,7 @@ def _count_image_tokens(msg: dict[str, Any], cost_per_image: int) -> int:
     return count * cost_per_image
 
 
-def _wire_message_shadow(msg: dict[str, Any]) -> dict[str, Any]:
+def _wire_message_shadow(msg: dict[str, Any], unpriced: frozenset[str] | None = None) -> dict[str, Any]:
     """Shadow of a message holding only what the provider actually receives.
     * ``api_content`` SUBSTITUTES ``content`` (mirrors ``turn_context.substitute_api_content`` exactly):
       only a non-empty STRING sidecar on a user/assistant row displaces content; substituting any
@@ -2424,7 +2421,8 @@ def _wire_message_shadow(msg: dict[str, Any]) -> dict[str, Any]:
     sidecar = msg.get("api_content")
     sidecar_wins = isinstance(sidecar, str) and bool(sidecar) and msg.get("role") in ("user", "assistant")
     drop_reasoning_dup = isinstance(_rc := msg.get("reasoning_content"), str) and bool(_rc.strip())
-    unpriced = unpriced_replay_fields()
+    if unpriced is None:
+        unpriced = unpriced_replay_fields()
     shadow: dict[str, Any] = {}
     for k, v in msg.items():
         if k in unpriced or k in PERSISTENCE_ONLY_MESSAGE_FIELDS or (k == "reasoning" and drop_reasoning_dup):
@@ -2458,9 +2456,9 @@ def _strip_media_payloads(parts: list) -> list:
     return [strip(part) for part in parts]
 
 
-def _estimate_message_tokens_without_images(msg: dict[str, Any]) -> int:
+def _estimate_message_tokens_without_images(msg: dict[str, Any], unpriced: frozenset[str] | None = None) -> int:
     """Token estimate for a message shadow with image payloads stripped; audio priced by duration."""
-    return estimate_tokens_rough(str(_wire_message_shadow(msg) if isinstance(msg, dict) else msg)) + audio_context_tokens(msg)
+    return estimate_tokens_rough(str(_wire_message_shadow(msg, unpriced) if isinstance(msg, dict) else msg)) + audio_context_tokens(msg)
 
 
 def estimate_request_tokens_rough(

@@ -1499,6 +1499,43 @@ class TestHasDeliveredTextAfterSegmentBreak:
 # ── Flush barrier (clarify-ordering) tests ───────────────────────────────
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flush", [False, True], ids=["finish", "flush"])
+async def test_worker_barrier_wakes_idle_consumer_in_fifo_order(monkeypatch, flush):
+    """Control messages must reach the screen without waiting for a preview timer."""
+    adapter = SimpleNamespace(
+        MAX_MESSAGE_LENGTH=4096,
+        send=AsyncMock(return_value=SimpleNamespace(success=True, message_id="m1")),
+    )
+    consumer = GatewayStreamConsumer(adapter, "chat", StreamConsumerConfig(buffer_only=True))
+    loop = asyncio.get_running_loop()
+    call_at = loop.call_at
+    idle = asyncio.Event()
+
+    def park_consumer_timer(when, callback, *args, **kwargs):
+        if asyncio.current_task() is task:
+            idle.set()
+            when += 60
+        return call_at(when, callback, *args, **kwargs)
+
+    task = asyncio.create_task(consumer.run())
+    monkeypatch.setattr(loop, "call_at", park_consumer_timer)
+    try:
+        await asyncio.wait_for(idle.wait(), timeout=3)
+        consumer.on_commentary("Explanation")
+        consumer.on_delta("Answer")
+        if flush:
+            assert await asyncio.to_thread(consumer.flush_pending_sync, 3)
+            assert [c.kwargs["content"] for c in adapter.send.await_args_list] == ["Explanation", "Answer"]
+        await asyncio.to_thread(consumer.finish)
+        done, _ = await asyncio.wait({task}, timeout=3)
+        assert task in done
+        assert [c.kwargs["content"] for c in adapter.send.await_args_list] == ["Explanation", "Answer"]
+    finally:
+        task.cancel()
+        await task
+
+
 class TestFlushPendingSync:
     """flush_pending_sync() is the ordering barrier that guarantees buffered
     prose lands on the platform BEFORE a blocking interactive prompt (clarify

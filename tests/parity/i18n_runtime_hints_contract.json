@@ -1,0 +1,144 @@
+{
+  "upstream_sha": "db233300833e0a3db4927e59171af5df15e2b3fd",
+  "family": "i18n_runtime_hints_contract",
+  "description": "Optional I18nCatalog keybinding-hint translation, missing-key fallback, and terminal control/bidi stripping for single-line hints.",
+  "cases": [
+    {
+      "name": "default_without_catalog",
+      "catalog": null,
+      "key": "tui.hint.keybindings",
+      "fallback": "Enter send · Ctrl+K palette · Ctrl+T theme · Ctrl+B sidebar · Esc cancel",
+      "frame": {
+        "width": 100,
+        "height": 30
+      },
+      "expected": {
+        "catalog_attached": false,
+        "language": null,
+        "label": "Enter send · Ctrl+K palette · Ctrl+T theme · Ctrl+B sidebar · Esc cancel",
+        "hint_row": "Enter send · Ctrl+K palette · Ctrl+T theme · Ctrl+B sidebar · Esc cancel",
+        "frame_changed": false
+      }
+    },
+    {
+      "name": "translated_hint_with_valid_key",
+      "catalog": {
+        "language": "fr",
+        "yaml": "tui:\n  hint:\n    keybindings: \"Envoi local · Ctrl+K palette · Ctrl+T thème · Ctrl+B panneau · Échap annuler\"\n"
+      },
+      "key": "tui.hint.keybindings",
+      "fallback": "Enter send · Ctrl+K palette · Ctrl+T theme · Ctrl+B sidebar · Esc cancel",
+      "frame": {
+        "width": 100,
+        "height": 30
+      },
+      "expected": {
+        "catalog_attached": true,
+        "language": "fr",
+        "label": "Envoi local · Ctrl+K palette · Ctrl+T thème · Ctrl+B panneau · Échap annuler",
+        "hint_row": "Envoi local · Ctrl+K palette · Ctrl+T thème · Ctrl+B panneau · Échap annuler",
+        "frame_changed": true
+      }
+    },
+    {
+      "name": "missing_key_falls_back_to_default",
+      "catalog": {
+        "language": "fr",
+        "yaml": "tui:\n  status:\n    ready: \"Prêt\"\n"
+      },
+      "key": "tui.hint.keybindings",
+      "fallback": "Enter send · Ctrl+K palette · Ctrl+T theme · Ctrl+B sidebar · Esc cancel",
+      "frame": {
+        "width": 100,
+        "height": 30
+      },
+      "expected": {
+        "catalog_attached": true,
+        "language": "fr",
+        "label": "Enter send · Ctrl+K palette · Ctrl+T theme · Ctrl+B sidebar · Esc cancel",
+        "hint_row": "Enter send · Ctrl+K palette · Ctrl+T theme · Ctrl+B sidebar · Esc cancel",
+        "frame_changed": false
+      }
+    },
+    {
+      "name": "ansi_escape_sequences_stripped",
+      "catalog": {
+        "language": "fr",
+        "yaml": "tui:\n  hint:\n    keybindings: \"ok \\u001B[31m \\u001B]0;title\\u0007 red\"\n"
+      },
+      "key": "tui.hint.keybindings",
+      "fallback": "Enter send · Ctrl+K palette · Ctrl+T theme · Ctrl+B sidebar · Esc cancel",
+      "frame": {
+        "width": 100,
+        "height": 30
+      },
+      "expected": {
+        "catalog_attached": true,
+        "language": "fr",
+        "label": "ok [31m ]0;title red",
+        "hint_row": "ok [31m ]0;title red",
+        "frame_changed": true
+      }
+    },
+    {
+      "name": "bidi_overrides_stripped",
+      "catalog": {
+        "language": "fr",
+        "yaml": "tui:\n  hint:\n    keybindings: \"\\u202Ered\\u202C \\u2066left\\u2069 \\u200Ftail\"\n"
+      },
+      "key": "tui.hint.keybindings",
+      "fallback": "Enter send · Ctrl+K palette · Ctrl+T theme · Ctrl+B sidebar · Esc cancel",
+      "frame": {
+        "width": 100,
+        "height": 30
+      },
+      "expected": {
+        "catalog_attached": true,
+        "language": "fr",
+        "label": "red left tail",
+        "hint_row": "red left tail",
+        "frame_changed": true
+      }
+    },
+    {
+      "name": "c0_c1_controls_stripped_to_single_line",
+      "catalog": {
+        "language": "fr",
+        "yaml": "tui:\n  hint:\n    keybindings: \"one\\u0000two\\tthree\\nfour\\u007Ffive\\u009Bsix\\u0085seven\"\n"
+      },
+      "key": "tui.hint.keybindings",
+      "fallback": "Enter send · Ctrl+K palette · Ctrl+T theme · Ctrl+B sidebar · Esc cancel",
+      "frame": {
+        "width": 100,
+        "height": 30
+      },
+      "expected": {
+        "catalog_attached": true,
+        "language": "fr",
+        "label": "onetwothreefourfivesixseven",
+        "hint_row": "onetwothreefourfivesixseven",
+        "frame_changed": true
+      }
+    },
+    {
+      "name": "missing_key_with_unsafe_fallback_stays_clean",
+      "catalog": {
+        "language": "fr",
+        "yaml": "tui:\n  status:\n    ready: \"Prêt\"\n"
+      },
+      "key": "tui.hint.absent",
+      "fallback": "Fallback \u001B[0m \u202Evalue",
+      "frame": {
+        "width": 100,
+        "height": 30
+      },
+      "expected": {
+        "catalog_attached": true,
+        "language": "fr",
+        "label": "Fallback [0m value",
+        "hint_row": "Enter send · Ctrl+K palette · Ctrl+T theme · Ctrl+B sidebar · Esc cancel",
+        "frame_changed": false
+      }
+    }
+  ]
+}

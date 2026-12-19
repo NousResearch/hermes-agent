@@ -41,7 +41,13 @@ logger = logging.getLogger(__name__)
 
 # Directories inside a plugin tree that never hold code the provider imports.
 _SKIP_DIRS = frozenset({"__pycache__", ".git", "node_modules", "tests", "evals", ".venv"})
-_SNAPSHOT_IGNORE = shutil.ignore_patterns(*_SKIP_DIRS)
+_SNAPSHOT_IGNORE_ANY = shutil.ignore_patterns("__pycache__", ".git", "node_modules", ".venv")
+_SNAPSHOT_SKIP_DIRS_ONLY = frozenset({"tests", "evals"})  # a regular file with one of these names is runtime data
+
+
+def _snapshot_ignore(src: str, names: list[str]) -> set[str]:
+    return _SNAPSHOT_IGNORE_ANY(src, names) | {
+        n for n in names if n in _SNAPSHOT_SKIP_DIRS_ONLY and os.path.isdir(os.path.join(src, n))}
 # The directory is Hermes-private, and these names are reserved in it. A sweep reclaims "owned-" roots (made under
 # the setup lock) once their owner.lock exists and nobody holds it, and finishes "_REAPING_PREFIX" claims; entries
 # under any other name are never touched.
@@ -154,20 +160,22 @@ def _snapshot(plugin_dir: Path, module_name: str) -> Path:
     # long_root() keeps copy, rename, and cleanup safe when files inside the plugin still exceed 260 chars.
     slot = hashlib.sha1(module_name.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
     target = _snapshot_root / slot / plugin_dir.name
+    # Return the long spelling too: CPython imports every module beneath the returned dir, and an ordinary
+    # path past 260 chars fails to open there when LongPathsEnabled is 0.
     target_fs = long_root(target)
     if target_fs.is_dir():
-        return target
+        return target_fs
     target_fs.parent.mkdir(parents=True, exist_ok=True)
     private = Path(tempfile.mkdtemp(prefix=".copy-", dir=target_fs.parent))
     try:
-        shutil.copytree(long_root(plugin_dir), private / plugin_dir.name, ignore=_SNAPSHOT_IGNORE)
+        shutil.copytree(long_root(plugin_dir), private / plugin_dir.name, ignore=_snapshot_ignore)
         os.rename(private / plugin_dir.name, target_fs)
     except OSError:
         if not target_fs.is_dir():  # another scan publishing the same copy first is fine
             raise
     finally:
         shutil.rmtree(long_root(private), ignore_errors=True)
-    return target
+    return target_fs
 
 
 def tree_fingerprint(plugin_dir: Path) -> str:

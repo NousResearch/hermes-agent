@@ -16,7 +16,7 @@ Host modded Minecraft servers (CurseForge, Modrinth).
 |---|---|
 | Source | Optional — install with `hermes skills install official/gaming/minecraft-modpack-server` |
 | Path | `optional-skills/gaming/minecraft-modpack-server` |
-| Version | `1.1.0` |
+| Version | `1.1.1` |
 | Author | MadLlama25, Teknium (teknium1), Hermes Agent |
 | License | MIT |
 | Platforms | linux, macos, windows |
@@ -55,6 +55,12 @@ Use sensible defaults if the user doesn't care, but always ask before generating
 
 ## Steps
 
+### 0. Check the Host First
+Before picking a port, check for an already-running server:
+Linux/macOS: `ss -ltnp | grep 25565` and `pgrep -fa java`
+Windows: `Get-NetTCPConnection -State Listen -LocalPort 25565 -ErrorAction SilentlyContinue` and `Get-Process java -ErrorAction SilentlyContinue`
+If 25565 is taken, choose an unused `server-port` (e.g. 25566) or stop the other server — booting on an occupied port fails.
+
 ### 1. Download & Inspect the Pack
 Linux/macOS:
 ```bash
@@ -69,10 +75,11 @@ Windows (PowerShell):
 New-Item -ItemType Directory -Force "$env:USERPROFILE\minecraft-server" | Out-Null
 Set-Location "$env:USERPROFILE\minecraft-server"
 Invoke-WebRequest -Uri "<URL>" -OutFile serverpack.zip
-Expand-Archive -Path serverpack.zip -DestinationPath server -Force
+New-Item -ItemType Directory -Force server | Out-Null
+tar.exe -xf serverpack.zip -C server
 Get-ChildItem server
 ```
-(`curl.exe -L -o serverpack.zip "<URL>"` and `tar.exe -xf serverpack.zip -C server` also work on Windows 10 1803+.)
+`tar.exe` (bsdtar, built into Windows 10 1803+) is much faster than `Expand-Archive` on large packs (seconds vs ~1 min for a 1.3 GB zip); `Expand-Archive -Path serverpack.zip -DestinationPath server -Force` works as a fallback. Pack contents often land directly in `server\` with no wrapper folder.
 
 Look for: `startserver.sh` / `startserver.bat` / `run.bat`, installer jar (neoforge/forge), `user_jvm_args.txt`, `mods/` folder.
 Check the script to determine: mod loader type, version, and required Java version (some packs bundle a `runtime\` folder).
@@ -84,6 +91,7 @@ On Windows, keep the install path short (e.g. `C:\mc`) to avoid the 260-char `MA
 - Minecraft 1.16 and below → Java 8: `sudo apt install openjdk-8-jre-headless` (Linux) / `winget install EclipseAdoptium.Temurin.8.JRE` (Windows)
 - Verify: `java -version` (on Windows, reopen the terminal after installing so PATH refreshes)
 - If the pack ships its own `runtime\` folder or names a Java path in its start script, use that instead.
+- Windows: `winget` triggers a UAC prompt. From a non-interactive shell add `--silent --accept-package-agreements --accept-source-agreements --disable-interactivity` and allow extra time — the command may time out while the prompt is up even though the MSI finishes afterwards. Without admin rights, download the Adoptium JRE `.zip`, extract it, and point the launch script at its absolute `bin\java.exe`. Already-open shells keep the old PATH — reopen them, or pin the absolute `java.exe` path in the launch `.bat`.
 
 ### 3. Install the Mod Loader
 Most server packs include an install script. Use the INSTALL_ONLY env var to install without launching:
@@ -102,12 +110,13 @@ $env:ATM10_INSTALL_ONLY = "true"; .\startserver.bat
 # Or for generic Forge packs:
 # java -jar forge-*-installer.jar --installServer
 ```
-This downloads libraries, patches the server jar, etc. On Windows the installer generates `win_args.txt` (instead of `unix_args.txt`).
+This downloads libraries, patches the server jar, etc. On Windows the installer generates `win_args.txt` in addition to `unix_args.txt` — use `win_args.txt` on Windows. The install script also writes a starter `server.properties` (see Step 5).
 
 ### 4. Accept EULA
 `write_file` `~/minecraft-server/server/eula.txt` (Linux/macOS) or `%USERPROFILE%\minecraft-server\server\eula.txt` (Windows) with the single line `eula=true`.
 
 ### 5. Configure server.properties
+Edit the existing `server.properties` (the install script already creates one; create it if absent). The server rewrites the file on start/stop — it may add `level-name=world` and convert `\u00a7` escapes into literal UTF-8 `§` characters; edit it as UTF-8.
 Key settings for modded/LAN:
 ```properties
 motd=\u00a7b\u00a7lServer Name \u00a7r\u00a78| \u00a7aModpack Name
@@ -141,6 +150,7 @@ Scale RAM to player count and mod count. Rule of thumb for modded:
 - 100-200 mods: 6-12GB
 - 200-350+ mods: 12-24GB
 - Leave at least 8GB free for the OS/other tasks
+- Scale `-Xms`/`-Xmx` to the actual host — the sample below targets a beefy machine. A 16 GB Windows host booted 468 mods (ATM10) in ~2 min with `-Xms2G -Xmx6G` (~6.4 GB working set); 6-8 GB is enough for a couple of players.
 
 ```
 -Xms12G
@@ -164,7 +174,7 @@ Scale RAM to player count and mod count. Rule of thumb for modded:
 -XX:+PerfDisableSharedMem
 -XX:MaxTenuringThreshold=1
 ```
-Windows: omit `-XX:+PerfDisableSharedMem` — it is Linux-only and Windows HotSpot refuses to start with `Unrecognized VM option 'PerfDisableSharedMem'`.
+Windows: `-XX:+PerfDisableSharedMem` is accepted by Windows HotSpot (verified on Temurin 17/21/25) — keep or omit it; it is an optional Linux-oriented tuning flag, not an error.
 
 ### 7. Open Firewall
 Linux:
@@ -175,10 +185,11 @@ Check with: `sudo ufw status | grep 25565`
 
 Windows (elevated PowerShell):
 ```powershell
+Get-NetConnectionProfile
 New-NetFirewallRule -DisplayName "Minecraft Server" -Direction Inbound -Protocol TCP -LocalPort 25565 -Action Allow -Profile Private
 Get-NetFirewallRule -DisplayName "Minecraft Server"
 ```
-Use `-Profile Any` if players connect from outside the local network (and forward TCP 25565 on the router). Windows may also prompt to allow `java.exe` on first launch — allow it.
+The rule fails with `Access is denied` without elevation. Check `Get-NetConnectionProfile` first: if the active network profile is Public, `-Profile Private` is silently ineffective — use `-Profile Any` or switch the profile. Use `-Profile Any` if players connect from outside the local network (and forward TCP 25565 on the router). Windows may also prompt to allow `java.exe` on first launch — allow it; some installers already add inbound allow rules for `java.exe`/Minecraft.
 
 ### 8. Create Launch Script
 Linux/macOS — `write_file` `~/start-minecraft.sh`:
@@ -198,7 +209,7 @@ java @user_jvm_args.txt @libraries\net\neoforged\neoforge\<VERSION>\win_args.txt
 pause
 ```
 Double-click to run; `pause` keeps the window open if Java exits with an error.
-Notes: use `win_args.txt` with backslashes (Forge's path differs — check `startserver.bat`). If invoking `java` directly from PowerShell instead of a `.bat`, quote the args-file arguments (`"@user_jvm_args.txt"`) because `@` is special syntax in PowerShell.
+Notes: use `win_args.txt` with backslashes (Forge's path differs — check `startserver.bat`). If multiple Java versions are installed, replace `java` with the quoted absolute path to the wanted `java.exe` — already-open shells don't pick up PATH changes from `winget`. If invoking `java` directly from PowerShell instead of a `.bat`, quote the args-file arguments (`"@user_jvm_args.txt"`) because `@` is special syntax in PowerShell.
 
 ### 9. Set Up Automated Backups
 Linux/macOS — create the backup script with `write_file` `~/minecraft-server/backup.sh`:
@@ -243,7 +254,7 @@ $LogFile = Join-Path $BackupDir "backup.log"
 function Write-Log($Message) {
     $Line = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') $Message"
     Write-Host $Line
-    Add-Content -Path $LogFile -Value $Line -Encoding UTF8
+    [System.IO.File]::AppendAllText($LogFile, "$Line`r`n", [System.Text.UTF8Encoding]::new($false))
 }
 
 if (-not (Test-Path $WorldDir)) { Write-Log "[BACKUP] No world folder"; exit 0 }
@@ -253,9 +264,15 @@ $BackupFile = Join-Path $BackupDir "world_$Stamp.tar.gz"
 Write-Log "[BACKUP] Starting"
 
 # tar.exe (bsdtar) ships with Windows 10 1803+ and handles >2GB archives;
-# Compress-Archive in Windows PowerShell 5.1 does not.
-& "$env:SystemRoot\System32\tar.exe" -czf $BackupFile -C $ServerDir world
-if ($LASTEXITCODE -ne 0) { Write-Log "[BACKUP] tar failed"; exit 1 }
+# Compress-Archive in Windows PowerShell 5.1 does not. session.lock is held
+# exclusively by the running server (bsdtar aborts with "tar.exe: (null)");
+# it is recreated on startup, so exclude it.
+& "$env:SystemRoot\System32\tar.exe" -czf $BackupFile --exclude "session.lock" -C $ServerDir world
+if ($LASTEXITCODE -ne 0) {
+    Remove-Item -Force -ErrorAction SilentlyContinue $BackupFile
+    Write-Log "[BACKUP] tar failed"
+    exit 1
+}
 
 $SizeMB = [math]::Round((Get-Item $BackupFile).Length / 1MB, 1)
 Write-Log "[BACKUP] Saved: $BackupFile (${SizeMB} MB)"
@@ -270,6 +287,8 @@ if ($Old) {
 Write-Log "[BACKUP] Done"
 ```
 
+`--exclude "session.lock"` is required while the server is running: the live JVM locks `world\session.lock`, so `tar.exe` fails with `tar.exe: (null)` and leaves a 0-byte archive (`Compress-Archive` fails with a file-in-use error too). The lock file is recreated on startup and is not needed in a backup.
+
 Schedule it hourly with Task Scheduler (no cron on Windows). The script logs to
 `backup.log` itself because Task Scheduler does not expand `%USERPROFILE%` or
 handle `>>` redirection:
@@ -279,7 +298,7 @@ $Action  = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfi
 $Trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Hours 1)
 Register-ScheduledTask -TaskName "Minecraft Backup" -Action $Action -Trigger $Trigger -Description "Hourly Minecraft world backup" -Force
 ```
-Confirm it runs: `Start-ScheduledTask -TaskName "Minecraft Backup"` then `Get-ScheduledTaskInfo -TaskName "Minecraft Backup"` (LastTaskResult `0`) and check `backup.log`.
+Confirm it runs: `Start-ScheduledTask -TaskName "Minecraft Backup"` then `Get-ScheduledTaskInfo -TaskName "Minecraft Backup"` (LastTaskResult `0`) and check `backup.log`. The task registers non-elevated as Interactive/Limited, so it only fires while the user is logged on; backups while logged out need an elevated task (SYSTEM / at boot).
 Note: backing up a live world can produce an inconsistent snapshot — run `save-off` + `save-all` in the server console first, or use a backup mod (Simple Backups, FTB Backups Revisited).
 
 ## Pitfalls
@@ -291,16 +310,19 @@ Note: backing up a live world can produce an inconsistent snapshot — run `save
 - The pack's startserver.sh/startserver.bat often has an auto-restart loop — make a clean launch script without it
 - Delete the world/ folder to regenerate with a new seed
 - Some packs have env vars to control behavior (e.g., ATM10 uses ATM10_JAVA, ATM10_RESTART, ATM10_INSTALL_ONLY)
-- Windows: use `win_args.txt`, not `unix_args.txt`
-- Windows: omit `-XX:+PerfDisableSharedMem` from JVM args (Linux-only)
+- Windows: use `win_args.txt` with backslashes (the installer also writes `unix_args.txt`; ignore it)
+- Windows: `-XX:+PerfDisableSharedMem` is accepted on Windows HotSpot — keep or omit, it is not an error
 - Windows: `.bat` files must use CRLF and no UTF-8 BOM (`@echo off` breaks with a BOM)
 - Windows: keep the install path short (MAX_PATH 260 chars) and out of OneDrive-synced folders
+- Windows: `.bat` files started from git-bash/Mintty can drop into an interactive cmd — run them from PowerShell/cmd or `MSYS2_ARG_CONV_EXCL='*' cmd.exe /c <file.bat>`
 - Windows Defender real-time scanning slows mod loading — optionally exclude the server folder (elevated PowerShell: `Add-MpPreference -ExclusionPath "$env:USERPROFILE\minecraft-server"`)
+- Modded packs log ERROR/WARN noise on first boot (missing data-map entries, invalid quest items) — only treat errors as fatal if startup stops before `Done (Xs)!`
 
 ## Verification
 - `pgrep -fa neoforge` or `pgrep -fa minecraft` to check if running (Linux/macOS)
 - Windows: `Get-Process java -ErrorAction SilentlyContinue`, or inspect the command line: `Get-CimInstance Win32_Process -Filter "Name='java.exe'" | Select-Object ProcessId, CommandLine`
+- Windows: `CommandLine` can be blank for a java process owned by another user/session — then find the listener's owner: `Get-NetTCPConnection -LocalPort 25565 -State Listen | Select-Object -ExpandProperty OwningProcess`, then `Get-Process -Id <pid>`
 - Check logs: `tail -f ~/minecraft-server/server/logs/latest.log` (Linux/macOS) or `Get-Content "$env:USERPROFILE\minecraft-server\server\logs\latest.log" -Tail 50 -Wait` (Windows)
 - Look for "Done (Xs)!" in the log = server is ready
-- Windows: confirm the listener with `Test-NetConnection localhost -Port 25565`
+- Windows: confirm the listener with `(Test-NetConnection localhost -Port 25565).TcpTestSucceeded` (expect `True`)
 - Test connection: player adds server IP in Multiplayer

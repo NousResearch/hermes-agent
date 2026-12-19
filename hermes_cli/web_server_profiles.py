@@ -228,11 +228,36 @@ def _profile_scope(profile: Optional[str]):
 _PULLED_FOR_REQUEST: ContextVar[Optional[str]] = ContextVar("dashboard_profile_pulled", default=None)
 
 
+# (home key, scope generation) -> when its off-loop pull last left the home unloaded: a failing source
+# is retried at most once per window per generation (a reload or ``.env`` write starts a new one).
+_FAILED_PULL_AT: dict[tuple, float] = {}
+_FAILED_PULL_RETRY_S = 30.0
+
+
+def route_reads_profile(request: Any) -> bool:
+    """Whether the route *request* matches declares a ``profile`` query parameter: the dashboard's
+    handlers that bind ``?profile=`` (and so enter ``_config_profile_scope``) all take it, so a request
+    to any other route never waits on that profile's secret pull."""
+    from fastapi.dependencies.utils import get_flat_dependant
+    from starlette.routing import Match
+    for route in request.app.router.routes:
+        if route.matches(request.scope)[0] is Match.FULL:
+            dependant = getattr(route, "dependant", None)
+            return dependant is not None and any(
+                (param.alias or param.name) == "profile" for param in get_flat_dependant(dependant).query_params)
+    return False
+
+
 async def prepare_requested_profile_secrets(profile: Optional[str]) -> None:
     """Pull a requested profile's external secret sources in a worker before its handler enters
     ``_config_profile_scope`` on the event loop: the request waits for a cold or reloading pull there,
     and the scope's own hydrate then returns the loaded snapshot instead of stalling the loop (#152902).
-    Best effort: an unknown name or a failing source leaves the handler to meet it as before."""
+    A source that just failed is not retried before ``_FAILED_PULL_RETRY_S`` (the scope then binds what
+    that attempt left, as a failed retry would). Best effort: an unknown name or a failing source leaves
+    the handler to meet it as before."""
+    import time
+
+    from agent.prepared_scopes import scope_generation
     from hermes_cli.config_backend import ConfigBackendUnavailable
     from hermes_cli.env_loader import hydrate_profile_secret_sources, secret_sources_ready
     if _is_current_profile(profile):
@@ -241,8 +266,17 @@ async def prepare_requested_profile_secrets(profile: Optional[str]) -> None:
         profile_dir = _resolve_profile_dir(str(profile).strip())
         if profile_dir.resolve() == get_process_hermes_home().resolve() or secret_sources_ready(profile_dir):
             return
-        await asyncio.to_thread(hydrate_profile_secret_sources, profile_dir)
-        _PULLED_FOR_REQUEST.set(hermes_home_key(profile_dir))  # a failed source is not re-pulled on the loop
+        attempt = (hermes_home_key(profile_dir), scope_generation())
+        failed_at = _FAILED_PULL_AT.get(attempt)
+        if failed_at is None or time.monotonic() - failed_at >= _FAILED_PULL_RETRY_S:
+            await asyncio.to_thread(hydrate_profile_secret_sources, profile_dir)
+            if secret_sources_ready(profile_dir):
+                _FAILED_PULL_AT.pop(attempt, None)
+            else:
+                if len(_FAILED_PULL_AT) >= 256:
+                    _FAILED_PULL_AT.clear()
+                _FAILED_PULL_AT[attempt] = time.monotonic()
+        _PULLED_FOR_REQUEST.set(attempt[0])  # a failed source is not re-pulled on the loop
     except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- the handler's own scope entry meets it (its 503 included)
         _log.debug("Off-loop secret preparation for profile %r failed", profile, exc_info=True)
 

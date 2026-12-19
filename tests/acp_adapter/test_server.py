@@ -568,7 +568,7 @@ class TestSessionConfiguration:
     @pytest.mark.asyncio
     async def test_router_rejects_unsupported_sdk_requests_and_ignores_extension_notifications(self, agent):
         router = build_agent_router(agent, use_unstable_protocol=True)
-        for method, params in (("session/close", {"sessionId": "s"}), ("_unknown", {})):
+        for method, params in (("session/delete", {"sessionId": "s"}), ("_unknown", {})):
             with pytest.raises(acp.RequestError) as exc:
                 await router(method, params, False)
             assert exc.value.code == -32601 and exc.value.data == {"method": method}

@@ -151,7 +151,7 @@ def test_both_adapters_preserve_the_canonical_model_selector(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("method,params", [
-    ("session/close", {"sessionId": "s"}), ("session/delete", {"sessionId": "s"}),
+    ("session/delete", {"sessionId": "s"}),
     ("logout", {}), ("_unknown", {}),
 ])
 async def test_gateway_unsupported_requests_return_method_not_found(method, params):

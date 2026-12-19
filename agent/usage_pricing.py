@@ -648,16 +648,140 @@ def _models_dev_pricing_entry(route: BillingRoute) -> Optional[PricingEntry]:
     )
 
 
-def get_pricing_entry(
-    model_name: str, provider: Optional[str] = None, base_url: Optional[str] = None,
-    api_key: Optional[str] = None,
-) -> Optional[PricingEntry]:
-    route = resolve_billing_route(model_name, provider=provider, base_url=base_url)
-    if route.billing_mode == "subscription_included":
-        return _INCLUDED_ENTRY
+# Declared rates: ``pricing_overrides:`` in config.yaml. Each item names a ``model`` and may scope
+# it to a ``provider`` and/or an endpoint ``base_url``, an ``effective_from``/``effective_until``
+# window and a ``contract`` label. ``multiplier`` scales the public price the route would otherwise
+# get; ``*_per_million`` / ``request_cost`` fields set a rate outright (and win over the multiplier).
+_OVERRIDE_RATE_FIELDS = {
+    "input_per_million": "input_cost_per_million", "output_per_million": "output_cost_per_million",
+    "cache_read_per_million": "cache_read_cost_per_million",
+    "cache_write_per_million": "cache_write_cost_per_million",
+    "cache_write_1h_per_million": "cache_write_1h_cost_per_million", "request_cost": "request_cost",
+}
+_TOKEN_RATES = frozenset({"input_cost_per_million", "output_cost_per_million"})
+_SCALED_FIELDS = tuple(f.name for f in fields(PricingEntry) if "cost_per_million" in f.name) + ("request_cost",)
+
+
+def _load_user_pricing_overrides() -> list:
+    """The ``pricing_overrides:`` list from the active profile's config.yaml (the loader caches
+    on the file signature, so a live edit applies on the next priced call)."""
+    from hermes_cli.config import load_config_readonly
+
+    raw = load_config_readonly().get("pricing_overrides")
+    return raw if isinstance(raw, list) else []
+
+
+def _declared_number(value: Any) -> Decimal:
+    """A finite non-negative Decimal, else ValueError (``"NaN"``, ``-1`` and junk are not rates)."""
+    number = _to_decimal(value)
+    if number is None or not number.is_finite() or number < 0:
+        raise ValueError(f"not a usable rate: {value!r}")
+    return number
+
+
+def _declared_instant(value: Any) -> Optional[datetime]:
+    """``effective_from`` / ``effective_until`` as an aware UTC datetime; a bare date is its midnight UTC."""
+    if value is None:
+        return None
+    text = value.isoformat() if hasattr(value, "isoformat") else str(value).strip()
+    parsed = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
+    return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+
+
+def _endpoint_key(url: str) -> str:
+    return (url or "").strip().lower().rstrip("/")
+
+
+@dataclass(frozen=True)
+class _DeclaredRate:
+    """One parsed ``pricing_overrides`` item."""
+
+    model: str
+    provider: str
+    base_url: str
+    starts: Optional[datetime]
+    ends: Optional[datetime]
+    multiplier: Optional[Decimal]
+    rates: tuple[tuple[str, Decimal], ...]
+    contract: str
+    pricing_version: str
+    source_url: Optional[str]
+
+    def matches(self, route: BillingRoute, at: datetime) -> bool:
+        target = route.model.lower()
+        if self.model not in (target, target.rsplit("/", 1)[-1]) and self.model.rsplit("/", 1)[-1] != target:
+            return False
+        if self.provider and route.provider.lower() not in (self.provider, self.provider.removeprefix("custom:")):
+            return False
+        endpoint = _endpoint_key(route.base_url)
+        if self.base_url and not (endpoint == self.base_url or endpoint.startswith(self.base_url + "/")):
+            return False
+        return (self.starts is None or self.starts <= at) and (self.ends is None or at < self.ends)
+
+    @property
+    def rank(self) -> tuple[bool, bool, datetime]:
+        """Endpoint scope beats provider scope beats model-only; then the newest rate version."""
+        return bool(self.base_url), bool(self.provider), self.starts or datetime.min.replace(tzinfo=UTC)
+
+
+def _parse_declared_rate(raw: Any) -> Optional[_DeclaredRate]:
+    """A ``_DeclaredRate``, or None for an item that is malformed in any field (it never masks
+    a later valid item, and a bad rate never prices a call)."""
+    if not isinstance(raw, dict) or not str(raw.get("model") or "").strip():
+        return None
+    try:
+        rates = tuple((field, _declared_number(raw[key])) for key, field in _OVERRIDE_RATE_FIELDS.items()
+                      if raw.get(key) is not None)
+        multiplier = _declared_number(raw["multiplier"]) if raw.get("multiplier") is not None else None
+        starts, ends = _declared_instant(raw.get("effective_from")), _declared_instant(raw.get("effective_until"))
+    except (ValueError, TypeError):
+        logger.debug("Ignoring malformed pricing_overrides entry for %s", raw.get("model"))
+        return None
+    # A flat rate card states both token rates; a multiplier item may restate any subset.
+    if multiplier is None and not _TOKEN_RATES <= dict(rates).keys():
+        return None
+    contract = str(raw.get("contract") or "").strip()
+    version = str(raw.get("pricing_version") or "").strip() or (
+        f"{contract}@{starts.date().isoformat()}" if contract and starts else contract or "user-override")
+    source_url = raw.get("source_url")
+    return _DeclaredRate(
+        model=str(raw["model"]).strip().lower(), provider=str(raw.get("provider") or "").strip().lower(),
+        base_url=_endpoint_key(str(raw.get("base_url") or "")), starts=starts, ends=ends,
+        multiplier=multiplier, rates=rates, contract=contract, pricing_version=version,
+        source_url=source_url if isinstance(source_url, str) else None,
+    )
+
+
+def _with_declared_rate(route: BillingRoute, entry: Optional[PricingEntry], at: datetime) -> Optional[PricingEntry]:
+    """``entry`` re-priced by the best-matching declared rate for ``route`` at ``at``, else unchanged.
+
+    A multiplier scales every rate of the public entry (cache and context tiers included); a
+    declared field replaces its rate and that rate's context tier. Without a public entry, only a
+    declaration carrying both input and output rates can price the call.
+    """
+    candidates = [rate for raw in _load_user_pricing_overrides()
+                  if (rate := _parse_declared_rate(raw)) is not None and rate.matches(route, at)
+                  and (entry is not None or _TOKEN_RATES <= dict(rate.rates).keys())]
+    if not candidates:
+        return entry
+    declared = max(candidates, key=lambda rate: rate.rank)  # max() keeps the FIRST of equal ranks
+    explicit = dict(declared.rates)
+    base = entry or PricingEntry()
+    scaled = {name: getattr(base, name) * declared.multiplier for name in _SCALED_FIELDS
+              if declared.multiplier is not None and getattr(base, name) is not None}
+    flat = {f"{name}_above": None for name in explicit if hasattr(base, f"{name}_above")}
+    return replace(
+        base, **{**scaled, **flat, **explicit},
+        source="custom_contract" if declared.contract else "user_override",
+        source_url=declared.source_url or base.source_url, pricing_version=declared.pricing_version,
+    )
+
+
+def _public_pricing_entry(route: BillingRoute, api_key: Optional[str]) -> Optional[PricingEntry]:
+    """The route's published price: OpenRouter's catalog, the bundled snapshot, the endpoint's
+    ``/models`` pricing, then models.dev for a direct first-party route."""
     if route.provider == "openrouter":
         return _openrouter_pricing_entry(route)
-
     bundled_entry = _lookup_official_docs_pricing(route)
     if bundled_entry:
         return bundled_entry
@@ -670,6 +794,18 @@ def get_pricing_entry(
         if entry:
             return entry
     return _models_dev_pricing_entry(route)
+
+
+def get_pricing_entry(
+    model_name: str, provider: Optional[str] = None, base_url: Optional[str] = None,
+    api_key: Optional[str] = None, *, at: Optional[datetime] = None,
+) -> Optional[PricingEntry]:
+    """The rate card for this route at ``at`` (default now). A subscription route is always
+    included; a ``pricing_overrides`` declaration re-prices the published entry."""
+    route = resolve_billing_route(model_name, provider=provider, base_url=base_url)
+    if route.billing_mode == "subscription_included":
+        return _INCLUDED_ENTRY
+    return _with_declared_rate(route, _public_pricing_entry(route, api_key), at or _UTC_NOW())
 
 
 # Usage-field candidate paths per API shape: (input/prompt total, output, cache
@@ -784,8 +920,9 @@ def _cache_write_buckets(usage: CanonicalUsage, entry: PricingEntry) -> tuple[tu
     """``(tokens, rate, rate_above, note)`` rows for the cache writes: the 1h-tier tokens the usage
     names at 2x input, the rest at the table's (5-minute) write rate."""
     one_hour = min(dict(usage.cache_write_by_ttl).get("1h", 0), usage.cache_write_tokens)
-    if one_hour and entry.source == "provider_models_api":
-        rate = entry.cache_write_1h_cost_per_million or entry.cache_write_cost_per_million
+    declared_1h = entry.cache_write_1h_cost_per_million
+    if one_hour and (declared_1h is not None or entry.source == "provider_models_api"):
+        rate = declared_1h if declared_1h is not None else entry.cache_write_cost_per_million
         return ((usage.cache_write_tokens - one_hour, entry.cache_write_cost_per_million, None, _WRITE_NOTE),
                 (one_hour, rate, None, _WRITE_NOTE))
     if not one_hour or entry.input_cost_per_million is None:
@@ -804,10 +941,35 @@ def _unknown_cost(source: CostSource, *notes: str) -> CostResult:
     return CostResult(amount_usd=None, status="unknown", source=source, label="n/a", notes=notes)
 
 
+def _served_tier_entry(
+    route: BillingRoute, usage: CanonicalUsage,
+) -> Optional[tuple[Optional[PricingEntry], Optional[str]]]:
+    """``(published entry, gap note)`` for a premium speed tier that served ``usage``; the note says
+    why it is unpriced when that tier has no published rate. None when the standard tier served it."""
+    if route.provider == "anthropic" and _served_fast(usage):
+        fast = _anthropic_fast_mode_entry(route.model)
+        return (fast, None) if fast else (None, "fast-mode pricing unavailable for model")
+    served_tier = _served_openai_tier(usage)
+    if served_tier == "fast" and route.model in GPT62_MODEL_IDS:
+        served_tier = "priority"
+    if route.provider == "openai" and served_tier in {"ultrafast", "priority"}:
+        served = _openai_served_tier_entry(route.model, served_tier)
+        if served:
+            return served, None
+        if served_tier == "ultrafast":
+            return None, "ultrafast pricing unavailable for model"
+    return None
+
+
 def estimate_usage_cost(
     model_name: str, usage: CanonicalUsage, *, provider: Optional[str] = None,
-    base_url: Optional[str] = None, api_key: Optional[str] = None,
+    base_url: Optional[str] = None, api_key: Optional[str] = None, at: Optional[datetime] = None,
 ) -> CostResult:
+    """Cost of ``usage`` on this route, priced at the rates in force at ``at`` (default now).
+
+    A provider-reported charge wins; a subscription route is included; otherwise the published
+    price for the served speed tier, re-priced by a matching ``pricing_overrides`` declaration.
+    """
     from providers import get_provider_profile
     profile = get_provider_profile(provider or '')
     reported = profile.get_usage_cost(model_name, usage) if profile else None
@@ -820,20 +982,14 @@ def estimate_usage_cost(
             pricing_version="included-route", notes=(_INCLUDED_NOTE,),
         )
 
-    entry = get_pricing_entry(model_name, provider=provider, base_url=base_url, api_key=api_key)
-    if route.provider == "anthropic" and _served_fast(usage):
-        entry = _anthropic_fast_mode_entry(route.model)
-        if not entry:
-            return _unknown_cost("official_docs_snapshot", "fast-mode pricing unavailable for model")
-    served_tier = _served_openai_tier(usage)
-    if served_tier == "fast" and route.model in GPT62_MODEL_IDS:
-        served_tier = "priority"
-    if route.provider == "openai" and served_tier in {"ultrafast", "priority"}:
-        served_entry = _openai_served_tier_entry(route.model, served_tier)
-        if served_entry:
-            entry = served_entry
-        elif served_tier == "ultrafast":
-            return _unknown_cost("official_docs_snapshot", "ultrafast pricing unavailable for model")
+    when = at or _UTC_NOW()
+    entry = get_pricing_entry(model_name, provider=provider, base_url=base_url, api_key=api_key, at=when)
+    served = _served_tier_entry(route, usage)
+    if served is not None:
+        published, gap = served
+        entry = _with_declared_rate(route, published, when)
+        if gap and entry is None:
+            return _unknown_cost("official_docs_snapshot", gap)
     if not entry:
         return _unknown_cost("none")
 

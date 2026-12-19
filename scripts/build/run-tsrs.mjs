@@ -55,17 +55,28 @@ export function platformPackageName(platform = process.platform, arch = process.
 }
 
 export function findPackageFile(startDir, ...segments) {
+  return findPackageFileWithin(startDir, null, true, ...segments)
+}
+
+export function findPackageFileWithin(startDir, stopDir, allowRepoFallback, ...segments) {
   let dir = path.resolve(startDir)
+  const boundary = stopDir ? path.resolve(stopDir) : null
   for (;;) {
     const candidate = path.join(dir, 'node_modules', ...segments)
     if (existsSync(candidate)) {
       return candidate
+    }
+    if (boundary && dir === boundary) {
+      break
     }
     const parent = path.dirname(dir)
     if (parent === dir) {
       break
     }
     dir = parent
+  }
+  if (!allowRepoFallback) {
+    return null
   }
   const fallback = path.join(REPO_FALLBACK, 'node_modules', ...segments)
   return existsSync(fallback) ? fallback : null
@@ -78,15 +89,17 @@ export function findPackageFile(startDir, ...segments) {
  */
 export function resolveTypechecker({
   cwd = process.cwd(),
+  stopDir = null,
+  allowRepoFallback = true,
   platform = process.platform,
   arch = process.arch,
   env = process.env,
   isMusl = detectMusl
 } = {}) {
-  const tsrsBin = findPackageFile(cwd, 'tsrs', 'bin', 'tsrs')
-  const tsrsPkgPath = findPackageFile(cwd, 'tsrs', 'package.json')
+  const tsrsBin = findPackageFileWithin(cwd, stopDir, allowRepoFallback, 'tsrs', 'bin', 'tsrs')
+  const tsrsPkgPath = findPackageFileWithin(cwd, stopDir, allowRepoFallback, 'tsrs', 'package.json')
   if (!tsrsBin || !tsrsPkgPath) {
-    throw new Error(`tsrs is not installed under ${cwd} or ${REPO_FALLBACK}; run pnpm install`)
+    throw new Error(`tsrs is not installed under ${cwd}${allowRepoFallback ? ` or ${REPO_FALLBACK}` : ''}; run pnpm install`)
   }
 
   if (env.TSRS_BINARY) {
@@ -95,11 +108,142 @@ export function resolveTypechecker({
 
   const supported = Object.keys(JSON.parse(readFileSync(tsrsPkgPath, 'utf8')).optionalDependencies ?? {})
   const pkgName = platformPackageName(platform, arch, platform === 'linux' && Boolean(isMusl()))
-  const tscBin = findPackageFile(cwd, 'typescript', 'bin', 'tsc')
+  const tscBin = findPackageFileWithin(cwd, stopDir, allowRepoFallback, 'typescript', 'bin', 'tsc')
   if (supported.includes(pkgName) || !tscBin) {
     return { tool: 'tsrs', bin: tsrsBin, reason: pkgName }
   }
   return { tool: 'tsc', bin: tscBin, reason: `unsupported host ${pkgName}` }
+}
+
+/**
+ * Resolve a working workspace-local `tsrs` binary inside `source` (never escaping to the
+ * repo fallback), verified with `--version` so hosts/sandboxes that cannot launch the
+ * native binary fall back cleanly to JS `tsc`.
+ */
+export function resolveSourceTsrs(source, root) {
+  let resolved
+  try {
+    resolved = resolveTypechecker({ cwd: root, stopDir: source, allowRepoFallback: false })
+  } catch {
+    return null
+  }
+  if (resolved.tool !== 'tsrs') return null
+  const probe = spawnSync(process.execPath, [resolved.bin, '--version'], { stdio: 'ignore' })
+  return !probe.error && probe.status === 0 ? resolved.bin : null
+}
+
+function stripJsoncComments(text) {
+  let out = ''
+  let inString = false
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (inString) {
+      out += ch
+      if (ch === '\\' && i + 1 < text.length) out += text[++i]
+      else if (ch === '"') inString = false
+      continue
+    }
+    if (ch === '"') {
+      inString = true
+      out += ch
+    } else if (ch === '/' && text[i + 1] === '/') {
+      while (i < text.length && text[i] !== '\n') i++
+      if (i < text.length) out += '\n'
+    } else if (ch === '/' && text[i + 1] === '*') {
+      i += 2
+      while (i + 1 < text.length && !(text[i] === '*' && text[i + 1] === '/')) i++
+      i++
+    } else {
+      out += ch
+    }
+  }
+  return out
+}
+
+function stripTrailingCommas(text) {
+  let out = ''
+  let inString = false
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (inString) {
+      out += ch
+      if (ch === '\\' && i + 1 < text.length) out += text[++i]
+      else if (ch === '"') inString = false
+      continue
+    }
+    if (ch === '"') {
+      inString = true
+      out += ch
+    } else if (ch === ',') {
+      let j = i + 1
+      while (j < text.length && /\s/.test(text[j])) j++
+      if (text[j] === '}' || text[j] === ']') continue
+      out += ch
+    } else {
+      out += ch
+    }
+  }
+  return out
+}
+
+function parseJsonc(text) {
+  return JSON.parse(stripTrailingCommas(stripJsoncComments(text.replace(/^\uFEFF/, ''))))
+}
+
+function collectTsconfigProjects(configPath, projects, visited) {
+  const resolved = path.resolve(configPath)
+  if (visited.has(resolved)) return true
+  if (!existsSync(resolved)) return false
+  visited.add(resolved)
+  let config
+  try {
+    config = parseJsonc(readFileSync(resolved, 'utf8'))
+  } catch {
+    return false
+  }
+  const hasReferences = Array.isArray(config.references) && config.references.length > 0
+  if (hasReferences) {
+    const dir = path.dirname(resolved)
+    for (const ref of config.references) {
+      if (!ref?.path) return false
+      const refPath = path.resolve(dir, ref.path)
+      const refConfig = refPath.endsWith('.json') ? refPath : path.join(refPath, 'tsconfig.json')
+      if (!collectTsconfigProjects(refConfig, projects, visited)) return false
+    }
+  }
+  const emptySolutionRoot = hasReferences
+    && Array.isArray(config.files) && config.files.length === 0
+    && config.include === undefined
+  if (!emptySolutionRoot) projects.push(resolved)
+  return true
+}
+
+/**
+ * Typecheck `tsconfig.json` (and any nested solution `references`) using `tsrs`, isolating
+ * `.tsbuildinfo` files inside `scratch` so both composite and non-composite projects
+ * keep `source` strictly read-only. Returns `false` if any config cannot be parsed as
+ * JSONC (letting the caller fall back to JS `tsc`).
+ */
+export function typecheckWithTsrs(tsrsBin, root, scratch, tsconfigName = 'tsconfig.json') {
+  const tsconfigPath = path.join(root, tsconfigName)
+  if (!existsSync(tsconfigPath)) return false
+  const projects = []
+  if (!collectTsconfigProjects(tsconfigPath, projects, new Set())) return false
+  for (let i = 0; i < projects.length; i++) {
+    const projectConfig = projects[i]
+    const buildInfo = path.join(scratch, `ts-${i}.tsbuildinfo`)
+    const res = spawnSync(
+      process.execPath,
+      [tsrsBin, '-p', projectConfig, '--noEmit', '--incremental', '--tsBuildInfoFile', buildInfo],
+      { cwd: root, encoding: 'utf8', maxBuffer: Infinity, stdio: ['ignore', 'pipe', 'pipe'] },
+    )
+    if (res.error) throw res.error
+    if (res.status !== 0) {
+      const output = `${res.stdout ?? ''}${res.stderr ?? ''}`.trim()
+      throw new Error(`TypeScript build failed (${res.status ?? 1})\n${output}`)
+    }
+  }
+  return true
 }
 
 export function runTypecheck(args, options = {}) {

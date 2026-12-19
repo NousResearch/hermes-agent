@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 // Pure dashboard compilation; icon/dependency preparation belongs to callers.
+import { spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { frontendArgs, isMain, productOutput, repoRoot, withProduct, workspaceTool } from './frontend-common.mjs'
+import { frontendArgs, isInside, isMain, productOutput, repoRoot, withProduct, workspaceTool } from './frontend-common.mjs'
 import { recordProduct, buildInputs } from './freshness.mjs'
+import { COMPILER_CACHE_ROOT_PLUGIN } from './react-compiler-cache.mjs'
+import { resolveSourceTsrs, typecheckWithTsrs } from './run-tsrs.mjs'
 
 // --- Bounded build (#63338) -------------------------------------------------
 // `pnpm run build` drives Vite 8's Rust-native bundler (Rolldown), whose rayon
@@ -79,7 +82,6 @@ async function ensureHeapCapForFreshProcess() {
     ? Math.max(MIN_HEAP_MB, explicit)
     : (webBuildLight() ? MIN_HEAP_MB : boundedHeapMb())
   tokens.push(`--max-old-space-size=${heapMb}`)
-  const { spawnSync } = await import('node:child_process')
   const result = spawnSync(process.execPath, process.argv.slice(1), {
     stdio: 'inherit',
     env: { ...process.env, NODE_OPTIONS: tokens.join(' ') },
@@ -92,7 +94,7 @@ if (isMain(import.meta.url)) {
   await ensureHeapCapForFreshProcess()
 }
 
-function typecheck(ts, root, scratch) {
+function typecheckWithTsc(ts, root, scratch) {
   const diagnostics = []
   const host = ts.createSolutionBuilderHost(ts.sys, undefined, diagnostic => diagnostics.push(diagnostic))
   // Use the existing tsc -b project graph, with build state isolated from the
@@ -114,6 +116,13 @@ function typecheck(ts, root, scratch) {
   }
 }
 
+async function runTypecheck(source, root, scratch) {
+  const tsrsBin = resolveSourceTsrs(source, root)
+  if (tsrsBin && typecheckWithTsrs(tsrsBin, root, scratch)) return
+  const tsModule = await import(pathToFileURL(workspaceTool(source, 'web', 'typescript')).href)
+  typecheckWithTsc(tsModule.default ?? tsModule, root, scratch)
+}
+
 export async function buildWeb(options) {
   const { source, out } = productOutput(options.source, options.out, ['web', 'apps/shared', 'node_modules'])
   if (!options.icons) throw new Error('Prepared icons are required (--icons)')
@@ -124,10 +133,16 @@ export async function buildWeb(options) {
   productOutput(options.icons, out, ['web/public'])
   const root = path.join(source, 'web')
   const inputs = buildInputs(source, 'web', { icons: publicIcons })
-  const tsModule = await import(pathToFileURL(workspaceTool(source, 'web', 'typescript')).href)
+  const shouldTypecheck = options.typecheck !== false
   const { build } = await import(pathToFileURL(workspaceTool(source, 'web', 'vite')).href)
+  // Only persist the compiler cache inside `source` when publishing into `source`
+  // (developer / `hermes update` builds). Builds whose output lives outside `source`
+  // (Nix, release staging, isolated tests) treat `source` as strictly read-only.
+  const compilerCacheRoot = isInside(source, out)
+    ? path.join(source, '.cache/hermes-react-compiler-web')
+    : null
   await withProduct(out, async (product, scratch) => {
-    typecheck(tsModule.default ?? tsModule, root, scratch)
+    if (shouldTypecheck) await runTypecheck(source, root, scratch)
     const publicDir = path.join(scratch, 'public')
     mkdirSync(publicDir)
     if (existsSync(path.join(root, 'public'))) cpSync(path.join(root, 'public'), publicDir, { recursive: true })
@@ -139,7 +154,8 @@ export async function buildWeb(options) {
       configLoader: 'runner',
       cacheDir: path.join(scratch, 'vite-cache'),
       publicDir,
-      build: { outDir: product, emptyOutDir: true }
+      plugins: [{ name: COMPILER_CACHE_ROOT_PLUGIN, api: { cacheRoot: compilerCacheRoot } }],
+      build: { outDir: product, emptyOutDir: true, reportCompressedSize: false }
     })
     if (!existsSync(path.join(product, 'index.html'))) throw new Error('Web build did not produce index.html')
     recordProduct({ source, product: 'web', out: product, inputs })
@@ -149,9 +165,13 @@ export async function buildWeb(options) {
 
 if (isMain(import.meta.url)) {
   try {
-    const options = process.argv.length === 2
-      ? { source: repoRoot, icons: repoRoot, out: path.join(repoRoot, 'hermes_cli/web_dist') }
-      : frontendArgs(process.argv.slice(2), { icons: { type: 'string' } })
+    const argv = process.argv.slice(2)
+    const options = argv.length === 0 || (argv.length === 1 && argv[0] === '--no-typecheck')
+      ? { source: repoRoot, icons: repoRoot, out: path.join(repoRoot, 'hermes_cli/web_dist'), typecheck: argv[0] !== '--no-typecheck' }
+      : (() => {
+          const parsed = frontendArgs(argv, { icons: { type: 'string' }, 'no-typecheck': { type: 'boolean' } })
+          return { ...parsed, typecheck: !parsed['no-typecheck'] }
+        })()
     const result = await buildWeb(options)
     console.log(`built ${result.index}`)
   } catch (error) {

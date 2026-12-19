@@ -13,6 +13,7 @@ import {
 } from '@/lib/inflight-turn-journal'
 import { $activeGatewayProfile } from '@/store/profile'
 import {
+  $activeSessionId,
   $messages,
   $resumeFailedSessionId,
   $resumeReattachSessionId,
@@ -387,6 +388,28 @@ const firstReply: ChatMessage = {
   parts: [textPart('There are four open issues.')],
   rowId: 4
 }
+
+it('does not bind or paint an empty session.info runtime ahead of the detached history read', async () => {
+  const painted = [firstSend, firstReply]
+  vi.mocked(getLatestSessionMessages).mockResolvedValue({ session_id: storedId, messages: [] })
+  const { result } = mount({
+    session_id: runtimeId, resumed: storedId, messages: [], message_count: 0, hydrating: true
+  } as SessionResumeResult)
+  setSessions([])
+  setSelectedStoredSessionId(storedId)
+  result.current.cache.selectedStoredSessionIdRef.current = storedId
+  setMessages(painted)
+  act(() => result.current.stream.handleGatewayEvent({
+    type: 'session.info', session_id: runtimeId,
+    payload: { stored_session_id: storedId, model: 'studio', running: false, cwd: '/work' }
+  } as GatewayEvent))
+  expect($messages.get()).toEqual(painted)
+  expect($activeSessionId.get()).toBeNull()
+  expect(result.current.cache.sessionStateByRuntimeIdRef.current.get(runtimeId)?.storedSessionId).toBe(storedId)
+  await act(async () => { await result.current.actions.resumeSession(storedId, true) })
+  expect($messages.get()).toEqual(painted)
+  expect($resumeFailedSessionId.get()).toBe(storedId)
+})
 
 it.each(['deferred', 'omitted', 'failed', 'receipt', 'receipt-failed', 'legacy', 'legacy-failed'])(
   'never paints just the live tail after an empty read (%s)', async mode => {

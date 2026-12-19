@@ -123,9 +123,11 @@ def pause(owner_pid: int, record: Path, *, wait_seconds: float = 0.0) -> dict:
     known package, wait up to ``wait_seconds`` for every initially found package gateway to exit,
     and verify via a fresh strict same-package scan that no gateway still holds the package.
     """
+    import psutil
     from gateway.control_socket import pause_gateway_for_update
     from utils import atomic_json_write
 
+    scan_errors = (OSError, RuntimeError, ValueError, psutil.Error)
     record.unlink(missing_ok=True)  # an earlier attempt's record names gateways this one never paused
     own_package = package_full_name(sys.executable, os.environ)
     if own_package is None:
@@ -142,7 +144,7 @@ def pause(owner_pid: int, record: Path, *, wait_seconds: float = 0.0) -> dict:
     if wait_seconds > 0:
         try:
             discovered = _scan_package_gateways(own_package, strict=True)
-        except Exception as exc:
+        except scan_errors as exc:
             return {
                 "owner_pid": owner_pid,
                 "package": own_package,
@@ -189,7 +191,7 @@ def pause(owner_pid: int, record: Path, *, wait_seconds: float = 0.0) -> dict:
             }
         try:
             remaining = _scan_package_gateways(own_package, strict=True)
-        except Exception as exc:
+        except scan_errors as exc:
             return {
                 "owner_pid": owner_pid,
                 "package": own_package,

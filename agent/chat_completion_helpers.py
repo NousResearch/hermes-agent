@@ -35,6 +35,10 @@ from agent.errors import EmptyStreamError
 from agent.chat_completion_local import _streams_llamacpp, stale_giveup
 from agent.chat_completion_headers import _chat_completion_capturing_headers
 from agent.chat_completion_stream_monitor import StreamingWaitMonitor, StreamLifetimeExceeded
+from agent.local_runtime_health import (
+    LocalRuntimeUnreachable,
+    ensure_local_runtime_reachable,
+)
 from agent.transports.chat_completions import is_router_timeout_shim, router_timeout_shim_may_follow
 from agent.fast_mode import effective_request_overrides
 from agent.reasoning_effort import clamp_config_to_levels
@@ -755,6 +759,13 @@ def _dispatch_nonstreaming_api_request(agent, api_kwargs: dict, *, make_client):
     so callers can register it with their abort/close machinery; bedrock / MoA
     manage their own clients. Interrupt/abort/close semantics stay in callers.
     """
+    # Loopback runtimes (local runtime provider, e.g. localhost:3001) can stop
+    # accepting connections for a few seconds under concurrent streaming load.
+    # A pre-flight connect is cheap and definitive when refused, so we wait out
+    # the outage and then let the outer ladder/fallback own the next attempt
+    # instead of burning the in-call retry budget on attempts that cannot connect.
+    ensure_local_runtime_reachable(agent)
+
     if agent.api_mode == "codex_responses":
         return agent._run_codex_stream(api_kwargs, client=make_client("codex_stream_request"),
             on_first_delta=getattr(agent, "_codex_on_first_delta", None))
@@ -2834,6 +2845,10 @@ class _StreamingCall(StreamingWaitMonitor):
         return usage, finish_reason
 
     def _open_chat_stream(self, stream_kwargs: dict[str, Any]):
+        # Pre-flight the loopback runtime before paying for a stream attempt that
+        # cannot connect: a refused port after a bounded wait raises
+        # LocalRuntimeUnreachable, which the attempt loop does not retry.
+        ensure_local_runtime_reachable(self.agent)
         apply_stream_policy(stream_kwargs, self.agent)
         request_client = self._attempt_request_client = self.clients.set_client(
             self.agent._create_request_openai_client(reason="chat_completion_stream_request", api_kwargs=stream_kwargs))
@@ -3458,6 +3473,14 @@ class _StreamingCall(StreamingWaitMonitor):
         # poll loop raises InterruptedError).
         if self._request_cancelled["value"]:
             logger.debug("Streaming worker caught %s after request cancellation — exiting without retry.", type(e).__name__)
+            return False
+        # A refused loopback port after the pre-flight wait: retrying inside the stream
+        # budget can only reproduce the same failure. Hand it to the outer ladder/fallback.
+        if isinstance(e, LocalRuntimeUnreachable):
+            logger.warning("Local runtime unreachable after pre-flight; not retrying inside the stream attempt: %s", e)
+            self._quiet(self.agent._buffer_status,
+                        f"❌ Local runtime at {self.agent.base_url} is not accepting connections — retrying…")
+            self.result["error"] = e
             return False
         e = self._as_lifetime_error(e)  # a cap kill: transient, and its copy names the setting
         _is_timeout = isinstance(e, (_httpx.ReadTimeout, _httpx.ConnectTimeout, _httpx.PoolTimeout, StreamLifetimeExceeded))

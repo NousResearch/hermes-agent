@@ -11,6 +11,7 @@ import {
   threadScrollTargetTop
 } from '@/store/thread-scroll'
 
+import { captureReadingAnchor } from './reading-anchor'
 import type { ReaderHold } from './use-reader-hold'
 
 /** The timeline rail: pressing a tick, or Enter/Space on one, jumps the transcript. */
@@ -461,10 +462,11 @@ export function useThreadResizePin({
       previousResizeMetrics = nextResizeMetrics
       // Reuse this tick's geometry and the scrollTop already read above: re-reading either from
       // `el` laid the DOM out a second time per scroll event (HADESK-1008).
-      liveScrollStateRef.current = threadScrollStateFromMetrics(
-        { ...nextResizeMetrics, scrollTop: top },
-        hold.active ? 1 : undefined
-      )
+      const state = threadScrollStateFromMetrics({ ...nextResizeMetrics, scrollTop: top }, hold.active ? 1 : undefined)
+      if (state.kind === 'offset' && hold.active && !isHistorical && loadSettledRef.current) {
+        state.anchor = captureReadingAnchor(el)
+      }
+      liveScrollStateRef.current = state
     }
 
     const onResize = () => {
@@ -520,7 +522,8 @@ export function useThreadResizePin({
       previousResizeMetrics = nextResizeMetrics
       liveScrollStateRef.current = threadScrollStateFromMetrics(
         { ...nextResizeMetrics, scrollTop: resolvedTop },
-        hold.active ? 1 : undefined
+        hold.active ? 1 : undefined,
+        liveScrollStateRef.current
       )
 
       if (settledLive) {

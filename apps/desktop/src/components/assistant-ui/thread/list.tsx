@@ -51,6 +51,7 @@ import { PendingApprovalStack } from '../tool/approval'
 import { spliceBranchForkMarker, useThreadBranchFork } from './fork-marker'
 import { threadJumpAnimation } from './jump-scroll'
 import { prependLandingFromBottom, shouldAnchorBeforePrepend } from './prepend-anchor'
+import { readingAnchorTop } from './reading-anchor'
 import { responseMessageRole, ResponseMessages } from './response-group'
 import { transcriptIdentitySignature, TranscriptRowKeys, TranscriptRowKeysContext } from './row-keys'
 import { holdSessionSwitching } from './session-switching'
@@ -1092,7 +1093,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   // Reset the cap and restore the remembered scroll state on mount + every
   // session switch (messages swap in place on a long-lived runtime, so
   // sessionKey is the only signal). Sessions the user left mid-read reapply
-  // their exact distance-from-bottom; sticky-bottom sessions pin to the bottom.
+  // their visible reply or bottom distance; sticky sessions pin to the bottom.
   // The swap is multi-step and lays out over many frames; letting the library
   // follow re-pins every frame to a moving target — visible as ~10 scroll
   // jumps. Instead: quiet it, glue to the remembered target until the height
@@ -1202,7 +1203,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
         return null
       }
       const box = metrics ?? { clientHeight: node.clientHeight, scrollHeight: node.scrollHeight }
-      const top = threadScrollTargetTop(target, box)
+      const top = readingAnchorTop(node, target) ?? threadScrollTargetTop(target, box)
 
       // One geometry read, then a write only when the viewport is actually off
       // target. Reading scrollTop back after the write forced a second layout
@@ -1347,7 +1348,8 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
         const appliedTop = applyTarget(el, next)
         liveScrollStateRef.current = threadScrollStateFromMetrics(
           { ...next, scrollTop: appliedTop ?? el.scrollTop },
-          hold.active ? 1 : undefined
+          hold.active ? 1 : undefined,
+          target
         )
       }
     })
@@ -1375,7 +1377,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       // Input wins even at a clamped top, where no scroll event fires.
       stopScroll()
       loadSettledRef.current = true
-      liveScrollStateRef.current = threadScrollStateFromMetrics(el, hold.active ? 1 : undefined)
+      liveScrollStateRef.current = threadScrollStateFromMetrics(el, hold.active ? 1 : undefined, target)
       restoreFromBottomRef.current = el.scrollHeight - el.scrollTop
     }
 
@@ -1708,7 +1710,10 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       el.scrollHeight > (anchorHeightRef.current ?? 0) &&
       el.scrollHeight >= restoreFromBottom
     ) {
-      el.scrollTop = el.scrollHeight - restoreFromBottom
+      // The parked distance includes the old viewport height. Prefer the
+      // restored reply when backfill finally mounts it (e.g. on reload).
+      const parkedTop = loadSettledRef.current ? undefined : readingAnchorTop(el, loadTargetRef.current)
+      el.scrollTop = parkedTop ?? el.scrollHeight - restoreFromBottom
       restoreFromBottomRef.current = null
       // Consuming a parked offset (clamped-exit) means the view just landed at
       // its real reading position — the load is settled from here on.

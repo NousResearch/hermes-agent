@@ -1037,3 +1037,44 @@ class TestSessionReadsThroughTheStorageInterface:
             assert agent._session_db.method_calls == []
         finally:
             handle.close()
+
+
+def test_user_device_switch_keeps_wire_static_system_cache_marker(monkeypatch, tmp_path):
+    """A hostname-only change should not invalidate the marked static system block."""
+    from agent.anthropic_adapter import build_anthropic_kwargs
+    from agent.prompt_caching import build_prompt_cache_plan
+    from agent.surface_switch import identity_line_value, runtime_host_value
+    from agent.user_device_prompt import agent_user_device_block
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        "agent.prompt_builder.build_environment_hints",
+        lambda: f"User home directory: {tmp_path}\nCurrent working directory: {tmp_path}",
+    )
+    tools = [{"type": "function", "function": {"name": "terminal", "description": "Run a command",
+                                             "parameters": {"type": "object", "properties": {}}}}]
+
+    def build(hostname):
+        agent = _make_agent(platform="desktop", model="probe", provider="anthropic", skip_context_files=True,
+                            user_device={"hostname": hostname, "shell_available": False})
+        prompt = build_system_prompt(agent)
+        assert agent_user_device_block(agent) in prompt
+        assert identity_line_value(prompt, "Provider") == "anthropic"
+        assert runtime_host_value(prompt, "Current working directory") == str(tmp_path)
+        plan = build_prompt_cache_plan(
+            [{"role": "system", "content": prompt}, {"role": "user", "content": "Continue"}],
+            tools, native_anthropic=True, direct_native_tool_cache=True,
+            static_system_prefix=agent._cached_system_prompt_static,
+        )
+        wire = build_anthropic_kwargs("claude-opus-4-8", plan.messages, plan.tools, 1024, None)
+        assert "".join(block["text"] for block in wire["system"]) == prompt
+        return wire
+
+    first, second = build("DESKTOP"), build("LAPTOP")
+    assert first["tools"] == second["tools"]
+    assert first["messages"] == second["messages"]
+    assert first["system"] != second["system"]
+    first_marked = [block for block in first["system"] if "cache_control" in block]
+    second_marked = [block for block in second["system"] if "cache_control" in block]
+    assert len(first_marked) == len(second_marked) == 1
+    assert first_marked == second_marked

@@ -293,6 +293,46 @@ export function conflictDifference(theirs: readonly string[], mine: readonly str
   }
 }
 
+/** One organisation or role layer's tag rules from the hosted policy (`tags.enable` / `tags.disable`). */
+export interface OrgTagRules {
+  disable: readonly string[]
+  enable: readonly string[]
+}
+
+/** Whether a layer's tag rules let an action with these hints turn on: the server applies the same rule
+ *  to an action it has never listed, so this answers for future actions too. */
+export function tagRulesAllow(rules: OrgTagRules, hints: readonly string[]): boolean {
+  const own = new Set(hints)
+
+  return (
+    !rules.disable.some(tag => own.has(tag)) && (rules.enable.length === 0 || rules.enable.some(tag => own.has(tag)))
+  )
+}
+
+/**
+ * What happens to actions a hosted app adds later, read from the server policy rather than simulated here.
+ * The member layer is a per-action off list, so an action it has never seen arrives on, and the hosted
+ * service has no allowlist mode for one app's actions: holding new actions for review is unsupported.
+ * Organisation tag rules do reach future actions; `null` rules mean they could not be read.
+ */
+export interface HostedFutureActions {
+  orgAllowsOnly: string[][]
+  orgBlocks: string[]
+  reviewedOnly: 'unsupported'
+  rulesKnown: boolean
+}
+
+export function hostedFutureActions(orgRules: readonly OrgTagRules[] | null): HostedFutureActions {
+  const layers = orgRules ?? []
+
+  return {
+    orgAllowsOnly: layers.filter(rules => rules.enable.length > 0).map(rules => [...rules.enable]),
+    orgBlocks: [...new Set(layers.flatMap(rules => rules.disable))],
+    reviewedOnly: 'unsupported',
+    rulesKnown: orgRules !== null
+  }
+}
+
 export function toolRows(
   tools: readonly ToolInput[],
   disabled: ReadonlySet<string>,

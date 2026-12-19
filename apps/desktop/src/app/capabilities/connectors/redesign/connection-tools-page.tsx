@@ -21,11 +21,12 @@ import { useI18n } from '@/i18n'
 import { PageBreadcrumb } from '../../../redesign/page-breadcrumb'
 import { StatusLabel } from '../../../redesign/status-label'
 import type { McpServersController } from '../../mcp/use-mcp-servers'
-import { connectorToolRows, memberDisabledTools, memberRevision } from '../data/join'
+import { connectorFutureActions, connectorToolRows, memberDisabledTools, memberRevision } from '../data/join'
 import { useConnectorToolsSave } from '../data/mutations'
 import { type HostedConnectorsView, useConnectorTools } from '../data/queries'
 import { localServerName } from '../derive'
 import { categoryLabel, toolDisplayName, UNCATEGORISED } from '../derive-tools'
+import { FutureActionsNote } from '../future-actions-note'
 import { NewToolsPolicy } from '../new-tools-policy'
 import type { ConnectorCardModel, ToolRowModel, ToolsEditorStatus } from '../types'
 
@@ -231,7 +232,12 @@ export function ConnectionToolsPage({
                 rows={rows}
                 tools={localTools}
               />
-            ) : null}
+            ) : (
+              <FutureActionsNote
+                appName={card.name}
+                future={connectorFutureActions(hosted.policy, !hosted.rulesFailed)}
+              />
+            )}
           </>
         )
       ) : (

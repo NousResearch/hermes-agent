@@ -177,6 +177,13 @@ export interface ConnectionsCopy {
     errorTitle: string
     filter: string
     findArea: string
+    futureArriveOn: (app: string) => string
+    futureNoReview: string
+    futureOrgAllowsOnly: (tags: string) => string
+    futureOrgBlocks: (tags: string) => string
+    futurePresets: string
+    futureRulesUnknown: string
+    futureTitle: string
     loading: string
     lockedByOrg: string
     newToolsAuto: string
@@ -443,6 +450,14 @@ export const en: ConnectionsCopy = {
     errorTitle: 'Tools could not load',
     filter: 'Filters',
     findArea: 'Find an area',
+    futureArriveOn: app => `New actions ${app} adds later turn on by themselves.`,
+    futureNoReview: 'Keeping new actions off until you review them isn’t supported for hosted apps.',
+    futureOrgAllowsOnly: tags =>
+      `Your organisation lets a new action on only when it’s marked ${tags}; anything else stays off.`,
+    futureOrgBlocks: tags => `Your organisation keeps new actions marked ${tags} off.`,
+    futurePresets: 'Presets change only the actions listed now.',
+    futureRulesUnknown: 'Your organisation’s rules for new actions could not be read.',
+    futureTitle: 'New actions',
     loading: 'Loading tools',
     lockedByOrg: 'Turned off by your organisation',
     newToolsAuto: 'New tools this server adds later turn on by themselves.',

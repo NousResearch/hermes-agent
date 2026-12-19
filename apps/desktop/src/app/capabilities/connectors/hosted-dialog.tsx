@@ -108,6 +108,7 @@ export function HostedConnectorDialog({
       onSignIn={() => openFreeTierSignIn()}
       policy={hosted.policy}
       readOnly={!agentControls || hosted.rulesFailed}
+      rulesReadable={!hosted.rulesFailed}
       rulesSignedOut={hosted.rulesSignedOut}
       scope={profile}
       tools={tools}

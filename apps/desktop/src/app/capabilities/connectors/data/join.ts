@@ -14,7 +14,7 @@ import { type McpServers, serverEnabled } from '@/lib/mcp-servers'
 import { readToolsFilter } from '@/lib/mcp-tool-filter'
 
 import { canAuthenticate, canReauthenticate } from '../../mcp/mcp-status'
-import { toolRows } from '../derive-tools'
+import { type HostedFutureActions, hostedFutureActions, tagRulesAllow, toolRows } from '../derive-tools'
 import type {
   AccountRow,
   HostedConnectorInput,
@@ -109,17 +109,18 @@ export function orgLockedTools(policy: ConnectorPolicyView, slug: string, tools:
     }
 
     for (const tool of tools) {
-      const hints = new Set(tool.hints)
-      const disabledByTag = rules.tags.disable.some(tag => hints.has(tag))
-      const missingEveryEnabledTag = rules.tags.enable.length > 0 && !rules.tags.enable.some(tag => hints.has(tag))
-
-      if (disabledByTag || missingEveryEnabledTag) {
+      if (!tagRulesAllow(rules.tags, tool.hints)) {
         locked.add(tool.slug)
       }
     }
   }
 
   return locked
+}
+
+/** The policy's answer for actions this app adds later; `rulesReadable: false` reports the org rules unknown. */
+export function connectorFutureActions(policy: ConnectorPolicyView, rulesReadable: boolean): HostedFutureActions {
+  return hostedFutureActions(rulesReadable ? policy.others.map(rules => rules.tags) : null)
 }
 
 export function connectorToolRows(

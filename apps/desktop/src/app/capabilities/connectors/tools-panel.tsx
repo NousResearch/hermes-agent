@@ -7,6 +7,7 @@ import { useI18n } from '@/i18n'
 import type { McpServersController } from '../mcp/use-mcp-servers'
 
 import {
+  connectorFutureActions,
   type ConnectorPolicyView,
   connectorToolRows,
   memberDisabledTools,
@@ -16,7 +17,8 @@ import {
 import { useConnectorToolsSave } from './data/mutations'
 import type { ConnectorToolsView } from './data/queries'
 import { localServerName } from './derive'
-import { conflictDifference, toolRows } from './derive-tools'
+import { availableQuickActions, conflictDifference, toolRows } from './derive-tools'
+import { FutureActionsNote } from './future-actions-note'
 import { NewToolsPolicy } from './new-tools-policy'
 import { useLocalTools } from './redesign/connection-sheet-parts'
 import { useConnectionsCopy } from './redesign/connections-copy'
@@ -32,6 +34,7 @@ export interface HostedToolsPanelProps {
   onSignIn: () => void
   policy: ConnectorPolicyView
   readOnly?: boolean
+  rulesReadable?: boolean
   rulesSignedOut?: boolean
   scope: ProfileScope
   tools: ConnectorToolsView
@@ -45,6 +48,7 @@ export function HostedToolsPanel({
   onSignIn,
   policy,
   readOnly = false,
+  rulesReadable = true,
   rulesSignedOut = false,
   scope,
   tools
@@ -70,24 +74,32 @@ export function HostedToolsPanel({
     tools: rows
   })
 
+  const future = useMemo(() => connectorFutureActions(policy, rulesReadable), [policy, rulesReadable])
+  const ready = tools.status === null && rows.length > 0
+
   return (
-    <ToolsList
-      appOff={card.state === 'off'}
-      conflict={saver.theirs ? conflictDifference(saver.theirs, editor.local) : undefined}
-      connectorName={card.name}
-      editor={editor}
-      listKey={card.slug}
-      onReload={saver.reload}
-      onRemove={onDisconnect}
-      onRetry={tools.retry}
-      onRetryRules={onRetryRules}
-      onSignIn={onSignIn}
-      preview={!settled(card.ways.hosted)}
-      readOnly={readOnly}
-      rulesSignedOut={rulesSignedOut}
-      signedOut={tools.signedOut}
-      tools={rows}
-    />
+    <div className="flex min-h-0 flex-1 flex-col">
+      <ToolsList
+        appOff={card.state === 'off'}
+        conflict={saver.theirs ? conflictDifference(saver.theirs, editor.local) : undefined}
+        connectorName={card.name}
+        editor={editor}
+        listKey={card.slug}
+        onReload={saver.reload}
+        onRemove={onDisconnect}
+        onRetry={tools.retry}
+        onRetryRules={onRetryRules}
+        onSignIn={onSignIn}
+        preview={!settled(card.ways.hosted)}
+        readOnly={readOnly}
+        rulesSignedOut={rulesSignedOut}
+        signedOut={tools.signedOut}
+        tools={rows}
+      />
+      {ready ? (
+        <FutureActionsNote appName={card.name} future={future} presets={availableQuickActions(rows).length > 1} />
+      ) : null}
+    </div>
   )
 }
 

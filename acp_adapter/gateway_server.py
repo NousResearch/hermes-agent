@@ -92,6 +92,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         self._admissions = {}
         self._submitting: dict[str, int] = {}
         self._closing: dict[str, int] = {}
+        self._closed_sessions: set[str] = set()
         # Session -> (content fingerprint, input_id, staged (text, attachments)) of a submit whose ack
         # never arrived. The editor's retry (that session's next prompt, same content) reuses it, so the authority
         # returns the same admission.
@@ -213,6 +214,9 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         with suppress(GatewayRPCError, GatewayClientError):
             await rpc_client.rpc("session.detach", session_id=session_id, subscription_id=sub_id)
 
+    def _adopt_blocked(self, session_id, *, allow_open: bool) -> bool:
+        return not allow_open and (session_id in self._closing or session_id in self._closed_sessions)
+
     async def _adopt(self, session_id, snapshot, resumes=None, client=None, *, allow_open=False):
         """Install a fresh ``session.resume`` snapshot as a session's projection: every install (create, load,
         fork, a control's refresh, reconnect, replay gap) goes through here.
@@ -220,14 +224,16 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         Events before its watermark are skipped from here on, so the session state they would have carried
         is projected from the snapshot itself: the editor is never left showing Default while the owner
         enforces Accept Edits / Don't Ask (#141338 ACP-7)."""
-        if not allow_open and self._is_closed(session_id):
+        if self._adopt_blocked(session_id, allow_open=allow_open):
             await self._detach_stale_subscription(session_id, snapshot, client=client)
             return False
         async with self._changed:  # its pending rows and controls may settle or block a waiter
-            if not allow_open and self._is_closed(session_id):
+            if self._adopt_blocked(session_id, allow_open=allow_open):
                 stale = True
             else:
                 stale = False
+                if allow_open:
+                    self._closed_sessions.discard(session_id)
                 self._snapshots[session_id] = snapshot
                 if resumes is not None:
                     self._adopted[session_id] = resumes
@@ -511,6 +517,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
                 for admission_id in ours():
                     self._lost[admission_id] = GatewayClientError("session_closed")
                 snapshot = self._snapshots.pop(session_id, None)
+                self._closed_sessions.add(session_id)
                 self._pending_cancels.discard(session_id)
                 self._changed.notify_all()
             if snapshot is None:

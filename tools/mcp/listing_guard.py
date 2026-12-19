@@ -22,11 +22,11 @@ from typing import Any, Callable, Optional, get_args
 
 from pydantic import ValidationError
 
-try:  # the SDK's own correlation rule: a peer-echoed "7" and 7 are one request id
-    from mcp.shared.dispatcher import coerce_request_id as _coerce_request_id
-except ImportError:  # no mcp extra: no MCP session is ever opened, so nothing is guarded
-    def _coerce_request_id(request_id):
-        return request_id
+def _coerce_request_id(request_id: Any) -> Any:
+    """The SDK's own correlation rule: a peer-echoed ``"7"`` and ``7`` are one request id."""
+    from mcp.shared.dispatcher import coerce_request_id  # health: allow PLC0415 -- the mcp SDK is an optional extra
+
+    return coerce_request_id(request_id)
 
 logger = logging.getLogger(__name__)
 

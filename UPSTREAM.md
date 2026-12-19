@@ -2,9 +2,15 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `db233300833e0a3db4927e59171af5df15e2b3fd`
+Pinned commit: `4ffd00b41970a6b13a223766c27af2dfd6c2986c`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `4ffd00b41970`
+
+| Upstream range | Disposition | Source subsystems | Rust accounting |
+|---|---|---|---|
+| `db233300833e..4ffd00b41970` | N/A by construction — 77 commits in seven series with no Rust counterpart | prepared-compaction summary sidecar; ACP session tool scope; gateway stop session sweep; verify recipe environment; per-profile secret-store pull lock and reset; Windows access-control repair and startup-folder login item; cron pre-gate, monitor, staged commit, and nonce | Inspection of the Rust workspace found none of these subsystems or identifiers present: no prepared-compaction sidecar or worker summary key in the compressor or storage crates, no ACP session tool scope or policy binding, no persisted ACP session identifier sweep or gateway runtime settlement, no verify runner (`verify-app` / `run_verify` absent), no remote secret pull or reset path, no Windows access-control repair or startup login item, and no cron pre-gate, monitor, or prepared-consumption handling. No Rust behavior was changed. |
 
 ## Synchronization through `db233300833e`
 

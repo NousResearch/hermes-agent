@@ -865,7 +865,7 @@ def _render_entries(entries: list[PluginCatalogEntry], console) -> None:
 def cmd_search(term: str = "", *, json_output: bool = False) -> None:
     """Search the curated catalog (name/description/declared tools); empty term = browse everything."""
     from hermes_cli.plugins_cmd import _console
-    matches = filter_entries(load_catalog_live(), term)
+    matches = filter_entries(load_catalog_live(include_curated=json_output), term)
     if json_output:
         print(json.dumps({"query": term, "results": [
             {**e.to_dict(), "needs_newer_hermes": catalog_hermes_error(e)} for e in matches]}, indent=2))
@@ -881,7 +881,7 @@ def cmd_search(term: str = "", *, json_output: bool = False) -> None:
 def cmd_info(name: str) -> None:
     """Full catalog entry for *name*; falls back to installed-plugin details for non-catalog names."""
     from hermes_cli.plugins_cmd import _console, cmd_show
-    entry = find_catalog_entry_for_user(name)
+    entry = find_catalog_entry_for_user(name, entries=load_catalog_live(include_curated=False))
     if entry is None:
         cmd_show(name)
         return

@@ -19,9 +19,9 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from agent.skill_utils import is_excluded_skill_path
 from tools.skills_guard import ScanResult, content_hash
 from tools.skills_hub_github import GitHubAuth
-from tools.skills_hub_models import (
-    SkillBundle, SkillSource, _normalize_lock_install_path, _validate_bundle_rel_path,
-    _validate_install_parent_path, _validate_skill_name,
+from tools.skills_hub_models import SkillBundle, SkillSource
+from tools.skills_hub_paths import (
+    _normalize_lock_install_path, _validate_bundle_rel_path, _validate_install_parent_path, _validate_skill_name,
 )
 
 if TYPE_CHECKING:  # origin class; runtime use is via the lazy origin import

@@ -28,6 +28,11 @@ DEFAULT_INDICATOR_STYLE: str = "kaomoji"
 # attached afterward.
 WEBAPP_ATTACHMENT_MAX_BYTES: int = 16 * 1024 * 1024
 
+# Rough chars-per-token ratio for ASCII text; the single source for every "N tokens ≈ N*4 chars"
+# budget conversion (context files, tool-output budgets, whisper prompt cap, compressor metadata).
+# Here rather than in agent.model_metadata, whose import loads every provider plugin.
+CHARS_PER_TOKEN = 4
+
 
 def set_hermes_home_override(path: str | Path | None):
     """Set a context-local Hermes home override (``None``: the process home); returns a token for

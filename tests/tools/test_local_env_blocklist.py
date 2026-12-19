@@ -340,7 +340,7 @@ def test_unreadable_bundled_manifest_fails_the_policy_instead_of_dropping_it(mon
     monkeypatch.setattr(cfg, "OPTIONAL_ENV_VARS", dict(cfg.OPTIONAL_ENV_VARS))
     monkeypatch.setattr(builtins, "open", denying_open)
     assert cfg._inject_platform_plugin_env_vars() is None
-    monkeypatch.setattr(cfg, "BUNDLED_PLATFORM_SECRET_ENVS", None)
+    monkeypatch.setattr(cfg, "_IMPORT_MANIFESTS", cfg._ManifestRead())  # what import read on this host
     with pytest.raises(PermissionError):
         cfg.platform_manifest_secret_envs(source="bundled", strict=True)
 

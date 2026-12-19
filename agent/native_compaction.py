@@ -198,7 +198,7 @@ def _approx_tokens(text: str) -> int:
 
 def _text_within_budget(text: str, budget: int, *, tail: bool) -> str:
     """Longest prefix (or child brief suffix) fitting the same multilingual cost as retention."""
-    from agent.model_metadata import CHARS_PER_TOKEN
+    from hermes_constants import CHARS_PER_TOKEN
 
     def take(size: int) -> str:
         return text[len(text) - size:] if tail else text[:size]

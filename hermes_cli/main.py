@@ -8,7 +8,14 @@ Usage:
     hermes <cmd> --help        # Per-command help
 """
 
-# hermes_bootstrap must be the very first import — it sets up UTF-8 stdio on
+# Loading the CLI's modules runs ~25 collections (~7 ms) that find next to no garbage, so
+# collection stays off until the end of this module.
+import gc
+
+_GC_WAS_ENABLED = gc.isenabled()
+gc.disable()
+
+# hermes_bootstrap must be the very first Hermes import — it sets up UTF-8 stdio on
 # Windows (no-op on POSIX). Guarded: after a ``git pull`` / interrupted
 # ``hermes update`` the editable install's ``.pth`` may not list it yet; crashing
 # here would block ``hermes update``.
@@ -588,7 +595,6 @@ from hermes_cli.main_platform_setup import (
     cmd_whatsapp,
     cmd_whatsapp_cloud,
 )
-from hermes_cli.process_identity import is_desktop_owned_backend as _is_desktop_owned_backend
 from hermes_cli.main_dashboard import (
     _attach_to_host_backend,
     _finalize_update_output,
@@ -2190,7 +2196,8 @@ def _dashboard_sanitize_desktop_env(headless_backend) -> None:
     HERMES_DASHBOARD_SESSION_TOKEN, which the terminal pane never receives and
     the terminal tool's env policy strips from agent children.
     """
-    desktop_owned_child = _is_desktop_owned_backend()
+    from hermes_cli.process_identity import is_desktop_owned_backend
+    desktop_owned_child = is_desktop_owned_backend()
     if (
         not headless_backend
         and not desktop_owned_child
@@ -2283,7 +2290,8 @@ def _dashboard_prepare_runtime(args, headless_backend) -> bool:
     # wait_for_mcp_discovery covers a server still connecting at first turn.
     # A standalone (non-Desktop) dashboard may sit idle and unvisited for days
     # (#58733): it arms discovery instead and the first /api/ws client fires it.
-    desktop = _is_desktop_owned_backend()
+    from hermes_cli.process_identity import is_desktop_owned_backend
+    desktop = is_desktop_owned_backend()
     if headless_backend and desktop:
         return True
     try:
@@ -2959,12 +2967,12 @@ def _cli_handlers() -> _CliHandlers:
     )
 
 
-def _build_cli_parser(only_command: str | None = None):
-    """Build one eligible command group or the full ordered tree.
+def _build_cli_parser(only_command: str | None = None, *, index_only: bool = False):
+    """Build one eligible command group, a top-level command index, or the full ordered tree.
 
     Full builds attach plugin commands immediately after ``plugins``.
     """
-    from hermes_cli._parser import build_top_level_parser
+    from hermes_cli._parser import CommandIndex, build_top_level_parser
 
     parser, subparsers, chat_parser = build_top_level_parser()
     chat_parser.set_defaults(func=cmd_chat)
@@ -2975,8 +2983,12 @@ def _build_cli_parser(only_command: str | None = None):
             _SUBCOMMAND_BY_NAME[only_command].register(subparsers, parser, handlers)
         return parser, subparsers
 
+    index = CommandIndex(subparsers) if index_only else None
     for entry in _SUBCOMMAND_ENTRIES:
-        entry.register(subparsers, parser, handlers)
+        if index is not None and len(entry.names) == 1:
+            index.attach(entry.register, parser, handlers)
+        else:
+            entry.register(subparsers, parser, handlers)
         if entry.names == ("plugins",):
             _register_plugin_cli_commands(subparsers)
     return parser, subparsers
@@ -2986,43 +2998,10 @@ _DEFAULT_BUILD_CLI_PARSER = _build_cli_parser
 
 
 def _parse_cli_args(parser, subparsers, argv):
-    """Parse ``argv`` with the bpo-9338 subparser-routing workaround.
+    """Parse ``argv`` with the bpo-9338 subparser-routing workaround."""
+    from hermes_cli._parser import parse_cli_args
 
-    On Python <3.11 argparse fails to route subcommand tokens when the parent
-    has nargs='?' optionals (--continue): "unrecognized arguments: model". When
-    argv holds a known subcommand token, set subparsers.required=True to force
-    routing; if that fails (``hermes -c model`` — 'model' is the session name)
-    fall back to the default behaviour.
-    """
-    import io as _io
-
-    _processed_argv = _coalesce_session_name_args(argv)
-    _known_cmds = (
-        set(subparsers.choices.keys()) if hasattr(subparsers, "choices") else set()
-    )
-    _has_cmd_token = any(
-        t in _known_cmds for t in _processed_argv if not t.startswith("-")
-    )
-    if not _has_cmd_token:
-        subparsers.required = False
-        return parser.parse_args(_processed_argv)
-
-    from contextlib import redirect_stderr, redirect_stdout
-
-    subparsers.required = True
-    speculative_stdout = _io.StringIO()
-    try:
-        with redirect_stderr(_io.StringIO()), redirect_stdout(speculative_stdout):
-            args = parser.parse_args(_processed_argv)
-    except SystemExit as exc:
-        if exc.code == 0:
-            print(speculative_stdout.getvalue(), end="")
-            raise
-        # Discard speculative diagnostics, including structured errors on stdout.
-        subparsers.required = False
-        return parser.parse_args(_processed_argv)
-    print(speculative_stdout.getvalue(), end="")
-    return args
+    return parse_cli_args(parser, subparsers, _coalesce_session_name_args(argv))
 
 
 def _default_to_chat(args) -> None:
@@ -3035,6 +3014,7 @@ def _default_to_chat(args) -> None:
 @survives_full_disk
 def main():
     """Main entry point for hermes CLI."""
+    _startup_fast.freeze_startup_heap()
     _set_process_title()
     _warn_if_unsupervised_pid1()
     _advertise_agent_env()
@@ -3110,9 +3090,13 @@ def main():
     if _try_fast_chat_launch():
         return
 
+    from hermes_cli._parser import index_suffices
+
     only_cmd = _single_subcommand_target(sys.argv[1:])
     if only_cmd is not None and _build_cli_parser is _DEFAULT_BUILD_CLI_PARSER:
         parser, subparsers = _build_cli_parser(only_command=only_cmd)
+    elif _build_cli_parser is _DEFAULT_BUILD_CLI_PARSER and index_suffices(sys.argv[1:], _SUBCOMMAND_BY_NAME):
+        parser, subparsers = _build_cli_parser(index_only=True)
     else:
         parser, subparsers = _build_cli_parser()
 
@@ -3151,6 +3135,11 @@ def main():
     else:
         parser.print_help()
 
+
+if _GC_WAS_ENABLED:
+    gc.freeze()
+    gc.unfreeze()
+    gc.enable()
 
 if __name__ == "__main__":
     main()

@@ -16,15 +16,30 @@ import json
 import logging
 import time
 from datetime import date, datetime, timezone, UTC
-from typing import Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-import requests
+if TYPE_CHECKING:
+    import requests
 
 from tools.registry import tool_error
 from hermes_cli.auth_xai import resolve_xai_http_credentials
 from hermes_cli.version_info import hermes_user_agent
 
 logger = logging.getLogger(__name__)
+
+
+def _requests():
+    mod = globals().get("requests")
+    if mod is None:
+        import requests as mod  # health: allow PLC0415 -- defer requests (~55ms) off plugin discovery
+        globals()["requests"] = mod
+    return mod
+
+
+def __getattr__(name: str):
+    if name == "requests":
+        return _requests()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 # The resolver always returns a base URL; this covers a credential dict without one.
 DEFAULT_XAI_OAUTH_BASE_URL = "https://api.x.ai/v1"
@@ -170,6 +185,7 @@ def _error_json(error: str, exc: BaseException) -> str:
 
 def _post_with_retries(url: str, headers: dict[str, str], payload: dict[str, Any]) -> requests.Response:
     """POST with retries on 5xx / timeout / connection errors; re-raises the last failure."""
+    requests = _requests()
     timeout_seconds = _get_x_search_int("timeout_seconds", DEFAULT_X_SEARCH_TIMEOUT_SECONDS, 30)
     max_retries = _get_x_search_int("retries", DEFAULT_X_SEARCH_RETRIES, 0)
     for attempt in range(max_retries + 1):
@@ -241,6 +257,7 @@ def x_search_tool(
     except ValueError as exc:
         return tool_error(str(exc))
 
+    requests = _requests()
     try:
         payload = {
             "model": str(_load_x_search_config().get("model") or "").strip() or DEFAULT_X_SEARCH_MODEL,

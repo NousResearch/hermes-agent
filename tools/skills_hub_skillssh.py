@@ -6,6 +6,7 @@ import re
 import time
 from typing import Any, Dict, List, Optional
 
+from tools import skills_hub_http
 from tools.skills_hub_github import GitHubAuth, GitHubSource, _split_repo_id
 from tools.skills_hub_models import (
     SkillBundle, SkillMeta, SkillSource, _cache_metas, _cached_metas, _get_json, _get_text, _memo_json, hub,
@@ -129,7 +130,7 @@ class SkillsShSource(SkillSource):
         # that may redirect, and its <loc> entries are remote-party-controlled — a
         # hostile index could point a sitemap at an internal address.
         def _xml(url: str, timeout: int) -> Optional[str]:
-            resp = hub()._guarded_http_get(url, timeout=timeout, headers=self._SITEMAP_HEADERS)
+            resp = skills_hub_http._guarded_http_get(url, timeout=timeout, headers=self._SITEMAP_HEADERS)
             return resp.text if resp is not None and resp.status_code == 200 else None
 
         # Step 1: sitemap index -> per-skill sitemap URLs.

@@ -13,11 +13,18 @@ _STATIC_NAMES: frozenset[str] = frozenset()  # declared in core (config_defaults
 _PROVIDER_NAMES: set[str] = set()            # added from provider profiles by the fill
 
 
-def arm(table, static_names) -> None:
-    """Called once by ``hermes_cli.config`` at the end of its import."""
+def arm(table, static_names, manifest_entries) -> None:
+    """Called once by ``hermes_cli.config`` at the end of its import. The fill adds
+    ``manifest_entries()`` (the platform plugin manifests' env vars) under names the table lacks,
+    then the provider entries, which replace a manifest's."""
     global _STATIC_NAMES
     _STATIC_NAMES = frozenset(static_names)
-    table.arm(_provider_entries, _PROVIDER_NAMES.update)
+
+    def fill() -> dict:
+        entries = {k: v for k, v in manifest_entries().items() if not dict.__contains__(table, k)}
+        return {**entries, **_provider_entries()}
+
+    table.arm(fill, lambda _entries: _PROVIDER_NAMES.update(_CATALOG or ()))
 
 
 _CATALOG: dict | None = None  # the bundled providers' entries: config-free, computed once
@@ -49,7 +56,7 @@ def _provider_entries() -> dict:
     """The bundled provider profiles' entries. Reads no config and runs no discovery (so it has no
     partial state and nothing to wait for): a plain idempotent cache, and concurrent first callers
     just compute the same result. A core entry wins; a provider entry replaces one a platform plugin
-    manifest added (it was added first only because this runs late)."""
+    manifest declares."""
     global _CATALOG
     if _CATALOG is None:
         try:

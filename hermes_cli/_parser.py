@@ -7,8 +7,10 @@ gateway, sessions, …) is built by ``hermes_cli/subcommands/<group>.py`` and wi
 
 import argparse
 import difflib
+import io
 import re
 import sys
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from functools import lru_cache
 
 # `--profile` / `-p` is consumed by ``main._apply_profile_override`` before argparse runs
@@ -353,6 +355,21 @@ def _moved_command_hint(prog: str, value: str) -> str:
     return moved_command_hint(prog, value)
 
 
+# True while a speculative parse is discarding stderr so unknown-command hint lookups do not run.
+_IN_SPECULATIVE_PARSE = False
+
+
+@contextmanager
+def _speculative_parse():
+    global _IN_SPECULATIVE_PARSE
+    prev = _IN_SPECULATIVE_PARSE
+    _IN_SPECULATIVE_PARSE = True
+    try:
+        yield
+    finally:
+        _IN_SPECULATIVE_PARSE = prev
+
+
 class HermesArgumentParser(argparse.ArgumentParser):
     """argparse parser whose unknown-subcommand error is three short lines, not a 70-name dump.
 
@@ -364,6 +381,8 @@ class HermesArgumentParser(argparse.ArgumentParser):
 
     def _check_value(self, action, value):
         if isinstance(action, argparse._SubParsersAction) and value not in action.choices:
+            if _IN_SPECULATIVE_PARSE:
+                self.exit(2)
             # ``self.prog`` is "hermes" at the top level and "hermes gateway" for a nested group
             # (argparse hands add_parser() the parent's class), so the copy stays correct for both.
             lines = [f"{self.prog}: '{value}' is not a `{self.prog}` command."]
@@ -382,6 +401,30 @@ class HermesArgumentParser(argparse.ArgumentParser):
         super()._check_value(action, value)
 
 
+def parse_cli_args(parser, subparsers, processed_argv: list[str]):
+    """Parse ``processed_argv`` with the bpo-9338 subparser-routing workaround."""
+    known_cmds = set(subparsers.choices.keys()) if hasattr(subparsers, "choices") else set()
+    has_cmd_token = any(t in known_cmds for t in processed_argv if not t.startswith("-"))
+    if not has_cmd_token:
+        subparsers.required = False
+        return parser.parse_args(processed_argv)
+
+    subparsers.required = True
+    speculative_stdout = io.StringIO()
+    try:
+        with redirect_stderr(io.StringIO()), redirect_stdout(speculative_stdout), _speculative_parse():
+            args = parser.parse_args(processed_argv)
+    except SystemExit as exc:
+        if exc.code == 0:
+            print(speculative_stdout.getvalue(), end="")
+            raise
+        # Discard speculative diagnostics, including structured errors on stdout.
+        subparsers.required = False
+        return parser.parse_args(processed_argv)
+    print(speculative_stdout.getvalue(), end="")
+    return args
+
+
 def build_top_level_parser():
     """Build the top-level parser, the subparsers action, and the ``chat`` subparser.
 
@@ -397,6 +440,38 @@ def build_top_level_parser():
     # every subcommand name; ``hermes --help`` still lists each command with its help row.
     subparsers = parser.add_subparsers(dest="command", help="Command to run", metavar="<command>")
     return parser, subparsers, _build_chat_parser(subparsers)
+
+
+def index_suffices(argv: list[str], commands) -> bool:
+    """True when top-level help or an unknown leading command needs only top-level rows."""
+    return argv in (["-h"], ["--help"]) or bool(
+        argv and not argv[0].startswith("-") and argv[0] != "chat" and argv[0] not in commands
+    )
+
+
+class CommandRegistered(BaseException):
+    """Stop a single-command builder once argparse has its top-level help and choice.
+
+    Inherits from ``BaseException`` (like ``GeneratorExit``) so builders that wrap optional
+    registration in ``except Exception`` cannot accidentally swallow the short-circuit.
+    """
+
+
+class CommandIndex:
+    """Register the real command row without constructing the arguments below it."""
+
+    def __init__(self, subparsers):
+        self.subparsers = subparsers
+
+    def add_parser(self, *args, **kwargs):
+        self.subparsers.add_parser(*args, **kwargs)
+        raise CommandRegistered
+
+    def attach(self, register, parser, handlers):
+        try:
+            register(self, parser, handlers)
+        except CommandRegistered:
+            return
 
 
 def _inside_mcp_add_args(argv: list, index: int) -> bool:

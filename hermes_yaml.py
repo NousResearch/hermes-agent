@@ -58,9 +58,10 @@ def _release_loader(yaml: YAML) -> None:
             delattr(yaml, attr)
 
 
-def _load(document: str | bytes, *, pure: bool) -> Any:
-    yaml = YAML(typ="safe", pure=pure)
-    yaml.version = (1, 1)
+def _load(document: str | bytes, *, pure: bool, typ: str = "safe") -> Any:
+    yaml = YAML(typ=typ, pure=pure)
+    if typ == "safe":
+        yaml.version = (1, 1)
     try:
         return yaml.load(document)
     finally:
@@ -70,13 +71,13 @@ def _load(document: str | bytes, *, pure: bool) -> Any:
 def text_load(stream: str | bytes | IO[str] | IO[bytes]) -> Any:
     """Read YAML keeping every scalar as the text it was written as (the base schema): ``1.10`` stays
     ``"1.10"`` where :func:`safe_load` reads the float ``1.1``. For values whose spelling is the meaning,
-    such as a manifest's ``version``."""
+    such as a manifest's ``version``. Parses like :func:`safe_load`: C first, pure on a C rejection
+    (the pure parser is ~5x slower, and plugin discovery reads every manifest's version)."""
     document = stream if isinstance(stream, (str, bytes)) else stream.read()
-    yaml = YAML(typ="base", pure=True)
     try:
-        return yaml.load(document)
-    finally:
-        _release_loader(yaml)
+        return _load(document, pure=False, typ="base")
+    except YAMLError:
+        return _load(document, pure=True, typ="base")
 
 
 def safe_load(stream: str | bytes | IO[str] | IO[bytes]) -> Any:

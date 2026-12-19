@@ -130,7 +130,7 @@ def _future_gateway_environment(kind: str) -> tuple[dict[str, str], Optional[str
     manager = _systemctl("user", ["show-environment"])
     if manager.returncode != 0:
         return {}, f"systemctl --user show-environment failed, so the environment of {service} is unknown"
-    env = _env_tokens(" ".join(shlex.quote(line) for line in (manager.stdout or "").splitlines()))
+    env = _manager_env_tokens(manager.stdout)
     try:
         written, problem = unit_text_environment(gw.generate_systemd_unit())
     except (OSError, ValueError, RuntimeError) as exc:  # the generator's own reads and identity lookups
@@ -160,6 +160,17 @@ def _dotenv_file(path: str) -> dict[str, str]:
     with contextlib.suppress(Exception):
         return dict(load_env_file(Path(path)))
     return {}
+
+
+def _manager_env_tokens(stdout: str | None) -> dict[str, str]:
+    """``systemctl show-environment`` decoded the way the identity check reads it, so a ``$'...'``
+    value (systemd's quoting for a space or quote) is its real value (#142207). A dump that reader
+    refuses keeps the old literal reading: this is a report, not a binding check."""
+    from hermes_cli.gateway_runtime_service_identity import Unverified, manager_environment_pairs
+    try:
+        return manager_environment_pairs(stdout or "")
+    except Unverified:
+        return _env_tokens(" ".join(shlex.quote(line) for line in (stdout or "").splitlines()))
 
 
 def _env_tokens(environment: str) -> dict[str, str]:
@@ -513,7 +524,7 @@ class SystemHost:
         env: dict[str, str] = {}
         manager = _systemctl(scope, ["show-environment"])  # the manager's own environment comes first
         if manager.returncode == 0:
-            env.update(_env_tokens(" ".join(shlex.quote(line) for line in (manager.stdout or "").splitlines())))
+            env.update(_manager_env_tokens(manager.stdout))
         files: list[tuple[str, bool]] = []
         unset: list[str] = []
         for line in (res.stdout or "").splitlines():

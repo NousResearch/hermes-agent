@@ -11,6 +11,8 @@ from collections import OrderedDict
 from typing import Optional
 
 from gateway.run_common import _UNSET
+from gateway.run_inbound_media import audio_marker, rehome_inbound_media, unavailable_attachment
+from terminal_backends.credential_files import to_agent_visible_cache_path
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
@@ -145,7 +147,7 @@ def transcript_note(transcript: str, path: str) -> str:
     made the LLM comment on voice mode instead. The path follows on its own line, as every failure
     branch keeps it: ``content`` is the only record of where the audio lives, in
     ``_build_media_placeholder``'s marker grammar so a consumer parsing media markers finds it."""
-    return f'"{transcript}"\n[User sent audio: {GatewayInboundTranscriptionMixin._agent_audio_path(path)}]'
+    return audio_marker(transcript, GatewayInboundTranscriptionMixin._agent_audio_path(path))
 
 
 class GatewayInboundTranscriptionMixin:
@@ -166,7 +168,8 @@ class GatewayInboundTranscriptionMixin:
                 abs_path = os.path.abspath(path)
                 duration_str = await _probe_audio_duration(abs_path)
                 suffix = f" (duration: {duration_str})" if duration_str else ""
-                notes.append(f"[The user sent a voice message: {abs_path}{suffix}]")
+                location = abs_path if self._agent_audio_path(path) else "unavailable in this sandbox"
+                notes.append(f"[The user sent a voice message: {location}{suffix}]")
             return (self._prepend_media_prefix("\n\n".join(notes), user_text) if notes else user_text), []
 
         try:
@@ -225,16 +228,20 @@ class GatewayInboundTranscriptionMixin:
                 await self._echo_stt_transcripts(_echo_adapter, source, _successful_transcripts, metadata=_echo_meta)
         return message_text
 
-    @staticmethod
-    def _busy_interrupt_text(event) -> Optional[str]:
+    def _busy_interrupt_text(self, event) -> Optional[str]:
         """What ``agent.interrupt()`` carries for a busy follow-up: its caption, else the media
         placeholder. Never the transcript: awaiting STT first held the running turn and the busy
         ack for the clip's whole transcription (#143961). The queued event keeps its audio, so the
         follow-up turn transcribes (and echoes) it once."""
         from gateway.run import _build_media_placeholder
-        if event.text or not getattr(event, "media_urls", None):
+        if not getattr(event, "media_urls", None):
             return event.text
-        return _build_media_placeholder(event)
+        with self._profile_scope_for_source(event.source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            text = event.text or _build_media_placeholder(event)
+            for path in event.media_urls:
+                if not to_agent_visible_cache_path(path, host_spill=True):
+                    text = unavailable_attachment(text, path)
+            return text
 
     def _pending_event_audio_paths(self, event) -> list[str]:
         """Return STT-eligible paths from a pending voice message."""
@@ -310,7 +317,10 @@ class GatewayInboundTranscriptionMixin:
         if not self._pending_event_audio_paths(event):
             return text, []
         try:
-            enriched_text, transcripts = await self._transcribe_pending_audio_event_once(event)
+            async with self._async_profile_scope_for_source(event.source or source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                rehome_inbound_media(event)
+                text = event.text or ''
+                enriched_text, transcripts = await self._transcribe_pending_audio_event_once(event)
             if metadata is _UNSET:
                 metadata = self._thread_metadata_for_source(source, self._reply_anchor_for_event(event))
             await self._echo_pending_stt_transcripts_once(
@@ -331,15 +341,14 @@ class GatewayInboundTranscriptionMixin:
         return prefix
 
     @staticmethod
-    def _agent_audio_path(path: str) -> str:
-        from terminal_backends.credential_files import to_agent_visible_cache_path
-        return to_agent_visible_cache_path(os.path.abspath(path))
+    def _agent_audio_path(path: str) -> str | None:
+        return to_agent_visible_cache_path(os.path.abspath(path), host_spill=True)
 
     @classmethod
     def _untranscribed_audio_note(cls, path: str) -> str:
         """One minimal neutral marker for every STT failure. Never mention "no STT provider" or setup
         steps — persisted in history they make the model keep volunteering STT-setup advice."""
-        return f"[voice message could not be transcribed automatically; the audio is available at: {cls._agent_audio_path(path)}]"
+        return audio_marker(None, cls._agent_audio_path(path))
 
     async def _transcribe_one_clip(self, path: str, transcribe_audio, transcribe_audio_local_fallback) -> tuple[Optional[str], str]:
         return await transcribe_one_clip(path, transcribe_audio, transcribe_audio_local_fallback)

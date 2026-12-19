@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Union
 
 
 import hermes_constants
+from terminal_backends.credential_files import to_agent_visible_cache_path
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +44,7 @@ from cron.jobs import (
     trigger_job,
     update_job)
 from cron.constants import NOT_RUNNABLE_ERROR
+from cron.extra_fire import release_unstarted_manual_claim
 from cron.prompt_scan import _scan_cron_prompt
 from cron.job_args import (
     _apply_continuity,
@@ -490,7 +492,8 @@ def _latest_job_output_excerpt(job_id: str, max_chars: int = 2000, *, execution_
             if (latest_execution(job_id) or {}).get("id") != execution_id:
                 return None
         if len(text) > max_chars:
-            text = text[:max_chars] + f"\n… (truncated; full output: {files[-1]})"
+            path = to_agent_visible_cache_path(str(files[-1]), host_spill=True)
+            text = text[:max_chars] + f"\n… (truncated; full output: {path or 'unavailable in this sandbox'})"
         return text
     except Exception:
         return None
@@ -647,7 +650,9 @@ def _try_dispatch_background_run(
         pass
 
     try:
-        from agent.subagents.background import _current_origin_session_id, dispatch_async_delegation
+        from agent.subagents.background import (  # health: allow PLC0415 -- manual runs still work without the async registry
+            ADMISSION_FAILED, _current_origin_session_id, dispatch_async_delegation,
+        )
         origin_session_id = _current_origin_session_id()
     except Exception as e:
         logger.warning(
@@ -684,11 +689,19 @@ def _try_dispatch_background_run(
     if dispatch.get("status") == "dispatched":
         return {"claimed": True, "dispatched": True, "delegation_id": dispatch.get("delegation_id")}
 
+    if dispatch.get("reason") == ADMISSION_FAILED:
+        try:
+            if not release_unstarted_manual_claim(claimed_job):
+                logger.warning("cronjob run: claim for %s changed or could not be released", job_id)
+        except Exception:  # health: allow BLE001 -- even if cleanup fails, never run the rejected job
+            logger.warning("cronjob run: could not release claim for %s", job_id, exc_info=True)
+        return {"claimed": False, "success": False, "error": dispatch["error"]}
+
     # Pool at capacity (or submit failure): the claim is already taken and must not be stranded.
     logger.info(
         "cronjob run: background pool unavailable (%s); running job '%s' inline.",
         dispatch.get("error", "rejected"), job_name)
-    result = _run_claimed_job(job, extra_prompt=extra_prompt)
+    result = _run_claimed_job(claimed_job, extra_prompt=extra_prompt)
     result["dispatched"] = False
     return result
 

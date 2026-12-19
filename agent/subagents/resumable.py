@@ -629,7 +629,7 @@ def claim(parent_agent: Any, sid: str) -> tuple[Optional[dict[str, Any]], Option
     from persistence.authority.subagents import SubagentState  # the parent took it over: no automatic report owed
     claimed = _write(path, lambda ledger: ledger.claim_subagent(
         subagent_id=sid, expected_state=SubagentState(record["state"]), owner_pid=owner["owner_pid"],
-        owner_started_at=owner["owner_started_at"]))
+        owner_started_at=owner["owner_started_at"], expected_promised=bool(record.get("auto_promised"))))
     return (record, None) if claimed is True else (None, f"Subagent '{sid}' is already being continued.")
 
 
@@ -648,23 +648,27 @@ def release(parent_agent: Any, sid: str, record: dict[str, Any]) -> None:
 
 def hold_claim(child: Any, parent_agent: Any, sid: str, record: dict[str, Any]) -> None:
     """The continued child carries its claim until its run records itself (``record_start``), so a run that fails
-    before that hands the row back (``release_unstarted``) instead of leaving it ``claimed`` by a live process."""
-    child._delegate_claim = (_db_path_for(parent_agent), sid, record["state"])
+    before that hands the row back (``release_unstarted``) instead of leaving it ``claimed`` by a live process. The
+    claim also keeps the promise (``auto_promised``) a manual claim's write cleared, for a refused continue to restore."""
+    child._delegate_claim = (_db_path_for(parent_agent), sid, record["state"], bool(record.get("auto_promised")))
 
 
-def release_unstarted(child: Any) -> bool:
+def release_unstarted(child: Any, *, admission_failed: bool = False) -> bool:
     """Hand back the claim of a continued child whose run ended before ``record_start`` (idempotent). True when
-    the hand-back committed (or there was none); a failed one is queued for ``retry_hand_backs``."""
+    the hand-back committed (or there was none); a failed one is queued for ``retry_hand_backs``. With
+    ``admission_failed`` a parent's own continue (refused at admission, before it ran) gets its original promise back."""
     claim = getattr(child, "_delegate_claim", None)
     durable = getattr(child, "_delegate_durable", None)
     if not isinstance(claim, tuple) or (isinstance(durable, dict) and durable.get("pending") is None):
         return True
-    path, sid, state = claim
+    path, sid, state, promised = claim
     # A stop that reached this registered child before it ran (an automatic run failing closed) is the parent's
     # decision: the row ends ``stopped``, never handed back for the scheduler to resume.
     stopped = (getattr(child, "_delegate_run_origin", None) == "auto"
                and getattr(child, "_delegate_stop_requested", False) is True)
-    pending = (path, sid, "stopped" if stopped else state, False if stopped else None)
+    # A missing start write alone does not prove the manual continue never ran.
+    restore = promised if admission_failed and getattr(child, "_delegate_run_origin", None) == "continue" else None
+    pending = (path, sid, "stopped" if stopped else state, False if stopped else restore)
     committed = hand_back_or_queue(lambda: _hand_back_pending(pending))
     child._delegate_claim = None
     return committed

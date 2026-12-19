@@ -12,11 +12,12 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-from persistence import AuthorityRefusal, JsonValue, SessionId
+from persistence import AuthorityRefusal, JsonValue, PermanentStoreError, SessionId
 from persistence.authority.vocabulary import OwnerRule
 from persistence.conversation.sessions import TitleConflict, sanitize_title
 from persistence.gateway.hosted_rooms import (
-    AuthorityConflictError, AuthoritySupersededError, EventConflictError, EventCursorConflictError, HostedMemberGuard,
+    AuthorityConflictError, AuthoritySupersededError, EventConflictError, EventCursorConflictError, GroupChatRoom,
+    GroupChatRooms, HostedMemberGuard,
     HostedOwnerClaim, HostedPlacement, HostedRoomError, HostedRoomRefusal, RoomConflictError, RoomHeldGrantsPendingError,
     RoomHistoryExpiredError, RoomMembershipBusyError, RoomMembershipConflictError, RoomNotFoundError, RoomProbeUnavailableError,
 )
@@ -35,7 +36,7 @@ from .._backend import SQLiteStore, register_repository, translated
 from ._hosted_rooms_common import _epoch, fenced_update as _fenced_update, table_exists
 from ._hosted_rooms_legacy_import import _copy_rows
 from ._hosted_rooms_schema import ROOMS_STEP, _RETIRE_FROM_ROOMS
-from ._hosted_store import HostedFiles
+from ._hosted_store import HostedFiles, _open_read_only_reader
 from .hosted_room_replicas import _append_control_event
 
 __all__ = ["SQLiteHostedRoomRepository", "_event_from_row", "_member_authorized_locked", "_room_from_row",
@@ -296,6 +297,34 @@ def _probe(path: Path, table: str, query: str, params: tuple[Any, ...], unavaila
             return table_row is not None and conn.execute(query, params).fetchone() is not None
     except sqlite3.Error as exc:
         raise RoomProbeUnavailableError(unavailable) from exc
+
+
+# Every room a store drives, with its per-room flags at :since; rooms handed to the gateway are its to count.
+_GROUP_CHAT_ROOMS = (
+    "SELECT r.room_id, r.disbanded_at IS NOT NULL,"
+    " EXISTS (SELECT 1 FROM hosted_room_events e WHERE e.room_id = r.room_id"
+    " AND e.kind = 'message.user' AND e.created_at >= :since),"
+    " r.created_at >= :since,"
+    " EXISTS (SELECT 1 FROM hosted_room_links l WHERE l.room_id = r.room_id)"
+    " FROM hosted_rooms r WHERE r.authority_gateway_id NOT LIKE '%:gateway-store'"
+)
+
+
+def _group_chat_rooms(conn: sqlite3.Connection, since: float) -> GroupChatRooms:
+    if not table_exists(conn, "hosted_rooms"):
+        return _NO_GROUP_CHATS
+    missing = [name for name in ("hosted_room_events", "hosted_room_links") if not table_exists(conn, name)]
+    if missing:
+        raise PermanentStoreError(f"the store has hosted_rooms but no {' or '.join(missing)} table")
+    rooms = tuple(GroupChatRoom(room_id, bool(disbanded), bool(active), bool(created), bool(linked))
+                  for room_id, disbanded, active, created, linked in conn.execute(_GROUP_CHAT_ROOMS, {"since": since}))
+    retired = frozenset()
+    if table_exists(conn, "hosted_room_retired_ids"):
+        retired = frozenset(row[0] for row in conn.execute("SELECT room_id FROM hosted_room_retired_ids"))
+    return GroupChatRooms(rooms, retired)
+
+
+_NO_GROUP_CHATS = GroupChatRooms((), frozenset())
 
 
 def _disband_replay(conn: sqlite3.Connection, room_id: str, room: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -982,6 +1011,18 @@ class SQLiteHostedRoomRepository:
             self._files.path(placement), "hosted_rooms",
             "SELECT 1 FROM hosted_rooms WHERE room_id=? AND disbanded_at IS NULL LIMIT 1",
             (room_id,), "hosted room ownership is temporarily unavailable")
+
+    # Read only: the profile's file through the store's read path, the shared file mode=ro with the reader's lock wait.
+    def group_chat_rooms(self, *, placement: HostedPlacement, since: float) -> GroupChatRooms:
+        path = self._files.path(placement)
+        if not path.is_file():
+            return _NO_GROUP_CHATS
+        with translated():
+            if placement == "profile":
+                with self._store.holder()._read_ctx() as conn:
+                    return _group_chat_rooms(conn, since)
+            with closing(_open_read_only_reader(path, (), timeout_s=self._store.read_patience_s)) as conn:
+                return _group_chat_rooms(conn, since)
 
     # The caller validates the arguments first; one read of the log on the kind index.
     def latest_event_payload(self, *, placement: HostedPlacement, room_id: str, kind: str, before_seq: int | None = None) -> Mapping[str, JsonValue] | None:

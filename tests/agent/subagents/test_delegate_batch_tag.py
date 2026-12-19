@@ -9,6 +9,7 @@ import types
 
 import pytest
 
+import agent.subagents.config as dt_config
 import agent.subagents.spawn as dt
 import agent.subagents.progress as dt_progress
 from agent.subagents.spawn import _build_child_progress_callback, format_batch_tag
@@ -18,6 +19,9 @@ from agent.subagents.spawn import _build_child_progress_callback, format_batch_t
 def _fresh_ordinals(monkeypatch):
     # The ordinal table is bound in delegate_tool_progress (format_batch_tag's home).
     monkeypatch.setattr(dt_progress, "_BATCH_ORDINALS", {})
+    # Disable session children cap so batch attribution tests are not blocked
+    # by the session-total budget (tested separately in test_delegate.py).
+    monkeypatch.setattr(dt_config, "_get_max_children_per_session", lambda: 0)
 
 
 def test_format_batch_tag_assigns_stable_ordinals_per_batch():
@@ -79,7 +83,7 @@ def test_child_tree_lines_and_relayed_events_carry_batch_tag():
 
 
 
-def test_batch_completion_lines_are_attributable_across_two_batches(monkeypatch, tmp_path):
+def test_batch_completion_lines_are_attributable_across_two_batches(monkeypatch, tmp_path, _fresh_ordinals):
     """Two interleaved batches: every ✓ line names its own ``set N``."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
     (tmp_path / ".hermes").mkdir()

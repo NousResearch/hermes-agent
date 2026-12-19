@@ -254,15 +254,18 @@ describe('remote Bot Chat status', () => {
     }
   })
 
-  it('removes only the deleted owner’s marker, not a namesake’s raw id', async () => {
+  it.each([true, false])('removes only the deleted owner’s markers (metadata available: %s)', async available => {
     const { trackInboundActivity } = await vi.importActual<typeof RosterActions>('./roster-actions')
     try {
       markSessionUnreadFinished('shared', 'research')
+      markSessionUnreadFinished('shared', 'research', 'other')
+      const kept = $unreadFinishedMarkers.get().research
       trackInboundActivity([peer(1)])
       trackInboundActivity([peer(2)])
-      await deleteBot(peer(2))
-      expect($unreadFinishedMarkers.get().research).toEqual(['shared'])
-      expect($unreadFinishedSessionIds.get()).toEqual(['shared'])
+      expect($unreadFinishedSessionIds.get()).toHaveLength(3)
+      await deleteBot(available ? peer(2) : { ...peer(2), canonical_session: undefined })
+      expect($unreadFinishedMarkers.get().research).toEqual(kept)
+      expect($unreadFinishedSessionIds.get()).toEqual(kept)
     } finally {
       rosterWatermarks.clear()
       $unreadFinishedSessionIds.set([])

@@ -8,7 +8,7 @@
  * surface.
  */
 
-import { forgetSessionUnread, host, queryClient } from '@hermes/plugin-sdk'
+import { forgetBotChatUnread, forgetSessionUnread, host, queryClient } from '@hermes/plugin-sdk'
 
 import { isBackfilledFacePng } from './avatar-image'
 import {
@@ -550,7 +550,7 @@ function forgetBotUnread(bot: RosterRow) {
   const connection = botUnreadConnection(bot)
 
   if (connection) {
-    forgetSessionUnread(ids, profile, connection)
+    forgetBotChatUnread(profile, connection)
   }
 
   // Only the active gateway can own a raw live-edge marker.

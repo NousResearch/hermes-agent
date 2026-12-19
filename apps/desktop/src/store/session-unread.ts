@@ -702,19 +702,18 @@ export function ackAllSessionsRead({ includeUnloadedProfiles = false }: AckAllSe
   }
 }
 
+/** Profile deletion can succeed even when the last roster had no chat ids. */
+export function forgetBotChatUnread(profile: string, connectionId: string) {
+  const markers = $unreadFinishedMarkers.get()[profile] ?? []
+  const ids = [...markers, ...$unreadFinishedSessionIds.get()].filter(id => markerConnection(profile, id) === connectionId)
+  forgetSessionUnread(ids, profile)
+}
+
 /** DELETE/ARCHIVE CLEANUP — the session is gone from the user's world, so its
  *  watermark and marker are dead weight. Drops every candidate id (stored id,
  *  live id, lineage root) from both persisted records in `profile`'s bucket
  *  and from the transient atom. Same-id sessions in other profiles survive. */
-export function forgetSessionUnread(
-  candidateIds: readonly (null | string | undefined)[],
-  profile?: null | string,
-  connectionId?: string
-): void {
-  if (connectionId && profile) {
-    candidateIds = candidateIds.map(id => id && ownerUnreadId(id, profile, connectionId))
-  }
-
+export function forgetSessionUnread(candidateIds: readonly (null | string | undefined)[], profile?: null | string): void {
   const ids = new Set(candidateIds.filter((id): id is string => Boolean(id)))
 
   if (!ids.size) {

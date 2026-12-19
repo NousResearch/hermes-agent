@@ -141,7 +141,8 @@ def _dispatch_notice(authority, ref, row, notice):
     if tasks is None:
         tasks = authority.lost_turn_notices = set()
     task = asyncio.get_running_loop().create_task(
-        asyncio.wait_for(_tell_chat(authority, ref, row, notice), _NOTICE_SEND_TIMEOUT_S))
+        asyncio.wait_for(_tell_chat(authority, ref, row, notice), _NOTICE_SEND_TIMEOUT_S),
+        name=f"lost-turn-notice:{row['admission_id']}")
     tasks.add(task)
 
     def finished(done):
@@ -150,6 +151,27 @@ def _dispatch_notice(authority, ref, row, notice):
             logger.warning('Lost chat turn %s settled, but its chat notice timed out after %.0fs',
                            row['admission_id'], _NOTICE_SEND_TIMEOUT_S)
     task.add_done_callback(finished)
+
+
+#: How long a retiring owner waits for its pending lost-turn notices before its adapters go away.
+NOTICE_SHUTDOWN_GRACE_S = 5.0
+
+
+async def drain_lost_turn_notices(authority, grace: float = NOTICE_SHUTDOWN_GRACE_S) -> int:
+    """Give the pending notice sends a bounded grace period (shutdown / unserve, before adapter
+    teardown); cancel any still running and log each one. Returns how many were cancelled."""
+    import asyncio
+    pending = [task for task in getattr(authority, 'lost_turn_notices', ()) if not task.done()]
+    if not pending:
+        return 0
+    _, late = await asyncio.wait(pending, timeout=grace)
+    for task in late:
+        task.cancel()
+        logger.warning('Lost chat turn notice %s cancelled at shutdown after %.0fs: the chat was not told',
+                       task.get_name().removeprefix('lost-turn-notice:'), grace)
+    if late:
+        await asyncio.gather(*late, return_exceptions=True)
+    return len(late)
 
 
 async def settle_unattended_unknown(authority, ref) -> bool:

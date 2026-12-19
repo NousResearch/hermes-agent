@@ -565,20 +565,26 @@ def _canonical_chain(conn, session_id):
     raise AuthorityRefusal('admission_conflict')
 
 
-def _replied_after_mark(conn, row) -> bool:
-    """Whether the physical transcript after the claim's ``transcript_mark`` ends on a final assistant reply:
-    no tool calls, not a failed-turn boundary, text content. The same evidence the gateway's crash-left
-    reply recovery delivers as the turn's answer (``GatewayRunner._crash_left_reply``)."""
-    from session_rules.turns import FAILED_TURN_DISPLAY_KIND
-    from ._local import local_physical_target
-    mark = row['transcript_mark'] if 'transcript_mark' in row.keys() else None
-    if type(mark) is not int:
-        return False
-    target = _canonical_chain(conn, local_physical_target(conn, row['target_session_id']))[-1]
-    tail = conn.execute("SELECT role, tool_calls, id, display_kind, content FROM messages WHERE session_id=? AND active=1 "
-                        "AND role NOT IN ('session_meta','system') ORDER BY id DESC LIMIT 1", (target,)).fetchone()
-    return (tail is not None and tail[0] == 'assistant' and tail[1] in (None, '', '[]') and tail[2] > mark
-            and tail[3] != FAILED_TURN_DISPLAY_KIND and isinstance(tail[4], str) and bool(tail[4].strip()))
+def _completion_recorded(conn, members) -> bool:
+    """Whether the execution's own completion record exists: written by the transaction that persisted
+    its final, non-interrupted reply (``persistence.conversation.turn_completion``), and naming a reply
+    row still stored and still final. Nothing is inferred from the transcript's shape."""
+    from persistence.conversation.turn_completion import completion_key, is_final_reply
+    for member in members:
+        record = conn.execute('SELECT value FROM state_meta WHERE key=?',
+                              (completion_key(member['admission_id'], member['generation']),)).fetchone()
+        if record is None:
+            continue
+        try:
+            uid = json.loads(record[0])['message_uid']
+        except (ValueError, KeyError, TypeError):
+            continue
+        reply = conn.execute("SELECT role, content, tool_calls, display_kind, finish_reason, display_metadata FROM messages "
+                             "WHERE message_uid=? AND active=1 ORDER BY id DESC LIMIT 1", (uid,)).fetchone()
+        if reply is not None and is_final_reply(dict(zip(
+                ('role', 'content', 'tool_calls', 'display_kind', 'finish_reason', 'display_metadata'), reply))):
+            return True
+    return False
 
 
 def resolve_unknown_session_input(holder, *, epoch: int, admission_id: str, generation: int,
@@ -613,7 +619,7 @@ def resolve_unknown_session_input(holder, *, epoch: int, admission_id: str, gene
                 raise AuthorityRefusal('invalid_params')
             for member in members:
                 _store_result(conn, member, stored)
-        elif owner_settle and _replied_after_mark(conn, row):
+        elif owner_settle and _completion_recorded(conn, members):
             outcome, boundary = 'completed', None  # the turn's final reply is durable: it finished
         # ``notice`` says the turn was interrupted: never beside a captured result this resolution commits.
         close_discarded_turn(holder, conn, row, None if committed else boundary)

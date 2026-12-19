@@ -524,6 +524,9 @@ async def _retire_profile_authority(authority, timeout=None, *, hand_off=False):
         logger.error('Profile %s hosted rooms did not stop; ownership retained', authority.profile_id)
     if not (workers_stopped and rooms_stopped):
         return False
+    # Lost-turn notices are sent beside recovery: let them finish (bounded) while the adapters are up.
+    from gateway.session_unattended_unknown import drain_lost_turn_notices
+    await drain_lost_turn_notices(authority)
     # Idle drains and receipt watchers wait on admissions this profile will no longer run.
     rest = _authority_tasks(authority)
     for task in rest:

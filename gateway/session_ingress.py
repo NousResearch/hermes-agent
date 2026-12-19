@@ -114,6 +114,12 @@ async def admit_message(authority, event):
         from gateway.session_unattended_unknown import settle_unattended_unknown
         if await settle_unattended_unknown(authority, receipt.ref):
             return None
+        # Re-read the exact admission and generation right before pausing: a concurrent drain or
+        # recovery may have settled it since (and told the chat itself). Pause only while it is
+        # still that same unknown execution.
+        now = admissions.get(admission_id=receipt.admission_id)
+        if now is None or now.status != 'unknown' or now.generation != row.generation:
+            return None
         return pause_notice(authority, receipt.ref, 'unknown_execution')
     if accepted is not None and not accepted.done():
         accepted.set_result(None)
@@ -338,7 +344,8 @@ async def execute_admission(authority, ref, row):
         busy_turn_started(sibling)
     # The admission's latency trace covers every path below (no-viewer, cron, managed included) and
     # leaves the drain task's context when the row ends, however it ends.
-    with claimed_turn_trace(row['admission_id'], ref.session_id):
+    from agent.turn_completion_scope import claimed_turn
+    with claimed_turn_trace(row['admission_id'], ref.session_id), claimed_turn(row['admission_id'], row.get('generation')):
         return await _execute_claimed(authority, ref, row)
 
 

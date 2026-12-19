@@ -101,16 +101,24 @@ def _open_tail(tail: Any) -> bool:
     return message.role == "user" or (message.role == "assistant" and bool(message.tool_calls))
 
 
-def _replied_after_mark(tables: dict[str, Any], target: str, mark: Any) -> bool:
-    """Whether the transcript ``target`` after ``mark`` ends on a final assistant reply (no tool calls, not a failed-turn boundary)."""
-    if type(mark) is not int:
-        return False
-    transcript = tables.get("messages", {}).get("transcripts", {}).get(target)
-    live = [row for row in transcript.active() if row.message.role not in ("session_meta", "system")] if transcript is not None else []
-    tail = max(live, key=lambda row: row.id) if live else None
-    return (tail is not None and tail.id > mark and tail.message.role == "assistant" and not tail.message.tool_calls
-            and tail.message.display_kind != FAILED_TURN_DISPLAY_KIND and isinstance(tail.message.content, str)
-            and bool(tail.message.content.strip()))
+def _completion_recorded(tables: dict[str, Any], members: list[dict[str, Any]]) -> bool:
+    """Whether the execution's own completion record exists and names a reply still stored and final (the store's ``_completion_recorded``)."""
+    from persistence.conversation.turn_completion import is_final_reply
+    namespace = tables.get("messages", {})
+    completions = namespace.get("turn_completions", {})
+    for member in members:
+        uid = completions.get((member["admission_id"], member["generation"]))
+        if uid is None:
+            continue
+        for transcript in namespace.get("transcripts", {}).values():
+            for row in transcript.active():
+                message = row.message
+                if message.message_uid == uid and is_final_reply({
+                        "role": message.role, "content": message.content, "tool_calls": message.tool_calls,
+                        "display_kind": message.display_kind, "finish_reason": message.finish_reason,
+                        "display_metadata": message.display_metadata}):
+                    return True
+    return False
 
 
 def close_discarded_turn(tables: dict[str, Any], target: str, notice: str | None = None, *, replace_after: Any = None, display_metadata: Mapping[str, Any] | None = None) -> bool:

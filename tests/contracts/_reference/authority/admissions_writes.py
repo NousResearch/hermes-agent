@@ -15,7 +15,7 @@ from persistence.core.errors import AuthorityRefusal
 
 from .._authority import session_runtime
 from . import admissions_rows as rows
-from .admissions_results import _replied_after_mark, close_discarded_turn, compact_result, encode_result
+from .admissions_results import _completion_recorded, close_discarded_turn, compact_result, encode_result
 
 #: Failpoint between claim's generation bump and the admission start.
 CLAIM_FAILPOINT = "admissions.between-generation-and-start"
@@ -62,7 +62,7 @@ class AdmissionWritesMixin:
             state.failpoints.hit(CLAIM_FAILPOINT)
             mark = rows.max_message_id(staged.scope)
             for row in (first, *siblings):
-                row.update(status="started", owner_epoch=epoch, generation=entry["generation"], transcript_mark=mark)
+                row.update(status="started", owner_epoch=epoch, generation=entry["generation"])
             rows.drop_wait(authority, *(row["admission_id"] for row in (first, *siblings)))
             claimed_siblings = tuple(rows.claimed(row, mark, queued_epoch) for row, queued_epoch in zip(siblings, queued_epochs[1:]))
             return rows.claimed(first, mark, queued_epochs[0], claimed_siblings)
@@ -320,7 +320,7 @@ class AdmissionWritesMixin:
                     self._store_result(authority, member, dict(captured.result))
             target = row["target_session_id"]
             turn_target = self._turn_target(authority, staged.scope, target)
-            if not committed and owner_settle and _replied_after_mark(staged.scope, turn_target, row.get("transcript_mark")):
+            if not committed and owner_settle and _completion_recorded(staged.scope, members):
                 outcome, notice = "completed", None  # the turn's final reply is durable: it finished
             close_discarded_turn(staged.scope, turn_target, None if committed else notice)
             rows.retire_workers(authority, row, row["owner_epoch"])

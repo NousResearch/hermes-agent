@@ -156,7 +156,7 @@ class MessageWritesMixin(MessageBase):
 
     def append_batch(self, session_id: SessionId, messages: Sequence[NewMessage], *,
                      turn_lease_holder: Optional[str] = None, chunk_rows: Optional[int] = None,
-                     turn_lease_ttl_seconds: float = 300.0) -> BatchAppendResult:
+                     turn_lease_ttl_seconds: float = 300.0, completion: Any = None) -> BatchAppendResult:
         scope = self._backend.scope
         if not messages:
             return BatchAppendResult(outcomes=())
@@ -166,15 +166,31 @@ class MessageWritesMixin(MessageBase):
             chunks = [stamped[start:start + chunk_rows] for start in range(0, len(stamped), chunk_rows)]
         outcomes: list[RowOutcome] = []
         try:
-            for chunk in chunks:
+            for index, chunk in enumerate(chunks):
                 with self._write_transaction(scope):
-                    outcomes.extend(self._append_chunk(scope, session_id, chunk, turn_lease_holder, turn_lease_ttl_seconds))
+                    written = self._append_chunk(scope, session_id, chunk, turn_lease_holder, turn_lease_ttl_seconds)
+                    outcomes.extend(written)
+                    if completion is not None and index == len(chunks) - 1 and written:
+                        self._record_turn_completion(scope, chunk[-1], written[-1], completion)
         except BaseException as exc:
             committed = [RowUids(o.message_uid, o.tool_call_uids, o.tool_call_uid) for o in outcomes]
             pending = [RowUids(m.message_uid, m.tool_call_uids, m.tool_call_uid) for m in stamped[len(outcomes):]]
             exc.batch_progress = BatchAppendProgress(outcomes=tuple(outcomes), uids=(*committed, *pending))  # type: ignore[attr-defined]
             raise
         return BatchAppendResult(outcomes=tuple(outcomes))
+
+    def turn_completion(self, message_uid: str) -> Optional[tuple[str, int]]:
+        return self._ns(self._backend.scope).get("turn_completion_uids", {}).get(message_uid)
+
+    def _record_turn_completion(self, scope: ProfileScope, message: NewMessage, outcome: RowOutcome, completion: Any) -> None:
+        """The claimed turn's completion record, in the transaction that wrote its final reply (the store's ``_record_turn_completion``)."""
+        from persistence.conversation.turn_completion import is_final_reply
+        row = {"role": message.role, "content": message.content, "tool_calls": message.tool_calls, "display_kind": message.display_kind,
+               "finish_reason": message.finish_reason, "display_metadata": message.display_metadata}
+        if is_final_reply(row) and outcome.message_uid:
+            completions = self._ns(scope).setdefault("turn_completions", {})
+            completions[(completion.admission_id, completion.generation)] = outcome.message_uid
+            self._ns(scope).setdefault("turn_completion_uids", {})[outcome.message_uid] = (completion.admission_id, completion.generation)
 
     def _append_chunk(self, scope: ProfileScope, session_id: SessionId, messages: Sequence[NewMessage], turn_lease_holder: Optional[str],
                       ttl: float) -> list[RowOutcome]:

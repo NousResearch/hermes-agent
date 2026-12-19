@@ -397,7 +397,10 @@ def _db_flush_write(agent, batch_rows: list[dict[str, Any]], batch_msgs: list[di
     }
     if (store := agent_interface(agent)) is not None:
         _reserve_tool_batch_uids(agent, batch_rows, batch_msgs)
-        result = store.messages.append_batch(agent.session_id, [_new_message(row) for row in batch_rows], **guards)
+        from agent.turn_completion_scope import completion_for
+        completion = completion_for(agent)
+        result = store.messages.append_batch(agent.session_id, [_new_message(row) for row in batch_rows], **guards,
+                                             **({"completion": completion} if completion is not None else {}))
         # Stamp each row with the state the write gave it, as the store's own writer stamps the dicts it takes. A
         # restored row the store skipped (no row address, no snapshot) is only marked durable, as that writer marks it.
         for row, outcome in zip(batch_rows, result.outcomes):

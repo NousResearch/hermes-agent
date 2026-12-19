@@ -98,6 +98,25 @@ def _own_policy_envs(platform) -> Optional[tuple]:
     return (*own, authz_field(platform.value, "allow_all_env", entry))
 
 
+
+def _reply_completed_its_turn(store, session_id, history) -> bool:
+    """Whether the transcript's last visible row is a reply whose own turn recorded it as its final
+    answer (``persistence.conversation.turn_completion``), in the transaction that persisted it.
+    A reply copied past the claim by a compaction, or a streamed fragment cut short, has none."""
+    visible = [m for m in history if m.get("role") not in ("session_meta", "system")]
+    uid = visible[-1].get("message_uid") if visible else None
+    try:
+        persistence = store._persistence_for_session_id(session_id)
+        if uid and persistence.messages.turn_completion(uid) is not None:
+            return True
+        # No record: a session whose turns run as admissions proves completion only by one. A
+        # session with no admission at all (no claimed turn to prove) keeps the reply's own shape.
+        return not persistence.admissions.list(session_id=session_id, pending_only=False)
+    except Exception:
+        logger.warning("Crash-left reply: completion record unreadable for %s", session_id, exc_info=True)
+        return True  # unreadable store: the reply's own shape decides, as before records existed
+
+
 class GatewayStartupMixin:
     """Startup sequence, resume/restore and handoff methods for GatewayRunner."""
 
@@ -779,8 +798,10 @@ class GatewayStartupMixin:
             if started < cutoff:
                 continue
             decision = await self.async_session_store.get_session_metadata(key, "room_silence_decision", {})
-            text = self._crash_left_reply(await self.async_session_store.load_transcript(session_id),
-                                          started, origin, silence_decision=decision, active_token=token)
+            history = await self.async_session_store.load_transcript(session_id)
+            if not await asyncio.to_thread(_reply_completed_its_turn, store, session_id, history):
+                continue  # no completion record for the reply: never delivered as the turn's answer
+            text = self._crash_left_reply(history, started, origin, silence_decision=decision, active_token=token)
             if text is None or (text and not ledger_on):
                 continue  # no final reply to deliver: the turn resumes
             if text:
@@ -812,9 +833,10 @@ class GatewayStartupMixin:
         from hermes_cli.timefmt import coerce_epoch
         visible = [m for m in history if m.get("role") not in ("session_meta", "system")]
         last = visible[-1] if visible else {}
+        from persistence.conversation.turn_completion import is_interrupted_row
         if (last.get("role") != "assistant" or last.get("tool_calls") or not isinstance(last.get("content"), str)
-                or (coerce_epoch(last.get("timestamp")) or 0) < started):
-            return None
+                or is_interrupted_row(last) or (coerce_epoch(last.get("timestamp")) or 0) < started):
+            return None  # an interrupted fragment is never the turn's answer
         prompt = next((m for m in reversed(visible) if m.get("role") == "user"), {})
         if is_machinery_display_kind(prompt.get("display_kind")):
             try:  # the owning profile's display policy, as the adapter reads it at delivery

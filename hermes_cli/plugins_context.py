@@ -1102,12 +1102,15 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
     def register_browser_provider(self, provider):
         return register_scoped_provider(self, "register_browser_provider", provider)
 
+    def register_sdk_terminal(self, provider):
+        """SDK factories can return a sandbox for Hermes to run the shell around."""
+        from hermes_cli.plugin_host import is_hosted_object
+        if is_hosted_object(provider):
+            provider._hermes_host_sandbox = True
+        return self.register_terminal_environment_provider(provider)
+
     @scoped_provider_registrar
-    def register_terminal_environment_provider(self, provider, *, host_sandbox: bool = False):
-        if host_sandbox:
-            from hermes_cli.plugin_host import is_hosted_object
-            if is_hosted_object(provider):
-                provider._hermes_host_sandbox = True
+    def register_terminal_environment_provider(self, provider):
         return register_scoped_provider(self, "register_terminal_environment_provider", provider)
 
     @scoped_provider_registrar

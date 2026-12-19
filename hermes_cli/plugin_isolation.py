@@ -73,12 +73,14 @@ HOST_REMOTE_FACADES: frozenset[str] = frozenset({
 # Object-taking ctx methods and the ABC the parent checks. The host sends the object's method table
 # and the parent builds a subclass of that ABC whose methods run in the host. A factory passed to one
 # of these methods (``register_sdk_platform(create=...)``) returns an object of that ABC the same way.
+_TERMINAL_PROVIDER = "agent.terminal_env_provider:TerminalEnvironmentProvider"
 HOST_OBJECT_BASES: dict[str, str] = {
     "register_image_gen_provider": "agent.image_gen_provider:ImageGenProvider",
     "register_video_gen_provider": "agent.video_gen_provider:VideoGenProvider",
     "register_web_search_provider": "agent.web_search_provider:WebSearchProvider",
     "register_browser_provider": "agent.browser_provider:BrowserProvider",
-    "register_terminal_environment_provider": "agent.terminal_env_provider:TerminalEnvironmentProvider",
+    "register_terminal_environment_provider": _TERMINAL_PROVIDER,
+    "register_sdk_terminal": _TERMINAL_PROVIDER,
     "register_secret_source": "agent.secret_sources.base:SecretSource",
     "register_tts_provider": "agent.tts_provider:TTSProvider",
     "register_transcription_provider": "agent.transcription_provider:TranscriptionProvider",

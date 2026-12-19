@@ -277,8 +277,11 @@ Beyond viewing, the journey is also where you **prune and correct** what Hermes 
 | `hermes journey list` | List node ids — skill names and `memory:<source>:<index>:<fingerprint>` ids for memory chunks (pass one back exactly as printed). |
 | `hermes journey delete <node> [-y]` | Delete a node. Skills are **archived** (restorable), memory chunks are removed. `-y` skips the confirmation. |
 | `hermes journey edit <node>` | Open the node's content (a skill's `SKILL.md` or the memory chunk) in `$EDITOR`. |
+| `hermes journey restore <node> [--version N] [-y]` | Put back an earlier version of one memory. Shows each earlier version with a diff against the current text and asks before restoring; only that memory changes, so later corrections to other memories stay. |
 
-The same `list` / `delete <id>` / `edit <id>` subcommands work from the in-chat `/journey` command on the CLI, and the desktop panel offers edit/delete on nodes directly.
+Earlier versions come from the backups the memory store saves next to `MEMORY.md`/`USER.md` (`MEMORY.md.bak.<time>`) before a protected rewrite. Hermes does not keep a full history of every edit, so when a memory file has no backups `restore` says that no history is available and changes nothing; use `edit` to correct the memory instead.
+
+The same `list` / `delete <id>` / `edit <id>` / `restore <id>` subcommands work from the in-chat `/journey` command on the CLI, and the desktop panel offers edit/delete on nodes directly.
 
 ## Configuration
 

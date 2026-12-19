@@ -479,14 +479,15 @@ class WebhookAdapter(BasePlatformAdapter):
     async def _release_deliveries(self, profile, route_name: str, delivery_ids) -> None:
         """Forget deliveries whose effect never happened (memory and disk receipt) so a resend,
         even one after a restart, is processed instead of answered as a duplicate."""
-        for released in delivery_ids:
-            self._seen_deliveries.pop(_WebhookDeliveryIdentity.from_parts(profile, route_name, released), None)
         with self._profile_scope(profile):
             home = get_hermes_home()
-        try:
-            await asyncio.to_thread(webhook_replay.release, home, route_name, tuple(delivery_ids))
-        except OSError:
-            logger.exception("[webhook] Could not release replay receipts on route %s", route_name)
+        async with self._replay_claim_lock:
+            try:
+                await asyncio.to_thread(webhook_replay.release, home, route_name, tuple(delivery_ids))
+            except OSError:
+                logger.exception("[webhook] Could not release replay receipts on route %s", route_name)
+            for released in delivery_ids:
+                self._seen_deliveries.pop(_WebhookDeliveryIdentity.from_parts(profile, route_name, released), None)
 
     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
         return {"name": chat_id, "type": "webhook"}
@@ -862,8 +863,11 @@ class WebhookAdapter(BasePlatformAdapter):
                 delivery_id=delivery_id, now=now, route_config=route_config, profile=profile):
             return web.json_response({"status": "coalesced", "route": route_name, "event": event_type,
                                       "delivery_id": delivery_id}, status=202)
-        return await self._dispatch_agent_run(request, route_config, route_name, profile, payload, prompt, event_type,
-                                        delivery_id, now, pre_upgrade_id=pre_upgrade_id)
+        resp = await self._dispatch_agent_run(request, route_config, route_name, profile, payload, prompt, event_type,
+                                              delivery_id, now, pre_upgrade_id=pre_upgrade_id)
+        if non_durable and resp.status == 503:
+            await self._release_deliveries(profile, route_name, (delivery_id,))
+        return resp
 
     async def _dispatch_agent_run(self, request, route_config: dict, route_name: str, profile, payload: Any, prompt: str,
                             event_type: str, delivery_id: str, now: float,

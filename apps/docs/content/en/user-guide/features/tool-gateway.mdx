@@ -159,6 +159,26 @@ Every agent (profile) signed in to your Nous account shares its connected apps. 
 
 An agent with an app turned off does not find its tools in search, and a call to one is refused before it reaches the gateway. This is a setting for your own agents, not a security boundary. An agent can undo it without running any code: it can edit its own `config.yaml` with the file tools, run `hermes connectors enable` from a terminal, or act through another agent (`hermes -p <other> chat`, or a cron job or board task in another profile). An agent that can run code can also call the gateway with your sign-in token directly, as it could any Portal route. Do not rely on it to keep, say, work mail away from an agent you do not trust.
 
+## Why an action is refused
+
+An action can be refused for unrelated reasons: your organization's policy turns it off, the account's sign-in stopped working, or the app itself did not grant the permission. `hermes connectors explain` checks one named action and reports each on its own line:
+
+```console
+$ hermes connectors explain googledrive GOOGLEDRIVE_UPLOAD_FILE
+Google Drive GOOGLEDRIVE_UPLOAD_FILE
+  Policy:   blocked: Organization policy acme: it turns this action off
+  Account:  work: active
+  Provider: unknown: Hermes cannot see which permissions Google Drive granted (this action needs write access)
+Next: ask your organization admin. Reconnecting the account will not lift a policy block.
+```
+
+- **Policy** names the layer (organization, role or your own) and the rule that blocks the action. A policy block never suggests reconnecting, since a new sign-in does not change it.
+- **Account** shows each account's status. A `revoked`, `expired` or `failed` account is the one case where the next step is `hermes connectors connect <app> --reconnect`. Tokens are never shown.
+- **Provider** is always `unknown`: the portal does not tell Hermes which permissions the app granted, so Hermes does not claim them. It says what kind of access the action needs.
+- A part Hermes could not read (the portal was unreachable, or the action's tags are needed and could not be read) says `unknown` instead of guessing.
+
+The command only reads; it changes nothing on the portal or in the app.
+
 ---
 
 ## Configuration reference

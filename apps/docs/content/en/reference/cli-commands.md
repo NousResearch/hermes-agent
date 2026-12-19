@@ -1810,6 +1810,7 @@ Manage hosted connector accounts (apps such as Gmail reached through the Nous to
 | `connect <app> [--alias NAME] [--reconnect [--force]]` | Print the link to connect an account, then wait until it is connected or the deadline passes. Ctrl-C stops waiting. `--alias` names the account; a new name adds another account. `--reconnect` repairs the named account and deletes nothing; on an account that is already connected it says so and does nothing unless `--force` is given. |
 | `rename <app> <name-or-label> --to <new>` | Rename an account. An unnamed account is matched by its app label. |
 | `disconnect <app> [--alias NAME] [--yes]` | Remove an account. Asks to confirm unless you pass `--yes`. |
+| `explain <app> <action> [--alias NAME]` | Say why one action (its tool slug) can or cannot run: each policy layer, the account's status, and what the provider granted, on separate lines. Read-only. See [Why an action is refused](../user-guide/features/tool-gateway.mdx#why-an-action-is-refused). |
 | `enable <app>` / `disable <app>` | Turn an app on or off for this agent (profile) only; other agents keep it. Local setting, no sign-in needed. Use `hermes -p <agent> connectors disable gmail` for another agent. See [Choose which agents use an app](../user-guide/features/tool-gateway.mdx#choose-which-agents-use-an-app). |
 
 Rename needs a Nous Portal version that supports it. Until then it reports "This Nous Portal cannot rename connector accounts yet."

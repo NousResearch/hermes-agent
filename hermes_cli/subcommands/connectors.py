@@ -41,6 +41,12 @@ def build_connectors_parser(subparsers) -> None:
     disconnect.add_argument("--alias", help="Name or label of the account to remove")
     disconnect.add_argument("--yes", "-y", action="store_true", help="Skip the confirmation prompt")
 
+    explain = actions.add_parser(
+        "explain", help="Say why one action can or cannot run: policy, account and provider grant (read-only)")
+    explain.add_argument("app", help="App the action belongs to, for example googledrive")
+    explain.add_argument("action", help="The action's tool slug, for example GOOGLEDRIVE_UPLOAD_FILE")
+    explain.add_argument("--alias", help="Name or label of the account to check")
+
     for verb, what in (("enable", "Let this agent (profile) use an app"),
                        ("disable", "Hide an app from this agent (profile); other agents keep it")):
         toggle = actions.add_parser(verb, help=what)

@@ -120,3 +120,73 @@ def test_disconnect_can_remove_a_retired_account_by_its_label(portal):
 
     assert rc == 0
     assert portal == [("conn-retired", "deleted")]
+
+
+def _explain_portal(monkeypatch, *, org_disabled_tools: list[str], account_status: str, token: str = ""):
+    """A read-only portal stub: one Drive write action, an org layer, one account. Any write call fails."""
+    from tools.connectors.portal.wire import ConnectorPolicyResponse, ConnectorToolsListing
+
+    class ExplainPortal:
+        def tools(self, slug):
+            return ConnectorToolsListing.model_validate({"connector": slug, "toolkitVersion": "1", "etag": "e", "tools": [
+                {"slug": "GOOGLEDRIVE_UPLOAD_FILE", "name": "Upload", "description": "", "facet": "write",
+                 "hints": ["write"], "categories": [], "noAuth": False, "deprecated": False}]})
+
+        def policy(self):
+            return ConnectorPolicyResponse.model_validate({
+                "layers": [{"kind": "org", "id": "acme", "revision": "r1", "body": {
+                    "mode": "deny", "disabledConnectors": [],
+                    "tools": {"googledrive": {"disable": org_disabled_tools}}}}],
+                "effective": {"version": 1, "revision": "r1", "issuedAtMs": 1, "mode": "unrestricted"}})
+
+        def list_accounts(self):
+            return [{"connectionId": "conn-1", "connector": "googledrive", "status": account_status,
+                     "statusReason": f"grant changed access_token={token}" if token else None,
+                     "label": "me@acme.test", "alias": "work", "active": True}]
+
+        def __getattr__(self, name):  # rename/delete/set_policy: explain must never reach them
+            raise AssertionError(f"explain called {name}")
+
+    monkeypatch.setattr("tools.connectors.portal.client.PortalConnectorClient", ExplainPortal)
+    monkeypatch.setattr("tools.connectors.connectors_available", lambda: True, raising=False)
+
+
+@pytest.mark.parametrize(("org_off", "status", "want", "never"), [
+    (["GOOGLEDRIVE_UPLOAD_FILE"], "active",
+     ["Organization policy acme: it turns this action off", "work: active", "ask your organization admin"],
+     ["--reconnect"]),
+    ([], "revoked", ["Policy:   allowed", "work: revoked", "hermes connectors connect googledrive --reconnect"],
+     ["organization admin"]),
+])
+def test_explain_separates_org_policy_from_a_revoked_grant(monkeypatch, capsys, org_off, status, want, never):
+    _explain_portal(monkeypatch, org_disabled_tools=org_off, account_status=status)
+
+    rc = cmd_connectors(_parse("connectors", "explain", "googledrive", "GOOGLEDRIVE_UPLOAD_FILE"))
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert all(line in out for line in want), out
+    assert not any(line in out for line in never), out
+    # The provider's grant is never readable from Hermes, so it is never claimed granted.
+    assert "Provider: unknown" in out and "needs write access" in out
+
+
+def test_explain_says_unknown_when_a_read_fails_and_never_prints_a_token(monkeypatch, capsys):
+    from tools.connectors.gateway.errors import ToolGatewayError
+
+    secret = "ya29.a0AfH6SMBx7qZ_fake_token_value_1234567890"
+    _explain_portal(monkeypatch, org_disabled_tools=[], account_status="expired", token=secret)
+
+    def down(_self, *_a):
+        raise ToolGatewayError("portal down", status=503)
+
+    from tools.connectors.portal import client
+    monkeypatch.setattr(client.PortalConnectorClient, "policy", down)
+    monkeypatch.setattr(client.PortalConnectorClient, "tools", down)
+
+    rc = cmd_connectors(_parse("connectors", "explain", "googledrive", "GOOGLEDRIVE_UPLOAD_FILE"))
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "Policy:   unknown" in out and "needs unknown access" in out and "allowed" not in out
+    assert secret not in out

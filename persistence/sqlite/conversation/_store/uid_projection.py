@@ -124,11 +124,12 @@ class UidGroups:
 
     def slot(self, row: Any, members: Optional[dict]) -> Optional[tuple[Any, ...]]:
         """None skips an extra occurrence. An empty tuple delegates to the lineage/carrier fold."""
+        # A verified legacy copy is a display link even before UID backfill.
+        if not row["active"] and "display_order" in row.keys() and (row["display_order"] or 0) > row["id"]:
+            self.legacy_slots.setdefault(row["display_order"], row["id"])
+            return None
         if not row["message_uid"]:
             return ("row", row["id"])
-        if not row["active"] and "display_order" in row.keys() and (row["display_order"] or 0) > row["id"]:
-            self.legacy_slots[row["display_order"]] = row["id"]
-            return None
         if not is_occurrence(row):
             return ()
         group = self.groups[self.key(row)]
@@ -210,9 +211,13 @@ def slot_sql(alias: str) -> str:
     position without mutating a read-only DB. Explicit summary/steer carriers keep their slots.
     The first occurrence is selected by uid_admit_sql before paging, not by payload hash.
     """
-    return (f"CASE WHEN {alias}.display_order IS NULL OR COALESCE({alias}.message_uid, '') = '' THEN {alias}.id "
-            f"WHEN {alias}.display_order = {alias}.id THEN {alias}.id "
-            f"WHEN {alias}.active = 0 AND {alias}.display_order > {alias}.id THEN {alias}.display_order "
+    # A forward link is written only after verifying an exact legacy replay.
+    # Its entire group paints at the first archive's id, regardless of UID backfill.
+    first = (f"SELECT MIN(link.id) FROM messages link INDEXED BY idx_messages_display_page "
+             f"WHERE link.session_id = {alias}.session_id AND link.display_order = {alias}.display_order "
+             "AND (link.active = 1 OR link.compacted = 1) AND link.active = 0 AND link.id < link.display_order")
+    return (f"CASE WHEN {alias}.display_order >= {alias}.id THEN COALESCE(({first}), {alias}.id) "
+            f"WHEN {alias}.display_order IS NULL OR COALESCE({alias}.message_uid, '') = '' THEN {alias}.id "
             f"WHEN NOT EXISTS (SELECT 1 FROM messages owner WHERE owner.id = {alias}.display_order "
             f"AND owner.session_id = {alias}.session_id AND (owner.active = 1 OR owner.compacted = 1)) THEN {alias}.id "
             f"WHEN {alias}.message_uid IS NOT NULL "

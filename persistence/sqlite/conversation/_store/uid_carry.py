@@ -106,6 +106,12 @@ def link_legacy_display_copies(conn, links):
         # intact for raw audit; a rewound tail needs only the reverse cursor link.
         new = msg["_row_id"]
         archived = conn.execute("UPDATE messages SET display_order = ? WHERE id = ? AND compacted = 1", (new, rid))
+        if archived.rowcount:
+            # Flatten earlier forward links so a second carry still has just one
+            # representative. Never follow a borrowed backward slot or another session.
+            conn.execute("UPDATE messages SET display_order = ? WHERE display_order = ? AND id < ? "
+                         "AND session_id = (SELECT session_id FROM messages WHERE id = ?) "
+                         "AND (active = 1 OR compacted = 1) AND active = 0", (new, rid, rid, rid))
         conn.execute("UPDATE messages SET display_order = ? WHERE id = ?", (new if archived.rowcount else rid, new))
 
 

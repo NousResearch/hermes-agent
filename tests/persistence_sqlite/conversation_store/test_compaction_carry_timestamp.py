@@ -139,6 +139,43 @@ def _assert_durable_identity(db, folder):
         assert {r["content"]: r["timestamp"] for r in _active(db, sid)} == {"v0": TS, "v1": TS + 10}
 
 
+def _assert_legacy_anchor(db, folder):
+    from agent.conversation_compression import _ensure_compressed_has_user_turn
+    from agent.conversation_compression_archive import commit_compaction, coverage_for_commit
+    from persistence_assembly import open_persistence, profile_scope
+
+    sid = "awaiting-backfill"
+    create_session(db, sid, source="desktop")
+    first = append_message(db, sid, "user", "question", timestamp=TS)
+    answer = append_message(db, sid, "assistant", "answer", timestamp=TS + 10)
+    db._execute_write(lambda c: c.execute("UPDATE messages SET message_uid = NULL WHERE session_id = ?", (sid,)))
+    store = open_persistence(profile_scope(home=folder))
+    try:
+        for generation in range(3):
+            held = get_messages_as_conversation(db, sid)
+            if not generation:
+                compact = [dict(role="assistant", content="summary", _compressed_summary=True)]
+                assert _ensure_compressed_has_user_turn(held, compact) == "inserted"
+            else:
+                compact = [dict(role="user", content="question", timestamp=TS)]
+            covered, unresolved = coverage_for_commit(None, sid, held, persistence=store)
+            commit_compaction(None, store, sid, compact, watermark=_active(db, sid)[-1]["id"],
+                              covered_ids=covered, unresolved_held=unresolved, held_for_cas=held, tail_count=0)
+            current = _active(db, sid)[0]["id"]
+            if not generation:
+                summary = _active(db, sid)[1]["id"]
+            expected = [current, answer, summary]
+            page = get_messages(db, sid, include_compacted=True)
+            assert [r["id"] for r in page] == expected
+            assert [r["_row_id"] for r in get_resume_conversations(db, sid)[1]] == expected
+            assert display_message_count(db, sid) == len(expected)
+            assert [r["id"] for r in search_messages(db, "question", session_ids=[sid])] == [current]
+            assert db._read_one("SELECT message_uid FROM messages WHERE id = ?", (first,))[0] is None
+            _assert_pages(db, sid, [(r["id"], r["timestamp"]) for r in page])
+    finally:
+        store.close()
+
+
 def _assert_lineage_and_search(db):
     from persistence.sqlite.conversation._store.sessions import end_session
     from persistence.sqlite.conversation._store.search import _search_messages_like_fallback
@@ -248,6 +285,7 @@ def test_every_read_shows_each_uid_once_at_its_first_slot(tmp_path):
     folder = Path(tmp_path)
     db = StoreHolder(folder / "state.db")
     _assert_lineage_and_search(db)
+    _assert_legacy_anchor(db, folder)
     uid, other = "a" * 32, "b" * 32
     # (archived?, timestamp offset, extra) per stored row; expected [(row index shown, timestamp offset)].
     cases = {

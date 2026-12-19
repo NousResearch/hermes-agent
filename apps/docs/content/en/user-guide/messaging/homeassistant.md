@@ -188,6 +188,32 @@ platforms:
 Start with a focused set of domains — `climate`, `binary_sensor`, and `alarm_control_panel` cover the most useful automations. Add more as needed. Use `ignore_entities` to suppress noisy sensors like CPU temperature or uptime counters.
 :::
 
+#### Silencing routine events
+
+Every watched state change wakes the agent, and each reply becomes a persistent notification in HA. To run the agent as a watcher that only speaks when something matters, give the `ha_events` channel a `[SILENT]`-style system prompt in `channel_overrides` and opt that channel into intentional silence:
+
+```yaml
+platforms:
+  homeassistant:
+    enabled: true
+    extra:
+      watch_domains: [climate, binary_sensor]
+      cooldown_seconds: 30
+    channel_overrides:
+      ha_events:
+        allow_silence: true
+        system_prompt: |
+          You are the silent watcher for Home Assistant events.
+          For routine state changes reply with exactly [SILENT] and nothing else.
+          Speak up (a short actionable message) only for safety, action needed, or anomalies.
+```
+
+With [`allow_silence`](index.md#per-platform-and-per-room-intentional-silence), a successful turn that ends on a bare `[SILENT]` delivers nothing; without it, the gateway delivers its silence-marker notice instead. Failed, partial, or interrupted turns stay visible either way. Events remain normal inbound messages: HA events are always authorized, and `hermes pause` still blocks these turns.
+
+:::warning[Do not mark routine events `internal` from a plugin]
+`MessageEvent.internal` is for **in-flight work completions** (background-process notifications, delivery receipts). A routine HA `state_changed` is a *new* turn trigger, not a completion: marking it `internal` exempts it from the `hermes pause` emergency stop, and admission already works without it. Keep routine watcher events on the normal admission path and quiet them on the reply side with `[SILENT]` and `allow_silence`.
+:::
+
 ### Event Formatting
 
 State changes are formatted as human-readable messages based on domain:

@@ -57,15 +57,15 @@ def _planned_stop_markers(running_pids, profile_processes, service_gateway_pids)
     return markers
 
 
-def _write_update_planned_stop_marker(profile_path: Path, pid: int) -> bool:
+def _write_update_planned_stop_marker(profile_path: Path, pid: int, *, start_time: int | None = None) -> bool:
     """Write a planned-stop marker into a specific profile home."""
     try:
         from gateway.status import _get_process_start_time
         from utils import atomic_json_write
         atomic_json_write(
             _planned_stop_marker_path(profile_path),
-            {"target_pid": pid, "target_start_time": _get_process_start_time(pid), "stopper_pid": os.getpid(),
-             "written_at": datetime.now(UTC).isoformat()},
+            {"target_pid": pid, "target_start_time": start_time if start_time is not None else _get_process_start_time(pid),
+             "stopper_pid": os.getpid(), "written_at": datetime.now(UTC).isoformat()},
             indent=None, separators=(",", ":"),
         )
         return True
@@ -1200,7 +1200,9 @@ def _stop_windows_gateways(running_pids, profile_processes, service_gateway_pids
     from gateway.status import get_process_start_time, terminate_pid
     from hermes_cli.update_cmd import _m
     mapped = [int(p) for p in running_pids if int(p) not in service_gateway_pids and int(p) in profile_processes]
-    born = {**{int(k): v for k, v in (born or {}).items()},
+    if born is None:
+        born = {pid: get_process_start_time(pid) for pid in mapped}
+    born = {**{int(k): v for k, v in born.items()},
             **{p: round(float(profile_processes[p].create_time) * 100) for p in mapped
                if float(getattr(profile_processes[p], "create_time", 0) or 0) > 0}}
     # Resolve venv-side launchers before any request: the launcher keeps ``.pyd`` mapped and would trip the
@@ -1228,9 +1230,12 @@ def _stop_windows_gateways(running_pids, profile_processes, service_gateway_pids
                 wait(sorted(dispatched), timeout=_socket_exit_timeout(0.0))
             _rollback_socket_pauses(intended, adopted, dispatched)
         raise
-    # A late callback or long drain never authorizes stopping a legacy sibling.
+    # Only target legacy processes still present after the wait. Carry the original birth
+    # through publication too: the PID could change hands between this check and the write.
+    legacy = [pid for pid in legacy if born.get(pid) is not None and get_process_start_time(pid) == born[pid]]
     for pid in legacy:
-        if _write_update_planned_stop_marker(Path(profile_processes[pid].path), pid) and on_request is not None:
+        home = Path(profile_processes[pid].path)
+        if _write_update_planned_stop_marker(home, pid, start_time=born[pid]) and on_request is not None:
             on_request(pid)
     survivors = wait(legacy, timeout=_gateway_drain_timeout([])) if legacy else set()
     # Tree-kill survivors, unmapped gateways, and pre-request launchers; one already gone raises

@@ -129,6 +129,7 @@ def test_preparation_is_fleet_wide_before_even_a_legacy_marker(tmp_path, action,
     monkeypatch.setattr("hermes_cli.update_cmd_fleet._gateway_drain_budget", lambda: 0.0)
     monkeypatch.setattr("gateway.control_socket.query_gateway_control_checked", exchange)
     if failure == "missing":
+        monkeypatch.setattr("gateway.status.get_process_start_time", lambda pid: pid * 100)
         monkeypatch.setattr("hermes_cli.main._venv_launcher_ancestors", lambda pids: [])
         monkeypatch.setattr("hermes_cli.main._wait_for_windows_update_gateway_exit", lambda pids, timeout: set())
         monkeypatch.setattr("gateway.status.terminate_pid", lambda *a, **k: pytest.fail("unexpected termination"))
@@ -143,6 +144,24 @@ def test_preparation_is_fleet_wide_before_even_a_legacy_marker(tmp_path, action,
         windows._request_socket_pauses(list(fleet), fleet, set())
     assert not requests and not list(tmp_path.glob("*/.gateway-planned-stop.json"))
     assert not gate.read_pause_targets(action)
+
+
+@pytest.mark.parametrize("discovery", ["same", "reused", "unverified"])
+def test_legacy_marker_only_targets_the_discovered_process(action, tmp_path, monkeypatch, discovery):
+    from gateway import status
+
+    pid = os.getpid()
+    birth = status.get_process_start_time(pid)
+    assert birth is not None
+    seen = {"same": birth, "reused": birth - 1, "unverified": None}[discovery]
+    fleet = {pid: SimpleNamespace(profile="default", path=tmp_path)}
+    monkeypatch.setattr("hermes_cli.main._venv_launcher_ancestors", lambda pids: [])
+    monkeypatch.setattr("hermes_cli.main._wait_for_windows_update_gateway_exit", lambda pids, timeout: set())
+    monkeypatch.setattr(status, "terminate_pid", lambda *a, **k: pytest.fail("unexpected termination"))
+    sent = []
+    windows._stop_windows_gateways([pid], fleet, set(), [], [], born={pid: seen}, on_request=sent.append)
+    assert status.planned_stop_marker_targets_self() is (discovery == "same")
+    assert sent == ([pid] if discovery == "same" else [])
 
 
 def test_cancel_is_a_clean_cli_refusal_before_a_stop(action, tmp_path, monkeypatch, capsys):

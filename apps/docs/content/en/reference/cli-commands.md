@@ -233,6 +233,7 @@ Per-run overrides (no mutation to `~/.hermes/config.yaml`):
 | `-m` / `--model <model>` | `HERMES_INFERENCE_MODEL` | Override the model for this run |
 | `--provider <provider>` | _(none)_ | Override the provider for this run |
 | `--usage-file <path>` | _(none)_ | Write a JSON usage report after the run (see below) |
+| `--output-schema <path>` | _(none)_ | Validate the final answer against a local JSON Schema (see below) |
 
 ```bash
 hermes -z "…" --provider openrouter --model openai/gpt-5.5
@@ -259,6 +260,20 @@ stdout is non-empty.
 hermes -z "summarize this repo" --usage-file ~/.hermes/cache/scratch/usage.json
 jq .total_including_auxiliary.estimated_cost_usd ~/.hermes/cache/scratch/usage.json
 jq .auxiliary.by_task ~/.hermes/cache/scratch/usage.json      # what did title generation / vision cost?
+```
+
+#### `--output-schema` — schema-checked final answers
+
+`hermes -z "…" --output-schema review.json` (also `hermes chat -q "…" --output-schema review.json` with `-Q`, `--oneshot` or `--format stream-json`) asks for a final answer that matches the JSON Schema in the file and checks it locally before anything reaches stdout:
+
+- The schema is read before the run starts. A missing or undecodable file, invalid JSON, `null` or any non-object, an invalid schema, or a non-local `$ref`/`$dynamicRef` (only `#/$defs/...` style references; remote targets are never fetched) exits `2` with no model call.
+- A matching answer prints as compact JSON on stdout (`-z`). With `--format stream-json` the terminal `result` keeps the model's own `text` and adds the parsed value as `structured_output`.
+- A mismatch gets one corrective turn carrying the validator's errors. If the answer still does not match, nothing is printed on stdout, the error goes to stderr, and the run exits nonzero (`-z`: `2`, `chat -q`: `1`). The stream-json `result` carries `"error_type": "output_schema_mismatch"` and the `schema_errors` list; `--usage-file` records the failure and counts both turns.
+- A turn that fails, stops partway or is interrupted keeps its normal exit code and terminal `result` (`130` on Ctrl-C); the schema is not checked then.
+
+```bash
+hermes chat -q "Review the staged diff" --format stream-json --output-schema review.json \
+  | tail -n 1 | jq -e '.exit_code == 0 and .structured_output.score >= 3'
 ```
 
 ## `hermes model`

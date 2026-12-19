@@ -96,6 +96,9 @@ class StreamJsonEmitter:
                    "duration_ms": int((time.time() - self._start) * 1000)}
         if data.get("error"):
             payload["error"] = str(data["error"])
+        for key in ("error_type", "schema_errors", "structured_output"):  # --output-schema verdict
+            if key in data:
+                payload[key] = data[key]
         if data.get("replay_gap"):
             # The viewer fell behind and re-attached: ``text`` events stopped there; ``text`` is the whole reply.
             payload["replay_gap"] = True

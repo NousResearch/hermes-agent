@@ -10,32 +10,26 @@ on the other, so the body lives here and both callers import it.
 
 from __future__ import annotations
 
-from contextlib import contextmanager
-from contextvars import ContextVar
 
-#: True while the owner serving this request is in a restart's after-turn wait (``owner_draining``).
-_owner_draining: ContextVar[bool] = ContextVar("owner_draining", default=False)
-
-
-@contextmanager
 def owner_draining(draining: bool):
-    """Mark the requests dispatched inside as served by a draining owner (gateway/session_controls.py)."""
-    token = _owner_draining.set(bool(draining))
-    try:
-        yield
-    finally:
-        _owner_draining.reset(token)
+    """Mark the requests dispatched inside as served by a draining owner. The marker lives with the
+    device bridge, which enforces the drain rule for every path that could declare a device."""
+    from gateway.user_device_bridge import owner_draining as mark
+
+    return mark(draining)
 
 
-def _draining_declaration(transport, params: dict, device: dict | None) -> dict:
-    """What a declaration may change on a draining owner: who answers the parked prompt and the client
-    label. A device in it only withdraws existing routes (``null``/Off, or an agent in ``off_profiles``)
-    and the socket gets no device; nothing is kept for later. The owner is about to exit and the
-    client hands the full declaration to the next one."""
-    if "device" in params and hasattr(transport, "auth_identity"):
-        from gateway.user_device_bridge import withdraw_only
-        withdraw_only(transport, device)
-    return {key: params[key] for key in ("server_requests", "client") if key in params}
+def _owner_is_draining() -> bool:
+    from gateway.user_device_bridge import _owner_draining
+
+    return _owner_draining.get()
+
+
+def _draining_declaration(params: dict) -> dict:
+    """What a declaration may change on a draining owner: who answers the parked prompt, the client label,
+    and a device WITHDRAWAL (the bridge applies only that while draining: ``declare`` ->
+    ``withdraw_only``). The local Desktop boot waits for the next owner, which gets the full declaration."""
+    return {key: params[key] for key in ("server_requests", "client", "device") if key in params}
 
 
 class ClientCapabilitiesRefused(ValueError):
@@ -94,9 +88,8 @@ def apply_client_capabilities(transport, params: dict, *, on_desktop_boot=None) 
         if problem := client_problem(params["client"]):
             raise ClientCapabilitiesRefused(problem)  # validated in full first: a refused declaration changes nothing
         client = normalized_client(params["client"])
-    if _owner_draining.get():
-        params = _draining_declaration(transport, params, device)
-        device = None
+    if _owner_is_draining():
+        params = _draining_declaration(params)
     order = current_receipt_order()
     orders = _caps_order_map(transport) if order is not None else None
     if client is not None and _is_fresh_cap(orders, order, "client"):

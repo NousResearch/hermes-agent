@@ -274,26 +274,65 @@ async def test_a_client_reconnecting_into_a_restart_wait_can_answer_but_not_reco
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("folded", [False, True])
-async def test_successive_withdrawals_across_a_restart_wait_never_reactivate_the_device(tmp_path, monkeypatch, folded):
-    from tui_gateway import server_requests
+@pytest.mark.parametrize("withdrawal", ["null", "off", "profile"])
+async def test_a_withdrawal_in_a_restart_wait_survives_resume_and_redeclare(tmp_path, monkeypatch, folded, withdrawal):
+    """The bridge enforces the drain rule for every path: after a withdrawal, neither a ``session.resume``
+    on the same socket (SessionAuthority.subscribe -> note_connection) nor the client re-sending its old
+    "always" declaration (redeclareDevice) reconnects the withdrawn route, before or after the drain."""
+    import asyncio
+    from types import SimpleNamespace
 
-    conn, connection, peer, state, mine = await _draining_chat(tmp_path, monkeypatch, off_here=True)
-    withdrawn = ("always", True, True, None, False, False)
+    from gateway import user_device_bridge as bridge
+    from gateway.config import GatewayConfig
+    from gateway.session import SessionStore
+    from gateway.session_authority import initialize_session_authority
+    from gateway.session_controls import AuthorityConnection
+    from gateway.session_local_migration import bind_native_transport
+    from tui_gateway import server_requests
+    from tui_gateway.ws import WSTransport
+
+    class Peer(WSTransport):
+        def write(self, obj):
+            self.frames.append(obj)
+            return True
+
+    store = SessionStore(tmp_path / "sessions", GatewayConfig())
+    runner = SimpleNamespace(_session_db=store.persistence, session_store=store, _draining=False, adapters={},
+                             _evict_cached_agent=lambda route: None, _cached_agent_for=lambda route: None,
+                             _peek_session_state=lambda key: None, _running=True,
+                             session_runtime_descriptor={"drain_reason": "restart_wait"})
+    runner._adapter_for_source = lambda source: runner.adapters.get(source.platform)
+    authority = await initialize_session_authority(runner, profile_id=str(tmp_path), instance_id="owner-1")
+    ident = {"provider": "local", "user_id": "uid:desk", "profile_id": str(tmp_path), "instance_id": "owner-1",
+             "native_bootstrap": True}
+    peer = Peer(object(), asyncio.get_running_loop(), auth_identity=ident)
+    peer.frames = []
+    connection = AuthorityConnection(authority, peer, ident, operator=True)
+    bind_native_transport(authority, connection.actor, ident)
+    original = {**_DEVICE, "off_profiles": [], "connection_id": "conn1"}
     try:
-        assert state() == withdrawn
-        for rid, device in enumerate(({**_DEVICE, "off_profiles": ["elsewhere"]}, None,
-                                      {**_DEVICE, "off_profiles": ["elsewhere", mine]},
-                                      {"device_id": _DEVICE["device_id"], "mode": "off"}), start=1):
-            await _request(connection, peer, rid, *_handshake(folded, device=device, desktop_local=True))
-            assert state() == withdrawn, device
-        monkeypatch.setattr(conn.authority.runner, "_draining", False)  # the restart was called off
-        for rid in (5, 6):
-            await _request(connection, peer, rid, "gateway.capabilities", {})
-            assert state() == withdrawn  # nothing queued came back
+        assert "result" in await _request(connection, peer, 1, *_handshake(folded, server_requests=True, device=original))
+        created = await _request(connection, peer, 2, "session.create", {})
+        sid = created["result"]["session_id"]
+        route = bridge.session_route(authority, sid)
+        assert route is not None and route.connected() and not route.withdrawn
+        runner._draining = True
+        first = {"null": None, "off": {"device_id": original["device_id"], "mode": "off"},
+                 "profile": {**original, "off_profiles": [bridge._profile_label(authority.profile_id)]}}[withdrawal]
+        assert "result" in await _request(connection, peer, 3, *_handshake(folded, device=first))
+        for rid, step in ((4, "resume"), (5, "redeclare"), (6, "resume")):
+            if step == "resume":
+                assert "result" in await _request(connection, peer, rid, "session.resume", {"session_id": sid})
+            else:
+                await _request(connection, peer, rid, *_handshake(folded, device=original))
+            assert route.withdrawn and not route.connected(), (step, withdrawal)
+            assert (getattr(peer, "user_device", None) or {}).get("mode") != "always" or withdrawal == "profile"
+        runner._draining = False  # the restart was called off: what the wait withdrew stays withdrawn
+        assert "result" in await _request(connection, peer, 7, "session.resume", {"session_id": sid})
+        assert route.withdrawn
     finally:
         server_requests.forget(peer)
         await connection.close()
-        await conn.connection.close()
 
 
 # ── The ready frame and gateway.capabilities: advertised per connection ───────────────────────────

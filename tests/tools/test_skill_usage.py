@@ -655,3 +655,60 @@ def test_is_locked_ignores_malformed_records_but_never_relaxes_a_truthy_flag(ski
     assert mod.is_locked("b") is True
     assert mod.is_locked("c") is False
     assert mod.is_locked("missing") is False
+
+
+# --- Provenance index: reports must resolve the four lookups once, not per row ---
+def test_reports_walk_the_skills_tree_once_not_per_row(skills_home, monkeypatch):
+    """A report over N skills must not re-walk the tree N times.
+
+    ``provenance()``/``is_curation_eligible()`` used to fetch hub, bundled and local/external
+    answers per row, each with its own directory walk, so ``curated_report()`` was O(N²): 20.9 s
+    for 155 rows over a 194-skill library before the index, 0.29 s after. The guard here is the
+    invariant, not the clock: the walk count is independent of the number of skills.
+    """
+    from agent import skill_utils
+    from tools import skill_usage as mod
+
+    for i in range(8):
+        _write_skill(skills_home / "skills", f"skill-{i}")
+    (skills_home / "skills" / ".usage.json").write_text(
+        json.dumps({f"skill-{i}": {"created_by": "agent"} for i in range(8)}), encoding="utf-8")
+
+    calls = []
+    real = skill_utils.iter_skill_index_files
+
+    def _spy(*args, **kwargs):
+        calls.append(args)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(skill_utils, "iter_skill_index_files", _spy)
+
+    assert len(mod.usage_report()) == 8
+    assert len(calls) <= 2, f"usage_report walked the skills tree {len(calls)}x for 8 rows"
+
+    calls.clear()
+    assert len(mod.curated_report()) == 8
+    assert len(calls) <= 2, f"curated_report walked the skills tree {len(calls)}x for 8 rows"
+
+
+@pytest.mark.parametrize("probe", ["skill-0", "bundle-one", "ghost"])
+def test_provenance_index_matches_the_scalar_lookup(skills_home, probe):
+    """The index is a cache, not a second opinion: it must agree with the per-name path exactly."""
+    from tools import skill_usage as mod
+
+    _write_skill(skills_home / "skills", "skill-0")
+    (skills_home / "skills" / ".bundled_manifest").write_text("bundle-one:deadbeef\n", encoding="utf-8")
+
+    index = mod._provenance_index()
+    assert mod.provenance(probe, index=index) == mod.provenance(probe)
+
+
+@pytest.mark.parametrize("probe", ["skill-0", "bundle-one", "ghost"])
+def test_curation_eligible_index_matches_the_scalar_lookup(skills_home, probe):
+    from tools import skill_usage as mod
+
+    _write_skill(skills_home / "skills", "skill-0")
+    (skills_home / "skills" / ".bundled_manifest").write_text("bundle-one:deadbeef\n", encoding="utf-8")
+
+    index = mod._provenance_index()
+    assert mod.is_curation_eligible(probe, index=index) == mod.is_curation_eligible(probe)

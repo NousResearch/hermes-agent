@@ -8,7 +8,11 @@ A monitor job runs a cheap *monitor source* (``monitor_script`` or
 * changed output    → a "MONITOR CHANGE DETECTED" block (unified diff of
   old vs new, capped, plus the new output) is injected into the prompt and
   the agent runs normally;
-* first run         → always runs the agent (nothing to compare against);
+* first run         → runs the agent (nothing to compare against), unless
+  the output is empty;
+* empty ``monitor_script`` output → a watchdog's "all clear": stored as the
+  new baseline, no agent, no session (a ``monitor_url`` empty body still
+  counts as a change — it has no separate failure channel);
 * source failure    → treated as an ERROR (alert delivered), never as a
   change — and the stored hash is NOT updated.
 
@@ -414,6 +418,76 @@ def test_monitor_script_failure_is_error_not_change(hermes_env, monkeypatch):
     assert observed["agent_runs"] == 1  # agent NOT invoked on source failure
     # Stored hash untouched — a later recovery to 'state A' still suppresses.
     assert get_job(job["id"])["monitor_state"]["last_output_hash"] == stored_hash
+
+
+def test_empty_script_output_is_a_silent_baseline(hermes_env, monkeypatch):
+    """A watchdog that prints nothing when healthy must not wake the agent on its first all-clear
+    or on recovery, yet the next warning (even a repeat of the last one) still wakes the agent."""
+    from cron.jobs import get_job
+    from cron.scheduler import SILENT_MARKER, run_job
+
+    job = _make_monitor_job(hermes_env, "true\n")
+    observed: dict = {}
+    _install_agent_stubs(monkeypatch, observed)
+
+    success, doc, final, error = run_job(job)
+    assert (success, final, error) == (True, SILENT_MARKER, None)
+    assert "**Status:** silent" in doc
+    assert observed["agent_runs"] == 0
+    assert get_job(job["id"])["monitor_state"]["last_output_hash"]
+
+    _write_script(hermes_env, "mon.sh", "echo 'bridge down'\n")
+    run_job(get_job(job["id"]))
+    assert observed["agent_runs"] == 1
+    assert "+bridge down" in observed["prompts"][0]
+
+    _write_script(hermes_env, "mon.sh", "true\n")
+    success, _doc, final, _error = run_job(get_job(job["id"]))
+    assert (success, final) == (True, SILENT_MARKER)
+    assert observed["agent_runs"] == 1
+
+    _write_script(hermes_env, "mon.sh", "echo 'bridge down'\n")
+    run_job(get_job(job["id"]))
+    assert observed["agent_runs"] == 2
+
+
+def test_empty_monitor_url_body_still_wakes_agent(hermes_env, monkeypatch):
+    import cron.monitor
+    from cron.jobs import create_job, get_job
+    from cron.scheduler import run_job
+
+    bodies = iter(["ok", ""])
+    monkeypatch.setattr(cron.monitor, "_fetch_monitor_url", lambda url: (True, next(bodies)))
+    job = create_job(prompt="React", model="test-model", schedule="every 5m",
+                     monitor_url="http://127.0.0.1/status", deliver="local")
+    observed: dict = {}
+    _install_agent_stubs(monkeypatch, observed)
+
+    run_job(job)
+    run_job(get_job(job["id"]))
+    assert observed["agent_runs"] == 2
+
+
+def test_empty_script_output_fails_open_when_baseline_not_saved(hermes_env, monkeypatch):
+    """If the empty baseline cannot be stored, wake the agent (with the cleared warning in the diff)
+    rather than risk silencing a repeat of that warning against a stale hash."""
+    import cron.jobs
+    from cron.scheduler import run_job
+
+    job = _make_monitor_job(hermes_env, "echo 'bridge down'\n")
+    observed: dict = {}
+    _install_agent_stubs(monkeypatch, observed)
+    run_job(job)
+    assert observed["agent_runs"] == 1
+
+    real_update = cron.jobs.update_job
+    monkeypatch.setattr(cron.jobs, "update_job", lambda job_id, updates: (
+        None if "monitor_state" in updates else real_update(job_id, updates)))
+    _write_script(hermes_env, "mon.sh", "true\n")
+    success, _doc, _final, error = run_job(cron.jobs.get_job(job["id"]))
+    assert (success, error) == (True, None)
+    assert observed["agent_runs"] == 2
+    assert "-bridge down" in observed["prompts"][1]
 
 
 # ---------------------------------------------------------------------------

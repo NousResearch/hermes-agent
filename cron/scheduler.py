@@ -1514,6 +1514,12 @@ def _apply_monitor_gate(
         return (
             False, f"{header}**Status:** monitor source failed\n\n{_mon.error}\n", _mon_alert, _mon.error,
         ), extra_prompt, None
+    if getattr(_mon, "empty", False):  # duck-typed outcomes (tests) predate the field
+        # Empty script output = all clear; check_monitor already stored it as the new baseline.
+        logger.info("Job '%s': monitor output empty — baseline updated, agent run suppressed", job_id)
+        return (
+            True, f"{header}**Status:** silent (empty monitor output)\n", SILENT_MARKER, None,
+        ), extra_prompt, None
     if not _mon.changed:
         # Unchanged: silent no_change tick (ledger doc kept; SILENT_MARKER blocks delivery).
         logger.info("Job '%s': monitor output unchanged — suppressing agent run", job_id)

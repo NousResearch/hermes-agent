@@ -231,11 +231,12 @@ const catalogResults = memoArgs(
     query: string,
     isInstalled: (entry: CatalogEntry) => boolean,
     kind: CatalogKind,
-    sort: CatalogSort
+    sort: CatalogSort,
+    categories: Parameters<typeof filterCatalog>[5]
   ) => {
     // Searching always ranks by name first (exact, prefix, contains, then metadata and prose); the
     // chosen order (Relevance = most starred) only orders rows inside each tier.
-    const ordered = sortCatalog(filterCatalog(visible, facets, query, isInstalled, kind), sort, kind)
+    const ordered = sortCatalog(filterCatalog(visible, facets, query, isInstalled, kind, categories), sort, kind)
 
     return query ? rankCatalogMatches(ordered, query, isInstalled) : ordered
   }
@@ -1368,7 +1369,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   const { entries, visible, updateCount } = catalogRows(data ?? NO_ROWS, installed, matchInstalled, isSuperseded)
 
   const installedCount = useMemo(() => visible.filter(isInstalled).length, [visible, isInstalled])
-  const filtered = catalogResults(visible, facets, deferredQuery, isInstalled, kind, sort)
+  const filtered = catalogResults(visible, facets, deferredQuery, isInstalled, kind, sort, c.pluginCategories)
   const visibleById = memoCatalogById(visible)
   const categories = memoCatalogCategories(visible)
   const sources = memoCatalogSources(visible, kind)
@@ -1502,6 +1503,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
         action={entryAction(entry, variant === 'hero')}
         entry={entry}
         key={entry.id}
+        kind={kind}
         onCategory={drill}
         onOpen={openEntry}
         onSearch={searchFor}
@@ -1510,7 +1512,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
         variant={variant}
       />
     ),
-    [drill, entryAction, openEntry, searchFor, toggleTag]
+    [drill, entryAction, kind, openEntry, searchFor, toggleTag]
   )
   const details = selected ? (
     <CatalogDetail

@@ -467,6 +467,7 @@ export const arChrome = {
       high: 'عالٍ',
       max: 'أقصى',
       persistent: 'مستمر',
+      effortShort: { persistent: 'مستمر' },
       sendsOnRoute: (level: string) => `يُرسل ${level} على هذا المسار`,
       updateFailed: 'فشل تحديث خيار النموذج',
       fastFailed: 'فشل تحديث الوضع السريع',

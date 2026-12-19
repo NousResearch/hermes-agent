@@ -87,6 +87,14 @@ export const enOnboarding: Translations['onboarding'] = {
   change: 'Change',
   startChatting: 'Begin',
   docs: provider => `${provider} docs`,
+  providerNames: {
+    anthropic: 'Anthropic Account',
+    'claude-code': 'Anthropic OAuth: Required Extra Usage Credits to Use Subscription',
+    'google-ai-ultra': 'Google AI Ultra plan',
+    'openai-codex': 'ChatGPT or Codex Subscription'
+  },
+  customEndpointName: 'Local / custom endpoint',
+  directApiAccess: provider => `Direct API access to ${provider}.`,
   cliSignIn: {
     intro: 'Your browser opens the sign-in page. Approve it there and Hermes finishes the rest.',
     runYourself: 'Prefer the terminal? Run the command yourself',

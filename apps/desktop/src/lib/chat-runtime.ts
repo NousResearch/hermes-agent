@@ -5,6 +5,7 @@ import { SLASH_COMMAND_RE } from '@hermes/shared'
 import type { QuickModelOption } from '@/app/chat/composer/types'
 import type { ClientSessionState } from '@/app/types'
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
+import { translateNow } from '@/i18n'
 import {
   branchRowSessions,
   type ChatMessage,
@@ -71,12 +72,14 @@ export function markReasoningEffortPending(state: ClientSessionState): ClientSes
 }
 
 export function sessionTitle(session: SessionInfo): string {
-  return session.title?.trim() || session.preview?.trim() || 'Untitled session'
+  return session.title?.trim() || session.preview?.trim() || translateNow('sidebar.row.untitledPlaceholder')
 }
 
 /** What a session is called before it has been sent — and before its composer
  *  has been typed into, which is the only thing that can name it earlier. */
-export const NEW_SESSION_TITLE = 'New session'
+export function newSessionTitle(): string {
+  return translateNow('commandCenter.nav.newChat.title')
+}
 
 export function coerceGatewayText(value: unknown): string {
   if (typeof value === 'string') {
@@ -557,8 +560,7 @@ function systemRuntimeMessage(
     metadata: {
       custom: {
         ...timelineMeta,
-        ...(message.asyncResult ? { asyncResult: message.asyncResult } : {}),
-        ...(message.asyncResultKind ? { asyncResultKind: message.asyncResultKind } : {}),
+        ...runtimeNoticeFields(message),
         ...pluginCardMeta(message),
         ...contentRefusedMeta(message),
         ...failedTurnRetryMeta(message)
@@ -740,4 +742,13 @@ export function coalesceToolOnlyAssistants(messages: ChatMessage[], cache: ToolM
   }
 
   return out
+}
+
+function runtimeNoticeFields(message: ChatMessage) {
+  return {
+    ...(message.noticeKind ? { noticeKind: message.noticeKind } : {}),
+    ...(message.asyncResult ? { asyncResult: message.asyncResult } : {}),
+    ...(message.asyncResultKind ? { asyncResultKind: message.asyncResultKind } : {}),
+    ...(message.failedTurn ? { failedTurn: true } : {})
+  }
 }

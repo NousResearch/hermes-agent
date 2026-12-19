@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 
-import { useI18n } from '@/i18n'
+import { translateNow, useI18n } from '@/i18n'
 import { attachmentId } from '@/lib/chat-runtime'
 import { type ComposerAttachment, createComposerAttachmentOccurrenceId } from '@/store/composer'
 import {
@@ -50,7 +50,7 @@ export function quickEntrySubmitAck(
   if (!submitted) {
     return {
       code: 'submit-rejected',
-      message: 'The prompt was not accepted.',
+      message: translateNow('quickEntry.notAccepted'),
       ok: false,
       retryable: true
     }
@@ -169,7 +169,7 @@ export function useQuickEntryBridge({ submitText, submitTextToNewSession }: Quic
               // did not prove it used.
               ack({
                 code: 'submit-identity-mismatch',
-                message: 'The prompt was accepted by a different session than the one requested.',
+                message: translateNow('quickEntry.wrongSession'),
                 ok: false,
                 retryable: false
               })
@@ -182,7 +182,7 @@ export function useQuickEntryBridge({ submitText, submitTextToNewSession }: Quic
             if (promptDispatched) {
               ack({
                 code: 'submit-failed',
-                message: 'The selected session prompt was dispatched, but backend acceptance is unknown.',
+                message: translateNow('quickEntry.acceptanceUnknown'),
                 ok: false,
                 retryable: false
               })
@@ -203,7 +203,7 @@ export function useQuickEntryBridge({ submitText, submitTextToNewSession }: Quic
 
         ack({
           code: 'submit-unavailable',
-          message: 'The selected session submit path is unavailable.',
+          message: translateNow('quickEntry.submitUnavailable'),
           ok: false,
           retryable: true
         })
@@ -215,7 +215,7 @@ export function useQuickEntryBridge({ submitText, submitTextToNewSession }: Quic
       let uncertain = false
       const unknown: QuickEntrySubmitResult = {
         code: 'delivery-unknown',
-        message: 'Delivery unconfirmed. Check the chat before sending again.',
+        message: translateNow('settings.quickEntry.unconfirmed'),
         ok: false,
         retryable: false
       }

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { connectionMachineName, isMachineDisplayName, qualifiedAgentLabel } from '@/lib/machine-label'
 
-import { displayName } from './labels'
+import { connectionDisplayLabel, displayName } from './labels'
 import { indexAliasRoutes } from './routing'
 import type { RosterRow } from './types'
 
@@ -92,5 +92,18 @@ describe('displayName inherits a real machine name for the default bot', () => {
     ).toBeUndefined()
     expect(qualifiedAgentLabel('spark', 'Spark')).toBe('spark')
     expect(qualifiedAgentLabel('Coder', 'Spark')).toBe('Coder · Spark')
+  })
+})
+
+describe('connectionDisplayLabel', () => {
+  it("names the shell's unrenamed local connection in the reader's language", () => {
+    expect(connectionDisplayLabel('local', 'This device', 'Это устройство')).toBe('Это устройство')
+    expect(connectionDisplayLabel('local', '', 'Это устройство')).toBe('Это устройство')
+  })
+
+  it('keeps a renamed or remote connection as the registry names it', () => {
+    expect(connectionDisplayLabel('local', 'Studio Mac', 'Это устройство')).toBe('Studio Mac')
+    expect(connectionDisplayLabel('remote-1', 'This device', 'Это устройство')).toBe('This device')
+    expect(connectionDisplayLabel('remote-1', undefined, 'Это устройство')).toBe('')
   })
 })

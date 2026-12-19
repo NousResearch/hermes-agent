@@ -2,6 +2,7 @@ import { PORTAL_SHELL_RELEASE_ENABLED } from '@hermes/shared/portal-shell-flag'
 
 // Inlined: the notice shows when renderer assets may not load, so the wing cannot be a second request.
 import wingUrl from '../assets/catalog-wing-retro.svg?inline'
+import { readLocaleHint } from '../i18n/locale-hint'
 
 import { isTransparentWindow } from './transparent-windows'
 const SHELL_CHOICE_KEY = 'hermes.desktop.agentShell.v1'
@@ -118,7 +119,8 @@ export function showBootFailure(
   // inherits the page's colours.
   const palette = readBootPalette()
   const notice = document.createElement('main')
-  notice.lang = 'en'
+  const russian = /^ru(?:[-_]|$)/i.test(readLocaleHint() || navigator.language)
+  notice.lang = russian ? 'ru' : 'en'
   Object.assign(notice.style, {
     ...(palette && {
       background: palette.background,
@@ -139,13 +141,13 @@ export function showBootFailure(
     textAlign: 'center'
   })
 
-  // English is intentional: i18n lives in the app graph that failed to load.
+  // Keep this copy in the entry chunk so recovery survives a broken app graph.
   const heading = document.createElement('h1')
-  heading.textContent = 'Hermes couldn’t load'
+  heading.textContent = russian ? 'Не удалось открыть приложение «Hermes»' : 'Hermes couldn’t load'
   heading.style.cssText = 'color: inherit; font-size: 1.125rem; font-weight: 600; margin: 0'
 
   const message = document.createElement('p')
-  message.textContent = 'Part of the app didn’t load; reloading usually fixes it.'
+  message.textContent = russian ? 'Часть приложения не загрузилась. Попробуйте открыть окно ещё раз.' : 'Part of the app didn’t load; reloading usually fixes it.'
   message.style.cssText = 'font-size: 0.875rem; opacity: 0.7; margin: 16px 0; max-width: 36em'
 
   const buttonChrome = (filled: boolean) => ({
@@ -160,7 +162,7 @@ export function showBootFailure(
 
   const button = document.createElement('button')
   button.type = 'button'
-  button.textContent = 'Reload'
+  button.textContent = russian ? 'Загрузить снова' : 'Reload'
   Object.assign(button.style, buttonChrome(true))
   button.addEventListener('click', () => reload())
 
@@ -175,10 +177,10 @@ export function showBootFailure(
 
   if (PORTAL_SHELL_RELEASE_ENABLED) {
     // The escape hatch for a crash before React can show its own boundary: remember classic and
-    // reload into it. English is intentional here too — i18n lives in the graph that failed.
+    // reload into it.
     const classicButton = document.createElement('button')
     classicButton.type = 'button'
-    classicButton.textContent = 'Start in classic'
+    classicButton.textContent = russian ? 'Открыть классический интерфейс' : 'Start in classic'
     Object.assign(classicButton.style, buttonChrome(false))
     classicButton.addEventListener('click', () => {
       // The IPC write is already queued to main; the forced query covers the reload itself.

@@ -2,8 +2,6 @@ import { cleanup, render, screen } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { NEW_SESSION_TITLE } from '@/lib/chat-runtime'
-
 import { SessionDraftTitle } from './session-draft-title'
 
 const shell = vi.hoisted(() => ({ portal: true }))
@@ -11,7 +9,7 @@ const drafts = vi.hoisted(() => ({ value: {} as Record<string, string> }))
 
 vi.mock('@/store/shell-variant', () => ({ usePortalShell: () => shell.portal }))
 vi.mock('@/i18n', () => ({
-  useI18n: () => ({ t: { sidebar: { row: { untitledPlaceholder: 'Untitled chat' } } } })
+  useI18n: () => ({ t: { commandCenter: { nav: { newChat: { title: 'Новый сеанс' } } }, sidebar: { row: { untitledPlaceholder: 'Untitled chat' } } } })
 }))
 vi.mock('@/store/composer', () => {
   const $draftTitles = atom<Record<string, string>>({})
@@ -42,7 +40,7 @@ describe('the unsent chat tab label (HADESK-587)', () => {
     shell.portal = false
     render(<SessionDraftTitle scope={null} />)
 
-    expect(screen.getByText(NEW_SESSION_TITLE)).toBeTruthy()
+    expect(screen.getByText('Новый сеанс')).toBeTruthy()
   })
 
   it('shows a typed prompt while its tab is open without confirming the chat', () => {

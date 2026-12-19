@@ -4585,6 +4585,17 @@ export const frOverrides = {
     versionDetailsBackend: 'Backend connecté',
     versionDetailsCommit: 'Commit',
     versionDetailsBuildOrigin: 'Origine de la compilation',
+    versionDetailsSource: {
+      build: 'Build',
+      ci: 'CI',
+      'commit-build': 'Build de commit',
+      docker: 'Docker',
+      fallback: 'Secours',
+      git: 'Git',
+      local: 'Local',
+      nix: 'Nix',
+      unknown: 'Inconnue'
+    },
     versionDetailsDistribution: 'Distribution',
     versionDetailsDistributionDesktop: 'Application Desktop',
     versionDetailsDistributionDesktopMsix: 'Application Desktop (MSIX)',
@@ -4976,6 +4987,7 @@ export const frOverrides = {
       max: 'Max',
       ultra: 'Ultra',
       persistent: 'Persistant',
+      effortShort: { persistent: 'Persistant' },
       sendsOnRoute: (level: string) => `envoie ${level} sur cette route`,
       updateFailed: "Échec de la mise à jour de l'option du modèle",
       fastFailed: 'Échec de la mise à jour du mode rapide',
@@ -5634,6 +5646,12 @@ export const frOverrides = {
       readAloud: 'Lire à voix haute',
       copyFullResponse: 'Copier la réponse complète',
       readAloudFullResponseHint: 'Maj+clic : lire la réponse complète',
+      steered: "Instruction reçue",
+      failedTurnNotices: {
+        notProcessed: 'La demande n’a pas été traitée. Si elle est toujours d’actualité, renvoyez-la.',
+        partial: 'La demande n’a pas abouti. Certaines actions ont peut-être déjà été effectuées. Vérifiez le résultat avant de renvoyer la demande.',
+        automationInterrupted: 'La tâche automatique a été interrompue et n’a pas été relancée. Vérifiez quelles actions ont déjà été effectuées.'
+      },
       contentRefusedNotice: 'Ce message a été refusé par le filtre de sécurité du modèle — essayez une autre requête.',
       failedTurnRetry: {
         before: "Votre requête n'a pas été traitée. ",

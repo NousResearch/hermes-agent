@@ -122,7 +122,7 @@ export function CatalogDetail({
         ))}
 
       <div className="space-y-3">
-        <CatalogMetadata entry={entry} limit={Infinity} onCategory={onCategory} onSearch={onSearch} onTag={onTag} />
+        <CatalogMetadata entry={entry} kind={kind} limit={Infinity} onCategory={onCategory} onSearch={onSearch} onTag={onTag} />
         <CatalogDates entry={entry} />
         <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-2 text-[length:var(--conversation-caption-font-size)]">
           {metadata

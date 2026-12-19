@@ -19,7 +19,9 @@ class ReadResult:
     """Result from reading a file."""
     content: str = ""
     total_lines: int = 0
-    file_size: int = 0
+    # None when the size could not be determined (unreadable, missing, failed probe); 0 is a
+    # real empty file and must stay distinguishable from an unknown size.
+    file_size: Optional[int] = None
     truncated: bool = False
     truncated_lines: Optional[bool] = None
     hint: Optional[str] = None
@@ -41,7 +43,12 @@ class ReadResult:
     _too_large: bool = False
 
     def to_dict(self) -> dict:
-        return {k: v for k, v in self.__dict__.items() if not k.startswith("_") and v is not None and v != []}
+        result = {k: v for k, v in self.__dict__.items()
+                  if not k.startswith("_") and v is not None and v != []}
+        if self.file_size is None:
+            # An unknown size is an explicit JSON null, never an omitted key a caller defaults to 0.
+            result["file_size"] = None
+        return result
 
 
 @dataclass

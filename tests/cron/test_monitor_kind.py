@@ -394,6 +394,31 @@ def test_hash_persists_across_scheduler_restart(hermes_env, monkeypatch):
     assert observed["agent_runs"] == 1  # still suppressed after restart
 
 
+def test_failed_state_save_rolls_back_snapshot(hermes_env, monkeypatch):
+    """A failed jobs.json save must not leave the snapshot ahead of the stored hash."""
+    from cron import jobs, monitor
+
+    job = _make_monitor_job(hermes_env, "echo 'state A'\n")
+    first = monitor.check_monitor(job)
+    assert first.changed is True and first.first_run is True
+    baseline = jobs.get_job(job["id"])
+    baseline_hash = baseline["monitor_state"]["last_output_hash"]
+
+    _write_script(hermes_env, "mon.sh", "echo 'state B'\n")
+
+    def failing_update_job(*_args, **_kwargs):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(jobs, "update_job", failing_update_job)
+
+    outcome = monitor.check_monitor(baseline)
+    assert outcome.changed is True
+    # Hash stayed at the baseline and the snapshot was rolled back, so the next
+    # tick still diffs state A -> state B instead of producing an empty diff.
+    assert jobs.get_job(job["id"])["monitor_state"]["last_output_hash"] == baseline_hash
+    assert monitor._read_last_output(job["id"]) == "state A"
+
+
 def test_monitor_script_failure_is_error_not_change(hermes_env, monkeypatch):
     from cron.jobs import get_job
     from cron.scheduler import run_job

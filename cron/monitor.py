@@ -200,6 +200,9 @@ def check_monitor(job: dict) -> MonitorOutcome:
 def _persist_monitor_state(job_id: str, new_hash: str, output: str) -> None:
     from cron.jobs import _hermes_now, update_job
 
+    path = _snapshot_path(job_id)
+    had_snapshot = path.exists()
+    previous = _read_last_output(job_id) if had_snapshot else ""
     _write_last_output(job_id, output)
     try:
         update_job(
@@ -212,4 +215,15 @@ def _persist_monitor_state(job_id: str, new_hash: str, output: str) -> None:
             },
         )
     except Exception as exc:
+        # Roll the snapshot back so the next tick still diffs from the last
+        # persisted hash instead of comparing the new output to itself.
+        try:
+            if had_snapshot:
+                path.write_text(previous, encoding="utf-8")
+            elif path.exists():
+                path.unlink()
+        except OSError as rollback_exc:
+            logger.warning(
+                "Monitor: failed to roll back snapshot for %r: %s", job_id, rollback_exc
+            )
         logger.warning("Monitor: failed to persist state for %r: %s", job_id, exc)

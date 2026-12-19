@@ -172,6 +172,41 @@ describe('MessageRenderBoundary', () => {
     spy.mockRestore()
   })
 
+  it('replaces a pending retry timer when a resetKey change arms the next one', () => {
+    // A structural reset while a backoff retry is pending remounts the failing
+    // child and catches again: the next retry must replace the pending timer,
+    // not overwrite its handle — the lost timer then survives unmount.
+    vi.useFakeTimers()
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+
+    function AlwaysBoom(): null {
+      throw new Error('useClientLookup: Key "history-synthetic-assistant-row-1" not found')
+    }
+
+    const { rerender, unmount } = render(
+      <MessageRenderBoundary resetKey="a">
+        <AlwaysBoom />
+      </MessageRenderBoundary>
+    )
+
+    // The immediate retry fires, re-throws, and arms the 50ms backoff.
+    act(() => {
+      vi.advanceTimersByTime(0)
+    })
+    expect(vi.getTimerCount()).toBe(1)
+
+    rerender(
+      <MessageRenderBoundary resetKey="b">
+        <AlwaysBoom />
+      </MessageRenderBoundary>
+    )
+    expect(vi.getTimerCount()).toBe(1)
+
+    unmount()
+    expect(vi.getTimerCount()).toBe(0)
+    spy.mockRestore()
+  })
+
   it('stops retrying after the transient retry cap', () => {
     // If the lookup stays out of bounds the boundary must give up instead of
     // looping a setState/render cycle forever.

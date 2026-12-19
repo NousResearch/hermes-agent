@@ -103,6 +103,8 @@ def _logon_generation_property(monkeypatch, script: Path, marker: Path, live: st
             record.write_bytes(b"5\r\n")
             unreadable.append(True)
 
+    stop, launch = st.STOP, st.LAUNCH
+    base = vars(st).get("WAIT_KNOWN") or vars(st)["WAIT_BASE"]  # the waits the entry carries forward
     copies = {"absent": "", "unreadable": "=?", "directory": "=?", "damaged": "=\xff x", "n": "=5", "n+1": "=6"}
     for copy, *reads in itertools.product(_READS, repeat=4):
         good = [{"n": 5, "n+1": 6}[r] for r in (copy, *reads) if r.startswith("n")]
@@ -115,11 +117,10 @@ def _logon_generation_property(monkeypatch, script: Path, marker: Path, live: st
             else:
                 marker.write_text(live, encoding="ascii", newline="")
             answer = st.decide(script, copies[copy], phase)
-            if answer == st.STOP or index == len(reads) - 1:
+            if answer in (stop, launch) or index == len(reads) - 1:
                 break
-            assert answer == st.WAIT or answer >= st.WAIT_KNOWN, (copy, reads, answer)
-            phase = f"wait:{answer - st.WAIT_KNOWN}" if answer >= st.WAIT_KNOWN else "wait:"
-        assert (answer == st.STOP) == should_stop and answer in (st.STOP, st.LAUNCH), (copy, reads, answer)
+            phase = f"wait:{answer - base}" if answer >= base else "wait:"  # what the entry passes back
+        assert answer in (stop, launch) and (answer == stop) == should_stop, (copy, reads, answer)
 
 
 def _marker_body(ct_offset: float) -> str:

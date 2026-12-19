@@ -157,6 +157,21 @@ async def test_voice_steer_fallback_reuses_its_completed_stt_attempt(tmp_path, m
         runner.session_store.close_all_db_handles()
 
 
+@pytest.mark.parametrize('visible', ['/routed/cache/audio/note.ogg', None])
+def test_snapshot_admitted_stt_normalizes_untranscribed_note_across_sandboxes(monkeypatch, visible):
+    from gateway.run_inbound_media import audio_marker
+    from gateway.run_inbound_transcription import GatewayInboundTranscriptionMixin, snapshot_admitted_stt
+
+    path = '/launch/cache/audio/note.ogg'
+    event = MessageEvent(text='', message_type=MessageType.VOICE, media_urls=[path], media_types=['audio/ogg'])
+    event.__dict__['_gateway_pending_stt_clips'] = {path: (None, audio_marker(None, visible))}
+    monkeypatch.setattr(
+        GatewayInboundTranscriptionMixin, '_agent_audio_path',
+        staticmethod(lambda _p: None if visible else '/launch/cache/audio/note.ogg'),
+    )
+    assert snapshot_admitted_stt(event, [path]) == [(0, None, None, False)]
+
+
 @pytest.mark.asyncio
 async def test_busy_voice_note_interrupts_at_once_in_interrupt_mode(tmp_path, monkeypatch):
     """The interrupt carries the media placeholder, never a transcript it waited for (#143961); the

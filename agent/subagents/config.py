@@ -455,9 +455,14 @@ def _runtime_provider_credentials(v: dict, explicit_request_overrides, explicit_
     to the resolver the way the main agent hands it ``model.base_url``: the provider keeps its own key on it."""
     configured_provider = v["provider"]
     try:
-        from hermes_cli.runtime_provider import resolve_runtime_provider
-        endpoint = {"explicit_base_url": explicit_base_url} if explicit_base_url else {}
-        runtime = resolve_runtime_provider(requested=configured_provider, target_model=v["model"], **endpoint)
+        from hermes_cli.runtime_provider import resolve_runtime_with_fallback  # health: allow PLC0415 -- keep model_tools startup lazy (~150 ms)
+        runtime, backup = resolve_runtime_with_fallback(
+            {"fallback_providers": v.get("fallback_providers")}, requested=configured_provider,
+            target_model=v["model"], explicit_base_url=explicit_base_url)
+        if backup:
+            configured_provider = backup["provider"]
+            v = backup
+            explicit_request_overrides = None  # the primary route's options do not belong to the backup
     except Exception as exc:
         raise ValueError(
             f"Cannot resolve delegation provider '{configured_provider}': {exc}. "
@@ -545,6 +550,7 @@ def _resolve_delegation_credentials(cfg: dict, parent_agent) -> dict:
             values["model"], None, None, None, None,
             _merge_request_overrides(getattr(parent_agent, "request_overrides", None), explicit_request_overrides),
         )
+    values["fallback_providers"] = cfg.get("fallback_providers")
     return _runtime_provider_credentials(values, explicit_request_overrides)
 
 def _load_config() -> dict:

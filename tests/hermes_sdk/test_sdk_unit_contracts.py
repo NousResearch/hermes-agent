@@ -17,6 +17,7 @@ Covers PR #172688 salvage fixes:
 from __future__ import annotations
 
 import ast
+import inspect
 import re
 import time
 from enum import Enum, IntEnum, StrEnum
@@ -27,6 +28,8 @@ from typing import Annotated, Literal
 import pytest
 from pydantic import Field
 
+import hermes_sdk
+from hermes_cli.plugin_sdk import admission as sdk_admission
 from hermes_cli.plugins import VALID_HOOKS
 from hermes_sdk import (
     CliArgument,
@@ -36,6 +39,7 @@ from hermes_sdk import (
     Plugin,
     Services,
     SetupContext,
+    StateService,
     ToolCall,
     ToolError,
     ToolParams,
@@ -43,6 +47,7 @@ from hermes_sdk import (
     hooks,
     platform,
     providers,
+    services as sdk_services,
     testing,
     tool,
 )
@@ -55,8 +60,17 @@ from hermes_sdk.hooks import (
     ToolProposed,
 )
 from hermes_sdk.projection import UnrepresentableValue, freeze, thaw
-from hermes_sdk.testing import FakeLlm, FakeOAuth, FakePolicy, FakeRedaction, FakeServices, TestHost
+from hermes_sdk.testing import (
+    FakeLlm,
+    FakeOAuth,
+    FakePolicy,
+    FakeRedaction,
+    FakeServices,
+    FakeState,
+    TestHost,
+)
 from hermes_sdk.tools import ArgumentError, availability_check, declare_tool
+from scripts import check_plugin_sdk_usage
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SDK_DIR = REPO_ROOT / "hermes_sdk"
@@ -504,6 +518,76 @@ def test_hooks_deprecation_sets_and_docstrings() -> None:
         for stmt in tree.body:
             if isinstance(stmt, ast.ClassDef):
                 assert ast.get_docstring(stmt), f"Missing docstring on {module_name}.{stmt.name}"
+
+
+def test_deprecated_hooks_three_way_sync() -> None:
+    assert len(DEPRECATED_HOOKS) == 11
+    assert DEPRECATED_HOOKS == sdk_admission.DEPRECATED_HOOKS == check_plugin_sdk_usage.DEPRECATED_HOOKS
+
+
+def test_service_type_reexports_from_hermes_sdk() -> None:
+    for name in ("MediaKind", "OAuthFailure", "OAuthState", "StateService"):
+        assert name in hermes_sdk.__all__
+        assert getattr(hermes_sdk, name) == getattr(sdk_services, name)
+
+
+def test_test_host_and_fake_services_state_and_disposal() -> None:
+    for method in ("get", "set", "delete"):
+        assert tuple(inspect.signature(getattr(FakeState, method)).parameters) == tuple(
+            inspect.signature(getattr(StateService, method)).parameters
+        )
+
+    plugin = Plugin()
+    captured: list[Services] = []
+
+    @plugin.tool
+    def mutate_state(ctx: ToolCall, key: str, value: str | None = None) -> object:
+        captured.append(ctx.services)
+        previous = ctx.services.state.get(key)
+        if value is None:
+            ctx.services.state.delete(key)
+        else:
+            ctx.services.state.set(key, value)
+        return previous
+
+    with FakeServices(state={"seed": "one"}) as fake:
+        bound = fake.to_services()
+        assert bound.state.get("seed") == "one"
+        assert bound.state.get("missing", "fallback") == "fallback"
+        bound.state.set("seed", "two")
+        assert fake.state.get("seed") == "two"
+        bound.state.delete("seed")
+        bound.state.delete("never-existed")
+        assert bound.state.get("seed") is None
+
+    for action in (
+        lambda: fake.state.get("seed"),
+        lambda: fake.state.set("seed", "x"),
+        lambda: fake.state.delete("seed"),
+        lambda: bound.state.get("seed"),
+        lambda: bound.state.set("seed", "x"),
+        lambda: bound.state.delete("seed"),
+    ):
+        with pytest.raises(RuntimeError, match="disposed"):
+            action()
+
+    with TestHost(plugin, state={"k": "v1"}) as host:
+        assert host.call_tool("mutate_state", {"key": "k", "value": "v2"}) == "v1"
+        assert host.services.state.get("k") == "v2"
+        assert host.call_tool("mutate_state", {"key": "k"}) == "v2"
+        assert host.services.state.get("k", "gone") == "gone"
+        host_services = captured[0]
+
+    for action in (
+        lambda: host.services.state.get("k"),
+        lambda: host.services.state.set("k", "v3"),
+        lambda: host.services.state.delete("k"),
+        lambda: host_services.state.get("k"),
+        lambda: host_services.state.set("k", "v3"),
+        lambda: host_services.state.delete("k"),
+    ):
+        with pytest.raises(RuntimeError, match="disposed"):
+            action()
 
 
 # ---------------------------------------------------------------------------

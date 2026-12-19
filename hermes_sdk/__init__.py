@@ -30,11 +30,14 @@ from .plugin import Plugin
 from .tools import ToolError, ToolParams
 from .services import (
     LlmService,
+    MediaKind,
     ModelServices,
     NavigationDecision,
     OAuthError,
+    OAuthFailure,
     OAuthResponse,
     OAuthService,
+    OAuthState,
     OAuthStatus,
     PolicyService,
     RedactionService,
@@ -43,6 +46,7 @@ from .services import (
     SessionService,
     SettingsService,
     SetupContext,
+    StateService,
 )
 
 __all__ = [
@@ -52,12 +56,15 @@ __all__ = [
     "CommandContext",
     "HookContext",
     "LlmService",
+    "MediaKind",
     "ModelOutput",
     "ModelServices",
     "NavigationDecision",
     "OAuthError",
+    "OAuthFailure",
     "OAuthResponse",
     "OAuthService",
+    "OAuthState",
     "OAuthStatus",
     "Plugin",
     "PolicyService",
@@ -67,6 +74,7 @@ __all__ = [
     "SessionService",
     "SettingsService",
     "SetupContext",
+    "StateService",
     "ToolCall",
     "ToolError",
     "ToolParams",

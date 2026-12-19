@@ -14,7 +14,6 @@ import asyncio
 import inspect
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from copy import deepcopy
-from dataclasses import fields
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Self, get_args
@@ -48,8 +47,6 @@ __all__ = [
     "FakeState",
     "TestHost",
 ]
-
-_SERVICE_FIELDS: frozenset[str] = frozenset(item.name for item in fields(Services))
 
 
 def _noop() -> None:
@@ -499,21 +496,18 @@ class FakeServices:
     def to_services(self) -> Services:
         """Create a ``hermes_sdk.Services`` instance backed by these guarded fakes."""
         self._check()
-        params: dict[str, object] = {
-            "settings": self.settings,
-            "secrets": self.secrets,
-            "llm": self.llm,
-            "redaction": self.redaction,
-            "policy": self.policy,
-            "oauth": self.oauth,
-            "_directory": self._read_data_dir,
-            "_media": self.media_dir,
-            "_has_provider": self.has_provider,
-        }
-        if "state" in _SERVICE_FIELDS:
-            params["state"] = self.state
-        factory: Callable[..., Services] = Services
-        return factory(**params)
+        return Services(
+            settings=self.settings,
+            secrets=self.secrets,
+            llm=self.llm,
+            redaction=self.redaction,
+            policy=self.policy,
+            oauth=self.oauth,
+            state=self.state,
+            _directory=self._read_data_dir,
+            _media=self.media_dir,
+            _has_provider=self.has_provider,
+        )
 
     def _read_data_dir(self) -> Path:
         return self.data_dir
@@ -567,21 +561,20 @@ def _parse_cli_args(
             else:
                 parser.add_argument(spec.name, action="store_true", help=spec.help)
             continue
-        options: dict[str, object] = {"type": spec.kind, "help": spec.help}
-        if spec.repeat:
-            options["action"] = "append"
-        if spec.choices:
-            options["choices"] = spec.choices
-        if spec.default is not None:
-            options["default"] = (
-                list(spec.default)
-                if spec.repeat and isinstance(spec.default, tuple)
-                else spec.default
-            )
-        if spec.optional:
-            options["nargs"] = "?"
-        add_arg: Callable[..., object] = parser.add_argument
-        add_arg(spec.name, **options)
+        default: object = (
+            list(spec.default)
+            if spec.repeat and isinstance(spec.default, tuple)
+            else spec.default
+        )
+        parser.add_argument(
+            spec.name,
+            action="append" if spec.repeat else "store",
+            type=spec.kind,
+            choices=spec.choices or None,
+            default=default,
+            nargs="?" if spec.optional else None,
+            help=spec.help,
+        )
     parsed = vars(parser.parse_args(argv))
     return {
         key: tuple(value) if isinstance(value, list) else value

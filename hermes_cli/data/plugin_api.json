@@ -58,6 +58,7 @@
         "hermes_sdk.platform",
         "hermes_sdk.providers",
         "hermes_sdk.surface",
+        "hermes_sdk.testing",
         "hermes_secret_port",
         "hermes_state:AsyncSessionDB",
         "hermes_state:DEFAULT_DB_PATH",

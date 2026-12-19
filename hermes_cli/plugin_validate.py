@@ -334,6 +334,9 @@ class _ProbeState:
     def set(self, key, value):
         self._data[key] = value
 
+    def delete(self, key: str) -> None:
+        self._data.pop(key, None)
+
 
 class _InertService:
     def __getattr__(self, name):

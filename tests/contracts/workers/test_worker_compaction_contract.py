@@ -89,6 +89,20 @@ def test_compaction_payload_checks_refuse_before_the_sequence_advances(backend, 
 # ── compact_transcript ────────────────────────────────────────────────────────
 
 
+@pytest.mark.parametrize("prompt", [None, "", "rebuilt"])
+def test_compaction_prompt_and_transcript_share_the_receipt(backend, scope_a, prompt):
+    store, epoch = _setup(backend, scope_a)
+    _seed_rows(store, "original")
+    store.sessions.update_system_prompt(SESSION, "old")
+    compaction = WorkerCompaction(messages=[_row("summary")], system_prompt=prompt)
+    result = _compact(store, epoch, 1, compaction)
+    assert _compact(store, epoch, 1, compaction) == result
+    with refused("admission_conflict"):
+        _compact(store, epoch, 1, WorkerCompaction(messages=[_row("summary")], system_prompt="different"))
+    assert _active(store) == [("summary", "user")]
+    assert store.sessions.get(SESSION).system_prompt == ("old" if prompt is None else prompt)
+
+
 def test_compaction_is_the_messages_compact_inside_the_receipt(backend, scope_a):
     store, epoch = _setup(backend, scope_a)
     _seed_rows(store, "a", "b", "keep")

@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ClientSessionState } from '@/app/types'
 import { chatMessageText } from '@/lib/chat-messages'
 
+import { seedSubmitTurn } from '../use-prompt-actions/submit'
+
 import { type MessageStreamHarness, renderMessageStream } from './test-harness'
 
 const SID = 'session-1'
@@ -99,9 +101,24 @@ describe('terminal error message.complete frames', () => {
             expect(replies.map(m => [chatMessageText(m), m.error, Boolean(m.interim)])).toEqual([
               [text, 'Disconnected unexpectedly', false]
             ])
-            await start()
-            await completeWithError({ text: '', error: 'Disconnected unexpectedly' })
-            expect(getState().messages.filter(m => m.error)).toHaveLength(2)
+            for (const [id, started] of [['first', false], ['second', false], ['third', true]] as const) {
+              stream.states.set(SID, seedSubmitTurn(getState(), Date.now(), id, () => ({
+                id, role: 'user', parts: [{ type: 'text', text: 'Retry' }]
+              })))
+              if (started) {
+                await start()
+              }
+              const pair = [
+                () => act(() => stream.handleEvent({ payload: { message: id }, session_id: SID, type: 'error' })),
+                () => completeWithError({ text: '', error: id })
+              ]
+              for (const event of reverse ? pair.reverse() : pair) {
+                await event()
+              }
+            }
+            expect(getState().messages.filter(m => m.error).map(m => m.error)).toEqual([
+              'Disconnected unexpectedly', 'first', 'second', 'third'
+            ])
             cleanup()
           }
         }

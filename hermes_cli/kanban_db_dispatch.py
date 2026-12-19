@@ -1958,10 +1958,9 @@ def _dispatch_lane_task(
     if claimed.workspace_kind == "worktree":
         _kbw.set_branch_name(conn, claimed.id, resolved_branch_name or (claimed.branch_name or "").strip() or f"wt/{claimed.id}")
     _kbw._maybe_emit_scratch_tip(conn, claimed.id, claimed.workspace_kind)
-    if lane == "review":
-        # Force-load sdlc-review; the kanban lifecycle is already in every
-        # worker's system prompt via KANBAN_GUIDANCE.
-        claimed.skills = list(dict.fromkeys([*(claimed.skills or []), "sdlc-review"]))
+    from hermes_cli.kanban_worker_preflight import guard_launch_skills
+    if guard_launch_skills(conn, claimed, lane, result, board=board, failure_limit=failure_limit):
+        return False
     try:
         pid = (spawn_fn if spawn_fn is not None else _default_spawn)(claimed, str(workspace), board=board)
         if pid:

@@ -1,0 +1,28 @@
+name: selection-to-chat-box
+repo: https://github.com/denohk/hermes-desktop-selection-to-chat-box
+sha: d62c2bc8642ae8e3420238848d448993e6966080
+title: Hermes Desktop - Selection to Chat Box
+description: >-
+  Hermes Desktop plugin (Hermes Agent for Desktop): reuse what is already in the
+  conversation instead of retyping it. Highlight any passage - code, an error
+  message, an answer - press the middle mouse button, and it lands in the chat box
+  you were typing in, ready to ask about or send, and on the system clipboard for
+  use anywhere else. Works in every conversation surface: the main chat, tiled
+  chats, bot rooms, group rooms and the message-edit box. Two insert doors: the SDK
+  composer verbs for the core composer, and a plain DOM insert (native value setter
+  plus a bubbling input event, or execCommand insertText for contentEditable) for
+  editors that own their own field. Desktop-only (desktop/plugin.js inside the
+  plugin SDK surface); no agent tools, hooks, middleware or env vars. No network
+  calls, no telemetry, no stored content.
+maintainer: denohk
+tier: community
+category: desktop
+version: "1.0.1"
+docs_url: https://github.com/denohk/hermes-desktop-selection-to-chat-box/blob/d62c2bc8642ae8e3420238848d448993e6966080/README.md
+requires_hermes: ">=1.0.3"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

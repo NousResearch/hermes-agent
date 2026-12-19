@@ -15,6 +15,7 @@ import { $activeGatewayProfile } from '@/store/profile'
 import {
   $messages,
   $resumeFailedSessionId,
+  $resumeReattachSessionId,
   _resetSessionOwnerHintsForTests,
   setActiveSessionId,
   setAwaitingResponse,
@@ -118,6 +119,7 @@ beforeEach(() => {
   clearAllSessionStates()
   resetInFlightTurnJournalStateForTests()
   $resumeFailedSessionId.set(null)
+  $resumeReattachSessionId.set(null)
   _resetSessionOwnerHintsForTests()
   $activeGatewayProfile.set('default')
   setConnection(null)
@@ -152,6 +154,7 @@ afterEach(() => {
   clearAllSessionStates()
   resetInFlightTurnJournalStateForTests()
   $resumeFailedSessionId.set(null)
+  $resumeReattachSessionId.set(null)
   localStorage.clear()
   setSessions([])
   setMessages([])
@@ -384,14 +387,53 @@ const firstReply: ChatMessage = {
   rowId: 4
 }
 
-it.each([false, true])('retains painted history when REST times out and resume omits rows (live: %s)', async live => {
+it.each(['deferred', 'omitted', 'failed'])('never paints just the live tail after an empty read (%s)', async mode => {
   const painted: ChatMessage[] = [firstSend, firstReply,
+    { id: 'next', role: 'user', parts: [textPart('Next question')], rowId: 5 },
+    { id: 'last', role: 'assistant', parts: [textPart('Next answer')], rowId: 6 },
+    { id: 'user-inflight-new', role: 'user', parts: [textPart('Question')], pending: true },
+    { id: 'assistant-stream-new', role: 'assistant', parts: [textPart('Partial')], pending: true }
+  ]
+  vi.mocked(getLatestSessionMessages).mockResolvedValue({ session_id: storedId, messages: [] })
+  const { result, requestGateway } = mount({
+    session_id: runtimeId, resumed: storedId, messages: [], message_count: 0,
+    ...(mode === 'deferred' ? { hydrating: true } : { messages_omitted: true }),
+    inflight: { user: 'Question', assistant: 'Partial', streaming: true }, running: true
+  } as SessionResumeResult)
+  if (mode === 'failed') {
+    requestGateway.mockRejectedValue(new Error('disconnected'))
+  }
+  setSessions([])
+  setMessages(painted)
+  setSelectedStoredSessionId(storedId)
+  result.current.cache.selectedStoredSessionIdRef.current = storedId
+  const paints: number[] = []
+  const stop = $messages.listen(messages => paints.push(messages.filter(row => row.rowId !== undefined).length))
+  try {
+    await act(async () => { await result.current.actions.resumeSession(storedId, true) })
+    expect(paints.every(count => count === 4)).toBe(true)
+    expect($messages.get()).toEqual(painted)
+    expect((mode === 'failed' ? $resumeReattachSessionId : $resumeFailedSessionId).get()).toBe(storedId)
+  } finally {
+    stop()
+  }
+})
+
+it.each([
+  { live: false, deferred: false }, { live: true, deferred: false },
+  { live: false, deferred: true }, { live: true, deferred: true }
+])('retains painted history after REST timeout (live: $live, deferred: $deferred)', async ({ live, deferred }) => {
+  const rows: ChatMessage[] = [firstSend, firstReply,
     { id: 'next', role: 'user', parts: [textPart('Next question')], rowId: 5 },
     { id: 'last', role: 'assistant', parts: [textPart('Next answer')], rowId: 6 }
   ]
+  // A legacy display snapshot lacks row ids, so only the deferred ack reveals
+  // that an empty result isn't a transcript. The list and ack counts are stale.
+  const painted = deferred ? rows.map(row => ({ ...row, rowId: undefined })) : rows
   vi.mocked(getLatestSessionMessages).mockRejectedValue(new Error('timeout after 30000ms'))
   const { result } = mount({
-    session_id: runtimeId, resumed: storedId, messages: [], messages_omitted: true, message_count: 0,
+    session_id: runtimeId, resumed: storedId, messages: [], message_count: 0,
+    ...(deferred ? { hydrating: true, status: 'resuming' } : { messages_omitted: true }),
     ...(live ? { inflight: { user: 'New question', assistant: 'Partial answer', streaming: true } } : {}),
     running: live
   } as SessionResumeResult)

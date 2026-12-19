@@ -194,7 +194,7 @@ Relay offers three OpenTelemetry trace projections. A projection chooses how Rel
 | Projection | Use it for |
 |---|---|
 | `openinference` | OpenInference-compatible agent, model, and tool spans, including the Phoenix example above. |
-| `gen_ai` | Standard OpenTelemetry GenAI fields for collectors that expect those conventions. It omits Relay-specific attributes and non-metric marks from traces. |
+| `gen_ai` | Standard OpenTelemetry GenAI fields. Omits Relay-specific attributes by default and leaves out non-metric marks; `attribute_mappings` can add selected fields. |
 | `full` | Relay's scope hierarchy, metadata, and non-metric marks when you need its detailed event view in an OTLP backend. |
 
 Choose a projection supported by your collector. Different projections must use separate destinations; Relay rejects conflicting projection types at the same endpoint. Configure log and metric pipelines separately if you need those signals.
@@ -342,7 +342,9 @@ This example enables local collection, not remote sending by the shared-metrics 
 
 Review Relay's [1.0 migration guide](https://docs.nvidia.com/nemo/relay/v1.0.0/about-nemo-relay/migration-guides) before updating an existing installation:
 
+- Review existing `gen_ai` `attribute_mappings`; Relay 1.0 now exports those mapped fields.
 - Replace native and worker plugin bundles with releases built for Relay 1.0. Older bundles cannot load.
+- If you made an ID-specific exception for an unsigned plugin, add the approved `artifact_sha256` to that trust rule.
 - Remove built-in `nemo_guardrails` components. The separate Guardrails plugin checks tool calls through a hooks server; it does not replace the old model input/output checks.
 - Move `adaptive.response_cache` settings to the separate Response Cache plugin. Leaving the old section in place fails validation.
 - If a custom pricing catalog defines cache-write prices, replace `cache_write_per_million` and `cache_write_1h_per_million` with `cache_write_rates`.

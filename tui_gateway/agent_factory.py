@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+
 from tui_gateway import user_device_sidecar
 from tui_gateway.transport import current_transport
 

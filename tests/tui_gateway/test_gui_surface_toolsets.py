@@ -105,6 +105,10 @@ class TestResolverPlumbing:
         from tools.toolsets import _get_platform_tools
         assert _get_platform_tools({"platform_toolsets": {"cli": ["browse", "delegation"]}}, "cli") == {
             "browse", "delegation"}  # the saved preset survives the configurable-toolset filter
+        with_implicit = {"platform_toolsets": {"cli": ["browse", "delegation"]}, "toolsets": ["kanban"],
+                         "mcp_servers": {"probe": {"command": "true", "enabled": True}},
+                         "agent": {"disabled_toolsets": ["delegation"]}}
+        assert _get_platform_tools(with_implicit, "cli", include_default_mcp_servers=True) == {"browse"}
 
         no_desktop_env.setattr(config_mod, "load_config",
                                lambda: {"platform_toolsets": {"cli": ["web", "terminal", "delegation"]}})

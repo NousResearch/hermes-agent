@@ -109,6 +109,27 @@ def test_windows_recursive_content_glob_includes_direct_and_nested_files(tmp_pat
 
 
 @pytest.mark.platforms("windows")
+@pytest.mark.parametrize("engine", ["rg", "grep"])
+@pytest.mark.parametrize("glob", [r"src\**\lib\*.txt", r"s*c\**\l?b\*.txt"])
+def test_windows_interior_globstar_matches_whole_directories(tmp_path, ops, engine, glob):
+    for name in (
+        "src/lib/direct.txt",
+        "src/sub/lib/nested.txt",
+        "src/sub/lib/child/outside.txt",
+        "s/rc/sub/lib/wrong-prefix.txt",
+        "src/sub/l/b/wrong-directory.txt",
+    ):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("needle\n", encoding="utf-8")
+
+    result = ops.search("needle", path=str(tmp_path), file_glob=glob)
+
+    assert result.error is None
+    assert {Path(match.path).name for match in result.matches} == {"direct.txt", "nested.txt"}
+
+
+@pytest.mark.platforms("windows")
 @pytest.mark.parametrize(
     ("pattern", "content"),
     [

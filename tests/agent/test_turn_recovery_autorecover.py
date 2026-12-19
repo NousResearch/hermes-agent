@@ -164,6 +164,14 @@ def test_ladder_schedule_honours_retry_after_and_platform_stop_hint(monkeypatch)
     assert cron.statuses[0].endswith("(cycle 1/5)")
 
 
+@pytest.mark.parametrize("platform,stop_key", [("cli", "Ctrl+C"), ("tui", "Esc"), ("desktop", "Esc")])
+def test_recovery_wait_displays_the_stop_key_for_each_interactive_client(platform, stop_key):
+    agent = _Agent(platform=platform)
+    _settle(agent, _Err(503, "down"))
+    assert agent.statuses == agent.waits
+    assert agent.statuses[0].endswith(f"press {stop_key} to stop")
+
+
 def test_interrupt_during_ladder_wait_returns_interrupted_result():
     agent = _Agent()
     agent.sleep_outcome = {"interrupted": True, "completed": False}
@@ -503,7 +511,7 @@ def test_offline_turn_waits_for_the_network_then_resumes_the_same_call(monkeypat
     assert (verdict.action, verdict.retry_count, retry.auto_recovery_cycles_used) == ("continue", 0, 5)
     assert agent._polls == 2 and retry.offline_waited_s >= 0
     waiting = [s for s in agent.statuses if "Waiting for network" in s]
-    assert len(waiting) == 1 and f"127.0.0.1:{port}" in waiting[0] and "press Esc to stop" in waiting[0]
+    assert len(waiting) == 1 and f"127.0.0.1:{port}" in waiting[0] and "press Ctrl+C to stop" in waiting[0]
     assert any("Network back" in s for s in agent.statuses)
 
     resolving, dns_down = threading.Event(), threading.Event()  # resolver hangs until released (DNS outage)

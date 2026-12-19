@@ -284,3 +284,30 @@ class TestCLIJudgeGate:
         )
         assert rc != 0, "blocked verdict must reject the completion"
         assert complete_calls == [], "an unachievable goal must never reach complete_task"
+
+
+def test_cli_goal_budget_persists_block_kind(kanban_home, monkeypatch):
+    """The one-shot CLI worker must forward the kind into the actual card row."""
+    from types import SimpleNamespace
+    from hermes_cli.cli_single_query import _run_kanban_goal_loop_q
+
+    with kbc.connect() as conn:
+        task_id = kb.create_task(
+            conn, title="goal budget", assignee="default", goal_mode=True, goal_max_turns=1,
+        )
+        task = kb.claim_task(conn, task_id)
+    assert task is not None
+    monkeypatch.setenv("HERMES_KANBAN_TASK", task_id)
+    monkeypatch.setenv("HERMES_KANBAN_RUN_ID", str(task.current_run_id))
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(kb.kanban_db_path()))
+    _patch_judge(monkeypatch, ["continue"])
+
+    _run_kanban_goal_loop_q(
+        SimpleNamespace(agent=None, conversation_history=[]),
+        "not done",
+        run_turn=lambda _prompt: pytest.fail("a second turn must not run"),
+    )
+    with kbc.connect() as conn:
+        blocked = kb.get_task(conn, task_id)
+    assert blocked is not None
+    assert (blocked.status, blocked.block_kind) == ("blocked", "needs_input")

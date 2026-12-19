@@ -1373,8 +1373,9 @@ class MatrixAdapter(BasePlatformAdapter):
         fname = url.rsplit("/", 1)[-1].split("?")[0] or "image.png"
         try:
             import aiohttp as _aiohttp
+            from utils.url_safety import create_ssrf_safe_aiohttp_session
             _sess_kw, _req_kw = proxy_kwargs_for_aiohttp(self._proxy_url)
-            async with _aiohttp.ClientSession(**_sess_kw) as http:
+            async with create_ssrf_safe_aiohttp_session(_req_kw, **_sess_kw) as http:
                 fetch_url = url
                 for _ in range(20):
                     async with http.get(

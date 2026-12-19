@@ -160,6 +160,9 @@ _OPENAI_VOICE_KEY = _key("VOICE_TOOLS_OPENAI_KEY", "OpenAI API key", "https://pl
                          aliases=["OPENAI_API_KEY"])
 _ELEVENLABS_KEY = _key("ELEVENLABS_API_KEY", "ElevenLabs API key", "https://elevenlabs.io/app/settings/api-keys")
 _DEEPINFRA_KEY = _key("DEEPINFRA_API_KEY", "DeepInfra API key", "https://deepinfra.com/dash/api_keys")
+# The AI-Hosting key is issued per project in mStudio, not from the profile API-token page.
+_MITTWALD_KEY = _key("MITTWALD_LLM_API_KEY", "mittwald AI Hosting API key",
+                     "https://developer.mittwald.de/docs/v2/platform/aihosting/access-and-usage/access/")
 # xAI rows sign in with Grok OAuth (their post_setup); this key is the runtime's other accepted
 # credential, offered beside the sign-in, never required (readiness is the post_setup check).
 _XAI_ALT_KEY = [_key("XAI_API_KEY", "xAI API key", "https://console.x.ai/")]
@@ -186,6 +189,8 @@ TOOL_CATEGORIES: dict[str, dict[str, Any]] = {
                  post_setup="piper"),
             _row("DeepInfra TTS", "paid", "Chatterbox, Qwen3-TTS, … — live catalog from api.deepinfra.com", [_DEEPINFRA_KEY],
                  tts_provider="deepinfra"),
+            _row("mittwald AI Hosting TTS", "paid", "Qwen3-TTS, 9 voices, EU-hosted", [_MITTWALD_KEY],
+                 tts_provider="mittwald"),
         ],
     },
     "stt": {
@@ -208,6 +213,8 @@ TOOL_CATEGORIES: dict[str, dict[str, Any]] = {
             _row(_STT_LABELS["deepinfra"], "paid", "Live STT catalog from api.deepinfra.com", [_DEEPINFRA_KEY], stt_provider="deepinfra"),
             _row(_STT_LABELS["gemini"], "free tier", "gemini-transcribe-1 — 93 languages, smart mode drops filler words",
                  [_key("GEMINI_API_KEY", "Gemini API key", "https://aistudio.google.com/app/apikey")], stt_provider="gemini"),
+            _row(_STT_LABELS["mittwald"], "paid", "whisper-large-v3-turbo or cohere-transcribe-03-2026, EU-hosted",
+                 [_MITTWALD_KEY], stt_provider="mittwald"),
         ],
     },
     "web": {

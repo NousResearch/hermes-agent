@@ -49,6 +49,8 @@ export interface DirectTtsConfig {
   min_len?: null | number
   /** Optional tts.openai fields the server forwards verbatim (lang_code, consent_attestation). */
   extra_body?: Record<string, unknown>
+  /** Only set by providers whose speech endpoint takes a language field (mittwald). */
+  language?: null | string
   /** tts.openai.pcm_sample_rate: the rate a compatible server streams PCM at; absent on older backends. */
   pcm_sample_rate?: null | number
 }
@@ -515,7 +517,8 @@ const TTS_REQUESTS: Record<
       voice: tts.voice,
       input: text,
       response_format: format,
-      ...(tts.speed && tts.speed !== 1 ? { speed: tts.speed } : {})
+      ...(tts.speed && tts.speed !== 1 ? { speed: tts.speed } : {}),
+      ...(tts.language ? { language: tts.language } : {})
     },
     headers: { Authorization: `Bearer ${tts.api_key}`, 'Content-Type': 'application/json' },
     url: `${tts.base_url.replace(/\/+$/, '')}/audio/speech`

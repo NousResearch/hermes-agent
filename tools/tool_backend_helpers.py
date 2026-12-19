@@ -204,6 +204,14 @@ def resolve_provider_secret(env_var: str, provider_id: str, config_value: str = 
     return ""
 
 
+def resolve_mittwald_api_key(config_value: str = "") -> str:
+    """Resolve mittwald's preferred API-key name before its documented alias."""
+    return (
+        resolve_provider_secret("MITTWALD_LLM_API_KEY", "mittwald", config_value=config_value)
+        or resolve_provider_secret("MITTWALD_AI_API_KEY", "mittwald")
+    )
+
+
 _AUDIO_PROVIDER_ORIGINS: dict[str, str] = {
     "deepinfra": "https://api.deepinfra.com",
     "elevenlabs": "https://api.elevenlabs.io",

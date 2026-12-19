@@ -93,9 +93,9 @@ def _diff_ansi() -> dict[str, str]:
     try:
         skin = _get_skin()
         for key, (skin_key, fallback) in _DIFF_FG.items():
-            h = skin.get_color(skin_key, "")
+            h = skin.get_color_hex(skin_key, "")
             colors[key] = _fg(*(_hex_rgb(h) if h and len(h) == 7 and h[0] == "#" else fallback))
-        bg_hex = {key: skin.get_color(skin_key, default) for key, (skin_key, default, _, _) in _DIFF_BG.items()}
+        bg_hex = {key: skin.get_color_hex(skin_key, default) for key, (skin_key, default, _, _) in _DIFF_BG.items()}
         for key, (_, _, dominant, _) in _DIFF_BG.items():
             h = bg_hex[key]
             if h and len(h) == 7:

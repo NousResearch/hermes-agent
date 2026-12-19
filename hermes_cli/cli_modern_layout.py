@@ -200,7 +200,7 @@ def wrap_answer_rows(text: str, width: int, *, strip: bool = False) -> list[str]
 
 def _skin_hex(key: str, fallback: str) -> str:
     from hermes_cli.skin_engine import get_active_skin
-    return get_active_skin().get_color(key, fallback) or fallback
+    return get_active_skin().get_color_hex(key, fallback) or fallback
 
 
 def _fg(hex_color: str, bold: bool = False) -> str:

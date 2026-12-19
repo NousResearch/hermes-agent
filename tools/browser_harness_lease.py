@@ -38,7 +38,7 @@ class Lease:
 
 
 # The I/O this module does, by name, so a test can fail each call site on its own.
-_os_open, _scandir, _stat, _utime = os.open, os.scandir, os.stat, os.utime
+_os_open, _samefile, _scandir, _stat, _utime = os.open, os.path.samefile, os.scandir, os.stat, os.utime
 
 
 def _open_lock(path: Path) -> int:
@@ -181,10 +181,27 @@ def _proved_idle(pid_file: Path, idle_s: float) -> bool:
     """Positive proof that no process uses the daemon: the directory scan succeeded (errors reported, not
     skipped), every lease was readable and unlocked, and the activity stamp was read and is older than
     ``idle_s``. Anything else, including any OSError, is not proof."""
-    prefix = f"{pid_file.name}.lease-"
+    exact = f"{pid_file.name}.lease-"
+    folded = exact.lower()
+    gate_path = Path(f"{pid_file}.expiry")
+
+    def _matches_daemon(name: str) -> bool:
+        if name.startswith(exact):
+            return True
+        if not name.lower().startswith(folded):
+            return False
+        # On case-insensitive, case-preserving volumes (macOS/Windows) a case-variant session shares this
+        # daemon's expiry gate inode; on case-sensitive Linux the two gates are distinct files. A False
+        # from _samefile or a FileNotFoundError proves distinctness; any other OSError fails closed below.
+        cand_gate = pid_file.parent / f"{name[:len(pid_file.name)]}.expiry"
+        try:
+            return _samefile(gate_path, cand_gate)
+        except FileNotFoundError:
+            return False
+
     try:
         with _scandir(pid_file.parent) as entries:
-            leases = [Path(entry.path) for entry in entries if entry.name.startswith(prefix)]
+            leases = [Path(entry.path) for entry in entries if _matches_daemon(entry.name)]
         if any(_lease_held(lease) for lease in leases):
             return False
         stamped = _stat(f"{pid_file}.activity").st_mtime

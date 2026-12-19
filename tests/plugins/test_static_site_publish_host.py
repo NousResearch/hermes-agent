@@ -94,7 +94,7 @@ def test_public_only_lifecycle_through_real_discovery(site, tmp_path):
 
     gone = publications.withdraw("s1", app)
     assert gone["state"] == "absent" and _get(first["url"])[0] == 404
-    assert page.read_text(encoding="utf-8") == "<h1>v3</h1>", "withdrawal keeps the source"
+    assert page.read_text(encoding="utf-8-sig") == "<h1>v3</h1>", "withdrawal keeps the source"
 
 
 def test_wrong_site_address_undoes_the_release(site, tmp_path, monkeypatch):

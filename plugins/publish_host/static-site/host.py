@@ -151,7 +151,7 @@ class StaticSiteHost(PublishHost):
     @staticmethod
     def _marker(releases: Path) -> Optional[dict[str, Any]]:
         try:
-            data = json.loads((releases / "release.json").read_text(encoding="utf-8"))
+            data = json.loads((releases / "release.json").read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):
             return None
         return data if isinstance(data, dict) else None

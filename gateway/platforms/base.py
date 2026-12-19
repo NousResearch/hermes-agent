@@ -1073,6 +1073,20 @@ def _validated_delivery_path(raw_path, session_key: str, label: str,
     return safe_path
 
 
+def _media_file_identity(path: str) -> tuple:
+    """Stable identity for one on-disk file so aliases collapse while distinct copies survive.
+
+    ``st_ino == 0`` (Windows, some SMB mounts) is not a real inode and falls back to path.
+    """
+    try:
+        st = os.stat(path)
+        if not st.st_ino:
+            return ("path", path)
+        return ("ino", st.st_dev, st.st_ino)
+    except OSError:
+        return ("path", path)
+
+
 def _existing_regular_file(raw: str) -> bool:
     try:
         return Path(os.path.expanduser(raw)).is_file()
@@ -3022,16 +3036,33 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     @staticmethod
     def filter_media_delivery_paths(media_files, session_key: str = "",
                                     dropped: Optional[list[dict]] = None) -> list[tuple[str, bool]]:
-        """Drop unsafe MEDIA paths and normalize accepted paths; ``dropped`` collects the rejects."""
-        return [
-            (safe_path, bool(is_voice)) for media_path, is_voice in media_files or []
-            if (safe_path := _validated_delivery_path(media_path, session_key, "MEDIA directive path", dropped))]
+        """Drop unsafe MEDIA paths; collect rejects and send each on-disk file once."""
+        seen: set = set()
+        out: list[tuple[str, bool]] = []
+        for media_path, is_voice in media_files or []:
+            safe_path = _validated_delivery_path(media_path, session_key, "MEDIA directive path", dropped)
+            if not safe_path:
+                continue
+            key = (_media_file_identity(safe_path), bool(is_voice))
+            if key not in seen:
+                seen.add(key)
+                out.append((safe_path, bool(is_voice)))
+        return out
 
     @staticmethod
     def filter_local_delivery_paths(file_paths, session_key: str = "") -> list[str]:
-        """Drop unsafe bare local file paths and normalize accepted paths."""
-        safe_paths = (_validated_delivery_path(p, session_key, "local file path") for p in file_paths or [])
-        return [p for p in safe_paths if p]
+        """Drop unsafe bare local file paths, normalize, one send per on-disk file."""
+        seen: set = set()
+        out: list[str] = []
+        for raw in file_paths or []:
+            safe_path = _validated_delivery_path(raw, session_key, "local file path")
+            if not safe_path:
+                continue
+            ident = _media_file_identity(safe_path)
+            if ident not in seen:
+                seen.add(ident)
+                out.append(safe_path)
+        return out
 
     @staticmethod
     def _mask_protected_spans(content: str) -> str:
@@ -3089,8 +3120,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         # delivered: code blocks / inline code / blockquotes hold prose examples (#35695), serialized
         # JSON string values hold stored tool-result text (#34375); both maskers preserve offsets.
         scan_content = _mask_media_scan_text(content)
-        # Dedupe on the expanded path (first occurrence wins) so the same file referenced twice in one
-        # response — e.g. a MEDIA tag inline AND in a summary footer — is uploaded once, not twice (#29131).
+        # Only identical strings dedupe before validation: a rejected alias must not consume
+        # the inode slot of an allowed path. Delivery filters dedupe accepted files by inode.
         seen_paths: set = set()
         dropped_nul = False
 
@@ -4002,8 +4033,19 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
         def _as_image(path: str) -> bool:
             return Path(path).suffix.lower() in _IMAGE_EXTS and not force_document_attachments
-        _image_paths = [p for p, is_voice in media_files if not is_voice and _as_image(p)]
-        _image_paths += [p for p in local_files if _as_image(p)]
+        # Dedupe the combined accepted plan before partitioning so aliases with different
+        # extensions (e.g. hardlink .png + .pdf) do not land in separate image/document buckets.
+        seen: set = set()
+        plan = []
+        for path, is_voice, media_tag in (
+            [(p, bool(v), True) for p, v in media_files]
+            + [(p, False, False) for p in local_files]
+        ):
+            ident = (_media_file_identity(path), is_voice)
+            if ident not in seen:
+                seen.add(ident)
+                plan.append((path, is_voice, media_tag))
+        _image_paths = [p for p, is_voice, _ in plan if not is_voice and _as_image(p)]
         if _image_paths:
             await self._send_image_batch(
                 event, [(f"file://{_quote(p)}", "") for p in _image_paths], metadata, human_delay,
@@ -4027,10 +4069,10 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 if not (isinstance(result.raw_response, dict) and result.raw_response.get("failure_notice_sent")):
                     await self._notify_media_delivery_failure(chat_id, path, is_voice=is_voice, metadata=metadata)
             return result
-        queue = [(p, v, True) for p, v in media_files if v or not _as_image(p)]
-        if queue:
-            logger.info("[%s] Delivering %d non-image MEDIA attachment(s)", self.name, len(queue))
-        queue += [(p, False, False) for p in local_files if not _as_image(p)]
+        queue = [(p, v, tag) for p, v, tag in plan if v or not _as_image(p)]
+        media_n = sum(1 for _, _, tag in queue if tag)
+        if media_n:
+            logger.info("[%s] Delivering %d non-image MEDIA attachment(s)", self.name, media_n)
         for path, is_voice, media_tag in queue:
             if human_delay > 0:
                 await asyncio.sleep(human_delay)

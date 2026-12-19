@@ -277,6 +277,44 @@ def _decode_keychain_attr(match: Optional[re.Match[str]]) -> str:
     return match.group("text") or ""
 
 
+def _claude_code_keychain_account() -> str:
+    """The account Claude Code files its Keychain item under: ``$USER``, else the OS user name
+    (Claude Code's ``process.env.USER || os.userInfo().username``; ``getpass`` would try $LOGNAME first)."""
+    if user := os.environ.get("USER"):
+        return user
+    try:
+        import pwd
+        return pwd.getpwuid(os.getuid()).pw_name  # windows-footgun: ok (callers are Darwin-only)
+    except (ImportError, AttributeError, KeyError, OSError):  # no resolvable user name
+        return ""
+
+
+def _run_claude_code_keychain_lookup(flag: str) -> Optional[subprocess.CompletedProcess]:
+    """``security find-generic-password <flag>`` for the Claude Code item, or None when absent.
+
+    Several items can share the service name (other accounts, a migrated Mac, Claude Code's own MCP
+    OAuth state under account ``unknown``), and an unscoped lookup returns whichever comes first,
+    often a stale login. Claude Code reads only the item filed under its account (``-a $USER``; exit
+    44 means logged out), so Hermes does the same: one ``security`` process per read, as before.
+    None only for ``errSecItemNotFound`` (exit 44); any other failure raises ``KeychainUnreadableError``.
+    """
+    account = _claude_code_keychain_account()
+    scope = ["-a", account] if account else []
+    try:
+        result = subprocess.run(
+            ["security", "find-generic-password", *scope, "-s", _CLAUDE_CODE_KEYCHAIN_SERVICE, flag],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
+            stdin=subprocess.DEVNULL, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise KeychainUnreadableError(f"security find-generic-password failed: {e}") from e
+    if result.returncode == _SECURITY_ITEM_NOT_FOUND:
+        return None
+    if result.returncode != 0:
+        raise KeychainUnreadableError(f"security find-generic-password exited {result.returncode}")
+    return result
+
+
 def _find_claude_code_keychain_item() -> Optional[tuple[str, dict[str, Any]]]:
     """``(account, payload)`` of the ``Claude Code-credentials`` login Keychain item, or None.
 
@@ -288,18 +326,9 @@ def _find_claude_code_keychain_item() -> Optional[tuple[str, dict[str, Any]]]:
     """
     if platform.system() != "Darwin":
         return None
-    try:
-        result = subprocess.run(
-            ["security", "find-generic-password", "-s", _CLAUDE_CODE_KEYCHAIN_SERVICE, "-g"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5, stdin=subprocess.DEVNULL,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired) as e:
-        raise KeychainUnreadableError(f"security find-generic-password failed: {e}") from e
-    if result.returncode == _SECURITY_ITEM_NOT_FOUND:
+    result = _run_claude_code_keychain_lookup("-g")
+    if result is None:
         return None
-    if result.returncode != 0:
-        raise KeychainUnreadableError(f"security find-generic-password exited {result.returncode}")
     account = _decode_keychain_attr(re.search(r'^\s*"acct"<blob>=' + _KEYCHAIN_ATTR + r"\s*$", result.stdout, re.MULTILINE))
     raw = _decode_keychain_attr(re.search(r"^password: " + _KEYCHAIN_ATTR + r"\s*$", result.stderr, re.MULTILINE))
     try:
@@ -321,15 +350,11 @@ def _read_claude_code_keychain_payload() -> Optional[dict[str, Any]]:
     if platform.system() != "Darwin":
         return None
     try:
-        result = subprocess.run(
-            ["security", "find-generic-password", "-s", _CLAUDE_CODE_KEYCHAIN_SERVICE, "-w"],
-            capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=5, stdin=subprocess.DEVNULL,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        logger.debug("Keychain: security command not available or timed out")
+        result = _run_claude_code_keychain_lookup("-w")
+    except KeychainUnreadableError as e:
+        logger.debug("Keychain: %s", e)
         return None
-    if result.returncode != 0:
+    if result is None:
         logger.debug("Keychain: no entry found for %r", _CLAUDE_CODE_KEYCHAIN_SERVICE)
         return None
     raw = result.stdout.strip()

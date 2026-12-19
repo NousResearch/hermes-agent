@@ -1274,18 +1274,14 @@ def resolve_codex_catalog_credentials() -> tuple[str, str]:
     except Exception:
         logger.debug("Codex catalog pool lookup failed", exc_info=True)
 
-    for entry in non_cooling:
-        token = _stripped(entry.get("access_token"))
-        if not _codex_access_token_is_expiring(token, 0):
-            return token, _codex_pool_route_base_url(_stripped(entry.get("base_url")))
-    # When an active non-cooling pool row can still refresh, runtime will select it over any
-    # quota-cooled sibling, so do not advertise a cooled sibling's account-gated catalog.
+    # When the expired primary pool row can still refresh, direct runtime resolution refreshes
+    # and selects it — so do not advertise another account's gated models in its place.
     if primary[0] and any(
         _stripped(e.get("access_token")) == primary[0] and _pool_row_is_refreshable(e)
         for e in non_cooling
     ):
         return primary
-    for entry in cooling:
+    for entry in (*non_cooling, *cooling):
         token = _stripped(entry.get("access_token"))
         if not _codex_access_token_is_expiring(token, 0):
             return token, _codex_pool_route_base_url(_stripped(entry.get("base_url")))

@@ -166,15 +166,37 @@ def test_expired_unrefreshable_singleton_falls_through_to_live_pool_row(tmp_path
     assert codex_catalog_credential_identity().startswith(live)
 
 
-def test_expired_first_pool_row_falls_through_to_live_non_cooling_sibling(tmp_path, monkeypatch):
-    """When multiple active pool accounts exist and the first has expired, discovery picks an
-    unexpired active sibling."""
+def test_expired_refreshable_pool_row_does_not_borrow_active_siblings_catalog(tmp_path, monkeypatch):
+    """When two active pool rows exist and the first can still refresh, direct runtime resolution
+    refreshes A — so discovery keeps A's identity and hides B's gated models."""
+    from hermes_cli import codex_models
+    from hermes_cli.auth_codex import resolve_codex_catalog_credentials
+    from hermes_cli.models import _codex_catalog
+
+    home = _catalog_home(tmp_path, monkeypatch)
+    expired, live = _jwt(-60), _jwt(86400)
+    _write_auth(home, pool=[
+        _entry(expired),
+        {**_entry(live), "id": "e1", "base_url": "https://gw.example/v1"},
+    ])
+    monkeypatch.setattr(codex_models, "_fetch_models_from_api",
+                        lambda token, **_kw: ["gpt-6.2-sol"] if token == live else [])
+
+    token, _route = resolve_codex_catalog_credentials()
+
+    assert token == expired
+    assert "gpt-6.2-sol" not in _codex_catalog("openai-codex", True)
+
+
+def test_expired_unrefreshable_pool_row_falls_through_to_live_non_cooling_sibling(tmp_path, monkeypatch):
+    """When the first active pool row has no refresh grant, runtime falls through — so discovery
+    picks an unexpired active sibling."""
     from hermes_cli.auth_codex import resolve_codex_catalog_credentials
 
     home = _catalog_home(tmp_path, monkeypatch)
     live = _jwt(86400)
     _write_auth(home, pool=[
-        _entry(_jwt(-60)),
+        _entry(_jwt(-60), refresh_token=""),
         {**_entry(live), "id": "e1", "base_url": "https://gw.example/v1"},
     ])
 

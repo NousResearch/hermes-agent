@@ -296,7 +296,7 @@ def _remembered_consent(session_key: str, choice, remember_key: str | None, unre
 def request_elicitation_consent(message: str, description: str, *,
                                 timeout_seconds: int | None = None,
                                 surface: str = "mcp-elicitation", title: str = "Confirm this action?",
-                                remember_key: str | None = None) -> str:
+                                remember_key: str | None = None, cancelled=None) -> str:
     """Route an MCP elicitation request to the surface owning the active session:
     gateway sessions through ``_await_gateway_decision``, CLI/TUI through
     ``prompt_dangerous_approval``. Always fails closed: a missing notify_cb in a
@@ -306,7 +306,11 @@ def request_elicitation_consent(message: str, description: str, *,
 
     Without *remember_key* the consent covers one call, so every surface offers only
     once/deny. With it, the session and always choices are offered and recorded under
-    that approval key; the caller checks ``approval.gate.is_approved`` before asking."""
+    that approval key; the caller checks ``approval.gate.is_approved`` before asking.
+
+    *timeout_seconds* is the prompt's window on every surface, capped by ``approvals.timeout``.
+    *cancelled* (a no-argument callable) reports that the asking MCP call ended: the pending gateway
+    prompt is then withdrawn, and an answer that lands after that is not consent (``"cancel"``)."""
     from approval import gate as _a
     try:
         session_key = _ctx.get_current_session_key()
@@ -339,12 +343,16 @@ def request_elicitation_consent(message: str, description: str, *,
                 session_key, notify_cb, {"command": message, "description": description,
                                          "pattern_key": "mcp_elicitation",
                                          "pattern_keys": ["mcp_elicitation"],
-                                         "allow_session": scoped, "allow_permanent": scoped}, surface=surface)
+                                         "allow_session": scoped, "allow_permanent": scoped}, surface=surface,
+                **({"window_s": timeout_seconds} if timeout_seconds is not None else {}),
+                **({"ended": cancelled} if cancelled is not None else {}))
         except Exception as exc:
             logger.error("Elicitation gateway dispatch failed: %s", exc, exc_info=True)
             return "decline"
         if decision.get("notify_failed"):
             return "decline"
+        if cancelled is not None and cancelled():
+            return "cancel"  # the call that asked is gone: nothing can use this answer
         if not decision.get("resolved") or decision.get("cancelled"):
             return "cancel"  # nobody answered (timeout / prompt withdrawn) — not a user refusal
         return _remembered_consent(session_key, decision.get("choice"), remember_key, "decline")

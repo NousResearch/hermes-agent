@@ -170,8 +170,7 @@ export const arAssistant = {
         },
         truncated: {
           title: 'انقطع الرد قبل اكتماله',
-          body: (_provider, model) =>
-            `توقف ${model || 'النموذج'} قبل أن يُنهي ردّه. اختر «متابعة» ليكمل من حيث توقف.`
+          body: (_provider, model) => `توقف ${model || 'النموذج'} قبل أن يُنهي ردّه. اختر «متابعة» ليكمل من حيث توقف.`
         },
         invalid_response: {
           title: 'تعذّرت قراءة الرد',
@@ -276,8 +275,7 @@ export const arAssistant = {
       errorRetryAtResetShort: time => `إعادة المحاولة عند ${time}`,
       errorRateLimitResetBody: (provider, time) => `بلغت حد الطلبات في ${provider}. يُعاد ضبطه عند ${time}.`,
       errorRateLimitQuotaTitle: provider => `بلغت حد الاستخدام في ${provider}`,
-      errorRateLimitQuotaResetBody: provider =>
-        `أُعيد ضبط حد الاستخدام في ${provider}. أعد المحاولة لإرساله مجددًا.`,
+      errorRateLimitQuotaResetBody: provider => `أُعيد ضبط حد الاستخدام في ${provider}. أعد المحاولة لإرساله مجددًا.`,
       errorResolvedNote: title => `${title} · تم الحل، وصل رد لاحق.`,
       errorRetry: 'إعادة المحاولة',
       errorSwitchToModel: (model, note) => (note ? `التبديل إلى ${model} (${note})` : `التبديل إلى ${model}`),
@@ -358,8 +356,7 @@ export const arAssistant = {
         title: 'الوصول إلى المجلد',
         readOnly: 'قراءة فقط',
         readWrite: 'قراءة وكتابة',
-        timedOut: folder =>
-          `انتهت مهلة الطلب — لم يُمنح الوصول إلى المجلد ${folder}. اطلب من Hermes المحاولة مرة أخرى.`,
+        timedOut: folder => `انتهت مهلة الطلب — لم يُمنح الوصول إلى المجلد ${folder}. اطلب من Hermes المحاولة مرة أخرى.`,
         alwaysTitle: 'السماح دائمًا بهذا المجلد؟',
         alwaysDescription:
           'تتم إضافة المجلد إلى بيئة العزل لهذا الملف الشخصي. لن يسأل Hermes عنه مرة أخرى في أي محادثة.'

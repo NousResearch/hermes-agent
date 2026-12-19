@@ -262,10 +262,7 @@ test('FIX #171516: a connect-stage "Permission denied" is unreachable, not an au
     classifySshError('ssh: connect to host example.invalid port 22: Permission denied'),
     SSH_ERROR.UNREACHABLE
   )
-  assert.equal(
-    classifySshError('connect to host 2001:db8::1 port 2222: Permission denied'),
-    SSH_ERROR.UNREACHABLE
-  )
+  assert.equal(classifySshError('connect to host 2001:db8::1 port 2222: Permission denied'), SSH_ERROR.UNREACHABLE)
   assert.equal(
     classifySshError('ssh: connect to host [2001:db8::1] port 22: Operation not permitted'),
     SSH_ERROR.UNREACHABLE
@@ -1152,7 +1149,10 @@ test('validateSshTarget rejects a password glued into the host field', () => {
     validateSshTarget('100.84.204.123:hunter2', 'root', 22)
     assert.fail('expected throw')
   } catch (err) {
-    assert.ok(!String(err instanceof Error ? err.message : err).includes('hunter2'), 'error message must not leak the credential')
+    assert.ok(
+      !String(err instanceof Error ? err.message : err).includes('hunter2'),
+      'error message must not leak the credential'
+    )
   }
 })
 

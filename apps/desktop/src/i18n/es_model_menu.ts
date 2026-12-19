@@ -41,7 +41,8 @@ export const esModelMenu = {
   poolUnknown: 'Uso no disponible',
   sessionExpired: 'Sesión caducada',
   sessionExpiredDetail: 'Tu sesión ha caducado. Vuelve a conectarte para continuar.',
-  signInExpired: (provider: string) => (provider ? `El inicio de sesión en ${provider} ha caducado` : 'El inicio de sesión ha caducado'),
+  signInExpired: (provider: string) =>
+    provider ? `El inicio de sesión en ${provider} ha caducado` : 'El inicio de sesión ha caducado',
   poolUnavailable: 'Vuelve a iniciar sesión',
   usageTip: (provider: string) => `${provider} está cerca de su límite de uso.`,
   usageWindow: (label: string, percent: number, time: null | string) =>

@@ -159,12 +159,16 @@ describe('no union roster', () => {
 
 describe('the active source annotates; other sources append', () => {
   it.each([
-    ['working', 'working'], ['waiting', 'needs-input'], ['idle', undefined]
+    ['working', 'working'],
+    ['waiting', 'needs-input'],
+    ['idle', undefined]
   ])('tracks the logical Bot Chat owner after reset: %s', async (status, expected) => {
     const canonical_session = { id: 'root', resolved_id: 'successor', message_count: 2 }
-    hostMock.requestProfile.mockImplementation(async (_route, method) => method === 'profiles.list'
-      ? { profiles: [{ name: 'lab', canonical_session }] }
-      : { sessions: [{ session_key: 'root', status }] })
+    hostMock.requestProfile.mockImplementation(async (_route, method) =>
+      method === 'profiles.list'
+        ? { profiles: [{ name: 'lab', canonical_session }] }
+        : { sessions: [{ session_key: 'root', status }] }
+    )
     const rows = await mergedRoster(
       { profiles: [{ name: 'local' }] },
       {
@@ -177,18 +181,22 @@ describe('the active source annotates; other sources append', () => {
     expect(row?.remoteTurn).toBe(expected)
   })
 
-  it.each([['working', 'working'], ['waiting', 'needs-input']])(
-    'does not reconcile an idle root while its successor is %s', async (status, expected) => {
-      const route = { connectionId: 'peer', mode: 'remote' as const, profile: 'lab', targetProfile: 'lab' }
-      const chat = { id: 'root', resolved_id: 'successor', message_count: 2 }
-      hostMock.requestProfile.mockResolvedValueOnce({ sessions: [
-        { session_key: 'root', status: 'idle' }, { session_key: 'successor', status }
-      ] })
-      const result = await readPolledChat({ name: 'lab', route }, route, chat, true)
-      expect(result).toEqual({ canonical_session: chat, remoteTurn: expected })
-      expect(hostMock.requestProfile).toHaveBeenCalledTimes(1)
-    }
-  )
+  it.each([
+    ['working', 'working'],
+    ['waiting', 'needs-input']
+  ])('does not reconcile an idle root while its successor is %s', async (status, expected) => {
+    const route = { connectionId: 'peer', mode: 'remote' as const, profile: 'lab', targetProfile: 'lab' }
+    const chat = { id: 'root', resolved_id: 'successor', message_count: 2 }
+    hostMock.requestProfile.mockResolvedValueOnce({
+      sessions: [
+        { session_key: 'root', status: 'idle' },
+        { session_key: 'successor', status }
+      ]
+    })
+    const result = await readPolledChat({ name: 'lab', route }, route, chat, true)
+    expect(result).toEqual({ canonical_session: chat, remoteTurn: expected })
+    expect(hostMock.requestProfile).toHaveBeenCalledTimes(1)
+  })
 
   it('reads one roster per ready gateway and matches Bot Chats by owner and backend profile', async () => {
     const peer = { connectionId: 'studio', connectionKind: 'ssh', profile: 'research', handle: 'studio-research' }
@@ -1055,25 +1063,18 @@ describe('a launch that never opens the Bots pane', () => {
 
 describe('remote active gateway keeps explicit connection ownership when union fails or omits it', () => {
   it('stamps connectionId, sourceScoped, and route onto remote profiles when host.agents() fails', async () => {
-    const rows = await mergedRoster(
-      { profiles: [{ name: 'default' }, { name: 'agent-a' }] },
-      null,
-      'remote-b'
-    )
+    const rows = await mergedRoster({ profiles: [{ name: 'default' }, { name: 'agent-a' }] }, null, 'remote-b')
 
-    expect(rows.map(row => `${row.connectionId}:${row.name}:${Boolean(row.sourceScoped)}:${row.route?.connectionId}`)).toEqual([
-      'remote-b:default:true:remote-b',
-      'remote-b:agent-a:true:remote-b'
-    ])
+    expect(
+      rows.map(row => `${row.connectionId}:${row.name}:${Boolean(row.sourceScoped)}:${row.route?.connectionId}`)
+    ).toEqual(['remote-b:default:true:remote-b', 'remote-b:agent-a:true:remote-b'])
   })
 
   it('stamps connectionId and route onto remote active profiles missing from a partial union', async () => {
     const rows = await mergedRoster(
       { profiles: [{ name: 'default' }, { name: 'agent-a' }] },
       {
-        agents: [
-          { connectionId: 'local', connectionKind: 'local', handle: 'hermes', profile: 'default' }
-        ],
+        agents: [{ connectionId: 'local', connectionKind: 'local', handle: 'hermes', profile: 'default' }],
         primaryConnectionId: 'local'
       },
       'remote-b'
@@ -1087,11 +1088,7 @@ describe('remote active gateway keeps explicit connection ownership when union f
   })
 
   it('retains explicit local route ownership on fallback rows when activeConnectionId is local and union fails', async () => {
-    const rows = await mergedRoster(
-      { profiles: [{ name: 'default' }, { name: 'local-only' }] },
-      null,
-      'local'
-    )
+    const rows = await mergedRoster({ profiles: [{ name: 'default' }, { name: 'local-only' }] }, null, 'local')
 
     expect(rows.map(row => `${row.route?.connectionId}:${row.name}:${row.route?.mode}`)).toEqual([
       'local:default:local',

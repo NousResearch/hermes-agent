@@ -123,7 +123,10 @@ describe('PortalDictationStrip', () => {
         constructor(private readonly callback: ResizeObserverCallback) {}
 
         observe(target: Element) {
-          this.callback([{ contentRect: { width: contentWidth }, target } as unknown as ResizeObserverEntry], this as never)
+          this.callback(
+            [{ contentRect: { width: contentWidth }, target } as unknown as ResizeObserverEntry],
+            this as never
+          )
         }
 
         unobserve() {}

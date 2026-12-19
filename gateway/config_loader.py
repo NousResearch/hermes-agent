@@ -429,8 +429,27 @@ def apply_plugin_yaml_hooks(
             logger.debug("apply_yaml_config_fn for %s raised: %s", entry.name, e)
             continue
         if isinstance(seeded, dict) and seeded:
+            plat_data = _dict_slot(platforms_data, entry.name)
+            from gateway.platforms._shared import bridge_env_skipped
+            if "reply_to_mode" in seeded and bridge_env_skipped():
+                # ``reply_to_mode`` is a typed field: adapters read ``PlatformConfig.reply_to_mode``,
+                # never ``extra``. The launch profile gets it through the hook's ``*_REPLY_TO_MODE`` env
+                # write; a multiplexed secondary skips that write, so the seeded value takes the env
+                # route's place on the typed field, accepted exactly as ``env_reply_mode`` would (#172731).
+                seeded = dict(seeded)
+                mode = _env_route_reply_to_mode(seeded.pop("reply_to_mode"))
+                if mode is not None:
+                    plat_data["reply_to_mode"] = mode
             # Safe: seeded values already equal the authored ones for keys present in both.
-            _dict_slot(_dict_slot(platforms_data, entry.name), "extra").update(seeded)
+            _dict_slot(plat_data, "extra").update(seeded)
+
+
+def _env_route_reply_to_mode(value: Any) -> Optional[str]:
+    """What the launch profile's env route makes of a hook-bridged ``reply_to_mode``: the hook writes
+    ``"off"`` for YAML ``False`` and the lowercased value otherwise, and ``env_reply_mode`` applies it
+    only when it is exactly ``off``/``first``/``all``; anything else leaves the typed field alone."""
+    mode = "off" if value is False else str(value).lower()
+    return mode if mode in {"off", "first", "all"} else None
 
 
 def bridge_core_env_settings(yaml_cfg: dict, platforms_data: dict) -> None:

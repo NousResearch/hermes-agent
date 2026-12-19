@@ -8,6 +8,7 @@ late-bound via ``_kb`` (import-cycle breaking) so monkeypatching
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -679,6 +680,62 @@ def _repo_root_for_worktree_target(path: Path) -> Optional[Path]:
         current = current.parent
 
 
+# Characters git refuses anywhere in a ref (git-check-ref-format(1)): control
+# chars, space, and tilde, caret, colon, question, star, open bracket, backslash.
+# ``@`` and the braces only ever appear in the banned ``@{`` sequence, and ``]``
+# only alongside the ``[`` it belongs to, so those are repaired with the rest.
+# Letters, digits, dots, slashes and unicode are left for git to judge.
+_GIT_FORBIDDEN_REF_CHARS_RE = re.compile(r"[\x00-\x20\x7f~^:?*@\[\\\]{}]+")
+
+
+def _git_accepts_branch_ref(name: str) -> bool:
+    """Ask git whether ``name`` is a legal branch name.
+
+    git owns these rules (:func:`_sanitize_branch_ref` used to re-implement a
+    subset of them and drift); ``git check-ref-format`` is the source of truth.
+    """
+    try:
+        result = subprocess.run(
+            ["git", "check-ref-format", "--branch", name],
+            capture_output=True,
+            check=False,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0
+
+
+def _sanitize_branch_ref(name: str, *, fallback: str = "wt/task") -> str:
+    """Return a branch name git accepts, changing as little as possible.
+
+    Cards created before the slug fix — and any card carrying a hand-written
+    ``branch_name`` — can hold a name git refuses: ``..`` anywhere, a trailing
+    ``.``, a ``.lock`` suffix (issues #136683, #147233), or characters like
+    ``:`` and ``@{``. Sanitising at materialisation, not only in the generator,
+    lets those cards spawn instead of failing on every retry; the dispatcher
+    persists whatever this returns.
+
+    A name git already accepts passes through untouched: rewriting a legal ref
+    silently moves the card onto a DIFFERENT branch (``release/v1.2`` must not
+    become ``release/v1-2``) and, because the dispatcher persists it, the
+    original name is lost. Only a name git rejects is repaired, and the repair
+    is re-checked by git; ``fallback`` covers whatever still fails, so callers
+    pass a per-task name rather than letting two cards collide.
+    """
+    candidate = str(name or "").strip()
+    if _git_accepts_branch_ref(candidate):
+        return candidate
+
+    ref = _GIT_FORBIDDEN_REF_CHARS_RE.sub("-", candidate)
+    # No dots survive a repair by design: git refuses '..' anywhere, a trailing
+    # '.', and any '.lock' component, so dropping them covers all three rules.
+    ref = ref.replace(".", "-")
+    parts = (re.sub(r"-{2,}", "-", part.strip("-")) for part in ref.split("/"))
+    ref = "/".join(part for part in parts if part)
+    return ref if ref and _git_accepts_branch_ref(ref) else fallback
+
+
 def _ensure_git_worktree(repo_root: Path, target: Path, branch_name: str) -> None:
     """Materialize ``target`` as a linked git worktree under ``repo_root``."""
     target = target.expanduser()
@@ -711,7 +768,11 @@ def _resolve_worktree_workspace(task: Task, *, board: Optional[str] = None) -> t
     every worktree lands under a board-owned repo (``<repo>/.worktrees/<id>``)
     instead of the dispatcher's incidental CWD (whatever dir the gateway was
     launched from); with no anchor configured we fail loudly rather than guess."""
-    branch_name = (task.branch_name or "").strip() or f"wt/{task.id}"
+    # ``fallback`` is per-task so two cards holding equally unusable names do
+    # not both land on one branch.
+    branch_name = _sanitize_branch_ref(
+        (task.branch_name or "").strip() or f"wt/{task.id}", fallback=f"wt/{task.id}"
+    )
     if not task.workspace_path:
         board_slug = board if board else _kb.get_current_board()
         board_default = (_kb.read_board_metadata(board_slug).get("default_workdir") or "").strip()

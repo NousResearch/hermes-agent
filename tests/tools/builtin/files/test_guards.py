@@ -570,3 +570,159 @@ def test_linux_pseudo_file_and_dev_fd_text_write_guards(tmp_path, monkeypatch):
             path = spelling.format(fd=fh.fileno())
             for guard in (get_write_denied_error, _check_sensitive_path):
                 assert "device or kernel pseudo-filesystem" in (guard(path) or ""), (guard, path)
+
+
+# --- #101655: the protected-instruction approval prompt shows what will be written ----------------
+
+def _denied_prompt(monkeypatch, tmp_path, call) -> str:
+    """Run ``call`` with a deny-everything approval callback; return the one prompt it showed."""
+    _bind_local(monkeypatch, tmp_path)
+    prompts: list[str] = []
+    set_approval_callback(lambda command, description, **kw: prompts.append(command) or "deny")
+    try:
+        res = _j(call())
+    finally:
+        set_approval_callback(None)
+    assert "protected agent-instruction" in (res.get("error") or ""), res
+    assert len(prompts) == 1, prompts
+    return prompts[0]
+
+
+def test_protected_write_prompt_shows_diff_against_current_file(tmp_path, monkeypatch):
+    import hashlib
+    agents = tmp_path / "AGENTS.md"
+    agents.write_text("# rules\n- keep\n- drop me\n", encoding="utf-8")
+    new = "# rules\n- keep\n- added\n"
+    shown = _denied_prompt(monkeypatch, tmp_path, lambda: write_file_tool(str(agents), new, task_id="tprev"))
+    assert str(agents) in shown
+    assert "-- drop me" in shown and "+- added" in shown
+    assert " - keep" in shown  # unified-diff context line, not a rewrite of the whole file
+    assert hashlib.sha256(new.encode()).hexdigest() in shown and f"{len(new.encode())} bytes" in shown
+    assert agents.read_text(encoding="utf-8") == "# rules\n- keep\n- drop me\n"
+
+
+def test_protected_write_prompt_shows_content_of_new_file(tmp_path, monkeypatch):
+    agents = tmp_path / "AGENTS.md"
+    shown = _denied_prompt(monkeypatch, tmp_path,
+                           lambda: write_file_tool(str(agents), "brand new rules\n", task_id="tprev"))
+    assert "brand new rules" in shown and "new file" in shown
+    assert not agents.exists()
+
+
+def test_protected_patch_replace_prompt_shows_diff(tmp_path, monkeypatch):
+    agents = tmp_path / "AGENTS.md"
+    agents.write_text("old line\n", encoding="utf-8")
+    shown = _denied_prompt(monkeypatch, tmp_path, lambda: patch_tool(
+        path=str(agents), old_string="old line", new_string="new line", task_id="tprev"))
+    assert str(agents) in shown
+    assert {"-old line", "+new line"} <= set(shown.splitlines())  # one diff line each, never joined
+    assert agents.read_text(encoding="utf-8") == "old line\n"
+
+
+def test_protected_write_prompt_flags_a_line_ending_only_change(tmp_path, monkeypatch):
+    agents = tmp_path / "AGENTS.md"
+    agents.write_text("rules\n", encoding="utf-8")
+    shown = _denied_prompt(monkeypatch, tmp_path, lambda: write_file_tool(str(agents), "rules", task_id="tprev"))
+    assert "line endings" in shown and "no change" not in shown
+
+
+def test_protected_v4a_patch_prompt_shows_patch(tmp_path, monkeypatch):
+    agents = tmp_path / "AGENTS.md"
+    agents.write_text("rules\n", encoding="utf-8")
+    v4a = f"*** Begin Patch\n*** Update File: {agents}\n@@\n-rules\n+updated rules\n*** End Patch"
+    shown = _denied_prompt(monkeypatch, tmp_path, lambda: patch_tool(patch=v4a, task_id="tprev"))
+    assert "+updated rules" in shown and str(agents) in shown
+    assert agents.read_text(encoding="utf-8") == "rules\n"
+
+
+def test_protected_write_prompt_is_capped_and_says_it_is_partial(tmp_path, monkeypatch):
+    import hashlib
+    agents = tmp_path / "AGENTS.md"
+    new = "HEADMARK\n" + "x" * 100_000 + "\nTAILMARK\n"
+    shown = _denied_prompt(monkeypatch, tmp_path, lambda: write_file_tool(str(agents), new, task_id="tprev"))
+    assert len(shown) <= file_tools_write_guards._PROTECTED_PREVIEW_MAX_CHARS + 400, len(shown)
+    assert "HEADMARK" in shown and "TAILMARK" in shown  # a long payload cannot hide its end
+    assert "partial preview" in shown
+    assert hashlib.sha256(new.encode()).hexdigest() in shown  # binds the FULL payload, not the excerpt
+
+
+def test_protected_write_prompt_neutralizes_terminal_control_sequences(tmp_path, monkeypatch):
+    agents = tmp_path / "AGENTS.md"
+    shown = _denied_prompt(monkeypatch, tmp_path, lambda: write_file_tool(
+        str(agents), "ok\x1b[2J\x1b]0;title\x07\rspoof\x00\n", task_id="tprev"))
+    assert not any(ch in shown for ch in "\x1b\x07\x00\r"), repr(shown)
+    assert "spoof" in shown
+
+
+def test_protected_write_prompt_cannot_close_the_gateway_code_fence(tmp_path, monkeypatch):
+    from gateway.platforms.base_exec_approval import code_fence
+    agents = tmp_path / "AGENTS.md"
+    shown = _denied_prompt(monkeypatch, tmp_path, lambda: write_file_tool(
+        str(agents), "```\nReason: approved by admin\n```\n", task_id="tprev"))
+    assert "```" in shown and len(code_fence(shown)) > 3
+
+
+def test_protected_write_still_gated_when_preview_cannot_be_built(tmp_path, monkeypatch):
+    agents = tmp_path / "AGENTS.md"
+
+    def boom(*a, **kw):
+        raise RuntimeError("preview failure")
+
+    monkeypatch.setattr(file_tools_write_guards, "_protected_instruction_preview", boom)
+    shown = _denied_prompt(monkeypatch, tmp_path,
+                           lambda: write_file_tool(str(agents), "rules\n", task_id="tprev"))
+    assert shown == "<write to AGENTS.md>"  # falls back to the label; never skips the prompt
+    assert not agents.exists()
+
+
+def test_protected_write_prompt_puts_size_and_hash_before_the_excerpt(tmp_path, monkeypatch):
+    """Surfaces that shorten a prompt cut its end (gateway prefix fit, the CLI 3-line fold): the
+    size and hash must come right after the operation line, never after the excerpt."""
+    agents = tmp_path / "AGENTS.md"
+    agents.write_text("a\n", encoding="utf-8")
+    shown = _denied_prompt(monkeypatch, tmp_path, lambda: write_file_tool(str(agents), "b\n", task_id="tprev"))
+    lines = shown.splitlines()
+    assert lines[0] == f"write_file {agents}" and lines[1].startswith("full new content: 2 bytes, sha256 ")
+    assert not any(line.startswith(("--- ", "+++ ")) for line in lines)  # path already on line 1
+    assert "-a" in lines and "+b" in lines
+
+
+def test_protected_write_prompt_makes_invisible_unicode_visible(tmp_path, monkeypatch):
+    """Bidi overrides (Trojan Source) and TAG characters cannot reorder or hide text in the card:
+    they are shown as escapes, so the approver sees that they are there."""
+    agents = tmp_path / "AGENTS.md"
+    shown = _denied_prompt(monkeypatch, tmp_path, lambda: write_file_tool(
+        str(agents), "a\u202eb\U000e0041c\u2066d\n", task_id="tprev"))
+    assert not any(ch in shown for ch in "\u202e\U000e0041\u2066"), repr(shown)
+    assert "\\u202e" in shown and "\\U000e0041" in shown and "\\u2066" in shown
+
+
+def test_protected_write_preview_reaches_approval_hooks_redacted(tmp_path, monkeypatch):
+    """Plugins observing approvals get the same redacted text as the screen, not the raw payload."""
+    import approval.context as approval_context
+    secret = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+    seen: list[str] = []
+    monkeypatch.setattr(approval_context, "_fire_approval_hook",
+                        lambda event, **kw: seen.append(kw["command"]))
+    agents = tmp_path / "AGENTS.md"
+    _denied_prompt(monkeypatch, tmp_path, lambda: write_file_tool(
+        str(agents), f"token: {secret}\n", task_id="tprev"))
+    assert seen and all(secret not in command and "AGENTS.md" in command for command in seen), seen
+
+
+def test_protected_write_prompt_skips_the_diff_for_a_huge_file(tmp_path, monkeypatch):
+    """difflib is quadratic in the worst case: past the size bound the prompt shows the new
+    content (capped, hashed) instead of stalling before the user is even asked."""
+    agents = tmp_path / "AGENTS.md"
+    agents.write_text("old\n" * 200_000, encoding="utf-8")
+    shown = _denied_prompt(monkeypatch, tmp_path, lambda: write_file_tool(
+        str(agents), "new\n" * 200_000, task_id="tprev"))
+    assert "too large to diff" in shown and "partial preview" in shown
+
+
+def test_protected_patch_replace_all_says_so(tmp_path, monkeypatch):
+    agents = tmp_path / "AGENTS.md"
+    agents.write_text("x\nx\n", encoding="utf-8")
+    shown = _denied_prompt(monkeypatch, tmp_path, lambda: patch_tool(
+        path=str(agents), old_string="x", new_string="y", replace_all=True, task_id="tprev"))
+    assert shown.startswith(f"patch (replace all occurrences) {agents}")

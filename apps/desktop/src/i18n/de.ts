@@ -32,6 +32,7 @@ import { deSharedMetrics } from './de_shared_metrics'
 import { deThemePicker } from './de_theme_picker'
 import { deUpdateChannel } from './de_update_channel'
 import { deUpdateWait } from './de_update_wait'
+import { deWebhooks } from './de_webhooks'
 import { defineLocale, type TranslationOverrides } from './define-locale'
 import { introDe } from './intro-de'
 import { portalComposerCopy } from './portal-composer-copy'
@@ -3491,81 +3492,7 @@ export const deOverrides = {
     },
     platformIntro: {}
   },
-  webhooks: {
-    search: 'Webhooks suchen …',
-    loading: 'Webhooks werden geladen …',
-    loadFailed: 'Webhooks konnten nicht geladen werden',
-    subscriptions: (count: number) => `Abonnements (${count})`,
-    hint: 'Änderungen an Abonnements werden heiß nachgeladen, sobald der Empfänger läuft. Deaktivierte Abonnements lehnen eingehende Events ab.',
-    empty: 'Noch keine Webhook-Abonnements vorhanden.',
-    disabledTitle: 'Webhook-Empfänger deaktiviert',
-    disabledBody:
-      'Webhooks sind eine eigene Gateway-Plattform. Aktivieren Sie sie hier, um eingehende HTTP-Events anzunehmen; Chat-Kanäle werden nur benötigt, wenn ein Abonnement an Telegram, Discord, Slack oder einen anderen Kanal zustellt.',
-    enable: 'Webhooks aktivieren',
-    enabling: 'Wird aktiviert …',
-    enabled: (name: string) => `Aktiviert: „${name}“`,
-    disabled: (name: string) => `Deaktiviert: „${name}“`,
-    enableRow: 'Aktivieren',
-    disableRow: 'Deaktivieren',
-    delete: 'Löschen',
-    deleting: 'Wird gelöscht …',
-    deleted: 'Webhook gelöscht',
-    deleteTitle: 'Webhook löschen',
-    deleteDescPrefix: 'Dadurch wird ',
-    deleteDescSuffix: ' endgültig entfernt. Das kann nicht rückgängig gemacht werden.',
-    deleteFailed: (name: string) => `Löschen von „${name}“ fehlgeschlagen`,
-    toggleFailed: (name, enabled) =>
-      `Umschalten von „${name}“ ${enabled ? 'einschalten' : 'ausschalten'} fehlgeschlagen`,
-    newSubscription: 'Neues Abonnement',
-    restarting: 'Gateway wird neu gestartet …',
-    restartNeeded:
-      'Webhooks sind aktiviert, aber das Gateway braucht vor dem Onlinegehen des Empfängers noch einen Neustart.',
-    restartGateway: 'Gateway neu starten',
-    restartingGateway: 'Wird neu gestartet …',
-    restartFailed: (detail: string) => `Gateway-Neustart fehlgeschlagen${detail}`,
-    enabledRestarting: 'Webhooks aktiviert; Gateway wird neu gestartet …',
-    all: '(alle)',
-    deliverOnly: 'nur zustellen',
-    createdTitle: 'Abonnement erstellt',
-    createdSecretHint: 'Kopieren Sie das Secret jetzt – es wird nur einmal angezeigt.',
-    webhookUrl: 'Webhook-URL',
-    secretOnce: 'Secret (nur einmal angezeigt)',
-    done: 'Fertig',
-    fieldName: 'Name',
-    fieldNamePlaceholder: 'z. B. github-push',
-    fieldDescription: 'Beschreibung',
-    fieldDescriptionPlaceholder: 'Was dieser Webhook tut (optional)',
-    fieldEvents: 'Events',
-    fieldEventsPlaceholder: 'durch Kommas getrennt, für alle leer lassen',
-    fieldSkills: 'Skills',
-    fieldSkillsPlaceholder: 'durch Kommas getrennte Skill-Namen (optional)',
-    fieldDeliver: 'Zustellen an',
-    fieldDeliverOnly: 'Nur die Payload zustellen',
-    fieldSignature: 'Signatur',
-    fieldSignatureHint: 'Das einzige Signaturschema, das diese Route akzeptiert. GitHub-, GitLab- und Linear-Zustellungen brauchen ihre eigene Festlegung.',
-    signatureOptions: {
-      generic: 'Generisch (mit Zeitstempel)',
-      github: 'GitHub',
-      gitlab: 'GitLab',
-      linear: 'Linear'
-    },
-    fieldPrompt: 'Prompt',
-    fieldPromptPlaceholder: 'Anweisungen für den Agenten, wenn dieser Webhook ausgelöst wird (optional)',
-    nameRequired: 'Name erforderlich',
-    create: 'Erstellen',
-    creating: 'Wird erstellt …',
-    created: 'Erstellt',
-    createFailed: (detail: string) => `Erstellen fehlgeschlagen: ${detail}`,
-    copy: 'Kopieren',
-    deliverOptions: {
-      log: 'Log',
-      telegram: 'Telegram',
-      discord: 'Discord',
-      slack: 'Slack',
-      email: 'E-Mail',
-      github_comment: 'GitHub-Kommentar'
-    }
-  },
+  webhooks: deWebhooks,
   profiles: {
     close: 'Profile schließen',
     nameHint:

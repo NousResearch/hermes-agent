@@ -535,7 +535,18 @@ export const zhRedesign: RedesignOverlay = {
     restartNeeded: 'Webhook 已启用。请重启 Hermes 以开始接收事件。',
     restartGateway: '重启 Hermes',
     restartFailed: (detail: string) => `Hermes 重启失败${detail}`,
-    enabledRestarting: 'Webhook 已启用；Hermes 正在重启…'
+    enabledRestarting: 'Webhook 已启用；Hermes 正在重启…',
+    routine: {
+      destinationRoutine: '运行现有例程',
+      routine: '例程',
+      routinePlaceholder: '选择例程',
+      noRoutines: '此智能体还没有例程。',
+      routineRequired: '请选择要运行的例程',
+      routineHint: '使用例程自身的指令、技能和投递设置。每个事件运行一次，与其计划并行。',
+      eventContextPlaceholder: '本次运行时附加到例程指令（可选）',
+      runsRoutine: '运行例程',
+      missingRoutine: (id: string) => `例程不存在（${id}）`
+    }
   },
   profiles: {
     close: '关闭智能体',

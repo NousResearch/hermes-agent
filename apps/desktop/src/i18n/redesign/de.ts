@@ -539,7 +539,18 @@ export const deRedesign: RedesignOverlay = {
       'Webhooks sind aktiviert, aber Hermes braucht vor dem Onlinegehen des Empfängers noch einen Neustart.',
     restartGateway: 'Hermes neu starten',
     restartFailed: (detail: string) => `Hermes-Neustart fehlgeschlagen${detail}`,
-    enabledRestarting: 'Webhooks aktiviert; Hermes wird neu gestartet …'
+    enabledRestarting: 'Webhooks aktiviert; Hermes wird neu gestartet …',
+    routine: {
+      destinationRoutine: 'Bestehende Routine ausführen',
+      routine: 'Routine',
+      routinePlaceholder: 'Routine auswählen',
+      noRoutines: 'Dieser Agent hat noch keine Routinen.',
+      routineRequired: 'Wähle eine Routine aus',
+      routineHint: 'Es gelten die eigenen Anweisungen, Skills und die Zustellung der Routine. Jedes Ereignis führt sie einmal aus, neben ihrem Zeitplan.',
+      eventContextPlaceholder: 'Wird den Anweisungen der Routine für diesen Lauf hinzugefügt (optional)',
+      runsRoutine: 'Führt Routine aus',
+      missingRoutine: (id: string) => `Fehlende Routine (${id})`
+    }
   },
   profiles: {
     close: 'Agenten schließen',

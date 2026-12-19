@@ -33,6 +33,7 @@ import { esSharedMetrics } from './es_shared_metrics'
 import { esThemePicker } from './es_theme_picker'
 import { esUpdateChannel } from './es_update_channel'
 import { esUpdateWait } from './es_update_wait'
+import { esWebhooks } from './es_webhooks'
 import { introEs } from './intro-es'
 import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
@@ -3482,80 +3483,7 @@ export const esOverrides = {
     },
     platformIntro: {}
   },
-  webhooks: {
-    search: 'Buscar webhooks…',
-    loading: 'Cargando webhooks…',
-    loadFailed: 'No se pudieron cargar los webhooks',
-    subscriptions: count => `Suscripciones (${count})`,
-    hint: 'Los cambios en las suscripciones se recargan al instante cuando el receptor está en ejecución. Las suscripciones desactivadas rechazan los eventos entrantes.',
-    empty: 'Aún no hay suscripciones de webhook.',
-    disabledTitle: 'Receptor de webhooks desactivado',
-    disabledBody:
-      'Los webhooks tienen su propia plataforma de gateway. Actívalos aquí para aceptar eventos HTTP entrantes; los canales de chat solo son necesarios cuando una suscripción entrega contenido a Telegram, Discord, Slack u otro canal.',
-    enable: 'Activar webhooks',
-    enabling: 'Activando…',
-    enabled: name => `Activado: "${name}"`,
-    disabled: name => `Desactivado: "${name}"`,
-    enableRow: 'Activar',
-    disableRow: 'Desactivar',
-    delete: 'Eliminar',
-    deleting: 'Eliminando…',
-    deleted: 'Webhook eliminado',
-    deleteTitle: 'Eliminar webhook',
-    deleteDescPrefix: 'Esto eliminará permanentemente ',
-    deleteDescSuffix: '. No se puede deshacer.',
-    deleteFailed: name => `No se pudo eliminar "${name}"`,
-    toggleFailed: (name, enabled) => `No se pudo ${enabled ? 'activar' : 'desactivar'} "${name}"`,
-    newSubscription: 'Nueva suscripción',
-    restarting: 'Reiniciando el gateway…',
-    restartNeeded:
-      'Los webhooks están activados, pero el gateway todavía debe reiniciarse para que el receptor pueda ponerse en línea.',
-    restartGateway: 'Reiniciar gateway',
-    restartingGateway: 'Reiniciando…',
-    restartFailed: detail => `Falló el reinicio del gateway${detail}`,
-    enabledRestarting: 'Webhooks activados; reiniciando el gateway…',
-    all: '(todos)',
-    deliverOnly: 'solo entrega',
-    createdTitle: 'Suscripción creada',
-    createdSecretHint: 'Copia el secreto ahora; solo se muestra una vez.',
-    webhookUrl: 'URL del webhook',
-    secretOnce: 'Secreto (se muestra una vez)',
-    done: 'Listo',
-    fieldName: 'Nombre',
-    fieldNamePlaceholder: 'p. ej., github-push',
-    fieldDescription: 'Descripción',
-    fieldDescriptionPlaceholder: 'Qué hace este webhook (opcional)',
-    fieldEvents: 'Eventos',
-    fieldEventsPlaceholder: 'separados por comas; en blanco para todos',
-    fieldSkills: 'Skills',
-    fieldSkillsPlaceholder: 'nombres de skills separados por comas (opcional)',
-    fieldDeliver: 'Entregar a',
-    fieldDeliverOnly: 'Entregar solo la carga útil',
-    fieldSignature: 'Firma',
-    fieldSignatureHint: 'El único esquema de firma que acepta esta ruta. Las entregas de GitHub, GitLab y Linear necesitan su propio esquema.',
-    signatureOptions: {
-      generic: 'Genérica (con marca de tiempo)',
-      github: 'GitHub',
-      gitlab: 'GitLab',
-      linear: 'Linear'
-    },
-    fieldPrompt: 'Prompt',
-    fieldPromptPlaceholder: 'Instrucciones para el agente cuando se active este webhook (opcional)',
-    nameRequired: 'Nombre obligatorio',
-    create: 'Crear',
-    creating: 'Creando…',
-    created: 'Creado',
-    createFailed: detail => `No se pudo crear: ${detail}`,
-    copy: 'Copiar',
-    deliverOptions: {
-      log: 'Registro',
-      telegram: 'Telegram',
-      discord: 'Discord',
-      slack: 'Slack',
-      email: 'Correo electrónico',
-      github_comment: 'Comentario de GitHub'
-    }
-  },
+  webhooks: esWebhooks,
   profiles: {
     close: 'Cerrar perfiles',
     nameHint: 'Letras minúsculas, dígitos, guiones y guiones bajos. Debe empezar con una letra o dígito.',

@@ -487,6 +487,12 @@ hermes webhook subscribe pr-feedback \
 
 The job reference is validated when you create the subscription, so typos surface immediately.
 
+### From the desktop app
+
+In **Webhooks → New subscription**, set **When an event arrives** to **Run an existing routine** and pick the routine. The form then hides **Deliver to**, **Deliver payload only** and **Skills** (the routine's own settings apply), and the prompt field becomes **Event context**, added to the routine's instructions for that run. Several webhooks can run the same routine, alongside its schedule; the routine's page lists them under **Incoming webhooks**, and says so while the routine is paused (its events are not run).
+
+Through the API, `POST /api/webhooks` takes an optional `cron_job`: the routine's **id** in the request's own profile. A name, or an id from another profile, is a `400`, as is `cron_job` together with `deliver_only`. `GET /api/webhooks` reports each route's `cron_job` (`null` for an agent route).
+
 ### Notes
 
 - `cron_job` and `deliver_only` are mutually exclusive (the adapter refuses to start if a route sets both). A cron job handles its own delivery.

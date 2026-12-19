@@ -33,6 +33,7 @@ import { frSharedMetrics } from './fr_shared_metrics'
 import { frThemePicker } from './fr_theme_picker'
 import { frUpdateChannel } from './fr_update_channel'
 import { frUpdateWait } from './fr_update_wait'
+import { frWebhooks } from './fr_webhooks'
 import { introFr } from './intro-fr'
 import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
@@ -3497,80 +3498,7 @@ export const frOverrides = {
     },
     platformIntro: {}
   },
-  webhooks: {
-    search: 'Rechercher des webhooks...',
-    loading: 'Chargement des webhooks...',
-    loadFailed: 'Échec du chargement des webhooks',
-    subscriptions: (count: number) => `Abonnements (${count})`,
-    hint: "Les modifications d'abonnement rechargent à chaud une fois que le récepteur est en cours d'exécution. Les abonnements désactivés rejettent les événements entrants.",
-    empty: 'Aucun abonnement webhook pour le moment.',
-    disabledTitle: 'Récepteur de webhooks désactivé',
-    disabledBody:
-      "Les webhooks sont leur propre plateforme gateway. Activez-les ici pour accepter les événements HTTP entrants ; les canaux de conversation ne sont nécessaires que lorsqu'un abonnement livre vers Telegram, Discord, Slack ou un autre canal.",
-    enable: 'Activer les webhooks',
-    enabling: 'Activation...',
-    enabled: (name: string) => `Activé : « ${name} »`,
-    disabled: (name: string) => `Désactivé : « ${name} »`,
-    enableRow: 'Activer',
-    disableRow: 'Désactiver',
-    delete: 'Supprimer',
-    deleting: 'Suppression...',
-    deleted: 'Webhook supprimé',
-    deleteTitle: 'Supprimer le webhook',
-    deleteDescPrefix: 'Cela supprimera définitivement ',
-    deleteDescSuffix: '. Cela ne peut pas être annulé.',
-    deleteFailed: (name: string) => `Échec de la suppression de « ${name} »`,
-    toggleFailed: (name, enabled) => `Échec : ${enabled ? 'activation' : 'désactivation'} de « ${name} »`,
-    newSubscription: 'Nouvel abonnement',
-    restarting: 'Redémarrage du gateway...',
-    restartNeeded:
-      "Les webhooks sont activés, mais le gateway a toujours besoin d'un redémarrage avant que le récepteur puisse se connecter.",
-    restartGateway: 'Redémarrer le gateway',
-    restartingGateway: 'Redémarrage...',
-    restartFailed: (detail: string) => `Échec du redémarrage du gateway${detail}`,
-    enabledRestarting: 'Webhooks activés ; redémarrage du gateway...',
-    all: '(tous)',
-    deliverOnly: 'livraison uniquement',
-    createdTitle: 'Abonnement créé',
-    createdSecretHint: "Copiez le secret maintenant — il n'est affiché qu'une fois.",
-    webhookUrl: 'URL du webhook',
-    secretOnce: 'Secret (affiché une fois)',
-    done: 'Terminé',
-    fieldName: 'Nom',
-    fieldNamePlaceholder: 'ex. github-push',
-    fieldDescription: 'Description',
-    fieldDescriptionPlaceholder: 'Ce que fait ce webhook (facultatif)',
-    fieldEvents: 'Événements',
-    fieldEventsPlaceholder: 'séparés par des virgules, laissez vide pour tous',
-    fieldSkills: 'Skills',
-    fieldSkillsPlaceholder: 'noms de skills séparés par des virgules (facultatif)',
-    fieldDeliver: 'Livrer vers',
-    fieldDeliverOnly: 'Livrer le payload uniquement',
-    fieldSignature: 'Signature',
-    fieldSignatureHint: 'Le seul schéma de signature accepté par cette route. Les livraisons GitHub, GitLab et Linear exigent leur propre schéma.',
-    signatureOptions: {
-      generic: 'Générique (horodatée)',
-      github: 'GitHub',
-      gitlab: 'GitLab',
-      linear: 'Linear'
-    },
-    fieldPrompt: 'Invite',
-    fieldPromptPlaceholder: "Instructions pour l'agent quand ce webhook se déclenche (facultatif)",
-    nameRequired: 'Nom requis',
-    create: 'Créer',
-    creating: 'Création...',
-    created: 'Créé',
-    createFailed: (detail: string) => `Échec de la création : ${detail}`,
-    copy: 'Copier',
-    deliverOptions: {
-      log: 'Journal',
-      telegram: 'Telegram',
-      discord: 'Discord',
-      slack: 'Slack',
-      email: 'E-mail',
-      github_comment: 'Commentaire GitHub'
-    }
-  },
+  webhooks: frWebhooks,
   profiles: {
     close: 'Fermer les profils',
     nameHint: 'Lettres minuscules, chiffres, tirets et underscores. Doit commencer par une lettre ou un chiffre.',

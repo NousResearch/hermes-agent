@@ -33,10 +33,12 @@ import { jaSharedMetrics } from './ja_shared_metrics'
 import { jaThemePicker } from './ja_theme_picker'
 import { jaUpdateChannel } from './ja_update_channel'
 import { jaUpdateWait } from './ja_update_wait'
+import { jaWebhooks } from './ja_webhooks'
 import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const jaOverrides = {
+  webhooks: jaWebhooks,
   githubPrLink: {
     stateMerged: 'マージ済み',
     stateOpen: 'オープン',

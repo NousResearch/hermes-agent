@@ -474,6 +474,8 @@ class WebhookCreate(BaseModel):
     secret: Optional[str] = None  # omit to auto-generate
     # Omitted: new routes are pinned to generic, an edit keeps the stored pin.
     signature: Optional[Literal["generic", "github", "gitlab", "linear"]] = None
+    # Stable id of an existing routine in the request's profile: each event fires that routine.
+    cron_job: Optional[str] = None
 
 class WebhookEnabledToggle(BaseModel):
     enabled: bool

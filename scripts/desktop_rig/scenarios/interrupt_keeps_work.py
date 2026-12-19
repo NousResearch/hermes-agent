@@ -1,12 +1,15 @@
 """A message sent while the agent is working: does the interrupted turn's work stay in the chat?
 
-The fake model answers a message containing ``[[tool-loop: <n>]]`` with a slow run of tool calls
-(text + ``sleep 2`` each). Each leg starts that turn, waits for a few calls, sends a second message
-(``display.busy_input_mode`` defaults to ``interrupt``), then reads the chat right after the send and
-once the new turn settles: the interrupted turn's step lines and whether a "Worked for" line holds them.
+The fake model answers ``[[tool-loop: <n>]]`` with a slow run of tool calls; ``RIG_BACKGROUND=1``
+makes the working turn one a background command's completion woke instead (no prompt row of its
+own). Each leg waits for a few calls, sends a second message (``display.busy_input_mode`` defaults
+to ``interrupt``), then counts the "Worked for" lines right after the send and once the new turn
+settles. In background mode the first turn has its own line, so the woken turn's work must add a
+second. ``RIG_MACHINE=<label>`` runs the chat on a remote machine (``up --machine "<label>=REF"``).
 
-    just desktop-rig shoot --run "$RUN" scripts/desktop_rig/scenarios/interrupt_keeps_work.py \\
-        --expect "head.after_summary=True" --expect "head.settled_summary=True"
+    RIG_MACHINE=Box RIG_BACKGROUND=1 just desktop-rig shoot --run "$RUN" \\
+        scripts/desktop_rig/scenarios/interrupt_keeps_work.py \\
+        --expect "head.after_lines=2" --expect "head.settled_lines=2"
 """
 
 import glob
@@ -88,7 +91,9 @@ def run(leg) -> None:
     leg.record("shape_after", leg.eval(SHAPE))
     after = timeline[-1]
     leg.record("after_steps", after["steps"])
-    leg.record("after_summary", bool(after["summaries"]))
+    # The prompted turn has a line of its own (it started the background command, or worked before
+    # the send); the interrupted turn's work must add a second one, not vanish into the first.
+    leg.record("after_lines", len(after["summaries"]))
     leg.shot("2-just-after-send")
 
     deadline = time.monotonic() + 60
@@ -97,6 +102,6 @@ def run(leg) -> None:
     time.sleep(1.5)
     settled = leg.eval(STATE)
     leg.record("settled_steps", settled["steps"])
-    leg.record("settled_summary", bool(settled["summaries"]))
+    leg.record("settled_lines", len(settled["summaries"]))
     leg.record("settled_summaries", settled["summaries"])
     leg.shot("3-settled")

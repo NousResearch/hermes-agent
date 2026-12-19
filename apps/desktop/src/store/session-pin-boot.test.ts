@@ -271,4 +271,32 @@ describe('pin and unpin intent survives a restart', () => {
       expect(second.$pinnedSessionIds.get()).toEqual(pinned ? [] : ['a'])
     }
   })
+
+  it("keeps another window's unsent re-pin when this window's server row says unpinned", async () => {
+    // X pinned it itself, and the server confirmed it.
+    const x = await bootWithCachedPins([])
+    const y = await bootWithCachedPins([])
+    x.$sessions.set([row('a', { pinned: false })])
+    x.pinSession('a')
+    await flush()
+    await flush()
+    x.$sessions.set([row('a', { pinned: true })])
+    y.$sessions.set([row('a', { pinned: true })])
+    y.unpinSession('a')
+    await flush()
+    await flush()
+    patch.mockImplementationOnce(() => Promise.reject(new Error('offline')))
+    y.pinSession('a')
+    await flush()
+    await flush()
+    patch.mockClear()
+
+    // X still mirrors the old pin and now reads the server's unpin.
+    x.$sessions.set([row('a', { pinned: false })])
+    const restarted = await bootWithCachedPins(x.$pinnedSessionIds.get())
+    restarted.$sessions.set([row('a', { pinned: false })])
+    await flush()
+
+    expect(patch).toHaveBeenCalledWith('a', true, undefined)
+  })
 })

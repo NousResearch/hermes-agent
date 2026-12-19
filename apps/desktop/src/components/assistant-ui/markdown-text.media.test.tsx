@@ -217,6 +217,28 @@ describe('MessageTextContent MEDIA directives', () => {
     await waitFor(() => expect(container.querySelector('audio[controls]')).not.toBeNull())
     expect(container.textContent).not.toContain('MEDIA:')
   })
+
+  it('keeps a bare backticked MEDIA: mention in prose as inline code instead of a broken file card', () => {
+    const prose =
+      'Send a `text_to_speech` clip (`MEDIA:` to chat) before your morning/evening walk, or during `study` blocks.'
+    const { container } = render(<MessageTextContent text={prose} />)
+
+    const codeTexts = Array.from(container.querySelectorAll('code')).map(node => node.textContent)
+
+    expect(codeTexts).toEqual(['text_to_speech', 'MEDIA:', 'study'])
+    expect(container.textContent).not.toContain('%20')
+    expect(container.textContent).not.toContain('Preview unavailable')
+    expect(container.textContent).toContain('morning/evening walk')
+  })
+
+  it('keeps a MEDIA: path containing a closing parenthesis inside one link without leaking percent-encoded prose', () => {
+    const { container } = render(<MessageTextContent text="See MEDIA:/tmp/my)report.pdf done" />)
+
+    expect(container.textContent).not.toContain('%20')
+    expect(container.textContent).not.toContain('%29')
+    expect(container.textContent).toContain('my)report.pdf')
+    expect(container.textContent).toContain('done')
+  })
 })
 
 describe('MessageTextContent filesystem markdown images', () => {

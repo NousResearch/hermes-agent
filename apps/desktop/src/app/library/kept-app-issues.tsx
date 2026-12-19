@@ -51,15 +51,28 @@ export function KeptAppIssues({ appId, appTitle, owner }: KeptAppIssuesProps) {
   const [revoking, setRevoking] = useState<KeptAppIssueBindingStatus | null>(null)
   const inFlight = useRef<null | string>(null)
 
+  // Only the latest read for the current owner may set the controls: a slow answer for the
+  // previous owner never draws its buttons under the agent now on screen.
+  const readSeq = useRef(0)
+
   const refresh = useCallback(async () => {
+    const seq = ++readSeq.current
+
     try {
-      setState(await listKeptAppIssues(owner, appId))
+      const next = await listKeptAppIssues(owner, appId)
+
+      if (seq === readSeq.current) {
+        setState(next)
+      }
     } catch {
-      setState(null) // not the owner on this machine: no issue controls at all
+      if (seq === readSeq.current) {
+        setState(null) // not the owner on this machine: no issue controls at all
+      }
     }
   }, [owner, appId])
 
   useEffect(() => {
+    setState(null)
     void refresh()
   }, [refresh])
 

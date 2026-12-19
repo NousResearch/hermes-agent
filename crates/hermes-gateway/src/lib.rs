@@ -14,6 +14,7 @@ pub mod protocol;
 pub(crate) mod responses_api;
 pub mod server;
 pub mod stream;
+pub mod telegram_media;
 pub mod telegram_poller;
 
 pub use acp::*;

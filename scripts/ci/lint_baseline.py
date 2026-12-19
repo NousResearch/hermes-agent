@@ -677,20 +677,20 @@ def cmd_diff(args: argparse.Namespace) -> int:
     return rc
 
 
-# Paths ty actually consumes: Python sources and stubs, its config files, and .gitignore
-# (which changes what ty discovers). A TypeScript-only diff cannot change ty's diagnostics.
-_TY_RELEVANT_SUFFIXES = (".py", ".pyi")
-_TY_RELEVANT_NAMES = {"pyproject.toml", "ty.toml", ".ty.toml", ".gitignore", "setup.cfg"}
+# Only these are known not to feed ty: web sources, docs and media. Everything else -
+# Python, config, lock files, extensionless scripts, anything new - still runs the gate,
+# so an unknown input fails safe instead of being skipped.
+_TY_IRRELEVANT_SUFFIXES = frozenset({
+    ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".css", ".scss", ".html", ".md", ".mdx",
+    ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico", ".woff", ".woff2",
+})
 
 
 def _affects_ty(changes: list[gitio.Change]) -> bool:
-    """Whether any changed path can change ty's diagnostics."""
+    """Whether any changed path may change ty's diagnostics (unknown paths count as yes)."""
     for change in changes:
         for path in (change.old, change.new):
-            if not path:
-                continue
-            p = Path(path)
-            if p.suffix in _TY_RELEVANT_SUFFIXES or p.name in _TY_RELEVANT_NAMES or not p.suffix:
+            if path and Path(path).suffix.lower() not in _TY_IRRELEVANT_SUFFIXES:
                 return True
     return False
 

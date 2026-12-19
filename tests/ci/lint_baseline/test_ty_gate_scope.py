@@ -17,6 +17,12 @@ def test_ty_gate_skips_a_typescript_only_diff(tmp_path, monkeypatch, capfd):
     changes = gitio.changed_files(repo, base, "HEAD")
     assert not lint_baseline._affects_ty(changes)
 
+    # Unknown suffixes fail safe: a .json change still runs the gate.
+    (repo / "pkg/data.json").write_text("{}\n", encoding="utf-8")
+    _git(repo, "add", "--all")
+    _git(repo, "commit", "-q", "-m", "unknown suffix")
+    assert lint_baseline._affects_ty(gitio.changed_files(repo, base, "HEAD"))
+
     monkeypatch.setattr(lint_baseline, "_diff_python_changes", lambda *a, **k: ([], [], {}, changes))
     monkeypatch.setattr(lint_baseline, "_resolve_sha", lambda *a, **k: base)
 

@@ -699,13 +699,12 @@ def _check_shadowed_bundled_plugins(should_fix: bool, f: Finding) -> None:
         except Exception as exc:  # health: allow BLE001 -- doctor reports; a plugin loader crash must not end the run
             check_warn("Plugin discovery failed while checking overrides", f"({exc})")
     manager = get_plugin_manager()
-    attempted = getattr(manager, "_bundled_override_keys", frozenset())  # gated in, so a load was attempted
     for key, path in agents:
         plugin = manager._plugins.get(key)
-        if key in attempted and plugin is not None and not plugin.enabled and plugin.error \
+        if plugin is not None and getattr(plugin, "load_failed", False) \
                 and os.path.normcase(os.path.abspath(str(plugin.manifest.path or ""))) == os.path.normcase(os.path.abspath(path)):
             check_warn(f"{key}: your copy at {path} failed to load", f"({plugin.error})")
-            f.manual_issues.append(plugins_overrides.message(key, path, plugin.error))
+            f.manual_issues.append(plugins_overrides.message(key, path, plugin.error or "unknown error"))
         else:
             check_ok(f"{key}: your copy at {path} overrides the built-in copy")
     for name, path in dashboards:

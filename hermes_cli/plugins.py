@@ -45,7 +45,7 @@ from hermes_cli.plugins_manifest import (
 from hermes_cli.plugins_discovery import (
     ENTRY_POINTS_GROUP, _get_disabled_plugins, _get_enabled_plugins, collect_directory_manifests,
     discover_entrypoint_manifests, gate_manifest, plugin_discovery_suppressed, plugin_tree_signature,
-    resolve_manifest_winners, scan_directory, shadowed_bundled_manifests,
+    resolve_manifest_winners, scan_directory,
 )
 from hermes_cli.plugins_loader import (
     PluginHomeMoved, PluginLoaderMixin, _BARE_MODULE_SCOPE, _MODULE_NAMESPACE_LOCK, _NS_PARENT, _evict_modules,
@@ -643,28 +643,14 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         # load survivors in requires_plugins order (see resolve_plugin_load_order).
         winners = resolve_manifest_winners(manifests)
         to_load = {k: m for k, m in winners.items() if self._gate_manifest(m, disabled, enabled, frozenset(winners))}
-        overrides = {k: v for k, v in shadowed_bundled_manifests(manifests, winners).items() if k in to_load}
-        self._bundled_override_keys = frozenset(overrides)
         for lookup_key in resolve_plugin_load_order(to_load):
             manifest = to_load[lookup_key]
             self._warn_python_dependencies(manifest)
             self._validate_plugin_config_schema(manifest)
             self._load_plugin(manifest)
-        self._note_override_outcomes(overrides)
         if manifests:
             logger.info("Plugin discovery complete: %d found, %d enabled", len(self._plugins),
                         sum(1 for p in self._plugins.values() if p.enabled))
-
-    def _note_override_outcomes(self, shadowed: dict) -> None:
-        """A user copy overriding a bundled plugin that failed to load is off, as always; say so once, with its
-        path as discovered and the remedy (#125437 R). Hermes never switches copies itself; nothing is stored."""
-        from hermes_cli import plugins_overrides
-
-        for key, (override, _bundled) in shadowed.items():
-            loaded = self._plugins.get(key)
-            if loaded is not None and loaded.manifest is override and override.path and not loaded.enabled \
-                    and loaded.error:  # an import error, no register(), a version gate: the copy cannot run
-                plugins_overrides.warn_failed(key, override.path, loaded.error)
 
     def _gate_manifest(
         self, manifest: PluginManifest, disabled: set[str], enabled: Optional[set[str]], keys=frozenset(),

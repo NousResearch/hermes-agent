@@ -2801,7 +2801,7 @@ def _resolve_compress_call(
 
 def _run_summary_dispatch(
     agent: Any, messages: list, compress_fn: Callable[..., Any], compress_kwargs: dict[str, Any], *,
-    commit_fence: Optional[CompressionCommitFence], attempt_generation: Any, hard_cancel_event: Any,
+    commit_fence: Optional[CompressionCommitFence], attempt_generation: Any, hard_cancel_event: Any, snapshot: Any = None,
 ) -> list:
     """Run the compressor under the fence's progress hook, deadline and interrupt guard."""
     # Publish progress to the commit fence so hosts extend deadlines while tokens
@@ -2846,7 +2846,7 @@ def _run_summary_dispatch(
                 # Real summary work now: publish it as the working attempt so later no-op entry claims (lock
                 # sit-outs, gates, the cancelled-fence skip above) cannot supersede its candidate (#112482).
                 _mark_compressor_working_attempt(agent.context_compressor, attempt_generation)
-                compressed = compress_keeping_turn(agent, compress_fn, messages, compress_kwargs)
+                compressed = compress_keeping_turn(agent, compress_fn, messages, compress_kwargs, snapshot)
                 # Freeze a hard stop that arrived after the last provider attempt but before session state rotates.
                 if hard_cancel_event is not None and hard_cancel_event.is_set():
                     raise AuxiliaryExplicitCancellation()
@@ -3688,7 +3688,7 @@ def _run_summary_phase(
             approx_tokens=approx_tokens, focus_topic=focus_topic)
         compressed = _run_summary_dispatch(
             agent, messages, wrap_compress_with_native_manual(agent, compress_fn, system_message=system_message, force=force, focus_topic=focus_topic, check_stale=_raise_if_stale_attempt),
-            compress_kwargs, commit_fence=commit_fence, attempt_generation=attempt.generation, hard_cancel_event=hard_cancel_event)
+            compress_kwargs, commit_fence=commit_fence, attempt_generation=attempt.generation, hard_cancel_event=hard_cancel_event, snapshot=messages_before_compression)
     except AuxiliaryExplicitCancellation:
         try:
             attempt.restore_compressor(agent.context_compressor)

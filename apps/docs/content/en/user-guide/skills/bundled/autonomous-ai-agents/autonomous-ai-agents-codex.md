@@ -87,6 +87,26 @@ process(action="submit", session_id="<id>", data="yes")
 process(action="kill", session_id="<id>")
 ```
 
+## Hosted Sessions (Codex Cloud)
+
+`codex --cloud` runs the session on Codex Cloud instead of this machine. Use it
+only when the task must run there; local execution stays the default.
+
+```
+# Start the session in a saved Cloud environment
+terminal(command="codex --cloud --env <ENV_ID> 'Add the retry wrapper to the API client'", workdir="~/project", pty=true)
+
+# Recover the same session after a disconnect; do not resend the prompt
+terminal(command="codex resume --cloud <SESSION_ID>", pty=true)
+```
+
+`--env` names a saved Cloud environment and requires `--cloud`. Confirm the
+repository and revision inside the session before it edits anything, and keep the
+Codex session ID private and separate from the Hermes terminal session ID.
+Disconnecting detaches without stopping the Cloud session, so work may still be
+running: resume it instead of resubmitting the prompt. If `codex --help` does not
+list `--cloud`, report that instead of silently running locally.
+
 ## Key Flags
 
 | Flag | Effect |

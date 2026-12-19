@@ -360,7 +360,7 @@ def step_rebuild_plugin_dependencies() -> dict:
     from hermes_cli.default_plugins import _popen_detached
     from pm.paths import install_root
 
-    _popen_detached(runtime_command(install_root(), ("--scope", "plugin-deps"), module=__name__))
+    _popen_detached(runtime_command(install_root(), ("--scope", "plugin-deps"), module="hermes_cli.post_update"))
     return {"ok": True, "started": True}
 
 

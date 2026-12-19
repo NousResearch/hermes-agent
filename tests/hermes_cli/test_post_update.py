@@ -443,6 +443,7 @@ def test_a_store_update_rebuilds_enabled_plugins_packages_once_for_the_new_insta
     monkeypatch.setattr(pm.install, "sealed", lambda: True)
     assert step() == {"ok": True, "started": True}
     assert len(spawned) == 1 and "plugin-deps" in " ".join(spawned[0])
+    assert "hermes_cli.post_update" in " ".join(spawned[0])  # also when this module runs as __main__
     monkeypatch.setattr("hermes_logging.setup_logging", lambda **kw: None)
     assert post_update.main(["--scope", "plugin-deps"]) == 0
     assert synced == [{"explicit": True}]

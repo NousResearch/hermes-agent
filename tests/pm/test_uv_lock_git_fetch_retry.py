@@ -1,6 +1,7 @@
 """`uv lock` fetches core's git-sourced requirements; a failed fetch is retried, then explained (#167508)."""
 from __future__ import annotations
 
+import io
 import os
 from pathlib import Path
 import shutil
@@ -13,7 +14,8 @@ from pm.environment import GIT_FETCH_ATTEMPTS, PythonEnvironment
 from pm.package import InstallError
 
 
-def test_a_failed_git_fetch_is_retried_then_named_as_a_network_problem(tmp_path, monkeypatch):
+@pytest.mark.parametrize("streamed", [False, True], ids=["captured", "streamed"])
+def test_a_failed_git_fetch_is_retried_then_named_as_a_network_problem(tmp_path, monkeypatch, streamed):
     uv = shutil.which("uv")
     assert uv, "this test drives the real uv"
     missing = (tmp_path / "unreachable.git").as_uri()
@@ -29,8 +31,10 @@ def test_a_failed_git_fetch_is_retried_then_named_as_a_network_problem(tmp_path,
     env.update(HOME=str(home), USERPROFILE=str(home), XDG_CONFIG_HOME=str(home), XDG_CONFIG_DIRS=str(home))
     waits: list[float] = []
     monkeypatch.setattr(environment.time, "sleep", waits.append)
+    # A real install streams uv's output and keeps only a bounded tail; a git error must survive it.
+    padding = io.StringIO()
     lock_env = PythonEnvironment(uv=Path(uv), python=Path(sys.executable), destination=tmp_path / "venv",
-                                 cache=tmp_path / "cache", env=env)
+                                 cache=tmp_path / "cache", env=env, output=padding if streamed else None)
 
     with pytest.raises(InstallError) as caught:
         lock_env.lock(source, timeout=120)

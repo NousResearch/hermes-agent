@@ -623,8 +623,9 @@ dispatcher does; a worker killed before it reaches that line is a plain
 synthetic nudges when it detects the model is about to stop without a terminal
 board tool call. This catches the common case where the model narrates the next
 step ("Let me write the report") and stops with `finish_reason=stop`. The nudge
-reminds the model to call `kanban_complete`, `kanban_request_review` or `kanban_block`
-immediately. A worker that already handed its card off (`kanban_request_review`, or
+tells the worker to carry on with unfinished work, then call `kanban_complete` or
+`kanban_request_review` once the work is checked. If it can't proceed, it should
+call `kanban_block` and explain why. A worker that already handed its card off (`kanban_request_review`, or
 `kanban_request_changes` from a reviewer) is never nudged — the handoff is its terminal
 call, and the nudge never asks it to `kanban_complete` a card that is under review. This
 guard is active only for the dispatcher-spawned worker itself (`HERMES_KANBAN_TASK` is

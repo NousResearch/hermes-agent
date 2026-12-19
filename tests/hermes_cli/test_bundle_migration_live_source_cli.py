@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import base64
 import contextlib
 import os
 from pathlib import Path
@@ -44,12 +43,18 @@ def _published_launcher(source_root: Path, hermes_home: Path, command: str) -> s
 
 
 def _cmd_fallback_launcher(source_root: Path, hermes_home: Path, command: str) -> subprocess.Popen:
-    """What the shipped ``hermes.cmd`` fallback runs (``_launchers._cmd_launcher_body``): the launcher script,
-    base64-wrapped, naming the checkout only inside the encoded script."""
+    """What the shipped ``hermes.cmd`` fallback runs, rendered by the real ``_launchers._cmd_launcher_body``:
+    the launcher script, encoded, naming the checkout only inside it."""
+    import re
+
+    from hermes_cli._launchers import _cmd_launcher_body
+
     script = (f"import os, re, sys\nsys.path.insert(0, {str(source_root)!r})\n"
               "from hermes_cli.main import main\nsys.exit(main())\n")
-    code = f"import base64; exec(base64.b64decode('{base64.b64encode(script.encode()).decode()}'))"
-    return _start([sys.executable, "-I", "-c", code, command], "base64",
+    body = _cmd_launcher_body(Path(sys.executable), script)
+    inline = re.search(r' -I -c "([^"]+)" %\*', body)
+    assert inline is not None, body
+    return _start([sys.executable, "-I", "-c", inline.group(1), command], "base64",
                   env={**os.environ, "HERMES_HOME": str(hermes_home)})
 
 

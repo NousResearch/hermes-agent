@@ -144,6 +144,18 @@ def test_version_and_image_are_emitted_and_offhost_image_is_dropped_not_fatal(mo
     assert entries["offhost"]["image"] == "" and entries["offhost"]["version"] == "1.4.0"
 
 
+def test_title_is_emitted_and_empty_when_unset(mod, tmp_path):
+    # Feed readers (Marketplace, Desktop) get the curated human name ("NVIDIA App"), not only the slug.
+    catalog = tmp_path / "plugin-catalog"
+    catalog.mkdir()
+    _write_entry(catalog, "nvidia-app", title="  NVIDIA App ")
+    _write_entry(catalog, "plain")
+
+    entries = {e["name"]: e for e in mod.load_catalog_entries(catalog)}
+    assert entries["nvidia-app"]["title"] == "NVIDIA App"
+    assert entries["plain"]["title"] == ""
+
+
 def test_non_https_docs_url_is_dropped_not_fatal(mod, tmp_path):
     # docsUrl is the one field the docs site renders as an <a href>, so a
     # javascript: value must never survive extraction; the entry stays.

@@ -7,6 +7,7 @@ Contracts:
 - an id the catalog does not know, or a plugin this OS cannot run, is drawn failed and never installed
 - an approved row installs and reports what went live; the card never witnesses the outcome
 - a ClawHub skill reads as installed through the id its hub source lists, never another source's
+- a plugin search lists the best matches first, each with its title and a one-sentence summary
 """
 
 import json
@@ -342,3 +343,33 @@ def test_search_rows_mark_an_installed_clawhub_hit_but_not_another_sources_bare_
     monkeypatch.setattr("tools.skills_hub_search.unified_search", lambda query, sources, limit: hits)
 
     assert [row["installed"] for row in _skill_rows("agent git oracle")] == [True, False]
+
+
+def test_plugin_search_rows_rank_best_first_and_say_what_each_plugin_does(monkeypatch):
+    from hermes_cli import plugin_catalog
+    from tools.connectors.catalog_tool import SUMMARY_MAX_CHARS
+
+    def entry(name, description, title=""):
+        return plugin_catalog.entry_from_mapping({
+            "name": name, "repo": f"https://github.com/example/{name}", "sha": "a" * 40,
+            "description": description, "maintainer": "example", "title": title}, name)
+
+    entries = [
+        entry("aardvark", "Pays from a wallet. Also tracks receipts."),
+        entry("hermes-wallet", "Self-custody wallet for agents. Swap, send and bridge.",
+              title="Hermes Wallet by Example"),
+        entry("notes", "Keeps " + "very " * 60 + "long notes. Second sentence."),
+    ]
+    monkeypatch.setattr(plugin_catalog, "load_catalog_live", lambda: entries)
+
+    def search(query):
+        return json.loads(manage_catalog({"action": "search", "kind": "plugin", "query": query},
+                                         connection_callback=lambda payload: None, card_surface=True))["results"]
+
+    titled, untitled = search("wallet")
+    assert (titled["id"], titled["display"], titled["title"], titled["summary"]) == (
+        "hermes-wallet", "Hermes Wallet by Example", "Hermes Wallet by Example", "Self-custody wallet for agents.")
+    assert (untitled["id"], untitled["display"], untitled["title"], untitled["summary"]) == (
+        "aardvark", "Aardvark", "", "Pays from a wallet.")
+    [long] = search("notes")
+    assert len(long["summary"]) <= SUMMARY_MAX_CHARS and long["summary"].startswith("Keeps very very")

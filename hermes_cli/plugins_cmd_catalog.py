@@ -845,13 +845,15 @@ def pin_label(entry: PluginCatalogEntry) -> str:
     return f"{entry.version} @ {entry.sha[:8]}" if entry.version else entry.sha[:8]
 
 
-def _render_entries(entries: list[PluginCatalogEntry], console) -> None:
+def _render_entries(entries: list[PluginCatalogEntry], console, *, ranked: bool = False) -> None:
+    """``ranked``: *entries* are search results, best first, and keep that order; a browse groups by shelf."""
     from hermes_cli.plugins_cmd import _table
     table = _table(((("Name", "bold")), ("Category", None), ("Tier", None), ("Description", None),
                     ("Pinned", "dim"), ("Capabilities", "dim")), title="Hermes Plugin Catalog (curated)")
     rank = {name: i for i, name in enumerate(CATALOG_TIERS)}
     style = {"official": "cyan", "verified": "green", "community": "magenta"}
-    for e in sorted(entries, key=lambda e: (e.category, rank.get(e.tier, len(rank)), e.name)):
+    rows = entries if ranked else sorted(entries, key=lambda e: (e.category, rank.get(e.tier, len(rank)), e.name))
+    for e in rows:
         tier = f"[{style.get(e.tier, 'magenta')}]{e.tier}[/{style.get(e.tier, 'magenta')}]"
         desc = e.description if len(e.description) <= 60 else e.description[:57] + "..."
         name = e.name + (f"\n[yellow]needs Hermes {e.requires_hermes}[/yellow]" if catalog_hermes_error(e) else "")
@@ -863,7 +865,8 @@ def _render_entries(entries: list[PluginCatalogEntry], console) -> None:
 
 
 def cmd_search(term: str = "", *, json_output: bool = False) -> None:
-    """Search the curated catalog (name/description/declared tools); empty term = browse everything."""
+    """Search the curated catalog (name/title/description/declared tools), best match first; empty term =
+    browse everything."""
     from hermes_cli.plugins_cmd import _console
     matches = filter_entries(load_catalog_live(), term)
     if json_output:
@@ -875,7 +878,7 @@ def cmd_search(term: str = "", *, json_output: bool = False) -> None:
         console.print(f"[yellow]No catalog entries matched '{term}'[/yellow]" if term
                       else "[dim]No catalog entries available.[/dim]")
         return
-    _render_entries(matches, console)
+    _render_entries(matches, console, ranked=bool(term.strip()))
 
 
 def cmd_info(name: str) -> None:

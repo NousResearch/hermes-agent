@@ -368,13 +368,60 @@ def get_catalog_entry(name: str, catalog_dir: Optional[Path] = None) -> Optional
     return next((e for e in load_catalog(catalog_dir) if e.name == name), None)
 
 
+# Relevance tiers, best first (the Desktop catalog's ``rankCatalogMatches``): a name or title beats a
+# declared tool, and a mention in the description comes last.
+_TIER_EXACT, _TIER_PREFIX, _TIER_NAME, _TIER_TOOL, _TIER_DESCRIPTION = range(5)
+
+
+def _search_text(value: str) -> str:
+    """Lowercase with ``-``/``_`` read as spaces (the Desktop catalog's ``searchText``)."""
+    return " ".join(value.lower().replace("-", " ").replace("_", " ").split())
+
+
+def _whole_word(word: str) -> Callable[[str], bool]:
+    """Whether search-form text holds *word* as a whole word, plural ``s``/``es`` allowed: ``defi`` finds
+    "DeFi" and "defi-agent" but not "define" or a ``dict_define`` tool, which a substring match ranked
+    among the hits. The substring test first skips the regex for the many entries without the word."""
+    pattern = re.compile(rf"(?<!\w){re.escape(word)}(?:e?s)?(?!\w)")
+    return lambda text: word in text and pattern.search(text) is not None
+
+
+def _relevance_tier(entry: PluginCatalogEntry, phrase: str,
+                    words: list[tuple[str, Callable[[str], bool]]]) -> Optional[int]:
+    """*entry*'s tier for a non-empty query, or ``None`` when some query word is nowhere in it."""
+    names = [n for n in (_search_text(entry.name), _search_text(entry.title)) if n]
+    if phrase in names:
+        return _TIER_EXACT
+    if any(n.startswith(phrase) for n in names):
+        return _TIER_PREFIX
+    if any(all(w in n for w, _ in words) for n in names):
+        return _TIER_NAME
+    tools = _search_text(" ".join(entry.capabilities.provides_tools))
+    if all(is_word_of(tools) for _, is_word_of in words):
+        return _TIER_TOOL
+    description = _search_text(entry.description)
+    if all(any(w in n for n in names) or is_word_of(tools) or is_word_of(description)
+           for w, is_word_of in words):
+        return _TIER_DESCRIPTION
+    return None
+
+
 def filter_entries(entries: list[PluginCatalogEntry], query: str) -> list[PluginCatalogEntry]:
-    """Case-insensitive substring match over name, description and declared tools; empty query = all."""
-    q = (query or "").strip().lower()
-    if not q:
+    """Entries containing every query word, best match first; an empty query returns *entries* as given.
+
+    A word matches inside the name or title, and as a whole word of a declared tool or the description.
+    Order: exact name/title, name/title prefix, every word in the name/title, every word in the declared
+    tools, then the rest; catalog order holds within a tier."""
+    phrase = _search_text(query or "")
+    if not phrase:
         return entries
-    return [e for e in entries
-            if any(q in h.lower() for h in (e.name, e.description, *e.capabilities.provides_tools))]
+    words = [(w, _whole_word(w)) for w in phrase.split()]
+    tiers: list[list[PluginCatalogEntry]] = [[] for _ in range(_TIER_DESCRIPTION + 1)]
+    for entry in entries:
+        tier = _relevance_tier(entry, phrase, words)
+        if tier is not None:
+            tiers[tier].append(entry)
+    return [e for tier in tiers for e in tier]
 
 
 def search_catalog(query: str) -> list[PluginCatalogEntry]:

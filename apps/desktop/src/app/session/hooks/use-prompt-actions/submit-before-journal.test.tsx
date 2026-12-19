@@ -143,6 +143,7 @@ function existingChat(update: (key: string, value: null | string) => Promise<voi
   const { result } = renderHook(() => useSubmitPrompt(deps as never))
 
   return {
+    requestGateway,
     send: result.current,
     submits: () => requestGateway.mock.calls.filter(([method]) => method === 'prompt.submit')
   }
@@ -203,17 +204,23 @@ it('keeps an accepted plain send accepted when the journal write fails after it'
   expect(plain.submits()).toHaveLength(1)
 })
 
-it('sends once even when browser storage cannot retain the prompt or its receipt', async () => {
+it('sends even when browser storage is full and retains the exact payload for an explicit retry', async () => {
   const chat = existingChat(vi.fn())
   delete bridge.hermesDesktop
   vi.spyOn(pageStorage(), 'setItem').mockImplementation(() => {
     throw new DOMException('Storage full', 'QuotaExceededError')
   })
 
+  chat.requestGateway.mockRejectedValueOnce(new Error('connection closed'))
+  const options = { submission_id: 'one', composerScope: 'stored-a', agentNote: 'ctx' }
   await act(async () => {
-    expect(await chat.send('with a note', { submission_id: 'one', composerScope: 'stored-a', agentNote: 'ctx' })).toBe(true)
+    expect(await chat.send('with a note', options)).toBe(false)
   })
-
   expect(chat.submits()).toHaveLength(1)
-  expect(chat.submits()[0]?.[1]).toMatchObject({ submission_id: 'one', text: 'with a note' })
+
+  await act(async () => {
+    expect(await chat.send('with a note', { ...options, agentNote: 'changed' })).toBe(true)
+  })
+  expect(chat.submits()).toHaveLength(2)
+  expect(chat.submits()[1]?.[1]).toEqual(chat.submits()[0]?.[1])
 })

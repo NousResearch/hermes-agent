@@ -1,9 +1,10 @@
-"""Summary-hook dispatch and cancellation rollback for context compression."""
+"""Summary-hook dispatch, grounding, and cancellation rollback for context compression."""
 
 from __future__ import annotations
 
 import inspect
 import logging
+import re
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from agent.auxiliary_client import AuxiliaryExplicitCancellation
@@ -30,6 +31,91 @@ def accepts_keyword_argument(callable_obj: Any, name: str) -> bool:
 
 
 class SummaryDispatchMixin:
+    @classmethod
+    def _latest_user_task_snapshot(cls, messages: list[dict[str, Any]]) -> Optional[str]:
+        """Return a deterministic task-snapshot line from the newest real user turn.
+        The summarizer must not invent the active-task anchor from a prompt example or a stale prior
+        summary; this grounds it in the exact compacted turns."""
+        # Reuse the runtime's real-user predicate so scaffolding rows can never anchor.
+        from agent.conversation_compression import _is_real_user_message
+        # Cycle-safe lazy imports: this module is imported at context_compressor's top.
+        from agent.context_compressor import (
+            _ACTIVE_TASK_MAX_CHARS, _authored_request_text, _typed_user_text,
+        )
+        from agent.context_compressor import _content_text_for_contains, _redact_compaction_text
+        from agent.compression_marker import elide
+
+        for msg in reversed(messages):
+            if msg.get("role") != "user" or not _is_real_user_message(msg):
+                continue
+            text = _redact_compaction_text(_typed_user_text(_content_text_for_contains(msg.get("content"))).strip())
+            if not text:
+                continue
+            if len(text) > _ACTIVE_TASK_MAX_CHARS:
+                # Past the cap, drop a gateway reply quote first so elision cannot keep the quote
+                # and cut the request.
+                text = _redact_compaction_text(_authored_request_text(msg.get("content"))) or text
+            text = re.sub(r"\s+", " ", text)
+            # Elide AFTER repr: repr would escape the marker's "Hermes's" and hide a copy from the
+            # guard. Authored text within the cap stays whole; a longer request split out of an
+            # oversized turn is restated verbatim by _reappend_inflight_user_task, not by this snapshot.
+            text = repr(text) if len(text) <= _ACTIVE_TASK_MAX_CHARS else elide(repr(text), _ACTIVE_TASK_MAX_CHARS)
+            return (
+                f"User asked (deterministic, from compacted turns): {text}\n"
+                "Historical only; newer protected-tail messages after this summary win."
+            )
+        return None
+
+    @classmethod
+    def _ground_historical_task_snapshot(cls, summary: str, messages: list[dict[str, Any]],
+                                         previous_task_section: Optional[str] = None) -> str:
+        """Force the task snapshot section to match a real user turn when possible.
+
+        ``previous_task_section`` (iterative updates only): the task section of the summary this
+        update folds. Grounding retargets the section to the newest compacted ask; when that ask is
+        a different, later exchange, the earlier task-defining context would be dropped from the
+        chain and every later generation (a restart resume included) works from the tail's framing
+        alone. Keep both: the earlier task line(s) first, then the fresh anchor -- one section, so
+        every consumer matching the heading (and the provenance validator) is unaffected."""
+        from agent.context_compressor import HISTORICAL_TASK_HEADING, _HISTORICAL_TASK_SECTION_RE
+
+        snapshot = cls._latest_user_task_snapshot(messages)
+        if not snapshot:
+            return summary
+
+        # The staticmethod lives on the composing class; resolve it lazily to dodge the import cycle.
+        from agent import context_compressor as _cc
+
+        body = _cc.ContextCompressor._strip_summary_prefix(summary)
+        # Keep the trailing blank line: re.sub eats it, and a glued "## " heading breaks
+        # this regex on the next compaction (deleting every following section).
+        carried = ""
+        if previous_task_section:
+            carried_body = previous_task_section.strip()
+            # The fresh anchor retargets the section to the newest ask; keep the carried context
+            # only when it adds something beyond that anchor.
+            if carried_body and carried_body != snapshot and snapshot.splitlines()[0] not in carried_body:
+                carried = (
+                    f"{carried_body}\n\n"
+                    "Earlier task context carried from the previous summary; the newer ask below"
+                    " is what to act on now.\n\n"
+                )
+        replacement = f"{HISTORICAL_TASK_HEADING}\n{carried}{snapshot}\n\n"
+        if _HISTORICAL_TASK_SECTION_RE.search(body):
+            # Replace the first task section and drop every later one: a summarizer that emits both the
+            # canonical heading and the legacy alias would otherwise leave a second, undisclaimed task section.
+            seen = False
+
+            def _collapse(_m: re.Match) -> str:
+                nonlocal seen
+                if seen:
+                    return ""
+                seen = True
+                return replacement
+
+            return _HISTORICAL_TASK_SECTION_RE.sub(_collapse, body).strip()
+        return f"{replacement}{body}".strip()
+
     def adopt_main_credential(self, agent: Any) -> None:
         """Point the compressor's main-route key at the key ``agent`` sends right now (#138469).
 

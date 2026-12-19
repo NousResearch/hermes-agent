@@ -150,7 +150,7 @@ def run_preflight_compression(
         _pre_api_input = v.messages
         v.messages, v.active_system_prompt = agent._compress_context(
             v.messages, system_message, approx_tokens=request_pressure_tokens,
-            task_id=effective_task_id, trigger="pre_api",
+            task_id=effective_task_id, trigger="overflow" if provider_overflow_preflight else "pre_api",
         )
         if is_interrupt_requested(agent):
             # Stop wins: a pass cut short by Stop proves nothing (even if a timeout raced
@@ -336,7 +336,7 @@ def compress_after_tool_results(
         messages, active_system_prompt = agent._compress_context(
             messages, system_message, approx_tokens=_real_tokens, task_id=effective_task_id, trigger="post_tool",
         )
-        if messages is _post_tool_input and compression_skipped_due_to_lock(agent):
+        if messages is _post_tool_input and (compression_skipped_due_to_lock(agent) or compression_blocked_transiently(agent)):
             # Lock-skip no-op is a temporary defer, not evidence about compressibility:
             # refund so a lock-loser loop doesn't burn the budget toward exhausted.
             # #69870 lock-skip / #97488 transient-block: this pass no-oped for a TEMPORARY reason (another

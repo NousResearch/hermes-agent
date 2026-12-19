@@ -2,9 +2,77 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `a0e9591e6389a553c9f9d8c483babbefe271c882`
+Pinned commit: `8bd598e61082fe27bb44a5fe72422c446426a424`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `8bd598e6108`
+
+The interval `a0e9591e6389a553c9f9d8c483babbefe271c882..8bd598e61082fe27bb44a5fe72422c446426a424` contains **44 non-merge commits** (**44 total** including **0 merge commits**). The individual commit diffs touch **246 commit-file entries** across **122 distinct paths** and sum to **`+4,386/-2,136`**; the net tree delta is **121 files**, **`+3,296/-1,046`** (**net `+2,250`**), because successive commits revise the same transfer, pause, and queue paths and one test file is modified and then restored to its starting content. The cumulative interval `580460aaab995a8091689a1ef53f4fe0191d97eb..8bd598e61082fe27bb44a5fe72422c446426a424` contains **2,498 non-merge commits** (**2,656 total** including **158 merge commits**). Its individual non-merge commit diffs touch **8,646 commit-file entries** across **3,150 distinct path entries** and sum to **`+203,968/-53,766`**; the net tree delta is **3,117 files**, **`+179,195/-28,993`** (**net `+150,202`**). Neither interval changes a `.rs` path. The 44 commits change no `skills/`, `optional-skills/`, or `locales/` path; the cumulative net delta's **3** `skills/`, **7** `optional-skills/`, and **35** `locales/` paths all predate this interval. No Rust source was changed.
+
+The 44 commits form three contiguous series: seven cloud profile-copy and project-snapshot commits, eighteen package-update gateway pause/exit commits, and nineteen goal, steering, and queue-pause commits. Every commit is listed once below with its file count and `+/-` total.
+
+| Series | Commits | Files | `+/-` |
+|---|---:|---:|---:|
+| Cloud profile copy and project snapshot | 7 | 45 | `+1,412/-879` |
+| Package-update gateway pause/exit | 18 | 72 | `+1,651/-927` |
+| Goal, steering, and queue pause | 19 | 129 | `+1,323/-330` |
+| **Total** | **44** | **246** | **`+4,386/-2,136`** |
+
+| Upstream commit | Series | Files | `+/-` | Change |
+|---|---|---|---:|---|
+| `bc4f6b9874c` | cloud profile copy | 11 | `+366/-63` | A copied profile keeps its chats, stores, credentials, and files; name planning treats names already used by the batch as taken, and an undo with no recorded run succeeds with an empty result. |
+| `8a1fe39febf` | cloud profile copy | 3 | `+658/-640` | Splits the copy-store transfer tests from the replace-client tests; test-only. |
+| `e52460e64bb` | cloud profile copy | 10 | `+142/-42` | Copies only the profile's own projects and routes, moves paths whole, and leaves the receiving machine's own projects untouched. |
+| `9a3e88719d1` | cloud profile copy | 9 | `+69/-26` | On receive, never modifies a cloud project or another profile's reply; project identity stays stable. |
+| `0587a43491f` | cloud profile copy | 7 | `+101/-59` | Moves media paths one file at a time and keeps project ids as identity. |
+| `9523bf429a6` | cloud profile copy | 3 | `+41/-38` | Packs a profile's projects from a private snapshot of the project store. |
+| `017254a573e` | cloud profile copy | 2 | `+35/-11` | A project store that cannot be copied within the pack deadline fails the pack instead of producing a partial archive. |
+| `f3648a4d2ef` | package-update gateway pause/exit | 5 | `+225/-10` | Waits for paused package gateways to exit before a package update is installed. |
+| `29e91ec4b10` | package-update gateway pause/exit | 1 | `+6/-3` | Narrows process-id and start-time types; type-check only. |
+| `3e2370c743e` | package-update gateway pause/exit | 2 | `+8/-8` | Moves the gateway-exit timeout constant beside the package-update gateway helper; no behavior change. |
+| `7b01ef3dcd9` | package-update gateway pause/exit | 2 | `+46/-0` | Emits preparation progress while waiting for package gateways to exit. |
+| `985ce00c94a` | package-update gateway pause/exit | 7 | `+444/-45` | Hardens gateway-exit verification and bounds the relaunch waiter. |
+| `bdbf64e8a20` | package-update gateway pause/exit | 1 | `+4/-2` | Narrows the strict gateway scan's exception tuple; lint only. |
+| `237936394ec` | package-update gateway pause/exit | 1 | `+1/-7` | Keeps the relaunch waiter call on one line for the file-length cap; style only. |
+| `a49e8115db5` | package-update gateway pause/exit | 4 | `+9/-472` | Trims the gateway-wait tests to the contract; test-only. |
+| `f0d2cfe6095` | package-update gateway pause/exit | 7 | `+152/-186` | A package update waits until no other process runs from the package before proceeding. |
+| `635a18b220c` | package-update gateway pause/exit | 11 | `+276/-32` | Keeps gateways drained by an update down and resumable; records the accepted pause in the update lock and resolves the package path for the current machine. |
+| `02a8c1a8546` | package-update gateway pause/exit | 4 | `+74/-49` | A package pause fails closed without its marker and uses one update deadline. |
+| `4e29ef18464` | package-update gateway pause/exit | 4 | `+67/-20` | Retries and reports a cancel that leaves the update marker in place. |
+| `2ab44264838` | package-update gateway pause/exit | 2 | `+12/-1` | A cancel that cannot read its pause record reports that the marker may remain. |
+| `737d8f17fe8` | package-update gateway pause/exit | 2 | `+16/-1` | Counts bundled processes that launched the graphical client during a package update. |
+| `4fddf259acb` | package-update gateway pause/exit | 13 | `+257/-52` | Binds rollback to the gateway that accepted the pause, and records prepare and runtime details. |
+| `beaca03853b` | package-update gateway pause/exit | 2 | `+18/-5` | Keeps the extended pause timeout specific to package updates. |
+| `f5d7167aef8` | package-update gateway pause/exit | 2 | `+27/-2` | A failed package update still cancels a pause whose reply timed out. |
+| `8757187387b` | package-update gateway pause/exit | 2 | `+9/-32` | The package-update pause waits for the gateway's handler rather than the short default. |
+| `ee3d5742fc1` | goal and steering queue | 5 | `+146/-13` | Remembers reported goal milestones between turns and records progress in the goal state. |
+| `6e2553d9f11` | goal and steering queue | 7 | `+118/-11` | Pauses goal continuation when a person takes over a running turn; the queued wake is withdrawn. |
+| `c5fc5a4f83f` | goal and steering queue | 1 | `+5/-2` | Types the cross-version judge probe options independently of progress state; probe-only. |
+| `0b5d10aff1a` | goal and steering queue | 10 | `+87/-26` | Pauses the running goal on an explicit stop from the client, Escape, or the stop command. |
+| `b379a877942` | goal and steering queue | 1 | `+2/-0` | Compares resume state across clients without comparing wall clocks; test-only. |
+| `859ab08010f` | goal and steering queue | 2 | `+1/-2` | Documents that a client stop does not advance the queue. |
+| `4ce5f3a5cbe` | goal and steering queue | 5 | `+31/-8` | Yields an unfinished goal draft and retains long evidence quotes. |
+| `0a30b5a003f` | goal and steering queue | 32 | `+253/-108` | Requires a real reply to clear a permission pause; only input admitted after the request is judged. |
+| `795cfcb9f51` | goal and steering queue | 1 | `+5/-4` | Documents when a paused goal may check for progress. |
+| `761b8d5a9d9` | goal and steering queue | 5 | `+54/-15` | Protects newer goal edits from stale checks and incomplete evidence. |
+| `2eb3973e003` | goal and steering queue | 3 | `+40/-24` | Cites numbered report lines instead of copying long quotes through JSON. |
+| `acb1df44b59` | goal and steering queue | 14 | `+158/-32` | Yields active goal drafts for queued steering, marks human stops in the terminal client, and tracks ticket fate for corrections. |
+| `ebf93a34893` | goal and steering queue | 1 | `+14/-2` | Exposes queued steering for plain-text client messages. |
+| `ad8c14abf87` | goal and steering queue | 18 | `+213/-31` | Judges only replies admitted after the goal requests input, and persists the request boundary. |
+| `1cc3eed28e3` | goal and steering queue | 6 | `+60/-10` | Preserves individual reply times through the terminal queue. |
+| `7ecf41a2816` | goal and steering queue | 1 | `+1/-1` | Documents which replies can resume a paused goal. |
+| `46489a8c473` | goal and steering queue | 2 | `+28/-16` | Retries missing goal criteria without reassigning evidence. |
+| `802f8bcbb1f` | goal and steering queue | 10 | `+85/-11` | Keeps unread corrections held and preserves the origin of a queued command. |
+| `8bd598e6108` | goal and steering queue | 5 | `+22/-14` | Parks unread steering even when the last queue entry is hidden. |
+
+### Rust counterpart review
+
+- **Cloud profile copy and project snapshot.** This workspace has no cloud profile transfer, copy-store, project database, or project-snapshot path. Its storage schema covers sessions, transcripts, compression records, stop markers, memories, timer jobs and runs, webhook events, responses, and a schema version; profile resolution selects a local home and does not copy it. The cloud-named code that does exist covers remote sandbox terminals and messaging delivery, neither a profile-transfer surface. No counterpart and no card.
+- **Package-update gateway pause/exit.** The gateway has one shutdown signal that cancels live turns and refuses new work, and the updater checks manifests and stages digest-verified artifacts. Neither has a package-update handshake, a pause marker, a control socket, a process scan for package-launched clients, or a resumable drained-gateway state. The series therefore has no Linux counterpart; no card.
+- **Goal, steering, and queue pause.** The goal manager, milestone and criteria records, judge, permission pause, continuation wake, and queue-hold authority have no counterpart: `goal` appears only as delegated brief text and unrelated test data, and there is no goal state or continuation path. The steering surface is partial: the gateway's turn-controls registry keeps a bounded per-session FIFO of plain steering strings and merges them into the next turn, while the turn engine keeps a bounded session queue drained at reply and call boundaries; an explicit stop commits a durable stop marker and cancels the live turn and its children. Missing are per-item tickets, origin or surface metadata, read/unread and held state, withdraw and requeue, a redirect path distinct from steering, and a durable queue hold across restart. The queue can therefore merge a correction into a later unrelated prompt, and a stop cannot drop or park unread items by identity.
+
+Two follow-up cards are recommended for the partial steering surface: (1) add ticket, origin, and read/held state to the existing bounded steering queue, and make an explicit stop drop or hold unread items instead of merging them into the next prompt; (2) add ticket-scoped withdrawal and requeue plus a redirect path distinct from steering, so a correction can cancel only the active request and an undelivered item returns to its place. The goal manager and queue-hold authority would be new product surfaces and remain backlog rather than parity work. No Rust source was changed.
 
 ## Synchronization through `a0e9591e638`
 

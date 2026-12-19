@@ -731,8 +731,6 @@ class WebhookAdapter(BasePlatformAdapter):
         The rendered prompt is transient per-run context (same rail as ``cronjob(action='run', prompt=...)``);
         the job's own prompt, skills, model and delivery apply. Same auth/rate-limit/filter/script/idempotency
         pipeline as agent routes; 202 immediately, the run happens on a worker thread."""
-        if isinstance(route_config.get("batch"), dict):
-            return queue_cron_event(self, route_config, route_name, event_type, delivery_id, profile, prompt)
         job_ref = str(route_config["cron_job"])
         event_context = (f"This run was triggered by webhook event '{event_type}' on route '{route_name}' "
                          f"(not the schedule).\n\n{prompt}")
@@ -760,9 +758,6 @@ class WebhookAdapter(BasePlatformAdapter):
         except Exception:
             logger.exception("[webhook] cron-trigger failed job=%s route=%s", job_ref, route_name)
             return None
-
-    def _release_delivery_id(self, profile: Optional[str], route_name: str, delivery_id: str) -> None:
-        self._seen_deliveries.pop(_WebhookDeliveryIdentity.from_parts(profile, route_name, delivery_id), None)
 
     async def _handle_batch_control(self, request):
         return await handle_batch_control(self, request)
@@ -878,6 +873,8 @@ class WebhookAdapter(BasePlatformAdapter):
         if non_durable and (refused := await self._claim_non_durable_delivery(delivery_identity, receipt_home, now)):
             return refused
         if route_config.get("cron_job"):
+            if isinstance(route_config.get("batch"), dict):
+                return await queue_cron_event(self, route_config, route_name, event_type, delivery_id, profile, prompt)
             return self._handle_cron_trigger(prompt, route_config, route_name, event_type, delivery_id, profile)
         if route_config.get("deliver_only"):
             return await self._handle_deliver_only(prompt, payload, route_config, route_name, event_type, delivery_id,

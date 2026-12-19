@@ -193,12 +193,15 @@ async def run_cron_batch(adapter, key: tuple[str, str], events: list[QueuedEvent
     profile = key[0] or None
     result = await adapter._fire_cron_job(key[1], batch_context(events), events[0].route_name, profile)
     if not (result or {}).get("claimed"):
+        by_route: dict[str, list[str]] = {}
         for e in events:
-            adapter._release_delivery_id(profile, e.route_name, e.delivery_id)
+            by_route.setdefault(e.route_name, []).append(e.delivery_id)
+        for route_name, ids in by_route.items():
+            await adapter._release_deliveries(profile, route_name, tuple(ids))
 
 
-def queue_cron_event(adapter, route_config: dict, route_name: str, event_type: str, delivery_id: str,
-                     profile: Optional[str], prompt: str):
+async def queue_cron_event(adapter, route_config: dict, route_name: str, event_type: str, delivery_id: str,
+                           profile: Optional[str], prompt: str):
     from aiohttp import web  # lazy: the adapter is only constructed when aiohttp is installed
     job_ref = str(route_config["cron_job"])
     state = adapter._batcher.add(batch_key(profile, job_ref),
@@ -206,7 +209,7 @@ def queue_cron_event(adapter, route_config: dict, route_name: str, event_type: s
     body = {"route": route_name, "cron_job": job_ref, "event": event_type, "delivery_id": delivery_id,
             "pending": state["pending"], "running": state["running"]}
     if state.get("full"):
-        adapter._release_delivery_id(profile, route_name, delivery_id)
+        await adapter._release_deliveries(profile, route_name, (delivery_id,))
         return web.json_response({**body, "status": "error", "error": "Batch queue is full"}, status=429)
     return web.json_response({**body, "status": "queued"}, status=202)
 

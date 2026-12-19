@@ -1392,7 +1392,20 @@ export const zhOverrides = {
     computerUse: {
       accessibility: '辅助功能',
       screenRecording: '屏幕录制',
-      driverHealth: '驱动健康状态'
+      driverHealth: '驱动健康状态',
+      appAccess: {
+        title: '应用访问',
+        description: '智能体可以查看但不能操作的应用。与上方的操作系统权限相互独立。',
+        readOnly: '只读',
+        placeholder: '应用名称，例如 Notes',
+        add: '设为只读',
+        allowInteraction: '允许操作',
+        empty: '没有只读应用。智能体可以操作它捕获的任何应用。',
+        unsupported: '配置中的设置不受支持，按只读处理',
+        bypass: '这些工具对此智能体开启时无法强制只读，因为它们可以直接控制应用：',
+        relaunch: '只读立即生效。重新允许操作会在新对话中生效。',
+        saveFailed: '无法保存应用访问设置'
+      }
     },
     about: {
       updates: '更新',

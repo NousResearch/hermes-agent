@@ -1680,7 +1680,20 @@ export const deOverrides = {
     computerUse: {
       accessibility: 'Bedienungshilfen',
       screenRecording: 'Bildschirmaufnahme',
-      driverHealth: 'Treiberstatus'
+      driverHealth: 'Treiberstatus',
+      appAccess: {
+        title: 'App-Zugriff',
+        description: 'Apps, die der Agent ansehen, aber nicht bedienen darf. Getrennt von den Betriebssystemberechtigungen oben.',
+        readOnly: 'Nur lesen',
+        placeholder: 'App-Name, z. B. Notizen',
+        add: 'Nur lesen erlauben',
+        allowInteraction: 'Bedienung erlauben',
+        empty: 'Keine App ist schreibgeschützt. Der Agent kann jede erfasste App bedienen.',
+        unsupported: 'Nicht unterstützte Einstellung in der Konfiguration, wird als „Nur lesen“ behandelt',
+        bypass: 'Schreibgeschützte Apps lassen sich nicht durchsetzen, solange diese Werkzeuge für diesen Agenten aktiv sind, da sie Apps direkt steuern können:',
+        relaunch: '„Nur lesen“ gilt sofort. Erneut erlaubte Bedienung gilt in neuen Chats.',
+        saveFailed: 'App-Zugriff konnte nicht gespeichert werden'
+      }
     },
     about: {
       updates: 'Updates',

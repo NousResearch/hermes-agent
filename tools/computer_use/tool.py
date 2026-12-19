@@ -27,6 +27,7 @@ from hermes_constants import get_hermes_home_override
 from agent.image_eviction_policy import image_dimensions_from_bytes
 from tools.computer_use.backend import ActionResult, CaptureResult, ComputerUseBackend, UIElement
 from tools.computer_use.cua_backend_parse import _positive_int
+from tools.computer_use.permissions import app_access_rules, read_only_rule_for
 
 logger = logging.getLogger(__name__)
 
@@ -115,6 +116,9 @@ _backend_displays: dict[str, str] = {}  # DISPLAY the cached backend was spawned
 _backend_last_used: dict[str, float] = {}     # time.monotonic() of the last admission or finished call
 _backend_idle_limits: dict[str, float] = {}   # seconds, read in the owning profile's scope at install; 0 = never
 _backend_homes: dict[str, Optional[str]] = {}  # the installing call's profile override: teardown runs in it
+# Read-only app rules in force when each backend started. A rule removed from config later keeps binding that
+# runtime (widening needs a new one); a rule added later binds at once (current config is unioned in per call).
+_backend_read_only: dict[str, frozenset] = {}
 _IDLE_SWEEP_S = 60.0
 _idle_sweeper_started = threading.Event()
 # Approval grants live in the shared store (``approval.gate``: session set + permanent allowlist), keyed by the
@@ -205,6 +209,7 @@ def _install_backend(sid: str, backend: ComputerUseBackend, permission_mode: str
     _backend_idle_limits[sid] = 0.0 if on_user_device else idle_stop_seconds()
     _backend_last_used[sid] = time.monotonic()
     _backend_homes[sid] = get_hermes_home_override()  # the profile only: a whole context would pin the call's objects
+    _backend_read_only[sid] = app_access_rules()[0]
     if _backend_idle_limits[sid] > 0 and not _idle_sweeper_started.is_set():
         _idle_sweeper_started.set()
         # health: allow HX012 -- one process-wide sweep; each backend carries its own profile's limit
@@ -215,6 +220,7 @@ def _detach_locked(sid: str) -> tuple[Optional[ComputerUseBackend], Optional[thr
     """Remove one session's cache entries. Caller holds ``_backend_lock``."""
     _backend_permission_modes.pop(sid, None), _backend_displays.pop(sid, None)
     _backend_last_used.pop(sid, None), _backend_idle_limits.pop(sid, None), _backend_homes.pop(sid, None)
+    _backend_read_only.pop(sid, None)
     backend, call_lock = _backends.pop(sid, None), _backend_call_locks.pop(sid, None)
     return backend, call_lock
 
@@ -425,6 +431,10 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
         _bd_ensure_started()  # headless gateway: bring the profile's screen up before the backend probes DISPLAY
     if (err := _reject_unsafe(action, args)) is not None:
         return err
+    with _backend_lock:  # refuse before the approval prompt: a read-only app is never worth asking about
+        cached = _backends.get(sid := _scoped_sid(session_id, device_task))
+    if (err := _app_access_refusal(action, args, sid, cached)) is not None:
+        return err
     scopes = ([action] if action in _ACTIONS and _ACTIONS[action].destructive else []) + (
         ["bring_to_front"] if args.get("bring_to_front") or (action == "focus_app" and args.get("raise_window")) else [])
     for scope in scopes:
@@ -461,6 +471,8 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
                         "A human took over this desktop while the action ran; its result was discarded. "
                         "Tell the user what you need and re-capture once they hand back.")
             _fence()  # input actions never receive fence=; refuse before the device op starts
+            if (err := _app_access_refusal(action, args, sid, backend)) is not None:
+                return err  # re-checked on the backend that will act (it may have just started)
             result = _dispatch(backend, action, args, fence=_fence, session_id=session_id or None)
             _fence()
             return result
@@ -469,6 +481,37 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
     except Exception as e:
         logger.exception("computer_use %s failed", action)
         return json.dumps({"error": f"{action} failed: {e}"})
+
+def _app_access_refusal(action: str, args: dict[str, Any], sid: str, backend) -> Optional[str]:
+    """``app_read_only`` JSON when a state-changing action would reach an app this profile made read-only.
+
+    Read actions (capture, listings, wait) always pass. Input goes to the backend's sticky target, so that target
+    decides (``focus_app`` decides by its ``app``); an unknown target fails closed while any rule exists. Rules =
+    current config ∪ the rules the running backend started with, so removing a rule needs a new runtime."""
+    spec = _ACTIONS.get(action)
+    if spec is None or not spec.destructive:
+        return None
+    current = app_access_rules()[0]
+    pinned = _backend_read_only.get(sid, frozenset()) if backend is not None else frozenset()
+    if not (rules := current | pinned):
+        return None
+    if backend is not None and rules != pinned:
+        with _backend_lock:  # a rule added mid-session also binds this runtime until it is replaced
+            if _backends.get(sid) is backend:
+                _backend_read_only[sid] = rules
+    target = args.get("app") if action == "focus_app" else getattr(backend, "_last_app", None)
+    if not str(target or "").strip():
+        reason = (f"{action} has no known target app and this profile has read-only apps "
+                  f"({', '.join(sorted(rules))}); capture the app you mean to use first")
+    elif (rule := read_only_rule_for(target, rules)) is None:
+        return None
+    else:
+        reason = f"{target!r} is read-only for this profile (computer_use.app_access: {rule}): it can be captured, not driven"
+        if rule not in current:
+            reason += ("; the rule was relaxed after this computer-use session started, which only applies to a new "
+                       "session (start a new chat or restart Hermes)")
+    return json.dumps({"ok": False, "action": action, "code": "app_read_only", "error": reason,
+                       "hint": "Read it with capture; ask the user to allow interaction for this app in Settings."})
 
 def _request_approval(action: str, args: dict[str, Any]) -> Optional[str]:
     """None if approved, else a JSON error string. The decision (yolo bypass, session/permanent grants, CLI prompt,

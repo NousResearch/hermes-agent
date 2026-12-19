@@ -1684,7 +1684,20 @@ export const esOverrides = {
     computerUse: {
       accessibility: 'Accesibilidad',
       screenRecording: 'Grabación de pantalla',
-      driverHealth: 'Estado del controlador'
+      driverHealth: 'Estado del controlador',
+      appAccess: {
+        title: 'Acceso a apps',
+        description: 'Apps que el agente puede ver pero no controlar. Independiente de los permisos del sistema operativo de arriba.',
+        readOnly: 'Solo lectura',
+        placeholder: 'Nombre de la app, p. ej. Notas',
+        add: 'Hacer de solo lectura',
+        allowInteraction: 'Permitir interacción',
+        empty: 'Ninguna app es de solo lectura. El agente puede interactuar con cualquier app que capture.',
+        unsupported: 'Ajuste no compatible en la configuración, se trata como solo lectura',
+        bypass: 'Las apps de solo lectura no se pueden imponer mientras estas herramientas estén activas para este agente, porque pueden controlar apps directamente:',
+        relaunch: 'Solo lectura se aplica de inmediato. Volver a permitir la interacción se aplica en chats nuevos.',
+        saveFailed: 'No se pudo guardar el acceso a apps'
+      }
     },
     about: {
       updates: 'Actualizaciones',

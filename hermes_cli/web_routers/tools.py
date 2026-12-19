@@ -18,7 +18,7 @@ from hermes_cli.web_server_profiles import _plugin_terminal_backend_rows
 from tools.image_generation_catalog import picker_model_id
 from starlette.concurrency import run_in_threadpool
 from hermes_cli.web_models import (
-    TerminalBackendSelect, ToolsetEnvUpdate, ToolsetModelSelect, ToolsetPostSetup,
+    ComputerUseAppAccess, TerminalBackendSelect, ToolsetEnvUpdate, ToolsetModelSelect, ToolsetPostSetup,
     ToolsetProviderSelect, ToolsetToggle)
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
 from hermes_cli.web_routers._common import (
@@ -770,6 +770,36 @@ async def get_computer_use_status(profile: Optional[str] = None):
     from tools.computer_use.permissions import computer_use_status
 
     return await scoped_to_thread(profile, computer_use_status)
+
+
+@router.put("/api/tools/computer-use/app-access")
+async def set_computer_use_app_access(body: ComputerUseAppAccess, profile: Optional[str] = None):
+    """Set one app's ``computer_use.app_access`` entry in the target profile: ``read`` (capture only) or
+    ``interact`` (the default; removes the entry). Other values are refused: Hermes only offers modes it
+    enforces. Relaxing a rule applies to new computer-use sessions; tightening applies at once."""
+    from tools.computer_use.permissions import APP_ACCESS_MODES, app_access_status
+
+    app, access = (body.app or "").strip(), (body.access or "").strip().lower()
+    if not app or len(app) > 200 or any(c in app for c in "\n\r"):
+        raise _bad_request("app must be a non-empty single-line app name")
+    if access not in APP_ACCESS_MODES:
+        raise _bad_request(f"Unsupported app access {body.access!r}. Use one of: {', '.join(APP_ACCESS_MODES)}")
+
+    def _run():
+        with config_write_scope(body.profile or profile):
+            config_write_allowed_or_409(f"save computer use access for {app}")
+            config = load_config()
+            rules = _dict_section(config, "computer_use").get("app_access")
+            rules = dict(rules) if isinstance(rules, dict) else {}
+            for key in [k for k in rules if str(k).strip().lower() == app.lower()]:
+                rules.pop(key)
+            if access == "read":
+                rules[app] = "read"
+            config["computer_use"]["app_access"] = rules
+            save_config(config)
+            return app_access_status()
+
+    return {"ok": True, "app": app, "access": access, "app_access": await asyncio.to_thread(_run)}
 
 
 @router.post("/api/tools/computer-use/permissions/grant")

@@ -62,7 +62,8 @@ export interface ChatBarProps {
   /** The redesign's empty-chat landing around the composer: the greeting that sits above it, moving
    *  with it wherever it docks. */
   landing?: { above: ReactNode }
-  onCancel: () => Promise<void> | void
+  // `advance`: an interrupt that exists to reach the queue (Send now), not a person's Stop.
+  onCancel: (intent?: 'advance') => Promise<void> | void
   onChangeCwd?: (cwd: string, sessionId?: string) => Promise<void>
   onAddContextRef?: (refText: string, label?: string, detail?: string) => void
   onAddUrl?: (url: string) => void

@@ -12,7 +12,7 @@ import re
 import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Protocol
 
 from hermes_scope import carry as ctx_bound
 
@@ -74,6 +74,28 @@ def is_trivial_prompt(text: Optional[str]) -> bool:
     return bool(TRIVIAL_PROMPT_RE.match(stripped))
 
 
+@dataclass(frozen=True, slots=True)
+class MemoryMessage:
+    role: str
+    text: str
+
+
+class MemoryStore(Protocol):
+    def recent(self, limit: int = 20) -> tuple[MemoryMessage, ...]:
+        """Read recent user and assistant text from the current session, oldest first."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class SessionMemory:
+    """The owner supplies a reader, not a database handle or a path."""
+
+    read: Callable[[int], tuple[tuple[str, str], ...] | None]
+
+    def recent(self, limit: int = 20) -> tuple[MemoryMessage, ...]:
+        return tuple(MemoryMessage(role, text) for role, text in (self.read(limit) or ()))
+
+
 class MemoryProvider(ABC):
     """Abstract base class for memory providers.
 
@@ -132,6 +154,9 @@ class MemoryProvider(ABC):
         so on gateway surfaces (the sink is wired per turn, after the build) an emit during
         ``initialize()`` itself does not reach the user — mid-session degradations after the wiring do.
         """
+
+    def bind_store(self, store: SessionMemory) -> None:
+        """Receive the session reader before initialization. It follows session changes and expires at shutdown."""
 
     def unavailable_reason(self) -> str:
         """User-facing hint for the "provider unavailable" warning (``initialize()`` never runs then)."""

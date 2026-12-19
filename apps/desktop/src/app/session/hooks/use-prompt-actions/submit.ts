@@ -33,6 +33,7 @@ import { clearNotifications, diskFullNotificationKey, isDiskFullError, notify, n
 import { consumePendingCredentialWarning, requestDesktopOnboarding } from '@/store/onboarding'
 import { trackPendingSubmission } from '@/store/pending-submissions'
 import { isStoredTranscriptReadOnly } from '@/store/read-only-transcript'
+import { replyToWire } from '@/store/reply-target'
 import {
   $activeSessionId,
   $sessions,
@@ -85,6 +86,7 @@ import {
   SessionRecoveryAborted,
   type SubmitTextOptions,
   submitWithAgentNoteFallback,
+  submitWithReplyToFallback,
   withSessionBusyRetry,
   withSessionNotFoundResume
 } from './utils'
@@ -909,7 +911,9 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         timestamp: submittedAt,
         attachmentRefs,
         // Said aloud as an aside's follow-up: the row the backend stores carries the same flag.
-        ...(options?.voiceAside && { voiceAside: true as const })
+        ...(options?.voiceAside && { voiceAside: true as const }),
+        // The quote header paints immediately; the stored row carries the same metadata.
+        ...(options?.replyTo && { replyTo: options.replyTo })
       })
 
       const releaseBusy = () => {
@@ -1403,6 +1407,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           // (client saw idle, server still unwinding) redirects or interrupts
           // the live turn with text the user explicitly queued.
           ...delivery,
+          ...(options?.replyTo && { reply_to: replyToWire(options.replyTo) }),
           ...(titlePreview && { title_preview: titlePreview })
         })
 
@@ -1455,7 +1460,9 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
                 const params: Record<string, unknown> = { ...prepared.params, session_id: liveId }
 
                 try {
-                  return await submitWithAgentNoteFallback(params, sendPrompt)
+                  return await submitWithAgentNoteFallback(params, sent =>
+                    submitWithReplyToFallback(sent, sendPrompt)
+                  )
                 } catch (error) {
                   // A retry whose payload no longer matches its admitted original (an attachment send
                   // offered back as text) is that original: settled as the dedupe it is, no new turn.
@@ -1479,7 +1486,9 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
                   let result: SubmitReceipt
 
                   try {
-                    result = await submitWithAgentNoteFallback(legacyParams, sendPrompt)
+                    result = await submitWithAgentNoteFallback(legacyParams, sent =>
+                      submitWithReplyToFallback(sent, sendPrompt)
+                    )
                   } catch (legacyError) {
                     // "session not found" is refused before admission: nothing ran under this identityless
                     // send, so the stale-runtime recovery below may offer it again on the recovered runtime

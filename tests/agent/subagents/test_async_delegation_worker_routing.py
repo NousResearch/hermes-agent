@@ -55,12 +55,28 @@ def test_worker_ledger_paths_are_closed_and_process_scoped(monkeypatch):
     assert store.calls[0][1]['task'] == {'goal': 'inert'}
 
 
-def test_unbound_worker_refuses_before_persistence_and_dispatch_state(monkeypatch):
+@pytest.mark.parametrize("bound", [False, True])
+def test_worker_admission_failure_never_opens_local_storage_or_starts_work(monkeypatch, bound):
     from agent.subagents import worker_ledger as worker
+
+    store = Store()
+
+    def refuse(operation, payload):
+        store.calls.append(operation)
+        raise runtime_session_store.WorkerPersistenceError("private failure")
+
     monkeypatch.setattr(runtime_session_store, '_worker_process', True)
     monkeypatch.setattr(worker, '_store', None)
     monkeypatch.setattr(ledger, '_records', {})
-    with pytest.raises(runtime_session_store.WorkerPersistenceError, match='worker_delegation_ledger_unbound'):
-        ledger.dispatch_async_delegation(goal='inert', context=None, toolsets=None, role='leaf', model=None,
-            session_key='', parent_session_id='parent', runner=lambda: {'summary': 'not run'})
-    assert ledger.active_count() == 0
+    monkeypatch.setattr(ledger, '_ledger', lambda: pytest.fail("opened canonical SQLite"))
+    monkeypatch.setattr(ledger, '_get_executor', lambda n: pytest.fail("tried to schedule"))
+    if bound:
+        monkeypatch.setattr(store, '_apply', refuse)
+        worker.bind_worker_delegation_store(store)
+    result = ledger.dispatch_async_delegation(
+        goal='inert', context=None, toolsets=None, role='leaf', model=None,
+        session_key='', parent_session_id='parent', runner=lambda: pytest.fail("ran"),
+    )
+    assert result == {"status": "rejected", "reason": "admission_failed", "error": ledger.ADMISSION_ERROR}
+    assert store.calls == (['delegation.dispatch'] if bound else [])
+    assert not ledger._records

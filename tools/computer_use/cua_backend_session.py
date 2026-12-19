@@ -15,6 +15,7 @@ import threading
 from typing import Any, Dict, List, Optional
 
 from hermes_cli._subprocess_compat import windows_hide_flags
+from tools.computer_use import cua_backend_daemon as _daemon
 from tools.computer_use import cua_backend_driver as _driver
 from tools.computer_use.cua_backend_parse import _extract_tool_result, _mcp_field, _tool_envelope
 
@@ -247,6 +248,10 @@ class _CuaDriverSession:
                 (command, args), child_env = sandbox_inv
             else:
                 assert driver_cmd is not None
+                # macOS: start the shared daemon from the pinned bundle so `mcp` never falls back to the
+                # driver's hardcoded /Applications/CuaDriver.app (#159687, #142314). No-op elsewhere.
+                self._startup_phase = "standard-daemon"
+                await asyncio.to_thread(_daemon.ensure_standard_daemon_from_pinned_app, driver_cmd)
                 (command, args), child_env = _driver._resolve_mcp_invocation(driver_cmd), _cb.cua_driver_child_env()
             _t_manifest = _time.monotonic()
             # Telemetry policy first (default: disabled), then strip Hermes secrets.

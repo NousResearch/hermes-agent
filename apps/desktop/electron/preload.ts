@@ -60,6 +60,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   getConnectionFor: payload => ipcRenderer.invoke('hermes:connection:for', payload).then(unwrapCloudSignInIpc),
   getProfileRoutes: (profiles, connectionId) =>
     ipcRenderer.invoke('hermes:plugin-profile-routes', profiles, connectionId),
+  relayOwnerId: () => ipcRenderer.invoke('hermes:relay-owner-id'),
   revalidateConnection: (opts?: { connectionId?: null | string; force?: boolean; primary?: boolean }) =>
     ipcRenderer.invoke('hermes:connection:revalidate', opts),
   getGatewayWsUrl: (profile, options) =>
@@ -625,7 +626,8 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     state: () => ipcRenderer.invoke('hermes:user-device:state'),
     setMode: (agent, mode) => ipcRenderer.invoke('hermes:user-device:set-mode', agent, mode),
     forgetAgent: (agent, renamedTo) => ipcRenderer.invoke('hermes:user-device:forget-agent', agent, renamedTo),
-    authorize: (params, agent) => ipcRenderer.invoke('hermes:user-device:authorize', params, agent),
+    authorize: (params, agent, consented) =>
+      ipcRenderer.invoke('hermes:user-device:authorize', params, agent, consented === true),
     exec: (params, agent) => ipcRenderer.invoke('hermes:user-device:exec', params, agent),
     cancel: (params, agent) => ipcRenderer.invoke('hermes:user-device:cancel', params, agent),
     release: (params, agent) => ipcRenderer.invoke('hermes:user-device:release', params, agent),

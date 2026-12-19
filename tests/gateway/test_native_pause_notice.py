@@ -65,7 +65,48 @@ async def test_paused_fifo_releases_the_messaging_waiter_with_one_notice_per_epi
         await asyncio.wait_for(authority.sessions['s'].task, 5)
         assert executed == ['FOLLOWER', 'one', 'two']
         assert not authority.sessions['s'].pause_notified
+        assert authority.sessions['s'].pause_notified_at is None  # the next pause re-notifies at once
         await viewer.close()
+    finally:
+        store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_a_lost_turn_pause_is_named_again_on_a_later_message_but_never_replayed(tmp_path, monkeypatch):
+    """#147820/#164405: after the one notice, a chat paused on a lost turn went silent for
+    hours. A message arriving once the re-notify interval has passed is told again (with the
+    /discard way out); one inside the interval stays silent, and nothing runs on its own."""
+    from gateway.platforms.event import MessageEvent
+    from gateway.session_authority import SessionAuthority
+    from gateway.session_contract import SessionActor, Submission
+    from gateway.session_ingress import admit_message, pause_notice
+    from tests.gateway.test_authority_unknown_resolution import _restarted_owner_with_unknown_head
+
+    executed = []
+    store, authority, ref, _unknown, _follower = await _restarted_owner_with_unknown_head(tmp_path, monkeypatch, executed)
+    try:
+        actor = SessionActor('human', 'p', frozenset({'session:submit'}), 'fixture')
+
+        async def admit_native(event):
+            return await authority.submit(actor, Submission(event.text, ref, {'text': event.text}, 'queue'))
+        monkeypatch.setattr(authority, 'admit_native', admit_native)
+        authority._schedule = lambda ref: SessionAuthority._schedule(authority, ref)
+        live = authority.sessions['s']
+        source = live.source
+
+        async def send(text):
+            return await asyncio.wait_for(admit_message(authority, MessageEvent(text=text, source=source)), 5)
+
+        assert PAUSE_MARKER in (await send('one') or '')
+        assert await send('two') is None  # inside the interval: silent, not spammed
+        live.pause_notified_at = time.monotonic() - 3 * 3600  # hours of silence later
+        again = await send('three')
+        assert again is not None and PAUSE_MARKER in again and '/discard' in again, again
+        assert await send('four') is None
+        assert executed == []  # the lost turn and its followers never ran on their own
+        # A transient pause lifts by itself: still told once per episode, never repeated.
+        live.pause_notified_at = time.monotonic() - 3 * 3600
+        assert pause_notice(authority, ref, 'runtime_draining') is None
     finally:
         store.close_all_db_handles()
 

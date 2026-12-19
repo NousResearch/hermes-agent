@@ -40,6 +40,45 @@ The plugin system lets you add a platform adapter without modifying any core Her
   adapter.py       # Adapter class + register() entry point
 ```
 
+### Transport protocol
+
+An adapter can implement `PlatformAdapter` without inheriting `BasePlatformAdapter`.
+Import the types from `gateway.platform_registry`. Keep the existing registration
+and wrap the transport constructor with `AdapterFactory`:
+
+```python
+from gateway.platform_registry import AdapterFactory
+
+
+def register(ctx):
+    ctx.register_platform(
+        name="my-platform", label="My Platform",
+        adapter_factory=AdapterFactory("my-platform", MyTransport, cards=True),
+        check_fn=check_requirements,
+    )
+```
+
+`MyTransport(config)` owns one account connection. Implement four async methods:
+
+- `connect(dispatch, *, report_failure, is_reconnect)` starts the listener and returns whether it connected.
+  If the listener stops unexpectedly, await `report_failure(reason, retryable=True)` to request
+  a reconnect. Use `retryable=False` when the operator needs to intervene. Both callbacks expire
+  when the connection ends. Use a short reason without credentials.
+  Await `dispatch(Inbound(...))` for each message. Use the platform's sender, chat,
+  message and thread IDs. Pair each local media path with its MIME type in `Attachment`.
+  The gateway builds the source and applies its existing routing and access rules.
+- `disconnect()` stops the listener. Discard the dispatch callback when the connection closes.
+- `get_chat_info(chat_id)` returns `ChatInfo(name, kind)`.
+- `send(message)` takes an `Outbound` and returns a `Receipt`. Respect its reply and thread
+  targets. `payload` is absent for text or carries `Media`, `ApprovalCard` or `ClarifyCard`.
+  Report success only for complete delivery. Never report a truncated command as delivered.
+
+Leave `cards` off for the built-in text prompts. With cards enabled, render exactly the
+supplied approval actions, even when only Deny remains. Keep the request ID and session
+key together. Clarification cards include the prompt ID and whether multiple choices are
+allowed. Rendering a card does not authorize a response. Apply the same sender checks and
+answer handling as a native adapter. Open questions still use the text path.
+
 ### plugin.yaml
 
 Plugin metadata. The `requires_env` and `optional_env` blocks auto-populate `hermes config` UI entries (see [Surfacing Env Vars](#surfacing-env-vars-in-hermes-config) below).

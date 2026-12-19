@@ -236,3 +236,41 @@ def test_unregistered_secondary_ignores_launch_profile_pairing_grants(mux):
     assert mux.runner._is_user_authorized(via_team_b) is False
     _pair(own, "555")
     assert mux.runner._is_user_authorized(via_team_b) is True
+
+
+def test_sender_authorization_never_waits_for_another_profiles_vault_pull(mux, tmp_path, monkeypatch):
+    """#152902: team_b's sender check enters team_b's scope on the event loop while another profile's
+    secret-source pull is in flight; it must finish without waiting for that pull."""
+    from agent.secret_sources import registry
+    from hermes_cli import env_loader
+
+    vault = tmp_path / "vault_home"
+    vault.mkdir()
+    (vault / "config.yaml").write_text("secrets:\n  command:\n    enabled: true\n    command: \"true\"\n")
+    entered, release = threading.Event(), threading.Event()
+
+    def _slow_pull(cfg, home, environ=None):
+        entered.set()
+        release.wait(timeout=20)
+        raise RuntimeError("vault unreachable")
+
+    monkeypatch.setattr(registry, "apply_all", _slow_pull)
+    env_loader.reset_secret_source_cache()
+    source = mux.team_b.build_source(chat_id="72719239", chat_type="dm", user_id="72719239")
+    puller = threading.Thread(target=env_loader.hydrate_profile_secret_sources, args=(vault,), daemon=True)
+    puller.start()
+    result, done = {}, threading.Event()
+
+    def _authorize():
+        result["allowed"] = mux.runner._is_user_authorized_for_source(source)
+        done.set()
+
+    try:
+        assert entered.wait(timeout=10)
+        threading.Thread(target=_authorize, daemon=True).start()
+        assert done.wait(timeout=5), "sender authorization waited for another profile's vault pull"
+    finally:
+        release.set()
+        puller.join(timeout=10)
+        env_loader.reset_secret_source_cache()
+    assert result["allowed"] is True

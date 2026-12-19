@@ -666,6 +666,37 @@ class GatewaySlashCommandsMixin(
             count = self._running_agent_count()
             return t("gateway.draining", count=count) if count else EphemeralReply(t("gateway.restart.in_progress"))
 
+        # A service manager restarts us; everything else needs a detached helper. Verify that a
+        # runnable copy of Hermes exists BEFORE any observable step: a Microsoft Store (MSIX)
+        # update deletes the versioned package folder (and its python.exe) while this gateway
+        # keeps serving. ACKing and stopping first would leave nothing to respawn it — fail
+        # closed here and keep the gateway up instead.
+        from gateway.restart import is_container_restart_context, is_gateway_supervisor_process
+        via_service = is_gateway_supervisor_process() or is_container_restart_context()
+        if not via_service:
+            # Bound before the probe: if the probe's own import is what fails (the package was
+            # replaced on disk), the refusal below still has its message.
+            refusal = None
+            try:
+                from gateway.restart_launch import plan_detached_restart, restart_abort_message
+                from gateway.run import _resolve_hermes_bin
+                refusal = restart_abort_message
+                viable = plan_detached_restart(
+                    _resolve_hermes_bin(), windows=sys.platform == "win32")
+            except Exception:
+                logger.warning("Could not verify a detached restart command for /restart", exc_info=True)
+                viable = None
+            if viable is None:
+                logger.warning(
+                    "Aborted /restart: no live Hermes interpreter or launcher is reachable (the "
+                    "install was likely updated or moved while the gateway was running); the "
+                    "gateway keeps running")
+                if refusal is None:
+                    return ("⚠️ /restart was not started: this install could not verify a working "
+                            "copy of Hermes to relaunch itself with. The gateway is still up and "
+                            "serving.")
+                return refusal()
+
         async def _write_marker(name: str, build, label: str) -> None:
             try:
                 await asyncio.to_thread(atomic_json_write, _hermes_home / name, build(), indent=None)
@@ -708,10 +739,7 @@ class GatewaySlashCommandsMixin(
         ack = t("gateway.draining", count=active_agents) if active_agents else EphemeralReply(t("gateway.restart.restarting"))
         sent = not active_agents and await send_restart_ack(self, self._delivery_adapter_for(event.source), event, ack)
         # Under a service manager (systemd/launchd) or Docker/Podman, exit 75 so the supervisor /
-        # restart policy restarts us — detached setsid+bash fails there (systemd KillMode=mixed kills
-        # the cgroup; tini exits with the gateway). The explicit marker covers ``sudo env -i`` wrappers.
-        from gateway.restart import is_container_restart_context, is_gateway_supervisor_process
-        via_service = is_gateway_supervisor_process() or is_container_restart_context()
+        # restart policy restarts us — the detached helper is not used there.
         self.request_restart(detached=not via_service, via_service=via_service)
         return None if sent else ack
 

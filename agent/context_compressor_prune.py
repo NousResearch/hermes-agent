@@ -31,6 +31,36 @@ def _cc():
     return context_compressor
 
 
+def _search_fields(content: str) -> dict:
+    # Project instructions are appended after dispatch, outside the result JSON.
+    body = content.partition("\n\n[Subdirectory context discovered: ")[0]
+    if body.startswith("<persisted-output>\n"):
+        preview = re.search(r"\nPreview \(first \d+ chars\):\n", body)
+        if not preview:
+            return {}
+        body = body[preview.end():]
+    # Dense search previews keep scalar fields before the untrusted match text.
+    if body.startswith("<tool-result-metadata>\n"):
+        header, end, _ = body.partition("\n</tool-result-metadata>")
+        return _cc()._json_dict(header.split("\n", 1)[1]) if end else {}
+    return _cc()._json_dict(body)
+
+
+def search_stub(args: dict, content: str) -> str:
+    """A paged search may have counted only one match beyond the returned page."""
+    result = _search_fields(content)
+    count = result.get("total_count")
+    if type(count) is not int or count < 0:
+        count = "?"
+    elif result.get("total_count_is_lower_bound") is True:
+        count = f"at least {count}"
+    suffix = " (truncated)" if result.get("truncated") is True else ""
+    return (
+        f"[search_files] {args.get('target', 'content')} search for "
+        f"'{args.get('pattern', '?')}' in {args.get('path', '.')} -> {count} matches{suffix}"
+    )
+
+
 def terminal_stub(args: dict, content: str, line_count: int) -> str:
     """One-line terminal stub. Lines are counted on the decoded ``output`` (the JSON envelope has no
     literal newlines), and a failed command keeps its last non-empty output line. The whole stub stays

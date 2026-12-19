@@ -522,6 +522,8 @@ def _result_dict(result: wire.ConnectorExecuteSingleResult) -> dict[str, Any]:
         entry["account"] = result.account
     if result.data_use is not None and result.data_use.requires:
         entry["data_use"] = list(result.data_use.requires)
+    if result.untrusted:
+        entry["untrusted"] = True
     return entry
 
 

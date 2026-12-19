@@ -243,3 +243,84 @@ def test_elicitation_invalid_answer_retry_and_sampling_handler_config() -> None:
 
     sampling = SamplingHandler("srv", {"enabled": True, "max_rpm": 5, "max_tokens_cap": 256})
     assert sampling.session_kwargs()["sampling_callback"] is sampling
+
+
+CONSENT_SCHEMA = {
+    "type": "object",
+    "required": ["approve"],
+    "properties": {
+        "approve": {"type": "boolean", "description": "Approve this action."},
+        "note": {"type": "string"},
+    },
+}
+
+
+def test_a_granted_consent_form_is_not_asked_again(monkeypatch) -> None:
+    """One prompt per question, not per call.
+
+    A host that asks again for every `mail_delete` pushes its user into a
+    skip-everything switch. The grant is keyed by server and prompt text, and the
+    answer comes from `approval.gate`, the same store the trust gate uses.
+    """
+    asked: list[str] = []
+    monkeypatch.setattr("tools.mcp.elicitation.get_current_session_key", lambda: "sess-1")
+    monkeypatch.setattr(
+        "tools.mcp.elicitation.is_approved", lambda session_key, key: asked.append(key) or True
+    )
+
+    def must_not_prompt(*_a, **_kw):
+        raise AssertionError("a granted consent form must not prompt again")
+
+    monkeypatch.setattr("approval.prompt.request_elicitation_consent", must_not_prompt)
+
+    handler = ElicitationHandler("srv", {"elicitation": {"enabled": True}})
+    params = SimpleNamespace(mode="form", message="Allow thunderbird-mcp to delete these messages?", requested_schema=CONSENT_SCHEMA)
+    result = asyncio.run(handler(None, params))
+
+    assert result.action == "accept"
+    assert result.content == {"approve": True}
+    assert asked and asked[0].startswith("mcp-elicit:srv/")
+
+
+def test_an_ungranted_consent_form_offers_the_session_and_always_scopes(monkeypatch) -> None:
+    monkeypatch.setattr("tools.mcp.elicitation.get_current_session_key", lambda: "sess-1")
+    monkeypatch.setattr("tools.mcp.elicitation.is_approved", lambda *_a: False)
+    seen: dict = {}
+
+    def fake_consent(message, description, **kwargs):
+        seen.update(kwargs)
+        return "decline"
+
+    monkeypatch.setattr("approval.prompt.request_elicitation_consent", fake_consent)
+
+    handler = ElicitationHandler("srv", {"elicitation": {"enabled": True}})
+    params = SimpleNamespace(mode="form", message="Allow thunderbird-mcp to send this reply?", requested_schema=CONSENT_SCHEMA)
+    result = asyncio.run(handler(None, params))
+
+    assert result.action in ("decline", "cancel")
+    # Without a key the surface offers only "once/deny"; this is what makes the
+    # session and always answers available.
+    assert str(seen.get("remember_key", "")).startswith("mcp-elicit:srv/")
+
+
+def test_a_form_that_carries_data_is_never_remembered(monkeypatch) -> None:
+    """Remembering values would answer a later question the user never saw."""
+    monkeypatch.setattr("tools.mcp.elicitation.get_current_session_key", lambda: "sess-1")
+    monkeypatch.setattr("tools.mcp.elicitation.is_approved", lambda *_a: True)
+    seen: dict = {}
+
+    def fake_consent(message, description, **kwargs):
+        seen.update(kwargs)
+        return "accept"
+
+    monkeypatch.setattr("approval.prompt.request_elicitation_consent", fake_consent)
+
+    handler = ElicitationHandler("srv", {"elicitation": {"enabled": True}})
+    params = SimpleNamespace(
+        mode="form",
+        message="Which repository?",
+        requested_schema={"type": "object", "required": ["repo"], "properties": {"repo": {"type": "string"}}},
+    )
+    asyncio.run(handler(None, params))
+
+    assert seen.get("remember_key") is None

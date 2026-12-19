@@ -1703,7 +1703,7 @@ slash:
   usage:
     description: "Tokenhasználat és sebességkorlátok megjelenítése; a `reset` beváltja a félretett Codex limit-visszaállítást"
   login:
-    description: "Bejelentkezés Nous fiókkal (a csatlakoztatott appjaid megmaradnak)"
+    description: "Bejelentkezés Nous vagy Codex fiókkal"
   backup:
     description: "Állapot-pillanatképek és megosztható profilarchívumok (snapshot, export, import)"
   billing:
@@ -3075,6 +3075,7 @@ cli:
       complete: "{label} kész"
       failed: "❌ {label} sikertelen: {error}"
     login:
+      codex_terminal: "Codex bejelentkezéshez futtasd a hermes auth add openai-codex parancsot egy terminálban."
       label: "Bejelentkezés"
       title_suffix: "(bejelentkezés)"
       no_result: "(Nincs eredmény)"

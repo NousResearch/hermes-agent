@@ -1686,7 +1686,7 @@ slash:
   usage:
     description: "عرض استخدام الرموز وحدود المعدّل؛ `reset` يستبدل إعادة تعيين حد Codex المدّخرة"
   login:
-    description: "تسجيل الدخول بحساب Nous (مع الاحتفاظ بموصّلاتك)"
+    description: "تسجيل الدخول بحساب Nous أو Codex"
   backup:
     description: "لقطات الحالة وأرشيفات الملفات الشخصية القابلة للمشاركة (snapshot, export, import)"
   billing:
@@ -3058,6 +3058,7 @@ cli:
       complete: "اكتمل {label}"
       failed: "❌ فشل {label}: {error}"
     login:
+      codex_terminal: "لتسجيل الدخول إلى Codex، شغّل hermes auth add openai-codex في الطرفية."
       label: "تسجيل الدخول"
       title_suffix: "(تسجيل الدخول)"
       no_result: "(لا توجد نتيجة)"

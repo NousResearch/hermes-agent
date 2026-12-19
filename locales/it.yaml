@@ -1686,7 +1686,7 @@ slash:
   usage:
     description: "Mostra l'utilizzo dei token e i limiti di frequenza; `reset` riscatta un reset del limite Codex accumulato"
   login:
-    description: "Accedi con un account Nous (mantiene i tuoi connettori)"
+    description: "Accedi con un account Nous o Codex"
   backup:
     description: "Snapshot dello stato e archivi di profilo condivisibili (snapshot, export, import)"
   billing:
@@ -3058,6 +3058,7 @@ cli:
       complete: "{label} completata"
       failed: "❌ {label} non riuscita: {error}"
     login:
+      codex_terminal: "Per accedere a Codex, esegui hermes auth add openai-codex in un terminale."
       label: "Accesso"
       title_suffix: "(accesso)"
       no_result: "(Nessun risultato)"

@@ -1686,7 +1686,7 @@ slash:
   usage:
     description: "Taispeáin úsáid comharthaí agus teorainneacha ráta; fuasclaíonn `reset` athshocrú teorann Codex bainc"
   login:
-    description: "Sínigh isteach le cuntas Nous (coinníonn sé do nascóirí)"
+    description: "Sínigh isteach le cuntas Nous nó Codex"
   backup:
     description: "Pictiúir staide agus cartlanna próifíle inroinnte (snapshot, export, import)"
   billing:
@@ -3058,6 +3058,7 @@ cli:
       complete: "{label} críochnaithe"
       failed: "❌ Theip ar {label}: {error}"
     login:
+      codex_terminal: "Chun síniú isteach le Codex, rith hermes auth add openai-codex i dteirminéal."
       label: "Síniú isteach"
       title_suffix: "(síniú isteach)"
       no_result: "(Gan toradh)"

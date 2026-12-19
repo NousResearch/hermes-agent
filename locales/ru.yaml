@@ -1686,7 +1686,7 @@ slash:
   usage:
     description: "Показать расход токенов и лимиты; `reset` использует накопленный сброс лимита Codex"
   login:
-    description: "Войти с аккаунтом Nous (ваши коннекторы сохраняются)"
+    description: "Войти с аккаунтом Nous или Codex"
   backup:
     description: "Снимки состояния и архивы профилей для обмена (snapshot, export, import)"
   billing:
@@ -3058,6 +3058,7 @@ cli:
       complete: "{label} завершено"
       failed: "❌ {label} не удалось: {error}"
     login:
+      codex_terminal: "Для входа в Codex выполните hermes auth add openai-codex в терминале."
       label: "Вход"
       title_suffix: "(вход)"
       no_result: "(Нет результата)"

@@ -1926,7 +1926,7 @@ slash:
   usage:
     description: "Afficher la consommation de tokens et les limites de débit ; `reset` utilise une réinitialisation de limite Codex mise en réserve"
   login:
-    description: "Se connecter avec un compte Nous (conserve vos connecteurs)"
+    description: "Se connecter avec un compte Nous ou Codex"
   backup:
     description: "Instantanés d'état et archives de profil partageables (snapshot, export, import)"
   billing:
@@ -3347,6 +3347,7 @@ cli:
       complete: "{label} terminée"
       failed: "❌ {label} a échoué : {error}"
     login:
+      codex_terminal: "Pour se connecter à Codex, exécutez hermes auth add openai-codex dans un terminal."
       label: "Connexion"
       title_suffix: "(connexion)"
       no_result: "(Aucun résultat)"

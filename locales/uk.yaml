@@ -1686,7 +1686,7 @@ slash:
   usage:
     description: "Показати використання токенів і обмеження швидкості; `reset` активує накопичене скидання ліміту Codex"
   login:
-    description: "Увійти з обліковим записом Nous (ваші конектори зберігаються)"
+    description: "Увійти з обліковим записом Nous або Codex"
   backup:
     description: "Знімки стану та архіви профілів для обміну (snapshot, export, import)"
   billing:
@@ -3058,6 +3058,7 @@ cli:
       complete: "{label} завершено"
       failed: "❌ {label} не вдалося: {error}"
     login:
+      codex_terminal: "Для входу в Codex виконайте hermes auth add openai-codex у терміналі."
       label: "Вхід"
       title_suffix: "(вхід)"
       no_result: "(Немає результату)"

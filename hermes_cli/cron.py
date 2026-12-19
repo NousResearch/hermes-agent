@@ -143,14 +143,29 @@ def _effective_overdue_seconds(job: Optional[dict[str, Any]], next_run_at: Any) 
     return overdue_s - spread_offset_seconds(job, next_run_at)
 
 
+def _live_execution(job: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """Return the job's live execution record if it is currently claimed/running, else None."""
+    live = job.get("live_execution")
+    if isinstance(live, dict) and live and str(live.get("status") or "running").lower() in {"claimed", "running"}:
+        return live
+    return None
+
+
 def _next_run_row(job: dict[str, Any]) -> tuple[str, str]:
-    """``("Next run" | "Overdue", value)`` for one job.
+    """``("Next run" | "Running" | "Overdue", value)`` for one job.
 
     A stamp parked past `cron doctor`'s grace on a job that is supposed to fire is the only
     user-visible trace of a dead scheduler; never present it as an upcoming run (#114309).
+    A job with a live execution is already running, so never report its past schedule as not fired (#165767).
     """
     stamp = job.get("next_run_at", "?")
     overdue_s = _effective_overdue_seconds(job, stamp)
+    if (live := _live_execution(job)) is not None:
+        if overdue_s is None or overdue_s > 0:
+            since = live.get("started_at") or live.get("claimed_at")
+            detail = f"since {since} (scheduled {stamp})" if since else f"in progress (scheduled {stamp})"
+            return ("Running", color(detail, Colors.CYAN))
+        return ("Next run", f"{stamp}  {color('(running)', Colors.CYAN)}")
     if (overdue_s is None or overdue_s <= _OVERDUE_GRACE_SECONDS
             or not job.get("enabled", True) or job.get("state") in {"paused", "completed"}):
         return ("Next run", stamp)
@@ -569,7 +584,10 @@ def cron_status():
     if active_jobs is None:
         print(color("  Jobs could not be read from the unwritable store.", Colors.RED))
     elif store_report is not None:
-        overdue = sum(1 for j in active_jobs if (_next_run_overdue_seconds(j.get("next_run_at")) or 0) > 0)
+        overdue = sum(
+            1 for j in active_jobs
+            if _live_execution(j) is None and (_next_run_overdue_seconds(j.get("next_run_at")) or 0) > 0
+        )
         print(color(f"  {overdue} due run(s) not fired", Colors.RED))
     if store_report is not None:
         print()
@@ -678,13 +696,17 @@ def _print_active_jobs_summary(jobs) -> None:
     from datetime import timedelta
     from cron.occurrences import spread_offset_seconds
 
+    running = [j for j in jobs if _live_execution(j) is not None]
     next_runs = [
         (parsed.astimezone(UTC) + timedelta(seconds=spread_offset_seconds(j, j["next_run_at"])),
          j["next_run_at"], j)
         for j in jobs
         if (parsed := _parse_aware(j.get("next_run_at"))) is not None
+        and not (_live_execution(j) is not None and (_effective_overdue_seconds(j, j.get("next_run_at")) or 0) > 0)
     ]
     print(f"  {len(jobs)} active job(s)")
+    if running:
+        print(color(f"  Running: {len(running)} job(s) in progress", Colors.CYAN))
     if next_runs:
         _, earliest, earliest_job = min(next_runs, key=lambda run: run[0])
         overdue_by = _effective_overdue_seconds(earliest_job, earliest)
@@ -741,12 +763,14 @@ def _script_health_issue(script: str) -> Optional[str]:
 _OVERDUE_GRACE_SECONDS = 15 * 60
 
 
-def _next_run_overdue_issue(next_run: str, job: Optional[dict[str, Any]] = None) -> Optional[str]:
+def _next_run_overdue_issue(
+    next_run: str, job: Optional[dict[str, Any]] = None, *, running: bool = False
+) -> Optional[str]:
     """Issue string when ``next_run_at`` is parked in the past."""
     overdue_s = _effective_overdue_seconds(job, next_run)
     if overdue_s is None:
         return f"next_run_at is not a valid timestamp: {next_run!r}"
-    if overdue_s <= _OVERDUE_GRACE_SECONDS:
+    if running or (job is not None and _live_execution(job) is not None) or overdue_s <= _OVERDUE_GRACE_SECONDS:
         return None
     amount = f"{overdue_s / 3600:.1f}h" if overdue_s >= 3600 else f"{overdue_s / 60:.0f}m"
     return f"next_run_at is {amount} overdue — job is not firing (is the scheduler running?)"
@@ -775,7 +799,11 @@ def _cron_doctor_issues_for_job(job: dict[str, Any]) -> list[str]:
         issues.append(_missed_fire_issue(job, fire_err))
     if job.get("enabled", True) and job.get("state") not in {"paused", "completed"}:
         next_run = str(job.get("next_run_at") or "").strip()
-        issue = _next_run_overdue_issue(next_run, job=job) if next_run else "active job has no next_run_at"
+        issue = (
+            _next_run_overdue_issue(next_run, job=job, running=_live_execution(job) is not None)
+            if next_run
+            else "active job has no next_run_at"
+        )
         if issue:
             issues.append(issue)
     script = str(job.get("script") or "").strip()

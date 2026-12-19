@@ -310,19 +310,14 @@ def test_store_wait_fails_on_a_package_process_no_profile_scan_found(tmp_path, s
 
 
 @pytest.mark.platforms("posix")
-def test_store_wait_matches_the_package_whatever_the_case_of_its_folder_name(tmp_path, start):
-    # Windows names one folder however a path spells it: a process reported under the lowercased
-    # package name still holds this package.
+def test_store_wait_matches_the_package_whatever_the_case_of_its_folder_name(tmp_path, start, monkeypatch):
+    # Windows names one folder however a path spells it: the helper's own path reporting the package
+    # name lowercased must still find a process running from the folder as installed.
     app = start("Hermes", 600)
-    folder = tmp_path / "pf" / "WindowsApps" / OLD.lower()
-    folder.mkdir()
-    shutil.copy(shutil.which("sleep") or "/bin/sleep", folder / "gateway")
-    stray = subprocess.Popen([str(folder / "gateway"), "600"], stdin=subprocess.DEVNULL)
-    try:
-        result = release.pause(app.pid, tmp_path / "pause.json", wait_seconds=1)
-    finally:
-        stray.kill()
-        stray.wait()
+    stray = start("gateway", 600)
+    monkeypatch.setattr("sys.executable", str(tmp_path / "pf" / "WindowsApps" / OLD.lower() / "python"))
+
+    result = release.pause(app.pid, tmp_path / "pause.json", wait_seconds=1)
 
     assert (result["all_exited"], [entry["pid"] for entry in result["remaining"]]) == (False, [stray.pid])
 

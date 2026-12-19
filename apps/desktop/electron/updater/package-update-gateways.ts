@@ -76,11 +76,18 @@ export function packageUpdateGateways(deps: PackageUpdateGatewaysDeps): PackageU
 
       const stdout = await call('pause', ['--owner-pid', String(deps.ownerPid), '--wait-seconds', String(wait)], wait * 1000)
       let released: unknown
+      let refusal: unknown
 
       try {
-        released = JSON.parse(stdout)?.all_exited
+        const parsed = JSON.parse(stdout)
+        released = parsed?.all_exited
+        refusal = parsed?.error
       } catch {
         released = undefined
+      }
+
+      if (refusal === 'update_marker_unavailable') {
+        throw new Error('Another Hermes update is in progress. Retry the update once it has finished.')
       }
 
       if (released === false) {
@@ -92,14 +99,27 @@ export function packageUpdateGateways(deps: PackageUpdateGatewaysDeps): PackageU
       }
     },
     restore: async () => {
-      const stdout = await call('cancel', [])
-      await deps.restore()
-      let gateways: { restarted?: boolean }[] | undefined
+      const parse = (stdout: string) => {
+        try {
+          return JSON.parse(stdout) as { gateways?: { restarted?: boolean }[]; marker_withdrawn?: boolean }
+        } catch {
+          return undefined
+        }
+      }
 
-      try {
-        gateways = JSON.parse(stdout)?.gateways
-      } catch {
-        gateways = undefined
+      let result = parse(await call('cancel', []))
+
+      // The pause's update marker still stands (a write that failed): while it does, no gateway
+      // can start. The record kept it, so one more cancel can withdraw it before the restore.
+      if (result?.marker_withdrawn === false) {
+        result = parse(await call('cancel', []))
+      }
+
+      await deps.restore()
+      const gateways = result?.gateways
+
+      if (result?.marker_withdrawn === false) {
+        throw new Error('Hermes could not finish cancelling the update. Restart Hermes to bring its gateways back.')
       }
 
       if (!Array.isArray(gateways) || gateways.some(gateway => gateway?.restarted === false)) {

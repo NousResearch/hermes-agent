@@ -27,26 +27,15 @@ def owner_draining(draining: bool):
         _owner_draining.reset(token)
 
 
-def _withdrawal_only(transport, params: dict, device: dict | None) -> dict:
-    """What a declaration may change on a draining owner: who answers the parked prompt, the client label,
-    and device WITHDRAWALS (``null``/Off, or agents newly added to ``off_profiles``). Nothing else is kept
-    for later: the owner is about to exit and the client hands the full declaration to the next one."""
-    kept = {key: params[key] for key in ("server_requests", "client") if key in params}
-    if "device" not in params:
-        return kept
-    if device is None or device.get("mode") == "off":
-        kept["device"] = params["device"]
-        return kept
-    from gateway.user_device_bridge import declared_device
-    baseline = declared_device(transport, device)
-    if not baseline or baseline.get("mode") == "off":
-        return kept  # nothing granted here yet, so nothing to withdraw
-    before = list(baseline.get("off_profiles") or ())
-    added = [name for name in device.get("off_profiles") or () if name not in before]
-    if added:
-        # The declaration already in force, with only the newly Off agents added: no mode or fact changes.
-        kept["device"] = {**baseline, "off_profiles": before + added}
-    return kept
+def _draining_declaration(transport, params: dict, device: dict | None) -> dict:
+    """What a declaration may change on a draining owner: who answers the parked prompt and the client
+    label. A device in it only withdraws existing routes (``null``/Off, or an agent in ``off_profiles``)
+    and the socket gets no device; nothing is kept for later. The owner is about to exit and the
+    client hands the full declaration to the next one."""
+    if "device" in params and hasattr(transport, "auth_identity"):
+        from gateway.user_device_bridge import withdraw_only
+        withdraw_only(transport, device)
+    return {key: params[key] for key in ("server_requests", "client") if key in params}
 
 
 class ClientCapabilitiesRefused(ValueError):
@@ -106,8 +95,8 @@ def apply_client_capabilities(transport, params: dict, *, on_desktop_boot=None) 
             raise ClientCapabilitiesRefused(problem)  # validated in full first: a refused declaration changes nothing
         client = normalized_client(params["client"])
     if _owner_draining.get():
-        params = _withdrawal_only(transport, params, device)
-        device = _device_descriptor(params["device"]) if "device" in params else None
+        params = _draining_declaration(transport, params, device)
+        device = None
     order = current_receipt_order()
     orders = _caps_order_map(transport) if order is not None else None
     if client is not None and _is_fresh_cap(orders, order, "client"):

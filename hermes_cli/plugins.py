@@ -323,6 +323,8 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         # Fallback hooks registered by a memory provider before general discovery.
         self._memory_hook_registrations: dict[tuple[str, str], list[PluginRegistration]] = {}
         self._middleware: dict[str, list[Callable]] = {}
+        # Per-kind execution middleware registered with ``fail_closed=True`` (callback object identity).
+        self._middleware_fail_closed: dict[str, list[Callable]] = {}
         self._plugin_tool_names: set[str] = set()
         # tool name -> platforms its toolset defaults on for (``register_tool(default_platforms=...)``).
         self._plugin_platform_names: set[str] = set()

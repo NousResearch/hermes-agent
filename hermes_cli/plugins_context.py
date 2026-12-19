@@ -863,12 +863,35 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         """Register a lifecycle hook callback (``PluginDispatchMixin.track_hook``)."""
         return self._manager.track_hook(self, hook_name, callback, hold_stream=hold_stream)
 
-    def register_middleware(self, kind: str, callback: Callable) -> PluginRegistration:
+    def register_middleware(
+        self, kind: str, callback: Callable, *, fail_closed: bool = False,
+    ) -> PluginRegistration:
         """Register behavior-changing middleware (request kinds rewrite the payload, execution kinds
-        wrap the callback). Unknown kinds warn but are stored."""
-        return self._track_callback(
-            "middleware", kind, callback, self._manager._middleware, _facade().VALID_MIDDLEWARE
-        )
+        wrap the callback). Unknown kinds warn but are stored.
+
+        ``fail_closed=True`` on execution kinds (``tool_execution``, ``llm_execution``) aborts the
+        call when the callback raises before ``next_call``; request kinds ignore it (skip-on-error).
+
+        The fail-closed gate is per (kind, callback object). Registering the same callable twice in
+        one kind—once with ``fail_closed=True`` and once without—keeps fail-closed behavior for every
+        in-chain frame using that object until the ``fail_closed=True`` registration is released."""
+        mapping = self._manager._middleware
+        valid = _facade().VALID_MIDDLEWARE
+        if kind not in valid:
+            _facade().logger.warning("Plugin '%s' registered unknown %s '%s' (valid: %s)", self.manifest.name,
+                                     "middleware", kind, ", ".join(sorted(valid)))
+        mapping.setdefault(kind, []).append(callback)
+        if fail_closed:
+            self._manager._middleware_fail_closed.setdefault(kind, []).append(callback)
+
+        def release() -> None:
+            self._manager._remove_callback(mapping, kind, callback)
+            if fail_closed:
+                self._manager._remove_middleware_fail_closed(kind, callback)
+
+        handle = self._track("middleware", kind, release)
+        _facade().logger.debug("Plugin %s registered %s: %s", self.manifest.name, "middleware", kind)
+        return handle
 
     def register_session_env(self, names, resolver: Callable[[str], Any]) -> PluginRegistration:
         """Each session's tool subprocesses get ``resolver(session_id)``'s ``names``, resolved at spawn."""

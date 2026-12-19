@@ -328,6 +328,19 @@ class TestCapabilityProbe:
         report = validate_plugin_dir(d)
         assert report.ok, report.failures
 
+    def test_probe_register_middleware_accepts_fail_closed(self, tmp_path):
+        d = _make_plugin(
+            tmp_path,
+            manifest={**BASE_MANIFEST, "provides_middleware": ["tool_request"]},
+            init_py=(
+                "def register(ctx):\n"
+                "    ctx.register_middleware('tool_request', lambda **kw: kw, fail_closed=True)\n"
+            ),
+        )
+        report = validate_plugin_dir(d)
+        assert report.ok, report.failures
+        assert ("capability probe", True, "register() ran in isolation") in report.checks
+
     def test_probe_state_matches_plugin_state_shape(self, tmp_path):
         """``ctx.state`` in register() behaves like PluginState: real Path values and get() defaults,
         as the authoring guide shows (``ctx.state.get("cursor", default={...})``)."""

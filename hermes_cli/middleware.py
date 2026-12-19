@@ -211,6 +211,9 @@ def _run_execution_chain(kind: str, terminal_call: Callable[[Any], Any], **kwarg
                 return next_result
             if next_called:
                 raise
+            fail_closed = getattr(manager, "_middleware_fail_closed", {})
+            if any(cb is callback for cb in fail_closed.get(kind, ())):
+                raise
             return call_at(index + 1, payload)
 
     return call_at(0, kwargs[payload_key])

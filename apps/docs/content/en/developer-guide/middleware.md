@@ -266,7 +266,10 @@ and system configuration, or through an explicit `plugins.toml` selected with
   intentionally short-circuiting execution.
 - If execution middleware raises before calling `next_call(...)`, Hermes treats
   that as middleware failure and continues with the remaining middleware chain
-  and base execution.
+  and base execution. To make a raise before `next_call(...)` stop the call
+  instead, register with `ctx.register_middleware("tool_execution", callback,
+  fail_closed=True)` (also `llm_execution`). The exception propagates and the
+  tool or provider does not run. Request kinds ignore `fail_closed`.
 - If execution middleware calls `next_call(...)` successfully and then raises
   during post-processing, Hermes preserves the downstream result and does not
   run the provider or tool a second time.

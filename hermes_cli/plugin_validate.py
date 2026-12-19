@@ -265,7 +265,7 @@ class RecordingContext:
         recorded["hooks"].append(str(hook_name))
         return _registration("register_hook", hook_name)
 
-    def register_middleware(self, kind, callback):
+    def register_middleware(self, kind, callback, *, fail_closed=False):
         recorded["middleware"].append(str(kind))
         return _registration("register_middleware", kind)
 

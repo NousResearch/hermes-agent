@@ -126,6 +126,14 @@ def _move_to_terminal_cwd(new_cwd):
     sys.path[:] = [path for i, entry in enumerate(sys.path) for path in replacements.get(i, (entry,))]
     _PYTHONPATH_BLOCK = moved
 
+# Python has already loaded sys.path from the startup PYTHONPATH. Keep that import
+# path for hermes_tools, but do not pass it to programs launched by a cell.
+_child_pythonpath = os.environ.pop("HERMES_CHILD_PYTHONPATH", "")
+if _child_pythonpath:
+    os.environ["PYTHONPATH"] = _child_pythonpath
+else:
+    os.environ.pop("PYTHONPATH", None)
+
 
 def _clip(text):
     return (text, False) if len(text) <= _CAPTURE_LIMIT else (text[:_CAPTURE_LIMIT], True)

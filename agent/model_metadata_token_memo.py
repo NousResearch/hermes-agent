@@ -178,3 +178,25 @@ def forget_message_token_memo(messages: Any, *, keep: Any = None, owner: Any = N
         for key in stale:
             _retained_bytes -= _entry_bytes(_MSG_TOKENS_CACHE.pop(key))
     return len(stale)
+
+
+# The tools-token cache in ``agent.model_metadata`` is keyed by ``id(tools)`` and pins each list, so
+# lookup, eviction, and insertion share one lock; an unlocked eviction raised mid-dict and leaked entries.
+_tools_lock = threading.Lock()
+
+
+def lookup_tools_tokens(cache: dict[int, tuple], key: int, signature: tuple, tools: list) -> int | None:
+    """Return the cached estimate only for the same pinned list; serialized with eviction."""
+    with _tools_lock:
+        cached = cache.get(key)
+        if cached is not None and cached[:3] == signature and cached[4] is tools:
+            return cached[3]
+    return None
+
+
+def remember_tools_tokens(cache: dict[int, tuple], max_entries: int, key: int, entry: tuple) -> None:
+    """Insert ``entry`` and evict the oldest key when at the cap, atomically across callers."""
+    with _tools_lock:
+        if len(cache) >= max_entries and key not in cache:
+            cache.pop(next(iter(cache)), None)
+        cache[key] = entry

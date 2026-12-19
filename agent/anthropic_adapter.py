@@ -877,7 +877,10 @@ def buffer_anthropic_tool_input(api_kwargs: dict[str, Any], base_url: str | None
 
 
 class _UsageNormalizingStream:
-    """Raw SSE iterator proxy that fills ``usage: null`` before the SDK accumulates it (#60683)."""
+    """Raw SSE iterator proxy that fills ``usage: null`` before the SDK accumulates it (#60683)
+    and ends at ``message_stop``: the message is complete there, but the SDK keeps reading the
+    body until the server closes it, so an endpoint that holds the connection open stalls a
+    finished reply until the stale-stream timeout."""
 
     def __init__(self, inner):
         self._inner = inner
@@ -903,6 +906,8 @@ class _UsageNormalizingStream:
                 # message_start's count forward instead of clobbering it with 0.
                 event.usage = MessageDeltaUsage(output_tokens=output_tokens)
             yield event
+            if etype == "message_stop":
+                return
 
 
 def normalize_stream_usage(message_stream: Any) -> Any:
@@ -910,7 +915,8 @@ def normalize_stream_usage(message_stream: Any) -> Any:
 
     Anthropic-compatible providers (MiniMax) send ``usage: null`` on message_start and/or
     message_delta; the SDK's accumulate_event() then dies on ``usage.output_tokens`` mid-
-    iteration (#60683). Wraps ``MessageStream._raw_stream`` in place; no-op for other shapes."""
+    iteration (#60683). Also ends iteration at ``message_stop`` (see ``_UsageNormalizingStream``).
+    Wraps ``MessageStream._raw_stream`` in place; no-op for other shapes."""
     raw = getattr(message_stream, "_raw_stream", None)
     if raw is None or not hasattr(raw, "__iter__"):
         return message_stream

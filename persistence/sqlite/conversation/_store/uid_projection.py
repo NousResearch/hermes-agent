@@ -195,7 +195,7 @@ def slot_sql(alias: str) -> str:
     position without mutating a read-only DB. Explicit summary/steer carriers keep their slots.
     The first occurrence is selected by uid_admit_sql before paging, not by payload hash.
     """
-    return (f"CASE WHEN {alias}.display_order IS NULL THEN {alias}.id "
+    return (f"CASE WHEN {alias}.display_order IS NULL OR COALESCE({alias}.message_uid, '') = '' THEN {alias}.id "
             f"WHEN {alias}.display_order = {alias}.id THEN {alias}.id "
             f"WHEN NOT EXISTS (SELECT 1 FROM messages owner WHERE owner.id = {alias}.display_order "
             f"AND owner.session_id = {alias}.session_id AND (owner.active = 1 OR owner.compacted = 1)) THEN {alias}.id "
@@ -203,7 +203,7 @@ def slot_sql(alias: str) -> str:
             f"AND {alias}._compressed_summary = 0 AND {alias}.display_kind IS NOT 'steer' "
             f"AND EXISTS (SELECT 1 FROM messages anchor WHERE anchor.id = {alias}.display_order "
             f"AND anchor.session_id = {alias}.session_id AND anchor.message_uid IS NOT NULL "
-            f"AND (anchor.message_uid != {alias}.message_uid OR (anchor.active AND {alias}.active))) "
+            f"AND (anchor.message_uid != {alias}.message_uid OR {alias}.active)) "
             f"AND {_occurrence_sql(alias)} THEN {alias}.id ELSE {alias}.display_order END")
 
 
@@ -229,17 +229,36 @@ def uid_admit_sql(conn, alias: str, *, sid: str = "?1") -> str:
     return f" AND (NOT ({_occurrence_sql(alias)}) OR {alias}.id IN ({grouped}))"
 
 
-def shown_id_sql(id_expr: str) -> str:
+def search_representative_sql(conn) -> str:
+    """Apply the display choice *before* matching words. In particular, when an edit
+    was archived again, only its first archived version is still on the page. Without
+    the UID index a single grouped pass replaces a correlated scan per matching row.
+    """
+    if conn is not None and has_uid_index(conn):
+        first = ("m.id = (SELECT MIN(f.id) FROM messages f WHERE f.session_id = m.session_id "
+                 f"AND f.message_uid = m.message_uid AND {_occurrence_sql('f')})")
+    else:
+        first = (f"m.id IN (SELECT MIN(f.id) FROM messages f WHERE {_occurrence_sql('f')} "
+                 "GROUP BY f.session_id, f.message_uid)")
+    live = ("SELECT 1 FROM messages f WHERE f.session_id = m.session_id AND f.message_uid = m.message_uid "
+            f"AND f.active = 1 AND {_occurrence_sql('f')}{not_a_later_copy_sql('f')}")
+    return (f"COALESCE({_sql_json_extract('m.display_metadata', '$.' + MODEL_ONLY_DISPLAY_METADATA_KEY)}, 0) = 0 AND "
+            f"(m.active = 1 OR NOT ({_occurrence_sql('m')}) OR ({first} AND NOT EXISTS ({live})))"
+            f"{not_a_later_copy_sql('m')}")
+
+
+def shown_id_sql(id_expr: str, *, users_only: bool = False) -> str:
     """SQL expression: the id of the row the slot of row *id_expr* shows under :func:`choose` (its uid's one live
     row, unless the uid has no or several live rows). Only live rows are
     looked up, through ``idx_messages_session_uid``, so it stays bounded with or without the newer index."""
     live = ("FROM messages AS f WHERE f.session_id = c.session_id AND f.message_uid = c.message_uid "
-            f"AND f.active = 1 AND {_occurrence_sql('f')}{not_a_later_copy_sql('f')}")
+            f"AND f.active = 1 AND {_occurrence_sql('f')}{not_a_later_copy_sql('f', users_only=users_only)}")
     return (f"COALESCE((SELECT CASE WHEN (SELECT COUNT(*) {live}) = 1 THEN (SELECT f.id {live}) END "
             f"FROM messages AS c WHERE c.id = {id_expr} AND {_occurrence_sql('c')}), {id_expr})")
 
 
-def _groups_of(conn, session_id: str, uids: list[str], *, indexed: bool = True) -> dict[str, Group]:
+def _groups_of(conn, session_id: str, uids: list[str], *, indexed: bool = True,
+               users_only: bool = False) -> dict[str, Group]:
     """Each uid's occurrences in *session_id*: one grouped read (indexed, else one pass over the session)."""
     if not uids:
         return {}
@@ -248,16 +267,16 @@ def _groups_of(conn, session_id: str, uids: list[str], *, indexed: bool = True) 
     for uid, row_id, ts, active in conn.execute(
             f"SELECT f.message_uid, f.id, f.timestamp, f.active FROM messages AS f {hint}"
             f"WHERE f.session_id = ? AND f.message_uid IN (SELECT value FROM json_each(?)) "
-            f"AND {_occurrence_sql('f')}{not_a_later_copy_sql('f', indexed=indexed)}", (session_id, json.dumps(uids))):
+            f"AND {_occurrence_sql('f')}{not_a_later_copy_sql('f', indexed=indexed, users_only=users_only)}", (session_id, json.dumps(uids))):
         if uid not in groups:
             groups[uid] = Group(first_id=row_id)
         groups[uid].add(row_id, ts, bool(active))
     return groups
 
 
-def with_earliest_timestamps(conn, session_id: str, rows: list[Any]) -> list[Any]:
+def with_earliest_timestamps(conn, session_id: str, rows: list[Any], *, users_only: bool = False) -> list[Any]:
     """*rows* (rows a slot shows, by ``id``) at their uid's earliest timestamp; several live rows keep theirs."""
-    groups = _groups_of(conn, session_id, [row["message_uid"] for row in rows if is_occurrence(row)])
+    groups = _groups_of(conn, session_id, [row["message_uid"] for row in rows if is_occurrence(row)], users_only=users_only)
     out = []
     for row in rows:
         group = groups.get(row["message_uid"]) if is_occurrence(row) else None

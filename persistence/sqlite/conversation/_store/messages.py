@@ -28,7 +28,7 @@ from persistence.sqlite.conversation._store.compaction_display import (
     carried_text, display_copy_order_sql, durable_copy, later_copy_ids, not_a_later_copy_sql,
 )
 from persistence.sqlite.conversation._store.uid_projection import UidGroups, resolve_uid_rows, slot_sql, uid_admit_sql
-from persistence.sqlite.conversation._store.uid_carry import _carry_uid_timestamps, _new_occurrence_slot
+from persistence.sqlite.conversation._store.uid_carry import _carry_uid_timestamps, _new_occurrence_slot, recover_legacy_carry_uids
 from persistence.sqlite.conversation._store.replayed_user import ReplayUserIndex
 from persistence.sqlite.conversation._store.core import REACTIONS_METADATA_KEY, _CONTENT_JSON_PREFIX, _CONVERSATION_ROW_COLUMNS
 from persistence.sqlite.conversation._store.identity import (
@@ -786,7 +786,7 @@ def _archive_named_rows(
     )
     active_ids = [int(row["id"]) for row in conn.execute(_ACTIVE_IDS_SQL, (session_id,)).fetchall()]
     covered_set = set(covered)
-    carried_ids = _resolve_carried_row_ids(holder, conn, session_id, carried_messages or [])
+    carried_ids = _resolve_carried_row_ids(holder, conn, session_id, carried_messages or [], compacted_messages)
     covered_set.update(carried_ids)
     unseen = [row_id for row_id in active_ids if row_id not in covered_set]
     covered_active = [row_id for row_id in active_ids if row_id in covered_set]
@@ -916,6 +916,7 @@ def _archive_and_compact_on_conn(
     refuse_stale_replacements(holder, conn, session_id,
                               [*compacted_messages, *(held_for_cas or ()), *(carried_messages or ())])
     proved = _proved_coverage(holder, conn, session_id, covered_ids, unresolved_held, watermark)
+    recover_legacy_carry_uids(conn, session_id, compacted_messages, watermark)
     originals = carried_text(conn, session_id, compacted_messages)
     if proved is not None:
         return _archive_named_rows(holder,
@@ -936,7 +937,7 @@ def _archive_and_compact_on_conn(
     # Rewind targets sit AT/BELOW the watermark (all the compressor saw); unbounded, a
     # concurrent append would steal a LIMIT slot.
     rewind_ids: list[int] = _resolve_carried_row_ids(holder,
-        conn, session_id, carried_messages or [])
+        conn, session_id, carried_messages or [], compacted_messages)
     if tail_below > 0:
         bound = watermark is not None
         rewind_ids += [int(row["id"]) for row in conn.execute(
@@ -1202,18 +1203,14 @@ def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool
 def _reconcile_display_orders(holder: StoreHolder, conn, session_id: str) -> None:
     """Re-fold split display generations by the recomputed display key.
 
-    A compaction generation that computed the display identity differently (or cloned
-    without inheriting it) leaves one logical message in two ``display_order`` groups,
-    and ``GROUP BY display_order`` then projects it twice (#122167). Folding by the same
-    recomputed key :meth:`_dedupe_display_generations` uses keeps every display projection
-    on one definition of a logical message; the live copy wins its group via the read
-    path's :func:`display_copy_order_sql`. Writes only on drift.
-
     A removed steer row gets its identity again too (its slot is never read): one stored before the
     steer sidecar was keyed holds the prompt's identity, which the removed-row reads compare by."""
     first_id: dict[bytes, int] = {}
     uid_identity: dict[str, bytes] = {}  # message_uid -> its first copy's identity (the carrier rule)
-    uid_slots: dict[str, int] = {}
+    uid_slots: dict[tuple[str, bytes], int] = {}
+    multiple = {r[0] for r in conn.execute(
+        "SELECT message_uid FROM messages WHERE session_id = ? AND active = 1 AND message_uid IS NOT NULL "
+        "GROUP BY message_uid HAVING COUNT(*) > 1", (session_id,))}
     owners: dict[int, str] = {}
     last_id = 0
     while True:
@@ -1245,8 +1242,10 @@ def _reconcile_display_orders(holder: StoreHolder, conn, session_id: str) -> Non
             if uid := row["message_uid"]:
                 if order in owners and owners[order] != uid and not _restated_uids(row):
                     order = last_id
-                order = uid_slots.setdefault(uid, order)
+                order = uid_slots.setdefault((uid, identity), order)
                 owners.setdefault(order, uid)
+            if not uid or (row["active"] and uid in multiple):
+                order = last_id
             if order != row["display_order"] or identity != row["display_identity"]:
                 updates.append((order, identity, last_id))
         rows.close()
@@ -1321,6 +1320,11 @@ def _display_rows_from_conn(conn, session_id: str, *, limit: Optional[int] = Non
     slot = slot_sql("messages")
     keyset = "" if after is None else f" AND id {'<' if latest else '>'} ?"
     keyset_params = [] if after is None else [int(after)]
+    index = "idx_messages_session_id"
+    if after is not None and latest:
+        # An old borrowed slot can be earlier than the physical id, never later.
+        index, keyset = "idx_messages_display_page", " AND display_order < ? AND id < ?"
+        keyset_params.append(int(after))
     if tool_preview_chars is not None:
         select_cols, preview_params = build_tool_preview_select(
             conn, "chosen", limit=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names)
@@ -1329,7 +1333,7 @@ def _display_rows_from_conn(conn, session_id: str, *, limit: Optional[int] = Non
     admit = uid_admit_sql(conn, "messages")
     rows = conn.execute(
         f"""WITH page AS (
-                   SELECT display_order, id AS position FROM messages INDEXED BY idx_messages_session_id
+                   SELECT display_order, id AS position FROM messages INDEXED BY {index}
                    WHERE session_id = ? AND (active = 1 OR compacted = 1){DISPLAY_VISIBLE_SQL}{not_a_later_copy_sql("messages")}{admit}{keyset}
                    AND {slot} = id ORDER BY id {direction}
                    LIMIT ? OFFSET ?

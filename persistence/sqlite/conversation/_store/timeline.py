@@ -108,16 +108,17 @@ def _display_rows_sql(conn, session_id, *, users_only=False):
                    {slot_sql("m")} AS sort_id
             FROM messages m WHERE session_id = :sid AND (active = 1 OR compacted = 1){filters}{not_a_later_copy_sql('m', users_only=users_only)}{admit('m')}
             GROUP BY sort_id
-        ), display_rows AS (SELECT {shown_id_sql('display_slots.slot_id')} AS row_id, sort_id FROM display_slots)"""
+        ), display_rows AS (SELECT {shown_id_sql('display_slots.slot_id', users_only=users_only)} AS row_id, sort_id FROM display_slots)"""
     copies = legacy_copy_filter(conn, users_only=users_only)
+    tools = "" if users_only else ", tool_call_id, tool_calls, tool_name"
     return f"""WITH ranked AS (
         SELECT id, MIN(id) OVER identity AS sort_id,
                ROW_NUMBER() OVER (identity ORDER BY active DESC, id DESC) AS preference
         FROM messages WHERE session_id = :sid AND (active = 1 OR compacted = 1){filters}{copies}{admit('messages')}{prompts.format('')}
-        WINDOW identity AS (PARTITION BY CASE WHEN message_uid IS NOT NULL THEN id END, role,
+        WINDOW identity AS (PARTITION BY id, role,
             CASE WHEN role = 'user' THEN timeline_identity_content(content, display_kind) ELSE content END,
-            timestamp, tool_call_id, tool_calls, tool_name)
-    ), display_rows AS (SELECT {shown_id_sql('ranked.id')} AS row_id, sort_id FROM ranked WHERE preference = 1)"""
+            timestamp{tools})
+    ), display_rows AS (SELECT {shown_id_sql('ranked.id', users_only=users_only)} AS row_id, sort_id FROM ranked WHERE preference = 1)"""
 
 
 # What the shared display dedupe reads of a row: never reasoning or other payload columns. ``api_content`` only
@@ -327,6 +328,7 @@ def _at_earliest_timestamps(conn, session_id, entries):
         return entries
     ids = [entry["row_id"] for entry in entries]
     shown = {row["id"]: row for row in with_earliest_timestamps(conn, session_id, conn.execute(
-        f"SELECT * FROM messages WHERE id IN ({_placeholders(ids)})", ids).fetchall())}
+        "SELECT id, timestamp, active, compacted, message_uid, _compressed_summary, display_metadata, content "
+        f"FROM messages WHERE id IN ({_placeholders(ids)})", ids).fetchall(), users_only=True)}
     return [dict(entry) | {"timestamp": shown[entry["row_id"]]["timestamp"]} if entry["row_id"] in shown else entry
             for entry in entries]

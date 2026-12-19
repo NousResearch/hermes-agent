@@ -85,6 +85,8 @@ def test_compaction_writes_each_message_once_by_uid(tmp_path):
         live = Counter(row["message_uid"] for row in _active(db, case) if row["message_uid"])
         assert {uid: count for uid, count in live.items() if count > 1} == {}, (case, live)
 
+    _assert_reasoning_carry(db, tmp_path)
+    _assert_duplicate_replacements(db)
     for sid in ("compact", "replace"):
         create_session(db, sid, source="desktop")
         for n in range(3):
@@ -98,6 +100,57 @@ def test_compaction_writes_each_message_once_by_uid(tmp_path):
         assert len({row["display_order"] for row in _active(db, sid)}) == 6
         assert [m["content"] for m in get_messages(db, sid, include_compacted=True)] == [
             "0", "Hello", "1", "Hello", "2", "Hello"]
+
+
+def _assert_reasoning_carry(db, folder):
+    from agent.conversation_compression_archive import commit_compaction
+    from persistence_assembly import open_persistence, profile_scope
+
+    for sid in ("named-reason", "watermark-reason"):
+        create_session(db, sid, source="desktop")
+        append_message(db, sid, "user", "first", timestamp=TS)
+        rid = append_message(db, sid, "assistant", "ReasonNeedle", reasoning_content="reason", timestamp=TS + 1)
+        rows = get_messages_as_conversation(db, sid, include_row_ids=True)
+        carry = dict(rows[-1])
+        store = open_persistence(profile_scope(home=folder))
+        try:
+            commit_compaction(None, store, sid, [{"role": "user", "content": "summary"}, carry],
+                              watermark=rid, carried_messages=[carry], held_for_cas=rows, tail_count=0,
+                              covered_ids=[r["_row_id"] for r in rows] if sid.startswith("named") else None)
+        finally:
+            store.close()
+        assert tuple(db._read_one("SELECT active, compacted FROM messages WHERE id = ?", (rid,))) == (0, 0)
+        assert _active(db, sid)[-1]["reasoning_content"] == "reason"
+        assert not search_messages(db, "ReasonNeedle", compacted_in_session=sid)
+
+
+def _assert_duplicate_replacements(db):
+    from persistence.sqlite.conversation._store.coverage import refuse_stale_replacements
+    for case in ("unchanged", "stale", "sibling"):
+        create_session(db, case, source="desktop")
+        for text in ("v1", "v2"):
+            append_message(db, case, "assistant", text, timestamp=TS, message_uid="d" * 32)
+        held = get_messages_as_conversation(db, case, include_row_ids=True)
+        if case == "sibling":
+            db._execute_write(lambda c: c.execute("UPDATE messages SET active = 0 WHERE id = ?", (held[0]["_row_id"],)))
+            append_message(db, case, "assistant", "v1", timestamp=TS, message_uid="d" * 32)
+        else:
+            new = [{k: v for k, v in row.items() if k != "_row_id"} for row in held]
+            if case == "stale":
+                new[0]["content"] = "v2"
+            replace_messages(db, case, new, active_only=True)
+        if case == "sibling":
+            with db._read_ctx() as conn:
+                refuse_stale_replacements(db, conn, case, held)
+            continue
+        ids = [row["_row_id"] for row in held]
+        opts = dict(watermark=max(ids), held_for_cas=held, covered_ids=ids, tail_count=2)
+        if case == "stale":
+            with pytest.raises(HeldRowRewrittenError):
+                archive_and_compact(db, case, list(map(dict, held)), **opts)
+        else:
+            archive_and_compact(db, case, list(map(dict, held)), **opts)
+        assert [row["content"] for row in _active(db, case)] == [row["content"] for row in new]
 
 
 def _surfaces(db, store, sid):
@@ -131,11 +184,12 @@ def test_every_read_shows_each_uid_once_at_its_first_slot(tmp_path):
         "restamped": ([(True, 0, {}), (False, 10, {})], [(1, 0)]),
         "inverted": ([(True, 0, {}), (False, -50, {})], [(1, -50)]),
         "split_slot": ([(True, 0, {}), (False, 0, {})], [(1, 0)]),
-        "archived_only": ([(True, 0, {}), (True, 10, {})], [(0, 0)]),
+        "archived_only": ([(True, 0, {}), (True, 10, {"content": "Needle retiredword"})], [(0, 0)]),
         "edited": ([(True, 0, {}), (False, 10, {"content": "Needle, edited"})], [(1, 0)]),
         "two_live": ([(False, 0, {}), (False, 10, {})], [(0, 0), (1, 10)]),
         "archived_two_live": ([(True, 0, {}), (False, 10, {}), (False, 20, {})], [(1, 10), (2, 20)]),
         "other_uid": ([(True, 0, {}), (False, 10, {"message_uid": other})], [(0, 0), (1, 10)]),
+        "no_uid": ([(True, 0, {}), (False, 0, {})], [(0, 0), (1, 0)]),
         "equal_live": ([(False, 0, {}), (False, 0, {})], [(0, 0), (1, 0)]),
         "equal_other": ([(True, 0, {}), (False, 0, {"message_uid": other})], [(0, 0), (1, 0)]),
         "cursor": ([(False, 0, {"message_uid": "c" * 32}), (True, 0, {"content": "Needle obsolete"}),
@@ -148,6 +202,13 @@ def test_every_read_shows_each_uid_once_at_its_first_slot(tmp_path):
     ids = {}
     for sid, (rows, _expected) in cases.items():
         create_session(db, sid, source="desktop")
+        if sid == "archived_two_live":
+            original = append_message(db, sid, "assistant", "Needle", message_uid=uid, timestamp=TS)
+            archive_and_compact(db, sid, [dict(role="assistant", content="Needle", message_uid=uid,
+                                               timestamp=TS + offset) for offset in (10, 20)], tail_count=0)
+            ids[sid] = [original, *(row["id"] for row in _active(db, sid))]
+            assert [row["display_order"] for row in _active(db, sid)] == ids[sid][1:]
+            continue
         ids[sid] = []
         for archived, offset, extra in rows:
             row_id = append_message(db, sid, **({"role": "assistant", "content": "Needle", "timestamp": TS + offset,
@@ -156,6 +217,9 @@ def test_every_read_shows_each_uid_once_at_its_first_slot(tmp_path):
             if archived:
                 db._execute_write(lambda c, row_id=row_id: c.execute(
                     "UPDATE messages SET active = 0, compacted = 1 WHERE id = ?", (row_id,)))
+        if sid == "no_uid":
+            db._execute_write(lambda c, sid=sid: c.execute(
+                "UPDATE messages SET message_uid = NULL, display_order = ? WHERE session_id = ?", (ids[sid][0], sid)))
         if sid == "shared":  # old trigger borrowed another uid's slot
             db._execute_write(lambda c, sid=sid: c.execute(
                 "UPDATE messages SET display_order = ? WHERE session_id = ?", (ids[sid][0], sid)))
@@ -176,6 +240,8 @@ def test_every_read_shows_each_uid_once_at_its_first_slot(tmp_path):
                 "CREATE INDEX IF NOT EXISTS idx_messages_session_any_uid ON messages(session_id, message_uid) "
                 "WHERE message_uid IS NOT NULL"))
         try:
+            assert not search_messages(db, "retiredword")
+            assert [r["id"] for r in search_messages(db, "retiredword", include_inactive=True)] == [ids["archived_only"][1]]
             for sid, (_rows, expected) in cases.items():
                 want = [(ids[sid][index], TS + offset) for index, offset in expected]
                 for surface, shown in _surfaces(db, store, sid).items():
@@ -183,10 +249,15 @@ def test_every_read_shows_each_uid_once_at_its_first_slot(tmp_path):
                 assert display_message_count(db, sid) == len(want), (indexed, sid)
                 timeline = [(e["row_id"], e["timestamp"]) for e in get_session_timeline(db, sid)["entries"]]
                 assert timeline == (want if sid in ("prompt", "shared") else []), (indexed, sid, timeline)
-                if sid in ("shared", "cursor"):
+                if sid in ("shared", "cursor", "no_uid", "archived_two_live", "equal_live"):
                     _assert_pages(db, sid, want)
                 hits = search_messages(db, "Needle", session_ids=[sid])  # one hit per message, before LIMIT
-                assert len(hits) == len({extra.get("message_uid", uid) for _a, _o, extra in _rows}), (sid, hits)
+                from persistence.sqlite.conversation._store.search import _search_messages_like_fallback
+                fallback = _search_messages_like_fallback(
+                    db, "Needle", limit=len(want), offset=0, sort="newest", session_ids=[sid],
+                    include_inactive=False, source_filter=None, exclude_sources=None, role_filter=None)
+                for found in (hits, fallback):
+                    assert sorted(hit["id"] for hit in found) == sorted(i for i, _ in want), (sid, found)
         finally:
             db.close()
             store.close()

@@ -35,6 +35,32 @@ def _carry_uid_timestamps(holder: StoreHolder, conn, parent_session_id: str, mes
             msg["timestamp"] = donors[uid]
 
 
+def recover_legacy_carry_uids(conn, session_id: str, messages: list[dict[str, Any]], watermark: Any) -> None:
+    """Upgrade pre-UID compaction input that only preserved exact durable epochs.
+
+    An old caller can still name a unique original by its physical id or its exact
+    epoch. Only within the held window, before the writer mints new ids. Never
+    guess between same-tick turns, compare bodies, or change an explicit UID.
+    """
+    seen = {uid for msg in messages if (uid := message_uid_or_none(msg))}
+    for msg in messages:
+        if message_uid_or_none(msg) or msg.get("_compressed_summary"):
+            continue
+        row_id, stamp = msg.get("_row_id"), msg.get("timestamp")
+        if row_id is None and stamp is None:
+            continue
+        predicate, value = ("id", row_id) if row_id is not None else ("timestamp", stamp)
+        rows = conn.execute(
+            f"SELECT id, message_uid, role FROM messages WHERE session_id = ? AND active = 1 AND {predicate} = ? LIMIT 2",
+            (session_id, value)).fetchall()
+        if len(rows) != 1 or rows[0]["role"] != msg.get("role"):
+            continue
+        rid, uid = rows[0]["id"], rows[0]["message_uid"]
+        if uid and uid not in seen and (watermark is None or rid <= watermark):
+            msg["message_uid"] = uid
+            seen.add(uid)
+
+
 def _new_occurrence_slot(conn, row_id: int) -> None:
     """A fresh append is not a carried generation, even on the same clock tick as an identical row.
 

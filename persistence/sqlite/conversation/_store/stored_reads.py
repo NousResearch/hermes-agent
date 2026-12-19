@@ -72,10 +72,6 @@ _HANDOFF_SHOWN_BEFORE_SQL = (
 # shown copies on idx_messages_display_identity, its live carrier on idx_messages_session_uid.
 _CURSOR_ROW_SQL = ("SELECT display_identity, display_order, active, compacted, message_uid FROM messages"
                    " WHERE id = :durable AND session_id = :sid")
-_CURSOR_COPY_SQL = (
-    "SELECT display_order FROM messages INDEXED BY idx_messages_display_identity WHERE session_id = :sid"
-    " AND display_identity = :identity AND (active = 1 OR compacted = 1) AND display_order IS NOT NULL"
-    " ORDER BY active DESC, id DESC LIMIT 1")
 _CURSOR_CARRIER_SQL = (
     "SELECT display_order FROM messages INDEXED BY idx_messages_session_uid WHERE session_id = :sid"
     " AND message_uid = :uid AND active = 1 AND _compressed_summary = 1 AND display_order IS NOT NULL"
@@ -259,10 +255,8 @@ def _transcript_cursor_slot(conn, segment: str, durable: int) -> Optional[int]:
             {"sid": segment, "uid": row["message_uid"], "durable": durable}).fetchone()
         if shown is not None:
             return shown[0]
-    elif row["display_identity"] is not None:
-        copy = conn.execute(_CURSOR_COPY_SQL, {"sid": segment, "identity": row["display_identity"]}).fetchone()
-        if copy is not None:
-            return copy[0]
+    else:
+        return durable if row["active"] or row["compacted"] else None
     if row["message_uid"]:
         carrier = conn.execute(_CURSOR_CARRIER_SQL, {"sid": segment, "uid": row["message_uid"]}).fetchone()
         if carrier is not None:
@@ -272,26 +266,19 @@ def _transcript_cursor_slot(conn, segment: str, durable: int) -> Optional[int]:
 
 
 def _transcript_durable_firsts(conn, segment: str, raw) -> dict[int, int]:
-    """``{row id: first durable id}`` for the page rows a compaction re-wrote: a carried copy (its removed
-    original has the same identity) and a summary carrier (the first row with its ``message_uid``; only a
-    carrier folds by uid, so a pruned tool result keeps its own identity, as the display dedupe keeps it).
-    A copy and a carrier keep the original's timestamp, so both reads stay on the (session_id, active,
-    timestamp) index."""
-    identities = list({row["display_identity"] for row in raw if row["display_identity"] is not None})
-    stamps = list({row["timestamp"] for row in raw if row["timestamp"] is not None})
-    by_identity = dict(conn.execute(
-        "SELECT display_identity, MIN(id) FROM messages INDEXED BY idx_messages_session_active WHERE "
-        f"session_id = ? AND active = 0 AND timestamp IN ({_placeholders(stamps)}) AND compacted = 0 "
-        f"AND display_identity IN ({_placeholders(identities)}) GROUP BY display_identity",
-        (segment, *stamps, *identities)).fetchall()) if identities and stamps else {}
+    """A carried message can have a removed original. Independent live occurrences
+    and uid-less rows always keep their own projected cursor slot."""
     carriers = [row for row in raw if row["message_uid"] and row["timestamp"] is not None]
     uids, carrier_stamps = list({row["message_uid"] for row in carriers}), list({row["timestamp"] for row in carriers})
     by_uid = dict(conn.execute(
         "SELECT message_uid, MIN(id) FROM messages INDEXED BY idx_messages_session_active WHERE session_id = ?"
         f" AND active = 0 AND timestamp IN ({_placeholders(carrier_stamps)}) AND message_uid IN ({_placeholders(uids)})"
         " GROUP BY message_uid", (segment, *carrier_stamps, *uids)).fetchall()) if carriers else {}
-    return {row["id"]: min(row["display_order"], by_uid.get(row["message_uid"], row["id"]) if row["message_uid"]
-                           else by_identity.get(row["display_identity"], row["id"]))
+    multiple = {r[0] for r in conn.execute(
+        f"SELECT message_uid FROM messages WHERE session_id = ? AND active = 1 AND message_uid IN ({_placeholders(uids)})"
+        " GROUP BY message_uid HAVING COUNT(*) > 1", (segment, *uids))} if by_uid else set()
+    return {row["id"]: row["display_order"] if row["message_uid"] in multiple else
+            min(row["display_order"], by_uid.get(row["message_uid"], row["id"]))
             for row in raw}
 
 

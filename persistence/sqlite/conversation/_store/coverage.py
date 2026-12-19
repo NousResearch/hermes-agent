@@ -262,15 +262,23 @@ def refuse_stale_replacements(holder: StoreHolder, conn, session_id: str, held: 
     if not named:
         return
     alive = _active_named_row_ids(conn, session_id, named)
-    gone = {uid: message for row_id, message in named.items()
-            if row_id not in alive and (uid := message_uid_or_none(message))}
+    gone: dict[str, list[dict[str, Any]]] = {}
+    for row_id, message in named.items():
+        if row_id not in alive and (uid := message_uid_or_none(message)):
+            gone.setdefault(uid, []).append(message)
     if not gone:
         return
     for chunk in _id_chunks(sorted(gone)):
         for row in conn.execute(f"SELECT * FROM messages WHERE session_id = ? AND active = 1 "
                                 f"AND {MESSAGE_UID} IN ({_placeholders(chunk)})", (session_id, *chunk)).fetchall():
-            message = gone[row[MESSAGE_UID]]
-            if not _same_payload(row, message) or not _same_version(holder, row, message):
+            if row["id"] in alive:
+                continue
+            pending = gone[row[MESSAGE_UID]]
+            for index, message in enumerate(pending):
+                if _same_payload(row, message) and _same_version(holder, row, message):
+                    pending.pop(index)
+                    break
+            else:
                 from persistence.sqlite._state.errors import HeldRowRewrittenError
                 raise HeldRowRewrittenError(
                     f"a held message of session {session_id} was replaced by a newer write before the commit")
@@ -296,15 +304,29 @@ def _carried_tail_slots(carried: dict[int, int], compacted_count: int, tail_coun
 
 
 def _resolve_carried_row_ids(
-    holder: StoreHolder, conn, session_id: str, carried_messages: list[dict[str, Any]],
+    holder: StoreHolder, conn, session_id: str, carried_messages: list[dict[str, Any]], replacements: list[dict[str, Any]],
 ) -> list[int]:
-    """Only rewind an unambiguous active occurrence of a carried uid, never a text/timestamp match.
-
-    HeldMessage records omit replay fields. The full replacement supplies those fields to the
-    version check before we claim a row whose physical id changed.
+    """Rewind unchanged carries. A HeldMessage names a UID but omits replay fields;
+    compare the full replacement, not its lossy coverage record, against the stored version.
     """
-    named = {uid: msg for msg in carried_messages if (uid := message_uid_or_none(msg))}
+    by_uid: dict[str, list[dict[str, Any]]] = {}
+    for msg in replacements:
+        if uid := message_uid_or_none(msg):
+            by_uid.setdefault(uid, []).append(msg)
+    named: dict[str, list[tuple[Any, dict[str, Any]]]] = {}
     resolved = []
+    for held in carried_messages:
+        uid = message_uid_or_none(held)
+        if not uid:
+            if (legacy := _legacy_coverage_id(conn, session_id, held)) is not None:
+                resolved.append(legacy)
+            continue
+        candidates = by_uid.get(uid, [])
+        rid = held.get("_row_id")
+        full = next((m for m in candidates if rid is not None and m.get("_row_id") == rid), None)
+        if full is None and len(candidates) == 1:
+            full = candidates[0]
+        named.setdefault(uid, []).append((rid, full or held))
     for chunk in _id_chunks(sorted(named)):
         rows = conn.execute(
             f"SELECT * FROM messages WHERE session_id = ? AND active = 1 "
@@ -312,12 +334,24 @@ def _resolve_carried_row_ids(
         counts = Counter(row[MESSAGE_UID] for row in rows)
         for row in rows:
             uid = row[MESSAGE_UID]
-            message = named[uid]
-            if counts[uid] != 1 and message.get("_row_id") != row["id"]:
-                continue
-            if _same_payload(row, message) and _same_version(holder, row, message):
+            if any((counts[uid] == 1 or rid == row["id"]) and _same_payload(row, msg) and _same_version(holder, row, msg)
+                   for rid, msg in named[uid]):
                 resolved.append(int(row["id"]))
     return resolved
+
+
+def _legacy_coverage_id(conn, session_id: str, held: dict[str, Any]) -> Optional[int]:
+    """Pre-UID coverage records only name physical rewind targets, never timestamp
+    donors or race claims. Validate a row id or a unique stored clock tick; never
+    search for a row by text. Ambiguous ticks cannot identify a rewind target.
+    """
+    sql = "SELECT * FROM messages WHERE session_id = ? AND active = 1 AND "
+    for field, value in (("id", held.get("_row_id")), ("timestamp", held.get("timestamp"))):
+        if value is not None:
+            rows = conn.execute(sql + field + " = ? LIMIT 2", (session_id, value)).fetchall()
+            if len(rows) == 1 and _same_payload(rows[0], held):
+                return int(rows[0]["id"])
+    return None
 
 
 def _same_payload(row, message):

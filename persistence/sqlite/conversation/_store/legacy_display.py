@@ -56,7 +56,7 @@ def legacy_display_page_with_cursor(
             for row in rows:
                 if _is_model_only_row(holder, row):
                     continue
-                identity = _display_identity(("slot", row["id"]) if extra and is_occurrence(row)
+                identity = _display_identity(("slot", row["id"]) if extra and (not row["message_uid"] or is_occurrence(row))
                                              else _display_dedupe_key(holder, row))
                 first_seen.setdefault(identity, int(row["id"]))
                 current = representatives.get(identity)

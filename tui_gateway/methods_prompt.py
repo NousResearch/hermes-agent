@@ -1439,7 +1439,7 @@ def _(rid, params: dict) -> dict:
         return _err(rid, 4002, "id and an object result required")
     from tui_gateway import server_requests
     frame = {"jsonrpc": "2.0", "id": request_id, "result": result}
-    if server_requests.resolve_response(frame) or _relay_compute_host_response(frame):
+    if server_requests.resolve_response(frame) or _relay_compute_host_response(frame, proxied=True):
         return _ok(rid, {"status": "ok"})
     return _ok(rid, {"status": "expired"})
 

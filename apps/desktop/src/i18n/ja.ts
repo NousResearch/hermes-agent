@@ -1774,6 +1774,8 @@ export const jaOverrides = {
     searchPlaceholder: 'セッション、ビュー、アクションを検索',
     goTo: '移動',
     goToSession: 'セッションへ移動',
+    unsentDrafts: '未送信の下書き',
+    unsentDraftsPlaceholder: '未送信の下書きを検索…',
     branches: 'ブランチ',
     startInBranch: branch => `${branch} で新しい会話`,
     commandCenter: 'コマンドセンター',
@@ -2685,7 +2687,8 @@ export const jaOverrides = {
       ageNow: 'たった今',
       ageDay: '日',
       ageHour: '時間',
-      ageMin: '分'
+      ageMin: '分',
+      draft: '下書き'
     },
     dateDivider: {
       today: '今日の早い時間',

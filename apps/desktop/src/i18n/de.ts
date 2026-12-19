@@ -2955,6 +2955,8 @@ export const deOverrides = {
     searchPlaceholder: 'Sessions, Ansichten und Aktionen durchsuchen',
     goTo: 'Wechseln zu',
     goToSession: 'Zur Session gehen',
+    unsentDrafts: 'Nicht gesendete Entwürfe',
+    unsentDraftsPlaceholder: 'Nicht gesendete Entwürfe durchsuchen…',
     branches: 'Branches',
     projects: 'Projekte',
     openFolder: 'Ordner als Projekt öffnen…',
@@ -4096,7 +4098,8 @@ export const deOverrides = {
       ageNow: 'jetzt',
       ageDay: 'T',
       ageHour: 'h',
-      ageMin: 'Min'
+      ageMin: 'Min',
+      draft: 'Entwurf'
     },
     dateDivider: {
       today: 'Heute früher',

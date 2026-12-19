@@ -41,6 +41,7 @@ import { SESSION_ROW_AREAS } from '@/lib/session-row-slots'
 import { messagingSessionSource, sessionSourceLabel } from '@/lib/session-source'
 import { coarseElapsed } from '@/lib/time'
 import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
+import { $draftTitles } from '@/store/composer'
 import { recordIaAction } from '@/store/ia-metrics'
 import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
 import { $activeGatewayProfile, defaultAgentDisplayName } from '@/store/profile'
@@ -452,6 +453,20 @@ function ArchivedRowTag({ label }: { label?: string }) {
   )
 }
 
+/** A chat holding an unsent message you typed and left, worn like the Archived tag. The open
+ *  chat never wears it: its composer is on screen, so the tag would only blink while you type. */
+function DraftRowTag({ label }: { label?: string }) {
+  if (!label) {
+    return null
+  }
+
+  return (
+    <span aria-hidden="true" className="portal-session-branch" data-slot="session-draft-tag">
+      {label}
+    </span>
+  )
+}
+
 /** The faint corner arrow before a nested branch's title (HADESK-585). Decorative: the row's
  *  accessible name already says "branch of <parent>", and a non-branch row renders nothing. */
 function BranchArrow({ branchParent }: { branchParent?: SessionInfo | null }) {
@@ -719,8 +734,13 @@ function StoredSessionRow({
   const branchTag = props.branchTags?.get(row.id)
   const [branchTipOpen, setBranchTipOpen] = useState(false)
   const archived = archivedRowMark(row, props.markArchived, t)
+  // Drafts are keyed like the composer keys them: by the chat's lineage root, which outlives a
+  // compression that moves `row.id` to the new tip.
+  const draftLabel = useStoreSelector($draftTitles, titles =>
+    !selected && titles[sessionPinId(row)] ? t.sidebar.row.draft : undefined
+  )
   const spokenName = sessionRowAccessibleName(row, title, branchParent, branchTag, stateLabel, t, branchCopy)
-  const rowAccessibleName = archived.spoken(spokenName)
+  const rowAccessibleName = [archived.spoken(spokenName), draftLabel].filter(Boolean).join(', ')
 
   // The row element can be replaced while this row stays mounted (a twin drops its context-menu
   // wrapper), so the release follows the element, not the component.
@@ -900,6 +920,7 @@ function StoredSessionRow({
         </Tip>
       )}
       <ArchivedRowTag label={archived.label} />
+      <DraftRowTag label={draftLabel} />
       <span className="contents" data-slot="session-row-trailing">
         <SessionRowSlot area={SESSION_ROW_AREAS.trailing} sessionId={sessionPinId(row)} />
       </span>

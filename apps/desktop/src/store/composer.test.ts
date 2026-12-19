@@ -19,6 +19,7 @@ import {
   removeComposerAttachment,
   requestVoiceConversationStart,
   revokeAttachmentPreviewUrls,
+  savedChatDrafts,
   SESSION_DRAFTS_STORAGE_KEY,
   setComposerTerminalSelection,
   stashSessionDraft,
@@ -294,6 +295,22 @@ describe('session drafts', () => {
 
     expect(takeSessionDraft('__new__:first').text).toBe('first unsent chat')
     expect(takeSessionDraft('__new__:second').text).toBe('second unsent chat')
+  })
+
+  it('lists every stored chat holding unsent text, newest first, and nothing a new chat or an image alone holds', () => {
+    stashSessionDraft('session-a', 'older question', [])
+    stashSessionDraft(null, 'unsent new chat', [])
+    stashSessionDraft('session-b', '   ', [attachment({ id: 'image:b', kind: 'image' })])
+    stashSessionDraft('session-a', 'edited question', [])
+    stashSessionDraft('session-b', 'newer question', [])
+
+    expect(savedChatDrafts().map(({ sessionId, text }) => [sessionId, text])).toEqual([
+      ['session-b', 'newer question'],
+      ['session-a', 'edited question']
+    ])
+
+    clearSessionDraft('session-b')
+    expect(savedChatDrafts().map(draft => draft.sessionId)).toEqual(['session-a'])
   })
 
   it('persists draft text (not attachments) to localStorage', () => {

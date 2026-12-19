@@ -28,9 +28,9 @@ def unlocked_from_settings(tmp_path, monkeypatch):
     home = tmp_path / ".hermes"
     home.mkdir()
     bw = tmp_path / "bw"
-    bw.write_text(_FAKE_BW.format(python=sys.executable))
+    bw.write_text(_FAKE_BW.format(python=sys.executable), encoding="utf-8")
     bw.chmod(0o755)
-    (home / "config.yaml").write_text(f"vault:\n  bitwarden:\n    binary_path: {bw}\n")
+    (home / "config.yaml").write_text(f"vault:\n  bitwarden:\n    binary_path: {bw}\n", encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(home))
     now = [time.monotonic() + 5000]
     monkeypatch.setattr(hermes_time, "deadline_clock", lambda: now[0])

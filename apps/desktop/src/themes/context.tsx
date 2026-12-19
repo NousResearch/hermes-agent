@@ -33,6 +33,7 @@ import {
 import { writeBootPalette } from './boot-palette'
 import { $chatFontFamily, chosenChatFontFamily, resolveChatFontFamily } from './chat-font'
 import { harmonize, normalizeHex, readableInk } from './color'
+import { enforceThemeColors } from './contrast'
 import {
   BUILTIN_THEME_LIST,
   DEFAULT_TYPOGRAPHY,
@@ -176,7 +177,7 @@ function synthLightColors(seed: DesktopTheme): DesktopThemeColors {
   const border = mix('#ececef', accent, 0.14)
   const midground = seed.colors.midground ?? accent
 
-  return {
+  return enforceThemeColors({
     background: '#ffffff',
     foreground: '#161616',
     card: '#ffffff',
@@ -202,7 +203,7 @@ function synthLightColors(seed: DesktopTheme): DesktopThemeColors {
     sidebarBorder: border,
     userBubble: soft,
     userBubbleBorder: border
-  }
+  })
 }
 
 /** Returns the seed palette for a given skin + mode (no overrides applied). */
@@ -357,6 +358,14 @@ function holdTransitionsThroughModeSwitch(root: HTMLElement, rendered: 'dark' | 
   requestAnimationFrame(() => requestAnimationFrame(() => delete root.dataset.themeSwitching))
 }
 
+/**
+ * A theme's declared ink, or `''` when the value is not a usable CSS string.
+ * A hand-edited or plugin palette can carry a number here; painting it would
+ * write junk into a custom property, and the empty value drops the declaration
+ * so styles.css's ladder keeps that role.
+ */
+const declaredInk = (value: unknown): string => (typeof value === 'string' && value.trim() ? value : '')
+
 function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily = $chatFontFamily.get()) {
   if (typeof document === 'undefined') {
     return
@@ -412,6 +421,15 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily 
 
   // shadcn/Tailwind tokens that aren't derived from the seed chain.
   const palette: Record<string, string> = {
+    // The ink roles `contrast.ts` audits. Painting them here is what makes the
+    // audit judge the rendered theme: a palette's muted/card/popover ink is no
+    // longer a number the picker checks while styles.css derives its own. A
+    // declared non-string (a hand-edited or plugin palette can carry one) is
+    // skipped, leaving the CSS ladder in charge rather than painting junk.
+    '--dt-foreground': declaredInk(c.foreground),
+    '--dt-card-foreground': declaredInk(c.cardForeground),
+    '--dt-muted-foreground': declaredInk(c.mutedForeground),
+    '--dt-popover-foreground': declaredInk(c.popoverForeground),
     '--dt-primary-foreground': c.primaryForeground,
     '--dt-secondary-foreground': c.secondaryForeground,
     '--dt-accent-foreground': c.accentForeground,
@@ -445,6 +463,9 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily 
     '--noise-opacity-mul': isDark ? 'calc(0.04 / 0.21)' : 'calc(0.34 / 0.21)'
   }
 
+  // `setProperty(name, '')` removes the declaration: an unusable model ink drops
+  // its inline token and styles.css's ladder owns that role again, rather than
+  // leaving the last skin's paint behind.
   for (const [k, v] of Object.entries({ ...seeds, ...mixesFor(isDark), ...palette })) {
     root.style.setProperty(k, v)
   }

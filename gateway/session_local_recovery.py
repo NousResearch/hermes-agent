@@ -440,6 +440,13 @@ def _merge_live_in_stored_order(display, live):
     as the transcript (the CLI's ``conversation_history``, ``/undo``'s prefix, rollback, ACP replay),
     so the live subsequence must be the stored one; archived rows only anchor between live rows."""
     current = {row['_row_id'] for row in live}
+    # In a complete live projection, a replacement can occupy an earlier archived
+    # slot. Sorting it by its new physical id would undo that projection. A rotation
+    # still needs the stored live order (summary scaffolding or a partial window).
+    if current and current == {row['_row_id'] for row in display}:
+        by_id = {row['_row_id']: row for row in live}
+        return [{**by_id[row['_row_id']], 'timestamp': row['timestamp']} if 'timestamp' in row
+                else by_id[row['_row_id']] for row in display]
     groups, pending, shown = [], [], {}
     for row in display:
         if row['_row_id'] in current:

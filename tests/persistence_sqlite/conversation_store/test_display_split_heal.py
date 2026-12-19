@@ -67,6 +67,9 @@ def _compact_again(db, sid, reply_text):
     tail = [m for m in live if m["role"] == "assistant" and m["content"] == reply_text][-1:]
     archive_and_compact(
         db, sid, [{"role": "user", "content": "[summary 2]"}] + tail, tail_count=0)
+    assert db._read_one(
+        "SELECT COUNT(DISTINCT display_order) FROM messages WHERE session_id = ? AND role = 'assistant' "
+        "AND (active = 1 OR compacted = 1)", (sid,))[0] == 1
 
 
 def _reply_count(db, sid, reply_text):

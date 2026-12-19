@@ -27,7 +27,7 @@ from functools import partial
 from persistence.sqlite.conversation._store.compaction_display import (
     carried_text, display_copy_order_sql, durable_copy, later_copy_ids, not_a_later_copy_sql,
 )
-from persistence.sqlite.conversation._store.uid_projection import UidGroups, resolve_uid_rows, uid_admit_sql
+from persistence.sqlite.conversation._store.uid_projection import UidGroups, resolve_uid_rows, slot_sql, uid_admit_sql
 from persistence.sqlite.conversation._store.uid_carry import _carry_uid_timestamps, _new_occurrence_slot
 from persistence.sqlite.conversation._store.replayed_user import ReplayUserIndex
 from persistence.sqlite.conversation._store.core import REACTIONS_METADATA_KEY, _CONTENT_JSON_PREFIX, _CONVERSATION_ROW_COLUMNS
@@ -696,6 +696,8 @@ def replace_messages_in_transaction(holder: StoreHolder, conn, session_id: str, 
     else:
         conn.execute(f"DELETE FROM messages WHERE session_id = ?{' AND active = 1' if active_only else ''}", (session_id,))
     inserted, inserted_tool_calls = _insert_message_rows(holder, conn, session_id, messages[kept:])
+    for msg in messages[kept:]:
+        _new_occurrence_slot(conn, msg["_row_id"])
     conn.execute(f"{_SET_COUNTERS_SQL} WHERE id = ?",
                  (kept + inserted, kept_tool_calls + inserted_tool_calls, session_id))
 
@@ -1211,6 +1213,8 @@ def _reconcile_display_orders(holder: StoreHolder, conn, session_id: str) -> Non
     steer sidecar was keyed holds the prompt's identity, which the removed-row reads compare by."""
     first_id: dict[bytes, int] = {}
     uid_identity: dict[str, bytes] = {}  # message_uid -> its first copy's identity (the carrier rule)
+    uid_slots: dict[str, int] = {}
+    owners: dict[int, str] = {}
     last_id = 0
     while True:
         rows = conn.execute(
@@ -1236,6 +1240,13 @@ def _reconcile_display_orders(holder: StoreHolder, conn, session_id: str) -> Non
             # row's content, not its place); otherwise the slot is the identity's first row.
             kept = row["display_order"] if row["display_identity"] == identity else None
             order = first_id.setdefault(identity, last_id if kept is None else kept)
+            # A payload hash can point at a different turn on the same clock tick. Preserve
+            # legacy carriers but never assign an identified message another uid's slot.
+            if uid := row["message_uid"]:
+                if order in owners and owners[order] != uid and not _restated_uids(row):
+                    order = last_id
+                order = uid_slots.setdefault(uid, order)
+                owners.setdefault(order, uid)
             if order != row["display_order"] or identity != row["display_identity"]:
                 updates.append((order, identity, last_id))
         rows.close()
@@ -1307,7 +1318,8 @@ def _display_rows_from_conn(conn, session_id: str, *, limit: Optional[int] = Non
     """One display-history projection for normal reads and transactional verification. *after*: keyset
     paging past that ``display_order`` (before it when *latest*)."""
     direction = "DESC" if latest else "ASC"
-    keyset = "" if after is None else f" AND display_order {'<' if latest else '>'} ?"
+    slot = slot_sql("messages")
+    keyset = "" if after is None else f" AND id {'<' if latest else '>'} ?"
     keyset_params = [] if after is None else [int(after)]
     if tool_preview_chars is not None:
         select_cols, preview_params = build_tool_preview_select(
@@ -1317,20 +1329,20 @@ def _display_rows_from_conn(conn, session_id: str, *, limit: Optional[int] = Non
     admit = uid_admit_sql(conn, "messages")
     rows = conn.execute(
         f"""WITH page AS (
-                   SELECT display_order FROM messages
+                   SELECT display_order, id AS position FROM messages INDEXED BY idx_messages_session_id
                    WHERE session_id = ? AND (active = 1 OR compacted = 1){DISPLAY_VISIBLE_SQL}{not_a_later_copy_sql("messages")}{admit}{keyset}
-                   GROUP BY display_order ORDER BY display_order {direction}
+                   AND {slot} = id ORDER BY id {direction}
                    LIMIT ? OFFSET ?
                )
-               SELECT {select_cols} FROM page
+               SELECT page.position AS display_order, {select_cols} FROM page
                JOIN messages AS chosen ON chosen.id = (
                    SELECT candidate.id FROM messages AS candidate
                    WHERE candidate.session_id = ?
-                     AND candidate.display_order = page.display_order
+                     AND candidate.display_order = page.display_order AND {slot_sql("candidate")} = page.position
                      AND (candidate.active = 1 OR candidate.compacted = 1){DISPLAY_VISIBLE_SQL}{not_a_later_copy_sql("candidate")}{uid_admit_sql(conn, "candidate")}
                    ORDER BY {display_copy_order_sql("candidate")} LIMIT 1
                )
-               ORDER BY page.display_order ASC""",
+               ORDER BY page.position ASC""",
         (session_id, *keyset_params, -1 if limit is None else limit, offset, *preview_params, session_id),
     ).fetchall()
     return resolve_uid_rows(conn, session_id, rows, lambda ids: {row["id"]: row for chunk in _id_chunks(ids) for row in conn.execute(
@@ -1344,7 +1356,7 @@ def display_message_count(holder: StoreHolder, session_id: str) -> int:
     backfills them), so the count is zero exactly when the read paints nothing."""
     def count(conn):
         return conn.execute(
-            "SELECT COUNT(*) FROM (SELECT DISTINCT display_order FROM messages WHERE session_id = ?"
+            f"SELECT COUNT(*) FROM (SELECT DISTINCT {slot_sql('messages')} FROM messages WHERE session_id = ?"
             f"{_DISPLAY_ACTIVE_CLAUSE}{DISPLAY_VISIBLE_SQL}{not_a_later_copy_sql('messages')}"
             f"{uid_admit_sql(conn, 'messages')})", (session_id,)).fetchone()
 
@@ -1531,12 +1543,12 @@ def get_messages_as_conversation(holder: StoreHolder, session_id: str, include_a
     per-request repair forever), preserving summary markers before repair so derivative context
     cannot merge with an original user turn; the stored transcript is never mutated."""
     display = include_compacted and not include_inactive  # removed rows too: see drop_removed
-    rows = _fetch_conversation_rows(holder,
-        _resume_lineage_ids(holder, session_id) if include_ancestors else [session_id],
+    segments = _resume_lineage_ids(holder, session_id) if include_ancestors else [session_id]
+    rows = _fetch_conversation_rows(holder, segments,
         _active_clause(include_inactive, include_compacted), with_session_id=False, with_compacted=display)
     if include_compacted:
         rows = _dedupe_display_generations(holder, rows, drop_removed=display)
-    return _rows_to_conversation(holder, rows, session_id=session_id, include_ancestors=include_ancestors,
+    return _rows_to_conversation(holder, rows, session_id=session_id, include_ancestors=include_ancestors and (not display or len(segments) > 1),
         repair_alternation=repair_alternation, include_row_ids=include_row_ids,
         include_summary_markers=repair_alternation)
 
@@ -1693,14 +1705,17 @@ def resume_projections(holder: StoreHolder, session_id: str, *, with_ancestor_pr
                        ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], Optional[list[dict[str, Any]]]]:
     """Active model context (summary markers kept for pre-compress checkpointing), deduped display
     history (incl. in-place compacted rows, #92080) and optional ancestor prefix in one message-row SELECT."""
-    rows = _fetch_conversation_rows(holder, _resume_lineage_ids(holder, session_id), "", with_session_id=True, with_compacted=True)
+    segments = _resume_lineage_ids(holder, session_id)
+    rows = _fetch_conversation_rows(holder, segments, "", with_session_id=True, with_compacted=True)
     # Active-only model context; drop gateway's first-turn session_meta bookkeeping row.
     model_history = _rows_to_conversation(holder,
         [r for r in rows if r["session_id"] == session_id and r["active"] and r["role"] != "session_meta"],
         session_id=session_id, include_ancestors=False, repair_alternation=True, include_row_ids=True, include_summary_markers=True)
     display_rows = _dedupe_display_generations(holder, rows, drop_removed=True)
+    # The replay index reconciles rotation handoffs; within one segment uid projection
+    # already chose each occurrence. Equal adjacent prompts need no further folding.
     display_history = _rows_to_conversation(holder, display_rows, session_id=session_id,
-        include_ancestors=True, repair_alternation=False, include_row_ids=True)
+        include_ancestors=len(segments) > 1, repair_alternation=False, include_row_ids=True)
     return model_history, display_history, (_ancestor_prefix_from_rows(holder, session_id, display_rows) if with_ancestor_prefix else None)
 
 

@@ -23,6 +23,7 @@ from persistence.sqlite.conversation._store.messages import (
     _message_column_names, _resume_lineage_ids, _row_to_message_dict, _rows_to_conversation,
 )
 from persistence.sqlite.conversation._store.messages_sql import _DISPLAY_INDEX_MISSING_SQL, DISPLAY_VISIBLE_SQL
+from persistence.sqlite.conversation._store.uid_projection import slot_sql, uid_admit_sql
 from persistence.sqlite.conversation._store.sessions import _workspace_key_clause, get_session
 from persistence.sqlite.conversation._store.sql_common import (
     _in_one_read, _placeholders, _sql_preview_raw, _sql_session_last_active,
@@ -247,7 +248,18 @@ def _transcript_cursor_slot(conn, segment: str, durable: int) -> Optional[int]:
     row = conn.execute(_CURSOR_ROW_SQL, {"sid": segment, "durable": durable}).fetchone()
     if row is None:
         return None
-    if row["display_identity"] is not None:
+    if row["message_uid"]:
+        # A cursor names a durable row, not necessarily the row displayed. Resolve its
+        # current first slot with the same admission rule as the page. For multiple
+        # live occurrences only the particular live row can advance this cursor.
+        shown = conn.execute(
+            f"SELECT {slot_sql('m')} FROM messages m WHERE m.session_id = :sid AND m.message_uid = :uid "
+            f"AND (m.active = 1 OR m.compacted = 1){DISPLAY_VISIBLE_SQL}{uid_admit_sql(conn, 'm', sid=':sid')} "
+            "ORDER BY m.id = :durable DESC, m.id LIMIT 1",
+            {"sid": segment, "uid": row["message_uid"], "durable": durable}).fetchone()
+        if shown is not None:
+            return shown[0]
+    elif row["display_identity"] is not None:
         copy = conn.execute(_CURSOR_COPY_SQL, {"sid": segment, "identity": row["display_identity"]}).fetchone()
         if copy is not None:
             return copy[0]
@@ -272,14 +284,14 @@ def _transcript_durable_firsts(conn, segment: str, raw) -> dict[int, int]:
         f"session_id = ? AND active = 0 AND timestamp IN ({_placeholders(stamps)}) AND compacted = 0 "
         f"AND display_identity IN ({_placeholders(identities)}) GROUP BY display_identity",
         (segment, *stamps, *identities)).fetchall()) if identities and stamps else {}
-    carriers = [row for row in raw if row["_compressed_summary"] and row["message_uid"] and row["timestamp"] is not None]
+    carriers = [row for row in raw if row["message_uid"] and row["timestamp"] is not None]
     uids, carrier_stamps = list({row["message_uid"] for row in carriers}), list({row["timestamp"] for row in carriers})
     by_uid = dict(conn.execute(
         "SELECT message_uid, MIN(id) FROM messages INDEXED BY idx_messages_session_active WHERE session_id = ?"
         f" AND active = 0 AND timestamp IN ({_placeholders(carrier_stamps)}) AND message_uid IN ({_placeholders(uids)})"
         " GROUP BY message_uid", (segment, *carrier_stamps, *uids)).fetchall()) if carriers else {}
-    return {row["id"]: min(row["display_order"], by_identity.get(row["display_identity"], row["id"]),
-                           by_uid.get(row["message_uid"], row["id"]) if row["_compressed_summary"] else row["id"])
+    return {row["id"]: min(row["display_order"], by_uid.get(row["message_uid"], row["id"]) if row["message_uid"]
+                           else by_identity.get(row["display_identity"], row["id"]))
             for row in raw}
 
 

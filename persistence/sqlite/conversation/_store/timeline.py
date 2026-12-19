@@ -21,7 +21,7 @@ from persistence.sqlite.conversation._store.messages_sql import (
     _DISPLAY_ACTIVE_CLAUSE, DISPLAY_VISIBLE_SQL, _lineage_rows_sql,
 )
 from persistence.sqlite.conversation._store.sql_common import _placeholders
-from persistence.sqlite.conversation._store.uid_projection import shown_id_sql, uid_admit_sql, with_earliest_timestamps, with_timestamp
+from persistence.sqlite.conversation._store.uid_projection import shown_id_sql, slot_sql, uid_admit_sql, with_earliest_timestamps, with_timestamp
 from persistence.sqlite.conversation._store.tool_preview import (
     build_tool_preview_select, fetch_rows_by_ids_with_preview,
 )
@@ -102,19 +102,19 @@ def _display_rows_sql(conn, session_id, *, users_only=False):
         return f"""WITH display_slots AS (
             SELECT (SELECT candidate.id FROM messages candidate
                     WHERE candidate.session_id = :sid
-                      AND candidate.display_order = m.display_order
+                      AND candidate.display_order = m.display_order AND {slot_sql("candidate")} = {slot_sql("m")}
                       AND (candidate.active = 1 OR candidate.compacted = 1){DISPLAY_VISIBLE_SQL}{not_a_later_copy_sql('candidate', users_only=users_only)}{admit('candidate')}{prompts.format('candidate.')}
                     ORDER BY {display_copy_order_sql('candidate')} LIMIT 1) AS slot_id,
-                   m.display_order AS sort_id
+                   {slot_sql("m")} AS sort_id
             FROM messages m WHERE session_id = :sid AND (active = 1 OR compacted = 1){filters}{not_a_later_copy_sql('m', users_only=users_only)}{admit('m')}
-            GROUP BY m.display_order
+            GROUP BY sort_id
         ), display_rows AS (SELECT {shown_id_sql('display_slots.slot_id')} AS row_id, sort_id FROM display_slots)"""
     copies = legacy_copy_filter(conn, users_only=users_only)
     return f"""WITH ranked AS (
         SELECT id, MIN(id) OVER identity AS sort_id,
                ROW_NUMBER() OVER (identity ORDER BY active DESC, id DESC) AS preference
         FROM messages WHERE session_id = :sid AND (active = 1 OR compacted = 1){filters}{copies}{admit('messages')}{prompts.format('')}
-        WINDOW identity AS (PARTITION BY role,
+        WINDOW identity AS (PARTITION BY CASE WHEN message_uid IS NOT NULL THEN id END, role,
             CASE WHEN role = 'user' THEN timeline_identity_content(content, display_kind) ELSE content END,
             timestamp, tool_call_id, tool_calls, tool_name)
     ), display_rows AS (SELECT {shown_id_sql('ranked.id')} AS row_id, sort_id FROM ranked WHERE preference = 1)"""

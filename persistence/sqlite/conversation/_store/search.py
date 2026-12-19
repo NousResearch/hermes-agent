@@ -19,6 +19,7 @@ from persistence.sqlite._schema_ddl import (
     FTS_STALE_KEY, FTS_TOOL_CONTENT_PREFIX_CHARS, FTS_TRIGRAM_EXCLUDED_SOURCES, fts_trigram_session_sql,
 )
 from persistence.sqlite.conversation._store.messages import _decode_content, _row_to_message_dict, get_messages_around
+from persistence.sqlite.conversation._store.uid_projection import shown_id_sql
 from persistence.sqlite.conversation._store.sessions import list_sessions_rich
 from persistence.sqlite.conversation._store.sql_common import MAX_FTS5_QUERY_CHARS, _in_one_read, escape_like as _escape_like
 
@@ -238,6 +239,9 @@ def _search_filter_clauses(
         params.append(compacted_in_session)
     elif not include_inactive:
         where.append("(m.active = 1 OR m.compacted = 1)")
+        # Ranking just the rows matching MATCH/LIKE would resurrect the old wording
+        # of an edited turn. A superseded archive is not its own search target.
+        where.append(f"(m.active = 1 OR m.id = {shown_id_sql('m.id')})")
     # display_kind="hidden" rows are model-facing scaffolding the person never saw; a hit would confuse.
     where.append("COALESCE(m.display_kind, '') <> 'hidden'")
     if source_filter is not None:

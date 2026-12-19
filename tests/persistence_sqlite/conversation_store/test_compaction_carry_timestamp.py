@@ -3,6 +3,7 @@
 A message's identity is its ``message_uid`` within the session; nothing is matched by content.
 """
 
+import json
 from collections import Counter
 from pathlib import Path
 
@@ -23,6 +24,7 @@ from persistence.sqlite.conversation._store.messages import (
 from persistence.sqlite.conversation._store.search import search_messages
 from persistence.sqlite.conversation._store.sessions import create_session
 from persistence.sqlite.conversation._store.timeline import get_session_timeline
+from persistence.sqlite.conversation._store.transcript_paging import get_messages_page
 
 TS = 1727000000.0
 
@@ -54,7 +56,9 @@ def test_compaction_writes_each_message_once_by_uid(tmp_path):
 
     # A concurrent active-only rewrite between the snapshot and the commit re-issues the row ids.
     for case, change in [("same", {}), ("api", {"api_content": "newer api"}), ("reasoning", {"reasoning_content": "newer"}),
-                         ("kind", {"display_kind": "hidden"}), ("text", {"content": "edited"})]:
+                         ("kind", {"display_kind": "hidden"}), ("text", {"content": "edited"}),
+                         ("named", {"display_metadata": {"model_only": True}}),
+                         ("watermark", {"display_metadata": {"model_only": True}})]:
         create_session(db, case, source="desktop")
         for n in range(3):
             append_message(db, case, "user", f"ask {n}", timestamp=TS + 10 * n)
@@ -68,14 +72,32 @@ def test_compaction_writes_each_message_once_by_uid(tmp_path):
         if change:  # the newer write wins: the commit refuses (the caller retries), nothing stale lands
             with pytest.raises(HeldRowRewrittenError):
                 archive_and_compact(db, case, compact, watermark=max(m["_row_id"] for m in held), tail_count=2,
-                                    carried_messages=carry, held_for_cas=held)
-            newest = _active(db, case)[-1]
-            assert all(newest[key] == value for key, value in change.items()), (case, dict(newest))
+                                    carried_messages=carry, held_for_cas=held,
+                                    covered_ids=[m["_row_id"] for m in held] if case == "named" else None)
+            newest = dict(_active(db, case)[-1])
+            if "display_metadata" in change:
+                newest["display_metadata"] = json.loads(newest["display_metadata"])
+                assert "reply 2" not in [m["content"] for m in get_messages(db, case, include_compacted=True)]
+            assert all(newest[key] == value for key, value in change.items()), (case, newest)
         else:
             archive_and_compact(db, case, compact, watermark=max(m["_row_id"] for m in held), tail_count=2,
                                 carried_messages=carry, held_for_cas=held)
         live = Counter(row["message_uid"] for row in _active(db, case) if row["message_uid"])
         assert {uid: count for uid, count in live.items() if count > 1} == {}, (case, live)
+
+    for sid in ("compact", "replace"):
+        create_session(db, sid, source="desktop")
+        for n in range(3):
+            append_message(db, sid, "user", str(n), timestamp=TS)
+            append_message(db, sid, "assistant", "Hello", timestamp=TS)
+        messages = get_messages_as_conversation(db, sid)
+        if sid == "compact":
+            archive_and_compact(db, sid, messages, tail_count=6)
+        else:
+            replace_messages(db, sid, messages, active_only=True)
+        assert len({row["display_order"] for row in _active(db, sid)}) == 6
+        assert [m["content"] for m in get_messages(db, sid, include_compacted=True)] == [
+            "0", "Hello", "1", "Hello", "2", "Hello"]
 
 
 def _surfaces(db, store, sid):
@@ -116,6 +138,11 @@ def test_every_read_shows_each_uid_once_at_its_first_slot(tmp_path):
         "other_uid": ([(True, 0, {}), (False, 10, {"message_uid": other})], [(0, 0), (1, 10)]),
         "equal_live": ([(False, 0, {}), (False, 0, {})], [(0, 0), (1, 0)]),
         "equal_other": ([(True, 0, {}), (False, 0, {"message_uid": other})], [(0, 0), (1, 0)]),
+        "cursor": ([(False, 0, {"message_uid": "c" * 32}), (True, 0, {"content": "Needle obsolete"}),
+                    (False, 0, {"message_uid": other}), (False, 0, {"message_uid": "d" * 32}),
+                    (False, 0, {"message_uid": "e" * 32}), (False, 0, {"content": "Needle current"})],
+                   [(0, 0), (5, 0), (2, 0), (3, 0), (4, 0)]),
+        "shared": ([(False, 0, {"message_uid": x * 32, "role": "user"}) for x in "abc"], [(0, 0), (1, 0), (2, 0)]),
         "prompt": ([(True, 0, {"role": "user"}), (False, 10, {"role": "user"})], [(1, 0)]),
     }
     ids = {}
@@ -129,6 +156,9 @@ def test_every_read_shows_each_uid_once_at_its_first_slot(tmp_path):
             if archived:
                 db._execute_write(lambda c, row_id=row_id: c.execute(
                     "UPDATE messages SET active = 0, compacted = 1 WHERE id = ?", (row_id,)))
+        if sid == "shared":  # old trigger borrowed another uid's slot
+            db._execute_write(lambda c, sid=sid: c.execute(
+                "UPDATE messages SET display_order = ? WHERE session_id = ?", (ids[sid][0], sid)))
         if sid == "split_slot":
             db._execute_write(lambda c, sid=sid: c.execute(
                 "UPDATE messages SET display_order = id WHERE session_id = ?", (sid,)))
@@ -152,7 +182,9 @@ def test_every_read_shows_each_uid_once_at_its_first_slot(tmp_path):
                     assert [(row_id, ts) for row_id, ts, _text in shown] == want, (indexed, sid, surface, shown)
                 assert display_message_count(db, sid) == len(want), (indexed, sid)
                 timeline = [(e["row_id"], e["timestamp"]) for e in get_session_timeline(db, sid)["entries"]]
-                assert timeline == (want if sid == "prompt" else []), (indexed, sid, timeline)
+                assert timeline == (want if sid in ("prompt", "shared") else []), (indexed, sid, timeline)
+                if sid in ("shared", "cursor"):
+                    _assert_pages(db, sid, want)
                 hits = search_messages(db, "Needle", session_ids=[sid])  # one hit per message, before LIMIT
                 assert len(hits) == len({extra.get("message_uid", uid) for _a, _o, extra in _rows}), (sid, hits)
         finally:
@@ -160,4 +192,24 @@ def test_every_read_shows_each_uid_once_at_its_first_slot(tmp_path):
             store.close()
     db = StoreHolder(folder / "state.db", read_only=True)
     assert db._read_all("SELECT id, content, timestamp, active, compacted, message_uid FROM messages ORDER BY id") == stored
+    assert not search_messages(db, "obsolete", session_ids=["cursor"])
+    assert [r["id"] for r in search_messages(db, "obsolete", include_inactive=True)] == [ids["cursor"][1]]
     db.close()
+    with sqlite3.connect(folder / "state.db") as conn:
+        conn.execute("UPDATE messages SET display_order = NULL, display_identity = NULL")
+    db = StoreHolder(folder / "state.db", read_only=True)
+    for sid in ("shared", "cursor"):
+        _assert_pages(db, sid, [(ids[sid][index], TS + offset) for index, offset in cases[sid][1]])
+    db.close()
+
+
+def _assert_pages(db, sid, want):
+    for size in (1, 2):
+        seen, cursor = [], None
+        for _ in range(len(want)):
+            rows, more, cursor = get_messages_page(db, sid, include_compacted=True, latest=True, limit=size,
+                                                   before_cursor=cursor)
+            seen = [(row["id"], row["timestamp"]) for row in rows] + seen
+            if not more:
+                break
+        assert not more and seen == want, (sid, size, seen)

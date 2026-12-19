@@ -20,7 +20,6 @@ shows) are the SQL reads' half; :class:`UidGroups` is the in-memory half; both a
 from __future__ import annotations
 
 import json
-import logging
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Optional
 
@@ -28,7 +27,8 @@ from session_rules.turns import INFLIGHT_TASK_RESTATEMENT, MODEL_ONLY_DISPLAY_ME
 from persistence.sqlite._schema_ddl import _sql_json_extract
 from persistence.sqlite.conversation._store.compaction_display import not_a_later_copy_sql
 
-logger = logging.getLogger(__name__)
+from persistence.sqlite.conversation._store.messages_sql import logger
+
 UID_INDEX = "idx_messages_session_any_uid"
 # The re-statement frame's ASCII lead (a JSON-encoded parts list stores its em dash as ``\u2014``).
 _FRAME_LEAD = _INFLIGHT_TASK_REPLAY_HEADER.split(" \u2014", 1)[0]
@@ -190,6 +190,23 @@ def has_uid_index(conn) -> bool:
     return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", (UID_INDEX,)).fetchone() is not None
 
 
+def slot_sql(alias: str) -> str:
+    """Old triggers sometimes borrowed an unrelated uid's slot. Recover the row's own
+    position without mutating a read-only DB. Explicit summary/steer carriers keep their slots.
+    The first occurrence is selected by uid_admit_sql before paging, not by payload hash.
+    """
+    return (f"CASE WHEN {alias}.display_order IS NULL THEN {alias}.id "
+            f"WHEN {alias}.display_order = {alias}.id THEN {alias}.id "
+            f"WHEN NOT EXISTS (SELECT 1 FROM messages owner WHERE owner.id = {alias}.display_order "
+            f"AND owner.session_id = {alias}.session_id AND (owner.active = 1 OR owner.compacted = 1)) THEN {alias}.id "
+            f"WHEN {alias}.message_uid IS NOT NULL "
+            f"AND {alias}._compressed_summary = 0 AND {alias}.display_kind IS NOT 'steer' "
+            f"AND EXISTS (SELECT 1 FROM messages anchor WHERE anchor.id = {alias}.display_order "
+            f"AND anchor.session_id = {alias}.session_id AND anchor.message_uid IS NOT NULL "
+            f"AND (anchor.message_uid != {alias}.message_uid OR (anchor.active AND {alias}.active))) "
+            f"AND {_occurrence_sql(alias)} THEN {alias}.id ELSE {alias}.display_order END")
+
+
 def uid_admit_sql(conn, alias: str, *, sid: str = "?1") -> str:
     """Filter keeping the *alias* rows that take a display slot under :func:`choose`.
 
@@ -222,7 +239,7 @@ def shown_id_sql(id_expr: str) -> str:
             f"FROM messages AS c WHERE c.id = {id_expr} AND {_occurrence_sql('c')}), {id_expr})")
 
 
-def _groups_of(conn, session_id: str, uids: list[str]) -> dict[str, Group]:
+def _groups_of(conn, session_id: str, uids: list[str], *, indexed: bool = True) -> dict[str, Group]:
     """Each uid's occurrences in *session_id*: one grouped read (indexed, else one pass over the session)."""
     if not uids:
         return {}
@@ -231,7 +248,7 @@ def _groups_of(conn, session_id: str, uids: list[str]) -> dict[str, Group]:
     for uid, row_id, ts, active in conn.execute(
             f"SELECT f.message_uid, f.id, f.timestamp, f.active FROM messages AS f {hint}"
             f"WHERE f.session_id = ? AND f.message_uid IN (SELECT value FROM json_each(?)) "
-            f"AND {_occurrence_sql('f')}{not_a_later_copy_sql('f')}", (session_id, json.dumps(uids))):
+            f"AND {_occurrence_sql('f')}{not_a_later_copy_sql('f', indexed=indexed)}", (session_id, json.dumps(uids))):
         if uid not in groups:
             groups[uid] = Group(first_id=row_id)
         groups[uid].add(row_id, ts, bool(active))
@@ -248,14 +265,15 @@ def with_earliest_timestamps(conn, session_id: str, rows: list[Any]) -> list[Any
     return out
 
 
-def resolve_uid_rows(conn, session_id: str, rows: list[Any], refetch: Callable[[list[int]], dict[int, Any]]) -> list[Any]:
+def resolve_uid_rows(conn, session_id: str, rows: list[Any], refetch: Callable[[list[int]], dict[int, Any]],
+                     *, indexed: bool = True) -> list[Any]:
     """*rows* (slot rows a SQL read admitted with :func:`uid_admit_sql`) as :func:`choose` shows them: each
     slot's row swapped for its uid's live row, at the uid's earliest timestamp. *refetch* reads rows by id in
     the caller's column shape. One grouped read over the page's uids."""
     uids = sorted({row["message_uid"] for row in rows if is_occurrence(row)})
     if not uids:
         return rows
-    groups = _groups_of(conn, session_id, uids)
+    groups = _groups_of(conn, session_id, uids, indexed=indexed)
     picks = {}
     for row in rows:
         group = groups.get(row["message_uid"]) if is_occurrence(row) else None

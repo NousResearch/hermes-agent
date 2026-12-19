@@ -9,7 +9,7 @@ from session_rules.turns import MESSAGE_UID, message_uid_or_none
 from persistence.sqlite.conversation._store.sql_common import _id_chunks, _placeholders
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.conversation._store.messages import (
-    _decode_content, _encode_content, _loaded_view_content, _row_identity, _serialized_message_row,
+    _decode_content, _decode_display_metadata, _encode_content, _loaded_view_content, _row_identity, _serialized_message_row,
 )
 from persistence.sqlite.conversation._store.messages_sql import _parse_tool_calls
 from persistence.sqlite.conversation._store.rules import DB_ROW_SNAPSHOT
@@ -283,6 +283,7 @@ def _same_version(holder: StoreHolder, row, held: dict[str, Any]) -> bool:
     return (message_uid_or_none(held) == row[MESSAGE_UID]
             and (row["tool_name"] or None) == (held.get("tool_name") or None)
             and (row["display_kind"] or None) == (held.get("display_kind") or None)
+            and _decode_display_metadata(serialized["display_metadata"]) == _decode_display_metadata(row["display_metadata"])
             and all(serialized[col] == row[col] for col in ("api_content", *REPLAY_SIDECARS)))
 
 

@@ -4271,7 +4271,7 @@ export const deOverrides = {
       '/diff': 'Git-Änderungen im Arbeitsverzeichnis anzeigen',
       '/yolo': 'YOLO umschalten – gefährliche Befehle automatisch genehmigen',
       '/approvals': 'Dauerhaften Genehmigungsmodus für gefährliche Befehle anzeigen oder festlegen',
-      '/reasoning': 'Reasoning-Aufwand oder -Anzeige [<level> [--global]|show|hide|full|clamp]',
+      '/reasoning': 'Reasoning-Aufwand oder -Anzeige',
       '/skin': 'Desktop-Theme wechseln oder zum nächsten weiterschalten',
       '/wake': 'Desktop-Aktivierungswort-Listener steuern [on|off|status]',
       '/tools': 'Tools verwalten: /tools [list|disable|enable] [name...]',

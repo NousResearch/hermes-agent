@@ -3735,7 +3735,7 @@ export const en: Translations = {
       '/diff': 'Show git changes in the working directory',
       '/yolo': 'Toggle YOLO — auto-approve dangerous commands',
       '/approvals': 'Show or set the persistent dangerous-command approval mode',
-      '/reasoning': 'Reasoning effort or display [<level> [--global]|show|hide|full|clamp]',
+      '/reasoning': 'Reasoning effort or display',
       '/skin': 'Switch desktop theme or cycle to the next one',
       '/wake': 'Control the desktop wake-word listener [on|off|status]',
       '/tools': 'Manage tools: /tools [list|disable|enable] [name...]',

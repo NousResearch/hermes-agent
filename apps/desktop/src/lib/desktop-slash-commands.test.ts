@@ -95,6 +95,17 @@ describe('desktop slash command curation', () => {
     expect(desktopSlashCommandArgumentMode('/lcm')).toBe('text')
   })
 
+  it('omits terminal-only reasoning options from the gateway completions', () => {
+    const items = ['high', 'show', 'hide', 'full', 'clamp', '--global'].map(text => ({ text }))
+
+    expect(filterDesktopSubcommandCompletions('/reasoning ', items).map(item => item.text)).toEqual([
+      'high',
+      'show',
+      'hide',
+      '--global'
+    ])
+  })
+
   it('hands the /skills write-approval subcommands to the backend, keeping the hub mutations off the wire', () => {
     // #98330: the registry declares `desktop_subcommands` on /skills so the
     // review slice (pending/approve/reject/diff/approval) is exec-routed

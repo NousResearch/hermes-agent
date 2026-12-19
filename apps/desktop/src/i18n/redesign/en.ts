@@ -225,7 +225,7 @@ export const enRedesign: RedesignOverlay = {
     backup: {
       pitchPoints: [
         'Always on: your agents keep working, answering and running routines when this computer is asleep or off.',
-        'Seamless on your phone: chat with the same agents, history included, from the Hermes mobile app.',
+        'Seamless on the mobile app: chat with the same agents, history included, from your phone.',
         'Same agents everywhere: Desktop, web and mobile all talk to one place.',
         "Your computer stays as it is: this copies your agents, it doesn't move them away."
       ],

@@ -2499,7 +2499,7 @@ export const esOverrides = {
       pitchTitle: '¿Por qué pasar a Hermes Cloud?',
       pitchPoints: [
         'Siempre activo: tus agentes siguen trabajando, respondiendo y ejecutando rutinas cuando este equipo está en reposo o apagado.',
-        'Sin fricciones en tu teléfono: chatea con los mismos agentes, con su historial, desde la app móvil de Hermes.',
+        'Sin fricciones en la app móvil: chatea con los mismos agentes, con su historial, desde tu teléfono.',
         'Los mismos agentes en todas partes: escritorio, web y móvil hablan con un solo lugar.',
         'Tu equipo se queda como está: esto copia tus agentes, no se los lleva.'
       ],

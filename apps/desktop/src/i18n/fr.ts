@@ -2514,7 +2514,7 @@ export const frOverrides = {
       pitchTitle: 'Pourquoi passer à Hermes Cloud ?',
       pitchPoints: [
         'Toujours actif : vos agents continuent de travailler, de répondre et d’exécuter leurs routines quand cet ordinateur est en veille ou éteint.',
-        'Fluide sur votre téléphone : discutez avec les mêmes agents, historique compris, depuis l’app mobile Hermes.',
+        'Fluide dans l’app mobile : discutez avec les mêmes agents, historique compris, depuis votre téléphone.',
         'Les mêmes agents partout : bureau, web et mobile parlent tous au même endroit.',
         'Votre ordinateur reste tel quel : cela copie vos agents, sans les lui retirer.'
       ],

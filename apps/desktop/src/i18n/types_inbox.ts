@@ -1,6 +1,10 @@
 /** Inbox page: finished scheduled-job results, plus their new-result alerts. */
 export interface InboxCopy {
   title: string
+  sortLabel: string
+  unreadOldest: string
+  oldest: string
+  newest: string
   /** Badge aria-label on the sidebar row. */
   unreadCount: (count: number) => string
   loading: string

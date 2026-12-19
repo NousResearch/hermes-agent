@@ -2,6 +2,10 @@ import type { InboxCopy } from './types_inbox'
 
 export const ruInbox: InboxCopy = {
   title: 'Входящие',
+  sortLabel: 'Сортировка входящих',
+  unreadOldest: 'Непрочитанные · от старых',
+  oldest: 'Сначала старые',
+  newest: 'Сначала новые',
   unreadCount: (count: number) => `Непрочитанных: ${count}`,
   loading: 'Загрузка входящих…',
   loadFailed: 'Не удалось загрузить входящие',

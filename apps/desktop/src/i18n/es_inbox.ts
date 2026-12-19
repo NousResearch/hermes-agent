@@ -2,6 +2,10 @@ import type { InboxCopy } from './types_inbox'
 
 export const esInbox: InboxCopy = {
   title: 'Bandeja de entrada',
+  sortLabel: 'Ordenar bandeja de entrada',
+  unreadOldest: 'No leídos · más antiguos primero',
+  oldest: 'Más antiguos primero',
+  newest: 'Más recientes primero',
   unreadCount: (count: number) => `${count} sin leer`,
   loading: 'Cargando la bandeja de entrada…',
   loadFailed: 'No se pudo cargar la bandeja de entrada',

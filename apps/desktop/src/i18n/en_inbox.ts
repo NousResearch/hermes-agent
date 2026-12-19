@@ -2,6 +2,10 @@ import type { InboxCopy } from './types_inbox'
 
 export const enInbox: InboxCopy = {
   title: 'Inbox',
+  sortLabel: 'Sort inbox',
+  unreadOldest: 'Unread first · oldest first',
+  oldest: 'Oldest first',
+  newest: 'Newest first',
   unreadCount: (count: number) => `${count} unread`,
   loading: 'Loading inbox…',
   loadFailed: "Couldn't load the inbox",

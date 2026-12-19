@@ -29,18 +29,19 @@ def test_uidless_projection_can_shrink_a_large_running_turn(prefix):
     assert "api_content" not in tool and rows[-1]["content"] == rows[-1]["api_content"] == body
 
 
-def test_uidless_projection_shrinks_collectively_large_tool_round():
+@pytest.mark.parametrize("count, width", [(32, 4000), (64, 190)])
+def test_uidless_projection_shrinks_collectively_large_tool_round(count, width):
     agent = SimpleNamespace(_current_turn_message_uid="ask", context_compressor=SimpleNamespace())
-    calls = [{"id": str(i), "function": {"name": "read_file", "arguments": "{}"}} for i in range(32)]
+    calls = [{"id": str(i), "function": {"name": "read_file", "arguments": "{}"}} for i in range(count)]
     rows = [{"role": "user", "content": "inspect", "message_uid": "ask"},
             {"role": "assistant", "tool_calls": calls},
-            *({"role": "tool", "tool_call_id": c["id"], "content": "x" * 4000} for c in calls)]
+            *({"role": "tool", "tool_call_id": c["id"], "content": "x" * width} for c in calls)]
     with turn_token_scope():
         begin_turn_token(agent)
         projected = compress_keeping_turn(agent, lambda _: [{"role": "user", "content": "summary"}], rows, {}).candidate
     assert projected[:2] == rows[:2]
     assert [r["tool_call_id"] for r in projected[2:]] == [c["id"] for c in calls]
-    assert sum(len(r["content"]) for r in projected[2:]) < 4000 * len(calls)
+    assert sum(len(r["content"]) for r in projected[2:]) <= 8000
 
 
 def test_running_turn_excerpts_respect_engine_budget_and_loaded_skills():

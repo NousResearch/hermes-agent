@@ -47,13 +47,31 @@ def excerpt_running_turn(rows: list[dict[str, Any]], engine: Any) -> None:
     cc = _cc()
     calls = cc._tool_calls_by_id(rows)
     protected = cc._collect_protected_skill_names(rows, 0)
+    from agent.compression_marker import ELISION_MARKER_MAX_LEN, elide_middle
+
+    # A full unread stub per call can itself overflow a wide parallel round.
+    # Keep both ends even at the expense of the target when markers alone won't fit.
+    share = budget // len(tools)
+    edge = max(1, (share - ELISION_MARKER_MAX_LEN) // 2)
     for i in tools:
-        before = len(rows[i]["content"])
-        if cc.ContextCompressor._demote_unread_at(rows, i, calls, cc._PRUNE_MIN_CHARS, protected):
-            rows[i].pop("api_content", None)
-            size -= before - len(rows[i]["content"])
-            if size <= budget:
-                break
+        original = rows[i]
+        body = original["content"]
+        name, args = calls.get(original.get("tool_call_id", ""), ("unknown", ""))
+        if cc._is_protected_skill_row(name, args, protected) or not cc._is_demotable_text(body, 0):
+            continue
+        if len(body) <= share:
+            continue
+        excerpt = body if is_unread_excerpt(original) else unread_excerpt_stub(name, args, body)
+        if len(excerpt) > share:
+            excerpt = elide_middle(body, edge, edge)
+        if len(excerpt) >= len(body):
+            continue
+        rows[i] = {**original, "content": excerpt}
+        mark_unread_excerpt(rows[i])
+        rows[i].pop("api_content", None)
+        size -= len(body) - len(excerpt)
+        if size <= budget:
+            break
 
 
 def _search_fields(content: str) -> dict:

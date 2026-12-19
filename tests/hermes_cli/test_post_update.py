@@ -419,3 +419,30 @@ def test_migration_backups_are_owner_only_even_from_a_world_readable_source(tmp_
     assert len(backups) == 2
     for dest in backups.values():
         assert dest.stat().st_mode & 0o777 == 0o600, dest
+
+
+def test_a_store_update_rebuilds_enabled_plugins_packages_once_for_the_new_install(tmp_path, monkeypatch):
+    """A Store (MSIX) update starts a new install key with no dependency environment, so plugins whose
+    packages were built for the old key stopped importing (#168426, #167508). Boot maintenance, which runs
+    once per install, starts the rebuild in a detached child; the child runs PM's explicit sync."""
+    import pm
+    import pm.install
+    import pm.workspace
+    from hermes_cli import default_plugins
+
+    spawned, synced = [], []
+    monkeypatch.setattr(pm.install, "lazy_installs_allowed", lambda: True)
+    monkeypatch.setattr(pm.workspace, "enabled_member_dirs", lambda: [tmp_path / "plugins" / "dingtalk"])
+    monkeypatch.setattr(pm, "venv_is_current", lambda: False)
+    monkeypatch.setattr(pm, "sync_venv", lambda **kw: synced.append(kw))
+    monkeypatch.setattr(default_plugins, "_popen_detached", spawned.append)
+    step = dict(post_update.BOOT_HOME_STEPS)["rebuild_plugin_dependencies"]
+
+    monkeypatch.setattr(pm.install, "sealed", lambda: False)
+    assert step() == {"ok": True, "skipped": "not a sealed payload"} and not spawned
+    monkeypatch.setattr(pm.install, "sealed", lambda: True)
+    assert step() == {"ok": True, "started": True}
+    assert len(spawned) == 1 and "plugin-deps" in " ".join(spawned[0])
+    monkeypatch.setattr("hermes_logging.setup_logging", lambda **kw: None)
+    assert post_update.main(["--scope", "plugin-deps"]) == 0
+    assert synced == [{"explicit": True}]

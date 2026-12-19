@@ -54,6 +54,10 @@ _BUILD_MARKERS = ("the build backend returned an error",)
 # uv's wording for a network fetch that failed; a bare "operation timed out" can
 # also be a local write on a network mount, which download settings cannot fix.
 _HTTP_FAILURE_MARKERS = ("failed to download", "failed to fetch", "request failed after")
+# `uv lock` fetches core's git-sourced requirements from GitHub; a reset or stalled connection there
+# fails the whole lock with git's own wording under uv's (#167508).
+_GIT_FETCH_MARKERS = ("git operation failed", "failed to clone", "git fetch")
+GIT_FETCH_ATTEMPTS = 3
 
 # The index omitted upload times (no PEP 700 metadata), so the release-age cutoff
 # cannot date the file. uv words it as "no solution", but the index is at fault,
@@ -142,6 +146,30 @@ def _use_selective_uv_cache_seed(*, target: str, offline: bool, explicit_cache: 
     in parallel Rust. Offline calls and caller-supplied caches keep full seeding.
     """
     return not explicit_cache and not offline and target.startswith("win32")
+
+
+def git_fetch_failure(output: str) -> str | None:
+    """The repository a failed ``uv lock`` could not fetch with git, else None (a resolver or build error)."""
+    import re
+
+    lowered = output.lower()
+    if any(marker in lowered for marker in (*_RESOLVER_MARKERS, *_BUILD_MARKERS)):
+        return None
+    if not any(marker in lowered for marker in _GIT_FETCH_MARKERS):
+        return None
+    found = re.search(r"(?:https?|ssh|file)://[^\s'\"`@]+", output)
+    return found.group(0) if found else "a git repository"
+
+
+def _git_fetch_error(output: str, returncode: int, repository: str) -> InstallError:
+    return InstallError(
+        "venv",
+        f"could not download {repository} after {GIT_FETCH_ATTEMPTS} tries "
+        f"(uv lock exited {returncode}: {output.strip()[-300:]})",
+        "this is a network problem between this computer and the repository's host (usually GitHub), not a "
+        "problem with the plugin: check the "
+        "internet connection, VPN or proxy, then run the same command again",
+    )
 
 
 def classify_uv_failure(stage: str, returncode: int, output: str) -> InstallError:
@@ -559,9 +587,17 @@ class PythonEnvironment:
             command.append("--upgrade")
         for requirement in upgrade_packages:
             command += ["--upgrade-package", requirement]
-        result = self._run(command, cwd=source, timeout=timeout)
-        if result.returncode:
-            raise classify_uv_failure("lock", result.returncode, result.stderr or result.stdout)
+        for attempt in range(1, GIT_FETCH_ATTEMPTS + 1):
+            result = self._run(command, cwd=source, timeout=timeout)
+            if not result.returncode:
+                return
+            output = result.stderr or result.stdout or ""
+            repository = git_fetch_failure(output)
+            if repository is None:
+                raise classify_uv_failure("lock", result.returncode, output)
+            if attempt == GIT_FETCH_ATTEMPTS:
+                raise _git_fetch_error(output, result.returncode, repository)
+            time.sleep(2 * attempt)  # a reset connection usually clears in seconds
 
     def check_lock(self, source: Path) -> None:
         command = ["lock", "--check", "--python", str(self.python)]

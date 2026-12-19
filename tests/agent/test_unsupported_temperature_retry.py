@@ -127,6 +127,9 @@ class TestIsUnsupportedTemperatureError:
         "temperature: unknown parameter",
         # Some gateways
         "unrecognized request argument supplied: temperature",
+        # Mistral reasoning models (mistral-5-0-flash with reasoning_effort)
+        "Error code: 400 - {'object': 'error', 'message': 'temperature is controlled by reasoning_effort for "
+        "this model; omit it or use 1.0.', 'type': 'invalid_request_invalid_args', 'param': None, 'code': '3051'}",
     ])
     def test_matches_real_provider_messages(self, message):
         assert _is_unsupported_parameter_error(RuntimeError(message), "temperature") is True

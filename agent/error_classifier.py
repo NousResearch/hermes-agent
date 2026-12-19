@@ -653,6 +653,8 @@ UNSUPPORTED_PARAM_MARKERS = (
     "unknown parameter", "unrecognized request argument", "unrecognized parameter",
     "invalid parameter", "extra inputs are not permitted",
     "invalid option: expected one of",
+    # Mistral reasoning models: "temperature is controlled by reasoning_effort ...; omit it or use 1.0."
+    "omit it",
 )
 
 # Reasoning wire-field names (the profile reasoning controls minus ``verbosity``), longest first.

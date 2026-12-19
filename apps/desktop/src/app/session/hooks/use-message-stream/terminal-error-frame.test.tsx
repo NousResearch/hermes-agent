@@ -65,32 +65,48 @@ describe('terminal error message.complete frames', () => {
     expect(bubble?.pending).toBe(false)
   })
 
-  it.each(['stream', 'longer detail', 'sealed', 'empty', 'bare first', 'sealed bare first'])('shows one failure for a %s abort', async shape => {
-    mountStream()
-    await start()
-    const text = shape === 'empty' ? '' : 'Already visible'
-    const error = 'Stream closed before completion'
-    const bare = () => act(() => stream.handleEvent({ payload: { message: error }, session_id: SID, type: 'error' }))
-    if (text) {
-      await delta(text)
+  it('settles each turn once across failure, seal and prompt reservation interleavings', async () => {
+    for (const shape of ['empty', 'delta', 'sealed']) {
+      for (const prompt of ['redirect', `user-queued-${SID}`]) {
+        for (const position of [0, 1, 2]) {
+          for (const reverse of [true, false]) {
+            mountStream()
+            await start()
+            const text = shape === 'empty' ? '' : 'Visible'
+            if (text) {
+              await delta(text)
+            }
+            if (shape === 'sealed') {
+              await act(() => stream.handleEvent({ payload: { text, already_streamed: true }, session_id: SID, type: 'message.interim' }))
+            }
+            const events = [
+              () => act(() => stream.handleEvent({ payload: { message: 'Disconnected' }, session_id: SID, type: 'error' })),
+              () => completeWithError({ text: position === 2 ? 'Vis' : '', partial: position === 2 && !!text, error: 'Disconnected unexpectedly' })
+            ]
+            if (reverse) {
+              events.reverse()
+            }
+            events.splice(position, 0, () => act(() => {
+              const state = getState()
+              stream.states.set(SID, { ...state, messages: [...state.messages,
+                { role: 'user', id: prompt, parts: [{ type: 'text', text: 'Next' }] }
+              ] })
+            }))
+            for (const event of events) {
+              await event()
+            }
+            const replies = getState().messages.filter(m => m.role === 'assistant' && !m.hidden)
+            expect(replies.map(m => [chatMessageText(m), m.error, Boolean(m.interim)])).toEqual([
+              [text, 'Disconnected unexpectedly', false]
+            ])
+            await start()
+            await completeWithError({ text: '', error: 'Disconnected unexpectedly' })
+            expect(getState().messages.filter(m => m.error)).toHaveLength(2)
+            cleanup()
+          }
+        }
+      }
     }
-    if (shape.startsWith('sealed')) {
-      await act(() => stream.handleEvent({ payload: { text, already_streamed: true }, session_id: SID, type: 'message.interim' }))
-    }
-    if (shape.endsWith('bare first')) {
-      await bare()
-    }
-    const detail = shape === 'longer detail' ? 'Stream closed' : error
-    await completeWithError({ text: '', error: detail })
-    expect(lastAssistant()?.error).toBe(detail)
-    if (!shape.endsWith('bare first')) {
-      await bare()
-    }
-    const replies = getState().messages.filter(m => m.role === 'assistant' && !m.hidden)
-    expect(replies).toHaveLength(1)
-    expect(chatMessageText(replies[0]!)).toBe(text)
-    expect(replies[0]?.interim).not.toBe(true)
-    expect(replies[0]?.error).toBe(error)
   })
 
   it('does not adopt the previous reply when the next turn fails before its first delta', async () => {
@@ -132,6 +148,18 @@ describe('terminal error message.complete frames', () => {
     }
     const expected = [['Visible', detail]]
     expect(getState().messages.filter(m => m.role === 'assistant').map(m => [chatMessageText(m), m.error])).toEqual(expected)
+  })
+
+  it('keeps the heartbeat reply available for its own completion after a separate compression error', async () => {
+    mountStream()
+    await start()
+    await delta('Answer')
+    await act(() => stream.handleEvent({ payload: { running: false }, session_id: SID, type: 'session.info' }))
+    await act(() => stream.handleEvent({ payload: { message: 'compression failed: busy' }, session_id: SID, type: 'error' }))
+    await complete({ text: 'Answer', status: 'complete' })
+    expect(getState().messages.map(m => [chatMessageText(m), m.error])).toEqual([
+      ['Answer', undefined], ['', 'compression failed: busy']
+    ])
   })
 
   it('keeps an unrelated later compression error separate from the failed reply', async () => {

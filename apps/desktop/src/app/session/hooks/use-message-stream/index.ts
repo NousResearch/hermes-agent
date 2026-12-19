@@ -125,18 +125,17 @@ function fullerDetail(previous: string | undefined, incoming: string) {
   return previous && previous.length > incoming.length ? previous : incoming
 }
 
-function repeatsFailure(messages: ChatMessage[], index: number, detail: string, anchorId?: string | null) {
-  const previous = messages[index]?.error
-  if (!previous || (anchorId && index <= messages.findLastIndex(row => row.id === anchorId))) {
-    return false
+// A start owns one failure slot, even when a redirect or next-turn prompt
+// is painted below it. The slot survives settlement until the next start.
+function failureTarget(state: ClientSessionState) {
+  const active = state.streamId ?? state.heartbeatSettledStreamId ?? state.failedTurnMessageId
+  if (active && state.messages.some(m => m.id === active)) {
+    return active
   }
-  // A bare event has no turn id. Pair equivalent or expanded details (the
-  // agent-init wrapper embeds the detail), never an unrelated later error.
-  const expands = (text: string, shorter: string) =>
-    text === shorter || text.startsWith(`${shorter} `) || text.includes(`Details: ${shorter}`)
-  const first = normalizeWs(previous)
-  const second = normalizeWs(detail)
-  return expands(first, second) || expands(second, first)
+  if (state.interimBoundaryPending) {
+    return state.messages.findLast(m => m.role === 'assistant' && m.interim && !m.hidden)?.id
+  }
+  return null
 }
 
 const nextStreamMessageId = (prefix: string) => `${prefix}-${Date.now()}-${++streamMessageSeq}`
@@ -982,11 +981,11 @@ export function useMessageStream({
           return terminalState
         }
 
-        const streamId = state.streamId ?? state.heartbeatSettledStreamId ?? null
         const finalText = renderMediaTags(text).trim()
         // Structured failure from the terminal frame wins over the legacy text
         // heuristic ("Error: <provider detail>" texts don't match the regexes).
         const completionError = failure?.error ?? completionErrorText(finalText, status)
+        const streamId = completionError ? failureTarget(state) : state.streamId ?? state.heartbeatSettledStreamId
         // A partial failure's `text` is streamed output the user should keep,
         // not the error string — settle it like a normal reply AND mark the
         // bubble failed, instead of stripping the text.
@@ -1056,12 +1055,11 @@ export function useMessageStream({
             ...(completionError && failure?.surface ? { errorSurface: failure.surface } : {})
           }
 
-          if (completionError && !keepFailedPartialText) {
+          // Failed snapshots may extend a visible buffer, never rewrite it.
+          if (completionError && (!keepFailedPartialText || !finalText.startsWith(partsText(settled.parts).trim()))) {
             return withPersistedIdentity({
               ...settled,
-              error: fullerDetail(message.error, completionError),
-              // An empty failure frame has no replacement for the visible stream.
-              parts: finalText ? settled.parts.filter(part => part.type !== 'text') : settled.parts
+              error: fullerDetail(message.error, completionError)
             })
           }
 
@@ -1102,7 +1100,7 @@ export function useMessageStream({
         // sealing it, so a still-pending stream row above the last user message
         // is this completion's own reply, not a stale earlier occurrence.
         const streamIndex = streamId
-          ? prev.findIndex((message, index) => message.id === streamId && (index > lastUserIndex || message.pending))
+          ? prev.findIndex((message, index) => message.id === streamId && (completionError || index > lastUserIndex || message.pending))
           : -1
 
         const settleAt = (index: number) =>
@@ -1156,11 +1154,6 @@ export function useMessageStream({
             // text merge — replaces the interim's text with the full final.)
             const finalContinuesInterim = existing.interim && continuesInterim(finalText, existingText)
 
-            // A bare `error` event (e.g. the agent build failing) already
-            // painted this turn's error card; the turn's terminal error frame
-            // is the same failure, so it settles onto that card.
-            const failureRepeatsErrorCard = completionError && repeatsFailure(prev, index, completionError, state.turnAnchorId)
-
             // The terminal frame names the stored row it settled; this
             // trailing bubble is a still-unsettled display-only interim that
             // never carried a durable rowId of its own. A rewritten final
@@ -1183,8 +1176,6 @@ export function useMessageStream({
 
             if (
               existing.pending ||
-              failureRepeatsErrorCard ||
-              (completionError && !finalText && existing.interim && interimBoundaryPending) ||
               settlesPersistedRow ||
               (!interimBoundaryPending && finalText && existingText === finalText)
             ) {
@@ -1303,6 +1294,7 @@ export function useMessageStream({
         return {
           ...state,
           messages: nextMessages,
+          failedTurnMessageId: completionError ? (streamId ?? nextMessages.at(-1)?.id) : null,
           adoptedRunningTurn: false,
           heartbeatSettledStreamId: null,
           streamId: null,
@@ -1353,8 +1345,6 @@ export function useMessageStream({
   const failAssistantMessage = useCallback(
     (sessionId: string, errorMessage: string, occurredAt = Date.now() / 1000, surface?: ErrorSurface | null) => {
       updateSessionState(sessionId, state => {
-        const activeId = state.streamId ?? state.heartbeatSettledStreamId
-        const streamId = activeId ?? nextStreamMessageId('assistant-error')
         const groupId = state.pendingBranchGroup ?? undefined
         const prev = state.messages
         const error = errorMessage.trim() || 'Hermes reported an error'
@@ -1367,15 +1357,10 @@ export function useMessageStream({
           ? Math.max(1, Math.round((Date.now() - state.turnStartedAt) / 1000))
           : undefined
 
-        // Only the trailing reply can belong to this failure. Never search
-        // past a newer reply or the prompt that started another turn.
-        const boundary = lastTurnPrompt(state, sessionId)
-        const index = prev.findLastIndex((message, i) => i > boundary && message.role === 'assistant' && !message.hidden)
-        const tail = prev[index]
-        const reuseTail = !activeId && tail?.role === 'assistant' && (
-          (tail.interim && state.interimBoundaryPending) || repeatsFailure(prev, index, error, state.turnAnchorId)
-        )
-        const targetId = reuseTail ? tail.id : streamId
+        // compute_host_bridge also reports a failed manual compression through
+        // the generic error channel. It isn't a turn and owns no turn slot.
+        const standalone = !state.turnLive && error.startsWith('compression failed:')
+        const streamId = (!standalone && failureTarget(state)) || nextStreamMessageId('assistant-error')
 
         const failedCard = (message?: ChatMessage): ChatMessage => ({
           ...(message ?? { id: streamId, role: 'assistant' as const, timestamp: occurredAt, branchGroupId: groupId }),
@@ -1389,18 +1374,19 @@ export function useMessageStream({
         })
 
         const updated = prev.map(message =>
-          message.id === targetId ? failedCard(message) : message.pending ? { ...message, pending: false } : message
+          message.id === streamId ? failedCard(message) : message.pending ? { ...message, pending: false } : message
         )
 
-        const nextMessages = sealOpenToolParts(prev.some(m => m.id === targetId) ? updated : [...updated, failedCard()])
+        const nextMessages = sealOpenToolParts(prev.some(m => m.id === streamId) ? updated : [...updated, failedCard()])
 
         return {
           ...state,
           messages: nextMessages,
+          failedTurnMessageId: standalone ? state.failedTurnMessageId : streamId,
           streamId: null,
           pendingBranchGroup: null,
           sawAssistantPayload: true,
-          heartbeatSettledStreamId: null,
+          heartbeatSettledStreamId: standalone ? state.heartbeatSettledStreamId : null,
           awaitingResponse: false,
           busy: false,
           needsInput: false,

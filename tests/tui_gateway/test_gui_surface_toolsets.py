@@ -93,6 +93,20 @@ class TestResolverPlumbing:
         ]
         assert server._load_enabled_toolsets("tui") == ["coding", "project"]
 
+    def test_browse_profile_keeps_its_preset_in_a_code_workspace(self, no_desktop_env):
+        """The coding posture must not swap a browse-only profile onto coding tools; other profiles keep it."""
+        import agent.coding_context as cc
+        import hermes_cli.config as config_mod
+
+        no_desktop_env.setattr(cc, "coding_selection", lambda **_: ["coding"])  # a code workspace in focus mode
+        no_desktop_env.setattr(config_mod, "load_config",
+                               lambda: {"platform_toolsets": {"cli": ["browse", "delegation"]}})
+        assert server._load_enabled_toolsets("desktop") == ["browse", "delegation"]
+
+        no_desktop_env.setattr(config_mod, "load_config",
+                               lambda: {"platform_toolsets": {"cli": ["web", "terminal", "delegation"]}})
+        assert server._load_enabled_toolsets("desktop") == ["catalog", "coding", "desktop_ui", "project"]
+
     def test_config_path_folds_in_the_session_surface(self, no_desktop_env):
         import agent.coding_context as cc
         import hermes_cli.config as config_mod

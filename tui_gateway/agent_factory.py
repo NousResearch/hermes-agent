@@ -412,6 +412,16 @@ def _resolve_explicit_toolsets(explicit: list[str], validate_toolset) -> list[st
     return (built_in + mcp_valid) or False
 
 
+def _browse_preset_saved() -> bool:
+    """The profile chose the ``browse`` preset (``platform_toolsets.cli`` names it): the coding posture
+    must not swap in its toolsets in a code workspace, or a typed-only profile silently gains shell/files."""
+    with contextlib.suppress(Exception):
+        from hermes_cli.config import load_config
+        saved = (load_config().get("platform_toolsets") or {}).get("cli")
+        return isinstance(saved, (list, tuple)) and "browse" in saved
+    return False
+
+
 def _load_enabled_toolsets(platform: str | None = None) -> list[str] | None:
     """The agent's toolsets for this session (None = all): an explicit HERMES_TUI_TOOLSETS pin; else the
     coding posture (coding_context collapses to coding toolset + enabled MCP servers in a code workspace);
@@ -421,7 +431,7 @@ def _load_enabled_toolsets(platform: str | None = None) -> list[str] | None:
     session_platform = platform or _resolve_session_platform()
     explicit = [item.strip() for item in os.environ.get("HERMES_TUI_TOOLSETS", "").split(",") if item.strip()]
     fallback_notice = None
-    if not explicit:
+    if not explicit and not _browse_preset_saved():
         with contextlib.suppress(Exception):
             from agent.coding_context import coding_selection
             selection = coding_selection(platform=session_platform)

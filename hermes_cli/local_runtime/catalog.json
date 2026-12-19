@@ -343,6 +343,47 @@
       "min_engine": "b12969",
       "quality": 70,
       "decode_fraction": 1.0
+    },
+    {
+      "id": "gemma-4-12b",
+      "display_name": "Gemma 4 12B",
+      "description": "Compact multimodal model for 16 GB machines; sees images; long context",
+      "repo": "unsloth/gemma-4-12b-it-GGUF",
+      "variants": [
+        {
+          "quant": "Q4_K_M",
+          "validated": true,
+          "files": [
+            {
+              "path": "gemma-4-12b-it-Q4_K_M.gguf",
+              "size_bytes": 7121861440,
+              "revision": "fc034cfff751157913579611efad8462ac1be606"
+            }
+          ]
+        }
+      ],
+      "n_ctx_train": 262144,
+      "full_layers": 7,
+      "swa_layers": 41,
+      "swa_window": 1024,
+      "recurrent_layers": 0,
+      "per_layer_f16": 2048,
+      "n_vocab": 262144,
+      "architecture": "gemma4",
+      "mmproj": {
+        "path": "mmproj-BF16.gguf",
+        "size_bytes": 175115840,
+        "local": "mmproj-Gemma-4-12B-BF16.gguf",
+        "revision": "fc034cfff751157913579611efad8462ac1be606"
+      },
+      "sampling": {
+        "temp": "1.0",
+        "top-p": "0.95",
+        "top-k": "64"
+      },
+      "min_engine": "b12969",
+      "quality": 70,
+      "decode_fraction": 1.0
     }
   ]
 }

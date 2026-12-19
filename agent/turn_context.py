@@ -311,9 +311,10 @@ def start_deferred_title_upgrade(agent: Any) -> None:
 def reanchor_current_turn_user_idx(messages: list[Any], user_message: Any, turn_uid: Any = None) -> int:
     """Locate this turn's user message after compaction rebuilt ``messages``.
 
-    With ``turn_uid`` (the ``message_uid`` the turn's user dict was staged with) the answer is identity only:
-    the row holding that uid, whatever text a merge put around it, else -1 (never a text guess, which can pick
-    an identical historical prompt or an older human row behind a merged notice, #140650). Without it:
+    With ``turn_uid`` (the ``message_uid`` the turn's user dict was staged with) the row holding that uid wins,
+    whatever text a merge put around it: a text guess can pick an identical historical prompt or an older human
+    row behind a merged notice (#140650). Only when no row carries the identity (unknown: a context engine that
+    rebuilt the rows without uids) does the text rule below run, as before:
 
     Prefers the LAST user message whose content exactly matches this turn's text, else
     the last user-originated turn; compaction handoffs are never the fallback.
@@ -330,8 +331,8 @@ def reanchor_current_turn_user_idx(messages: list[Any], user_message: Any, turn_
     """
     from session_rules.turns import STEER_DISPLAY_KIND, turn_row_index, user_originated_turn_view
 
-    if isinstance(turn_uid, str) and turn_uid:
-        return turn_row_index(messages, turn_uid)
+    if (found := turn_row_index(messages, turn_uid)) >= 0:
+        return found
     fallback = -1
     for i in range(len(messages) - 1, -1, -1):
         msg = messages[i]
@@ -402,8 +403,8 @@ def export_current_turn_boundary(agent: Any, result: Any, user_message: Any) -> 
     compaction, post-turn micro-compaction): a guessed index or a text match can relabel an
     identical historical prompt and claim its old answer as this turn's. So the producer
     exports the coordinate, computed on the final list, only when the addressed row is this
-    turn's user message verbatim, or, when the turn's ``message_uid`` is known, the row holding it (identity
-    proves a merged row too; ``current_turn_message_uid`` rides along so the store never re-guesses by text).
+    turn's user message verbatim, or the row holding the turn's ``message_uid`` (identity proves a merged row
+    too; ``current_turn_message_uid`` rides along so the store selects by it, never re-guessing by text).
     Otherwise the keys are omitted and hosts fail closed.
 
     A preflight-timeout envelope carries the prior history without this turn's row (#7100), so a
@@ -415,13 +416,12 @@ def export_current_turn_boundary(agent: Any, result: Any, user_message: Any) -> 
     turn_id = str(getattr(agent, "_current_turn_id", "") or "")
     if not isinstance(messages, list) or not turn_id or user_message is None:
         return result
-    if isinstance(turn_uid := getattr(agent, "_current_turn_message_uid", None), str) and turn_uid:
-        from session_rules.turns import turn_row_index
+    from session_rules.turns import turn_row_index
 
-        result["current_turn_message_uid"] = turn_uid
-        if (idx := turn_row_index(messages, turn_uid)) >= 0:
-            result["turn_id"] = turn_id
-            result["current_turn_user_idx"] = idx
+    if (idx := turn_row_index(messages, getattr(agent, "_current_turn_message_uid", None))) >= 0:
+        result["turn_id"] = turn_id
+        result["current_turn_user_idx"] = idx
+        result["current_turn_message_uid"] = agent._current_turn_message_uid
         return result
     idx = reanchor_current_turn_user_idx(messages, user_message)
     if idx < 0 or idx >= len(messages):

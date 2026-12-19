@@ -25,13 +25,14 @@ logger = logging.getLogger("agent.conversation_loop")
 
 
 def _anchors_current_turn(messages: Any, idx: Any, user_message: Any, turn_uid: Any = None) -> bool:
-    """True when ``messages[idx]`` is this turn's user row: the row holding ``turn_uid`` when the turn's identity
-    is known, else (verbatim, or its user-originated view)."""
+    """True when ``messages[idx]`` is this turn's user row: the row holding ``turn_uid`` when one does, else
+    (identity unknown) verbatim, or its user-originated view."""
     if not isinstance(idx, int) or not 0 <= idx < len(messages):
         return False
-    if isinstance(turn_uid, str) and turn_uid:
-        from session_rules.turns import turn_row_index
-        return turn_row_index(messages, turn_uid) == idx
+    from session_rules.turns import turn_row_index
+
+    if (found := turn_row_index(messages, turn_uid)) >= 0:
+        return found == idx
     msg = messages[idx]
     if not (isinstance(msg, dict) and msg.get("role") == "user"):
         return False

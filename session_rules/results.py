@@ -52,12 +52,11 @@ def reanchor_current_turn_user_idx(messages: list[Any], user_message: Any) -> in
 
 
 def result_turn_anchor(value: dict, user_message: Any) -> int:
-    """This turn's user row in ``value['messages']``: by the producer's ``current_turn_message_uid`` when it
-    carries one (identity only, -1 when no row holds it), else its exported ``current_turn_user_idx``, else
-    (an older producer) the text re-anchor."""
+    """This turn's user row in ``value['messages']``: the row holding the producer's ``current_turn_message_uid``,
+    else its exported ``current_turn_user_idx``, else (identity unknown: an older producer) the text re-anchor."""
     messages = value.get('messages') or []
-    if isinstance(uid := value.get('current_turn_message_uid'), str) and uid:
-        return turn_row_index(messages, uid)
+    if (found := turn_row_index(messages, value.get('current_turn_message_uid'))) >= 0:
+        return found
     anchor = value.get('current_turn_user_idx')
     if (type(anchor) is int and 0 <= anchor < len(messages)
             and isinstance(messages[anchor], dict) and messages[anchor].get('role') == 'user'):
@@ -83,8 +82,7 @@ def compact_result(result, *, user_message=None):
         # rewritten prefix for this turn. A later live transcript may include a successor.
         if not value.get('_compressed') and not value.get('_messages_are_turn_suffix'):
             anchor = result_turn_anchor(value, user_message)
-            # A known turn identity no row holds: nothing here is provably this turn's (never a text guess).
-            value['messages'] = [] if anchor < 0 and value.get('current_turn_message_uid') else messages[anchor + 1:]
+            value['messages'] = messages[anchor + 1:]
             if anchor >= 0 and isinstance(messages[anchor], dict) and messages[anchor].get('api_content'):
                 # The user row as the model saw it (memory prefetch, plugin context): a chained
                 # Responses turn replays it instead of a row rebuilt from the raw request text.

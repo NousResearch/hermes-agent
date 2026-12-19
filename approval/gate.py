@@ -258,6 +258,33 @@ def resolve_gateway_approval_card(session_key: str, choice: str, request_id: Opt
         return resolve_gateway_approval(session_key, choice, request_id=request_id)
 
 
+def add_gateway_approval_delegated_admin(session_key: str, request_id: Optional[str],
+                                         admin_id: Any) -> bool:
+    """Record a configured delegation admin as an allowed answerer of one pending approval.
+
+    ``gateway.approval_actor`` treats that id as an admin of the request's chat
+    for this request only (``authority['delegated_admins']``): the delegated
+    admin can answer on hardened deployments (``allow_admin_from``, narrowed
+    ``approvers``, ``approvers_only``) exactly as an admin of that chat could.
+    """
+    aid = str(admin_id or "").strip()
+    if not (session_key and request_id and aid):
+        return False
+    with _lock:
+        entry = _entry_for_request(session_key, request_id)
+        if entry is None:
+            return False
+        authority = entry.authority
+        if not isinstance(authority, dict):
+            return False
+        current = authority.get("delegated_admins")
+        ids = [str(a) for a in current] if isinstance(current, (list, tuple, set)) else []
+        if aid not in ids:
+            ids.append(aid)
+        authority["delegated_admins"] = ids
+        return True
+
+
 def withdraw_gateway_approval(session_key: str, request_id: str, cause: str) -> bool:
     """Withdraw one pending approval nobody can answer (the only attached client cannot render it).
     The waiter wakes at once with ``cancelled=cause`` — a withdrawal, never a user deny — instead of

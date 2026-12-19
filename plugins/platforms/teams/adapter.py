@@ -572,6 +572,9 @@ class TeamsAdapter(BasePlatformAdapter):
         super().__init__(config, Platform("teams"))
         # Kept on the instance: ``platforms.teams.extra.*`` keys are read after construction too.
         self._extra: dict[str, Any] = config.extra or {}
+        # Approval delegation state: request_id → delegated admin user id (stored only
+        # for a delegated card; absent for normal approvals).
+        self._approval_state: dict[str, str] = {}
         self._client_id, self._client_secret, self._tenant_id = _credentials(config)
         # (token, suspend-inclusive expiry ts) for connector attachment auth; refreshed under
         # _bf_token_lock so concurrent attachments can't stampede the STS.
@@ -875,6 +878,23 @@ class TeamsAdapter(BasePlatformAdapter):
         denied = self._card_action_denied(ctx.activity.from_)
         if denied:
             return self._invoke_message(denied)
+        # Delegation admin identity gate: when the approval was sent to a
+        # configured delegation admin, only that exact user may click —
+        # even if they'd pass the general allowlist (or TEAMS_ALLOW_ALL_USERS).
+        # Use .get() (NOT .pop()) so unauthorized clicks don't consume the
+        # state — the real admin can still retry.
+        _from = getattr(ctx.activity, "from_", None)
+        _clicker_id = (getattr(_from, "aad_object_id", None) or getattr(_from, "id", "")) if _from else ""
+        _req_id = str(data.get("request_id") or "")
+        expected_admin_uid = getattr(self, "_approval_state", {}).get(_req_id) if _req_id else None
+        if expected_admin_uid and (not _clicker_id or _clicker_id != expected_admin_uid):
+            # Fail closed: an empty clicker id never matches a delegated card.
+            logger.warning(
+                "[teams] Unauthorized approval click: expected admin %s, "
+                "got %s (session_key=%s)",
+                expected_admin_uid, _clicker_id, session_key[:16],
+            )
+            return self._invoke_message("⛔ Not authorized to approve this command.")
         choice = _APPROVAL_CHOICES.get(hermes_action)
         if not choice:
             return self._invoke_message(t("platform.teams.approval.unknown_action"))
@@ -889,6 +909,9 @@ class TeamsAdapter(BasePlatformAdapter):
                 session_key, choice, data.get("request_id"), actor_id=clicker, extra=self.config.extra):
             body = _approval_body(cmd, desc)
             return self._invoke_card([*body, TextBlock(text=t("platform.shared.approval_expired"), wrap=True)])
+        # Clean up delegation state after successful resolution
+        if _req_id:
+            getattr(self, "_approval_state", {}).pop(_req_id, None)
         body = _approval_body(cmd, desc)
         body.append(TextBlock(text=t(_APPROVAL_LABEL_KEYS[choice]), wrap=True, weight="Bolder"))
         return self._invoke_card(body)
@@ -918,9 +941,11 @@ class TeamsAdapter(BasePlatformAdapter):
     _EA_PREVIEWS_KEPT = 256
     _EA_CARD_ACTIONS = {"once": "approve_once", "session": "approve_session", "always": "approve_always", "deny": "deny"}
     _EA_CARD_STYLES = {"primary": "positive", "danger": "destructive"}
+    _enforces_delegation_admin_identity = True
 
     async def _send_exec_approval_prompt(self, prompt: ExecApprovalPrompt) -> SendResult:
-        """Adaptive Card: the shared text is split into its header / fenced command / reason blocks."""
+        """Adaptive Card: the shared text is split into its header / fenced command / reason blocks.
+        ``prompt.admin_user_id`` (delegation) is stored for the card-action callback validation."""
         if not self._app:
             return SendResult(success=False, error="Teams app not initialized")
         # The resolved card shows the prompt's own command preview, looked up by id on click.
@@ -932,6 +957,11 @@ class TeamsAdapter(BasePlatformAdapter):
         btn_data_base = {"session_key": prompt.session_key, "prompt_id": prompt_id}
         if prompt.request_id:
             btn_data_base["request_id"] = prompt.request_id
+        # Store admin_user_id for delegation callback validation, keyed to THIS card's
+        # request id (a later normal card in the same session cannot wipe it; normal
+        # cards store nothing).
+        if prompt.admin_user_id and prompt.request_id:
+            self._approval_state[str(prompt.request_id)] = str(prompt.admin_user_id).strip()
         actions = []
         for label, choice, style in prompt.actions:
             kw = {"style": self._EA_CARD_STYLES[style]} if style else {}

@@ -24,6 +24,7 @@ def build_exec_approval_view(discord, base, *, unauthorized):
             require_admin: bool = False, admin_user_ids: Optional[set] = None,
             allow_permanent: bool = True, allow_session: bool = True, smart_denied: bool = False,
             request_id: Optional[str] = None, allow_once: bool = True, approval_extra: Optional[dict] = None,
+            delegation_admin_id: Optional[str] = None,
         ):
             super().__init__(allowed_user_ids, allowed_role_ids, timeout=_read_discord_prompt_timeout())
             self.session_key = session_key
@@ -33,6 +34,9 @@ def build_exec_approval_view(discord, base, *, unauthorized):
             self._retire_lock = asyncio.Lock()
             self.require_admin = require_admin
             self.admin_user_ids = {str(a).strip() for a in (admin_user_ids or set()) if str(a).strip()}
+            # Delegated prompt: ONLY this exact configured admin may click (even another
+            # platform admin or allowlisted user passes the base admission above).
+            self.delegation_admin_id = str(delegation_admin_id or "").strip() or None
             # The platform block: its admins answer any approval even with require_admin off (approval_actor).
             self.approval_extra = approval_extra
             self._localize_buttons(
@@ -51,6 +55,10 @@ def build_exec_approval_view(discord, base, *, unauthorized):
             also be an admin. Fails closed (logged once) when no admins are configured."""
             if not super()._check_auth(interaction):
                 return False
+            if self.delegation_admin_id:
+                user = getattr(interaction, "user", None)
+                uid = str(getattr(user, "id", "") or "")
+                return bool(uid) and uid == self.delegation_admin_id
             if not self.require_admin:
                 return True
             user = getattr(interaction, "user", None)

@@ -68,6 +68,13 @@ def _refusal(authority: dict, actor_id: Any, admin_ids: Any, extra: Any, command
     from gateway.slash_access import SlashAccessPolicy, _coerce_id_list, policy_for_chat_type
 
     actor = str(actor_id or "").strip()
+    # A configured approval-delegation admin recorded on this request when its
+    # prompt was routed to them answers like an admin of the chat: allowed under
+    # every policy branch below (approvers_only, the "*" slash floor, narrowed
+    # approvers). Deny stays allowed for them too.
+    delegated = authority.get("delegated_admins")
+    if actor and isinstance(delegated, (list, tuple, set)) and actor in {str(a).strip() for a in delegated}:
+        return None
     if extra is not None:
         policy = policy_for_chat_type(extra, authority.get("chat_type"))
     elif isinstance(admin_ids, SlashAccessPolicy):

@@ -135,6 +135,7 @@ def wake_due_scheduled(conn: sqlite3.Connection, now: int) -> int:
         "SELECT id, scheduled_until FROM tasks WHERE status = 'scheduled' "
         "AND scheduled_until <= ?", (now,),
     ).fetchall()
+    woken = 0
     for row in rows:
         task_id = row["id"]
         _kb._reclaim_dangling_run(
@@ -142,15 +143,18 @@ def wake_due_scheduled(conn: sqlite3.Connection, now: int) -> int:
             note="invariant recovery on scheduled wake",
         )
         landing = _kb._landing_status_after_parents(conn, task_id)
-        conn.execute(
+        cur = conn.execute(
             "UPDATE tasks SET status = ?, scheduled_until = NULL, current_run_id = NULL, "
             "consecutive_failures = 0, last_failure_error = NULL WHERE id = ?", (landing, task_id),
         )
+        if cur.rowcount != 1:
+            continue
         _kb._append_event(conn, task_id, "unblocked", {
             "reason": "scheduled deadline elapsed", "status": landing,
             "deadline": row["scheduled_until"],
         })
-    return len(rows)
+        woken += 1
+    return woken
 
 
 def schedule_task(

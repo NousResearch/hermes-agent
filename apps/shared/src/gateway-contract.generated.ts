@@ -5165,10 +5165,18 @@ export interface CanonicalShellExecParams {
   command: string
   profile?: string | null
 }
-export interface PromptReceiptParams {
+/** Exactly one durable identity; generated clients carry the same exclusive union. */
+export type PromptReceiptParams = AdmissionReceiptParams | SubmissionReceiptParams
+export interface AdmissionReceiptParams {
   session_id: string
-  admission_id: string
   include_result?: boolean | null
+  admission_id: string
+}
+/** A client whose ``prompt.submit`` reply was lost asks by the ``submission_id`` it sent. */
+export interface SubmissionReceiptParams {
+  session_id: string
+  include_result?: boolean | null
+  submission_id: string
 }
 /** ``result`` / ``usage``: the structured turn result committed at settlement, only with ``include_result`` on a terminal admission that saved one. */
 export interface PromptReceiptResult {

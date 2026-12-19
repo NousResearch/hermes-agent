@@ -5179,6 +5179,39 @@
         "title": "ActiveSubagent",
         "type": "object"
       },
+      "AdmissionReceiptParams": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "include_result": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Include Result"
+          },
+          "admission_id": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Admission Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "admission_id"
+        ],
+        "title": "AdmissionReceiptParams",
+        "type": "object"
+      },
       "AdmissionStatus": {
         "additionalProperties": false,
         "description": "``gateway/session_contract.py::AdmissionReceipt`` as ``dataclasses.asdict`` sends it.",
@@ -37143,35 +37176,16 @@
         "type": "object"
       },
       "PromptReceiptParams": {
-        "additionalProperties": false,
-        "properties": {
-          "session_id": {
-            "title": "Session Id",
-            "type": "string"
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/AdmissionReceiptParams"
           },
-          "admission_id": {
-            "title": "Admission Id",
-            "type": "string"
-          },
-          "include_result": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Include Result"
+          {
+            "$ref": "#/components/schemas/SubmissionReceiptParams"
           }
-        },
-        "required": [
-          "session_id",
-          "admission_id"
         ],
-        "title": "PromptReceiptParams",
-        "type": "object"
+        "description": "Exactly one durable identity; generated clients carry the same exclusive union.",
+        "title": "PromptReceiptParams"
       },
       "PromptReceiptResult": {
         "additionalProperties": false,
@@ -49729,6 +49743,40 @@
           "subagent_id"
         ],
         "title": "SubagentTailResult",
+        "type": "object"
+      },
+      "SubmissionReceiptParams": {
+        "additionalProperties": false,
+        "description": "A client whose ``prompt.submit`` reply was lost asks by the ``submission_id`` it sent.",
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "include_result": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Include Result"
+          },
+          "submission_id": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Submission Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "submission_id"
+        ],
+        "title": "SubmissionReceiptParams",
         "type": "object"
       },
       "SubscriptionChangeEffect": {

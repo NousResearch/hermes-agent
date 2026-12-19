@@ -7,6 +7,7 @@ import {
   textFromUnknown
 } from '@/lib/chat-messages'
 import {
+  mergeProgress,
   sameToolCall,
   withoutCoveredAssistantPrefix,
   withoutPageTruncatedCoveredPrefix
@@ -710,19 +711,21 @@ function promptHoldsSubmission(message: ChatMessage, submissionId: string): bool
   return promptSubmissionId(message) === submissionId || Boolean(message.submissionIds?.includes(submissionId))
 }
 
-function findPromptIndex(messages: ChatMessage[], prompt: ChatMessage, afterIndex = -1): number {
+function findPromptIndex(messages: ChatMessage[], prompt: ChatMessage, runStart?: number): number {
+  const afterIndex = runStart ?? -1
   const compatible = (message: ChatMessage) =>
     message.role === 'user' &&
     (prompt.rowId === undefined || message.rowId === undefined || message.rowId === prompt.rowId)
   const submissionId = promptSubmissionId(prompt)
 
-  // A pasted image has a blob URL in the optimistic bubble and a retained path in history.
-  if (submissionId) {
-    const exact = messages.findLastIndex(message => compatible(message) && promptHoldsSubmission(message, submissionId))
-
-    if (exact >= 0) {
-      return exact
-    }
+  // Identity outranks content (e.g. blob URLs become retained paths).
+  const exact = messages.findLastIndex((row, index) => index >= afterIndex && compatible(row) && (
+    submissionId ? promptHoldsSubmission(row, submissionId) :
+      prompt.rowId !== undefined ? row.rowId === prompt.rowId : row.id === prompt.id
+  ))
+  // With the opener outside this page a correction needs identity of its own.
+  if (exact >= 0 || runStart === -1) {
+    return exact
   }
 
   // Only the newest content match can stand in for a missing ID. Skipping a different
@@ -733,24 +736,13 @@ function findPromptIndex(messages: ChatMessage[], prompt: ChatMessage, afterInde
   const fallback = messages.findLastIndex(
     (message, index) =>
       index > afterIndex &&
+      (afterIndex < 0 || !promptSubmissionId(message)) &&
       compatible(message) &&
       normalizedText(chatMessageText(message)) === text &&
       attachmentSignature(message) === attachments
   )
 
   return fallback >= 0 && submissionId && promptSubmissionId(messages[fallback]) ? -1 : fallback
-}
-
-function findPersistedPromptIndex(messages: ChatMessage[], prompt?: ChatMessage): number {
-  const submissionId = prompt && promptSubmissionId(prompt)
-  if (!prompt || !submissionId) {
-    return -1
-  }
-
-  const index = findPromptIndex(messages, prompt)
-  const row = messages[index]
-
-  return row && promptHoldsSubmission(row, submissionId) ? index : -1
 }
 
 function partHasRecoverableContent(part: ChatMessagePart): boolean {
@@ -1014,46 +1006,6 @@ function sameReplySnapshot(projection: ChatMessage, journalRow: ChatMessage): bo
   const saved = normalizedText(chatMessageText(journalRow))
 
   return saved.startsWith(current) || current.startsWith(saved)
-}
-
-// The journal preserves order but deliberately omits call payloads. Hydrate
-// each slot from its live counterpart before the ordinary call merge. Match
-// reasoning by occurrence within its tool boundary, never by text globally.
-function mergeProgress(saved: ChatMessage, live: ChatMessage): ChatMessage {
-  const parts = [...saved.parts]
-  let cursor = 0
-  for (const part of live.parts) {
-    if (part.type === 'tool-call' && part.toolCallId) {
-      const index = parts.findIndex(p => sameToolCall(p, part))
-      const stub = parts[index]
-      if (stub?.type === 'tool-call') {
-        // Empty args and result objects stand in for journal payloads.
-        // Never manufacture a result property on a still-running call.
-        const completed = stub.result !== undefined && part.result === undefined ? stub : part
-        parts[index] = { ...stub, ...part, ...completed, args: Object.keys(part.args ?? {}).length ? part.args : stub.args }
-        cursor = index + 1
-        continue
-      }
-    }
-    if (part.type === 'reasoning') {
-      const existing = parts[cursor]
-      if (existing?.type === 'reasoning' && existing.parentId === part.parentId) {
-        const current = normalizedText(existing.text)
-        const incoming = normalizedText(part.text)
-        if (current.startsWith(incoming) || incoming.startsWith(current)) {
-          parts[cursor++] = current.length >= incoming.length ? existing : part
-          continue
-        }
-      }
-      const answer = parts.findIndex((p, index) => index >= cursor && p.type === 'text')
-      cursor = answer < 0 ? parts.length : answer
-      parts.splice(cursor++, 0, part)
-    } else if (part.type === 'tool-call') {
-      parts.push(part)
-      cursor = parts.length
-    }
-  }
-  return { ...saved, parts }
 }
 
 interface TailSliceMergeInput {
@@ -1508,6 +1460,44 @@ function restoreEarlierCorrections(base: ChatMessage[], start: number, anchor: n
   return [...base.slice(0, start + 1), ...run.reverse(), ...base.slice(anchor)]
 }
 
+function locatePromptRun(baseMessages: ChatMessage[], tail: ChatMessage[]) {
+  // Anchor on the latest tail user the base already holds. A steer typed
+  // before the first token rides in the tail behind its prompt; when only the
+  // prompt persisted, the prompt is the anchor and the steer is recovered
+  // output, not a reason to append the prompt a second time.
+  let tailUserIndex = tail.findLastIndex(message => message.role === 'user')
+  let matchingUserIndex = -1
+  const firstUserIndex = tail.findIndex(message => message.role === 'user')
+  const turnStart = firstUserIndex < tailUserIndex ? findPromptIndex(baseMessages, tail[firstUserIndex]) : -1
+
+  // Corrections belong to the opening submission's contiguous user run.
+  // A later prompt can repeat any of their words, even in legacy history.
+  const boundary = turnStart < 0 ? -1 : baseMessages.findIndex((row, i) => i > turnStart && row.role !== 'user')
+  const candidates = boundary < 0 ? baseMessages : baseMessages.slice(0, boundary)
+
+  for (let index = tailUserIndex; index >= 0; index -= 1) {
+    const tailUser = tail[index]
+
+    if (tailUser.role !== 'user') {
+      continue
+    }
+
+    const match = findPromptIndex(candidates, tailUser, index > firstUserIndex ? turnStart : undefined)
+    if (match > matchingUserIndex) {
+      matchingUserIndex = match
+      tailUserIndex = index
+      // For an identified run the last STORED correction anchors the live
+      // reply. A later journal A in A/B/A can match the earlier stored A;
+      // keep looking for B, then recover the unmatched suffix after it.
+      if (turnStart < 0) {
+        break
+      }
+    }
+  }
+
+  return { firstUserIndex, matchingUserIndex, tailUserIndex, turnStart }
+}
+
 export function mergeInFlightMessages(
   baseMessages: ChatMessage[],
   tailMessages: ChatMessage[],
@@ -1527,35 +1517,7 @@ export function mergeInFlightMessages(
     return noop
   }
 
-  // Anchor on the latest tail user the base already holds. A steer typed
-  // before the first token rides in the tail behind its prompt; when only the
-  // prompt persisted, the prompt is the anchor and the steer is recovered
-  // output, not a reason to append the prompt a second time.
-  let tailUserIndex = tail.findLastIndex(message => message.role === 'user')
-  let matchingUserIndex = -1
-  const firstUserIndex = tail.findIndex(message => message.role === 'user')
-  const turnStart = firstUserIndex < tailUserIndex ? findPersistedPromptIndex(baseMessages, tail[firstUserIndex]) : -1
-
-  for (let index = tailUserIndex; index >= 0; index -= 1) {
-    const tailUser = tail[index]
-
-    if (tailUser.role !== 'user') {
-      continue
-    }
-
-    const match = findPromptIndex(baseMessages, tailUser, index > firstUserIndex ? turnStart : -1)
-    if (match > matchingUserIndex) {
-      matchingUserIndex = match
-      tailUserIndex = index
-      // For an identified run the last STORED correction anchors the live
-      // reply. A later journal A in A/B/A can match the earlier stored A;
-      // keep looking for B, then recover the unmatched suffix after it.
-      if (turnStart < 0) {
-        break
-      }
-    }
-  }
-
+  const { firstUserIndex, matchingUserIndex, tailUserIndex, turnStart } = locatePromptRun(baseMessages, tail)
   const tailAssistants = tail.slice(tailUserIndex + 1)
   const lastJournalRow = tailAssistants.findLast(assistantHasRecoverableContent) ?? null
 

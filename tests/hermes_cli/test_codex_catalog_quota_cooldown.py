@@ -317,3 +317,45 @@ def test_unexpired_auth_failed_pool_row_without_reset_skips_to_healthy_sibling(t
     ])
 
     assert resolve_codex_catalog_credentials() == (healthy, "https://healthy.example/v1")
+
+
+def test_non_quota_exhausted_sole_pool_row_recovers_after_cooldown(tmp_path, monkeypatch):
+    """A sole pool row benched by a transient 500 or 401 must recover once its ``_exhausted_until``
+    TTL or explicit reset timestamp has elapsed."""
+    from hermes_cli.auth_codex import resolve_codex_runtime_credentials
+
+    live = _jwt(86400)
+    stale_at = time.time() - 86400
+    cases = (
+        ("500-ttl", {"last_error_code": 500, "last_status_at": stale_at}),
+        ("401-ttl", {"last_error_code": 401, "failure_reason": "auth", "last_status_at": stale_at}),
+        ("401-reset", {"last_error_code": 401, "failure_reason": "auth", "last_error_reset_at": time.time() - 60}),
+    )
+    for label, extra in cases:
+        home = tmp_path / f"hermes-{label}"
+        home.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-cli"))
+        _write_auth(home, pool=[_entry(live, last_status="exhausted", **extra)])
+        creds = resolve_codex_runtime_credentials(read_only=True)
+        assert creds["source"] == "credential_pool"
+        assert creds["api_key"] == live
+
+
+def test_sole_quota_exhausted_row_without_reset_recovers_after_ttl(tmp_path, monkeypatch):
+    """A sole 429 usage-limit row with no reset timestamp recovers once its ``_exhausted_until``
+    TTL has passed, instead of raising ``codex_rate_limited`` forever."""
+    from hermes_cli.auth_codex import resolve_codex_runtime_credentials
+
+    home = _catalog_home(tmp_path, monkeypatch)
+    live = _jwt(86400)
+    _write_auth(home, pool=[_entry(
+        live, last_status="exhausted", last_error_code=429,
+        last_error_reason="usage_limit_reached", last_status_at=time.time() - 7200,
+    )])
+    monkeypatch.setattr(auth_codex, "_probe_codex_pool_entry_quota_restored", lambda entry: None)
+
+    creds = resolve_codex_runtime_credentials(read_only=False)
+
+    assert creds["source"] == "credential_pool"
+    assert creds["api_key"] == live

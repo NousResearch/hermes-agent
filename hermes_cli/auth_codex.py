@@ -1146,6 +1146,38 @@ def _codex_pool_rate_limit_status() -> Optional[dict[str, Any]]:
     return next(iter(_codex_pool_cooling_rows()), None)
 
 
+def _pool_entry_exhausted_until(entry: dict[str, Any], *, sole_credential: bool = False) -> Optional[float]:
+    """Cooldown deadline matching ``CredentialPool._exhausted_until`` (None when not exhausted or undated)."""
+    from agent.credential_pool import PooledCredential, _exhausted_until
+    return _exhausted_until(
+        PooledCredential.from_dict("openai-codex", entry),
+        sole_credential=sole_credential,
+    )
+
+
+def _pool_entry_is_unusable(entry: dict[str, Any], now: float, *, sole_credential: bool = False) -> bool:
+    """True when *entry* is dead or still inside a non-quota (auth/error) exhaustion window."""
+    status = entry.get("last_status")
+    if status == "dead":
+        return True
+    if status == "exhausted" and not _entry_is_rate_limit_exhausted(entry):
+        until = _pool_entry_exhausted_until(entry, sole_credential=sole_credential)
+        return until is None or until > now
+    return False
+
+
+def _pool_entry_in_cooldown(entry: dict[str, Any], now: float, *, sole_credential: bool = False) -> bool:
+    """True when *entry* is inside an explicit future cooldown or active quota-exhaustion TTL."""
+    from agent.credential_pool import _parse_absolute_timestamp
+    reset_at = _parse_absolute_timestamp(entry.get("last_error_reset_at"))
+    if reset_at is not None:
+        return reset_at > now
+    if _entry_is_rate_limit_exhausted(entry):
+        until = _pool_entry_exhausted_until(entry, sole_credential=sole_credential)
+        return until is None or until > now
+    return False
+
+
 def _codex_pool_cooling_rows() -> list[dict[str, Any]]:
     """Status metadata of every pool-only Codex credential in quota cooldown, in pool order."""
     from hermes_cli.auth import _nonempty_str, read_credential_pool
@@ -1153,12 +1185,14 @@ def _codex_pool_cooling_rows() -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     try:
         now = time.time()
-        for entry in _codex_pool_dicts(read_credential_pool("openai-codex")):
+        entries = list(_codex_pool_dicts(read_credential_pool("openai-codex")))
+        sole = sum(1 for e in entries if e.get("last_status") != "dead") <= 1
+        for entry in entries:
             token = entry.get("access_token")
             if not _nonempty_str(token) or not _entry_is_rate_limit_exhausted(entry):
                 continue
-            reset_at = _parse_absolute_timestamp(entry.get("last_error_reset_at"))
-            if reset_at is None or reset_at > now:
+            if _pool_entry_in_cooldown(entry, now, sole_credential=sole):
+                reset_at = _parse_absolute_timestamp(entry.get("last_error_reset_at"))
                 rows.append({
                     "label": entry.get("label"), "last_refresh": entry.get("last_refresh"),
                     "reset_at": reset_at, "reason": entry.get("last_error_reason"),
@@ -1177,24 +1211,10 @@ def _pool_entries(auth_store: dict[str, Any], provider_id: str) -> Optional[list
     return entries if isinstance(entries, list) else None
 
 
-def _pool_entry_is_unusable(entry: dict[str, Any]) -> bool:
-    """True when *entry* is dead or benched by an auth failure (never usable for inference or listing)."""
-    status = entry.get("last_status")
-    return status == "dead" or (status == "exhausted" and not _entry_is_rate_limit_exhausted(entry))
-
-
-def _pool_entry_in_cooldown(entry: dict[str, Any], now: float) -> bool:
-    """True when *entry* is in a future cooldown window or quota-exhausted with an unknown reset."""
-    from agent.credential_pool import _parse_absolute_timestamp
-    reset_at = _parse_absolute_timestamp(entry.get("last_error_reset_at"))
-    return (reset_at is not None and reset_at > now) or (
-        reset_at is None and _entry_is_rate_limit_exhausted(entry)
-    )
-
 def _pool_codex_credential(exclude_access_tokens: Collection[str] = ()) -> tuple[str, str]:
     """``(access_token, row base_url)`` of the first pool entry with a non-empty access_token that is
-    not in an exhaustion cooldown window, so the caller routes the token to the host that row belongs
-    to; ``("", "")`` when none is usable.
+    not dead or in an active exhaustion cooldown window, so the caller routes the token to the host
+    that row belongs to; ``("", "")`` when none is usable.
 
     ``exclude_access_tokens`` skips the entry mirroring a dead singleton (after a terminal singleton
     refresh failure that row carries the same expired token, so returning it would replay the
@@ -1205,18 +1225,21 @@ def _pool_codex_credential(exclude_access_tokens: Collection[str] = ()) -> tuple
     from hermes_cli.auth import _nonempty_str, read_credential_pool
     now = time.time()
     try:
-        for entry in _codex_pool_dicts(read_credential_pool("openai-codex")):
+        entries = list(_codex_pool_dicts(read_credential_pool("openai-codex")))
+        sole = sum(1 for e in entries if e.get("last_status") != "dead") <= 1
+        for entry in entries:
             token = entry.get("access_token")
-            # A revoked (DEAD) row never serves a request: resolving it made model pickers list
-            # fallback models while a healthy row sat behind it (#140838).
-            if _nonempty_str(token) and not _pool_entry_is_unusable(entry) and not _pool_entry_in_cooldown(entry, now):
+            if (
+                _nonempty_str(token)
+                and not _pool_entry_is_unusable(entry, now, sole_credential=sole)
+                and not _pool_entry_in_cooldown(entry, now, sole_credential=sole)
+            ):
                 if token.strip() in exclude_access_tokens:
                     continue
                 return token.strip(), _stripped(entry.get("base_url"))
     except Exception:
         logger.debug("Codex pool fallback lookup failed", exc_info=True)
     return "", ""
-
 
 def _codex_singleton_is_refreshable() -> bool:
     """True when the stored singleton has a refresh grant runtime has not terminally rejected."""
@@ -1269,11 +1292,13 @@ def resolve_codex_catalog_credentials() -> tuple[str, str]:
     non_cooling: list[dict[str, Any]] = []
     cooling: list[dict[str, Any]] = []
     try:
-        for entry in _codex_pool_dicts(read_credential_pool("openai-codex")):
+        entries = list(_codex_pool_dicts(read_credential_pool("openai-codex")))
+        sole = sum(1 for e in entries if e.get("last_status") != "dead") <= 1
+        for entry in entries:
             token = entry.get("access_token")
-            if not _nonempty_str(token) or _pool_entry_is_unusable(entry):
+            if not _nonempty_str(token) or _pool_entry_is_unusable(entry, now, sole_credential=sole):
                 continue
-            (cooling if _pool_entry_in_cooldown(entry, now) else non_cooling).append(entry)
+            (cooling if _pool_entry_in_cooldown(entry, now, sole_credential=sole) else non_cooling).append(entry)
     except Exception:
         logger.debug("Codex catalog pool lookup failed", exc_info=True)
 

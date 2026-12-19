@@ -103,7 +103,7 @@ def _session_work_in_flight(session: dict) -> bool:
 
 def busy_ledger() -> Optional[str]:
     """Name the ledger that holds work — ``"retirement_admission"``, ``"session:<id>"``,
-    ``"delegation"``, ``"cron:<job ids>"`` — ``""`` when every ledger is empty, ``None`` when one
+    ``"delegation"``, ``"cron:<job ids>"``, ``"process"`` — ``""`` when every ledger is empty, ``None`` when one
     cannot be read. The Desktop's idle probe reports this so a backend that will not retire says
     WHICH work it is protecting, instead of an opaque "turn in flight".
 
@@ -128,7 +128,10 @@ def busy_ledger() -> Optional[str]:
         if active_count():
             return "delegation"
         running_jobs = get_running_job_ids()
-        return "cron:" + ",".join(sorted(running_jobs)) if running_jobs else ""
+        if running_jobs:
+            return "cron:" + ",".join(sorted(running_jobs))
+        from terminal_backends.process_registry import process_registry
+        return "process" if process_registry.has_any_active() else ""
     except Exception:
         if not _probe_failure_logged:
             _probe_failure_logged = True

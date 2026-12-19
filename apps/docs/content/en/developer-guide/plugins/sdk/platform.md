@@ -724,21 +724,6 @@ ClarifyCard(
 )
 ```
 
-## DirectMessage [#direct-message]
-
-Authorized human Discord DM text, without client, attachments or raw event.
-
-`from hermes_sdk.platform import DirectMessage`
-
-```python
-class DirectMessage:
-    model_config = ConfigDict(frozen=True, strict=True, extra='forbid', revalidate_instances='always', hide_input_in_errors=True)
-    chat_id: str
-    sender_id: str
-    message_id: str
-    content: str
-```
-
 ## Dispatch [#dispatch]
 
 `from hermes_sdk.platform import Dispatch`
@@ -748,30 +733,6 @@ Dispatch = Callable[[Inbound], Awaitable[None]]
 ```
 
 See [`Inbound`](./platform.md#inbound).
-
-## GraphNotification [#graph-notification]
-
-Verified Graph change, without client state, routing config or the raw webhook body.
-
-`from hermes_sdk.platform import GraphNotification`
-
-```python
-class GraphNotification:
-    model_config = ConfigDict(frozen=True, strict=True, extra='forbid', revalidate_instances='always', hide_input_in_errors=True)
-    resource: str
-    notification_id: str | None = None
-    subscription_id: str | None = None
-    change_type: str | None = None
-    tenant_id: str | None = None
-    meeting_id: str | None = None
-    organizer_user_id: str | None = None
-    call_record_id: str | None = None
-    resource_id: str | None = None
-    odata_id: str | None = None
-    odata_type: str | None = None
-    join_web_url: str | None = None
-    transcript_content_url: str | None = None
-```
 
 ## Inbound [#inbound]
 
@@ -880,19 +841,6 @@ PlatformAdapter.get_chat_info(chat_id: str) -> ChatInfo
 ```
 
 See [`ChatInfo`](./platform.md#chat-info).
-
-## PlatformHandler [#platform-handler]
-
-One typed listener bound by the gateway when the adapter connects.
-
-`from hermes_sdk.platform import PlatformHandler`
-
-```python
-@dataclass(frozen=True, slots=True)
-class PlatformHandler:
-    action: Literal['discord.dm', 'msgraph_webhook']
-    callback: Callable[..., Awaitable[None]]
-```
 
 ## PluginAdapter [#plugin-adapter]
 

@@ -9,9 +9,9 @@ from dataclasses import dataclass
 from typing import Generic, Literal, Protocol, TypeVar
 
 from types import MappingProxyType
-from .projection import Arguments, Json, freeze
+from .projection import Arguments, Json, thaw
 from .hooks import ApiRequestId, Event, InputJson, SessionId, TaskId, TracedCall, TurnId
-from .services import SessionService
+from .services import Services, SessionService
 
 __all__ = [
     "BlockRequest",
@@ -44,6 +44,7 @@ class MiddlewareContext:
 
     plugin_id: str
     session: SessionService
+    services: Services
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -91,7 +92,7 @@ class ModelRequest(Event):
     provider: str | None = None
     api_mode: str | None = None
     api_call_count: int | None = None
-    middleware_trace: tuple[Arguments, ...] | None = None
+    middleware_trace: list[Arguments] | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -164,10 +165,12 @@ class Forward:
     """Detached result view. Return this instance to forward the original object."""
 
     value: Json | Unavailable
+    lossy: bool = False
+    """True when a non-JSON tool result is shown as text. Forwarding still preserves the original."""
 
     def __post_init__(self) -> None:
         if not isinstance(self.value, Unavailable):
-            object.__setattr__(self, "value", freeze(self.value))
+            object.__setattr__(self, "value", thaw(self.value))
 
 
 class Next(Protocol):

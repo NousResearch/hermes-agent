@@ -71,7 +71,7 @@ Detached result view. Return this instance to forward the original object.
 `from hermes_sdk.middleware import Forward`
 
 ```python
-Forward(value: Json | Unavailable)
+Forward(value: Json | Unavailable, lossy: bool = False)
 ```
 
 See [`Json`](./hook-types.md#json), [`Unavailable`](./middleware.md#unavailable).
@@ -95,10 +95,10 @@ The plugin receiving this call and the session making it.
 `from hermes_sdk.middleware import MiddlewareContext`
 
 ```python
-MiddlewareContext(plugin_id: str, session: SessionService)
+MiddlewareContext(plugin_id: str, session: SessionService, services: Services)
 ```
 
-See [`SessionService`](./services.md#session-service).
+See [`SessionService`](./services.md#session-service), [`Services`](./services.md#services).
 
 ## ModelExecution [#model-execution]
 
@@ -128,7 +128,7 @@ ModelExecution(
     provider: str | None = None,
     api_mode: str | None = None,
     api_call_count: int | None = None,
-    middleware_trace: tuple[Arguments, ...] | None = None,
+    middleware_trace: list[Arguments] | None = None,
 )
 ```
 
@@ -165,7 +165,7 @@ ModelRequest(
     provider: str | None = None,
     api_mode: str | None = None,
     api_call_count: int | None = None,
-    middleware_trace: tuple[Arguments, ...] | None = None,
+    middleware_trace: list[Arguments] | None = None,
 )
 ```
 
@@ -263,7 +263,7 @@ ToolExecution(
     turn_id: TurnId | None = None,
     api_request_id: ApiRequestId | None = None,
     conversation_id: ConversationId | None = None,
-    middleware_trace: tuple[Arguments, ...] | None = None,
+    middleware_trace: list[Arguments] | None = None,
     original_args: Arguments,
     route: str | None = None,
 )
@@ -290,7 +290,7 @@ ToolRequest(
     turn_id: TurnId | None = None,
     api_request_id: ApiRequestId | None = None,
     conversation_id: ConversationId | None = None,
-    middleware_trace: tuple[Arguments, ...] | None = None,
+    middleware_trace: list[Arguments] | None = None,
     original_args: Arguments,
 )
 ```

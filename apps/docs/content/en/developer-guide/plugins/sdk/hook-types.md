@@ -161,16 +161,16 @@ ApiSending(
     api_call_count: int,
     started_at: int | float,
     user_message: Json,
-    conversation_history: tuple[Json, ...],
+    conversation_history: list[Json],
     retry_count: int,
-    request_messages: tuple[Json, ...],
+    request_messages: list[Json],
     system_prompt: Json = None,
     message_count: int,
     tool_count: int,
     approx_input_tokens: int,
     request_char_count: int,
     max_tokens: int | None = None,
-    middleware_trace: tuple[Arguments, ...] | None = None,
+    middleware_trace: list[Arguments] | None = None,
     request_preview: Arguments | None = None,
 )
 ```
@@ -191,7 +191,7 @@ Approval(
     command: str,
     description: str | None = None,
     pattern_key: str | None = None,
-    pattern_keys: tuple[str, ...] | None = None,
+    pattern_keys: list[str] | None = None,
     session_id: SessionId | None = None,
     turn_id: TurnId | None = None,
     tool_call_id: ToolCallId | None = None,
@@ -216,7 +216,7 @@ ApprovalReported(
     command: str,
     description: str | None = None,
     pattern_key: str | None = None,
-    pattern_keys: tuple[str, ...] | None = None,
+    pattern_keys: list[str] | None = None,
     session_id: SessionId | None = None,
     turn_id: TurnId | None = None,
     tool_call_id: ToolCallId | None = None,
@@ -244,7 +244,7 @@ ApprovalRequested(
     command: str,
     description: str | None = None,
     pattern_key: str | None = None,
-    pattern_keys: tuple[str, ...] | None = None,
+    pattern_keys: list[str] | None = None,
     session_id: SessionId | None = None,
     turn_id: TurnId | None = None,
     tool_call_id: ToolCallId | None = None,
@@ -260,7 +260,7 @@ See [`SessionKey`](./hook-types.md#session-key), [`SessionId`](./hook-types.md#s
 `from hermes_sdk.hooks import Arguments`
 
 ```python
-Arguments: TypeAlias = Mapping[str, Json]
+Arguments: TypeAlias = dict[str, Json]
 ```
 
 See [`Json`](./hook-types.md#json).
@@ -387,7 +387,7 @@ AuxSending(
     streaming: bool,
     message_count: int,
     plugin_id: PluginId | None = None,
-    request_messages: tuple[Json, ...],
+    request_messages: list[Json],
     system_prompt: Json = None,
     tool_count: int,
     approx_input_tokens: int,
@@ -484,7 +484,7 @@ ChildFinished(
     child_role: str | None = None,
     child_summary: Json = None,
     child_status: str | None = None,
-    tool_call_history: tuple[Arguments, ...],
+    tool_call_history: list[Arguments],
     duration_ms: int | float,
 )
 ```
@@ -794,7 +794,7 @@ Inbound(
     message_id: str | int | None = None,
     text: str,
     kind: str | None = None,
-    media_descriptors: tuple[str, ...] | None = None,
+    media_descriptors: list[str] | None = None,
     reply_ref: str | int | None = None,
 )
 ```
@@ -893,7 +893,7 @@ See [`TaskId`](./hook-types.md#task-id).
 `from hermes_sdk.hooks import Json`
 
 ```python
-Json: TypeAlias = bool | int | float | str | None | tuple['Json', ...] | Mapping[str, 'Json']
+Json: TypeAlias = bool | int | float | str | None | list['Json'] | dict[str, 'Json']
 ```
 
 ## LoopStopped [#loop-stopped]
@@ -1227,7 +1227,7 @@ SessionsDeleted(
     session_id: SessionId,
     reason: str,
     profile: str | None = None,
-    deleted_ids: tuple[str, ...] | None = None,
+    deleted_ids: list[str] | None = None,
 )
 ```
 
@@ -1469,7 +1469,7 @@ TaskUpdated(
     task_id: TaskId,
     assignee: str | None = None,
     run_id: int | None = None,
-    changed_fields: tuple[str, ...],
+    changed_fields: list[str],
 )
 ```
 
@@ -1546,7 +1546,7 @@ ToolFinished(
     turn_id: TurnId | None = None,
     api_request_id: ApiRequestId | None = None,
     conversation_id: ConversationId | None = None,
-    middleware_trace: tuple[Arguments, ...] | None = None,
+    middleware_trace: list[Arguments] | None = None,
     result: Json,
     duration_ms: int | float | None = None,
     status: str | None = None,
@@ -1574,7 +1574,7 @@ ToolProposed(
     turn_id: TurnId | None = None,
     api_request_id: ApiRequestId | None = None,
     conversation_id: ConversationId | None = None,
-    middleware_trace: tuple[Arguments, ...] | None = None,
+    middleware_trace: list[Arguments] | None = None,
 )
 ```
 
@@ -1624,7 +1624,7 @@ ToolStarted(
     turn_id: TurnId | None = None,
     api_request_id: ApiRequestId | None = None,
     conversation_id: ConversationId | None = None,
-    middleware_trace: tuple[Arguments, ...] | None = None,
+    middleware_trace: list[Arguments] | None = None,
 )
 ```
 
@@ -1647,7 +1647,7 @@ TracedCall(
     turn_id: TurnId | None = None,
     api_request_id: ApiRequestId | None = None,
     conversation_id: ConversationId | None = None,
-    middleware_trace: tuple[Arguments, ...] | None = None,
+    middleware_trace: list[Arguments] | None = None,
 )
 ```
 
@@ -1758,7 +1758,7 @@ TurnInput(
     model: str | None = None,
     platform: str | None = None,
     user_message: Json,
-    conversation_history: tuple[Json, ...],
+    conversation_history: list[Json],
     is_first_turn: bool,
     parent_session_id: SessionId | None = None,
     sender_id: SenderId | None = None,
@@ -1783,7 +1783,7 @@ TurnReply(
     platform: str | None = None,
     user_message: Json,
     assistant_response: str,
-    conversation_history: tuple[Json, ...],
+    conversation_history: list[Json],
     review_signals: Arguments | None = None,
 )
 ```
@@ -1805,7 +1805,7 @@ VerifyStop(
     coding: bool,
     attempt: int,
     final_response: str,
-    changed_paths: tuple[str, ...],
+    changed_paths: list[str],
 )
 ```
 

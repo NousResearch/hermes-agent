@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import reprlib
 from copy import deepcopy
 from dataclasses import dataclass, field
 from threading import get_ident
@@ -318,7 +319,7 @@ def _replace_input(key: str, current: dict, replacement: Any, *, route: ModelReq
 
 
 def _result_view(key: str, result: Any) -> dict:
-    from hermes_sdk.projection import thaw
+    from hermes_sdk.projection import UnrepresentableValue, thaw
 
     try:
         if key == "request":
@@ -327,8 +328,20 @@ def _result_view(key: str, result: Any) -> dict:
             if not isinstance(result, dict) or not result:
                 return {}
         return {"value": thaw(result)}
-    except (TypeError, ValueError):
-        return {}
+    except (TypeError, ValueError) as exc:
+        if key == "request":
+            return {}
+        try:
+            if isinstance(exc, UnrepresentableValue):
+                text = reprlib.repr(result)
+            elif isinstance(result, bytes):
+                text = result[:1_048_576].decode("utf-8", "replace")
+            else:
+                text = str(result)
+        except Exception:
+            logger.debug("Could not render tool result for middleware", exc_info=True)
+            text = f"<{type(result).__name__}>"
+        return {"value": text[:1_048_576], "lossy": True}
 
 
 @dataclass(eq=False, slots=True)
@@ -424,7 +437,7 @@ def _invoke_wrapper(fn: Callable, ctx: Any, event: Any, next_call: Callable | No
         view = invoke(thaw(replacement))
         if view.get("failed"):
             raise DownstreamFailed("Downstream execution failed")
-        forwarded = Forward(view.get("value", Unavailable()))
+        forwarded = Forward(view.get("value", Unavailable()), lossy=view.get("lossy", False))
         return forwarded
 
     try:
@@ -445,7 +458,7 @@ def _handler(activation: Activation, wrapper: Wrapper) -> Callable:
     def apply(event: Any, *, next_call: Callable | None = None) -> dict | None:
         if isinstance(event, dict):
             event = wrapper.target.event(**event)
-        ctx = MiddlewareContext(activation.ctx.plugin_id, activation.session(event.session_id or ""))
+        ctx = MiddlewareContext(activation.ctx.plugin_id, activation.session(event.session_id or ""), activation.services)
         if next_call is not None:
             return _invoke_wrapper(wrapper.callback, ctx, event, next_call)
         answer = wrapper.callback(ctx, event)

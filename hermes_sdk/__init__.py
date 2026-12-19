@@ -40,7 +40,11 @@ from .services import (
     SetupContext,
 )
 
+API_VERSION: str = "1.0"
+"""Version of the Python plugin API, independent of the Hermes release and plugin manifest version."""
+
 __all__ = [
+    "API_VERSION",
     "CliArgument",
     "CliContext",
     "CliResult",

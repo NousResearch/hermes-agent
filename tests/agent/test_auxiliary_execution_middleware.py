@@ -2,7 +2,8 @@
 
 Behaviour contracts: a refusal replaces the provider answer and the provider is never reached; a
 pass-through changes nothing; with no plugin the funnel is untouched; a raising callback is
-fail-open; ``llm_execution`` plugins never see auxiliary traffic.
+fail-open; ``llm_execution`` plugins never see auxiliary traffic; streamed attempts are refused
+before the stream opens.
 """
 
 from types import SimpleNamespace
@@ -156,3 +157,34 @@ async def test_async_twin_honours_a_refusal(ctx, monkeypatch):
     with pytest.raises(AuxiliaryCallRefused):
         await async_call_llm(task="title_generation", messages=MESSAGES)
     assert called == []
+
+
+def test_streamed_attempt_is_refused_before_the_stream_is_opened(ctx):
+    from agent.auxiliary_hooks import run_with_aux_hooks
+
+    seen, opened = {}, []
+
+    def gate(**kw):
+        seen.update(streaming=kw["streaming"], aux_task=kw["aux_task"])
+        return _refusal("usage wall")
+
+    ctx.register_middleware("auxiliary_execution", gate)
+    with pytest.raises(AuxiliaryCallRefused, match="usage wall"):
+        run_with_aux_hooks(lambda: opened.append(1) or iter(()), aux_task="moa_reference", metadata={},
+                           client=None, kwargs={"messages": MESSAGES}, provider="anthropic", model="m",
+                           api_mode="anthropic_messages", streaming=True)
+    assert opened == [] and seen == {"streaming": True, "aux_task": "moa_reference"}
+
+
+def test_streamed_pass_through_returns_the_stream_unconsumed(ctx):
+    from agent.auxiliary_hooks import run_with_aux_hooks
+
+    stream = iter(["chunk"])
+    ctx.register_middleware("auxiliary_execution", lambda **kw: kw["next_call"](kw["request"]))
+
+    result = run_with_aux_hooks(lambda: stream, aux_task="moa_reference", metadata={}, client=None,
+                                kwargs={"messages": MESSAGES}, provider="anthropic", model="m",
+                                api_mode="anthropic_messages", streaming=True)
+
+    assert result is stream and next(result) == "chunk"
+

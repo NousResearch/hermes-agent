@@ -10,10 +10,11 @@ they subscribe to these. Observer-only (returns ignored) and fail-open: a raisin
 callback is logged and the auxiliary call proceeds untouched.
 
 ``auxiliary_execution`` middleware (``hermes_cli.middleware``) is the one place a plugin can gate an
-auxiliary attempt: it wraps the provider call of a non-streaming attempt and may return a
-replacement response instead of calling ``next_call``; a response carrying a truthy
+auxiliary attempt: it wraps the provider call of every attempt (streamed ones included) and may
+return a replacement response instead of calling ``next_call``; a response carrying a truthy
 ``auxiliary_refused`` attribute is a refusal and surfaces as ``AuxiliaryCallRefused`` (an error,
-never a result). It cannot rewrite the request, and streaming attempts are not gated. Like every middleware kind it is fail-open on exceptions.
+never a result), raised before any stream is handed back. It cannot rewrite the request. Like
+every middleware kind it is fail-open on exceptions.
 """
 
 from __future__ import annotations
@@ -304,10 +305,12 @@ def _raise_if_refused(response: Any) -> None:
 
 def _execution_context(
     aux_task: str, metadata: dict[str, Any], kwargs: dict[str, Any], provider: str, model: str, api_mode: str,
+    streaming: bool,
 ) -> dict[str, Any]:
     """Payload fields for ``auxiliary_execution`` middleware: the attempt plus its parent turn."""
     return dict(
         _parent_turn_identity(), aux_task=aux_task, provider=provider, model=model, api_mode=api_mode,
+        streaming=streaming,
         api_request_id=str(metadata.get("api_request_id") or ""), retry_count=int(metadata.get("retry_count") or 0),
     )
 
@@ -331,21 +334,23 @@ def run_with_aux_hooks(
     ``post_auxiliary_call``; the exception (if any) is reported in ``post`` and re-raised.
     ``normalized(response)``, when given, builds the hooks' normalized view only when a hook listens.
 
-    A non-streaming attempt also runs through ``auxiliary_execution`` middleware, which may
-    replace the response instead of calling ``next_call`` (that is how a plugin refuses it).
-    Streaming attempts are not gated: a refusal object would break the stream reassembly.
+    The attempt also runs through ``auxiliary_execution`` middleware, which may replace the
+    response instead of calling ``next_call`` (that is how a plugin refuses it). A refusal raises
+    ``AuxiliaryCallRefused`` before anything is returned, so a streamed attempt never hands a
+    refusal object to the stream consumer; a middleware that calls ``next_call`` gets the stream
+    back unconsumed (``streaming`` is in its payload).
     """
     hooks = start_aux_call_hooks(aux_task=aux_task, metadata=metadata, client=client, kwargs=kwargs,
                                  provider=provider, model=model, api_mode=api_mode, streaming=streaming)
     try:
-        if streaming or not _has_execution_middleware():
+        if not _has_execution_middleware():
             response = call()
         else:
             from hermes_cli.middleware import run_auxiliary_execution_middleware
 
             response = run_auxiliary_execution_middleware(
                 kwargs, lambda _request: call(),
-                **_execution_context(aux_task, metadata, kwargs, provider, model, api_mode))
+                **_execution_context(aux_task, metadata, kwargs, provider, model, api_mode, streaming))
             _raise_if_refused(response)
     except BaseException as exc:
         finish_aux_call_hooks(hooks, error=exc)
@@ -376,7 +381,7 @@ async def arun_with_aux_hooks(
 
             response = run_auxiliary_execution_middleware(
                 kwargs, lambda _request: call(),
-                **_execution_context(aux_task, metadata, kwargs, provider, model, api_mode))
+                **_execution_context(aux_task, metadata, kwargs, provider, model, api_mode, False))
             if inspect.isawaitable(response):
                 response = await response
             _raise_if_refused(response)

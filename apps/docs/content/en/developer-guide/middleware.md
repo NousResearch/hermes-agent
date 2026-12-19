@@ -111,12 +111,15 @@ request plus `next_call`.
 
 Auxiliary calls (titles, compression, vision, MoA advisors, the goal judge, ...) never run through
 `llm_execution`, so plugins that wrap main-loop dispatches do not see them. A plugin that must gate
-them registers `auxiliary_execution` instead. For each non-streaming auxiliary provider attempt,
-Hermes emits `pre_auxiliary_call`, runs the attempt through `auxiliary_execution` middleware, then
-emits `post_auxiliary_call` with whatever response the chain produced.
+them registers `auxiliary_execution` instead. For each auxiliary provider attempt, streamed ones
+included, Hermes emits `pre_auxiliary_call`, runs the attempt through `auxiliary_execution`
+middleware, then emits `post_auxiliary_call` with whatever response the chain produced. Every
+caller of the auxiliary funnel is covered, including prompt-cache keep-alives (`aux_task`
+`cache_warm`). Plugin side questions and session forks run the main agent loop, so `llm_execution`
+covers them instead.
 
-- The payload carries `aux_task`, `provider`, `model`, `api_mode`, `api_request_id`, `retry_count`
-  and the parent turn's `session_id`, `task_id`, `turn_id` and `platform` (empty outside a turn,
+- The payload carries `aux_task`, `provider`, `model`, `api_mode`, `streaming`, `api_request_id`,
+  `retry_count` and the parent turn's `session_id`, `task_id`, `turn_id` and `platform` (empty outside a turn,
   for example cron).
 - Return a replacement response without calling `next_call` to answer the attempt yourself. To
   **refuse** it, set a truthy `auxiliary_refused` attribute on that response: Hermes raises
@@ -125,10 +128,30 @@ emits `post_auxiliary_call` with whatever response the chain produced.
   handling (fallback chain, "no summary" paths) then runs, and `post_auxiliary_call` reports the
   error.
 - The request cannot be rewritten: the payload `next_call` receives is not applied to the call.
-- Streaming attempts are not gated, because a synthetic non-stream refusal would break stream
-  reassembly. On the async path `next_call` returns an awaitable; a replacement response is
+- A refusal raises before anything is returned, so a streamed attempt never hands a refusal object
+  to the stream consumer. A middleware that calls `next_call` on a streamed attempt gets the stream
+  back unconsumed. On the async path `next_call` returns an awaitable; a replacement response is
   returned as is.
 - Like the other kinds, failures inside a callback are fail-open.
+
+#### Feature-detect a middleware kind
+
+A kind a host does not know is stored and never called, with a warning at load. To support older
+releases without that warning, check `hermes_cli.middleware.VALID_MIDDLEWARE` before registering,
+and fall back to what the older host offers (for auxiliary calls, the observer-only
+`pre_auxiliary_call` hook):
+
+```python
+def register(ctx):
+    try:
+        from hermes_cli.middleware import VALID_MIDDLEWARE
+    except ImportError:
+        VALID_MIDDLEWARE = set()
+    if "auxiliary_execution" in VALID_MIDDLEWARE:
+        ctx.register_middleware("auxiliary_execution", gate_auxiliary)
+    else:
+        ctx.register_hook("pre_auxiliary_call", watch_auxiliary)
+```
 
 ### Tool Calls
 

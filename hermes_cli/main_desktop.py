@@ -1390,10 +1390,10 @@ def _register_linux_desktop_entry(*, env: dict, defer: bool = False):
     from hermes_cli.main import PROJECT_ROOT
     try:
         from hermes_cli.linux_desktop_entry import DeferredDesktopEntryInstall, install_desktop_entry, is_supported
-        if not is_supported() or env.get("HERMES_DESKTOP_SKIP_PROTOCOL_REGISTRATION") == "1":
+        if not is_supported():
             return None
-        # XDG discovers the entry without changing the user's default. Use Electron's
-        # existing opt-out so it does not also try to take over the scheme on startup.
+        # Only Electron consumes this opt-out. Inheriting it must not disable XDG
+        # launcher maintenance. Advertising the scheme leaves the user's default alone.
         env["HERMES_DESKTOP_SKIP_PROTOCOL_REGISTRATION"] = "1"
         if defer:
             deferred = DeferredDesktopEntryInstall(PROJECT_ROOT)

@@ -1042,7 +1042,9 @@ def test_relaunchable_fixup_legacy_when_pinned_adhoc_also_fails(tmp_path, monkey
 
 
 @pytest.mark.platforms("linux")
-@pytest.mark.parametrize("uri", [None, "hermes://plugin/install?repo=owner%2Frepo&enable=1"])
+@pytest.mark.parametrize("uri", [
+    None, "hermes://plugin/install?repo=owner%2Frepo&enable=1", "hermes://launch/--force-build?arg=--no-sandbox",
+])
 def test_linux_launcher_passes_one_optional_link_to_electron(tmp_path, monkeypatch, capsys, uri):
     """Exercise both XDG expansions of the installed command, including a menu launch."""
     root = _make_desktop_tree(tmp_path)
@@ -1056,6 +1058,11 @@ def test_linux_launcher_passes_one_optional_link_to_electron(tmp_path, monkeypat
     assert "MimeType=x-scheme-handler/hermes;" in lines
     command = shlex.split(next(line[5:] for line in lines if line.startswith("Exec=")))
     assert command[-1] == "%u"
+    # A launcher can outlive a downgrade. With %u omitted the old parser takes no positional.
+    if uri is None:
+        old = argparse.ArgumentParser()
+        old.add_argument("--skip-build", action="store_true")
+        old.parse_args(command[command.index("desktop") + 1:-1])
     parser = argparse.ArgumentParser()
     build_gui_parser(parser.add_subparsers(), cmd_gui=cli_main.cmd_gui)
     links = [uri] if uri else []
@@ -1067,6 +1074,7 @@ def test_linux_launcher_passes_one_optional_link_to_electron(tmp_path, monkeypat
     argv = run.call_args.args[0]
     assert argv[0] == str(executable)
     assert [arg for arg in argv[1:] if not arg.startswith("--")] == links
+    assert "--force-build" not in argv and "--no-sandbox" not in argv
     assert run.call_args.kwargs["env"]["HERMES_DESKTOP_SKIP_PROTOCOL_REGISTRATION"] == "1"
     if uri:
         assert uri not in capsys.readouterr().out
@@ -1075,9 +1083,9 @@ def test_linux_launcher_passes_one_optional_link_to_electron(tmp_path, monkeypat
 def test_desktop_rejects_non_hermes_links_before_launch(capsys):
     parser = argparse.ArgumentParser()
     build_gui_parser(parser.add_subparsers(), cmd_gui=cli_main.cmd_gui)
-    for value in ("https://example.org/private", "--force-build", "hermes://", "hermes://launch\n"):
+    for value in ("https://example.org/private", "hermes:--force-build", "hermes://", "hermes://launch\n"):
         with pytest.raises(SystemExit) as exc:
-            parser.parse_args(["desktop", "--", value])
+            parser.parse_args(["desktop", value])
         assert exc.value.code == 2
         error = capsys.readouterr().err
         assert "expected a hermes:// link" in error
@@ -1087,7 +1095,7 @@ def test_desktop_rejects_non_hermes_links_before_launch(capsys):
 @pytest.mark.platforms("linux")
 @pytest.mark.parametrize("skip_registration", [False, True])
 def test_gui_registers_linux_desktop_entry_before_launch(tmp_path, monkeypatch, skip_registration):
-    """A terminal launch registers before spawning Electron unless the harness opted out."""
+    """The Electron protocol opt-out does not disable the Python launcher install."""
     if skip_registration:
         monkeypatch.setenv("HERMES_DESKTOP_SKIP_PROTOCOL_REGISTRATION", "1")
     root = _make_desktop_tree(tmp_path)
@@ -1110,7 +1118,7 @@ def test_gui_registers_linux_desktop_entry_before_launch(tmp_path, monkeypatch, 
          pytest.raises(SystemExit):
         cli_main.cmd_gui(_ns())
 
-    assert registered == ([] if skip_registration else [root])
+    assert registered == [root]
 
 
 @pytest.mark.platforms("linux")

@@ -359,10 +359,10 @@ def _generated_source_entry(entry: Path, source_root: Path) -> bool:
         text = entry.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeError):
         return False
-    renderers = (
-        (menu._render_legacy_alias_entry,) if entry.name == menu.LEGACY_DESKTOP_ENTRY_NAME
-        else (menu.render_desktop_entry, menu._render_menu_entry)
-    )
+    renderers = {
+        menu.LEGACY_DESKTOP_ENTRY_NAME: (menu._render_legacy_alias_entry,),
+        menu.LINK_ENTRY_NAME: (menu._render_link_entry,),
+    }.get(entry.name, (menu.render_desktop_entry, menu._render_menu_entry))
     commands = (source_root / folder / "bin" / "hermes" for folder in (".hermes", "venv", ".venv"))
     return any(
         text == render(f"{menu._quote_exec_arg(str(command))} {tail}", icon)

@@ -1027,3 +1027,6 @@ def _write_hermes_oauth_credentials(
         {"accessToken": access_token, "refreshToken": refresh_token, "expiresAt": expires_at_ms},
         "Hermes OAuth credentials",
     )
+    with contextlib.suppress(Exception):
+        from hermes_cli.provider_auth_monitor import report_provider_auth_restored
+        report_provider_auth_restored("anthropic", newly_minted=True)

@@ -462,7 +462,13 @@ export function useThreadResizePin({
       previousResizeMetrics = nextResizeMetrics
       // Reuse this tick's geometry and the scrollTop already read above: re-reading either from
       // `el` laid the DOM out a second time per scroll event (HADESK-1008).
-      const state = threadScrollStateFromMetrics({ ...nextResizeMetrics, scrollTop: top }, hold.active ? 1 : undefined)
+      // A programmatic restore scroll is not a new reading position. Once
+      // settled, record fresh intent (including the absence of an anchor).
+      const state = threadScrollStateFromMetrics(
+        { ...nextResizeMetrics, scrollTop: top },
+        hold.active ? 1 : undefined,
+        loadSettledRef.current ? undefined : liveScrollStateRef.current
+      )
       if (state.kind === 'offset' && hold.active && !isHistorical && loadSettledRef.current) {
         state.anchor = captureReadingAnchor(el)
       }

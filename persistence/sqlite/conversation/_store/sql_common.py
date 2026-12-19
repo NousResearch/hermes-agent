@@ -42,7 +42,7 @@ _PREVIEW_SCAFFOLDED_SQL = (
     f" OR m.content LIKE '{AUTO_LOAD_SCAFFOLD_SQL_LIKE}')")
 
 
-_SQL_WHITESPACE = "CHAR(9) || CHAR(10) || CHAR(13) || CHAR(32)"
+_SQL_WHITESPACE = "CHAR(9) || CHAR(10) || CHAR(13) || CHAR(32) || CHAR(0x3000)"
 
 
 def _sql_ltrim_whitespace(expression: str) -> str:

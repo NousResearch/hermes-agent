@@ -479,6 +479,8 @@ gateway:
     state_yes: "예 ⚡"
     state_no: "아니오"
     queued: "**대기 중인 후속 작업:** {count}"
+    network_wait: "**네트워크 대기 기록:** {since}, 원래 기한: {deadline}."
+    network_wait_interrupted: "**미해결 턴:** {since}에 네트워크 대기가 기록되었습니다."
     platforms: "**연결된 플랫폼:** {platforms}"
   discard:
     nothing: "버릴 것이 없습니다: 이 채팅에는 재시작으로 손실된 턴이 없습니다."

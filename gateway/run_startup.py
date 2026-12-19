@@ -630,41 +630,27 @@ class GatewayStartupMixin:
             logger.warning("Skipping auto-resume for %s: authorization check failed: %s", session_key, exc)
         return False
 
-    def _schedule_resume_pending_sessions(self, platform=None) -> int:
+    def _schedule_resume_pending_sessions(self, platform=None, *, candidates=None, started=None) -> int:
         """Auto-continue fresh restart-interrupted sessions: synthesize an empty-text turn (the
         ``_is_resume_pending`` injection path owns the wording). Sessions whose adapter is offline stay
         ``resume_pending`` for the reconnect watcher, which re-calls this scoped to that ``platform``;
-        sessions with a running agent are skipped so none is resumed twice."""
-        from gateway.run import (
-            _AGENT_PENDING_SENTINEL, _auto_continue_freshness_window, _is_fresh_gateway_interruption,
-        )
-        window = _auto_continue_freshness_window()
-        candidates = self._resume_pending_candidates(platform)
-        if candidates is None:
+        sessions with a running agent are skipped so none is resumed twice. *candidates* / *started*: the
+        deferred pass over an already-selected list, collecting the resume tasks it starts."""
+        if candidates is None and (candidates := self._resume_pending_candidates(platform)) is None:
             return 0
+        from gateway.run import _AGENT_PENDING_SENTINEL, _auto_continue_freshness_window
+        from gateway.run_restored_delivery import resumable
+        window = _auto_continue_freshness_window()
+        ready = [(e, r) for e in candidates if (r := resumable(self, e, window, recheck=started is not None))]
+        # Cold/reloading owner allowlists of resumable entries: those wait off the loop, the rest go now (#152902).
+        if started is None and (homes := self._unready_authorization_homes(r[0] for _, r in ready)):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            cold = [e for e, r in ready if self._authorization_home_for_source(r[0]) in homes]  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            ready = [(e, r) for e, r in ready if self._authorization_home_for_source(r[0]) not in homes]  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            task = self._retain_background_task(asyncio.create_task(self._resume_candidates_when_prepared(homes, cold)))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            if getattr(self, "_startup_restore_in_progress", False):  # the restore gate waits for it and its turns
+                self._startup_restore_tasks = [*(getattr(self, "_startup_restore_tasks", None) or []), task]
         scheduled = 0
-        for entry in candidates:
-            # Canonical admissions own restart decisions, including unknown pauses.
-            # Legacy synthetic resume must not race their restored FIFO.
-            from gateway.session_authorities import all_authorities, holds_admission
-            if any(holds_admission(authority, entry.session_id) for authority in all_authorities(self)):
-                continue
-            # Epoch math: the marker was stamped naive-local by the previous process, possibly
-            # on the other side of a DST change; wall-clock subtraction is off by the shift.
-            marker = entry.last_resume_marked_at or entry.updated_at
-            if not _is_fresh_gateway_interruption(marker, window_secs=window):
-                continue
-            # Already being resumed (e.g. scheduled at startup, still in-flight) — no second turn.
-            if self._is_session_running(entry.session_key):
-                continue
-            source = self._restored_source(entry)
-            adapter = self._delivery_adapter_for(source)
-            if adapter is None:
-                logger.debug(
-                    "Skipping auto-resume for %s: adapter not ready for %s", entry.session_key,
-                    getattr(source.platform, "value", source.platform),
-                )
-                continue
+        for entry, (source, adapter) in ready:
             if not self._resume_owner_authorized(entry.session_key, source):
                 continue
             # Claim the slot *before* spawning so an inbound message arriving before the task's first
@@ -684,6 +670,8 @@ class GatewayStartupMixin:
                 if tasks is None:
                     tasks = self._startup_restore_tasks = []
                 tasks.append(task)
+            if started is not None:
+                started.append(task)
             scheduled += 1
         if scheduled:
             logger.info("Scheduled auto-resume for %d restart-interrupted session(s)", scheduled)
@@ -1567,6 +1555,8 @@ class GatewayStartupMixin:
         from gateway.run import _planned_restart_notification_pending, _restart_notification_pending
         from gateway.shutdown_flush import recover_gateway_pending
         await self._start_post_connect_services(connected_count)
+        from hermes_cli.mem_trim import freeze_boot_heap  # later idle full collections skip the boot heap (#153727)
+        freeze_boot_heap(reason="gateway boot")
         # Let fresh adapters settle before lifecycle sends (helps Discord thread deliveries).
         if connected_count > 0:
             await asyncio.sleep(1.0)

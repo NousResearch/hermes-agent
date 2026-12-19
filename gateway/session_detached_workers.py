@@ -130,6 +130,8 @@ def read_resume_slots(authority):
                 or admission.owner_epoch != authority.epoch or admission.generation != record['generation']):
             continue
         row = _resume_row(persistence, admission)
+        if record.get('stop_generation') == row['generation']:
+            row['stop_generation'] = row['generation']  # a Stop its earlier hold carried
         slots[row['target_session_id']] = (row, record)
     return slots
 

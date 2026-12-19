@@ -314,7 +314,7 @@ class GatewaySessionCommandsMixin:
     async def _handle_discard_command(self, event: MessageEvent) -> str:
         """``/discard``: drop this chat's turn lost in a gateway restart so its queue runs again."""
         from gateway.session_authorities import active_authority
-        if not self._is_user_authorized_for_source(event.source):
+        if not await self._authorize_source_prepared(event.source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             return t("gateway.discard.nothing")
         authority = active_authority(self)
         session_key = self._session_key_for_source(event.source)
@@ -1065,7 +1065,7 @@ class GatewaySessionCommandsMixin:
 
         # Defense in depth: /topic mutates SQLite side tables, so re-check the allowlist here.
         try:
-            if not self._is_user_authorized_for_source(source):
+            if not await self._authorize_source_prepared(source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                 return t("gateway.topic.unauthorized")
         except Exception:
             logger.debug("Topic auth check failed", exc_info=True)

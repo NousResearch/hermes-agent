@@ -519,6 +519,7 @@ class CronStatusResult(OpenModel):
     result: list[JsonValue] | None
     job_flags: dict[str, JsonValue] | None = None
     job: dict[str, JsonValue] | None = None
+    consumes_prepared: str | None = None  # recover of a never-admitted firing: echoes the firer's probe nonce (it reads that journal)
 
 
 canonical_method("cron.recover", params=CronRunParams, result=CronStatusResult,

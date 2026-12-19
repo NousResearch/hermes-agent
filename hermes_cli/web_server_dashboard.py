@@ -1518,10 +1518,8 @@ def _mount_one_plugin_api(app, plugin: dict[str, Any], enabled_set: set, disable
         mod = import_user_code(api_path, f"hermes_dashboard_plugin_{plugin['name']}")
         if mod is None:
             return False
-        router = getattr(mod, "router", None)
-        if router is None:
-            _log.warning("Plugin %s api file has no 'router' attribute", plugin["name"])
-            return False
+        from hermes_cli.plugin_events import dashboard_router
+        router = dashboard_router(mod, plugin["name"])
         app.include_router(
             router,
             prefix=f"/api/plugins/{plugin['name']}",

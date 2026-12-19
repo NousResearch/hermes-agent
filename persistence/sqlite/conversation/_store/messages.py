@@ -7,6 +7,7 @@ import json
 import sqlite3
 import time
 from typing import Any, Optional
+from session_rules.checkpoints import newest_checkpoint_carrier as _newest_checkpoint_carrier, without_checkpoints
 from session_rules.tool_call_uids import tool_call_uid_map
 from session_rules.turns import (
     _DB_PERSISTED_MARKER as _DB_PERSISTED_MARKER_KEY, MODEL_ONLY_DISPLAY_METADATA_KEY, split_user_originated_turn,
@@ -41,7 +42,7 @@ from persistence.sqlite.conversation._store.messages_sql import (
     _stamp_compaction_summary_timestamps, _tool_calls_count, _tool_calls_len, logger,
 )
 from persistence.sqlite.conversation._store.rules import (
-    CANONICAL_ROW, DATA_USE, DB_ROW_SNAPSHOT, TOOL_CALL_UID, _is_checkpoint_item, _newest_checkpoint_carrier,
+    CANONICAL_ROW, DATA_USE, DB_ROW_SNAPSHOT, TOOL_CALL_UID,
     _sanitize_surrogates, coerce_epoch, lift_data_use, stamp_message_uid,
 )
 from persistence.sqlite.conversation._store.tool_preview import build_tool_preview_select
@@ -651,9 +652,9 @@ def _drop_shadowed_checkpoint_rows(holder: StoreHolder, conn, session_id: str, c
     rewritten = 0
     for row_id, raw in conn.execute(_SHADOWED_CHECKPOINT_ROWS_SQL, (session_id, carrier_row_id)).fetchall():
         items = _json_or(raw, None, "Ignoring malformed codex_reasoning_items on message row")
-        if not isinstance(items, list) or not any(_is_checkpoint_item(item) for item in items):
+        kept = without_checkpoints(items)
+        if kept is None:
             continue
-        kept = [item for item in items if not _is_checkpoint_item(item)]
         conn.execute(_SET_CODEX_REASONING_SQL, (_reasoning_json_text(kept), row_id))
         rewritten += 1
     return rewritten
@@ -1702,30 +1703,22 @@ def _rows_to_conversation(holder: StoreHolder, rows, *, session_id: str, include
 
 
 def get_resume_conversations(holder: StoreHolder, session_id: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """``(model_history, display_history)`` for a resume from ONE SELECT; byte-identical to the separate
-    reads. model: the tip's active rows, alternation-repaired, summary marker kept for pre-compress
-    checkpointing. display: the full lineage (``/branch`` stands alone), compaction-archived rows deduped.
+    return resume_projections(holder, session_id, with_ancestor_prefix=False)[:2]
 
-    The display projection also includes rows preserved by IN-PLACE compaction (``active=0,
-    compacted=1``), deduped by :meth:`_dedupe_display_generations`. Without them a compacted
-    conversation resumes showing only its summary plus the carried-forward tail — the user's own turns
-    read as deleted even though every row is still on disk, and the REST transcript read (which has
-    always included them) disagreed with this one about the same session (#92080).
-    """
-    rows = _fetch_conversation_rows(holder,
-        _resume_lineage_ids(holder, session_id), "", with_session_id=True, with_compacted=True)
-    # The model projection stays active-only: it is the compressed working context. The gateway's
-    # first-turn ``session_meta`` marker (tools/model/platform bookkeeping) is transcript logging,
-    # never LLM input: a resuming surface that fed it to the agent would count it in the history
-    # and send a prefix the previous process never sent.
+
+def resume_projections(holder: StoreHolder, session_id: str, *, with_ancestor_prefix: bool
+                       ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], Optional[list[dict[str, Any]]]]:
+    """Active model context (summary markers kept for pre-compress checkpointing), deduped display
+    history (incl. in-place compacted rows, #92080) and optional ancestor prefix in one message-row SELECT."""
+    rows = _fetch_conversation_rows(holder, _resume_lineage_ids(holder, session_id), "", with_session_id=True, with_compacted=True)
+    # Active-only model context; drop gateway's first-turn session_meta bookkeeping row.
     model_history = _rows_to_conversation(holder,
         [r for r in rows if r["session_id"] == session_id and r["active"] and r["role"] != "session_meta"],
-        session_id=session_id,
-        include_ancestors=False, repair_alternation=True, include_row_ids=True, include_summary_markers=True)
-    display_history = _rows_to_conversation(holder,
-        _dedupe_display_generations(holder, rows, drop_removed=True), session_id=session_id,
+        session_id=session_id, include_ancestors=False, repair_alternation=True, include_row_ids=True, include_summary_markers=True)
+    display_rows = _dedupe_display_generations(holder, rows, drop_removed=True)
+    display_history = _rows_to_conversation(holder, display_rows, session_id=session_id,
         include_ancestors=True, repair_alternation=False, include_row_ids=True)
-    return model_history, display_history
+    return model_history, display_history, (_ancestor_prefix_from_rows(holder, session_id, display_rows) if with_ancestor_prefix else None)
 
 
 def _resume_lineage_ids(holder: ReadHolder, session_id: str) -> list[str]:
@@ -1795,6 +1788,11 @@ def get_ancestor_display_prefix(holder: StoreHolder, session_id: str) -> list[di
         return []
     rows = _dedupe_display_generations(holder, _fetch_conversation_rows(holder,
         session_ids, "", with_session_id=True, with_compacted=True), drop_removed=True)
+    return _ancestor_prefix_from_rows(holder, session_id, rows)
+
+
+def _ancestor_prefix_from_rows(holder: StoreHolder, session_id: str, rows) -> list[dict[str, Any]]:
+    # Decode independently, including tip rows whose user messages can displace ancestor copies.
     ancestor_ids = {int(row["id"]) for row in rows if row["session_id"] != session_id and row["id"] is not None}
     if not ancestor_ids:
         return []

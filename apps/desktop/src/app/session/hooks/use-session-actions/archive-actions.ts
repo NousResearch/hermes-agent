@@ -7,8 +7,10 @@ import { forgetArchivedSession, rememberArchivedSession, undoArchiveEntry } from
 import { currentGatewaySwitchToken, isCurrentGatewaySwitch } from '@/store/gateway-switch'
 import { $pinnedSessionIds } from '@/store/layout'
 import { clearNotifications, notify, notifyError } from '@/store/notifications'
-import { $profiles } from '@/store/profile'
+import { readPinIntents, withoutPinIntent } from '@/store/pinned-sessions'
+import { $profiles, normalizeProfileKey } from '@/store/profile'
 import { sessionPinId } from '@/store/session'
+import { forgetPinSyncState } from '@/store/session-pin-sync'
 import {
   beginSessionMutation,
   endSessionMutation,
@@ -91,7 +93,7 @@ function rollbackArchivedLocally(
   }
 
   untombstoneSessions(archivedIds)
-  $pinnedSessionIds.set(previousPinned)
+  withoutPinIntent(() => $pinnedSessionIds.set(previousPinned))
 }
 
 // Archive + restore live together because both sides of the undo toast share
@@ -202,7 +204,9 @@ export function useArchiveActions({
       dropListedSession(storedSessionId)
       tombstoneSessions(archivedIds, archived ?? profile)
       const mutationLease = beginSessionMutation(archivedIds)
-      $pinnedSessionIds.set(previousPinned.filter(id => id !== storedSessionId && id !== archivedPinId))
+      withoutPinIntent(() =>
+        $pinnedSessionIds.set(previousPinned.filter(id => id !== storedSessionId && id !== archivedPinId))
+      )
 
       if (wasSelected) {
         startFreshSessionDraft(true)
@@ -219,6 +223,16 @@ export function useArchiveActions({
         }
 
         reloadOpenArchivedView()
+        // The archive carried pinned=false: an older pin still journaled for this chat is settled.
+        // A same-id chat of another profile keeps its own.
+        const archivedOwner = archived?.profile ?? profile
+        const journaled = readPinIntents()
+        archivedIds
+          .filter((id): id is string => Boolean(id))
+          .filter(
+            id => !journaled[id] || normalizeProfileKey(journaled[id].profile) === normalizeProfileKey(archivedOwner)
+          )
+          .forEach(forgetPinSyncState)
         // Archived rows never reach the sidebar, so their persisted unread can
         // only rot. Dropped after the RPC so a failed archive keeps it.
         forgetSessionUnread(archivedIds, profile)

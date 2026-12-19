@@ -145,6 +145,12 @@ class SQLiteWorkerExecutionRepository:
         with refused():
             return _recheck_detached_hold(self._store.holder(), epoch=epoch, execution_id=execution_id)
 
+    def record_hold_stop(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId,
+                         generation: ExecutionGeneration) -> bool:
+        from ._runtime_workers import record_hold_stop as _record_hold_stop
+        with refused():
+            return _record_hold_stop(self._store.holder(), epoch=epoch, execution_id=execution_id, generation=generation)
+
     def register(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, kind: WorkerKind, adoption_secret: str, require_idle: bool = False) -> WorkerExecutionRecord:
         from ._executions import register_worker_execution
         with refused():
@@ -175,10 +181,12 @@ class SQLiteWorkerExecutionRepository:
             pid=scope['pid'], birth=scope['birth'], secret=scope['secret'], epoch=AuthorityEpoch(scope['epoch']))
 
     def lose_reservation(self, *, epoch: AuthorityEpoch, admission_id: AdmissionId, execution_id: WorkerExecutionId,
-                         generation: ExecutionGeneration, require_exit: bool = False) -> None:
+                         generation: ExecutionGeneration, require_exit: bool = False,
+                         stop_generation: ExecutionGeneration | None = None) -> None:
         with refused():
             _gateway.lose_admission_worker(self._store.holder(), {'admission_id': admission_id}, {
-                'epoch': epoch, 'execution_id': execution_id, 'generation': generation, 'require_exit': require_exit})
+                'epoch': epoch, 'execution_id': execution_id, 'generation': generation, 'require_exit': require_exit,
+                'stop_generation': stop_generation})
 
     def reserve_child(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, secret: str | WorkerDelegationPayload, profile_id: str, pid: int, birth: float, principal: str, max_concurrent_children: int, max_spawn_depth: int, refused: str | None = None) -> ChildReservation:
         from ..authority._runtime import refused as refusals

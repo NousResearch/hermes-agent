@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from tools.mcp.connection import _coerce_mcp_stdio_args
 from tools.mcp.errors import (
     InvalidMcpUrlError,
     McpCredentialsRejectedError,
@@ -249,3 +250,38 @@ def test_http_error_classification_node_abi_and_liveness_contracts(tmp_path) -> 
     assert sj.kind == "server_json"
     with pytest.raises(ValueError, match="unknown liveness kind"):
         parse_liveness({"kind": "unknown_kind"})
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (None, []),
+        ("", []),
+        ("   ", []),
+        (["-y", "pkg"], ["-y", "pkg"]),
+        (("-y", "pkg"), ["-y", "pkg"]),
+        ([True, 42, 3.14, "pkg"], ["True", "42", "3.14", "pkg"]),
+        ('["-y", "pkg"]', ["-y", "pkg"]),
+        ("['-y', 'pkg']", ["-y", "pkg"]),
+        ('["-y", true, 42]', ["-y", "True", "42"]),
+        ("-y 'pkg with spaces'", ["-y", "pkg with spaces"]),
+        ('"pkg with spaces"', ["pkg with spaces"]),
+        (42, ["42"]),
+        (True, ["True"]),
+    ],
+)
+def test_stdio_args_coercion_accepts_yaml_shapes_and_legacy_strings(raw, expected) -> None:
+    assert _coerce_mcp_stdio_args(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "message"),
+    [
+        ('{"key": "value"}', "must decode to a JSON or Python list"),
+        ('["-y", pkg]', "not a valid JSON or Python list"),
+        ("-y 'unterminated quote", "invalid shell quoting"),
+    ],
+)
+def test_stdio_args_coercion_rejects_structured_or_unquoted_garbage(raw, message) -> None:
+    with pytest.raises(ValueError, match=message):
+        _coerce_mcp_stdio_args(raw)

@@ -160,7 +160,6 @@ def test_normalize_accepts_literal_newlines_inside_string_values(parse_site):
         ({"calls": []}, "non-empty array"),
         ({"calls": [{"arguments": {}}]}, "requires a 'name'"),
         ({"calls": [{"name": "tool_search"}]}, "itself a bridge tool"),
-        ({"calls": [{"name": "x", "arguments": "not json {"}]}, "not valid JSON"),
         ({"calls": [{"name": "x", "arguments": 42}]}, "must be an object"),
         ({"calls": "nope"}, "not valid JSON"),
         ({"calls": json.dumps({"query": "x"})}, "requires a 'name'"),
@@ -170,6 +169,64 @@ def test_normalize_rejects_malformed_batches(bad, expected_fragment):
     entries, err = normalize_tool_call_entries(bad)
     assert entries == []
     assert expected_fragment in (err or "")
+
+
+def test_normalize_repairs_malformed_via_native_path():
+    """Bridge-layer repair aligned with the native path (#122711): unclosed envelope
+    structures are closed; per-entry arguments remain fail-closed.
+
+    - Envelope missing its trailing ']' (typical dropped-separator) -> the native
+      _rebalance_json_closers closes it -> parsing succeeds.
+    - per-entry arguments is an unrepairable string -> fail-closed (parse error
+      surfaces to caller; schema validation reports missing required params).
+    """
+    # Envelope missing ']': parses to the correct entry after repair
+    malformed_envelope = (
+        '[{"name": "walle_knowledge_search", "arguments": {"query": "x", "top_k": 3}}'
+    )
+    entries, err = normalize_tool_call_entries({"calls": malformed_envelope})
+    assert err is None
+    assert entries == [{"name": "walle_knowledge_search", "arguments": {"query": "x", "top_k": 3}}]
+
+    # per-entry arguments unrepairable → fail-closed (parse error surfaces to caller;
+    # the schema validation layer reports missing required params rather than a
+    # misleading {} that would silently dispatch a destructive empty write).
+    _entries2, err2 = normalize_tool_call_entries(
+        {"calls": [{"name": "x", "arguments": "not json {}"}]}
+    )
+    assert err2 is not None
+    assert "not valid JSON" in err2
+
+
+def test_repair_premature_closer_then_normalize_bare_list():
+    """Reproduction-payload regression: a mid-string premature closer (the model writes
+    }} after the inner dict, prematurely closing the outer dict so sibling keys degenerate
+    into bare key-value pairs inside the array, leaving one extra closer) is repaired by
+    the native Pass 6 parse-tested closer removal; after repair it is a bare list, which
+    normalize tolerates as entries (Fix A + Fix B1, #122711)."""
+    from agent.message_sanitization import _repair_tool_call_arguments
+    payload = (
+        '[{"arguments": {"document_id": "7c659b27", "query": "Kurzweil Menschen verändern Jahrzehnten", '
+        '"top_k": 3}}, "name": "walle_knowledge_search"}]'
+    )
+    repaired = _repair_tool_call_arguments(payload, "calls")
+    assert repaired != "{}"  # not the degradation sentinel
+    entries, err = normalize_tool_call_entries(json.loads(repaired))
+    assert err is None
+    assert entries == [{
+        "name": "walle_knowledge_search",
+        "arguments": {"document_id": "7c659b27", "query": "Kurzweil Menschen verändern Jahrzehnten", "top_k": 3},
+    }]
+
+
+def test_normalize_accepts_bare_list_batch_shape():
+    """Bare-list batch shape (the model emits the calls array directly, dropping the
+    {"calls": ...} envelope): normalize_tool_call_entries treats the list itself as the
+    calls array (Fix B1, #122711 routing tolerance)."""
+    bare = [{"name": "walle_knowledge_search", "arguments": {"query": "x", "top_k": 3}}]
+    entries, err = normalize_tool_call_entries(bare)
+    assert err is None
+    assert entries == bare
 
 
 # ---------------------------------------------------------------------------

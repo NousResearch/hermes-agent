@@ -20,6 +20,45 @@ def _response(calls=None):
         finish_reason="tool_calls" if calls else "stop")], model="test/model", usage=None)
 
 
+def test_expand_recognizes_calls_alias_and_repairs_malformed_envelope():
+    """B2 routing: a single-entry batch garbled to the "calls" name with a mid-string
+    premature-closer malformed envelope is still recognised (alias), repaired via the
+    native Pass 6, and normalised to the tool_call name with valid {"calls": entries}
+    args (Fix B2, #122711)."""
+    from agent.tool_call_batches import expand_local_tool_batches
+    malformed = '[{"arguments": {"query": "Kurzweil"}, "name": "walle_knowledge_search"}]'
+    call = SimpleNamespace(id="garbled", type="function", function=SimpleNamespace(
+        name="calls", arguments=malformed))
+    expanded = expand_local_tool_batches([call])
+    assert len(expanded) == 1
+    child = expanded[0]
+    assert child.function.name == "tool_call"  # alias normalised to the meta-tool name
+    assert json.loads(child.function.arguments) == {  # args repaired to valid JSON
+        "calls": [{"name": "walle_knowledge_search", "arguments": {"query": "Kurzweil"}}]
+    }
+
+
+def test_expand_passes_through_registered_calls_tool(monkeypatch):
+    """Review F3: a REGISTERED tool named 'calls' is a real tool, not a garbled
+    batch envelope — the alias gate must not rewrite it. Registration is the
+    disambiguator: the old isinstance(str) gate was ineffective in the live path
+    because upstream validation serialises arguments to str before batch
+    expansion, so a valid batch-shaped payload for a real 'calls' tool was
+    still being split into tool_call children."""
+    from agent.tool_call_batches import expand_local_tool_batches
+    from tools.registry import registry
+    monkeypatch.setattr(
+        registry, "get_entry",
+        lambda name, **kw: object() if name == "calls" else None,
+    )
+    call = SimpleNamespace(id="real", type="function", function=SimpleNamespace(
+        name="calls",
+        arguments='{"calls": [{"name": "x", "arguments": {"a": 1}}]}'))
+    expanded = expand_local_tool_batches([call])
+    assert len(expanded) == 1
+    assert expanded[0].function.name == "calls"  # NOT rewritten to tool_call
+
+
 @pytest.fixture
 def mcp_server(tmp_path):
     from tools.mcp.manager import register_mcp_servers

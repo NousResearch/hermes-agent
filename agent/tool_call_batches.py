@@ -3,13 +3,21 @@
 from copy import deepcopy
 import json
 
-from agent.message_sanitization import deterministic_call_id, uniquify_tool_call_ids
+from agent.message_sanitization import _repair_tool_call_arguments, deterministic_call_id, uniquify_tool_call_ids
 from session_rules.turns import coalesce_tool_call_id
 from agent.transports.types import ToolCall
 from tools.connectors import is_connector_name
 from tools.connectors.gateway.config import MAX_CALLS_PER_DISPATCH
+from tools.registry import registry
 from tools.tool_search_catalog import TOOL_CALL_NAME
 from tools.deferral import normalize_tool_call_entries
+
+# The "calls" tool-name alias local models emit when they garble the batch envelope
+# (its malformed JSON is repaired by the upstream _repair_tool_call_arguments).
+CALLS_ALIAS = "calls"
+
+# Batch meta-tool names: the announced "tool_call" plus the "calls" alias.
+_BATCH_META_TOOL_NAMES = frozenset({TOOL_CALL_NAME, CALLS_ALIAS})
 
 
 def expand_local_tool_batches(tool_calls: list, *, provider_data: dict | None = None) -> list:
@@ -22,17 +30,53 @@ def expand_local_tool_batches(tool_calls: list, *, provider_data: dict | None = 
     """
     expanded, replacements = [], {}
     for call in tool_calls:
-        if call.function.name != TOOL_CALL_NAME:
+        if call.function.name not in _BATCH_META_TOOL_NAMES:
+            expanded.append(call)
+            continue
+        # Evidence gate for the "calls" alias: registration is the disambiguator.
+        # A real tool named "calls" (registered in any scope) is NOT a garbled batch
+        # envelope — pass it through to normal dispatch. Only when no tool named
+        # "calls" is registered does alias treatment apply (the model garbled the
+        # envelope). The previous isinstance(str) gate was ineffective in the live
+        # path: upstream validation serialises dict/list arguments to JSON strings
+        # before batch expansion, so arguments are always str at this point and a
+        # valid batch-shaped payload for a real "calls" tool was still rewritten.
+        if call.function.name == CALLS_ALIAS and registry.get_entry(CALLS_ALIAS) is not None:
             expanded.append(call)
             continue
         try:
             args = call.function.arguments
-            entries, error = normalize_tool_call_entries(json.loads(args) if isinstance(args, str) else args)
+            if isinstance(args, str):
+                try:
+                    parsed_args = json.loads(args)
+                except json.JSONDecodeError:
+                    # Malformed batch envelope: repair via the native path first, then
+                    # parse (Pass 6 adds mid-string premature-closer handling).
+                    parsed_args = json.loads(
+                        _repair_tool_call_arguments(args, call.function.name or "?"), strict=False
+                    )
+            else:
+                parsed_args = args
+            entries, error = normalize_tool_call_entries(parsed_args)
         except (TypeError, ValueError, AttributeError):
             entries, error = [], True
-        if (error or not 1 < len(entries) <= MAX_CALLS_PER_DISPATCH
-                or all(is_connector_name(entry["name"]) for entry in entries)):
-            # Leave malformed/oversized requests intact for the dispatcher's error.
+        if error or all(is_connector_name(entry["name"]) for entry in entries):
+            # Genuinely malformed / pure-connector batches: keep them intact for the
+            # dispatcher to report.
+            expanded.append(call)
+            continue
+        # Garbled alias ("calls"): normalize to the meta-tool name so every downstream
+        # path (preserved single entry, expanded child calls) can dispatch it. The rename
+        # is an intentional in-place mutation: downstream keys off the canonical name,
+        # and the preserved path returns this same object (expansion deep-copies it).
+        garbled = call.function.name != TOOL_CALL_NAME
+        if garbled:
+            call.function.name = TOOL_CALL_NAME
+        if not 1 < len(entries) <= MAX_CALLS_PER_DISPATCH:
+            # Single-entry (or oversized) batches are kept intact: rewrite args into the
+            # canonical {"calls": entries} form (in-place repair of the malformed JSON).
+            if garbled:
+                call.function.arguments = json.dumps({"calls": entries}, ensure_ascii=False)
             expanded.append(call)
             continue
         parent_id = coalesce_tool_call_id(call)

@@ -32,6 +32,11 @@ from hermes_cli import config as hermes_config
 from hermes_cli.config_defaults import DEFAULT_CONFIG
 from tools.registry import tool_error
 from tools.toolsets import _HERMES_CORE_TOOLS, CLIENT_SURFACE_TOOLSETS, TOOLSET_SESSION_PLATFORMS
+# Native-path repair helper (close unclosed structures, strip trailing commas, escape
+# control characters). The bridge must never be stricter than the native path (#122711),
+# so both parse sites in normalize_tool_call_entries reuse it. The private (underscore)
+# import is deliberate: it is an internal repair primitive, not a public API.
+from agent.message_sanitization import _repair_tool_call_arguments
 from tools.tool_search_catalog import (
     BRIDGE_TOOL_NAMES, CHARS_PER_TOKEN, TOOL_CALL_NAME, TOOL_DESCRIBE_NAME, TOOL_SEARCH_NAME,
     CatalogEntry, Resolution, asks_to_publish, resolve_search, _fn, _listing_group_label, _registry_entry,
@@ -207,7 +212,7 @@ def validate_deferred_call_args(name: str, args: dict[str, Any]) -> Optional[str
         return None
 
 
-def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, Any]], Optional[str]]:
+def normalize_tool_call_entries(args: dict[str, Any] | list[Any]) -> tuple[list[dict[str, Any]], Optional[str]]:
     """Normalize ``tool_call`` arguments into a ``calls[]`` list of entries.
 
     Accepts the advertised batch shape ``{"calls": [{"name", "arguments"}, ...]}``
@@ -216,20 +221,37 @@ def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, An
     a dict (JSON strings parsed, ``None`` → ``{}``). Returns ``(entries, None)``
     or ``([], error_message)``.
     """
-    raw_calls = args.get("calls")
-    if raw_calls is None:
-        # Legacy single shape.
-        if not str(args.get("name") or "").strip():
-            return [], "tool_call requires 'calls' (an array of {name, arguments})"
-        raw_calls = [{"name": args.get("name"), "arguments": args.get("arguments")}]
+    if isinstance(args, list):
+        # Bare-list batch shape: the model emits the calls array directly, dropping the
+        # {"calls": ...} envelope -- treat the list itself as the calls array (#122711
+        # routing tolerance).
+        raw_calls = args
+    else:
+        raw_calls = args.get("calls")
+        if raw_calls is None:
+            # Legacy single shape.
+            if not str(args.get("name") or "").strip():
+                return [], "tool_call requires 'calls' (an array of {name, arguments})"
+            raw_calls = [{"name": args.get("name"), "arguments": args.get("arguments")}]
     if isinstance(raw_calls, str):
         # Tolerate the model emitting the batch envelope as a JSON string —
-        # mirror the per-entry `arguments` handling below (#114484). strict=False at
-        # both sites: models leave literal newlines/tabs inside long string values.
+        # mirror the per-entry `arguments` handling below (#114484). Repair via
+        # the native path's _repair_tool_call_arguments (close unclosed
+        # structures, strip trailing commas) so the bridge is never stricter
+        # than the native path (#122711). The envelope must still parse to a
+        # list; a garbage envelope (repair yields the "{}" sentinel) keeps the
+        # clear "not valid JSON" rejection.
         try:
             raw_calls = json.loads(raw_calls, strict=False)
-        except json.JSONDecodeError as e:
-            return [], f"tool_call 'calls' is not valid JSON: {e}"
+        except json.JSONDecodeError as first_err:
+            repaired = _repair_tool_call_arguments(raw_calls, "calls")
+            try:
+                parsed = json.loads(repaired, strict=False)
+            except json.JSONDecodeError:
+                return [], f"tool_call 'calls' is not valid JSON: {first_err}"
+            if not isinstance(parsed, list):
+                return [], f"tool_call 'calls' is not valid JSON: {first_err}"
+            raw_calls = parsed
     if isinstance(raw_calls, dict):
         raw_calls = [raw_calls]
     if not isinstance(raw_calls, list) or not raw_calls:
@@ -253,6 +275,12 @@ def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, An
             raw_args = {}
         if isinstance(raw_args, str):
             try:
+                # Per-entry arguments: fail-closed (no repair). Structural repair at
+                # this level would complete truncated content into misleadingly valid
+                # JSON (e.g., '{"todos": [' → '{"todos": []}'), turning a detectable
+                # parse error into a destructive empty write. The schema validation
+                # layer (validate_deferred_call_args) surfaces missing required params
+                # as structured errors — the repair function must not bypass it.
                 raw_args = json.loads(raw_args, strict=False)
             except json.JSONDecodeError as e:
                 return [], f"tool_call calls[{position}].arguments is not valid JSON: {e}"

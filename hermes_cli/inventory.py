@@ -115,6 +115,7 @@ def build_models_payload(
     refresh: bool = False, probe_custom_providers: bool = True, probe_current_custom_provider: bool = False,
     for_picker: bool = False, max_models: int | None = None, non_blocking_catalogs: bool = False,
     fast_custom_probe: bool | None = None, strip_aggregator_overlaps: bool = True,
+    incomplete_catalogs: set[str] | None = None,
 ) -> dict:
     """Build the ``{providers, model, provider}`` shape every consumer needs. ``explicit_only`` keeps
     only providers the user explicitly configured — hides ambient/auto-seeded credentials from
@@ -134,6 +135,7 @@ def build_models_payload(
         probe_current_custom_provider=probe_current_custom_provider, for_picker=for_picker,
         excluded_providers=ctx.excluded_providers or [],
         non_blocking_catalogs=non_blocking_catalogs, fast_custom_probe=fast_custom_probe,
+        **({"incomplete_catalogs": incomplete_catalogs} if incomplete_catalogs is not None else {}),
     )
 
     rows, local_row = inject_local_runtime_row(rows, ctx)

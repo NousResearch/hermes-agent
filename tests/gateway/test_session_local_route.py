@@ -39,26 +39,40 @@ def _config():
     return _load_gateway_config()
 
 
-def test_trial_bare_pick_requires_one_exact_configured_provider(monkeypatch):
+def test_trial_bare_pick_requires_one_exact_configured_provider(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from gateway.session_local import _lazy_model
-    from gateway.session_local_route import resolve_launch_route
+    from gateway.session_local_route import trial_pick_provider
     from gateway.session_policy import build_policy
-    from hermes_cli import anon_auth, auth, model_switch
+    from hermes_cli import anon_auth, auth, model_switch, models
 
     monkeypatch.setattr(anon_auth, "free_tier_route", lambda: True)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    # Real picker discovery: a cold second catalog must not make the first look unique.
+    servers = {"a": {"base_url": "http://localhost:11434/v1", "models": ["shared"]},
+               "b": {"base_url": "http://localhost:11435/v1", "models": ["other"]}}
+    monkeypatch.setattr(models, "cached_fetch_api_models", lambda *args, **kw: None)
+    bare = {"model": "shared"}
+    assert trial_pick_provider(bare, {"providers": servers}) is None
+    servers["b"]["discover_models"] = False
+    assert trial_pick_provider(bare, {"providers": servers}) == "a"
+
     monkeypatch.setattr(auth, "is_provider_explicitly_configured", lambda slug: True)
     rows = [{"slug": "kilo", "models": ["openai/gpt-4o"]}]
     monkeypatch.setattr(model_switch, "list_authenticated_providers", lambda **kw: rows)
     config = {"model": {"provider": "auto"}}
     pick = {"model": "openai/gpt-4o"}
     for params in (pick, {**pick, "provider": "Auto"}):
-        assert resolve_launch_route(params, config) == {**pick, "provider": "kilo"}
+        provider = trial_pick_provider(params, config)
+        assert provider == "kilo"
+        pinned = build_policy(params, config, inferred_provider=provider)
+        assert pinned.provider == provider
+        assert pinned.request_json == build_policy(params, config).request_json
     explicit = {**pick, "provider": "chosen"}
-    assert resolve_launch_route(explicit, config) is explicit
+    assert trial_pick_provider(explicit, config) is None
     # Picker display hides an aggregator duplicate. Routing must still see both choices.
     rows.append({"slug": "custom:lab", "is_user_defined": True, "models": [pick["model"]]})
-    assert resolve_launch_route(pick, config) is pick
+    assert trial_pick_provider(pick, config) is None
     config["model"]["base_url"] = "http://localhost:11434/v1"
     assert _lazy_model(SimpleNamespace(runner=None), build_policy(pick, config)) == pick["model"]
 

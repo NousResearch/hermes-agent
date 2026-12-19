@@ -142,16 +142,17 @@ async def probe(mode, peer):
             retained.write_bytes(original_bytes)
         result = await authority.recover_native_sessions([binding, (
             before['unknown_sid'], replace(source, chat_id='unknown-media'), adapter)])
-        assert result[before['unknown_sid']] == 'unknown_execution', result
+        # A chat message lost mid-turn settles at recovery (never replayed) instead of pausing (#164405).
+        assert result[before['unknown_sid']] == 'ready', result
         task = authority.sessions[sid].task
         if task:
             await asyncio.wait_for(task, 35)
         after = rows(sid)
         assert after[0]['status'] == 'terminal' and after[0]['outcome'] == 'completed', after
         assert after[0]['payload'] == before['saved']['payload']
-        assert rows(before['unknown_sid'])[0]['status'] == 'unknown'
-        for row in [after[0], rows(before['unknown_sid'])[0]]:
-            assert Path(restore_native(row['payload']).media_urls[0]).read_text() == 'ORIGINAL_DOCUMENT_BYTES'
+        lost = rows(before['unknown_sid'])[0]
+        assert (lost['status'], lost['outcome']) == ('terminal', 'interrupted'), lost
+        assert Path(restore_native(after[0]['payload']).media_urls[0]).read_text() == 'ORIGINAL_DOCUMENT_BYTES'
         if initial[0]['status'] != 'terminal':
             assert len(peer.requests) == 1, peer.requests
             wire = json.dumps(peer.requests[0]['messages'])

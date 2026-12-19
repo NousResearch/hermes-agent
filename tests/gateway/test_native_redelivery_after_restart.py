@@ -135,8 +135,9 @@ async def test_redelivery_of_a_turn_lost_mid_run_tells_the_chat_it_is_paused(tmp
     finally:
         runner.session_store.close_all_db_handles()
     assert calls == [], 'a turn lost mid-run is never replayed'
-    assert [row['status'] for row in rows] == ['unknown']
-    assert len(sent) == 1 and 'paused' in sent[0] and '/discard' in sent[0], sent
+    # The lost chat turn settles at recovery and the chat is told (#164405); the redelivery adds nothing.
+    assert [(row['status'], row['outcome']) for row in rows] == [('terminal', 'interrupted')]
+    assert len(sent) == 1 and 'not be run again' in sent[0], sent
 
 
 @pytest.mark.asyncio

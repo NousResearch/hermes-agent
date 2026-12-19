@@ -111,7 +111,6 @@ _PLACEHOLDER_ENV = (
     "# Behavioral settings belong in config.yaml, not here.\n"
 )
 
-
 def _non_exportable_entries(directory: str, contents: list) -> set:
     """Entries under *directory* that must never be copied out of a profile: bytecode caches,
     ``*.sock``/``*.tmp`` names, and anything that is not a regular file, directory, or symlink.
@@ -131,7 +130,6 @@ def _non_exportable_entries(directory: str, contents: list) -> set:
         if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode)):
             ignored.add(entry)
     return ignored
-
 
 def _clone_all_copytree_ignore(source_dir: Path):
     """copytree ignore for --clone-all: history artifacts for any source, infrastructure
@@ -155,7 +153,6 @@ def _clone_all_copytree_ignore(source_dir: Path):
         return ignored
 
     return _ignore
-
 
 # OS credential dirs (file_safety.HOME_CREDENTIAL_DIRS) + direnv .envrc (_BLOCKED_PROJECT_ENV_BASENAMES).
 _OS_CREDENTIAL_STORES = (*HOME_CREDENTIAL_DIRS, ".envrc")
@@ -202,10 +199,8 @@ _STORE_COPY_RE = re.compile(
     r"|config\.yaml\.(?:bak-\d{8}t\d{6}z(?:\.\d+)?|bak\.\d+|corrupt\..*|bak-pre-migrate-.*)"
 )
 
-
 def _fold(parts: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(part.casefold() for part in parts)
-
 
 def profile_path_is_private(parts: tuple[str, ...]) -> bool:
     """True for a PROFILE_CREDENTIAL_PATHS store, anything below one, or a root copy of one.
@@ -1786,6 +1781,8 @@ def delete_profile(name: str, yes: bool = False) -> Path:
         _rmtree_with_retry(profile_dir, _rmtree_make_writable)
         record_delete_finished(profile_dir)
         print(f"✓ Removed {profile_dir}")
+        from hermes_cli import projects_db
+        projects_db.try_detach_profile(canon)
     except Exception as e:
         print(f"⚠ Could not remove {profile_dir}: {e}")
         remove_error = e
@@ -2268,6 +2265,9 @@ def rename_profile(old_name: str, new_name: str) -> Path:
             if service_removed:
                 print(f"⚠ The gateway service was removed. Reinstall it with: hermes -p {old_canon} gateway install")
     print(f"✓ Renamed {old_dir.name} → {new_dir.name}")
+
+    from hermes_cli import projects_db
+    projects_db.try_rename_profile_agents(old_canon, new_canon)
 
     # 2b. Record the rename so Bot Mode group chats can re-link persisted
     # member descriptors to the new slug (#110200). Best-effort: a metadata

@@ -4,8 +4,7 @@ import { type TextMessagePartProps, TextMessagePartProvider, useMessagePartText 
 import {
   type StreamdownTextComponents,
   StreamdownTextPrimitive,
-  type SyntaxHighlighterProps,
-  tailBoundedRemend
+  type SyntaxHighlighterProps
 } from '@assistant-ui/react-streamdown'
 import {
   Children,
@@ -41,7 +40,7 @@ import { parseGithubPrUrl } from '@/lib/github-pr-links'
 import { createMemoizedMathPlugin } from '@/lib/katex-memo'
 import { parseLinearIssueUrl } from '@/lib/linear-issue-links'
 import { parseMarkdownIntoBlocksCached } from '@/lib/markdown-blocks'
-import { preprocessMarkdown } from '@/lib/markdown-preprocess'
+import { preprocessWithTailRepair } from '@/lib/markdown-streaming'
 import {
   isBlockedRemoteFileMediaPath,
   isFileMediaPath,
@@ -95,17 +94,6 @@ const REMARK_PLUGINS = [
   remarkSoftBreaks,
   remarkWrittenListNumbers
 ]
-
-// Replaces Streamdown's `parseIncompleteMarkdown` (full-text remend per
-// flush) with a tail-bounded repair. Must stay module-scope so the prop
-// identity is stable across renders.
-function preprocessWithTailRepair(text: string): string {
-  try {
-    return tailBoundedRemend(preprocessMarkdown(text))
-  } catch {
-    return text
-  }
-}
 
 function MediaAttachment({ path }: { path: string }) {
   // Never auto-read UNC or remote-host file:// media on render (triggers

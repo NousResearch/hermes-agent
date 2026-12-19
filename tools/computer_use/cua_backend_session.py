@@ -249,9 +249,11 @@ class _CuaDriverSession:
             else:
                 assert driver_cmd is not None
                 # macOS: start the shared daemon from the pinned bundle so `mcp` never falls back to the
-                # driver's hardcoded /Applications/CuaDriver.app (#159687, #142314). No-op elsewhere.
+                # driver's hardcoded /Applications/CuaDriver.app (#159687, #142314); with no copy there, a daemon
+                # that will not start fails here with its reason (#167160). No-op elsewhere.
                 self._startup_phase = "standard-daemon"
                 await asyncio.to_thread(_daemon.ensure_standard_daemon_from_pinned_app, driver_cmd)
+                _daemon.raise_if_no_standard_daemon(driver_cmd)
                 (command, args), child_env = _driver._resolve_mcp_invocation(driver_cmd), _cb.cua_driver_child_env()
             _t_manifest = _time.monotonic()
             # Telemetry policy first (default: disabled), then strip Hermes secrets.

@@ -265,7 +265,7 @@ class Activation:
             case spi.BrowserProvider():
                 handle = self.ctx.register_browser_provider(provider)
             case spi.TerminalEnvironmentProvider():
-                handle = self.ctx.register_terminal_environment_provider(provider, host_sandbox=True)
+                handle = self.ctx.register_sdk_terminal(provider)
             case spi.ProviderProfile() | spi.ModelProvider():
                 raise ValueError(
                     "A model profile belongs in a kind: model-provider package; ship it in a "

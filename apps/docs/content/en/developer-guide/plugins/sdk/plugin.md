@@ -58,14 +58,17 @@ LlmService.complete(messages: Sequence[Mapping[str, object]], *, max_tokens: int
 
 ## ModelServices [#model-services]
 
-Storage for a model package. Resolve the directory inside each provider call.
+Read storage and declared secrets inside provider methods, not discovery.
 
 `from hermes_sdk import ModelServices`
 
 ```python
 @dataclass(frozen=True, slots=True)
-class ModelServices: ...
+class ModelServices:
+    secrets: SecretsService = field(repr=False)
 ```
+
+See [`SecretsService`](./plugin.md#secrets-service).
 
 ### ModelServices.data_dir [#model-services-data-dir]
 

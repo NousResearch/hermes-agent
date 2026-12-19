@@ -71,7 +71,8 @@ def declared_capabilities(module: object) -> dict[str, list[str]] | None:
 
 
 def publish_profiles(
-    module: object, publish: Callable[["ProviderProfile"], None]
+    module: object, publish: Callable[["ProviderProfile"], None], *,
+    read_secret: Callable[[str], str | None] | None = None,
 ) -> None:
     """Replay a model package into its caller's existing staging or capture layer."""
     declaration = _declaration(module)
@@ -95,19 +96,17 @@ def publish_profiles(
     profiles = list(declaration.providers)
     if declaration.model_factories:
         from pathlib import Path
-        from hermes_cli.plugins_manifest import parse_manifest_file
+        from agent.secret_scope import get_secret
         from hermes_cli.plugins_state import PluginState
         from hermes_sdk import ModelServices
-        from .manifest import _manifest
+        from .services import ModelSecrets, model_manifest
 
         if not isinstance(module, ModuleType) or not module.__file__:
             raise ValueError("Model providers require a package directory")
         directory = Path(module.__file__).parent
-        manifest = parse_manifest_file(_manifest(directory), directory, "user", "")
-        if manifest is None or manifest.kind != "model-provider":
-            raise ValueError("Expected a model-provider manifest")
+        manifest = model_manifest(directory)
         state = PluginState(manifest.name)
-        services = ModelServices(lambda: state.data_dir)
+        services = ModelServices(lambda: state.data_dir, ModelSecrets(manifest, read_secret or get_secret))
         profiles.extend(factory(services) for factory in declaration.model_factories)
     seen: set[str] = set()
     for profile in profiles:

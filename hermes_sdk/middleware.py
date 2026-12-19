@@ -6,7 +6,7 @@ next_call. Return its exact Forward to preserve even a provider-owned stream.
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Generic, Protocol, TypeVar
+from typing import Generic, Literal, Protocol, TypeVar
 
 from types import MappingProxyType
 from .projection import Arguments, Json, freeze
@@ -16,6 +16,9 @@ from .services import SessionService
 __all__ = [
     "BlockRequest",
     "DownstreamFailed",
+    "Effort",
+    "EffortCarrier",
+    "EffortEdit",
     "Forward",
     "Middleware",
     "MiddlewareContext",
@@ -57,6 +60,12 @@ class ToolExecution(ToolRequest):
     route: str | None = None
 
 
+Effort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+EffortCarrier = Literal[
+    "reasoning_effort", "reasoning", "output_config", "extra_body.reasoning_effort", "extra_body.reasoning"
+]
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ModelRequest(Event):
     """Editable model fields only. Transport options and clients stay in Hermes.
@@ -68,6 +77,10 @@ class ModelRequest(Event):
     request: Arguments
     original_request: Arguments
     has_private_fields: bool = False
+    route_locality: Literal["loopback", "private", "remote"] | None = None
+    effort_carrier: EffortCarrier | None = None
+    effort: str | None = None
+    reasoning_enabled: bool | None = None
     base_url: str | None = None
     task_id: TaskId | None = None
     session_id: SessionId | None = None
@@ -108,6 +121,18 @@ class BlockRequest:
 
 
 @dataclass(frozen=True, slots=True)
+class EffortEdit:
+    """Set or remove effort in one reasoning carrier. None removes the effort key.
+
+    Omit the carrier to follow the current request. Only nested reasoning supports enabled.
+    """
+
+    effort: Effort | None
+    carrier: EffortCarrier | None = None
+    enabled: bool | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class ReplaceRequest(_Trace):
     """Replace the visible model fields while retaining private transport options.
 
@@ -119,6 +144,7 @@ class ReplaceRequest(_Trace):
     """
 
     request: Mapping[str, InputJson]
+    reasoning: EffortEdit | None = None
 
 
 @dataclass(frozen=True, slots=True)

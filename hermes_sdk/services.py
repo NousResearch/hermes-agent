@@ -207,9 +207,10 @@ class SessionService:
 
 @dataclass(frozen=True, slots=True)
 class ModelServices:
-    """Storage for a model package. Resolve the directory inside each provider call."""
+    """Read storage and declared secrets inside provider methods, not discovery."""
 
     _directory: Callable[[], Path] = field(repr=False)
+    secrets: SecretsService = field(repr=False)
 
     @property
     def data_dir(self) -> Path:

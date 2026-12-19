@@ -5,6 +5,7 @@ from dataclasses import MISSING, dataclass, fields
 from enum import Enum
 from functools import cache
 from inspect import get_annotations
+from ipaddress import IPv4Address, ip_address
 from math import isfinite
 from types import MappingProxyType, UnionType
 from typing import Literal, NewType, TypeAlias, TypeGuard, Union, get_args, get_origin
@@ -38,8 +39,8 @@ class Event:
         freeze_event(self)
 
 
-def _scalar(value: object) -> TypeGuard[bool | int | float | str | None]:
-    return value is None or type(value) in (str, bool, int) or (type(value) is float and isfinite(value))
+def _scalar(value: object) -> TypeGuard[bool | int | float | None]:
+    return value is None or type(value) in (bool, int) or (type(value) is float and isfinite(value))
 
 
 def _sequence(value: object) -> TypeGuard[list[object] | tuple[object, ...]]:
@@ -56,14 +57,16 @@ def freeze(value: object, depth: int = 0) -> Json:
         raise UnrepresentableValue("hook payload exceeds nesting bound")
     if type(value) is float and not isfinite(value):
         raise UnrepresentableValue("not finite JSON data")
+    if isinstance(value, str):
+        return str.__str__(value)
     if _scalar(value):
         return value
     if isinstance(value, Mapping):
         data: dict[str, Json] = {}
         for key, item in value.items():
-            if type(key) is not str:
+            if not isinstance(key, str):
                 raise TypeError("expected a JSON string key")
-            data[key] = freeze(item, depth + 1)
+            data[str.__str__(key)] = freeze(item, depth + 1)
         return MappingProxyType(data)
     if _sequence(value):
         return tuple(freeze(item, depth + 1) for item in value)
@@ -77,12 +80,14 @@ def thaw(value: object, depth: int = 0) -> InputJson:
     if isinstance(value, Mapping):
         data: dict[str, InputJson] = {}
         for key, item in value.items():
-            if type(key) is not str:
+            if not isinstance(key, str):
                 raise TypeError("expected a JSON string key")
-            data[key] = thaw(item, depth + 1)
+            data[str.__str__(key)] = thaw(item, depth + 1)
         return data
     if _sequence(value):
         return [thaw(item, depth + 1) for item in value]
+    if isinstance(value, str):
+        return str.__str__(value)
     if _scalar(value):
         return value
     raise TypeError("not finite JSON data")
@@ -241,6 +246,37 @@ def freeze_event(event: Event) -> None:
         object.__setattr__(event, name, value)
 
 
+def route_locality(value: object) -> Literal["loopback", "private", "remote"] | None:
+    """Classify HTTP endpoints without resolving names or exposing their addresses."""
+    if not isinstance(value, str):
+        return None
+    try:
+        url = urlsplit(value)
+        host = url.hostname
+        if url.scheme not in ("http", "https") or not host or url.port == 0:
+            return None
+    except ValueError:
+        return None
+    host = host.removesuffix(".")
+    if host == "localhost":
+        return "loopback"
+    if host.endswith((".local", ".lan")) or host == "host.openshell.internal":
+        return "private"
+    try:
+        address = ip_address(host)
+    except ValueError:
+        return "remote"
+    if address.is_loopback:
+        return "loopback"
+    if isinstance(address, IPv4Address):
+        a, b, *_ = address.packed
+        if a == 10 or (a == 172 and 16 <= b <= 31) or (a == 192 and b == 168):
+            return "private"
+    elif address.packed[0] in (252, 253):
+        return "private"
+    return "remote"
+
+
 def local_model_url(value: object) -> str | None:
     """Limit route recognition to local HTTP endpoints, never remote provider URLs."""
     if not isinstance(value, str):
@@ -299,7 +335,7 @@ def project(event: type[Event], data: Mapping[str, object]) -> Event:
         raw = _project_field(kind, key, data[src])
         if (
             (key.endswith("_id") or key == "session_key")
-            and type(raw) is str
+            and isinstance(raw, str)
             and not raw
         ):
             if required:

@@ -34,6 +34,36 @@ Execution failed. Hermes retains the original exception, not its wire copy.
 class DownstreamFailed(Exception): ...
 ```
 
+## Effort [#effort]
+
+`from hermes_sdk.middleware import Effort`
+
+```python
+Effort = Literal['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+```
+
+## EffortCarrier [#effort-carrier]
+
+`from hermes_sdk.middleware import EffortCarrier`
+
+```python
+EffortCarrier = Literal['reasoning_effort', 'reasoning', 'output_config', 'extra_body.reasoning_effort', 'extra_body.reasoning']
+```
+
+## EffortEdit [#effort-edit]
+
+Set or remove effort in one reasoning carrier. None removes the effort key.
+
+Omit the carrier to follow the current request. Only nested reasoning supports enabled.
+
+`from hermes_sdk.middleware import EffortEdit`
+
+```python
+EffortEdit(effort: Effort | None, carrier: EffortCarrier | None = None, enabled: bool | None = None)
+```
+
+See [`Effort`](./middleware.md#effort), [`EffortCarrier`](./middleware.md#effort-carrier).
+
 ## Forward [#forward]
 
 Detached result view. Return this instance to forward the original object.
@@ -84,6 +114,10 @@ ModelExecution(
     request: Arguments,
     original_request: Arguments,
     has_private_fields: bool = False,
+    route_locality: Literal['loopback', 'private', 'remote'] | None = None,
+    effort_carrier: EffortCarrier | None = None,
+    effort: str | None = None,
+    reasoning_enabled: bool | None = None,
     base_url: str | None = None,
     task_id: TaskId | None = None,
     session_id: SessionId | None = None,
@@ -98,7 +132,7 @@ ModelExecution(
 )
 ```
 
-See [`Arguments`](./hook-types.md#arguments), [`TaskId`](./hook-types.md#task-id), [`SessionId`](./hook-types.md#session-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id).
+See [`Arguments`](./hook-types.md#arguments), [`EffortCarrier`](./middleware.md#effort-carrier), [`TaskId`](./hook-types.md#task-id), [`SessionId`](./hook-types.md#session-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id).
 
 ## ModelRequest [#model-request]
 
@@ -117,6 +151,10 @@ ModelRequest(
     request: Arguments,
     original_request: Arguments,
     has_private_fields: bool = False,
+    route_locality: Literal['loopback', 'private', 'remote'] | None = None,
+    effort_carrier: EffortCarrier | None = None,
+    effort: str | None = None,
+    reasoning_enabled: bool | None = None,
     base_url: str | None = None,
     task_id: TaskId | None = None,
     session_id: SessionId | None = None,
@@ -131,7 +169,7 @@ ModelRequest(
 )
 ```
 
-See [`Arguments`](./hook-types.md#arguments), [`TaskId`](./hook-types.md#task-id), [`SessionId`](./hook-types.md#session-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id).
+See [`Arguments`](./hook-types.md#arguments), [`EffortCarrier`](./middleware.md#effort-carrier), [`TaskId`](./hook-types.md#task-id), [`SessionId`](./hook-types.md#session-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id).
 
 ## Next [#next]
 
@@ -184,6 +222,7 @@ values match Hermes's current attribution. Other existing headers take precedenc
 ```python
 ReplaceRequest(
     request: Mapping[str, InputJson],
+    reasoning: EffortEdit | None = None,
     *,
     source: str | None = None,
     reason: str | None = None,
@@ -191,7 +230,7 @@ ReplaceRequest(
 )
 ```
 
-See [`InputJson`](./hook-types.md#input-json).
+See [`InputJson`](./hook-types.md#input-json), [`EffortEdit`](./middleware.md#effort-edit).
 
 ## Return [#return]
 

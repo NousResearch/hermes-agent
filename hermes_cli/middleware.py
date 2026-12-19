@@ -261,7 +261,6 @@ _MODEL_INPUTS = frozenset({
     "max_output_tokens", "stream", "stream_options", "response_format", "text", "reasoning", "reasoning_effort",
     "thinking", "seed", "frequency_penalty", "presence_penalty", "logit_bias", "logprobs", "top_logprobs", "n",
 })
-_MODEL_OUTPUTS = frozenset({"id", "model", "choices", "output", "usage", "content", "stop_reason"})
 
 
 def _routing_headers(event: ModelRequest, existing: dict[str, str], additions: object, namespace: str) -> dict[str, str]:
@@ -321,11 +320,12 @@ def _replace_input(key: str, current: dict, replacement: Any, *, route: ModelReq
 def _result_view(key: str, result: Any) -> dict:
     from hermes_sdk.projection import thaw
 
-    if key == "request":
-        if type(result) is not dict:
-            return {}
-        result = {k: v for k, v in result.items() if k in _MODEL_OUTPUTS}
     try:
+        if key == "request":
+            from hermes_cli.plugin_sdk.model import ReplyView
+            result = ReplyView().read(result)
+            if not isinstance(result, dict) or not result:
+                return {}
         return {"value": thaw(result)}
     except (TypeError, ValueError):
         return {}
@@ -355,6 +355,11 @@ class SdkMiddleware:
         key = "request" if self.kind in (LLM_REQUEST_MIDDLEWARE, LLM_EXECUTION_MIDDLEWARE) else "args"
         current = payload[key]
         if key == "request":
+            from hermes_cli.plugin_sdk.model import reasoning_view
+            from hermes_sdk.projection import route_locality
+
+            payload.update(reasoning_view(current))
+            payload["route_locality"] = route_locality(payload.get("base_url"))
             payload["has_private_fields"] = bool(current.keys() - _MODEL_INPUTS)
             for field_name in (key, "original_request"):
                 payload[field_name] = {k: v for k, v in payload[field_name].items() if k in _MODEL_INPUTS}
@@ -367,6 +372,9 @@ class SdkMiddleware:
                 raise RequestBlocked(rewrite["blocked"])
             route = event if isinstance(event, ModelRequest) else None
             rewrite[key] = _replace_input(key, current, rewrite[key], route=route, namespace=self.namespace)
+            if route is not None and "effort_edit" in rewrite:
+                from hermes_cli.plugin_sdk.model import apply_effort
+                apply_effort(rewrite[key], rewrite.pop("effort_edit"), current)
         return rewrite
 
     def _execute(self, event: Any, key: str, current: dict, downstream: Callable) -> Any:
@@ -450,6 +458,9 @@ def _handler(activation: Activation, wrapper: Wrapper) -> Callable:
             edit = {"args": thaw(answer.args)}
         elif type(answer) is ReplaceRequest and wrapper.target.name == LLM_REQUEST_MIDDLEWARE:
             edit = {"request": thaw(answer.request)}
+            if answer.reasoning is not None:
+                change = answer.reasoning
+                edit["effort_edit"] = {"carrier": change.carrier, "effort": change.effort, "enabled": change.enabled}
         else:
             raise TypeError("Expected the matching middleware rewrite or None")
         for key, value in (("source", answer.source), ("reason", answer.reason), ("name", answer.name)):

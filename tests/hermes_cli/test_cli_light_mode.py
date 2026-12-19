@@ -259,8 +259,16 @@ class TestOsc11DrainGuard:
 
         read_fd, write_fd = os.pipe()
         fake_attrs = [0, 0, 0, 0, 0, 0, [b'\x00'] * 32]
+
+        # The straggler lands right after the teardown's TCSAFLUSH, i.e. inside
+        # the drain window by construction. A timed writer thread raced the main
+        # read loop under load and was read as the reply itself.
+        def tcsetattr(fd, when, attrs):
+            if when == termios.TCSAFLUSH:
+                os.write(write_fd, b"\x1b]11;rgb:0c0c/0c0c/0c0c\x1b\\")
+
         monkeypatch.setattr(termios, "tcgetattr", lambda fd: fake_attrs)
-        monkeypatch.setattr(termios, "tcsetattr", lambda fd, when, attrs: None)
+        monkeypatch.setattr(termios, "tcsetattr", tcsetattr)
         monkeypatch.setattr(_tty, "setcbreak", lambda fd: None)
         monkeypatch.setattr(cli_mod.sys.stdin, "isatty", lambda: True, raising=False)
         monkeypatch.setattr(cli_mod.sys.stdout, "isatty", lambda: True, raising=False)
@@ -271,16 +279,6 @@ class TestOsc11DrainGuard:
         # DA1 answered immediately (herdr-style: OSC 11 swallowed) — main
         # loop exits fast — then a straggler payload lands during teardown.
         os.write(write_fd, b"\x1b[?62;22c")
-
-        import threading
-
-        def straggler():
-            import time
-            time.sleep(0.02)  # inside the 50ms drain window
-            os.write(write_fd, b"\x1b]11;rgb:0c0c/0c0c/0c0c\x1b\\")
-
-        t = threading.Thread(target=straggler, daemon=True)
-        t.start()
 
         result = cli_mod._query_osc11_background()
         assert result is None  # OSC 11 was swallowed; only DA1 answered

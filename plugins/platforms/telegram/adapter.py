@@ -4354,6 +4354,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         for prefix, handler, needs_card in (
             ("gt:", self._handle_gmail_triage_callback, False), ("ea:", self._handle_exec_approval_callback, True),
             ("sc:", self._handle_slash_confirm_callback, True), ("cl:", self._handle_clarify_callback, True),
+            ("pk:", self._handle_pk_callback, False),  # prometheus watchdog cards (pk:<task>:<verdict>:<DavidID>)
+            ("argus:", self._handle_argus_callback, False),  # argus watchdog cards (argus:<verdict>:<task_id>)
             ("update_prompt:", self._handle_update_prompt_callback, True)):
             if data.startswith(prefix):
                 if needs_card and query.message is None:
@@ -4363,6 +4365,174 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 return
         logger.debug("[%s] unhandled callback query (data=%r)", self.name, data[:64])
         await answer_callback(query)  # no handler owns it (stale build, data-less game tap): ack anyway or it spins (#78788)
+
+    async def _handle_argus_callback(self, query, data: str, cb: dict[str, Any]) -> None:
+        """``argus:<approve|reject>:<task_id>`` — resolve an Argus blocker card.
+
+        Restored 2026-12-18 (t_b5005ba7) from hermes-update-autostash-20261210-001541:
+        the 2026-12-10 update stashed this local patch and never restored it, so every
+        watchdog-sent Approve/Decline tap silently fell through to the bare ack below.
+        """
+        parts = data.split(":")
+        if (
+            len(parts) != 3
+            or parts[1] not in {"approve", "reject"}
+            or not parts[2].strip()
+        ):
+            await query.answer(text="Invalid Argus approval button.")
+            return
+        if not await self._callback_authorized(query, cb, _unauthorized()):
+            return
+
+        decision, task_id = parts[1], parts[2].strip()
+        actor = getattr(query.from_user, "first_name", None) or t("platform.telegram.user_fallback")
+        try:
+            from tools.kanban_callback import apply_argus_decision
+            outcome = await asyncio.to_thread(
+                apply_argus_decision, task_id, decision, actor=actor)
+        except Exception as exc:
+            logger.error(
+                "[%s] argus callback failed: decision=%s task=%s error=%s",
+                self.name, decision, task_id, _redact_telegram_error_text(exc), exc_info=True)
+            await query.answer(text="Argus decision failed; please retry.")
+            return
+
+        if decision == "approve" and not outcome.get("unblocked"):
+            detail = str(outcome.get("reason") or "task was not blocked")
+            await query.answer(text=f"⚠️ Approved — not unblocked: {detail}"[:_TOAST_LIMIT])
+            # Surface the failure on the card itself; keep the keyboard so the operator can retry.
+            await self._edit_argus_card(
+                query,
+                f"⚠️ Approved — not unblocked.\nTask {task_id}: {detail}",
+                keep_markup=True)
+            return
+        if decision == "reject" and not outcome.get("commented"):
+            detail = str(outcome.get("reason") or "decision was not recorded")
+            await query.answer(text=f"Decline not recorded: {detail}"[:_TOAST_LIMIT])
+            await self._edit_argus_card(
+                query,
+                f"⚠️ Decline not recorded.\nTask {task_id}: {detail}",
+                keep_markup=True)
+            return
+
+        resolved_at = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
+        if decision == "approve":
+            toast = "Approved — task resumed."
+            status = f"Approved by {actor} at {resolved_at}.\nTask {task_id} is ready to resume."
+        else:
+            toast = "Declined — task remains blocked."
+            status = (
+                f"Declined by {actor} at {resolved_at}.\n"
+                f"Task {task_id} remains blocked pending owner action."
+            )
+        await query.answer(text=toast)
+        await self._edit_argus_card(query, status, keep_markup=False)
+        logger.info(
+            "[%s] argus callback resolved: decision=%s task=%s actor=%s unblocked=%s",
+            self.name, decision, task_id, actor, outcome.get("unblocked"))
+
+    async def _edit_argus_card(self, query, text: str, *, keep_markup: bool) -> None:
+        """Rewrite the Argus approval card; best-effort (edits can race)."""
+        try:
+            markup = None
+            if keep_markup and query.message:
+                markup = getattr(query.message, "reply_markup", None)
+            await query.edit_message_text(text=text, reply_markup=markup)
+        except Exception:
+            logger.debug("[%s] could not edit resolved Argus approval card", self.name, exc_info=True)
+
+    async def _handle_pk_callback(self, query, data: str, cb: dict[str, Any]) -> None:
+        """Handle a Prometheus Kanban approval tap (pk:<task>:<verdict>:<DavidID>).
+
+        Restored 2026-12-18 (t_52bdd86e) from hermes-update-autostash-20260808-190829:
+        the watchdog sends inline buttons with callback data ``pk:<task_id>:<verdict>:<DavidID>``.
+        The DavidID segment pins the authorized operator — a tap from any other Telegram user
+        is rejected. The Telegram-wide auth gate is also enforced.
+
+        On success the kanban card is commented and unblocked (so the watchdog stops re-pinging
+        the same alert and the dispatcher can resume the Prometheus worker), the inline keyboard
+        is stripped from the message, and the message is rewritten to show the decision by name.
+        """
+        parts = data.split(":")
+        # pk:<task_id>:<verdict>:<DavidID>  (4 parts)
+        if len(parts) != 4 or parts[0] != "pk":
+            await query.answer(text="Invalid kanban approval data.")
+            return
+        task_id = parts[1].strip()
+        decision = parts[2].strip()
+        pinned_david_id = parts[3].strip()
+        if not task_id or decision not in {"approve", "reject"} or not pinned_david_id:
+            await query.answer(text="Unsupported kanban approval callback.")
+            return
+
+        caller_id = str(getattr(query.from_user, "id", ""))
+        # Pin to David (the operator the watchdog targeted)
+        if caller_id != pinned_david_id:
+            logger.warning(
+                "[%s] pk: callback id mismatch: caller=%s expected=%s task=%s",
+                self.name, caller_id, pinned_david_id, task_id,
+            )
+            await query.answer(text="⛔ This approval is not addressed to you.")
+            return
+
+        # Global Telegram auth gate
+        if not await self._callback_authorized(query, cb, _unauthorized()):
+            return
+
+        # Apply the decision via the kanban_callback helper
+        actor = getattr(query.from_user, "first_name", None) or caller_id
+        try:
+            from tools.kanban_callback import apply_prometheus_decision
+        except ImportError as exc:
+            logger.error("[%s] tools.kanban_callback not importable: %s", self.name, exc)
+            await query.answer(text="Kanban decision handler unavailable.")
+            return
+
+        try:
+            outcome = await asyncio.to_thread(
+                apply_prometheus_decision, task_id, decision, actor=actor)
+        except ValueError as exc:
+            logger.warning("[%s] pk: invalid decision payload: %s", self.name, exc)
+            await query.answer(text="Unsupported kanban approval callback.")
+            return
+        except Exception as exc:
+            logger.error(
+                "[%s] pk: apply_prometheus_decision raised for %s: %s",
+                self.name, task_id, exc, exc_info=True,
+            )
+            await query.answer(
+                text="Couldn't apply the decision — try again in a moment.",
+            )
+            return
+
+        if not outcome.get("unblocked"):
+            reason = outcome.get("reason") or "card is no longer blocked"
+            logger.info(
+                "[%s] pk: %s for %s did not unblock: %s",
+                self.name, decision, task_id, reason,
+            )
+            await query.answer(text=f"Couldn't {decision} — {reason}")
+            return
+
+        decision_label = "✅ Approved" if decision == "approve" else "❌ Rejected"
+        resolved_at = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
+        await query.answer(text=f"{decision_label} by {actor}")
+        try:
+            await query.edit_message_text(
+                text=self.format_message(
+                    f"{decision_label} by {actor}\\n"
+                    f"(task: {task_id} at {resolved_at})"
+                ),
+                parse_mode=ParseMode.MARKDOWN_V2,
+                reply_markup=None,
+            )
+        except Exception:
+            pass  # Non-fatal — the toast already informed the operator.
+        logger.info(
+            "[%s] pk: %s %s by %s (task=%s, commented=%s)",
+            self.name, decision, task_id, actor,
+            task_id, outcome.get("commented"),
+        )
 
     async def _claim_callback_state(self, query, cb: dict[str, Any], state: dict, key, denial: str, resolved: str, *, pop: bool = True):
         """Auth-gate a button tap, then claim its pending entry; None (after answering) when refused or expired."""

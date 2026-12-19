@@ -1,6 +1,6 @@
 /**
  * Regression coverage for an attached image in a durable session. The gateway
- * persists the turn, the builder exits, and desktop renders it from SessionDB
+ * persists the turn, the builder exits, and desktop renders it from the session store
  * for the first time — the "quit and relaunch" case, where the transcript used
  * to come back as vision-enrichment prose instead of a thumbnail.
  *
@@ -125,7 +125,7 @@ async function openSeededSession(page: Page): Promise<void> {
  * surface is empty rather than waiting for the old caption to leave the page.
  */
 async function openNewSession(page: Page): Promise<void> {
-  await page.locator('[data-slot="sidebar"] button[aria-label="New session"]').first().click()
+  await page.locator('[data-slot="sidebar"] button[aria-label="New chat"]').first().click()
   await page.waitForFunction(
     ([expected, surfaceSelector]: [string, string]) => {
       const surfaces = document.querySelectorAll(surfaceSelector)

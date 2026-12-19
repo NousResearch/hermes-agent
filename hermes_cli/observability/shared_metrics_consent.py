@@ -34,10 +34,14 @@ DOCS_URL = "https://hermes-agent.nousresearch.com/docs/developer-guide/relay-sha
 _OFFER_DESCRIPTION = "\n".join((
     "Shared metrics are bounded counters: activity, outcomes, error classes (with a",
     "fixed-list reason when a memory write, compression, update or install fails),",
-    "model routes, token totals, feature use and coarse machine facts. Never prompts,",
-    "files, paths, setting values or error text. Sharing sends them to Nous once a",
-    "day. Apart from a one-time install note, data from before you opt in is never",
-    "sent.",
+    "model routes (including Welcome or Portal), retries, fallbacks, token totals,",
+    "install triggers, interrupted tasks, metrics delivery status, feature use,",
+    "which settings differ from their defaults",
+    "(by name; an on/off setting's name shows which way it is set, and one left at a",
+    "value an older Hermes shipped is marked as such) and coarse machine facts. Never",
+    "prompts, files, paths, error text or other setting values. Sharing sends them to",
+    "Nous once a day. Apart from a one-time install note,",
+    "data from before you opt in is never sent.",
     f"Details: {DOCS_URL}",
     "Change it any time: hermes setup telemetry",
 ))
@@ -95,7 +99,7 @@ def save_consent(enabled: bool, send: bool, config: dict | None = None) -> None:
     profile was asked again on every surface. ``config`` (a caller's in-memory copy, e.g. the
     wizard's) gets the same answer so its later save agrees. Sending cannot outlive collection."""
     from hermes_cli.config import (
-        _write_user_config, get_config_path, is_managed, managed_error, require_readable_config_before_write,
+        _write_user_config, get_config_path, is_managed, managed_error, user_config_edit,
     )
     from hermes_cli.setup import _record_send_consent_change
 
@@ -104,9 +108,9 @@ def save_consent(enabled: bool, send: bool, config: dict | None = None) -> None:
         return
     send = enabled and send
     config_path = get_config_path()
-    user_config = require_readable_config_before_write(config_path)
-    set_answer(user_config, enabled, send)
-    _write_user_config(config_path, user_config)
+    with user_config_edit(config_path) as user_config:
+        set_answer(user_config, enabled, send)
+        _write_user_config(config_path, user_config)
     if config is not None:
         set_answer(config, enabled, send)
     # Unconditional: a send key already false may still have an open consent window.
@@ -169,12 +173,13 @@ def offer_consent_before_chat(args: Any) -> None:
     anything without a person at a terminal (``-q``, piped or JSON output, spawned actions) and for
     a Desktop-spawned pane (the app shows its own strip)."""
     from hermes_cli.config import is_managed
+    from hermes_cli.config_backend import user_config_ignored
     from hermes_cli.setup import is_noninteractive
 
     if any(getattr(args, name, None) for name in ("query", "query_file", "oneshot", "oneshot_exit")):
         return
-    if getattr(args, "safe_mode", False) or getattr(args, "ignore_user_config", False):
-        return
+    if getattr(args, "safe_mode", False) or getattr(args, "ignore_user_config", False) or user_config_ignored():
+        return  # the answer could not be saved
     if os.environ.get("HERMES_DESKTOP") or is_noninteractive():
         return
     if not (sys.stdin.isatty() and sys.stdout.isatty()) or is_managed():

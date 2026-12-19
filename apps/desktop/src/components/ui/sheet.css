@@ -1,0 +1,34 @@
+@property --wipe {
+  syntax: '<percentage>';
+  inherits: false;
+  initial-value: 140%;
+}
+
+[data-sheet-scroll] {
+  overflow-x: hidden;
+}
+
+[data-sheet-wiping='true'] {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(var(--wipe) - 35%), transparent var(--wipe));
+  mask-image: linear-gradient(to bottom, #000 calc(var(--wipe) - 35%), transparent var(--wipe));
+}
+
+.sheet-close-button {
+  transition:
+    background-color 150ms,
+    color 150ms;
+}
+
+.sheet-close-icon {
+  width: 1rem;
+  height: 1rem;
+  overflow: visible;
+}
+
+.sheet-close-icon line {
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-dasharray: 16;
+  stroke-dashoffset: 0;
+}

@@ -5,7 +5,7 @@
  * provider). The mock server returns a canned reply, so we verify the
  * response text shows up in the chat transcript.
  *
- * Prerequisite: `npm run build` must have been run so dist/ exists.
+ * Prerequisite: `pnpm run build` must have been run so dist/ exists.
  */
 
 import { runDesktopChatSmoke } from '../../../tests-js/scripts/desktop-chat-smoke'
@@ -33,6 +33,8 @@ test.describe('chat interaction with mock backend', () => {
       mockUrl: fixture!.mockUrl,
       phase: 'installed',
       outDir: test.info().outputPath('desktop-chat'),
+      // waitForAppReady already settled any discovery splash in this window; one coming back is a failure.
+      discoverySplash: 'forbid',
     })
   })
 

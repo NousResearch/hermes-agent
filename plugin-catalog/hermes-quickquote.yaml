@@ -1,0 +1,25 @@
+name: hermes-quickquote
+repo: https://github.com/greqone/hermes-quickquote
+sha: 68f39389cad397dd1fd2b56409d5effeec6f1ef3
+title: "Quick Quote"
+description: "ChatGPT-style quoting for Hermes Desktop: select part of a reply and press Quote (or Alt+Q) to drop it into the composer of the same chat as a Markdown quote, with the caret on a new line for your question. Collect several quotes; a strip above the input lists them and removes any one without touching the rest of your draft. Code-aware (fenced block with language), routed only to the chat the text came from (split tiles, popped-out composer), with copy-as-quote, palette commands and a settings page with live preview. Desktop-only (desktop/plugin.js inside the plugin SDK surface): no agent tools, hooks, Python middleware or env vars. Disclosure — reads window.getSelection(), its rectangle and the transcript markup around it (message role, data-chat-surface / data-composer-target, data-composer-surface-id / data-composer-owner, code language class); writes the draft only through host.composer.getDraft/setDraft/focus, by session id, when you act, and never sends; registers a pass-through composer middleware that returns the message unchanged; observes (never cancels) selection, pointer, keyboard and composer input/paste/drop events in the capture phase; clears the page selection after a quote; stores four settings in ctx.storage (quotes stay in memory); writes the clipboard only on Copy. No network calls, no credentials, no files, no telemetry."
+maintainer: greqone
+tier: community
+category: desktop
+version: "1.0.1"
+docs_url: https://github.com/greqone/hermes-quickquote#readme
+requires_hermes: ">=0.23.6"
+image: https://raw.githubusercontent.com/greqone/hermes-quickquote/68f39389cad397dd1fd2b56409d5effeec6f1ef3/docs/images/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/greqone/hermes-quickquote/68f39389cad397dd1fd2b56409d5effeec6f1ef3/docs/images/hero-dark.png
+  - https://raw.githubusercontent.com/greqone/hermes-quickquote/68f39389cad397dd1fd2b56409d5effeec6f1ef3/docs/images/hero-light.png
+  - https://raw.githubusercontent.com/greqone/hermes-quickquote/68f39389cad397dd1fd2b56409d5effeec6f1ef3/docs/images/popover.png
+  - https://raw.githubusercontent.com/greqone/hermes-quickquote/68f39389cad397dd1fd2b56409d5effeec6f1ef3/docs/images/composer.png
+  - https://raw.githubusercontent.com/greqone/hermes-quickquote/68f39389cad397dd1fd2b56409d5effeec6f1ef3/docs/images/settings.png
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

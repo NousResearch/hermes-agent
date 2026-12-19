@@ -1,5 +1,6 @@
 """GatewayAgent drives main's HermesCLI callbacks from a scripted gateway (no live gateway)."""
 import asyncio
+import json
 import threading
 from contextlib import asynccontextmanager
 
@@ -7,7 +8,7 @@ import pytest
 
 from hermes_cli.gateway_agent import GatewayAgent
 from hermes_cli.gateway_client import GatewayClientError, GatewayRPCError
-from hermes_cli.gateway_connection import DISCONNECTED, GatewayConnection
+from hermes_cli.gateway_connection import DISCONNECTED, NOT_SENT, GatewayConnection
 
 SID = "local-abc"
 
@@ -99,6 +100,17 @@ def test_streamed_reply_reaches_stream_delta_callback(make_agent):
     assert [m["content"] for m in result["messages"]] == ["old", "hi", "Hello"]
     submit = dict(client.calls)["prompt.submit"]
     assert submit["text"] == "hi" and submit["session_id"] == SID
+    assert "surface" not in submit  # Older gateway.
+
+
+def test_cli_declares_its_reply_format_to_a_capable_gateway(make_agent):
+    agent, client = make_agent([frame("message.complete", {"text": "ok", "status": "complete"})])
+    client.reply_surface_supported = True
+    agent.run_conversation("hello")
+    assert dict(client.calls)["prompt.submit"]["surface"] == "cli"
+    agent.connection.call("prompt.replace_queued", session_id=SID, admission_id="queued",
+                          submission_id="edited", text="revised")
+    assert dict(client.calls)["prompt.replace_queued"]["surface"] == "cli"
 
 
 def test_tool_events_drive_progress_and_complete_callbacks(make_agent):
@@ -487,6 +499,51 @@ def test_gateway_sudo_request_opens_mains_sudo_panel_and_replies_with_the_value(
     assert replies == [("srq-abc", {"value": "pw-from-panel"})]
 
 
+_VAULT_PROMPTS = [
+    ("vault.code", {"site": "example.com", "hint": ""}, "set_code_prompt_callback"),
+    ("vault.unlock_prompt", {"backend": "bitwarden", "display_name": "Bitwarden"}, "set_unlock_prompt_callback"),
+    ("vault.save_login", {"origin": "https://example.com", "site": "example.com"}, "set_save_login_prompt_callback"),
+]
+
+
+def _broken_panel(*args):
+    raise RuntimeError("the panel could not open")
+
+
+@pytest.mark.parametrize(("method", "params", "setter", "callback", "expected"), [
+    ("vault.code", {"site": "example.com", "hint": ""}, "set_code_prompt_callback",
+     lambda site, hint: "123456", "123456"),
+    ("vault.unlock_prompt", {"backend": "bitwarden", "display_name": "Bitwarden"}, "set_unlock_prompt_callback",
+     lambda backend, name: "master", "master"),
+    ("vault.save_login", {"origin": "https://example.com", "site": "example.com"}, "set_save_login_prompt_callback",
+     lambda origin, site: {"identifier": "me@example.com", "password": "pw"},
+     json.dumps({"identifier": "me@example.com", "password": "pw"})),
+    ("vault.save_login", {"origin": "https://example.com", "site": "example.com"}, "set_save_login_prompt_callback",
+     lambda origin, site: None, ""),
+    *[(method, params, setter, callback, None) for method, params, setter in _VAULT_PROMPTS
+      for callback in (None, _broken_panel)],
+])
+def test_gateway_vault_requests_open_mains_panels_and_reply_with_the_value(make_agent, method, params, setter,
+                                                                           callback, expected):
+    """The gateway's ``vault.*`` server→client requests are answered by main's vault panels (the turn's
+    registered callbacks); a classic CLI viewer no longer leaves them to time out. A prompt no panel
+    answered (none registered, or the panel broke) is an error reply, never the empty value of a decline."""
+    from agent.vault_backends import unlock
+    request = {"jsonrpc": "2.0", "id": "srq-vault", "method": method, "params": {"session_id": SID, **params}}
+    agent, _ = make_agent([request, frame("message.complete", {"text": "ok", "outcome": "completed"})])
+    replies = []
+    agent.connection.reply = lambda rid, result=None, *, error=None: replies.append((rid, result, error)) or True
+    getattr(unlock, setter)(callback)
+    try:
+        agent.run_conversation("sign in")
+    finally:
+        getattr(unlock, setter)(None)
+    if expected is None:
+        assert [(rid, result, bool(error)) for rid, result, error in replies] == [("srq-vault", None, True)]
+    else:
+        assert replies == [("srq-vault", {"value": expected}, None)]
+
+
 def test_connection_reply_sends_a_jsonrpc_response_frame():
     sent = []
 
@@ -673,6 +730,21 @@ def test_voice_turn_flag_rides_prompt_submit(make_agent):
     assert "voice_turn" not in dict(client.calls)["prompt.submit"]
 
 
+def test_cli_grok_voice_hand_off_rides_the_live_voice_surface(make_agent):
+    """A CLI Grok Voice hand-off is sent as prompt.submit surface=voice-live, so the gateway session
+    gives it the voice reasoning and the spoken-delegation note (gateway/session_surface.py); the
+    next typed turn carries no surface."""
+    agent, client = make_agent([frame("message.complete", {"text": "ok", "outcome": "completed"})])
+    agent._client_surface_pending = "voice-live"
+    agent.run_conversation("check the build")
+    assert dict(client.calls)["prompt.submit"]["surface"] == "voice-live"
+    client.calls.clear()
+    client.script = [frame("message.complete", {"text": "ok", "outcome": "completed"})]
+    agent._client_surface_pending = None
+    agent.run_conversation("typed")
+    assert "surface" not in dict(client.calls)["prompt.submit"]
+
+
 def test_fast_tier_reaches_the_session_on_each_rebuild_and_back_to_normal(make_agent):
     """/fast: main rebuilds AIAgent(service_tier=tier). Each rebuilt stand-in sends the tier as the
     session's override when it changed; /fast normal clears it; an unset tier never overrides."""
@@ -732,6 +804,23 @@ def test_a_transport_loss_at_submit_is_still_gateway_connection():
     result = submit_against(GatewayClientError(DISCONNECTED))
     assert result["failed"] is True and result["error"] == DISCONNECTED
     assert result["failure_reason"] == "gateway_connection" and result["failure_retryable"] is False
+
+
+def test_a_submit_that_never_left_keeps_the_turn_for_the_resend():
+    """NOT_SENT: the owner never saw the prompt. The CLI keeps the turn's local state (no history row,
+    the ``/model --once`` pick) so the resend is the same turn, as a pre-submit notice does."""
+    conn = GatewayConnection(connect=connect_with(RefusingClient(GatewayClientError(NOT_SENT))))
+    conn.start(5)
+    try:
+        agent = GatewayAgent(connection=conn, session_id=SID)
+        pick = {"model": "picked-model", "provider": "openrouter"}
+        agent._turn_route, agent._turn_reasoning = dict(pick), None
+        result = agent.run_conversation("q", conversation_history=[])
+        assert result["failed"] is True and result["error"] == NOT_SENT
+        assert result["admitted"] is False and result["messages"] == []
+        assert agent._turn_route == pick  # the pick is still owed
+    finally:
+        conn.close()
 
 
 def test_model_switch_is_the_session_model_mutation_and_a_rebuilt_agent_shows_it(make_agent):
@@ -878,11 +967,54 @@ def test_another_viewer_completing_the_clarify_batch_releases_mains_panel(make_a
     assert replies == [("srq-clr", {"answers": {}, "outcome": "cancelled"})]
 
 
+@pytest.mark.parametrize("method", ["vault.code", "vault.unlock_prompt", "vault.save_login"])
+def test_another_viewer_answering_a_vault_prompt_releases_mains_panel(make_agent, method):
+    """The vault prompts open main's panels on the sudo panel's state. When a Desktop or Ink viewer answers
+    first, the gateway withdraws the request and the CLI's panel must close, or the pump sits in the modal
+    until its own 120-180 s deadline instead of reading the rest of the turn."""
+    from unittest.mock import MagicMock
+    from agent.vault_backends import unlock
+    from tests.hermes_cli.test_cli_clarify_batch import _make_cli_stub
+    panel = _make_cli_stub()
+    panel._sudo_state = None
+    panel._sudo_deadline = 0
+    panel._ring_bell = lambda **kw: None
+    panel._capture_modal_input_snapshot = MagicMock()
+    panel._restore_modal_input_snapshot = MagicMock()
+    params = {"vault.code": {"site": "example.com", "hint": ""},
+              "vault.unlock_prompt": {"backend": "bitwarden", "display_name": "Bitwarden"},
+              "vault.save_login": {"origin": "https://example.com", "site": "example.com"}}[method]
+    request = {"jsonrpc": "2.0", "id": "srq-vlt", "method": method, "params": {"session_id": SID, **params}}
+    withdrawn = frame("request.cancel", {"id": "srq-vlt", "method": method, "reason": "resolved"}, admission=None)
+    agent, _client = make_agent([request, "wait", withdrawn, frame("message.complete", {"text": "ok", "outcome": "completed"})],
+                                modal_withdraw_callback=panel._withdraw_gateway_modal)
+    replies = []
+    agent.connection.reply = lambda rid, result: replies.append((rid, result)) or True
+    out = {}
+
+    def run():
+        unlock.set_code_prompt_callback(panel._vault_code_callback)
+        unlock.set_unlock_prompt_callback(panel._vault_unlock_callback)
+        unlock.set_save_login_prompt_callback(panel._vault_save_login_callback)
+        try:
+            out.update(agent.run_conversation("sign in"))
+        finally:
+            unlock.set_code_prompt_callback(None)
+            unlock.set_unlock_prompt_callback(None)
+            unlock.set_save_login_prompt_callback(None)
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(10)
+    assert not worker.is_alive(), "the CLI stayed blocked in its vault panel"
+    assert panel._sudo_state is None
+    assert replies == [("srq-vlt", {"value": ""})]
+
+
 def test_a_withdrawal_for_another_request_leaves_the_panel_open(make_agent):
     agent, _client = make_agent([])
     closed = []
-    agent.modal_withdraw_callback = closed.append
-    agent._open_request = ("srq-mine", "clarify")
+    agent.modal_withdraw_callback = lambda method, owner=None: closed.append(method)
+    agent._open_request = ("srq-mine", "clarify", threading.get_ident())
     agent._on_request_withdrawn({"id": "srq-other", "method": "clarify", "reason": "resolved"})
     assert closed == []
     agent._on_request_withdrawn({"id": "srq-mine", "method": "clarify", "reason": "resolved"})
@@ -1079,3 +1211,26 @@ def test_startup_resume_builds_the_agent_with_the_sessions_todos(make_agent):
     agent.connection.state("local-resumed").apply_event("todo.updated", {"todos": later, "revision": 3})
     resumed._todo_store = TodoStore()
     assert resumed._todo_store.snapshot() == {"todos": later, "revision": 3}
+
+
+def test_a_turn_another_surface_runs_ahead_of_this_one_is_painted_before_its_reply(make_agent):
+    """Typed while a Desktop turn runs, this terminal's prompt queues behind it: the pump reads the
+    Desktop turn's frames first and hands them to the CLI's painter, in order and before this turn's
+    reply, instead of dropping them."""
+    desk_row = {"admission_id": "adm-desk", "status": "started", "input_id": "desk-sub", "text": "DESK ASK",
+                "client": {"name": "hermes-desktop", "kind": "desktop"}}
+    agent, _client = make_agent([
+        {"jsonrpc": "2.0", "method": "event", "params": {
+            "type": "session.info", "session_id": SID, "payload": {"pending": [desk_row]}}},
+        frame("message.start", {}, admission="adm-desk"),
+        # Codex's app-server: the final answer arrives as an interim seal, the completion repeats or omits it.
+        frame("message.interim", {"text": "DESK REPLY", "already_streamed": False}, admission="adm-desk"),
+        frame("message.complete", {"text": "", "status": "complete"}, admission="adm-desk"),
+        frame("message.complete", {"text": "MINE", "outcome": "completed", "status": "complete"})],
+        result={"final_response": "MINE", "completed": True})
+    painted = []
+    agent.viewer_turn_callback = painted.append
+    assert agent.run_conversation("hi")["final_response"] == "MINE"
+    assert [(e.kind, e.text, e.relabel) for e in painted] == [("start", "DESK ASK", False),
+                                                            ("reply", "DESK REPLY", False)]
+    assert painted[0].client["kind"] == "desktop"

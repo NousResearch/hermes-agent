@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ProfileInfo } from '@/types/hermes'
@@ -11,14 +12,17 @@ vi.mock('@/app/open-session', () => ({ openSession: vi.fn() }))
 vi.mock('@/components/pane-shell/tree/store', async () => {
   const { atom } = await import('nanostores')
 
-  // session-focus.ts (reached via the preview store) and the layout store
-  // read these at import time; a mock without them crashes before any test.
+  // session-focus.ts (reached via the preview store), the layout store, and
+  // developer-tool-panel.ts (reached via the SDK) read these at import time;
+  // a mock without them crashes before any test.
   return {
     $activeTreeGroup: atom(null),
     $collapsedTreeSides: atom(new Set()),
+    $dismissedPanes: atom(new Set()),
     $hiddenTreePanes: atom(new Set()),
     $layoutTree: atom(null),
-    $narrowViewport: atom(false)
+    $narrowViewport: atom(false),
+    $paneVisible: () => atom(false)
   }
 })
 vi.mock('@/contrib/events', () => ({ onGatewayEvent: vi.fn() }))
@@ -40,8 +44,11 @@ vi.mock('@/store/session', async () => {
     $messages: atom([]),
     $messagingSessions: atom([]),
     $selectedStoredSessionId: atom(null),
+    $sessionOwnerHintsVersion: atom(0),
     $sessions: atom([]),
+    $unlistedSessionOwnerRows: atom([]),
     $unreadFinishedSessionIds: atom([]),
+    getSessionOwnerHints: () => [],
     lineageAliases: (storedId: string) => [storedId],
     rememberedSessionProfile: (_sessions: unknown, _sessionId: null | string, activeProfile: null | string) =>
       (activeProfile ?? '').trim() || 'default',
@@ -66,6 +73,7 @@ vi.mock('@/store/session-states', async () => {
   return {
     $attentionSessionIds: atom([]),
     $draftSessionIds: atom([]),
+    $focusedBusy: atom(false),
     $focusedRuntimeId: atom(null),
     $focusedSessionState: atom(null),
     $sessionTiles: atom([]),
@@ -93,6 +101,10 @@ vi.mock('@/store/profile', async () => {
 
   return {
     $activeGatewayProfile: atom('remote-worker'),
+    $freshSessionRequest: atom(0),
+    $newChatConnectionId: atom(null),
+    $newChatProfile: atom(null),
+    $newChatRoute: atom(null),
     $gatewaySwapTarget: atom(null),
     $hydrationSyncProfile: atom(null),
     $profiles: profiles,
@@ -103,6 +115,7 @@ vi.mock('@/store/profile', async () => {
     newSessionInProfile: vi.fn(),
     normalizeProfileKey: (value: null | string | undefined) => (value ?? '').trim() || 'default',
     refreshProfiles: vi.fn(async () => profiles.get()),
+    resolveNewChatOwnerRoute: vi.fn(() => null),
     selectProfile: vi.fn(),
     setActiveProfile: vi.fn(),
     setShowAllProfiles: vi.fn()
@@ -193,6 +206,7 @@ const profile = (name: string): ProfileInfo => ({
 })
 
 afterEach(() => {
+  vi.restoreAllMocks()
   vi.clearAllMocks()
   vi.mocked(sessionTileDelegate).mockReturnValue(null)
   vi.mocked(activeGatewayConnectionId).mockReturnValue('local')
@@ -294,6 +308,17 @@ describe('connection-aware plugin host APIs', () => {
     expect(getProfileRoutes).toHaveBeenCalledWith(['cached-worker'])
   })
 
+  it('requests captured connection routes without waiting for an ambient profile refresh', async () => {
+    const route = { connectionId: 'source-a', mode: 'remote', profile: 'worker', targetProfile: 'backend-worker' }
+    const getProfileRoutes = vi.fn(async () => [route])
+    $profiles.set([profile('worker')])
+    ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = { getProfileRoutes }
+
+    await expect(host.profileRoutes('source-a')).resolves.toEqual([route])
+    expect(refreshProfiles).not.toHaveBeenCalled()
+    expect(getProfileRoutes).toHaveBeenCalledWith(['worker'], 'source-a')
+  })
+
   it('forwards a targeted request without changing foreground state', async () => {
     const route = {
       connectionId: 'source-a',
@@ -344,14 +369,20 @@ describe('connection-aware plugin host APIs', () => {
       })
     )
     expect(hermesApi).toHaveBeenNthCalledWith(2, {
-      connectionId: 'source-a', path: '/api/sessions/bot-chat/mutation-snapshot?profile=backend-worker'
+      connectionId: 'source-a',
+      path: '/api/sessions/bot-chat/mutation-snapshot?profile=backend-worker'
     })
     expect(hermesApi).toHaveBeenNthCalledWith(3, {
       connectionId: 'source-a',
       path: '/api/sessions/bot-chat',
       method: 'PATCH',
-      body: { hidden: true, profile: 'backend-worker', expected_revision: 31,
-        expected_generation: 5, request_id: expect.any(String) }
+      body: {
+        hidden: true,
+        profile: 'backend-worker',
+        expected_revision: 31,
+        expected_generation: 5,
+        request_id: expect.any(String)
+      }
     })
     expect(vi.mocked(hermesApi).mock.calls.every(([request]) => !('profile' in request))).toBe(true)
     expect(requestGatewayForAgent).not.toHaveBeenCalled()
@@ -1027,6 +1058,8 @@ describe('profile-aware plugin session opens', () => {
   })
 
   it('retries a Bot Chat hydration timeout once without ever arming the Retry surface (#89617)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+
     $activeGatewayProfile.set('hyoseob')
 
     // First attempt: leave the surface unhealthy so the hydration wait below
@@ -1059,9 +1092,12 @@ describe('profile-aware plugin session opens', () => {
     // call clears it for the currently-routed session.
     expect(setResumeExhaustedSessionId).not.toHaveBeenCalled()
     expect($gatewaySwapTarget.get()).toBeNull()
+    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('[bot-wake] hydration timed out, retrying '))
   })
 
   it('still arms the Retry surface when a retried Bot Chat hydration times out twice', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+
     $activeGatewayProfile.set('hyoseob')
 
     await expect(
@@ -1077,6 +1113,26 @@ describe('profile-aware plugin session opens', () => {
     expect(openSessionCore).toHaveBeenCalledTimes(2)
     expect(setResumeExhaustedSessionId).toHaveBeenCalledWith('stranded-bot-chat')
     expect($gatewaySwapTarget.get()).toBeNull()
+    expect(warn).toHaveBeenCalledTimes(2)
+
+    const [retry, failure] = warn.mock.calls
+
+    expect(retry).toHaveLength(1)
+    expect(failure).toHaveLength(1)
+    expect(JSON.parse(String(retry![0]).split('retrying ')[1]!)).toMatchObject({
+      attempt: 1,
+      profile: 'hyoseob',
+      storedSessionId: 'stranded-bot-chat'
+    })
+    expect(JSON.parse(String(failure![0]).split('timed out ')[1]!)).toMatchObject({
+      attempts: 2,
+      phase: 'hydration',
+      profile: 'hyoseob',
+      runtimeBound: false,
+      selectionSettled: false,
+      storedSessionId: 'stranded-bot-chat',
+      transcriptPainted: false
+    })
   })
 
   it('lets the latest rapid bot selection win and cancels the older hydration wait', async () => {
@@ -1190,6 +1246,8 @@ describe('profile-aware plugin session opens', () => {
   })
 
   it('surfaces a wedged profile activation instead of waiting on it forever (#89556)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+
     // The dial the store is waiting on never settles - a backend that accepts
     // the socket and then never completes the handshake. Before this was
     // bounded, openSession's await sat here for the life of the window and the
@@ -1216,6 +1274,18 @@ describe('profile-aware plugin session opens', () => {
     // retry, not a frozen pane.
     expect(setResumeExhaustedSessionId).toHaveBeenCalledWith('wedged-chat')
     expect($gatewaySwapTarget.get()).toBeNull()
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(warn.mock.calls[0]).toHaveLength(1)
+    expect(JSON.parse(String(warn.mock.calls[0]![0]).split('timed out ')[1]!)).toMatchObject({
+      attempts: 1,
+      hydrationWaitMs: 0,
+      phase: 'activation',
+      profile: 'medicina',
+      runtimeBound: true,
+      selectionSettled: true,
+      storedSessionId: 'wedged-chat',
+      transcriptPainted: true
+    })
   })
 
   it('gives hydration its own full budget after a slow but successful activation', async () => {

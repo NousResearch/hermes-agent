@@ -57,6 +57,8 @@ def test_repo_files_groups_splits_and_excludes_companions(monkeypatch):
     canned = [
         {"path": "Qwen3.8-27B-Q4_K_M.gguf", "size": 17 * GIB},
         {"path": "mmproj-BF16.gguf", "size": 1 * GIB},
+        {"path": "Qwen3.8-27B-mmproj-F16.gguf", "size": int(0.9 * GIB)},
+        {"path": "Qwen3.8-27B-mmproj-Q8_0.gguf", "size": int(0.6 * GIB)},
         {"path": "UD-Q8/model-00001-of-00002.gguf", "size": 30 * GIB},
         {"path": "UD-Q8/model-00002-of-00002.gguf", "size": 12 * GIB},
         {"path": "README.md", "size": 1000},

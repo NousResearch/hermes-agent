@@ -9,11 +9,12 @@ PR #58421 and extended in the follow-up.
 import hermes_cli.config as config_mod
 import hermes_cli.cli_output as cli_output_mod
 from plugins.platforms.mattermost.adapter import interactive_setup
+from tests.gateway.platform_setup import patch_setup_env_reader
 
 
 def _patch_setup_io(monkeypatch, prompts, saved, removed, existing):
     prompt_iter = iter(prompts)
-    monkeypatch.setattr(config_mod, "get_env_value", lambda key: existing.get(key, ""))
+    patch_setup_env_reader(monkeypatch, existing)
     monkeypatch.setattr(config_mod, "save_env_value", lambda k, v: saved.update({k: v}))
 
     def _remove(key):
@@ -51,3 +52,14 @@ class TestMattermostHomeChannelClear:
         assert "MATTERMOST_HOME_CHANNEL" not in saved
 
 
+def test_security_hint_names_a_documented_user_id_lookup(monkeypatch):
+    """The profile dialog has no user ID; the hint must not send people there."""
+    saved, removed, shown = {}, [], []
+    _patch_setup_io(monkeypatch, _PROMPTS_BLANK, saved, removed, existing={})
+    monkeypatch.setattr(cli_output_mod, "print_info", lambda line, *_a, **_kw: shown.append(line))
+    interactive_setup()
+
+    out = "\n".join(shown)
+    assert "User Management" in out
+    assert "/api/v4/users/username/" in out
+    assert "click your avatar" not in out

@@ -677,6 +677,24 @@ def cmd_diff(args: argparse.Namespace) -> int:
     return rc
 
 
+# Paths ty actually consumes: Python sources and stubs, its config files, and .gitignore
+# (which changes what ty discovers). A TypeScript-only diff cannot change ty's diagnostics.
+_TY_RELEVANT_SUFFIXES = (".py", ".pyi")
+_TY_RELEVANT_NAMES = {"pyproject.toml", "ty.toml", ".ty.toml", ".gitignore", "setup.cfg"}
+
+
+def _affects_ty(changes: list[gitio.Change]) -> bool:
+    """Whether any changed path can change ty's diagnostics."""
+    for change in changes:
+        for path in (change.old, change.new):
+            if not path:
+                continue
+            p = Path(path)
+            if p.suffix in _TY_RELEVANT_SUFFIXES or p.name in _TY_RELEVANT_NAMES or not p.suffix:
+                return True
+    return False
+
+
 def cmd_ty_gate(args: argparse.Namespace) -> int:
     """Local blocking ty gate matching CI's ``--ty-gate`` policy (used by ``scripts/check``)."""
     repo = args.repo.resolve()
@@ -691,6 +709,9 @@ def cmd_ty_gate(args: argparse.Namespace) -> int:
     # config edits all affect ty diagnostics, so skip only when nothing changed at all.
     if not changes:
         print(f"ty gate: 0 files changed vs {base_sha[:12]} (ok)")
+        return 0
+    if not _affects_ty(changes):
+        print(f"ty gate: {len(changes)} files changed vs {base_sha[:12]}, none affect ty (ok)")
         return 0
     line_map, base_sigs, head_sigs = _build_diff_context(repo, base_sha, args.head, changes, renames)
     try:

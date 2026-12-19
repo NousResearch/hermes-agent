@@ -766,7 +766,19 @@ function useRunningRestore(
     if (isRunning && !restoringReply()) {
       cancelRestoreRef.current?.()
     }
-  }, [hasGroups, isRunning, restoringReply, sessionKey])
+  }, [cancelRestoreRef, hasGroups, isRunning, restoringReply, sessionKey])
+}
+
+function useThreadLoadingMask(scrollRef: RefObject<HTMLElement | null>, paneVisible: boolean, sessionLoading: boolean) {
+  // The load phase of a switch: the route names a session whose transcript
+  // has not arrived. The restore loop above takes over the marker when it does.
+  useLayoutEffect(() => {
+    if (!sessionLoading || !paneVisible) {
+      return
+    }
+
+    return holdSessionSwitching(scrollRef.current)
+  }, [paneVisible, scrollRef, sessionLoading])
 }
 
 // New run → snap to the latest turn only when already near the bottom.
@@ -939,7 +951,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     if (liveScrollStateRef.current.kind !== 'bottom') {
       capturePrependBaseline()
     }
-  }, [capturePrependBaseline, scrollRef])
+  }, [capturePrependBaseline, loadTargetRef, scrollRef])
 
   // Weights (part count + visible character cost) fold into the BUDGET only.
   // Group identity stays structural, so a streaming append re-runs this cheap
@@ -1564,9 +1576,11 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       record()
     }
   }, [
+    applyRestoreRef,
     contentRef,
     hasGroups,
     hold,
+    loadTargetRef,
     paneVisible,
     scrollRef,
     scrollStorageKey,
@@ -1576,16 +1590,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     stopScroll
   ])
 
-  // The load phase of a switch: the route names a session whose transcript
-  // has not arrived. The restore loop above takes over the marker when it does.
-  useLayoutEffect(() => {
-    if (!sessionLoading || !paneVisible) {
-      return
-    }
-
-    return holdSessionSwitching(scrollRef.current)
-  }, [paneVisible, scrollRef, sessionLoading])
-
+  useThreadLoadingMask(scrollRef, paneVisible, sessionLoading)
   useRunningRestore(isRunning, hasGroups, sessionKey, restoringReply, cancelRestoreRef)
 
   // A window request owns no position while in flight. Capture at application
@@ -1751,7 +1756,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       loadSettledRef.current = true
     }
     // renderBudget covers DOM pages; groups.length covers store-window expands.
-  }, [scrollRef, renderBudget, structuralSignature, paneVisible])
+  }, [applyRestoreRef, loadTargetRef, scrollRef, renderBudget, structuralSignature, paneVisible])
 
   // Regrow toward a parked reading offset through the existing paging path.
   // Keep its target intact until reachable; exhaustion releases it at the

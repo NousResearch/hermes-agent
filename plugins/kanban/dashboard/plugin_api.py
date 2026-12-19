@@ -480,9 +480,34 @@ class CreateTaskBody(BaseModel):
 @router.post("/tasks")
 def create_task(payload: CreateTaskBody, request: Request, board: Optional[str] = Query(None)):
     with _board_conn(board) as (board, conn), _value_error_400():
-        # CreateTaskBody field names match create_task's keyword parameters.
-        task_id = kanban_db.create_task(conn, created_by=_dashboard_author(request), board=board,
-                                        **payload.model_dump())
+        # Blank means omitted: validate and persist the same value so a whitespace-only path
+        # inherits the board default instead of being stored as a blank relative path.
+        fields = payload.model_dump()
+        fields["workspace_path"] = (fields["workspace_path"] or "").strip() or None
+        # Same order as create_task: request-intrinsic checks, then project-link resolution (both
+        # can refuse a retry), then the idempotency lookup, then the worktree verdict.
+        kbw.validate_create_request(
+            title=fields["title"], workspace_kind=fields["workspace_kind"],
+            assignee=fields["assignee"], model_override=fields["model_override"],
+            provider_override=fields["provider_override"],
+            reasoning_effort=fields["reasoning_effort"], skills=fields["skills"])
+        # A worktree task with nothing to anchor on is stored `ready` but fails every dispatch
+        # and parks `blocked`. Decide that from the request shape here, not from the text of a
+        # ValueError, so unrelated ValueErrors still map to 400.
+        problem = kbw.worktree_request_problem(
+            conn, workspace_kind=fields["workspace_kind"], workspace_path=fields["workspace_path"],
+            project_id=fields["project_id"], board=board)
+        # An idempotent retry returns the existing task even if the board's default or project
+        # changed since; like create_task on main, request-field and project-link errors reject it first.
+        task_id = (kanban_db.find_task_id_by_idempotency_key(conn, payload.idempotency_key)
+                   if payload.idempotency_key else None)
+        if task_id is None:
+            if problem:
+                raise HTTPException(status_code=422, detail=[{
+                    "loc": ["body", "workspace_path"], "msg": problem, "type": "value_error"}])
+            # CreateTaskBody field names match create_task's keyword parameters.
+            task_id = kanban_db.create_task(conn, created_by=_dashboard_author(request), board=board,
+                                            **fields)
         task = kanban_db.get_task(conn, task_id)
         body: dict[str, Any] = {"task": _task_dict(
             task, current_run_started_at=kanban_db.current_run_started_ats(conn, [task_id]).get(task_id)

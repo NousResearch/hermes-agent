@@ -120,6 +120,45 @@ def test_task_on_scoped_board_inherits_project(client, project):
         conn.close()
 
 
+def test_pathless_worktree_task_with_project_is_accepted(client, project):
+    r = client.post(
+        "/api/plugins/kanban/tasks",
+        json={"title": "project anchors it", "workspace_kind": "worktree", "project_id": project["id"]},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["task"]["workspace_path"].startswith(project["primary_path"])
+
+
+def test_blank_path_worktree_task_with_project_is_accepted(client, project):
+    r = client.post(
+        "/api/plugins/kanban/tasks",
+        json={"title": "blank path", "workspace_kind": "worktree", "project_id": project["id"],
+              "workspace_path": "  "},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["task"]["workspace_path"].startswith(project["primary_path"])
+
+
+def test_pathless_worktree_task_on_scoped_board_is_accepted(client, project):
+    client.post(
+        "/api/plugins/kanban/boards",
+        json={"slug": "widget", "name": "Widget", "project_id": project["id"]},
+    )
+    r = client.post(
+        "/api/plugins/kanban/tasks?board=widget",
+        json={"title": "board project anchors it", "workspace_kind": "worktree"},
+    )
+    assert r.status_code == 200, r.text
+
+
+def test_pathless_worktree_task_with_unknown_project_is_422(client):
+    r = client.post(
+        "/api/plugins/kanban/tasks",
+        json={"title": "dangling project", "workspace_kind": "worktree", "project_id": "p_nope"},
+    )
+    assert r.status_code == 422, r.text
+
+
 @pytest.fixture
 def other_agent_project(kanban_home, tmp_path):
     """A project that lives only in a second agent's (``research``) projects.db."""
@@ -155,6 +194,18 @@ def test_board_scoped_to_another_agents_project_keeps_it_for_tasks(client, other
     assert task.project_id == other_agent_project["id"]
     assert task.workspace_kind == "worktree"
     assert task.workspace_path.startswith(other_agent_project["primary_path"])
+
+
+def test_idempotent_retry_after_board_project_owner_vanished_is_400(client, other_agent_project, kanban_home):
+    """create_task resolves the board's project before its idempotency lookup, so a retry on a
+    board whose owning agent no longer has the project is refused, not answered from the key."""
+    client.post("/api/plugins/kanban/boards", json={
+        "slug": "grant", "name": "Grant", "project_id": other_agent_project["id"], "project_profile": "research"})
+    body = {"title": "draft budget", "idempotency_key": "k-owner"}
+    assert client.post("/api/plugins/kanban/tasks?board=grant", json=body).status_code == 200
+    (kanban_home / "profiles" / "research" / "projects.db").unlink()
+    r = client.post("/api/plugins/kanban/tasks?board=grant", json=body)
+    assert r.status_code == 400, r.text
 
 
 def test_repointing_a_board_without_an_owner_drops_the_old_owner(client, project, other_agent_project):

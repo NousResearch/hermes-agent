@@ -208,19 +208,21 @@ def _grant_relaunch(ledger: Path) -> bool:
 
 def decide(script_path: Path, generation: str, phase: str) -> int:
     """:data:`LAUNCH`, :data:`WAIT` or :data:`STOP` for the entry chaining *script_path*'s launcher.
-    *phase* is ``logon`` (the first launch) or ``relaunch`` (after an exit 75)."""
+    *phase* is ``logon`` (the logon's first question), ``wait`` (asking again while an update holds
+    the install) or ``relaunch`` (after an exit 75). Only ``logon`` tolerates a damaged copy: a stop
+    during the wait rewrites the record, and that must stop the entry."""
     target = script_path.with_suffix(".vbs")
     try:
         with _locked(script_path):
             current, passed = _generation(script_path), _entry_generation(generation)
-            # At logon only a real bump (both copies readable, and different) is a stop: damage on
-            # either side launches, as main did. After a 75 any difference ends the entry.
+            # The logon's first question: only a real bump (both copies readable, and different) is
+            # a stop; damage on either side launches, as main did. Later, any difference stops.
             bumped = current != passed and (phase != "logon" or None not in (current, passed))
             if bumped or not target.exists():
                 return STOP
             if _update_running(update_marker_for(target)):
-                return WAIT if phase == "logon" else STOP
-            if phase == "logon":
+                return WAIT if phase != "relaunch" else STOP
+            if phase != "relaunch":
                 return LAUNCH
             return LAUNCH if _grant_relaunch(script_path.with_suffix(".relaunches")) else STOP
     except OSError:  # no lock, no ledger: no answer, never a stop main would not have made
@@ -312,6 +314,7 @@ def build_startup_launcher(script_path: Path, description: str, quote: Callable[
         "  End If",
         f"  If decision = {WAIT} And waited < {UPDATE_WAIT_SECONDS * 1000} Then",
         f"    WScript.Sleep {UPDATE_POLL_MS}",
+        '    phase = "wait"',
         f"    waited = waited + {UPDATE_POLL_MS}",
         f"  ElseIf decision = {STOP} Then",
         "    Exit Do",

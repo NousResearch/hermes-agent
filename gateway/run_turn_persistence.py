@@ -681,7 +681,7 @@ class GatewayTurnPersistenceMixin:
                     if response:
                         reply = {"role": "assistant", "content": response, "timestamp": ts}
                         if not agent_persisted and isinstance(agent_result.get("final_message_uid"), str):
-                            # This writer persists the reply finalization selected: under that same uid.
+                            # This writer persists the reply a producer accepted: under that same uid.
                             reply["message_uid"] = agent_result["final_message_uid"]
                         await store.append_to_transcript(sid, reply, skip_db=agent_persisted)
                 else:

@@ -147,6 +147,7 @@ def apply_stop_gates(
         """Append the synthetic nudge row and hand the turn back to the loop."""
         append_message(messages, {"role": "user", "content": nudge, flag: True})
         agent._session_messages = messages
+        agent._pending_reply_row = final_msg  # the withheld draft's row: only the budget reuse may accept it
         # Keep the answer only as a budget-exhaustion fallback; clear ``final_response`` so
         # the finalizer can tell this gate from error exits. Mark previewed only if the
         # candidate is reused (#61631).
@@ -170,6 +171,7 @@ def apply_stop_gates(
         # A durable row (no scaffolding flag): it is never stripped, so no sent byte changes later.
         append_message(messages, {"role": "user", "content": _lsp_note})
         agent._session_messages = messages
+        agent._pending_reply_row = final_msg
         logger.debug("late LSP verdicts delivered before the final answer (%d)", agent._lsp_turn_end_notes)
         return StopGateVerdict(
             continue_turn=True, final_response=None,
@@ -187,6 +189,7 @@ def apply_stop_gates(
         # Durable, like the late-LSP row: the completion is real conversation content.
         append_message(messages, {"role": "user", "content": _completion_note})
         agent._session_messages = messages
+        agent._pending_reply_row = final_msg
         return StopGateVerdict(
             continue_turn=True, final_response=None,
             pending_verification_response=final_response,

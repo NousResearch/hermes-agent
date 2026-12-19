@@ -442,6 +442,10 @@ def finish_text_response(
     publish_held_final_row(agent, final_msg, final_response, _joined)
 
     append_message(messages, final_msg)
+    # Every stop gate said finish: the model text exit ACCEPTS this row (accept_reply refuses a row
+    # without real final content, e.g. a promoted-reasoning row whose content stays empty).
+    from agent.turn_finalizer import accept_reply
+    accept_reply(agent, final_msg)
     # Make the answer durable before leaving the loop (_DB_PERSISTED_MARKER keeps
     # _persist_session idempotent). Failure must NOT abort the turn: finalize retries.
     try:

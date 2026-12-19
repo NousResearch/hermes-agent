@@ -5,6 +5,7 @@ made the bot look dead until someone ran /discard. Real runner, authority and SQ
 production boot path (``recover_profile_native_sessions``); the Telegram transport is stubbed.
 """
 import asyncio
+import functools
 from contextlib import asynccontextmanager
 
 import pytest
@@ -111,7 +112,7 @@ def _accept(booted, chat, captured):
     from gateway.session_results import prepare_result
     try:  # 7f56781c and before: the canonical uid was inferred from the result's tail row
         from agent.conversation_loop import _export_final_message_uid
-    except ImportError:  # now: only finalization's selection sets it (_select below)
+    except ImportError:  # now: only an explicit accept_reply sets it (_accepted below)
         def _export_final_message_uid(_):
             return None
     row = {'admission_id': chat.lost.admission_id, 'generation': chat.lost.generation,
@@ -152,10 +153,15 @@ def _finalizing_agent(persistence, sid):
     return agent
 
 
-def _select(agent, messages, final, recovered=False):
-    """Finalization's reply selection (the tail close): the selected row's uid as a value, or None."""
-    from agent.turn_finalizer import _close_transcript_tail
-    uid = _close_transcript_tail(agent, messages, final, False, recovered)
+def _accepted(agent, messages, row):
+    """The producer that accepted an answer names its row (``accept_reply``): its uid as a value."""
+    try:
+        from agent.turn_finalizer import accept_reply
+    except ImportError:  # 8468fb23: tail close inferred the selection
+        from agent.turn_finalizer import _close_transcript_tail
+        uid = _close_transcript_tail(agent, messages, row.get('content'), False, False)
+    else:
+        uid = accept_reply(agent, row)
     return {'final_message_uid': uid} if isinstance(uid, str) else {}
 
 
@@ -196,22 +202,21 @@ def _turn_text(runner, booted, chat, monkeypatch):
     messages = [{'role': 'user', 'content': 'book the flight 42'}, {'role': 'assistant', 'content': 'Flight booked.'}]
     agent._flush_messages_to_session_db(messages, [])
     _accept(booted, chat, {'result': {'final_response': 'Flight booked.', 'completed': True, 'messages': messages,
-                                      **_select(agent, messages, 'Flight booked.')}})
+                                      **_accepted(agent, messages, messages[-1])}})
 
 
 def _turn_microcompact(runner, booted, chat, monkeypatch):
-    """A stream-recovered final that end-of-turn micro-compaction syncs to the transcript first."""
+    """An accepted text final that end-of-turn micro-compaction writes first (the sync runs before
+    the closing save): the accepted row's uid survives the compaction write."""
     from agent.context_compressor import ContextCompressor
-    from agent.turn_finalizer import _close_transcript_tail, _recover_final_from_stream
     sid = chat.lost.target_session_id
     agent = _flushing_agent(booted.persistence, sid)
     earlier = [{'role': 'user', 'content': 'earlier user'}, {'role': 'assistant', 'content': 'earlier answer'}]
     agent._flush_messages_to_session_db(earlier, [])
     messages = earlier + [{'role': 'user', 'content': 'book the flight 42'}]
-    agent._current_streamed_assistant_text = 'Flight booked.'
     agent._flush_messages_to_session_db(messages, [])
-    final, recovered = _recover_final_from_stream(agent, None, False, False)
-    selected = _select(agent, messages, final, recovered)
+    messages.append({'role': 'assistant', 'content': 'Flight booked.'})
+    accepted = _accepted(agent, messages, messages[-1])
     compressor = object.__new__(ContextCompressor)
     compressor._session_db = compressor._persistence = booted.persistence
     compressor._session_id, compressor._micro_compact_rolling_summary = sid, 'old exchange'
@@ -220,7 +225,8 @@ def _turn_microcompact(runner, booted, chat, monkeypatch):
     messages = compressor._splice_micro_compact_result(held, *compressor._find_one_exchange(held, 0, len(held)))
     compressor._sync_micro_compact_to_db(messages, held=held, start_watermark=watermark)
     agent._persist_session(messages, [])
-    _accept(booted, chat, {'result': {'final_response': final, 'completed': True, 'messages': messages, **selected}})
+    _accept(booted, chat, {'result': {'final_response': 'Flight booked.', 'completed': True, 'messages': messages,
+                                      **accepted}})
 
 
 def _turn_codex(runner, booted, chat, monkeypatch):
@@ -285,9 +291,9 @@ async def _turn_fallback(runner, booted, chat, monkeypatch):
     from types import SimpleNamespace
     from gateway.platforms.event import MessageEvent
     messages = [{'role': 'user', 'content': 'book the flight 42'}, {'role': 'assistant', 'content': 'Flight booked.'}]
-    # The agent (no writable handle) finalized: its selection is the value the fallback writer carries.
+    # The agent (no writable handle) accepted its text exit; the fallback writer carries that value.
     result = {'agent_persisted': False, 'completed': False, 'final_response': 'Flight booked.', 'messages': messages,
-              **_select(SimpleNamespace(), messages, 'Flight booked.')}
+              **_accepted(SimpleNamespace(), messages, messages[-1])}
     prepared = SimpleNamespace(history=[], persist_user_message=None, message_text='book the flight 42',
                                persist_user_timestamp=None, persist_user_display_kind=None, persistence_owner=None)
     await runner._hmwa_persist_turn_transcript(
@@ -322,7 +328,7 @@ def _turn_exact(runner, booted, chat, monkeypatch):
                 raise sqlite3.OperationalError('database or disk is full')
     agent.persistence = agent._session_db = FailingInsert()
     messages.append({'role': 'assistant', 'content': 'Flight booked.'})
-    selected = _select(agent, messages, 'Flight booked.')  # finalization selects it, then its write fails
+    selected = _accepted(agent, messages, messages[-1])  # the text exit accepts it, then its write fails
     try:
         agent._flush_messages_to_session_db(messages, [])
     except sqlite3.DatabaseError:  # the writer's failure, held for retry
@@ -341,27 +347,135 @@ def _turn_media(runner, booted, chat, monkeypatch):
                 {'role': 'assistant', 'content': 'Flight booked.'}]
     agent._flush_messages_to_session_db(messages, [])
     _accept(booted, chat, {'result': {'final_response': 'Flight booked.', 'completed': True, 'messages': messages,
-                                      **_select(agent, messages, 'Flight booked.')},
+                                      **_accepted(agent, messages, messages[-1])},
                            'present': lambda text: text + '\nMEDIA:/a.png'})
 
 
-def _turn_empty(runner, booted, chat, monkeypatch):
-    """A verify-on-stop draft is durable, then every retry comes back empty (empty_response_exhausted):
-    finalization selects no reply row, so the draft is never this turn's answer."""
+def _model_turn(runner, booted, chat, monkeypatch, *, shape):
+    return _no_reply_model_turn(booted, chat, monkeypatch, shape)
+
+
+async def _no_reply_model_turn(booted, chat, monkeypatch, shape):
+    """A real AIAgent turn against a loopback model that never produces a reply: the empty retries
+    run out (empty_response_exhausted, the "(empty)" sentinel, the "No reply" explainer) through the
+    real ``recover_empty_response``. ``empty_plain``: no tool work; ``empty_tool``: after a
+    write_file; ``sentinel``: the model's text after the write is the literal "(empty)" sentinel, then
+    empties, under verify-on-stop. None of them accepts a reply. ``model_text`` is the control: after
+    the write a draft the verify gate sends back, then the real answer, which the text exit accepts."""
+    import asyncio
+    import json
+    import tempfile
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from pathlib import Path
+    from run_agent import AIAgent
+    work = Path(tempfile.mkdtemp())
+    (work / 'pyproject.toml').write_text('[project]\nname="probe"\nversion="1.0.0"\n')
+    (work / '.git').mkdir()
+    monkeypatch.setenv('HERMES_VERIFY_ON_STOP', '1')
+
+    class Model(BaseHTTPRequestHandler):
+        calls = 0
+
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            if request.get('tools'):
+                Model.calls += 1
+            n = Model.calls if request.get('tools') else -1
+            msg = {'role': 'assistant', 'content': 'Title' if n == -1 else ''}
+            if n == 1 and shape != 'empty_plain':
+                msg = {'role': 'assistant', 'content': None, 'tool_calls': [{
+                    'id': 'edit', 'type': 'function', 'index': 0, 'function': {'name': 'write_file', 'arguments': json.dumps(
+                        {'path': str(work / 'probe.py'), 'content': 'print(1)'})}}]}
+            if n == 2 and shape == 'sentinel':
+                msg = {'role': 'assistant', 'content': '(empty)'}
+            if shape == 'model_text' and n >= 2:  # a draft the verify gate sends back, then the answer
+                msg = {'role': 'assistant', 'content': 'Draft: all tests passed.' if n == 2 else 'Flight booked.'}
+            reason = 'tool_calls' if msg.get('tool_calls') else 'stop'
+            usage = {'prompt_tokens': 100, 'completion_tokens': 12 if msg.get('content') or msg.get('tool_calls') else 0,
+                     'total_tokens': 112}
+            head = {'id': f'c{n}', 'model': request['model'], 'created': 1700000000}
+            if request.get('stream'):
+                body = ''.join('data: ' + json.dumps({**head, 'object': 'chat.completion.chunk', 'usage': usage,
+                                                      'choices': [{'delta': delta, 'finish_reason': r, 'index': 0}]}) + '\n\n'
+                               for delta, r in [(msg, None), ({}, reason)]) + 'data: [DONE]\n\n'
+            else:
+                body = json.dumps({**head, 'object': 'chat.completion', 'usage': usage,
+                                   'choices': [{'message': msg, 'index': 0, 'finish_reason': reason}]})
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream' if request.get('stream') else 'application/json')
+            self.send_header('Content-Length', str(len(body.encode())))
+            self.end_headers()
+            self.wfile.write(body.encode())
+    with ThreadingHTTPServer(('127.0.0.1', 0), Model) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        agent = AIAgent(model='test-local', session_id=chat.lost.target_session_id, platform='telegram',
+                        persistence=booted.persistence, provider='custom', api_mode='chat_completions',
+                        api_key='fixture', base_url=f'http://127.0.0.1:{server.server_port}/v1',
+                        skip_background_review=True, skip_memory=True, skip_context_files=True, quiet_mode=True,
+                        max_iterations=12, enabled_toolsets=['file'], cwd=str(work))
+        try:
+            result = await asyncio.to_thread(agent.run_conversation, 'book the flight 42', conversation_history=[])
+        finally:
+            server.shutdown()
+    expected = 'text_response(' if shape == 'model_text' else 'empty_response_exhausted'
+    assert str(result.get('turn_exit_reason')).startswith(expected), result.get('turn_exit_reason')
+    _accept(booted, chat, {'result': result, 'usage': {}})
+
+
+def _partial_turn(booted, chat, monkeypatch, shape='partial'):
+    """A verify-on-stop draft, then empty replies until the real ``recover_empty_response`` recovers
+    the streamed fragment, which equals that draft (a stream-recovered partial), then the real
+    ``finalize_turn``. A partial is never accepted, so the draft is never this turn's answer."""
+    import os
     from types import SimpleNamespace
+    from agent.turn_empty_response import recover_empty_response
+    from agent.turn_explainers import TurnExplainersMixin
     from agent.turn_finalizer import finalize_turn
+    from agent.turn_stop_gates import apply_stop_gates
     agent = _finalizing_agent(booted.persistence, chat.lost.target_session_id)
-    messages = [{'role': 'user', 'content': 'book the flight 42'},
-                {'role': 'assistant', 'content': 'Draft: all tests passed.'}]  # the gate's nudge is scaffolding
+    agent.__class__ = type('NoReplyAgent', (agent.__class__, TurnExplainersMixin), {})
+    messages = [{'role': 'user', 'content': 'book the flight 42'}]
     agent._flush_messages_to_session_db(messages, [])
-    agent.max_iterations = 10
-    agent.iteration_budget = SimpleNamespace(remaining=5, used=5, max_total=10)
+    if shape != 'empty_plain':
+        call = {'id': 'edit', 'type': 'function', 'function': {'name': 'write_file', 'arguments': '{}'}}
+        messages += [{'role': 'assistant', 'content': '', 'tool_calls': [call]},
+                     {'role': 'tool', 'tool_call_id': 'edit', 'content': 'ok'}]
+        agent._flush_messages_to_session_db(messages, [])
+    pending, draft = None, 'Draft: all tests passed.'
+    if shape in ('sentinel', 'partial'):
+        agent._turn_file_mutation_paths = {os.path.abspath('agent/session_persistence.py')}
+        monkeypatch.setenv('HERMES_VERIFY_ON_STOP', '1')
+        verdict = apply_stop_gates(agent, {'role': 'assistant', 'content': draft}, final_response=draft,
+                                   messages=messages, conversation_history=[], pending_verification_response=None,
+                                   pending_verification_response_previewed=False)
+        assert verdict.continue_turn
+        pending = verdict.pending_verification_response
+    agent.max_iterations, agent._post_tool_empty_retried = 10, True
+    agent.iteration_budget = SimpleNamespace(remaining=6, used=4, max_total=10)
     agent.quiet_mode = agent.suppress_status_output = True
-    result = finalize_turn(agent, final_response=None, api_call_count=5, interrupted=False, failed=False,
-                           messages=messages, conversation_history=[], effective_task_id='t', turn_id='1',
-                           user_message='book the flight 42', original_user_message='book the flight 42',
-                           _should_review_memory=False, _turn_exit_reason='empty_response_exhausted')
-    assert not result.get('final_message_uid'), result
+    agent._emit_diagnostic_status = agent._buffer_diagnostic_status = lambda *a, **k: None
+    agent._flush_status_buffer = lambda: None
+    agent._has_content_after_think_block = lambda value: bool((value or '').strip())
+    agent._strip_think_blocks = lambda value: value
+    agent._build_assistant_message = lambda msg, reason: {'role': 'assistant', 'content': msg.content,
+                                                          'finish_reason': reason}
+    agent._extract_reasoning = lambda msg: None
+    agent._empty_content_retries, agent._thinking_prefill_retries, agent._fallback_chain = 3, 0, []
+    agent._current_streamed_assistant_text = draft if shape == 'partial' else ''
+    exit_ = recover_empty_response(agent, SimpleNamespace(content=''), SimpleNamespace(usage=None), 'stop',
+                                   final_response='', messages=messages, api_messages=[], conversation_history=[],
+                                   active_system_prompt='', api_call_count=4, turn_exit_reason='unknown',
+                                   preflight_compression_blocked=False)
+    assert exit_.action == 'break', exit_
+    result = finalize_turn(agent, final_response=exit_.final_response, api_call_count=4, interrupted=False,
+                           failed=False, messages=messages, conversation_history=[], effective_task_id='t',
+                           turn_id='1', user_message='book the flight 42', original_user_message='book the flight 42',
+                           _should_review_memory=False, _turn_exit_reason=exit_.turn_exit_reason,
+                           _pending_verification_response=pending)
     _accept(booted, chat, {'result': result, 'usage': {}})
 
 
@@ -378,8 +492,11 @@ def _turn_prev(runner, booted, chat, monkeypatch):
 _TURNS = {'copied': _turn_copied, 'interrupted': _turn_interrupted, 'interim': _turn_interim, 'text': _turn_text,
           'microcompact': _turn_microcompact, 'codex': _turn_codex, 'summary': _turn_summary,
           'fallback': _turn_fallback, 'exact': _turn_exact, 'media': _turn_media,
-          'empty': _turn_empty, 'prev': _turn_prev}
-_COMPLETED = ('text', 'microcompact', 'codex', 'summary', 'fallback', 'media')
+          'prev': _turn_prev,
+          'partial': lambda runner, booted, chat, monkeypatch: _partial_turn(booted, chat, monkeypatch),
+          **{shape: functools.partial(_model_turn, shape=shape)
+             for shape in ('empty_plain', 'empty_tool', 'sentinel', 'model_text')}}
+_COMPLETED = ('text', 'microcompact', 'codex', 'summary', 'fallback', 'media', 'model_text')
 
 
 @pytest.mark.asyncio

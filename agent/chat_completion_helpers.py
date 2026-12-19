@@ -2202,9 +2202,9 @@ def handle_max_iterations(agent, messages: list, api_call_count: int) -> str:
             if "<think>" in text:
                 text = re.sub(r'<think>.*?</think>\s*', '', text, flags=re.DOTALL).strip()
             if text:
-                summary_call_outcome = "success"
-                append_message(messages, {"role": "assistant", "content": text})
-                final_response = text
+                summary_call_outcome, final_response = "success", text
+                from agent.turn_finalizer import accept_reply
+                accept_reply(agent, append_message(messages, {"role": "assistant", "content": text}))  # the budget summary
             break
 
     except InterruptedError:

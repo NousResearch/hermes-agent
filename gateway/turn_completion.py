@@ -7,17 +7,18 @@ outcome the admission settles with. When that outcome is ``completed`` (exactly 
 gateway delivers), the turn's final reply is recorded as its completion, just before the settle
 commits. Interim drafts, interrupted and failed turns never get there as ``completed``.
 
-Identity is the uid only, never text and never position. The final reply uid is the identity of
-the row finalization SELECTED as this turn's accepted reply (``agent/turn_finalizer._close_transcript_tail``:
-the row it appends, fills, or keeps because it already is the reply, the budget-exhaustion draft
-reused as the summary included; the codex app-server turn's own reply row), minted on that row at
-selection so its writer (the agent's flush, or the gateway's fallback writer) persists it under that
-identity. It is carried as a value to the result's ``final_message_uid``, before any presentation
-change. A turn whose finalization selected no row (empty_response_exhausted, "No reply", a refusal,
-an error, a history-only early return) has none. The record is written only when that exact uid is
-durable, active and in the admission's lineage; otherwise nothing is recorded and the turn gets the
-"may have partly run" note. A crash after the reply is durable but before this point gives that
-note too, never a false completion.
+Identity is the uid only, never text, position or inference. The final reply uid is the identity
+of the row a producer explicitly ACCEPTED as this turn's answer (``agent/turn_finalizer.accept_reply``):
+the model text exit with real final content after every stop gate said finish, the iteration-budget
+summary or its deliberate reuse of a withheld draft, and the codex app-server final. The uid is
+minted on that row at acceptance, so its writer (the agent's flush, or the gateway's fallback
+writer) persists it under that identity, and it is carried as a value to the result's
+``final_message_uid`` before any presentation change. No-reply exits (empty_response_exhausted, the
+"(empty)" sentinel, "No reply", the explainer), stream-recovered partials, refusals, errors and
+history-only early returns accept nothing, so they carry no uid. The record is written only when
+that exact uid is durable, active and in the admission's lineage; otherwise nothing is recorded and
+the turn gets the "may have partly run" note. A crash after the reply is durable but before this
+point gives that note too, never a false completion.
 """
 from __future__ import annotations
 

@@ -386,7 +386,7 @@ def _reserve_batch_uids(agent, rows: list[dict], messages: list[dict]) -> None:
         if (uid and not row.get(RESTORED_FROM_STORE) and not owned_user
                 and not (row["role"] == "assistant" and not row["tool_calls"])):
             # A tool row or tool request carrying a uid is a retry (reserved before); a reply row's uid
-            # was minted when finalization selected it (turn_finalizer._selected_uid), which is no retry.
+            # was minted when a producer accepted it (turn_finalizer.accept_reply), which is no retry.
             return
     issued, pending = _db_flush_uid_sets(agent)
     for row, msg in zip(rows, messages):

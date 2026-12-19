@@ -135,6 +135,7 @@ interface ChatViewProps extends Omit<React.ComponentProps<'div'>, 'onSubmit'> {
   /** A painted tile's latched resume failure: the transcript stays mounted and the
    *  composer shows it inline instead of the pane collapsing into an error wall. */
   resumeError?: string
+  resumePending?: boolean
 }
 
 interface ChatRuntimeBoundaryProps {
@@ -527,7 +528,8 @@ const ChatViewContent = memo(function ChatViewContent({
   onRetryResume,
   onTranscribeAudio,
   onDismissError,
-  resumeError
+  resumeError,
+  resumePending
 }: ChatViewProps) {
   const location = useLocation()
   // The view this surface renders: the primary route-driven session (global
@@ -653,10 +655,12 @@ const ChatViewContent = memo(function ChatViewContent({
 
   const chatOwner = useFreeTierChatSurface(isPrimary, selectedSessionId, composerScope.connectionId)
   const { ownerConnectionId, readOnly: readOnlyByFreeTier, routeOwner, writable } = chatOwner
+  const awaitingBinding = resumePending ?? (isRoutedSessionView && !routeSessionMismatch && !messagesEmpty && !activeSessionId)
   const connection = useChatConnectionStatus({
     connectionId: composerScope.connectionId, hasPaintedTranscript: !messagesEmpty, isPrimary, onRetryResume,
     ownerConnectionId, ownerRoute: routeOwner, profile: composerScope.profile,
-    resumeError, resumeId: routedSessionId
+    resumeError, resumeId: routedSessionId,
+    resumePending: awaitingBinding
   })
 
   const routedHasHistory = Boolean(
@@ -831,7 +835,7 @@ const ChatViewContent = memo(function ChatViewContent({
                 profile={modelOptionsProfile || activeGatewayProfile}
                 queueSessionKey={queueSessionKey}
                 sessionId={activeSessionId}
-                sessionLoading={loadingSession}
+                sessionLoading={loadingSession || (awaitingBinding && connection.connectionUnusable)}
                 state={chatBarState}
               />
             </FloatingComposerSurface>

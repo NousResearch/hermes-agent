@@ -1945,7 +1945,7 @@ export function useSessionActions({
           prefetchedStoredSessionId = prefetchedResult.session_id || storedSessionId
 
           // The overlap reads await; skip painting if this resume went stale.
-          if (isCurrentResume() && !chatMessageArraysEquivalent($messages.get(), localSnapshot)) {
+          if (isCurrentResume() && localSnapshot.length && !chatMessageArraysEquivalent($messages.get(), localSnapshot)) {
             setMessages(localSnapshot)
           }
         }

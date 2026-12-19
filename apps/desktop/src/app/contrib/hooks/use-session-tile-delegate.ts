@@ -699,6 +699,13 @@ export function useSessionTileDelegate({
           return currentBinding
         }
 
+        // A reconnect clears the binding, not the old pane. Never trade that
+        // pane for an empty new runtime if REST timed out and the resume omitted
+        // history. The pane keeps its prior slice and offers its normal Retry.
+        if (options?.requireTranscript && !refreshedTranscript?.length && !resumed.messages?.length) {
+          throw new Error(translateNow('desktop.sessionReconnectFailed'))
+        }
+
         const info = resumed?.info
 
         updateSessionState(

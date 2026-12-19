@@ -104,6 +104,17 @@ describe('useSessionTileDelegate resumeTile', () => {
     setSessions([])
   })
 
+  it('keeps a painted tile detached when timed-out history would bind an empty runtime', async () => {
+    setSessions([row({ id: 'painted', profile: 'default' })])
+    vi.mocked(getLatestSessionMessages).mockRejectedValueOnce(new Error('timeout after 30000ms'))
+    vi.mocked(requestGatewayForProfile).mockResolvedValueOnce({ session_id: 'empty-runtime' } as never)
+    const updateSessionState = vi.fn()
+
+    renderTile(vi.fn(), { updateSessionState })
+    await expect(sessionTileDelegate()!.resumeTile('painted', { requireTranscript: true })).rejects.toThrow()
+    expect(updateSessionState).not.toHaveBeenCalled()
+  })
+
   it('carries the owning profile into a cold tile resume so it cannot fork profiles', async () => {
     // A tile opens a session owned by another profile. Resuming without the
     // profile lets the gateway fall back to the launch-profile DB and clone the

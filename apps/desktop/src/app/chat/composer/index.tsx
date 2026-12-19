@@ -775,7 +775,7 @@ export function ChatBar({
         notify({
           id: 'composer-send-blocked',
           title: t.settings.quickEntry.sendFailed,
-          message: blockedByConnection ? placeholder : t.assistant.thread.loadingSession
+          message: connection?.notice ?? (blockedByConnection ? placeholder : t.assistant.thread.loadingSession)
         })
       }
 
@@ -1189,7 +1189,7 @@ export function ChatBar({
     if ((event.metaKey || event.ctrlKey) && !event.altKey && event.shiftKey && event.key.toLowerCase() === 'k') {
       event.preventDefault()
 
-      if (canDrainQueuedShortcut(busy, sessionLoading)) {
+      if (canDrainQueuedShortcut(busy, sessionLoading || disabled)) {
         void drainNextQueued()
       }
 
@@ -1382,7 +1382,7 @@ export function ChatBar({
     if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.shiftKey) {
       event.preventDefault()
 
-      if (busy && !disabled) {
+      if (busy && !disabled && !sessionLoading) {
         // As with plain Enter, source the just-typed content from the DOM so a
         // fast keypress cannot queue a stale draft.
         const editorText = liveComposerDraft(editorRef.current, draftRef.current)

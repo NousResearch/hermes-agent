@@ -384,10 +384,13 @@ class TestHTTP413Compression:
             )
 
         assert result["completed"] is True
+        # The confirmed limit is cached with its provenance so a later live probe cannot
+        # reconcile it back onto an advertisement (#173101).
         mock_save.assert_called_once_with(
             "deepseek-ai/deepseek-v4-pro",
             "https://integrate.api.nvidia.com/v1",
             262_144,
+            source="provider-confirmed-v1",
         )
 
 

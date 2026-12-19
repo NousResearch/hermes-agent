@@ -20,13 +20,19 @@ _CONTEXT_CACHE_LOCK_HOLDER = threading.local()
 _CONTEXT_CACHE_LOCK_TIMEOUT_SECONDS = 5.0
 
 
-def _write_context_cache(cache: dict[str, int], bedrock_confirmed: dict | None = None) -> None:
+def _write_context_cache(
+    cache: dict[str, int],
+    bedrock_confirmed: dict | None = None,
+    provider_confirmed: dict | None = None,
+) -> None:
     """Atomic write (a truncating write killed mid-dump leaves a partial file that
     _load_context_cache() swallows as {}, wiping EVERY cached length). Raises on failure."""
     from agent.model_metadata import _get_context_cache_path  # facade seam: tests patch the path there
     document = {"context_lengths": cache}
     if bedrock_confirmed:
         document["bedrock_confirmed_v1"] = bedrock_confirmed
+    if provider_confirmed:
+        document["provider_confirmed_v1"] = provider_confirmed
     atomic_yaml_write(_get_context_cache_path(), document)
 
 
@@ -92,6 +98,12 @@ def parse_context_limit_from_error(error_msg: str) -> Optional[int]:
         patterns = (
             r'(?:max(?:imum)?|limit)\s*(?:context\s*)?(?:length|size|window)?\s*(?:is|of|:)?\s*(\d{4,})',
             r'context\s*(?:length|size|window)\s*(?:is|of|:)?\s*(\d{4,})',
+            # sglang-style: "exceeds the maximum allowed length (294329 tokens)". The digits sit
+            # inside parentheses with the explicit "tokens" qualifier, so anchor on both: the
+            # separator-bearing patterns above cannot see this shape and a looser match would
+            # echo an unrelated number.
+            r'(?:max(?:imum)?|limit)\s+(?:allowed\s+)?(?:context\s+)?(?:length|size|window)\s*\(\s*(\d{4,})\s+tokens?\s*\)',
+            r'(?:max(?:imum)?|limit)\s+(?:allowed\s+)?(?:context\s+)?(?:length|size|window)\s+(?:is|of)\s+(\d{4,})\s+tokens?\b',
             r'(\d{4,})\s*(?:token)?\s*(?:context|limit)',
             r'>\s*(\d{4,})\s*(?:max|limit|token)',  # "250000 tokens > 200000 maximum"
             r'(\d{4,})\s*(?:max(?:imum)?)\b',  # "200000 maximum"
@@ -146,5 +158,11 @@ def validate_cached_context_length(model: str, base_url: str, cached: int, *, ap
     # GGUF training max first which can be larger and would create a false-safe window for compression
     # (#63122). Non-local endpoints preserve the existing GGUF-first behavior.
     if is_local_endpoint(base_url):
+        # A provider-confirmed row (a runtime rejection proved the real window) is kept even when
+        # invalid: a local live probe advertises ``max_model_len`` while the server may enforce a
+        # smaller bound, so the advertisement must not raise the confirmed value back (#173101).
+        from agent.model_metadata import _provider_confirmed_context_length
+        if _provider_confirmed_context_length(model, base_url, cached):
+            return cached
         return _reconcile_local_cached_context_length(model, base_url, cached, api_key=api_key)
     return cached

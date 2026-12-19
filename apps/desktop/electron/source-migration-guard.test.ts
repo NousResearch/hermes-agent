@@ -189,7 +189,16 @@ describe('guardSourceToBundleMigration', () => {
 
   it('explains and changes nothing while the old source install is running hermes update (#125437 V)', async () => {
     const { deps, dialog, migrateSource, userDataDir } = makeDeps({
-      inspectSource: vi.fn(async () => makeInspection({ running_update_pids: [4242] }))
+      // The update's autostash makes the checkout read as modified, which alone would defer silently.
+      inspectSource: vi.fn(async () => {
+        const clean = makeInspection()
+
+        return {
+          ...clean,
+          running_update_pids: [4242],
+          git: clean.git && { ...clean.git, is_clean: false, safe_to_delete: false, safe_to_switch: false }
+        }
+      })
     })
 
     await expect(guardSourceToBundleMigration(deps)).resolves.toEqual({

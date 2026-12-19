@@ -362,6 +362,7 @@ describe('actOnActivePreview (drive_preview tool)', () => {
                   acted: 'looking at textbox "Price"',
                   point: { x: 120, y: 80 },
                   success: true,
+                  tag: 'INPUT',
                   typable: true
                 })
               : JSON.stringify({ elements: [], hit: { tag: 'INPUT', trusted: true }, success: true })
@@ -383,6 +384,29 @@ describe('actOnActivePreview (drive_preview tool)', () => {
       .map(([e]) => e)
       .filter((e: { type: string }) => e.type === 'keyDown')
       .map((e: { keyCode: string }) => e.keyCode)
+
+  it.each([
+    ['LF', 'alpha\n\nbeta'],
+    ['CRLF', 'alpha\r\n\r\nbeta']
+  ])('preserves %s blank lines in a textarea without pressing Enter', async (_, text) => {
+    const send = withTypedPane({ focused: true, tag: 'TEXTAREA' })
+
+    const result = await actOnActivePreview({ kind: 'type', selector: '#test', submit: false, text })
+
+    expect(result.success).toBe(true)
+    expect(charKeys(send).join('')).toBe('alpha\r\rbeta')
+    expect(keyDowns(send)).not.toContain('Enter')
+  })
+
+  it('does not turn an LF into a return in a single-line input', async () => {
+    const send = withTypingPane({ initial: 0, selectWorks: true, clearable: true })
+
+    const result = await actOnActivePreview({ kind: 'type', ref: '@e1', submit: false, text: '1\n2' })
+
+    expect(result.success).toBe(true)
+    expect(charKeys(send)).not.toContain('\r')
+    expect(keyDowns(send)).not.toContain('Enter')
+  })
 
   it('verifies the select emptied the field before typing (select works)', async () => {
     const send = withTypingPane({ initial: 4, selectWorks: true, clearable: true })

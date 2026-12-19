@@ -545,6 +545,12 @@ function isPageRoot(tag: string | undefined): boolean {
   return !normalized || normalized === 'BODY' || normalized === 'HTML'
 }
 
+/** Chromium inserts a textarea line break for a CR char event and ignores LF.
+ *  Limit the conversion to textareas since a CR can submit a single-line input's form. */
+function textForTyping(tag: string | undefined, text: string): string {
+  return tag === 'TEXTAREA' ? text.replace(/\r?\n/g, '\r') : text
+}
+
 /** The loop stopped because the tool timed out or the turn was interrupted.
  *  Say how much landed so the agent does not assume the whole string did. */
 function stoppedType(signal: AbortSignal, typed: number, total: number): PreviewActResult {
@@ -610,7 +616,7 @@ async function driveAction(
   if (action.kind === 'click') {
     await clickAt(input)
   } else if (action.kind === 'type') {
-    const text = action.text ?? ''
+    const text = textForTyping(found.tag, action.text ?? '')
 
     if (found.typable === false) {
       return {

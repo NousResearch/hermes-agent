@@ -1213,20 +1213,53 @@ def resolve_codex_catalog_credentials() -> tuple[str, str]:
 
     A usage-limit cooldown gates inference, not listing: the Codex ``/models`` endpoint still
     answers for an exhausted account, so the picker must not fall back to a stale or hardcoded
-    catalog for the days a weekly limit can last. On the quota-exhausted error this returns the
-    cooling-down pool row's token, routed to that row's host (#121486). Never refreshes or writes.
+    catalog for the days a weekly limit can last. A cooled-down row is therefore eligible *after*
+    every non-cooled row. An expired token cannot list at all, so it never wins over another
+    account's live one: on a pool like ``3/4 accounts limited`` the primary resolver may hand back
+    the singleton or first non-cooling row whose token has already aged out, and catalogue
+    discovery must fall through to an unexpired row instead of serving the static fallback.
+    Every row is routed to its own host (#121486). Never refreshes or writes.
     """
     from hermes_cli import auth  # call-time lookup: the facade name callers and tests patch
+    from hermes_cli.auth import _nonempty_str, read_credential_pool
+    from agent.credential_pool import _parse_absolute_timestamp
+
+    primary: tuple[str, str] = ("", "")
     try:
         creds = auth.resolve_codex_runtime_credentials(read_only=True)
-        return str(creds.get("api_key") or ""), str(creds.get("base_url") or "")
+        primary = str(creds.get("api_key") or ""), str(creds.get("base_url") or "")
+        if primary[0] and not _codex_access_token_is_expiring(primary[0], 0):
+            return primary
     except AuthError as exc:
-        if exc.code != CODEX_RATE_LIMITED_CODE:
+        # A missing singleton is not fatal to discovery: its credential pool may still list.
+        if exc.code != CODEX_RATE_LIMITED_CODE and not exc.relogin_required:
             return "", ""
-    for row in _codex_pool_cooling_rows():  # an expired token cannot list; try the next row
-        token = str(row.get("access_token") or "")
-        if token and not _codex_access_token_is_expiring(token, 0):
-            return token, _codex_pool_route_base_url(_stripped(row.get("base_url")))
+
+    now = time.time()
+    non_cooling: list[dict[str, Any]] = []
+    cooling: list[dict[str, Any]] = []
+    try:
+        for entry in _codex_pool_dicts(read_credential_pool("openai-codex")):
+            token = entry.get("access_token")
+            if not _nonempty_str(token) or entry.get("last_status") == "dead":
+                continue
+            reset_at = _parse_absolute_timestamp(entry.get("last_error_reset_at"))
+            (cooling if reset_at is not None and reset_at > now else non_cooling).append(entry)
+    except Exception:
+        logger.debug("Codex catalog pool lookup failed", exc_info=True)
+    ordered = [*non_cooling, *cooling]
+    for entry in ordered:
+        token = _stripped(entry.get("access_token"))
+        if not _codex_access_token_is_expiring(token, 0):
+            return token, _codex_pool_route_base_url(_stripped(entry.get("base_url")))
+    if primary[0]:
+        return primary
+    # Nothing live anywhere: an expired token is still the principal's state (its picker view is
+    # the static fallback), which the cache fingerprint distinguishes from "no credentials".
+    for entry in ordered:
+        token = _stripped(entry.get("access_token"))
+        if token:
+            return token, _codex_pool_route_base_url(_stripped(entry.get("base_url")))
     return "", ""
 
 

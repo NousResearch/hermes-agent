@@ -70,6 +70,11 @@ class ModelInfo:
     release_date: str = ""
     status: str = ""          # "alpha", "beta", "deprecated", or ""
     interleaved: Any = False  # True or {"field": "reasoning_content"}
+    # Raw effort values from this route's ``reasoning_options`` effort entry.
+    # None = no catalog declaration; () = declared options with no graded effort.
+    reasoning_efforts: Optional[tuple[str, ...]] = None
+    # True only for an explicit off mechanism: toggle, ``none`` or JSON null.
+    can_disable_reasoning: Optional[bool] = None
     def has_cost_data(self) -> bool:
         return self.cost_input > 0 or self.cost_output > 0
     def supports_vision(self) -> bool:
@@ -107,6 +112,11 @@ class ModelCapabilities:
     context_window: int = 200000
     max_output_tokens: Optional[int] = None
     model_family: str = ""
+    # Raw ``reasoning_options`` effort values for this provider's own route.
+    # None = no catalog declaration; () = declared options with no graded effort.
+    reasoning_efforts: Optional[tuple[str, ...]] = None
+    # True only for an explicit off mechanism: toggle, ``none`` or JSON null.
+    can_disable_reasoning: Optional[bool] = None
 
 
 # Hermes provider names → models.dev provider IDs
@@ -660,6 +670,47 @@ def _extract_context(entry: dict[str, Any]) -> Optional[int]:
     return _extract_limit(entry, "context")
 
 
+def _extract_reasoning_options(entry: Any) -> tuple[Optional[tuple[str, ...]], Optional[bool]]:
+    """Return ``(effort values, can disable)`` without inventing missing controls.
+
+    ``None`` for effort values means absent/malformed catalog data; ``()`` means
+    the published options contain no graded effort (toggle/budget-only). A
+    disable is claimed only for a separate toggle or an explicit ``none``/null
+    effort value — its absence must not silently turn into a Thinking-off offer.
+    """
+    options = _dict_or_empty(entry).get("reasoning_options")
+    if not isinstance(options, list):
+        return None, None
+    can_disable = any(isinstance(option, dict) and option.get("type") == "toggle" for option in options)
+    for option in options:
+        if not isinstance(option, dict) or option.get("type") != "effort":
+            continue
+        values = option.get("values")
+        if not isinstance(values, list):
+            return None, None
+        seen: set[str] = set()
+        levels: list[str] = []
+        for value in values:
+            if value is None:
+                can_disable = True
+                continue
+            if not isinstance(value, str):
+                continue
+            level = value.strip().lower()
+            if level in {"none", "null"}:
+                can_disable = True
+            if level and level not in seen:
+                seen.add(level)
+                levels.append(level)
+        return tuple(levels), can_disable
+    return (), can_disable
+
+
+def _extract_reasoning_efforts(entry: Any) -> Optional[tuple[str, ...]]:
+    """Raw effort values from ``reasoning_options``; None when undeclared."""
+    return _extract_reasoning_options(entry)[0]
+
+
 def lookup_models_dev_context(provider: str, model: str, *, allow_network: bool = False) -> Optional[int]:
     """Context window in tokens for provider+model, or None if not found. An EXPLICIT ``model_overrides``
     entry wins over the catalog; ``_default`` fills the gap only when the catalog has no answer (the
@@ -1067,6 +1118,7 @@ def get_model_capabilities(
     )
     if supports_vision is None and _is_claude_vision_fill_gap(provider, model, config=config):
         supports_vision = True
+    reasoning_efforts, can_disable_reasoning = _extract_reasoning_options(raw)
     return ModelCapabilities(
         supports_tools=bool(raw.get("tool_call", False)),
         supports_vision=supports_vision,
@@ -1074,6 +1126,8 @@ def get_model_capabilities(
         context_window=_extract_limit(raw, "context") or 200000,
         max_output_tokens=_extract_limit(raw, "output"),
         model_family=raw.get("family", "") or "",
+        reasoning_efforts=reasoning_efforts,
+        can_disable_reasoning=can_disable_reasoning,
     )
 
 
@@ -1125,6 +1179,7 @@ def _parse_model_info(model_id: str, raw: dict[str, Any], provider_id: str) -> M
         return tuple(mods) if isinstance(mods, list) else ()
     def _cost(key: str) -> Optional[float]:
         return float(cost[key]) if cost.get(key) is not None else None
+    reasoning_efforts, can_disable_reasoning = _extract_reasoning_options(raw)
     return ModelInfo(
         id=model_id, name=raw.get("name", "") or model_id, family=raw.get("family", "") or "", provider_id=provider_id,
         **{k: bool(raw.get(k, False)) for k in ("reasoning", "tool_call", "attachment", "temperature", "structured_output", "open_weights")},
@@ -1134,6 +1189,7 @@ def _parse_model_info(model_id: str, raw: dict[str, Any], provider_id: str) -> M
         cost_cache_read=_cost("cache_read"), cost_cache_write=_cost("cache_write"),
         knowledge_cutoff=raw.get("knowledge", "") or "", release_date=raw.get("release_date", "") or "",
         status=raw.get("status", "") or "", interleaved=raw.get("interleaved", False),
+        reasoning_efforts=reasoning_efforts, can_disable_reasoning=can_disable_reasoning,
     )
 
 

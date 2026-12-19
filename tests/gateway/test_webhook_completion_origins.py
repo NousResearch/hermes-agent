@@ -90,3 +90,36 @@ async def test_completion_source_policy_is_frozen_before_transport_recovery(monk
         assert value['state'] == 'suppressed' and value['category'] == 'diagnostic'
         assert value['source_outcome'] == 'completed' and value['message'] == ''
         assert all(not call[2].endswith('nonempty diagnostic completion') for call in calls)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('identities', [
+    (['async_delegation', 'batch-child-1', ''], ['completion', 'batch-proc-2', 124.0]),
+    (['watch_match', 'batch-watch-1', 'match'], ['completion', 'batch-proc-2', 124.0]),
+])
+async def test_webhook_automation_queue_never_batches_across_completions_or_watch_match(identities):
+    from gateway.platforms.event import MessageEvent
+    from gateway.session_envelope import restore_native
+    from gateway.session_queue_batch import ready_batch
+    from gateway.session_contract import SessionRef
+    async with settled_before_finalizer(deliver='bot-chat') as (_, _, _, runner, authority, original):
+        root = admission_row(authority.persistence.admissions.get(admission_id=original['admission_id']))
+        native = root['payload']['native_text_v1']
+        source = restore_native(root['payload'], runner).source
+        adapter = runner._adapter_for_source(source)
+        rows = []
+        for idx, identity in enumerate(identities):
+            event = MessageEvent(
+                text=f'queued automation {idx}',
+                source=source,
+                internal=True,
+                metadata={
+                    'gateway_session_key': native['route'],
+                    'gateway_session_id': original['target_session_id'],
+                },
+            )
+            receipt = await authority.admit_automation(adapter, event, json.dumps(identity, separators=(',', ':')))
+            rows.append(admission_row(authority.persistence.admissions.get(admission_id=receipt.admission_id)))
+        ref = SessionRef(authority.profile_id, original['target_session_id'])
+        live = authority.sessions[ref.session_id]
+        assert await ready_batch(authority, ref, live, rows) == []

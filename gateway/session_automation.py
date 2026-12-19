@@ -755,6 +755,8 @@ async def admit_automation(authority, adapter, event, identity, replaces=None, f
     batch absorbs (``QueuedFold``), given the tick admission ids it may sit behind. ``replay``: an
     ``AdmissionReplay`` the write stamps with created-versus-existing."""
     authority._require_admission_open()
+    if coalesce is not None and incarnation is not None:
+        raise AuthorityRefusal('invalid_params')
     payload, entry = snapshot_automation(authority, adapter, event, identity)
     from gateway.session_authority import LiveSession
     sid = (payload.get('local_automation_v1') or payload['native_text_v1']['automation'])['owner']

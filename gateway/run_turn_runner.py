@@ -1446,41 +1446,36 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         a stale MEDIA: path from an earlier turn never rides a later reply; the history-path dedup is
         the secondary guard — and the sole one when mid-run compression shrank the list."""
         from gateway.run_media_append import _collect_auto_append_media_tags
-        if "MEDIA:" in final_response:
-            # The model restated its own MEDIA: tag, so no tag is appended (that would send the file
-            # twice), but when it restated THIS turn's undelivered TTS file the [[audio_as_voice]]
-            # still applies; an unrelated restated file stays a file card.
-            if "[[audio_as_voice]]" in final_response:
-                return final_response
-            tags, has_voice_directive = _collect_auto_append_media_tags(
-                result.get("messages", []), history_offset=len(agent_history),
-                history_media_paths=history_media_paths)
-            # Compare parsed paths, not raw tag text: extract_media() accepts spaced and quoted forms.
-            restated = {os.path.expanduser(path) for path, _ in BasePlatformAdapter.extract_media(final_response)[0]}
-            tts_audio = {os.path.expanduser(tag[len("MEDIA:"):]) for tag in tags
-                         if os.path.splitext(tag)[1].lower() in _AUDIO_EXTS}
-            restated_tts = has_voice_directive and bool(restated & tts_audio)
-            return "[[audio_as_voice]]\n" + final_response if restated_tts else final_response
-        # Scan tool results for MEDIA:<path> tags that need to be delivered as native audio/file
-        # attachments. The TTS tool embeds MEDIA: tags in its JSON response, but the model's final text
-        # reply usually doesn't include them. We collect unique tags from tool results and append any that
-        # aren't already present in the final response, so the adapter's extract_media() can find and
-        # deliver the files exactly once. Scope the scan to THIS turn's tool results only. ``agent_history``
-        # was passed into run_conversation as ``conversation_history``, so the agent's returned ``messages``
-        # list is ``agent_history`` followed by the messages produced this turn. Slicing at
-        # ``len(agent_history)`` isolates the current turn precisely, so a stale MEDIA: path emitted by a
-        # tool several turns earlier (still present in the full message list) can never leak onto a later
-        # text-only reply. (Fixes #34608) Path-based deduplication against _history_media_paths (collected
-        # before run_conversation) is retained as a secondary guard. It is also the sole guard on the
-        # fallback branch taken when mid-run context compression shrinks the message list below the original
-        # history length, preserving the compression-safe behaviour of #160.
+        # Scan THIS turn's producer-tool results (slice at len(agent_history), so a stale path from an
+        # earlier turn never rides a later reply, #34608; history_media_paths is the secondary guard and
+        # the sole one when compression shrank the list, #160). A MEDIA: tag the model wrote itself --
+        # stale, unrelated, or a prose mention -- must not short-circuit this: authoritative media the
+        # turn produced is merged in and deduped against the paths already in the reply (#165831).
         media_tags, has_voice_directive = _collect_auto_append_media_tags(
             result.get("messages", []), history_offset=len(agent_history), history_media_paths=history_media_paths,
         )
         if not media_tags:
             return final_response
-        unique_tags = (["[[audio_as_voice]]"] if has_voice_directive else []) + list(dict.fromkeys(media_tags))
-        return final_response + "\n" + "\n".join(unique_tags)
+        # Compare parsed paths, not raw tag text: extract_media() accepts spaced and quoted forms.
+        restated = {os.path.expanduser(path) for path, _ in BasePlatformAdapter.extract_media(final_response)[0]}
+        missing: list[str] = []
+        missing_paths: set = set()
+        for tag in media_tags:
+            path = os.path.expanduser(tag[len("MEDIA:"):])
+            if path not in restated and path not in missing_paths:
+                missing.append(tag)
+                missing_paths.add(path)
+        # [[audio_as_voice]] is message-global: it belongs to this turn's TTS file, so add it only when
+        # that file will be delivered (restated or appended) and no unrelated restated audio would be
+        # lent the directive and turned into a voice note.
+        tts_audio = {os.path.expanduser(tag[len("MEDIA:"):]) for tag in media_tags
+                     if os.path.splitext(tag)[1].lower() in _AUDIO_EXTS} if has_voice_directive else set()
+        other_restated_audio = {path for path in restated
+                                if os.path.splitext(path)[1].lower() in _AUDIO_EXTS and path not in tts_audio}
+        add_voice = bool(tts_audio & (restated | missing_paths)) and not other_restated_audio \
+            and "[[audio_as_voice]]" not in final_response
+        reply = final_response + ("\n" + "\n".join(missing) if missing else "")
+        return "[[audio_as_voice]]\n" + reply if add_voice else reply
 
     def run_sync(self):
         from contextlib import ExitStack

@@ -104,13 +104,14 @@ def _tts_turn(call_id, path):
 
 
 def test_restated_unrelated_audio_stays_a_file_when_the_turn_also_ran_tts():
-    """The voice directive belongs to the TTS file: a different restated audio file is not a voice note."""
+    """The voice directive belongs to the TTS file: a different restated audio file is not a voice note.
+    The turn's TTS file is still delivered (#165831), as a file card so the directive is not lent."""
     from gateway.platforms.base import BasePlatformAdapter
 
     voice, song = "/home/u/.hermes/audio_cache/reply.ogg", "/home/u/music/song.mp3"
     reply = object.__new__(TurnRunner)._append_auto_media_tags(
         f"Here is the song.\nMEDIA:{song}", {"messages": _tts_turn("t1", voice)}, [], set())
-    assert BasePlatformAdapter.extract_media(reply)[0] == [(song, False)]
+    assert BasePlatformAdapter.extract_media(reply)[0] == [(song, False), (voice, False)]
 
     # A restated image from the same turn does not lend TTS's directive to the song either.
     pic = "/home/u/.hermes/img/pic.png"
@@ -134,3 +135,38 @@ def test_compressed_history_tts_never_turns_a_restated_recording_into_a_voice_no
     reply = object.__new__(TurnRunner)._append_auto_media_tags(
         f"Recorded it.\nMEDIA:{song}", {"messages": compressed}, history, {voice})
     assert BasePlatformAdapter.extract_media(reply)[0] == [(song, False)]
+
+
+def _image_turn(call_id: str, path: str) -> list[dict]:
+    return [
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": call_id, "type": "function", "function": {"name": "image_generate", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": call_id, "content": json.dumps(
+            {"success": True, "image": path, "prompt": "a cat", "model": "m", "provider": "openai"})},
+    ]
+
+
+@pytest.mark.parametrize("final", [
+    "Here is your image.\nMEDIA:/home/u/stale_preview.png",
+    "Here is your image. (the MEDIA: tag is attached below)",
+])
+def test_generated_image_is_appended_despite_a_media_mention_in_the_reply(final):
+    """Regression for #165831: a hand-written/stale MEDIA: tag (or a prose mention) in the final
+    reply must not short-circuit auto-append of this turn's generated image."""
+    from gateway.platforms.base import BasePlatformAdapter
+
+    new = "/home/u/.hermes/cache/generated/images/new.png"
+    reply = object.__new__(TurnRunner)._append_auto_media_tags(
+        final, {"messages": _image_turn("i1", new)}, [], set())
+    paths = [path for path, _is_voice in BasePlatformAdapter.extract_media(reply)[0]]
+    assert paths.count(new) == 1
+
+
+def test_restated_generated_image_is_not_appended_twice():
+    from gateway.platforms.base import BasePlatformAdapter
+
+    new = "/home/u/.hermes/cache/generated/images/new.png"
+    reply = object.__new__(TurnRunner)._append_auto_media_tags(
+        f"Here is your image.\nMEDIA:{new}", {"messages": _image_turn("i1", new)}, [], set())
+    paths = [path for path, _is_voice in BasePlatformAdapter.extract_media(reply)[0]]
+    assert paths == [new]

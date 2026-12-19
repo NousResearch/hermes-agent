@@ -20,7 +20,8 @@ from pathlib import Path
 from typing import Any, Optional
 
 from approval.detection.parser_budget import ParserBudgetExceeded, parser_budget
-from approval.detection.patterns import _iter_shell_command_word_spans, _shell_command_segment
+from approval.detection.patterns import (
+    _deobfuscate_shell_word_for_detection, _iter_shell_command_word_spans, _shell_command_segment)
 from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
 
 logger = logging.getLogger("tools.terminal_tool")
@@ -779,7 +780,8 @@ def _find_prunes_and_deletes(segment: str) -> bool:
         text, is_op = tokens[i]
         if is_op:
             depth = max(depth + text.count("(") - text.count(")"), 0)
-            i += 1 if depth == 0 and ("<" in text or ">" in text) else 0  # the redirect target
+            redirect = depth == 0 and ("<" in text or ">" in text) and "(" not in text
+            i += 1 if redirect and i + 1 < len(tokens) and not tokens[i + 1][1] else 0  # its target word
         elif depth:
             pass
         elif text in _FIND_EXEC_ACTIONS:
@@ -801,10 +803,11 @@ def find_prune_delete_block(command: str) -> Optional[str]:
     error string when blocked."""
     if "-prune" not in command or "-delete" not in command or "find" not in command:
         return None
-    text = strip_inert_heredoc_bodies(command)
+    text = strip_inert_heredoc_bodies(command).replace("\\\n", " ")  # join continuation lines
     try:
         with parser_budget(text):
-            hit = any(os.path.basename(word) in _FIND_NAMES and _find_prunes_and_deletes(_shell_command_segment(text, end))
+            hit = any(os.path.basename(_deobfuscate_shell_word_for_detection(word)) in _FIND_NAMES
+                      and _find_prunes_and_deletes(_shell_command_segment(text, end))
                       for _, end, word in _iter_shell_command_word_spans(text))
     except ParserBudgetExceeded:
         return None  # an oversized command already asks for approval on the detector's side

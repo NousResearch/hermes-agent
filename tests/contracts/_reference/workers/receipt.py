@@ -18,7 +18,7 @@ from typing import Any, Callable, Iterator, Mapping, NoReturn
 from persistence.authority.vocabulary import admission_fingerprint
 from persistence.core.canonical import canonical_json
 from persistence.core.errors import AuthorityRefusal, FenceStale, PermanentStoreError, ProofRejected, StaleFenceKind
-from persistence.workers.vocabulary import CHILD_SEPARATOR, RECEIPT_PAYLOAD_MAX_BYTES, RECEIPT_RESULT_MAX_BYTES
+from persistence.workers.vocabulary import CHILD_SEPARATOR, RECEIPT_ANNOTATION_PAGE_BYTES, RECEIPT_PAYLOAD_MAX_BYTES, RECEIPT_RESULT_MAX_BYTES
 
 from .._authority import _AUTHORITY_KEY, Staged, authority_state, session_runtime
 from ..authority.admissions_rows import _bound_id
@@ -198,7 +198,13 @@ def apply(store: Any, operation: str, payload: Any, handler: Handler, *, epoch: 
         changed = operation not in READ_ONLY and (step.wrote or (staged.scope, authority) != before) or operation == "execution.finish"
         state.failpoints.hit(WRITE_FAILPOINT)
         stored = json.dumps(result, ensure_ascii=True, allow_nan=False)
-        if len(stored) > RECEIPT_RESULT_MAX_BYTES:
+        # The store pages a long annotation list beside the receipt; only the rest counts toward the cap.
+        annotations = result.get("annotations") if isinstance(result, dict) else None
+        if isinstance(annotations, list) and len(json.dumps(annotations, ensure_ascii=True)) > RECEIPT_ANNOTATION_PAGE_BYTES:
+            measured = len(json.dumps({key: value for key, value in result.items() if key != "annotations"}, ensure_ascii=True))
+        else:
+            measured = len(stored)
+        if measured > RECEIPT_RESULT_MAX_BYTES:
             raise AuthorityRefusal("receipt_result_too_large", field="result", detail=f"{operation} result {len(stored)} bytes")
         authority["receipts"][(worker["execution_id"], sequence)] = {"digest": digest, "result": json.loads(stored)}
         worker["last_sequence"] = sequence

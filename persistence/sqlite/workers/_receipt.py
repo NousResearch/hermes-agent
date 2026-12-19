@@ -12,7 +12,66 @@ from typing import Any
 from persistence.authority.vocabulary import admission_fingerprint
 from persistence.core.errors import AuthorityRefusal
 from persistence.workers.vocabulary import (
-    RECEIPT_PAYLOAD_MAX_BYTES, RECEIPT_RESULT_MAX_BYTES, WORKER_MESSAGE_FIELDS, row_annotations)
+    RECEIPT_ANNOTATION_PAGE_BYTES, RECEIPT_PAYLOAD_MAX_BYTES, RECEIPT_RESULT_MAX_BYTES, WORKER_MESSAGE_FIELDS,
+    row_annotations)
+
+# The annotation pages of an execution's latest paged receipt, in ``state_meta``:
+# ``<prefix><execution_id>:<sequence>:<page>`` -> the page's JSON list. Replaced by the next receipt
+# that is not a page read, and dropped when the execution finishes.
+ANNOTATION_PAGE_PREFIX = 'worker-annotations:'
+
+
+def _page_key(execution_id, sequence, page):
+    return f'{ANNOTATION_PAGE_PREFIX}{execution_id}:{sequence}:{page}'
+
+
+def _drop_annotation_pages(conn, execution_id):
+    prefix = f'{ANNOTATION_PAGE_PREFIX}{execution_id}:'
+    conn.execute("DELETE FROM state_meta WHERE key >= ? AND key < ?", (prefix, prefix + '\U0010ffff'))
+
+
+def _page_annotations(conn, execution_id, sequence, result):
+    """Move a long ``annotations`` list into pages beside the receipt (same transaction)."""
+    annotations = result.get('annotations') if isinstance(result, dict) else None
+    if not isinstance(annotations, list):
+        return result
+    encoded = json.dumps(annotations, ensure_ascii=True, allow_nan=False)
+    if len(encoded) <= RECEIPT_ANNOTATION_PAGE_BYTES:
+        return result
+    pages, page, size = [], [], 2
+    for item in annotations:
+        text = json.dumps(item, ensure_ascii=True, allow_nan=False)
+        if page and size + len(text) + 1 > RECEIPT_ANNOTATION_PAGE_BYTES:
+            pages.append(page)
+            page, size = [], 2
+        page.append(item)
+        size += len(text) + 1
+    pages.append(page)
+    conn.executemany('INSERT OR REPLACE INTO state_meta(key, value) VALUES (?, ?)',
+                     [(_page_key(execution_id, sequence, i), json.dumps(items, ensure_ascii=True, allow_nan=False))
+                      for i, items in enumerate(pages)])
+    compact = {key: value for key, value in result.items() if key != 'annotations'}
+    return {**compact, 'annotation_pages': len(pages), 'annotation_count': len(annotations)}
+
+
+def annotation_page(conn, execution_id, payload):
+    """``receipt.annotations`` with ``{"sequence", "page"}``: one stored page of a paged receipt."""
+    if set(payload) != {'sequence', 'page'} or type(payload['sequence']) is not int or type(payload['page']) is not int:
+        raise AuthorityRefusal('invalid_params')
+    row = conn.execute('SELECT value FROM state_meta WHERE key=?',
+                       (_page_key(execution_id, payload['sequence'], payload['page']),)).fetchone()
+    if row is None:
+        raise AuthorityRefusal('not_found', field='page')
+    return {'annotations': json.loads(row[0])}
+
+
+def read_annotation_pages(holder, execution_id, sequence, pages):
+    """The whole list of a paged receipt, read in-process (the typed store API's reassembly)."""
+    with holder._read_ctx() as conn:
+        out = []
+        for page in range(pages):
+            out.extend(annotation_page(conn, execution_id, {'sequence': sequence, 'page': page})['annotations'])
+        return out
 
 from ..authority._runtime import _epoch, _json, _text
 
@@ -161,6 +220,8 @@ def mutate_worker_execution(holder, *, epoch, execution_id, session_id, generati
         'session.tail_role': worker_tail_role,
         'session.row_role': worker_row_role,
         'transcript.append': _worker_append,
+        # Read-only: a paged receipt's annotations (``_page_annotations``); keyed by this execution.
+        'receipt.annotations': lambda holder, conn, sid, p: annotation_page(conn, execution_id, p),
         'execution.finish': _worker_finish,
         'tool.dispatch': _worker_tool_dispatch,
         'usage.main': _worker_usage,
@@ -215,6 +276,10 @@ def apply_worker_receipt(holder, *, epoch, execution_id, session_id, generation,
         # closes): a read-only receipt (context, history, lineage, lifecycle) must not make a
         # client's mutation built on the pre-read revision fail revision_conflict.
         changed = conn.total_changes != changes or operation == 'execution.finish'
+        if operation != 'receipt.annotations':
+            # Only the latest paged receipt's pages are readable: the worker reads them right after it.
+            _drop_annotation_pages(conn, execution_id)
+            result = _page_annotations(conn, execution_id, sequence, result)
         stored = json.dumps(result, ensure_ascii=True, allow_nan=False)
         if len(stored) > RECEIPT_RESULT_MAX_BYTES:
             # Raised inside the write: the handler's rows roll back with it, the sequence is not

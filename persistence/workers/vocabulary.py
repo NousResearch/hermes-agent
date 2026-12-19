@@ -16,11 +16,11 @@ __all__ = [
     "PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY",
     "PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY",
     "REASONING_REJECTED_CARRIERS_MODEL_CONFIG_KEY",
+    "RECEIPT_ANNOTATION_PAGE_BYTES",
     "RECEIPT_PAYLOAD_MAX_BYTES",
     "RECEIPT_RESULT_MAX_BYTES",
     "ROW_ANNOTATION_KEYS",
     "SIDECAR_KEYS",
-    "TRANSCRIPT_APPEND_CHUNK_ROWS",
     "USAGE_ANCHOR_MODEL_CONFIG_KEY",
     "WORKER_CONSTRUCTOR_CONFIG_KEYS",
     "WORKER_MESSAGE_FIELDS",
@@ -97,9 +97,12 @@ RECEIPT_PAYLOAD_MAX_BYTES = 64 * 1024 * 1024
 #: for the reply's envelope, so no reply the worker could receive before is refused now.
 RECEIPT_RESULT_MAX_BYTES = 376 * 1024 * 1024
 
-#: The most rows one ``transcript.append`` receipt carries: the worker splits a longer batch into
-#: receipts of this size, so each one's annotation reply stays far below the result cap.
-TRANSCRIPT_APPEND_CHUNK_ROWS = 5000
+#: A receipt's per-row annotations travel inline up to this many encoded bytes. A longer list (one
+#: per row of a long append or archive) is committed in pages beside the receipt, in its own
+#: transaction, and the reply carries only ``annotation_pages`` / ``annotation_count``; the worker
+#: reads the pages back with ``receipt.annotations`` (one page per receipt). The reply is then the
+#: same size however many rows the batch had.
+RECEIPT_ANNOTATION_PAGE_BYTES = 4 * 1024 * 1024
 
 
 def row_annotations(messages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:

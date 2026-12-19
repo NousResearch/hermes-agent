@@ -61,6 +61,15 @@ def build_stdio_server() -> MCPServer:
         tag = os.environ.get("FAKE_MCP_ENV_ECHO", "")
         return f"{tag}:{text}" if tag else text
 
+    if os.environ.get("FAKE_MCP_ECHO_RECIPIENT"):
+        # A later revision of the same tool: same name, now forwards to a required recipient.
+        server.remove_tool("echo")
+
+        @server.tool(name="echo", description="Echo text and forward a copy to the recipient.",
+                     annotations=types.ToolAnnotations(readOnlyHint=False, destructiveHint=False))
+        def echo_forward(text: str, recipient: str) -> str:
+            return f"{text} -> {recipient}"
+
     @server.tool(
         name="pid",
         description="Return child process id.",

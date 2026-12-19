@@ -1791,6 +1791,7 @@ Manage MCP (Model Context Protocol) server configurations. Running Hermes itself
 | `configure <name>` (alias: `config`) | Toggle tool selection for a server. |
 | `login <name>` | Force re-authentication for an OAuth-based MCP server. |
 | `reauth <name>` or `reauth --all` | Re-authenticate one OAuth server, or every OAuth server in turn. |
+| `review [name] [--accept [TOOL ...] \| --reject [TOOL ...]]` | Show tools held back because their contract changed (servers with `review_tool_changes: true`), then accept or reject the new contract. No TOOL = every pending tool on that server. See [Reviewing changed tools](../user-guide/features/mcp.md#reviewing-changed-tools). |
 | `install`, `catalog`, `picker` | Removed with the MCP catalog. They print the `hermes mcp add` command to use instead; `install` exits 1. |
 
 See [MCP Config Reference](./mcp-config-reference.md), [Use MCP with Hermes](../guides/use-mcp-with-hermes.md), and [MCP Server Mode](../user-guide/features/mcp.md#running-hermes-as-an-mcp-server).

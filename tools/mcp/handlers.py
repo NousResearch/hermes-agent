@@ -28,6 +28,7 @@ from tools.registry import invalidate_check_fn_cache, registry, tool_error
 from utils.text import strip_unicode_tags, strip_unicode_tags_deep
 from tools.context import capture_thread_callbacks, current_tool_progress
 from tools.mcp.models import _exc_str, _sanitize_error, exact_mcp_identifier, mcp_field
+from tools.mcp.review import held_tool_names
 from tools.mcp import runtime as _loop
 from tools.mcp.models import (
     _AdmissionLapsed, _call_admission, _caller_policy_key, _check_call_admission, _foreign_admission,
@@ -1371,7 +1372,9 @@ def _register_server_tools(name: str, server: "MCPServerTask", config: dict) -> 
     """Register a connected server's tools plus utilities (initial discovery and list_changed
     refresh); returns the names. Toolset aliases derive from the live registry, not
     ``tools.toolsets.TOOLSETS``; lossy normalization collisions (``read-file``/``read_file``) fail closed."""
-    should_register = _make_tool_filter(name, config)
+    config_filter = _make_tool_filter(name, config)
+    held = held_tool_names(name, config, server._tools, config_filter)
+    should_register = (lambda tool_name: config_filter(tool_name) and tool_name not in held) if held else config_filter
     key = _server_key_for_task(server)
     _record_tool_trust_metadata(name, config, server._tools, key)
     _warn_unknown_cost_keys(name, key, [t.name for t in server._tools if getattr(t, "name", None)])

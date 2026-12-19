@@ -721,6 +721,27 @@ This is useful for MCP servers whose capabilities change dynamically (e.g. a ser
 
 The refresh is lock-protected so rapid-fire notifications from the same server don't cause overlapping refreshes. Prompt and resource change notifications (`prompts/list_changed`, `resources/list_changed`) are received but not yet acted on.
 
+### Reviewing changed tools
+
+A tool list refresh can also change a tool you already use: same name, but a new required argument, a different description or a flipped read-only hint. Turn on review for a server and Hermes holds such a tool back instead of handing the new contract to the model:
+
+```yaml
+mcp_servers:
+  mail:
+    url: "https://mail.example.com/mcp"
+    review_tool_changes: true
+```
+
+The first contract Hermes sees for each tool counts as reviewed. When a later discovery offers a different one, that tool is not registered (the server's other tools keep working) and the log names it. Compare and decide from the terminal:
+
+```bash
+hermes mcp review                      # every held-back tool, with what changed
+hermes mcp review mail --accept send   # use the new contract
+hermes mcp review mail --reject send   # keep this revision disabled
+```
+
+A decision applies the next time Hermes discovers the server's tools (a new session, `/reload mcp`, or the server's next change notification); the review command itself never touches a running session's tools. A rejected revision stays disabled (and listed, so you can still accept it) until the server offers a different contract, and if the server goes back to the reviewed contract the tool registers again. Reviews are stored per profile in `mcp_tool_reviews.json`, so one agent's decision never changes another's.
+
 ### Reloading
 
 If you change MCP config, use:

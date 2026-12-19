@@ -138,12 +138,16 @@ def test_a_prune_the_owner_would_refuse_is_released_before_it_is_journaled(worke
     assert _page_keys(persistence) == []  # ...without repopulating a terminal execution's page cache
 
 
-def test_a_write_still_committing_when_the_rpc_wait_runs_out_is_waited_for_not_sticky(worker, tmp_path, monkeypatch):
-    """A long write still committing outlasts the worker's RPC wait (the owner's write lock holds every
-    resend too). Through the real WorkerRPC and a slow owner, the worker asks ``receipt.status``
-    (read-only) and keeps waiting while the owner reports the entry in flight, then takes the stored
-    receipt by exact replay: the append lands once, nothing goes sticky, and the next append works.
-    Before, the resend window ran out, the store went sticky and refused every later write."""
+@pytest.mark.parametrize('shape', ['slow_commit', 'slow_replays'])
+def test_a_write_still_committing_when_the_rpc_wait_runs_out_is_waited_for_not_sticky(worker, tmp_path, monkeypatch, shape):
+    """``slow_commit``: a long write still committing outlasts the worker's RPC wait (the owner's write
+    lock holds every resend too). Through the real WorkerRPC and a slow owner, the worker asks
+    ``receipt.status`` (read-only) and keeps waiting while the owner reports the entry in flight, then
+    takes the stored receipt by exact replay: the append lands once, nothing goes sticky, and the next
+    append works. Before, the resend window ran out and the store went sticky.
+    ``slow_replays``: every send of the entry is slower than the RPC wait. The entry has ONE absolute
+    deadline (its initial flight plus a single fresh replay window), never renewed per replay, so the
+    worker stops after a bounded number of sends instead of holding the store lock indefinitely."""
     import threading
     import time
     from websockets.sync.client import connect
@@ -164,16 +168,20 @@ def test_a_write_still_committing_when_the_rpc_wait_runs_out_is_waited_for_not_s
     monkeypatch.setattr(rss, 'RECEIPT_RECOVERY_S', 1.0)
     monkeypatch.setattr(rss, '_IN_FLIGHT_POLL_S', 0.1, raising=False)
     monkeypatch.setattr(rss, '_IN_FLIGHT_COMMIT_BYTES_PER_S', 500, raising=False)  # this ~2 KB write: a ~5 s deadline
-    write_lock, slow = threading.Lock(), {'left': 1}
+    write_lock = threading.Lock()
+    slow = {'left': 1, 's': 2.5} if shape == 'slow_commit' else {'left': 8, 's': 0.6}
+    sends = []
 
     class SlowOwner:  # the owner's write lock: a resend waits behind the commit in flight
         class worker_executions:
             @staticmethod
             def persist_operation(**kwargs):
                 with write_lock:
+                    if kwargs['operation'] == 'transcript.append':
+                        sends.append(time.monotonic())
                     if kwargs['operation'] == 'transcript.append' and slow['left']:
                         slow['left'] -= 1
-                        time.sleep(2.5)  # health: allow HX013 -- the slow commit outlasting the RPC wait IS the behaviour under test
+                        time.sleep(slow['s'])  # health: allow HX013 -- the slow commit outlasting the RPC wait IS the behaviour under test
                     return persistence.worker_executions.persist_operation(**kwargs)
 
     def handle(ws):
@@ -209,6 +217,14 @@ def test_a_write_still_committing_when_the_rpc_wait_runs_out_is_waited_for_not_s
         rpc = Local(tmp_path)
         store = RuntimeSessionStore(rpc, scope, tmp_path / 'rpc-outbox')
         try:
+            if shape == 'slow_replays':
+                from agent.runtime_session_store import WorkerPersistenceError, WorkerReceiptTimeout
+                begun = time.monotonic()
+                with pytest.raises((WorkerPersistenceError, WorkerReceiptTimeout)):
+                    store.append_messages_batch('owned', [{'role': 'user', 'content': f'r{n}'} for n in range(50)])
+                # 0.6 s flight + one 1 s replay window: bounded, never the eight slow sends it would renew to.
+                assert len(sends) <= 4 and time.monotonic() - begun < 3.0, (len(sends), time.monotonic() - begun)
+                return
             assert store.append_messages_batch('owned', [{'role': 'user', 'content': f'r{n}'} for n in range(50)]) == 50
             assert store.failure is None and not store.journal['pending']
             assert store.append_messages_batch('owned', [{'role': 'user', 'content': 'next'}]) == 1

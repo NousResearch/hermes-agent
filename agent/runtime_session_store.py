@@ -584,6 +584,7 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         a PermissionError or TLS error raised by the redial itself, and any other error are final.
         """
         started, slowest = time.monotonic(), None  # slowest: the longest attempt the owner left unanswered
+        replay_end = None  # this entry's one absolute deadline, fixed once (never renewed per replay)
         while True:
             attempt = time.monotonic()
             try:
@@ -591,35 +592,47 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
             except Exception as exc:  # health: allow BLE001 -- re-raised unless it is the owner's silence
                 if isinstance(exc, WorkerReceiptTimeout):
                     slowest = max(slowest or 0.0, time.monotonic() - attempt)
-                    if self._wait_while_in_flight(entry, attempt):
-                        # The owner finished applying it (or never had it): the resend below is the
-                        # exact replay that answers with the stored receipt, on a fresh window.
-                        started, slowest = time.monotonic(), None
-                        continue
+                    if replay_end is None:
+                        flight_end = started + self._flight_budget_s(entry)
+                        if self._wait_while_in_flight(entry, flight_end):
+                            # The owner finished applying it: the resend below is the exact replay that
+                            # answers with the stored receipt. ONE fresh replay window, fixed now as an
+                            # absolute deadline for this entry and never renewed by a later replay.
+                            replay_end = min(time.monotonic(), flight_end) + RECEIPT_RECOVERY_S
+                            slowest = None
+                            continue
+                        replay_end = started + RECEIPT_RECOVERY_S  # no flight wait: the usual window
                 elif slowest is None or not self._owner_unreachable(exc):
                     raise
-                remaining = RECEIPT_RECOVERY_S - (time.monotonic() - started)
-                if remaining >= slowest and not isinstance(exc, WorkerReceiptTimeout):
+                if replay_end is None:
+                    replay_end = started + RECEIPT_RECOVERY_S
+                remaining = replay_end - time.monotonic()
+                if slowest is not None and remaining >= slowest and not isinstance(exc, WorkerReceiptTimeout):
                     time.sleep(min(_RECOVERY_REDIAL_PAUSE_S, remaining))
-                    remaining = RECEIPT_RECOVERY_S - (time.monotonic() - started)
-                if remaining <= 0 or remaining < slowest:
+                    remaining = replay_end - time.monotonic()
+                if remaining <= 0 or remaining < (slowest or 0.0):
                     raise
                 logger.warning('worker.persist seq %s: %s; resending on a new connection (%.0fs left)',
                                entry['sequence'], exc, remaining)
 
-    def _wait_while_in_flight(self, entry, attempt):
+    @staticmethod
+    def _flight_budget_s(entry):
+        """The initial flight's budget for *entry*: the resend window plus its payload at
+        ``_IN_FLIGHT_COMMIT_BYTES_PER_S``, counted from the entry's first attempt."""
+        from persistence.core.canonical import canonical_json
+        size = len(canonical_json(entry['payload']).encode('utf-8', errors='surrogatepass'))
+        return RECEIPT_RECOVERY_S + size / _IN_FLIGHT_COMMIT_BYTES_PER_S
+
+    def _wait_while_in_flight(self, entry, deadline):
         """After a receipt timeout: wait while the owner reports *entry* still being applied (a long
         write still committing outlasts the RPC wait), re-checking each ``_IN_FLIGHT_POLL_S``, up to
-        a payload-sized deadline from the attempt. True once the owner reports it no longer in
+        the entry's absolute flight *deadline*. True once the owner reports it no longer in
         flight after at least one in-flight answer; False when it was never reported in flight, the
         owner cannot say (an older owner refuses ``receipt.status``, or is unreachable), or the
         deadline passed, so the usual resend window decides. ``receipt.status`` is read-only and
         never a receipt."""
         if not getattr(self.rpc, 'asks_receipt_status', False):
             return False  # a transport that cannot ask (an in-process or test RPC): the resend window decides
-        from persistence.core.canonical import canonical_json
-        size = len(canonical_json(entry['payload']).encode('utf-8', errors='surrogatepass'))
-        deadline = attempt + RECEIPT_RECOVERY_S + size / _IN_FLIGHT_COMMIT_BYTES_PER_S
         seen = False
         while True:
             try:
@@ -632,8 +645,7 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
             seen = True
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                logger.warning('worker.persist seq %s: still in flight at its %.0fs deadline',
-                               entry['sequence'], deadline - attempt)
+                logger.warning('worker.persist seq %s: still in flight at its deadline', entry['sequence'])
                 return False
             logger.info('worker.persist seq %s: the owner is still applying it; waiting', entry['sequence'])
             time.sleep(min(_IN_FLIGHT_POLL_S, remaining))

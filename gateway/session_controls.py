@@ -425,6 +425,15 @@ class AuthorityConnection:
             return {'jsonrpc': '2.0', 'id': rid, 'error': {
                 'code': 4001, 'message': 'invalid_params', 'data': {'reason': 'invalid_params'}}}
         from gateway.drain_control import ws_method_refused_while_draining
+        from tui_gateway.connection_capabilities import apply_deferred_capabilities, owner_draining
+        draining = bool(getattr(getattr(self.authority, 'runner', None), '_draining', False))
+        if not draining:
+            apply_deferred_capabilities(self.transport)
+        with owner_draining(draining):
+            return await self._dispatch_checked(request, rid, method, params)
+
+    async def _dispatch_checked(self, request, rid, method, params):
+        from gateway.drain_control import ws_method_refused_while_draining
         if self._operator is True and ws_method_refused_while_draining(getattr(self.authority, 'runner', None), method):
             # An interactive socket reaches a draining owner only in a restart's after-turn wait:
             # it may answer the parked turn and queue input, never change this owner's state.

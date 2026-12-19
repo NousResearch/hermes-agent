@@ -10,6 +10,42 @@ on the other, so the body lives here and both callers import it.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+
+#: True while the owner serving this request is in a restart's after-turn wait (``owner_draining``).
+_owner_draining: ContextVar[bool] = ContextVar("owner_draining", default=False)
+#: What a declaration made during that wait may not change yet: the user device's (re)configuration and
+#: the local Desktop's boot. Kept on the transport, applied once the owner is no longer draining.
+_DEFERRED_WHILE_DRAINING = ("device", "desktop_local")
+
+
+@contextmanager
+def owner_draining(draining: bool):
+    """Mark the requests dispatched inside as served by a draining owner (gateway/session_controls.py)."""
+    token = _owner_draining.set(bool(draining))
+    try:
+        yield
+    finally:
+        _owner_draining.reset(token)
+
+
+def _is_revocation(raw) -> bool:
+    """A device declaration that takes access away (Off, no device, or an agent turned Off in it): never
+    deferred, because a revocation must land at once even if it also carries other settings."""
+    return raw is None or (isinstance(raw, dict) and (raw.get("mode") == "off" or bool(raw.get("off_profiles"))))
+
+
+def apply_deferred_capabilities(transport) -> None:
+    """Apply what a declaration made during the restart wait put off, once the owner is not draining."""
+    deferred = getattr(transport, "deferred_capabilities", None)
+    if deferred:
+        transport.deferred_capabilities = None
+        try:
+            apply_client_capabilities(transport, deferred)
+        except ClientCapabilitiesRefused:
+            pass  # validated when it was declared; nothing to report on a later request
+
 
 class ClientCapabilitiesRefused(ValueError):
     """The declaration names a malformed ``client``: nothing in it took effect (wire code ``4001``)."""
@@ -61,6 +97,17 @@ def apply_client_capabilities(transport, params: dict, *, on_desktop_boot=None) 
     from tui_gateway.contracts import registry as contracts
 
     device = _device_descriptor(params["device"]) if "device" in params else None
+    if _owner_draining.get():
+        # A restart's after-turn wait: register who answers the parked prompt, report what this owner
+        # sends, and withdraw a device at once. A new device setting and the local Desktop boot wait
+        # until the wait is over (the next owner gets them in the client's next handshake).
+        later = {key: params[key] for key in _DEFERRED_WHILE_DRAINING
+                 if key in params and not (key == "device" and _is_revocation(params[key]))}
+        if later:
+            if hasattr(transport, "auth_identity"):
+                transport.deferred_capabilities = {**(getattr(transport, "deferred_capabilities", None) or {}),
+                                                   **later}
+            params = {key: value for key, value in params.items() if key not in later}
     client = None
     if "client" in params and hasattr(transport, "client_identity"):
         from gateway.session_client import client_problem, normalized_client

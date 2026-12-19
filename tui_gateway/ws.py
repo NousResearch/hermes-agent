@@ -478,16 +478,25 @@ async def _dispatch_request(authority_connection: Any, req: Any, req_method: Any
     with serving_local_desktop(getattr(transport, "desktop_local", False)):
         if authority_connection is None:
             return await asyncio.to_thread(server.dispatch, req, transport)
-        resp = await authority_connection.dispatch(req)
-        actor = authority_connection.actor
-        if (_is_unknown_method(resp) and req_method in server._methods
-                and legacy_fallback_allowed(actor, req_method)):
-            # Session verbs live on the authority; everything else the sidecar still
-            # registers (pet, wake word, connectors) keeps its legacy handler. A legacy
-            # session writer keeps the authority's -32601 (ws_legacy_fallback), as does a
-            # method neither side knows, which the client's capability fallbacks key on.
-            resp = await asyncio.to_thread(dispatch_legacy, server, req, transport, actor)
-        return resp
+        from tui_gateway.connection_capabilities import owner_draining
+        runner = getattr(getattr(authority_connection, "authority", None), "runner", None)
+        with owner_draining(bool(getattr(runner, "_draining", False))):
+            return await _dispatch_authority(authority_connection, req, req_method, transport)
+
+
+async def _dispatch_authority(authority_connection: Any, req: Any, req_method: Any, transport: WSTransport) -> Any:
+    """The authority's answer, or the sidecar's for a method only the sidecar registers (inside the
+    caller's ``owner_draining``, so a capability declaration there sees the restart wait too)."""
+    resp = await authority_connection.dispatch(req)
+    actor = authority_connection.actor
+    if (_is_unknown_method(resp) and req_method in server._methods
+            and legacy_fallback_allowed(actor, req_method)):
+        # Session verbs live on the authority; everything else the sidecar still
+        # registers (pet, wake word, connectors) keeps its legacy handler. A legacy
+        # session writer keeps the authority's -32601 (ws_legacy_fallback), as does a
+        # method neither side knows, which the client's capability fallbacks key on.
+        resp = await asyncio.to_thread(dispatch_legacy, server, req, transport, actor)
+    return resp
 
 
 def _start_backend_liveness() -> None:

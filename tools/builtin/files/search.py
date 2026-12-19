@@ -411,6 +411,21 @@ def _parse_search_context_line(line: str) -> tuple[str, int, str] | None:
 
 
 _REGEX_NEWLINE_ESCAPE_RE = re.compile(r"(?<!\\)(?:\\\\)*\\n")
+# Patterns rg refused under --crlf: they name the CR themselves (``bar\\r$``, ``\\x{0D}``, ``[\\r]``,
+# the old workaround for CRLF files), which rg forbids in that mode. Bounded: cleared when full.
+_CRLF_REFUSED_PATTERNS: set[str] = set()
+
+
+def _rg_crlf_flag(pattern: str) -> str:
+    """``--crlf`` so ``$`` also matches before ``\\r\\n``: without it a Windows-line-ending file
+    misses every end-anchored match (``foo$``, ``^$``). A pattern rg refused under it keeps the
+    default flags (see ``_is_crlf_refusal``)."""
+    return "" if pattern in _CRLF_REFUSED_PATTERNS else "--crlf"
+
+
+def _is_crlf_refusal(error: Optional[str]) -> bool:
+    """rg's refusal of a pattern that matches a CR while ``--crlf`` is on."""
+    return bool(error) and 'literal "\\r" is not allowed' in error
 
 
 def _pattern_has_regex_newline(pattern: str) -> bool:
@@ -769,10 +784,14 @@ class Searcher:
         ``<prefix><words> | head -n N``. ``native_ok=False`` keeps a form the native
  lane cannot express (the multi-root ``cd`` prefix); ``shell_prefix`` is shell-only."""
         if native_ok and self.shell.native_read_enabled():
-            return self._run_rg_native(words, fetch_limit, timeout, merge_stderr=merge_stderr, row_mark=row_mark)
-        stderr = "" if merge_stderr else " 2>/dev/null"
-        return self.shell.run(f"{shell_prefix}{' '.join(words)}{stderr} | head -n {fetch_limit}{_mark_rows(row_mark)}",
-                          timeout=timeout)
+            result = self._run_rg_native(words, fetch_limit, timeout, merge_stderr=merge_stderr, row_mark=row_mark)
+        else:
+            stderr = "" if merge_stderr else " 2>/dev/null"
+            result = self.shell.run(f"{shell_prefix}{' '.join(words)}{stderr} | head -n {fetch_limit}{_mark_rows(row_mark)}",
+                                    timeout=timeout)
+        if "--crlf" in words and result.stdout:  # --crlf also ends rg's own rows (paths, counts, "--") in \r\n
+            result.stdout = result.stdout.replace("\r\n", "\n")
+        return result
 
     def _quote_executable(self, executable: str) -> str:
         """Quote an executable without leaking controller path semantics."""
@@ -998,7 +1017,7 @@ class Searcher:
                 glob_expr_probe = f"{glob_expr} {self._search_prune_glob_args()}"
             else:
                 glob_expr_probe = glob_expr
-            probe_words = [rg, flags, "--count-matches", glob_expr_probe,
+            probe_words = [rg, flags, _rg_crlf_flag(pattern), "--count-matches", glob_expr_probe,
                            "-e", self.shell.quote(pattern, translate_path=False), "--", self.shell.quote_native(path)]
             probe = self._run_rg_bounded(probe_words, 50, timeout=30)
             total, per_file = 0, []
@@ -1024,6 +1043,7 @@ class Searcher:
         path = self.shell.expand_path(path)  # the same backend root the primary search used (~ included)
         glob_expr = f" --glob {self.shell.quote(file_glob)}" if file_glob else ""
         words = [self._quote_executable(rg_executable), "--hidden --no-ignore --count --with-filename",
+                 _rg_crlf_flag(pattern),
                  f"{glob_expr} {self._search_prune_glob_args()}",
                  "-e", self.shell.quote(pattern, translate_path=False), "--", self.shell.quote_native(path)]
         bound = 1000
@@ -1474,6 +1494,8 @@ class Searcher:
         multiline = _pattern_has_regex_newline(pattern)
         if multiline:
             cmd_parts.append("--multiline")
+        if crlf := _rg_crlf_flag(pattern):
+            cmd_parts.append(crlf)
         if context > 0:
             cmd_parts.extend(["-C", str(context)])
         cmd_parts.extend(self._rg_exclusion_globs(path))
@@ -1490,6 +1512,12 @@ class Searcher:
             "so the regex can match across line boundaries."
         ) if multiline else None
         result = self._run_search_pipeline(cmd_parts, output_mode, limit, offset, context, warning=ml_note)
+        if "--crlf" in cmd_parts and _is_crlf_refusal(result.error):
+            if len(_CRLF_REFUSED_PATTERNS) >= 256:
+                _CRLF_REFUSED_PATTERNS.clear()
+            _CRLF_REFUSED_PATTERNS.add(pattern)  # the probes below then build the same command
+            cmd_parts.remove("--crlf")
+            result = self._run_search_pipeline(cmd_parts, output_mode, limit, offset, context, warning=ml_note)
         if not multiline and context == 0:  # context rows don't match: windowing them rescans the file
             self._window_long_matches(result, pattern, rg_executable)
         return result
@@ -1513,7 +1541,7 @@ class Searcher:
         for m in long_rows:
             path, rg_path = self.shell.quote(m.path), self.shell.quote_native(m.path)  # rg is native
             reads.append(
-                f"o=$({rg} -n -o -b -E none --max-columns 64 -e {pat} -- {rg_path} 2>/dev/null | grep -m1 '^{m.line_number}:'"
+                f"o=$({rg} -n -o -b -E none --max-columns 64 {_rg_crlf_flag(pattern)} -e {pat} -- {rg_path} 2>/dev/null | grep -m1 '^{m.line_number}:'"
                 f" | cut -d: -f2); case \"$o\" in ''|*[!0-9]*) ;; *) s=$((o > {span} ? o - {span} : 0)); "
                 f"echo $((o - s)); tail -c +$((s + 1)) -- {path} 2>/dev/null | head -c {2 * span} | base64;; esac")
         segments, _, _ = self.shell.fenced_read(*reads)

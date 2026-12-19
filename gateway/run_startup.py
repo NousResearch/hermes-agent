@@ -635,14 +635,24 @@ class GatewayStartupMixin:
         ``_is_resume_pending`` injection path owns the wording). Sessions whose adapter is offline stay
         ``resume_pending`` for the reconnect watcher, which re-calls this scoped to that ``platform``;
         sessions with a running agent are skipped so none is resumed twice."""
+        candidates = self._resume_pending_candidates(platform)
+        if candidates is None:
+            return 0
+        # Cold/reloading owner allowlists: prepared off the loop, then this same list is judged (#152902).
+        if not (homes := self._unready_authorization_homes(self._restored_source(e) for e in candidates)):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return len(self._schedule_resume_candidates(candidates))
+        task = self._retain_background_task(asyncio.create_task(self._resume_candidates_when_prepared(homes, candidates)))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if getattr(self, "_startup_restore_in_progress", False):  # the restore gate waits for it and its turns
+            self._startup_restore_tasks = [*(getattr(self, "_startup_restore_tasks", None) or []), task]
+        return 0
+
+    def _schedule_resume_candidates(self, candidates) -> list:
+        """The scheduling pass of ``_schedule_resume_pending_sessions``; returns the resume tasks."""
         from gateway.run import (
             _AGENT_PENDING_SENTINEL, _auto_continue_freshness_window, _is_fresh_gateway_interruption,
         )
         window = _auto_continue_freshness_window()
-        candidates = self._resume_pending_candidates(platform)
-        if candidates is None:
-            return 0
-        scheduled = 0
+        scheduled = []
         for entry in candidates:
             # Canonical admissions own restart decisions, including unknown pauses.
             # Legacy synthetic resume must not race their restored FIFO.
@@ -665,9 +675,6 @@ class GatewayStartupMixin:
                     getattr(source.platform, "value", source.platform),
                 )
                 continue
-            if not self._authorization_scope_ready(source):  # ty: ignore[missing-attribute]  # cold/reloading: re-run once prepared off-loop (#152902)
-                self._defer_until_authorization_ready(source, lambda: self._schedule_resume_pending_sessions(platform))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-                break  # the re-run schedules the rest; ones scheduled above are running by then
             if not self._resume_owner_authorized(entry.session_key, source):
                 continue
             # Claim the slot *before* spawning so an inbound message arriving before the task's first
@@ -687,9 +694,9 @@ class GatewayStartupMixin:
                 if tasks is None:
                     tasks = self._startup_restore_tasks = []
                 tasks.append(task)
-            scheduled += 1
+            scheduled.append(task)
         if scheduled:
-            logger.info("Scheduled auto-resume for %d restart-interrupted session(s)", scheduled)
+            logger.info("Scheduled auto-resume for %d restart-interrupted session(s)", len(scheduled))
         return scheduled
 
     def _startup_should_abort(self) -> bool:

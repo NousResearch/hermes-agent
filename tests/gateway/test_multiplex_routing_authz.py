@@ -297,6 +297,7 @@ def _vault_allowlist(mux, monkeypatch):
     return team_b, source, pulls
 
 
+@pytest.mark.platforms("posix")  # the real secrets.command provider resolves nothing on Windows
 def test_platform_event_on_a_cold_profile_waits_off_loop_and_is_delivered(mux, monkeypatch):
     """#152902: the secondary platform-event wrapper on a cold profile pulls its secret source off the
     loop, then authorizes the vault-allowlisted sender and dispatches the hook (never on-loop, never dropped)."""
@@ -318,21 +319,27 @@ def test_platform_event_on_a_cold_profile_waits_off_loop_and_is_delivered(mux, m
     assert pulls and loop_thread not in pulls
 
 
+@pytest.mark.platforms("posix")  # the real secrets.command provider resolves nothing on Windows
 def test_sync_check_during_a_reload_binds_the_prepared_policy_without_pulling_on_loop(mux, monkeypatch):
-    """#152902: once an async entry prepared team_b, a reset (reload) leaves synchronous on-loop checks
-    (auto-resume, revived loops, adapter callbacks) judging on that policy while it re-pulls off the loop."""
+    """#152902: once an async entry prepared team_b, a reload (``.env`` memo invalidated, then the source
+    reset) leaves synchronous on-loop checks (revived loops, the secondary bot's button callback) judging
+    on that policy while it re-pulls off the loop."""
     from gateway import profile_scope_prefetch as prefetch
     from hermes_cli import env_loader
+    from hermes_cli.profile_env import invalidate_env_file_cache
     from hermes_constants import hermes_home_key
 
     team_b, source, pulls = _vault_allowlist(mux, monkeypatch)
+    callback = mux.runner._make_adapter_auth_check(Platform.TELEGRAM, profile_name="team_b")
 
     async def _run():
         loop_thread = threading.current_thread()
         async with prefetch.prefetched_profile_scopes([team_b]):  # an earlier event's off-loop preparation
             pass
+        invalidate_env_file_cache()  # reload_env's order: the memo first, then the source pull
         env_loader.reset_secret_source_cache(team_b)
         assert mux.runner._revived_sender_authorized(source, "loop", "sid") is True
+        assert callback("99", "dm", "99") is True
         assert loop_thread not in pulls
         await asyncio.wait_for(prefetch._REFRESHING[hermes_home_key(team_b)], timeout=20)  # refreshed off-loop
         assert env_loader.secret_sources_ready(team_b)

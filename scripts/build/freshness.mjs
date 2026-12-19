@@ -260,8 +260,15 @@ export function rendererCurrent(out, inputs) {
 
 if (isMain(import.meta.url)) {
   const { values } = parseArgs({ options: {
-    source: { type: 'string' }, product: { type: 'string' }, out: { type: 'string' },
+    source: { type: 'string' }, product: { type: 'string' }, out: { type: 'string' }, products: { type: 'string' },
   } })
-  if (!values.source || !values.product || !values.out) throw new Error('--source, --product and --out are required')
-  console.log(JSON.stringify(productCurrent(values)))
+  if (values.source && values.products) {
+    const current = Object.entries(JSON.parse(values.products))
+      .filter(([product, out]) => productCurrent({ source: values.source, product, out }))
+      .map(([product]) => product)
+    console.log(JSON.stringify(current))
+  } else {
+    if (!values.source || !values.product || !values.out) throw new Error('--source, --product and --out are required')
+    console.log(JSON.stringify(productCurrent(values)))
+  }
 }

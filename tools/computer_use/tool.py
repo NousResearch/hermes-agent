@@ -27,7 +27,7 @@ from hermes_constants import get_hermes_home_override
 from agent.image_eviction_policy import image_dimensions_from_bytes
 from tools.computer_use.backend import ActionResult, CaptureResult, ComputerUseBackend, UIElement
 from tools.computer_use.cua_backend_parse import _positive_int
-from tools.computer_use.permissions import app_access_rules, read_only_rule_for
+from tools.computer_use.permissions import READ_ONLY_SESSION_RULE, app_access_rules, read_only_rule_for
 
 logger = logging.getLogger(__name__)
 
@@ -500,11 +500,20 @@ def _app_access_refusal(action: str, args: dict[str, Any], sid: str, backend) ->
             if _backends.get(sid) is backend:
                 _backend_read_only[sid] = rules
     target = args.get("app") if action == "focus_app" else getattr(backend, "_last_app", None)
-    if not str(target or "").strip():
+    if READ_ONLY_SESSION_RULE not in rules and not str(target or "").strip():
         reason = (f"{action} has no known target app and this profile has read-only apps "
                   f"({', '.join(sorted(rules))}); capture the app you mean to use first")
     elif (rule := read_only_rule_for(target, rules)) is None:
         return None
+    elif rule == READ_ONLY_SESSION_RULE:
+        reason = (f"{action} refused: this profile runs read-only computer-use sessions (computer_use.read_only_session): "
+                  "apps can be captured, not driven")
+        if rule not in current:
+            reason += ("; read-only sessions were turned off after this computer-use session started, which only "
+                       "applies to a new session (start a new chat or restart Hermes)")
+        return json.dumps({"ok": False, "action": action, "code": "read_only_session", "error": reason,
+                           "hint": "Read it with capture; interaction needs a new session after the user turns "
+                                   "read-only sessions off in Settings."})
     else:
         reason = f"{target!r} is read-only for this profile (computer_use.app_access: {rule}): it can be captured, not driven"
         if rule not in current:

@@ -7,7 +7,8 @@ import {
   getComputerUseStatus,
   grantComputerUsePermissions,
   type ProfileScope,
-  setComputerUseAppAccess
+  setComputerUseAppAccess,
+  setComputerUseReadOnlySession
 } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { AlertTriangle, Check, ExternalLink, Loader2, RefreshCw, X } from '@/lib/icons'
@@ -57,6 +58,88 @@ function PermissionRow({ granted, label, hint }: { granted: boolean | null; labe
 }
 
 /**
+ * Explicit restricted profile mode (`computer_use.read_only_session`). Turning it
+ * on applies to new chats; turning it off is a reviewed step that names what new
+ * chats get back, and running chats keep the restriction until they end.
+ */
+function ReadOnlySessionRow({
+  access,
+  onChange,
+  profile
+}: {
+  access: ComputerUseAppAccess
+  onChange: (next: ComputerUseAppAccess) => void
+  profile?: ProfileScope
+}) {
+  const { t } = useI18n()
+  const copy = t.settings.computerUse.appAccess
+  const [saving, setSaving] = useState(false)
+  const [reviewing, setReviewing] = useState(false)
+  const on = access.read_only_session === true
+
+  const save = useCallback(
+    async (enabled: boolean) => {
+      setSaving(true)
+
+      try {
+        onChange((await setComputerUseReadOnlySession(enabled, profile)).app_access)
+        setReviewing(false)
+      } catch (err) {
+        notifyError(err, copy.sessionSaveFailed)
+      } finally {
+        setSaving(false)
+      }
+    },
+    [copy.sessionSaveFailed, onChange, profile]
+  )
+
+  return (
+    <div className="grid gap-1.5 border-b border-border/50 pb-2" data-slot="computer-use-read-only-session">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <span className="flex items-center gap-2 text-sm font-medium">
+            {copy.sessionTitle}
+            {on && <Pill tone="primary">{copy.readOnly}</Pill>}
+          </span>
+          <p className="mt-0.5 text-[0.7rem] text-muted-foreground">{copy.sessionDescription}</p>
+        </div>
+        {!reviewing && (
+          <Button
+            disabled={saving}
+            onClick={() => (on ? setReviewing(true) : void save(true))}
+            size="sm"
+            variant={on ? 'text' : 'secondary'}
+          >
+            {on ? copy.sessionTurnOff : copy.sessionTurnOn}
+          </Button>
+        )}
+      </div>
+      {on && (access.withheld_toolsets?.length ?? 0) > 0 && (
+        <p className="text-[0.7rem] text-muted-foreground">
+          {copy.sessionWithheld} {[...(access.withheld_toolsets ?? []), 'write_file', 'patch'].join(', ')}
+        </p>
+      )}
+      {reviewing && (
+        <div className="grid gap-2 rounded-md bg-muted/40 p-2" data-slot="computer-use-read-only-session-review">
+          <p className="text-[0.7rem]">
+            <AlertTriangle className="mr-1 inline size-3" />
+            {copy.sessionReview}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button disabled={saving} onClick={() => void save(false)} size="sm" variant="destructive">
+              {copy.sessionConfirmOff}
+            </Button>
+            <Button disabled={saving} onClick={() => setReviewing(false)} size="sm" variant="text">
+              {copy.sessionKeep}
+            </Button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/**
  * Per-profile app access: apps the agent may capture but never drive. Enforced by
  * Hermes's computer_use dispatch, so it sits apart from the OS permission rows.
  * Adding a rule is only offered when no enabled toolset can control apps another
@@ -99,6 +182,7 @@ function AppAccessSection({
 
   return (
     <div className="grid gap-2 rounded-lg bg-background/55 p-2.5" data-slot="computer-use-app-access">
+      <ReadOnlySessionRow access={access} onChange={onChange} profile={profile} />
       <div className="min-w-0">
         <span className="text-sm font-medium">{copy.title}</span>
         <p className="mt-0.5 text-[0.7rem] text-muted-foreground">{copy.description}</p>

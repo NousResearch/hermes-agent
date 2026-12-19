@@ -1270,6 +1270,15 @@ export const en: Translations = {
         unsupported: 'Unsupported setting in config, treated as read only',
         bypass: 'Read-only apps can\'t be enforced while these tools are on for this agent, because they can control apps directly:',
         relaunch: 'Read only applies right away. Allowing interaction again takes effect in new chats.',
+        sessionTitle: 'Read-only chats',
+        sessionDescription: 'New chats for this agent get no terminal, code, browser or file-edit tools, and Computer Use can only look at apps. Hermes enforces this, not the OS.',
+        sessionTurnOn: 'Turn on',
+        sessionTurnOff: 'Turn off…',
+        sessionReview: 'Turning this off gives new chats the terminal, code, browser and file-edit tools back. In chats already running, file edits work again right away where those chats have the tools; their Computer Use stays read-only until you start a new chat.',
+        sessionConfirmOff: 'Turn off for new chats',
+        sessionKeep: 'Keep read-only',
+        sessionWithheld: 'Withheld:',
+        sessionSaveFailed: 'Read-only chats were not saved',
         saveFailed: 'Could not save app access'
       }
     },

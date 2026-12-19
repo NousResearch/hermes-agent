@@ -18,7 +18,7 @@ from hermes_cli.web_server_profiles import _plugin_terminal_backend_rows
 from tools.image_generation_catalog import picker_model_id
 from starlette.concurrency import run_in_threadpool
 from hermes_cli.web_models import (
-    ComputerUseAppAccess, TerminalBackendSelect, ToolsetEnvUpdate, ToolsetModelSelect, ToolsetPostSetup,
+    ComputerUseAppAccess, ComputerUseReadOnlySession, TerminalBackendSelect, ToolsetEnvUpdate, ToolsetModelSelect, ToolsetPostSetup,
     ToolsetProviderSelect, ToolsetToggle)
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
 from hermes_cli.web_routers._common import (
@@ -800,6 +800,28 @@ async def set_computer_use_app_access(body: ComputerUseAppAccess, profile: Optio
             return app_access_status()
 
     return {"ok": True, "app": app, "access": access, "app_access": await asyncio.to_thread(_run)}
+
+
+@router.put("/api/tools/computer-use/read-only-session")
+async def set_computer_use_read_only_session(body: ComputerUseReadOnlySession, profile: Optional[str] = None):
+    """Turn the profile's restricted mode (``computer_use.read_only_session``) on or off. On: new sessions get no
+    shell/script/browser toolsets and computer_use refuses all input. Off removes the key; running sessions and
+    computer-use runtimes keep the restriction until they are replaced."""
+    from tools.computer_use.permissions import app_access_status
+
+    def _run():
+        with config_write_scope(body.profile or profile):
+            config_write_allowed_or_409("save computer use read-only sessions")
+            config = load_config()
+            section = _dict_section(config, "computer_use")
+            if body.enabled:
+                section["read_only_session"] = True
+            else:
+                section.pop("read_only_session", None)
+            save_config(config)
+            return app_access_status()
+
+    return {"ok": True, "enabled": body.enabled, "app_access": await asyncio.to_thread(_run)}
 
 
 @router.post("/api/tools/computer-use/permissions/grant")

@@ -1117,6 +1117,15 @@ export const jaOverrides = {
         unsupported: '設定ファイルの値はサポートされていないため、読み取り専用として扱います',
         bypass: 'これらのツールがこのエージェントで有効な間は、アプリを直接操作できるため読み取り専用を強制できません:',
         relaunch: '読み取り専用はすぐに適用されます。操作の再許可は新しいチャットから有効になります。',
+        sessionTitle: '読み取り専用セッション',
+        sessionDescription: 'このエージェントの新しいチャットではターミナル・コード・ブラウザ・ファイル編集のツールが使えず、Computer Use はアプリを見ることしかできません。OS ではなく Hermes が強制します。',
+        sessionTurnOn: 'オンにする',
+        sessionTurnOff: 'オフにする…',
+        sessionReview: 'オフにすると、新しいチャットでターミナル・コード・ブラウザ・ファイル編集のツールが戻ります。実行中のチャットでは、そのツールがあればファイル編集はすぐに再び使えますが、Computer Use は新しいチャットを始めるまで読み取り専用のままです。',
+        sessionConfirmOff: '新しいチャットでオフにする',
+        sessionKeep: '読み取り専用のままにする',
+        sessionWithheld: '除外中:',
+        sessionSaveFailed: '読み取り専用セッションを保存できませんでした',
         saveFailed: 'アプリへのアクセスを保存できませんでした'
       }
     },

@@ -1358,6 +1358,7 @@ def _note_search_complete(file_ops, result, result_dict: dict, *, pattern: str, 
 # ---------------------------------------------------------------------------
 # Schemas + Registry
 # ---------------------------------------------------------------------------
+from tools.computer_use.permissions import read_only_session_refusal
 from tools.registry import registry, tool_error
 
 
@@ -1522,6 +1523,8 @@ def _handle_read_file(args, **kw):
 
 
 def _handle_write_file(args, **kw):
+    if (refused := read_only_session_refusal("write_file")) is not None:
+        return refused
     tid = kw.get("task_id") or "default"
     if not args.get("path") or not isinstance(args.get("path"), str):
         return tool_error(
@@ -1560,6 +1563,9 @@ def _owned(owner: str, fn, **call_kwargs):
 
 def _handle_patch(args, **kw):
     from hermes_cli.observability.shared_metrics_harness import record_file_edit
+
+    if (refused := read_only_session_refusal("patch")) is not None:
+        return refused
 
     tid = kw.get("task_id") or "default"
     shape = patch_shape(args)

@@ -1692,6 +1692,15 @@ export const deOverrides = {
         unsupported: 'Nicht unterstützte Einstellung in der Konfiguration, wird als „Nur lesen“ behandelt',
         bypass: 'Schreibgeschützte Apps lassen sich nicht durchsetzen, solange diese Werkzeuge für diesen Agenten aktiv sind, da sie Apps direkt steuern können:',
         relaunch: '„Nur lesen“ gilt sofort. Erneut erlaubte Bedienung gilt in neuen Chats.',
+        sessionTitle: 'Schreibgeschützte Sitzungen',
+        sessionDescription: 'Neue Chats dieses Agenten erhalten keine Terminal-, Code-, Browser- oder Dateibearbeitungs-Tools, und Computer Use kann Apps nur ansehen. Hermes erzwingt das, nicht das Betriebssystem.',
+        sessionTurnOn: 'Einschalten',
+        sessionTurnOff: 'Ausschalten…',
+        sessionReview: 'Beim Ausschalten erhalten neue Chats Terminal-, Code-, Browser- und Dateibearbeitungs-Tools zurück. In laufenden Chats funktionieren Dateibearbeitungen sofort wieder, sofern diese Chats die Tools haben; ihr Computer Use bleibt schreibgeschützt, bis du einen neuen Chat beginnst.',
+        sessionConfirmOff: 'Für neue Chats ausschalten',
+        sessionKeep: 'Schreibgeschützt lassen',
+        sessionWithheld: 'Entzogen:',
+        sessionSaveFailed: 'Schreibgeschützte Sitzungen wurden nicht gespeichert',
         saveFailed: 'App-Zugriff konnte nicht gespeichert werden'
       }
     },

@@ -151,6 +151,18 @@ export function setComputerUseAppAccess(
   })
 }
 
+export function setComputerUseReadOnlySession(
+  enabled: boolean,
+  profile?: ProfileScope
+): Promise<{ ok: boolean; enabled: boolean; app_access: ComputerUseAppAccess }> {
+  return window.hermesDesktop.api({
+    ...capabilityScoped(profile),
+    path: '/api/tools/computer-use/read-only-session',
+    method: 'PUT',
+    body: { enabled }
+  })
+}
+
 export function grantComputerUsePermissions(profile?: ProfileScope): Promise<ActionResponse> {
   return window.hermesDesktop.api<ActionResponse>({
     ...capabilityScoped(profile),

@@ -32,6 +32,8 @@ CORE_RUNTIME_KEYS: dict[str, str] = {
     "computer_use.backend": "plugins/computer_use/__init__.py configured_backend_name() (unset = cua)",
     # Open dict {app: read|interact}; unset = every app interactive.
     "computer_use.app_access": "tools/computer_use/permissions.py app_access_rules() (unset = no read-only apps)",
+    # Explicit restricted profile mode; unset/false = the profile is unchanged.
+    "computer_use.read_only_session": "tools/computer_use/permissions.py read_only_session() (unset = off)",
     "dashboard.kanban": "plugins/kanban/dashboard/plugin_api.py (bundled dashboard tab preferences)",
     # Open dict read by available_personalities(); root ``personalities`` is the schema twin.
     "agent.personalities": "hermes_cli/personality.py available_personalities()",

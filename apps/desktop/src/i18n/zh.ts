@@ -1404,6 +1404,15 @@ export const zhOverrides = {
         unsupported: '配置中的设置不受支持，按只读处理',
         bypass: '这些工具对此智能体开启时无法强制只读，因为它们可以直接控制应用：',
         relaunch: '只读立即生效。重新允许操作会在新对话中生效。',
+        sessionTitle: '只读会话',
+        sessionDescription: '此智能体的新对话没有终端、代码、浏览器和文件编辑工具,Computer Use 只能查看应用。由 Hermes 强制执行,而非操作系统。',
+        sessionTurnOn: '开启',
+        sessionTurnOff: '关闭…',
+        sessionReview: '关闭后,新对话将重新获得终端、代码、浏览器和文件编辑工具。正在进行的对话若有这些工具,文件编辑会立即恢复;其 Computer Use 在你开始新对话前仍保持只读。',
+        sessionConfirmOff: '对新对话关闭',
+        sessionKeep: '保持只读',
+        sessionWithheld: '已移除:',
+        sessionSaveFailed: '无法保存只读会话设置',
         saveFailed: '无法保存应用访问设置'
       }
     },

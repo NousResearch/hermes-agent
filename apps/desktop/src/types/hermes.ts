@@ -1488,6 +1488,10 @@ export interface ComputerUseAppAccess {
   unsupported: string[]
   /** Enabled toolsets that can control apps outside computer_use, making read only unenforceable. */
   bypass_toolsets: string[]
+  /** `computer_use.read_only_session`: new sessions get no shell/script/browser toolsets and no app input. */
+  read_only_session?: boolean
+  /** Toolsets the read-only session mode withholds (empty while it is off). */
+  withheld_toolsets?: string[]
 }
 
 export interface SessionSearchResult {

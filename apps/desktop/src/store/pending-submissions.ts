@@ -233,8 +233,18 @@ export function trackPendingSubmission(storedId: string, entry: PendingSubmissio
     adoptedLineages.add(lineage)
   }
 
+  const pending = unwritten.get(key)
   const held = readPendingSubmission(key, entry.id)
-  persist(() => window.localStorage.setItem(entryKey(key, entry.id), JSON.stringify(mergeReceipt(held, entry))))
+  const prior = pending?.[entry.id]
+  const merged = mergeReceipt(prior ? mergeReceipt(held, prior) : held, entry)
+  if (persist(() => window.localStorage.setItem(entryKey(key, entry.id), JSON.stringify(merged)))) {
+    if (pending) { delete pending[entry.id] }
+  } else if (merged.status || merged.displayText) {
+    // A plain unacknowledged send has no queue metadata to preserve.
+    const entries = pending ?? {}
+    entries[entry.id] = merged
+    unwritten.set(key, entries)
+  }
 }
 
 // Array.isArray narrows `unknown` to `any[]`; the helpers keep that wire shape.

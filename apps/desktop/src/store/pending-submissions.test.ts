@@ -328,11 +328,12 @@ it('projects the owner queue even when its receipt cannot be persisted', () => {
   const snapshot = (sequence: number) => ({ epoch: 'quota', sequence })
 
   try {
+    trackPendingSubmission('quota-tip', { id: 'served', text: 'hello', displayText: '/cmd' })
     reconcilePendingSubmissions('quota-tip', listed, snapshot(10))
     $sessions.set([{ id: 'quota-tip', _lineage_root_id: 'quota-chat' } as SessionInfo])
     migrateQueuedPrompts('quota-tip', 'quota-chat')
     reconcilePendingSubmissions('quota-tip', [], snapshot(9))
-    expect(getQueuedPrompts('quota-chat')).toMatchObject([{ id: 'served', serverStatus: 'queued' }])
+    expect(getQueuedPrompts('quota-chat')).toMatchObject([{ id: 'served', displayText: '/cmd', serverStatus: 'queued' }])
 
     reconcilePendingSubmissions('quota-chat', [], snapshot(11))
     reconcilePendingSubmissions('quota-chat', listed, snapshot(10))

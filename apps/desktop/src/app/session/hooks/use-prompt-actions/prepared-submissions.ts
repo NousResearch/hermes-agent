@@ -43,6 +43,9 @@ const SPENT_PREFIX = 'hermes.desktop.preparedSubmissions.spent.v2:'
 // The pre-v2 single blob: still honored, drained entry by entry as each tombstone clears.
 const LEGACY_SPENT_KEY = 'hermes.desktop.preparedSubmissions.spent.v1'
 const retired = new Map<string, string>()
+// Browser writes can fail at quota. Keep the serialized wire payload for an explicit
+// retry in this window, without retaining mutable attachment or composer objects.
+const volatileEntries = new Map<string, string>()
 
 function readLegacySpent(): Record<string, string> {
   const raw = window.localStorage.getItem(LEGACY_SPENT_KEY)
@@ -151,6 +154,8 @@ function readBrowserJournal(legacy: Record<string, PreparedSubmission>, listed: 
 
   const entries = Object.entries(readPrefixed(ENTRY_PREFIX, listed)).map(([key, entry]) => [key, JSON.parse(entry)])
 
+  for (const [key, value] of volatileEntries) { entries.push([key, JSON.parse(value)]) }
+
   return { ...legacy, ...Object.fromEntries(entries) }
 }
 
@@ -169,6 +174,7 @@ async function retireJournalEntry(key: string, id: string): Promise<void> {
   }
 
   // Remove first: under a full quota, the space this frees can let the marker write succeed.
+  volatileEntries.delete(key)
   window.localStorage.removeItem(ENTRY_PREFIX + key)
   const legacy: Record<string, PreparedSubmission> = JSON.parse(window.localStorage.getItem(STORAGE_KEY) || '{}')
 
@@ -316,10 +322,12 @@ export async function writePreparedSubmission(key: string, entry: PreparedSubmis
   const serialized = JSON.stringify(entry)
   try {
     window.localStorage.setItem(ENTRY_PREFIX + key, serialized)
+    volatileEntries.delete(key)
     clearSpent(key)
   } catch (error) {
     // Legacy sends have no server dedupe key: never send one without its retry guard.
     if (entry.legacyAttempted) { throw error }
+    volatileEntries.set(key, serialized)
     console.warn('[prepared-submission-write] Could not persist browser retry', error)
   }
 }

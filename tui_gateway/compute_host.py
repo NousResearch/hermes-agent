@@ -272,6 +272,7 @@ class ComputeHost:
                 server._persist_branch_seed(session)
             server._run_prompt_submit(
                 request_id, sid, session, text, display_kind=frame.get("display_kind") or None,
+                goal_reply=frame.get("goal_reply", "" if frame.get("display_kind") else text),
                 display_metadata=(frame.get("display_metadata")
                                   if isinstance(frame.get("display_metadata"), dict) else None))
             run_thread = session.get("_run_thread")

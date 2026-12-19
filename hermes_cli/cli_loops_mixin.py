@@ -13,19 +13,38 @@ from rich.markup import escape as _escape
 from session_rules.automation import DEFAULT_MAX_TURNS
 
 
-class GoalReminder(str):
+class AutomaticPrompt(str):
+    """Queue provenance survives until dequeue; matching text typed by a person stays human."""
+
+    verify_at: float = 0.0
+    human_text: str = ""
+
+    def __new__(cls, text, *, verify_at=0.0, human_text=""):
+        item = super().__new__(cls, text)
+        item.verify_at, item.human_text = verify_at, human_text
+        return item
+
+
+class GoalReminder(AutomaticPrompt):
     """Only automatic queue entries are revocable; identical user text is still a user message."""
 
     owner: tuple
 
-    def __new__(cls, text, mgr):
-        item = super().__new__(cls, text)
+    def __new__(cls, text, mgr, *, verify_at=0.0):
+        item = super().__new__(cls, text, verify_at=verify_at)
         item.owner = (mgr.session_id, mgr.state.created_at, mgr.state.round)
         return item
 
     def resolve(self, mgr):
         # The preceding slash command or another viewer may have changed the goal.
-        if mgr is None or mgr.is_waiting(resuming=True) or not mgr.is_active():
+        if mgr is None:
+            return None
+        if self.verify_at:
+            mgr.refresh()
+            if not (mgr.awaiting_user() and mgr.state.blocker_verify_pending
+                    and mgr.state.next_blocker_check_at == self.verify_at):
+                return None
+        elif mgr.is_waiting(resuming=True) or not mgr.is_active():
             return None
         if self.owner == (mgr.session_id, mgr.state.created_at, mgr.state.round):
             return str(self)
@@ -248,7 +267,7 @@ class CLILoopsMixin:
         if retry_msg:
             self._record_model_friction("retry")
         if retry_msg and hasattr(self, '_pending_input'):
-            self._pending_input.put(retry_msg)  # process_loop sends it to the agent
+            self._pending_input.put(AutomaticPrompt(retry_msg))  # replay, not a new reply
 
     def _cmd_undo(self, cmd_original: str):
         # "/undo" → 1, "/undo 3" → 3.
@@ -719,7 +738,7 @@ class CLILoopsMixin:
                             continue
                         prompt = mgr.due_prompt()
                         if prompt:
-                            self._pending_input.put(prompt)
+                            self._pending_input.put(AutomaticPrompt(prompt))
                     except Exception as exc:
                         logging.debug("heartbeat watchdog tick failed: %s", exc)
             finally:
@@ -746,7 +765,7 @@ class CLILoopsMixin:
                 decision = mgr.start_blocker_verify()
                 _print_decision_message(decision)
                 if (pending := getattr(self, "_pending_input", None)) is not None and decision.get("continuation_prompt"):
-                    pending.put(decision["continuation_prompt"])
+                    pending.put(GoalReminder(decision["continuation_prompt"], mgr, verify_at=mgr.state.next_blocker_check_at))
                 return
             if state is None or state.status != "active":
                 return
@@ -796,7 +815,7 @@ class CLILoopsMixin:
             state = mgr.state
             tick_no = state.ticks_fired if state else "?"
             _cprint(f"  {_DIM}{t('cli.loop.wakeup_firing', tick=tick_no)}{_RST}")
-            self._pending_input.put(wakeup)
+            self._pending_input.put(AutomaticPrompt(wakeup))
         except Exception as exc:
             logging.debug("loop tick injection failed: %s", exc)
             try:
@@ -862,7 +881,7 @@ class CLILoopsMixin:
                 and mgr.state is not None and getattr(self, "_subagent_monitor", None) is None):
             _cprint(f"  {_DIM}{t('cli.loop.remaining', label=mgr.state.remaining_label())}{_RST}")
 
-    def _maybe_continue_goal_after_turn(self) -> None:
+    def _maybe_continue_goal_after_turn(self, *, user_message: str = "", verify_at: float = 0.0) -> None:
         """Post-turn hook: judge the goal and maybe re-queue a continuation. A real user
         message already queued preempts judging (re-judged after their turn). Ctrl+C
         AUTO-PAUSES instead of judging — the judge on partial output nearly always says
@@ -884,6 +903,12 @@ class CLILoopsMixin:
             if pending is not None and not pending.empty():
                 try:
                     entries = [e[0] if isinstance(e, tuple) and e else e for e in list(pending.queue)]
+                    if mgr.awaiting_user():
+                        # Unlike a later reply, a queued notification cannot answer the blocker in
+                        # place of this turn. Do not silently discard the real reply or probe.
+                        from agent.completion_notices.rendering import ProcessNotificationBatch, TimelineNotification
+                        entries = [e for e in entries if not isinstance(e, (ProcessNotificationBatch, TimelineNotification))
+                                   and (not isinstance(e, AutomaticPrompt) or e.human_text)]
                     has_real_message = any(
                         not (isinstance(e, str) and _looks_like_slash_command(e)) for e in entries)
                 except Exception:
@@ -896,7 +921,8 @@ class CLILoopsMixin:
             if not mgr.is_active():
                 # Already paused on the user: an interrupted reply is no blocker check, and an
                 # interrupted verify turn is a failed one (the next check is scheduled).
-                _print_decision_message(mgr.abandon_blocker_verify())
+                if verify_at:
+                    _print_decision_message(mgr.abandon_blocker_verify(verify_at=verify_at))
                 return
             try:
                 mgr.pause(reason="user-interrupted (Ctrl+C)")
@@ -911,15 +937,15 @@ class CLILoopsMixin:
         # would grade the previous reply and burn the whole budget; same rule as the TUI's hook.
         last_response = "" if getattr(self, "_last_turn_failed", False) else self._last_assistant_response_text()
         if not last_response.strip():
-            if not mgr.is_active():
-                _print_decision_message(mgr.abandon_blocker_verify())  # a verify turn with no report
+            if verify_at and not mgr.is_active():
+                _print_decision_message(mgr.abandon_blocker_verify(verify_at=verify_at))
             return
         # Live subagents hold the goal (the manager counts them by session id; the agent's id is passed
         # too in case it rotated). Background processes are never a goal input.
         from hermes_cli.goals import count_active_delegations
         # The idle verify turns are this surface's automatic blocker checks, so a reply's miss is free.
         decision = mgr.evaluate_after_turn(
-            last_response, user_initiated=True,
+            last_response, user_initiated=bool(user_message), user_message=user_message, verify_at=verify_at,
             active_delegations=count_active_delegations(getattr(getattr(self, "agent", None), "session_id", None)),
             count_reply_misses=False)
         _print_decision_message(decision)

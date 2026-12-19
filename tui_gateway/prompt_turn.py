@@ -406,7 +406,7 @@ def _turn_outcome(result: Any, error_surface: dict | None = None) -> tuple[Any, 
 
 
 def _goal_followup_after_turn(
-    sid: str, session: dict, result: Any, status: str, raw: Any) -> str | None:
+    sid: str, session: dict, result: Any, status: str, raw: Any, *, user_message: str = "") -> str | None:
     """/goal continuation (mirrors gateway/run._post_turn_goal_continuation): the prompt to
     chain once ``running`` is released, or None.  Compression failures are never judge
     input: the error text is not work toward the goal, and judging it spends a turn."""
@@ -430,7 +430,7 @@ def _goal_followup_after_turn(
             from hermes_cli.goals import count_active_delegations
             # Live subagents hold the goal; background processes are never a goal input (CLI/gateway rule).
             decision = goal_mgr.evaluate_after_turn(
-                raw, user_initiated=True,
+                raw, user_initiated=bool(user_message), user_message=user_message,
                 active_delegations=count_active_delegations(getattr(session.get("agent"), "session_id", None)))
             if verdict_msg := decision.get("message") or "":
                 _emit("status.update", sid, {"kind": "goal", "text": verdict_msg})
@@ -1296,7 +1296,7 @@ def _run_prompt_submit(
     display_metadata: dict | None = None, image_paths: list[str] | None = None,
     queued_prompt_generation: int | None = None,
     terminal_callback: Callable[[dict[str, Any]], None] | None = None,
-    turn_author: dict | None = None, report_ownership_refusal: bool = True) -> bool:
+    turn_author: dict | None = None, report_ownership_refusal: bool = True, goal_reply: Any = None) -> bool:
     # Every dispatch binds the session's own row (session_key, real source) before the turn writes:
     # the synthesized turns that enter here directly (crash auto-continue, queued-prompt drain,
     # wake-ups) bypass prompt.submit's persist, and a row-less turn is otherwise materialized by
@@ -1311,6 +1311,9 @@ def _run_prompt_submit(
     if admitted is None:
         return False
     images, agent = admitted
+    # Only prompt.submit and its queue drain carry user input; internal submits default to no reply.
+    if queued_prompt_generation is not None and goal_reply is None and not (display_kind or turn_author):
+        goal_reply = text
     from gateway.warning_notifications import diagnostic_turn_muted
     from agent.notification_presentation import notification_config_snapshot
     with _session_profile_runtime_scope(session):
@@ -1371,7 +1374,9 @@ def _run_prompt_submit(
                 from tui_gateway.free_tier_task_done import note_task_done
                 note_task_done(session, st.result, st.agent, display_kind)
             _emit("message.complete", sid, payload)
-            goal_followup = _goal_followup_after_turn(sid, session, st.result, status, raw)
+            goal_followup = _goal_followup_after_turn(
+                sid, session, st.result, status, raw,
+                user_message=_coerce_message_text(goal_reply, image_urls=False))  # ty: ignore[unresolved-reference]  # server globals
             if status == "complete":
                 _after_complete_turn(sid, session, st, raw)
             # Goal judge + loop tick evaluation mutate persisted state AFTER message.complete: publish the

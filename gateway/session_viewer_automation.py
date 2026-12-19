@@ -91,7 +91,10 @@ def _special(mgr, kind, target, call, args, kwargs):
         return dispatch_goal_command(mgr, str(arg or ""), authorize_gate=lambda: None, last_user_message=last_user)
     if kind == "goal" and call == "evaluate_after_turn":
         with mgr.unless_replaced():
-            decision = mgr.evaluate_after_turn(str((args or [""])[0] or ""), user_initiated=True,
+            decision = mgr.evaluate_after_turn(str((args or [""])[0] or ""),
+                                               user_initiated=kwargs.get("user_initiated") is True,
+                                               user_message=kwargs.get("user_message") or "",
+                                               verify_at=kwargs.get("verify_at") or 0.0,
                                                count_reply_misses=bool(kwargs.get("count_reply_misses", True)))
         if mgr.superseded:
             mgr.refresh()

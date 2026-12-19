@@ -163,6 +163,28 @@ def _run(child):
     return _run_single_child(0, "produce the address", child, _StubParent())
 
 
+def test_child_trace_counts_occurrences_not_replayed_rows_or_provider_ids():
+    from agent.subagents.child_run import _build_tool_trace
+
+    call = {"id": "x", "function": {"name": "lookup"}}
+    first = {"role": "assistant", "tool_calls": [call], "_tool_call_uids": {"x": "a"}}
+    folded = {"role": "assistant", "tool_calls": [call, call], "_tool_call_uids": {"x": ["a", "b"]}}
+    result = {"role": "tool", "tool_call_id": "x"}
+    trace = _build_tool_trace([first, folded, {**result, "_tool_call_uid": "b", "content": "BB"},
+                               {**result, "_tool_call_uid": "a", "content": "A"}])
+    assert [entry.get("result_bytes") for entry in trace] == [1, 2]
+    orphan = {**result, "_tool_call_uid": "gone", "content": "unrelated"}
+    assert "result_bytes" not in _build_tool_trace([first, orphan])[0]
+    legacy = {"role": "assistant", "tool_calls": [call]}
+    assert len(_build_tool_trace([legacy, legacy])) == 2
+    # An id repeated in a single response may share one uid. Keep both slots on replay.
+    repeated = {**first, "tool_calls": [call, call]}
+    failed = {**result, "_tool_call_uid": "a", "content": '{"error":"failed"}'}
+    ok = {**result, "_tool_call_uid": "a", "content": "ok"}
+    trace = _build_tool_trace([repeated, failed, ok, repeated, failed, ok])
+    assert [entry.get("status") for entry in trace] == ["error", "ok"]
+
+
 class TestRunSingleChildSchemaValidation:
     def test_valid_first_try_no_retry(self):
         child = _StubChild(['{"city": "Berlin"}'])

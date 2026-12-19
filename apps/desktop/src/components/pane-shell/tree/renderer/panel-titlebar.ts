@@ -98,6 +98,13 @@ export function usePanelTitlebar(ref: RefObject<HTMLElement | null>, enabled: bo
     let lastChrome = chromeKey()
     let frame = 0
 
+    const remeasureAfterRepaint = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(measure)
+      })
+    }
+
     const unsubscribeChrome = $connection.subscribe(() => {
       const nextChrome = chromeKey()
 
@@ -106,14 +113,17 @@ export function usePanelTitlebar(ref: RefObject<HTMLElement | null>, enabled: bo
       }
 
       lastChrome = nextChrome
-      cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(() => {
-        frame = requestAnimationFrame(measure)
-      })
+      remeasureAfterRepaint()
     })
+
+    // Applying an RTL locale mirrors the layout: the panels swap sides at the same size, so a
+    // reservation measured before the switch stays on the wrong cluster (#136275).
+    const directionObserver = new MutationObserver(remeasureAfterRepaint)
+    directionObserver.observe(document.documentElement, { attributeFilter: ['dir'] })
 
     return () => {
       observer.disconnect()
+      directionObserver.disconnect()
       window.removeEventListener('resize', measure)
       window.removeEventListener(TITLEBAR_CHROME_CHANGED_EVENT, onChromeChanged)
       unsubscribeChrome()

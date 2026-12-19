@@ -53,7 +53,8 @@ export function tabStripScrollLeft({
 }
 
 /** Scroll `activeId`'s tab into view whenever the activation or the tab set
- *  changes. `last` drives the "+"-follows-the-final-tab case. */
+ *  changes, and keep it there while tabs or the strip change width. `last`
+ *  drives the "+"-follows-the-final-tab case. */
 export function useActiveTabVisible(
   scrollerRef: RefObject<HTMLDivElement | null>,
   activeId: string,
@@ -74,24 +75,64 @@ export function useActiveTabVisible(
       return
     }
 
-    // Rects, not offsetLeft: the tab's offsetParent is the header strip (the
-    // scroller itself isn't positioned), so offsets would be measured against
-    // the wrong origin.
-    const view = scroller.getBoundingClientRect()
-    const rect = tab.getBoundingClientRect()
-    const tabStart = rect.left - view.left + scroller.scrollLeft
+    const target = () => {
+      // Rects, not offsetLeft: the tab's offsetParent is the header strip (the
+      // scroller itself isn't positioned), so offsets would be measured against
+      // the wrong origin.
+      const view = scroller.getBoundingClientRect()
+      const rect = tab.getBoundingClientRect()
+      const tabStart = rect.left - view.left + scroller.scrollLeft
 
-    const next = tabStripScrollLeft({
-      clientWidth: scroller.clientWidth,
-      last,
-      scrollLeft: scroller.scrollLeft,
-      scrollWidth: scroller.scrollWidth,
-      tabEnd: tabStart + rect.width,
-      tabStart
+      return tabStripScrollLeft({
+        clientWidth: scroller.clientWidth,
+        last,
+        scrollLeft: scroller.scrollLeft,
+        scrollWidth: scroller.scrollWidth,
+        tabEnd: tabStart + rect.width,
+        tabStart
+      })
+    }
+
+    const reveal = () => {
+      const next = target()
+
+      if (next !== scroller.scrollLeft) {
+        scroller.scrollLeft = next
+      }
+    }
+
+    reveal()
+
+    if (typeof ResizeObserver !== 'function') {
+      return
+    }
+
+    // A width change with no scroll — a sent chat's title and status mark
+    // landing in its tab, the strip's own scroll arrow appearing and narrowing
+    // it — left the active tab clipped and pushed the "+" under that arrow, so
+    // a click on "+" scrolled instead of opening a tab. Follow those changes
+    // until the user scrolls the active tab out of view.
+    let following = true
+    const onScroll = () => {
+      following = target() === scroller.scrollLeft
+    }
+    const observer = new ResizeObserver(() => {
+      if (following) {
+        reveal()
+      }
     })
 
-    if (next !== scroller.scrollLeft) {
-      scroller.scrollLeft = next
+    observer.observe(scroller)
+
+    for (const child of scroller.children) {
+      observer.observe(child)
+    }
+
+    scroller.addEventListener('scroll', onScroll, { passive: true })
+
+    return () => {
+      observer.disconnect()
+      scroller.removeEventListener('scroll', onScroll)
     }
   }, [activeId, enabled, last, scrollerRef, tabCount])
 }

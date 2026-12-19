@@ -27,3 +27,17 @@ def test_lsp_upgrade_requires_fresh_consent(tmp_path, monkeypatch):
         else:
             save_config(load_config())
         assert read_raw_config()["lsp"] == updated
+
+    from hermes_cli.config import set_config_value
+
+    for name, initial in (("fresh", None), ("unstamped", {"lsp": {"install_strategy": "auto"}}),
+                          ("previous", {"_config_version": 59, **old})):
+        home = tmp_path / name
+        home.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        if initial is not None:
+            (home / "config.yaml").write_text(json.dumps(initial), encoding="utf-8")
+        set_config_value("lsp.enabled", "true")
+        assert step_migrate_config()["ok"]
+        assert load_config()["lsp"]["enabled"] is True
+        assert load_config()["lsp"]["install_strategy"] == "manual"

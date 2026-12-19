@@ -88,6 +88,9 @@ def transcript_append_kwargs(session_id: str, message: dict[str, Any], *, fallba
         # notification turns, #82888). DB-only; stripped from provider-bound payloads.
         "display_kind": message.get("display_kind"),
         "display_metadata": message.get("display_metadata"),
+        # A writer that minted the row's uid (the gateway's fallback writer mints its accepted final's
+        # at write time, so the turn's result can name it) keeps that uid; None is minted at insert.
+        "message_uid": message.get("message_uid") if isinstance(message.get("message_uid"), str) else None,
     }
     for key in _BOUND_TEXT_KEYS:
         kwargs[key] = _bindable_text(kwargs[key])

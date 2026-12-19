@@ -359,17 +359,16 @@ class SQLiteMessageRepository:
             raise
         return BatchAppendResult(outcomes=tuple(committed))
 
-    def record_turn_completion(self, session_id: SessionId, completion: Any, message_uid: Optional[str] = None, *,
-                               final_text: Optional[str] = None) -> bool:
+    def record_turn_completion(self, session_id: SessionId, completion: Any, message_uid: str) -> bool:
         from persistence.conversation.turn_completion import completion_key, completion_uid_key, is_final_reply
         from persistence.sqlite.authority._admission_store import _canonical_chain
         from persistence.sqlite.authority._local import local_physical_target
-        if completion is None or not (message_uid or final_text):
+        if completion is None or not message_uid:
             return False
         columns = ('role', 'content', 'tool_calls', 'display_kind', 'finish_reason', 'display_metadata')
 
         def _do(conn) -> bool:
-            admission = conn.execute('SELECT target_session_id, generation, status, transcript_mark FROM session_admissions '
+            admission = conn.execute('SELECT target_session_id, generation, status FROM session_admissions '
                                      'WHERE admission_id=?', (completion.admission_id,)).fetchone()
             if (admission is None or admission[1] != completion.generation
                     or admission[2] not in ('started', 'unknown')):
@@ -378,16 +377,9 @@ class SQLiteMessageRepository:
             if session_id not in lineage:
                 return False  # another session's reply never completes this turn
             marks = ','.join('?' * len(lineage))
-            if message_uid:
-                reply = conn.execute(
-                    f"SELECT id, message_uid, {', '.join(columns)} FROM messages WHERE message_uid=? AND active=1 "
-                    f"AND session_id IN ({marks}) ORDER BY id DESC LIMIT 1", (str(message_uid), *lineage)).fetchone()
-            else:
-                # The accepted answer's own row, by its text, written after this claim began.
-                reply = conn.execute(
-                    f"SELECT id, message_uid, {', '.join(columns)} FROM messages WHERE role='assistant' AND active=1 "
-                    f"AND session_id IN ({marks}) AND id > ? AND content=? ORDER BY id DESC LIMIT 1",
-                    (*lineage, admission[3] if type(admission[3]) is int else 0, final_text)).fetchone()
+            reply = conn.execute(
+                f"SELECT id, message_uid, {', '.join(columns)} FROM messages WHERE message_uid=? AND active=1 "
+                f"AND session_id IN ({marks}) ORDER BY id DESC LIMIT 1", (str(message_uid), *lineage)).fetchone()
             if reply is None or not reply[1] or not is_final_reply(dict(zip(columns, reply[2:]))):
                 return False  # not durable (or not a final reply): no record
             uid = str(reply[1])

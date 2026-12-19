@@ -109,15 +109,28 @@ def _accept(booted, chat, captured):
     """The gateway's acceptance point (``commit_and_publish``): the result's settled outcome, and a
     ``completed`` one records the turn's completion. Then the process dies before the settle."""
     from gateway.session_results import prepare_result
+    try:  # the agent fixes the canonical final uid as its result leaves run_conversation
+        from agent.conversation_loop import _export_final_message_uid
+    except ImportError:  # before the canonical uid
+        def _export_final_message_uid(_):
+            return None
     row = {'admission_id': chat.lost.admission_id, 'generation': chat.lost.generation,
            'target_session_id': chat.lost.target_session_id, 'payload': {'text': 'book the flight 42'}}
     value = captured['result']
+    _export_final_message_uid(value)
+    present = captured.pop('present', None)
+    if present is not None:
+        value['final_response'] = present(value['final_response'])  # presentation after the uid is fixed
     outcome, _ = prepare_result(row, value.get('final_response') or '', 'completed', captured)
     try:
         from gateway.turn_completion import record_accepted_completion
     except ImportError:  # before the gateway recorded completion
         return
-    record_accepted_completion(booted.persistence, row, outcome, captured, value.get('final_response') or '')
+    import inspect
+    if 'response' in inspect.signature(record_accepted_completion).parameters:  # def471d3's text lookup
+        record_accepted_completion(booted.persistence, row, outcome, captured, value.get('final_response') or '')
+    else:
+        record_accepted_completion(booted.persistence, row, outcome, captured)
 
 
 def _finalizing_agent(persistence, sid):
@@ -275,10 +288,53 @@ async def _turn_fallback(runner, booted, chat, monkeypatch):
     _accept(booted, chat, {'result': result, 'usage': {}})
 
 
+def _turn_exact(runner, booted, chat, monkeypatch):
+    """A verification draft with the final's exact text is durable, a tool call follows, and the final's
+    own insert fails (held for retry). Only the final's uid may prove completion: none is durable."""
+    import sqlite3
+    agent = _flushing_agent(booted.persistence, chat.lost.target_session_id)
+    messages = [{'role': 'user', 'content': 'book the flight 42'}, {'role': 'assistant', 'content': 'Flight booked.'}]
+    agent._flush_messages_to_session_db(messages, [])  # the draft a stop gate sent back for checks
+    call = {'id': 'c1', 'type': 'function', 'function': {'name': 'terminal', 'arguments': '{}'}}
+    messages += [{'role': 'assistant', 'content': '', 'tool_calls': [call]},
+                 {'role': 'tool', 'tool_call_id': 'c1', 'content': 'ok'}]
+    agent._flush_messages_to_session_db(messages, [])
+    real = booted.persistence
+
+    class FailingInsert:  # the final's insert alone is rejected (a full disk), the store otherwise intact
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+        class messages:
+            @staticmethod
+            def append_batch(*args, **kwargs):
+                raise sqlite3.OperationalError('database or disk is full')
+    agent.persistence = agent._session_db = FailingInsert()
+    messages.append({'role': 'assistant', 'content': 'Flight booked.'})
+    try:
+        agent._flush_messages_to_session_db(messages, [])
+    except sqlite3.DatabaseError:  # the writer's failure, held for retry
+        pass
+    agent.persistence = agent._session_db = real
+    _accept(booted, chat, {'result': {'final_response': 'Flight booked.', 'completed': True, 'messages': messages}})
+
+
+def _turn_media(runner, booted, chat, monkeypatch):
+    """The final is durable (after an identical earlier draft); delivery then appends an auto-media
+    suffix to the reply text. The completion names the final's own row by uid, never by text."""
+    agent = _flushing_agent(booted.persistence, chat.lost.target_session_id)
+    messages = [{'role': 'user', 'content': 'book the flight 42'}, {'role': 'assistant', 'content': 'Flight booked.'},
+                {'role': 'user', 'content': '[verify before finishing]'},
+                {'role': 'assistant', 'content': 'Flight booked.'}]
+    agent._flush_messages_to_session_db(messages, [])
+    _accept(booted, chat, {'result': {'final_response': 'Flight booked.', 'completed': True, 'messages': messages},
+                           'present': lambda text: text + '\nMEDIA:/a.png'})
+
+
 _TURNS = {'copied': _turn_copied, 'interrupted': _turn_interrupted, 'interim': _turn_interim, 'text': _turn_text,
           'microcompact': _turn_microcompact, 'codex': _turn_codex, 'summary': _turn_summary,
-          'fallback': _turn_fallback}
-_COMPLETED = ('text', 'microcompact', 'codex', 'summary', 'fallback')
+          'fallback': _turn_fallback, 'exact': _turn_exact, 'media': _turn_media}
+_COMPLETED = ('text', 'microcompact', 'codex', 'summary', 'fallback', 'media')
 
 
 @pytest.mark.asyncio

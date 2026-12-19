@@ -384,6 +384,18 @@ def _reserve_tool_batch_uids(agent, rows: list[dict], messages: list[dict]) -> N
             issued.add(row[MESSAGE_UID])
 
 
+def _mint_final_reply_uids(batch_rows: list[dict[str, Any]], batch_msgs: list[dict]) -> None:
+    """A final reply's identity is minted at write time, on the live dict, before the insert: a write
+    that fails keeps it, so the turn's result names exactly this row (``final_message_uid``) whether
+    or not it became durable, and the retry writes the same uid. Done after nothing else (a row that
+    already carries a uid keeps it)."""
+    from persistence.conversation.turn_completion import is_final_reply
+    from session_rules.turns import mint_uid
+    for row, msg in zip(batch_rows, batch_msgs):
+        if not row.get(MESSAGE_UID) and "_row_id" not in row and is_final_reply(row):
+            row[MESSAGE_UID] = msg[MESSAGE_UID] = mint_uid()
+
+
 def _db_flush_write(agent, batch_rows: list[dict[str, Any]], batch_msgs: list[dict], messages: list[dict]) -> None:
     """One transaction for the turn's new rows; markers are stamped only on acknowledgement. A write that raises
     may still have committed; the uids reserved before it stay on the live dicts and in the session uid set, so
@@ -397,6 +409,7 @@ def _db_flush_write(agent, batch_rows: list[dict[str, Any]], batch_msgs: list[di
     }
     if (store := agent_interface(agent)) is not None:
         _reserve_tool_batch_uids(agent, batch_rows, batch_msgs)
+        _mint_final_reply_uids(batch_rows, batch_msgs)  # after the tool-batch reservation reads the batch
         result = store.messages.append_batch(agent.session_id, [_new_message(row) for row in batch_rows], **guards)
         # Stamp each row with the state the write gave it, as the store's own writer stamps the dicts it takes. A
         # restored row the store skipped (no row address, no snapshot) is only marked durable, as that writer marks it.
@@ -406,6 +419,7 @@ def _db_flush_write(agent, batch_rows: list[dict[str, Any]], batch_msgs: list[di
                 continue
             row.update((key, value) for key, value in outcome.as_row_annotation().items() if value is not None)
     else:
+        _mint_final_reply_uids(batch_rows, batch_msgs)
         agent._session_db.append_messages_batch(
             session_id=agent.session_id, messages=batch_rows,
             compression_lock_holder=getattr(agent, "_active_compression_lock_holder", None), **guards)

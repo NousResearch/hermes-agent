@@ -1862,6 +1862,7 @@ def run_conversation(
             # person types into keeps its budget of keep-alives while idle (prompt_cache_lifecycle).
             end_turn_prompt_cache_warming(agent)
         observation.result = result
+    _export_final_message_uid(result)
     fence_result_reply(result)
     # Joined before settle_held_final so a held transform sees the lead, unless a collapsed partial already ran it.
     from agent.primary_auth_fallback import lead_failed_turn_with_primary_auth
@@ -1875,6 +1876,20 @@ def run_conversation(
     from agent.reply_delivery import export_pending_reply
     export_pending_reply(agent, result)
     return result
+
+
+def _export_final_message_uid(result: Any) -> None:
+    """The canonical final reply uid (``final_message_uid``), set once here, before any presentation
+    change (held-final settle, auto-media, formatting): the uid the writer minted for the turn's tail
+    reply. The gateway records the turn's completion against exactly this uid (gateway/turn_completion.py)."""
+    if not isinstance(result, dict) or "final_message_uid" in result:
+        return
+    from persistence.conversation.turn_completion import is_final_reply
+    from session_rules.turns import message_uid_or_none
+    messages = result.get("messages") or ()
+    tail = messages[-1] if messages else None
+    if isinstance(tail, dict) and is_final_reply(tail) and (uid := message_uid_or_none(tail)) is not None:
+        result["final_message_uid"] = uid
 
 
 _FAILED_TURN_ERROR_MAX_CHARS = 2000

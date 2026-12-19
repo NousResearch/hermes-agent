@@ -179,18 +179,16 @@ class MessageWritesMixin(MessageBase):
     def turn_completion(self, message_uid: str) -> Optional[tuple[str, int]]:
         return self._ns(self._backend.scope).get("turn_completion_uids", {}).get(message_uid)
 
-    def record_turn_completion(self, session_id: SessionId, completion: Any, message_uid: Optional[str] = None, *,
-                               final_text: Optional[str] = None) -> bool:
-        """The store's ``record_turn_completion``: only for a durable, final reply in ``session_id`` (by uid, else by text)."""
+    def record_turn_completion(self, session_id: SessionId, completion: Any, message_uid: str) -> bool:
+        """The store's ``record_turn_completion``: only for the durable, final reply ``message_uid`` in ``session_id``."""
         from persistence.conversation.turn_completion import is_final_reply
         scope = self._backend.scope
-        if completion is None or not (message_uid or final_text):
+        if completion is None or not message_uid:
             return False
         with self._write_transaction(scope):
             transcript = self._ns(scope).get("transcripts", {}).get(str(session_id))
             active = list(transcript.active()) if transcript is not None else []
-            rows = [row for row in active if (row.message.message_uid == message_uid if message_uid
-                                              else row.message.role == "assistant" and row.message.content == final_text)]
+            rows = [row for row in active if row.message.message_uid == message_uid]
             if not rows or not rows[-1].message.message_uid:
                 return False
             message = rows[-1].message

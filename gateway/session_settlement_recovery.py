@@ -207,7 +207,7 @@ def commit_and_publish(authority, live, ref, row, response, outcome, captured, s
         # The gateway's acceptance point: a completed result records the turn's completion before
         # the settle commits (gateway/turn_completion.py), so a crash between them is not lost.
         from gateway.turn_completion import record_accepted_completion
-        record_accepted_completion(authority_persistence(authority), row, prepared[0], captured, response)
+        record_accepted_completion(authority_persistence(authority), row, prepared[0], captured)
     admission_id = row['admission_id']
     # ``live`` is the drain's own entry: a delete committing on the loop after this write may
     # already have dropped it from ``authority.sessions``.

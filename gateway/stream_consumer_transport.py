@@ -395,6 +395,8 @@ class StreamTransportMixin:
                 return ok
         self._last_edit_overflowed = False
         try:
+            if self._fallback_final_send:
+                return False  # got_done owns the single replacement send
             if self._message_id is None:
                 if not self._edit_supported and not finalize:
                     # A failed send disabled edits: a preview sent now could never be updated and
@@ -631,6 +633,17 @@ class StreamTransportMixin:
             )
             self._egress_declined = True
             self._edit_supported = False
+            return False
+        # A missing active preview no longer contributes a visible prefix. This
+        # also holds after a split: text is the active tail, not the sealed heads.
+        # Partial-overflow receipts have a known delivered prefix handled below.
+        raw_response = getattr(result, "raw_response", None)
+        if ("message to edit not found" in str(getattr(result, "error", "")).lower()
+                and not (isinstance(raw_response, dict) and raw_response.get("partial_overflow"))):
+            self._last_sent_text = ""
+            self._message_id = None
+            self._final_content_delivered = False
+            self._enter_fallback_mode("")
             return False
         turn_final = finalize and is_turn_final
         if (turn_final and self.cfg.cursor and self._last_sent_text.endswith(self.cfg.cursor)

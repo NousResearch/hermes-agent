@@ -278,3 +278,42 @@ def test_quota_exhausted_row_with_unknown_reset_sorts_behind_healthy_row(tmp_pat
             {**_entry(healthy), "id": "e_ok", "base_url": "https://healthy.example/v1"},
         ])
         assert resolve_codex_catalog_credentials() == (healthy, "https://healthy.example/v1")
+
+
+def test_terminally_rejected_singleton_with_mirrored_pool_row_falls_through(tmp_path, monkeypatch):
+    """An expired singleton whose refresh grant was terminally rejected must fall through to a
+    healthy sibling even when its mirrored pool row still carries the same refresh_token."""
+    from hermes_cli.auth_codex import (
+        _TERMINALLY_REJECTED_CODEX_GRANTS, _refresh_grant_fingerprint, resolve_codex_catalog_credentials)
+
+    home = _catalog_home(tmp_path, monkeypatch)
+    expired, live = _jwt(-60), _jwt(86400)
+    rejected_rt = "rejected-grant-token"
+    grant_fp = _refresh_grant_fingerprint(rejected_rt)
+    _TERMINALLY_REJECTED_CODEX_GRANTS.add(grant_fp)
+    try:
+        _write_auth(home, providers={
+            "openai-codex": {"tokens": {"access_token": expired, "refresh_token": rejected_rt}, "auth_mode": "chatgpt"}
+        }, pool=[
+            _entry(expired, refresh_token=rejected_rt),
+            {**_entry(live), "id": "e1", "base_url": "https://healthy.example/v1"},
+        ])
+        assert resolve_codex_catalog_credentials() == (live, "https://healthy.example/v1")
+    finally:
+        _TERMINALLY_REJECTED_CODEX_GRANTS.discard(grant_fp)
+
+
+def test_unexpired_auth_failed_pool_row_without_reset_skips_to_healthy_sibling(tmp_path, monkeypatch):
+    """An unexpired pool row benched for a 401 with no reset timestamp must be skipped by both
+    ``_pool_codex_credential`` and ``resolve_codex_catalog_credentials``."""
+    from hermes_cli.auth_codex import resolve_codex_catalog_credentials
+
+    home = _catalog_home(tmp_path, monkeypatch)
+    bad, healthy = _jwt(86400), _jwt(86400)
+    _write_auth(home, pool=[
+        {**_entry(bad, last_status="exhausted", last_error_code=401, failure_reason="auth"),
+         "id": "e_bad", "base_url": "https://bad.example/v1"},
+        {**_entry(healthy), "id": "e_ok", "base_url": "https://healthy.example/v1"},
+    ])
+
+    assert resolve_codex_catalog_credentials() == (healthy, "https://healthy.example/v1")

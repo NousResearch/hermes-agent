@@ -1177,6 +1177,12 @@ def _pool_entries(auth_store: dict[str, Any], provider_id: str) -> Optional[list
     return entries if isinstance(entries, list) else None
 
 
+def _pool_entry_is_unusable(entry: dict[str, Any]) -> bool:
+    """True when *entry* is dead or benched by an auth failure (never usable for inference or listing)."""
+    status = entry.get("last_status")
+    return status == "dead" or (status == "exhausted" and not _entry_is_rate_limit_exhausted(entry))
+
+
 def _pool_entry_in_cooldown(entry: dict[str, Any], now: float) -> bool:
     """True when *entry* is in a future cooldown window or quota-exhausted with an unknown reset."""
     from agent.credential_pool import _parse_absolute_timestamp
@@ -1184,7 +1190,6 @@ def _pool_entry_in_cooldown(entry: dict[str, Any], now: float) -> bool:
     return (reset_at is not None and reset_at > now) or (
         reset_at is None and _entry_is_rate_limit_exhausted(entry)
     )
-
 
 def _pool_codex_credential(exclude_access_tokens: Collection[str] = ()) -> tuple[str, str]:
     """``(access_token, row base_url)`` of the first pool entry with a non-empty access_token that is
@@ -1204,7 +1209,7 @@ def _pool_codex_credential(exclude_access_tokens: Collection[str] = ()) -> tuple
             token = entry.get("access_token")
             # A revoked (DEAD) row never serves a request: resolving it made model pickers list
             # fallback models while a healthy row sat behind it (#140838).
-            if _nonempty_str(token) and not _pool_entry_in_cooldown(entry, now) and entry.get("last_status") != "dead":
+            if _nonempty_str(token) and not _pool_entry_is_unusable(entry) and not _pool_entry_in_cooldown(entry, now):
                 if token.strip() in exclude_access_tokens:
                     continue
                 return token.strip(), _stripped(entry.get("base_url"))
@@ -1227,8 +1232,8 @@ def _codex_singleton_is_refreshable() -> bool:
 
 def _pool_row_is_refreshable(entry: dict[str, Any]) -> bool:
     from hermes_cli.auth import _nonempty_str
-    return _nonempty_str(entry.get("refresh_token"))
-
+    rt = entry.get("refresh_token")
+    return _nonempty_str(rt) and _refresh_grant_fingerprint(rt) not in _TERMINALLY_REJECTED_CODEX_GRANTS
 
 def resolve_codex_catalog_credentials() -> tuple[str, str]:
     """``(access_token, base_url)`` for read-only model-catalog discovery; ``("", "")`` when none.
@@ -1266,9 +1271,7 @@ def resolve_codex_catalog_credentials() -> tuple[str, str]:
     try:
         for entry in _codex_pool_dicts(read_credential_pool("openai-codex")):
             token = entry.get("access_token")
-            if not _nonempty_str(token) or entry.get("last_status") == "dead":
-                continue
-            if entry.get("last_status") == "exhausted" and not _entry_is_rate_limit_exhausted(entry):
+            if not _nonempty_str(token) or _pool_entry_is_unusable(entry):
                 continue
             (cooling if _pool_entry_in_cooldown(entry, now) else non_cooling).append(entry)
     except Exception:
@@ -1276,7 +1279,7 @@ def resolve_codex_catalog_credentials() -> tuple[str, str]:
 
     # When the expired primary pool row can still refresh, direct runtime resolution refreshes
     # and selects it — so do not advertise another account's gated models in its place.
-    if primary[0] and any(
+    if primary[0] and primary_source == "credential_pool" and any(
         _stripped(e.get("access_token")) == primary[0] and _pool_row_is_refreshable(e)
         for e in non_cooling
     ):

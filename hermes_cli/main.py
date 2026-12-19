@@ -1357,15 +1357,14 @@ def _start_chat_background_prefetch() -> None:
         ).start()
 
 
-def _first_run_setup_guard(args) -> None:
-    """No provider configured: offer `hermes setup` (TTY) or exit 1 with guidance. A named profile is told
+def _first_run_setup_guard(args) -> bool:
+    """Offer setup and return provider readiness, or exit 1 on decline/non-TTY. A named profile is told
     its own fix: provider selection is per profile, and a bare `hermes config set` edits another home."""
     from agent.auxiliary_unavailable import no_provider_message_for_profile
     from hermes_cli.setup import is_interactive_stdin, print_noninteractive_setup_guidance
     profile_message = no_provider_message_for_profile()
-    print()
-    print(profile_message or "It looks like Hermes isn't configured yet -- no API keys or providers found.")
-    print()
+    msg = profile_message or "It looks like Hermes isn't configured yet -- no API keys or providers found."
+    print(f"\n{msg}\n")
     if profile_message is None:
         print("  Run:  hermes setup\n")
     if not is_interactive_stdin():
@@ -1379,9 +1378,11 @@ def _first_run_setup_guard(args) -> None:
         reply = "n"
     if reply in {"", "y", "yes"}:
         cmd_setup(args)
-        return
-    print()
-    print("You can run 'hermes setup' at any time to configure.")
+        configured = _has_any_provider_configured()
+        if configured:
+            print("Starting Hermes...")
+        return configured
+    print("\nYou can run 'hermes setup' at any time to configure.")
     sys.exit(1)
 
 
@@ -1416,8 +1417,7 @@ def cmd_chat(args):
     # The TUI owns its first-run state: it renders "Setup Required" with in-place /setup.
     # The classic prompt only fronts the classic CLI.
     provider_configured = _has_any_provider_configured()
-    if not use_tui and not provider_configured and not user_config_ignored():  # setup is refused under the flag
-        _first_run_setup_guard(args)
+    if not use_tui and not provider_configured and not user_config_ignored() and not _first_run_setup_guard(args):
         return
 
     _start_chat_background_prefetch()

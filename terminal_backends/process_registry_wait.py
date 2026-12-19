@@ -50,6 +50,7 @@ class ProcessLingerMixin:
     _lock: threading.Lock
     _running: dict
     _finished: dict
+    _completion_consumed: set
 
     def _reconcile_local_exit(self, session) -> None:
         raise NotImplementedError
@@ -60,6 +61,28 @@ class ProcessLingerMixin:
     @staticmethod
     def _oneshot_completion_wait_seconds() -> float:
         raise NotImplementedError
+
+    @staticmethod
+    def _reader_finalizing(session) -> bool:
+        raise NotImplementedError
+
+    @staticmethod
+    def _exit_snapshot(session, status: str) -> dict:
+        raise NotImplementedError
+
+    def failed_at_start(self, session, window: float) -> dict | None:
+        """The exit snapshot of a local spawn that failed (non-zero exit) within ``window`` seconds,
+        consumed like a ``wait`` result so nothing reports it twice; ``None`` while it still runs, or
+        when it ended cleanly (a daemonizing launcher exits 0 and leaves its server running).
+        Sandbox spawns are skipped: their poller reads the exit every 2 s, past any short window."""
+        with self._lock:
+            tracked = self._running.get(session.id) or self._finished.get(session.id)
+        if tracked is not session or session.env_ref is not None or not session._completion_event.wait(window):
+            return None
+        if session.exit_code in (0, None) or self._reader_finalizing(session):
+            return None
+        self._completion_consumed.add(session.id)
+        return self._exit_snapshot(session, "exited")
 
     def wait_for_pending_completions(
         self, task_id: Optional[str] = None, *, timeout: float | None = None, poll_interval: float = 1.0,

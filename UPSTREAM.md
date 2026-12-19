@@ -2,9 +2,36 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `a32374f7c1ece2fa0895527fe6bf1fefee31b9ba`
+Pinned commit: `ffc86647055c3943038c06ac8c0812a063045213`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `ffc86647055`
+
+The interval `a32374f7c1ece2fa0895527fe6bf1fefee31b9ba..ffc86647055c3943038c06ac8c0812a063045213` contains **11 non-merge commits** (**11 total** including **0 merge commits**). The individual commit diffs touch **40 commit-file entries** across **14 distinct paths** and sum to **`+724/-201`**; the net tree delta is **14 files**, **`+554/-31`** (**net `+523`**), because successive commits revise the same runtime-session, receipt, execution, and regression-test paths. The cumulative interval `580460aaab995a8091689a1ef53f4fe0191d97eb..ffc86647055c3943038c06ac8c0812a063045213` contains **2,521 non-merge commits** (**2,679 total** including **158 merge commits**). Its individual non-merge commit diffs touch **8,738 commit-file entries** across **3,170 distinct path entries** and sum to **`+205,829/-54,309`**; the net tree delta is **3,137 files**, **`+180,776/-29,256`** (**net `+151,520`**). Neither interval changes a `.rs` path. The 11 commits change no `skills/`, `optional-skills/`, or `locales/` path; the cumulative net delta's **3** `skills/`, **7** `optional-skills/`, and **35** `locales/` paths all predate this interval. No Rust source was changed.
+
+The 11 commits form one Python worker persistence series: six commits bound long-transcript receipts and page large annotation replies, then five commits bound slow-commit recovery and replay deadlines. Every commit is listed once below with its file count and `+/-` total.
+
+| Upstream commit | Subsystem | Files | `+/-` | Change |
+|---|---|---:|---:|---|
+| `8715e399656` | long-prune receipts | 9 | `+49/-19` | Removes the 1,000-row batch ceiling and raises the receipt payload budget to 64 MiB so a long kept transcript can be handed to the owner. |
+| `04e4884d85d` | refusal before journaling | 2 | `+58/-10` | Measures the canonical request before journaling, releases an over-cap prune without a pending entry, and enlarges reply and escaped-journal budgets. |
+| `6805b74eb8a` | receipt reply bound | 5 | `+75/-18` | Refuses an over-cap stored result inside its transaction and removes an unanswerable pending entry; introduces append chunking that the next commit replaces. |
+| `be437ed59a8` | atomic append and annotation pages | 6 | `+150/-39` | Restores one receipt and transaction per append and pages long annotation lists instead of allowing a durable prefix or splitting paired rows. |
+| `4c0afd288f6` | paged wire replay | 5 | `+131/-71` | Stores whole results for exact replay by sequence while returning compact page descriptors on the wire; page data is a transient cache with terminal cleanup. |
+| `f93e1f380ee` | annotation page bounds | 3 | `+9/-7` | Uses compact JSON consistently for page sizing and never pages a page-read reply again. |
+| `a0324d6c0c4` | in-flight commit recovery | 4 | `+171/-9` | Adds read-only status checks backed by applying-thread tracking, waits for a slow commit within a budget, and then replays the exact journal entry. |
+| `4342986e9e2` | slow-commit regression test | 1 | `+1/-1` | Annotates the intentional blocking wait in coverage; test-only. |
+| `3e4e8f7ecfd` | status transport scope | 1 | `+4/-0` | Restricts status probes to the owner connection; in-process and test transports retain their prior resend behavior. |
+| `6a7252465c9` | absolute replay deadline | 2 | `+52/-24` | Fixes one initial flight budget and one absolute replay deadline per journal entry, never renewing either across later replays. |
+| `ffc86647055` | late replay refusal | 2 | `+24/-3` | Checks the remaining replay budget immediately after fixing its deadline so a delayed status answer or resumed process cannot start a late replay. |
+
+### Rust counterpart review
+
+- **Long-transcript receipts and annotation pages.** The first six commits change only the Python worker protocol: canonical JSON sizing, receipt and reply limits, transient annotation pages, and exact replay. Rust already provides the relevant underlying persistence guarantee directly: `append_message` uses one immediate SQLite transaction, and `replace_messages_compressed_inner` deletes and reinserts every kept row, records its audit row, updates the session, and commits in one immediate transaction. No row list or annotation reply crosses an RPC boundary, so the 1,000-row ceiling, request and frame caps, partial append, and recursive paging defects have no counterpart. No card.
+- **Slow-commit recovery and replay deadlines.** The last five commits refine process-local in-flight tracking, read-only status probes, and absolute retry budgets on that same journaled RPC path; `4342986e9e2` changes only a test annotation. Searches under `crates/` found no worker receipt journal, sequence replay store, receipt-status operation, annotation-page cache, or connection that keeps applying a write after its caller's wait ends. Direct storage calls return only after their transaction finishes, so these timeout and replay cases have no counterpart rather than exposing a missing Rust fix. No card.
+
+No Rust follow-up card is recommended from this range. Porting the repaired protocol would introduce a new subprocess persistence architecture rather than close an existing gap. No Rust source was changed.
 
 ## Synchronization through `a32374f7c1e`
 

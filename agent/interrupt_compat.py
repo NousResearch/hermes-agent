@@ -29,6 +29,15 @@ def _accepts_message(callable_obj: Any) -> bool:
     return any(p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD, p.VAR_POSITIONAL) for p in parameters)
 
 
+def note_stop_cause(agent: Any, reason: str) -> None:
+    """Record why a resumable child stopped; the first cause wins."""
+    if not isinstance(getattr(agent, "_delegate_stop_cause", None), str):
+        try:
+            agent._delegate_stop_cause = reason
+        except AttributeError:
+            pass
+
+
 def request_hard_interrupt(
     agent: Any,
     message: str | None = None,
@@ -46,6 +55,7 @@ def request_hard_interrupt(
     exposed in model-visible tool cancellation output, forwarded only when the callable
     explicitly supports it. Returns ``False`` only when neither callable is available.
     """
+    note_stop_cause(agent, tool_reason or "explicit stop requested")
     # Static lookup first: a dynamic ``__getattr__`` proxy (unspecced MagicMock, RPC
     # facade) must not be treated as genuinely implementing the new ABI.
     try:

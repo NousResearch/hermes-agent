@@ -22,6 +22,7 @@ from urllib.parse import quote, urlencode
 
 from agent.memory_provider import spawn_context_thread
 from agent.skill_utils import clip_skill_description, get_disabled_skill_names, parse_qualified_name
+from hermes_cli.anon_auth import is_guest_state
 from hermes_cli.auth_constants import _decode_jwt_claims
 from hermes_constants import get_hermes_home
 from tools.connectors.gateway.config import load_config
@@ -30,7 +31,7 @@ from tools.managed_gateway_auth import (
     is_managed_nous_gateway_url,
     managed_gateway_auth_headers,
 )
-from tools.managed_tool_gateway import peek_nous_access_token
+from tools.managed_tool_gateway import _read_nous_provider_state, peek_nous_access_token
 from tools.skills_tool_plugin import _fail, _json, _truncate_description
 from tools.skills_tool_setup import SkillReadinessStatus
 from utils import atomic_json_write
@@ -151,6 +152,10 @@ def _resolve_scope() -> Optional[GatewayScope]:
     if not token:
         return None
     claims = _decode_jwt_claims(token) or {}
+    # Same admission as the connectors surface (``connectors_available``), read off the cached token: the
+    # gateway serves only accounts the portal enabled (``managed_tools``) and free-tier identities.
+    if claims.get("managed_tools") is not True and not is_guest_state(_read_nous_provider_state()):
+        return None
     sub, org = claims.get("sub"), claims.get("org_id") or claims.get("organisation_id")
     account = f"sub:{sub}" if isinstance(sub, str) and sub else f"token:{_hash(token)}"
     org_part = f"org:{org}" if isinstance(org, str) and org else "org:none"

@@ -224,7 +224,7 @@
     },
     {
       "name": "bot_relay.outbox.drain",
-      "summary": "Atomically claim every pending cross-connection envelope queued on this gateway.",
+      "summary": "Atomically claim the pending cross-connection envelopes the calling Desktop may carry: unstamped ones and its own.",
       "params": [
         {
           "name": "params",
@@ -260,7 +260,7 @@
     },
     {
       "name": "bot_relay.roster.sync",
-      "summary": "Replace this gateway's view of agents on other connections; answers the accepted row count.",
+      "summary": "Replace the calling Desktop's rows in this gateway's view of agents on other connections; answers the accepted row count.",
       "params": [
         {
           "name": "params",
@@ -3049,6 +3049,24 @@
       }
     },
     {
+      "name": "projects.set_agents",
+      "summary": "Share a project with exactly these agents, or unshare it from the omitted ones.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProjectsSetAgentsParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ProjectResult"
+        }
+      }
+    },
+    {
       "name": "projects.set_primary",
       "summary": "Make one attached folder the project's primary path.",
       "params": [
@@ -5295,6 +5313,18 @@
             ],
             "default": null,
             "title": "Catalog Tier"
+          },
+          "catalog_default": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Catalog Default"
           },
           "installed_sha": {
             "anyOf": [
@@ -8091,6 +8121,19 @@
             ],
             "default": null,
             "title": "Profile"
+          },
+          "desktop": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Desktop"
           }
         },
         "title": "BotRelayOutboxDrainParams",
@@ -8204,6 +8247,19 @@
             ],
             "default": null,
             "title": "Agents"
+          },
+          "desktop": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Desktop"
           }
         },
         "title": "BotRelayRosterSyncParams",
@@ -9124,6 +9180,21 @@
               }
             ],
             "default": null
+          },
+          "attachments": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/CanonicalAttachment"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Attachments"
           }
         },
         "required": [
@@ -9470,6 +9541,18 @@
               }
             ],
             "default": null
+          },
+          "cols": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cols"
           }
         },
         "title": "CanonicalCreateParams",
@@ -9764,6 +9847,64 @@
           "execution_generation"
         ],
         "title": "CanonicalInterruptParams",
+        "type": "object"
+      },
+      "CanonicalInterruptResult": {
+        "additionalProperties": false,
+        "description": "``session.interrupt``'s handle. ``hold_stored`` is ``false`` only when a Stop's ``hold_queue``\nheld queued input but the owner could not store that hold: the turn is stopped and this owner keeps\nthe queue paused, but an owner restart releases it. Absent otherwise.",
+        "properties": {
+          "ref": {
+            "$ref": "#/components/schemas/CanonicalSessionRef"
+          },
+          "instance_id": {
+            "title": "Instance Id",
+            "type": "string"
+          },
+          "authority_epoch": {
+            "title": "Authority Epoch",
+            "type": "integer"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "execution_generation": {
+            "title": "Execution Generation",
+            "type": "integer"
+          },
+          "execution_state": {
+            "enum": [
+              "idle",
+              "running",
+              "waiting",
+              "unknown",
+              "terminal"
+            ],
+            "title": "Execution State",
+            "type": "string"
+          },
+          "hold_stored": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hold Stored"
+          }
+        },
+        "required": [
+          "ref",
+          "instance_id",
+          "authority_epoch",
+          "revision",
+          "execution_generation",
+          "execution_state"
+        ],
+        "title": "CanonicalInterruptResult",
         "type": "object"
       },
       "CanonicalListParams": {
@@ -10171,6 +10312,54 @@
             ],
             "default": null,
             "title": "Timeout S"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Created At"
+          },
+          "deadline_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Deadline At"
+          },
+          "remaining_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remaining S"
+          },
+          "restored": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Restored"
           }
         },
         "required": [
@@ -10231,6 +10420,11 @@
             "default": "",
             "title": "Display Name",
             "type": "string"
+          },
+          "display_name_from_machine": {
+            "default": false,
+            "title": "Display Name From Machine",
+            "type": "boolean"
           },
           "skill_count": {
             "default": 0,
@@ -10449,6 +10643,19 @@
             ],
             "default": null,
             "title": "Title Preview"
+          },
+          "reply_to": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reply To"
           }
         },
         "required": [
@@ -12379,6 +12586,18 @@
             "title": "Queued",
             "type": "boolean"
           },
+          "interrupt_admission_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Interrupt Admission Id"
+          },
           "attachments": {
             "anyOf": [
               {
@@ -12478,6 +12697,19 @@
             ],
             "default": null,
             "title": "Title Preview"
+          },
+          "reply_to": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reply To"
           },
           "turn_author": {
             "anyOf": [
@@ -13110,9 +13342,16 @@
             "type": "string"
           },
           "can_alert": {
-            "default": true,
-            "title": "Can Alert",
-            "type": "boolean"
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Can Alert"
           },
           "away": {
             "default": false,
@@ -17926,6 +18165,18 @@
             ],
             "default": null,
             "title": "Job"
+          },
+          "consumes_prepared": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Consumes Prepared"
           }
         },
         "required": [
@@ -20480,6 +20731,204 @@
         "title": "FreeTierClaimNudgeResult",
         "type": "object"
       },
+      "FreeTierNotice": {
+        "additionalProperties": false,
+        "description": "One backend-authored free-tier announcement (trial heads-up, trial ended, payment\nconfirmed). Desktop drops a malformed entry and any link off the Portal origin.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "placement": {
+            "$ref": "#/components/schemas/FreeTierNoticePlacement"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "body": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Body"
+          },
+          "compact_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Compact Title"
+          },
+          "compact_body": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Compact Body"
+          },
+          "badge": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Badge"
+          },
+          "tone": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FreeTierNoticeTone"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "cta_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cta Label"
+          },
+          "cta_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cta Url"
+          },
+          "secondary_cta_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Secondary Cta Label"
+          },
+          "secondary_cta_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Secondary Cta Url"
+          },
+          "dismissible": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Dismissible"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expires At"
+          },
+          "experiment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Experiment"
+          },
+          "experiment_variant": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Experiment Variant"
+          }
+        },
+        "required": [
+          "id",
+          "placement",
+          "title"
+        ],
+        "title": "FreeTierNotice",
+        "type": "object"
+      },
+      "FreeTierNoticePlacement": {
+        "description": "Where Desktop draws a free-tier notice: the rail's Notifications popover, or in the\ncomposer's place on a chat owned by the connection that sent it.",
+        "enum": [
+          "limit_card",
+          "tray"
+        ],
+        "title": "FreeTierNoticePlacement",
+        "type": "string"
+      },
+      "FreeTierNoticeTone": {
+        "enum": [
+          "neutral",
+          "warning",
+          "danger",
+          "success"
+        ],
+        "title": "FreeTierNoticeTone",
+        "type": "string"
+      },
       "FreeTierProvisionResult": {
         "additionalProperties": false,
         "properties": {
@@ -20657,6 +21106,21 @@
             ],
             "default": null,
             "title": "Connector Nudge Due In"
+          },
+          "notices": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/FreeTierNotice"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Notices"
           }
         },
         "required": [
@@ -33509,6 +33973,11 @@
             "title": "Display Name",
             "type": "string"
           },
+          "display_name_from_machine": {
+            "default": false,
+            "title": "Display Name From Machine",
+            "type": "boolean"
+          },
           "skill_count": {
             "default": 0,
             "title": "Skill Count",
@@ -34967,6 +35436,21 @@
             },
             "title": "Folders",
             "type": "array"
+          },
+          "agents": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Agents"
           }
         },
         "required": [
@@ -35151,6 +35635,21 @@
             "default": false,
             "title": "Isnoproject",
             "type": "boolean"
+          },
+          "folders": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Folders"
           },
           "sessionCount": {
             "default": 0,
@@ -35854,6 +36353,21 @@
             "default": false,
             "title": "Use",
             "type": "boolean"
+          },
+          "agents": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Agents"
           }
         },
         "required": [
@@ -36218,6 +36732,41 @@
           }
         },
         "title": "ProjectsSetActiveParams",
+        "type": "object"
+      },
+      "ProjectsSetAgentsParams": {
+        "additionalProperties": false,
+        "description": "The full set of agents (profiles) the project should be shared with; never empty.",
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "agents": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Agents",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "agents"
+        ],
+        "title": "ProjectsSetAgentsParams",
         "type": "object"
       },
       "ProjectsTreeParams": {
@@ -36877,6 +37426,19 @@
             "default": null,
             "title": "Title Preview"
           },
+          "reply_to": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reply To"
+          },
           "truncate_before_user_ordinal": {
             "anyOf": [
               {
@@ -37103,6 +37665,26 @@
         ],
         "title": "PromptSubmitStatus",
         "type": "string"
+      },
+      "PromptSuggestionPayload": {
+        "additionalProperties": false,
+        "description": "``gateway/session_prompt_suggestion.publish_suggestion``: the likely next message after the\nturn whose ``message.start`` carried ``turn_id``; published only while the session is idle on it.",
+        "properties": {
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "turn_id": {
+            "title": "Turn Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "turn_id"
+        ],
+        "title": "PromptSuggestionPayload",
+        "type": "object"
       },
       "ProviderLimit": {
         "additionalProperties": false,
@@ -37647,6 +38229,18 @@
             ],
             "default": null,
             "title": "Online"
+          },
+          "install": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Install"
           }
         },
         "title": "RelayAgentRow",
@@ -40772,6 +41366,18 @@
             ],
             "default": null,
             "title": "Profile"
+          },
+          "reset_to_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reset To Session Id"
           }
         },
         "required": [
@@ -41426,6 +42032,24 @@
               }
             ],
             "default": null
+          },
+          "attachments": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Attachments"
           }
         },
         "required": [
@@ -42045,6 +42669,18 @@
             ],
             "default": null,
             "title": "End Reason"
+          },
+          "reset_to_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reset To Session Id"
           }
         },
         "required": [
@@ -46833,6 +47469,7 @@
       },
       "SideAgentParams": {
         "additionalProperties": false,
+        "description": "``attachments`` names exactly the files this side agent sees (never the staged queue\nimplicitly); a backend predating it refuses the key (``invalid_params`` / ``4000``) rather\nthan dropping the files.",
         "properties": {
           "session_id": {
             "title": "Session Id",
@@ -46853,6 +47490,21 @@
           "text": {
             "title": "Text",
             "type": "string"
+          },
+          "attachments": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SideAttachment"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Attachments"
           }
         },
         "required": [
@@ -46860,6 +47512,26 @@
           "text"
         ],
         "title": "SideAgentParams",
+        "type": "object"
+      },
+      "SideAttachment": {
+        "additionalProperties": false,
+        "description": "One file for a side agent, in ``prompt.submit``'s ``attachments`` shape: an image\n(png/jpeg/gif/webp) or audio/video staged for native input. Non-media files ride ``text`` as\n``@file:`` refs.",
+        "properties": {
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "mime": {
+            "title": "Mime",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "mime"
+        ],
+        "title": "SideAttachment",
         "type": "object"
       },
       "SkillBrowseItem": {
@@ -47446,6 +48118,21 @@
             ],
             "default": null,
             "title": "Ask Owner"
+          },
+          "attachments": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SideAttachment"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Attachments"
           }
         },
         "required": [
@@ -47565,6 +48252,18 @@
             ],
             "default": null,
             "title": "Status"
+          },
+          "attachments_used": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Attachments Used"
           }
         },
         "title": "SlashExecResult",
@@ -54260,6 +54959,56 @@
         "title": "WakeUnheardPhrase",
         "type": "object"
       },
+      "WorkerAdoption": {
+        "additionalProperties": true,
+        "description": "The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID\n``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``).",
+        "properties": {
+          "execution_id": {
+            "title": "Execution Id",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "owner_epoch": {
+            "title": "Owner Epoch",
+            "type": "integer"
+          },
+          "generation": {
+            "title": "Generation",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "last_sequence": {
+            "title": "Last Sequence",
+            "type": "integer"
+          },
+          "dispatch_receipts": {
+            "title": "Dispatch Receipts",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "execution_id",
+          "session_id",
+          "kind",
+          "owner_epoch",
+          "generation",
+          "status",
+          "last_sequence",
+          "dispatch_receipts"
+        ],
+        "title": "WorkerAdoption",
+        "type": "object"
+      },
       "WorkerExecution": {
         "additionalProperties": true,
         "description": "A ``worker_executions`` row without its adoption digest.",
@@ -55401,7 +56150,7 @@
       "result": {
         "name": "result",
         "schema": {
-          "$ref": "#/components/schemas/CanonicalSessionHandle"
+          "$ref": "#/components/schemas/CanonicalInterruptResult"
         }
       }
     },
@@ -55599,7 +56348,7 @@
       "result": {
         "name": "result",
         "schema": {
-          "$ref": "#/components/schemas/WorkerExecution"
+          "$ref": "#/components/schemas/WorkerAdoption"
         }
       }
     },
@@ -56577,6 +57326,18 @@
           "name": "payload",
           "schema": {
             "$ref": "#/components/schemas/ProjectsChangedPayload"
+          }
+        }
+      ]
+    },
+    {
+      "name": "prompt.suggestion",
+      "summary": "Ghost text for an empty composer after a finished turn; accepting it fills the draft, never sends.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/PromptSuggestionPayload"
           }
         }
       ]

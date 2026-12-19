@@ -1303,7 +1303,7 @@ def _host_supports_migration() -> Optional[str]:
     return None
 
 
-_BACKEND_FLAGS = ("apply", "restore", "status", "address", "keep_webapp_address", "force_interrupt", "detach",
+_BACKEND_FLAGS = ("apply", "restore", "status", "force_interrupt", "detach",
                   "expect")
 
 

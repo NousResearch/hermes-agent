@@ -1199,7 +1199,8 @@ def test_a_standalone_gateway_that_hosts_another_profile_keeps_its_env_only_plat
     # A platform the reconcile starts mid-run is built inside the same launch scope.
     seen: list = []
 
-    async def _prepare(platform, platform_config, build_print):
+    async def _prepare(platform, platform_config, build_print, *, deps_verdicts=None):
+        assert deps_verdicts is None
         seen.append(secret_scope.get_secret("A2A_PORT"))
 
     async def _connect(pending):

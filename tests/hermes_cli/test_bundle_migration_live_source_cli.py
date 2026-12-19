@@ -69,7 +69,18 @@ def _record_as_the_old_install(proc: subprocess.Popen, source_root: Path, hermes
     from hermes_constants import hermes_home_key
     from hermes_cli import process_identity
 
-    entry = process_identity._new_entry(proc.pid, process_identity._process_create_time(proc.pid), "dashboard",
+    import psutil
+
+    # The process that runs the dashboard writes it: under a Windows venv redirector, that is its child.
+    runner = psutil.Process(proc.pid)
+
+    def same() -> list:
+        return [child for child in runner.children() if child.cmdline() == runner.cmdline()]
+    if os.name == "nt" and os.path.normcase(sys.executable) != os.path.normcase(getattr(sys, "_base_executable", "")):
+        wait_until(lambda: bool(same()), timeout=30)
+    same = same()
+    pid = same[0].pid if same else proc.pid
+    entry = process_identity._new_entry(pid, process_identity._process_create_time(pid), "dashboard",
                                         source_root, None, None)
     entry.hermes_home = hermes_home_key(hermes_home)
     assert process_identity._append_entry(entry)

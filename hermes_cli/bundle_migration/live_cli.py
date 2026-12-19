@@ -189,10 +189,12 @@ def find_running_source_cli(
     of this checkout counts for every home, since it rewrites the tree the switch reads."""
     plat = platform or sys.platform
     recorded = recorded_source_backends(source_root, hermes_home)
+    table = _process_table(plat)
+    launchers = _launchers_of(recorded, dict(table))
     updates: list[int] = []
     others: list[int] = []
-    for pid, argv in _process_table(plat):
-        if pid == os.getpid() or pid in recorded or pid in exclude:
+    for pid, argv in table:
+        if pid == os.getpid() or pid in recorded or pid in exclude or pid in launchers:
             continue
         command = source_cli_command(pid, argv, source_root, hermes_home, plat)
         if command == "update":
@@ -200,6 +202,21 @@ def find_running_source_cli(
         elif command is not None and command != "gateway":
             others.append(pid)
     return recorded, sorted(updates), sorted(others)
+
+
+def _launchers_of(recorded: dict[int, float], argv_by_pid: dict[int, list[str]]) -> set[int]:
+    """The direct parents of recorded processes that carry the very same argv: a Windows venv's
+    ``python.exe`` redirector, which runs the base interpreter as its child and exits with it. Never signalled;
+    only not counted as another open window."""
+    parents: set[int] = set()
+    if _psutil is None:
+        return parents
+    for pid in recorded:
+        with suppress(*_PID_LOOKUP_ERRORS):
+            parent = _psutil.Process(pid).ppid()
+            if parent in argv_by_pid and argv_by_pid[parent] == argv_by_pid.get(pid):
+                parents.add(parent)
+    return parents
 
 
 def find_running_source_cli_pids(

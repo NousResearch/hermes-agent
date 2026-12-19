@@ -159,7 +159,8 @@ function showsSettingsHome(simplified: boolean, requestedTab: string | null): bo
 function useDetailPageBack(home: boolean): (() => void) | undefined {
   const navigate = useNavigate()
 
-  return home ? undefined : () => void navigate(SETTINGS_ROUTE)
+  // Replace, not push: browser Back must not reopen the detail page the arrow just left.
+  return home ? undefined : () => void navigate(SETTINGS_ROUTE, { replace: true })
 }
 
 /** Home draws no hero band; every detail page keeps the one it had. */

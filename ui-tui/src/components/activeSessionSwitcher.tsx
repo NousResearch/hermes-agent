@@ -84,6 +84,38 @@ export const relativeSessionAge = (ts?: number) => {
   return age.daysAgo(Math.floor(days))
 }
 
+// An older gateway can outlive a TUI update. If it rejects the new key, page past
+// cron-only batches rather than leaving the user with an empty resume picker.
+async function storedHistory(gw: GatewayClient, includeCron: boolean): Promise<SessionListResult> {
+  const params = { limit: 200, scope: 'stored' }
+  try {
+    return await gw.request<SessionListResult>('session.list', { ...params, include_cron: includeCron })
+  } catch (error) {
+    if (!/invalid[_ ]params/i.test(String(error))) {
+      throw error
+    }
+  }
+
+  const seen = new Set<string>()
+  let cursor: string | undefined
+  do {
+    const page: SessionListResult & { next_cursor?: string | null } = await gw.request('session.list', {
+      ...params,
+      ...(cursor ? { cursor } : {})
+    })
+    if (includeCron) {
+      return page
+    }
+    const sessions = page.sessions.filter(row => row.source?.trim().toLowerCase() !== 'cron')
+    if (sessions.length || !page.next_cursor || seen.has(page.next_cursor)) {
+      return { sessions }
+    }
+    cursor = page.next_cursor
+    seen.add(cursor)
+  } while (cursor)
+  return { sessions: [] }
+}
+
 /** Drop already-live sessions from the resumable history list (dedupe by id). */
 export const resumableHistory = (history: readonly SessionListRow[], live: readonly SessionActiveItem[]) => {
   const liveIds = new Set(live.map(s => s.id))
@@ -326,6 +358,14 @@ export function ActiveSessionSwitcher({
   // the 1.5s live-status poll re-indexing rows can't redirect the delete to a
   // different session. Any other key cancels the prompt.
   const [confirmDelete, setConfirmDelete] = useState<null | string>(null)
+  // Stored history hides cron runs until the checkbox is on. The ref is what a request reads, so a
+  // toggle reloads with the new value without rebuilding `load` (which would restart the poll).
+  const [includeCron, setIncludeCron] = useState(false)
+  const includeCronRef = useRef(false)
+  // Only the newest history request may write the history list and its error: a fast toggle or
+  // refresh leaves older ones in flight, and they can settle last.
+  const historySeqRef = useRef(0)
+  const historyErrRef = useRef('')
   const T = useT()
   const S = T.pickers.session
   const C = T.pickers.common
@@ -364,6 +404,8 @@ export function ActiveSessionSwitcher({
         setLoading(true)
       }
 
+      const historySeq = includeHistory ? ++historySeqRef.current : 0
+
       try {
         // Fetch independently (allSettled) so a failing session.list can't
         // wipe the live-session list: live sessions still render and the
@@ -385,13 +427,15 @@ export function ActiveSessionSwitcher({
               }))
             : gw.request<SessionActiveListResponse>('session.active_list', { current_session_id: currentSessionId }),
           includeHistory
-            ? gw.request<SessionListResult>('session.list', {
-                limit: 200,
-                ...(canonicalList ? { scope: 'stored' } : {})
-              })
+            ? canonicalList
+              ? storedHistory(gw, includeCronRef.current)
+              : gw.request<SessionListResult>('session.list', { limit: 200 })
             : Promise.resolve(null)
         ])
 
+        if (includeHistory && historySeq !== historySeqRef.current) {
+          return []
+        }
         const r = liveRes.status === 'fulfilled' ? asRpcResult<SessionActiveListResponse>(liveRes.value) : null
 
         if (!r) {
@@ -405,20 +449,20 @@ export function ActiveSessionSwitcher({
 
         // Surface a garbled/failed session.list rather than silently blanking
         // the resumable section; keep the last good raw history so a transient
-        // failure doesn't wipe it.
-        let histError = ''
-
+        // failure doesn't wipe it. A superseded history request writes neither.
         if (includeHistory) {
+          historyErrRef.current = ''
+
           if (histRes.status === 'fulfilled') {
             const parsedHist = asRpcResult<SessionListResult>(histRes.value)
 
             if (parsedHist) {
               rawHistoryRef.current = parsedHist.sessions ?? []
             } else {
-              histError = messages().pickers.common.invalidResponse('session.list')
+              historyErrRef.current = messages().pickers.common.invalidResponse('session.list')
             }
           } else {
-            histError = messages().pickers.session.errors.couldNotLoadResumable
+            historyErrRef.current = messages().pickers.session.errors.couldNotLoadResumable
           }
         }
 
@@ -458,7 +502,7 @@ export function ActiveSessionSwitcher({
 
           return i >= 0 ? 1 + next.length + i : clamp()
         })
-        setErr(histError)
+        setErr(historyErrRef.current)
         setLoading(false)
 
         return next
@@ -588,7 +632,44 @@ export function ActiveSessionSwitcher({
   const newSelected = selectedKind === 'new'
   const draftHasText = Boolean(draft.trim())
 
-  useInput((ch, key) => {
+  // Reload the stored history with the flipped value; quiet, so the list (and the draft under it)
+  // stays mounted. The reload re-anchors the selection by session id, as every other load does.
+  const toggleIncludeCron = useCallback(() => {
+    includeCronRef.current = !includeCronRef.current
+    setIncludeCron(includeCronRef.current)
+    void load(true)
+  }, [load])
+
+  const cronFilter = () => {
+    if (!gw.isCanonical) {
+      return null
+    }
+    return (
+      <Box
+        flexDirection="row"
+        onClick={(event: { stopImmediatePropagation?: () => void }) => {
+          event.stopImmediatePropagation?.()
+          if (!deletePending() && confirmDelete === null) {
+            toggleIncludeCron()
+          }
+        }}
+      >
+        <Text color={includeCron ? t.color.label : t.color.muted}>
+          {includeCron ? '[x] ' : '[ ] '}
+          {S.includeCron}
+        </Text>
+        <Text color={t.color.muted}>{' · '}</Text>
+        <Text color={orchestratorHintSegmentColor(t, 'hotkey')}>Alt+C</Text>
+      </Box>
+    )
+  }
+
+  const shouldArmDelete = (lower: string, ctrl: boolean, kind: string) => lower === 'd' && !ctrl && kind === 'history'
+
+  const isCronToggle = (ch: string, key: { meta: boolean; ctrl: boolean }) =>
+    gw.isCanonical && key.meta && !key.ctrl && ch?.toLowerCase() === 'c'
+
+  useInput((ch, key, event) => {
     if (pickingModel || deletePending()) {
       return
     }
@@ -608,6 +689,14 @@ export function ActiveSessionSwitcher({
 
     const lower = ch?.toLowerCase() ?? ''
     const isCtrl = (letter: string) => key.ctrl && (lower === letter || ch === ctrlChar(letter))
+
+    // Alt+C (hermes-ink reports Alt as `meta`). Consumed here: the New row's prompt mounts after this
+    // listener, so stopping the event keeps the `c` out of the draft.
+    if (isCronToggle(ch, key)) {
+      event.stopImmediatePropagation()
+
+      return toggleIncludeCron()
+    }
 
     if (key.escape) {
       return onCancel()
@@ -641,7 +730,7 @@ export function ActiveSessionSwitcher({
 
     // `d` arms deletion on a resumable history row. (On the New row `d` is
     // captured by the prompt's TextInput, so it never reaches here.)
-    if (lower === 'd' && !key.ctrl && selectedKind === 'history') {
+    if (shouldArmDelete(lower, key.ctrl, selectedKind)) {
       setConfirmDelete(history[sel - 1 - items.length]?.id ?? null)
 
       return
@@ -717,6 +806,8 @@ export function ActiveSessionSwitcher({
         {S.title}
       </Text>
       <Text color={t.color.muted}>{sessionsCountLabel(items.length, history.length)}</Text>
+
+      {cronFilter()}
 
       {(actionErr || err) && <Text color={t.color.label}>{C.error(actionErr || err)}</Text>}
 

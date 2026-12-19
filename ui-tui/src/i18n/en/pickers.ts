@@ -144,6 +144,8 @@ export const pickersEn = {
         messageCount: (count: number) => `${count} msgs`
       },
       noOtherSessions: 'no other sessions — Enter on +new to start one',
+      // Checkbox label; the `[x]` box and the Alt+C hotkey token are added in code.
+      includeCron: 'Include cron sessions',
       promptLabel: 'prompt › ',
       // {0} = the draft model label (short model id or `currentOrDefault`).
       draftModel: (label: string) => `model: ${label}`,

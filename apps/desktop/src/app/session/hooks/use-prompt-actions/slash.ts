@@ -89,6 +89,7 @@ import { resolveTargetSessionId } from './resolve-target-session'
 import { desktopReadCommandHandlers } from './slash-desktop-commands'
 import { createSlashMessage, type SlashAttachmentSync } from './slash-message'
 import { sessionCommandHandlers } from './slash-session-commands'
+import { stopInterruptParams } from './stop-turn'
 import { captureSubmissionDestination } from './submission-destination'
 import {
   type GatewayRequest,
@@ -914,7 +915,8 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             ;({ sessionId: stopSessionId } = await withSessionNotFoundResume(
               initialSessionId,
               storedSessionId,
-              liveId => requestGateway('session.interrupt', { session_id: liveId }),
+              liveId =>
+                requestGateway('session.interrupt', stopInterruptParams(liveId, [storedSessionId, initialSessionId], 'slash')),
               {
                 requestGateway,
                 onRecovered: recoveredId => {

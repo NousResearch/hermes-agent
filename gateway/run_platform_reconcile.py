@@ -29,6 +29,7 @@ plugin's tools reach the next session, as with ``/skills install``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -624,16 +625,46 @@ class GatewayPlatformReconcileMixin:
         # the baseline's), not the file now, or an edit since that read is in the print and no adapter.
         return platform_build_print(platform, platform_config, home, dotenv=self._primary_dotenv)
 
-    async def _prepare_primary_adapter(self, platform, platform_config, build_print: BuildPrint):
+    async def _prepare_primary_adapter(self, platform, platform_config, build_print: BuildPrint, *,
+                                       defer_install: bool = False, deps_verdicts: Optional[dict] = None):
         """Create + wire one primary adapter (no connect): boot's per-platform step, shared with a
         mid-run start. Records the build print; a platform with no adapter is flagged unavailable and,
-        when it can heal on its own, queued for the reconnect watcher. Returns the adapter or None."""
+        when it can heal on its own, queued for the reconnect watcher. Returns the adapter or None.
+
+        *defer_install* (boot): a platform whose dependencies must be installed first installs in the
+        background (:meth:`_start_after_deferred_install`) instead of here. Boot builds the platforms one
+        after another and connects none before the last is built, so an install inline (up to uv's
+        30-minute timeout on a slow link) kept every other platform offline (#147606)."""
         from gateway.config import Platform
+        from gateway.platform_registry import platform_registry
         prints = getattr(self, "_primary_build_prints", None)
         if prints is None:
             prints = self._primary_build_prints = {}
         prints[platform] = build_print
-        adapter = await self._create_adapter_off_loop_deps(platform, platform_config)
+        if defer_install and await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]
+                platform_registry.needs_install, platform.value):
+            logger.info("Platform '%s' dependencies missing — installing them in the background; the other "
+                        "platforms start now", platform.value)
+            self._mark_adapter_unavailable(  # ty: ignore[missing-attribute]
+                platform.value, platform, retrying=True, needs_attention=False)
+            # Held from the watcher (it would run a second install): the slot keeps the platform live for
+            # the reconcile and reads "retrying" until the install's task starts it.
+            slot = self._failed_platforms[platform] = self._reconnect_queue_entry(  # ty: ignore[missing-attribute]
+                platform, None, platform_config, attempts=0, delay=float("inf"))
+            slot["deferred_install"] = True  # the watcher skips it even after a pause/resume re-arms next_retry
+            tasks = getattr(self, "_deferred_install_tasks", None)
+            if tasks is None:
+                tasks = self._deferred_install_tasks = set()
+            task = asyncio.ensure_future(self._start_after_deferred_install(
+                platform, slot, build_print, bool(self._platform_lock_takeover_on_start)))  # ty: ignore[missing-attribute]
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+            return None
+        if deps_verdicts and platform in deps_verdicts:  # a deferred install's verdict, for this build only
+            adapter = await self._create_adapter_off_loop_deps(  # ty: ignore[missing-attribute]
+                platform, platform_config, deps_verdicts)
+        else:
+            adapter = await self._create_adapter_off_loop_deps(platform, platform_config)
         if adapter:
             prints[platform] = build_print.built()
             # Under multiplexing the default profile needs the same whole-handler runtime scope as a
@@ -796,30 +827,126 @@ class GatewayPlatformReconcileMixin:
         await self._hot_start_primary_platforms([(p, *wanted[p]) for p in (*plan.restart, *plan.start)])
         return plan, installed, own_write
 
-    async def _hot_start_primary_platforms(self, items: list) -> None:
+    async def _hot_start_primary_platforms(self, items: list, deps_verdicts: Optional[dict] = None) -> None:
         """Boot's prepare -> connect -> publish-or-queue path for platforms started mid-run. Under multiplex
         the whole create/connect runs in the default profile's scope: its adapters read their secrets
-        there, and ``os.environ`` still holds the boot-time values."""
+        there, and ``os.environ`` still holds the boot-time values. *deps_verdicts* reach these adapter
+        builds only (see :meth:`_create_adapter_off_loop_deps`)."""
         from contextlib import nullcontext
         from gateway.run import _async_profile_runtime_scope, _dispose_unused_adapter
         scope = (_async_profile_runtime_scope(self._primary_platform_home()) if self._multiplex_on()
                  else nullcontext())
+        primary = getattr(self, "_primary_profile_name", None) or "default"
+        holder = object()  # this start's hold on the bots it checked, until they publish or fail
         async with scope:
             pending = []
-            for platform, platform_config, build_print in items:
-                self.config.platforms[platform] = platform_config
-                adapter = await self._prepare_primary_adapter(platform, platform_config, build_print)
-                if adapter is None:
-                    continue
-                if self._primary_claim_refused(platform, adapter):
-                    await _dispose_unused_adapter(adapter)
-                    continue
-                pending.append((platform, platform_config, adapter))
-            raw = await self._start_connect_pending(pending)
-            await self._start_aggregate_connect_results(raw or [], [], [])
+            try:
+                for platform, platform_config, build_print in items:
+                    self.config.platforms[platform] = platform_config
+                    adapter = await self._prepare_primary_adapter(platform, platform_config, build_print,
+                                                                  deps_verdicts=deps_verdicts)
+                    if adapter is None:
+                        continue
+                    if self._primary_claim_refused(platform, adapter):
+                        await _dispose_unused_adapter(adapter)
+                        continue
+                    # Held from the check (no await between) through publication: a secondary profile's
+                    # reconnect checking the same bot meanwhile sees it owned, so one bot never gets two
+                    # consumers (a deferred secondary install landing beside this start, #147606).
+                    self._hold_secondary_claims(  # ty: ignore[missing-attribute]
+                        primary, platform, holder, self._adapter_claims(platform, adapter))  # ty: ignore[missing-attribute]
+                    pending.append((platform, platform_config, adapter))
+                raw = await self._start_connect_pending(pending)
+                await self._start_aggregate_connect_results(raw or [], [], [])
+            finally:
+                for platform, _config, _adapter in pending:
+                    self._release_secondary_claims(primary, platform, holder)  # ty: ignore[missing-attribute]
         self.delivery_router.adapters = self.adapters
         if getattr(self, "_failed_platforms", None):
             self._ensure_reconnect_watcher_running()
+
+    def _deferred_install_serial(self) -> asyncio.Lock:
+        """Boot's installs run one at a time, as boot ran them: a background one and a secondary profile's
+        inline one alike. A lazy install refuses after 10 s on the shared dependency lock, and a refusal
+        would park a platform whose install just had to wait."""
+        if getattr(self, "_deferred_install_lock", None) is None:
+            self._deferred_install_lock = asyncio.Lock()
+        return self._deferred_install_lock
+
+    @contextlib.asynccontextmanager
+    async def _install_turn(self, platform):
+        """Hold :meth:`_deferred_install_serial` around an inline build only when that build would run the
+        platform's installer: a platform with nothing to install never waits behind a background install
+        (boot awaits every secondary's preparation before it opens the inbound gate)."""
+        from gateway.platform_registry import platform_registry
+        if await self._run_in_executor_with_context(platform_registry.needs_install, platform.value):  # ty: ignore[missing-attribute]
+            async with self._deferred_install_serial():
+                yield
+        else:
+            yield
+
+    async def _start_after_deferred_install(self, platform, slot: dict, build_print: BuildPrint,
+                                            takeover: bool) -> None:
+        """Boot's deferred platform: install its dependencies off the loop while boot goes on, then, once
+        the gateway runs, start it through the mid-run start (claim check, cold connect, queue on failure)
+        unless its slot was retired or replaced meanwhile. The cold connect keeps boot's ``--replace``
+        authority (*takeover*), for that connect only; the install's verdict is reused, never re-run."""
+        from gateway.platform_registry import platform_registry
+        try:
+            async with self._deferred_install_serial():
+                # Retired (disabled) or shutting down while it waited its turn: no rebuild for nothing.
+                if (self._failed_platforms.get(platform) is not slot  # ty: ignore[missing-attribute]
+                        or self._startup_should_abort()):  # ty: ignore[missing-attribute]
+                    return
+                deps_ok = await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]
+                    platform_registry.ensure_deps, platform.value)
+            while not getattr(self, "_running", False):
+                if self._startup_should_abort():  # ty: ignore[missing-attribute]
+                    return
+                await asyncio.sleep(0.2)
+            # Under the reconcile's lock, as every other platform change: a reconcile never sees this
+            # platform neither queued nor connected, and a slot it retired or replaced stays retired.
+            async with self._reconcile_lock():  # ty: ignore[missing-attribute]
+                # Paused (`/platforms pause`) while it installed: it stays queued and paused, for resume.
+                if self._failed_platforms.get(platform) is not slot or slot.get("paused"):  # ty: ignore[missing-attribute]
+                    return
+                del self._failed_platforms[platform]  # ty: ignore[missing-attribute]
+                takeovers = getattr(self, "_deferred_takeover_platforms", None)
+                if takeovers is None:
+                    takeovers = self._deferred_takeover_platforms = set()
+                if takeover:
+                    takeovers.add(platform)
+                try:
+                    # Handed to this platform's adapter build only: never a context the connect, its tasks
+                    # or a watcher started here inherit, nor runner state another profile's build reads.
+                    await self._hot_start_primary_platforms([(platform, slot["config"], build_print)],
+                                                            deps_verdicts={platform: deps_ok})
+                finally:
+                    takeovers.discard(platform)
+        except Exception:
+            logger.error("Platform '%s': start after its dependency install failed", platform.value, exc_info=True)
+        finally:
+            # Not started here (a restart pending that may yet be cancelled, an error): the watcher owns
+            # the slot from now on, as for any queued platform, instead of holding it forever. A paused
+            # slot keeps its pause: only `/platforms resume` re-arms it.
+            if self._failed_platforms.get(platform) is slot:  # ty: ignore[missing-attribute]
+                slot.pop("deferred_install", None)
+                slot["hot_start"] = build_print  # the watcher starts it as this task would have
+                if not slot.get("paused"):
+                    slot["next_retry"] = time.monotonic()
+
+    async def _hot_start_queued_platform(self, platform, slot: dict) -> None:
+        """The watcher's start of a deferred boot platform its install task left queued (paused then
+        resumed, an error): the mid-run start under the reconcile's lock, as that task's, so the claim
+        check runs against the owners live now and a bot another profile took meanwhile is refused."""
+        try:
+            async with self._reconcile_lock():  # ty: ignore[missing-attribute]
+                if self._failed_platforms.get(platform) is not slot or slot.get("paused"):  # ty: ignore[missing-attribute]
+                    return
+                del self._failed_platforms[platform]  # ty: ignore[missing-attribute]
+                await self._hot_start_primary_platforms([(platform, slot["config"], slot["hot_start"])])
+        except Exception:
+            logger.error("Platform '%s': start after its dependency install failed", platform.value, exc_info=True)
 
     def _primary_claim_refused(self, platform, adapter) -> bool:
         """A secondary profile already polls this bot / binds this listener: never a second consumer."""

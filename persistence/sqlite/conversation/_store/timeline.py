@@ -6,7 +6,7 @@ import re
 from contextlib import contextmanager
 from itertools import takewhile
 from session_rules.turns import (
-    STEER_DISPLAY_KIND, flatten_message_text, project_compaction_message_for_display, steer_marker_text,
+    HOOK_WAKE_PREFIX, STEER_DISPLAY_KIND, flatten_message_text, project_compaction_message_for_display, steer_marker_text,
     user_originated_turn_view,
 )
 from persistence.sqlite.conversation._store.compaction_display import (
@@ -26,7 +26,7 @@ from persistence.sqlite.conversation._store.tool_preview import (
 
 
 _SYNTHETIC_PROMPT = re.compile(
-    r"^\s*(?:\[IMPORTANT: Background process |\[ASYNC (?:DELEGATION )?(?:BATCH )?COMPLETE\b|"
+    r"^\s*(?:\[IMPORTANT: Background process |" + re.escape(HOOK_WAKE_PREFIX) + r"|\[ASYNC (?:DELEGATION )?(?:BATCH )?COMPLETE\b|"
     r"A background fan-out of \d+ subagent\(s\) you dispatched earlier has finished\.|"
     r"A background subagent you dispatched earlier has finished\.)",
     re.IGNORECASE,

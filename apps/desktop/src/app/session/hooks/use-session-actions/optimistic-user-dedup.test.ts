@@ -272,4 +272,24 @@ describe('prose-less tool-only live turn reconciliation', () => {
     const reconciled = reconcileDurableHistory([prevReply, storedUser, fold], [prevReply, optUser, live])
     expect(reconciled.map(message => message.id)).toEqual([prevReply.id, storedUser.id, fold.id])
   })
+
+  it('overlayConcurrentMessageChanges preserves finished tool results when a concurrent stream delta shares the same stream id', () => {
+    const baseline = msg('assistant-stream-sid', 'assistant', [pendingTool('c1')], { pending: true })
+    const next = msg('assistant-stream-sid', 'assistant', [tool('c1', 'terminal', 'passed')], { pending: true })
+    const current = msg('assistant-stream-sid', 'assistant', [pendingTool('c1'), pendingTool('c2')], { pending: true })
+
+    const overlaid = overlayConcurrentMessageChanges(
+      [prevReply, storedUser, next],
+      [prevReply, storedUser, baseline],
+      [prevReply, storedUser, current]
+    )
+
+    expect(overlaid.map(message => message.id)).toEqual([prevReply.id, storedUser.id, current.id])
+    expect(
+      overlaid[2].parts.map(part => (part.type === 'tool-call' ? [part.toolCallId, part.result ?? null] : part.type))
+    ).toEqual([
+      ['c1', 'passed'],
+      ['c2', null]
+    ])
+  })
 })

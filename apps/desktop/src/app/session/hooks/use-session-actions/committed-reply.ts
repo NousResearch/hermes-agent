@@ -2,6 +2,8 @@ import { textWithoutReferenceLines } from '@/components/assistant-ui/reference-k
 import { type ChatMessage, chatMessageText } from '@/lib/chat-messages'
 import { isLiveTailReplyId } from '@/lib/spoken-reply'
 
+import { optimisticUserMatchesSubmission } from './optimistic-user-dedup'
+
 /**
  * True when `next` is a pure forward extension of the previous *answer* text.
  * Empty previous answer never accepts a dump as an extension — that is how the
@@ -85,6 +87,130 @@ export function committedReplyCovers(message: ChatMessage, snapshot: string): bo
   )
 }
 
+type ToolCallPart = Extract<ChatMessage['parts'][number], { type: 'tool-call' }>
+
+const identifiedToolCalls = (message: ChatMessage): ToolCallPart[] =>
+  message.parts.filter((part): part is ToolCallPart => part.type === 'tool-call' && Boolean(part.toolCallId))
+
+const sameIdentifiedTool = (a: ToolCallPart, b: ToolCallPart): boolean =>
+  a.toolCallId === b.toolCallId && (!a.toolName || !b.toolName || a.toolName === b.toolName)
+
+const toolCallsSubset = (subset: ToolCallPart[], superset: ToolCallPart[], requireResults = false): boolean => {
+  const pool = [...superset]
+  const ordered = requireResults
+    ? [...subset.filter(part => part.result !== undefined), ...subset.filter(part => part.result === undefined)]
+    : subset
+
+  return ordered.every(part => {
+    const idx = pool.findIndex(
+      candidate =>
+        sameIdentifiedTool(part, candidate) &&
+        (!requireResults || part.result === undefined || candidate.result !== undefined)
+    )
+
+    if (idx < 0) {
+      return false
+    }
+
+    pool.splice(idx, 1)
+
+    return true
+  })
+}
+
+/** True when `local` carries every identified tool call of `authoritative` (same id and compatible name).
+ *  With `requireResults`, a call already answered in `authoritative` must also be answered in `local`
+ *  so an older waiting live copy never masks a committed tool result. */
+export function coversCommittedTools(local: ChatMessage, authoritative: ChatMessage, requireResults = false): boolean {
+  const authoritativeTools = identifiedToolCalls(authoritative)
+
+  return (
+    authoritativeTools.length > 0 && toolCallsSubset(authoritativeTools, identifiedToolCalls(local), requireResults)
+  )
+}
+
+function sameToolOnlyTurn(stored: ChatMessage, live: ChatMessage): boolean {
+  if (spokenText(stored).trim() || spokenText(live).trim()) {
+    return false
+  }
+
+  return coversCommittedTools(live, stored) || coversCommittedTools(stored, live)
+}
+
+function withCompletedToolResults(target: ChatMessage, source: ChatMessage): ChatMessage {
+  const remaining = identifiedToolCalls(source).filter(part => part.result !== undefined)
+
+  if (!remaining.length) {
+    return target
+  }
+
+  for (const part of identifiedToolCalls(target)) {
+    if (part.result !== undefined) {
+      const idx = remaining.findIndex(candidate => sameIdentifiedTool(part, candidate))
+
+      if (idx >= 0) {
+        remaining.splice(idx, 1)
+      }
+    }
+  }
+
+  if (!remaining.length) {
+    return target
+  }
+
+  let updated = false
+
+  const parts = target.parts.map(part => {
+    if (part.type !== 'tool-call' || part.result !== undefined) {
+      return part
+    }
+
+    const idx = remaining.findIndex(candidate => sameIdentifiedTool(part, candidate))
+
+    if (idx < 0) {
+      return part
+    }
+
+    updated = true
+
+    return remaining.splice(idx, 1)[0]
+  })
+
+  return updated ? { ...target, parts } : target
+}
+
+/** Merge two prose-less tool-only rows of the same turn under `live.id`, keeping
+ *  the superset of tool calls and filling any unanswered call from a completed
+ *  match on the other side so neither REST nor WS reverts a finished tool. */
+export function mergeToolOnlyTurn(live: ChatMessage, stored: ChatMessage): ChatMessage | null {
+  if (
+    live.role !== 'assistant' ||
+    stored.role !== 'assistant' ||
+    live.error ||
+    stored.error ||
+    !sameToolOnlyTurn(stored, live)
+  ) {
+    return null
+  }
+
+  return coversCommittedTools(live, stored)
+    ? withCompletedToolResults(live, stored)
+    : withCompletedToolResults({ ...live, parts: stored.parts }, live)
+}
+
+export const mergeExistingToolOnlyRow = (current: ChatMessage, existing: ChatMessage): ChatMessage =>
+  mergeToolOnlyTurn(current, existing) ?? current
+
+export function conflictingToolOnlyTurn(a: ChatMessage, b: ChatMessage): boolean {
+  return (
+    !spokenText(a).trim() &&
+    !spokenText(b).trim() &&
+    identifiedToolCalls(a).length > 0 &&
+    identifiedToolCalls(b).length > 0 &&
+    !sameToolOnlyTurn(b, a)
+  )
+}
+
 const promptText = (message: ChatMessage | undefined) =>
   message ? textWithoutReferenceLines(chatMessageText(message)).trim() : ''
 
@@ -116,15 +242,28 @@ export function pageReplyCommittingLiveRow(
   const ownPrompt = liveMessages.slice(0, liveMessages.indexOf(live)).findLast(message => message.role === 'user')
   const pagePrompt = page.findLastIndex(message => message.role === 'user')
 
-  if (pagePrompt < 0 || !promptText(ownPrompt) || promptText(ownPrompt) !== promptText(page[pagePrompt])) {
+  const samePrompt =
+    ownPrompt !== undefined &&
+    pagePrompt >= 0 &&
+    (optimisticUserMatchesSubmission(ownPrompt, page[pagePrompt]) ||
+      (Boolean(promptText(ownPrompt)) && promptText(ownPrompt) === promptText(page[pagePrompt])))
+
+  if (!samePrompt) {
     return -1
   }
 
   const said = spokenText(live).trim()
 
   return page.findIndex((message, index) => {
-    const stored =
-      index > pagePrompt && message.role === 'assistant' && committedNew(message) ? committedFrom(message, live) : null
+    if (!(index > pagePrompt && message.role === 'assistant' && committedNew(message))) {
+      return false
+    }
+
+    if (sameToolOnlyTurn(message, live)) {
+      return true
+    }
+
+    const stored = committedFrom(message, live)
 
     return stored !== null && committedReplyCovers(stored, said) && extendsBetweenWords(spokenText(stored).trim(), said)
   })
@@ -212,6 +351,11 @@ export function livePlaceOnCommittedPage(
   }
 
   const stored = page[index]
+  const toolMerged = mergeToolOnlyTurn(live, stored)
+
+  if (toolMerged) {
+    return { index, row: toolMerged }
+  }
 
   return { index, row: spokenText(stored).trim() === spokenText(live).trim() ? live : adoptStoredReply(live, stored) }
 }

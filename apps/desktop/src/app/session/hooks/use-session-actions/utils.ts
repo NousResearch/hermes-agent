@@ -70,21 +70,27 @@ import { fenceRuntimeSnapshotPatch, sessionInfoStatePatch } from '../use-message
 
 import {
   committedReplyCovers,
+  coversCommittedTools,
   isStrictAnswerTextExtension,
   lastFoldedResponseText,
   livePlaceOnCommittedPage,
+  mergeExistingToolOnlyRow,
   replyAfterLastTool
 } from './committed-reply'
 import { chatMessageArraysEquivalent, chatMessagesEquivalent } from './message-equivalence'
 import {
   isGatewaySystemMarker,
+  isIgnoredPendingCandidate,
   isInflightUserAlreadyPersisted,
   isLiveTailRow,
   isPromptMessage as isPrompt,
   latestPromptRunOf,
   liveOptimisticUserRun,
   optimisticUserPersistedOnPage,
-  refusedPromptCounterparts
+  type PreservePendingOptions,
+  refusedPromptCounterparts,
+  userRepresentedOnPage,
+  withoutDuplicateOptimisticUsers
 } from './optimistic-user-dedup'
 import {
   acknowledgedTranscriptBoundary,
@@ -210,7 +216,7 @@ export function preserveEquivalentTranscript(current: ChatMessage[], next: ChatM
  *  local pending turn and local assistant errors the DB cannot know about. */
 export function reconcileDurableHistory(messages: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
   const reconciled = reconcileResumeMessages(messages, previous)
-  const withPendingTurn = preserveLocalPendingTurnMessages(reconciled, previous)
+  const withPendingTurn = preserveLocalPendingTurnMessages(reconciled, previous, { committedMessages: messages })
 
   return preserveLocalAssistantErrors(withPendingTurn, previous)
 }
@@ -382,25 +388,26 @@ const foldAnswerTextForCompare = (text: string): string => textWithoutReferenceL
  * segment the store flushed — it must be one of the stream's own folded text
  * segments, or a prefix of one (a mid-segment flush). Without that proof the
  * whole folded answer must strictly extend the committed text, mirroring the
- * live-shell prefix rule. An empty-text committed row is never claimable
- * here: empty prose carries no identity (#114543); the settled-final shell
- * case is preserveLocalPendingTurnMessages' own rule (#123047).
+ * live-shell prefix rule. An empty-text committed row without identified tool
+ * calls is never claimable here: empty prose alone carries no identity
+ * (#114543), whereas a prose-less tool-only fold whose tool calls all stream
+ * locally belongs to this running turn; the settled-final shell case is
+ * preserveLocalPendingTurnMessages' own rule (#123047).
  */
 const streamedAnswerHoldsCommittedText = (local: ChatMessage, authoritative: ChatMessage): boolean => {
   const foldedAuthoritative = foldAnswerTextForCompare(chatMessageText(authoritative))
 
-  if (!foldedAuthoritative.length) {
-    return false
+  if (coversCommittedTools(local, authoritative, !foldedAuthoritative.length)) {
+    return (
+      !foldedAuthoritative.length ||
+      local.parts.some(
+        part => part.type === 'text' && foldAnswerTextForCompare(part.text).startsWith(foldedAuthoritative)
+      )
+    )
   }
 
-  const authoritativeToolIds = toolCallIdsOf(authoritative)
-
-  if (authoritativeToolIds.length > 0 && authoritativeToolIds.every(id => toolCallIdsOf(local).includes(id))) {
-    const localSegments = local.parts.flatMap(part =>
-      part.type === 'text' ? [foldAnswerTextForCompare(part.text)] : []
-    )
-
-    return localSegments.some(segment => segment.startsWith(foldedAuthoritative))
+  if (!foldedAuthoritative.length) {
+    return false
   }
 
   const foldedLocal = foldAnswerTextForCompare(chatMessageText(local))
@@ -606,7 +613,8 @@ function durableFoldCoversLiveResponse(folds: ChatMessage[], live: ChatMessage):
 
 export function preserveLocalPendingTurnMessages(
   nextMessages: ChatMessage[],
-  previousMessages: ChatMessage[]
+  previousMessages: ChatMessage[],
+  options: PreservePendingOptions = {}
 ): ChatMessage[] {
   if (!previousMessages.length) {
     return nextMessages
@@ -665,7 +673,7 @@ export function preserveLocalPendingTurnMessages(
   let crossedUserBoundary = false
 
   for (const [index, message] of previousMessages.entries()) {
-    if (index <= acknowledged.localIndex || isGatewaySystemMarker(message)) {
+    if (index <= acknowledged.localIndex || isIgnoredPendingCandidate(message, options.excludedMessage)) {
       continue
     }
 
@@ -734,7 +742,7 @@ export function preserveLocalPendingTurnMessages(
     if (
       isOptimisticUser &&
       optimisticUserPersistedOnPage({
-        acknowledgedUserCandidates, hasCommittedNextUser, index, lastStoredRowId, liveOptimisticUsers,
+        acknowledgedUserCandidates, committedMessages: options.committedMessages, hasCommittedNextUser, index, lastStoredRowId, liveOptimisticUsers,
         message, nextMessages, previousMessages, refusedCounterparts: contentRefusedCounterparts
       })
     ) {
@@ -1353,9 +1361,9 @@ export function overlayConcurrentMessageChanges(
   currentMessages: ChatMessage[]
 ): ChatMessage[] {
   const baselineById = new Map(baselineMessages.map(message => [message.id, message]))
-  const nextIndexById = new Map(nextMessages.map((message, index) => [message.id, index]))
-  let changed = false
-  const overlaid = [...nextMessages]
+  const overlaid = withoutDuplicateOptimisticUsers(nextMessages)
+  const nextIndexById = new Map(overlaid.map((message, index) => [message.id, index]))
+  let changed = overlaid.length !== nextMessages.length
   const dropped = new Set<string>()
 
   let activationStreamIndex = overlaid.findIndex(
@@ -1411,20 +1419,6 @@ export function overlayConcurrentMessageChanges(
     )
   }
 
-  const representedByStoredRow = (current: ChatMessage): boolean => {
-    const rows = transcriptRowIds(current)
-
-    return (
-      rows.length > 0 &&
-      rows.every(id =>
-        overlaid.some(
-          message =>
-            message.id !== current.id && message.role === current.role && transcriptRowIds(message).includes(id)
-        )
-      )
-    )
-  }
-
   const committedNewRow = (message: ChatMessage) => !baselineById.has(message.id) && !isLiveTailRow(message)
 
   const representedOnPage = (current: ChatMessage): boolean =>
@@ -1435,11 +1429,9 @@ export function overlayConcurrentMessageChanges(
       !current.error &&
       isLiveTailReplyId(current.id) &&
       committedOnPage(current)) ||
-    // A completion receipt bound this optimistic prompt to its stored row
-    // while REST was in flight, so it differs from the pre-bind baseline only
-    // by that row id. The page already carries the stored row under its own
-    // id: the prompt is represented, not a new concurrent row.
-    (current.role === 'user' && representedByStoredRow(current))
+    // A user row already on the page under its stored id (either via bound
+    // rowId or its unique `user-<submissionId>` id while rowId is still unset).
+    (current.role === 'user' && userRepresentedOnPage(current, overlaid))
 
   for (const current of withoutStoredPluginCards(nextMessages, currentMessages)) {
     const baseline = baselineById.get(current.id)
@@ -1460,8 +1452,10 @@ export function overlayConcurrentMessageChanges(
     }
 
     if (nextIndex !== undefined) {
-      if (!chatMessagesEquivalent(overlaid[nextIndex], current)) {
-        overlaid[nextIndex] = current
+      const replacement = mergeExistingToolOnlyRow(current, overlaid[nextIndex])
+
+      if (!chatMessagesEquivalent(overlaid[nextIndex], replacement)) {
+        overlaid[nextIndex] = replacement
         changed = true
       }
 

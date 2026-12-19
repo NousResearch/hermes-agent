@@ -3,7 +3,7 @@ import { type ChatMessage, chatMessageText, heldSubmissionIds, sameAttachmentTur
 import { withoutPageTruncatedCoveredPrefix } from '@/lib/chat-messages/coverage'
 import { isLiveTailReplyId } from '@/lib/spoken-reply'
 
-import { conflictingTranscriptIdentity } from './pending-turn-identity'
+import { conflictingTranscriptIdentity, transcriptRowIds } from './pending-turn-identity'
 
 /**
  * A live-turn row — the gateway's text-only `inflight` projection, a
@@ -174,6 +174,71 @@ function isOptimisticUserMessage(message: ChatMessage): boolean {
   return message.role === 'user' && message.id.startsWith('user-')
 }
 
+const isSubmittedOptimisticUser = (message: ChatMessage): boolean =>
+  isOptimisticUserMessage(message) && !message.id.startsWith('user-inflight-') && !message.id.startsWith('user-queued-')
+
+const isCommittedUserPrompt = (message: ChatMessage): boolean =>
+  isPromptMessage(message) && !message.id.startsWith('user-inflight-') && !message.id.startsWith('user-queued-')
+
+/**
+ * Whether `candidate` is a committed user row carrying `message`'s optimistic
+ * `user-<submissionId>` id. A submission id is globally unique to one send, so
+ * it pairs the same prompt even across the acknowledged transcript boundary and
+ * while canonical `prompt.submit` leaves the optimistic row without a rowId.
+ */
+export function optimisticUserMatchesSubmission(message: ChatMessage, candidate: ChatMessage): boolean {
+  return (
+    isSubmittedOptimisticUser(message) &&
+    candidate.id !== message.id &&
+    isCommittedUserPrompt(candidate) &&
+    !conflictingTranscriptIdentity(message, candidate) &&
+    heldSubmissionIds(candidate).some(id => message.id === `user-${id}`)
+  )
+}
+
+export function optimisticUserMatchedBySubmission(message: ChatMessage, messages: ChatMessage[]): boolean {
+  return (
+    isSubmittedOptimisticUser(message) &&
+    messages.some(candidate => optimisticUserMatchesSubmission(message, candidate))
+  )
+}
+
+/** Return a shallow copy of `messages` with any optimistic `user-<submissionId>`
+ *  row dropped when a committed prompt in `messages` already holds that send id. */
+export function withoutDuplicateOptimisticUsers(messages: ChatMessage[]): ChatMessage[] {
+  return messages.filter(message => !optimisticUserMatchedBySubmission(message, messages))
+}
+
+/**
+ * Whether a user row is already represented on `page` under a different id:
+ * either by every durable rowId it carries (after a completion receipt bound
+ * it while REST was in flight) or by its unique `user-<submissionId>` id.
+ */
+export function userRepresentedOnPage(current: ChatMessage, page: ChatMessage[]): boolean {
+  const rows = transcriptRowIds(current)
+
+  if (
+    rows.length > 0 &&
+    rows.every(id =>
+      page.some(
+        message => message.id !== current.id && message.role === 'user' && transcriptRowIds(message).includes(id)
+      )
+    )
+  ) {
+    return true
+  }
+
+  return optimisticUserMatchedBySubmission(current, page)
+}
+
+export interface PreservePendingOptions {
+  committedMessages?: ChatMessage[]
+  excludedMessage?: ChatMessage
+}
+
+export const isIgnoredPendingCandidate = (message: ChatMessage, excludedMessage?: ChatMessage): boolean =>
+  message === excludedMessage || isGatewaySystemMarker(message)
+
 function optimisticUserMatchedOnPage(
   message: ChatMessage,
   lastStoredRowId: number,
@@ -204,6 +269,10 @@ function optimisticUserCoveredByTruncatedPage(
     return false
   }
 
+  // Check the pre-promotion committed page when supplied: `reconcileResumeMessages`
+  // can promote a cached `assistant-stream-*` row over a committed fold (including
+  // a `rowId`-less truncated fold opening on an unpaired tool result), which would
+  // otherwise make `isLiveTailRow` hide that committed fold from coverage here.
   const committedAssistants = nextMessages.filter(candidate => candidate.role === 'assistant' && !isLiveTailRow(candidate))
 
   return withoutPageTruncatedCoveredPrefix(committedAssistants, turnAssistants) !== null
@@ -211,6 +280,7 @@ function optimisticUserCoveredByTruncatedPage(
 
 export function optimisticUserPersistedOnPage(params: {
   acknowledgedUserCandidates: ChatMessage[]
+  committedMessages?: ChatMessage[]
   hasCommittedNextUser: boolean
   index: number
   lastStoredRowId: number
@@ -222,6 +292,7 @@ export function optimisticUserPersistedOnPage(params: {
 }): boolean {
   const {
     acknowledgedUserCandidates,
+    committedMessages,
     hasCommittedNextUser,
     index,
     lastStoredRowId,
@@ -232,11 +303,11 @@ export function optimisticUserPersistedOnPage(params: {
     refusedCounterparts
   } = params
 
-  if (optimisticUserAlreadyRepresented(message, liveOptimisticUsers, refusedCounterparts)) {
-    return true
-  }
-
-  if (optimisticUserMatchedOnPage(message, lastStoredRowId, acknowledgedUserCandidates)) {
+  if (
+    optimisticUserAlreadyRepresented(message, liveOptimisticUsers, refusedCounterparts) ||
+    optimisticUserMatchedBySubmission(message, nextMessages) ||
+    optimisticUserMatchedOnPage(message, lastStoredRowId, acknowledgedUserCandidates)
+  ) {
     return true
   }
 
@@ -253,7 +324,12 @@ export function optimisticUserPersistedOnPage(params: {
     return true
   }
 
-  return optimisticUserCoveredByTruncatedPage(previousMessages, index, nextMessages, hasCommittedNextUser)
+  return optimisticUserCoveredByTruncatedPage(
+    previousMessages,
+    index,
+    committedMessages ?? nextMessages,
+    hasCommittedNextUser
+  )
 }
 
 export function isInflightUserAlreadyPersisted(params: {

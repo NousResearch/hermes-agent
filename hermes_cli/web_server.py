@@ -397,9 +397,16 @@ def should_require_dashboard_auth(
 
 @app.middleware("http")
 async def _requested_profile_secrets(request: Request, call_next):
-    """Registered before the auth middlewares (runs after every auth gate): a ``?profile=`` request
-    waits off the loop for that profile's secret-source pull before its handler binds the scope (#152902)."""
-    if request.url.path.startswith("/api/") and (profile := request.query_params.get("profile")):
+    """Registered before the auth middlewares (runs after every auth gate): an authenticated
+    ``?profile=`` request waits off the loop for that profile's secret-source pull before its handler
+    binds the scope (#152902). Public unauthenticated routes and OPTIONS preflights are skipped."""
+    path = request.url.path
+    if (
+        request.method != "OPTIONS"
+        and path.startswith("/api/")
+        and path not in _PUBLIC_API_PATHS
+        and (profile := request.query_params.get("profile"))
+    ):
         from hermes_cli.web_server_profiles import _PULLED_FOR_REQUEST, prepare_requested_profile_secrets
         token = _PULLED_FOR_REQUEST.set(None)
         try:

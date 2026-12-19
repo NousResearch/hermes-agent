@@ -531,14 +531,17 @@ class GatewaySlashCommandsMixin(
         pre_keys = [initial_key, initial_run_key]
         deferred_fallback_ids: dict[str, str] = {}
         pre_fallback = self._chat_scoped_run_keys(source, self._same_chat_runs(source, initial_key))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        # Snapshot answerable confirmation IDs before the auth await so a replacement confirmation
+        # installed during the wait is never revoked by this earlier /stop.
+        pre_confirm_ids = self._snapshot_slash_confirm_ids(event, *pre_keys, *pre_fallback)
         if pre_fallback and await self._authorize_source_prepared(source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             if not self._running_agents.get(initial_run_key):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                 pre_keys.extend(pre_fallback)
             else:
-                deferred_fallback_ids = self._snapshot_slash_confirm_ids(
-                    event, *(k for k in pre_fallback if k not in pre_keys)
-                )
-        revoked = self._revoke_slash_confirm_for_stop(event, *pre_keys)
+                deferred_fallback_ids = {
+                    k: v for k, v in pre_confirm_ids.items() if k in pre_fallback and k not in pre_keys
+                }
+        revoked = self._revoke_slash_confirm_for_stop(event, *pre_keys, expected_ids=pre_confirm_ids)
         session_entry = await self.async_session_store.get_or_create_session(source)
         session_key = session_entry.session_key
         # A turn the app started while the chat was elsewhere still runs on its own key (/resume).
@@ -577,24 +580,34 @@ class GatewaySlashCommandsMixin(
             if fallback_keys == sibling_keys
             else "stop_command_chat_scope"
         )
-        expected_fallback = {k: self._running_agents.get(k) for k in fallback_keys}  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        expected_fallback = {
+            k: (ag, getattr(ag, "session_id", None))
+            for k in fallback_keys
+            if (ag := self._running_agents.get(k)) is not None  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        }
         if fallback_keys and await self._authorize_source_prepared(source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-            # Re-verify each selected run is still the same live object after the auth await.
-            fallback_keys = [
-                k for k in fallback_keys
-                if expected_fallback[k] is not None and self._running_agents.get(k) is expected_fallback[k]  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-            ]
+            def _still_same_run(k: str) -> bool:
+                exp = expected_fallback.get(k)
+                cur = self._running_agents.get(k)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                return exp is not None and cur is exp[0] and getattr(cur, "session_id", None) == exp[1]
+
+            live_keys = [k for k in fallback_keys if _still_same_run(k)]
         else:
-            fallback_keys = []
-        if fallback_keys:
+            live_keys = []
+        if live_keys:
             if deferred_fallback_ids:
-                self._revoke_slash_confirm_for_stop(event, *fallback_keys, expected_ids=deferred_fallback_ids)
-            processes |= chat_process_ids(fallback_keys)  # their runs are live: no later turn holds them
-            for fallback_key in fallback_keys:
+                self._revoke_slash_confirm_for_stop(event, *live_keys, expected_ids=deferred_fallback_ids)
+            processes |= chat_process_ids(live_keys)  # their runs are live: no later turn holds them
+            stopped_keys: list[str] = []
+            for fallback_key in live_keys:
+                if not _still_same_run(fallback_key):
+                    continue
                 await _stop(fallback_key, reason)
-            logger.info("STOP (%s) by %s — interrupted %d run(s): %s",
-                        reason, session_key, len(fallback_keys), ", ".join(fallback_keys))
-            return stopped_reply("gateway.stop.stopped", await stop_chat_processes(processes))
+                stopped_keys.append(fallback_key)
+            if stopped_keys:
+                logger.info("STOP (%s) by %s — interrupted %d run(s): %s",
+                            reason, session_key, len(stopped_keys), ", ".join(stopped_keys))
+                return stopped_reply("gateway.stop.stopped", await stop_chat_processes(processes))
 
         from agent.subagents.background import interrupt_for_session
         interrupted = interrupt_for_session(session_key=session_key, reason="stop_command",

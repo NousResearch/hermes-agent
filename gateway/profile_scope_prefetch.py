@@ -63,7 +63,9 @@ async def prepare_profile_scope(profile_home: Path, *, fresh: bool = False) -> t
         prepared = await asyncio.to_thread(
             prepare_profile_runtime_scope, Path(profile_home), _load_profile_secret_scope, _profile_runtime_scope)
         with _LAST_LOCK:
-            if _LAST_EPOCH.get(key, 0) == epoch and scope_generation() == generation:
+            if _LAST_EPOCH.get(key, 0) != epoch:
+                raise ConfigBackendUnavailable(f"profile scope for {profile_home} was invalidated during preparation")
+            if scope_generation() == generation:
                 _LAST_PREPARED[key] = prepared
     return (*prepared, generation)
 
@@ -159,6 +161,19 @@ async def prepared_profile_runtime_scope(profile_home: Path):
     with _profile_runtime_scope(Path(profile_home), secrets, prepared_terminal_scope=terminal), \
             remember_prepared(profile_home, (secrets, terminal), generation):
         yield
+
+
+async def run_platform_event_in_scope(scope_cm: Any, profile_home: Any, handler: Any, event: Any, source: Any) -> Any:
+    """Enter *scope_cm* and invoke *handler(event, source)*, containing ``ConfigBackendUnavailable``
+    (a ``SystemExit``) so a broken remote backend drops the event without crashing the gateway loop."""
+    try:
+        async with scope_cm:
+            return await handler(event, source)
+    except ConfigBackendUnavailable:
+        if profile_home is not None:
+            _clear_last_prepared(profile_home)
+        logger.warning("Dropping platform event for %s: config backend unavailable", profile_home, exc_info=True)
+        return None
 
 
 @contextlib.asynccontextmanager

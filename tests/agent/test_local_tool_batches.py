@@ -38,6 +38,27 @@ def test_expand_recognizes_calls_alias_and_repairs_malformed_envelope():
     }
 
 
+def test_expand_passes_through_registered_calls_tool(monkeypatch):
+    """Review F3: a REGISTERED tool named 'calls' is a real tool, not a garbled
+    batch envelope — the alias gate must not rewrite it. Registration is the
+    disambiguator: the old isinstance(str) gate was ineffective in the live path
+    because upstream validation serialises arguments to str before batch
+    expansion, so a valid batch-shaped payload for a real 'calls' tool was
+    still being split into tool_call children."""
+    from agent.tool_call_batches import expand_local_tool_batches
+    from tools.registry import registry
+    monkeypatch.setattr(
+        registry, "get_entry",
+        lambda name, **kw: object() if name == "calls" else None,
+    )
+    call = SimpleNamespace(id="real", type="function", function=SimpleNamespace(
+        name="calls",
+        arguments='{"calls": [{"name": "x", "arguments": {"a": 1}}]}'))
+    expanded = expand_local_tool_batches([call])
+    assert len(expanded) == 1
+    assert expanded[0].function.name == "calls"  # NOT rewritten to tool_call
+
+
 @pytest.fixture
 def mcp_server(tmp_path):
     from tools.mcp.manager import register_mcp_servers

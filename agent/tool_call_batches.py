@@ -8,13 +8,16 @@ from session_rules.turns import coalesce_tool_call_id
 from agent.transports.types import ToolCall
 from tools.connectors import is_connector_name
 from tools.connectors.gateway.config import MAX_CALLS_PER_DISPATCH
+from tools.registry import registry
 from tools.tool_search_catalog import TOOL_CALL_NAME
 from tools.deferral import normalize_tool_call_entries
 
-# Batch meta-tool names: the announced "tool_call" plus the "calls" alias that local
-# models use when they garble the batch envelope (its malformed JSON is repaired by the
-# upstream _repair_tool_call_arguments).
-_BATCH_META_TOOL_NAMES = frozenset({TOOL_CALL_NAME, "calls"})
+# The "calls" tool-name alias local models emit when they garble the batch envelope
+# (its malformed JSON is repaired by the upstream _repair_tool_call_arguments).
+CALLS_ALIAS = "calls"
+
+# Batch meta-tool names: the announced "tool_call" plus the "calls" alias.
+_BATCH_META_TOOL_NAMES = frozenset({TOOL_CALL_NAME, CALLS_ALIAS})
 
 
 def expand_local_tool_batches(tool_calls: list, *, provider_data: dict | None = None) -> list:
@@ -30,11 +33,15 @@ def expand_local_tool_batches(tool_calls: list, *, provider_data: dict | None = 
         if call.function.name not in _BATCH_META_TOOL_NAMES:
             expanded.append(call)
             continue
-        # Evidence gate for the "calls" alias: a real plugin tool named "calls"
-        # with already-parsed dict arguments is NOT a garbled batch envelope —
-        # pass it through to normal dispatch. Only string arguments (malformed
-        # JSON indicating the model garbled the envelope) justify alias treatment.
-        if call.function.name == "calls" and not isinstance(call.function.arguments, str):
+        # Evidence gate for the "calls" alias: registration is the disambiguator.
+        # A real tool named "calls" (registered in any scope) is NOT a garbled batch
+        # envelope — pass it through to normal dispatch. Only when no tool named
+        # "calls" is registered does alias treatment apply (the model garbled the
+        # envelope). The previous isinstance(str) gate was ineffective in the live
+        # path: upstream validation serialises dict/list arguments to JSON strings
+        # before batch expansion, so arguments are always str at this point and a
+        # valid batch-shaped payload for a real "calls" tool was still rewritten.
+        if call.function.name == CALLS_ALIAS and registry.get_entry(CALLS_ALIAS) is not None:
             expanded.append(call)
             continue
         try:

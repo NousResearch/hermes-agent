@@ -191,7 +191,7 @@ def test_normalize_repairs_malformed_via_native_path():
     # per-entry arguments unrepairable → fail-closed (parse error surfaces to caller;
     # the schema validation layer reports missing required params rather than a
     # misleading {} that would silently dispatch a destructive empty write).
-    entries2, err2 = normalize_tool_call_entries(
+    _entries2, err2 = normalize_tool_call_entries(
         {"calls": [{"name": "x", "arguments": "not json {}"}]}
     )
     assert err2 is not None

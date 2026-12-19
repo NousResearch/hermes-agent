@@ -181,6 +181,17 @@ def _escape_invalid_chars_in_json_strings(raw: str) -> str:
 # content that can hold real user data (a truncated write_file), so bound it generously.
 _FULL_ARGS_LOG_BOUND = 100_000
 
+#: Scalar-token characters for the Pass 6 join guard: alnum/underscore plus numeric
+#: syntax (. + -). Decimal points and exponent signs fuse into new scalar tokens just
+#: as readily as digits (1|.5 → 1.5, 1e|-2 → 1e-2), so the guard must cover them.
+_SCALAR_JOIN_CHARS = "_+.-"
+
+#: Pass 6 explicit cost bound: maximum parse attempts before falling back to "{}".
+#: Bounds the O(attempts) x O(length) cost on pathological inputs (review: ~0.5s
+#: median at 3,200 objects / 34K chars, quadratic across doublings). Legitimate
+#: repairs need a single deletion found early; 256 is generous headroom.
+_PASS6_MAX_ATTEMPTS=256
+
 
 def _loads_ok(text: str) -> bool:
     try:
@@ -286,19 +297,42 @@ def _repair_tool_call_arguments(raw_args: str, tool_name: str = "?") -> str:
     # degenerate into bare key-value pairs inside the array, leaving one extra closer)
     # defeats the tail-trimming above: the string ends with balanced brackets, so there
     # is no excess closer at the tail to trim. Try removing each closer bracket in turn
-    # and return the first candidate that parses; attempts are bounded by the closer
-    # count. Cost is O(closers) parses x O(length), but Pass 0 short-circuits valid
-    # input and model output is token-bounded, keeping the worst case tractable.
-    for idx, ch in enumerate(fixed):
+    # and return the first candidate that parses.
+    #
+    # Candidates are tried RIGHT-TO-LEFT: the dominant malformation is an extra TRAILING
+    # closer, and the minimal faithful repair removes it (preserving sibling structure)
+    # instead of an inner closer that re-parents a following sibling into a child
+    # container ({"b":[[1],1]]} → {"b":[[1,1]]} pulls sibling 1 into the inner array —
+    # a silent semantic rewrite with no input evidence). A tail deletion only parses
+    # when the tail closer is genuinely extra, so right-to-left order self-corrects.
+    #
+    # Two safeguards bound unfaithful candidates and cost:
+    # (1) scalar-token-join guard — deletion fusing two scalar fragments into a new
+    #     token, covering numeric syntax (1|.5 → 1.5, 1e|-2 → 1e-2);
+    # (2) explicit cost bound — parse attempts capped at _PASS6_MAX_ATTEMPTS so
+    #     pathological inputs (many closers x long string) cannot drive quadratic
+    #     blowup (review: ~0.5s median at 3,200 objects / 34K chars).
+    _attempts = 0
+    for idx in reversed(range(len(fixed))):
+        ch = fixed[idx]
         if ch in "}]":
             # Scalar-token-join guard: if both neighbours of the deleted closer are
-            # scalar characters (alnum/underscore), deletion would fuse them into a
-            # new token (e.g., 1|2 → 12). Such a candidate is not a faithful recovery
-            # of the model's intent — reject and try the next closer position.
+            # scalar characters (alnum/underscore/numeric syntax), deletion would fuse
+            # them into a new token (e.g., 1|2 → 12, 1|.5 → 1.5, 1e|-2 → 1e-2). Such a
+            # candidate is not a faithful recovery of the model's intent — reject and
+            # try the next closer position.
             if (0 < idx < len(fixed) - 1
-                    and (fixed[idx - 1].isalnum() or fixed[idx - 1] == "_")
-                    and (fixed[idx + 1].isalnum() or fixed[idx + 1] == "_")):
+                    and (fixed[idx - 1].isalnum() or fixed[idx - 1] in _SCALAR_JOIN_CHARS)
+                    and (fixed[idx + 1].isalnum() or fixed[idx + 1] in _SCALAR_JOIN_CHARS)):
                 continue
+            # Explicit cost bound: cap parse attempts (fail-closed to "{}").
+            if _attempts >= _PASS6_MAX_ATTEMPTS:
+                logger.warning(
+                    "Pass 6 attempt cap reached (%d) for %s — falling back to {}",
+                    _PASS6_MAX_ATTEMPTS, tool_name,
+                )
+                break
+            _attempts += 1
             candidate = fixed[:idx] + fixed[idx + 1:]
             if _loads_ok(candidate):
                 logger.warning(

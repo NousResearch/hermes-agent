@@ -76,6 +76,51 @@ class TestRepairToolCallArguments:
     def test_misnested_closer_is_inserted_before_the_misplaced_one(self, raw, expected):
         assert json.loads(_repair_tool_call_arguments(raw, "t")) == expected
 
+    # -- Pass 6: right-to-left candidate order + scalar-join guard (review F1/F2) --
+    # The dominant malformation is an extra TRAILING closer; the minimal faithful
+    # repair removes it (preserving sibling structure) instead of an inner closer
+    # that re-parents a following sibling into a child container. Numeric syntax
+    # (decimal point, exponent sign) must not fuse two scalar fragments into a
+    # new token.
+
+    @pytest.mark.parametrize("raw, expected", [
+        # F1: sibling-capture — deleting the inner closer would pull the sibling
+        # into the child array; right-to-left removes the extra trailing closer.
+        ('{"b":[[1],1]]}', {"b": [[1], 1]}),
+        ('{"b":[["a"],"b"]]}', {"b": [["a"], "b"]}),
+        ('{"b":[[{"x":1}],{"y":2}]]}', {"b": [[{"x": 1}], {"y": 2}]}),
+        ('{"b":[[true],false]]}', {"b": [[True], False]}),
+        ('{"b":[[1],null]]}', {"b": [[1], None]}),
+        # F1 variant with trailing content: the trim loop drops one excess "}"
+        # first, then Pass 6 removes the extra "]" preserving both "b" and "c".
+        ('{"b":[[1],1]],"c":2}}', {"b": [[1], 1], "c": 2}),
+        # F2: numeric syntax — deletion would fuse 1|.5 → 1.5, 1e|-2 → 1e-2,
+        # 2e|-3 → 2e-3; the extended scalar-join guard rejects, fail-closed {}.
+        ('{"x":[1,].5]}', {}),
+        ('{"x":[1e,]-2]}', {}),
+        ('{"x":[2e,]-3,4]}', {}),
+        # Original numeric-join witnesses (regression: must stay {}).
+        ('{"x":[1,]2]}', {}),
+        ('{"x":[1,2,]3]}', {}),
+        ('{"x":[1,]2,3]}', {}),
+    ])
+    def test_pass6_right_to_left_and_scalar_join_guard(self, raw, expected):
+        assert json.loads(_repair_tool_call_arguments(raw, "t")) == expected
+
+    def test_pass6_attempt_cap_fails_closed(self, monkeypatch):
+        # The explicit cost bound (_PASS6_MAX_ATTEMPTS) bounding Pass 6's quadratic
+        # cost on pathological inputs: verify the cap mechanism (break -> unrepairable
+        # -> "{}"). The input needs 2 deletion attempts (tail "]" fails, extra "}"
+        # succeeds): under the default cap it is repaired; with the cap lowered to 1
+        # the second attempt is abandoned at the bound -> fail-closed "{}".
+        import agent.message_sanitization as ms
+        raw = '[{"a":1},{"a":2}}]'
+        # Baseline: default cap -> repaired (2 attempts, far under the bound)
+        assert json.loads(ms._repair_tool_call_arguments(raw, "t")) == [{"a": 1}, {"a": 2}]
+        # Cap lowered to 1 -> second attempt abandoned -> fail-closed
+        monkeypatch.setattr(ms, "_PASS6_MAX_ATTEMPTS", 1)
+        assert ms._repair_tool_call_arguments(raw, "t") == "{}"
+
     # -- Valid JSON passthrough (this path is via except, but still works) --
 
 

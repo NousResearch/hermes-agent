@@ -2119,6 +2119,26 @@ def _any_spawnable_review(
     return False
 
 
+def review_lane_owns_task(conn: sqlite3.Connection, task_id: str) -> bool:
+    """Whether the dispatcher's review lane owns (or can spawn for) *task_id*.
+
+    Used by the gateway notifier to avoid waking the origin session beside a
+    dispatched reviewer. Shares the profile and respawn-guard gates with
+    :func:`_any_spawnable_review`.
+    """
+    row = conn.execute(
+        "SELECT id, status, claim_lock, assignee FROM tasks WHERE id = ?", (task_id,),
+    ).fetchone()
+    if row is None:
+        return False
+    if row["claim_lock"]:
+        return True
+    assignee = (row["assignee"] or "").strip()
+    if row["status"] != "review" or not assignee or not review_dispatch_enabled():
+        return False
+    return _any_spawnable_review(conn, [{"id": task_id, "assignee": assignee}])
+
+
 def _resolve_default_assignee(default_assignee: Optional[str]) -> Optional[str]:
     """``kanban.default_assignee`` when it names a real profile this home may
     claim (``kanban.dispatch_profiles`` gated, same predicate as the spawn

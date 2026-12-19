@@ -442,7 +442,11 @@ def _render_final_assistant_content(text: str, mode: str = "render"):
     normalized_mode = str(mode or "render").strip().lower()
     if normalized_mode == "strip":
         # Strip first (inline markdown changes cell width), then re-align padding.
-        return _RichText(realign_markdown_tables(_strip_markdown_syntax(text), panel_width))
+        # markdown_hard_breaks=False: this text is printed verbatim, never parsed by a
+        # Markdown renderer, so the CommonMark hard-break spaces / NBSP indent the
+        # vertical fallback otherwise emits would show up as literal stray characters.
+        stripped = _strip_markdown_syntax(text)
+        return _RichText(realign_markdown_tables(stripped, panel_width, markdown_hard_breaks=False))
     if normalized_mode == "raw":
         return _rich_text_from_ansi(text or "")
 

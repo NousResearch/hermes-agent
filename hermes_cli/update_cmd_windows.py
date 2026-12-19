@@ -989,6 +989,14 @@ def _prepare_windows_pause(homes: dict[int, Path], force: bool) -> tuple[dict[in
     return listeners, force or decision == "forced"
 
 
+def _pause_peer(pid: int, intended: dict | None) -> Callable[[int], bool]:
+    """Bind this dispatch to one incarnation, even if its pipe worker outlives the caller."""
+    from hermes_cli import update_pause_record as record
+
+    birth = intended["identities"][str(pid)] if intended is not None else record.identity(pid)["ct"]
+    return lambda server: server == pid and birth is not None and record.identity(server)["ct"] == birth
+
+
 def _request_socket_pauses(running_pids, profile_processes, service_gateway_pids, on_request=None, *,
                            force=False, intended=None, other_homes=None, dispatched=None):
     from gateway.control_socket import query_gateway_control_checked
@@ -1005,7 +1013,8 @@ def _request_socket_pauses(running_pids, profile_processes, service_gateway_pids
         previous = (intended or {}).get("stop_prepared", [])
         if intended is not None:
             record.mark_stop_prepared(intended, pid)
-        ack, reached = query_gateway_control_checked(home, "pause-for-update", params=params)
+        ack, reached = query_gateway_control_checked(
+            home, "pause-for-update", params=params, server_matches=_pause_peer(pid, intended))
         if not reached:
             if intended is not None:
                 # Undo only this attempt's checkpoint before waiting for earlier siblings.

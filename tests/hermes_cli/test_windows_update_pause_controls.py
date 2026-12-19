@@ -80,6 +80,30 @@ async def test_only_commit_can_send_a_stop(tmp_path, action, capsys, choice, mon
         await server.stop()
 
 
+@pytest.mark.platforms("windows")
+@pytest.mark.asyncio
+async def test_force_refuses_a_replacement_on_the_same_pipe(tmp_path, action):
+    pid = os.getpid()
+    fleet = {pid: SimpleNamespace(profile="default", path=tmp_path)}
+    # The home and PID still match, but the prepared gateway's birth no longer does.
+    token = {"profiles": {"default": pid}, "identities": {str(pid): "ct:0.000"}}
+    record.mark_stop_requested(token, [pid])
+    stops = []
+
+    def pause(params):
+        stops.append(params)
+        return {"pid": pid, "pausing": True}
+
+    server = GatewayControlServer(tmp_path, verb_handlers={"pause-for-update": pause})
+    assert await server.start()
+    try:
+        with pytest.raises(RuntimeError, match="Could not deliver"):
+            await asyncio.to_thread(windows._request_socket_pauses, [pid], fleet, set(), force=True, intended=token)
+        assert not stops and not token["stop_prepared"]
+    finally:
+        await server.stop()
+
+
 @pytest.mark.parametrize("failure", ["cancel", "timeout", "wrong-pid", "lost", "busy", "missing", "no-targets"])
 def test_preparation_is_fleet_wide_before_even_a_legacy_marker(tmp_path, action, monkeypatch, failure):
     first, second = tmp_path / "first", tmp_path / "second"

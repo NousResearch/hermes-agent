@@ -437,15 +437,17 @@ describe('transcript row identity', () => {
 
     expect(foldsOpen(container)).toEqual(['false', 'false'])
     fireEvent.click(workFoldToggle(container)!)
-    expect(container.textContent).toContain('First echo.')
+    expect(container.textContent).toContain('Ran echo 1')
 
     rerender(<Harness messages={steeredTurn('stored', 'reread')} />)
     await settle()
 
     // The answer the reader opened stays open; the steered answer stays as it was.
+    // Prose never folds, so the open/closed state shows in the step rows.
     expect(foldsOpen(container)).toEqual(['true', 'false'])
-    expect(container.textContent).toContain('First echo.')
-    expect(container.textContent).not.toContain('Second echo.')
+    expect(container.textContent).toContain('Ran echo 1')
+    expect(container.textContent).not.toContain('Ran echo 2')
+    expect(container.textContent).toContain('Second echo.')
     expect(container.textContent).toContain('Both echoes ran reread')
   })
 

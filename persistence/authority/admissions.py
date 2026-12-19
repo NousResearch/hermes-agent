@@ -474,6 +474,11 @@ class AdmissionRepository(Protocol):
         """The recorded wait of a matching ``started`` or ``unknown`` claim, otherwise ``None``. Writes nothing."""
         ...
 
+    def settled_result_text(self, *, admission_id: str) -> str | None:
+        """The final response of a terminal admission, without decoding the stored result. ``None`` when the row is
+        not terminal or has no stored result; a present result with an empty reply answers ``''``."""
+        ...
+
     def retired_replay(self, *, epoch: int, principal_id: str, session_id: str, request_id: str, payload: Mapping[str, Any], intent: Literal['queue', 'steer', 'redirect'] = 'queue') -> AdmissionRecord | None:
         """``None`` for a live target; on a retired target the tombstone of the exact retry, ``not_found`` for an unseen identity, ``admission_conflict`` with :data:`ADMITTED_REQUEST_CONFLICT` for another digest."""
         ...

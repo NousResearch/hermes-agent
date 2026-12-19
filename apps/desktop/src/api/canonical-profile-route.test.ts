@@ -131,3 +131,47 @@ test.each(['default', 'work'])('a %s chat keeps its owner on first send and afte
     await new Promise<void>(resolve => server.close(() => resolve()))
   }
 })
+
+test('a resolved segment keeps its confirmed owner across redial and a failed attachment', async () => {
+  const owner = 'work'
+  const wsPackage = 'ws'
+  const { WebSocketServer } = await import(wsPackage)
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+  await new Promise<void>(resolve => server.once('listening', resolve))
+  const sent: unknown[] = []
+  server.on('connection', (socket: any) => {
+    socket.on('message', (bytes: Buffer) => {
+      const { id, method, params } = JSON.parse(bytes.toString())
+      if (method !== 'client.capabilities') { sent.push([method, params.profile, params.session_id]) }
+      if (method === 'session.resume' && params.profile === 'default') {
+        socket.send(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32000, message: 'not_found' } }))
+        return
+      }
+      const result = method === 'client.capabilities' ? { server_requests: [] }
+        : method === 'prompt.submit' ? { admission_id: params.submission_id, status: 'queued', ref: { session_id: params.session_id } }
+          : { session_id: params.profile === owner ? 's' : 'other', info: { profile_name: params.profile ?? 'default' }, revision: 1, execution_generation: 1, messages: [] }
+      socket.send(JSON.stringify({ jsonrpc: '2.0', id, result }))
+    })
+  })
+  const client = new HermesGateway({ dialTarget: () => ({ connectionId: 'local', mode: 'local', profile: 'default' }) })
+  const url = `ws://127.0.0.1:${server.address().port}/api/ws?native_dial=fixture&ticket=one-use`
+  try {
+    await client.connect(url)
+    await client.request('session.resume', { profile: owner, session_id: 'segment' })
+    await client.request('prompt.submit', { session_id: 'segment', text: 'first' })
+    client.close()
+    await client.connect(url)
+    await expect(client.request('session.resume', { session_id: 's', profile: 'default' })).rejects.toThrow('not_found')
+    await client.request('prompt.submit', { session_id: 'segment', text: 'second' })
+    await client.request('prompt.submit', { session_id: 's', text: 'third' })
+    expect(sent).toEqual([
+      ['session.resume', owner, 'segment'], ['prompt.submit', owner, 's'],
+      ['session.resume', 'default', 's'],
+      ['session.resume', owner, 'segment'], ['prompt.submit', owner, 's'], ['prompt.submit', owner, 's']
+    ])
+  } finally {
+    client.close()
+    for (const socket of server.clients) { socket.terminate() }
+    await new Promise<void>(resolve => server.close(() => resolve()))
+  }
+})

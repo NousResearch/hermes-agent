@@ -65,6 +65,7 @@ def _make_adapter(**overrides):
     adapter._webhook_path = "/whatsapp/webhook"
     adapter._health_path = "/health"
     adapter._api_version = overrides.pop("api_version", "v20.0")
+    adapter._graph_base = overrides.pop("graph_base", "https://graph.facebook.com")
     adapter._runner = None
     adapter._http_client = None
 
@@ -1562,3 +1563,66 @@ async def test_media_cache_skips_a_deleted_or_renamed_profile_home(tmp_path, mov
     with _patch.object(wac, "_INBOUND_MEDIA_CACHE", home / "platforms" / "whatsapp_cloud" / "media"):
         assert await adapter._download_media_to_cache("media_dead") == (None, None)
     assert not home.exists()
+
+
+# ---------------------------------------------------------------------------
+# Settable Graph API base (WHATSAPP_CLOUD_GRAPH_BASE)
+# ---------------------------------------------------------------------------
+
+def _graph_base_isolate(monkeypatch, tmp_path, env):
+    import os
+
+    for key in list(os.environ):
+        if key.startswith("WHATSAPP_"):
+            monkeypatch.delenv(key, raising=False)
+    hermes_home = tmp_path / ".hermes"
+    hermes_home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    (hermes_home / "config.yaml").write_text("platforms: {}\n", encoding="utf-8")
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+
+
+def _adapter_from_env(monkeypatch, tmp_path, **env):
+    from gateway.config import load_gateway_config
+    from plugins.platforms.whatsapp_cloud.adapter import WhatsAppCloudAdapter
+
+    _graph_base_isolate(monkeypatch, tmp_path, {
+        "WHATSAPP_CLOUD_PHONE_NUMBER_ID": "7794189252778687",
+        "WHATSAPP_CLOUD_ACCESS_TOKEN": "test-token",
+        "WHATSAPP_CLOUD_API_VERSION": "v20.0",
+        **env,
+    })
+    config = load_gateway_config()
+    return WhatsAppCloudAdapter(config.platforms[Platform.WHATSAPP_CLOUD])
+
+
+def test_graph_base_defaults_to_meta(monkeypatch, tmp_path):
+    adapter = _adapter_from_env(monkeypatch, tmp_path)
+    assert adapter._graph_url("messages").startswith("https://graph.facebook.com/")
+
+
+def test_graph_base_from_env(monkeypatch, tmp_path):
+    adapter = _adapter_from_env(monkeypatch, tmp_path, WHATSAPP_CLOUD_GRAPH_BASE="http://router:8091/")
+    assert adapter._graph_url("messages") == "http://router:8091/v20.0/7794189252778687/messages"
+
+
+@pytest.mark.asyncio
+async def test_media_metadata_uses_graph_base(monkeypatch, tmp_path):
+    from plugins.platforms.whatsapp_cloud import adapter as wac
+
+    adapter = _adapter_from_env(monkeypatch, tmp_path, WHATSAPP_CLOUD_GRAPH_BASE="http://router:8091/graph")
+    adapter._http_client = MagicMock()
+    meta_resp = MagicMock(status_code=200)
+    meta_resp.json = MagicMock(return_value={
+        "url": "http://router:8091/graph/media-bytes/abc", "mime_type": "image/jpeg", "id": "media_xyz",
+    })
+    blob_resp = MagicMock(status_code=200, content=b"\xff\xd8\xff\xe0jpegdata")
+    adapter._http_client.get = AsyncMock(side_effect=[meta_resp, blob_resp])
+
+    from unittest.mock import patch as _patch
+    with _patch.object(wac, "_INBOUND_MEDIA_CACHE", tmp_path):
+        await adapter._download_media_to_cache("media_xyz")
+
+    first_url = adapter._http_client.get.call_args_list[0].args[0]
+    assert first_url == "http://router:8091/graph/v20.0/media_xyz"

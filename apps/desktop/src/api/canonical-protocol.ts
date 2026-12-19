@@ -46,7 +46,8 @@ export function canonicalPromptParams(kind: unknown, sessionId: string, prompt: 
         questions: Array.isArray(prompt.questions) ? prompt.questions : [{ qid: prompt.prompt_id, question: prompt.question, choices, multi_select: prompt.multi_select }] }
     : { session_id: sessionId, request_id: prompt.prompt_id, command: prompt.command, description: prompt.description, choices,
         allow_permanent: choices.includes('always'), edit: prompt.edit,
-        ...(typeof prompt.runs_on === 'string' ? { runs_on: prompt.runs_on } : {}) }
+        ...(typeof prompt.runs_on === 'string' ? { runs_on: prompt.runs_on } : {}),
+        ...(prompt.boundary && typeof prompt.boundary === 'object' ? { boundary: prompt.boundary } : {}) }
 }
 
 // Only the authenticated adapter can establish this renderer-side provenance;

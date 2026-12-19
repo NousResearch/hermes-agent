@@ -3280,6 +3280,28 @@ export interface PendingApproval {
   choices?: string[] | null
   tool_name?: string | null
   runs_on?: string | null
+  boundary?: ApprovalBoundary | null
+  [key: string]: unknown
+}
+/** ``approval/boundary.py::boundary_facts``: where a command runs and how Hermes knows it. */
+export interface ApprovalBoundary {
+  host: 'tool_host' | 'device'
+  availability: 'verified' | 'configured' | 'unavailable' | 'unknown'
+  mounts: ApprovalBoundaryMounts
+  network: ApprovalBoundaryNetwork
+  [key: string]: unknown
+}
+/** What the command's backend can see on disk: ``host``/``device`` (everything there), ``listed`` (``paths``: container-side targets only) or ``unknown``. */
+export interface ApprovalBoundaryMounts {
+  scope: 'host' | 'device' | 'listed' | 'unknown'
+  source: 'verified' | 'configured' | 'unknown'
+  paths?: string[] | null
+  host_access?: boolean | null
+  [key: string]: unknown
+}
+export interface ApprovalBoundaryNetwork {
+  policy: 'unrestricted' | 'on' | 'off' | 'unknown'
+  source: 'verified' | 'configured' | 'unknown'
   [key: string]: unknown
 }
 export interface ApprovalReceivedParams {
@@ -6135,6 +6157,7 @@ export interface ApprovalRequestParams {
   label?: string | null
   risk?: string | null
   runs_on?: string | null
+  boundary?: ApprovalBoundary | null
   [key: string]: unknown
 }
 export type ApprovalKind = 'command' | 'access' | 'network'

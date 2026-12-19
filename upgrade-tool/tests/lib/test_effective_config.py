@@ -12,7 +12,7 @@ from hermes_upgrade.lib.effective_config import (
     lookup,
     managed_keys,
 )
-from hermes_upgrade.lib.writers import POSIX
+from hermes_upgrade.lib.writers import POSIX, WINDOWS
 from hermes_upgrade.passes.machine import Machine
 
 
@@ -158,6 +158,115 @@ def test_administrator_dotenv_wins_without_mutating_home(tmp_path):
     assert lookup(config, 'extra') == 'off'
     assert lookup(config, 'other') == 'low'
     assert user_env.read_bytes() == b'TOGGLE=on\nBASE=low'
+
+
+@pytest.mark.parametrize(('declared', 'expected'), [
+    ({}, {'MUX': 'true', 'LITERAL': 'on', 'CHAIN': 'true'}),
+    ({'SOURCE': 'false', 'LITERAL': 'off', 'PLAIN': 'kept'},
+     {'MUX': 'false', 'LITERAL': 'on', 'CHAIN': 'false', 'PLAIN': 'kept'}),
+])
+def test_declared_launch_environment_precedes_dotenv(tmp_path, declared, expected):
+    # A declared launch environment seeds every name before either dotenv layer is evaluated.
+    (tmp_path / '.env').write_text('MUX=${SOURCE:-true}\nLITERAL=on\n', encoding='utf-8')
+    files = {'.env': b'CHAIN=${MUX}'}
+    machine = Machine('linux', POSIX, lambda: datetime.now(UTC), UTC, Mock(), 1, 'test', Mock(),
+                      (3, 50, 0), True, True, managed_file=files.get,
+                      hermes_env=lambda name: pytest.fail(f'consulted {name}'))
+    home = View(discover(tmp_path).homes[0], tmp_path / '.upgrade')
+    env = build_environment('1.0.2', home, machine, launch=declared.get, wanted=('PLAIN',))
+    assert {k: env[k] for k in ('MUX', 'LITERAL', 'CHAIN', 'PLAIN') if k in env} == expected
+    assert 'SOURCE' not in env or env['SOURCE'] == declared['SOURCE']
+
+
+@pytest.mark.parametrize(('layer', 'text', 'expected'), [
+    # LM-ENV-02. The inherited Windows environment is stored upper-case (CPython Lib/os.py:769-782)
+    # and the dotenv layers expand against a plain snapshot of it with exact-key lookup (v1.0.2
+    # env_loader.py:422-425,630-651, dotenv_parser.py:79-102): `${source}` does not see `SOURCE`.
+    ('home', 'mux=${source:-true}\n', 'true'),
+    ('managed', 'mux=${source:-true}\n', 'true'),
+    ('home', 'mux=${SOURCE:-true}\n', 'false'),  # the upper-case control reads the declaration
+    ('managed', 'mux=${SOURCE:-true}\n', 'false'),
+    # An earlier exact-case line of the same layer is what a lower-case reference can see.
+    ('home', 'source=false\nmux=${source:-true}\n', 'false'),
+    ('managed', 'source=false\nmux=${source:-true}\n', 'false'),
+    ('home', 'Source=false\nmux=${source:-true}\n', 'true'),  # ... only in exactly that case
+])
+def test_windows_dotenv_interpolation_is_exact_case(tmp_path, layer, text, expected):
+    files = {'.env': text.encode()} if layer == 'managed' else {}
+    if layer == 'home':
+        (tmp_path / '.env').write_text(text, encoding='utf-8')
+    machine = Machine('win32', WINDOWS, lambda: datetime.now(UTC), UTC, Mock(), 1, 'test', Mock(),
+                      (3, 50, 0), True, True, managed_file=files.get)
+    home = View(discover(tmp_path).homes[0], tmp_path / '.upgrade')
+    env = build_environment('1.0.2', home, machine, launch={'SOURCE': 'false'}.get)
+    # The process lookup boundary folds: both spellings read the one published `MUX`.
+    assert (env['MUX'], env['mux']) == (expected, expected)
+
+
+@pytest.mark.parametrize(('managed', 'expected'), [
+    ('mux=${source:-true}\n', 'true'),  # the home layer published `SOURCE`, not `source`
+    ('mux=${SOURCE:-true}\n', 'false'),
+])
+def test_windows_managed_layer_sees_the_home_layer_under_the_process_key(tmp_path, managed, expected):
+    (tmp_path / '.env').write_text('source=false\n', encoding='utf-8')
+    files = {'.env': managed.encode()}
+    machine = Machine('win32', WINDOWS, lambda: datetime.now(UTC), UTC, Mock(), 1, 'test', Mock(),
+                      (3, 50, 0), True, True, managed_file=files.get)
+    home = View(discover(tmp_path).homes[0], tmp_path / '.upgrade')
+    env = build_environment('1.0.2', home, machine, launch={}.get)
+    assert env['MUX'] == expected
+    assert (env['SOURCE'], env['source']) == ('false', 'false')
+
+
+def test_posix_dotenv_interpolation_keeps_the_declared_case(tmp_path):
+    (tmp_path / '.env').write_text('lower=${source:-unset}\nupper=${SOURCE:-unset}\n', encoding='utf-8')
+    machine = Machine('linux', POSIX, lambda: datetime.now(UTC), UTC, Mock(), 1, 'test', Mock(),
+                      (3, 50, 0), True, True)
+    home = View(discover(tmp_path).homes[0], tmp_path / '.upgrade')
+    env = build_environment('1.0.2', home, machine, launch={'source': 'a', 'SOURCE': 'b'}.get)
+    assert (env['lower'], env['upper']) == ('a', 'b')
+    assert 'LOWER' not in env
+
+
+@pytest.mark.parametrize(('platform', 'expected'), [
+    (WINDOWS, {'MUX_SOURCE': 'late', 'SEEN': 'fallback', 'mux_Source': 'late'}),
+    (POSIX, {'MUX_SOURCE': 'inherited', 'mux_Source': 'late', 'SEEN': 'late'}),
+])
+def test_layered_process_environment_is_the_key_case_rule(platform, expected):
+    # The single swap point for the shared key-case helper: stored-spelling snapshot, inherited
+    # values asked by stored key, ordered publication under it, lookup aliases only at the end.
+    asked, snapshots = [], []
+
+    def inherited(key):
+        asked.append(key)
+        return 'inherited' if key == 'MUX_SOURCE' else None
+
+    def layer(snapshot):
+        snapshots.append(snapshot)
+        yield 'mux_Source', 'late'
+        yield 'SEEN', snapshot.get('mux_Source', 'fallback')
+
+    from hermes_upgrade.lib.effective_config import layered_process_environment
+
+    env = layered_process_environment(platform, ('mux_Source', 'MUX_SOURCE'), inherited, (layer, layer))
+    assert env == expected
+    assert asked == (['MUX_SOURCE'] if platform is WINDOWS else ['MUX_SOURCE', 'mux_Source'])
+    assert 'mux_Source' not in snapshots[0] and ('mux_Source' in snapshots[1]) is (platform is POSIX)
+
+
+def test_without_a_launch_environment_only_hermes_switches_come_from_the_machine(tmp_path):
+    (tmp_path / '.env').write_text('MUX=${SOURCE:-true}\nMODE=${HERMES_MODE:-none}\n', encoding='utf-8')
+    asked = []
+
+    def switches(name):
+        asked.append(name)
+        return {'HERMES_MODE': 'shell'}.get(name)
+    machine = Machine('linux', POSIX, lambda: datetime.now(UTC), UTC, Mock(), 1, 'test', Mock(),
+                      (3, 50, 0), True, True, hermes_env=switches)
+    home = View(discover(tmp_path).homes[0], tmp_path / '.upgrade')
+    env = build_environment('1.0.2', home, machine)
+    assert (env['MUX'], env['MODE']) == ('true', 'shell')
+    assert all(name.startswith('HERMES_') for name in asked)
 
 
 def test_explicit_moa_presets_replace_defaults():

@@ -5,7 +5,7 @@ sanitized or saved. Never put this mapping (or values derived from the managed s
 """
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from enum import Enum, auto
 from typing import TYPE_CHECKING, Any
@@ -283,48 +283,101 @@ def _config_names(raw: bytes | None, policy: _Policy, *, managed: bool) -> set[s
     return set(walk(_mapping(raw, policy, managed=managed)))
 
 
+Launch = Callable[[str], str | EnvUnknown | None]
+
+
+def layered_process_environment(
+    platform, names: Iterable[str], inherited: Callable[[str], str | EnvUnknown | None],
+    layers: Iterable[Callable[[Mapping[str, str | EnvUnknown]], Iterable[tuple[str, str | EnvUnknown]]]],
+) -> dict[str, str | EnvUnknown]:
+    """The target process environment after its dotenv layers, under the Windows key-case rule.
+
+    The ONE place that rule lives here (the coordinator may swap it for the shared helper):
+    - the snapshot a dotenv layer expands against holds each key only in its STORED spelling
+      (Windows CPython stores and looks up upper-case keys, Lib/os.py:769-782; POSIX keeps the
+      name as written), and the layer's own `${NAME}` lookup in it is exact-key (v1.0.2
+      env_loader.py:422-425, dotenv_parser.py:79-102): `${mux}` does not see an inherited `MUX`;
+    - `inherited` (the process environment before any layer) is asked with the stored key;
+    - each layer's `(name, value)` pairs are published in order under the stored key, so a later
+      spelling of the same Windows name replaces an earlier one (env_loader.py:634-651);
+    - only the finished result answers every spelling in `names` the way `os.environ` lookup
+      does (case-insensitively on Windows); those aliases never reach a layer's snapshot.
+    """
+    stored = str.upper if platform.fold_env_keys else _as_written
+    env: dict[str, str | EnvUnknown] = {}
+    for key in sorted({stored(name) for name in names}):
+        value = inherited(key)
+        if value is not None:
+            env[key] = value
+    for layer in layers:
+        for name, value in list(layer(dict(env))):
+            env[stored(name)] = value
+    for name in names:
+        if stored(name) in env:
+            env[name] = env[stored(name)]
+    return env
+
+
+def _as_written(key: str) -> str:
+    return key
+
+
 def _environment(
     target: str, home: HomeView, machine: Machine, user: bytes | None, managed: bytes | None,
+    launch: Launch | None = None, wanted: Iterable[str] = (),
 ) -> dict[str, str | EnvUnknown]:
     policy = _POLICIES[target]
     local = _home_file(home, '.env') or b''
     admin = machine.managed_file('.env') or b''
-    names = {_BACKEND, _IGNORE, *_config_names(user, policy, managed=False),
+    names = {_BACKEND, _IGNORE, *wanted, *_config_names(user, policy, managed=False),
              *_config_names(managed, policy, managed=True)}
     for layer in (local, admin):
         for binding in envfile.bindings(layer, target):
             names.add(binding.name)
             names.update(_DOTENV_NAME.findall(binding.raw or ''))
-    fold = str.upper if machine.platform.fold_env_keys else lambda key: key
-    env = {}
-    for name in sorted(names):
-        if fold(name).startswith('HERMES_') and (value := machine.hermes_env(fold(name))) is not None:
-            env[name] = env[fold(name)] = value
-    # The home's dotenv overrides the process; the administrator's layer overrides both.
-    for layer in (local, admin):
-        values = {b.name: b.resolved for b in envfile.bindings(layer, target, env)
-                  if b.resolved is not None or not policy.agent_mapping}
-        for key, value in values.items():
-            if value is None:
-                continue
-            if isinstance(value, str) and key.endswith(('_API_KEY', '_TOKEN', '_SECRET', '_KEY')):
-                # v1.0.2 env_loader.py:384-388, v2026.8.3 env_loader.py:298-319.
-                value = value.encode('ascii', errors='ignore').decode('ascii')
-            env[fold(key)] = value
-        for name in names:
-            if fold(name) in env:
-                env[name] = env[fold(name)]
-    return env
+
+    def inherited(key: str) -> str | EnvUnknown | None:
+        # The initial process environment, before any dotenv layer is evaluated (v1.0.2
+        # env_loader.py:621-640 resolves each layer against it). Without a declared launch
+        # environment, only the release's own HERMES_* switches come from the Machine.
+        if launch is not None:
+            return launch(key)
+        return machine.hermes_env(key) if key.startswith('HERMES_') else None
+
+    def layer(data: bytes):
+        # The home's dotenv overrides the process; the administrator's layer overrides both.
+        def publish(snapshot):
+            values = {b.name: b.resolved for b in envfile.bindings(data, target, snapshot)
+                      if b.resolved is not None or not policy.agent_mapping}
+            for key, value in values.items():
+                if value is None:
+                    continue
+                if isinstance(value, str) and key.endswith(('_API_KEY', '_TOKEN', '_SECRET', '_KEY')):
+                    # v1.0.2 env_loader.py:384-388, v2026.8.3 env_loader.py:298-319.
+                    value = value.encode('ascii', errors='ignore').decode('ascii')
+                yield key, value
+        return publish
+
+    return layered_process_environment(machine.platform, names, inherited, (layer(local), layer(admin)))
 
 
-def build_environment(target: str, home: HomeView, machine: Machine) -> dict[str, str | EnvUnknown]:
+def build_environment(
+    target: str, home: HomeView, machine: Machine, *,
+    launch: Launch | None = None, wanted: Iterable[str] = (),
+) -> dict[str, str | EnvUnknown]:
     """Read this home's .env (not its parent's), approved machine switches and the admin .env.
 
     No launch/profile state, project dotenv, or secret source is inferred. Values from the
     administrator's scope are for decisions only, never for persistence, logging, or reporting.
     Use the original managed/config inputs with this environment; or call read_home directly.
+
+    `launch`, when given, is the declared launch environment of the target's process: for every
+    name (not only `HERMES_*`) it gives the initial value (None: absent), which both dotenv layers
+    interpolate against and override, exactly like an inherited process variable. It replaces
+    `machine.hermes_env`. `wanted` adds names the caller reads besides those the inputs reference.
     """
-    return _environment(target, home, machine, _home_file(home, _CONFIG), machine.managed_file(_CONFIG))
+    return _environment(target, home, machine, _home_file(home, _CONFIG), machine.managed_file(_CONFIG),
+                        launch, wanted)
 
 
 def read_home(target: str, home: HomeView, machine: Machine) -> dict | _Unavailable:

@@ -30,6 +30,7 @@ from agent.model_metadata import (
     get_context_length_from_provider_error, is_output_cap_error,
     parse_available_output_tokens_from_error,
 )
+from agent.model_metadata_cache import parse_prompt_tokens_from_error
 from agent.process_transport import is_local_server
 from agent.turn_failure_copy import site_copy, stamp_failure
 from agent.turn_interrupt_exit import (
@@ -55,7 +56,229 @@ _ATTEMPT_EXHAUSTED: dict[_AttemptKind, tuple[str, str]] = {
 # overflow (request ≈ window) never lands below half.
 _UNEXPLAINED_REJECTION_FRACTION = 0.5
 
+# Worst-case BPE token density relative to estimate_tokens_rough (4 bytes/token -> at most
+# 1 token per UTF-8 byte). Multiplying the conversation estimate by this gives a conservative
+# upper bound on real conversation tokens so dense tool output is never misattributed to the floor.
+_WORST_CASE_MESSAGE_TOKEN_MULTIPLIER = 4
+# Rough local estimates are ~±30%; discounting the fixed-floor estimate by this factor tests
+# whether the floor still fills the usable window even at the upper edge of rough overestimation.
+_FLOOR_ESTIMATE_CONSERVATIVE_FACTOR = 0.7
+# When the provider gave no measured token count and the local fixed-floor estimate meets the
+# usable window, skip pre-compression only when even the 1-byte/token upper bound on the
+# conversation is negligible relative to the usable input window.
+_NEGLIGIBLE_CONVERSATION_FRACTION = 0.02
+_NEGLIGIBLE_CONVERSATION_MIN_TOKENS = 512
+
 _MINIMAX_ANTHROPIC_URLS = ("https://api.minimax.io/anthropic", "https://api.minimaxi.com/anthropic")
+
+
+@dataclass(frozen=True)
+class _RequestFloor:
+    """Breakdown of the incompressible request floor (system prompt + prefill + tools + max_tokens)."""
+
+    window: int
+    prompt_floor: int
+    output_reserve: int
+    messages_tokens: int
+    measured_input: Optional[int]
+    proves_incompressible: bool
+    floor_meets_window: bool
+
+
+def _output_reserve(agent: Any) -> int:
+    raw = getattr(agent, "max_tokens", None)
+    if raw is None or isinstance(raw, bool):
+        return 0
+    try:
+        return max(0, int(raw))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _split_wire_request(st: _Recovery) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Partition ``st.api_messages`` into incompressible fixed rows (system + ephemeral prefill)
+    and compressible conversation rows."""
+    api_msgs = st.api_messages if isinstance(st.api_messages, list) else []
+    system_rows = [m for m in api_msgs if isinstance(m, dict) and m.get("role") == "system"]
+    non_system = [m for m in api_msgs if not (isinstance(m, dict) and m.get("role") == "system")]
+    prefill = getattr(st.agent, "prefill_messages", None)
+    prefill_n = len(prefill) if isinstance(prefill, list) else 0
+    canonical_n = len(st.messages) if isinstance(st.messages, list) else 0
+    prefill_slice = min(prefill_n, max(0, len(non_system) - canonical_n))
+    return system_rows + non_system[:prefill_slice], non_system[prefill_slice:]
+
+
+def _analyze_request_floor(
+    st: _Recovery, *, window: Any, output_reserve: int, input_estimate: int, error_msg: str,
+) -> Optional[_RequestFloor]:
+    """Evaluate whether the incompressible request floor (system prompt + prefill + tool schemas
+    + ``max_tokens`` output reservation) already fills ``window`` so compression cannot make the
+    request fit. Returns None when the window is invalid or the request is below it."""
+    if not (isinstance(window, int) and not isinstance(window, bool) and window > 0):
+        return None
+    measured_input = parse_prompt_tokens_from_error(error_msg)
+    fixed_rows, conversation_rows = _split_wire_request(st)
+    tools = st.agent.tools or None
+    has_fixed_input = bool(fixed_rows or tools)
+    effective_total = (measured_input if measured_input is not None else input_estimate) + output_reserve
+    # Short-circuit before running extra estimators when output_reserve fits AND either there is
+    # no fixed prompt overhead or the whole request sits below the window.
+    if output_reserve < window and (not has_fixed_input or effective_total < window):
+        return None
+
+    from agent.model_metadata import (
+        _count_image_tokens, audio_context_tokens,
+        estimate_messages_tokens_rough, estimate_request_tokens_rough,
+    )
+
+    fixed_input_est = estimate_request_tokens_rough(fixed_rows, tools=tools) if has_fixed_input else 0
+    if conversation_rows:
+        messages_est = estimate_messages_tokens_rough(conversation_rows)
+    elif st.messages and output_reserve >= window:
+        messages_est = estimate_messages_tokens_rough(st.messages)
+    else:
+        messages_est = 0
+
+    if output_reserve >= window:
+        prompt_floor = max(0, (measured_input - messages_est) if measured_input is not None else fixed_input_est)
+        return _RequestFloor(
+            window=window, prompt_floor=prompt_floor, output_reserve=output_reserve,
+            messages_tokens=messages_est, measured_input=measured_input,
+            proves_incompressible=True, floor_meets_window=True,
+        )
+
+    conversation_has_media = any(
+        _count_image_tokens(m, 1) > 0 or audio_context_tokens(m) > 0
+        for m in conversation_rows if isinstance(m, dict)
+    )
+    usable_input_window = window - output_reserve
+    messages_upper_bound = messages_est * _WORST_CASE_MESSAGE_TOKEN_MULTIPLIER
+
+    if measured_input is not None:
+        prompt_floor = max(0, measured_input - messages_est)
+        measured_floor_lower = measured_input - messages_upper_bound
+        # Fixed system prompt + tool schemas can only explain a floor overflow when the local
+        # fixed-input estimate is at least half the usable window (same ±30–50% plausibility bound
+        # as _UNEXPLAINED_REJECTION_FRACTION; a 40-token prompt cannot tokenize to 200K tokens).
+        fixed_plausible = fixed_input_est >= usable_input_window * _UNEXPLAINED_REJECTION_FRACTION
+        media_safe = not conversation_has_media or (
+            fixed_input_est * _FLOOR_ESTIMATE_CONSERVATIVE_FACTOR >= usable_input_window
+        )
+        proves_incompressible = fixed_plausible and measured_floor_lower >= usable_input_window and media_safe
+        floor_meets_window = (
+            fixed_plausible
+            and media_safe
+            and (
+                measured_floor_lower >= usable_input_window
+                or (prompt_floor >= usable_input_window and fixed_input_est >= usable_input_window)
+            )
+        )
+    else:
+        prompt_floor = fixed_input_est
+        negligible_budget = min(
+            usable_input_window // 10,
+            max(
+                _NEGLIGIBLE_CONVERSATION_MIN_TOKENS,
+                int(usable_input_window * _NEGLIGIBLE_CONVERSATION_FRACTION),
+            ),
+        )
+        proves_incompressible = (
+            fixed_input_est >= usable_input_window
+            and not conversation_has_media
+            and (
+                fixed_input_est * _FLOOR_ESTIMATE_CONSERVATIVE_FACTOR >= usable_input_window
+                or messages_upper_bound <= negligible_budget
+            )
+        )
+        floor_meets_window = fixed_input_est >= usable_input_window and not conversation_has_media
+
+    return _RequestFloor(
+        window=window, prompt_floor=prompt_floor, output_reserve=output_reserve,
+        messages_tokens=messages_est, measured_input=measured_input,
+        proves_incompressible=proves_incompressible, floor_meets_window=floor_meets_window,
+    )
+
+
+def _fail_request_floor(st: _Recovery, floor: _RequestFloor, error_msg: str) -> OverflowVerdict:
+    """Fail fast with honest attribution separating prompt overhead from ``max_tokens`` output
+    reservation, stamping ``request_floor_exceeds_window`` so the gateway keeps the turn."""
+    agent = st.agent
+    basis = (
+        f"server counted {floor.measured_input:,} prompt tokens; conversation is ~{floor.messages_tokens:,}"
+        if floor.measured_input is not None
+        else f"local estimate; conversation is ~{floor.messages_tokens:,}"
+    )
+    total_floor = floor.prompt_floor + floor.output_reserve
+
+    if floor.output_reserve >= floor.window:
+        copy = site_copy(
+            "output_reserve_exceeds_window",
+            model=agent.model,
+            window=floor.window,
+            output_reserve=floor.output_reserve,
+            prompt_floor=floor.prompt_floor,
+        )
+        notices = (
+            f"❌ Configured max_tokens={floor.output_reserve:,} alone fills the {floor.window:,}-token "
+            f"window (prompt overhead ~{floor.prompt_floor:,}, conversation ~{floor.messages_tokens:,}).",
+            "   💡 Lower max_tokens (or check the endpoint's default output token limit), "
+            "raise model.context_length (or the server's context size), or pick a model with a bigger window.",
+        )
+    elif floor.prompt_floor >= floor.window:
+        output_note = f"; plus {floor.output_reserve:,} reserved for max_tokens" if floor.output_reserve > 0 else ""
+        copy = site_copy(
+            "prompt_overhead_exceeds_window",
+            model=agent.model,
+            window=floor.window,
+            prompt_floor=floor.prompt_floor,
+            basis=basis,
+            output_note=output_note,
+        )
+        notices = (
+            f"❌ Fixed prompt overhead is ~{floor.prompt_floor:,} tokens ({basis}{output_note}) — "
+            f"exceeding the {floor.window:,}-token window before any conversation is added.",
+            "   💡 The system prompt + enabled tool schemas alone exceed the window. Reduce the enabled "
+            "tools/toolsets, raise model.context_length (or the server's context size), or pick a model "
+            "with a bigger window.",
+        )
+    else:
+        copy = site_copy(
+            "request_floor_with_output_exceeds_window",
+            model=agent.model,
+            window=floor.window,
+            total_floor=total_floor,
+            prompt_floor=floor.prompt_floor,
+            output_reserve=floor.output_reserve,
+            basis=basis,
+        )
+        notices = (
+            f"❌ Fixed request floor is ~{total_floor:,} tokens (~{floor.prompt_floor:,} system prompt + "
+            f"tool schemas, plus max_tokens={floor.output_reserve:,}; {basis}) — already at/over the "
+            f"{floor.window:,}-token window before any conversation is added.",
+            "   💡 Lower max_tokens (or check the endpoint's default output token limit), reduce the enabled "
+            "tools/toolsets, raise model.context_length (or the server's context size), or pick a model "
+            "with a bigger window.",
+        )
+
+    return st.fail_turn(
+        copy,
+        notices=notices,
+        log=(
+            "%sIncompressible request floor exceeds window "
+            "(prompt_floor=~%s, max_tokens=%s, conversation=~%s, measured_input=%s, window=%s); "
+            "not blaming conversation: %s",
+            agent.log_prefix,
+            f"{floor.prompt_floor:,}",
+            f"{floor.output_reserve:,}",
+            f"{floor.messages_tokens:,}",
+            f"{floor.measured_input:,}" if floor.measured_input is not None else "none",
+            f"{floor.window:,}",
+            error_msg[:200],
+        ),
+        # Explicit non-overflow setup code (in SITE_FAILURE_CODES): the gateway keeps the turn
+        # and persists transcript/session_meta even though the copy mentions context size/window.
+        reason="request_floor_exceeds_window",
+    )
 
 
 def _pass_proved_nothing(agent: Any) -> bool:
@@ -580,7 +803,21 @@ def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: st
     # route has no shared slot, so the same rejection means its real window is smaller than the one
     # Hermes assumes, and "wait and /retry" would fail identically forever; compress instead.
     window = agent.context_compressor.context_length
-    request_tokens = st.request_tokens() + max(0, int(getattr(agent, "max_tokens", 0) or 0))
+    output_reserve = _output_reserve(agent)
+    input_estimate = st.request_tokens()
+    request_tokens = input_estimate + output_reserve
+
+    # Before running compression, check whether the incompressible request floor (system prompt +
+    # prefill + enabled tool schemas + configured max_tokens output reservation) already fills the
+    # window so that no compressor or context engine can make it fit. When proven, fail fast with
+    # honest component attribution and keep the session intact instead of no-oping into
+    # compression_exhausted and auto-resetting on every attempt.
+    floor = _analyze_request_floor(
+        st, window=window, output_reserve=output_reserve, input_estimate=input_estimate, error_msg=error_msg,
+    )
+    if floor is not None and floor.proves_incompressible:
+        return _fail_request_floor(st, floor, error_msg)
+
     if (
         is_local_server(agent.base_url, agent.provider)
         and not re.search(r"\d{4,}", error_msg)
@@ -609,7 +846,7 @@ def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: st
         tokens=st.approx_tokens, attempt=st.compression_attempts, cap=st.max_compression_attempts,
     ))
 
-    deferred, shrank, new_tokens = st.compress_scored_by_tokens(st.request_tokens(), _retry, fail_on_timeout=True)
+    deferred, shrank, new_tokens = st.compress_scored_by_tokens(input_estimate, _retry, fail_on_timeout=True)
     if deferred is not None:
         return deferred
     st.approx_tokens = new_tokens
@@ -626,6 +863,8 @@ def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: st
         return st.done("break")
 
     # Can't compress further and already at minimum tier.
+    if floor is not None and floor.floor_meets_window and not _pass_proved_nothing(agent):
+        return _fail_request_floor(st, floor, error_msg)
     return st.fail_turn(
         site_copy("context_overflow", model=agent.model),
         notices=(

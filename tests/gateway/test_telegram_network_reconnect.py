@@ -645,6 +645,38 @@ async def test_heartbeat_loop_skips_reconnect_if_already_in_progress():
         pass
 
 
+@pytest.mark.asyncio
+async def test_heartbeat_loop_hands_off_retryable_fatal_on_invalid_token(monkeypatch):
+    """A token revoked after connect must rebuild the adapter, not leave polling silently dead."""
+    adapter = _make_adapter()
+    invalid_token = type("InvalidToken", (Exception,), {})("Unauthorized")
+
+    mock_app = MagicMock()
+    mock_app.bot.get_me = AsyncMock(side_effect=invalid_token)
+    mock_app.updater.running = False
+    adapter._app = mock_app
+    adapter._notify_fatal_error = AsyncMock()
+    adapter._schedule_polling_recovery = MagicMock()
+
+    sleep_calls = 0
+
+    async def fast_sleep(_seconds):
+        nonlocal sleep_calls
+        sleep_calls += 1
+        if sleep_calls > 1:
+            raise asyncio.CancelledError()
+
+    monkeypatch.setattr(tg_adapter.asyncio, "sleep", fast_sleep)
+
+    await adapter._polling_heartbeat_loop()
+
+    assert adapter.has_fatal_error
+    assert adapter._fatal_error_code == "telegram_auth_error"
+    assert adapter._fatal_error_retryable is True
+    adapter._notify_fatal_error.assert_awaited_once()
+    adapter._schedule_polling_recovery.assert_not_called()
+
+
 # ── Bootstrap degradation: keep polling alive during outages (#47508) ────
 
 

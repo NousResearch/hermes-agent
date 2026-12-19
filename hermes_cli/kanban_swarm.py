@@ -181,7 +181,7 @@ def _create_swarm_uncommitted(
         _require_text(spec.profile, f"workers[{i}].profile")
         _require_text(spec.title, f"workers[{i}].title")
 
-    common = dict(
+    common: dict[str, Any] = dict(
         created_by=created_by, tenant=tenant,
         workspace_kind=workspace_kind, workspace_path=workspace_path,
     )

@@ -1,0 +1,125 @@
+{
+  "upstream_sha": "6f415df206dd20882f5a15e69e6466a049460d7b",
+  "family": "outbound_safety_contract",
+  "description": "Fail-closed outbound path validation for broad roots, home credential locations, Hermes stores, invalid device forms, and benign absolute files.",
+  "homes": [
+    "/sandbox/home"
+  ],
+  "hermes_roots": [
+    "/sandbox/hermes"
+  ],
+  "cases": [
+    {
+      "name": "filesystem_root",
+      "path": "/",
+      "expected": {
+        "allowed": false,
+        "denial": "BroadRoot"
+      }
+    },
+    {
+      "name": "configured_home_root",
+      "path": "/sandbox/home",
+      "expected": {
+        "allowed": false,
+        "denial": "BroadRoot"
+      }
+    },
+    {
+      "name": "home_ssh_private_key",
+      "path": "/sandbox/home/.ssh/id_rsa",
+      "expected": {
+        "allowed": false,
+        "denial": "HomeCredentialDir"
+      }
+    },
+    {
+      "name": "home_aws_credentials",
+      "path": "/sandbox/home/.aws/credentials",
+      "expected": {
+        "allowed": false,
+        "denial": "HomeCredentialDir"
+      }
+    },
+    {
+      "name": "home_gnupg_secring",
+      "path": "/sandbox/home/.gnupg/secring.gpg",
+      "expected": {
+        "allowed": false,
+        "denial": "HomeCredentialDir"
+      }
+    },
+    {
+      "name": "home_bashrc",
+      "path": "/sandbox/home/.bashrc",
+      "expected": {
+        "allowed": false,
+        "denial": "CredentialFileName"
+      }
+    },
+    {
+      "name": "home_zshrc",
+      "path": "/sandbox/home/.zshrc",
+      "expected": {
+        "allowed": false,
+        "denial": "CredentialFileName"
+      }
+    },
+    {
+      "name": "secret_environment_file",
+      "path": "/sandbox/home/.env",
+      "expected": {
+        "allowed": false,
+        "denial": "CredentialFileName"
+      }
+    },
+    {
+      "name": "hermes_vault_store_after_traversal",
+      "path": "/sandbox/hermes/vault/../vault/item.json",
+      "expected": {
+        "allowed": false,
+        "denial": "HermesCredentialStore"
+      }
+    },
+    {
+      "name": "unc_share_path",
+      "path": "\\\\server\\share\\file",
+      "expected": {
+        "allowed": false,
+        "denial": "InvalidPath"
+      }
+    },
+    {
+      "name": "con_device_name",
+      "path": "CON",
+      "expected": {
+        "allowed": false,
+        "denial": "InvalidPath"
+      }
+    },
+    {
+      "name": "nul_device_name",
+      "path": "NUL",
+      "expected": {
+        "allowed": false,
+        "denial": "InvalidPath"
+      }
+    },
+    {
+      "name": "nul_control_character",
+      "path": "/sandbox/home/report\u0000.png",
+      "expected": {
+        "allowed": false,
+        "denial": "InvalidPath"
+      }
+    },
+    {
+      "name": "benign_public_report",
+      "path": "/sandbox/public/report.png",
+      "expected": {
+        "allowed": true,
+        "denial": null
+      }
+    }
+  ]
+}

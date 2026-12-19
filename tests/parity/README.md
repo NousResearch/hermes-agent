@@ -9,7 +9,7 @@ Each fixture is a UTF-8 JSON object under `tests/parity/` consumed directly by a
 
 `storage_wal_quarantine_contract.json` also carries an integer `version` field, currently `1`.
 
-The 14 checked-in fixture families are:
+The 15 checked-in fixture families are:
 
 | Fixture | Golden test | Covered contract |
 |---|---|---|
@@ -18,6 +18,7 @@ The 14 checked-in fixture families are:
 | `locale_catalog_keys.json` | `crates/hermes-core/tests/parity_golden.rs` | Sorted top-level and flattened translation keys for each base locale catalog, including required shared keys. |
 | `locale_tui_overlay_keys.json` | `crates/hermes-core/tests/parity_golden.rs` | Sorted top-level and flattened key sets for the 16 TUI locale overlay catalogs. |
 | `mask_response_size_phrases.json` | `crates/hermes-providers/tests/parity_golden.rs` | Exact response-only size-phrase masking boundaries. |
+| `outbound_safety_contract.json` | `crates/hermes-security/tests/parity_golden_outbound_safety.rs` | Fail-closed outbound path validation for broad roots, home credential locations, Hermes stores, invalid device forms, and benign absolute files. |
 | `project_verify_contract.json` | `crates/hermes-terminal/tests/parity_golden_verify.rs` | Exact argv-only recipe, loopback readiness URL, and container service output parsing contracts. |
 | `session_rules_wire_strings.json` | `crates/hermes-core/tests/parity_golden.rs` | Ordered continuation-reason wire identifiers. |
 | `slack_socket_contract.json` | `crates/hermes-gateway/tests/parity_golden_slack.rs` | Socket Mode envelope parsing and fail-closed interactive clicker allowlist contracts. |

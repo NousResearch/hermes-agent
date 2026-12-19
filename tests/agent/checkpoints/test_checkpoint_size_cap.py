@@ -184,3 +184,42 @@ def test_restore_keeps_its_target_alive_while_taking_the_safety_snapshot(history
     result = manager.restore(str(project), target)
     assert result["success"], result
     assert (project / "old.bin").stat().st_size == 1_300_000
+
+
+@pytest.fixture
+def byte_project(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(checkpoints, "_MAX_TOTAL_BYTES", 8)
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "small.txt").write_bytes(b"1234")
+    return project
+
+
+@pytest.mark.parametrize("file_limit", [0, 10])
+def test_candidate_bytes_skip_before_staging(byte_project, monkeypatch, file_limit):
+    (byte_project / "other.txt").write_bytes(b"56789")
+    manager = checkpoints.CheckpointManager(enabled=True, max_file_size_mb=file_limit)
+    original = checkpoints._run_git
+
+    def reject_add(args, *rest, **kwargs):
+        assert args[0] != "add"
+        return original(args, *rest, **kwargs)
+
+    monkeypatch.setattr(checkpoints, "_run_git", reject_add)
+    assert manager._take(str(byte_project), "too large") is False
+    assert not list(get_hermes_home().rglob("*.lock"))
+
+
+@pytest.mark.parametrize("extra", ["oversize.bin", "node_modules/data.txt", "debug.log", "other.txt"])
+def test_candidate_bytes_allow_snapshot(byte_project, extra):
+    path = byte_project / extra
+    path.parent.mkdir(exist_ok=True)
+    if extra == "oversize.bin":
+        with path.open("wb") as stream:
+            stream.truncate(1024 * 1024 + 1)
+    else:
+        path.write_bytes(b"5678" if extra == "other.txt" else b"excluded")
+    manager = checkpoints.CheckpointManager(enabled=True, max_file_size_mb=1)
+    assert manager.ensure_checkpoint(str(byte_project), "fits")
+    assert manager.list_checkpoints(str(byte_project))[0]["reason"] == "fits"

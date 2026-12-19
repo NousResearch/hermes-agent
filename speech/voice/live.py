@@ -69,6 +69,8 @@ logger = logging.getLogger(__name__)
 DEFAULT_LIVE_MODEL = "gpt-live-1.1"
 DEFAULT_LIVE_VOICE = "cedar"
 DEFAULT_LIVE_BASE_URL = "https://api.openai.com/v1"
+MAX_SESSION_INSTRUCTIONS_LENGTH = 32_768
+MAX_SESSION_VOICE_LENGTH = 128
 # Voices the vendor lists for GPT-Live (live-conversations guide) plus the realtime defaults it
 # accepts; free text stays allowed for custom voices.
 GPT_LIVE_VOICES = (
@@ -212,9 +214,10 @@ def _resolve_credentials(live: dict[str, Any], *, read_only: bool = False) -> _C
     return _Credentials(preference, live_auth.ordered(preference, sign_in, key, nous.credential), sign_in, key, nous)
 
 
-def _chatgpt_voice(live: dict[str, Any]) -> str:
-    """The configured voice when the ChatGPT catalog has it, else ``""`` (the vendor default)."""
-    voice = str(live.get("voice") or "").strip().lower()
+def _chatgpt_voice(live: dict[str, Any], voice_override: Optional[str] = None) -> str:
+    """The configured or per-call voice when the ChatGPT catalog has it, else ``""`` (the vendor default)."""
+    raw = live.get("voice") if voice_override is None else voice_override
+    voice = str(raw or "").strip().lower()
     return voice if voice in CHATGPT_LIVE_VOICES else ""
 
 
@@ -243,15 +246,49 @@ def gpt_live_status(voice: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def build_session_config(history: Optional[list] = None) -> dict[str, Any]:
+def validate_session_overrides(
+    *,
+    instructions: Optional[str] = None,
+    voice: Optional[str] = None,
+) -> None:
+    """Reject invalid call-local settings before resolving credentials or contacting a provider."""
+    for name, value, limit in (
+        ("instructions", instructions, MAX_SESSION_INSTRUCTIONS_LENGTH),
+        ("voice", voice, MAX_SESSION_VOICE_LENGTH),
+    ):
+        if value is None:
+            continue
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"GPT-Live {name} must be a nonblank string")
+        if len(value) > limit:
+            raise ValueError(f"GPT-Live {name} must not exceed {limit} characters")
+    if voice is not None and (voice != voice.strip() or not voice.isprintable()):
+        raise ValueError("GPT-Live voice must be a printable name without surrounding spaces")
+
+
+def build_session_config(
+    history: Optional[list] = None,
+    *,
+    instructions: Optional[str] = None,
+    voice: Optional[str] = None,
+) -> dict[str, Any]:
     """The ``session`` object for ``POST /v1/live/sessions`` (client delegation, WebRTC — the
-    transport negotiates the audio format, so none is set)."""
-    voice = voice_section()
-    live = _live_section(voice)
+    transport negotiates the audio format, so none is set).
+
+    Call instructions append to the native persona and profile instructions; a call voice
+    replaces the profile voice for this session only. None leaves the profile setting intact.
+    """
+    validate_session_overrides(instructions=instructions, voice=voice)
+    voice_cfg = voice_section()
+    live = _live_section(voice_cfg)
+    prompt = live_instructions(live, voice_cfg)
+    if instructions is not None:
+        prompt = f"{prompt}\n\n{instructions}"
+    selected_voice = voice if voice is not None else str(live.get("voice") or DEFAULT_LIVE_VOICE)
     config: dict[str, Any] = {
         "model": str(live.get("model") or DEFAULT_LIVE_MODEL),
-        "instructions": live_instructions(live, voice),
-        "audio": {"output": {"voice": str(live.get("voice") or DEFAULT_LIVE_VOICE)}},
+        "instructions": prompt,
+        "audio": {"output": {"voice": selected_voice}},
         "delegation": {"type": "client"},
     }
     if history:
@@ -259,14 +296,22 @@ def build_session_config(history: Optional[list] = None) -> dict[str, Any]:
     return config
 
 
-def _chatgpt_call(cred: LiveCredential, sdp_offer: str, history: Optional[list], timeout_s: float) -> dict[str, Any]:
+def _chatgpt_call(
+    cred: LiveCredential,
+    sdp_offer: str,
+    history: Optional[list],
+    timeout_s: float,
+    *,
+    instructions: Optional[str] = None,
+    voice: Optional[str] = None,
+) -> dict[str, Any]:
     """The subscription call: a JSON offer in, the SDP answer as the body, the call id in
     ``Location`` (``/v1/live/rtc_…``). Returned in the API's ``/live/sessions`` shape."""
-    session = build_session_config(history)
+    session = build_session_config(history, instructions=instructions, voice=voice)
     session["model"] = CHATGPT_LIVE_MODEL
-    voice = _chatgpt_voice(_live_section())
-    if voice:
-        session["audio"]["output"]["voice"] = voice
+    selected_voice = _chatgpt_voice(_live_section(), voice)
+    if selected_voice:
+        session["audio"]["output"]["voice"] = selected_voice
     else:
         session.pop("audio")
     if "input" in session:
@@ -288,9 +333,17 @@ def _chatgpt_call(cred: LiveCredential, sdp_offer: str, history: Optional[list],
             "transport": {"type": "webrtc", "sdp": answer}, "protocol": CHATGPT_WIRE_PROTOCOL}
 
 
-def _api_session(cred: LiveCredential, sdp_offer: str, history: Optional[list], timeout_s: float) -> dict[str, Any]:
+def _api_session(
+    cred: LiveCredential,
+    sdp_offer: str,
+    history: Optional[list],
+    timeout_s: float,
+    *,
+    instructions: Optional[str] = None,
+    voice: Optional[str] = None,
+) -> dict[str, Any]:
     body = json.dumps({
-        "session": build_session_config(history),
+        "session": build_session_config(history, instructions=instructions, voice=voice),
         "transport": {"type": "webrtc", "sdp": sdp_offer},
     }).encode("utf-8")
     req = urllib.request.Request(
@@ -310,22 +363,39 @@ def _vendor_detail(raw: str) -> str:
     return notice.strip() if isinstance(notice, str) and notice.strip() else raw[:600]
 
 
-def _open(cred: LiveCredential, sdp_offer: str, history: Optional[list], timeout_s: float) -> dict[str, Any]:
+def _open(
+    cred: LiveCredential,
+    sdp_offer: str,
+    history: Optional[list],
+    timeout_s: float,
+    *,
+    instructions: Optional[str] = None,
+    voice: Optional[str] = None,
+) -> dict[str, Any]:
     try:
         if cred.kind == live_auth.KIND_SUBSCRIPTION:
-            return _chatgpt_call(cred, sdp_offer, history, timeout_s)
-        return _api_session(cred, sdp_offer, history, timeout_s)
+            return _chatgpt_call(
+                cred, sdp_offer, history, timeout_s, instructions=instructions, voice=voice)
+        return _api_session(
+            cred, sdp_offer, history, timeout_s, instructions=instructions, voice=voice)
     except urllib.error.HTTPError as exc:
         raise live_auth.VendorRefusal(exc.code, _vendor_detail(exc.read(8192).decode("utf-8", "replace"))) from exc
     except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:  # no HTTP answer: DNS, TLS, timeout
         raise live_auth.VendorUnreachable(str(getattr(exc, "reason", None) or exc)) from exc
 
 
-def _open_and_track(cred: LiveCredential, sdp_offer: str, history: Optional[list],
-                    timeout_s: float) -> dict[str, Any]:
+def _open_and_track(
+    cred: LiveCredential,
+    sdp_offer: str,
+    history: Optional[list],
+    timeout_s: float,
+    *,
+    instructions: Optional[str] = None,
+    voice: Optional[str] = None,
+) -> dict[str, Any]:
     """``_open``; a session on Nous credits is remembered with its credential (and its id handed
     back as ``release_id``) so hang-up can end it on the gateway."""
-    result = _open(cred, sdp_offer, history, timeout_s)
+    result = _open(cred, sdp_offer, history, timeout_s, instructions=instructions, voice=voice)
     release_id = str((result.get("session") or {}).get("id") or "")
     if cred.kind != live_auth.KIND_NOUS or not release_id:
         return result
@@ -337,16 +407,24 @@ def _open_and_track(cred: LiveCredential, sdp_offer: str, history: Optional[list
     return {**result, "release_id": release_id}
 
 
-def create_webrtc_session(sdp_offer: str, history: Optional[list] = None) -> dict[str, Any]:
+def create_webrtc_session(
+    sdp_offer: str,
+    history: Optional[list] = None,
+    *,
+    instructions: Optional[str] = None,
+    voice: Optional[str] = None,
+) -> dict[str, Any]:
     """Exchange the renderer's SDP offer for the Live session answer.
 
     Returns the vendor response ``{"session": {"id": ...}, "transport": {"type": "webrtc",
     "sdp": ...}}`` (the ChatGPT call is reshaped to match), plus ``auth_fallback`` when the
     credential the call tried first refused it and the call moved on, and
     ``release_id`` for a session on Nous credits (``release_session`` at hang-up).
-    Raises ``MissingLiveCredential`` for a missing credential and ``RuntimeError`` (with the
-    vendor status/detail and the way out) for a rejected request.
+    Raises ``ValueError`` for invalid call settings, ``MissingLiveCredential`` for a missing
+    credential, and ``RuntimeError`` (with the vendor status/detail and the way out) for a
+    rejected request.
     """
+    validate_session_overrides(instructions=instructions, voice=voice)
     creds = _resolve_credentials(_live_section())
     candidates = creds.candidates
     if not candidates:
@@ -357,7 +435,8 @@ def create_webrtc_session(sdp_offer: str, history: Optional[list] = None) -> dic
         raise MissingLiveCredential(f"GPT-Live needs a credential: {status['reason']}")
     result, fallback = live_auth.open_with_fallback(
         ACCESS, creds.preference, candidates,
-        lambda cred, timeout_s: _open_and_track(cred, sdp_offer, history, timeout_s),
+        lambda cred, timeout_s: _open_and_track(
+            cred, sdp_offer, history, timeout_s, instructions=instructions, voice=voice),
         api_key_exists=creds.key is not None, attempt_cap_s=SESSION_REQUEST_TIMEOUT_S)
     return {**result, **({"auth_fallback": fallback} if fallback else {})}
 

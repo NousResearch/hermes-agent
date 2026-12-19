@@ -210,8 +210,9 @@ async def create_voice_live_session(payload: VoiceLiveSessionRequest, profile: O
     # GPT-Live: validate emptiness only. The vendor's SDP parser needs the offer byte-exact,
     # including the trailing CRLF (a stripped offer answers 400 "failed to unmarshal SDP: EOF").
     request = LiveSessionRequest(
-        engine=payload.engine, sdp=payload.sdp or "", history=payload.history, model=payload.model,
-        voice=payload.voice, resume_handle=payload.resume_handle, no_search=payload.no_search)
+        engine=payload.engine, sdp=payload.sdp or "", history=payload.history,
+        instructions=payload.instructions, model=payload.model, voice=payload.voice,
+        resume_handle=payload.resume_handle, no_search=payload.no_search)
     try:
         result = await _run_config_scoped(profile, lambda: create_live_session(request))
     except MissingLiveCredential as exc:

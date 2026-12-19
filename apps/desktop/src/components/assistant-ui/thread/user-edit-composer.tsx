@@ -60,7 +60,8 @@ import {
   HERMES_PATHS_MIME,
   isImagePath,
   partitionDroppedFiles,
-  stageDroppedFilePath
+  stageDroppedFilePath,
+  stageTargetForSession
 } from '@/app/chat/hooks/use-composer-actions'
 import { uploadComposerAttachment } from '@/app/session/hooks/use-prompt-actions'
 import { hermesDirectiveFormatter } from '@/components/assistant-ui/directive-text'
@@ -481,6 +482,8 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
       const requestGateway = <T,>(method: string, params?: Record<string, unknown>) =>
         requestForOwnedSession<T>(sessionId, ambient, method, params)
 
+      const stageTarget = stageTargetForSession(sessionId)
+
       const refs: InlineRefInput[] = []
       // The staging reason leaves out the name (the main composer's drop warning adds it): name
       // each rejected file here too, in the same bounded warning, so several aren't told apart.
@@ -491,7 +494,8 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
 
         try {
           // A rejected stage carries the server's or a proxy's reason (an nginx 413).
-          path = await stageDroppedFilePath(candidate)
+          const isImage = candidate.file?.type.startsWith('image/') || isImagePath(candidate.file?.name || '')
+          path = await stageDroppedFilePath(candidate, isImage ? undefined : stageTarget)
         } catch (err) {
           const name = candidate.file?.name || candidate.path || 'file'
           const reason = readableError(err, '').message

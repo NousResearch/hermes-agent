@@ -458,12 +458,12 @@ declare global {
         viewport?: { height: number; width: number }
         webContentsId: number
       }) => Promise<string>
-      savePastedText: (text: string) => Promise<string>
+      savePastedText: (text: string, target?: HermesStageTarget) => Promise<string>
       saveClipboardImage: () => Promise<string>
       getPathForFile: (file: File) => string
       /** Browser-hosted drag/drop stages File bytes in authenticated,
        *  profile-scoped host storage. Native shells already expose real paths. */
-      stageFileForAttach?: (file: File) => Promise<string>
+      stageFileForAttach?: (file: File, target?: HermesStageTarget) => Promise<string>
       /** Source ownership returned when this browser stages a file on its host. */
       getStagedFileForAttach?: (path: string) => HermesStagedUpload | undefined
       /** Browser-picked display name; never replaces the host path or source identity. */
@@ -2087,13 +2087,31 @@ export interface HermesStagedUpload {
   profile_home: string
 }
 
+/** Where browser-staged attachment bytes must land: the gateway connection and profile of
+ *  the conversation receiving them. A named connection stages through its relay under the
+ *  named profile; absent fields keep the window's ambient connection and profile. Native
+ *  shells ignore the target. */
+export interface HermesStageTarget {
+  connectionId?: string
+  profile?: string
+}
+
 export interface HermesSelectPathsOptions {
   title?: string
   defaultPath?: string
   directories?: boolean
   multiple?: boolean
-  /** Backend profile that produced defaultPath; Electron uses it for WSL gating. */
+  /** Backend profile that produced defaultPath; Electron uses it for WSL gating, and the browser
+   *  bridge stages picks under it. */
   profile?: string
+  /** Saved connection the browser stages picks on: the receiving conversation's owner. Absent:
+   *  the window's ambient connection. Native shells ignore it. */
+  connectionId?: null | string
+  /** The caller promotes sendable images from this pick to image chips (the combined "Files and
+   *  photos" picker). Only then does the browser bridge stage those images on the ambient host
+   *  their image-chip preview and readback use; without it every file — images included — stages
+   *  on the owner target. Native shells ignore it. */
+  promoteImages?: boolean
   filters?: Array<{ name: string; extensions: string[] }>
 }
 

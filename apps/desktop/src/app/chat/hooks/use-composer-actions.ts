@@ -1,10 +1,13 @@
 import { useCallback } from 'react'
 
+import { sessionFileOwnerScope } from '@/api/client'
 import { requestComposerFocus, requestComposerInsert, requestComposerInsertRefs } from '@/app/chat/composer/focus'
 import { droppedFileInlineRef } from '@/app/chat/composer/inline-refs'
 import { LARGE_PASTE_MAX_BYTES, LARGE_PASTE_TITLE_PREVIEW_CHARS, pasteSizeLabel } from '@/app/chat/composer/large-paste'
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
+import type { HermesStageTarget } from '@/global'
 import { useI18n } from '@/i18n'
+import { isSendableImagePath } from '@/lib/attachment-image-formats'
 import { attachmentPathNeedsUpload } from '@/lib/attachment-upload-policy'
 import { attachmentId, contextPath, pathLabel } from '@/lib/chat-runtime'
 import { readDesktopFileDataUrlLocalFirst, selectDesktopPaths } from '@/lib/desktop-fs'
@@ -31,10 +34,6 @@ import type { ImageDetachResponse } from '../../types'
 import { type DropFailure, dropWarning } from './drop-warning'
 
 const IMAGE_EXTENSION_PATTERN = /\.(png|jpe?g|gif|webp|bmp|tiff?|svg|ico)$/i
-// Formats accepted by POST /api/chat/image-upload (_CHAT_IMAGE_ALLOWED_EXTENSIONS in
-// hermes_cli/web_routers/files.py). Promoting SVG/ICO/TIFF from a mixed file picker would
-// fail on Send instead of attaching them as @file: references.
-const SENDABLE_IMAGE_EXTENSION_PATTERN = /\.(png|jpe?g|gif|webp|bmp)$/i
 
 const BLOB_MIME_EXTENSION: Record<string, string> = {
   'image/bmp': '.bmp',
@@ -55,10 +54,6 @@ function blobExtension(blob: Blob): string {
 
 export function isImagePath(filePath: string): boolean {
   return IMAGE_EXTENSION_PATTERN.test(filePath)
-}
-
-function isSendableImagePath(filePath: string): boolean {
-  return SENDABLE_IMAGE_EXTENSION_PATTERN.test(filePath)
 }
 
 /** A dropped File the composer sends as an image; never a folder, which has no bytes. */
@@ -128,12 +123,34 @@ export interface DroppedFile {
   url?: string
 }
 
+/** Where the browser must stage a session's attachments: the owner of the session receiving
+ * them — the same route its file.attach dispatches on — under the profile that owner's gateway
+ * serves. Callers capture it once per staging operation, before any async read or picker opens,
+ * so a machine or profile switch mid-upload cannot retarget the bytes. `undefined` when no owner
+ * is known: the bridge then keeps its ambient default. */
+export function stageTargetForSession(sessionId: null | string | undefined): HermesStageTarget | undefined {
+  if (!sessionId) {
+    return undefined
+  }
+
+  return sessionFileOwnerScope(sessionId, { keepAmbientConnection: true }) ?? undefined
+}
+
+/** The owner target for the conversation the composer acts on: the stored (edited) session when
+ *  there is one, else the active session. */
+function stageTargetForComposerSession(
+  storedSessionId: null | string | undefined,
+  activeSessionId: null | string | undefined
+): HermesStageTarget | undefined {
+  return stageTargetForSession(storedSessionId ?? activeSessionId)
+}
+
 /** Resolve a native drop to a host-visible path, staging browser File bytes
  * when the shell cannot expose a native filesystem path. Shared by both the
  * main composer and message-edit composer so neither silently drops files.
  * Empty when there is nothing to stage; a rejected stage keeps the server's
  * or a proxy's reason (an nginx 413) for the caller to report. */
-export async function stageDroppedFilePath(candidate: DroppedFile): Promise<string> {
+export async function stageDroppedFilePath(candidate: DroppedFile, target?: HermesStageTarget): Promise<string> {
   if (candidate.path) {
     return candidate.path
   }
@@ -147,12 +164,16 @@ export async function stageDroppedFilePath(candidate: DroppedFile): Promise<stri
     return ''
   }
 
-  return window.hermesDesktop.stageFileForAttach(candidate.file)
+  return window.hermesDesktop.stageFileForAttach(candidate.file, target)
 }
 
 /** Stage a drop for the main composer's chips. A rejected stage keeps its
  * reason in the failure the drop warning shows, not a bare "Could not attach". */
-async function stageDropForChip(candidate: DroppedFile & { file: File }, clip: MediaAttachmentKind | null): Promise<{
+async function stageDropForChip(
+  candidate: DroppedFile & { file: File },
+  clip: MediaAttachmentKind | null,
+  target?: HermesStageTarget
+): Promise<{
   failure: DropFailure
   label?: string
   path: string
@@ -172,7 +193,7 @@ async function stageDropForChip(candidate: DroppedFile & { file: File }, clip: M
       return { failure: { name }, label: filename, path }
     }
 
-    return { failure: { name }, path: await stageDroppedFilePath(candidate) }
+    return { failure: { name }, path: await stageDroppedFilePath(candidate, target) }
   } catch (error) {
     const reason = readableError(error, '').message
 
@@ -844,7 +865,7 @@ export function useComposerActions({
       }
 
       try {
-        const savedPath = await save(text)
+        const savedPath = await save(text, stageTargetForComposerSession(storedSessionId, activeSessionId))
 
         if (!savedPath) {
           return false
@@ -869,7 +890,7 @@ export function useComposerActions({
         return /too large/i.test(err instanceof Error ? err.message : String(err))
       }
     },
-    [attachToMain, copy.pasteAttachFailed, copy.pastedContent, currentCwd, storedSessionId]
+    [activeSessionId, attachToMain, copy.pasteAttachFailed, copy.pastedContent, currentCwd, storedSessionId]
   )
 
   const attachContextFolderPath = useCallback(
@@ -898,6 +919,8 @@ export function useComposerActions({
     async (kind: 'file' | 'folder', options?: { attachImages?: boolean }) => {
       let paths: string[]
 
+      const stageTarget = kind === 'file' ? stageTargetForComposerSession(storedSessionId, activeSessionId) : undefined
+
       try {
         paths = await selectDesktopPaths({
           title: kind === 'file' ? 'Add files as context' : 'Add folders as context',
@@ -905,7 +928,9 @@ export function useComposerActions({
           // Multi-select in one dialog (HADESK-593); the browser input honors
           // this flag, native maps it to multiSelections.
           multiple: true,
-          directories: kind === 'folder'
+          directories: kind === 'folder',
+          promoteImages: options?.attachImages === true,
+          ...(stageTarget ? { connectionId: stageTarget.connectionId, profile: stageTarget.profile } : {})
         })
       } catch (err) {
         // As in pickImages: the browser stages a pick before returning its path, and a refused
@@ -945,7 +970,16 @@ export function useComposerActions({
         await Promise.all(pendingPreviews)
       }
     },
-    [attachContextFilePath, attachContextFolderPath, attachImagePath, attachMediaPath, copy.attachFailed, currentCwd]
+    [
+      activeSessionId,
+      attachContextFilePath,
+      attachContextFolderPath,
+      attachImagePath,
+      attachMediaPath,
+      copy.attachFailed,
+      currentCwd,
+      storedSessionId
+    ]
   )
 
   /** One path-only entry (an in-app drag from the file tree, etc.); null when it attached. */
@@ -970,9 +1004,14 @@ export function useComposerActions({
     [attachContextFilePath, attachContextFolderPath, attachImagePath, attachMediaPath]
   )
 
-  /** One OS drop carrying its File; null when it attached. */
+  /** One OS drop carrying its File; null when it attached. `stageTarget` routes the staged bytes
+   * of general files (and clips) to the receiving conversation's owner; images stay ambient. */
   const attachNativeDrop = useCallback(
-    async (candidate: DroppedFile & { file: File }, isCurrent: () => boolean): Promise<DropFailure | null> => {
+    async (
+      candidate: DroppedFile & { file: File },
+      isCurrent: () => boolean,
+      stageTarget?: HermesStageTarget
+    ): Promise<DropFailure | null> => {
       const { file, isDirectory, path: knownPath } = candidate
 
       const fallbackPath =
@@ -997,7 +1036,7 @@ export function useComposerActions({
 
       // The resolved native path wins; with none, the File bytes are staged.
       const clip = droppedMediaKind(file, filePath, isDirectory)
-      const staged = await stageDropForChip({ ...candidate, path: filePath }, clip)
+      const staged = await stageDropForChip({ ...candidate, path: filePath }, clip, stageTarget)
 
       if (!staged.path || !isCurrent()) {
         return staged.failure
@@ -1016,13 +1055,14 @@ export function useComposerActions({
         return false
       }
 
+      const stageTarget = stageTargetForComposerSession(storedSessionId, activeSessionId)
       let attached = false
       // Every item that failed, so a drop that attached some files still names the rest.
       const failures: DropFailure[] = []
 
       for (const candidate of candidates) {
         const failure = candidate.file
-          ? await attachNativeDrop({ ...candidate, file: candidate.file }, isCurrent)
+          ? await attachNativeDrop({ ...candidate, file: candidate.file }, isCurrent, stageTarget)
           : await attachPathOnlyDrop(candidate)
 
         if (!isCurrent()) {
@@ -1042,7 +1082,7 @@ export function useComposerActions({
 
       return attached
     },
-    [attachNativeDrop, attachPathOnlyDrop, copy.dropFiles, copy.dropFilesMore]
+    [activeSessionId, attachNativeDrop, attachPathOnlyDrop, copy.dropFiles, copy.dropFilesMore, storedSessionId]
   )
 
   const removeAttachment = useCallback(

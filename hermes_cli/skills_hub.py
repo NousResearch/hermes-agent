@@ -1276,6 +1276,78 @@ def do_audit(name: Optional[str] = None, console: Optional[Console] = None,
         c.print()
 
 
+def do_validate(
+    *,
+    bundled: bool = False,
+    bundled_dir: Optional[Path] = None,
+    json_output: bool = False,
+    checks: Optional[List[str]] = None,
+    console: Optional[Console] = None,
+) -> int:
+    """Run read-only integrity checks against selected skill sources."""
+    c = console or _console
+
+    if not bundled:
+        c.print("[bold red]Error:[/] choose a validation scope, e.g. --bundled\n")
+        return 0
+
+    from tools.bundled_skill_validator import validate_bundled_skills
+    from tools.skills_sync import _get_bundled_dir
+
+    root = Path(bundled_dir) if bundled_dir is not None else _get_bundled_dir()
+    try:
+        issues = validate_bundled_skills(root, checks=checks)
+    except ValueError as exc:
+        c.print(f"[bold red]Error:[/] {exc}\n")
+        return 0
+
+    if json_output:
+        payload = [
+            {
+                "severity": issue.severity,
+                "code": issue.code,
+                "skill": issue.skill,
+                "path": str(_display_issue_path(issue.path, root)),
+                "line": issue.line,
+                "target": issue.target,
+                "message": issue.message,
+            }
+            for issue in issues
+        ]
+        c.file.write(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
+        return len(issues)
+
+    if not issues:
+        c.print("[bold green]Bundled skill validation passed.[/]\n")
+        return 0
+
+    c.print(f"[bold yellow]Bundled skill validation found {len(issues)} issue(s).[/]\n")
+    table = Table()
+    table.add_column("Severity", style="bold")
+    table.add_column("Skill", style="cyan")
+    table.add_column("Issue")
+    table.add_column("Target", style="magenta")
+    table.add_column("Location", style="dim")
+    for issue in issues:
+        table.add_row(
+            issue.severity,
+            issue.skill,
+            issue.code,
+            issue.target,
+            f"{_display_issue_path(issue.path, root)}:{issue.line}",
+        )
+    c.print(table)
+    c.print()
+    return len(issues)
+
+
+def _display_issue_path(path: Path, root: Path) -> Path:
+    try:
+        return path.relative_to(root)
+    except ValueError:
+        return path
+
+
 # --- uninstall / reset / bundled-skill management ---
 
 def do_uninstall(name: str, console: Optional[Console] = None, skip_confirm: bool = False,
@@ -1705,6 +1777,9 @@ _CLI_ACTIONS = {
     "check": lambda a: do_check(name=getattr(a, "name", None)),
     "update": lambda a: do_update(name=getattr(a, "name", None), force=getattr(a, "force", False)),
     "audit": lambda a: do_audit(name=getattr(a, "name", None), deep=getattr(a, "deep", False)),
+    "validate": lambda a: do_validate(
+        bundled=a.bundled, json_output=a.json, checks=a.check,
+    ),
     "uninstall": lambda a: do_uninstall(a.name, skip_confirm=getattr(a, "yes", False)),
     "reset": lambda a: do_reset(a.name, restore=getattr(a, "restore", False),
                                 skip_confirm=getattr(a, "yes", False)),
@@ -1724,7 +1799,7 @@ def skills_command(args) -> Optional[int]:
     """Router for `hermes skills <subcommand>` — called from hermes_cli/main.py."""
     handler = _CLI_ACTIONS.get(getattr(args, "skills_action", None))
     if handler is None:
-        _console.print("Usage: hermes skills [browse|search|install|inspect|list|list-modified|diff|check|update|audit|uninstall|reset|opt-out|opt-in|publish|snapshot|tap]\n")
+        _console.print("Usage: hermes skills [browse|search|install|inspect|list|list-modified|diff|check|update|audit|validate|uninstall|reset|opt-out|opt-in|publish|snapshot|tap]\n")
         _console.print("Run 'hermes skills <command> --help' for details.\n")
         return None
     # A handler reporting a real failure (install/update/uninstall's False) must exit non-zero: the
@@ -1808,6 +1883,11 @@ _SLASH_ACTIONS = {
         force="--force" in args),
     "audit": lambda args, c: do_audit(name=_first_positional(args), console=c,
                                       deep="--deep" in args),
+    "validate": lambda args, c: do_validate(
+        bundled="--bundled" in args, json_output="--json" in args,
+        checks=[args[i + 1] for i, arg in enumerate(args[:-1]) if arg == "--check"] or None,
+        console=c,
+    ),
     "uninstall": lambda args, c: do_uninstall(
         args[0], console=c, skip_confirm=True, invalidate_cache="--now" in args),
     "reset": lambda args, c: do_reset(
@@ -1874,6 +1954,7 @@ def _print_skills_help(console: Console) -> None:
         "  [cyan]check[/] [name]                Check hub skills for upstream updates\n"
         "  [cyan]update[/] [name]               Update hub skills with upstream changes\n"
         "  [cyan]audit[/] [name]                Re-scan hub skills for security\n"
+        "  [cyan]validate[/] --bundled          Validate bundled skill integrity\n"
         "  [cyan]uninstall[/] <name>            Remove a hub-installed skill\n"
         "  [cyan]list-modified[/]               List bundled skills you've edited (kept by update)\n"
         "  [cyan]diff[/] <name>                 Diff your copy of a bundled skill vs the stock version\n"

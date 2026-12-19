@@ -233,11 +233,15 @@ export function useArchiveActions({
 
         reloadOpenArchivedView()
         // The archive carried pinned=false: an older pin still journaled for this chat is settled.
-        // A same-id chat of another profile keeps its own.
+        // A newer edit or a same-id chat of another profile keeps its own.
         const journaled = readPinIntents()
         archivedIds
           .filter((id): id is string => Boolean(id))
-          .filter(id => !journaled[id] || archivePinEdits.matches(journaled[id]))
+          .filter(id => {
+            const edit = journaled[id]
+
+            return !edit || (edit.rev === archivePinEdits.intents[id]?.rev && archivePinEdits.matches(edit))
+          })
           .forEach(forgetPinSyncState)
         // Archived rows never reach the sidebar, so their persisted unread can
         // only rot. Dropped after the RPC so a failed archive keeps it.

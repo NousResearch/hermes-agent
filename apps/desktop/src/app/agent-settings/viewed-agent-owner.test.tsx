@@ -150,7 +150,13 @@ function answer({ path, method = 'GET' }: Request): unknown {
       runtime_revision: 1,
       runtime_generation: 1
     },
-    '/api/actions/gateway-restart/status': { exit_code: 0, lines: [], name: 'gateway-restart', pid: null, running: false },
+    '/api/actions/gateway-restart/status': {
+      exit_code: 0,
+      lines: [],
+      name: 'gateway-restart',
+      pid: null,
+      running: false
+    },
     '/api/gateway/restart': { name: 'gateway-restart', ok: true },
     '/api/status': {}
   }

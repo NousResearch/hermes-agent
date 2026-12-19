@@ -763,7 +763,13 @@ it('verifies an early-close rowId-less journal via before_cursor when session.re
   vi.mocked(getOlderSessionMessages).mockResolvedValueOnce({
     session_id: storedId,
     messages: [
-      { id: 1, role: 'user', content: promptText, timestamp: 10, display_metadata: { submission_id: submissionId } } as SessionMessage,
+      {
+        id: 1,
+        role: 'user',
+        content: promptText,
+        timestamp: 10,
+        display_metadata: { submission_id: submissionId }
+      } as SessionMessage,
       {
         id: 2,
         role: 'assistant',

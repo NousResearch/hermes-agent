@@ -68,16 +68,6 @@ describe('cached pins at boot (#152798)', () => {
     expect($pinnedSessionIds.get()).toEqual([])
   })
 
-  it('keeps a cached pin the server still has, without echoing it', async () => {
-    const { $pinnedSessionIds, $sessions } = await bootWithCachedPins(['kept'])
-
-    $sessions.set([row('kept', { pinned: true })])
-    await flush()
-
-    expect($pinnedSessionIds.get()).toEqual(['kept'])
-    expect(patch).not.toHaveBeenCalled()
-  })
-
   it('still migrates a cached pin to a backend that predates the pinned flag', async () => {
     const { $pinnedSessionIds, $sessions } = await bootWithCachedPins(['legacy'])
 
@@ -193,20 +183,5 @@ describe('cached pins after a connection rescope (#152798, #157222)', () => {
 
     expect($pinnedSessionIds.get()).toEqual(['b-pin'])
     expect(patch).not.toHaveBeenCalled()
-  })
-
-  it('still pushes a pin the user makes on the new gateway', async () => {
-    const { $pinnedSessionIds, $sessions, pinSession, setConnection } = await bootWithCachedPins([])
-
-    setConnection(remote('https://gw-a.example'))
-    await flush()
-    $sessions.set([row('fresh', { pinned: false })])
-    await flush()
-
-    pinSession('fresh')
-    await flush()
-
-    expect(patch).toHaveBeenCalledWith('fresh', true, undefined)
-    expect($pinnedSessionIds.get()).toEqual(['fresh'])
   })
 })

@@ -827,10 +827,10 @@ def _recent_routing_context(
     validated: Sequence[_ValidatedEvent], discussion: _ValidatedEvent, room: DiscussionRoom,
     *, limit: int = 5, max_chars: int = 240, max_bytes: int | None = None,
 ) -> list[str]:
+    del room
     committed_member_message_ids = {
         str(event.payload["message_event_id"]) for event in validated
         if event.kind == "turn.settled" and event.payload.get("message_event_id") is not None}
-    member_by_id = {member.member_id: member for member in room.members}
     remaining = max_bytes
     selected: list[str] = []
     for event in reversed(validated):
@@ -839,18 +839,16 @@ def _recent_routing_context(
         if event.kind == "message.user":
             if scheduled_post_kind(event.actor) == "notice":
                 continue
-            speaker = "User"
-        elif event.kind == "message.member" and event.event_id in committed_member_message_ids:
-            member = member_by_id.get(str(event.payload.get("member_id") or ""))
-            speaker = f"@{member.handle}" if member is not None else str(event.payload.get("member_id") or "member")
-        else:
+        elif event.kind != "message.member" or event.event_id not in committed_member_message_ids:
             continue
-        text = " ".join(str(event.payload.get("text") or "").split())
-        if not text:
+        if not str(event.payload.get("text") or "").strip():
             continue
-        if len(text) > max_chars:
-            text = text[: max_chars - 1].rstrip() + "…"
-        line = f"  - #{event.seq} {speaker}: {text}"
+        formatted = " ".join(_format_message(event).split())
+        if not formatted:
+            continue
+        if len(formatted) > max_chars:
+            formatted = formatted[: max_chars - 1].rstrip() + "…"
+        line = f"  - #{event.seq} {formatted}"
         if remaining is not None:
             line_bytes = len(line.encode("utf-8")) + 1
             if line_bytes > remaining:

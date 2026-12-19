@@ -70,6 +70,8 @@ class TestSharedSlugTiebreak:
         assert models.detect_provider_for_model("gpt-5.6-luna", "auto") == ("openai-api", "gpt-5.6-luna")
 
     def test_first_party_home_beats_reseller_relisting(self, no_live_catalog, authed):
-        """MiniMax relists ``DeepSeek-Flash``; with both keys the vendor's own provider still wins."""
-        authed.update({"minimax", "deepseek"})
+        """MiniMax relists ``DeepSeek-Flash``; with both keys the vendor's own provider still wins,
+        and the relisting does not cost MiniMax ownership of its own new ids."""
+        authed.update({"minimax", "deepseek", "openrouter"})
         assert models.detect_provider_for_model("deepseek-flash", "anthropic") == ("deepseek", "deepseek-flash")
+        assert models.detect_provider_for_model("MiniMax-M9", "minimax") is None

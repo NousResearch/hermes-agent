@@ -81,6 +81,8 @@ beforeEach(() => {
   window.localStorage.clear()
   patch.mockReset()
   patch.mockResolvedValue({ ok: true })
+  archive.mockReset()
+  archive.mockResolvedValue({ ok: true })
 })
 
 describe('cached pins at boot (#152798)', () => {
@@ -460,6 +462,61 @@ describe('pin and unpin intent survives a restart', () => {
     await (await archiveActions()).archiveSession('a', { ...chat, profile: 'research' })
 
     expect(JSON.parse(window.localStorage.getItem('hermes.desktop.pinIntents') ?? '{}').a?.profile).toBe('default')
+  })
+
+  it.each([undefined, 10])(
+    'keeps a newer offline re-pin when an aliased archive acknowledgement arrives late (prior rev %s)',
+    async priorRev => {
+      const { $pinnedSessionIds, $sessions, adoptPinnedSession } = await bootWithCachedPins([])
+      const { readPinIntents, updatePinIntent } = await import('./pinned-sessions')
+      const { setSessionOwnerResolver } = await import('@/api/client')
+      const actions = await archiveActions()
+      const chat = row('aliased', { pinned: true, profile: 'default' })
+      $sessions.set([chat])
+      patch.mockRejectedValue(new Error('offline'))
+      const newer = {
+        connectionId: 'remote-box',
+        pinned: true,
+        profile: 'remote-work',
+        rev: 42,
+        routeLocked: true as const
+      }
+      if (priorRev !== undefined) {
+        updatePinIntent(chat.id, { ...newer, rev: priorRev })
+      }
+      setSessionOwnerResolver(id =>
+        id === chat.id ? { connectionId: 'remote-box', profile: 'default', targetProfile: 'remote-work' } : null
+      )
+      try {
+        archive.mockImplementationOnce(async () => {
+          // Another window restored the chat and re-pinned offline before this response arrived.
+          updatePinIntent(chat.id, newer)
+          adoptPinnedSession(chat.id)
+          return { ok: true }
+        })
+        await actions.archiveSession(chat.id, chat)
+        await flush()
+        expect(readPinIntents()[chat.id]?.rev).toBe(newer.rev)
+        expect($pinnedSessionIds.get()).toContain(chat.id)
+      } finally {
+        setSessionOwnerResolver(null)
+      }
+    }
+  )
+
+  it('clears unconfirmed pin bookkeeping when archiving a chat with no journaled intent', async () => {
+    const { $sessions } = await bootWithCachedPins([])
+    const { $unconfirmedPinWrites, settleRemotePinWrite } = await import('./session-pin-sync')
+    const chat = row('settled', { pinned: true, profile: 'default' })
+    $sessions.set([chat])
+    settleRemotePinWrite(chat, true)
+    expect($unconfirmedPinWrites.get().has(chat.id)).toBe(true)
+
+    await (await archiveActions()).archiveSession(chat.id, chat)
+    // A contradicting row still inside the 10s write-guard window only clears if the fence was dropped.
+    $sessions.set([row(chat.id, { pinned: false, profile: 'default' })])
+
+    expect($unconfirmedPinWrites.get().has(chat.id)).toBe(false)
   })
 
   it('archiving an aliased-owner chat settles its unsent pin frozen under targetProfile', async () => {

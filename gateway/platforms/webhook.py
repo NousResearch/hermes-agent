@@ -289,6 +289,7 @@ class WebhookAdapter(BasePlatformAdapter):
         self._seen_deliveries: dict[_WebhookDeliveryIdentity, float] = {}
         self._idempotency_ttl: int = 3600  # 1 hour
         self._seen_deliveries_next_prune_at: float = 0.0
+        self._replay_claim_lock = asyncio.Lock()  # serializes non-durable claims: memory follows disk
         self._rate_counts: dict[str, deque[float]] = {}  # per-route hit timestamps in a fixed window
         self._rate_limit: int = int(extra.get("rate_limit", 30))  # per minute
         self._max_body_bytes: int = int(extra.get("max_body_bytes", 1_048_576))  # 1MB
@@ -436,37 +437,56 @@ class WebhookAdapter(BasePlatformAdapter):
         window.append(now)
         return True
 
-    def _record_delivery_id(self, identity: _WebhookDeliveryIdentity, now: float) -> bool:
-        """Return True when this route/profile-qualified delivery should be processed."""
-        if (seen_at := self._seen_deliveries.get(identity)) is not None and now - seen_at < self._idempotency_ttl:
-            return False
-        if seen_at is not None:
-            self._seen_deliveries.pop(identity, None)
-        self._seen_deliveries[identity] = now
+    def _delivery_seen(self, identity: _WebhookDeliveryIdentity, now: float) -> bool:
+        """True when this route/profile-qualified delivery was already accepted inside the TTL."""
+        seen_at = self._seen_deliveries.get(identity)
+        return seen_at is not None and now - seen_at < self._idempotency_ttl
+
+    def _remember_delivery(self, identity: _WebhookDeliveryIdentity, accepted_at: float, now: float) -> None:
+        """Remember a delivery as accepted at *accepted_at* (its receipt's time, not this request's)."""
+        self._seen_deliveries.pop(identity, None)
+        self._seen_deliveries[identity] = accepted_at
         if len(self._seen_deliveries) > max(self._rate_limit * 2, 128):
             self._prune_seen_deliveries(now)
-        return True
 
     async def _claim_non_durable_delivery(self, identity: _WebhookDeliveryIdentity, home, now: float
                                           ) -> Optional[_WebResponse]:
-        """None when this delivery may act; else the duplicate (or retryable storage-failure) reply."""
+        """None when this delivery may act; else the duplicate (or retryable storage-failure) reply.
+
+        The in-memory id is recorded only after the receipt is on disk, under one claim lock: an
+        overlapping retry waits for the first claim instead of reading a half-made one, so it is
+        never answered ``duplicate`` for a delivery whose receipt then failed (and that never ran)."""
         assert web is not None  # aiohttp is required for the adapter to serve requests at all
         duplicate = web.json_response({"status": "duplicate", "delivery_id": identity.delivery_id}, status=200)
-        if not self._record_delivery_id(identity, now):
-            logger.info("[webhook] Skipping duplicate delivery %s on route %s", identity.delivery_id, identity.route)
-            return duplicate
-        try:
-            fresh = await asyncio.to_thread(webhook_replay.claim, home, identity.route, identity.delivery_id, now,
-                                            self._idempotency_ttl)
-        except OSError:
-            self._seen_deliveries.pop(identity, None)
-            logger.exception("[webhook] Could not persist the replay receipt for route %s", identity.route)
-            return _json_error("Replay receipt unavailable; retry this delivery", 503)
-        if not fresh:
+        async with self._replay_claim_lock:
+            if self._delivery_seen(identity, now):
+                logger.info("[webhook] Skipping duplicate delivery %s on route %s", identity.delivery_id,
+                            identity.route)
+                return duplicate
+            try:
+                receipt = await asyncio.to_thread(webhook_replay.claim, home, identity.route, identity.delivery_id,
+                                                  now, self._idempotency_ttl)
+            except OSError:
+                logger.exception("[webhook] Could not persist the replay receipt for route %s", identity.route)
+                return _json_error("Replay receipt unavailable; retry this delivery", 503)
+            self._remember_delivery(identity, receipt.at, now)
+        if not receipt.fresh:
             logger.info("[webhook] Skipping delivery %s on route %s: receipt from before a restart",
                         identity.delivery_id, identity.route)
             return duplicate
         return None
+
+    async def _release_deliveries(self, profile, route_name: str, delivery_ids) -> None:
+        """Forget deliveries whose effect never happened (memory and disk receipt) so a resend,
+        even one after a restart, is processed instead of answered as a duplicate."""
+        for released in delivery_ids:
+            self._seen_deliveries.pop(_WebhookDeliveryIdentity.from_parts(profile, route_name, released), None)
+        with self._profile_scope(profile):
+            home = get_hermes_home()
+        try:
+            await asyncio.to_thread(webhook_replay.release, home, route_name, tuple(delivery_ids))
+        except OSError:
+            logger.exception("[webhook] Could not release replay receipts on route %s", route_name)
 
     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
         return {"name": chat_id, "type": "webhook"}
@@ -679,6 +699,7 @@ class WebhookAdapter(BasePlatformAdapter):
                 result = await self._direct_deliver(prompt, delivery)
         except Exception:
             logger.exception("[webhook] direct-deliver failed route=%s delivery=%s", route_name, delivery_id)
+            await self._release_deliveries(profile, route_name, (delivery_id,))  # a 502 is retryable
             return web.json_response(failed, status=502)
         if result.success:
             return web.json_response({"status": "delivered", "route": route_name, "target": delivery["deliver"],
@@ -686,6 +707,7 @@ class WebhookAdapter(BasePlatformAdapter):
         # Target rejected it — 502 with a generic error (don't leak adapter detail).
         logger.warning("[webhook] direct-deliver target rejected route=%s target=%s error=%s", route_name,
                        delivery["deliver"], result.error)
+        await self._release_deliveries(profile, route_name, (delivery_id,))
         return web.json_response(failed, status=502)
 
     def _handle_cron_trigger(self, prompt: str, route_config: dict, route_name: str, event_type: str,
@@ -824,7 +846,7 @@ class WebhookAdapter(BasePlatformAdapter):
         coalesce = route_config.get("coalesce")
         # deliver_only, cron_job and coalesced events act before (or without) a durable admission, so
         # the ledger cannot dedupe a provider retry or a replayed signed delivery; the route-scoped
-        # route-scoped guard (in memory, plus a receipt persisted before the effect so a restart
+        # guard (in memory, plus a receipt persisted before the effect so a restart
         # cannot re-arm it) is their replay defence.
         non_durable = bool(route_config.get("deliver_only") or route_config.get("cron_job")
                            or isinstance(coalesce, dict))
@@ -870,14 +892,7 @@ class WebhookAdapter(BasePlatformAdapter):
                                                   route_name=route_name, profile=profile, event_type=event_type)
             if outcome is None:
                 logger.error("[webhook] Coalesced delivery %s on route %s was not admitted", delivery_id, route_name)
-                for released in (*superseded, delivery_id):
-                    self._seen_deliveries.pop(_WebhookDeliveryIdentity.from_parts(profile, route_name, released), None)
-                with self._profile_scope(profile):
-                    home = get_hermes_home()
-                try:
-                    await asyncio.to_thread(webhook_replay.release, home, route_name, (*superseded, delivery_id))
-                except OSError:
-                    logger.exception("[webhook] Could not release replay receipts on route %s", route_name)
+                await self._release_deliveries(profile, route_name, (*superseded, delivery_id))
         task = asyncio.create_task(_admit_or_log())
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)

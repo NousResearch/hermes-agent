@@ -698,8 +698,6 @@ _PER_TURN_RESET_STATE: tuple[tuple[str, Any], ...] = (
     ("_run_budget_wrapup_injected", False), ("_verification_stop_nudges", 0),
     ("_pre_verify_nudges", 0), ("_lsp_turn_end_notes", 0),
     ("_finite_completion_rounds", 0), ("_finite_completion_timed_out", False), ("_finite_completion_deadline", None),
-    # Reply acceptance is per turn (agent/turn_finalizer.accept_reply): a previous turn's never carries over.
-    ("_accepted_reply_uid", None), ("_pending_reply_row", None),
 )
 
 

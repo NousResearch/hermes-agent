@@ -565,28 +565,6 @@ def _canonical_chain(conn, session_id):
     raise AuthorityRefusal('admission_conflict')
 
 
-def _completion_recorded(conn, members) -> bool:
-    """Whether the execution's own completion record exists: written by the transaction that persisted
-    its final, non-interrupted reply (``persistence.conversation.turn_completion``), and naming a reply
-    row still stored and still final. Nothing is inferred from the transcript's shape."""
-    from persistence.conversation.turn_completion import completion_key, is_final_reply
-    for member in members:
-        record = conn.execute('SELECT value FROM state_meta WHERE key=?',
-                              (completion_key(member['admission_id'], member['generation']),)).fetchone()
-        if record is None:
-            continue
-        try:
-            uid = json.loads(record[0])['message_uid']
-        except (ValueError, KeyError, TypeError):
-            continue
-        reply = conn.execute("SELECT role, content, tool_calls, display_kind, finish_reason, display_metadata FROM messages "
-                             "WHERE message_uid=? AND active=1 ORDER BY id DESC LIMIT 1", (uid,)).fetchone()
-        if reply is not None and is_final_reply(dict(zip(
-                ('role', 'content', 'tool_calls', 'display_kind', 'finish_reason', 'display_metadata'), reply))):
-            return True
-    return False
-
-
 def resolve_unknown_session_input(holder, *, epoch: int, admission_id: str, generation: int,
                                   notice=None, _captured=None, owner_settle=False) -> dict:
     """Explicit operator acknowledgement; resolves uncertainty, never requeues it.
@@ -611,18 +589,16 @@ def resolve_unknown_session_input(holder, *, epoch: int, admission_id: str, gene
         # The hold is keyed on the group's head: a sibling's id must not resolve the held group.
         if any(detached_hold_for_admission(conn, member['admission_id']) is not None for member in members):
             raise AuthorityRefusal('unknown_execution', detail='detached_worker_unverified')
-        outcome, boundary = 'interrupted', notice
-        committed = _captured is not None and row['owner_epoch'] == epoch
-        if committed:
+        outcome = 'interrupted'
+        if _captured is not None and row['owner_epoch'] == epoch:
             outcome, stored = _captured
             if outcome not in ('completed', 'interrupted', 'failed'):
                 raise AuthorityRefusal('invalid_params')
             for member in members:
                 _store_result(conn, member, stored)
-        elif owner_settle and _completion_recorded(conn, members):
-            outcome, boundary = 'completed', None  # the turn's final reply is durable: it finished
         # ``notice`` says the turn was interrupted: never beside a captured result this resolution commits.
-        close_discarded_turn(holder, conn, row, None if committed else boundary)
+        close_discarded_turn(holder, conn, row, None if (
+            _captured is not None and row['owner_epoch'] == epoch) else notice)
         _retire_admission_workers(conn, row, row['owner_epoch'])
         for member in members:
             conn.execute("UPDATE session_admissions SET status='terminal',outcome=? WHERE admission_id=?",

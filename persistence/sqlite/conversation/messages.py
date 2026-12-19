@@ -359,49 +359,6 @@ class SQLiteMessageRepository:
             raise
         return BatchAppendResult(outcomes=tuple(committed))
 
-    def record_turn_completion(self, session_id: SessionId, completion: Any, message_uid: str) -> bool:
-        from persistence.conversation.turn_completion import completion_key, completion_uid_key, is_final_reply
-        from persistence.sqlite.authority._admission_store import _canonical_chain
-        from persistence.sqlite.authority._local import local_physical_target
-        if completion is None or not message_uid:
-            return False
-        columns = ('role', 'content', 'tool_calls', 'display_kind', 'finish_reason', 'display_metadata')
-
-        def _do(conn) -> bool:
-            admission = conn.execute('SELECT target_session_id, generation, status FROM session_admissions '
-                                     'WHERE admission_id=?', (completion.admission_id,)).fetchone()
-            if (admission is None or admission[1] != completion.generation
-                    or admission[2] not in ('started', 'unknown')):
-                return False
-            lineage = _canonical_chain(conn, local_physical_target(conn, admission[0]))
-            if session_id not in lineage:
-                return False  # another session's reply never completes this turn
-            marks = ','.join('?' * len(lineage))
-            reply = conn.execute(
-                f"SELECT id, message_uid, {', '.join(columns)} FROM messages WHERE message_uid=? AND active=1 "
-                f"AND session_id IN ({marks}) ORDER BY id DESC LIMIT 1", (str(message_uid), *lineage)).fetchone()
-            if reply is None or not reply[1] or not is_final_reply(dict(zip(columns, reply[2:]))):
-                return False  # not durable (or not a final reply): no record
-            uid = str(reply[1])
-            conn.execute('INSERT OR REPLACE INTO state_meta(key, value) VALUES (?, ?)',
-                         (completion_key(completion.admission_id, completion.generation),
-                          json.dumps({'message_uid': uid, 'row_id': int(reply[0])})))
-            conn.execute('INSERT OR REPLACE INTO state_meta(key, value) VALUES (?, ?)',
-                         (completion_uid_key(uid), f'{completion.admission_id}:{completion.generation}'))
-            return True
-        holder = self._store.holder()
-        return bool(holder._execute_write(_do))
-
-    def turn_completion(self, message_uid: str) -> Optional[tuple[str, int]]:
-        from persistence.conversation.turn_completion import completion_uid_key
-        holder = self._store.holder()
-        with holder._read_ctx() as conn:
-            row = conn.execute('SELECT value FROM state_meta WHERE key=?', (completion_uid_key(str(message_uid)),)).fetchone()
-        if row is None:
-            return None
-        admission_id, _, generation = str(row[0]).rpartition(':')
-        return (admission_id, int(generation)) if admission_id and generation.isdigit() else None
-
     def record_tool_attempt(self, session_id: SessionId, *, message_uid: str, call_id: str, call_uid: str,
                             attempt_uid: str, turn_lease_holder: str) -> bool:
         if not all((message_uid, call_id, call_uid, attempt_uid, turn_lease_holder)):

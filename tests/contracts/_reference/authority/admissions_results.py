@@ -96,26 +96,6 @@ def load_result(text: str) -> Any:
     return result
 
 
-def _completion_recorded(tables: dict[str, Any], members: list[dict[str, Any]]) -> bool:
-    """Whether the execution's own completion record exists and names a reply still stored and final (the store's ``_completion_recorded``)."""
-    from persistence.conversation.turn_completion import is_final_reply
-    namespace = tables.get("messages", {})
-    completions = namespace.get("turn_completions", {})
-    for member in members:
-        uid = completions.get((member["admission_id"], member["generation"]))
-        if uid is None:
-            continue
-        for transcript in namespace.get("transcripts", {}).values():
-            for row in transcript.active():
-                message = row.message
-                if message.message_uid == uid and is_final_reply({
-                        "role": message.role, "content": message.content, "tool_calls": message.tool_calls,
-                        "display_kind": message.display_kind, "finish_reason": message.finish_reason,
-                        "display_metadata": message.display_metadata}):
-                    return True
-    return False
-
-
 def close_discarded_turn(tables: dict[str, Any], target: str, notice: str | None = None, *, transcript_mark: int | None = None,
                          replace_after: Any = None, display_metadata: Mapping[str, Any] | None = None) -> bool:
     """Close a discarded turn on the physical transcript ``target`` like a failed turn."""

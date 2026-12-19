@@ -176,31 +176,6 @@ class MessageWritesMixin(MessageBase):
             raise
         return BatchAppendResult(outcomes=tuple(outcomes))
 
-    def turn_completion(self, message_uid: str) -> Optional[tuple[str, int]]:
-        return self._ns(self._backend.scope).get("turn_completion_uids", {}).get(message_uid)
-
-    def record_turn_completion(self, session_id: SessionId, completion: Any, message_uid: str) -> bool:
-        """The store's ``record_turn_completion``: only for the durable, final reply ``message_uid`` in ``session_id``."""
-        from persistence.conversation.turn_completion import is_final_reply
-        scope = self._backend.scope
-        if completion is None or not message_uid:
-            return False
-        with self._write_transaction(scope):
-            transcript = self._ns(scope).get("transcripts", {}).get(str(session_id))
-            active = list(transcript.active()) if transcript is not None else []
-            rows = [row for row in active if row.message.message_uid == message_uid]
-            if not rows or not rows[-1].message.message_uid:
-                return False
-            message = rows[-1].message
-            message_uid = message.message_uid
-            if not is_final_reply({"role": message.role, "content": message.content, "tool_calls": message.tool_calls,
-                                   "display_kind": message.display_kind, "finish_reason": message.finish_reason,
-                                   "display_metadata": message.display_metadata}):
-                return False
-            self._ns(scope).setdefault("turn_completions", {})[(completion.admission_id, completion.generation)] = message_uid
-            self._ns(scope).setdefault("turn_completion_uids", {})[message_uid] = (completion.admission_id, completion.generation)
-            return True
-
     def _append_chunk(self, scope: ProfileScope, session_id: SessionId, messages: Sequence[NewMessage], turn_lease_holder: Optional[str],
                       ttl: float) -> list[RowOutcome]:
         """One batch transaction: the guards, every row resolved onto the row it names, then the fresh rows inserted in batch order."""

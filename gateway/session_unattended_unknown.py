@@ -182,9 +182,8 @@ async def settle_unattended_unknown(authority, ref) -> bool:
 
     A chat message settles with ``owner_settle``: exactly one caller wins the transition (a concurrent
     recovery, drain or redelivered message gets ``stale_generation``), and only the winner tells the
-    chat. When the turn's final reply is already durable the store settles it ``completed`` and the
-    chat is told nothing (the crash-left reply recovery delivers that reply); otherwise it is told the
-    turn was stopped, may have partly run and is not run again (#164405, #166028)."""
+    chat: the turn was stopped, may have partly run and is not run again; the chat is not paused
+    (#164405, #166028)."""
     import asyncio
 
     from gateway.session_persistence import authority_persistence

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import faulthandler
+import json
 import logging
 import os
 import signal
@@ -96,6 +97,17 @@ def _own_policy_envs(platform) -> Optional[tuple]:
     if not own:
         return None
     return (*own, authz_field(platform.value, "allow_all_env", entry))
+
+
+def _interrupted_fragment(row) -> bool:
+    """A reply the agent cut short (``finish_reason`` interrupted or ``display_metadata.interrupted``)."""
+    metadata = row.get("display_metadata")
+    if isinstance(metadata, str):
+        try:
+            metadata = json.loads(metadata)
+        except ValueError:
+            metadata = None
+    return row.get("finish_reason") == "interrupted" or (isinstance(metadata, dict) and metadata.get("interrupted") is True)
 
 
 class GatewayStartupMixin:
@@ -747,7 +759,6 @@ class GatewayStartupMixin:
         auto-resume does not regenerate it: a reply live delivery would have suppressed is owed
         nothing, any other goes to the delivery ledger for the boot sweep. Without the ledger a
         presentable reply stays marked and resumes."""
-        from gateway.crash_left_completion import reply_completed_its_turn
         from gateway.delivery_ledger import compute_obligation_id, ledger_enabled, record_crash_left_reply
         ledger_on = await asyncio.to_thread(ledger_enabled)
         cutoff = time.time() - max_age_seconds  # older markers are cleared, never acted on
@@ -768,10 +779,8 @@ class GatewayStartupMixin:
             if started < cutoff:
                 continue
             decision = await self.async_session_store.get_session_metadata(key, "room_silence_decision", {})
-            history = await self.async_session_store.load_transcript(session_id)  # ty: ignore[missing-attribute]  # GatewayRunner mixin attribute
-            if not await asyncio.to_thread(reply_completed_its_turn, store, session_id, history):
-                continue  # no completion record for the reply: never delivered as the turn's answer
-            text = self._crash_left_reply(history, started, origin, silence_decision=decision, active_token=token)
+            text = self._crash_left_reply(await self.async_session_store.load_transcript(session_id),
+                                          started, origin, silence_decision=decision, active_token=token)
             if text is None or (text and not ledger_on):
                 continue  # no final reply to deliver: the turn resumes
             if text:
@@ -803,10 +812,9 @@ class GatewayStartupMixin:
         from hermes_cli.timefmt import coerce_epoch
         visible = [m for m in history if m.get("role") not in ("session_meta", "system")]
         last = visible[-1] if visible else {}
-        from persistence.conversation.turn_completion import is_interrupted_row
         if (last.get("role") != "assistant" or last.get("tool_calls") or not isinstance(last.get("content"), str)
-                or is_interrupted_row(last) or (coerce_epoch(last.get("timestamp")) or 0) < started):
-            return None  # an interrupted fragment is never the turn's answer
+                or _interrupted_fragment(last) or (coerce_epoch(last.get("timestamp")) or 0) < started):
+            return None  # an interrupted fragment (handle_api_interrupt) is never delivered as the answer
         prompt = next((m for m in reversed(visible) if m.get("role") == "user"), {})
         if is_machinery_display_kind(prompt.get("display_kind")):
             try:  # the owning profile's display policy, as the adapter reads it at delivery

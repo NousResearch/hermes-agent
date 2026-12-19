@@ -200,14 +200,8 @@ def commit_and_publish(authority, live, ref, row, response, outcome, captured, s
     """
     from gateway.session_results import finish_result, prepare_result
     # Compaction, redaction and outcome flags are CPU-only; a retried write reuses them.
-    first = 'prepared' not in settlement
     prepared = settlement.get('prepared') or prepare_result(row, response, outcome, captured)
     settlement['prepared'] = prepared
-    if first and 'native_text_v1' in row['payload']:
-        # The gateway's acceptance point: a completed result records the turn's completion before
-        # the settle commits (gateway/turn_completion.py), so a crash between them is not lost.
-        from gateway.turn_completion import record_accepted_completion
-        record_accepted_completion(authority_persistence(authority), row, prepared[0], captured)
     admission_id = row['admission_id']
     # ``live`` is the drain's own entry: a delete committing on the loop after this write may
     # already have dropped it from ``authority.sessions``.

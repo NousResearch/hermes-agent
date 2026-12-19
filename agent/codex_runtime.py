@@ -799,13 +799,8 @@ def _transform_codex_reply(agent, turn, turn_id: Any) -> dict[str, Any]:
     for message in rows if held else ():
         if message is not final_row and not message.get("display_kind"):
             message["display_kind"] = "hidden"
-    from agent.turn_finalizer import accept_reply
-    # The codex app-server final ACCEPTS its own reply row (its agentMessage); carried as the
-    # result's final_message_uid. No reply row, an interrupted or a failed turn accepts nothing.
-    selected = accept_reply(agent, final_row) if not turn.interrupted and turn.error is None else None
     return {"final_response": final, "response_transformed": transformed,
-            "pre_transform_response": public_pre_transform(agent, pre_transform),
-            **({"final_message_uid": selected} if selected else {})}
+            "pre_transform_response": public_pre_transform(agent, pre_transform)}
 
 
 def run_codex_app_server_turn(agent, *, user_message: str, original_user_message: Any, messages: list[dict[str, Any]],

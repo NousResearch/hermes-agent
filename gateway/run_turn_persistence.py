@@ -55,7 +55,6 @@ def _acp_launch(runner, source) -> bool:
         return False
 
 
-
 class GatewayTurnPersistenceMixin:
     @staticmethod
     def _is_intentional_silence(agent_result, response) -> bool:
@@ -675,11 +674,10 @@ class GatewayTurnPersistenceMixin:
                     # Edge case: fall back to simple user/assistant rows.
                     await store.append_to_transcript(sid, _user_row, skip_db=agent_persisted)
                     if response:
-                        reply = {"role": "assistant", "content": response, "timestamp": ts}
-                        if not agent_persisted and isinstance(agent_result.get("final_message_uid"), str):
-                            # This writer persists the reply a producer accepted: under that same uid.
-                            reply["message_uid"] = agent_result["final_message_uid"]
-                        await store.append_to_transcript(sid, reply, skip_db=agent_persisted)
+                        await store.append_to_transcript(
+                            sid, {"role": "assistant", "content": response, "timestamp": ts},
+                            skip_db=agent_persisted,
+                        )
                 else:
                     # Attach the inbound platform message_id to the first user entry so platform-level
                     # quote-resolution (e.g. Yuanbao) can find earlier @bot messages by original id.

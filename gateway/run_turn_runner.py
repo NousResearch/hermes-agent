@@ -1725,9 +1725,6 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             "messages": result.get("messages", []), "api_calls": result.get("api_calls", 0),
             "failed": result.get("failed", False), "failure_reason": result.get("failure_reason"),
             "turn_exit_reason": result.get("turn_exit_reason"),
-            # The canonical final reply uid, fixed by the agent before any presentation change below
-            # (auto-media, formatting); the completion record names exactly this row.
-            **({"final_message_uid": result["final_message_uid"]} if result.get("final_message_uid") else {}),
             # Usage-window limit (agent/plan_limits.py): the gateway offers the plan's model as a button.
             "usage_limit": result.get("usage_limit"),
             "partial": result.get("partial", False), "completed": result.get("completed"),

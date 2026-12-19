@@ -135,17 +135,6 @@ def _stamp_unsaved(agent, result: dict, saved) -> None:
     result.setdefault("warning", unsaved_reply_notice(cause))
 
 
-def _accept_reused_draft(agent, messages, final_response) -> None:
-    """The budget path deliberately reuses the withheld draft as the turn's answer: it accepts that
-    draft's own row (kept by the stop gate that withheld it). A draft row the turn drops as
-    scaffolding cannot be the durable answer, so the reuse writes its own reply row and accepts that."""
-    from session_rules.turns import _is_ephemeral_scaffolding
-    row = vars(agent).get("_pending_reply_row")  # per-turn state the withholding stop gate set
-    if not (isinstance(row, dict) and any(m is row for m in messages) and not _is_ephemeral_scaffolding(row)):
-        row = append_message(messages, {"role": "assistant", "content": final_response})
-    accept_reply(agent, row)
-
-
 def _resolve_budget_fallback(
     agent, *, final_response, api_call_count, interrupted, failed, messages, _turn_exit_reason,
     _pending_verification_response, _pending_verification_response_previewed, logger,
@@ -167,7 +156,6 @@ def _resolve_budget_fallback(
             # value is the provenance guard; unrelated error exits never enter here.
             # Previewed only if the reused candidate was actually streamed as interim.
             final_response = _pending_verification_response
-            _accept_reused_draft(agent, messages, final_response)
             if _pending_verification_response_previewed:
                 agent._response_was_previewed = True
                 # Reuses the candidate the user already saw sealed as an interim (#130396).
@@ -265,9 +253,7 @@ def _recover_final_from_stream(agent, final_response, interrupted, failed) -> tu
 
 def _close_transcript_tail(agent, messages, final_response, interrupted, _recovered_from_stream) -> None:
     """Shape the transcript tail before the durable snapshot (scaffolding already dropped
-    and ``final_response`` already stream-recovered by the caller). It only appends or fills rows;
-    it never decides which row is the turn's accepted reply (``accept_reply`` does, in the
-    producer that accepted it)."""
+    and ``final_response`` already stream-recovered by the caller)."""
     # An interrupt can leave a tool result as the tail; close the sequence so strict
     # providers don't see ``tool → user`` (placeholder: final_response is usually empty).
     if interrupted:
@@ -310,27 +296,6 @@ def _close_transcript_tail(agent, messages, final_response, interrupted, _recove
     _apply_override = getattr(agent, "_apply_persist_user_message_override", None)
     if callable(_apply_override):
         _apply_override(messages)
-
-
-def accept_reply(agent, row) -> Optional[str]:
-    """The ONE explicit act that makes *row* this turn's accepted reply, called only by a producer
-    that accepted an answer: the model text exit carrying real final content after every stop gate
-    said finish (``finish_text_response``), the iteration-budget summary (``handle_max_iterations``)
-    or its deliberate reuse of a withheld draft (``_resolve_budget_fallback``, passing that row), and
-    the codex app-server final (``_transform_codex_reply``). No-reply exits (empty_response_exhausted,
-    the "(empty)" sentinel, "No reply", the explainer), stream-recovered partials, refusals and errors
-    never call it. The row's uid is minted now when it has none, so its writer persists it under that
-    identity, and becomes the result's ``final_message_uid`` (finalize_turn); with no acceptance the
-    turn has none, so no completion proof is ever written for it."""
-    from persistence.conversation.turn_completion import is_final_reply
-    from session_rules.turns import message_uid_or_none, mint_uid
-    if not isinstance(row, dict) or not is_final_reply(row):
-        return None
-    uid = message_uid_or_none(row)
-    if uid is None:
-        uid = row["message_uid"] = mint_uid()
-    agent._accepted_reply_uid = uid
-    return uid
 
 
 def _store_rewrite_on_tail(agent, messages, raw, final) -> None:
@@ -918,11 +883,6 @@ def finalize_turn(
 
     result = {
         "final_response": final_response,
-        # The accepted reply row's identity (``accept_reply``), carried as a value from the act that
-        # accepted it; absent when nothing accepted a reply this turn.
-        # (per-turn state reset at turn start; an agent stand-in without it simply accepted nothing)
-        **({"final_message_uid": _accepted} if isinstance(_accepted := vars(agent).get("_accepted_reply_uid"), str)
-           and not interrupted else {}),
         "last_reasoning": _last_turn_reasoning(messages),
         "messages": messages,
         "api_calls": api_call_count,

@@ -96,28 +96,17 @@ follower's model request.
 A messaging user's own chat message (Telegram, Discord, Slack, WeChat, ...: a native envelope,
 not a hosted room dispatch) does not pause its chat. Its lost turn settles `interrupted` through
 the same fenced resolution (never re-run, with a transcript notice), the chat is told that the
-request was stopped, was not re-run, and that the conversation continues, and the messages
+request was stopped, was not re-run, may have partly run, and that the conversation continues, and the messages
 queued behind it run. Startup recovery does this as soon as the chat's adapter is connected, so
 nobody has to write first; the drain does the same for a turn fenced while serving, and so does a
 redelivery of that same message arriving before recovery (`gateway/session_unattended_unknown.py`).
 The settlement uses `resolve_unknown(owner_settle=True)`: exactly one caller wins the transition
 (any concurrent one gets `stale_generation`) and only the winner tells the chat, on a tracked task
 bounded at 60 s so a slow send never holds up another chat's recovery (a retiring owner gives those
-sends 5 s before its adapters go, and logs any it cancels). A turn counts as finished only through its
-own completion record, written at the gateway's acceptance point: where the native settle path
-(`commit_and_publish`) turns the turn's result into a `completed` outcome, just before the settle
-commits (`gateway/turn_completion.py`). Identity is the reply's uid, never its text, position or an
-inference: it is the row a producer explicitly accepted as the turn's answer (`accept_reply`: the
-model text exit after every stop gate said finish, the budget summary or its reuse of a withheld
-draft, the codex app-server final), minted on that row at acceptance and carried as a value to the
-result's `final_message_uid` before any presentation change. No-reply exits (including the
-"(empty)" sentinel), stream-recovered partials, refusals and errors accept nothing. The record is written only when that exact
-uid is durable, active and in the admission's lineage. Interim drafts, interrupted and failed turns
-never settle `completed`. A crash after the reply is durable but before that point gets the "may
-have partly run" notice, never a false completion. With that record the turn
-settles `completed`, nobody is told it stopped, and crash-left reply recovery delivers the reply.
-Without it (a compaction-copied answer, an interrupted streamed fragment, a crash before the reply)
-the notice says it may have partly run and asks the user to check before resending. A redelivery
+sends 5 s before its adapters go, and logs any it cancels).
+Every such lost turn gets that one note, which says it may have partly run and asks the user to
+check before resending, even when its reply was already written before the crash: nothing infers
+that a lost turn finished. Turns that had settled before the crash keep their ordinary delivery. A redelivery
 re-reads the exact admission and generation before it would pause.
 
 A messaging user whose session is still paused this way (a lost Desktop, TUI or API turn on it) is told, through

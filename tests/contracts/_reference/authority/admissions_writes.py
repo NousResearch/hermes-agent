@@ -15,7 +15,7 @@ from persistence.core.errors import AuthorityRefusal
 
 from .._authority import session_runtime
 from . import admissions_rows as rows
-from .admissions_results import _completion_recorded, close_discarded_turn, compact_result, encode_result
+from .admissions_results import close_discarded_turn, compact_result, encode_result
 
 #: Failpoint between claim's generation bump and the admission start.
 CLAIM_FAILPOINT = "admissions.between-generation-and-start"
@@ -319,10 +319,7 @@ class AdmissionWritesMixin:
                 for member in members:
                     self._store_result(authority, member, dict(captured.result))
             target = row["target_session_id"]
-            turn_target = self._turn_target(authority, staged.scope, target)
-            if not committed and owner_settle and _completion_recorded(staged.scope, members):
-                outcome, notice = "completed", None  # the turn's final reply is durable: it finished
-            close_discarded_turn(staged.scope, turn_target, None if committed else notice,
+            close_discarded_turn(staged.scope, self._turn_target(authority, staged.scope, target), None if committed else notice,
                                  transcript_mark=row.get("transcript_mark"))
             rows.retire_workers(authority, row, row["owner_epoch"])
             state.failpoints.hit(SETTLE_FAILPOINT)

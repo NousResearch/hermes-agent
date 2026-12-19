@@ -13,7 +13,12 @@ import json
 import textwrap
 
 # Module level: the watcher is built after the update moved the checkout (post-swap imports test).
-from hermes_cli._subprocess_compat import process_start_time_stdlib
+from hermes_cli._subprocess_compat import (
+    _WINDOWS_GATEWAY_BREAKAWAY_ENV,
+    process_start_time_stdlib,
+    windows_detach_flags,
+    windows_detach_flags_without_breakaway,
+)
 
 _SOURCE = textwrap.dedent(
     """
@@ -22,14 +27,29 @@ _SOURCE = textwrap.dedent(
         import os
         import subprocess
         import time
-        # Stdlib-only imports: after the package-manager handoff this is the bare store Python;
-        # name the checkout explicitly.
+        from pathlib import Path
+        # Recovery can run this pre-update template against an older checkout. Its earliest
+        # stdlib PID probe lives in _early_recovery; launchd jobs came later still.
         sys.path.insert(0, {project_root_literal})
-        from hermes_cli._subprocess_compat import (
-            _WINDOWS_GATEWAY_BREAKAWAY_ENV, pid_exists_stdlib, process_start_time_stdlib,
-            windows_detach_flags, windows_detach_flags_without_breakaway,
-        )
-        from hermes_cli.gateway_launchd_runtime import start_gateway_job
+        try:
+            from hermes_cli._subprocess_compat import pid_exists_stdlib
+        except ImportError:
+            from hermes_cli._early_recovery import _pid_is_running as pid_exists_stdlib
+        start_gateway_job = None
+        if sys.platform == "darwin":
+            try:
+                from hermes_cli.gateway_launchd_runtime import start_gateway_job
+            except ImportError:
+                pass  # use the ordinary detached respawn
+
+        def process_start_time_stdlib(pid):
+            # Match the parent's /proc field 22 even if the checkout predates its reader.
+            try:
+                return int(Path(f"/proc/{{pid}}/stat").read_bytes().rsplit(b")", 1)[1].split()[19])
+            except (IndexError, ValueError, OSError):
+                return None
+
+        _WINDOWS_GATEWAY_BREAKAWAY_ENV = {breakaway_env_literal}
 
         pid = int(sys.argv[1])
         cmd = sys.argv[2:]
@@ -53,7 +73,6 @@ _SOURCE = textwrap.dedent(
         _stdio_fh = None
         try:
             from hermes_constants import get_hermes_home
-            from pathlib import Path
             _log_dir = Path(get_hermes_home()) / "logs"
             _log_dir.mkdir(parents=True, exist_ok=True)
             _stdio_fh = open(_log_dir / "gateway-stdio.log", "ab", buffering=0)
@@ -71,7 +90,7 @@ _SOURCE = textwrap.dedent(
         try:
             if sys.platform == "win32":
                 try:
-                    _popen_kwargs["creationflags"] = windows_detach_flags()
+                    _popen_kwargs["creationflags"] = {detach_flags}
                     # Stamp the breakaway state exactly like gateway_windows._spawn_detached so the
                     # respawned gateway's exit-diag / lifecycle records show whether it escaped the
                     # parent Job Object (a job-teardown kill is otherwise indistinguishable).
@@ -80,10 +99,10 @@ _SOURCE = textwrap.dedent(
                 except OSError:
                     # CREATE_BREAKAWAY_FROM_JOB is rejected with ERROR_ACCESS_DENIED when the parent's
                     # job object refuses breakaway; retry without it (mirrors _spawn_detached).
-                    _popen_kwargs["creationflags"] = windows_detach_flags_without_breakaway()
+                    _popen_kwargs["creationflags"] = {fallback_flags}
                     _popen_kwargs["env"] = {{**_base_env, _WINDOWS_GATEWAY_BREAKAWAY_ENV: "0"}}
                     subprocess.Popen(cmd, **_popen_kwargs)
-            elif sys.platform == "darwin" and _stdio_fh and start_gateway_job(
+            elif start_gateway_job is not None and _stdio_fh and start_gateway_job(
                     cmd, env=_base_env, cwd=os.getcwd(), log_path=_log_dir / "gateway-stdio.log"):
                 pass  # a launchd job: its LAN access outlives whoever ran this one
             else:
@@ -109,5 +128,8 @@ def watcher_source(old_pid: int, *, respawn_cwd: str, respawn_env_overlay: dict[
                           respawn_env_literal=json.dumps(respawn_env_overlay),
                           watcher_timeout_literal=json.dumps(timeout_s),
                           project_root_literal=json.dumps(project_root),
+                          breakaway_env_literal=repr(_WINDOWS_GATEWAY_BREAKAWAY_ENV),
+                          detach_flags=windows_detach_flags(),
+                          fallback_flags=windows_detach_flags_without_breakaway(),
                           # repr, not json: None (no /proc on macOS) must stay a Python literal.
                           start_time_literal=repr(process_start_time_stdlib(old_pid)))

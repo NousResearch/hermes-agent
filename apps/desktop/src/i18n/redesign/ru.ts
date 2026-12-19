@@ -558,6 +558,8 @@ export const ruRedesign: RedesignOverlay = {
       grouping: 'Компьютер и агент',
       aliasHint: 'Меняется только отображаемое имя; имена компьютера и агента остаются прежними.'
     },
+    hidePinnedDetails: 'Скрыть агента и компьютер',
+    showPinnedDetails: 'Показать агента и компьютер',
     profileRail: 'Панель агентов',
     nav: {
       cron: 'Регулярные задачи',
@@ -824,7 +826,8 @@ export const ruRedesign: RedesignOverlay = {
     cwdStagedMessage: 'Перезапустите бэкенд desktop, чтобы применить изменения cwd к этому активному чату.',
     sessionExported: 'Чат экспортирован',
     sessionExportFailed: 'Не удалось экспортировать чат',
-    sessionOpenFailed: 'Не удалось открыть этот чат'
+    sessionOpenFailed: 'Не удалось открыть этот чат',
+    sessionReconnectFailed: 'Не удалось переподключиться к этому чату'
   },
   catalog: {
     installDescription: 'Навык будет доступен в новых чатах. Устанавливайте только из источников, которым доверяете.',

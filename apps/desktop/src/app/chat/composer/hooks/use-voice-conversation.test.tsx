@@ -1,4 +1,5 @@
-import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, renderHook, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { endAudibleSpeech, markSpeechAudible } from '@/lib/voice-audible-speech'
@@ -6,6 +7,9 @@ import type { BargeMonitorCallbacks } from '@/lib/voice-barge-in'
 import { $voicePlayback } from '@/store/voice-playback'
 import { $autoSpeakReplies, $bargeInEnabled } from '@/store/voice-prefs'
 import { $voiceSpeechFailure } from '@/store/voice-speech-failure'
+
+import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '../scope'
+import { VoiceSpeechFailureNotice } from '../voice-speech-failure-notice'
 
 import type { MicRecording } from './use-mic-recorder'
 import { useVoiceConversation } from './use-voice-conversation'
@@ -82,8 +86,10 @@ vi.mock('./use-mic-recorder', async () => ({
 vi.mock('@/i18n', () => ({
   useI18n: () => ({
     t: {
+      composer: { voiceSettings: 'Voice settings' },
       notifications: {
         voice: {
+          speechUnavailable: 'No voice',
           configureSpeechToText: 'configure STT',
           couldNotStartSession: 'could not start',
           microphoneFailed: 'mic failed',
@@ -609,6 +615,27 @@ describe('useVoiceConversation TTS echo guard (#126708)', () => {
     return convo
   }
 
+  // Nothing speaks from a composer that is gone. A reply still starting used to outlive the
+  // hook: in the app it could speak after the composer closed, and here it took the next
+  // case's queued playback stub (the echo-guard flakes on main).
+  it('a reply still starting when the composer unmounts never speaks', async () => {
+    let resolveStream: (session: null) => void = () => undefined
+    startSpeechStreamMock.mockImplementationOnce(() => new Promise<null>(resolve => (resolveStream = resolve)))
+
+    const { hook } = await speakReply('anything')
+
+    await waitFor(() => expect(startSpeechStreamMock).toHaveBeenCalledTimes(1))
+    const spokenBefore = playSpeechTextMock.mock.calls.length
+    hook.unmount()
+    // No stream backend: the reply would fall back to sentence-by-sentence playback.
+    await act(async () => {
+      resolveStream(null)
+      await new Promise(resolve => setTimeout(resolve, 300))
+    })
+
+    expect(playSpeechTextMock).toHaveBeenCalledTimes(spokenBefore)
+  })
+
   /** What the playback layer records for one sentence whose audio really
    *  started: `speaking`, an audible span for that text, then the end. */
   const playSentence = (text: string) => {
@@ -833,6 +860,52 @@ describe('useVoiceConversation honors the read-aloud toggle (#44263)', () => {
     // The mocked stream session resolves null, so the loop falls back to
     // per-sentence playback — that too is TTS for the reply.
     await waitFor(() => expect(playSpeechTextMock).toHaveBeenCalled())
+  })
+
+  it('opens Voice settings on the calling tile’s connection and profile', async () => {
+    const scope = { ...MAIN_COMPOSER_SCOPE, connectionId: 'bot-host', profile: 'research' }
+    voiceConfig.value = { stt: { mode: 'relay' }, tts: { mode: 'relay', available: false } }
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+
+    try {
+      const { result } = renderHook(
+        () => ({
+          location: useLocation(),
+          call: useVoiceConversation({
+            busy: false,
+            consumePendingResponse: vi.fn(),
+            enabled: true,
+            onSubmit: vi.fn(),
+            onTranscribeAudio: vi.fn(),
+            pendingResponse: () => null
+          })
+        }),
+        {
+          wrapper: ({ children }) => (
+            <MemoryRouter initialEntries={['/chat']}>
+              <ComposerScopeProvider value={scope}>
+                {children}
+                <VoiceSpeechFailureNotice />
+              </ComposerScopeProvider>
+            </MemoryRouter>
+          )
+        }
+      )
+
+      await act(async () => {
+        await result.current.call.start()
+      })
+      fireEvent.click(await screen.findByRole('button', { name: 'Voice settings' }))
+      expect(result.current.location.pathname).toBe('/settings')
+      expect(Object.fromEntries(new URLSearchParams(result.current.location.search))).toMatchObject({
+        tab: 'config:voice',
+        connection: scope.connectionId,
+        agentProfile: scope.profile
+      })
+    } finally {
+      voiceConfig.value = null
+      $voiceSpeechFailure.set(null)
+    }
   })
 
   it('says at call start that the agent has no voice, and answers in text without trying TTS', async () => {

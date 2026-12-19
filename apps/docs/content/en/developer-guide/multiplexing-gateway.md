@@ -346,10 +346,15 @@ HERMES_HOME override. Asset writes are atomic, type- and size-capped.
 
 ## Failure modes
 
-- Fatal at startup: multiplex config errors and a secondary agent enabling a
-  port-binding platform (`MultiplexConfigError`,
-  `SecondaryPortBindingConfigError`) — one shared HTTP listener is owned by
-  the default agent.
+- Fatal at startup: multiplex config errors (`MultiplexConfigError`), such as
+  a secondary agent opening `dm_policy` / `group_policy` to everyone without
+  the matching allow-all flag.
+- Shared listener, not a second port: a secondary agent's port-binding
+  platform (SMS, LINE, Teams, BlueBubbles, …) never binds its own port. The
+  default agent owns the one HTTP listener and forwards `/p/<agent>/<path>` to
+  it (`gateway/platforms/shared_ingress.py`). If the default agent runs neither
+  `api_server` nor `webhook`, that adapter is not started and its status reads
+  `multiplex_no_shared_listener`.
 - Skipped, not fatal: a single misconfigured secondary adapter is skipped with
   a warning rather than taking down the multiplexer.
 - Fail-closed: unscoped `get_secret()` under multiplexing raises; a routed

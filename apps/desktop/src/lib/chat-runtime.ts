@@ -5,8 +5,16 @@ import { SLASH_COMMAND_RE } from '@hermes/shared'
 import type { QuickModelOption } from '@/app/chat/composer/types'
 import type { ClientSessionState } from '@/app/types'
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
-import { branchRowSessions, type ChatMessage, type ChatMessagePart, chatMessageText, textPart } from '@/lib/chat-messages'
+import {
+  branchRowSessions,
+  type ChatMessage,
+  type ChatMessagePart,
+  partsText,
+  textPart,
+  withStringText
+} from '@/lib/chat-messages'
 import { foldPersonalityName } from '@/lib/personalities'
+import { rememberSentImageSource } from '@/lib/sent-image-sources'
 import type { ComposerAttachment } from '@/store/composer'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -173,7 +181,7 @@ function normalizeAttachmentValue(kind: ComposerAttachment['kind'], value: strin
     }
   }
 
-  if (kind === 'file' || kind === 'folder' || kind === 'image') {
+  if (kind === 'file' || kind === 'folder' || kind === 'image' || kind === 'audio' || kind === 'video') {
     const posix = trimmed.replace(/\\/g, '/')
 
     // Don't collapse a bare root ('/' or 'C:/') down to an empty string.
@@ -211,6 +219,15 @@ export function attachmentDisplayText(attachment: ComposerAttachment): string | 
     const id = attachment.detail || attachment.path || attachment.label
 
     return id ? `@image:${formatRefValue(id)}` : null
+  }
+
+  // A clip shows as an `@file:` ref in the sent bubble, which plays audio/video
+  // inline (DirectiveContent's playback kind). It is never prompt text: the
+  // gateway queues the clip itself via media.attach.
+  if (attachment.kind === 'audio' || attachment.kind === 'video') {
+    const id = attachment.path || attachment.detail
+
+    return id ? `@file:${formatRefValue(id, 'file')}` : null
   }
 
   return null
@@ -280,6 +297,20 @@ export function optimisticAttachmentRef(attachment: ComposerAttachment): string 
   }
 
   return attachmentDisplayText(attachment)
+}
+
+/** A sent bubble's refs, with each object-URL image preview's source file recorded for a resend
+ *  (`staged`: the attachments the upload already put on the gateway). */
+export function sentAttachmentRefs(
+  attachments: readonly (ComposerAttachment | null | undefined)[],
+  staged = false
+): string[] {
+  return attachments.flatMap(attachment => {
+    rememberSentImageSource(attachment, staged)
+    const ref = attachment ? optimisticAttachmentRef(attachment) : null
+
+    return ref ? [ref] : []
+  })
 }
 
 export function personalityNamesFromConfig(config: unknown): string[] {
@@ -485,9 +516,65 @@ function submissionMeta(message: ChatMessage): { submissionId?: string; voiceAsi
   }
 }
 
+/** The prompt row's runtime shape: its text parts, attachments, reactions and send identity. */
+function userRuntimeMessage(
+  message: ChatMessage,
+  parts: ChatMessagePart[],
+  createdAt: Date,
+  reactionMeta: { reactions?: ChatMessage['reactions']; rowId?: ChatMessage['rowId'] },
+  timelineMeta: { timelineTimestamp?: number }
+): ThreadMessage {
+  return {
+    id: message.id,
+    role: 'user',
+    content: parts.filter((part): part is Extract<ChatMessagePart, { type: 'text' }> => part.type === 'text'),
+    attachments: [],
+    createdAt,
+    metadata: {
+      custom: {
+        attachmentRefs: message.attachmentRefs ?? [],
+        ...reactionMeta,
+        ...timelineMeta,
+        ...submissionMeta(message),
+        ...(message.replyTo ? { replyTo: message.replyTo } : {})
+      }
+    }
+  } as ThreadMessage
+}
+
+/** The system row's runtime shape: its text plus the notice flags that ride custom. */
+function systemRuntimeMessage(
+  message: ChatMessage,
+  parts: ChatMessagePart[],
+  createdAt: Date,
+  timelineMeta: { timelineTimestamp?: number }
+): ThreadMessage {
+  return {
+    id: message.id,
+    role: 'system',
+    content: [textPart(partsText(parts))],
+    createdAt,
+    metadata: {
+      custom: {
+        ...timelineMeta,
+        ...(message.asyncResult ? { asyncResult: message.asyncResult } : {}),
+        ...(message.asyncResultKind ? { asyncResultKind: message.asyncResultKind } : {}),
+        ...pluginCardMeta(message),
+        ...contentRefusedMeta(message),
+        ...failedTurnRetryMeta(message)
+      }
+    }
+  } as ThreadMessage
+}
+
 export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
   const role =
     message.role === 'user' || message.role === 'assistant' || message.role === 'system' ? message.role : 'assistant'
+
+  // assistant-ui's conversion calls string methods on every text and reasoning part, above every
+  // per-message boundary: one non-string `text` took the whole workspace pane down. Rows are made
+  // text where they enter the chat; this covers a row written into the store some other way.
+  const parts = withStringText(message.parts)
 
   const createdAt = messageCreatedAt(message)
 
@@ -504,48 +591,17 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
       : {}
 
   if (role === 'user') {
-    return {
-      id: message.id,
-      role,
-      content: message.parts.filter((part): part is Extract<ChatMessagePart, { type: 'text' }> => part.type === 'text'),
-      attachments: [],
-      createdAt,
-      metadata: {
-        custom: {
-          attachmentRefs: message.attachmentRefs ?? [],
-          ...reactionMeta,
-          ...timelineMeta,
-          ...submissionMeta(message)
-        }
-      }
-    } as ThreadMessage
+    return userRuntimeMessage(message, parts, createdAt, reactionMeta, timelineMeta)
   }
 
   if (role === 'system') {
-    const text = chatMessageText(message)
-
-    return {
-      id: message.id,
-      role,
-      content: [textPart(text)],
-      createdAt,
-      metadata: {
-        custom: {
-          ...timelineMeta,
-          ...(message.asyncResult ? { asyncResult: message.asyncResult } : {}),
-          ...(message.asyncResultKind ? { asyncResultKind: message.asyncResultKind } : {}),
-          ...pluginCardMeta(message),
-          ...contentRefusedMeta(message),
-          ...failedTurnRetryMeta(message)
-        }
-      }
-    } as ThreadMessage
+    return systemRuntimeMessage(message, parts, createdAt, timelineMeta)
   }
 
   return {
     id: message.id,
     role,
-    content: message.parts as Extract<ThreadMessage, { role: 'assistant' }>['content'],
+    content: parts as Extract<ThreadMessage, { role: 'assistant' }>['content'],
     createdAt,
     status: message.error
       ? { type: 'incomplete', reason: 'error', error: message.error }
@@ -565,7 +621,11 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
         ...(message.durationS !== undefined ? { durationS: message.durationS } : {}),
         // Structured failure layer for the error card (see lib/error-surface).
         ...(message.errorSurface ? { errorSurface: message.errorSurface } : {}),
+        // A failure a later reply already got past: painted as a history line, not a card.
+        resolvedError: message.resolvedError,
         ...turnRowsMeta(message),
+        // A turn behind a hidden prompt: the response's work fold starts a new stretch here.
+        ...(message.afterHiddenPrompt ? { afterHiddenPrompt: true } : {}),
         ...reactionMeta
       }
     }
@@ -649,7 +709,16 @@ export function coalesceToolOnlyAssistants(messages: ChatMessage[], cache: ToolM
   for (const message of messages) {
     const prev = out.at(-1)
 
-    if (prev && prev.role === 'assistant' && !prev.pending && !prev.hidden && isToolOnlyAssistant(message)) {
+    // A bubble that starts another turn (afterHiddenPrompt) keeps its own row: merged, its calls
+    // read as the earlier reply's and folded under that reply's "Worked for" line.
+    if (
+      prev &&
+      prev.role === 'assistant' &&
+      !prev.pending &&
+      !prev.hidden &&
+      !message.afterHiddenPrompt &&
+      isToolOnlyAssistant(message)
+    ) {
       const cached = cache.get(message)
 
       const merged =

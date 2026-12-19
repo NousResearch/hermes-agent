@@ -29,7 +29,7 @@ def test_registered_sections_match_default_config_exactly():
             "wal_autocheckpoint": None,
             "journal_size_limit": None,
         },
-        ("runtime", RuntimeSection): {"nofile_soft_limit": 4096, "malloc_arena_max": 4},
+        ("runtime", RuntimeSection): {"nofile_soft_limit": 4096, "malloc_arena_max": 4, "disk_reserve_mb": 16},
         ("session", SessionSection): {"terminal_continue": True},
         ("attachments", AttachmentsSection): {"storage": "hermes-home"},
     }

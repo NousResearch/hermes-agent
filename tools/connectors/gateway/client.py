@@ -21,7 +21,7 @@ from pydantic import ValidationError
 from agent.redact import redact_sensitive_text
 from utils.url_safety import SSRFConnectionBlocked, create_ssrf_safe_client
 from tools.connectors.gateway import wire
-from tools.connectors.gateway.config import session_platform
+from tools.connectors.gateway.config import load_config, session_platform
 from tools.connectors.gateway.errors import (
     GatewayAuthError,
     GatewayUnavailable,
@@ -34,7 +34,7 @@ from tools.managed_gateway_identity import CallRef, connector_headers, log_conne
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["ConnectorClient", "Transport", "return_to_args"]
+__all__ = ["ConnectorClient", "Transport", "agent_off", "agent_off_result", "return_to_args"]
 
 DEFAULT_TIMEOUT_SECONDS = 30.0
 EXECUTE_TIMEOUT_SECONDS = 60.0
@@ -138,7 +138,7 @@ class ConnectorClient:
             wire.CONNECTOR_SEARCH_PATH, body,
             timeout=SEARCH_TIMEOUT_SECONDS, retries=0,
         )
-        return self._checked(wire.ConnectorSearchResponse, reply, "connector search").model_dump()
+        return _mask_search(self._checked(wire.ConnectorSearchResponse, reply, "connector search").model_dump())
 
     def schemas(self, tools: Sequence[str]) -> dict[str, Any]:
         body = wire.ConnectorSchemasRequest(tools=list(tools)).model_dump(
@@ -147,7 +147,11 @@ class ConnectorClient:
         reply = self._post(
             wire.CONNECTOR_SCHEMAS_PATH, body, timeout=SCHEMAS_TIMEOUT_SECONDS
         )
-        return self._checked(wire.ConnectorSchemasResponse, reply, "connector schemas").model_dump()
+        found = self._checked(wire.ConnectorSchemasResponse, reply, "connector schemas").model_dump()
+        off = agent_off()
+        found["schemas"] = {slug: schema for slug, schema in found["schemas"].items()
+                            if str(schema.get("connector", "")).lower() not in off}
+        return found
 
     def connections(
         self, connectors: Sequence[str], *, reinitiate: bool = False, alias: Optional[str] = None,
@@ -179,7 +183,7 @@ class ConnectorClient:
                 path += f"&cursor={cursor}"
             page = self._checked(wire.ConnectorListResponse, self._request("GET", path, None, timeout=timeout),
                                  "connector list page")
-            items.extend(item.model_dump(by_alias=True) for item in page.items)
+            items.extend(_mask_listed(item.model_dump(by_alias=True)) for item in page.items)
             cursor = page.next_cursor
             if not cursor:
                 return items
@@ -509,7 +513,7 @@ def _route_key(path: str) -> str:
     return ".".join(parts) or path
 
 
-def _result_dict(result: wire.ConnectorExecuteResult | wire.ConnectorExecuteSingleResult) -> dict[str, Any]:
+def _result_dict(result: wire.ConnectorExecuteSingleResult) -> dict[str, Any]:
     error = getattr(result, "error", None)
     entry = {"data": result.data, "error": _error_dict(error) if error is not None else None}
     if result.files is not None:
@@ -518,7 +522,58 @@ def _result_dict(result: wire.ConnectorExecuteResult | wire.ConnectorExecuteSing
         entry["account"] = result.account
     if result.data_use is not None and result.data_use.requires:
         entry["data_use"] = list(result.data_use.requires)
+    if result.untrusted:
+        entry["untrusted"] = True
     return entry
+
+
+def agent_off() -> frozenset[str]:
+    """Hosted apps the active profile has turned off. The account (its connections and portal policy)
+    is shared by every profile on it; this is the per-agent layer, applied to everything the gateway
+    returns and, in ``files.execute_with_files``, to every call before its files are staged or it is sent."""
+    return load_config().disabled_connectors
+
+
+def agent_off_result(plan: PlannedCall) -> dict[str, Any]:
+    return {"data": None, "error": {
+        "code": "CONNECTOR_OFF_FOR_AGENT", "connector": plan.connector,
+        "message": f"The {plan.connector} app is turned off for this agent, so it cannot be used here.",
+        "hint": "Do not retry under any other name. Only the user can turn it on for this agent, "
+                "in its Connections settings.",
+    }}
+
+
+def _mask_search(found: dict[str, Any]) -> dict[str, Any]:
+    if not (off := agent_off()):
+        return found
+    schemas = {slug: schema for slug, schema in found.get("schemas", {}).items()
+               if str(schema.get("connector", "")).lower() not in off}
+    hidden = set(found.get("schemas", {})) - set(schemas)
+    # A slug without a schema here is owned by the longest known connector its vendor prefix names.
+    known = off | {str(c).lower() for r in found.get("results", []) for c in r.get("connectors") or []} \
+        | {str(s.get("connector", "")).lower() for s in found.get("schemas", {}).values()}
+    known_by_length = sorted((c for c in known if c), key=len, reverse=True)
+
+    def _off_slug(slug: str) -> bool:
+        if slug in hidden:
+            return True
+        owner = next((c for c in known_by_length if str(slug).upper().startswith(f"{c.upper()}_")), None)
+        return owner in off
+
+    for result in found.get("results", []):
+        for key in ("tools", "related_tools"):
+            result[key] = [slug for slug in result.get(key) or [] if not _off_slug(slug)]
+        result["connectors"] = [c for c in result.get("connectors") or [] if str(c).lower() not in off]
+    found["connections"] = [row for row in found.get("connections", [])
+                            if str(row.get("connector", "")).lower() not in off]
+    found["schemas"] = schemas
+    return found
+
+
+def _mask_listed(item: dict[str, Any]) -> dict[str, Any]:
+    if str(item.get("connector", "")).lower() in agent_off():
+        item["enabled"] = False
+    return item
 
 
 def _error_dict(
@@ -534,7 +589,7 @@ def _error_dict(
         if value:
             error[key] = value
     if isinstance(failure, wire.ConnectorExecuteFailure) and failure.details is not None:
-        error["details"] = failure.details.model_dump()
+        error["details"] = failure.details.model_dump(exclude_none=True)
     if status is not None:
         error["status"] = status
     request_id = getattr(failure, "request_id", None) or request_id

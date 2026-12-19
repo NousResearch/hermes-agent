@@ -265,7 +265,7 @@ export const sessionCommands: SlashCommand[] = [
   },
 
   {
-    help: 'attach an image',
+    help: 'attach an image, audio file or video',
     name: 'image',
     run: (arg, ctx) => ctx.composer.attachImagePath(arg)
   },

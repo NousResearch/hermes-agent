@@ -8,6 +8,11 @@ import path from 'node:path'
 import tls from 'node:tls'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, test, vi } from 'vitest'
+
+// Retries here are real (real servers cut real streams); only the backoff between them is not, or the
+// HTTP/2 cut case sleeps 1 s + 1 s + 2 s of its 5 s timeout and a busy runner times it out. The module
+// imports timers/promises only for that backoff sleep.
+vi.mock('node:timers/promises', async importOriginal => ({ ...await importOriginal(), setTimeout: async () => {} }))
 import { describeError, downloadArtifact, stageBundleInputs } from '../tests/install/e2e-assets/bundle-inputs.mjs'
 import { validateBundleInputs, validateDownloadedBundle } from '../tests/install/e2e-assets/bundle-manifest.cjs'
 import { bundledMatrix, renderMarkdownResults } from '../scripts/sandbox/generate-e2e-matrix.mjs'
@@ -215,8 +220,8 @@ test('a chunk whose HTTP/2 stream is reset mid-body is retried, and the bytes st
 const hasOpenssl = (() => { try { execFileSync('openssl', ['version'], { stdio: 'ignore' }); return true } catch { return false } })()
 
 test.skipIf(!hasOpenssl)('a real HTTP/2 body cut mid-stream is retried and its failure names the cause chain', async () => {
-  // Node 26's own fetch against a real HTTP/2 server: a stream reset after Content-Length surfaces as
-  // `TypeError: terminated` caused by UND_ERR_RES_CONTENT_LENGTH_MISMATCH (the release A/B's NEW download).
+  // After a reset mid-body, Node 26's fetch reports `TypeError: terminated` caused by either
+  // a Content-Length mismatch or the HTTP/2 stream error itself.
   const directory = await mkdtemp(path.join(os.tmpdir(), 'bundle-h2-cut-test-'))
   cleanup.push(() => rm(directory, { recursive: true, force: true }))
   const [keyFile, certFile] = [path.join(directory, 'key.pem'), path.join(directory, 'cert.pem')]
@@ -259,7 +264,7 @@ test.skipIf(!hasOpenssl)('a real HTTP/2 body cut mid-stream is retried and its f
   await downloadArtifact({ url, sha256 }, out, { chunkBytes: 8192, concurrency: 1 })
   expect((await readFile(out)).equals(payload)).toBe(true)
   expect(requests).toEqual([0, 8192, 8192, 16384])
-  expect(logged.mock.calls.flat().join('\n')).toMatch(/transient network failure \(attempt 1 of 3\): TypeError: terminated <- caused by .*UND_ERR_RES_CONTENT_LENGTH_MISMATCH/)
+  expect(logged.mock.calls.flat().join('\n')).toMatch(/transient network failure \(attempt 1 of 3\): TypeError: terminated <- caused by \w+ \[(?:UND_ERR_RES_CONTENT_LENGTH_MISMATCH|ERR_HTTP2_STREAM_ERROR)\]: /)
 
   // Every attempt cut: three attempts, then the failure carries a cause chain naming the code.
   requests.length = 0
@@ -269,7 +274,7 @@ test.skipIf(!hasOpenssl)('a real HTTP/2 body cut mid-stream is retried and its f
   expect(error?.message).toBe('terminated')
   // Attempt 1 is the range probe plus its sequential fallback; attempts 2 and 3 are sequential GETs.
   expect(requests).toHaveLength(4)
-  expect(describeError(error)).toMatch(/^TypeError: terminated <- caused by \w+ \[UND_ERR_RES_CONTENT_LENGTH_MISMATCH\]: /)
+  expect(describeError(error)).toMatch(/^TypeError: terminated <- caused by \w+ \[(?:UND_ERR_RES_CONTENT_LENGTH_MISMATCH|ERR_HTTP2_STREAM_ERROR)\]: /)
 })
 
 test('ranged download fetches chunks concurrently, retries a reset chunk, and stages old/new in parallel', async () => {

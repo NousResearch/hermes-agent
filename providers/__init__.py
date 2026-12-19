@@ -50,6 +50,7 @@ from typing import Any
 
 from hermes_cli.plugins import get_bundled_plugins_dir
 from providers.base import ProviderProfile
+from providers.model import ApiEndpoint, ExternalProcess, ModelProvider
 
 logger = logging.getLogger(__name__)
 
@@ -759,6 +760,8 @@ def _import_hosted_plugin_dir(plugin_dir: Path, source: str, module_name: str, *
 
 def _exec_plugin_module(plugin_dir: Path, source: str, module_name: str) -> None:
     global _current_source
+    from hermes_cli.plugins_loader import adopt_published_for
+    adopt_published_for(plugin_dir)
     if module_name in sys.modules:
         return  # already imported
 

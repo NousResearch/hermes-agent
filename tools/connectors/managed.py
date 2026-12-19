@@ -9,7 +9,7 @@ if TYPE_CHECKING:
     from tools.connectors.gateway.wire import ConnectorInitiator
 
 from tools.connectors.contract import Actor, SettleReason, TargetState, allowed
-from tools.connectors.gateway.config import ensure_guest_identity, operation_session_key
+from tools.connectors.gateway.config import ensure_guest_identity, load_config, operation_session_key
 from tools.connectors.gateway.errors import RateLimited, ToolGatewayError
 from tools.connectors.operation import ConnectionOperation, DetachedOperation, IllegalTransition, Target
 from tools.connectors.run import Kind, run_operation
@@ -407,6 +407,20 @@ def _rename_result(target: HostedTarget) -> str:
     }, ensure_ascii=False)
 
 
+def _with_refused(result: str, off: list[str], refusal: str) -> str:
+    """Name the apps refused as off for this agent beside the allowed apps' own results."""
+    if not off:
+        return result
+    try:
+        body = json.loads(result)
+    except (TypeError, ValueError):
+        return result
+    if not isinstance(body, dict):
+        return result
+    body["turned_off_for_this_agent"] = {"connectors": off, "message": refusal}
+    return json.dumps(body, ensure_ascii=False)
+
+
 def run_managed_action(
     action: str,
     targets: list[HostedTarget],
@@ -439,16 +453,26 @@ def run_managed_action(
                 f"'{action}' requires 'connectors': the connector slugs to authorize (e.g. [\"gmail\"]). "
                 "Use action 'status' to list them."
             )
+        # Apps off for this agent are refused one by one; the rest of the request still runs.
+        disabled = load_config().disabled_connectors
+        off = sorted({t.name.strip().lower() for t in targets} & disabled)
+        targets = [t for t in targets if t.name.strip().lower() not in disabled]
+        refusal = (f"{', '.join(off)} is turned off for this agent. Only the user can turn it on "
+                   "for this agent, in its Connections settings.")
+        if not targets:
+            return tool_error(refusal)
         force = bool(args.get("force", False))
         session_key = operation_session_key(session_id)
         if connection_callback is None:
-            return _no_card_result(client, action, targets, force, session_key)
-        return run_operation(
-            _targets(targets, action),
-            managed_kind(client, action, force),
-            session_key=session_key, tool_call_id=tool_call_id, tick_seconds=WATCH_TICK_SECONDS,
-            connection_callback=connection_callback, with_urls_in_result=False, call=call,
-        )
+            result = _no_card_result(client, action, targets, force, session_key)
+        else:
+            result = run_operation(
+                _targets(targets, action),
+                managed_kind(client, action, force),
+                session_key=session_key, tool_call_id=tool_call_id, tick_seconds=WATCH_TICK_SECONDS,
+                connection_callback=connection_callback, with_urls_in_result=False, call=call,
+            )
+        return _with_refused(result, off, refusal)
     except Exception as exc:
         logger.warning("manage_connections %s failed: %s", action, exc)
         if getattr(exc, "code", None) == GUEST_SETUP_FAILED:

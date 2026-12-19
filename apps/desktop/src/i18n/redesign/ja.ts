@@ -494,6 +494,8 @@ export const jaRedesign: RedesignOverlay = {
       grouping: 'マシンとエージェント',
       aliasHint: '表示名のみ変更します。マシン名とエージェント名は変わりません。'
     },
+    hidePinnedDetails: 'エージェントとマシンを隠す',
+    showPinnedDetails: 'エージェントとマシンを表示',
     profileRail: 'エージェントバー',
     nav: {
       cron: 'ルーティン',
@@ -743,7 +745,8 @@ export const jaRedesign: RedesignOverlay = {
       'このアクティブなチャットへの cwd の変更を適用するにはデスクトップバックエンドを再起動してください。',
     sessionExported: 'チャットをエクスポートしました',
     sessionExportFailed: 'チャットをエクスポートできませんでした',
-    sessionOpenFailed: 'このチャットを開けませんでした'
+    sessionOpenFailed: 'このチャットを開けませんでした',
+    sessionReconnectFailed: 'このチャットに再接続できませんでした'
   },
   tips: {
     items: {

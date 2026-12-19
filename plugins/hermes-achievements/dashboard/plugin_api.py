@@ -90,8 +90,8 @@ ACHIEVEMENTS: list[dict[str, Any]] = [
     # Hermes Native
     _ach("skillsmith", "Skillsmith", "Work with Hermes skills enough to leave fingerprints.", "Hermes Native", "hammer_scroll", metric="skill_events", tiers=[5000, 15000, 40000, 100000, 250000]),
     _ach("skill_issue_skill_created", "Skill Issue? Skill Created.", "Create or patch durable procedures instead of repeating yourself.", "Hermes Native", "anvil", metric="skill_manage_events", tiers=[25, 75, 200, 600, 1500]),
-    _ach("memory_keeper", "Memory Keeper", "Persist durable knowledge with memory or Mnemosyne.", "Hermes Native", "crystal", metric="memory_events", tiers=[100, 300, 1000, 3000, 8000]),
-    _ach("memory_palace", "Memory Palace", "Build a serious durable-memory trail.", "Hermes Native", "palace", metric="memory_write_events", tiers=[100, 300, 1000, 3000, 8000]),
+    _ach("memory_keeper", "Memory Keeper", "Consult and maintain your persistent memory — memory, Mnemosyne and Viking KB events.", "Hermes Native", "crystal", metric="memory_events", tiers=[100, 300, 1000, 3000, 8000]),
+    _ach("memory_palace", "Memory Palace", "Write knowledge that outlives the session — durable memory adds and updates.", "Hermes Native", "palace", metric="memory_write_events", tiers=[100, 300, 1000, 3000, 8000]),
     _ach("context_dragon", "Context Dragon", "Brush against compression, huge context, or token pressure repeatedly.", "Hermes Native", "dragon", metric="context_events", tiers=[5000, 15000, 40000, 100000, 250000]),
     _ach("gateway_dweller", "Gateway Dweller", "Live through gateway-connected Hermes workflows.", "Hermes Native", "antenna", metric="gateway_events", tiers=[5000, 15000, 40000, 100000, 250000]),
     _ach("plugin_goblin", "Plugin Goblin", "Use or develop plugins enough that the dashboard notices.", "Hermes Native", "puzzle", metric="plugin_events", tiers=[1000, 3000, 8000, 20000, 50000]),
@@ -133,7 +133,7 @@ ACHIEVEMENTS: list[dict[str, Any]] = [
     _ach("marathon_operator", "Marathon Operator", "Accumulate a serious number of Hermes sessions.", "Lifestyle", "marathon", metric="session_count", tiers=[75, 200, 500, 1500, 5000]),
     _ach("weekend_warrior", "Weekend Warrior", "Run Hermes on weekends enough times to make it a lifestyle.", "Lifestyle", "calendar", metric="weekend_sessions", tiers=[25, 75, 200, 600, 1500]),
     _ach("night_shift_operator", "Night Shift Operator", "Run sessions during gremlin hours repeatedly.", "Lifestyle", "moon", metric="night_sessions", tiers=[25, 75, 200, 600, 1500]),
-    _ach("cache_hit_appreciator", "Cache Hit Appreciator", "Notice or benefit from prompt/cache behavior.", "Lifestyle", "cache", metric="cache_events", tiers=[100, 300, 1000, 3000, 8000], secret=True),
+    _ach("cache_hit_appreciator", "Cache Hit Appreciator", "Ride the prompt cache — cache hits carrying repeat context instead of fresh reads.", "Lifestyle", "cache", metric="cache_events", tiers=[100, 300, 1000, 3000, 8000], secret=True),
 
 ]
 
@@ -173,6 +173,43 @@ def _data_file(name: str) -> Path:
     return path
 
 
+# ---- Per-profile scans (additive) ----
+# The dashboard gateway serves ONE profile's scope; ?profile=<name> lets the same
+# page compute badges from another profile's SessionDB (e.g. /achievements?profile=god
+# on a default-profile gateway). Explicit-profile data files carry a ".<name>" suffix
+# so the default flow's file names stay byte-identical.
+
+_PROFILE_SAFE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def _profiles_root() -> Path:
+    """Directory holding profile homes: ``<home>/profiles`` on a root home; the
+    sibling ``profiles`` directory when the serving home IS a profile home."""
+    home = get_hermes_home()
+    profiles = home / "profiles"
+    if profiles.is_dir():
+        return profiles
+    if home.parent.name == "profiles" and home.parent.is_dir():
+        return home.parent
+    return profiles
+
+
+def _profile_dir(profile: Optional[str]) -> Optional[Path]:
+    """``<profiles root>/<name>`` for a safe, existing profile name; None = current scope."""
+    if not profile:
+        return None
+    if not _PROFILE_SAFE.fullmatch(str(profile)):
+        return None
+    candidate = _profiles_root() / str(profile)
+    return candidate if candidate.is_dir() else None
+
+
+def _profile_tag(profile: Optional[str]) -> str:
+    if profile and _PROFILE_SAFE.fullmatch(str(profile)) and _profile_dir(profile) is not None:
+        return f".{profile}"
+    return ""
+
+
 def _read_json(name: str) -> Any:
     """Parsed data file, or ``None`` when missing/unreadable."""
     path = _data_file(name)
@@ -197,17 +234,17 @@ def _json_safe(value: Any) -> Any:
     return value
 
 
-def load_state() -> dict[str, Any]:
-    data = _read_json("state.json")
+def load_state(tag: str = "") -> dict[str, Any]:
+    data = _read_json(f"state{tag}.json")
     return {"unlocks": {}} if data is None else data
 
 
-def save_state(state: dict[str, Any]) -> None:
-    _write_json("state.json", state)
+def save_state(state: dict[str, Any], tag: str = "") -> None:
+    _write_json(f"state{tag}.json", state)
 
 
-def load_checkpoint() -> dict[str, Any]:
-    data = _read_json(CHECKPOINT_FILE)
+def load_checkpoint(tag: str = "") -> dict[str, Any]:
+    data = _read_json(f"scan_checkpoint{tag}.json")
     if isinstance(data, dict):
         data.setdefault("schema_version", 1)
         data.setdefault("generated_at", 0)
@@ -348,8 +385,8 @@ def analyze_messages(session_id: str, title: str, messages: list[dict[str, Any]]
         "tts_calls": _count_tool(tool_sequence, "tts", "text_to_speech"),
         "skill_events": _count_tool(tool_sequence, "skill") + len(re.findall(r"\bskill", lower)),
         "skill_manage_events": _count_tool(tool_sequence, "skill_manage"),
-        "memory_events": _count_tool(tool_sequence, "memory", "mnemosyne"),
-        "memory_write_events": _count_tool(tool_sequence, "mnemosyne_remember", "memory"),
+        "memory_events": _count_tool(tool_sequence, "memory", "mnemosyne", "viking"),
+        "memory_write_events": _count_tool(tool_sequence, "mnemosyne_remember", "viking_remember", "viking_add_resource", "memory"),
         "port_conflict": bool(PORT_RE.search(full_text)),
         "port_conflict_events": 1 if PORT_RE.search(full_text) else 0,
         "traceback_events": hits(r"traceback|exception"),
@@ -470,8 +507,8 @@ METRIC_LABELS = {
     "tiny_patch_after_errors_events": "tiny typo-style fixes after error clusters",
     "skill_events": "Hermes skill mentions or tool use",
     "skill_manage_events": "skill_manage create/patch/delete operations",
-    "memory_events": "memory or Mnemosyne tool events",
-    "memory_write_events": "durable memory writes",
+    "memory_events": "memory, Mnemosyne or Viking KB tool events",
+    "memory_write_events": "durable memory writes (memory, viking_remember, viking_add_resource)",
     "context_events": "context, compression, token, or cache-pressure mentions",
     "gateway_events": "gateway/API/chat-platform activity",
     "plugin_events": "dashboard plugin development or usage signals",
@@ -543,7 +580,7 @@ def _scan_meta(mode: str, total: int, *, rescanned: int = 0, reused: int = 0, sc
     return meta
 
 
-def scan_sessions(limit: Optional[int] = None, progress_callback: Optional[Any] = None, progress_every: int = 250) -> dict[str, Any]:
+def scan_sessions(limit: Optional[int] = None, progress_callback: Optional[Any] = None, progress_every: int = 250, profile: Optional[str] = None) -> dict[str, Any]:
     """Scan Hermes sessions and build per-session achievement stats.
 
     ``limit=None`` (default) scans the ENTIRE history (a window of ``sys.maxsize`` rows); a former
@@ -551,9 +588,11 @@ def scan_sessions(limit: Optional[int] = None, progress_callback: Optional[Any] 
     per-session stats keyed by ``(started_at, last_active)`` fingerprint so warm scans only
     re-analyze changed sessions. ``progress_callback(partial_sessions, scanned_so_far,
     total)`` fires every ``progress_every`` sessions so background scans can publish
-    intermediate snapshots.
+    intermediate snapshots. ``profile=<name>`` scans that profile's SessionDB instead of the
+    serving process's own scope (checkpoint/state carry a ``.<name>`` suffix then).
     """
     handles = ExitStack()
+    tag = _profile_tag(profile)
     try:
         from persistence.conversation.messages import TranscriptRead, TranscriptView
         from persistence.conversation.sessions import SessionQuery, SessionWindow
@@ -562,13 +601,16 @@ def scan_sessions(limit: Optional[int] = None, progress_callback: Optional[Any] 
         # The scan only reads. A writable open here was a second writer connection (schema
         # init, write lock, close-time checkpoint) beside the dashboard's own store on every
         # scan, and counted toward the live store-handle warning precursor (#100896).
-        store = handles.enter_context(open_persistence_reader(profile_scope().profile_dir))
+        scope_dir = _profile_dir(profile)
+        if scope_dir is None:
+            scope_dir = profile_scope().profile_dir
+        store = handles.enter_context(open_persistence_reader(scope_dir))
         store.ready()
     except Exception as exc:
         handles.close()
         return {"sessions": [], "aggregate": {}, "error": f"Could not open SessionDB: {exc}", "scan_meta": _scan_meta("failed", 0)}
 
-    previous_checkpoint = load_checkpoint()
+    previous_checkpoint = load_checkpoint(tag)
     previous_sessions = previous_checkpoint["sessions"]  # load_checkpoint guarantees a dict
     checkpoint_is_current = int(previous_checkpoint.get("schema_version") or 0) == _CHECKPOINT_SCHEMA_VERSION
     reused = rescanned = 0
@@ -619,7 +661,7 @@ def scan_sessions(limit: Optional[int] = None, progress_callback: Optional[Any] 
                     progress_callback(list(sessions), idx, total_sessions)
                 except Exception:
                     pass  # Advisory — a broken publisher must never abort the scan.
-        _write_json(CHECKPOINT_FILE, {"schema_version": _CHECKPOINT_SCHEMA_VERSION, "generated_at": int(time.time()), "sessions": checkpoint_sessions})
+        _write_json(f"scan_checkpoint{tag}.json", {"schema_version": _CHECKPOINT_SCHEMA_VERSION, "generated_at": int(time.time()), "sessions": checkpoint_sessions})
     finally:
         handles.close()
     return {
@@ -719,7 +761,7 @@ def _snapshot(evaluated: list[dict[str, Any]], scan: dict[str, Any], now: int) -
         "generated_at": now}
 
 
-def _compute_from_scan(scan: dict[str, Any], *, is_partial: bool = False) -> dict[str, Any]:
+def _compute_from_scan(scan: dict[str, Any], *, is_partial: bool = False, profile: Optional[str] = None) -> dict[str, Any]:
     """Evaluate every achievement definition against a scan result. Used by ``compute_all``
     for finished scans AND by the background progress callback for in-flight snapshots;
     ``is_partial=True`` skips persisting ``state.json`` unlocks — an "unlock time" from
@@ -727,7 +769,8 @@ def _compute_from_scan(scan: dict[str, Any], *, is_partial: bool = False) -> dic
     for partials: the background scan publishes them to the cache, so an earned badge would
     otherwise render as locked for the whole rescan (#112273)."""
     aggregate = scan.get("aggregate", {})
-    state = load_state()
+    tag = _profile_tag(profile)
+    state = load_state(tag)
     unlocks = state.setdefault("unlocks", {})
     now = int(time.time())
     evaluated = []
@@ -747,17 +790,49 @@ def _compute_from_scan(scan: dict[str, Any], *, is_partial: bool = False) -> dic
             item["evidence"] = unlocks.get(unlock_id, {}).get("evidence") or evidence_for(definition, scan.get("sessions", []))
         evaluated.append(display_achievement(item))
     if not is_partial:
-        save_state(state)
+        save_state(state, tag)
     return _snapshot(evaluated, scan, now)
 
 
-def compute_all(progress_callback: Optional[Any] = None, progress_every: int = 250) -> dict[str, Any]:
-    scan = scan_sessions(progress_callback=progress_callback, progress_every=progress_every)
-    return _compute_from_scan(scan, is_partial=False)
+def compute_all(progress_callback: Optional[Any] = None, progress_every: int = 250, profile: Optional[str] = None) -> dict[str, Any]:
+    scan = scan_sessions(progress_callback=progress_callback, progress_every=progress_every, profile=profile)
+    return _compute_from_scan(scan, is_partial=False, profile=profile)
 
 
 _BACKGROUND_SCAN_THREAD: Optional[threading.Thread] = None
 _BACKGROUND_SCAN_LOCK = threading.Lock()
+_PROFILE_SCAN_LOCK = threading.Lock()
+_PROFILE_SNAPSHOTS: dict[str, Any] = {}
+
+
+def _evaluate_profile(profile: str, force: bool = False) -> dict[str, Any]:
+    """Synchronous per-profile evaluation with its own TTL cache and snapshot file.
+    Unknown/invalid profile names yield a structurally-valid payload with ``error`` set
+    (the UI surfaces ``error`` already) instead of silently serving the wrong scope."""
+    if _profile_dir(profile) is None:
+        now = int(time.time())
+        pending = _build_pending_snapshot(now)
+        pending["error"] = f"unknown profile: {profile}"
+        return pending
+    tag = _profile_tag(profile)
+    now = int(time.time())
+    cached = _PROFILE_SNAPSHOTS.get(tag)
+    if not force and isinstance(cached, tuple) and cached and (now - int(cached[0])) <= SNAPSHOT_TTL_SECONDS:
+        return cached[1]
+    with _PROFILE_SCAN_LOCK:
+        now = int(time.time())
+        cached = _PROFILE_SNAPSHOTS.get(tag)
+        if not force and isinstance(cached, tuple) and cached and (now - int(cached[0])) <= SNAPSHOT_TTL_SECONDS:
+            return cached[1]
+        try:
+            computed = _json_safe(compute_all(profile=profile))
+            _PROFILE_SNAPSHOTS[tag] = (int(computed.get("generated_at") or now), computed)
+            _write_json(f"scan_snapshot{tag}.json", computed)
+            return computed
+        except Exception as exc:
+            pending = _build_pending_snapshot(now)
+            pending["error"] = f"profile scan failed: {exc}"
+            return pending
 
 
 def _build_pending_snapshot(now: int) -> dict[str, Any]:
@@ -824,13 +899,17 @@ def _start_background_scan() -> None:
         thread.start()
 
 
-def evaluate_all(force: bool = False) -> dict[str, Any]:
+def evaluate_all(force: bool = False, profile: Optional[str] = None) -> dict[str, Any]:
     """Return the current achievements payload: a fresh in-memory cache is returned as is;
     a stale on-disk snapshot is served while a background rescan runs (UI decorates it with
     ``is_stale=True``); with no snapshot yet an empty-but-valid "pending" payload is served
     while the first scan runs; ``force=True`` (manual /rescan) scans synchronously. Cold
-    scans on 8000+ session databases take minutes, hence the background thread."""
+    scans on 8000+ session databases take minutes, hence the background thread.
+    ``profile=<name>`` computes a different profile's badges synchronously with its own
+    TTL cache (explicit-profile scans are small and keep the default background flow)."""
     global _SNAPSHOT_CACHE, _SNAPSHOT_CACHE_AT
+    if profile is not None:
+        return _evaluate_profile(profile, force=force)
     now = int(time.time())
     if not force and _cache_is_fresh(now):
         return _SNAPSHOT_CACHE or {}
@@ -853,8 +932,8 @@ def evaluate_all(force: bool = False) -> dict[str, Any]:
 # ---- Routes ----
 
 @router.get("/achievements")
-async def achievements():
-    data = evaluate_all()
+async def achievements(profile: Optional[str] = None):
+    data = evaluate_all(profile=profile)
     payload = {k: data[k] for k in ["achievements", "unlocked_count", "discovered_count", "secret_count", "total_count", "error", "generated_at"] if k in data}
     payload["is_stale"] = _is_snapshot_stale(data)
     payload["scan_meta"] = {**(data.get("scan_meta") or {}), "status": _scan_status_payload()}
@@ -867,8 +946,8 @@ async def scan_status():
 
 
 @router.get("/recent-unlocks")
-async def recent_unlocks():
-    data = evaluate_all()
+async def recent_unlocks(profile: Optional[str] = None):
+    data = evaluate_all(profile=profile)
     return sorted([a for a in data["achievements"] if a["unlocked"]], key=lambda a: a.get("unlocked_at") or 0, reverse=True)[:20]
 
 
@@ -884,8 +963,8 @@ async def session_badges(session_id: str):
 
 
 @router.post("/rescan")
-async def rescan():
-    return {"ok": True, **evaluate_all(force=True)}
+async def rescan(profile: Optional[str] = None):
+    return {"ok": True, **evaluate_all(force=True, profile=profile)}
 
 
 @router.post("/reset-state")

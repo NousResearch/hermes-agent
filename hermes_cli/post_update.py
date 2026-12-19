@@ -332,54 +332,11 @@ def step_provision_runtimes() -> dict:
 
 
 def step_rebuild_plugin_dependencies() -> dict:
-    """Rebuild enabled plugins' Python packages for a sealed (Store/MSIX) payload's new install.
+    """Store updates start a new install key with no plugin packages (#168426): see
+    :mod:`hermes_cli.plugin_deps_rebuild` (one rebuild per install, owed until verified)."""
+    from hermes_cli import plugin_deps_rebuild
 
-    The payload folder carries its version, so every Store update starts a new install key
-    (``pm.environments.install_key``) with no dependency environment; plugins whose packages
-    were installed for the previous key (a moved-out-of-core DingTalk, a memory provider)
-    silently stop importing (#168426, #167508). Boot maintenance runs once per install, so this
-    rebuild runs once per update, building outside the payload like ``hermes pm install``.
-    A key carried across versions would keep a generation built for the old payload's Python
-    and core packages, so the rebuild is the safe shape. The build runs in a detached child
-    (``--scope plugin-deps``) so a start never waits on the network.
-    """
-    import pm
-    from pm.install import lazy_installs_allowed, sealed
-    from pm.workspace import enabled_member_dirs
-
-    if not sealed():
-        return {"ok": True, "skipped": "not a sealed payload"}
-    if not enabled_member_dirs():
-        return {"ok": True, "skipped": "no enabled plugin needs packages"}
-    if pm.venv_is_current():
-        return {"ok": True, "skipped": "current"}
-    if not lazy_installs_allowed():
-        logger.warning(_PLUGIN_DEPS_OWED, "security.allow_lazy_installs is off")
-        return {"ok": True, "skipped": "lazy-installs-disabled"}
-    from hermes_cli._launchers import runtime_command
-    from hermes_cli.default_plugins import _popen_detached
-    from pm.paths import install_root
-
-    _popen_detached(runtime_command(install_root(), ("--scope", "plugin-deps"), module="hermes_cli.post_update"))
-    return {"ok": True, "started": True}
-
-
-_PLUGIN_DEPS_OWED = ("Plugins' Python packages were not rebuilt after the app update (%s). Run `hermes pm install`, "
-                     "then restart Hermes.")
-
-
-def rebuild_plugin_dependencies() -> dict:
-    """The detached half of :func:`step_rebuild_plugin_dependencies`: PM's explicit sync, which retries a
-    reset GitHub fetch itself; a failure is logged with the remedy."""
-    import pm
-
-    try:
-        pm.sync_venv(explicit=True)
-    except Exception as exc:  # health: allow BLE001 -- a detached child reports, never raises
-        logger.warning(_PLUGIN_DEPS_OWED, exc)
-        return {"ok": False, "error": str(exc)}
-    logger.info("Rebuilt plugins' Python packages for this app version; restart Hermes to load them.")
-    return {"ok": True}
+    return plugin_deps_rebuild.step()
 
 
 # ---------------------------------------------------------------------------
@@ -438,7 +395,9 @@ def main(argv: list | None = None) -> int:
         from hermes_logging import setup_logging
 
         setup_logging(mode="cli")  # detached, no terminal: the outcome lands in agent.log / errors.log
-        return 0 if rebuild_plugin_dependencies().get("ok") else 1
+        from hermes_cli import plugin_deps_rebuild
+
+        return 0 if plugin_deps_rebuild.rebuild().get("ok") else 1
 
     selected: list = []
     if args.scope in ("home", "all"):

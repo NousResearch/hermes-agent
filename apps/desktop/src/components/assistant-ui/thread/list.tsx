@@ -1477,7 +1477,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       // The programmatic write already recorded its target. A quantized
       // scrollTop is still ours; recomputing the target first read
       // scrollHeight again and forced layout on every switch frame. A write
-      // outside applyTarget (a parked-offset prepend, bottom-follow growth)
+      // outside applyTarget (for example, bottom-follow growth)
       // still lands on the target, so that check stays as the fallback.
       if (
         Math.abs(nextScrollTop - ownScrollTop) <= SCROLL_TARGET_EPSILON_PX ||
@@ -1749,10 +1749,14 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       el.scrollHeight > (anchorHeightRef.current ?? 0) &&
       el.scrollHeight >= restoreFromBottom
     ) {
-      // The parked distance includes the old viewport height. Prefer the
-      // restored reply when backfill finally mounts it (e.g. on reload).
-      const parkedTop = loadSettledRef.current ? undefined : readingAnchorTop(el, loadTargetRef.current)
-      el.scrollTop = parkedTop ?? el.scrollHeight - restoreFromBottom
+      // Keep the landing owned: the scroll it emits must not disconnect
+      // restore before deferred Markdown above the reply finishes growing.
+      if (applyRestoreRef.current) {
+        applyRestoreRef.current()
+      } else {
+        // A reader took over. Preserve their distance through the prepend.
+        el.scrollTop = el.scrollHeight - restoreFromBottom
+      }
       restoreFromBottomRef.current = null
       // Consuming a parked offset (clamped-exit) means the view just landed at
       // its real reading position — the load is settled from here on.

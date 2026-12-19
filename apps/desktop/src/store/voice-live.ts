@@ -5,7 +5,6 @@ import type { OwnerScope, ProfileScope } from '@/api/client'
 import {
   fetchVoiceLiveStatus,
   isLiveEngineMode,
-  LIVE_ENGINE_MODES,
   LIVE_ENGINE_SIGN_IN,
   type LiveAuthMode,
   type LiveEngineMode,
@@ -101,13 +100,17 @@ export function selectedVoiceChatMode(
   return status?.mode ?? 'chained'
 }
 
-/** Where Auto goes when the engines in `refused` would not start: the next engine in Auto's order
- *  that has a credential, else chained. Mirrors `speech/voice/live_engines.py::AUTO_ORDER`. */
+// Gateways predating auto_candidates allowed only these engines in Auto.
+const LEGACY_AUTO_ORDER = ['gpt-live', 'grok-live', 'gemini-live'] as const
+
 export function autoFallbackMode(
   status: null | VoiceLiveStatus,
   refused: readonly LiveEngineMode[]
 ): Exclude<VoiceChatMode, 'auto'> {
-  return LIVE_ENGINE_MODES.find(mode => !refused.includes(mode) && status?.engines[mode]?.available) ?? 'chained'
+  const candidates =
+    status?.autoCandidates ?? LEGACY_AUTO_ORDER.filter(mode => engineStatusFor(status, mode)?.available)
+
+  return candidates.find(mode => !refused.includes(mode)) ?? 'chained'
 }
 
 /** The live engine a conversation starts on now, or null for Voice Chat: the engine the backend

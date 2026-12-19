@@ -151,6 +151,8 @@ export interface VoiceLiveStatus {
   voice: string
   /** `voice.greeting`: the voice greets on connect. */
   greeting: boolean
+  /** Available engines in Auto order. Older gateways omit this list. */
+  autoCandidates?: LiveEngineMode[]
   /** Every engine the backend knows, under the talked-to profile's keys. */
   engines: Partial<Record<LiveEngineMode, LiveEngineStatus>>
 }
@@ -322,6 +324,9 @@ export function parseVoiceLiveStatus(response: Record<string, unknown>): VoiceLi
 
   return {
     ...top,
+    autoCandidates: Array.isArray(response.auto_candidates)
+      ? response.auto_candidates.filter(isLiveEngineMode)
+      : undefined,
     engines,
     greeting: response.greeting === true,
     mode,

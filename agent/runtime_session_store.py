@@ -202,6 +202,8 @@ class WorkerRPC:
     One connection serves every call (serialized by ``lock``, correlated by id); it is
     discovered, identified and ticketed on connect exactly as each call once was.
     """
+    asks_receipt_status = True  # the owner answers receipt.status (an older one refuses it: handled)
+
     def __init__(self, home):
         self.home = Path(home).resolve()
         self.lock = threading.Lock()
@@ -613,6 +615,8 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         owner cannot say (an older owner refuses ``receipt.status``, or is unreachable), or the
         deadline passed, so the usual resend window decides. ``receipt.status`` is read-only and
         never a receipt."""
+        if not getattr(self.rpc, 'asks_receipt_status', False):
+            return False  # a transport that cannot ask (an in-process or test RPC): the resend window decides
         from persistence.core.canonical import canonical_json
         size = len(canonical_json(entry['payload']).encode('utf-8', errors='surrogatepass'))
         deadline = attempt + RECEIPT_RECOVERY_S + size / _IN_FLIGHT_COMMIT_BYTES_PER_S

@@ -755,24 +755,26 @@ def release_driven_daemon(daemon: tuple[str, ...]) -> None:
 _UNEXPIRED_DAEMON_NAMES = frozenset({"default", _sidecar_daemon_name("")})
 
 
-def stop_idle_named_daemons(idle_s: float, keep_names=frozenset()) -> list[tuple[str, ...]]:
-    """Stop named harness daemons no call has driven for ``idle_s`` seconds (#121095).
+def claim_idle_named_daemons(idle_s: float, keep=frozenset()) -> list[tuple[tuple[str, ...], str]]:
+    """Untrack named harness daemons no call has driven for ``idle_s`` seconds and return them with their
+    owning home, for the caller to stop under that profile (``stop_released_daemons``, #121095).
 
     A named session on a route with no session record (an operator ``BU_CDP_URL``/``BU_CDP_WS``, a
     ``/browser connect`` override, Browser Use native cloud) never reaches a teardown, so without this its
-    daemon lived until gateway exit. ``keep_names`` are the BU_NAMEs a live session record still maps to:
-    their teardown stops them. A daemon a call is driving is never picked; one a call registers again after
-    it is picked is kept (``stop_released_daemons``). Returns the daemons stopped."""
+    daemon lived until gateway exit. ``keep`` holds ``(home, name)`` pairs a live session record still maps
+    to (their teardown stops them); a ``(None, name)`` pair, a record without a home, keeps that name in
+    every home. A daemon a call is driving is never picked; one a call registers again after it is picked
+    is kept by ``stop_released_daemons``."""
+    wildcard = {name for home, name in keep if not home}
     now = time.monotonic()
     with _driven_daemons_lock:
-        idle = [d for d in _driven_daemons
-                if d and d[-1] not in _UNEXPIRED_DAEMON_NAMES and d[-1] not in keep_names
-                and not _daemon_calls_in_flight.get(d)
+        idle = [(d, home) for d, home in _driven_daemons.items()
+                if d and d[-1] not in _UNEXPIRED_DAEMON_NAMES and d[-1] not in wildcard
+                and (home, d[-1]) not in keep and not _daemon_calls_in_flight.get(d)
                 and now - _daemon_last_use.get(d, now) > idle_s]
-        for daemon in idle:
+        for daemon, _home in idle:
             _driven_daemons.pop(daemon, None)
             _daemon_last_use.pop(daemon, None)
-    stop_released_daemons(idle)
     return idle
 
 

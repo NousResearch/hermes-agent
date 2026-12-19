@@ -122,11 +122,15 @@ def update_session_activity(cache_key: str) -> None:
         bs._session_owner_homes.setdefault(cache_key, str(get_hermes_home()))
 
 
-@contextlib.contextmanager
 def _session_owner_scope(cache_key: str):
     """Run under the Hermes home + secret scope owning ``cache_key``'s session (no-op when unrecorded); the
     janitor is process-global, so each teardown re-enters ITS profile, never ``os.environ``."""
-    owner_home = _bs()._session_owner_homes.get(cache_key)
+    return _home_scope(_bs()._session_owner_homes.get(cache_key))
+
+
+@contextlib.contextmanager
+def _home_scope(owner_home: Optional[str]):
+    """Run under ``owner_home``'s Hermes home + secret scope (no-op for None)."""
     if owner_home is None:
         yield
         return
@@ -743,8 +747,11 @@ def _stop_idle_named_daemons() -> None:
     idle past the same inactivity timeout. A name a live record still maps to is left to that record's teardown."""
     bs = _bs()
     with bs._cleanup_lock:
-        recorded = frozenset(filter(None, map(_named_daemon_name, bs._active_sessions)))
-    _bu_cli().stop_idle_named_daemons(bs.BROWSER_SESSION_INACTIVITY_TIMEOUT, keep_names=recorded)
+        recorded = frozenset((info.get("home_key") or None, name) for key, info in bs._active_sessions.items()
+                             if (name := _named_daemon_name(key)))
+    for daemon, home in _bu_cli().claim_idle_named_daemons(bs.BROWSER_SESSION_INACTIVITY_TIMEOUT, keep=recorded):
+        with _home_scope(home or None):  # the stop reads its profile's env, never the janitor's launch profile
+            _best_effort("Idle harness daemon stop", lambda d=daemon: _bu_cli().stop_released_daemons([d]))
 
 
 def _janitor() -> None:

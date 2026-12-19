@@ -21,6 +21,11 @@ def provider_auth_entry_key(provider: str, profile: Optional[str] = None) -> str
     return f"{prof}\0{provider}"
 
 
+def provider_auth_notice_key(provider: str, profile: Optional[str] = None) -> str:
+    prof = str(profile or "").strip()
+    return f"provider.auth.{prof}.{provider}" if prof else f"provider.auth.{provider}"
+
+
 def provider_auth_banner_key(entry: Optional[dict[str, Any]]) -> Optional[str]:
     if not isinstance(entry, dict) or entry.get("status") != "stale":
         return None

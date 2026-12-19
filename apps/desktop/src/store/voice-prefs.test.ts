@@ -12,11 +12,13 @@ import { isVoiceStopCommand } from '@/lib/voice-stop-word'
 import {
   $bargeInEnabled,
   $bargeInThresholdMultiplier,
+  $voiceIdleTimeoutMs,
   $voiceSilenceMs,
   $voiceStopPhrase,
   $voiceStopPhraseConfig,
   applyBargeInEnabledFromConfig,
   applyBargeInThresholdFromConfig,
+  applyVoiceIdleTimeoutFromConfig,
   applyVoiceSilenceMsFromConfig,
   applyVoiceStopPhraseFromConfig
 } from './voice-prefs'
@@ -261,5 +263,37 @@ describe('applyVoiceSilenceMsFromConfig', () => {
       applyVoiceSilenceMsFromConfig({ voice: { silence_duration: raw } }, backendDefault)
       expect($voiceSilenceMs.get()).toBe(1_250)
     }
+  })
+})
+
+describe('applyVoiceIdleTimeoutFromConfig', () => {
+  it('converts positive seconds to milliseconds', () => {
+    applyVoiceIdleTimeoutFromConfig({ voice: { idle_timeout_seconds: 30 } })
+    expect($voiceIdleTimeoutMs.get()).toBe(30_000)
+
+    applyVoiceIdleTimeoutFromConfig({ voice: { idle_timeout_seconds: 1.5 } })
+    expect($voiceIdleTimeoutMs.get()).toBe(1_500)
+
+    applyVoiceIdleTimeoutFromConfig({ voice: { idle_timeout_seconds: '45' } })
+    expect($voiceIdleTimeoutMs.get()).toBe(45_000)
+
+    applyVoiceIdleTimeoutFromConfig({ voice: { idle_timeout_seconds: 0 } })
+    expect($voiceIdleTimeoutMs.get()).toBe(0)
+  })
+
+  it('normalizes zero, negative, boolean, non-finite, malformed, and missing values to 0 (disabled)', () => {
+    for (const raw of [0, -5, true, false, NaN, Infinity, -Infinity, 'soon', '', null, undefined, {}]) {
+      applyVoiceIdleTimeoutFromConfig({ voice: { idle_timeout_seconds: 30 } })
+      applyVoiceIdleTimeoutFromConfig({ voice: { idle_timeout_seconds: raw } })
+      expect($voiceIdleTimeoutMs.get()).toBe(0)
+    }
+
+    applyVoiceIdleTimeoutFromConfig({ voice: { idle_timeout_seconds: 30 } })
+    applyVoiceIdleTimeoutFromConfig({ voice: {} })
+    expect($voiceIdleTimeoutMs.get()).toBe(0)
+
+    applyVoiceIdleTimeoutFromConfig({ voice: { idle_timeout_seconds: 30 } })
+    applyVoiceIdleTimeoutFromConfig(null)
+    expect($voiceIdleTimeoutMs.get()).toBe(0)
   })
 })

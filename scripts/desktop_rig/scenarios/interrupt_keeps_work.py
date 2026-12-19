@@ -46,8 +46,8 @@ def _send(leg, text: str) -> None:
 SHAPE = """(async () => { const st = (await import('/src/store/session-states.ts')).$sessionStates.get();
   const id = (await import('/src/store/session.ts')).$activeSessionId.get(); const s = st[id];
   if (!s) return {id, missing: true};
-  return {id, streamId: s.streamId ?? null, rows: s.messages.slice(-12).map(m => [m.id.slice(-18), m.role,
-    m.pending ? 'pending' : '', m.interim ? 'interim' : '', m.hidden ? 'hidden' : '',
+  return {id, streamId: s.streamId ?? null, turnLive: s.turnLive ?? null, anchor: s.turnAnchorId ?? null, rows: s.messages.slice(-12).map(m => [m.id.slice(-18), m.role,
+    m.pending ? 'pending' : '', m.interim ? 'interim' : '', m.hidden ? 'hidden' : '', m.afterHiddenPrompt ? 'AHP' : '', m.id,
     (m.parts ?? []).map(p => p.type === 'text' ? 't:' + String(p.text).slice(0, 18) : p.type === 'tool-call' ? 'call' : p.type).join(',')])} })()"""
 
 

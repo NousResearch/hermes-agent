@@ -418,6 +418,8 @@ While delegated workers are live, a **Subagents** frame appears above the compos
 
 A worker can browse in the in-app Browser the same way the chat's own agent does: it reads the page and clicks, types and scrolls through the typed preview tools, including after the chat's turn has ended. Workers never get tools the chat lacks, so a chat whose tools are limited to the web and delegation (no terminal, file, code or scripted-browser toolsets) gets workers that can only browse with those typed actions. The chat and its workers share the one Browser pane and take turns on it: one read or action at a time.
 
+For low-trust browsing, use the **`browse` preset**: a profile whose `platform_toolsets.cli` is `[browse, delegation]` gives its chats only the typed Browser actions (open and read a page; click, type, scroll) plus delegation. The app adds none of its other pane tools (terminal pane, tours, theme) on top, and its workers inherit the same typed-only surface even when they ask for terminal, file, code or scripted-browser tools. Keep a separate profile with the full toolsets for expert sessions; the preset never changes other chats.
+
 ### Git review & worktrees
 
 For sessions running inside a Git repository, the app has a built-in source-control surface:

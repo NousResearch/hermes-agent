@@ -223,3 +223,64 @@ def test_compliant_server_reuses_pooled_connection_after_message_stop():
         thread.join(timeout=5)
 
     assert len(peers) == 1, f"expected 1 reused TCP connection, opened {len(peers)}"
+
+
+def test_chunked_server_withholding_zero_chunk_exits_promptly_at_message_stop():
+    """A chunked HTTP/1.1 proxy that flushes message_stop + chunk CRLF but withholds 0\\r\\n\\r\\n must not stall."""
+    import anthropic
+    import httpx
+
+    from agent.anthropic_adapter import create_anthropic_message
+
+    release = threading.Event()
+    frames = [
+        {"type": "message_start", "message": {
+            "id": "msg_1", "type": "message", "role": "assistant", "model": "m", "content": [],
+            "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}}},
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "DONE"}},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+         "usage": {"output_tokens": 2}},
+        {"type": "message_stop"},
+    ]
+    payload = "".join(f"event: {f['type']}\ndata: {json.dumps(f)}\n\n" for f in frames).encode()
+
+    class ChunkedHoldHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format, *args):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("content-length", 0)))
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.send_header("transfer-encoding", "chunked")
+            self.end_headers()
+            # Flush the data chunk + trailing CRLF, but withhold the terminating 0\r\n\r\n chunk.
+            self.wfile.write(f"{len(payload):x}\r\n".encode() + payload + b"\r\n")
+            self.wfile.flush()
+            release.wait(30)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), ChunkedHoldHandler)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    thread.start()
+    try:
+        with httpx.Client(trust_env=False, timeout=60) as http_client:
+            client = anthropic.Anthropic(
+                api_key="dummy-key", base_url=f"http://127.0.0.1:{server.server_port}", max_retries=0,
+                http_client=http_client,
+            )
+            started = time.monotonic()
+            msg = create_anthropic_message(
+                client, {"model": "m", "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}]})
+            elapsed = time.monotonic() - started
+    finally:
+        release.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+    assert [block.text for block in msg.content] == ["DONE"]
+    assert elapsed < 5, f"chunked held-open reply waited {elapsed:.1f}s"

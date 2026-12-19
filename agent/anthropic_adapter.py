@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from contextlib import suppress
 from copy import copy as _shallow_copy
 from typing import Any, Dict, List, Optional
@@ -900,31 +901,31 @@ def _raw_stream_conn(inner: Any) -> Any:
 
 def _drain_eof_briefly(inner: Any, iterator: Any) -> None:
     """Finish reading a compliant server's trailing EOF/zero-chunk so httpx returns the socket to the
-    keep-alive pool, while exiting within ~50 ms when a proxy holds the body open."""
-    import select
+    keep-alive pool, enforcing a hard ~50 ms total deadline across every underlying read so a proxy
+    that withholds the terminating chunk (even after a chunk footer or heartbeat) never stalls."""
     conn = _raw_stream_conn(inner)
-    if conn is None:
+    net = getattr(conn, "_network_stream", None)
+    orig_read = getattr(net, "read", None)
+    if net is None or not callable(orig_read):
         return
-    h11_state = getattr(conn, "_h11_state", None)
-    buf = getattr(getattr(h11_state, "_receive_buffer", None), "_data", None)
-    their_state = getattr(getattr(h11_state, "their_state", None), "name", None)
-    sock = getattr(getattr(conn, "_network_stream", None), "_sock", None)
-    pending_fn = getattr(sock, "pending", None)
-    has_buffered = bool(buf) or their_state == "DONE" or (callable(pending_fn) and pending_fn() > 0)
-    if not has_buffered:
-        if sock is None:
-            return
-        try:
-            ready, _, _ = select.select([sock], [], [], _POST_STOP_EOF_DRAIN_SECONDS)
-        except (OSError, ValueError):
-            return
-        if not ready:
-            return
+    deadline = time.monotonic() + _POST_STOP_EOF_DRAIN_SECONDS
+
+    def _bounded_read(max_bytes: int, timeout: float | None = None) -> bytes:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("post-message_stop EOF drain deadline expired")
+        bounded = remaining if timeout is None else min(timeout, remaining)
+        return orig_read(max_bytes, timeout=bounded)
+
+    net.read = _bounded_read
     try:
         for _ in iterator:
-            pass
+            if time.monotonic() >= deadline:
+                break
     except Exception:
-        logger.debug("Anthropic stream EOF drain after message_stop failed", exc_info=True)
+        logger.debug("Anthropic stream held open after message_stop; closing without waiting for EOF", exc_info=True)
+    finally:
+        net.read = orig_read
 
 
 class _UsageNormalizingStream:

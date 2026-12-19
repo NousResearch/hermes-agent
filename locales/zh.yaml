@@ -29,6 +29,7 @@ approval:
     notify_failed: "审批请求无法送达——{noun}未执行。"
     cancelled: "审批提示已撤回或未送达给你——{noun}未执行。"
     blocked: "无人值守会话中不允许此{noun}——它未执行。"
+    preapproved: "此对话只执行预先批准的操作 — 已跳过此{noun}。"
     default: "此{noun}未执行。"
   noun:
     command: "命令"

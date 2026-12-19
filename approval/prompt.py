@@ -10,7 +10,7 @@ import logging
 import os
 import sys
 import threading
-from approval import context as _ctx, gateway_wait as _gw
+from approval import context as _ctx, gateway_wait as _gw, preapproved
 from approval.human_wait import activity_heartbeat, human_wait_window
 from tools.context import is_interrupted
 
@@ -317,6 +317,8 @@ def request_elicitation_consent(message: str, description: str, *,
     # would detach the viewer mid-turn instead of failing closed like the in-process ``-q`` input() path.
     if _ctx._is_single_query_approval_context():
         return "decline"
+    if preapproved.refuse(session_key, kind="connector request", target=(message or title).split(". ")[0]):
+        return "decline"  # a preapproved-only chat never asks; the item is listed as skipped
     scoped = remember_key is not None
 
     # api_server is an unattended *platform* for the dangerous-command gate, but a live ``/v1/runs`` run

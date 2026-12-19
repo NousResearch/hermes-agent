@@ -29,6 +29,7 @@ approval:
     notify_failed: "批准請求無法送達 — 此{noun}並未執行。"
     cancelled: "批准提示已撤回或從未送達給你 — 此{noun}並未執行。"
     blocked: "無人看管的工作階段中不允許此{noun} — 它並未執行。"
+    preapproved: "此對話只執行預先核准的操作 — 已略過此{noun}。"
     default: "此{noun}並未執行。"
   noun:
     command: "指令"

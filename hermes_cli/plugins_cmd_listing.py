@@ -175,6 +175,8 @@ def cmd_show(name: str) -> None:
         _pc()._fail(console, _pc()._unknown_plugin_message(name, entries=entries))
 
     pname, version, description, source, dir_path, key = match
+    if source == "entrypoint":
+        dir_path = None  # ``module:attr``, not a directory: probing it is WinError 123 on Windows (#170767)
     manifest = _pc()._read_manifest(Path(dir_path)) if dir_path else {}
     emits = manifest.get("emits") or []
     listens = manifest.get("listens") or []

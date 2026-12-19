@@ -481,7 +481,7 @@ def _installed_client(plugin: str, oauth_id: str) -> Optional[tuple[Path, OAuthC
     from hermes_cli.plugins_cmd import _find_plugin_entry
 
     entry = _find_plugin_entry(plugin)
-    if entry is None or not entry[4]:
+    if entry is None or entry[3] == "entrypoint" or not entry[4]:
         return None
     plugin_dir = Path(str(entry[4]))
     client = next((c for c in _declared_clients(plugin_dir) if c.id == oauth_id), None)
@@ -557,7 +557,11 @@ def _logout_key(plugin: str, oauth_id: str) -> Optional[str]:
     from hermes_cli.plugins_cmd import _find_plugin_entry
 
     entry = _find_plugin_entry(plugin)
-    names = [f"{plugin_key(Path(str(entry[4])))}:{oauth_id}"] if entry is not None and entry[4] else []
+    names = (
+        [f"{plugin_key(Path(str(entry[4])))}:{oauth_id}"]
+        if entry is not None and entry[3] != "entrypoint" and entry[4]
+        else []
+    )
     return next((key for key in (*names, f"{plugin}:{oauth_id}") if _read_grant(key) is not None), None)
 
 

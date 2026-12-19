@@ -90,6 +90,15 @@ _SCOPED_PROVIDER_REGISTRARS: tuple[tuple[str, str, str, str, str, str, dict[str,
      "``delegation.backend``. It decides each ``delegate_task`` task's route (model/provider or a Hermes "
      "profile) and may add per-task schema parameters; core keeps the subagent lifecycle.",
      {"normalize": "lower"}),
+    ("register_screen_provider", "screen_provider", "bots.desktop.screen_registry",
+     "bots.desktop.screen_provider:BotScreenProvider", "screen provider",
+     "Register a :class:`bots.desktop.screen_provider.BotScreenProvider` that serves a profile's Bot Screen "
+     "(the Screen pane, ``/api/display/ws``, Take Over / Hand Back) from wherever the plugin runs instead of "
+     "core's Linux desktop. ``provider.serves(profile_key)`` is asked per call and per profile; a profile it "
+     "does not claim keeps core behaviour. Core keeps the Host/Origin policy, the single-use display ticket "
+     "and the control lease, and puts frames through its lease-gated bridge, so the provider never sees an "
+     "unauthenticated viewer and inherits Take Over / Hand Back.",
+     {"reject_message": "Plugin '%s' screen provider rejected: %s"}),
 )
 
 _NAME_NORMALIZERS: dict[Optional[str], Optional[Callable[[str], str]]] = {

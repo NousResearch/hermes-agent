@@ -5,6 +5,7 @@ Each case runs one real engine pair: an earlier step stages the path successfull
 test fails to write it (an injected overlay `View.write_bytes` error, before the stage is modified).
 """
 
+import sys
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -16,6 +17,7 @@ from hermes_upgrade.detect import detect
 from hermes_upgrade.engine import api
 from hermes_upgrade.engine.home import View, discover
 from hermes_upgrade.engine.runner import MigrationRolledBackError, run
+from hermes_upgrade.passes import scoped_write
 from hermes_upgrade.passes.machine import Machine
 from hermes_upgrade.passes.registry import steps
 
@@ -64,13 +66,32 @@ def seed(root: Path, name: str) -> tuple[Path, Path]:
     return root / path, profile / path
 
 
-def execute(root: Path, name: str, **kw):
+def capture_fails(path: str, writes: list):
+    # The pass's own reads succeed; only scoped_write's capture of the visible image fails, so no write
+    # of the path has been attempted when it does.
+    read, write = View.read_bytes, View.write_bytes
+
+    def failing_read(view, rel):
+        caller = sys._getframe(1).f_globals["__name__"]
+        if view.id == "root" and rel == path and caller == scoped_write.__name__:
+            raise PermissionError("synthetic failure capturing the visible image")
+        return read(view, rel)
+
+    def counting_write(view, rel, data):
+        if rel == path and data not in (PRIOR, b"gone:x\n"):
+            writes.append(view.id)
+        return write(view, rel, data)
+
+    return patch.multiple(View, read_bytes=failing_read, write_bytes=counting_write)
+
+
+def execute(root: Path, name: str, patcher=None, **kw):
     source, target, _, path, _, prior, marker = CASES[name]
     first = api.Step("prior-fixture", "Earlier successful step", "each-home", lambda _: True,
                      lambda ctx: ctx.home.write_bytes(path, prior))
     chosen = next(step for step in steps(target) if step.id == name)
     installation = discover(root)
-    with clean_machine(), failing(path, marker, **kw):
+    with clean_machine(), patcher or failing(path, marker, **kw):
         result = run(installation, [api.Migration(source, target, (first, chosen))],
                      evidence=detect(installation), reporter=Mock(spec=api.Reporter))
     return [(o.home, o.kind) for o in result.owed]
@@ -97,3 +118,19 @@ def test_failure_that_cannot_restore_rolls_back(tmp_path, name):
     with pytest.raises(MigrationRolledBackError):
         execute(tmp_path, name, restore_fails=True)
     assert (root_file.read_bytes(), profile_file.read_bytes()) == before
+
+
+@pytest.mark.parametrize("name", list(CASES))
+def test_capture_failure_before_any_write_is_scoped(tmp_path, name):
+    # SK03 (review witness fix2_edges 13-15): capturing the image fails before anything is touched. The
+    # action is reported and skipped for that home only; no rollback, the healthy profile still runs.
+    root_file, profile_file = seed(tmp_path, name)
+    writes = []
+    owed = execute(tmp_path, name, patcher=capture_fails(CASES[name][3], writes))
+    assert owed == [("root", "damaged")]
+    assert "root" not in writes and root_file.read_bytes() == CASES[name][5]  # the earlier stage stays
+    if name == "skills-stock":
+        assert profile_file.read_bytes() == b""
+    else:
+        converted = yaml.safe_load(profile_file.read_bytes())
+        assert converted["keep"] == "prior-step" and any(k.endswith("_installed") for k in converted)

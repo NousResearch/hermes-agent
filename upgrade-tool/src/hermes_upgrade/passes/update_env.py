@@ -27,14 +27,16 @@ __all__ = ["bundled_plugins_select", "bundled_skills_select", "decide", "lazy_ve
 type Value = str | EnvUnknown
 
 
-# Original: the final value one dotenv layer binds for `name` (None: the layer does not set it; a
-# bare binding sets nothing, and before 1.0.1 a final bare binding cancels an earlier one).
+# Original: the value one dotenv layer leaves `name` with (None: the layer does not set it). The tag's
+# resolved mapping is applied entry by entry, skipping None (`envfile.resolved_layer`: from 1.0.1 a
+# trailing bare `KEY` keeps an earlier `KEY=value`, before 1.0.1 it cancels it). Folded keys share one
+# variable, so the last applied entry wins (v1.0.2 hermes_cli/env_loader.py:634-650).
 def _layer(data: bytes, target: str, name: str, fold: bool) -> Value | None:
     found = None
-    for binding in envfile.bindings(data, target):
-        if binding.name == name or (fold and binding.name.upper() == name):
-            found = binding
-    return None if found is None else found.resolved
+    for key, value in envfile.resolved_layer(data, target).items():
+        if value is not None and (key == name or (fold and key.upper() == name)):
+            found = value
+    return found
 
 
 # Original: every value `name` may have in the update process, installation-wide.

@@ -87,6 +87,7 @@ class Memory:
     secrets: dict = field(default_factory=dict)  # the home's .env as the profile tokenizer reads it
     rejected: set = field(default_factory=set)  # rows whose write the release refuses (omission guard)
     error: str | None = None  # unreadable input: reported, nothing converted in this home
+    merge_checked: bool = False  # merge_rejected() ran for this snapshot
 
 
 type State = PassState[Memory]
@@ -269,6 +270,92 @@ def platform(state, name):
         extra.update(block(root.get("extra")))
         extra.update(authored)
     return row, extra
+
+
+# Extracted for every v0.21.6..v0.23.5: gateway/config.py `Platform` values plus bundled
+# plugins/platforms/<dir>/ with __init__.py and plugin.yaml (yuanbao is a Platform value until v0.23.0).
+GATEWAY_PLATFORMS = frozenset({
+    "a2a", "api_server", "bluebubbles", "buzz", "dingtalk", "discord", "email", "feishu", "google_chat",
+    "irc", "line", "local", "matrix", "mattermost", "msgraph_webhook", "ntfy", "photon", "qqbot", "raft",
+    "relay", "signal", "simplex", "slack", "sms", "teams", "telegram", "webhook", "wecom",
+    "wecom_callback", "weixin", "whatsapp", "whatsapp_cloud",
+})
+
+
+# Copied from hermes-agent v0.22.5 gateway/config_loader.py:139-172 (`merge_platform_sections`, the same
+# function at v0.21.6..v0.23.5 by `ast` comparison); changes: only find where the merge raises. Every
+# platform block is merged, not only `name`'s, and `{**existing.get("extra", {}), **block.get("extra",
+# {})}` raises TypeError for a non-mapping `extra` (a scalar, a list, null) in any merged block or in
+# the gateway.json entry a block is merged onto. A `gateway.<key>` block is merged when `key` is `name`
+# or a Platform (gateway/config.py `_missing_`: a value, a bundled or a runtime-registered plugin
+# platform, stripped and lowercased); the runtime registry cannot be read offline, so another non-blank
+# text key raises Unknown. Returns the dotted path of the first block that makes the merge raise, or None.
+def merge_rejects(state, name):
+    def mapping(value):
+        return value if isinstance(value, dict) else {}
+
+    legacy = mapping(document(state.home, "gateway.json").get("platforms"))
+    nested = mapping(effective.lookup(state.extra.config, "gateway"))
+    platforms = GATEWAY_PLATFORMS if since(state.target, "0.23.1") else GATEWAY_PLATFORMS | {"yuanbao"}
+    keyed = {k: v for k, v in nested.items() if k != "platforms" and isinstance(v, dict)
+             and (k == name or (isinstance(k, str) and k.strip()))}
+    merged = set()
+    for prefix, source in (
+        ("gateway.platforms", nested.get("platforms")),
+        ("platforms", effective.lookup(state.extra.config, "platforms")),
+        ("gateway", keyed),
+    ):
+        for plat, part in mapping(source).items():
+            if not isinstance(part, dict):
+                continue
+            base = None if plat in merged else legacy.get(plat)
+            merged.add(plat)
+            if isinstance(base, dict) and "extra" in base and not isinstance(base["extra"], dict):
+                bad = f"gateway.json platforms.{plat}.extra"
+            elif "extra" in part and not isinstance(part["extra"], dict):
+                bad = f"{prefix}.{plat}.extra"
+            else:
+                continue
+            if prefix == "gateway" and plat != name and plat.strip().lower() not in platforms:
+                raise Unknown  # merged only if a plugin registered this name at runtime
+            return bad
+    # v0.23.1..v0.23.5 hermes_cli/left_core_migration.py `_merged_platform_block` (v0.23.5 :93-99): a
+    # top-level `<name>:` block is bridged with `{**(block.get("extra") or {}), ...}`; only gateway.json's
+    # own entry can still carry a non-mapping `extra` there (a merged one is always a mapping).
+    root = effective.lookup(state.extra.config, name)
+    if since(state.target, "0.23.1") and name not in merged and isinstance(root, dict):
+        base = legacy.get(name)
+        if isinstance(base, dict) and base.get("extra") and not isinstance(base["extra"], dict):
+            return f"gateway.json platforms.{name}.extra"
+    return None
+
+
+# Original: v0.21.6..v0.23.5 `_pending` asks Home Assistant first (LEFT_CORE order, nothing is written
+# before it) unless that row is marked installed; `homeassistant_in_use` reads the home's HASS_TOKEN
+# before the merge (v0.22.5 hermes_cli/left_core_migration.py:95-114,445-448). A merge that raises skips
+# the whole home (`migrate_all_homes` :536-543 logs and continues). From 0.23.6 a malformed block falls
+# back to gateway.json alone (gateway_platform). Sets this home's error once, so every slot reports it.
+def merge_rejected(state):
+    memory = state.extra
+    if memory.error is not None or memory.merge_checked or since(state.target, "0.23.6"):
+        return memory.error is not None
+    memory.merge_checked = True
+    if not memory.valid or marked(memory.raw, INSTALLED, "homeassistant"):
+        return False
+    if str(memory.secrets.get("HASS_TOKEN") or "").strip():
+        return False
+    try:
+        path = merge_rejects(state, "homeassistant")
+    except Unknown:
+        path, certain = "a platform block's extra", False
+    else:
+        certain = True
+    if path is None:
+        return False
+    memory.error = (f"{path} is not a mapping, so the release's gateway platform merge "
+                    f"{'fails' if certain else 'may fail'} for this home and the update skips it; "
+                    "left unconverted.")
+    return True
 
 
 # Copied from hermes-agent v0.21.6 utils.py:23-32; changes: reject unresolved first.
@@ -725,11 +812,12 @@ def apply_row(work, state, name, rows=None):
         state.extra.additions[key] = name
 
 
-# Original: an input the tool cannot read makes every slot of this home report once (variants wrap
-# their predicate and action with these two).
+# Original: an input the tool cannot read, or one the release's gateway merge rejects before 0.23.6
+# (merge_rejected), makes every slot of this home report once (variants wrap their predicate and
+# action with these two).
 def unreadable(pending):
     def check(work, state):
-        return state.extra.error is not None or pending(work, state)
+        return state.extra.error is not None or merge_rejected(state) or pending(work, state)
 
     return check
 
@@ -737,7 +825,7 @@ def unreadable(pending):
 # Original: see unreadable(); the hold vetoes this home's later publications.
 def reported(run):
     def action(work, state):
-        if state.extra.error is not None:
+        if state.extra.error is not None or merge_rejected(state):
             state.hold("left-core", state.extra.error)
             return
         run(work, state)

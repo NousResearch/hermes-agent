@@ -188,6 +188,40 @@ def test_bundle_selection_in_any_home_reaches_every_home(tmp_path, carrier, valu
     assert not any((home / "config.yaml").exists() for home in homes.values())
 
 
+@pytest.mark.parametrize("target", ["1.0.0", "1.0.1", "1.0.2"])
+@pytest.mark.parametrize(("switch", "value", "report"), [
+    ("HERMES_BUNDLED_PLUGINS", b"selected-bundle", "bundled plugin inventory"),
+    ("HERMES_DISABLE_LAZY_INSTALLS", b"yes", VETO_REPORT),
+], ids=["bundle", "veto"])
+def test_trailing_bare_key_follows_the_tag(tmp_path, target, switch, value, report):
+    # SK02 (review witness fix2_edges 5-12): `KEY=value` then a bare `KEY` in the only carrier. From
+    # 1.0.1 the bare key keeps the value (v1.0.1 hermes_cli/dotenv_parser.py:84-105), so every home is
+    # kept and reported; at 1.0.0 it replaces it with None (env_loader.py:491-505): stock, recorded.
+    homes = (tmp_path, tmp_path / "profiles/p")
+    for home in homes:
+        (home / "plugins/qqbot").mkdir(parents=True)
+    (homes[1] / ".env").write_bytes(switch.encode() + b"=" + value + b"\n" + switch.encode() + b"\n")
+    if target == "1.0.0":
+        assert execute(tmp_path, target) == [False, False]
+        assert all(b"qqbot" in (home / "config.yaml").read_bytes() for home in homes)
+    else:
+        assert execute(tmp_path, target, owed=[report] * 2) == [False, False]
+        assert not any((home / "config.yaml").exists() for home in homes)
+
+
+@pytest.mark.parametrize(("switch", "value", "owed", "skipped"), [
+    ("HERMES_BUNDLED_PLUGINS", b"selected-bundle", ["bundled plugin inventory"] * 2, [False, False]),
+    ("HERMES_DISABLE_LAZY_INSTALLS", b"yes", [], [True, True]),  # the administrator's veto is certain
+], ids=["bundle", "veto"])
+def test_trailing_bare_key_in_managed_dotenv(tmp_path, switch, value, owed, skipped):
+    homes = (tmp_path, tmp_path / "profiles/p")
+    for home in homes:
+        (home / "plugins/qqbot").mkdir(parents=True)
+    admin = {".env": switch.encode() + b"=" + value + b"\n" + switch.encode() + b"\n"}
+    assert execute(tmp_path, "1.0.2", managed_file=admin.get, owed=owed) == skipped
+    assert not any((home / "config.yaml").exists() for home in homes)
+
+
 def test_process_bundle_selection_is_not_stripped(tmp_path):
     (tmp_path / "plugins/qqbot").mkdir(parents=True)
     space = {"HERMES_BUNDLED_PLUGINS": " "}.get

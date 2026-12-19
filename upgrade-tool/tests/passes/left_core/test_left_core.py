@@ -310,6 +310,68 @@ def test_write_failure_is_scoped_to_its_home(tmp_path):
     ]
 
 
+MERGED = RELEASES[RELEASES.index("0.21.6") : RELEASES.index("0.23.6")]
+SCALAR = b"platforms:\n  discord: {extra: broken}\n  homeassistant: {enabled: true}\n"
+
+
+@pytest.mark.parametrize("target", MERGED)
+@pytest.mark.parametrize(
+    "config,legacy,where",
+    [
+        (SCALAR, None, "platforms.discord.extra"),
+        (b"gateway:\n  platforms: {slack: {extra: [1]}}\nplatforms: {homeassistant: {enabled: true}}\n",
+         None, "gateway.platforms.slack.extra"),
+        (b"gateway:\n  telegram: {extra: null}\n  homeassistant: {enabled: true}\n", None,
+         "gateway.telegram.extra"),
+        (b"platforms:\n  telegram: {token: t}\n  homeassistant: {enabled: true}\n",
+         b'{"platforms": {"telegram": {"extra": "x"}}}', "gateway.json platforms.telegram.extra"),
+        (b"gateway:\n  some_plugin: {extra: 1}\n  homeassistant: {enabled: true}\n", None,
+         "a platform block's extra"),
+    ],
+    ids=["platforms", "nested", "gateway-key", "gateway-json", "runtime-name"],
+)
+def test_rejected_platform_merge_skips_the_home(tmp_path, target, config, legacy, where):
+    # HASS divergence: before 0.23.6 the release merges every platform block, and a non-mapping
+    # `extra` makes `{**existing.get("extra", {}), **block.get("extra", {})}` raise (v0.22.5
+    # gateway/config_loader.py:139-172). Home Assistant is asked first and nothing is written before
+    # it; the update logs and skips the home (hermes_cli/left_core_migration.py:445-448,536-543).
+    # The home is reported, no Home Assistant marker is written, and the healthy profile converts.
+    root = tmp_path / "home"
+    profile = root / "profiles/p"
+    for home in (root, profile):
+        (home / "plugins/homeassistant").mkdir(parents=True)
+    (root / "config.yaml").write_bytes(config)
+    if legacy is not None:
+        (root / "gateway.json").write_bytes(legacy)
+    (profile / "config.yaml").write_bytes(b"platforms: {homeassistant: {enabled: true}}\n")
+    owed = run_owed(root, target)
+    assert [(home, kind) for home, kind, _ in owed] == [("root", "damaged")]
+    assert where in owed[0][2] and "update skips it" in owed[0][2]
+    assert ("may fail" in owed[0][2]) == (where == "a platform block's extra")
+    assert (root / "config.yaml").read_bytes() == config
+    assert yaml.safe_load((profile / "config.yaml").read_bytes())["_left_core_installed"] == ["homeassistant"]
+
+
+@pytest.mark.parametrize("target", ["0.21.6", "0.22.5", "0.23.5"])
+@pytest.mark.parametrize(
+    "dotenv,config",
+    [
+        (b"HASS_TOKEN=x\n", SCALAR),  # the token is read before the merge: in use, no merge
+        (b"", b"_left_core_installed: [homeassistant]\n" + SCALAR),  # an installed row is never asked
+        (b"", b"platforms:\n  discord: {extra: {}}\n  homeassistant: {enabled: true}\n"),
+        (b"", b"gateway:\n  7: {extra: 1}\n  ' ': {extra: 1}\n  homeassistant: {enabled: true}\n"),
+    ],
+    ids=["token-first", "installed", "mapping-extra", "never-a-platform"],
+)
+def test_platform_merge_that_does_not_raise_converts(tmp_path, target, dotenv, config):
+    root = tmp_path / "home"
+    (root / "plugins/homeassistant").mkdir(parents=True)
+    (root / ".env").write_bytes(dotenv)
+    (root / "config.yaml").write_bytes(config)
+    assert run_owed(root, target) == []
+    assert yaml.safe_load((root / "config.yaml").read_bytes())["_left_core_installed"] == ["homeassistant"]
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
 def test_unreadable_input_is_scoped_to_its_home(tmp_path):
     if hasattr(os, "geteuid") and os.geteuid() == 0:

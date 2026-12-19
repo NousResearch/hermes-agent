@@ -1,6 +1,6 @@
 import pytest
 
-from hermes_upgrade.lib.envfile import UNRESOLVED, bindings
+from hermes_upgrade.lib.envfile import UNRESOLVED, bindings, resolved_layer
 
 
 @pytest.mark.parametrize('target', ['0.22.6', '0.23.4', '0.23.5', '1.0.2'])
@@ -24,3 +24,15 @@ def test_ordered_startup_bindings(target):
 def test_non_overriding_interpolation_prefers_lower_layer():
     rows = list(bindings(b'P=local\nRESULT=${P}\n', '0.23.5', {'P': 'lower'}, override=False))
     assert rows[-1].resolved == 'lower'
+
+
+# SK02: the tag's resolved mapping for one layer. From 1.0.1 a bare key never erases an earlier value
+# (v1.0.1/v1.0.2 hermes_cli/dotenv_parser.py:84-105 setdefault); before it, the bare key replaces it
+# with None (v1.0.0 hermes_cli/env_loader.py:491-505), which the startup reader does not apply.
+@pytest.mark.parametrize(('target', 'kept'),
+                         [('0.23.5', None), ('1.0.0', None), ('1.0.1', 'v'), ('1.0.2', 'v')])
+def test_trailing_bare_key_follows_the_tag(target, kept):
+    values = resolved_layer(b'K=v\nONLY\nOTHER=x\nK\n', target)
+    assert values == {'K': kept, 'ONLY': None, 'OTHER': 'x'}
+    assert list(values) == ['K', 'ONLY', 'OTHER']  # a key keeps its first binding's position
+    assert resolved_layer(b'K\nK=v\n', target) == {'K': 'v'}  # a later assignment always wins

@@ -188,6 +188,43 @@ def test_override_in_any_home_reaches_every_home(tmp_path, carrier):
     assert all(m.read_bytes() == b"vanished:keep-until-inventory-known\n" for m in manifests)
 
 
+@pytest.mark.parametrize("target", ["1.0.0", "1.0.1", "1.0.2", "managed"])
+def test_trailing_bare_key_follows_the_tag(tmp_path, target):
+    # SK02 (review witness fix2_edges 1-4): `HERMES_BUNDLED_SKILLS=selected-bundle` then a bare key, in
+    # the only carrier. From 1.0.1 the bare key keeps the value (v1.0.1 hermes_cli/dotenv_parser.py:
+    # 84-105): both manifests are kept and reported. At 1.0.0 it is erased (env_loader.py:491-505).
+    homes = (tmp_path, tmp_path / "profiles/p")
+    manifests = [file(home, data=b"vanished:keep\n") for home in homes]
+    data = b"HERMES_BUNDLED_SKILLS=selected-bundle\nHERMES_BUNDLED_SKILLS\n"
+    admin = {".env": data} if target == "managed" else {}
+    if target != "managed":
+        file(homes[1], ".env", data)
+    release = "1.0.2" if target == "managed" else target
+    machine = replace(Machine.current(), umask=0o027, platform=POSIX, managed_file=admin.get,
+                      hermes_env=lambda name: None)
+    reg = Registry(PLANS, plan.PASSES, {PASS: replace(BINDING, machine=machine)}, VARIANTS)
+    installation = discover(tmp_path)
+    migration = api.Migration(RELEASES[RELEASES.index(release) - 1], release, reg.steps(release))
+    result = run(installation, [migration], reporter=Mock(spec=api.Reporter), evidence=detect(installation))
+    if target == "1.0.0":
+        assert not result.owed and all(m.read_bytes() == b"" for m in manifests)
+    else:
+        assert sorted(o.home for o in result.owed) == ["profile:p", "root"]
+        assert all("H06" in o.message for o in result.owed)
+        assert all(m.read_bytes() == b"vanished:keep\n" for m in manifests)
+
+
+def test_folded_keys_apply_in_mapping_order(tmp_path):
+    # Windows folds dotenv keys onto one variable. The tag applies its resolved mapping in insertion
+    # order (v1.0.2 hermes_cli/env_loader.py:634-650): `hermes_bundled_skills` keeps its first
+    # position, so the later uppercase blank selection is applied last and selects the stock bundle.
+    file(tmp_path, ".env", b"hermes_bundled_skills=other\nHERMES_BUNDLED_SKILLS=\n"
+         b"hermes_bundled_skills=other\n")
+    manifest = file(tmp_path / "profiles/p", data=b"vanished:drop\n")
+    assert execute(tmp_path, windows=True) == [True, False]
+    assert manifest.read_bytes() == b""
+
+
 @pytest.mark.parametrize("value", [b"' '", b""], ids=["blank", "empty"])
 def test_blank_skills_selector_is_stock(tmp_path, value):
     # v1.0.2 hermes_constants.py:691-708 strips the selector: a blank value in a home's dotenv selects

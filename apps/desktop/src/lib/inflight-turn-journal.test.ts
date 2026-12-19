@@ -1057,16 +1057,19 @@ describe('mid-turn redirect corrections', () => {
       saved.parts.splice(2, 0, checking)
       const completed = { ...live.parts[0], result: 'done', completedAt: 100, isError: false }
       live.parts = [checking, completed, live.parts[1]]
+      const preface = n % 2 ? [{ type: 'text' as const, text: 'preface' }] : []
+      live.parts.unshift(...preface)
+      saved.parts.unshift(...preface)
       const tail = [prompt, ...run, saved, ...(choose() ? [user('user-queued-runtime', 'Next')] : [])]
       const options = { sameActiveTurn: active, keepPending: true }
       const merged = mergeInFlightMessages([prompt, ...stored, live], tail, options)
       const replies = merged.messages.filter(m => m.role === 'assistant')
       const ambiguous = corrected && !active && rewrite && sameId
       if (ambiguous) {
-        expect.soft(replies.map(chatMessageText)).toEqual(['New image analysis', 'Updated reply'])
+        expect.soft(replies.map(chatMessageText)).toEqual([saved, live].map(chatMessageText))
       } else if (!rewrite || active || !corrected) {
         expect.soft(replies).toHaveLength(1)
-        expect.soft(replies[0].parts.slice(0, 3)).toEqual([checking, completed, checking])
+        expect.soft(replies[0].parts.slice(preface.length, preface.length + 3)).toEqual([checking, completed, checking])
       }
       if (active && corrected) {
         expect.soft(merged.messages.slice(0, 4).map(chatMessageText)).toEqual(['Look', 'A', 'B', 'C'])
@@ -1074,7 +1077,13 @@ describe('mid-turn redirect corrections', () => {
       expect.soft(merged.streamId).toBe(live.id)
       expect.soft(merged.messages.at(-1)?.parts).toContainEqual(completed)
       const replay = mergeInFlightMessages(merged.messages, tail, options)
-      expect.soft(replay.messages.map(m => m.id)).toEqual(merged.messages.map(m => m.id))
+      expect.soft(replay).toEqual(merged)
+      if (corrected) {
+        const final = assistant('final', 'New image analysis', { rowId: 23, durableComplete: true })
+        const next = { ...user('next', ['B', 'C'][n % 2]), submissionId: n % 3 ? 'later-send' : undefined }
+        const history = [prompt, ...stored, final, next, live]
+        expect.soft(mergeInFlightMessages(history, tail).messages).toEqual(history)
+      }
     }
     const prompt = { ...user('prompt', 'Look'), submissionId: 'first-send' }
     const progress = assistantWithTool('saved', '')

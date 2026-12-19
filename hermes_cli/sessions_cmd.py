@@ -438,7 +438,8 @@ def _cmd_export(args, *, persistence=None):
         SAVE_TRANSCRIPT_FORMATS, assert_exports_safe, export_projection, to_legacy_export_dict,
     )
     # --only is a transcript view too (md/jsonl of what the user saw); md/qmd without --only go to _export_markdown.
-    shown = args.format in SAVE_TRANSCRIPT_FORMATS or bool(getattr(args, "only", None))
+    reply = getattr(args, "reply", None) is not None
+    shown = args.format in SAVE_TRANSCRIPT_FORMATS or bool(getattr(args, "only", None)) or reply
     projection = export_projection(shown)
 
     def _too_large(session_ids=None) -> bool:
@@ -491,6 +492,8 @@ def _cmd_export(args, *, persistence=None):
         if _too_large():
             return 1
         return [_redact(to_legacy_export_dict(s)) for s in persistence.maintenance.export_all(None, **projection)]
+    if reply:
+        return _export_flat("reply", args, _collect_sessions)
     if getattr(args, "only", None):
         return _export_flat("only", args, _collect_sessions)
     if args.format == "trace":
@@ -506,6 +509,15 @@ def _render_only(args, sessions):
     rendered = render_sessions_export(sessions, fmt="markdown" if args.format == "md" else "jsonl", only=args.only)
     count, noun = export_record_count(sessions, only=args.only)
     return rendered, f"Exported {count} {noun}{'' if count == 1 else 's'} to {args.output}"
+
+
+def _render_reply(args, sessions):
+    """--reply N: one answer, redacted, with nothing around it. ``ValueError`` names the valid range."""
+    from hermes_cli.session_export import render_reply, select_reply
+    reply = select_reply(sessions[0], args.reply)
+    omitted = f"; {reply.attachments_omitted} attachment(s) left out" if reply.attachments_omitted else ""
+    return render_reply(reply, args.format), (
+        f"Exported reply {reply.number} of {reply.total} (redacted{omitted}) to {args.output}")
 
 
 def _render_html(args, sessions):
@@ -526,6 +538,10 @@ _FLAT_EXPORTERS = {
     "only": (
         lambda a: a.format not in ("jsonl", "md"), "--only user-prompts supports --format jsonl or md.", _render_only
     ),
+    "reply": (
+        lambda a: not a.session_id or a.format not in ("jsonl", "md"),
+        "--reply needs --session-id and supports --format jsonl or md.", _render_reply,
+    ),
     "html": (lambda a: not a.output or a.output == "-", "HTML export requires an output file path.", _render_html),
     "jsonl": (lambda a: not a.output, "JSONL export requires an output path (use - for stdout).", _render_jsonl),
 }
@@ -545,7 +561,12 @@ def _export_flat(kind, args, collect):
         name = (default_save_filename(sessions[0].get("id", ""), args.format) if len(sessions) == 1
                 else f"hermes_sessions.{args.format}")
         args.output = _output_file_in_dir(args.output, name)
-        _write_output(args.output, *render(args, sessions))
+        try:
+            rendered = render(args, sessions)
+        except ValueError as exc:  # --reply out of range: nothing is written
+            print(f"Error: {exc}")
+            return 1
+        _write_output(args.output, *rendered)
 
 
 def _export_trace(store, args, filters):

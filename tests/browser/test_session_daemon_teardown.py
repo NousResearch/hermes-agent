@@ -399,8 +399,8 @@ def test_a_call_never_starts_beside_an_expiry_stop_in_another_process(isolated_s
 
 def test_failed_reload_keeps_daemon_tracked_for_retry(isolated_sessions, monkeypatch, tmp_path):
     """#121095: a failed --reload while the pid file still exists (or cannot be stat'd) keeps the daemon
-    tracked so the next janitor sweep retries instead of leaking it; ENOENT or a later successful --reload
-    untracks it cleanly."""
+    tracked and backs off so a later eligible janitor sweep retries instead of leaking it; ENOENT or a
+    later successful --reload untracks it cleanly."""
     import sys
     import time
 
@@ -428,8 +428,9 @@ def test_failed_reload_keeps_daemon_tracked_for_retry(isolated_sessions, monkeyp
         mp.setattr(bu_cli, "_find_cli", lambda: [sys.executable, str(bad_cli)])
         assert bu_cli.expire_idle_daemon(daemon, 10.0) is False
         assert daemon in bu_cli._driven_daemons
-        # Backoff: _daemon_last_use was pushed forward so an immediate retry skips --reload.
+        # Backoff: _daemon_last_use was pushed forward so an immediate retry skips --reload altogether.
         assert bu_cli._daemon_last_use[daemon] > 0.0
+        mp.setattr(bu_cli, "_reload_daemons", lambda ds: (_ for _ in ()).throw(AssertionError("backoff skipped")))
         assert bu_cli.expire_idle_daemon(daemon, 10.0) is False
 
     # Non-ENOENT OSError on pid_file.stat() after a failed --reload must also keep tracking and back off.

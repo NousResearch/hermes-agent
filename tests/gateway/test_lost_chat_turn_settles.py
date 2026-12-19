@@ -120,8 +120,11 @@ async def test_a_lost_turn_is_completed_only_by_its_own_completion_record(tmp_pa
         row = booted.persistence.admissions.get(admission_id=chat.lost.admission_id)
         notices = [text for _, text in sent if STOPPED in text]
         history = runner.session_store.load_transcript(sid)
-        from gateway import run_startup
-        proven = getattr(run_startup, '_reply_completed_its_turn', lambda *_: True)
+        try:
+            from gateway.crash_left_completion import reply_completed_its_turn as proven
+        except ImportError:  # before the completion record existed: the reply's shape decided
+            def proven(*_):
+                return True
         delivered = proven(runner.session_store, sid, history) and runner._crash_left_reply(
             history, 0, chat.source) is not None
         if shape == 'recorded':

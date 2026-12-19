@@ -1690,6 +1690,19 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         result = run_approval_mode_command(parts[1] if len(parts) > 1 else None)
         _cp(f"  {result.message}")
 
+    def _handle_gate_command(self, cmd_original: str) -> None:
+        """Answer a decision-model pass from this session: ``/gate ok|wrong <id>``, ``status``.
+
+        The body is the gateway chat's (``approval.decision_model_command``): one implementation, so
+        a CLI session and a chat answer the same log by the same id. This session's approval key is
+        what the answered record must name, which is the key the CLI's gate wrote on the record.
+        """
+        from approval.context import get_current_session_key
+        from approval.decision_model_command import run_gate_command
+        parts = (cmd_original or "").strip().split(None, 1)
+        reply = run_gate_command(parts[1] if len(parts) > 1 else "", get_current_session_key())
+        _cp(f"  {reply}")
+
     def _toggle_setting(self, arg: str, current: bool, *, usage: str, status_line: str,
                         config_key: str, label: str, failed: str):
         """Shared /footer + /timestamps flow: status query, usage error, or save + report.

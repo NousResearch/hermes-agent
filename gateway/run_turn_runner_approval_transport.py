@@ -35,6 +35,14 @@ def approval_transport(turn):
     def notify(data):
         turn._approval_notify_sync(data)
 
+    def notice(text):
+        """Post one plain line to this chat (decision-gate notices); False when no chat can show it."""
+        if origin._status_adapter is None:
+            return False
+        from gateway.run_turn_runner_approval_settle import post_chat_notice
+        presenter._schedule(post_chat_notice(origin, text), "Decision gate notice scheduling error")
+        return True
+
     def background_notify(data):
         if origin._status_adapter is None:
             raise RuntimeError("Approval notification unavailable: no chat can show this prompt")
@@ -43,7 +51,10 @@ def approval_transport(turn):
     # Only a chat platform can show a prompt once the turn is gone. API/webhook runs answer through
     # their own run, and a local viewer's prompts ride the turn's canonical stream: publishing no
     # transport there makes a later child request fail closed instead of parking where nobody looks.
+    # The notice rides the same condition: it needs the same chat, and a surface that cannot show a
+    # prompt cannot show an aside either.
     platform = getattr(getattr(ctx.source, "platform", None), "value", "")
     if str(platform or "") not in NON_MESSAGING_SESSION_SURFACES and not local_viewer_turn(turn):
         notify.background_notify = background_notify
+        notify.notice = notice  # ty: ignore[missing-attribute]  # function-object attribute, read by gateway/run_turn_runner.py when it registers
     return notify

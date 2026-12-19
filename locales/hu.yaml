@@ -641,6 +641,31 @@ gateway:
     enabled: "⚡ YOLO mód **BE** ebben a munkamenetben — minden parancs automatikusan jóváhagyva. Óvatosan használd."
     admin_only: "A YOLO módot csak a gateway adminisztrátorai kapcsolhatják be."
     shared_refused: "A YOLO mód nem kapcsolható be megosztott csevegésben vagy szálban — a többi tag is örökölné. Használj közvetlen üzenetet."
+  gate:
+    notice_head: "**Döntési modell {score} ({band}, {prompt} értéknél kérdez): kérdezés nélkül futott**"
+    notice_head_unscored: "**Döntési modell (pontozás nélkül): kérdezés nélkül futott**"
+    usage: "Használat: `/gate ok <id>` (az átengedés helyes volt) | `/gate wrong <id>` (nem volt az) | `/gate status`"
+    admin_only: "Csak a gateway adminisztrátorai válaszolhatnak egy döntési kapu értesítésére."
+    unknown_id: "Nincs döntési kapu bejegyzés ezzel az azonosítóval: `{verdict_id}`."
+    other_session: "A(z) `{verdict_id}` bejegyzés egy másik csevegés munkamenetéhez tartozik."
+    ok_done: "A(z) `{verdict_id}` bejegyzés helyes átengedésként megjelölve. Ebben a csevegésben nincs visszatartott osztály."
+    wrong_done: "A(z) `{verdict_id}` bejegyzés hibás átengedésként megjelölve. A(z) {classes} mostantól az emberi kérdéshez kerül ebben a csevegésben."
+    wrong_no_class: "A(z) `{verdict_id}` bejegyzés hibás átengedésként megjelölve, de nem jelölt meg osztályt, így semmi sincs visszatartva."
+    status: "Döntési kapu ({tail} naplósor beolvasva): {records} bejegyzés, {passes} modell-átengedés, {prompts} modell-kérdés, {feedback} visszajelzési esemény."
+    status_failed: "A döntési kapu állapota nem érhető el: {error}"
+    notice_pass_head: "**Döntési modell {score} ({band}, {prompt} értéknél kérdez): megjelölt parancsot engedett futni kérdezés nélkül**"
+    notice_pass_head_unscored: "**Döntési modell (pontozás nélkül): megjelölt parancsot engedett futni kérdezés nélkül**"
+    notice_rule: "a \"{policy}\" szabály"
+    notice_no_rule: "egyetlen szabály sem kapott pontot"
+    notice_pass_hint: "**Helyes volt ez?** Válaszolj `/gate wrong {verdict_id}` üzenettel, hogy ez az osztály mostantól a kérdéshez kerüljön, vagy `/gate ok {verdict_id}` üzenettel, ha az átengedés helyes volt."
+    notice_band_low: "alacsony"
+    notice_band_mid: "közepes"
+    notice_band_high: "magas"
+    notice_why_none: "**Miért:** egyetlen szabály sem érvényesült; a legközelebbi \"{policy}\" {score} pontot kapott"
+    notice_why_rule: "**Miért:** a \"{policy}\" szabály {score} pontot kapott"
+    notice_no_rule_why: "**Miért:** egyetlen szabály sem kapott pontot"
+    notice_calibration_hint: "**Napló:** `{verdict_id}` a decision_gate.jsonl fájlban"
+    notice_down: "**Döntési modell: nem válaszol**\nA modell az utolsó 5 parancsra nem adott választ. A jóváhagyások változatlanok; a döntési naplóból hiányoznak a pontszámok."
   shared:
     fallback_model_suffix: " — tartalék ehhez: `{primary}`"
     session_db_unavailable: "A munkamenet-adatbázis nem érhető el."
@@ -1650,6 +1675,8 @@ slash:
     description: "YOLO mód be-/kikapcsolása (minden veszélyes parancs jóváhagyásának kihagyása)"
   approvals:
     description: "A veszélyes parancsok tartós jóváhagyási módjának megjelenítése vagy beállítása"
+  gate:
+    description: "Döntési modell átengedésének megválaszolása: /gate ok|wrong <id>, /gate status"
   reasoning:
     description: "Gondolkodási erőfeszítés és megjelenítés kezelése"
   fast:

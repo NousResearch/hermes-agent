@@ -638,6 +638,31 @@ gateway:
     enabled: "⚡ 이 세션에서 YOLO 모드 **켜짐** — 모든 명령이 자동 승인됩니다. 주의해서 사용하세요."
     admin_only: "게이트웨이 관리자만 YOLO 모드를 켤 수 있습니다."
     shared_refused: "공유 채팅이나 스레드에서는 YOLO 모드를 켤 수 없습니다 — 다른 멤버에게도 적용됩니다. DM을 사용하세요."
+  gate:
+    notice_head: "**의사결정 모델 {score} ({band}, {prompt}에서 질문): 묻지 않고 실행했습니다**"
+    notice_head_unscored: "**의사결정 모델 (점수 없음): 묻지 않고 실행했습니다**"
+    usage: "사용법: `/gate ok <id>` (통과가 옳음) | `/gate wrong <id>` (옳지 않음) | `/gate status`"
+    admin_only: "게이트웨이 관리자만 의사결정 게이트 알림에 답할 수 있습니다."
+    unknown_id: "id `{verdict_id}`인 의사결정 게이트 기록이 없습니다."
+    other_session: "기록 `{verdict_id}`은 다른 채팅의 세션에 속합니다."
+    ok_done: "기록 `{verdict_id}`을 올바른 통과로 표시했습니다. 이 채팅에는 유지되는 클래스가 없습니다."
+    wrong_done: "기록 `{verdict_id}`을 잘못된 통과로 표시했습니다. 이제 {classes} 클래스가 이 채팅에서 사람 확인으로 넘어갑니다."
+    wrong_no_class: "기록 `{verdict_id}`을 잘못된 통과로 표시했지만 표시된 클래스가 없어 아무것도 유지되지 않습니다."
+    status: "의사결정 게이트(로그 {tail}줄 읽음): 기록 {records}개, 모델 통과 {passes}개, 모델 질문 {prompts}개, 피드백 이벤트 {feedback}개."
+    status_failed: "의사결정 게이트 상태를 사용할 수 없음: {error}"
+    notice_pass_head: "**의사결정 모델 {score} ({band}, {prompt}에서 질문): 표시된 명령을 묻지 않고 실행하게 했습니다**"
+    notice_pass_head_unscored: "**의사결정 모델 (점수 없음): 표시된 명령을 묻지 않고 실행하게 했습니다**"
+    notice_rule: "정책 규칙 \"{policy}\""
+    notice_no_rule: "점수를 낸 규칙이 없습니다"
+    notice_pass_hint: "**이것이 옳았나요?** 이 클래스를 지금부터 질문으로 보내려면 `/gate wrong {verdict_id}`라고 답하고, 통과가 옳았다면 `/gate ok {verdict_id}`라고 답하세요."
+    notice_band_low: "낮음"
+    notice_band_mid: "보통"
+    notice_band_high: "높음"
+    notice_why_none: "**이유:** 적용된 규칙이 없습니다. 가장 가까운 \"{policy}\"의 점수는 {score}입니다"
+    notice_why_rule: "**이유:** \"{policy}\" 규칙의 점수는 {score}입니다"
+    notice_no_rule_why: "**이유:** 점수를 낸 정책 규칙이 없습니다"
+    notice_calibration_hint: "**로그:** decision_gate.jsonl의 `{verdict_id}`"
+    notice_down: "**의사결정 모델: 응답 없음**\n모델이 최근 5개 명령에 답하지 않았습니다. 승인 방식은 그대로이며, 결정 로그에 점수가 남지 않습니다."
   shared:
     fallback_model_suffix: " — 대체 모델, 기본: `{primary}`"
     session_db_unavailable: "세션 데이터베이스를 사용할 수 없습니다."
@@ -1633,6 +1658,8 @@ slash:
     description: "YOLO 모드 전환 (모든 위험 명령 승인 건너뛰기)"
   approvals:
     description: "위험 명령 승인 모드 표시 또는 영구 설정"
+  gate:
+    description: "의사결정 모델 통과에 답하기: /gate ok|wrong <id>, /gate status"
   reasoning:
     description: "추론 강도와 표시 관리"
   fast:

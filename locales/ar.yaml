@@ -638,6 +638,31 @@ gateway:
     enabled: "⚡ وضع YOLO **مُفعّل** لهذه الجلسة — كل الأوامر مُوافق عليها تلقائيًا. استخدمه بحذر."
     admin_only: "يمكن لمسؤولي البوابة فقط تشغيل وضع YOLO."
     shared_refused: "لا يمكن تشغيل وضع YOLO في محادثة أو سلسلة مشتركة — سيرثه الأعضاء الآخرون. استخدم رسالة مباشرة."
+  gate:
+    notice_head: "**نموذج القرار {score} ({band}، يسأل عند {prompt}): نُفِّذ دون أن يسألك**"
+    notice_head_unscored: "**نموذج القرار (بدون تقييم): نُفِّذ دون أن يسألك**"
+    usage: "الاستخدام: `/gate ok <id>` (كان المرور صحيحًا) | `/gate wrong <id>` (لم يكن كذلك) | `/gate status`"
+    admin_only: "يمكن لمسؤولي البوابة فقط الإجابة على إشعار بوابة القرار."
+    unknown_id: "لا يوجد سجل لبوابة القرار بالمعرّف `{verdict_id}`."
+    other_session: "السجل `{verdict_id}` يخص جلسة محادثة أخرى."
+    ok_done: "تم تعليم السجل `{verdict_id}` كمرور صحيح. لا تُحتجز أي فئة في هذه المحادثة."
+    wrong_done: "تم تعليم السجل `{verdict_id}` كمرور خاطئ. سترسل الفئة {classes} الآن إلى طلب الإنسان في هذه المحادثة."
+    wrong_no_class: "تم تعليم السجل `{verdict_id}` كمرور خاطئ، لكنه لم يشر إلى أي فئة، لذا لم يُحتجز شيء."
+    status: "بوابة القرار (قُرئت {tail} أسطر سجل): {records} سجلات، {passes} مرورات النموذج، {prompts} طلبات النموذج، {feedback} أحداث تغذية راجعة."
+    status_failed: "حالة بوابة القرار غير متاحة: {error}"
+    notice_pass_head: "**نموذج القرار {score} ({band}، يسأل عند {prompt}): سمح لأمر مُعلَّم بأن يعمل دون أن يسألك**"
+    notice_pass_head_unscored: "**نموذج القرار (بدون تقييم): سمح لأمر مُعلَّم بأن يعمل دون أن يسألك**"
+    notice_rule: "قاعدة سياسة «{policy}»"
+    notice_no_rule: "لم تحصل أي قاعدة على درجة"
+    notice_pass_hint: "**هل كان هذا صحيحًا؟** أجب بـ `/gate wrong {verdict_id}` لإرسال هذه الفئة إلى الطلب من الآن فصاعدًا، أو `/gate ok {verdict_id}` إذا كان المرور صحيحًا."
+    notice_band_low: "منخفض"
+    notice_band_mid: "متوسط"
+    notice_band_high: "مرتفع"
+    notice_why_none: "**السبب:** لم تُطبَّق أي قاعدة؛ أقرب قاعدة «{policy}» حصلت على {score}"
+    notice_why_rule: "**السبب:** القاعدة «{policy}» حصلت على {score}"
+    notice_no_rule_why: "**السبب:** لم تحصل أي قاعدة سياسة على درجة"
+    notice_calibration_hint: "**السجل:** `{verdict_id}` في decision_gate.jsonl"
+    notice_down: "**نموذج القرار: لا يستجيب**\nلم يعطِ النموذج أي إجابة لآخر 5 أوامر. الموافقات لم تتغير؛ والدرجات مفقودة من سجل القرار."
   shared:
     fallback_model_suffix: " — بديل عن `{primary}`"
     session_db_unavailable: "قاعدة بيانات الجلسات غير متاحة."
@@ -1633,6 +1658,8 @@ slash:
     description: "تبديل وضع YOLO (تخطّي كل موافقات الأوامر الخطيرة)"
   approvals:
     description: "عرض أو تعيين وضع الموافقة الدائم على الأوامر الخطيرة"
+  gate:
+    description: "الإجابة على مرور نموذج القرار: /gate ok|wrong <id>، /gate status"
   reasoning:
     description: "إدارة مستوى الاستدلال وطريقة عرضه"
   fast:

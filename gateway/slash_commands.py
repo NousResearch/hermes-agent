@@ -1178,6 +1178,25 @@ class GatewaySlashCommandsMixin(
         # system prompt/tool schema (prompt-cache prefix is sacred).
         return run_approval_mode_command(requested).message
 
+    async def _handle_gate_command(self, event: MessageEvent) -> str:
+        """Answer a decision-model pass by its record id: ``/gate ok|wrong <id>``.
+
+        The body is shared with the classic CLI (``approval.decision_model_command``); this handler
+        adds the gateway's authorization, because answering a notice changes what the gate does with
+        a class and the central slash gate can expose ``/gate`` to non-admins. The shared body also
+        refuses an id whose record belongs to another chat's session.
+        """
+        from approval.decision_model_command import run_gate_command
+        from gateway.slash_access import policy_for_runner_source
+        args = event.get_command_args()
+        words = args.split()
+        # ``status`` and a bare command only read (usage); the two answers change the gate.
+        if words and words[0].lower() in ("ok", "wrong"):
+            if not policy_for_runner_source(self, event.source).is_admin(event.source.user_id):
+                return t("gateway.gate.admin_only")
+        return await asyncio.to_thread(
+            run_gate_command, args, self._session_key_for_source(event.source))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+
     async def _handle_yolo_command(self, event: MessageEvent) -> str | EphemeralReply:
         """Handle /yolo — toggle dangerous command approval bypass for this session only. The flag is
         persisted on the routing entry so it survives a gateway restart."""

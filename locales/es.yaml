@@ -638,6 +638,31 @@ gateway:
     enabled: "⚡ Modo YOLO **ACTIVADO** en esta sesión — todos los comandos se aprueban automáticamente. Úsalo con precaución."
     admin_only: "Solo los administradores del gateway pueden activar el modo YOLO."
     shared_refused: "El modo YOLO no se puede activar en un chat o hilo compartido: los demás miembros lo heredarían. Usa un mensaje directo."
+  gate:
+    notice_head: "**Modelo de decisión {score} ({band}, pregunta a partir de {prompt}): se ejecutó sin preguntarte**"
+    notice_head_unscored: "**Modelo de decisión (sin puntuar): se ejecutó sin preguntarte**"
+    usage: "Uso: `/gate ok <id>` (el pase fue correcto) | `/gate wrong <id>` (no lo fue) | `/gate status`"
+    admin_only: "Solo los administradores del gateway pueden responder a un aviso de la puerta de decisión."
+    unknown_id: "No hay ningún registro de la puerta de decisión con el id `{verdict_id}`."
+    other_session: "El registro `{verdict_id}` pertenece a la sesión de otro chat."
+    ok_done: "Registro `{verdict_id}` marcado como pase correcto. No se retiene ninguna clase en este chat."
+    wrong_done: "Registro `{verdict_id}` marcado como pase incorrecto. {classes} ahora pasa al aviso humano en este chat."
+    wrong_no_class: "Registro `{verdict_id}` marcado como pase incorrecto, pero no señaló ninguna clase, así que no se retiene nada."
+    status: "Puerta de decisión ({tail} líneas de registro leídas): {records} registros, {passes} pases del modelo, {prompts} consultas al modelo, {feedback} eventos de comentarios."
+    status_failed: "Estado de la puerta de decisión no disponible: {error}"
+    notice_pass_head: "**Modelo de decisión {score} ({band}, pregunta a partir de {prompt}): dejó ejecutar un comando marcado sin preguntarte**"
+    notice_pass_head_unscored: "**Modelo de decisión (sin puntuar): dejó ejecutar un comando marcado sin preguntarte**"
+    notice_rule: "regla de política \"{policy}\""
+    notice_no_rule: "ninguna regla obtuvo puntuación"
+    notice_pass_hint: "**¿Fue esto correcto?** Responde `/gate wrong {verdict_id}` para enviar esta clase al aviso a partir de ahora, o `/gate ok {verdict_id}` si el pase fue correcto."
+    notice_band_low: "bajo"
+    notice_band_mid: "medio"
+    notice_band_high: "alto"
+    notice_why_none: "**Por qué:** no se aplicó ninguna regla; la más cercana, \"{policy}\", obtuvo {score}"
+    notice_why_rule: "**Por qué:** la regla \"{policy}\" obtuvo {score}"
+    notice_no_rule_why: "**Por qué:** ninguna regla de política obtuvo puntuación"
+    notice_calibration_hint: "**Registro:** `{verdict_id}` en decision_gate.jsonl"
+    notice_down: "**Modelo de decisión: sin respuesta**\nEl modelo no respondió a los últimos 5 comandos. Las aprobaciones no cambian; faltan las puntuaciones en el registro de decisiones."
   shared:
     fallback_model_suffix: " — respaldo de `{primary}`"
     session_db_unavailable: "Base de datos de sesiones no disponible."
@@ -1633,6 +1658,8 @@ slash:
     description: "Activar/desactivar el modo YOLO (omitir todas las aprobaciones de comandos peligrosos)"
   approvals:
     description: "Mostrar o establecer el modo persistente de aprobación de comandos peligrosos"
+  gate:
+    description: "Responder a un pase del modelo de decisión: /gate ok|wrong <id>, /gate status"
   reasoning:
     description: "Gestionar el esfuerzo de razonamiento y su visualización"
   fast:

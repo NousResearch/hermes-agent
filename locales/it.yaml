@@ -638,6 +638,31 @@ gateway:
     enabled: "⚡ Modalità YOLO **ON** per questa sessione — tutti i comandi auto-approvati. Usa con cautela."
     admin_only: "Solo gli amministratori del gateway possono attivare la modalità YOLO."
     shared_refused: "La modalità YOLO non può essere attivata in una chat o in un thread condiviso: gli altri membri la erediterebbero. Usa un messaggio diretto."
+  gate:
+    notice_head: "**Modello decisionale {score} ({band}, chiede a {prompt}): eseguito senza chiedertelo**"
+    notice_head_unscored: "**Modello decisionale (senza punteggio): eseguito senza chiedertelo**"
+    usage: "Uso: `/gate ok <id>` (il passaggio era corretto) | `/gate wrong <id>` (non lo era) | `/gate status`"
+    admin_only: "Solo gli amministratori del gateway possono rispondere a un avviso del cancello decisionale."
+    unknown_id: "Nessun record del cancello decisionale con id `{verdict_id}`."
+    other_session: "Il record `{verdict_id}` appartiene alla sessione di un'altra chat."
+    ok_done: "Record `{verdict_id}` contrassegnato come passaggio corretto. Nessuna classe viene trattenuta in questa chat."
+    wrong_done: "Record `{verdict_id}` contrassegnato come passaggio sbagliato. {classes} ora va alla richiesta umana in questa chat."
+    wrong_no_class: "Record `{verdict_id}` contrassegnato come passaggio sbagliato, ma non ha segnalato alcuna classe, quindi nulla viene trattenuto."
+    status: "Cancello decisionale ({tail} righe di log lette): {records} record, {passes} passaggi del modello, {prompts} richieste del modello, {feedback} eventi di feedback."
+    status_failed: "Stato del cancello decisionale non disponibile: {error}"
+    notice_pass_head: "**Modello decisionale {score} ({band}, chiede a {prompt}): ha lasciato eseguire un comando segnalato senza chiedertelo**"
+    notice_pass_head_unscored: "**Modello decisionale (senza punteggio): ha lasciato eseguire un comando segnalato senza chiedertelo**"
+    notice_rule: "regola di policy \"{policy}\""
+    notice_no_rule: "nessuna regola ha ottenuto un punteggio"
+    notice_pass_hint: "**Era corretto?** Rispondi `/gate wrong {verdict_id}` per inviare questa classe alla richiesta d'ora in poi, oppure `/gate ok {verdict_id}` se il passaggio era corretto."
+    notice_band_low: "basso"
+    notice_band_mid: "medio"
+    notice_band_high: "alto"
+    notice_why_none: "**Perché:** nessuna regola applicata; la più vicina, \"{policy}\", ha ottenuto {score}"
+    notice_why_rule: "**Perché:** la regola \"{policy}\" ha ottenuto {score}"
+    notice_no_rule_why: "**Perché:** nessuna regola di policy ha ottenuto un punteggio"
+    notice_calibration_hint: "**Registro:** `{verdict_id}` in decision_gate.jsonl"
+    notice_down: "**Modello decisionale: non risponde**\nIl modello non ha risposto agli ultimi 5 comandi. Le approvazioni restano invariate; nel registro delle decisioni mancano i punteggi."
   shared:
     fallback_model_suffix: " — fallback per `{primary}`"
     session_db_unavailable: "Database delle sessioni non disponibile."
@@ -1633,6 +1658,8 @@ slash:
     description: "Attiva/disattiva la modalità YOLO (salta tutte le approvazioni dei comandi pericolosi)"
   approvals:
     description: "Mostra o imposta la modalità permanente di approvazione dei comandi pericolosi"
+  gate:
+    description: "Rispondi a un passaggio del modello decisionale: /gate ok|wrong <id>, /gate status"
   reasoning:
     description: "Gestisci lo sforzo di ragionamento e la sua visualizzazione"
   fast:

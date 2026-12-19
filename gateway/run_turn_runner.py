@@ -1223,13 +1223,18 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         """Run the turn with the per-session gateway approval callback registered: dangerous-command
         approval blocks the agent thread (mirrors CLI input()); the callback bridges sync→async."""
         from gateway.run import _wrap_current_message_with_observed_context
-        from approval.gate import register_gateway_notify, unregister_gateway_notify
+        from approval.gate import register_gateway_notice, register_gateway_notify, unregister_gateway_notice, unregister_gateway_notify
         from approval.context import reset_current_session_key, set_current_session_key
         ctx = self._ctx
         session_key = ctx.session_key or ""
         token = set_current_session_key(session_key)
         from gateway.run_turn_runner_approval_transport import approval_transport
-        register_gateway_notify(session_key, approval_transport(self))
+        transport = approval_transport(self)
+        register_gateway_notify(session_key, transport)
+        # The same transport publishes the text notices beside the approval cards; a surface that
+        # published none (API/webhook, a local viewer) leaves it unregistered.
+        if callable(getattr(transport, "notice", None)):
+            register_gateway_notice(session_key, transport.notice)
         try:
             run_message = self._native_image_run_message()
             if (isinstance(run_message, str) and isinstance(persist_user_message_override, str)
@@ -1302,6 +1307,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             return result
         finally:
             unregister_gateway_notify(session_key)
+            unregister_gateway_notice(session_key)
             # Cancel pending clarify entries so blocked agent threads don't hang past the end of the
             # run (interrupt, completion, gateway shutdown). Idempotent.
             with suppress(Exception):

@@ -638,6 +638,31 @@ gateway:
     enabled: "⚡ YOLO-modus **AAN** vir hierdie sessie — alle opdragte word outomaties goedgekeur. Gebruik versigtig."
     admin_only: "Slegs gateway-administrateurs kan YOLO-modus aanskakel."
     shared_refused: "YOLO-modus kan nie in 'n gedeelde klets of draad aangeskakel word nie — ander lede sou dit erf. Gebruik 'n direkte boodskap."
+  gate:
+    notice_head: "**Besluitmodel {score} ({band}, vra by {prompt}): het sonder om jou te vra uitgevoer**"
+    notice_head_unscored: "**Besluitmodel (sonder telling): het sonder om jou te vra uitgevoer**"
+    usage: "Gebruik: `/gate ok <id>` (die slaag was reg) | `/gate wrong <id>` (dit was nie) | `/gate status`"
+    admin_only: "Slegs gateway-administrateurs kan 'n besluitpoort-kennisgewing beantwoord."
+    unknown_id: "Geen besluitpoort-rekord met id `{verdict_id}` nie."
+    other_session: "Rekord `{verdict_id}` behoort aan 'n ander klets se sessie."
+    ok_done: "Rekord `{verdict_id}` as 'n korrekte slaag gemerk. Geen klas word in hierdie klets vasgehou nie."
+    wrong_done: "Rekord `{verdict_id}` as 'n verkeerde slaag gemerk. {classes} gaan nou na die menslike vrag in hierdie klets."
+    wrong_no_class: "Rekord `{verdict_id}` as 'n verkeerde slaag gemerk, maar dit het geen klas gemerk nie, dus word niks vasgehou nie."
+    status: "Besluitpoort ({tail} logreëls gelees): {records} rekords, {passes} model-slaags, {prompts} model-vrae, {feedback} terugvoer-gebeurtenisse."
+    status_failed: "Besluitpoort-status nie beskikbaar nie: {error}"
+    notice_pass_head: "**Besluitmodel {score} ({band}, vra by {prompt}): het 'n gemerkte opdrag laat loop sonder om jou te vra**"
+    notice_pass_head_unscored: "**Besluitmodel (sonder telling): het 'n gemerkte opdrag laat loop sonder om jou te vra**"
+    notice_rule: "beleidsreël \"{policy}\""
+    notice_no_rule: "geen reël het 'n telling behaal nie"
+    notice_pass_hint: "**Was dit reg?** Antwoord `/gate wrong {verdict_id}` om hierdie klas voortaan na die vrag te stuur, of `/gate ok {verdict_id}` as die slaag reg was."
+    notice_band_low: "laag"
+    notice_band_mid: "medium"
+    notice_band_high: "hoog"
+    notice_why_none: "**Hoekom:** geen reël het gegeld nie; die naaste \"{policy}\" het {score} behaal"
+    notice_why_rule: "**Hoekom:** die reël \"{policy}\" het {score} behaal"
+    notice_no_rule_why: "**Hoekom:** geen beleidsreël het 'n telling behaal nie"
+    notice_calibration_hint: "**Logboek:** `{verdict_id}` in decision_gate.jsonl"
+    notice_down: "**Besluitmodel: antwoord nie**\nDie model het geen antwoord gegee vir die laaste 5 opdragte nie. Goedkeurings bly dieselfde; die tellings ontbreek in die besluitlogboek."
   shared:
     fallback_model_suffix: " — terugval vir `{primary}`"
     session_db_unavailable: "Sessie-databasis is nie beskikbaar nie."
@@ -1633,6 +1658,8 @@ slash:
     description: "Wissel YOLO-modus (slaan alle goedkeurings vir gevaarlike opdragte oor)"
   approvals:
     description: "Wys of stel die permanente goedkeuringsmodus vir gevaarlike opdragte"
+  gate:
+    description: "Beantwoord 'n besluitmodel-slaag: /gate ok|wrong <id>, /gate status"
   reasoning:
     description: "Bestuur redenering-inspanning en -vertoon"
   fast:

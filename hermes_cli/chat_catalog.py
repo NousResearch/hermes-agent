@@ -1,7 +1,7 @@
 """Admit only chat models into shared chat catalogs.
 
-Generation models are identified by the capability type or name shape the
-catalog already publishes. Missing, malformed, or unknown metadata fails open.
+Generation and other non-chat models are identified by the capability type,
+``mode`` or name shape the catalog already publishes. Missing, malformed, or unknown metadata fails open.
 No single model id is special-cased.
 """
 
@@ -20,6 +20,13 @@ _GENERATION_TYPES = frozenset({
     "video_generation",
     "video-generation",
     "video-gen",
+})
+
+# A row's own ``mode`` (LiteLLM's proxy stamps it on every ``/v1/models`` entry) naming a surface
+# with no chat completions route. ``chat``, ``completion``, ``responses`` and unknown modes stay.
+_NON_CHAT_MODES = frozenset({
+    "embedding", "rerank", "moderation", "image_generation", "image_edit", "video_generation",
+    "audio_transcription", "audio_speech", "ocr",
 })
 
 _GENERATION_OUTPUTS = frozenset({"image", "video"})
@@ -72,6 +79,9 @@ def catalog_item_is_generation(item: Any) -> bool:
     if not isinstance(item, dict):
         return False
     if model_id_is_generation(item.get("id")):
+        return True
+    mode = item.get("mode")
+    if isinstance(mode, str) and mode.strip().lower() in _NON_CHAT_MODES:
         return True
     capabilities = item.get("capabilities")
     if isinstance(capabilities, dict):

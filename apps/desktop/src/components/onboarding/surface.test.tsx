@@ -85,6 +85,35 @@ it('bounds manual V2 setup, preserves key drafts on outside clicks, and returns 
   expect($desktopOnboarding.get().configured).toBe(true)
 })
 
+it('shows an interactive provider dialog when reopened after Begin without remounting', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  $shellChoice.set(true)
+  $desktopOnboarding.set({
+    ...idle,
+    manual: true,
+    flow: {
+      status: 'confirming_model',
+      currentModel: 'test-model',
+      label: 'Test',
+      providerSlug: 'test',
+      saving: false,
+      savedModel: true
+    }
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <DesktopOnboardingOverlay enabled={false} profile="default" requestGateway={pendingGateway} />
+    </QueryClientProvider>
+  )
+  fireEvent.click(screen.getByRole('button', { name: /Begin/ }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), { timeout: 3000 })
+  act(() => $desktopOnboarding.set({ ...idle, manual: true, mode: 'apikey' }))
+  const dialog = screen.getByRole('dialog', { name: en.onboarding.headerTitle })
+  expect(dialog.classList.contains('opacity-0')).toBe(false)
+  expect(dialog.classList.contains('pointer-events-none')).toBe(false)
+  client.clear()
+})
+
 it('keeps classic manual setup and its existing close action', () => {
   $shellChoice.set(false)
   $desktopOnboarding.set({ ...idle, manual: true })

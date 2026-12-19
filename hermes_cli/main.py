@@ -2994,43 +2994,10 @@ _DEFAULT_BUILD_CLI_PARSER = _build_cli_parser
 
 
 def _parse_cli_args(parser, subparsers, argv):
-    """Parse ``argv`` with the bpo-9338 subparser-routing workaround.
+    """Parse ``argv`` with the bpo-9338 subparser-routing workaround."""
+    from hermes_cli._parser import parse_cli_args
 
-    On Python <3.11 argparse fails to route subcommand tokens when the parent
-    has nargs='?' optionals (--continue): "unrecognized arguments: model". When
-    argv holds a known subcommand token, set subparsers.required=True to force
-    routing; if that fails (``hermes -c model`` — 'model' is the session name)
-    fall back to the default behaviour.
-    """
-    import io as _io
-
-    _processed_argv = _coalesce_session_name_args(argv)
-    _known_cmds = (
-        set(subparsers.choices.keys()) if hasattr(subparsers, "choices") else set()
-    )
-    _has_cmd_token = any(
-        t in _known_cmds for t in _processed_argv if not t.startswith("-")
-    )
-    if not _has_cmd_token:
-        subparsers.required = False
-        return parser.parse_args(_processed_argv)
-
-    from contextlib import redirect_stderr, redirect_stdout
-
-    subparsers.required = True
-    speculative_stdout = _io.StringIO()
-    try:
-        with redirect_stderr(_io.StringIO()), redirect_stdout(speculative_stdout):
-            args = parser.parse_args(_processed_argv)
-    except SystemExit as exc:
-        if exc.code == 0:
-            print(speculative_stdout.getvalue(), end="")
-            raise
-        # Discard speculative diagnostics, including structured errors on stdout.
-        subparsers.required = False
-        return parser.parse_args(_processed_argv)
-    print(speculative_stdout.getvalue(), end="")
-    return args
+    return parse_cli_args(parser, subparsers, _coalesce_session_name_args(argv))
 
 
 def _default_to_chat(args) -> None:

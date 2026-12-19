@@ -1136,9 +1136,9 @@ pub const MAX_CRON_SPREAD_SECS: i64 = 3600;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CronSpreadConfig {
     /// Maximum delay in seconds, inclusive.
-    pub max_spread_secs: i64,
+    max_spread_secs: i64,
     /// Stable salt used to derive each job's delay.
-    pub salt: String,
+    salt: String,
 }
 
 impl CronSpreadConfig {
@@ -1152,6 +1152,20 @@ impl CronSpreadConfig {
             max_spread_secs,
             salt: salt.into(),
         })
+    }
+
+    /// Return the maximum delay in seconds, inclusive.
+    ///
+    /// A zero value disables spreading.
+    #[must_use]
+    pub const fn max_spread_secs(&self) -> i64 {
+        self.max_spread_secs
+    }
+
+    /// Return the stable salt used to derive each job's delay.
+    #[must_use]
+    pub fn salt(&self) -> &str {
+        &self.salt
     }
 }
 
@@ -1219,12 +1233,12 @@ fn is_due_with_spread(
         return Ok(false);
     }
     match spread {
-        Some(spread) => {
-            Ok(
-                effective_due_at(nominal_slot, &job.id, spread.max_spread_secs, &spread.salt)?
-                    <= now,
-            )
-        }
+        Some(spread) => Ok(effective_due_at(
+            nominal_slot,
+            &job.id,
+            spread.max_spread_secs(),
+            spread.salt(),
+        )? <= now),
         None => Ok(true),
     }
 }
@@ -1235,8 +1249,14 @@ fn invalid_cron_spread_secs(max_spread_secs: i64) -> HermesError {
     ))
 }
 
-fn normalize_spread_salt(salt: &str) -> &str {
-    salt.trim().trim_start_matches('\u{feff}').trim()
+fn normalize_spread_salt(mut salt: &str) -> &str {
+    loop {
+        let trimmed = salt.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+        if trimmed == salt {
+            return salt;
+        }
+        salt = trimmed;
+    }
 }
 
 fn cron_spread_hash(job_id: &str, nominal_slot: OffsetDateTime, salt: &str) -> u64 {
@@ -1570,8 +1590,8 @@ mod tests {
     #[test]
     fn cron_spread_config_rejects_invalid_bounds() {
         let config = CronSpreadConfig::new(MAX_CRON_SPREAD_SECS, "stable salt").unwrap();
-        assert_eq!(config.max_spread_secs, MAX_CRON_SPREAD_SECS);
-        assert_eq!(config.salt, "stable salt");
+        assert_eq!(config.max_spread_secs(), MAX_CRON_SPREAD_SECS);
+        assert_eq!(config.salt(), "stable salt");
 
         for value in [i64::MIN, -1, MAX_CRON_SPREAD_SECS + 1, i64::MAX] {
             assert!(matches!(
@@ -1579,6 +1599,14 @@ mod tests {
                 Err(HermesError::Validation(_))
             ));
         }
+    }
+
+    #[test]
+    fn cron_spread_salt_normalization_reaches_a_fixpoint() {
+        let raw = "\u{feff} \u{feff}stable salt";
+        let normalized = normalize_spread_salt(raw);
+        assert_eq!(normalized, "stable salt");
+        assert_eq!(normalize_spread_salt(normalized), normalized);
     }
 
     #[test]
@@ -1610,9 +1638,13 @@ mod tests {
         let (job_id, effective) = (0..2)
             .find_map(|index| {
                 let job_id = format!("spread-{index}");
-                let effective =
-                    effective_due_at(scheduled_at, &job_id, spread.max_spread_secs, &spread.salt)
-                        .unwrap();
+                let effective = effective_due_at(
+                    scheduled_at,
+                    &job_id,
+                    spread.max_spread_secs(),
+                    spread.salt(),
+                )
+                .unwrap();
                 (effective > scheduled_at).then_some((job_id, effective))
             })
             .unwrap();

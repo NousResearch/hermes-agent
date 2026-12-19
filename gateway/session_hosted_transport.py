@@ -74,7 +74,8 @@ def owner_request(home, verb, params, *, timeout=30):
     if response.get('ok') is not True:
         reason = str(response.get('error', '')).split(': ')[-1]
         if reason not in {'permission_denied', 'profile_mismatch', 'invalid_params', 'unknown_execution',
-                          'stale_generation', 'admission_conflict', 'response_too_large', 'request_too_large'}:
+                          'stale_generation', 'admission_conflict', 'stale_hosted_task', 'response_too_large',
+                          'request_too_large'}:
             reason = 'runtime_draining'
         raise AuthorityRefusal(reason)
     if response.get('protocol') != 1 or response.get('id') != 1:
@@ -289,6 +290,10 @@ def _check_remote_hosted_admission(authority, ref, row):
         if row['payload'] != attested_submission_payload(
                 attested['prompt'], attested['attachments'], attested.get('attachment_digests')):
             raise ValueError('input changed')
+    except AuthorityRefusal:
+        # A source that no longer holds the attempt answers stale_hosted_task; the target needs that
+        # verdict to settle the row, so it is not folded into a hard denial here.
+        raise
     except (ValueError, KeyError, TypeError) as exc:
         raise AuthorityRefusal('permission_denied') from exc
     if attested.get('retired') is True:  # the source says this unchanged attempt is over

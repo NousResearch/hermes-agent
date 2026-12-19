@@ -348,9 +348,16 @@ test('bot on a remote secondary connection: a client-only image reaches it as by
         'the model received the client image bytes'
       ).toBe(true)
 
+      const everySent = JSON.stringify(provider.completions.map(c => c.body))
+      expect(everySent.includes(picturesDir), 'no client-only picture path ever reached the backend').toBe(false)
+      // Execution on this computer (default Ask every time) intentionally describes the desktop's own
+      // home/cwd in the system prompt; non-system messages must still never carry any client-side path.
+      const nonSystemMessages = provider.completions.flatMap(c =>
+        Array.isArray(c.body?.messages) ? c.body.messages.filter((m: any) => m?.role !== 'system') : []
+      )
       expect(
-        JSON.stringify(provider.completions.map(c => c.body)).includes(clientBox.root),
-        'no client-side path ever reached the backend'
+        JSON.stringify(nonSystemMessages).includes(clientBox.root),
+        'no client-side path ever reached a non-system message'
       ).toBe(false)
       expect(JSON.stringify(ws.sent).includes(clientPath), 'the client path never went on the wire').toBe(false)
     })

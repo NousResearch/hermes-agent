@@ -261,13 +261,19 @@ def credential_env_keys() -> dict[str, str]:
 
 
 def _env_values(env_path: Path, wanted: Optional[dict[str, str]] = None) -> dict[str, str]:
-    """Non-blank assignments in ``env_path`` (restricted to ``wanted`` keys when given)."""
+    """Non-blank resolved assignments in ``env_path`` (restricted to ``wanted`` keys when given).
+
+    Uses ``hermes_cli.env_loader.resolve_home_dotenv`` without the managed layer (satellite-safe lookup,
+    ``home_runs_elsewhere`` respected) so ``KEY=${OTHER}`` expands identically for launch and
+    routed profiles without leaking launch ``os.environ`` secrets into another profile.
+    """
     values: dict[str, str] = {}
     if not env_path.is_file():
         return values
-    from dotenv import dotenv_values
+    from hermes_cli.env_loader import resolve_home_dotenv  # health: allow PLC0415 -- env_loader is heavy (60+ modules) and this module imports without it
     with contextlib.suppress(Exception):
-        for key, value in (dotenv_values(env_path, encoding="utf-8-sig") or {}).items():
+        resolved = resolve_home_dotenv(env_path.parent, include_managed=False)
+        for key, value in resolved.items():
             if (wanted is None or key in wanted) and value and value.strip():
                 values[key] = value.strip()
     return values

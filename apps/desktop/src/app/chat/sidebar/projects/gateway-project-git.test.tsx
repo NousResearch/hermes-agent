@@ -1,8 +1,10 @@
 import { cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { ConfirmHost } from '@/components/confirm-host'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import type { HermesApiRequest } from '@/global'
+import { $confirmRequest } from '@/store/confirm'
 import { $dismissedWorktreeIds, dismissWorktree } from '@/store/layout'
 import { $startWorkSessionRequest, $worktreeDialog } from '@/store/projects'
 
@@ -74,6 +76,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  $confirmRequest.set(null)
   cleanup()
   $worktreeDialog.set(null)
   $dismissedWorktreeIds.set([])
@@ -168,6 +171,7 @@ describe("another gateway's project git", () => {
           renderRows={() => null}
           repoWorktrees={{ '/code/app': [feat] }}
         />
+        <ConfirmHost />
       </SidebarProvider>
     )
 

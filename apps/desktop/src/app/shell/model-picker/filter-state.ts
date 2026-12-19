@@ -35,6 +35,12 @@ export function modelPickerKey(provider: string, model: string): string {
   return `${provider}::${model}`
 }
 
+/** Display bare lowercase `custom` provider names as `Custom` in the picker UI
+ *  without touching backend payloads or deliberate provider casing. */
+export function providerDisplayName(name: string): string {
+  return name.trim() === 'custom' ? 'Custom' : name
+}
+
 const RECENT_STORAGE_KEY = 'hermes.desktop.modelPicker.recents.v1'
 const RECENT_LIMIT = 24
 
@@ -237,7 +243,9 @@ export function describeProviderFilter(
   }
 
   return formatModelPickerCopy(copy.providerFilterActive, {
-    provider: providers.find(provider => provider.slug === state.providerId)?.name ?? state.providerId
+    provider: providerDisplayName(
+      providers.find(provider => provider.slug === state.providerId)?.name ?? state.providerId
+    )
   })
 }
 

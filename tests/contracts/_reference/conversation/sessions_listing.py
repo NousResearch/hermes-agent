@@ -18,6 +18,7 @@ from persistence.conversation.sessions import (
     END_REASON_COMPRESSION,
     INTERNAL_LISTING_SOURCES,
     LOCAL_CHAT_PREFIX,
+    PREVIEW_MAX_CHARS,
     SKILL_SCAFFOLD_PREFIX,
     CronRunEntry,
     CronRunIdentity,
@@ -53,7 +54,7 @@ from session_rules.legacy_local import same_owner
 from .._authority import authority_state
 from .sessions_titles_config import ascii_lower
 
-_PREVIEW_MAX_CHARS = 60
+_PREVIEW_MAX_CHARS = PREVIEW_MAX_CHARS
 # The store's reset boundaries: a child riding its parent's routing key after one is a legacy reset child.
 _RESET_END_REASONS = ("session_reset", "session_switch", "idle", "daily", "suspended", "resume_pending_expired")
 _CRON_PRINCIPAL_ID = "cron-owner"
@@ -422,7 +423,12 @@ class SessionListingMixin:
     def _counted(self, scope: ProfileScope, query: SessionCountQuery) -> list[dict[str, Any]]:
         table = self._table(scope)
         superseded = self._local_lineage_index(scope, table)[0] if query.exclude_children else set()
-        return [row for sid, row in table.items() if sid not in superseded and self._matches_filters(scope, table, row, query, query.exclude_children)]
+        hidden_ok = query.include_hidden or query.archived_only
+        return [
+            row for sid, row in table.items()
+            if sid not in superseded and (hidden_ok or not row["hidden"])
+            and self._matches_filters(scope, table, row, query, query.exclude_children)
+        ]
 
     def count_sessions(self, query: SessionCountQuery = SessionCountQuery()) -> int:
         scope = self._backend.scope

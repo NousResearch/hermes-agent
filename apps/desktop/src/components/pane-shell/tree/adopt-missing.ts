@@ -6,6 +6,7 @@ import {
   groupLeafIds,
   type GroupNode,
   insertAtGroup,
+  isOutsideChatRow,
   type LayoutNode
 } from './model'
 
@@ -31,15 +32,32 @@ export interface ResolveAdoptTargetOptions {
 const edgeForPlacement = (placement?: string): DropPosition =>
   placement === 'left' || placement === 'right' || placement === 'bottom' ? placement : 'center'
 
-const allowsGroup = (group: GroupNode | null, allowSessions: boolean): group is GroupNode =>
-  group !== null && (allowSessions || !group.panes.includes('sessions'))
+const allowsGroup = (tree: LayoutNode, group: GroupNode | null, placement: string | undefined): group is GroupNode => {
+  if (!group) {
+    return false
+  }
+
+  if (placement === 'left') {
+    return true
+  }
+
+  if (group.panes.includes('sessions')) {
+    return false
+  }
+
+  if (placement === 'right') {
+    return !group.panes.includes('workspace') && !group.panes.some(id => isOutsideChatRow(tree, id))
+  }
+
+  return true
+}
 
 function findSiblingTarget(
   next: LayoutNode,
   source: LayoutNode,
   have: ReadonlySet<string>,
   paneId: string,
-  allowSessions: boolean
+  placement: string | undefined
 ): AdoptTarget | null {
   const sourceGroup = findGroupOfPane(source, paneId)
 
@@ -54,7 +72,7 @@ function findSiblingTarget(
 
     const group = findGroupOfPane(next, sibling)
 
-    if (allowsGroup(group, allowSessions)) {
+    if (allowsGroup(next, group, placement)) {
       return { anchorPaneId: sibling, groupId: group.id, pos: 'center' }
     }
   }
@@ -91,8 +109,7 @@ function findPlacementTarget(
   next: LayoutNode,
   paneId: string,
   placement: string | undefined,
-  hintOf: (id: string) => AdoptPaneHint | undefined,
-  allowSessions: boolean
+  hintOf: (id: string) => AdoptPaneHint | undefined
 ): AdoptTarget | null {
   if (!placement) {
     return null
@@ -105,7 +122,7 @@ function findPlacementTarget(
 
     const group = findGroupOfPane(next, id)
 
-    if (allowsGroup(group, allowSessions)) {
+    if (allowsGroup(next, group, placement)) {
       return { anchorPaneId: id, groupId: group.id, pos: 'center' }
     }
   }
@@ -162,7 +179,7 @@ export function resolveAdoptTarget(
 
   return (
     findDockTarget(next, have, hint, allowSessions) ??
-    findPlacementTarget(next, paneId, placement, hintOf, allowSessions) ??
+    findPlacementTarget(next, paneId, placement, hintOf) ??
     findFallbackTarget(next, placement, allowSessions, options.mainPaneId, options.fallbackToAnyLeaf ?? false)
   )
 }
@@ -214,9 +231,10 @@ export function adoptMissingPanesFromSource(
       continue
     }
 
-    const allowSessions = hintOf(paneId)?.placement === 'left'
+    const placement = hintOf(paneId)?.placement
     const landing =
-      findSiblingTarget(next, source, have, paneId, allowSessions) ??
+      findSiblingTarget(next, source, have, paneId, placement) ??
+      (placement === 'right' ? findPlacementTarget(next, paneId, placement, hintOf) : null) ??
       resolveAdoptTarget(next, paneId, hintOf, { fallbackToAnyLeaf: true, have, mainPaneId })
 
     if (landing) {

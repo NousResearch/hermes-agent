@@ -6,7 +6,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { type BrowserNotifyPayload, showBrowserNotification } from '@/lib/browser-notifications'
 
-import { dispatchNativeNotification, setNativeNotifyEnabled, setNativeNotifyKind, turnDoneNotificationWouldFire } from './native-notifications'
+import {
+  __resetTrackedDesktopChatSessionsForTests,
+  dispatchNativeNotification,
+  noteDesktopChatSession,
+  setNativeNotifyEnabled,
+  setNativeNotifyKind,
+  turnDoneHostCanAlert,
+  turnDoneNotificationWouldFire
+} from './native-notifications'
 import { __resetNativeNotifyBaselineForTests, markNativeNotifyBaseline } from './notify-baseline'
 import { setActiveSessionId } from './session'
 
@@ -36,12 +44,14 @@ beforeEach(() => {
   setNativeNotifyEnabled(true)
   setNativeNotifyKind('turnDone', true)
   __resetNativeNotifyBaselineForTests()
+  __resetTrackedDesktopChatSessionsForTests()
 })
 
 afterEach(() => {
   delete desktopWindow.hermesDesktop
   delete document.documentElement.dataset.hermesDesktopHost
   setActiveSessionId(null)
+  __resetTrackedDesktopChatSessionsForTests()
   vi.unstubAllGlobals()
 })
 
@@ -127,5 +137,62 @@ describe('turnDoneNotificationWouldFire', () => {
 
     expect(predicted).toBe(permission === 'granted')
     expect(shown.length > 0).toBe(predicted)
+  })
+
+  it('agrees with dispatch for tracked non-active Desktop chats when backgrounded and when focused', async () => {
+    const supported = Promise.resolve(true)
+    desktopWindow.hermesDesktop = { notify: vi.fn(async () => true), notifySupported: () => supported } as unknown as Window['hermesDesktop']
+    const trackedId = `session-${(counter += 1)}`
+    setActiveSessionId('other-chat')
+    noteDesktopChatSession(trackedId)
+
+    setWindow({ focused: false, hidden: false })
+    turnDoneNotificationWouldFire(trackedId)
+    await supported
+    expect(turnDoneNotificationWouldFire(trackedId)).toBe(true)
+    expect(dispatchNativeNotification({ kind: 'turnDone', sessionId: trackedId, title: 'done' })).toBe(true)
+
+    setWindow({ focused: true, hidden: false })
+    expect(turnDoneNotificationWouldFire(trackedId)).toBe(false)
+    expect(dispatchNativeNotification({ kind: 'turnDone', sessionId: trackedId, title: 'done' })).toBe(false)
+  })
+})
+
+describe('turnDoneHostCanAlert', () => {
+  it('checks prefs, turnDone kind, baseline, and Desktop host support independent of active session', async () => {
+    const supported = Promise.resolve(true)
+    desktopWindow.hermesDesktop = { notify: vi.fn(async () => true), notifySupported: () => supported } as unknown as Window['hermesDesktop']
+    setActiveSessionId(null)
+    setWindow({ focused: true, hidden: false })
+
+    // Not known yet until main answers.
+    expect(turnDoneHostCanAlert()).toBe(false)
+    await supported
+    expect(turnDoneHostCanAlert()).toBe(true)
+
+    setNativeNotifyKind('turnDone', false)
+    expect(turnDoneHostCanAlert()).toBe(false)
+    setNativeNotifyKind('turnDone', true)
+
+    setNativeNotifyEnabled(false)
+    expect(turnDoneHostCanAlert()).toBe(false)
+    setNativeNotifyEnabled(true)
+
+    markNativeNotifyBaseline()
+    expect(turnDoneHostCanAlert()).toBe(false)
+    __resetNativeNotifyBaselineForTests()
+    expect(turnDoneHostCanAlert()).toBe(true)
+  })
+
+  it.each(['granted', 'denied', 'default'] as const)('Webapp: live permission %s', permission => {
+    document.documentElement.dataset.hermesDesktopHost = 'browser'
+    desktopWindow.hermesDesktop = { notify: async (payload: BrowserNotifyPayload) => showBrowserNotification(payload) } as unknown as Window['hermesDesktop']
+    FakeNotification.permission = permission
+
+    expect(turnDoneHostCanAlert()).toBe(permission === 'granted')
+  })
+
+  it('returns false without a bridge', () => {
+    expect(turnDoneHostCanAlert()).toBe(false)
   })
 })

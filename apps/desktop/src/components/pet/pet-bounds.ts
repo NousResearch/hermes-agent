@@ -5,6 +5,7 @@
  * load instead of rendering the pet behind the titlebar.
  */
 
+import { layoutViewport } from '@/lib/browser-zoom'
 import { storedString } from '@/lib/storage'
 
 // v2: positions are now top/left anchored (v1 stored bottom-anchored values,
@@ -13,6 +14,12 @@ export const PET_POSITION_KEY = 'hermes.desktop.pet-position.v2'
 
 // Stand-in pet size for the pre-load clamp (real size flows in with `info`).
 export const NOMINAL_PET_PX = 96
+
+// Sprites carry a few px of transparent padding below the feet; resting sinks
+// the pet by this much so the visible feet meet the surface instead of hovering.
+// The resting position therefore hangs this far past a surface flush with the
+// window bottom, and the clamp must allow it (#167865 review).
+export const PET_FEET_DROP_PX = 4
 
 export interface PetPoint {
   x: number
@@ -25,9 +32,24 @@ export interface PetViewportSize {
 }
 
 /**
- * Clamp a pet's top-left so the whole sprite stays on-screen and below the
- * native drag chrome. `top` wins over `height - petH` in a window too short to
- * hold both, so the pet is always reachable rather than parked under the band.
+ * The pet's viewport in the same coordinate space as its `position: fixed`
+ * `left`/`top`: layout CSS pixels. Under the Webapp's CSS zoom `window.innerWidth`
+ * reports screen pixels, so the raw viewport must be divided by the active scale
+ * or the bottom-right clamp lands off the visible page (#165956).
+ */
+export function petViewport(): PetViewportSize {
+  const { height, width } = layoutViewport()
+
+  return { height: height || 600, width: width || 800 }
+}
+
+/**
+ * Clamp a pet's top-left so the whole visible sprite stays on-screen and below
+ * the native drag chrome. The transparent foot padding may sit
+ * `PET_FEET_DROP_PX` past the bottom edge, so a pet resting on the window floor
+ * (`groundTop`) is not clamped above its resting line and pushed into a fall
+ * loop. `top` wins over `height - petH` in a window too short to hold both, so
+ * the pet is always reachable rather than parked under the band.
  */
 export function clampPetPoint(
   x: number,
@@ -35,11 +57,11 @@ export function clampPetPoint(
   petW: number,
   petH: number,
   top: number,
-  viewport: PetViewportSize = { height: window.innerHeight || 600, width: window.innerWidth || 800 }
+  viewport: PetViewportSize = petViewport()
 ): PetPoint {
   return {
     x: Math.min(Math.max(0, x), Math.max(0, viewport.width - petW)),
-    y: Math.min(Math.max(top, y), Math.max(top, viewport.height - petH))
+    y: Math.min(Math.max(top, y), Math.max(top, viewport.height - petH + PET_FEET_DROP_PX))
   }
 }
 
@@ -49,7 +71,7 @@ export function clampPetPoint(
  * comes back below it, so the pet is grabbable again on the next click.
  */
 export function loadPetPosition(top: number): PetPoint {
-  const viewport = { height: window.innerHeight || 600, width: window.innerWidth || 800 }
+  const viewport = petViewport()
 
   try {
     const raw = storedString(PET_POSITION_KEY)

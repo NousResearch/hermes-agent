@@ -1,0 +1,23 @@
+name: web-contextdev
+repo: https://github.com/coldstack-dev/hermes-plugin-contextdev
+sha: 534ef1e9a57f15e62a57934fcabc7d26ab540206
+description: >-
+  Context.dev web search and clean Markdown extraction backend for Hermes Agent
+  (provides web provider contextdev). Supports keyless /web/search and
+  /web/scrape once selected, or set CONTEXT_DEV_API_KEY for higher quotas.
+  Zero mandatory runtime dependencies (Python stdlib only). Disclosure — web
+  backend connector; search queries, target URLs, and your optional
+  CONTEXT_DEV_API_KEY go to api.context.dev (or CONTEXT_DEV_BASE_URL when set).
+  No arbitrary local file access, hooks, or background processes.
+maintainer: TayHCode
+tier: community
+category: web
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/coldstack-dev/hermes-plugin-contextdev#readme
+version: "0.1.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

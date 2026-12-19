@@ -667,6 +667,6 @@ def test_pid_alive_reads_a_proxy_that_exited_after_the_liveness_probe_as_dead(he
     finally:
         proxy.kill()
         proxy.wait()
-    monkeypatch.setattr(psutil, "pid_exists", lambda pid: True)  # the probe ran before the exit
+    monkeypatch.setattr(ip, "pid_exists_stdlib", lambda pid: True)  # the probe ran before the exit
     assert ip._pid_alive(proxy.pid) is False
     ip._run.assert_not_called()

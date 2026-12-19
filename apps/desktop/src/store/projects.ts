@@ -10,13 +10,12 @@ import {
   projectOwnerBySessionId,
   type SidebarProjectTree
 } from '@/app/chat/sidebar/projects/workspace-groups'
-import type { HermesGitBaseBranch, HermesGitBranch } from '@/global'
+import type { HermesGitBaseBranch, HermesGitBranch, HermesWorktreeAddOptions } from '@/global'
 import { getHermesConfig, hermesApi, type HermesGateway, type SessionInfo } from '@/hermes'
 import { translateNow } from '@/i18n'
-import { desktopDefaultCwd, isDesktopFsRemoteMode, selectDesktopPaths, writeDesktopFileText } from '@/lib/desktop-fs'
+import { isDesktopFsRemoteMode, writeDesktopFileText } from '@/lib/desktop-fs'
 import { desktopGit, desktopGitFor, type GitOwnerRoute, scanRemoteWorkspaceRepos } from '@/lib/desktop-git'
 import { isMissingRestEndpoint, isMissingRpcMethod } from '@/lib/gateway-rpc'
-import { isUnderPath } from '@/lib/path-compare'
 import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
 import { nextDeltaFenceTick, recordDeltaRefreshCommit } from '@/store/delta-refresh-watermarks'
 import { revealFile } from '@/store/file-actions'
@@ -31,6 +30,7 @@ import { setGatewayProjectAppearance } from '@/store/gateway-project-looks'
 import { $sidebarShowAllSessions, setSidebarAgentsGrouped } from '@/store/layout'
 import { notify } from '@/store/notifications'
 import { scopedPinnedIdsForConnection } from '@/store/pinned-session-hints'
+import { evictRemovedPortalRows } from '@/store/portal-project-delta'
 import { ownerSupportsProjectMembership } from '@/store/portal-projects'
 import {
   $activeGatewayProfile,
@@ -41,7 +41,8 @@ import {
   normalizeProfileKey,
   requestFreshSession
 } from '@/store/profile'
-import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
+import { projectForCwd } from '@/store/project-cwd-match'
+import { $projectScope } from '@/store/project-scope'
 import {
   $currentCwd,
   $selectedStoredSessionId,
@@ -57,6 +58,7 @@ import {
   captureSessionTombstoneGenerations,
   sessionRemovalIntersected,
   type SessionTombstoneGenerationSnapshot,
+  takeSessionRemovalOwners,
   tombstoneRowIds
 } from '@/store/session-removal'
 import type { ProjectInfo, ProjectsPayload } from '@/types/hermes'
@@ -72,8 +74,11 @@ export const $projects = atom<ProjectInfo[]>([])
 
 // The atom itself lives in ./project-tree (a leaf); re-exported here so every
 // existing import path keeps working — projects.ts remains its only writer.
+import { pickProjectFolder, pickProjectFolders } from './project-folder-picker'
 import { $projectTree } from './project-tree'
+import { confirmLowDiskRetry, worktreeLowDiskOf } from './worktree-low-disk'
 export { $projectTree }
+export { pickProjectFolder, pickProjectFolders }
 
 let projectTreeConnectionId: null | string = null
 
@@ -162,18 +167,18 @@ export function goToProject(id: string, options?: { newSession?: boolean }): voi
 
 // The cwd a NEW chat should start in.
 //
-// Priority (first hit wins):
-//   1. Explicit sidebar project scope (drilled into a project / Home bucket)
-//   2. Configured default project dir (detached otherwise — in BOTH local and
-//      remote mode; a bare new chat never inherits the sticky remembered cwd,
-//      #57911 / #84220)
+// A new chat starts in Home (no folder) however the sidebar is scoped; the
+// composer's folder pill (or a project's own "+") is how you pick a project.
+// Only an explicit default-project-dir setting pre-attaches (detached
+// otherwise — in BOTH local and remote mode; a bare new chat never inherits
+// the sticky remembered cwd, #57911 / #84220).
 //
-// The "active project" is just an atom ($projectScope) — so inside a project a
-// new session (cmd-n, the trunk "+") starts at that project's root (its primary
-// repo = the default-branch checkout). Outside one it does NOT inherit the chat
-// you were looking at: after a restart that's the just-resumed session, whose
-// stored cwd is often a home-dir fallback, so every new chat landed there
-// instead of the configured default (#71873, #80213, #77496).
+// Being scoped into a project (the $projectScope atom) used to root cmd-n and
+// the trunk "+" at that project's root, and the scope is persisted, so after a
+// restart every new chat landed in whichever project was entered last. It no
+// longer does: the focused session's stored cwd is not inherited either — after
+// a restart that's the just-resumed session, whose stored cwd is often a
+// home-dir fallback (#71873, #80213, #77496).
 export function resolveNewSessionCwd(profile?: string): string {
   const scope = $projectScope.get()
 
@@ -181,14 +186,6 @@ export function resolveNewSessionCwd(profile?: string): string {
   // than silently attaching to the configured default dir and leaving Home.
   if (scope === NO_PROJECT_ID) {
     return ''
-  }
-
-  if (scope !== ALL_PROJECTS) {
-    const cwd = projectRootCwd($projectTree.get().find(node => node.id === scope))
-
-    if (cwd) {
-      return cwd
-    }
   }
 
   // A tile names its profile before $newChatProfile catches up. The folder
@@ -215,68 +212,24 @@ export function followEnteredProjectCwd(cwd: string): void {
   setCurrentCwd(target)
 }
 
-// The project (explicit or auto) that owns `cwd`, by longest path match across
-// the live tree. Null when no project covers it (it'll surface as a fresh
-// auto-project on the next tree refresh).
+// The project (explicit or auto) that owns `cwd` (projectForCwd). Null when no
+// project covers it (it'll surface as a fresh auto-project on the next tree refresh).
 export function projectIdForCwd(cwd: string): null | string {
-  let best: null | string = null
-  let bestLen = -1
-
-  for (const project of $projectTree.get()) {
-    // Match project + repo roots AND each worktree-lane path: a linked worktree
-    // (e.g. a sibling `repo-retry`) lives OUTSIDE the repo root, so root-prefix
-    // matching alone would miss it — but it's still part of the project.
-    const paths = [project.path, ...project.repos.flatMap(repo => [repo.path, ...repo.groups.map(group => group.path)])]
-
-    for (const path of paths) {
-      const p = (path || '').trim()
-
-      if (p && isUnderPath(p, cwd) && p.length > bestLen) {
-        bestLen = p.length
-        best = project.id
-      }
-    }
-  }
-
-  return best
+  return projectForCwd($projectTree.get(), cwd)?.id ?? null
 }
 
-// The display NAME of the explicit, named project owning `cwd` (longest path
-// match), or null when the cwd sits in no named project. The status bar reads
-// this to label the workspace by project instead of the bare cwd leaf. We skip
-// auto-projects (a repo root promoted with no projects.db row) and the synthetic
-// Home bucket on purpose: those have no human name, so their sessions keep the
-// cwd-leaf label — matching the backend `_project_info_for_cwd`, which
-// only resolves projects.db rows, so the desktop and TUI name the same session
-// identically without threading a second per-session copy through session.info.
+// The display NAME of the explicit, named project owning `cwd`, or null when the
+// cwd sits in no named project. The status bar reads this to label the workspace
+// by project instead of the bare cwd leaf. We skip auto-projects (a repo root
+// promoted with no projects.db row) and the synthetic Home bucket on purpose:
+// those have no human name, so their sessions keep the cwd-leaf label — matching
+// the backend `_project_info_for_cwd`, which only resolves projects.db rows, so
+// the desktop and TUI name the same session identically without threading a
+// second per-session copy through session.info.
 export function projectNameForCwd(cwd: string): null | string {
-  const target = (cwd || '').trim()
+  const named = $projectTree.get().filter(project => !project.isAuto && !project.isNoProject)
 
-  if (!target) {
-    return null
-  }
-
-  let best: null | string = null
-  let bestLen = -1
-
-  for (const project of $projectTree.get()) {
-    if (project.isAuto || project.isNoProject) {
-      continue
-    }
-
-    const paths = [project.path, ...project.repos.flatMap(repo => [repo.path, ...repo.groups.map(group => group.path)])]
-
-    for (const path of paths) {
-      const p = (path || '').trim()
-
-      if (p && isUnderPath(p, target) && p.length > bestLen) {
-        bestLen = p.length
-        best = project.label
-      }
-    }
-  }
-
-  return best
+  return projectForCwd(named, cwd)?.label ?? null
 }
 
 // The active session's agent relocated itself (created/entered another repo or
@@ -584,6 +537,8 @@ function applyProjectTreePayload(
     const pending = new Set([...tombstones].filter(id => scoped.has(id) || inFlight.has(id)))
 
     if (pending.size !== tombstones.size) {
+      // Settled removals: drop the cached copies the tombstone hid BEFORE it goes, or they flash back.
+      evictRemovedPortalRows(takeSessionRemovalOwners([...tombstones].filter(id => !pending.has(id))))
       $removedSessionIds.set(pending)
     }
   }
@@ -1338,6 +1293,7 @@ function projectInfoToTreeNode(project: ProjectInfo): SidebarProjectTree {
     color: project.color ?? null,
     icon: project.icon ?? null,
     isAuto: false,
+    folders: project.folders.map(folder => folder.path),
     repos: [],
     sessionCount: 0,
     previewSessions: []
@@ -1702,10 +1658,11 @@ const gitFor = (owner?: GitOwnerRoute) => (owner ? desktopGitFor(owner) : deskto
 
 // Spin up a fresh worktree the lightest way (`git worktree add -b`) under the
 // repo, returning where Hermes should start working. Git is the source of
-// truth; the caller starts a session in the returned path.
+// truth; the caller starts a session in the returned path. On a nearly full
+// disk both git paths refuse; the user may create it anyway (null on Cancel).
 export async function startWorkInRepo(
   repoPath: string,
-  options?: { name?: string; branch?: string; base?: string; existingBranch?: string },
+  options?: HermesWorktreeAddOptions,
   owner?: GitOwnerRoute
 ): Promise<null | { path: string; branch: string }> {
   const git = gitFor(owner)
@@ -1719,15 +1676,25 @@ export async function startWorkInRepo(
   try {
     result = await git.worktreeAdd(repoPath, options)
   } catch (err) {
-    // Capability gate (#81724): a remote gateway serves worktree ops via the
-    // backend's /api/git mirror, and an older backend may predate it. The raw
-    // failure ("Expected JSON … but got HTML" / a bare 404) reads like a git
-    // error — name the real remedy instead of degrading silently.
-    if ((owner || isDesktopFsRemoteMode()) && isMissingRestEndpoint(err)) {
-      throw new Error(translateNow('sidebar.projects.worktreeStaleBackend'))
-    }
+    const lowDisk = worktreeLowDiskOf(err)
 
-    throw err
+    if (lowDisk) {
+      result = await confirmLowDiskRetry(lowDisk, () =>
+        git.worktreeAdd(repoPath, { ...options, ignoreDiskSpace: true })
+      )
+    } else if ((owner || isDesktopFsRemoteMode()) && isMissingRestEndpoint(err)) {
+      // Capability gate (#81724): a remote gateway serves worktree ops via the
+      // backend's /api/git mirror, and an older backend may predate it. The raw
+      // failure ("Expected JSON … but got HTML" / a bare 404) reads like a git
+      // error — name the real remedy instead of degrading silently.
+      throw new Error(translateNow('sidebar.projects.worktreeStaleBackend'))
+    } else {
+      throw err
+    }
+  }
+
+  if (!result) {
+    return null
   }
 
   bumpWorktrees()
@@ -1788,7 +1755,8 @@ export interface StartWorkSessionRequest {
   openTab?: boolean
   /** The gateway the worktree was made on, when it is not the window's: the session starts there. */
   owner?: GitOwnerRoute
-  path: string
+  /** `null` = Home: a session with no folder. */
+  path: null | string
   token: number
 }
 
@@ -1863,6 +1831,12 @@ export function requestStartWorkSession(
   })
 }
 
+/** Start a fresh session in Home (no folder / cwd), the same path as the sidebar Home row's "+". */
+export function requestStartHomeSession(options?: { openTab?: boolean }): void {
+  startWorkToken += 1
+  $startWorkSessionRequest.set({ openTab: options?.openTab || undefined, path: null, token: startWorkToken })
+}
+
 export async function removeWorktreePath(
   repoPath: string,
   worktreePath: string,
@@ -1893,30 +1867,6 @@ export async function copyPath(path: null | string): Promise<void> {
   if (path) {
     await window.hermesDesktop?.writeClipboard?.(path)
   }
-}
-
-// Pick one project folder via the remote-aware picker: a remote gateway
-// browses the backend filesystem (seeded at its default cwd) where sessions
-// run; local mode opens the native dialog. Returns the absolute path, or null
-// if cancelled.
-export async function pickProjectFolder(): Promise<null | string> {
-  const [dir] = await selectDesktopPaths({
-    defaultPath: (await desktopDefaultCwd())?.cwd,
-    directories: true,
-    multiple: false
-  })
-
-  return dir || null
-}
-
-// Multi-select variant for the project dialog: one pick can carry several
-// folders (#68741), matching what the native dialog's multiSelections allows.
-export async function pickProjectFolders(): Promise<string[]> {
-  return selectDesktopPaths({
-    defaultPath: (await desktopDefaultCwd())?.cwd,
-    directories: true,
-    multiple: true
-  })
 }
 
 // Add every picked folder to an existing project in one action. Folders the

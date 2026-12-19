@@ -356,9 +356,9 @@ def _settings() -> dict:
     if not username:
         raise SkipRegistration(
             "dashboard.basic_auth.username is not set (and HERMES_DASHBOARD_BASIC_AUTH_USERNAME "
-            "is empty). Set a username and a password (or password_hash) under "
-            "dashboard.basic_auth in config.yaml to enable username/password dashboard "
-            "login, or use the OAuth provider, or pass --insecure to skip the auth gate.")
+            "is empty). Run `hermes webapp password` (or set dashboard.basic_auth.username and "
+            "password_hash in config.yaml) to enable username/password sign-in, or configure an "
+            "OAuth provider.")
     if not password_hash and not plaintext:
         raise SkipRegistration(
             "dashboard.basic_auth.username is set but neither password_hash nor password "
@@ -400,7 +400,7 @@ def _settings() -> dict:
 
 def register(ctx) -> None:
     """Register ``BasicAuthProvider`` when username + (password or
-    password_hash) are configured; a no-op for OAuth / ``--insecure`` setups."""
+    password_hash) are configured."""
     global LAST_SKIP_REASON
     LAST_SKIP_REASON = ""
     kwargs, LAST_SKIP_REASON = register_provider(ctx, logger, _TAG, BasicAuthProvider, _settings)

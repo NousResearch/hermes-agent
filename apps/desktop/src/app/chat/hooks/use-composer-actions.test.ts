@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, renderHook, waitFor } from '@testing-library/react'
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -25,6 +25,8 @@ import {
   stageDroppedFilePath,
   useComposerActions
 } from './use-composer-actions'
+
+afterEach(clearNotifications)
 
 // A Finder/Explorer drop carries a native File handle; an in-app drag (project
 // tree, gutter line ref) is path-only. The split decides whether a drop becomes
@@ -477,6 +479,87 @@ describe('useComposerActions native image drops', () => {
         path: durablePath
       })
     )
+  })
+})
+
+describe('useComposerActions audio and video clips', () => {
+  afterEach(() => {
+    Reflect.deleteProperty(window, 'hermesDesktop')
+    vi.clearAllMocks()
+  })
+
+  it('keeps a local clip drop on the attach pipeline instead of an inline @file: ref', () => {
+    const song = osDrop('/Users/me/Music/beeps.wav')
+    const movie = osDrop('/Users/me/Movies/clip.mp4')
+
+    const { inAppRefs, osDrops } = partitionDroppedFiles([song, movie], {
+      backendCwd: '/Users/me/project',
+      remote: false,
+      terminalBackend: 'local'
+    })
+
+    expect(inAppRefs).toEqual([])
+    expect(osDrops).toEqual([song, movie])
+  })
+
+  it('saves a pathless Desktop clip with its media extension and never writes a late chip into another draft', async () => {
+    const bytes = new Uint8Array([1, 2, 3])
+    const file = new File([bytes], 'clipboard', { type: 'video/mp4' })
+    Object.defineProperty(file, 'arrayBuffer', { value: async () => bytes.buffer })
+    const saveImageBuffer = vi.fn(async () => '/cache/clipboard_abcd12.mp4')
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { saveImageBuffer } })
+    const add = vi.fn<(attachment: ComposerAttachment) => void>()
+    const { result } = renderHook(() =>
+      useComposerActions({
+        activeSessionId: 'a',
+        currentCwd: '',
+        requestGateway: vi.fn(),
+        scope: { add, remove: vi.fn(() => null), target: 'main', update: vi.fn(() => true), updateIfCurrent: vi.fn(() => true) }
+      })
+    )
+
+    await act(async () => {
+      await result.current.attachDroppedItems([{ file, path: '' }])
+    })
+    expect(saveImageBuffer).toHaveBeenCalledWith(bytes, '.mp4', file.name)
+    expect(add).toHaveBeenCalledWith(expect.objectContaining({ kind: 'video', label: 'clipboard.mp4', path: '/cache/clipboard_abcd12.mp4' }))
+
+    let current = true
+    saveImageBuffer.mockImplementationOnce(async () => {
+      current = false
+
+      return '/cache/late.mp4'
+    })
+    await act(async () => {
+      await result.current.attachDroppedItems([{ file, path: '' }, osDrop('/late.mp3')], () => current)
+    })
+    expect(saveImageBuffer).toHaveBeenCalledTimes(2)
+    expect(add).toHaveBeenCalledTimes(1)
+  })
+
+  it('turns a dropped audio file and video into clip chips, not file references', async () => {
+    const add = vi.fn<(attachment: ComposerAttachment) => void>()
+
+    const { result } = renderHook(() =>
+      useComposerActions({
+        activeSessionId: null,
+        currentCwd: '/Users/me/project',
+        requestGateway: vi.fn(),
+        scope: { add, remove: vi.fn(() => null), target: 'main', update: vi.fn(() => true), updateIfCurrent: vi.fn(() => true) }
+      })
+    )
+
+    await act(async () => {
+      await result.current.attachDroppedItems([
+        osDrop('/Users/me/Music/beeps.wav'),
+        { file: new File(['x'], 'clip.mp4', { type: 'video/mp4' }), path: '/Users/me/Movies/clip.mp4' }
+      ])
+    })
+
+    expect(add.mock.calls.map(([attachment]) => [attachment.kind, attachment.path, attachment.refText])).toEqual([
+      ['audio', '/Users/me/Music/beeps.wav', undefined],
+      ['video', '/Users/me/Movies/clip.mp4', undefined]
+    ])
   })
 })
 
@@ -1051,7 +1134,7 @@ describe('useComposerActions pickContextPaths', () => {
     $composerAttachments.set([])
     takeSessionDraft('chat-a')
     $connection.set(null)
-    clearNotifications()
+
     Reflect.deleteProperty(window, 'hermesDesktop')
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
@@ -1119,6 +1202,7 @@ describe('useComposerActions pickContextPaths', () => {
     expect(selectPaths).toHaveBeenCalledWith({
       defaultPath: '/workspace',
       directories: false,
+      multiple: true,
       title: 'Add files as context'
     })
     expect(readFileDataUrl).toHaveBeenCalledTimes(1)
@@ -1300,6 +1384,7 @@ describe('useComposerActions pickContextPaths', () => {
 
     expect($composerAttachments.get()).toEqual([])
     const restored = takeSessionDraft('chat-a')
+    expect(selectPaths).toHaveBeenCalledWith(expect.objectContaining({ multiple: true }))
     expect(restored.attachments).toEqual([
       expect.objectContaining({
         id: 'image:/client/first.png',
@@ -1311,6 +1396,141 @@ describe('useComposerActions pickContextPaths', () => {
         kind: 'image',
         thumbnailUrl: expect.stringMatching(/^data:image\//)
       })
+    ])
+  })
+})
+
+describe('batch attachment ingestion (HADESK-593)', () => {
+  afterEach(() => {
+    cleanup()
+    $composerAttachments.set([])
+    $notifications.set([])
+    Reflect.deleteProperty(window, 'hermesDesktop')
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  const previewUrl = () => {
+    let created = 0
+    const createObjectURL = vi.fn(() => `blob:batch-preview-${++created}`)
+
+    vi.stubGlobal('URL', { ...URL, createObjectURL, revokeObjectURL: vi.fn() })
+
+    return createObjectURL
+  }
+
+  it('attaches every image and mixed file in a single multi-file drop, in drop order', async () => {
+    previewUrl()
+
+    let saved = 0
+    const saveImageBuffer = vi.fn(async (_data: Uint8Array, ext: string, name?: string) => {
+      saved += 1
+
+      return `/tmp/drop-${saved}-${name || `image${ext}`}`
+    })
+
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      writable: true,
+      value: { saveImageBuffer }
+    })
+
+    const { result } = renderHook(() =>
+      useComposerActions({ activeSessionId: null, currentCwd: '/workspace', requestGateway: vi.fn() })
+    )
+
+    const attached = await result.current.attachDroppedItems([
+      { file: new File(['a'], 'a.png', { type: 'image/png' }), path: '/drops/a.png' },
+      { file: new File(['pdf'], 'report.pdf', { type: 'application/pdf' }), path: '/drops/report.pdf' },
+      { file: new File(['b'], 'b.png', { type: 'image/png' }), path: '/drops/b.png' }
+    ])
+
+    expect(attached).toBe(true)
+    expect($composerAttachments.get().map(attachment => attachment.id)).toEqual([
+      'image:/tmp/drop-1-a.png',
+      'file:/drops/report.pdf',
+      'image:/tmp/drop-2-b.png'
+    ])
+    expect(saveImageBuffer.mock.calls.map(([, , name]) => name)).toEqual(['a.png', 'b.png'])
+    expect($notifications.get()).toEqual([])
+  })
+
+  it('keeps the valid images and files when one item in the drop fails', async () => {
+    previewUrl()
+
+    const saveImageBuffer = vi.fn(async (_data: Uint8Array, ext: string, name?: string) => {
+      if (name === 'broken.png') {
+        throw new Error('Could not write image')
+      }
+
+      return `/tmp/good-${name || `image${ext}`}`
+    })
+    const stageFileForAttach = vi.fn(async () => '/staged/report.pdf')
+
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      writable: true,
+      value: { saveImageBuffer, stageFileForAttach }
+    })
+
+    const { result } = renderHook(() =>
+      useComposerActions({ activeSessionId: null, currentCwd: '/workspace', requestGateway: vi.fn() })
+    )
+
+    const attached = await result.current.attachDroppedItems([
+      { file: new File(['a'], 'good.png', { type: 'image/png' }), path: '' },
+      { file: new File(['b'], 'broken.png', { type: 'image/png' }), path: '' },
+      { file: new File(['pdf'], 'report.pdf', { type: 'application/pdf' }), path: '' }
+    ])
+
+    expect(attached).toBe(true)
+    expect($composerAttachments.get().map(attachment => attachment.id)).toEqual([
+      'image:/tmp/good-good.png',
+      'file:/staged/report.pdf'
+    ])
+    expect($notifications.get()).toContainEqual(
+      expect.objectContaining({ kind: 'warning', message: expect.stringContaining('broken.png') })
+    )
+  })
+
+  it('keeps two pasted images with the same clipboard name as distinct attachments', async () => {
+    previewUrl()
+
+    let saved = 0
+    const saveImageBuffer = vi.fn(async (_data: Uint8Array, ext: string, _name?: string) => {
+      saved += 1
+
+      return `/composer-images/image-${saved}${ext}`
+    })
+
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      writable: true,
+      value: { saveImageBuffer }
+    })
+
+    const { result } = renderHook(() =>
+      useComposerActions({ activeSessionId: null, currentCwd: '/workspace', requestGateway: vi.fn() })
+    )
+
+    const first = new File(['first'], 'image.png', { type: 'image/png' })
+    const second = new File(['second'], 'image.png', { type: 'image/png' })
+
+    await Promise.all([
+      result.current.attachImageBlob(first),
+      result.current.attachImageBlob(second)
+    ])
+
+    const attachments = $composerAttachments.get()
+
+    expect(attachments.map(attachment => attachment.id)).toEqual([
+      'image:/composer-images/image-1.png',
+      'image:/composer-images/image-2.png'
+    ])
+    expect(new Set(attachments.map(attachment => attachment.occurrenceId)).size).toBe(2)
+    expect(attachments.map(attachment => attachment.previewUrl)).toEqual([
+      'blob:batch-preview-1',
+      'blob:batch-preview-2'
     ])
   })
 })

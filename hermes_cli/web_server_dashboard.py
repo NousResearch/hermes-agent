@@ -127,11 +127,31 @@ def _bundle_unavailable(request: Request, message: str, status_code: int) -> Res
     return HTMLResponse(html, status_code=status_code, headers=page_headers(request, html, _NO_STORE))
 
 
+def _should_mount_headless(application: FastAPI) -> bool:
+    """Headless mode applies to ``hermes serve``, never to the gateway's Webapp surface (#158262)."""
+    if getattr(application.state, "ui_surface", None) == "webapp":
+        return False
+    return os.environ.get("HERMES_SERVE_HEADLESS") == "1"
+
+
+def _bundle_css_candidate(dist: Path, filename: str) -> Path | None:
+    """``<dist>/assets/<filename>.css`` if it stays inside ``assets`` lexically, else None.
+
+    Checked before any filesystem call: the CSS route admits ``\\`` (a separator on Windows), so
+    the name can carry ``..`` segments or a drive/UNC path.
+    """
+    assets_dir = os.path.abspath(dist / "assets")
+    candidate = os.path.normpath(os.path.join(assets_dir, f"{filename}.css"))
+    if not candidate.startswith(assets_dir + os.sep):
+        return None
+    return Path(candidate)
+
+
 def mount_spa(application: FastAPI):
     """Mount the built SPA; unmatched paths fall back to index.html for client-side routing.
 
-    Dashboard injects its session token into index.html; Webapp instead receives
-    the same credential through an operator-only launch fragment. Behind a path-prefix reverse
+    No HTML carries the session token on the dashboard or the Webapp: a browser receives it through
+    an operator-only launch link (``/webapp/launch``). Behind a path-prefix reverse
     proxy (``X-Forwarded-Prefix: /hermes``) the served index.html is rewritten so absolute
     asset URLs and the runtime ``__HERMES_BASE_PATH__`` honour that prefix without a rebuild.
 
@@ -151,26 +171,12 @@ def mount_spa(application: FastAPI):
 
     # `hermes serve` is the headless backend: it must NEVER serve the browser SPA, even if a
     # dist is lying around, so only the JSON-RPC/WS/API surface is reachable.
-    if os.environ.get("HERMES_SERVE_HEADLESS") == "1":
+    if _should_mount_headless(application):
 
         @application.get("/{full_path:path}")
         async def no_frontend(full_path: str):
-            # Desktop token handshake: the Electron shell boots by fetching `/` and reading
-            # ``window.__HERMES_SESSION_TOKEN__`` for /api/ws auth. When headless 404'd every
-            # path, a renderer whose spawn token no longer matched (e.g. after `hermes update`)
-            # white-screened. Serve a token-only page at the exact root, but ONLY when the auth
-            # gate is off: on a gated serve the token must never be readable without auth.
-            # See #94227, #95575.
-            gated = bool(getattr(application.state, "auth_required", False))
-            withheld = gated or bool(getattr(_server().app.state, "withhold_session_token", False))
-            if full_path == "" and not withheld:
-                return HTMLResponse(
-                    "<!doctype html><html><head><script>"
-                    f"window.__HERMES_SESSION_TOKEN__={json.dumps(_server()._SESSION_TOKEN)};"
-                    "window.__HERMES_AUTH_REQUIRED__=false;"
-                    f"</script></head><body>{_HEADLESS_MSG}</body></html>",
-                    headers=_NO_STORE,
-                )
+            # Never a token page: the client that spawned this backend provisioned its token, and any
+            # process that can reach the port could read one served here.
             return JSONResponse({"error": _HEADLESS_MSG}, status_code=404)
         return
 
@@ -186,12 +192,13 @@ def mount_spa(application: FastAPI):
         return getattr(application.state, "web_dist", None) or WEB_DIST
 
     def _serve_index(request: Request, prefix: str = ""):
-        """index.html with the session token + base-path injected.
+        """index.html with the base path and the other bootstrap values injected.
 
-        When the OAuth auth gate is active (``app.state.auth_required``), the legacy
-        ``_SESSION_TOKEN`` is NOT injected — the SPA reads identity from ``/api/auth/me`` over
-        cookie auth; ``__HERMES_AUTH_REQUIRED__`` tells it which scheme to use for /api/pty
-        and /api/ws (ticket vs token).
+        Only a surface whose policy allows it (``html_token``, the gateway listener while it does not
+        withhold it) gets the session token; the dashboard and the Webapp never do. When the OAuth
+        auth gate is active (``app.state.auth_required``) the SPA reads identity from
+        ``/api/auth/me`` over cookie auth; ``__HERMES_AUTH_REQUIRED__`` tells it which scheme to use
+        for /api/pty and /api/ws (ticket vs token).
         """
         try:
             html = (web_dist() / "index.html").read_text(encoding="utf-8-sig")
@@ -214,10 +221,10 @@ def mount_spa(application: FastAPI):
         # Only a host that records its surface (the gateway's Webapp) names it to the page.
         surface = getattr(application.state, "ui_surface", None)
         surface_js = "" if surface is None else f"window.__HERMES_UI_SURFACE__={json.dumps(surface)};"
-        # Webapp grants host files and shell.exec as well as PTYs: its existing
-        # session token must come from the operator, never anonymous HTML. The
-        # gateway-hosted listener (gateway/run_api.py) never publishes it either:
-        # local clients use tickets.
+        # The session token must come from the operator (a launch link), never anonymous HTML: any
+        # local account, or a sandbox reaching host loopback, can fetch this page. The
+        # gateway-hosted listener (gateway/run_api.py) never publishes it either: local clients
+        # use tickets.
         withheld = (gated or bool(getattr(_server().app.state, "withhold_session_token", False))
                     or not policy(application.state).html_token)
         token_js = "" if withheld else f'window.__HERMES_SESSION_TOKEN__="{_server()._SESSION_TOKEN}";'
@@ -260,8 +267,14 @@ def mount_spa(application: FastAPI):
     @application.get("/assets/{filename}.css")
     async def serve_css(filename: str, request: Request):
         dist = web_dist()
-        css_path = dist / "assets" / f"{filename}.css"
-        if not css_path.is_file() or not css_path.resolve().is_relative_to(dist.resolve()):
+        candidate = _bundle_css_candidate(dist, filename)
+        if candidate is None:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        try:
+            css_path = candidate.resolve(strict=True)
+        except (OSError, RuntimeError, ValueError):
+            return JSONResponse({"error": "not found"}, status_code=404)
+        if not css_path.is_relative_to(dist.resolve()) or not css_path.is_file():
             return JSONResponse({"error": "not found"}, status_code=404)
         prefix = _normalise_prefix(request.headers.get("x-forwarded-prefix"))
         css = css_path.read_text(encoding="utf-8-sig")
@@ -304,11 +317,6 @@ def mount_spa(application: FastAPI):
             return JSONResponse({"detail": f"No such API endpoint: /{full_path}"}, status_code=404)
         dist = web_dist()
         file_path = dist / full_path
-        index = dist / "index.html"
-        if (not policy(application.state).html_token and file_path.is_file() and index.is_file()
-                and file_path.samefile(index)):
-            # No spelling of the entry document may bypass bootstrap or policy.
-            return _serve_index(request, prefix)
         # Prevent path traversal via url-encoded sequences (%2e%2e/)
         if (
             full_path
@@ -316,6 +324,10 @@ def mount_spa(application: FastAPI):
             and file_path.exists()
             and file_path.is_file()
         ):
+            index = dist / "index.html"
+            if not policy(application.state).html_token and index.is_file() and file_path.samefile(index):
+                # No spelling of the entry document may bypass bootstrap or policy.
+                return _serve_index(request, prefix)
             headers = _NO_STORE if full_path in NO_STORE_STATIC_FILES else None
             return FileResponse(file_path, headers=headers)
         if is_static_asset_path(full_path):
@@ -934,12 +946,14 @@ def _merged_plugins_hub(force_refresh: bool = False) -> dict[str, Any]:
     removed_entries = resolved_removed_entries()
     active = _category_active_names()
 
-    for name, version, description, source, dir_str, key in _discover_all_plugins():
+    entries = _discover_all_plugins()
+    keys = {entry[5] for entry in entries}
+    for name, version, description, source, dir_str, key in entries:
         # Same verdict as `hermes plugins list` / the TUI hub: name+key aliases for the lists, bundled
         # backends/platforms/providers and the live memory provider count as enabled without a list
         # entry (#73131, #82898).
         runtime_status = _plugin_status(
-            name, enabled_set, disabled_set, key=key, source=source, dir_path=dir_str, active=active)
+            name, enabled_set, disabled_set, key=key, source=source, dir_path=dir_str, active=active, keys=keys)
         if runtime_status == "not enabled":
             runtime_status = "inactive"
 
@@ -1074,7 +1088,8 @@ async def _plugin_api_request_refused(name: str) -> bool:
     """The runtime gate for one ``/api/plugins/<name>/`` request, HTTP and WebSocket alike.
 
     :func:`_mount_plugin_api_routes` gates at import time; a plugin disabled while the server runs
-    keeps its router mounted until restart, so every request is checked again. An unknown name
+    keeps its router mounted until restart, so every request is checked again (an updated one is
+    remounted: ``web_server_plugin_remount``). An unknown name
     counts as a user plugin (safe default: refused).
     """
     from hermes_cli.web_server import _get_dashboard_plugins
@@ -1088,16 +1103,20 @@ async def _plugin_api_request_refused(name: str) -> bool:
 
 def _webapp_requires_plugin_ticket(ws: WebSocket) -> bool:
     """True when a non-native plugin WS upgrade on the Webapp surface must present a scoped
-    ``hermes-plugin-ticket.`` subprotocol: every web-origin (browser) dial, plus any dial carrying
-    a query or gateway ticket (which must never open a plugin socket). Non-browser ``?token=``
-    clients (such as Electron token-mode connections with ``file://`` or absent Origin) fall
-    through to ``_ws_auth_ok``, matching ``/api/ws``."""
+    ``hermes-plugin-ticket.`` subprotocol: every web-origin (browser) dial, any dial carrying a
+    gateway subprotocol ticket, and any query ``?ticket=`` dial unless ``Origin`` is absent in a
+    non-browser ``Sec-Fetch-Site`` shape (absent or ``["none"]``, matching
+    ``cookie_origin_is_allowed``). Non-browser ``?token=`` clients and absent-Origin native
+    clients dialing with unnamed ``/api/auth/ws-ticket`` query tickets fall through to
+    ``_ws_auth_ok``, matching ``/api/ws``."""
     from hermes_cli.web_server_boundary import _gateway_ws_ticket_from_subprotocol
+    from hermes_cli.web_session_sockets import absent_origin_is_native
 
-    origin = (ws.headers.get("origin") or "").strip().lower()
-    if origin.startswith(("http://", "https://")):
+    if any(value.strip().lower().startswith(("http://", "https://")) for value in ws.headers.getlist("origin")):
         return True
-    return "ticket" in ws.query_params or _gateway_ws_ticket_from_subprotocol(ws)[1] != "none"
+    if _gateway_ws_ticket_from_subprotocol(ws)[1] != "none":
+        return True
+    return "ticket" in ws.query_params and not absent_origin_is_native(ws)
 
 
 class PluginApiWebSocketGate:
@@ -1106,9 +1125,9 @@ class PluginApiWebSocketGate:
     on its websocket routes until restart (#134889).
 
     It refuses before the route's own credential check, which is the disabled plugin's code, so it
-    cannot wait for auth (a gated-mode ticket is single-use: only the route may redeem it). That is
-    no plugin-name oracle: a close before accept reaches the client as the same 403 handshake
-    answer whether the plugin is disabled, unknown, or the credential was refused.
+    cannot wait for auth. That is no plugin-name oracle: a close before accept reaches the client as
+    the same 403 handshake answer whether the plugin is disabled, unknown, or the credential was
+    refused.
 
     A Desktop's native grant is the exception: it names the profile the socket acts for, so it is
     redeemed here, once (:func:`_native_ws_scope`), and consent is checked in that profile. A
@@ -1116,7 +1135,11 @@ class PluginApiWebSocketGate:
 
     First it runs the core sockets' Host/Origin/peer gate (``_ws_request_is_allowed``, 4403), which
     HTTP middleware never applies to an upgrade. Here it covers every plugin socket, whatever form
-    declares it: a router dependency reaches ``@router.websocket`` routes only.
+    declares it: a router dependency reaches ``@router.websocket`` routes only. Behind the sign-in
+    gate it checks the credential too (:meth:`_signed_in_scope`), so a plugin socket that checks
+    nothing itself opens only for a signed-in caller, as its HTTP routes do. A gated-mode ticket is
+    single-use, so it is redeemed there once and the route's own check reads the stamped principal,
+    as for a native grant.
     """
 
     def __init__(self, app) -> None:
@@ -1145,12 +1168,32 @@ class PluginApiWebSocketGate:
                 # single-use subprotocol tickets; URL tokens and query/gateway tickets are forbidden.
                 await send({"type": "websocket.close", "code": 4401, "reason": "auth: plugin_ticket_required"})
                 return
+            if getattr(app_state, "auth_required", False):
+                scope = await self._signed_in_scope(scope, send, ws)
+                if scope is None:
+                    return
         with _native_ws_scope(scope) as admitted, plugin_request_scope(scope):
             if admitted and not await _plugin_api_request_refused(name):
                 if not await refuse_secondary_plugin_socket(scope, receive, send, name):
                     await self.app(scope, receive, send)
                 return
         await send({"type": "websocket.close", "code": status.WS_1008_POLICY_VIOLATION})
+
+    @staticmethod
+    async def _signed_in_scope(scope, send, ws: WebSocket):
+        """Behind the sign-in gate (HTTP middleware, blind to upgrades) the socket's credential is
+        checked here, before any plugin code runs, as the core sockets check theirs; the scope is
+        returned with the principal stamped, or None after closing 4401. A one-use ticket is
+        redeemed here only: the route's own ``_ws_auth_ok`` reads the stamp
+        (``web_session_sockets.gate_admitted_plugin_ws``)."""
+        from hermes_cli.web_server_chat import _ws_auth_reason, _ws_close_reason
+        from hermes_cli.web_session_sockets import GATE_PRINCIPAL
+        reason, _cred = _ws_auth_reason(ws)
+        if reason is not None:
+            await send({"type": "websocket.close", "code": 4401, "reason": _ws_close_reason(f"auth: {reason}")})
+            return None
+        principal = dict(getattr(ws, "_hermes_auth_identity", None) or {})
+        return {**scope, "state": {**(scope.get("state") or {}), GATE_PRINCIPAL: principal}}
 
     async def _handle_plugin_ticket_ws(self, scope, receive, send, ws: WebSocket, name: str) -> None:
         from hermes_cli.web_server_plugin_profiles import refuse_secondary_plugin_socket
@@ -1245,7 +1288,9 @@ def _mount_hosted_plugin_api(app, plugin: dict, api_file_name: str) -> None:
     """``plugins.isolation: host``: the plugin's router runs in the requesting profile's plugin host;
     this process only forwards each ``/api/plugins/<name>/`` request to it (auth and the profile
     scope still apply here first). Responses are buffered: streaming and websockets need in-process."""
+    from hermes_cli.web_server_plugin_remount import mounted_api_revision, note_api_mounted
     name = plugin["name"]
+    note_api_mounted(name, plugin["_dir"])  # sent with each request: the host reloads an updated API
 
     async def forward(request: Request, path: str = "") -> Response:
         # Resolve the plugin again in the REQUESTING profile (the route is mounted once, from the
@@ -1262,7 +1307,7 @@ def _mount_hosted_plugin_api(app, plugin: dict, api_file_name: str) -> None:
         authenticated = admitted_for_sensitive_route(request)
         return await run_hosted_request(host.home, name, lambda timeout: host.asgi_request(
             name, dashboard_dir, api_file, request.method, "/" + path, query, headers, body,
-            timeout=timeout, authenticated=authenticated))
+            timeout=timeout, authenticated=authenticated, revision=mounted_api_revision(name)))
 
     app.add_api_route(f"/api/plugins/{name}/{{path:path}}", forward, include_in_schema=False,
                       methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
@@ -1466,15 +1511,15 @@ def _mount_one_plugin_api(app, plugin: dict[str, Any], enabled_set: set, disable
         return False
     try:
         from hermes_cli.plugin_isolation import import_user_code
+        from hermes_cli.web_server_plugin_remount import note_api_mounted
+        note_api_mounted(plugin["name"], dashboard_dir)  # before the import: a later change reads as an update
         # Registered in sys.modules while the body runs so pydantic/FastAPI can resolve
         # string annotations (``from __future__ import annotations``) by module name.
         mod = import_user_code(api_path, f"hermes_dashboard_plugin_{plugin['name']}")
         if mod is None:
             return False
-        router = getattr(mod, "router", None)
-        if router is None:
-            _log.warning("Plugin %s api file has no 'router' attribute", plugin["name"])
-            return False
+        from hermes_cli.plugin_events import dashboard_router
+        router = dashboard_router(mod, plugin["name"])
         app.include_router(
             router,
             prefix=f"/api/plugins/{plugin['name']}",

@@ -17,7 +17,7 @@ import importlib
 import logging
 import os
 import threading
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from utils import env_var_enabled, is_truthy_value
 from agent.i18n import t
@@ -205,6 +205,26 @@ def restrict_gateway_approval_card_to_deny(session_key: str, request_id: Optiona
         entry = _entry_for_request(session_key, request_id)
         if entry is not None:
             entry.card_deny_only = restricted
+
+
+def restrict_gateway_approval_text_to_deny(session_key: str, request_id: Optional[str]) -> None:
+    with _lock:
+        entry = _entry_for_request(session_key, request_id)
+        if entry is not None:
+            entry.card_deny_only = entry.text_deny_only = True
+
+
+def approve_gateway_text_requests(session_key: str, choice: str, request_ids: list[str]) -> Optional[int]:
+    """Settle the authorized selection, or return None if it includes a Deny-only text prompt.
+
+    Check the whole selection before settling any so an /approve all refusal is unambiguous.
+    """
+    with _lock:
+        for rid in request_ids:
+            entry = _entry_for_request(session_key, rid)
+            if entry is not None and entry.text_deny_only:
+                return None
+        return sum(resolve_gateway_approval(session_key, choice, request_id=rid) for rid in request_ids)
 
 
 def resolve_gateway_approval_card(session_key: str, choice: str, request_id: Optional[str], *,
@@ -993,25 +1013,32 @@ _COMMAND_GATE = _GateSpec(
     cli_denied="BLOCKED: User denied this command." + _STOP_COMMAND + "{breaker}",
     smart_log="Smart approval: auto-approved '{command}' ({description})",
 )
-_EXECUTE_CODE_GATE = _GateSpec(
-    noun="code", transport=True, user_approved=True, redact_cli=True, pending_keys=True,
-    notify_failed="BLOCKED: Failed to send execute_code approval request to user. Do NOT retry.",
-    gateway_refused=(
-        "BLOCKED: execute_code script {reason}.{reason_addendum} The user has "
-        "NOT consented to running this code. Do NOT retry, do NOT rephrase the "
-        "script, and do NOT attempt the same outcome via a different tool.{timeout_addendum}{breaker}"
-    ),
-    transport_denied=(
-        "BLOCKED: User denied execute_code through the selected approval transport. The user has NOT consented."
-    ),
-    cli_timeout="BLOCKED: Action timed out without user response." + _STOP_ACTION
-                + " Silence is not consent.{breaker}",
-    cli_denied=(
-        "BLOCKED: User denied execute_code script execution (matched "
-        "'{description}'). Do NOT retry — the user has explicitly rejected it.{breaker}"
-    ),
-    smart_log="Smart approval: auto-approved execute_code for session {session_key}",
-)
+def _code_gate(tool: str) -> _GateSpec:
+    """The whole-script gate for a tool that runs model-written Python on this host: execute_code, and
+    browser_exec, whose harness exec()s its code here (#157913), each under its own name and approval key."""
+    return _GateSpec(
+        noun="code", transport=True, user_approved=True, redact_cli=True, pending_keys=True,
+        notify_failed=f"BLOCKED: Failed to send {tool} approval request to user. Do NOT retry.",
+        gateway_refused=(
+            f"BLOCKED: {tool} script {{reason}}.{{reason_addendum}} The user has "
+            "NOT consented to running this code. Do NOT retry, do NOT rephrase the "
+            "script, and do NOT attempt the same outcome via a different tool.{timeout_addendum}{breaker}"
+        ),
+        transport_denied=(
+            f"BLOCKED: User denied {tool} through the selected approval transport. The user has NOT consented."
+        ),
+        cli_timeout="BLOCKED: Action timed out without user response." + _STOP_ACTION
+                    + " Silence is not consent.{breaker}",
+        cli_denied=(
+            f"BLOCKED: User denied {tool} script execution (matched "
+            "'{description}'). Do NOT retry — the user has explicitly rejected it.{breaker}"
+        ),
+        smart_log=f"Smart approval: auto-approved {tool} for session {{session_key}}",
+    )
+
+
+_EXECUTE_CODE_GATE = _code_gate("execute_code")
+_BROWSER_EXEC_GATE = _code_gate("browser_exec")
 # Plugin-escalated tool calls / protected writes: no transport, no breaker,
 # no user_approved marker (parity with the historical gate).
 _ACTION_GATE = _GateSpec(
@@ -1257,7 +1284,8 @@ def _presence(approval_callback=None) -> tuple:
         is_cli = is_gateway = is_ask = False
     elif is_ask and _is_unattended_platform_approval_context() \
             and (_gateway_notify_cb(get_current_session_key()) is None
-                 or _get_session_platform() in approval_context._NOTIFIER_BLIND_APPROVAL_PLATFORMS):
+                 or _get_session_platform() in approval_context._NOTIFIER_BLIND_APPROVAL_PLATFORMS
+                 or approval_context.is_api_turn_without_approver()):
         # start_gateway() sets HERMES_EXEC_ASK process-wide, so an api_server/webhook turn
         # inside that gateway still reads as "ask" here even though _is_gateway_approval_context()
         # already excluded the platform. /v1/runs and streaming chat register their notify
@@ -1404,37 +1432,12 @@ def _floor_block(command: str, *, sudo_guard: bool = False) -> dict | None:
 def check_dangerous_command(command: str, env_type: str,
                             approval_callback=None,
                             has_host_access: bool = False) -> dict:
-    """Detect a dangerous command and handle approval (pattern layer only). ``has_host_access``:
-    a Docker sandbox that bind-mounts host paths must not skip approval.
-    Returns ``{"approved": True/False, "message": str or None, ...}``."""
-    if _should_skip_container_guards(env_type, has_host_access=has_host_access):
-        return _user_deny_block(command) or _approved()
-    blocked = _floor_block(command)
-    if blocked is not None:
-        return blocked
-    unread = hardline_scan_incomplete(command)
-    if _yolo_active() or approval_context._get_approval_mode() == "off":
-        return _scan_incomplete_block(_NO_REVIEWER_BYPASS) if unread else _approved()
-    if unread:
-        _approval_callback, is_cli, is_gateway, is_ask = _presence(approval_callback)
-        if not (is_cli or is_gateway or is_ask):
-            return _scan_incomplete_block(_NO_REVIEWER_PRESENT)
-    elif _command_matches_permanent_allowlist(command):
-        return _allowlisted(command)
-    session_key = get_current_session_key()
-    findings = _command_findings(command)
-    scopes = {key: _approval_scope(session_key, key) for key, _ in findings}
-    pending = _pending_findings(findings, lambda key: scopes[key] is not None)
-    if pending is None:
-        return _approved_with_provenance(findings, scopes)
-    keys, description = pending
-    return _run_approval_gate(
-        pattern_key=keys[0], pattern_keys=keys, description=description, display_target=command,
-        approval_callback=approval_callback,
-        subject=f"Command flagged as dangerous ({description})", noun="dangerous commands",
-        advice="Find an alternative approach that avoids this command.",
-        autoapprove_log_prefix="AUTO-APPROVED dangerous command in non-interactive non-gateway context",
-    )
+    """The terminal guard's verdict for a caller outside the terminal tool (a plugin running
+    commands on another machine). Same floors, unattended modes and session grants as
+    :func:`check_all_command_guards`, which it differs from only by never consuming the terminal
+    tool's prepared batch verdict: a second entry point with looser rules is a bypass anyone can
+    reach by calling it. Returns ``{"approved": True/False, "message": str or None, ...}``."""
+    return _command_guards(command, env_type, approval_callback, has_host_access, use_prepared=False)
 
 
 def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", approval_callback=None) -> dict:
@@ -1505,13 +1508,20 @@ def check_all_command_guards(command: str, env_type: str,
     """Run all pre-exec security checks and return a single approval decision. Plugins that
     want to veto or escalate a command do it from ``pre_tool_call``.
     ``has_host_access``: a Docker sandbox with bind-mounted host paths takes the normal flow."""
+    return _command_guards(command, env_type, approval_callback, has_host_access, use_prepared=True)
+
+
+def _command_guards(command: str, env_type: str, approval_callback, has_host_access: bool, *,
+                    use_prepared: bool) -> dict:
     if (floor := _floor_verdict(command, env_type, has_host_access)) is not None:
         return floor
 
-    from agent.terminal_approval_batch import consume_prepared_guard
-    prepared = consume_prepared_guard(command, env_type, has_host_access)
-    if prepared is not None:
-        return prepared
+    if use_prepared:
+        # health: allow PLC0415 -- moved as-is from check_all_command_guards; the batch module reaches back into approval.gate
+        from agent.terminal_approval_batch import consume_prepared_guard
+        prepared = consume_prepared_guard(command, env_type, has_host_access)
+        if prepared is not None:
+            return prepared
 
     approval_mode = approval_context._get_approval_mode()
     # A command the hardline scan could not finish is human-only: no bypass, allowlist glob,
@@ -1541,6 +1551,9 @@ def check_all_command_guards(command: str, env_type: str,
     if pending is None:
         return _approved_with_provenance(findings, scopes)
     keys, description = pending
+    from tools.user_device.binding import current_machine_id  # health: allow PLC0415 -- breaks circular import with tools.terminal_tool
+    if machine_id := current_machine_id():
+        description = f"[machine: {machine_id}] {description}"
     # One combined prompt; a session/always answer persists every key in it.
     return _human_decision(
         _COMMAND_GATE, command=command, description=description,
@@ -1558,6 +1571,13 @@ _EXECUTE_CODE_DESCRIPTION = (
     "execute_code script execution. The script can spawn subprocesses or "
     "mutate files without passing through terminal command approval; approval is one-shot for this run."
 )
+_CODE_GATES = {
+    "execute_code": (_EXECUTE_CODE_GATE, _EXECUTE_CODE_DESCRIPTION),
+    "browser_exec": (_BROWSER_EXEC_GATE, (
+        "browser_exec script execution. The script runs as Python on this host (never inside the "
+        "terminal sandbox) and can spawn subprocesses or mutate files without passing through terminal "
+        "command approval; approval is one-shot for this run.")),
+}
 
 
 def _is_local_viewer_turn() -> bool:
@@ -1573,8 +1593,16 @@ def _is_local_viewer_turn() -> bool:
             and _gateway_notify_cb(get_current_session_key()) is not None)
 
 
-def check_execute_code_guard(code: str, env_type: str, has_host_access: bool = False) -> dict:
+def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_host_access: bool = False,
+                             tool: str = "execute_code") -> dict:
     """Approve an execute_code script before its child process is spawned.
+
+    ``tool="browser_exec"`` applies the same gate to browser_exec's harness script, which runs
+    on this host whatever the terminal backend (pass ``env_type="local"``), under its own key.
+    ``code`` may be a callable that builds the text to assess and show (browser_exec's code plus the
+    workspace files its harness loads); it is called only where someone is asked (a person or the
+    smart approver), never under a configured decision or an earlier grant, and may raise to refuse the call
+    (#157913).
 
     The script can call ``subprocess``/``os.system``/``ctypes`` directly, none of which pass
     through ``terminal()`` / ``DANGEROUS_PATTERNS``; in gateway/ask contexts we fail closed by
@@ -1586,8 +1614,8 @@ def check_execute_code_guard(code: str, env_type: str, has_host_access: bool = F
     to require approval). See #30882. When several unattended contexts are active, any
     deny blocks; an earlier approve does not waive a later one (#156677).
     """
-    pattern_key = "execute_code"
-    description = _EXECUTE_CODE_DESCRIPTION
+    pattern_key = tool
+    gate_spec, description = _CODE_GATES[tool]
 
     # Isolated backends already sandbox the child.
     if _should_skip_container_guards(env_type, has_host_access=has_host_access):
@@ -1607,7 +1635,7 @@ def check_execute_code_guard(code: str, env_type: str, has_host_access: bool = F
         [ctx for ctx in _unattended_contexts() if not (ctx.name == "unattended" and is_ask)])
     if denial is not None:
         return _denied(
-            "BLOCKED: execute_code runs arbitrary local Python (including "
+            f"BLOCKED: {tool} runs arbitrary local Python (including "
             "subprocess calls that bypass shell-string approval checks). " + denial.exec_tail,
             pattern_key=pattern_key, description=description, outcome="blocked", noun="code",
         )
@@ -1626,24 +1654,26 @@ def check_execute_code_guard(code: str, env_type: str, has_host_access: bool = F
         return _approved()
 
     session_key = get_current_session_key()
-    # Built only past the early-return gates so common paths don't copy a potentially-large script into this string.
-    command = f"execute_code <<'PY'\n{code}\nPY"
-
     # Without this, "Approve session" / "Always" choices are stored but never
     # consulted, so every execute_code call re-prompts (#39275).
     if is_approved(session_key, pattern_key):
         return _approved()
+
+    # Built only past the early-return gates (a grant included) so common paths don't copy a potentially-large script
+    # into this string, and a callable script is built only where someone is asked.
+    script = code if isinstance(code, str) else code()
+    command = f"{tool} <<'PY'\n{script}\nPY"
 
     # Smart mode: an APPROVE only suppresses the redundant whole-script prompt; the per-call terminal() guards still
     # run independently. The gateway renders the pending payload to Discord/Slack, so the script body is redacted for
     # display; the raw code is what gets assessed and run.
     from agent.redact import redact_approval_display
     return _human_decision(
-        _EXECUTE_CODE_GATE, command=command, description=description, pattern_key=pattern_key,
+        gate_spec, command=command, description=description, pattern_key=pattern_key,
         pattern_keys=[pattern_key], session_key=session_key,
         approval_callback=approval_callback, is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask,
         smart=approval_mode == "smart",
-        pending_body=lambda: f"**Code:**\n```python\n{redact_approval_display(code)}\n```",
+        pending_body=lambda: f"**Code:**\n```python\n{redact_approval_display(script)}\n```",
     )
 
 

@@ -1,4 +1,7 @@
 """History-mutating RPC guards while a turn is running (split from test_tui_gateway_server.py)."""
+from concurrent.futures import ThreadPoolExecutor
+from queue import Queue
+
 from persistence.conversation.messages import ReplaceResult
 import pytest
 from tui_gateway import server
@@ -6,6 +9,7 @@ import threading
 import time
 import types
 from tests.tui_gateway import test_tui_gateway_server as _base
+from tests.tui_gateway.test_tui_gateway_server_rewind_and_profile_paths import _join_turn_thread
 
 _neuter_agent_prewarm_timer = _base._neuter_agent_prewarm_timer
 _reap_leaked_notification_pollers = _base._reap_leaked_notification_pollers
@@ -37,6 +41,71 @@ def test_session_undo_rejects_while_running():
         assert len(server._sessions["sid"]["history"]) == 2
     finally:
         server._sessions.pop("sid", None)
+
+
+def test_undo_inspects_checkpoints_off_the_rpc_reader(monkeypatch):
+    session = _session(running=False, session_key="", history=[{"role": "user", "content": "hi"}])
+    monkeypatch.setitem(server._sessions, "sid", session)
+    inspected = []
+
+    def inspect_hint(*args):
+        inspected.append(threading.current_thread())
+
+    monkeypatch.setattr("tui_gateway.checkpoints.undo_rollback_hint_for", inspect_hint)
+    written = Queue()
+    transport = types.SimpleNamespace(write=written.put)
+    req = {"id": "1", "method": "session.undo", "params": {"session_id": "sid"}}
+    assert server.dispatch(req, transport) is None
+    assert written.get(timeout=5)["result"]["removed"] == 1
+    assert len(inspected) == 1 and inspected[0] is not threading.current_thread()
+
+
+def test_queued_undo_never_removes_a_newer_turn(monkeypatch):
+    session = _session(running=False, session_key="", history=[{"role": "user", "content": "first"}])
+    monkeypatch.setitem(server._sessions, "sid", session)
+    written = Queue()
+    transport = types.SimpleNamespace(write=written.put)
+    release = threading.Event()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        monkeypatch.setattr(server, "_pool", pool)
+        pool.submit(release.wait, 10)
+        try:
+            req = {"id": "1", "method": "session.undo", "params": {"session_id": "sid"}}
+            assert server.dispatch(req, transport) is None
+            with session["history_lock"]:
+                session["history"].append({"role": "user", "content": "new"})
+                session["history_version"] = session.get("history_version", 0) + 1
+        finally:
+            release.set()
+    assert session["history"][-1]["content"] == "new"
+    assert written.get_nowait()["error"]["code"] == 4009
+
+
+def test_undo_rejects_close_while_waiting_for_agent(monkeypatch):
+    waiting, ready = threading.Event(), threading.Event()
+    history = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}]
+    session = _session(session_key="", history=history.copy(), agent_ready=ready, agent_build_started=True)
+    monkeypatch.setitem(server._sessions, "sid", session)
+    wait = ready.wait
+
+    def wait_for_build(timeout):
+        waiting.set()
+        return wait(timeout)
+
+    monkeypatch.setattr(ready, "wait", wait_for_build)
+    written = Queue()
+    params = {"session_id": "sid"}
+    try:
+        req = {"id": "1", "method": "session.undo", "params": params}
+        assert server.dispatch(req, types.SimpleNamespace(write=written.put)) is None  # ty: ignore[missing-attribute]
+        assert waiting.wait(5)
+        close = {"id": "2", "method": "session.close", "params": params}
+        assert server.handle_request(close)["result"]["closed"]  # ty: ignore[missing-attribute]
+    finally:
+        ready.set()
+    reply = written.get(timeout=5)
+    assert session["history"] == history
+    assert reply["error"]["code"] == 4001
 
 
 def test_session_undo_allowed_when_idle():
@@ -1013,6 +1082,9 @@ def test_prompt_submit_row_id_accepts_full_lineage_ordinal(monkeypatch):
         # production. Popping alone leaks the lease, and the second session below
         # uses the same session_key -- so without this the test fences itself out
         # of its own key and never reaches the mismatch it is checking.
+        # Join the turn thread first, as _teardown_popped_session does: a thread
+        # that reaches admission after the release claims the slot again.
+        _join_turn_thread(sess, timeout=10.0)
         server._release_active_session_slot(sess)
         server._sessions.pop("lineage-row-sid", None)
 

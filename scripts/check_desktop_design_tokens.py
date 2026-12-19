@@ -38,6 +38,11 @@ to refresh the baseline (``--write-baseline``). Four findings always fail, basel
                    edge (the routine detail's breadcrumb did this)
   stale-docs       the generated token tables in ``apps/desktop/DESIGN.md`` differ from tokens/
 
+Two performance rules judge every desktop stylesheet, portal-gated or not, and always fail:
+``shell-ancestor-has`` (a descendant ``:has()`` on a root/shell/thread container) and
+``editor-ancestor-has`` (a ``:has()`` relation anchored on an ancestor of the composer editor, or a
+Tailwind ``group-has-*``/``peer-has-*`` utility, which restyles the thread per keystroke).
+
 Tokens defined in tokens/ that nothing reads are listed as an advisory.
 
 Opt out of one declaration with ``/* token-exempt: <why> */`` directly before it or after it on
@@ -651,6 +656,346 @@ def structure_findings(rel: str, text: str) -> list[Finding]:
             ))
     return found
 
+# ── Root / shell / thread ancestor :has() guard ──────────────────────────────────────────────
+# A descendant `:has(...)` on a root or full-app container forces Blink to mark the entire shell
+# subtree as affected by `:has()` and invalidate style on every chat DOM mutation (e.g. #165125
+# jumped multitab frame p95 from ~13ms to ~40ms via `[data-contrib-shell]:not(:has(...))`).
+# Direct single-sibling checks (`:has(+ .x)`, `:has(~ .x)`) do not scan subtrees and stay allowed.
+_SHELL_TYPE_TARGETS = frozenset({"html", "body"})
+_SHELL_ATTR_TARGETS = frozenset({"data-contrib-shell", "data-tree-split", "data-chat-surface"})
+_SHELL_SLOT_VALUES = frozenset({"layout-cover", "workspace-frame", "aui_thread-viewport", "aui_thread-root"})
+_ATTR_SELECTOR_RX = re.compile(
+    r"^\s*([\w-]+)(?:\s*(?:[~|^$*]?=)\s*(?:'([^']*)'|\"([^\"]*)\"|([^\s\]]+))(?:\s+[is])?)?\s*$",
+    re.IGNORECASE,
+)
+_LEADING_TYPE_RX = re.compile(r"^(?:[\w*-]*\|)?([a-zA-Z_][\w-]*)")
+
+
+def _split_top_level(text: str, sep: str) -> list[str]:
+    parts: list[str] = []
+    buf: list[str] = []
+    paren = 0
+    bracket = 0
+    quote = ""
+    for ch in text:
+        if quote:
+            buf.append(ch)
+            if ch == quote:
+                quote = ""
+            continue
+        if ch in "'\"":
+            quote = ch
+        elif ch == "(":
+            paren += 1
+        elif ch == ")" and paren > 0:
+            paren -= 1
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]" and bracket > 0:
+            bracket -= 1
+        elif ch == sep and paren == 0 and bracket == 0:
+            parts.append("".join(buf).strip())
+            buf.clear()
+            continue
+        buf.append(ch)
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _split_compounds(selector: str) -> list[str]:
+    parts: list[str] = []
+    buf: list[str] = []
+    paren = 0
+    bracket = 0
+    quote = ""
+    for ch in selector:
+        if quote:
+            buf.append(ch)
+            if ch == quote:
+                quote = ""
+            continue
+        if ch in "'\"":
+            quote = ch
+        elif ch == "(":
+            paren += 1
+        elif ch == ")" and paren > 0:
+            paren -= 1
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]" and bracket > 0:
+            bracket -= 1
+        elif paren == 0 and bracket == 0 and ch in " \t\r\n>+~":
+            if buf:
+                parts.append("".join(buf))
+                buf.clear()
+            continue
+        buf.append(ch)
+    if buf:
+        parts.append("".join(buf))
+    return parts
+
+
+def _read_balanced(text: str, start: int, opener: str, closer: str) -> tuple[str, int]:
+    """Read from just after ``opener`` until the matching ``closer`` (respecting quotes)."""
+    depth = 1
+    i = start
+    quote = ""
+    while i < len(text) and depth > 0:
+        ch = text[i]
+        if quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "'\"":
+            quote = ch
+        elif ch == opener:
+            depth += 1
+        elif ch == closer:
+            depth -= 1
+        i += 1
+    body = text[start : i - 1] if depth == 0 else text[start:]
+    return body.strip(), i
+
+
+def _iter_has_args(compound: str) -> Iterator[str]:
+    needle = ":has("
+    lower = compound.lower()
+    pos = 0
+    while True:
+        idx = lower.find(needle, pos)
+        if idx < 0:
+            return
+        body, end = _read_balanced(compound, idx + len(needle), "(", ")")
+        yield body
+        pos = end
+
+
+def _attr_targets_shell(body: str) -> bool:
+    match = _ATTR_SELECTOR_RX.match(body)
+    if not match:
+        return False
+    name = match.group(1).lower()
+    if name in _SHELL_ATTR_TARGETS:
+        return True
+    if name != "data-slot":
+        return False
+    raw_val = match.group(2) if match.group(2) is not None else (
+        match.group(3) if match.group(3) is not None else (match.group(4) or "")
+    )
+    return raw_val.lower() in _SHELL_SLOT_VALUES
+
+
+def _compound_targets_shell(compound: str) -> bool:
+    """True when the compound selector's own positive subject targets a root/shell/thread ancestor."""
+    lead = _LEADING_TYPE_RX.match(compound)
+    if lead and lead.group(1).lower() in _SHELL_TYPE_TARGETS:
+        return True
+    i = lead.end() if lead else 0
+    n = len(compound)
+    while i < n:
+        ch = compound[i]
+        if ch == "[":
+            body, i = _read_balanced(compound, i + 1, "[", "]")
+            if _attr_targets_shell(body):
+                return True
+        elif ch == ":":
+            i += 1
+            if i < n and compound[i] == ":":
+                i += 1
+            name_start = i
+            while i < n and (compound[i].isalnum() or compound[i] in "-_"):
+                i += 1
+            pseudo = compound[name_start:i].lower()
+            if i < n and compound[i] == "(":
+                body, i = _read_balanced(compound, i + 1, "(", ")")
+                if pseudo in ("is", "where"):
+                    for branch in _split_top_level(body, ","):
+                        compounds = _split_compounds(branch)
+                        if compounds and _compound_targets_shell(compounds[-1]):
+                            return True
+            elif pseudo == "root":
+                return True
+        else:
+            i += 1
+    return False
+
+
+def _has_scans_descendants(arg: str) -> bool:
+    for rel in _split_top_level(arg, ","):
+        if not rel:
+            continue
+        if rel[0] not in ("+", "~"):
+            return True
+        # `+ X Y` or `+ X > Y` still scans the sibling's subtree; only a single sibling compound is flat.
+        if len(_split_compounds(rel[1:].lstrip())) > 1:
+            return True
+    return False
+
+
+def _effective_selectors(block: Block) -> list[str]:
+    own = _split_top_level(block.prelude, ",")
+    parent = block.parent
+    while parent is not None and not parent.is_rule:
+        parent = parent.parent
+    if parent is None:
+        return own
+    ancestors = _effective_selectors(parent)
+    out: list[str] = []
+    for sel in own:
+        if "&" in sel:
+            out.extend(sel.replace("&", anc) for anc in ancestors)
+        else:
+            out.extend(f"{anc} {sel}" for anc in ancestors)
+    return out
+
+
+def shell_has_findings(rel: str, text: str) -> list[Finding]:
+    """Descendant `:has()` on root/shell/thread ancestors across every desktop CSS file."""
+    if ":has(" not in text.lower():
+        return []
+    found: list[Finding] = []
+    seen_lines: set[int] = set()
+    for block in parse_css(text).walk():
+        # Token-exempt comments waive design-value literals, never full-shell `:has()` scans.
+        if not block.is_rule or ":has(" not in block.prelude.lower():
+            continue
+        if block.line in seen_lines:
+            continue
+        for selector in _effective_selectors(block):
+            for compound in _split_compounds(selector):
+                if ":has(" not in compound.lower():
+                    continue
+                if not _compound_targets_shell(compound):
+                    continue
+                if any(_has_scans_descendants(arg) for arg in _iter_has_args(compound)):
+                    found.append(Finding(rel, block.line, "shell-ancestor-has", block.prelude[:120]))
+                    seen_lines.add(block.line)
+                    break
+            if block.line in seen_lines:
+                break
+    return found
+
+def shell_ancestor_has_findings(src: Path) -> list[Finding]:
+    found: list[Finding] = []
+    for path in css_files(src):
+        rel = _rel(path)
+        found += shell_has_findings(rel, path.read_text(encoding="utf-8-sig", errors="replace"))
+    return sorted(found, key=lambda f: (f.file, f.line))
+
+
+# ── Composer-editor ancestor :has() relation guard ───────────────────────────────────────────
+# `A:has(B) C` anchored on an element that contains the composer's editor makes Blink re-check A on
+# every DOM mutation below it as you type, then restyle A's subtree. The chat surface is the
+# chat-stage size container, so that restyle runs as a whole-document container-query layout: on a
+# 350-message thread it measured 31-36 ms of style + layout per keystroke against 1.3 ms with every
+# `:has()` disabled; `[data-chat-landing]:where(:not(:has([data-chat-empty-host]:not(:empty))))` was
+# +20 ms per key on its own. Tailwind's `group-has-*` / `peer-has-*` compile to the same shape with
+# a universal descendant (#154748). Cheap, and allowed: a `:has()` that is the selector's subject
+# (only A restyles), a flat argument (`> X`, `+ X`, `~ X`: one compound, no subtree walk), and an
+# argument whose subject waits on a pointer/focus state (`:hover`, `:focus-within`), which typing
+# never flips (each measured within 0.5 ms per key).
+_EDITOR_ANCESTOR_ATTRS = frozenset({
+    "data-chat-surface", "data-chat-landing", "data-redesigned-composer", "data-portal-composer",
+    "data-pane-shell", "data-tree-group",
+})
+_EDITOR_ANCESTOR_SLOTS = frozenset({"thread", "composer-dock", "composer-root", "composer-surface"})
+_INTERACTION_STATE_RX = re.compile(r":(?:hover|active|focus|focus-within|focus-visible)(?![\w-])", re.IGNORECASE)
+_TAILWIND_HAS_VARIANT_RX = re.compile(r"(?<![\w-])(?:group|peer)-has-[^\s'\"`]+")
+EDITOR_HAS_FIX = (
+    "anchor the relation on a small element that is not an ancestor of the composer editor (a sibling, "
+    "a row, a toggle), or mirror the state onto a data-* attribute from the component that knows it"
+)
+
+
+def _attr_targets_editor_ancestor(body: str) -> bool:
+    match = _ATTR_SELECTOR_RX.match(body)
+    if not match:
+        return False
+    name = match.group(1).lower()
+    if name in _EDITOR_ANCESTOR_ATTRS:
+        return True
+    value = next((v for v in match.group(2, 3, 4) if v is not None), "")
+    return name == "data-slot" and value.lower() in _EDITOR_ANCESTOR_SLOTS
+
+
+def _compound_targets_editor_ancestor(compound: str) -> bool:
+    """True when the compound's own positive subject is an element that contains the editor."""
+    i, n = 0, len(compound)
+    while i < n:
+        ch = compound[i]
+        if ch == "[":
+            body, i = _read_balanced(compound, i + 1, "[", "]")
+            if _attr_targets_editor_ancestor(body):
+                return True
+        elif ch == ":":
+            match = re.match(r"::?([\w-]+)", compound[i:])
+            i += match.end() if match else 1
+            if i < n and compound[i] == "(":
+                body, i = _read_balanced(compound, i + 1, "(", ")")
+                if match and match.group(1).lower() in ("is", "where") and any(
+                    (parts := _split_compounds(branch)) and _compound_targets_editor_ancestor(parts[-1])
+                    for branch in _split_top_level(body, ",")
+                ):
+                    return True
+        else:
+            i += 1
+    return False
+
+
+def _has_arg_flips_while_typing(arg: str) -> bool:
+    for relative in _split_top_level(arg, ","):
+        compounds = _split_compounds(relative)
+        if not compounds:
+            continue
+        flat = relative[0] in "+~>" and len(compounds) == 1
+        if not flat and not _INTERACTION_STATE_RX.search(compounds[-1]):
+            return True
+    return False
+
+
+def editor_has_findings(rel: str, text: str) -> list[Finding]:
+    """`:has()` relations anchored on an ancestor of the composer editor, in one stylesheet."""
+    if ":has(" not in text.lower():
+        return []
+    found: list[Finding] = []
+    for block in parse_css(text).walk():
+        if not block.is_rule or ":has(" not in block.prelude.lower():
+            continue
+        for selector in _effective_selectors(block):
+            compounds = _split_compounds(selector)
+            if any(
+                ":has(" in compound.lower()
+                and _compound_targets_editor_ancestor(compound)
+                and any(_has_arg_flips_while_typing(arg) for arg in _iter_has_args(compound))
+                for compound in compounds[:-1]
+            ):
+                found.append(Finding(rel, block.line, "editor-ancestor-has", " ".join(selector.split())[:160]))
+                break
+    return found
+
+
+def tailwind_has_variant_findings(rel: str, text: str) -> list[Finding]:
+    """`group-has-*` / `peer-has-*` utilities in one script file (comments ignored)."""
+    if "-has-" not in text:
+        return []
+    code = strip_comments(text, script=True)
+    return [
+        Finding(rel, code.count("\n", 0, m.start()) + 1, "editor-ancestor-has", f"Tailwind {m.group(0)}")
+        for m in _TAILWIND_HAS_VARIANT_RX.finditer(code)
+    ]
+
+
+def editor_ancestor_has_findings(src: Path) -> list[Finding]:
+    found: list[Finding] = []
+    for path in css_files(src):
+        found += editor_has_findings(path.relative_to(src).as_posix(), path.read_text(encoding="utf-8-sig", errors="replace"))
+    for path in _script_files(src):
+        if not path.name.endswith((".test.ts", ".test.tsx")):
+            rel = path.relative_to(src).as_posix()
+            found += tailwind_has_variant_findings(rel, path.read_text(encoding="utf-8-sig", errors="replace"))
+    return sorted(found, key=lambda f: (f.file, f.line))
+
 
 # ── Definitions and references (undefined / unused tokens) ───────────────────────────────────
 
@@ -906,11 +1251,15 @@ def _collect_check_output(
     stale: bool,
     unused: list[str],
     composition: list[Finding],
+    shell_has: list[Finding] | None = None,
+    editor_has: list[Finding] | None = None,
     *,
     list_all: bool,
     write_baseline: bool,
 ) -> tuple[int, list[str]]:
     over, under = ratchet(counts, baseline)
+    shell_has = shell_has or []
+    editor_has = editor_has or []
     own_column = page_column_findings(refs)
     own_settings_column = settings_column_findings(refs)
     pulled = [f for f in found if f.kind == "page-top"]
@@ -938,6 +1287,16 @@ def _collect_check_output(
         "never `width: 100%`; rows keep their padding symmetric on both axes), fields read the one control "
         f"contract in {_FIELD_CONTRACT_FILE} and opt out of chrome only with [data-field='bare']",
     ))
+    lines.extend(_format_rule_findings(
+        shell_has,
+        "descendant :has() on a root/shell/thread ancestor forces Blink to invalidate style across "
+        "the full subtree on every chat DOM mutation; stamp a static data-* attribute on the ancestor instead",
+    ))
+    lines.extend(_format_rule_findings(
+        editor_has,
+        "a :has() relation on an ancestor of the composer editor restyles the thread on every keystroke; "
+        + EDITOR_HAS_FIX,
+    ))
     if stale:
         lines.append("apps/desktop/DESIGN.md token tables are stale: run python scripts/check_desktop_design_tokens.py --write-docs")
     if under and not write_baseline:
@@ -949,7 +1308,10 @@ def _collect_check_output(
         f"desktop design tokens: {len(found)} findings in {len(counts)} files (ratcheted), "
         f"{len(undefined)} undefined, docs {'stale' if stale else 'current'}"
     )
-    failed = bool(over or undefined or stale or own_column or own_settings_column or pulled or hand_rolled_col or composition)
+    failed = bool(
+        over or undefined or stale or own_column or own_settings_column or pulled or hand_rolled_col or composition or shell_has
+        or editor_has
+    )
     return (1 if failed else 0), lines
 
 
@@ -987,6 +1349,7 @@ def run_check(*, list_all: bool = False, write_baseline: bool = False, write_doc
     stale = docs_block(markdown) != docs
     rc, lines = _collect_check_output(
         found, counts, baseline, refs, undefined, stale, unused, card_composition_findings(SRC),
+        shell_ancestor_has_findings(SRC), editor_ancestor_has_findings(SRC),
         list_all=list_all, write_baseline=write_baseline,
     )
     return rc, "\n".join([*prefix, *lines])

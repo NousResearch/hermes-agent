@@ -8,7 +8,7 @@
  * dead middle only shows up in contiguous frames: any single screenshot is a
  * frame the transition may not survive.
  *
- *   node shoot.mjs --url http://localhost:4500 --out lab/shots --steps 12
+ *   node shoot.mjs --url http://127.0.0.1:4500 --out lab/shots --steps 12
  *   node shoot.mjs --url ... --width 375 --height 812 --out lab/mobile
  *   node shoot.mjs --url ... --reduced-motion --out lab/reduced
  *
@@ -35,7 +35,7 @@ const argv = process.argv.slice(2);
 const arg = (n, d) => { const i = argv.indexOf(n); return i > -1 && argv[i + 1] ? argv[i + 1] : d; };
 const has = (n) => argv.includes(n);
 
-const URL = arg("--url", "http://localhost:4500");
+const URL = arg("--url", "http://127.0.0.1:4500");
 const OUT = path.resolve(arg("--out", "lab/shots"));
 const STEPS = parseInt(arg("--per-act", arg("--steps", "6")), 10);  // samples PER ACT
 const W = parseInt(arg("--width", "1440"), 10);

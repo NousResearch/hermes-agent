@@ -140,6 +140,21 @@ def test_import_skips_existing_ids_and_rejects_invalid_payloads_wholesale(backen
         store_a.maintenance.import_sessions([_payload(f"s-many-{i}") for i in range(IMPORT_MAX_SESSIONS + 1)])
 
 
+def test_import_refuses_session_ids_with_control_characters(backend, scope_a):
+    store_a = backend.open(scope_a)
+    line_break_id = "s-port-break\r\n@echo extra-line"
+    result = store_a.maintenance.import_sessions([_payload("s-port-plain"), _payload(line_break_id), _payload("s-port-nul\x00x")])
+    # CONTRACT: an id holding a control character (line break, NUL) is refused by id and nothing in that import lands.
+    assert (result.ok, result.imported) == (False, 0)
+    assert result.errors == (
+        {"index": 1, "error": "session id contains control characters", "session_id": line_break_id},
+        {"index": 2, "error": "session id contains control characters", "session_id": "s-port-nul\x00x"},
+    )
+    assert store_a.sessions.get(SessionId("s-port-plain")) is None
+    # CONTRACT: the separators existing ids use (colon, slash, space) still import.
+    assert store_a.maintenance.import_sessions([_payload("agent:main:legacy/session id_2026")]).imported == 1
+
+
 def test_import_refuses_a_deleted_id_by_name(backend, scope_a):
     store_a = backend.open(scope_a)
     store_a.maintenance.import_sessions([_payload("s-gone", ended_at=_BASE + 60, end_reason="done")])
@@ -460,6 +475,12 @@ def test_session_projection_digest_tracks_the_listed_columns_only(backend, scope
     assert store_a.maintenance.session_projection_digest()[1] == first
     store_a.sessions.set_title(sid, "renamed")
     assert store_a.maintenance.session_projection_digest()[1] != first
+
+
+def test_compact_settled_results_compacts_nothing_before_the_retry_horizon(backend, scope_a):
+    _live(backend, scope_a, "cs-one")
+    # CONTRACT: with nothing settled past the retry horizon, a pass compacts nothing.
+    assert backend.open(scope_a).maintenance.compact_settled_results() == 0
 
 
 def test_retained_tree_is_live_reads_sessions_inside_the_tree(backend, scope_a, tmp_path):

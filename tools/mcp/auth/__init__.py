@@ -48,7 +48,6 @@ _EXPORTS: dict[str, str] = {
     "_can_open_browser": "tools.mcp.auth.flows",
     "_bind_reserved": "tools.mcp.auth.flows",
     "_reserve_callback_port": "tools.mcp.auth.flows",
-    "_CallbackServer": "tools.mcp.auth.flows",
     "_start_callback_server": "tools.mcp.auth.flows",
     "_close_callback_server": "tools.mcp.auth.flows",
     "_make_callback_handler": "tools.mcp.auth.flows",

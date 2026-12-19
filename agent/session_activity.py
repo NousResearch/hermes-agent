@@ -57,6 +57,21 @@ def is_terminal_compression_provenance(provenance: Optional[ActivityProvenance |
     return normalize_activity_provenance(provenance) in TERMINAL_COMPRESSION_PROVENANCES
 
 
+def compaction_persists_session_activity(agent: Any, trigger: Optional[str]) -> bool:
+    """Whether a compaction attempt may advance durable ``sessions.last_activity_at``.
+
+    Background maintenance compactions (``cache_expiry``, or ``idle`` outside a live turn) keep the
+    in-memory liveness heartbeat alive for watchdogs/reapers, without stamping durable recency or
+    bumping idle conversations unread ahead of active threads.
+    """
+    if trigger == "cache_expiry":
+        return False
+    if trigger == "idle":
+        holder = getattr(agent, "_active_session_turn_lease_holder", None)
+        return isinstance(holder, str) and bool(holder)
+    return True
+
+
 def bound_activity_description(description: Optional[str]) -> str:
     """Clamp free-form activity text to the shared description budget."""
     text = (description or "").strip()

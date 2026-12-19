@@ -10,6 +10,24 @@ export interface GatewayHostTranslations {
   /** Finishing a saved gateway's sign-in from the address a browser on another machine landed on. */
   webappOauthPaste: { title: string; description: string; placeholder: string; finish: string; failed: string }
   webAccess: WebAccessTranslations
+  userDevice: UserDeviceSettingsTranslations
+}
+
+/** Agent settings ▸ Safety ▸ This computer: whether this agent, on another machine, may act on this one. */
+export interface UserDeviceSettingsTranslations {
+  section: string
+  title: string
+  description: string
+  /** The Overview row's second line, under the section title. */
+  overviewDescription: string
+  /** The detected OS and the shell commands run with. */
+  status: (os: string, shell: string) => string
+  noGitBash: string
+  computerUseOn: string
+  computerUseOff: string
+  /** Under the switch while the user has not answered for this agent (it reads Off until then). */
+  notAsked: string
+  failed: string
 }
 
 export interface WebAccessTranslations {

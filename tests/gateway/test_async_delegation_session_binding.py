@@ -589,10 +589,13 @@ async def test_delegate_completion_preserves_real_route_ownership(
     ("taken_over_newer_chat", None), ("taken_over_other_key", None), ("taken_over_keyless_worker", "parent"),
     ("taken_over_adopted_owner", "parent"), ("compressed_tip", None), ("compressed_tip_marked_worker", "parent"),
     ("compressed_tip_marked_worker_taken_over", None), ("taken_over_suspended", None),
+    ("resumed_worker_owner", "parent"), ("resumed_worker_owner_newer_chat", None),
+    ("resumed_worker_owner_suspended", None),
 ], ids=["markerless", "blank_marker", "missing_parent", "adopted", "marked", "over_hop_limit", "taken_over",
         "taken_over_newer_chat", "taken_over_other_key", "taken_over_keyless_worker", "taken_over_adopted_owner",
         "compressed_tip", "compressed_tip_marked_worker", "compressed_tip_marked_worker_taken_over",
-        "taken_over_suspended"])
+        "taken_over_suspended", "resumed_worker_owner", "resumed_worker_owner_newer_chat",
+        "resumed_worker_owner_suspended"])
 async def test_a_completion_pinned_to_the_worker_a_stale_route_names(
     tmp_path, request, private_db_probe_cleanup, config, delivered_to,
 ):
@@ -619,7 +622,9 @@ async def test_a_completion_pinned_to_the_worker_a_stale_route_names(
         seed_messages(db, parent, {"role": "user", "content": "host apps on the cluster"})
         taken_over = isinstance(config, str) and "taken_over" in config
         compressed = isinstance(config, str) and config.startswith("compressed_tip")
-        model_config = {"_delegate_from": parent} if config == "marked" or taken_over else config
+        resumed = isinstance(config, str) and config.startswith("resumed_worker_owner")
+        marked = config == "marked" or taken_over or resumed
+        model_config = {"_delegate_from": parent} if marked else config
         if compressed:  # the tip carries no marker; only the _marked_worker legs mark the worker itself
             model_config = {"_delegate_from": parent} if "marked_worker" in config else {}
         if config == "over_hop_limit":  # worker -> link-1 .. link-16 -> parent: one climb past the walk's budget
@@ -635,11 +640,22 @@ async def test_a_completion_pinned_to_the_worker_a_stale_route_names(
             assert store.switch_session(entry.session_key, "worker") is not None
             raw_holder(db)._execute_write(lambda conn: conn.execute(
                 "UPDATE sessions SET model_config = json_remove(model_config, '$._chat_adopted') WHERE id = 'worker'"))
-        if config == "taken_over_newer_chat":  # another chat row on the key: the owner proof fails
+        if config in ("taken_over_newer_chat", "resumed_worker_owner_newer_chat"):  # the owner proof fails
             seed_session(db, "newer-chat", "telegram", session_key=entry.session_key, chat_id="owner-chat")
         if config == "taken_over_keyless_worker":  # the proof runs on the route's key, not the worker row's
             raw_holder(db)._execute_write(lambda conn: conn.execute(
                 "UPDATE sessions SET session_key = NULL WHERE id = 'worker'"))
+        if resumed:  # the chat is a worker the user resumed; /resume closed the older chat
+            seed_session(db, "older", "telegram", session_key=entry.session_key)
+            parent_row = session_row(db, parent)
+            assert parent_row is not None
+            started = parent_row["started_at"]
+            raw_holder(db)._execute_write(lambda conn: conn.execute(
+                "UPDATE sessions SET started_at = ?, ended_at = ?, end_reason = 'session_switch' WHERE id = 'older'",
+                (started - 60, started)))
+            raw_holder(db)._execute_write(lambda conn: conn.execute(
+                "UPDATE sessions SET model_config = ? WHERE id = ?",
+                ('{"_delegate_from": "older", "_chat_adopted": true}', parent)))
         if config == "taken_over_adopted_owner":  # the proven owner keeps a marker to an older, closed row
             seed_session(db, "older", "telegram", end_reason="new_session")
             raw_holder(db)._execute_write(lambda conn: conn.execute(
@@ -655,10 +671,10 @@ async def test_a_completion_pinned_to_the_worker_a_stale_route_names(
         if config == "taken_over_other_key":  # the chat row belongs to another route key
             raw_holder(db)._execute_write(lambda conn: conn.execute(
                 "UPDATE sessions SET session_key = 'agent:main:telegram:dm:elsewhere' WHERE id = ?", (parent,)))
+        suspended = isinstance(config, str) and config.endswith("_suspended")
         with store._lock:  # the capture: the route names the worker, written without switch_session
             # A suspended route: the turn resets it to a fresh session instead of handing it back.
-            store._entries[entry.session_key] = replace(entry, session_id=route_id,
-                                                        suspended=config == "taken_over_suspended")
+            store._entries[entry.session_key] = replace(entry, session_id=route_id, suspended=suspended)
             store._save()
         resolved, admitted = [], []
 

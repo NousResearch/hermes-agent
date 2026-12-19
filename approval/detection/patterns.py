@@ -27,6 +27,7 @@ from approval.detection.fetch_exec import (
     heredoc_scan_sources,
 )
 from approval.detection.grep_spans import _grep_safe_detection_variant, _quoted_grep_pattern_spans  # re-exported
+from approval.detection.hermes_cli import build_hermes_cli_last_patterns
 from approval.detection.hermes_store import _HERMES_HOME_BARE, _HERMES_STORE_FILE, _HERMES_STORE_PATH, _HERMES_STORE_ROOT
 from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home
 from approval.detection.shell_tokens import _shell_tokens_with_spans
@@ -899,6 +900,8 @@ DANGEROUS_PATTERNS = [
     (r'ssh host poweroff', _SSH_REMOTE_POWER_DESCRIPTION),
 ]
 
+_LAST_PATTERNS = build_hermes_cli_last_patterns(_CMDPOS)
+
 
 _PIPE_REMOTE_TO_SHELL_DESCRIPTION = "pipe remote content to shell"
 _CUSTOM_MATCHERS = {
@@ -912,6 +915,7 @@ DANGEROUS_PATTERNS_COMPILED = [
     (_CUSTOM_MATCHERS[d]() if d in _CUSTOM_MATCHERS else re.compile(p, _RE_FLAGS), d)
     for p, d in DANGEROUS_PATTERNS
 ]
+_LAST_PATTERNS_COMPILED = [(re.compile(p, _RE_FLAGS), d) for p, d in _LAST_PATTERNS]
 # Dynamic-word rules look for glob/brace characters, which are ordinary data inside quotes
 # (`find . -name 'log-del*'`), so they scan the quote-masked variant like the positionless hardline rules.
 _QUOTE_MASKED_DANGEROUS_DESCRIPTIONS = frozenset({
@@ -1833,8 +1837,8 @@ def _quoted_text_is_executed(variant: str, pattern_re: "re.Pattern[str] | _PipeR
 
 def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = None):
     """Yield the description (= pattern key) of every dangerous match, in detection order; may repeat.
-    *only* restricts the scan to those pattern rules and skips the parser-limit, execution-flag and
-    gateway-splice checks, which no content rule is."""
+    *only* restricts the scan to those pattern rules and skips the parser-limit, execution-flag,
+    gateway-splice and _LAST_PATTERNS checks, which no content rule is."""
     if _command_parser_limit_exceeded(command):
         if only is None:
             yield _PARSER_LIMIT_DESCRIPTION
@@ -1848,9 +1852,11 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
     patterns = DANGEROUS_PATTERNS_COMPILED if only is None else [
         (pattern_re, description) for pattern_re, description in DANGEROUS_PATTERNS_COMPILED if description in only
     ]
+    lowered_variants: list[str] = []
     capped: list[str] = []
     for command_variant in _command_detection_variants(command, capped=capped):
         command_lower = _lower_preserving_flags(command_variant)
+        lowered_variants.append(command_lower)
         masked_lower: str | None = None
         for pattern_re, description in patterns:
             if description in _QUOTE_MASKED_DANGEROUS_DESCRIPTIONS or description == _PS_PIPE_ALIAS_DESCRIPTION:
@@ -1884,6 +1890,15 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
         yield _GATEWAY_LIFECYCLE_SPLICE_DESCRIPTION
     if _HIDDEN_VARIATION_SELECTOR_RE.search(command):
         yield _INVISIBLE_UNICODE_DESCRIPTION
+    yield from _last_pattern_descriptions(lowered_variants)
+
+
+def _last_pattern_descriptions(lowered_variants: list[str]):
+    """Yield the description of every _LAST_PATTERNS rule that a lowered command variant matches."""
+    for command_lower in lowered_variants:
+        for pattern_re, description in _LAST_PATTERNS_COMPILED:
+            if pattern_re.search(command_lower):
+                yield description
 
 
 def detect_dangerous_command(command: str) -> tuple:

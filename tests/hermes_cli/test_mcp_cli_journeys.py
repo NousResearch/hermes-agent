@@ -361,3 +361,112 @@ def test_mcp_probe_and_header_redaction_never_leaks_prefix_or_suffix(hermes_home
         assert bearer_secret not in combined
         assert bearer_secret[:6] not in combined
         assert bearer_secret[-4:] not in combined
+
+
+def test_cli_add_yes_skips_prompts_and_handles_auth_overwrite_and_failures(
+    hermes_home, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hermes_cli.config import load_config
+
+    def _no_input(prompt: str = "") -> str:
+        raise AssertionError(f"--yes must not prompt; got {prompt!r}")
+
+    monkeypatch.setattr("builtins.input", _no_input)
+
+    with RunningFakeHttpMcpServer() as srv:
+        # 1. --yes skips auth and tool-selection prompts and enables all discovered tools.
+        cmd_mcp_add(_ns(name="auto_http", url=srv.url, auth=None, yes=True))
+        out = capsys.readouterr().out
+        assert "--yes: enabling all" in out
+        server = load_config()["mcp_servers"]["auto_http"]
+        assert server["url"] == srv.url
+        assert server["enabled"] is True
+        assert "tools" not in server
+
+        # 2. --yes never overwrites an existing server (default=False).
+        cmd_mcp_add(_ns(name="auto_http", url="https://other.example/mcp", auth=None, yes=True))
+        assert "Cancelled." in capsys.readouterr().out
+        assert load_config()["mcp_servers"]["auto_http"]["url"] == srv.url
+
+        # 3. --yes --auth header without MCP_*_API_KEY fails before probing or prompting.
+        monkeypatch.delenv("MCP_HDR_AUTH_API_KEY", raising=False)
+        srv.faults.require_bearer = "tok-header-yes-123"
+        cmd_mcp_add(_ns(name="hdr_auth", url=srv.url, auth="header", yes=True))
+        err_out = capsys.readouterr().out
+        assert "MCP_HDR_AUTH_API_KEY" in err_out
+        assert ".env" in err_out
+        assert "hdr_auth" not in load_config().get("mcp_servers", {})
+
+        # 4. --yes --auth header with MCP_*_API_KEY configured succeeds without prompting.
+        monkeypatch.setenv("MCP_HDR_AUTH_API_KEY", "tok-header-yes-123")
+        cmd_mcp_add(_ns(name="hdr_auth", url=srv.url, auth="header", yes=True))
+        ok_out = capsys.readouterr().out
+        assert "--yes: enabling all" in ok_out
+        raw_yaml = hermes_home.config_path.read_text(encoding="utf-8")
+        assert "Bearer ${MCP_HDR_AUTH_API_KEY}" in raw_yaml
+        assert "tok-header-yes-123" not in raw_yaml
+        assert load_config()["mcp_servers"]["hdr_auth"]["enabled"] is True
+
+    # 5. --yes saves stdio positional target (`hermes mcp add name -y -- <cmd> ...`) without prompting.
+    cmd_mcp_add(
+        _ns(
+            name="auto_stdio",
+            target=[sys.executable, "-m", "tests.tools.mcp.fixtures.fake_mcp_server"],
+            yes=True,
+        )
+    )
+    stdio_out = capsys.readouterr().out
+    assert "--yes: enabling all" in stdio_out
+    stdio_cfg = load_config()["mcp_servers"]["auto_stdio"]
+    assert stdio_cfg["command"] == sys.executable
+    assert stdio_cfg["enabled"] is True
+
+    # 6. --yes after a failed probe discards config instead of saving a disabled entry.
+    def _failing_probe(_name, _config, **_kw):
+        raise RuntimeError("Server returned an error response")
+
+    monkeypatch.setattr("hermes_cli.mcp_config._probe_single_server", _failing_probe)
+    cmd_mcp_add(_ns(name="failed_yes", mcp_command="npx", args=["pkg"], yes=True))
+    assert "Server returned an error response" in capsys.readouterr().out
+    assert "failed_yes" not in load_config().get("mcp_servers", {})
+
+
+def test_cli_add_non_tty_eof_explains_yes_and_ctrl_c_cancels(
+    hermes_home, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hermes_cli.config import load_config
+
+    with RunningFakeHttpMcpServer() as srv:
+        # First prompt is "Does this server require authentication?" (answers "n"),
+        # second prompt is tool choice where non-TTY hits EOFError.
+        answers = iter(["n"])
+
+        def _eof_at_tools(_prompt: str = "") -> str:
+            try:
+                return next(answers)
+            except StopIteration:
+                raise EOFError from None
+
+        monkeypatch.setattr("builtins.input", _eof_at_tools)
+        cmd_mcp_add(_ns(name="eof_srv", url=srv.url, auth=None, yes=False))
+        eof_out = capsys.readouterr().out
+        assert "No answer could be read" in eof_out
+        assert "server not saved" in eof_out
+        assert "--yes" in eof_out
+        assert "eof_srv" not in load_config().get("mcp_servers", {})
+
+        # Ctrl-C at tool choice cancels without the EOF --yes hint.
+        answers_ctrl_c = iter(["n"])
+
+        def _interrupt_at_tools(_prompt: str = "") -> str:
+            try:
+                return next(answers_ctrl_c)
+            except StopIteration:
+                raise KeyboardInterrupt from None
+
+        monkeypatch.setattr("builtins.input", _interrupt_at_tools)
+        cmd_mcp_add(_ns(name="ctrl_c_srv", url=srv.url, auth=None, yes=False))
+        ctrl_out = capsys.readouterr().out
+        assert "Cancelled." in ctrl_out
+        assert "No answer could be read" not in ctrl_out
+        assert "ctrl_c_srv" not in load_config().get("mcp_servers", {})

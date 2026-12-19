@@ -556,6 +556,20 @@ def test_an_admitted_identity_is_never_gated_again(owner, monkeypatch):
                 monkeypatch.setattr(Path, 'write_text', real_write)
             await ticking
             await _settled(authority)
+            # A monitor + wake-script job: a change the script suppresses (wakeAgent=false) is still
+            # stored, as on main, so changing back alerts and an unchanged value does not.
+            mid = jobs['monitor']['id']
+            cron_jobs.update_job(mid, {'script': jobs['gate']['script']})
+            requests = len(owner.server.requests)
+            await _tick_counts(owner, authority, db, jobs['monitor'], 'mixed')
+            assert len(owner.server.requests) == requests
+            _script(owner.home, 'gate.py', 'print(\'{"wakeAgent": true}\')')
+            await _tick_counts(owner, authority, db, jobs['monitor'], 'mixed')
+            assert len(owner.server.requests) == requests, 'an unchanged value woke the agent'
+            await _tick_counts(owner, authority, db, jobs['monitor'], 'locked')
+            assert len(owner.server.requests) > requests, 'the reversal did not alert'
+            _script(owner.home, 'gate.py', 'print(\'{"wakeAgent": false}\')')
+            cron_jobs.update_job(mid, {'script': None})
             # Over a connection: an owner that does not affirm it reads forwarded output (an older
             # owner, or a remote one that cannot see this firer's journal) gets an ungated submission
             # (it gates and ends the row itself); one that affirms gets none.

@@ -75,6 +75,11 @@ def run_pre_agent_gates(job: dict, job_id: str, job_name: str, extra_prompt: Opt
             job, script_path, workdir=s._resolve_job_workdir(job, job_id), cancel_event=cancel_event)
     if prerun_script is not None and script_path:
         ran_ok, output = prerun_script
+        if ran_ok and (not output or not s._parse_wake_gate(output)) and staged:
+            # A definitive script suppression: nothing will be admitted, so the firer itself commits
+            # the monitor change it observed (under its claim and baseline), as main stores it.
+            claim = job.get("fire_claim")
+            commit_staged_monitor_state(job_id, staged[0], claim.get("by") if isinstance(claim, dict) else None)
         if ran_ok and not s._parse_wake_gate(output):
             s.logger.info("Job '%s' (ID: %s): wakeAgent=false, skipping agent run", job_name, job_id)
             s.note_cron_skipped(job)

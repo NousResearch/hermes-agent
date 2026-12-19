@@ -102,10 +102,14 @@ nobody has to write first; the drain does the same for a turn fenced while servi
 redelivery of that same message arriving before recovery (`gateway/session_unattended_unknown.py`).
 The settlement uses `resolve_unknown(owner_settle=True)`: exactly one caller wins the transition
 (any concurrent one gets `stale_generation`) and only the winner tells the chat, on a tracked task
-bounded at 60 s so a slow send never holds up another chat's recovery. When the transcript after the
-claim's mark already ends on the turn's final reply, the turn settles `completed` and nobody is told
-it stopped (the crash-left reply recovery delivers that reply); otherwise the notice says it may have
-partly run and asks the user to check before resending.
+bounded at 60 s so a slow send never holds up another chat's recovery (a retiring owner gives those
+sends 5 s before its adapters go, and logs any it cancels). A turn counts as finished only through its
+own completion record: the transaction that persists its final, non-interrupted reply also records
+`(admission, generation) -> reply uid` (`append_batch(completion=...)`). With that record the turn
+settles `completed`, nobody is told it stopped, and crash-left reply recovery delivers the reply.
+Without it (a compaction-copied answer, an interrupted streamed fragment, a crash before the reply)
+the notice says it may have partly run and asks the user to check before resending. A redelivery
+re-reads the exact admission and generation before it would pause.
 
 A messaging user whose session is still paused this way (a lost Desktop, TUI or API turn on it) is told, through
 the adapter's ordinary reply path, that the conversation is paused and how to get it moving

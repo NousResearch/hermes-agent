@@ -29,6 +29,7 @@ import { formatCombo } from '@/lib/keybinds/combo'
 import { isRemoteGateway } from '@/lib/media'
 import { reachablePreviewUrl } from '@/lib/preview-reach'
 import { isBrowserOwnedTouch } from '@/lib/touch-interaction'
+import { notifyError } from '@/store/notifications'
 import { openUrlInNewBrowserTab } from '@/store/preview'
 import { setReplyTarget } from '@/store/reply-target'
 
@@ -234,11 +235,33 @@ function copyDomImage(imageUrl: string) {
   }
 }
 
-function domImageSection(
-  target: ContextMenuDomTarget,
-  copy: Translations['contextMenu'],
-  openInApp: boolean
-): ReactNode[] {
+function imageUrlItems(imageUrl: string, t: Translations): ReactNode[] {
+  if (!imageUrl) {
+    return []
+  }
+
+  return [
+    <Item
+      icon="copy"
+      key="image-copy-address"
+      label={t.contextMenu.image.copyImageAddress}
+      onSelect={() => void writeClipboardText(imageUrl).catch(error => notifyError(error, t.common.copyFailed))}
+    />,
+    <Item
+      icon="save"
+      key="image-save"
+      label={t.contextMenu.image.saveImageAs}
+      onSelect={() =>
+        void window.hermesDesktop
+          ?.saveImageFromUrl?.(imageUrl)
+          .catch(error => notifyError(error, t.desktop.imageDownloadFailed))
+      }
+    />
+  ]
+}
+
+function domImageSection(target: ContextMenuDomTarget, t: Translations, openInApp: boolean): ReactNode[] {
+  const copy = t.contextMenu
   const imageIsWeb = isWebUrl(target.imageUrl)
 
   return [
@@ -266,22 +289,7 @@ function domImageSection(
         onSelect={() => copyDomImage(target.imageUrl)}
       />
     ) : null,
-    target.imageUrl ? (
-      <Item
-        icon="copy"
-        key="image-copy-address"
-        label={copy.image.copyImageAddress}
-        onSelect={() => void writeClipboardText(target.imageUrl)}
-      />
-    ) : null,
-    target.imageUrl ? (
-      <Item
-        icon="save"
-        key="image-save"
-        label={copy.image.saveImageAs}
-        onSelect={() => void window.hermesDesktop?.saveImageFromUrl?.(target.imageUrl)}
-      />
-    ) : null
+    ...imageUrlItems(target.imageUrl, t)
   ].filter(Boolean)
 }
 
@@ -407,7 +415,7 @@ function domSections(
   }
 
   if (target.onImage) {
-    sections.push(domImageSection(target, copy, openInApp))
+    sections.push(domImageSection(target, t, openInApp))
   }
 
   if (target.editable) {
@@ -568,22 +576,7 @@ function guestSections(open: Extract<OpenContextMenu, { kind: 'guest' }>, t: Tra
         params.hasImageContents ? (
           <Item icon="file-media" key="guest-image-copy" label={copy.image.copyImage} onSelect={guest.copyImage} />
         ) : null,
-        imageUrl ? (
-          <Item
-            icon="copy"
-            key="guest-image-copy-address"
-            label={copy.image.copyImageAddress}
-            onSelect={() => void writeClipboardText(imageUrl)}
-          />
-        ) : null,
-        imageUrl ? (
-          <Item
-            icon="save"
-            key="guest-image-save"
-            label={copy.image.saveImageAs}
-            onSelect={() => void window.hermesDesktop?.saveImageFromUrl?.(imageUrl)}
-          />
-        ) : null
+        ...imageUrlItems(imageUrl, t)
       ].filter(Boolean)
     )
   }

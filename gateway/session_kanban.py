@@ -13,6 +13,7 @@ from persistence.core.errors import AuthorityRefusal
 
 def build_kanban_policy(connection, params, config):
     from hermes_cli import kanban_db as kb
+    from hermes_cli.kanban_db_context import render_worker_context, worker_card_input
     from hermes_cli.profiles import resolve_profile_env
     authority, actor = connection.authority, connection.actor
     if not connection.native_owner or 'session:create' not in actor.capabilities:
@@ -28,6 +29,7 @@ def build_kanban_policy(connection, params, config):
         path = Path(params['db']).resolve(strict=True) if 'db' in params else kb.kanban_db_path(board=board).resolve()
         with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as conn:
             conn.row_factory = sqlite3.Row
+            conn.execute('BEGIN')
             task = kb.get_task(conn, params['task_id'])
             run = conn.execute('SELECT * FROM task_runs WHERE id=?', (params['run_id'],)).fetchone()
             if (task is None or run is None or task.status != 'running' or run['status'] != 'running'
@@ -40,7 +42,9 @@ def build_kanban_policy(connection, params, config):
                                  (task.id, task.current_run_id)).fetchone()
             if bound and json.loads(bound[0])['request_id'] != 'kanban:' + json.dumps([board, task.id, task.current_run_id], separators=(',', ':')):
                 raise AuthorityRefusal('stale_kanban_claim')
-            context = kb.build_worker_context(conn, task.id)
+            comments = kb.list_comments(conn, task.id)
+            context = render_worker_context(conn, task, comments)
+            kanban_card = worker_card_input(task, comments)
             skills = list(task.skills or ())
             if kb._retry_status_for_run(conn, task.id, task.current_run_id) == 'review':
                 # Same rule as the dispatcher's review lane: the reviewer always loads sdlc-review.
@@ -53,7 +57,7 @@ def build_kanban_policy(connection, params, config):
     context = dict(params, workspace=cwd, branch=task.branch_name, tenant=task.tenant,
         profile=task.assignee, workspaces_root=str(kb.workspaces_root(board=board).resolve()),
         skills=skills, goal_mode=task.goal_mode, goal_max_turns=task.goal_max_turns,
-        goal_text='\n\n'.join(p for p in (task.title, task.body) if p), context=context,
+        goal_text='\n\n'.join(p for p in (task.title, task.body) if p), context=context, kanban_card=kanban_card,
         max_runtime_seconds=task.max_runtime_seconds, accept_hooks=True)
     context['db'] = str(path)
     request = json.loads(policy.request_json)
@@ -427,12 +431,12 @@ def _holds_steer(result):
     return isinstance(result, dict) and bool(str(result.get('pending_steer') or '').strip())
 
 
-def _run_card_turn(agent, context, prompt, history, **author):
+def _run_card_turn(agent, context, prompt, history, **turn_kwargs):
     """One card turn, then each /steer it handed back (``pending_steer``) as the next turn on this
     task, as the person's literal text, while this frame's bound claim is live. Taken off the result
     before its turn runs, so a turn that raises never delivers it twice. With the claim gone the
     steer stays on the returned result: never run under an unprovable claim, never overwritten."""
-    result = agent.run_conversation(prompt, conversation_history=history, **author)
+    result = agent.run_conversation(prompt, conversation_history=history, **turn_kwargs)
     while _holds_steer(result):
         if not _bound_claim_is_live(context):
             return result
@@ -447,7 +451,9 @@ def _run_task_turns(agent, frame, history, context):
     if missing and not loaded:
         raise ValueError('kanban_skills_unavailable')
     prompt = '\n\n'.join(p for p in (skills, context['context'], frame['text']) if p)
-    result = _run_card_turn(agent, context, prompt, history, turn_author=KANBAN_TURN_AUTHOR)
+    # Older admission receipts have the rendered prompt only.
+    card_kwargs = {'kanban_card': context['kanban_card']} if 'kanban_card' in context else {}
+    result = _run_card_turn(agent, context, prompt, history, turn_author=KANBAN_TURN_AUTHOR, **card_kwargs)
 
     def recover(nudge):
         nonlocal result

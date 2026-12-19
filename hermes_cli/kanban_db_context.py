@@ -84,6 +84,32 @@ def _ctx_tail(items: list, cap: int, noun: str) -> tuple[list, Optional[str]]:
     )
 
 
+def worker_card_input(task: Task, comments: list[Comment]) -> dict[str, Any]:
+    """Card fields visible in the prompt, before Markdown and runtime context are added."""
+    return {
+        "task_id": task.id,
+        "title": task.title,
+        "body": _ctx_cap(task.body, _CTX_MAX_BODY_BYTES),
+        "comments": [
+            {"id": c.id, "author": c.author, "body": _ctx_cap(c.body, _CTX_MAX_COMMENT_BYTES)}
+            for c in comments[-_CTX_MAX_COMMENTS:]
+        ],
+    }
+
+
+def render_worker_context(conn: sqlite3.Connection, task: Task, comments: list[Comment]) -> str:
+    # One clock reading so every relative age in this rendering agrees.
+    now = int(time.time())
+    lines: list[str] = []
+    _ctx_header(lines, task)
+    _ctx_attachments(lines, _kb.list_attachments(conn, task.id))
+    _ctx_prior_attempts(lines, conn, task.id, now)
+    _ctx_parent_results(lines, conn, task.id, now)
+    _ctx_role_history(lines, conn, task, now)
+    _ctx_comments(lines, comments, now)
+    return "\n".join(lines).rstrip() + "\n"
+
+
 def _ctx_header(lines: list[str], task: Task) -> None:
     lines.append(f"# Kanban task {task.id}: {task.title}")
     lines.append("")

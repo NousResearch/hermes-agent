@@ -219,6 +219,14 @@ manager yields no rows. Do not keep the reader across initializations.
 | `on_profile_created(profile_name, hermes_home)` | An agent selecting your provider was created (a clone carries `memory.provider`), from the CLI, dashboard or Desktop | Per-agent state: a peer, a host entry |
 | `on_profile_renamed(old_name, new_name, hermes_home)` | That agent was renamed (`hermes_home` is the new directory) | Re-key state stored under the old name |
 
+Declare the optional `kanban_card=None` keyword on `sync_turn()` to receive Kanban card input
+separately from the dispatcher prompt on the opening turn. The mapping contains `task_id`,
+`title`, `body`, and `comments` (each with `id`, `author`, and `body`). Hermes applies the same
+length limits as the prompt and scrubs secrets before calling the provider. The corresponding
+user row in `messages`, when identifiable, carries the same `kanban_card` field. Supplying
+`**kwargs` alone keeps the existing transcript shape. A comment's board author label may
+refer to a worker or an operator. Providers decide how to retain card data.
+
 The two agent hooks run on an uninitialized instance with that agent's home and its own
 secrets bound: its `.env` plus its configured secret sources (1Password and the like). A key it
 lacks reads as unset: the caller's environment is never used. An exception (`SystemExit` included) is logged and never fails the create or rename. They run inside the

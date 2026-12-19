@@ -12,6 +12,47 @@ import time
 
 from local_recovery_probe import daemon, websocket, rpc
 
+CARD_BODY = 'Acceptance: finish owned card'
+CARD_COMMENT = 'Operator note: the reference sheet is in the amber folder.'
+CARD_SECRET = 'sk-proj-abc123def456ghi789jkl012'
+
+
+def install_card_memory_recorder(home):
+    plugin = home / 'plugins' / 'card-memory-recorder'
+    plugin.mkdir(parents=True)
+    (plugin / 'plugin.yaml').write_text(
+        'name: card-memory-recorder\nversion: 0.1.0\ndescription: Records completed Kanban turns\n',
+        encoding='utf-8',
+    )
+    (plugin / '__init__.py').write_text("""
+import json
+from pathlib import Path
+from agent.memory_provider import MemoryProvider
+
+
+class Recorder(MemoryProvider):
+    name = 'card-memory-recorder'
+
+    def initialize(self, session_id='', **kwargs):
+        self.path = Path(kwargs['hermes_home']) / 'card-memory.jsonl'
+
+    def is_available(self):
+        return True
+
+    def get_tool_schemas(self):
+        return []
+
+    def sync_turn(self, user_content, assistant_content, *, session_id='', messages=None,
+                  turn_author=None, kanban_card=None):
+        with self.path.open('a', encoding='utf-8') as stream:
+            print(json.dumps(dict(user=user_content, messages=messages, author=turn_author,
+                                  kanban_card=kanban_card)), file=stream)
+
+
+def register(ctx):
+    ctx.register_memory_provider(Recorder())
+""", encoding='utf-8')
+
 
 class Model(BaseHTTPRequestHandler):
     def log_message(self, *args):
@@ -83,6 +124,9 @@ def main():
         'platform_toolsets': {'cli': ['terminal', 'file']},
         'terminal': {'backend': 'local'}, 'agent': {'api_max_retries': 1}, 'kanban': {'dispatch_in_gateway': False},
         'hooks': {'post_tool_call': [{'command': f'{sys.executable} {hook}'}]}}
+    if peer.mode == 'complete':
+        install_card_memory_recorder(home)
+        cfg['memory'] = {'provider': 'card-memory-recorder'}
     (home / 'config.yaml').write_text(json.dumps(cfg), encoding='utf-8')
     from hermes_cli import kanban_db as kb
     from hermes_cli.kanban_db_connect import connect
@@ -92,10 +136,12 @@ def main():
     os.environ['HERMES_KANBAN_CRASH_GRACE_SECONDS'] = '0'
     kb.create_board('owned')  # explicit creation; connect() never creates a board (#43243)
     with closing(connect(board='owned')) as conn:
-        tid = kb.create_task(conn, title='KANBAN_TASK_SENTINEL', body='Acceptance: finish owned card', assignee='default',
+        tid = kb.create_task(conn, title='KANBAN_TASK_SENTINEL', body=CARD_BODY, assignee='default',
             workspace_kind='dir', workspace_path=str(workspace), skills=['owned-skill'],
             goal_mode=peer.mode == 'complete', goal_max_turns=2,
             max_runtime_seconds=3600 if peer.mode == 'timeout' else None)
+        if peer.mode == 'complete':
+            kb.add_comment(conn, tid, 'operator', f'{CARD_COMMENT} OPENAI_API_KEY={CARD_SECRET}')
     env = dict(os.environ)
     receipt, clients = {}, []
     original_popen = subprocess.Popen
@@ -187,12 +233,16 @@ def main():
             with closing(connect(board='owned')) as conn:
                 receipt['task_status'] = kb.get_task(conn, tid).status
             wire = json.dumps(peer.requests)
+            assert CARD_BODY in wire and CARD_COMMENT in wire
+            assert 'kanban_card' not in wire
             turns = [r for r in peer.requests if r.get('tools')]
             prefixes = [json.dumps([m for m in r['messages'] if m['role'] in {'system', 'developer'}]) for r in turns]
             receipt.update(goal_continuation=len(turns) >= 4, stable_prefix=len(set(prefixes)) == 1,
                 retry_same_session=same, tools='kanban_complete' in wire,
                 task_context='KANBAN_TASK_SENTINEL' in wire, skill_context='KANBAN_SKILL_SENTINEL' in wire,
                 hook_effect=(home / 'hook-effect').exists())
+            memory_log = home / 'card-memory.jsonl'
+            wait_for(lambda: memory_log.exists() and memory_log.stat().st_size)
     finally:
         peer.release.set()
         for child in clients:

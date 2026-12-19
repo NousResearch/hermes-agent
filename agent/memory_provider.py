@@ -183,9 +183,15 @@ class MemoryProvider(ABC):
         self, user_content: str, assistant_content: str, *,
         session_id: str = "", messages: Optional[list[dict[str, Any]]] = None,
         turn_author: Optional[dict[str, Any]] = None,
+        kanban_card: Optional[dict[str, Any]] = None,
     ) -> None:
         """Persist a completed turn (non-blocking). ``messages`` is the OpenAI-style list so far.
-        ``turn_author`` (``{"id", "name", "is_bot"}``) is who wrote the user side; the manager sends it only to signatures that accept it."""
+        ``turn_author`` (``{"id", "name", "is_bot"}``) is who wrote the user side; the manager sends it only to signatures that accept it.
+        Declare ``kanban_card`` to receive the opening dispatcher turn's structured card fields
+        (``task_id``, ``title``, ``body``, ``comments`` with ``id``, ``author`` and ``body``).
+        The same mapping marks the opening row when present in ``messages``. Comment author
+        labels come from the board and do not authenticate a human author.
+        """
 
     @abstractmethod
     def get_tool_schemas(self) -> list[dict[str, Any]]:

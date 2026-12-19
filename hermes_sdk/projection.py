@@ -86,7 +86,7 @@ def _matches(t: object, value: Json) -> bool:
     if t is Json:
         return True  # Already validated by the recursive copy.
     if is_typeddict(t):
-        return type(value) is dict and set(value) == set(t.__annotations__)
+        return type(value) is dict and t.__dict__["__required_keys__"] <= set(value) <= set(t.__annotations__)
     if get_origin(t) is dict:
         return isinstance(value, dict)
     origin, args = get_origin(t), get_args(t)

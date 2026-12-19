@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from .invocation import CommandContext
     from hermes_cli.plugin_events import PluginInventory, RegisteredPlugin, RegisteredTool
     from hermes_cli.plugin_media import NativeImage, SpeechAudio, SpeechSettings, Transcript
+    from hermes_cli.plugin_sdk.services import ModelHost
 
 __all__ = [
     "BackendInfo",
@@ -676,16 +677,43 @@ class SessionService:
 
 @dataclass(frozen=True, slots=True)
 class ModelServices:
-    """Read storage and declared secrets inside provider methods, not discovery."""
+    """Read storage, declared secrets and host facts inside provider methods, not discovery."""
 
     _directory: Callable[[], Path] = field(repr=False)
     secrets: SecretsReader = field(repr=False)
     version: str
+    _host: "ModelHost" = field(repr=False)
 
     @property
     def data_dir(self) -> Path:
         """The package's data directory under the active profile."""
         return self._directory()
+
+    @property
+    def login_dir(self) -> Path:
+        """The serving profile's folder for this package's CLI sign-ins, `<profile>/cli-logins/<package>`.
+
+        Not created. Hermes' own Sign in adds pooled accounts in folders inside it.
+        """
+        return self._host.login_dir()
+
+    def owner_setting(self, key: str) -> tuple[object, ...]:
+        """This package's setting *key* as the install owner set it, for guards a served profile must not lift.
+
+        One value from each owner config that sets it: the profile this Hermes process started for, then
+        the install's default profile. The serving profile's own config never counts. Raises
+        `PermissionError` when an owner config cannot be read, so a guard can refuse.
+        """
+        return self._host.owner_setting(key)
+
+    def process_env(self, keep: Sequence[str] = ()) -> dict[str, str]:
+        """A new environment for a process this package starts, with Hermes' secrets removed.
+
+        Built by Hermes for the serving profile. Each name in *keep* carries that profile's own value.
+        Hermes passes basic runtime variables such as PATH and HOME. Each additional name
+        needs `requires_env` or `optional_env`. Names Hermes never passes to a child raise `ValueError`.
+        """
+        return self._host.process_env(tuple(keep))
 
 
 @dataclass(frozen=True, slots=True)

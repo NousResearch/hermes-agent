@@ -63,8 +63,8 @@ def make_capture_screenshot(cdp: Callable[..., Any], current_tab: Callable[[], d
     connected Chrome, activating the agent's tab would switch the tab they are looking at. Every backend
     keeps the bounded png attempt and the jpeg fallback."""
     def capture_screenshot(path=None, full=False, max_dim=None):
-        """Save a PNG of the current viewport. Set max_dim=1800 on a 2x display to keep the file under
-        the 2000px-per-side limit some image-aware LLMs enforce."""
+        """Save a PNG of the current viewport and print its absolute path. Set max_dim=1800 on a 2x
+        display to keep the file under the 2000px-per-side limit some image-aware LLMs enforce."""
         path = os.fspath(path or _default_shot_path())  # a pathlib.Path works too
         if activate_hidden():
             _bring_to_front_if_hidden(cdp, current_tab)
@@ -88,7 +88,13 @@ def make_capture_screenshot(cdp: Callable[..., Any], current_tab: Callable[[], d
             if max(img.size) > max_dim:
                 img.thumbnail((max_dim, max_dim))
                 img.save(path)
-        return path
+        # browser_exec attaches only a screenshot path printed on stdout, and the harness exec()s the
+        # model's code, so a bare capture_screenshot() call printed nothing and attached nothing (#161743).
+        # A relative path is resolved against the harness process's cwd, which the agent's other tools do
+        # not share, so it comes back absolute. An absolute path is returned unchanged.
+        saved = os.path.abspath(path)
+        print(f"screenshot saved: {saved}")
+        return path if os.path.isabs(path) else saved
     return capture_screenshot
 
 

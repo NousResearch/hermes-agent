@@ -5,6 +5,8 @@ Chrome draws no frame for a hidden tab, and Browser Use cloud never answers a pn
 ``browser_exec`` below runs the real harness CLI it launches in production; only the daemon transport
 is faked.
 """
+import base64
+import io
 import json
 import os
 import sys
@@ -15,6 +17,7 @@ import pytest
 from PIL import Image
 
 import tools.browser_use_cli as bu_cli
+from tools.browser_use_shot import make_capture_screenshot
 from browser import session as bs
 from browser import session_cloud as bs_cloud
 
@@ -171,3 +174,38 @@ def test_autospawn_route_activates_only_when_the_harness_actually_reached_cloud(
     assert result.get("success") is True, result.get("stderr") or result
     activations = [c["targetId"] for c in calls if c["method"] == "Target.activateTarget"]
     assert activations == (["T1", "T2"] if daemon_kind == "cloud" else []), calls
+
+
+def test_bare_capture_screenshot_is_attached(run_exec):
+    """#161743: browser_exec attaches only a screenshot path printed on stdout, and the harness exec()s the
+    model's code, so a bare capture_screenshot() echoed nothing. The helper now prints the path itself."""
+    result, shot, _ = run_exec(True, code="capture_screenshot({shot!r})")
+
+    assert result.get("success") is True, result.get("stderr") or result
+    assert result.get("screenshot_path") == str(shot), result
+
+
+def _png_cdp(method, _response_timeout=None, **params):
+    buf = io.BytesIO()
+    Image.new("RGB", (8, 6), "red").save(buf, format="PNG")
+    return {"data": base64.b64encode(buf.getvalue()).decode()}
+
+
+def test_relative_capture_path_comes_back_absolute(tmp_path, monkeypatch, capsys):
+    """A relative path lands in the harness process's cwd, which the agent's other tools do not share."""
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    monkeypatch.chdir(sub)
+    returned = make_capture_screenshot(_png_cdp, lambda: {"targetId": "T1"})("rel.png")
+
+    assert os.path.isabs(returned) and os.path.samefile(returned, sub / "rel.png")
+    assert capsys.readouterr().out == f"screenshot saved: {returned}\n"
+
+
+def test_absolute_capture_path_is_returned_unchanged(tmp_path, capsys):
+    shot = tmp_path / "abs.png"
+    capture = make_capture_screenshot(_png_cdp, lambda: {"targetId": "T1"})
+
+    assert capture(str(shot)) == str(shot)
+    assert capture(shot) == str(shot)  # a pathlib.Path comes back as str, as before
+    assert capsys.readouterr().out == f"screenshot saved: {shot}\n" * 2

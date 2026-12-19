@@ -95,3 +95,39 @@ test('a shared remote socket names its dialed profile on unpinned session reques
     await new Promise<void>(resolve => server.close(() => resolve()))
   }
 })
+
+test.each(['default', 'work'])('a %s chat keeps its owner on first send and after a local redial', async owner => {
+  const wsPackage = 'ws'
+  const { WebSocketServer } = await import(wsPackage)
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+  await new Promise<void>(resolve => server.once('listening', resolve))
+  const sent: unknown[] = []
+  server.on('connection', (socket: any) => {
+    socket.on('message', (bytes: Buffer) => {
+      const { id, method, params } = JSON.parse(bytes.toString())
+      if (method !== 'client.capabilities') { sent.push([method, params.profile]) }
+      const result = method === 'client.capabilities' ? { server_requests: [] }
+        : method === 'prompt.submit' ? { admission_id: params.submission_id, status: 'queued', ref: { session_id: 's' } }
+          : { session_id: 's', info: { profile_name: owner }, revision: 1, execution_generation: 1, messages: [] }
+      socket.send(JSON.stringify({ jsonrpc: '2.0', id, result }))
+    })
+  })
+  const client = new HermesGateway({ dialTarget: () => ({ connectionId: 'local', mode: 'local', profile: 'default' }) })
+  const url = `ws://127.0.0.1:${server.address().port}/api/ws?native_dial=fixture&ticket=one-use`
+  try {
+    await client.connect(url)
+    await client.request('session.create', { profile: owner })
+    await client.request('prompt.submit', { session_id: 's', text: 'first' })
+    client.close()
+    await client.connect(url)
+    await client.request('prompt.submit', { session_id: 's', text: 'second' })
+    expect(sent).toEqual([
+      ['session.create', owner], ['prompt.submit', owner],
+      ['session.resume', owner], ['prompt.submit', owner]
+    ])
+  } finally {
+    client.close()
+    for (const socket of server.clients) { socket.terminate() }
+    await new Promise<void>(resolve => server.close(() => resolve()))
+  }
+})

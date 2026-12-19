@@ -2100,7 +2100,6 @@ def save_config(
         file_lock = _path_write_lock(config_path, "config") if supports_file_tooling() else nullcontext()
         with file_lock:
             _refuse_failed_read(config_path, config)
-            config = _strip_managed_keys_for_save(config)
 
             ensure_hermes_home()
             # Explicit paths come from the fail-closed raw read so _strip_default_values keeps user-set defaults (#113301).
@@ -2108,7 +2107,8 @@ def save_config(
             _raw_for_paths = keeping_read_base(lambda: require_readable_config_before_write(config_path))
             from hermes_cli.config_worker_save import rebase_for_save  # frozen-worker writes + merge_existing
             config = rebase_for_save(config, _raw_for_paths, merge_existing)
-            normalized = current_normalized = _canonicalize_config(config)
+            # Strip after rebase and canonicalization: either can restore a pinned leaf.
+            normalized = current_normalized = _strip_managed_keys_for_save(_canonicalize_config(config))
             canonical_raw = _canonicalize_config(_raw_for_paths) if _raw_for_paths else {}
             if _raw_for_paths:
                 normalized = _preserve_env_ref_templates(

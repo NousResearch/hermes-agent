@@ -559,7 +559,7 @@ SUBCOMMAND_ENTRIES: tuple[SubcommandEntry, ...] = (
     SubcommandEntry(("tools",), _reg_tools),
     SubcommandEntry(("computer-use",), _reg_computer_use),
     SubcommandEntry(("mcp",), _reg_mcp),
-    SubcommandEntry(("connectors", "connector-transfer"), _reg_connectors),
+    SubcommandEntry(("connectors", "connector-transfer", "protected-input"), _reg_connectors),
     SubcommandEntry(("sessions",), _reg_sessions),
     SubcommandEntry(("insights",), _reg_insights),
     SubcommandEntry(("usage",), _reg_usage),

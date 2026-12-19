@@ -23,7 +23,7 @@ from tools.registry import registry, tool_error
 from tools.terminal_tool import clear_session_cwd, record_session_cwd, register_task_env_overrides, resolve_task_overrides
 from tools.user_device.descriptor import DEVICE_TOOL_NAMES, device_tool_names
 from tools.user_device.binding import (
-    bind_machine_shell, bind_process_owner, device_env_key, register_env_route, route_for_task,
+    bind_machine_shell, bind_process_owner, chat_locked, device_env_key, register_env_route, route_for_task,
     ssh_machine_env_key, ssh_machine_shell_chain)
 from tools.user_device.machines import list_agent_machines, ssh_machine_overrides
 from tools.user_device.routes import CallGrant, DeviceRequestError, current_call
@@ -210,6 +210,8 @@ def device_dispatch(name: str, args: Any, kwargs: dict, tool_call_id, call: Call
     if not route.connected():
         return _failure(NOT_CONNECTED_ERROR)
     env_task = device_env_key(route, str(task_id or "default"))
+    if chat_locked(env_task):  # a protected file is open in this chat: no raw way to read it
+        return _failure(LOCKED_ERROR)
     _ensure_device_env(route, env_task)
     try:
         grant, once = _authorize(route, name, args, tool_call_id)
@@ -242,6 +244,11 @@ def device_dispatch(name: str, args: Any, kwargs: dict, tool_call_id, call: Call
                 route.grants.keep_for_background(used)
             else:
                 _release(route, used)
+
+
+LOCKED_ERROR = (
+    "This chat holds a protected file from the user's computer, so raw access to that computer is off for the rest "
+    "of the chat: use protected_file with its handle, or device=\"agent\".")
 
 
 def _release(route, grant: str) -> None:

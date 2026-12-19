@@ -89,6 +89,32 @@ not a kill switch: a background command you already approved keeps running on yo
 a server started with `nohup` would, and the agent can no longer poll or stop it. Stop it yourself
 (or ask the agent to before turning the setting off) if it should not outlive your approval.
 
+## Private spreadsheets (protected files)
+
+Ask the agent to work with a spreadsheet on your computer *without reading it*, for example "benchmark our
+numbers against `~/private/q3.xlsx`, but keep that file private". The agent then uses `protected_file`
+instead of its file tools:
+
+- `protected_file(action="open", path=...)` gives the agent an opaque handle (`pf_...`) with the file's
+  type, size and a short digest.
+- `protected_file(action="summary", handle=...)` gives it only, for each visible sheet: the sheet name,
+  the row and column counts, the column headers, and the count, sum, mean, min and max of each numeric
+  column.
+
+The file is read only on your computer, by the Hermes CLI installed there (`hermes protected-input`),
+which must be current. Hidden sheets, hidden rows and hidden columns are skipped before anything is counted.
+No cell, row or error text from the file is sent: when the file cannot be read, the agent gets a fixed
+message, however often it retries. Supported types: `.xlsx`, `.xlsm` and `.csv`.
+
+Once a protected file is open in a chat, the agent's raw access to your computer is off for the rest of that
+chat: `device="user"` terminal, file, computer-use and connector-transfer calls are refused, so it cannot read
+the file another way. Start a new chat to use them again.
+
+The protection starts when the file is opened as protected. Earlier in the same chat, the agent's ordinary
+file tools could still read the file, so ask for privacy before you name the file. Column headers and sheet
+names of visible sheets are shared. The tool is offered only to agents on another machine with **Execution
+on this computer** on and their file tools enabled.
+
 ## The shell on your computer
 
 Commands run with a POSIX shell, so the agent's file tools work the same everywhere:

@@ -1,4 +1,4 @@
-import { Box, NoSelect, ScrollBox, type ScrollBoxHandle, Text, useInput, useStdout } from '@hermes/ink'
+import { Box, NoSelect, ScrollBox, type ScrollBoxHandle, Text, useInput, useStdout, wrapAnsi } from '@hermes/ink'
 import type { DelegationPauseResponse, DelegationStatusResponse, SubagentInterruptResponse } from '@hermes/shared/gateway-types'
 import { useStore } from '@nanostores/react'
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -638,6 +638,31 @@ function DiffView({
 
 // ── Main overlay ─────────────────────────────────────────────────────
 
+function useFeedbackLines(flash: string, cols: number, height: number, active: boolean) {
+  const [flashPage, setFlashPage] = useState(0)
+  const lines = flash ? wrapAnsi(flash, Math.max(1, cols - 2), { hard: true }).split('\n') : []
+  const pageSize = Math.max(1, Math.floor(height / 4))
+  const pages = Math.ceil(lines.length / pageSize)
+  const page = Math.min(flashPage, Math.max(0, pages - 1))
+  const footer = lines.slice(page * pageSize, (page + 1) * pageSize)
+
+  if (pages > 1) {
+    footer.push(`${page + 1}/${pages} · − +`)
+  }
+
+  useLayoutEffect(() => {
+    setFlashPage(0)
+  }, [flash])
+
+  useInput(ch => {
+    if (ch === '+' || ch === '-') {
+      setFlashPage(Math.max(0, Math.min(pages - 1, page + (ch === '+' ? 1 : -1))))
+    }
+  }, { isActive: active && pages > 1 })
+
+  return footer
+}
+
 export function AgentsOverlay({ gw, initialHistoryIndex = 0, onClose, t }: AgentsOverlayProps) {
   const T = useT().hubs.agents
   const liveSubagents = useAgentRoster()
@@ -687,12 +712,14 @@ export function AgentsOverlay({ gw, initialHistoryIndex = 0, onClose, t }: Agent
   const selected = rows[cursor] ?? null
 
   const cols = stdout?.columns ?? 80
+  const height = stdout?.rows ?? 24
+  const footer = useFeedbackLines(flash, cols, height, mode !== 'steer')
 
   const {
     rows: rowsH,
     start: listWindowStart,
     timelineRows
-  } = rosterViewport((stdout?.rows ?? 24) - (flash ? 1 : 0), rows.length, cursor)
+  } = rosterViewport(height - footer.length, rows.length, cursor)
 
   // ── Effects ────────────────────────────────────────────────────────
 
@@ -1067,11 +1094,7 @@ export function AgentsOverlay({ gw, initialHistoryIndex = 0, onClose, t }: Agent
         <Text color={t.color.accent} wrap="truncate-end">
           {replayMode ? T.hint.footerReplay : T.hint.footerLive}
         </Text>
-        {flash ? (
-          <Text color={t.color.accent} wrap="truncate-end">
-            {flash}
-          </Text>
-        ) : null}
+        {footer.length > 0 ? <Text color={t.color.accent}>{footer.join('\n')}</Text> : null}
 
         {mode === 'list' ? (
           <Text color={t.color.muted} wrap="truncate-end">

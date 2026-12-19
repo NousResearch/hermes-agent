@@ -5,6 +5,7 @@ import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
 import type { DesktopUpdatePrestagePreference, DesktopUpdateStatus, DesktopVersionInfo, HermesConnection } from '@/global'
 import { I18nProvider } from '@/i18n'
 import { en } from '@/i18n/en'
+import { _resetAutoUpdateForTests } from '@/store/auto-update'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $machineVersions, startMachineVersionWatch, stopMachineVersionWatch } from '@/store/machine-versions'
@@ -497,6 +498,30 @@ describe('AboutSettings', (): void => {
         expect($confirmRequest.get()).toBeNull()
       } finally {
         vi.unstubAllGlobals()
+      }
+    })
+
+    it('puts the app’s automatic-update switch on This device’s row and no other machine’s', async () => {
+      _resetAutoUpdateForTests()
+      const auto = {
+        claim: vi.fn(),
+        get: vi.fn(async () => ({ enabled: false, lastAttempt: null, sessionScope: 'login', supported: true })),
+        report: vi.fn(),
+        set: vi.fn()
+      }
+      vi.stubGlobal('hermesDesktop', { updates: { auto } })
+      registry(FLEET)
+
+      try {
+        render(<AboutSettings />)
+
+        const toggle = await screen.findByRole('switch', { name: en.updates.autoUpdate.title })
+        const row = toggle.closest('[data-slot=settings-row]') as HTMLElement
+        expect(row.querySelector('[data-machine-id=local]')).toBeTruthy()
+        expect(screen.getAllByRole('switch', { name: en.updates.autoUpdate.title })).toHaveLength(1)
+      } finally {
+        vi.unstubAllGlobals()
+        _resetAutoUpdateForTests()
       }
     })
 

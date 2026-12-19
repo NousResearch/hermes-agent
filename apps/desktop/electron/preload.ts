@@ -813,6 +813,12 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   updates: {
     check: opts => ipcRenderer.invoke('hermes:updates:check', opts),
     apply: opts => ipcRenderer.invoke('hermes:updates:apply', opts),
+    auto: {
+      get: () => ipcRenderer.invoke('hermes:updates:auto:get'),
+      set: enabled => ipcRenderer.invoke('hermes:updates:auto:set', enabled),
+      claim: () => ipcRenderer.invoke('hermes:updates:auto:claim'),
+      report: report => ipcRenderer.invoke('hermes:updates:auto:report', report)
+    },
     setChannel: name => ipcRenderer.invoke('hermes:updates:channel:set', name),
     getPrestage: () => ipcRenderer.invoke('hermes:updates:prestage:get'),
     setPrestage: enabled => ipcRenderer.invoke('hermes:updates:prestage:set', enabled),

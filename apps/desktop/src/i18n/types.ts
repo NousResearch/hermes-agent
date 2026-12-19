@@ -3605,6 +3605,33 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     checkNow: string
     seeWhatsNew: string
     releaseNotes: string
+    autoUpdate: {
+      title: string
+      desc: string
+      descBootScoped: string
+      unsupported: string
+      saveFailed: string
+      deferredTitle: string
+      deferredMessage: string
+      skippedTitle: string
+      skippedDirty: string
+      skippedUnreleasedBranch: string
+      checkFailed: string
+      last: (outcome: string, age: string) => string
+      outcomes: Record<
+        | 'handed-off'
+        | 'updated'
+        | 'up-to-date'
+        | 'failed'
+        | 'skipped-dirty'
+        | 'skipped-unsupported'
+        | 'skipped-busy'
+        | 'skipped-unreleased-branch'
+        | 'check-failed'
+        | 'deferred-timeout',
+        string
+      >
+    }
     onLatest: string
     installing: string
     cantReach: string

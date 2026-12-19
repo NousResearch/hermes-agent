@@ -688,6 +688,20 @@ import {
   spawnUpdaterProcess,
   stagedUpdaterSupportsPrewrittenMarker
 } from './updater-process'
+import {
+  type AutoUpdateOutcome,
+  autoUpdatePlatformSupported,
+  autoUpdateSessionScope,
+  type AutoUpdateTargetFacts,
+  decideAutoUpdateClaim,
+  defaultGatewayScanDeps,
+  defaultLoginSessionDeps,
+  readAutoUpdateState,
+  recordAutoUpdateOutcome,
+  resolveLoginSessionKey,
+  scanGatewayActivity,
+  writeAutoUpdateState
+} from './updater/auto-update'
 import type { ChannelTarget } from './updater/channel'
 import type { CheckoutStrategy } from './updater/checkout'
 import type { SourceUpdate } from './updater/checkout-source'
@@ -1351,6 +1365,8 @@ const BOOTSTRAP_MARKER_SCHEMA_VERSION = 1
 const DESKTOP_CONNECTION_CONFIG_PATH = path.join(app.getPath('userData'), 'connection.json')
 const DESKTOP_INSTALLATION_PATH = path.join(app.getPath('userData'), 'desktop-installation.json')
 const DESKTOP_UPDATE_CONFIG_PATH = path.join(app.getPath('userData'), 'updates.json')
+// Opt-in automatic updates (#123674): device-scoped, like the branch pin above.
+const DESKTOP_AUTO_UPDATE_PATH = path.join(app.getPath('userData'), 'auto-update.json')
 const DESKTOP_WINDOW_STATE_PATH = path.join(app.getPath('userData'), 'window-state.json')
 const DESKTOP_BACKEND_OWNERSHIP_PATH = path.join(app.getPath('userData'), 'backend-ownership.json')
 const DESKTOP_MANAGED_SSH_RECOVERY_PATH = path.join(app.getPath('userData'), 'managed-ssh-update-recovery.json')
@@ -16208,6 +16224,186 @@ ipcMain.handle('hermes:updates:channel:set', async (_event, name: unknown): Prom
   return strategy.check({ force: true, setChannel: sourceChannelName(name) })
 })
 registerPrestageIpc(ipcMain, prestageController, resolvePackagedUpdateStrategy)
+
+// ── Opt-in automatic update on the first launch after login (#123674) ──────
+// The policy (one attempt per OS login session, defer while gateways are busy)
+// lives in updater/auto-update.ts; these handlers only feed it machine facts.
+// The renderer runs the ordinary check/apply flow when the claim says 'run'.
+
+let autoUpdateSessionKeyCache: string | null = null
+
+function autoUpdateSessionKey(): string {
+  if (!autoUpdateSessionKeyCache) {
+    autoUpdateSessionKeyCache = resolveLoginSessionKey(
+      defaultLoginSessionDeps((command: string, args: string[]): string =>
+        execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000 })
+      )
+    )
+  }
+
+  return autoUpdateSessionKeyCache
+}
+
+function autoUpdateView() {
+  const state = readAutoUpdateState(DESKTOP_AUTO_UPDATE_PATH)
+
+  const supported = autoUpdatePlatformSupported(process.platform)
+
+  return {
+    enabled: state.enabled,
+    supported,
+    // Resolving the key shells out (pgrep/ps on macOS); skip it where the
+    // feature cannot run anyway.
+    sessionScope: supported ? autoUpdateSessionScope(autoUpdateSessionKey()) : 'boot',
+    lastAttempt: state.lastAttempt ?? null
+  }
+}
+
+/** The branch a source install's update would follow, or null when detached/unreadable. */
+async function autoUpdateCheckoutBranch(): Promise<string | null> {
+  const gitBin = resolveGitBinary()
+
+  if (!gitBin) {
+    return null
+  }
+
+  try {
+    const { code, stdout } = await execGit(gitBin, ['rev-parse', '--abbrev-ref', 'HEAD'], {
+      cwd: resolveUpdateRoot(),
+      timeoutMs: 5000
+    })
+
+    if (code !== 0) {
+      return null
+    }
+
+    const branch: string = stdout.trim()
+
+    return branch && branch !== 'HEAD' ? branch : null
+  } catch {
+    // Unreadable HEAD is not a reason to refuse: the policy then falls back to
+    // the release line, exactly as the update check itself does.
+    return null
+  }
+}
+
+/**
+ * What an unattended apply would install (updater/auto-update.ts). The app
+ * shell owns the install stamp and the branch pin, so it reads both here; the
+ * policy stays pure.
+ */
+async function autoUpdateTargetFacts(): Promise<AutoUpdateTargetFacts> {
+  const mechanism = resolveUpdaterMechanism({
+    platform: process.platform,
+    updateMechanism: INSTALL_STAMP?.updateMechanism,
+    source: INSTALL_STAMP?.source
+  })
+
+  // A packaged install draws its target from a release feed: no branch to guard.
+  if (mechanism !== 'windows-handoff' && mechanism !== 'posix-handoff') {
+    return { releaseFeed: true, pinnedBranch: null, currentBranch: null }
+  }
+
+  const pin = readDesktopUpdateConfig()
+
+  return {
+    releaseFeed: false,
+    pinnedBranch: pin.branchExplicit ? pin.branch : null,
+    currentBranch: await autoUpdateCheckoutBranch()
+  }
+}
+
+/** Target facts for a claim that is already answered by platform or session. */
+const UNGUARDED_AUTO_UPDATE_TARGET: AutoUpdateTargetFacts = {
+  releaseFeed: true,
+  pinnedBranch: null,
+  currentBranch: null
+}
+
+ipcMain.handle('hermes:updates:auto:get', async () => autoUpdateView())
+
+ipcMain.handle('hermes:updates:auto:set', async (_event: Electron.IpcMainInvokeEvent, enabled: unknown) => {
+  const state = readAutoUpdateState(DESKTOP_AUTO_UPDATE_PATH)
+  const next = { ...state, enabled: enabled === true }
+
+  // Turning it on mid-session must not fire an update right away: the trigger
+  // is the NEXT login. Consume the current session when enabling.
+  if (next.enabled && !state.enabled) {
+    next.claimedSessionKey = autoUpdateSessionKey()
+  }
+
+  writeAutoUpdateState(DESKTOP_AUTO_UPDATE_PATH, next)
+  rememberLog(`[auto-update] ${next.enabled ? 'enabled' : 'disabled'}`)
+
+  return autoUpdateView()
+})
+
+ipcMain.handle('hermes:updates:auto:claim', async () => {
+  const state = readAutoUpdateState(DESKTOP_AUTO_UPDATE_PATH)
+
+  if (!state.enabled) {
+    return { action: 'skip', reason: 'disabled', sessionKey: '' }
+  }
+
+  const sessionKey = autoUpdateSessionKey()
+  const gateways = scanGatewayActivity(defaultGatewayScanDeps(HERMES_HOME))
+
+  const { claim, nextState } = decideAutoUpdateClaim({
+    state,
+    sessionKey,
+    platform: process.platform,
+    // Reading the target spawns git for a source install: only worth it where
+    // the claim can still come back 'run'.
+    target:
+      state.claimedSessionKey !== sessionKey && autoUpdatePlatformSupported(process.platform)
+        ? await autoUpdateTargetFacts()
+        : UNGUARDED_AUTO_UPDATE_TARGET,
+    gatewayActiveAgents: gateways.activeAgents,
+    desktopActiveTurns: mergeActiveWork(activeWorkByWebContents.values()).count,
+    now: Date.now()
+  })
+
+  if (nextState !== state) {
+    writeAutoUpdateState(DESKTOP_AUTO_UPDATE_PATH, nextState)
+  }
+
+  if (claim.action !== 'skip' || claim.reason !== 'already-ran-this-session') {
+    rememberLog(
+      `[auto-update] claim ${claim.action} (${claim.reason})${claim.activeAgents ? ` active=${claim.activeAgents} ${gateways.busyHomes.join(',')}` : ''}`
+    )
+  }
+
+  return claim
+})
+
+ipcMain.handle(
+  'hermes:updates:auto:report',
+  async (
+    _event: Electron.IpcMainInvokeEvent,
+    report: { sessionKey?: unknown; outcome?: unknown; target?: unknown; message?: unknown }
+  ) => {
+    const sessionKey =
+      typeof report?.sessionKey === 'string' && report.sessionKey ? report.sessionKey : autoUpdateSessionKey()
+
+    const outcome = String(report?.outcome ?? '') as AutoUpdateOutcome
+
+    const next = recordAutoUpdateOutcome(
+      readAutoUpdateState(DESKTOP_AUTO_UPDATE_PATH),
+      {
+        sessionKey,
+        outcome,
+        target: typeof report?.target === 'string' ? report.target : undefined,
+        message: typeof report?.message === 'string' ? report.message : undefined
+      },
+      Date.now()
+    )
+
+    writeAutoUpdateState(DESKTOP_AUTO_UPDATE_PATH, next)
+    rememberLog(`[auto-update] outcome ${outcome}${typeof report?.message === 'string' ? `: ${report.message}` : ''}`)
+
+    return autoUpdateView()
+  }
+)
 
 function resolveHermesVersion(scope: { connectionId?: string; profile?: string } = {}): Promise<string> {
   return resolveGatewayVersion(path => handleHermesApiRequest({ ...scope, path, timeoutMs: 5000 }))

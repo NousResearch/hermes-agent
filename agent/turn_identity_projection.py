@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
+from agent.message_metadata import current_turn_token
 from session_rules.turns import MESSAGE_UID, turn_row_index
 
 
@@ -20,10 +21,12 @@ def compress_keeping_turn(agent: Any, compress_fn: Callable[..., Any], messages:
     """``compress_fn(messages)``, retried on the history before the turn when the projection lost the turn's identity."""
     compressed = compress_fn(messages, **kwargs)
     try:
-        staged = agent._current_turn_message_uid
+        staged, token = agent._current_turn_message_uid, agent._current_turn_token
     except AttributeError:
         return compressed
-    if not (isinstance(staged, str) and isinstance(compressed, list)):
+    # Only inside the running turn (its scoped token): idle or between-turn compaction keeps no staged identity.
+    if not (isinstance(staged, str) and isinstance(compressed, list) and compressed and token
+            and token == current_turn_token()):  # an empty projection is the engine declining, not a projection
         return compressed
     start = turn_row_index(messages, staged)
     if start < 0 or turn_row_index(compressed, staged) >= 0:

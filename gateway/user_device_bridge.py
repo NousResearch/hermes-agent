@@ -181,7 +181,12 @@ def session_route(authority, session_id) -> Optional[SessionDeviceRoute]:
     with _lock:
         route = _routes.get(_key(authority, session_id))
     if route is not None:
-        return route
+        if not _messaging_conversation(authority, session_id):
+            return route
+        # ``/handoff`` moved this Desktop chat onto a messaging platform since it took the device: its
+        # turns now come from that platform's senders, so the computer lets go of it (and its children).
+        release_session_devices(authority, [session_id])
+        return None
     stream = getattr(authority.sessions.get(session_id), "event_stream", None)
     transports = stream.fanout.transports() if stream is not None else []
     for transport in reversed(transports):

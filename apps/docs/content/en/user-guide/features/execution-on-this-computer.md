@@ -113,7 +113,8 @@ process tree on a timeout or when the agent's turn is interrupted.
 - Only your own Desktop, CLI and TUI chats can reach your computer. Opening one of the agent's messaging
   conversations in the Desktop app (a Slack channel, a Telegram group, someone else's DM) only shows it:
   messages there come from that platform's people, so neither their turns nor the subagents those turns
-  start get the `device` parameter, and nothing they ask runs on your computer.
+  start get the `device` parameter, and nothing they ask runs on your computer. The same holds when you
+  `/handoff` a Desktop chat to a messaging platform: from then on it no longer reaches your computer.
 - If the Desktop app is closed or disconnected, the agent's calls with `device="user"` fail with a
   clear "not connected" error; nothing falls back to running on the agent's machine.
 - Hermes's dangerous-command approvals are judged on the command text before it is sent, exactly as

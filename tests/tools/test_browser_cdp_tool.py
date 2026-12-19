@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+from types import SimpleNamespace
 from typing import Any, Dict, List
 
 import pytest
@@ -809,3 +810,61 @@ def test_check_fn_false_when_browser_requirements_fail(monkeypatch):
         browser_session_cdp, "get_cdp_override_raw", lambda: "ws://localhost:9222/devtools/browser/x"
     )
     assert browser_cdp_tool._browser_cdp_check() is False
+
+
+# ---------------------------------------------------------------------------
+# Routing and error boundaries
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("override,endpoint", [("  ws://localhost:9222  ", "ws://localhost:9222"), (None, "")])
+def test_resolve_cdp_endpoint_normalizes_the_override(monkeypatch, override, endpoint):
+    monkeypatch.setattr(browser_session_cdp, "get_cdp_override", lambda: override)
+    assert browser_cdp_tool._resolve_cdp_endpoint() == endpoint
+
+
+def test_run_async_inside_a_running_loop():
+    """A sync tool handler called from async code must not try to nest a second loop in the thread."""
+    async def _inner():
+        return 42
+
+    async def _outer():
+        return browser_cdp_tool._run_async(_inner())
+
+    assert asyncio.run(_outer()) == 42
+
+
+@pytest.mark.parametrize("failure,guidance", [
+    (TimeoutError("no reply"), "CDP call timed out after 30.0s: no reply"),
+    (browser_cdp_tool.WebSocketException("connection closed"), "try '/browser connect' again"),
+])
+def test_transport_failure_returns_its_own_guidance(monkeypatch, failure, guidance):
+    async def _fail(*_args, **_kwargs):
+        raise failure
+
+    monkeypatch.setattr(browser_cdp_tool, "_resolve_cdp_endpoint", lambda: "ws://localhost:9222/devtools/browser/x")
+    monkeypatch.setattr(browser_cdp_tool, "_cdp_call", _fail)
+
+    result = json.loads(browser_cdp_tool.browser_cdp(method="Target.getTargets"))
+
+    assert guidance in result["error"]
+    assert result["method"] == "Target.getTargets"
+
+
+@pytest.mark.parametrize("frame,attached,reason", [
+    ({"frame_id": "f1", "session_id": "s1"}, False, "No CDP supervisor is attached"),
+    ({"frame_id": "other", "session_id": "s1"}, True, "not found in supervisor state"),
+    ({"frame_id": "f1"}, True, "not an out-of-process iframe"),
+    ({"frame_id": "f1", "session_id": "s1"}, True, "supervisor loop is not running"),
+])
+def test_frame_id_route_explains_why_it_cannot_run(monkeypatch, frame, attached, reason):
+    from browser.supervisor import SUPERVISOR_REGISTRY
+
+    supervisor = _FakeSupervisor(None, {})
+    monkeypatch.setattr(supervisor, "snapshot", lambda: SimpleNamespace(frame_tree={"children": [frame]}))
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, "get", lambda task_id: supervisor if attached else None)
+
+    result = json.loads(browser_cdp_tool._browser_cdp_via_supervisor(
+        task_id="default", frame_id="f1", method="Runtime.evaluate", params={}, timeout=5))
+
+    assert reason in result["error"]

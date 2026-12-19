@@ -268,3 +268,30 @@ def test_crlf_blob_measures_like_lf(tmp_path, monkeypatch):
         results[name] = sorted((f.rule, f.scope, f.line, f.allowed_reason) for f in findings)
     assert results["lf"] == [("BLE001", "other", 4, "boundary"), ("S110", "other", 4, "boundary")]
     assert results["crlf"] == results["lf"]
+
+
+def test_read_files_batch_matches_read_file_across_bom_missing_and_dirs(tmp_path):
+    repo, _ = _repo(tmp_path)
+    rev = _commit(repo, {
+        "pkg/plain.py": "x = 1\n",
+        "pkg/bom.py": "\ufeffy = 2\n",
+        "pkg/sub/nested.py": "z = 3\n",
+    })
+    paths = ["pkg/plain.py", "pkg/bom.py", "pkg/missing.py", "pkg/sub", "pkg/sub/nested.py", "pkg/plain.py"]
+    for tree in (rev, None):
+        batched = gitio.read_files(repo, tree, paths)
+        expected = {
+            p: text for p in dict.fromkeys(paths)
+            if (text := gitio.read_file(repo, tree, p)) is not None
+        }
+        # `git show rev:pkg/sub` prints a tree listing whereas `read_files` skips non-blobs like disk reads.
+        expected.pop("pkg/sub", None)
+        assert batched == expected
+
+
+def test_changed_files_defers_base_tree_listing_without_move_candidates(tmp_path, monkeypatch):
+    repo, base = _repo(tmp_path)
+    _commit(repo, {"hermes_agent/compat/moves.py": 'MOVES: dict[str, str] = {"tools.x": "pkg.x"}\n'})
+    head = _commit(repo, {"pkg/a.py": _LEGACY + "\n\n" + _SWALLOW + "\nX = 1\n"})
+    monkeypatch.setattr(gitio, "tracked_files", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("should stay lazy")))
+    assert any(c.new == "pkg/a.py" for c in gitio.changed_files(repo, base, head))

@@ -47,18 +47,24 @@ def run_pre_agent_gates(job: dict, job_id: str, job_name: str, extra_prompt: Opt
     if job_payload_is_empty(job):
         return s._block_and_pause_job(job_id, job_name, EMPTY_PAYLOAD_ERROR), None, None
     script_path = job.get("script")
+    to_commit = None
     if prepared is not None and prepared["monitor_ok"]:
-        monitor_context = prepared["monitor_context"]
-        if prepared["monitor_state"] is not None and not commit_staged_monitor_state(
-                job_id, prepared["monitor_state"], prepared["claim_by"]):
+        monitor_context, to_commit = prepared["monitor_context"], prepared["monitor_state"]
+    else:
+        # An owner rechecking an edited monitor source stages too: it commits below, under the
+        # firer's claim, like a forwarded change.
+        restage: Optional[list] = [] if prepared is not None else staged
+        early, _extra, monitor_context = s._apply_monitor_gate(job, job_id, job_name, extra_prompt, restage)
+        if early is not None:
+            return early, None, None
+        if prepared is not None and restage:
+            to_commit = restage[0]
+    if to_commit is not None:
+        if not commit_staged_monitor_state(job_id, to_commit, prepared["claim_by"]):
             # This fire lost its claim, or a newer run already published (overlap after an expiry).
             s.logger.info("Job '%s': monitor change already published by another run, skipping agent", job_id)
             s.note_cron_skipped(job)
             return (True, "", s.SILENT_MARKER, None), None, None
-    else:
-        early, _extra, monitor_context = s._apply_monitor_gate(job, job_id, job_name, extra_prompt, staged)
-        if early is not None:
-            return early, None, None
     prerun_script = None
     if prepared is not None and prepared["prerun_script"] is not None:
         prerun_script = tuple(prepared["prerun_script"])

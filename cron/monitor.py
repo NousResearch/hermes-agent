@@ -239,8 +239,11 @@ def commit_staged_monitor_state(job_id: str, staged: dict, claim_by: Optional[st
                         os.replace(temp, path)
                     except OSError as exc:
                         logger.warning("Monitor: failed to persist last output for %r: %s", job_id, exc)
-                update_job(job_id, {"monitor_state": {"last_output_hash": staged["hash"],
-                                                      "last_changed_at": _hermes_now().isoformat()}})
+                try:  # best-effort, as _persist_monitor_state: a jobs.json write failure still alerts
+                    update_job(job_id, {"monitor_state": {"last_output_hash": staged["hash"],
+                                                          "last_changed_at": _hermes_now().isoformat()}})
+                except Exception as exc:
+                    logger.warning("Monitor: failed to persist state for %r: %s", job_id, exc)
     finally:  # outside the lock: a rejected (or unrenamed) temp is discarded
         if temp is not None:
             with contextlib.suppress(OSError):

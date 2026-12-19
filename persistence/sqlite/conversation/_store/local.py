@@ -28,6 +28,21 @@ def _policy_target(raw):
     return entry.get('session_id') if isinstance(entry, dict) else None
 
 
+def local_policy_target_on(conn, session_id):
+    """Current physical target named by *session_id*'s local creation receipt when that row exists,
+    else *session_id* itself (served from ``idx_state_meta_local_policy_target``)."""
+    row = conn.execute(
+        f"SELECT {local_policy_target_expr('m.value')} FROM state_meta m "
+        f"WHERE m.key GLOB {LOCAL_POLICY_GLOB_LITERAL} "
+        "AND m.key >= ? || ? AND m.key <= ? || ?",
+        (POLICY_PREFIX, session_id, POLICY_PREFIX, session_id),
+    ).fetchone()
+    target = row[0] if row else None
+    if target and target != session_id and conn.execute('SELECT 1 FROM sessions WHERE id=?', (target,)).fetchone():
+        return target
+    return session_id
+
+
 def retire_local_receipts(conn, session_ids):
     """Deletion fence half for owner receipts. A local creation policy carries the launch request
     (``request_json``: a cron fire's job and raw prompt), so it goes exactly when its route does:

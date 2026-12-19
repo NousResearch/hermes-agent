@@ -803,12 +803,15 @@ def find_prune_delete_block(command: str) -> Optional[str]:
     error string when blocked."""
     if "-prune" not in command or "-delete" not in command or "find" not in command:
         return None
-    text = strip_inert_heredoc_bodies(command).replace("\\\n", " ")  # join continuation lines
+    text = strip_inert_heredoc_bodies(command)
+    # The walk does not join backslash-newline continuations, so read a joined copy too; the plain
+    # copy keeps a backslash that ends a comment from swallowing the next line.
+    variants = dict.fromkeys((text, text.replace("\\\n", " ")))
     try:
         with parser_budget(text):
             hit = any(os.path.basename(_deobfuscate_shell_word_for_detection(word)) in _FIND_NAMES
-                      and _find_prunes_and_deletes(_shell_command_segment(text, end))
-                      for _, end, word in _iter_shell_command_word_spans(text))
+                      and _find_prunes_and_deletes(_shell_command_segment(variant, end))
+                      for variant in variants for _, end, word in _iter_shell_command_word_spans(variant))
     except ParserBudgetExceeded:
         return None  # an oversized command already asks for approval on the detector's side
     if not hit:

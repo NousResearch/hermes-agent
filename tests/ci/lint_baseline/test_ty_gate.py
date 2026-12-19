@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 from unittest.mock import Mock
+
+import pytest
 
 from scripts.ci import lint_baseline
 from tests.ci.lint_baseline.helpers import _git, _init_repo, _make_fake_tools
@@ -58,6 +62,31 @@ def test_local_gate_reuses_only_the_matching_base_and_rechecks_uncommitted_edits
     mod.write_text("# shifted\nBAD = 1  # PLANTED_TY\n", encoding="utf-8")
     assert lint_baseline.main([*gate, "HEAD"]) == 0
     assert scans.count("base") == 3
+
+
+@pytest.mark.platforms("posix")
+def test_linked_interpreters_share_the_base_but_still_check_each_head(tmp_path, monkeypatch):
+    from ty import find_ty_bin
+
+    _isolate_ty_config(tmp_path, monkeypatch)
+    repo, base = _init_repo(tmp_path)
+    sibling = tmp_path / "other"
+    _git(repo, "worktree", "add", "--detach", str(sibling), base)
+    env = {**os.environ, "PATH": str(Path(find_ty_bin()).parent) + os.pathsep + os.environ["PATH"]}
+    cache = repo / ".git" / "hermes-ty-base"
+    reports = []
+    for tree, code, expected in ((repo, "x: int = 1", 0), (sibling, 'x: int = "bad"', 1)):
+        python = tree / ".venv" / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        python.symlink_to(sys.executable)
+        (tree / "pkg/mod.py").write_text(code + "\n", encoding="utf-8")
+        result = subprocess.run(
+            [str(python), lint_baseline.__file__, "--repo", str(tree), "ty-gate", "--base", base],
+            cwd=tree, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=False,
+        )
+        assert result.returncode == expected, (result.stdout, result.stderr)
+        reports.append(cache.stat())
+    assert os.path.samestat(*reports)
 
 
 def test_local_gate_bypasses_warm_cache_with_external_ty_settings(tmp_path, monkeypatch):

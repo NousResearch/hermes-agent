@@ -7,13 +7,14 @@ out of auto transitions, orthogonal to state."""
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
 import threading
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone, UTC
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 from hermes_constants import get_hermes_home
@@ -353,6 +354,9 @@ def _empty_record() -> dict[str, Any]:
     return {"created_by": None, "use_count": 0, "view_count": 0, "last_used_at": None, "last_viewed_at": None,
             "patch_count": 0, "patch_generation": 0, "last_reused_patch_generation": 0, "last_patched_at": None,
             "created_at": _now_iso(), "state": STATE_ACTIVE, "pinned": False, "archived_at": None,
+            # Where the skill lived (relative to skills/) when archived, so restore can put it back
+            # in its category instead of flattening it to the top level (#173170); None = unknown/legacy.
+            "archived_from": None,
             # When the curator first anchored this skill's inactivity clock (seed or re-anchor); None = never seen.
             "first_seen_at": None}
 
@@ -629,12 +633,23 @@ def _relocate(src: Path, dest: Path, skill_name: str, action: str, **capture_kwa
         _ledger = _ledger_before = None  # type: ignore[assignment]
     try:
         src.rename(dest)
-    except OSError:
+    except OSError as e:
+        # Only a cross-device rename needs the copy fallback. Any other failure (folder in use,
+        # permission) must stop here: shutil.move would copy the skill out and then fail deleting
+        # the source, leaving the live folder empty and the only copy in the archive (#173170).
+        if e.errno != errno.EXDEV:
+            return False, f"failed to {action}: {e}"
         import shutil
+        dest_existed = dest.exists()
         try:
             shutil.move(str(src), str(dest))
-        except Exception as e:
-            return False, f"failed to {action}: {e}"
+        except Exception as move_e:
+            if dest.exists() and not dest_existed:
+                if (src / "SKILL.md").exists():
+                    shutil.rmtree(dest, ignore_errors=True)  # partial copy; the source is intact
+                else:
+                    return False, f"failed to {action}: {move_e}; the only complete copy is at {dest}"
+            return False, f"failed to {action}: {move_e}"
     archiving = action == "archive"
     if archiving:
         # `curator purge` ages archives by mtime; a move keeps the skill's last-edit mtime, so an
@@ -651,8 +666,9 @@ def _relocate(src: Path, dest: Path, skill_name: str, action: str, **capture_kwa
 
 
 def archive_skill(skill_name: str) -> tuple[bool, str]:
-    """Move a curator-eligible skill dir to ``.archive/`` (flattened; timestamp suffix on collision). Never hub;
-    bundled built-ins only with ``curator.prune_builtins`` (and then suppressed from re-seeding)."""
+    """Move a curator-eligible skill dir to ``.archive/`` (flattened; timestamp suffix on collision), recording
+    its original path in the usage record so restore returns it to its category. Never hub; bundled built-ins
+    only with ``curator.prune_builtins`` (and then suppressed from re-seeding)."""
     skill_dir = _find_skill_dir(skill_name)
     if skill_dir is None and _find_external_skill_dir(skill_name) is not None:
         return False, _external_read_only_message(skill_name)
@@ -677,12 +693,34 @@ def archive_skill(skill_name: str) -> tuple[bool, str]:
         dest = dest.with_name(f"{skill_dir.name}-{datetime.now(UTC).strftime('%Y%m%d%H%M%S')}")
     # complete_package: consolidation may have re-homed support files first, so a disk-only capture can come
     # back hollow; the fill from the newest curator backup keeps rollback restorable.
-    return _relocate(skill_dir, dest, skill_name, "archive", complete_package=True, skill=skill_name)
+    ok, msg = _relocate(skill_dir, dest, skill_name, "archive", complete_package=True, skill=skill_name)
+    if ok:
+        try:
+            origin = skill_dir.relative_to(_skills_dir()).as_posix()
+        except ValueError:
+            origin = None
+        _mutate(skill_name, lambda rec: rec.update({"archived_from": origin}),
+                require_curation_eligible=True)
+    return ok, msg
+
+
+def _archived_from_dest(skill_name: str) -> Optional[Path]:
+    """Original location recorded at archive time, as a path under ``skills/``; None for legacy archives
+    (no record) or a value that is not a plain relative path inside ``skills/`` — a tampered or stale
+    ``archived_from`` must never restore a skill outside the skills tree or back into ``.archive/``."""
+    raw = get_record(skill_name).get("archived_from")
+    if not isinstance(raw, str) or not raw or "\\" in raw:
+        return None
+    parts = PurePosixPath(raw).parts
+    if PurePosixPath(raw).is_absolute() or not parts or ".." in parts or ".archive" in parts or ":" in parts[0]:
+        return None
+    return _skills_dir().joinpath(*parts)
 
 
 def restore_skill(skill_name: str) -> tuple[bool, str]:
-    """Move an archived skill back to the flat layout (nesting NOT reconstructed). Refuses a name now colliding with
-    a hub skill, or a bundled built-in unless ``curator.prune_builtins`` is on (restoring lifts a prune)."""
+    """Move an archived skill back where it was archived from (its category, recorded in the usage record);
+    legacy archives without that record restore to the flat layout as before. Refuses a name now colliding
+    with a hub skill, or a bundled built-in unless ``curator.prune_builtins`` is on (restoring lifts a prune)."""
     if is_hub_installed(skill_name):
         return False, f"skill '{skill_name}' is now hub-installed; restore would shadow the upstream version"
     if is_bundled(skill_name) and not _prune_builtins_enabled():
@@ -702,9 +740,18 @@ def restore_skill(skill_name: str) -> tuple[bool, str]:
         p for p in dirs if (p / "SKILL.md").is_file() and read_skill_name(p / "SKILL.md", fallback=p.name) == skill_name]
     if not candidates:
         return False, f"skill '{skill_name}' not found in archive"
-    if (dest := _skills_dir() / skill_name).exists():
+    dest = _archived_from_dest(skill_name) or _skills_dir() / skill_name
+    if dest.exists():
         return False, f"destination already exists: {dest}"
-    return _relocate(candidates[0], dest, skill_name, "restore")
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)  # the category may have been removed since archiving
+    except OSError as e:
+        return False, f"failed to create restore dir: {e}"
+    ok, msg = _relocate(candidates[0], dest, skill_name, "restore")
+    if ok:
+        _mutate(skill_name, lambda rec: rec.update({"archived_from": None}),
+                require_curation_eligible=True)
+    return ok, msg
 
 
 def _match_skill_dir(skill_mds: Iterable[Path], skill_name: str) -> Optional[Path]:

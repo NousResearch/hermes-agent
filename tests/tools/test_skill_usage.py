@@ -355,12 +355,101 @@ def test_archive_and_restore_key_on_skill_name_not_directory_name(skills_home):
     assert (skills_dir / ".archive" / "huggingface-accelerate" / "SKILL.md").exists()
     ok, msg = restore_skill("huggingface-accelerate")
     assert ok, msg
+    assert (skills_dir / "training" / "accelerate" / "SKILL.md").exists()
 
     # Legacy layout: archived under the directory name by an older build.
-    (skills_dir / "huggingface-accelerate").rename(skills_dir / ".archive" / "accelerate")
+    (skills_dir / "training" / "accelerate").rename(skills_dir / ".archive" / "accelerate")
     ok, msg = restore_skill("huggingface-accelerate")
     assert ok, msg
     assert (skills_dir / "huggingface-accelerate" / "SKILL.md").exists()
+
+
+def test_archive_restore_returns_skill_to_its_category(skills_home):
+    """Archive records where the skill lived; restore puts it back there (#173170), recreating the
+    category folder if it was removed while the skill was archived."""
+    import shutil
+
+    from tools.skill_usage import archive_skill, get_record, mark_agent_created, restore_skill
+    skills_dir = skills_home / "skills"
+    _write_skill(skills_dir, "foo", category="productivity")
+    mark_agent_created("foo")
+
+    ok, msg = archive_skill("foo")
+    assert ok, msg
+    assert get_record("foo")["archived_from"] == "productivity/foo"
+    shutil.rmtree(skills_dir / "productivity")
+
+    ok, msg = restore_skill("foo")
+    assert ok, msg
+    assert (skills_dir / "productivity" / "foo" / "SKILL.md").exists()
+    assert not (skills_dir / "foo").exists()
+    assert get_record("foo")["archived_from"] is None
+
+
+def test_restore_ignores_archived_from_outside_skills_tree(skills_home):
+    """A tampered/stale ``archived_from`` never restores outside ``skills/`` or into ``.archive/``;
+    the skill falls back to the flat layout."""
+    from tools.skill_usage import archive_skill, load_usage, mark_agent_created, restore_skill, save_usage
+    skills_dir = skills_home / "skills"
+    _write_skill(skills_dir, "evil")
+    mark_agent_created("evil")
+    ok, msg = archive_skill("evil")
+    assert ok, msg
+    data = load_usage()
+    data["evil"]["archived_from"] = "../outside"
+    save_usage(data)
+
+    ok, msg = restore_skill("evil")
+    assert ok, msg
+    assert (skills_dir / "evil" / "SKILL.md").exists()
+    assert not (skills_home / "outside").exists()
+
+
+def test_archive_refuses_half_move_when_folder_in_use(skills_home, monkeypatch):
+    """A rename that fails for a reason other than cross-device (folder in use) must not fall back to
+    copy-then-delete: that leaves the live folder empty and the only copy in the archive (#173170)."""
+    from tools.skill_usage import archive_skill, mark_agent_created
+    skills_dir = skills_home / "skills"
+    _write_skill(skills_dir, "bar")
+    mark_agent_created("bar")
+    real_rename = Path.rename
+
+    def in_use(self, target):
+        if self.name == "bar":
+            raise PermissionError(13, "folder in use")
+        return real_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", in_use)
+    ok, msg = archive_skill("bar")
+    assert not ok
+    assert (skills_dir / "bar" / "SKILL.md").exists()
+    assert not (skills_dir / ".archive" / "bar").exists()
+
+
+def test_archive_cross_device_rename_still_falls_back_to_copy(skills_home, monkeypatch):
+    """EXDEV is the one rename failure the copy fallback exists for; it must keep working."""
+    import errno
+
+    from tools.skill_usage import archive_skill, mark_agent_created, restore_skill
+    skills_dir = skills_home / "skills"
+    _write_skill(skills_dir, "baz")
+    mark_agent_created("baz")
+    real_rename = Path.rename
+
+    def cross_device(self, target):
+        if self.name == "baz":
+            raise OSError(errno.EXDEV, "cross-device link")
+        return real_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", cross_device)
+    ok, msg = archive_skill("baz")
+    assert ok, msg
+    assert (skills_dir / ".archive" / "baz" / "SKILL.md").exists()
+    assert not (skills_dir / "baz").exists()
+    monkeypatch.undo()
+    ok, msg = restore_skill("baz")
+    assert ok, msg
+    assert (skills_dir / "baz" / "SKILL.md").exists()
 
 
 def test_forget_removes_record(skills_home):

@@ -35,6 +35,7 @@ import { enPersonalities } from './en_personalities'
 import { enPluginPreviewAccess } from './en_plugin_preview_access'
 import { enPluginUpdate } from './en_plugin_update'
 import { enPluginUpdateAll } from './en_plugin_update_all'
+import { enPrChecks } from './en_pr_checks'
 import { enPreviewWeb } from './en_preview_web'
 import { enProjects } from './en_projects'
 import { enReportExport } from './en_report_export'
@@ -51,6 +52,7 @@ export const en: Translations = {
   simplifiedAgents: simplifiedAgentsCopy['en'],
   externalOpenFailed: enExternalOpenFailed,
   githubPrLink: enGithubPrLink,
+  prChecks: enPrChecks,
   linearIssueLink: enLinearIssueLink,
   sharedMetrics: enSharedMetrics,
   sandbox: enSandbox,

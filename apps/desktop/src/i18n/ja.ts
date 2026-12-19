@@ -37,6 +37,20 @@ import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const jaOverrides = {
+  prChecks: {
+    pr: n => `PR #${n}`,
+    incomplete: '一覧が不完全な可能性があります。PR を確認してください。',
+    counts: (p, s) => `成功 ${p} 件 · スキップまたは中立 ${s} 件`,
+    passing: total => `${total} 件のチェックすべてに成功`,
+    failing: (failed, total) => `${total} 件中 ${failed} 件のチェックが失敗`,
+    pending: (pending, total) => `${total} 件中 ${pending} 件のチェックを実行中`,
+    none: '報告されたチェックはありません',
+    unknown: 'チェック状態は不明です — GitHub CLI (gh) が応答しないか、サインインしていません',
+    outdated: sha => `チェックは ${sha} に対するものです。最新のコミットを確認するにはプッシュしてください`,
+    refresh: 'チェックを更新',
+    openLog: name => `${name} のログを開く`,
+    moreFailed: n => `ほか ${n} 件`
+  },
   githubPrLink: {
     stateMerged: 'マージ済み',
     stateOpen: 'オープン',

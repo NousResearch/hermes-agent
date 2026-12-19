@@ -45,6 +45,20 @@ export const deOverrides = {
     showAllCategories: (count: number) => `Alle ${count} anzeigen`,
     relevance: 'Relevanz'
   },
+  prChecks: {
+    pr: n => `PR #${n}`,
+    incomplete: 'Liste eventuell unvollständig. PR prüfen.',
+    counts: (p, s) => `${p} bestanden · ${s} übersprungen oder neutral`,
+    passing: total => (total === 1 ? '1 Check bestanden' : `Alle ${total} Checks bestanden`),
+    failing: (failed, total) => `${failed} von ${total} Checks fehlgeschlagen`,
+    pending: (pending, total) => `${pending} von ${total} Checks laufen`,
+    none: 'Keine Checks gemeldet',
+    unknown: 'Checks unbekannt – GitHub CLI (gh) antwortet nicht oder ist nicht angemeldet',
+    outdated: sha => `Checks gelten für ${sha}; pushen Sie, um Ihren neuesten Commit zu prüfen`,
+    refresh: 'Checks aktualisieren',
+    openLog: name => `Log von ${name} öffnen`,
+    moreFailed: n => `+${n} weitere`
+  },
   githubPrLink: {
     stateMerged: 'Gemergt',
     stateOpen: 'Offen',

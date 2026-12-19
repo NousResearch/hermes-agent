@@ -16,6 +16,20 @@ import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const arOverrides = {
+  prChecks: {
+    pr: n => `طلب الدمج #${n}`,
+    incomplete: 'قد تكون القائمة غير مكتملة. راجع طلب السحب.',
+    counts: (p, s) => `${p} ناجحة · ${s} متخطاة أو محايدة`,
+    passing: total => `نجحت جميع الفحوصات (${total})`,
+    failing: (failed, total) => `فشل ${failed} من ${total} فحوصات`,
+    pending: (pending, total) => `${pending} من ${total} فحوصات قيد التشغيل`,
+    none: 'لم يُبلَّغ عن أي فحوصات',
+    unknown: 'حالة الفحوصات غير معروفة — GitHub CLI (gh) لا يستجيب أو لم يتم تسجيل الدخول',
+    outdated: sha => `الفحوصات خاصة بـ ${sha}؛ ادفع لفحص آخر التزام لديك`,
+    refresh: 'تحديث الفحوصات',
+    openLog: name => `فتح سجل ${name}`,
+    moreFailed: n => `+${n} أخرى`
+  },
   githubPrLink: {
     stateMerged: 'مدموج',
     stateOpen: 'مفتوح',

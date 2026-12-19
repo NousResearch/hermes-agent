@@ -45,6 +45,20 @@ export const frOverrides = {
     showAllCategories: (count: number) => `Afficher les ${count}`,
     relevance: 'Pertinence'
   },
+  prChecks: {
+    pr: n => `PR #${n}`,
+    incomplete: 'Liste potentiellement incomplète. Consultez la PR.',
+    counts: (p, s) => `${p} réussis · ${s} ignorés ou neutres`,
+    passing: total => (total === 1 ? '1 vérification réussie' : `Les ${total} vérifications ont réussi`),
+    failing: (failed, total) => `${failed} vérifications sur ${total} ont échoué`,
+    pending: (pending, total) => `${pending} vérifications sur ${total} en cours`,
+    none: 'Aucune vérification signalée',
+    unknown: 'Vérifications inconnues — GitHub CLI (gh) ne répond pas ou n’est pas connecté',
+    outdated: sha => `Les vérifications portent sur ${sha} ; poussez pour vérifier votre dernier commit`,
+    refresh: 'Actualiser les vérifications',
+    openLog: name => `Ouvrir le journal de ${name}`,
+    moreFailed: n => `+${n} de plus`
+  },
   githubPrLink: {
     stateMerged: 'Fusionnée',
     stateOpen: 'Ouverte',

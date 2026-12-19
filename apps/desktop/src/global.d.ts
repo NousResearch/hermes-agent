@@ -2037,6 +2037,22 @@ export interface HermesReviewPr {
   url: string
   state: string
   number: number
+  /** The PR's head branch and the commit GitHub has for it (absent from older backends). */
+  branch?: string
+  headSha?: string
+  /** The head commit's check rollup as gh reports it; null/absent = unknown, never "passing". */
+  checks?: HermesPrCheck[] | null
+}
+
+/** One entry of a PR head's check rollup: a check run (`kind: 'run'`, status + conclusion) or a
+ *  commit status (`kind: 'status'`, state). `url` is its log / details page. */
+export interface HermesPrCheck {
+  kind: 'run' | 'status'
+  name: string
+  status: string
+  conclusion: string
+  state: string
+  url: string
 }
 
 // One repo's PRs as reported by `gh pr list`, each tied to the branch it was
@@ -2061,6 +2077,10 @@ export interface HermesRepoPullRequests {
 export interface HermesReviewShipInfo {
   ghReady: boolean
   pr: HermesReviewPr | null
+  /** The checkout's HEAD; checks only describe it when it equals `pr.headSha`. */
+  localSha?: null | string
+  /** gh is signed in but the PR lookup itself failed (network, revoked token): not "no PR". */
+  prLookupFailed?: boolean
 }
 
 export interface HermesReadDirEntry {

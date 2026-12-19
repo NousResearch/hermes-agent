@@ -36,6 +36,20 @@ import { zhUpdateChannel } from './zh_update_channel'
 import { zhUpdateWait } from './zh_update_wait'
 
 export const zhOverrides = {
+  prChecks: {
+    pr: n => `PR #${n}`,
+    incomplete: '检查列表可能不完整，请查看 PR。',
+    counts: (p, s) => `通过 ${p} 项 · 跳过或中立 ${s} 项`,
+    passing: total => `全部 ${total} 项检查已通过`,
+    failing: (failed, total) => `${total} 项检查中有 ${failed} 项失败`,
+    pending: (pending, total) => `${total} 项检查中有 ${pending} 项正在运行`,
+    none: '没有报告任何检查',
+    unknown: '检查状态未知 — GitHub CLI (gh) 无响应或未登录',
+    outdated: sha => `检查针对的是 ${sha}；推送后才会检查你的最新提交`,
+    refresh: '刷新检查',
+    openLog: name => `打开 ${name} 日志`,
+    moreFailed: n => `另有 ${n} 项`
+  },
   githubPrLink: {
     stateMerged: '已合并',
     stateOpen: '开放',

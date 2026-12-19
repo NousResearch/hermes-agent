@@ -596,6 +596,36 @@ describe('ship flow', () => {
 })
 
 describe('refreshShipInfo', () => {
+  const info: HermesReviewShipInfo = {
+    ghReady: true,
+    localSha: 'abc',
+    pr: {
+      branch: 'topic', headSha: 'abc', number: 7, state: 'OPEN', url: 'https://github.com/o/r/pull/7',
+      checks: ['FAILURE', 'PENDING'].map(state => ({ kind: 'status', name: state, state, status: '', conclusion: '', url: '' }))
+    }
+  }
+
+  it('drops the old PR before a new repository answers', async () => {
+    stubReview({ shipInfo: vi.fn(async () => info) })
+    await refreshShipInfo()
+    expect($reviewShipInfo.get().pr?.number).toBe(7)
+    $currentCwd.set('/other')
+    const loading = refreshShipInfo()
+    expect($reviewShipInfo.get().pr).toBeNull()
+    await loading
+  })
+
+  it('keeps refreshing unfinished checks even after a failure', async () => {
+    vi.useFakeTimers()
+    const shipInfo = vi.fn(async () => info)
+    stubReview({ shipInfo })
+    $reviewOpen.set(true)
+    await refreshShipInfo()
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(shipInfo).toHaveBeenCalledTimes(2)
+    closeReview()
+  })
+
   it('resets ship info when there is no bridge', async () => {
     delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
     $reviewShipInfo.set({ ghReady: true, pr: { url: 'x' } } as HermesReviewShipInfo)

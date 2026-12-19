@@ -45,6 +45,20 @@ export const esOverrides = {
     showAllCategories: (count: number) => `Mostrar las ${count}`,
     relevance: 'Relevancia'
   },
+  prChecks: {
+    pr: n => `PR #${n}`,
+    incomplete: 'La lista puede estar incompleta. Revisa el PR.',
+    counts: (p, s) => `${p} superadas · ${s} omitidas o neutras`,
+    passing: total => (total === 1 ? '1 comprobación superada' : `Las ${total} comprobaciones se superaron`),
+    failing: (failed, total) => `${failed} de ${total} comprobaciones fallaron`,
+    pending: (pending, total) => `${pending} de ${total} comprobaciones en curso`,
+    none: 'No se informaron comprobaciones',
+    unknown: 'Comprobaciones desconocidas: GitHub CLI (gh) no responde o no ha iniciado sesión',
+    outdated: sha => `Las comprobaciones son de ${sha}; haz push para comprobar tu último commit`,
+    refresh: 'Actualizar comprobaciones',
+    openLog: name => `Abrir el registro de ${name}`,
+    moreFailed: n => `+${n} más`
+  },
   githubPrLink: {
     stateMerged: 'Fusionado',
     stateOpen: 'Abierto',

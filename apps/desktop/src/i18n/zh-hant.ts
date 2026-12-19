@@ -17,6 +17,20 @@ import { zhHantInbox } from './zh-hant_inbox'
 import { zhHantSettings } from './zh-hant_settings'
 
 export const zhHantOverrides = {
+  prChecks: {
+    pr: n => `PR #${n}`,
+    incomplete: '檢查清單可能不完整，請查看 PR。',
+    counts: (p, s) => `通過 ${p} 項 · 略過或中立 ${s} 項`,
+    passing: total => `全部 ${total} 項檢查已通過`,
+    failing: (failed, total) => `${total} 項檢查中有 ${failed} 項失敗`,
+    pending: (pending, total) => `${total} 項檢查中有 ${pending} 項正在執行`,
+    none: '沒有回報任何檢查',
+    unknown: '檢查狀態不明 — GitHub CLI (gh) 沒有回應或尚未登入',
+    outdated: sha => `檢查針對的是 ${sha}；推送後才會檢查你的最新提交`,
+    refresh: '重新整理檢查',
+    openLog: name => `開啟 ${name} 記錄`,
+    moreFailed: n => `另有 ${n} 項`
+  },
   githubPrLink: {
     stateMerged: '已合併',
     stateOpen: '開放',

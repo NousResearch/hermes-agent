@@ -7,6 +7,7 @@ import { desktopGit } from '@/lib/desktop-git'
 import { isExcludedPath } from '@/lib/excluded-paths'
 import { requestOneShot } from '@/lib/oneshot'
 import { Codecs, persistentAtom } from '@/lib/persisted'
+import { summarizePrChecks } from '@/lib/pr-checks'
 import { modeBound } from '@/store/interface-mode'
 
 import { refreshRepoStatus, repoStatusForCwd } from './coding-status'
@@ -38,6 +39,10 @@ const SCOPE_KEY = 'hermes.desktop.reviewScope'
 const SELECTED_KEY = 'hermes.desktop.reviewSelectedPath'
 const REVIEW_REFRESH_DEBOUNCE_MS = 100
 const SHIP_INFO_STALE_MS = 30_000
+// While a PR's checks are still running, re-ask gh this often (pane open only).
+const SHIP_CHECKS_POLL_MS = 30_000
+// A manual "refresh checks" inside this window of the last answer is a no-op.
+const SHIP_CHECKS_MANUAL_MIN_MS = 5_000
 
 // Persisted so the pane stays open across reloads (like the other rail panes).
 // Simple mode rests it closed without touching the preference; ⌘G still opens
@@ -140,6 +145,8 @@ export const $reviewDiffLoading = atom(false)
 // commit/push/PR action bar (disables buttons + shows progress).
 export const $reviewShipInfo = atom<HermesReviewShipInfo>({ ghReady: false, pr: null })
 export const $reviewShipBusy = atom(false)
+// True while a gh ship-info read is in flight (the checks row's refresh glyph spins).
+export const $reviewShipInfoLoading = atom(false)
 
 // True while a commit message is being generated (drives the input's spinner).
 export const $reviewCommitMsgBusy = atom(false)
@@ -179,6 +186,8 @@ let reviewRefreshTimer: ReturnType<typeof setTimeout> | null = null
 let reviewSelectionSeq = 0
 let shipInfoSeq = 0
 let shipInfoLastCheckedAt = 0
+let shipInfoCwd: null | string = null
+let shipChecksPollTimer: ReturnType<typeof setTimeout> | null = null
 
 // The two things every review op needs: the repo cwd + the IPC bridge. Null when
 // either is missing (no session, remote backend), so callers bail in one line.
@@ -354,25 +363,76 @@ export async function refreshShipInfo(): Promise<void> {
   const ctx = reviewCtx()
   const seq = (shipInfoSeq += 1)
 
-  if (!ctx) {
+  clearShipChecksPoll()
+
+  if (!ctx || shipInfoCwd !== ctx.cwd) {
+    shipInfoCwd = null
+    shipInfoLastCheckedAt = 0
     $reviewShipInfo.set({ ghReady: false, pr: null })
+  }
+
+  if (!ctx) {
+    $reviewShipInfoLoading.set(false)
 
     return
   }
 
-  try {
-    const info = await ctx.review.shipInfo(ctx.cwd)
+  $reviewShipInfoLoading.set(true)
+  let info: HermesReviewShipInfo
 
-    if (seq === shipInfoSeq && repoCwd() === ctx.cwd) {
-      $reviewShipInfo.set(info)
-      shipInfoLastCheckedAt = Date.now()
-    }
+  try {
+    info = await ctx.review.shipInfo(ctx.cwd)
   } catch {
-    if (seq === shipInfoSeq) {
-      $reviewShipInfo.set({ ghReady: false, pr: null })
-      shipInfoLastCheckedAt = Date.now()
-    }
+    info = { ghReady: false, pr: null }
   }
+
+  if (seq !== shipInfoSeq || repoCwd() !== ctx.cwd) {
+    return
+  }
+
+  const next = keepPrWhenUnanswered(info, ctx.cwd)
+
+  $reviewShipInfo.set(next)
+  shipInfoCwd = ctx.cwd
+  shipInfoLastCheckedAt = Date.now()
+  $reviewShipInfoLoading.set(false)
+
+  const checks = summarizePrChecks(next)
+
+  if ($reviewOpen.get() && checks?.pending && checks.state !== 'outdated') {
+    shipChecksPollTimer = setTimeout(() => void refreshShipInfo(), SHIP_CHECKS_POLL_MS)
+  }
+}
+
+// gh could not answer (signed out, offline, rate limited): the branch still has the PR it had a
+// moment ago, but nothing is known about its checks any more. Keep the PR row and drop the
+// checks to "unknown" rather than hiding the row or keeping the old (maybe green) rollup.
+function keepPrWhenUnanswered(info: HermesReviewShipInfo, cwd: string): HermesReviewShipInfo {
+  const prev = $reviewShipInfo.get().pr
+  const unanswered = !info.pr && (!info.ghReady || info.prLookupFailed)
+  const branch = repoStatusForCwd(cwd).get()?.branch
+
+  if (!unanswered || !prev || shipInfoCwd !== cwd || (branch && prev.branch && branch !== prev.branch)) {
+    return info
+  }
+
+  return { ...info, pr: { ...prev, checks: null } }
+}
+
+function clearShipChecksPoll(): void {
+  if (shipChecksPollTimer) {
+    clearTimeout(shipChecksPollTimer)
+    shipChecksPollTimer = null
+  }
+}
+
+/** The checks row's refresh: rate limited, and a no-op while a read is in flight. */
+export function refreshShipChecks(): void {
+  if ($reviewShipInfoLoading.get() || Date.now() - shipInfoLastCheckedAt < SHIP_CHECKS_MANUAL_MIN_MS) {
+    return
+  }
+
+  void refreshShipInfo()
 }
 
 function refreshShipInfoIfStale(): void {
@@ -398,6 +458,7 @@ export function closeReview(): void {
   $reviewOpen.set(false)
   $reviewScopeCwd.set(null)
   $reviewScopeTarget.set('main')
+  clearShipChecksPoll()
   clearReviewSelection()
 }
 

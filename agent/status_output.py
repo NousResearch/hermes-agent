@@ -177,7 +177,7 @@ class StatusOutputMixin:
         if _warn_kind == RAPID_REFILL_REASON and _refill is not None:
             # Once per trip, not per blocked turn: overflow recovery re-arms the generic dedup.
             if (msg := _refill.take_warning(threshold_tokens)) is not None:
-                self._touch_activity()
+                self._touch_activity(f"compression blocked ({reason})", provenance=ActivityProvenance.AGENT_COMPRESSION_COOLDOWN)  # ty: ignore[missing-attribute]  # AIAgent mixin
                 self._emit_warning(msg)
             return
         _warn_key = ("ctx_overflow_blocked", _warn_kind)

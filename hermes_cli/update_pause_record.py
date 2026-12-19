@@ -839,9 +839,12 @@ def _without(token: dict, pids: set[str]) -> dict:
 
 
 def retire_restored(adopted: dict, intended: dict, restored: set[int]) -> dict | None:
-    """A verified rollback also satisfies adopted debt for that exact gateway incarnation."""
+    """Verified readiness settles the profile even if an earlier unverified launch changed PID.
+    For unmapped gateways only the exact incarnation proves which obligation was restored."""
     identities = adopted.get("identities") or {}
     done = {p for p in map(str, restored) if identities.get(p) and identities[p] == intended["identities"].get(p)}
+    done.update(str(old) for name, old in adopted.get("profiles", {}).items()
+                if intended["profiles"].get(name) in restored)
     if not done:
         return adopted
     _without(adopted, done)

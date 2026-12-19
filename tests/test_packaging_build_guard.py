@@ -3,6 +3,7 @@
 import os
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -54,3 +55,19 @@ def test_artifact_build_rejects_nix_development_shell_environment(kind, tmp_path
 
     assert result.returncode != 0
     assert "Building wheels or sdists for hermes-agent is not supported" in result.stderr
+
+
+def test_nix_wheel_ships_io_guard_allowlist_beside_module(tmp_path):
+    """A Nix-mode wheel must ship io_guard_allowlist.txt next to io_guard.py.
+
+    allowlist() reads the file via Path(__file__).with_name(...); missing package-data
+    leaves the module in the wheel but returns the empty fallback (issue #165051).
+    """
+    result = _build_artifact("wheel", tmp_path, nix_build=True)
+    assert result.returncode == 0, result.stderr
+    wheels = list(tmp_path.glob("*.whl"))
+    assert len(wheels) == 1, f"expected one wheel, got {wheels!r}"
+    with zipfile.ZipFile(wheels[0]) as archive:
+        names = set(archive.namelist())
+    assert "persistence/core/io_guard.py" in names
+    assert "persistence/core/io_guard_allowlist.txt" in names

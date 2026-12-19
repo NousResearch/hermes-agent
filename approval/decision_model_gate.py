@@ -255,7 +255,7 @@ def _decision_model_step(command: str, findings: list[tuple[str, str]],
             else:
                 decision_model_notify.deliver_calibration(session_key, notice_record, config)
         if held:
-            prompted = verdict.disposition == "prompted_by_model"
+            prompted = verdict.disposition == "prompted_by_model" and verdict.changes_behaviour
             return None, (verdict.reason if prompted else ""), prompted
         if not verdict.changes_behaviour:
             # No score means no opinion: the card stays the one the gate paints today.
@@ -272,7 +272,8 @@ def _decision_model_step(command: str, findings: list[tuple[str, str]],
                                       record=record, result=result, config=config)
             return {"approved": True, "message": None, "decision_model_approved": True,
                     "description": description}, verdict.reason, False
-        return None, verdict.reason, verdict.disposition == "prompted_by_model"
+        return None, verdict.reason, (verdict.disposition == "prompted_by_model"
+                                      and verdict.changes_behaviour)
     except Exception as exc:
         logger.warning("Decision model step failed (%s: %s); the existing gate applies",
                        type(exc).__name__, exc, exc_info=True)

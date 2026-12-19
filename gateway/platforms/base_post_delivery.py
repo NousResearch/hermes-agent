@@ -1,12 +1,22 @@
-"""Running a turn's one-shot post-delivery callback (``BasePlatformAdapter.register_post_delivery_callback``).
+"""Running a turn's delivery tail and one-shot post-delivery callback.
 
-Shared by the adapter task that delivered a messaging reply (``_process_message_background``) and the
-session authority's drain, which settles every turn no adapter task brackets (``session_ingress``).
+``deliver_response_tail`` bounds the post-handler delivery pipeline (extraction,
+auto-TTS, final text send, attachments) so a stalled transport or TTS call
+cannot wedge the session guard or durable active-turn marker (#173195).
+
+``run_post_delivery_callback`` is shared by the adapter task that delivered a
+messaging reply (``_process_message_background``) and the session authority's
+drain, which settles every turn no adapter task brackets (``session_ingress``).
 """
 import asyncio
 import contextlib
 import inspect
-from typing import Any
+import os
+from typing import Any, Callable
+
+
+class DeliveryTailTimeoutError(TimeoutError):
+    """Raised when the post-agent delivery tail exceeds its timeout budget."""
 
 
 def turn_run_generation(event: Any) -> int | None:
@@ -26,3 +36,70 @@ async def run_post_delivery_callback(callback: Any, timeout: float) -> None:
             result = callback()
             if inspect.isawaitable(result):
                 await asyncio.wait_for(result, timeout=timeout)
+
+
+async def deliver_response_tail(
+    adapter: Any,
+    event: Any,
+    session_key: str,
+    response: str,
+    *,
+    interrupt_event: asyncio.Event,
+    final_thread_metadata: dict[str, Any],
+    is_ephemeral_response: bool,
+    ephemeral_ttl: int,
+    voice_only: bool,
+    cleanup: contextlib.ExitStack,
+    record_delivery: Callable[[Any], None],
+    timeout: float | None,
+) -> None:
+    """Run the post-agent delivery tail under a single timeout budget."""
+    delivery_attempted = False
+
+    def _track_delivery(result: Any) -> None:
+        nonlocal delivery_attempted
+        if result is not None:
+            delivery_attempted = True
+        record_delivery(result)
+
+    async def _run_tail() -> None:
+        extracted = await adapter._extract_response_content(
+            response, event, session_key, is_ephemeral_response=is_ephemeral_response, cleanup=cleanup)
+        text_content, media_files = extracted.text_content, extracted.media_files
+        tts_paths: list[str] = []
+        tts_requested_path: str | None = None
+        if adapter._wants_auto_tts(event, session_key, interrupt_event, text_content, media_files):
+            tts_paths, tts_requested_path = await adapter._synthesize_auto_tts(text_content, event.source)
+        # TTS plays before text; generated files are removed even on timeout/cancellation.
+        tts_caption_delivered = False
+        try:
+            for tts_index, tts_path in enumerate(tts_paths):
+                tts_caption_delivered |= await adapter._play_tts_file(
+                    event, text_content, tts_path, tts_index == 0, final_thread_metadata, _track_delivery)
+        finally:
+            for tts_path in tts_paths:
+                with contextlib.suppress(OSError):
+                    os.remove(tts_path)
+            if not tts_paths and tts_requested_path is not None:
+                with contextlib.suppress(OSError):
+                    os.remove(tts_requested_path)
+        # Suspend the typing refresh before the first delivery attempt (#117300).
+        if (text_content or extracted.images or extracted.media_files or extracted.local_files
+                or tts_paths or tts_caption_delivered):
+            adapter.pause_typing_for_chat(event.source.chat_id)
+        if text_content and not tts_caption_delivered and not voice_only:
+            await adapter._send_final_text(
+                event, session_key, text_content, final_thread_metadata,
+                is_ephemeral_response, ephemeral_ttl, _track_delivery)
+        await adapter._deliver_attachments(
+            event, extracted, final_thread_metadata,
+            anything_sent=delivery_attempted or tts_caption_delivered or voice_only,
+            record_delivery=_track_delivery)
+
+    effective_timeout = timeout if (timeout is not None and timeout > 0) else None
+    try:
+        await asyncio.wait_for(_run_tail(), timeout=effective_timeout)
+    except TimeoutError as exc:
+        raise DeliveryTailTimeoutError(
+            f"delivery tail for session {session_key} exceeded {effective_timeout:.1f}s"
+        ) from exc

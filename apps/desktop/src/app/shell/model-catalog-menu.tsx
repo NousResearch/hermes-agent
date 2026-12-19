@@ -14,6 +14,7 @@ import {
   createContext,
   Fragment,
   type KeyboardEvent,
+  type MouseEvent,
   type ReactElement,
   type ReactNode,
   useContext,
@@ -192,6 +193,8 @@ export interface ModelChoice {
  * Returning `{}` is fine — the row then shows Hermes' defaults.
  */
 export interface ModelMenuController {
+  /** Surfaces that pin only a model (a bot's profile) have no effort write path. */
+  allowEffort?: boolean
   /** Detached task pickers can edit effort but have no speed write path. */
   allowSpeed?: boolean
   /** OpenAI Daybreak, one profile-wide switch. Absent on surfaces that can't write it; shown only on
@@ -1114,6 +1117,7 @@ function ModelFamilyRow({
 
   const daybreak = caps?.daybreak ? controller.daybreak : undefined
   const contextControl = resolveContextControl(family, activeId, provider.capabilities)
+  const reasoning = controller.allowEffort !== false && (caps?.reasoning ?? true)
 
   // Identity on the left, settings on the right. The name and its variant tag
   // (`…-flash`, `…-preview`: WHICH model) lead; fast and effort are how this
@@ -1129,7 +1133,7 @@ function ModelFamilyRow({
     }),
     daybreak?.on ? t.shell.modelOptions.daybreak : null,
     contextControl?.on ? contextBudgetLabel(contextControl.tokens) : null,
-    (caps?.reasoning ?? true) && (isCurrent ? !current.effortPending : Boolean(effEffort))
+    reasoning && (isCurrent ? !current.effortPending : Boolean(effEffort))
       ? reasoningEffortLabel(effEffort || defaultEffort, isCurrent ? current.effortWire : undefined)
       : null
   ].filter((setting): setting is string => Boolean(setting))
@@ -1170,22 +1174,115 @@ function ModelFamilyRow({
 
   const favoriteLabel = favorite ? copy.removeFavorite : copy.addFavorite
 
+  const handleRowClick = (event: MouseEvent) => {
+    // Shift-click stars, the same gesture that pins a chat row in the
+    // sidebar. Nothing is picked and the menu stays open, so a second
+    // shift-click (on the row, now under Favorites) undoes it.
+    if (event.shiftKey) {
+      event.preventDefault()
+      toggleFavorite()
+
+      return
+    }
+
+    activate()
+  }
+
+  const rowContent = (
+    <>
+      {/* The star IS the favorite control: filled when starred, a quiet
+          outline otherwise. Its click never reaches the row, so starring
+          neither selects the model nor closes the menu. Not a tab stop —
+          the search field owns keyboard focus (Shift+Enter stars). At rest a
+          starred row keeps this glyph visible; an unstarred row keeps the
+          fixed 1rem box (so the name never shifts) and fades the outline in
+          on hover, keyboard row focus, or its own focus ring — the portal
+          rule lives in model-picker-filters.css, leaving Classic as it was. */}
+      <Tip label={<TipHintLabel hint={favorite ? undefined : copy.favoriteShortcut} text={favoriteLabel} />}>
+        <button
+          aria-label={favoriteLabel}
+          aria-pressed={favorite}
+          className={cn(
+            'mp-favorite-star -mx-0.5 grid size-4 shrink-0 place-items-center rounded-sm transition-colors duration-100 hover:text-foreground hover:transition-none',
+            favorite
+              ? 'text-(--ui-text-primary)'
+              : 'text-(--ui-text-quaternary) group-hover/model:text-(--ui-text-tertiary) group-hover/model:transition-none group-data-[kb-active]/model:text-(--ui-text-tertiary)'
+          )}
+          data-favorite={favorite ? 'true' : 'false'}
+          onClick={event => {
+            event.preventDefault()
+            event.stopPropagation()
+            toggleFavorite()
+          }}
+          tabIndex={-1}
+          type="button"
+        >
+          <Codicon name={favorite ? 'star-full' : 'star-empty'} size="0.75rem" />
+        </button>
+      </Tip>
+      <span className={cn('flex min-w-28 flex-1 items-center gap-1.5', limit.tone)}>
+        {decoration.icon !== undefined ? <ModelMenuRowIcon icon={decoration.icon} /> : null}
+        <span className="min-w-0 truncate">
+          <HighlightMatches foldSeparators query={search} text={name} />
+        </span>
+        {tag ? <ModelChip>{tag}</ModelChip> : null}
+        {decoration.badge ? (
+          <Badge className="shrink-0 uppercase tracking-wide" data-model-menu-row-badge="" size="xs" variant="muted">
+            {decoration.badge}
+          </Badge>
+        ) : null}
+      </span>
+      {/* Secondary facts (reset, price, effort…) may wrap inside this column
+          while the name above keeps its floor: a wide price or sale tag must
+          never squeeze the model name to a stub (#163445). The column is
+          absent when empty so it cannot push the name off the checkmark. */}
+      {hasSecondaryFacts ? (
+        <span className="ml-auto flex flex-wrap items-center justify-end gap-x-2 gap-y-0.5">
+          <ModelResetBadge time={limit.reset} />
+          {loadProgress ? (
+            <span className="flex shrink-0 items-center gap-1.5" title={copyPicker.loadingIntoMemory}>
+              <span className="h-1 w-14 overflow-hidden rounded-full bg-(--ui-bg-tertiary)">
+                <span
+                  className="block h-full rounded-full bg-primary transition-[width] duration-500"
+                  style={{ width: `${Math.max(2, loadProgress.percent)}%` }}
+                />
+              </span>
+              <span className="text-[0.62rem] tabular-nums text-(--ui-text-tertiary)">{loadProgress.percent}%</span>
+            </span>
+          ) : null}
+          {priceShown && pricing ? <ModelPrice pricing={pricing} /> : null}
+          {windowPlan ? <UsageMultiplierChip basis={providerUsageBasis(provider)} chip={chip} /> : null}
+          {settings.map((setting) => (
+            <ModelChip key={setting} setting>
+              {setting}
+            </ModelChip>
+          ))}
+        </span>
+      ) : null}
+      {isCurrent ? <Codicon className="text-foreground" name="check" size="0.75rem" /> : null}
+    </>
+  )
+
+  // A surface with no effort or speed write path leaves most rows nothing to
+  // edit: a plain row then, not a caret that opens an empty submenu.
+  if (controller.allowEffort === false && fastControl.kind === 'none' && !daybreak && !contextControl) {
+    return (
+      <DropdownMenuItem
+        {...kbProps}
+        className={cn(kbProps.className, 'group/model')}
+        onClick={handleRowClick}
+        // `activate` closes the menu itself; a shift-click must leave it open.
+        onSelect={event => event.preventDefault()}
+      >
+        {rowContent}
+      </DropdownMenuItem>
+    )
+  }
+
   return (
     <DropdownMenuSub onOpenChange={open => onSubOpenChange?.(open, rowKey)}>
       <DropdownMenuSubTrigger
-        onClick={event => {
-          // Shift-click stars, the same gesture that pins a chat row in the
-          // sidebar. Nothing is picked and the menu stays open, so a second
-          // shift-click (on the row, now under Favorites) undoes it.
-          if (event.shiftKey) {
-            event.preventDefault()
-            toggleFavorite()
-
-            return
-          }
-
-          activate()
-        }}
+        onClick={handleRowClick}
         onKeyDown={event => {
           if (event.key === 'Enter' || event.key === ' ') {
             activate()
@@ -1194,76 +1291,7 @@ function ModelFamilyRow({
         {...kbProps}
         className={cn(kbProps.className, 'group/model')}
       >
-        {/* The star IS the favorite control: filled when starred, a quiet
-            outline otherwise. Its click never reaches the row, so starring
-            neither selects the model nor closes the menu. Not a tab stop —
-            the search field owns keyboard focus (Shift+Enter stars). At rest a
-            starred row keeps this glyph visible; an unstarred row keeps the
-            fixed 1rem box (so the name never shifts) and fades the outline in
-            on hover, keyboard row focus, or its own focus ring — the portal
-            rule lives in model-picker-filters.css, leaving Classic as it was. */}
-        <Tip label={<TipHintLabel hint={favorite ? undefined : copy.favoriteShortcut} text={favoriteLabel} />}>
-          <button
-            aria-label={favoriteLabel}
-            aria-pressed={favorite}
-            className={cn(
-              'mp-favorite-star -mx-0.5 grid size-4 shrink-0 place-items-center rounded-sm transition-colors duration-100 hover:text-foreground hover:transition-none',
-              favorite
-                ? 'text-(--ui-text-primary)'
-                : 'text-(--ui-text-quaternary) group-hover/model:text-(--ui-text-tertiary) group-hover/model:transition-none group-data-[kb-active]/model:text-(--ui-text-tertiary)'
-            )}
-            data-favorite={favorite ? 'true' : 'false'}
-            onClick={event => {
-              event.preventDefault()
-              event.stopPropagation()
-              toggleFavorite()
-            }}
-            tabIndex={-1}
-            type="button"
-          >
-            <Codicon name={favorite ? 'star-full' : 'star-empty'} size="0.75rem" />
-          </button>
-        </Tip>
-        <span className={cn('flex min-w-28 flex-1 items-center gap-1.5', limit.tone)}>
-          {decoration.icon !== undefined ? <ModelMenuRowIcon icon={decoration.icon} /> : null}
-          <span className="min-w-0 truncate">
-            <HighlightMatches foldSeparators query={search} text={name} />
-          </span>
-          {tag ? <ModelChip>{tag}</ModelChip> : null}
-          {decoration.badge ? (
-            <Badge className="shrink-0 uppercase tracking-wide" data-model-menu-row-badge="" size="xs" variant="muted">
-              {decoration.badge}
-            </Badge>
-          ) : null}
-        </span>
-        {/* Secondary facts (reset, price, effort…) may wrap inside this column
-            while the name above keeps its floor: a wide price or sale tag must
-            never squeeze the model name to a stub (#163445). The column is
-            absent when empty so it cannot push the name off the checkmark. */}
-        {hasSecondaryFacts ? (
-          <span className="ml-auto flex flex-wrap items-center justify-end gap-x-2 gap-y-0.5">
-            <ModelResetBadge time={limit.reset} />
-            {loadProgress ? (
-              <span className="flex shrink-0 items-center gap-1.5" title={copyPicker.loadingIntoMemory}>
-                <span className="h-1 w-14 overflow-hidden rounded-full bg-(--ui-bg-tertiary)">
-                  <span
-                    className="block h-full rounded-full bg-primary transition-[width] duration-500"
-                    style={{ width: `${Math.max(2, loadProgress.percent)}%` }}
-                  />
-                </span>
-                <span className="text-[0.62rem] tabular-nums text-(--ui-text-tertiary)">{loadProgress.percent}%</span>
-              </span>
-            ) : null}
-            {priceShown && pricing ? <ModelPrice pricing={pricing} /> : null}
-            {windowPlan ? <UsageMultiplierChip basis={providerUsageBasis(provider)} chip={chip} /> : null}
-            {settings.map((setting) => (
-              <ModelChip key={setting} setting>
-                {setting}
-              </ModelChip>
-            ))}
-          </span>
-        ) : null}
-        {isCurrent ? <Codicon className="text-foreground" name="check" size="0.75rem" /> : null}
+        {rowContent}
       </DropdownMenuSubTrigger>
       <ModelEditSubmenu
         canDisableReasoning={caps?.can_disable_reasoning ?? undefined}
@@ -1282,7 +1310,7 @@ function ModelFamilyRow({
         }
         persistentSupported={persistentReasoningOffered(provider.capabilities, activeId || family.id)}
         provider={provider.slug}
-        reasoning={caps?.reasoning ?? true}
+        reasoning={reasoning}
         serviceTier={effTier}
         ultrafastSupported={controller.allowSpeed !== false && (caps?.ultrafast ?? false)}
       />

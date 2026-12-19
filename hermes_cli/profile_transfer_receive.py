@@ -277,8 +277,54 @@ def _own_chats(staged: Path, source: str, canon: str) -> None:
         store.close()
 
 
+def _hold_cache_media(staged: Path, hold: Path) -> list[tuple[Path, str]]:
+    """Set aside the chat media under the staged ``cache/`` (the kept subdirs of
+    :func:`~hermes_cli.profile_transfer.media_dirs`) before the import's cleanup drops ``cache/``."""
+    from hermes_cli.profile_transfer import media_dirs
+    held: list[tuple[Path, str]] = []
+    for rel in media_dirs():
+        source = staged / rel
+        if rel.startswith("cache/") and source.is_dir() and not source.is_symlink():
+            target = hold / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            source.rename(target)
+            held.append((target, rel))
+    return held
+
+
+def _restore_cache_media(held: list[tuple[Path, str]], staged: Path) -> None:
+    for source, rel in held:
+        target = staged / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        source.rename(target)
+
+
+def _rehome_media(staged: Path, homes: list[str], published: Path) -> None:
+    """Point the copied chats' media paths (``@image:<old home>/images/...`` and the other
+    :func:`~hermes_cli.profile_transfer.media_dirs`) at the profile's new home, *published*. Only
+    paths under a media directory of a home the sender listed change; the media came with it."""
+    from persistence_assembly import open_persistence, profile_scope, store_exists
+
+    from hermes_cli.profile_transfer import media_dirs
+    scope = profile_scope(home=staged)
+    if not homes or not store_exists(scope):
+        return
+    pairs: dict[str, str] = {}
+    for home in homes:
+        base = str(home).rstrip("/\\")
+        for rel in media_dirs():
+            for sep in ("/", "\\"):
+                pairs[f"{base}{sep}{rel.replace('/', sep)}{sep}"] = f"{published / rel}{os.sep}"
+    # The staged copy's own store, which nothing serves yet (published only after this).
+    store = open_persistence(scope)
+    try:
+        store.profile_identity.rehome_paths(pairs)
+    finally:
+        store.close()
+
+
 def receive_one(outer: tarfile.TarFile, root: str, name: str, result: Received, log: Log, run_id: str = "",
-                persist: Optional[Callable[[Received], None]] = None) -> None:
+                persist: Optional[Callable[[Received], None]] = None, homes: Optional[list[str]] = None) -> None:
     """Add the transfer's agent *root* here as profile *name* (see the module docstring). Its entry
     (name and marker token, ``pending``) is in *result* and *persist*ed BEFORE it is published, so
     an Undo after this process dies mid-publish still finds it; it loses ``pending`` once published,
@@ -298,11 +344,14 @@ def receive_one(outer: tarfile.TarFile, root: str, name: str, result: Received, 
     with _create_lock(canon), tempfile.TemporaryDirectory(
             prefix=f".{canon}.staging-", dir=profile_dir.parent, ignore_cleanup_errors=True) as staging_root:
         staged = _extract_one(outer, root, Path(staging_root), result)
-        prepare_imported_tree(staged)
+        held = _hold_cache_media(staged, Path(staging_root) / "media-hold")
+        prepare_imported_tree(staged)  # drops cache/ (runtime state) as a profile import does
+        _restore_cache_media(held, staged)
         _drop_host_env(staged)  # before the bots are judged: the host's own switches never count
         off, paused = _bots_off(staged), _pause_routines(staged)
         profiles._strip_multiplex_flag(staged / "config.yaml")
         _own_chats(staged, root, canon)
+        _rehome_media(staged, list(homes or []), profile_dir)
         token = secrets.token_hex(16)
         (staged / MARKER).write_text(f"{run_id}:{token}", encoding="utf-8")
         entry: dict[str, Any] = {"root": root, "name": canon, "token": token, "identity": None, "pending": True}
@@ -346,12 +395,15 @@ def receive_profiles(archive: Path, wanted: list[tuple[str, str]], log: Log, *,
     leaves nothing; the ones before and after it are still added."""
     result = Received() if result is None else result
     with tarfile.open(archive, "r:") as outer:
-        roots = {str(entry.get("root")) for entry in read_manifest(outer)["profiles"] if isinstance(entry, dict)}
+        entries = [entry for entry in read_manifest(outer)["profiles"] if isinstance(entry, dict)]
+        roots = {str(entry.get("root")) for entry in entries}
+        homes = {str(entry.get("root")): [str(h) for h in entry.get("homes") or [] if isinstance(h, str)]
+                 for entry in entries if isinstance(entry.get("homes"), list)}
         for root, name in wanted:
             try:
                 if root not in roots:
                     raise ValueError(f"The transfer holds no agent {root}.")
-                receive_one(outer, root, name, result, log, run_id, on_change)
+                receive_one(outer, root, name, result, log, run_id, on_change, homes.get(root))
             except Exception as exc:  # health: allow BLE001 -- one agent's failure (a malformed config.yaml too) stays its own; logged
                 if not isinstance(exc, (OSError, ValueError, KeyError, tarfile.TarError)):
                     _log.exception("Adding transferred agent %s failed", name)

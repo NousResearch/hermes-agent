@@ -2500,8 +2500,6 @@ export const deOverrides = {
       clearDirFailed: 'Standardordner konnte nicht geleert werden'
     },
     backup: {
-      restoreUnknown:
-        'Es ist unklar, ob die Wiederherstellung abgeschlossen ist. Der Agent bleibt reserviert. „Erneut prüfen“ ruft nur den Status ab und startet die Wiederherstellung nicht neu.',
       sourceChanged: 'Die Quelladresse hat sich geändert oder konnte nicht geprüft werden. Beginne von vorn, um die Quelle vor der Übertragung zu bestätigen.',
       allowAccessTitle: 'Zugriff auf deine Hermes-Cloud-Maschinen erlauben',
       allowAccessHelp: 'Du bist bei Nous Portal angemeldet. Erlaube diesem Hermes einmal, deine Hermes-Cloud-Maschinen zu öffnen, dann erscheinen sie hier.',

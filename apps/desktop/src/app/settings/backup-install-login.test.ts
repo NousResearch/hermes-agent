@@ -51,4 +51,13 @@ describe('installLogin', () => {
     expect(await installLogin(failing('502: gateway restarting'))).toEqual({ kind: 'error', message: '502: gateway restarting' })
     expect(await installLogin(failing('404: not found'))).toEqual({ kind: 'none' })
   })
+
+  it('takes a remote-only Desktop (no local gateway answers) to its own Portal sign-in, not an error', async () => {
+    const { CloudRestError } = await import('@/lib/cloud-machines-client')
+    const bridge = {
+      snapshot: async () => Promise.reject(new CloudRestError('no_gateway', 'connect ECONNREFUSED', 0))
+    } as unknown as CloudMachinesBridge
+
+    expect(await installLogin(bridge)).toEqual({ kind: 'none' })
+  })
 })

@@ -1759,7 +1759,6 @@ export const zhHantSettings = {
       clearDirFailed: '無法清除預設目錄'
     },
     backup: {
-      restoreUnknown: '無法確認還原是否完成。此代理仍被占用。「重新檢查」只會查詢狀態，不會重新啟動還原。',
       sourceChanged: '來源位址已變更或無法驗證。請重新開始，在移轉前確認來源。',
       allowAccessTitle: '允許存取你的 Hermes Cloud 機器',
       allowAccessHelp: '你已登入 Nous Portal。允許此 Hermes 開啟你的 Hermes Cloud 機器一次，它們就會顯示在這裡。',

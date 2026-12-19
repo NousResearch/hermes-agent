@@ -446,6 +446,15 @@ it('keeps resuming an accepted run after lost polls, and takes a first answer th
   }
 })
 
+it('keeps one recovery model: the copy store has no unknown-restore state or its hooks', async () => {
+  const store = await import('@/store/agent-transfer')
+  // A copy recovers through its run ledger (request keys, run ids); the replace-era unknown restore
+  // (checkRestore / pauseRestore / pollUndo) has no producer left, so none of it stays wired in.
+  expect(Object.keys(store)).not.toEqual(expect.arrayContaining(['checkRestore']))
+  expect(Object.keys(store)).not.toEqual(expect.arrayContaining(['pauseRestore']))
+  expect(Object.keys(store.$busyTransferTargets.get())).toEqual(['activity'])
+})
+
 it.each(['edited', 'label', 'chunk dispatch', 'backup dispatch', 'recovery'])(
   'pins the confirmed source through Retry: %s', async mode => {
     const source = { connectionId: 'remote', profile: 'work' }

@@ -2113,7 +2113,6 @@ export const zhOverrides = {
       clearDirFailed: '无法清除默认目录'
     },
     backup: {
-      restoreUnknown: '无法确认恢复是否完成。此智能体仍被占用。“重新检查”只会查询状态，不会重新启动恢复。',
       sourceChanged: '源地址已更改或无法验证。请重新开始，在迁移前确认来源。',
       allowAccessTitle: '允许访问你的 Hermes Cloud 机器',
       allowAccessHelp: '你已登录 Nous Portal。允许此 Hermes 打开你的 Hermes Cloud 机器一次，它们就会显示在这里。',

@@ -8,6 +8,8 @@ plus two files an export leaves out, added after the scrub:
 
 - ``state.db``, the profile's chats, taken with SQLite's online backup API (a raw copy of a live
   WAL database can be torn);
+- its chat media (:func:`media_dirs`), which saved messages point at by path; the receiver
+  rewrites those paths to the profile's new home;
 - ``.env``, the profile's API keys, unscrubbed: the archive goes to the user's own cloud machine
   over an authenticated channel, and is deleted here once sent. The names that machine provisions
   itself (:func:`without_host_env`) are left out.
@@ -162,6 +164,30 @@ def backup_database(source: Path, target: Path) -> None:
         raise OSError(f"Could not take a consistent copy of {source}")
 
 
+#: Chat media at a profile's root that saved messages point at by path (``@image:<home>/images/...``):
+#: prompt images and attachments, uploaded media.
+MEDIA_ROOT_DIRS = ("images", "attachments", "media")
+
+
+def media_dirs() -> tuple[str, ...]:
+    """Every durable chat-media directory of a profile, relative to its home: :data:`MEDIA_ROOT_DIRS`
+    and the media the gateway delivered or received under ``cache/`` (the subdirs ``hermes backup``
+    keeps, ``backup._KEPT_CACHE_SUBDIRS``; the rest of ``cache/`` is regenerable)."""
+    from hermes_cli.backup import _KEPT_CACHE_SUBDIRS
+    return (*MEDIA_ROOT_DIRS, *(f"cache/{sub}" for sub in sorted(_KEPT_CACHE_SUBDIRS)))
+
+
+def _copy_media(profile_dir: Path, staged: Path) -> None:
+    """Chat media the export rules leave out (the default profile's root allow-list, ``cache/`` in
+    every profile), copied after the text scrub: a user's files are carried, never rewritten."""
+    from hermes_cli.profiles import _non_exportable_entries
+    for rel in media_dirs():
+        source, target = profile_dir / rel, staged / rel
+        if source.is_dir() and not source.is_symlink() and not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(source, target, symlinks=True, ignore=_non_exportable_entries)
+
+
 def stage_profile(name: str, staged: Path) -> Path:
     """A copy of profile *name* at *staged*, ready to archive (see the module docstring)."""
     from hermes_cli.profiles import _default_export_ignore, _existing_profile_dir
@@ -170,6 +196,7 @@ def stage_profile(name: str, staged: Path) -> Path:
     ignore = _default_export_ignore(profile_dir) if canon == "default" else _named_ignore(profile_dir)
     shutil.copytree(profile_dir, staged, symlinks=True, ignore=ignore)
     scrub_export_secrets(staged)
+    _copy_media(profile_dir, staged)
     env = profile_dir / ".env"
     if env.is_file():
         fd = os.open(staged / ".env", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -203,8 +230,10 @@ def pack_profiles(names: list[str], output: Path) -> list[LocalProfile]:
             inner.append(Path(make_targz(str(root / "inner" / profile.name), str(root / "stage"), profile.name,
                                          link_source=profile_dir)))
             shutil.rmtree(root / "stage" / profile.name)
+            # Where it lived here: saved messages name its media by these paths, rewritten there.
+            homes = sorted({str(profile_dir), str(profile_dir.resolve())})
             manifest["profiles"].append({"root": profile.name, "display_name": profile.display_name,
-                                         "sign_ins": list(profile.sign_ins)})
+                                         "sign_ins": list(profile.sign_ins), "homes": homes})
         (root / MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
         # It holds raw .env files: owner-only from creation, published only once complete.
         with _atomic_output_path(output) as partial, \

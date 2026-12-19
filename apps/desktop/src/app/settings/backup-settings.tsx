@@ -24,9 +24,7 @@ import { Archive, CloudUpload } from '@/lib/icons'
 import {
   $agentTransfers,
   $busyTransferTargets,
-  checkRestore,
   dismissTransfer,
-  pauseRestore,
   requiresConfirmation,
   retryTransfer,
   startTransfer,
@@ -320,41 +318,11 @@ function doneBody(copy: Copy, cloud: string, result: AgentsResult, locale: strin
   return lines.join('\n\n')
 }
 
-function useOrphanRestore(selected: Phase, target?: TransferEndpoint) {
-  const targets = useStore($busyTransferTargets)
-  const orphan = selected.kind === 'confirm' ? targets.orphan(selected.agent, target) : undefined
-  const key = orphan?.[0]
-  useEffect(() => () => {
-    if (key) {
-      pauseRestore(key)
-    }
-  }, [key])
-  return orphan?.[1]
-}
-
-type StoredTransfer = ReturnType<typeof $agentTransfers.get>[string]
-
-// The unknown restore this screen shows: its own, one whose source profile is gone, or another
-// profile's for the agent being confirmed. Only its own resumes the status reads closing paused.
-function usePendingRestore(selected: Phase, operation?: StoredTransfer) {
-  const targets = useStore($busyTransferTargets)
-  const orphan = useOrphanRestore(selected, operation?.target)
-  const shared = selected.kind === 'confirm' && !orphan ? targets.unknown(selected.agent, operation?.target) : undefined
-  const pending = orphan ?? shared ?? operation
-  useEffect(() => {
-    if (!shared && pending?.status.kind === 'unknown' && pending.polling.signal.aborted) {
-      void checkRestore(pending)
-    }
-  }, [pending, shared])
-  return { detached: Boolean(orphan || shared), pending }
-}
-
 function TransferCard({ copy, hint, owner }: TransferCardProps) {
   const navigate = useNavigate()
   const { locale, t } = useI18n()
   const redesign = usePortalShell()
   const key = transferKey(transferOwner(owner))
-  useEffect(() => () => pauseRestore(key), [key])
   const operation = useStore($agentTransfers, { keys: [key] })[key]
   const [selection, setSelection] = useState<Selection>({ kind: 'agents' })
   const signedOut = useCallback(() => setSelection({ kind: 'signin' }), [])
@@ -400,9 +368,8 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
   }
 
   const targets = useStore($busyTransferTargets)
-  const selected: Phase = operation ? { ...operation.status, agent: operation.agent } : selection
-  const { detached, pending } = usePendingRestore(selected, operation)
-  const phase: Phase = pending?.status.kind === 'unknown' ? { ...pending.status, agent: pending.agent } : selected
+  // A copy's recovery is its run ledger (request keys, run ids): its status is the phase.
+  const phase: Phase = operation ? { ...operation.status, agent: operation.agent } : selection
   const target = 'agent' in phase ? phase.agent : undefined
   const activity = target && targets.activity(target, operation?.target, operation?.controller)
   const busy = activity && target && {
@@ -469,19 +436,6 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
             operation ? retryTransfer(operation, pick.choices) : startTransfer(owner, phase.agent, pick.choices, cloud.org)
           }
           rows={pick.rows}
-        />
-      ),
-    unknown: () =>
-      pending && phase.kind === 'unknown' && (
-        <Outcome
-          actions={[
-            ...(detached ? [{ label: copy.cancel, onClick: backToAgents }] : []),
-            { label: t.shell.gatewayMenu.checkAgain, onClick: () => void checkRestore(pending), primary: true }
-          ]}
-          body={phase.error.cause instanceof TransferTargetChanged
-            ? `${copy.restoreUnknown}\n\n${t.prompts.reconnect}: ${phase.agent.name}`
-            : copy.restoreUnknown}
-          title={t.shell.gatewayMenu.machineStatus(phase.agent.name, t.shell.statusbar.unknown)}
         />
       ),
     working: () =>

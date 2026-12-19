@@ -69,7 +69,6 @@ export interface BackupTransferTranslations {
   undoneHelp: (agent: string) => string
   startAgain: string
   errorTitle: string
-  restoreUnknown: string
   sourceChanged: string
   partialHelp: (agent: string) => string
   retry: string

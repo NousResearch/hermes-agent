@@ -75,7 +75,8 @@ All helpers live in the skill's `scripts/` directory. Run them with the
    (level 1-9), `paragraph` (either `text` or a `runs` list where each run
    may set `bold`/`italic`/`underline`), `bullet_list`, `numbered_list`,
    `table` (`header` row rendered bold, `rows`, optional built-in table
-   `style` such as `Table Grid`), `image` (`path`, optional `width_mm`),
+   `style` such as `Table Grid`; list items and table cells take a plain
+   string or a run dict, `{"text": ..., "bold": true}` or `{"runs": [...]}`), `image` (`path`, optional `width_mm`),
    `toc` (Table of Contents field), and `page_break`. The full spec
    format is documented at the top of `scripts/docx_create.py`.
 2. **Read.** Use `scripts/docx_read.py` with exactly one mode flag.

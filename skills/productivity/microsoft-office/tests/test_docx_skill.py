@@ -542,3 +542,58 @@ class TestFields:
         footers = "".join(z.read(n).decode("utf-8") for n in z.namelist()
                           if n.startswith("word/footer"))
         assert "NUMPAGES" in footers
+
+
+@pytest.fixture(scope="module")
+def inline_doc(workdir: Path):
+    """Create a document whose list items and table cells use run dicts."""
+    spec = {"blocks": [
+        {"type": "bullet_list", "items": [
+            "plain item",
+            {"runs": [{"text": "lead "}, {"text": "strong", "bold": True}]},
+            {"text": "whole item italic", "italic": True}]},
+        {"type": "numbered_list", "items": [
+            {"runs": [{"text": "under", "underline": True},
+                      {"text": " rest"}]}]},
+        {"type": "table", "header": ["Name", {"text": "Note"}],
+         "rows": [["Widget", {"runs": [{"text": "keep "},
+                                       {"text": "bold", "bold": True}]}]],
+         "header_bold": True},
+    ]}
+    spec_path = workdir / "inline_spec.json"
+    spec_path.write_text(json.dumps(spec), encoding="utf-8")
+    out = workdir / "inline.docx"
+    assert run("docx_create.py", str(spec_path), str(out))["ok"]
+    return Document(str(out))
+
+
+class TestInlineRunsInListsAndTables:
+    """List items and table cells keep inline formatting from run dicts."""
+
+    @staticmethod
+    def _runs(para):
+        return [(r.text, bool(r.bold), bool(r.italic), bool(r.underline))
+                for r in para.runs]
+
+    def test_list_items(self, inline_doc):
+        paras = [p for p in inline_doc.paragraphs if p.text]
+        assert [p.text for p in paras] == [
+            "plain item", "lead strong", "whole item italic", "under rest"]
+        assert self._runs(paras[0]) == [("plain item", False, False, False)]
+        assert self._runs(paras[1]) == [("lead ", False, False, False),
+                                        ("strong", True, False, False)]
+        assert self._runs(paras[2]) == [("whole item italic", False, True, False)]
+        assert self._runs(paras[3]) == [("under", False, False, True),
+                                        (" rest", False, False, False)]
+        assert paras[1].style.name == "List Bullet"
+        assert paras[3].style.name == "List Number"
+
+    def test_table_cells(self, inline_doc):
+        table = inline_doc.tables[0]
+        header = [c.paragraphs[0] for c in table.rows[0].cells]
+        assert [p.text for p in header] == ["Name", "Note"]
+        assert all(r.bold for p in header for r in p.runs)
+        cell = table.rows[1].cells[1].paragraphs[0]
+        assert self._runs(cell) == [("keep ", False, False, False),
+                                    ("bold", True, False, False)]
+        assert table.rows[1].cells[0].text == "Widget"

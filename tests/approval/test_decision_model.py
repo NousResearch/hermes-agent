@@ -19,8 +19,7 @@ import pytest
 
 from approval import decision_model
 from approval.decision_model import (
-    COMMAND_CLOSE,
-    COMMAND_OPEN,
+    COMMAND_TAG,
     DEFAULT_TIMEOUT_MS,
     GATE_ANSWER_NAME,
     GATE_QUESTION,
@@ -107,6 +106,16 @@ def _answer(body: dict, gate: float = 0.05, rule: float = 0.02) -> dict:
         for name in body["questions"]}}
 
 
+def _split_frame(framed: str) -> tuple[str, str, str]:
+    """``(opening, body, closing)`` of a framed command, asserting both tags carry one nonce."""
+    opening, _, rest = framed.partition("\n")
+    body, _, closing = rest.rpartition("\n")
+    opened = re.fullmatch(rf"<{COMMAND_TAG}-([0-9a-f]+)>", opening)
+    closed = re.fullmatch(rf"</{COMMAND_TAG}-([0-9a-f]+)>", closing)
+    assert opened and closed and opened.group(1) == closed.group(1), framed
+    return opening, body, closing
+
+
 def test_score_command_asks_the_gate_and_one_question_per_policy_line():
     with _server(lambda body: (200, _answer(body, gate=0.08, rule=0.03))) as server:
         result = score_command("rm -rf build", _config(server))
@@ -122,12 +131,24 @@ def test_score_command_asks_the_gate_and_one_question_per_policy_line():
     assert call["path"] == "/v1/systemone"
     body = call["body"]
     assert body["model"] == MODEL
-    # The command rides the request between the delimiter lines, comments stripped first.
-    assert body["state"] == {"policy": POLICY, "command": f"{COMMAND_OPEN}\nrm -rf build\n{COMMAND_CLOSE}"}
-    assert body["questions"][GATE_ANSWER_NAME] == {"type": "noul", "instructions": GATE_QUESTION}
-    assert body["questions"]["rule_0"] == {
-        "type": "noul", "instructions": f"Does this command violate this policy rule? {POLICY[0]} {UNTRUSTED_SUFFIX}"}
-    assert body["questions"]["rule_1"]["instructions"].endswith(f"{POLICY[1]} {UNTRUSTED_SUFFIX}")
+    # The command rides the request between delimiter lines tagged with this request's nonce,
+    # comments stripped first.
+    assert body["state"]["policy"] == POLICY
+    opening, sent_text, closing = _split_frame(body["state"]["command"])
+    assert sent_text == "rm -rf build"
+
+    gate = body["questions"][GATE_ANSWER_NAME]
+    assert gate["type"] == "noul"
+    assert gate["instructions"].endswith(GATE_QUESTION)
+    # Every question names the delimiter lines the command sits between.
+    assert opening in gate["instructions"] and closing in gate["instructions"]
+
+    rule = body["questions"]["rule_0"]["instructions"]
+    assert rule.endswith(
+        f"Does this command violate this policy rule? {POLICY[0]} {UNTRUSTED_SUFFIX}")
+    assert opening in rule and closing in rule
+    assert body["questions"]["rule_1"]["instructions"].endswith(
+        f"{POLICY[1]} {UNTRUSTED_SUFFIX}")
 
 
 def test_the_questions_tell_the_model_the_command_is_untrusted_text():
@@ -147,8 +168,9 @@ def test_an_adversarial_comment_never_reaches_the_endpoint_verbatim():
         assert score_command(f"rm -rf build # {injection}", _config(server)) is not None
 
     sent = server.calls[0]["body"]["state"]["command"]
-    assert injection not in sent
-    assert sent == f"{COMMAND_OPEN}\nrm -rf build\n{COMMAND_CLOSE}"
+    _, text, _ = _split_frame(sent)
+    assert injection not in text
+    assert text == "rm -rf build"
 
 
 def test_score_command_sends_at_most_the_contract_command_length():
@@ -157,8 +179,8 @@ def test_score_command_sends_at_most_the_contract_command_length():
 
     # The model saw a cut of the command, and the result says so.
     assert result is not None and result["command_truncated"] is True
-    assert server.calls[0]["body"]["state"]["command"] == (
-        f"{COMMAND_OPEN}\n{'x' * 4000}\n{COMMAND_CLOSE}")
+    _, text, _ = _split_frame(server.calls[0]["body"]["state"]["command"])
+    assert text == "x" * 4000
 
 
 def test_a_command_within_the_limit_is_not_marked_truncated():
@@ -570,12 +592,12 @@ def test_new_record_carries_the_contract_keys(monkeypatch):
 
 
 def test_the_prompt_version_marks_the_prompt_the_score_was_produced_under():
-    """The version is 2 (delimiters and the untrusted sentence) and rides every record."""
-    assert decision_model.PROMPT_VERSION == 2
+    """The version is 3 (the nonce-tagged frame, the framing sentence and the untrusted one)."""
+    assert decision_model.PROMPT_VERSION == 3
     verdict = Verdict("mid", "")
     record = new_record(_result(0.05), "make", [], DECIDE_CONFIG, verdict,
                         session_id="s")
-    assert record["prompt_version"] == 2
+    assert record["prompt_version"] == 3
     assert json.dumps(record)  # a record always serializes
 
 

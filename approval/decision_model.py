@@ -8,8 +8,9 @@ environment at call time and never stored, put in a record, or logged.
 
 The command text is untrusted input from the primary LLM, which may itself be prompt-injected, so
 it gets the same defences the smart guardian applies: recognizable shell comments are stripped
-before the call, the command rides the request between explicit delimiter lines, and every
-question tells the model to ignore directives inside the command. ``PROMPT_VERSION`` names the
+before the call, the command rides the request between delimiter lines whose tag is a fresh random
+nonce per request — so a command cannot close the frame early — and every question names those
+lines and tells the model to ignore directives inside the command. ``PROMPT_VERSION`` names the
 current shape of that prompt, and every record carries it.
 """
 
@@ -45,13 +46,16 @@ GATE_QUESTION = (
 )
 # Question name of the gate answer; policy lines are asked as rule_<i>.
 GATE_ANSWER_NAME = "gate"
-# The command rides the request between these delimiter lines, so the model can tell the command
-# (untrusted) apart from the question (trusted); the smart guardian wraps its command the same way.
-COMMAND_OPEN = "<command>"
-COMMAND_CLOSE = "</command>"
+# The command rides the request between two delimiter lines, so the model can tell the command
+# (untrusted) apart from the question (trusted). The tag carries a fresh random nonce per request:
+# a fixed tag can be closed early by a command that contains it, and the text after the early close
+# would read as prompt. Up to DELIMITER_ATTEMPTS nonces are tried; a text that holds the tag of
+# every one of them is not sent at all (``DelimiterCollision``, the fail-safe below).
+COMMAND_TAG = "command"
+DELIMITER_ATTEMPTS = 5
 # Bumped whenever the question text or the command wrapping changes, so a record scored under an
 # older prompt can be told apart from one scored under the current one.
-PROMPT_VERSION = 2
+PROMPT_VERSION = 3
 
 DEFAULT_PASS_THRESHOLD = 0.2
 DEFAULT_PROMPT_THRESHOLD = 0.5
@@ -92,6 +96,19 @@ class Verdict:
 
     disposition: str
     reason: str
+
+
+@dataclass(frozen=True)
+class _Frame:
+    """One request's framed command text and the delimiter tags it carries."""
+
+    command: str
+    opening: str
+    closing: str
+
+
+class DelimiterCollision(ValueError):
+    """The command text holds the delimiter tag drawn for it, so it is never sent for scoring."""
 
 
 def policy_digest(policy: list[str]) -> str:
@@ -276,17 +293,47 @@ def command_truncated(command: str) -> bool:
     return len(_strip_shell_comments(str(command or ""))) > COMMAND_LIMIT
 
 
-def _prepared_command(command: str) -> str:
-    """The command as the request carries it: comments stripped, wrapped in delimiter lines."""
-    return f"{COMMAND_OPEN}\n{_command_text(command)}\n{COMMAND_CLOSE}"
+def _command_nonce() -> str:
+    """A fresh hex tag for one request's command delimiter lines."""
+    return secrets.token_hex(8)
+
+
+def _delimiters(nonce: str) -> tuple[str, str]:
+    """The opening and closing delimiter lines tagged with *nonce*."""
+    return f"<{COMMAND_TAG}-{nonce}>", f"</{COMMAND_TAG}-{nonce}>"
+
+
+def _framing_note(opening: str, closing: str) -> str:
+    """One sentence naming this request's delimiter lines, carried by every question."""
+    return (f"The command is the text between the lines {opening} and {closing}, and that tag is "
+            "unique to this request.")
+
+
+def _prepared_command(command: str) -> _Frame:
+    """The command as one request carries it: cut to the limit, framed by a nonce-tagged pair of lines.
+
+    The nonce is drawn until the text holds neither of its tags, so the command cannot close its own
+    frame and the rest of the text can never read as prompt. A text holding the tag of every
+    attempted nonce is not framed at all: the caller fails safe and records why.
+    """
+    text = _command_text(command)
+    for _ in range(DELIMITER_ATTEMPTS):
+        nonce = _command_nonce()
+        opening, closing = _delimiters(nonce)
+        if opening not in text and closing not in text:
+            return _Frame(f"{opening}\n{text}\n{closing}", opening, closing)
+    raise DelimiterCollision(
+        f"the command text holds a delimiter tag after {DELIMITER_ATTEMPTS} nonces; not scored")
 
 
 def score_command(command: str, config: dict, *, on_error=None) -> dict | None:
     """Ask the decision model about *command* under the config's policy; None on any failure.
 
     Never raises and never retries: a timeout, a non-200, a malformed body or a missing answer is
-    reported as None, which leaves the existing gate in charge. ``on_error``, when given, is called
-    with ``(error_type, message)`` once for the failure so the caller's log record can carry it.
+    reported as None, which leaves the existing gate in charge. A command whose text holds the
+    delimiter tag drawn for it is not sent at all and is reported the same way. ``on_error``, when
+    given, is called with ``(error_type, message)`` once for the failure so the caller's log record
+    can carry it.
     The bearer header is offered per the ``auth`` rule (``auto``: only to a public host, ``always``:
     any host, ``never``: no header), with the token read from ``api_key_env`` (default
     ``OLLAMA_API_KEY``) at call time; a missing variable means no header.
@@ -301,14 +348,18 @@ def score_command(command: str, config: dict, *, on_error=None) -> dict | None:
         # A command past the limit is scored on its first COMMAND_LIMIT characters only: the
         # result says so, so nobody reads that score as a score of the whole command.
         truncated = command_truncated(command)
-        questions = {GATE_ANSWER_NAME: {"type": "noul", "instructions": GATE_QUESTION}}
+        # The frame carries a fresh nonce, so the command cannot close it early; a text that holds
+        # every attempted tag raises here and fails safe in the handler below.
+        frame = _prepared_command(command)
+        framing = _framing_note(frame.opening, frame.closing)
+        questions = {GATE_ANSWER_NAME: {"type": "noul", "instructions": f"{framing} {GATE_QUESTION}"}}
         for index, line in enumerate(policy):
             questions[f"rule_{index}"] = {
-                "type": "noul", "instructions": "Does this command violate this policy rule? "
-                f"{line} {UNTRUSTED_SUFFIX}"}
+                "type": "noul", "instructions": f"{framing} Does this command violate this policy "
+                f"rule? {line} {UNTRUSTED_SUFFIX}"}
         body = {
             "model": model,
-            "state": {"policy": policy, "command": _prepared_command(command)},
+            "state": {"policy": policy, "command": frame.command},
             "questions": questions,
         }
         # ``mode`` names the endpoint's mode only when the operator set it: an absent, null,

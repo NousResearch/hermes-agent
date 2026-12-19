@@ -9,10 +9,41 @@ import {
   renderComposerContents,
   RICH_INPUT_SLOT
 } from './rich-editor'
-import { createComposerUndoHistory, isRedoShortcut, isUndoShortcut } from './undo-history'
+import { createComposerUndoHistory, isRedoShortcut, isUndoShortcut, shouldCoalesceInput } from './undo-history'
 
 const key = (over: Partial<KeyboardEvent> = {}) =>
   ({ altKey: false, ctrlKey: false, key: 'z', metaKey: false, shiftKey: false, ...over }) as KeyboardEvent
+
+describe('composer before-input events', () => {
+  it('takes one snapshot for a burst of Chromium textInput events without inputType', () => {
+    const history = createComposerUndoHistory(10, () => 100)
+    let reads = 0
+
+    for (const text of ['', 'a', 'ab']) {
+      const coalesce = shouldCoalesceInput(new Event('textInput'), true)
+
+      history.record(
+        () => {
+          reads++
+          return { text, caret: text.length }
+        },
+        { coalesce }
+      )
+    }
+
+    expect(reads).toBe(1)
+    expect(history.undo({ text: 'abc', caret: 3 })).toEqual({ text: '', caret: 0 })
+    expect(history.redo({ text: '', caret: 0 })).toEqual({ text: 'abc', caret: 3 })
+  })
+
+  it('keeps replacements, paste and unknown events separate from typing', () => {
+    expect(shouldCoalesceInput(new Event('textInput'), false)).toBe(false)
+    expect(shouldCoalesceInput(new Event('beforeinput'), true)).toBe(false)
+    expect(shouldCoalesceInput(new InputEvent('textInput', { inputType: 'insertFromPaste' }), true)).toBe(false)
+    expect(shouldCoalesceInput(new InputEvent('beforeinput', { inputType: 'insertText' }), true)).toBe(true)
+    expect(shouldCoalesceInput(new InputEvent('beforeinput', { inputType: 'deleteContentBackward' }), true)).toBe(true)
+  })
+})
 
 describe('undo/redo shortcut recognition', () => {
   it('claims Cmd+Z and Ctrl+Z as undo, but not with Shift or Alt', () => {

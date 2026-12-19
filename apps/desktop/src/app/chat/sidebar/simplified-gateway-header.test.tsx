@@ -36,6 +36,7 @@ const onMove = vi.fn()
 interface Mounted {
   agentCount?: number
   connectionId?: null | string
+  containsFocusedChat?: boolean
   label?: string
   moveDownDisabled?: boolean
   moveUpDisabled?: boolean
@@ -56,6 +57,7 @@ function Header({
   selected = true,
   open = true,
   agentCount = 0,
+  containsFocusedChat = false,
   moveDownDisabled = false,
   moveUpDisabled = false
 }: Mounted) {
@@ -68,6 +70,7 @@ function Header({
   return (
     <SimplifiedGatewayHeader
       agentCount={agentCount}
+      containsFocusedChat={containsFocusedChat}
       machine={machine}
       moveDownDisabled={moveDownDisabled}
       moveUpDisabled={moveUpDisabled}
@@ -497,5 +500,28 @@ describe('the machine name of a Hermes Cloud machine', () => {
 
     expect(tip).toBeNull()
     expect(name.hasAttribute('data-state')).toBe(false)
+  })
+})
+
+describe('the focused chat’s machine marker', () => {
+  it('marks the heading with data-active-host when the focused chat is on this machine', () => {
+    mount({ containsFocusedChat: true })
+
+    expect(heading().hasAttribute('data-active-host')).toBe(true)
+  })
+
+  it('leaves the heading unmarked when the focused chat is on another machine', () => {
+    mount({ containsFocusedChat: false })
+
+    expect(heading().hasAttribute('data-active-host')).toBe(false)
+  })
+
+  it('keeps the marker independent of aria-current, which tracks the window’s own connection', () => {
+    // A remote machine can hold the focused chat while this window stays connected to its own:
+    // the theme marker follows the chat, aria-current stays with the connection.
+    mount({ connectionId: 'lab', containsFocusedChat: true, label: 'Lab box', selected: false })
+
+    expect(heading('Lab box').hasAttribute('data-active-host')).toBe(true)
+    expect(heading('Lab box').getAttribute('aria-current')).toBeNull()
   })
 })

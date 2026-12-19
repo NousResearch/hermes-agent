@@ -208,6 +208,7 @@ DESTRUCTIVE = {
     "sessions-empty": lambda c, p, t: c.delete(f"/api/sessions/empty{_q(p)}"),
     "sessions-bulk-delete": lambda c, p, t: c.post(
         "/api/sessions/bulk-delete", json={"ids": ["abc"], **_body_profile(p)}),
+    "sessions-delete-message": lambda c, p, t: c.delete(f"/api/sessions/abc/messages/1{_q(p)}"),
 }
 
 
@@ -272,6 +273,37 @@ def test_session_route_opens_the_named_profiles_store(client, homes, seams, tmp_
 
     assert resp.status_code == 200, resp.text
     assert seams["db"] == ["worker_beta"]
+
+
+def test_session_delete_message_respects_profile_scope(client, homes, multiplexed):
+    """Named profile deletes only that profile's message; unnamed request 400s while multiplexing."""
+    from persistence.conversation.messages import NewMessage, TranscriptRead, TranscriptView
+    from persistence.conversation.sessions import NewSession
+    from persistence.core.identity import SessionId
+    from persistence_assembly import open_persistence, profile_scope
+
+    sid = SessionId("sess-mux")
+    with open_persistence(profile_scope(home=homes["launch"]), eager=True) as launch_store:
+        launch_store.sessions.create(NewSession(session_id=sid, source="cli"))
+        launch_msg = launch_store.messages.append(sid, NewMessage(role="user", content="launch secret"))
+
+    with open_persistence(profile_scope(home=homes["worker_beta"]), eager=True) as beta_store:
+        beta_store.sessions.create(NewSession(session_id=sid, source="cli"))
+        beta_msg = beta_store.messages.append(sid, NewMessage(role="user", content="beta secret"))
+
+    unnamed = client.delete(f"/api/sessions/sess-mux/messages/{int(launch_msg)}")
+    assert unnamed.status_code == 400, unnamed.text
+
+    named = client.delete(f"/api/sessions/sess-mux/messages/{int(beta_msg)}?profile=worker_beta")
+    assert named.status_code == 200, named.text
+    assert named.json()["deleted_ids"] == [int(beta_msg)]
+
+    with open_persistence(profile_scope(home=homes["launch"]), eager=True) as launch_store:
+        remaining = launch_store.messages.read_transcript(sid, TranscriptRead(view=TranscriptView.ACTIVE))
+        assert [r.content for r in remaining] == ["launch secret"]
+
+    with open_persistence(profile_scope(home=homes["worker_beta"]), eager=True) as beta_store:
+        assert beta_store.messages.read_transcript(sid, TranscriptRead(view=TranscriptView.ACTIVE)) == ()
 
 
 def test_session_prune_dry_run_still_works_unnamed_while_multiplexing(client, seams, multiplexed):

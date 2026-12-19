@@ -13,6 +13,8 @@ from persistence.conversation.messages import (
     BatchAppendResult,
     CooldownSnapshot,
     DelegationDelivery,
+    DeleteMessageScope,
+    DeleteMessagesResult,
     MarkerPurgeReport,
     NewMessage,
     Reaction,
@@ -134,6 +136,114 @@ def _restored_row(transcript: _Transcript, message: NewMessage) -> Optional[_Sto
         return None
     same_role = [row for row in active if row.message.role == message.role]
     return same_role[-1] if same_role else None
+
+
+_DELETE_BOOKKEEPING_ROLES = ("system", "session_meta")
+
+
+def _ref_row_tc_ids(row: _StoredRow) -> set[str]:
+    ids: set[str] = set()
+    for tc in row.message.tool_calls:
+        if isinstance(tc, Mapping):
+            raw_id = tc.get("id")
+            if isinstance(raw_id, str) and raw_id:
+                ids.add(raw_id)
+    return ids
+
+
+def _ref_row_uids(row: _StoredRow) -> set[str]:
+    uids_set: set[str] = set()
+    if row.message.message_uid:
+        uids_set.add(row.message.message_uid)
+    for absorbed in row.message.absorbed_message_uids:
+        if absorbed:
+            uids_set.add(absorbed)
+    return uids_set
+
+
+def _ref_expand_delete_ids(rows: list[_StoredRow], seed_ids: set[int]) -> set[int]:
+    del_ids: set[int] = set(seed_ids)
+    tc_ids: set[str] = set()
+    uids: set[str] = set()
+    row_tc_map: dict[int, set[str]] = {
+        int(r.id): _ref_row_tc_ids(r) for r in rows if r.message.role == "assistant"
+    }
+    changed = True
+    while changed:
+        changed = False
+        for r in rows:
+            rid = int(r.id)
+            if rid not in del_ids:
+                continue
+            r_uids = _ref_row_uids(r)
+            if not r_uids.issubset(uids):
+                uids.update(r_uids)
+                changed = True
+            if r.message.role == "assistant":
+                r_tcs = row_tc_map.get(rid, set())
+                if not r_tcs.issubset(tc_ids):
+                    tc_ids.update(r_tcs)
+                    changed = True
+            elif r.message.role == "tool" and r.message.tool_call_id and r.message.tool_call_id not in tc_ids:
+                tc_ids.add(r.message.tool_call_id)
+                changed = True
+        for r in rows:
+            rid = int(r.id)
+            if rid in del_ids:
+                continue
+            if r.message.message_uid and r.message.message_uid in uids:
+                del_ids.add(rid)
+                changed = True
+                continue
+            if r.message.role == "assistant":
+                r_tcs = row_tc_map.get(rid, set())
+                if r_tcs and (r_tcs & tc_ids):
+                    del_ids.add(rid)
+                    tc_ids.update(r_tcs)
+                    changed = True
+            elif r.message.role == "tool" and r.message.tool_call_id and r.message.tool_call_id in tc_ids:
+                del_ids.add(rid)
+                changed = True
+    return del_ids
+
+
+def _ref_is_exchange_boundary_row(row: _StoredRow) -> bool:
+    return row.message.role in _DELETE_BOOKKEEPING_ROLES or bool(row.message.compressed_summary)
+
+
+def _ref_select_exchange_ids(owner_rows: list[_StoredRow], target_row: _StoredRow) -> set[int]:
+    if _ref_is_exchange_boundary_row(target_row):
+        return {int(target_row.id)}
+    partition = [
+        r for r in owner_rows
+        if (r.visibility is RowVisibility.ACTIVE) == (target_row.visibility is RowVisibility.ACTIVE)
+    ]
+    target_idx = next(i for i, r in enumerate(partition) if int(r.id) == int(target_row.id))
+    start = target_idx
+    while start > 0 and partition[start].message.role != "user":
+        if _ref_is_exchange_boundary_row(partition[start - 1]):
+            break
+        start -= 1
+    end = target_idx + 1
+    while (
+        end < len(partition)
+        and partition[end].message.role != "user"
+        and not _ref_is_exchange_boundary_row(partition[end])
+    ):
+        end += 1
+    return {int(partition[i].id) for i in range(start, end)}
+
+
+def _ref_collect_new_uids(rows: list[_StoredRow], delete_ids: set[int], seen_uids: set[str]) -> set[str]:
+    new_uids: set[str] = set()
+    for r in rows:
+        if int(r.id) not in delete_ids:
+            continue
+        for uid in _ref_row_uids(r):
+            if uid not in seen_uids:
+                seen_uids.add(uid)
+                new_uids.add(uid)
+    return new_uids
 
 
 def _prestamped(messages: Sequence[NewMessage]) -> list[NewMessage]:
@@ -291,6 +401,92 @@ class MessageWritesMixin(MessageBase):
         if transcript is not None:
             transcript.rows = []
             transcript.recount()
+
+    def _find_delete_owner(
+        self, scope: ProfileScope, lineage_ids: list[str], message_id: int,
+    ) -> tuple[Optional[str], Optional[_Transcript], list[_StoredRow], Optional[_StoredRow]]:
+        for seg_sid in lineage_ids:
+            seg_tx = self._transcript(scope, SessionId(seg_sid))
+            if seg_tx is None:
+                continue
+            seg_rows = sorted(seg_tx.rows, key=lambda r: int(r.id))
+            found = next((r for r in seg_rows if int(r.id) == message_id), None)
+            if found is not None:
+                return seg_sid, seg_tx, seg_rows, found
+        return None, None, [], None
+
+    def _propagate_deleted_uids(
+        self, scope: ProfileScope, lineage_ids: list[str], initial_uids: set[str], total_deleted_ids: set[int],
+    ) -> None:
+        seen_uids = set(initial_uids)
+        pending_uids = set(initial_uids)
+        while pending_uids:
+            uid_set = set(pending_uids)
+            pending_uids.clear()
+            for seg_sid in lineage_ids:
+                seg_tx = self._transcript(scope, SessionId(seg_sid))
+                if seg_tx is None:
+                    continue
+                seg_rows = sorted(seg_tx.rows, key=lambda r: int(r.id))
+                seg_seed = {
+                    int(r.id) for r in seg_rows if r.message.message_uid and r.message.message_uid in uid_set
+                }
+                if not seg_seed:
+                    continue
+                seg_del = _ref_expand_delete_ids(seg_rows, seg_seed)
+                seg_tx.rows = [r for r in seg_tx.rows if int(r.id) not in seg_del]
+                seg_tx.recount()
+                self._bump_transcript_revision(scope, SessionId(seg_sid))
+                total_deleted_ids.update(seg_del)
+                pending_uids.update(_ref_collect_new_uids(seg_rows, seg_del, seen_uids))
+
+    def delete_message(self, session_id: SessionId, message_id: MessageId, *,
+                       scope: DeleteMessageScope = DeleteMessageScope.MESSAGE,
+                       reject_active_turn_lease: bool = True,
+                       reject_active_compression_lock: bool = True) -> DeleteMessagesResult:
+        p_scope = self._backend.scope
+        reject_live: tuple[str, ...] = tuple(
+            k for k, on in (("compaction", reject_active_compression_lock), ("turn", reject_active_turn_lease)) if on
+        )
+        with self._write_transaction(p_scope):
+            self._write_guards(p_scope, session_id, reject_live=reject_live, insert=False)
+            transcript = self._transcript(p_scope, session_id)
+            if transcript is None or not isinstance(message_id, int) or isinstance(message_id, bool) or message_id <= 0:
+                return DeleteMessagesResult(deleted_ids=(), remaining_message_count=0, has_compressed_summary=False)
+            lineage_ids = list(reversed(resume_lineage(self._backend, p_scope, str(session_id))))
+            if str(session_id) not in lineage_ids:
+                lineage_ids = [str(session_id), *lineage_ids]
+
+            owner_sid, owner_tx, owner_rows, target_row = self._find_delete_owner(p_scope, lineage_ids, int(message_id))
+            if target_row is None or owner_tx is None or owner_sid is None:
+                active = transcript.active()
+                return DeleteMessagesResult(
+                    deleted_ids=(),
+                    remaining_message_count=len(active),
+                    has_compressed_summary=any(r.message.compressed_summary for r in active),
+                )
+
+            initial_ids = (
+                _ref_select_exchange_ids(owner_rows, target_row)
+                if scope is DeleteMessageScope.EXCHANGE
+                else {int(target_row.id)}
+            )
+            owner_delete_ids = _ref_expand_delete_ids(owner_rows, initial_ids)
+            owner_tx.rows = [r for r in owner_tx.rows if int(r.id) not in owner_delete_ids]
+            owner_tx.recount()
+            self._bump_transcript_revision(p_scope, SessionId(owner_sid))
+
+            total_deleted_ids: set[int] = set(owner_delete_ids)
+            deleted_uids = _ref_collect_new_uids(owner_rows, owner_delete_ids, set())
+            if deleted_uids:
+                self._propagate_deleted_uids(p_scope, lineage_ids, deleted_uids, total_deleted_ids)
+
+            remaining = transcript.active()
+            return DeleteMessagesResult(
+                deleted_ids=tuple(MessageId(i) for i in sorted(total_deleted_ids)),
+                remaining_message_count=len(remaining),
+                has_compressed_summary=any(r.message.compressed_summary for r in remaining),
+            )
 
     def _active_row(self, scope: ProfileScope, session_id: SessionId, message_id: MessageId, role: Optional[str] = None) -> Optional[_StoredRow]:
         row = self._row_in_session(scope, session_id, message_id)

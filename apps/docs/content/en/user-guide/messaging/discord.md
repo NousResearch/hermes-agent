@@ -579,6 +579,24 @@ discord:
   history_backfill_limit: 50
 ```
 
+#### `discord.history_media`
+
+**Type:** boolean — **Default:** `false` (references only)
+
+In a shared thread, someone can post a screenshot, another person or bot can add a plot, and you can mention Hermes later. By default, history includes message and attachment IDs beside the original captions. Enable this option to include the files themselves:
+
+```yaml
+discord:
+  history_backfill: true
+  history_media: true
+```
+
+This can send previously unmentioned uploads from **other participants** to your model or media services. Leave it off in busy rooms where a mention rarely needs earlier files. It does not change which messages trigger replies.
+
+Hermes uses the normal recent history window, sender authorization and attachment handling. Unverified uploads and older reply context stay references. Current and replied-to files take precedence over duplicates. History documents are cached rather than pasted into the current speaker's request, and historical audio is treated as a file, not a fresh voice command. Commands and live voice notes keep their existing handling.
+
+Normal per-file limits apply. There is no separate total download limit for history; `history_backfill_limit` controls how many messages are scanned.
+
 #### `discord.missed_message_backfill`
 
 **Type:** object — **Default:** disabled

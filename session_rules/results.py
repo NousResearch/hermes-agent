@@ -84,6 +84,16 @@ def without_live_turn_keys(messages: list) -> list:
             else m for m in messages]
 
 
+def current_turn_user_index(result, messages) -> int | None:
+    """Return the exported user anchor if it still points at a non-steer user row, without guessing."""
+    anchor = result.get('current_turn_user_idx')
+    if (type(anchor) is int and 0 <= anchor < len(messages)
+            and isinstance(messages[anchor], dict) and messages[anchor].get('role') == 'user'
+            and messages[anchor].get('display_kind') != STEER_DISPLAY_KIND):
+        return anchor
+    return None
+
+
 def compact_result(result, *, user_message=None):
     """Retain replay/accounting and current-turn API output, never cumulative history."""
     result = dict(result)

@@ -1177,6 +1177,15 @@ def _pool_entries(auth_store: dict[str, Any], provider_id: str) -> Optional[list
     return entries if isinstance(entries, list) else None
 
 
+def _pool_entry_in_cooldown(entry: dict[str, Any], now: float) -> bool:
+    """True when *entry* is in a future cooldown window or quota-exhausted with an unknown reset."""
+    from agent.credential_pool import _parse_absolute_timestamp
+    reset_at = _parse_absolute_timestamp(entry.get("last_error_reset_at"))
+    return (reset_at is not None and reset_at > now) or (
+        reset_at is None and _entry_is_rate_limit_exhausted(entry)
+    )
+
+
 def _pool_codex_credential(exclude_access_tokens: Collection[str] = ()) -> tuple[str, str]:
     """``(access_token, row base_url)`` of the first pool entry with a non-empty access_token that is
     not in an exhaustion cooldown window, so the caller routes the token to the host that row belongs
@@ -1188,18 +1197,14 @@ def _pool_codex_credential(exclude_access_tokens: Collection[str] = ()) -> tuple
 
     Fallback for ``resolve_codex_runtime_credentials`` when the singleton has no creds; reads
     through ``read_credential_pool`` so a profile inherits the global-root pool (#34143)."""
-    from agent.credential_pool import _parse_absolute_timestamp
     from hermes_cli.auth import _nonempty_str, read_credential_pool
+    now = time.time()
     try:
         for entry in _codex_pool_dicts(read_credential_pool("openai-codex")):
             token = entry.get("access_token")
-            # Same normaliser as ``_codex_pool_rate_limit_status``: a millisecond epoch compared
-            # raw reads as far-future here and as elapsed there, hiding a usable entry (#103349).
-            reset_at = _parse_absolute_timestamp(entry.get("last_error_reset_at"))
-            in_cooldown = reset_at is not None and reset_at > time.time()
             # A revoked (DEAD) row never serves a request: resolving it made model pickers list
             # fallback models while a healthy row sat behind it (#140838).
-            if _nonempty_str(token) and not in_cooldown and entry.get("last_status") != "dead":
+            if _nonempty_str(token) and not _pool_entry_in_cooldown(entry, now) and entry.get("last_status") != "dead":
                 if token.strip() in exclude_access_tokens:
                     continue
                 return token.strip(), _stripped(entry.get("base_url"))
@@ -1237,7 +1242,6 @@ def resolve_codex_catalog_credentials() -> tuple[str, str]:
     """
     from hermes_cli import auth  # call-time lookup: the facade name callers and tests patch
     from hermes_cli.auth import _nonempty_str, read_credential_pool
-    from agent.credential_pool import _parse_absolute_timestamp
 
     primary: tuple[str, str] = ("", "")
     primary_source = ""
@@ -1266,8 +1270,7 @@ def resolve_codex_catalog_credentials() -> tuple[str, str]:
                 continue
             if entry.get("last_status") == "exhausted" and not _entry_is_rate_limit_exhausted(entry):
                 continue
-            reset_at = _parse_absolute_timestamp(entry.get("last_error_reset_at"))
-            (cooling if reset_at is not None and reset_at > now else non_cooling).append(entry)
+            (cooling if _pool_entry_in_cooldown(entry, now) else non_cooling).append(entry)
     except Exception:
         logger.debug("Codex catalog pool lookup failed", exc_info=True)
 

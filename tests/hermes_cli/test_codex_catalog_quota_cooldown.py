@@ -236,3 +236,23 @@ def test_dead_pool_row_never_supplies_catalog_credentials(tmp_path, monkeypatch)
     token, _route = resolve_codex_catalog_credentials()
 
     assert token == expired  # the expired state is still this principal's, never the dead row
+
+
+def test_quota_exhausted_row_with_unknown_reset_sorts_behind_healthy_row(tmp_path, monkeypatch):
+    """A 429-exhausted row with a missing or malformed reset timestamp counts as cooling so a
+    healthy account wins, matching ``_codex_pool_cooling_rows``."""
+    from hermes_cli.auth_codex import resolve_codex_catalog_credentials
+
+    expired, limited, healthy = _jwt(-60), _jwt(86400), _jwt(86400)
+    for label, reset_extra in (("missing", {}), ("malformed", {"last_error_reset_at": "not-a-timestamp"})):
+        home = tmp_path / f"hermes-{label}"
+        home.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-cli"))
+        _write_auth(home, providers={"openai-codex": {"tokens": {"access_token": expired}, "auth_mode": "chatgpt"}}, pool=[
+            {**_entry(limited, last_status="exhausted", last_error_code=429,
+                      last_error_reason="usage_limit_reached", **reset_extra),
+             "id": "e_lim", "base_url": "https://limited.example/v1"},
+            {**_entry(healthy), "id": "e_ok", "base_url": "https://healthy.example/v1"},
+        ])
+        assert resolve_codex_catalog_credentials() == (healthy, "https://healthy.example/v1")

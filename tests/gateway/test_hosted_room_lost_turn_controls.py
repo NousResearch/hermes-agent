@@ -19,9 +19,10 @@ def _admissions(authority, sid):
         session_id=sid, pending_only=False)]
 
 
-def _seed_lost_turn(mux, member):
+def _seed_lost_turn(mux, member, retained=None):
     """A member turn admitted by a previous process that died mid-turn, recovered as indeterminate
-    by this process: its bot's room session is headed by that ``unknown`` admission."""
+    by this process: its bot's room session is headed by that ``unknown`` admission. With
+    *retained*, the member had captured that answer before the restart."""
     from gateway import hosted_room_driver as tasks, hosted_rooms
     from gateway.session_authorities import owner_scope
     from gateway.session_hosted_service import CanonicalHostedRoomService
@@ -57,9 +58,15 @@ def _seed_lost_turn(mux, member):
     # The process died mid-turn: the member's next epoch recovers that claimed input as unknown.
     target = runner.session_authorities.require(homes[profile])
     target_store = authority_persistence(target)
-    target_store.admissions.claim(epoch=target.epoch, session_id=sid)
-    target.epoch = target_store.runtime.begin_epoch(instance_id='restarted')
-    assert target_store.admissions.recover(epoch=target.epoch) == 1
+    claimed = admission_row(target_store.admissions.claim(epoch=target.epoch, session_id=sid))
+    if retained is None:
+        target.epoch = target_store.runtime.begin_epoch(instance_id='restarted')
+        assert target_store.admissions.recover(epoch=target.epoch) == 1
+    else:
+        from gateway.session_settlement_recovery import _mark_unknown
+        target.pending_results[claimed['admission_id']] = {
+            'result': {'final_response': retained, 'completed': True}, 'usage': {}}
+        assert _mark_unknown(target, claimed) == 'unknown'
     target.sessions.pop(sid)
     service.runtime.publish_terminal = None
     lease = service.runtime._ensure_lease(binding)
@@ -167,3 +174,28 @@ def test_retry_of_a_deferred_lost_turn_resolves_its_attempt_and_runs_it_again(mu
 
     assert retried['status'] == 'queued'
     assert _admissions(target, sid)[0]['status'] == 'terminal'
+
+
+@pytest.mark.platforms('linux')
+@pytest.mark.parametrize('member', ['host', 'helper'])
+def test_stop_publishes_an_answer_whose_discard_reply_was_lost(mux, member):
+    """A Discard committed the lost attempt's captured answer but its reply never reached the room:
+    Stop publishes that answer once instead of cancelling the turn, for a bot of this gateway's own
+    profile and of another profile's daemon alike."""
+    from gateway import hosted_room_driver as tasks, hosted_rooms
+    from gateway.session_authorities import owner_scope
+
+    service, binding, identity, rpc, _target, sid, profile = _seed_lost_turn(mux, member, retained='kept')
+    tasks.defer_indeterminate_task(service.store, identity, service.runtime._ensure_lease(binding),
+        placement=service.placement, expected_execution_generation=1, expected_cancel_generation=0,
+        reason='member_unavailable', clock=time.time)
+    service.runtime.publish_terminal = service.publish_terminal
+    source = mux[0].session_authorities.require(mux[1]['alpha'])
+    with owner_scope(source):
+        assert rpc.discard(profile=profile, source='bot_room', session_id=sid, expected_task_id=identity.task_id,
+                           execution_generation=1)['text'] == 'kept'  # its reply is what got lost
+        service.stop_room('room', cancel_id='room-disbanded', require_acknowledged=True)
+
+    events = hosted_rooms.read_events(service.store, placement=service.placement, room_id='room')['events']
+    assert tasks.get_task(service.store, identity, placement=service.placement)['status'] == 'settled'
+    assert [e['payload'].get('text') for e in events if e['kind'] == 'message.member'] == ['kept']

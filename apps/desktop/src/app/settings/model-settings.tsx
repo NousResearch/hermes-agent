@@ -20,8 +20,7 @@ import {
   profileScopeKey,
   saveHermesConfig,
   saveMoaModels,
-  setEnvVar,
-  setModelAssignment
+  setEnvVar
 } from '@/hermes'
 import type {
   AuxiliaryModelsResponse,
@@ -45,7 +44,7 @@ import { composerServiceTier } from '@/lib/model-status-label'
 import { offeredEfforts } from '@/lib/reasoning-effort'
 import { cn } from '@/lib/utils'
 import { $customModels, withCustomModels } from '@/store/custom-models'
-import { setMainModelAssignment } from '@/store/model-assignment'
+import { setAuxiliaryModelAssignment, setMainModelAssignment } from '@/store/model-assignment'
 import { notify, notifyError, readableError } from '@/store/notifications'
 import { startManualLocalEndpoint, startManualOnboarding, startManualProviderOAuth } from '@/store/onboarding'
 import { usePortalShell } from '@/store/shell-variant'
@@ -1372,7 +1371,7 @@ export function ModelSettings({
       setError('')
 
       try {
-        await setModelAssignment({ ...route, scope: 'auxiliary', task }, scopeProfile)
+        await setAuxiliaryModelAssignment({ ...route, task }, scopeProfile)
         await refresh()
       } catch (err) {
         setCaughtError(err, m.loadFailed)
@@ -1393,12 +1392,11 @@ export function ModelSettings({
       setError('')
 
       try {
-        await setModelAssignment(
+        await setAuxiliaryModelAssignment(
           {
             model: auxDraft.model,
             provider: auxDraft.provider,
             reasoning_effort: auxDraft.reasoningEffort === '__inherit__' ? null : auxDraft.reasoningEffort,
-            scope: 'auxiliary',
             task,
             ...endpointForProvider(auxDraft.provider)
           },
@@ -1431,23 +1429,14 @@ export function ModelSettings({
   )
 
   const resetAuxiliaryModels = useCallback(async () => {
-    if (!mainModel) {
-      return
-    }
-
     setApplying(true)
     setError('')
 
     try {
-      await setModelAssignment(
-        {
-          model: mainModel.model,
-          provider: mainModel.provider,
-          scope: 'auxiliary',
-          task: '__reset__'
-        },
-        scopeProfile
-      )
+      // Reset writes provider "auto" for every slot and ignores the model, so
+      // send it empty like the web Models page does. A guarded main model in
+      // the payload tripped the selection guard and the reset never ran (#103506).
+      await setAuxiliaryModelAssignment({ model: '', provider: '', task: '__reset__' }, scopeProfile)
       setSwitchStaleAux([])
       await refresh()
     } catch (err) {
@@ -1455,7 +1444,7 @@ export function ModelSettings({
     } finally {
       setApplying(false)
     }
-  }, [m.loadFailed, mainModel, refresh, scopeProfile, setCaughtError])
+  }, [m.loadFailed, refresh, scopeProfile, setCaughtError])
 
   const recycleStaleBackend = useCallback(async () => {
     setRestartingBackend(true)

@@ -43,6 +43,16 @@ def _add_refresh_prompts(sessions_subparsers) -> None:
     _flag(refresh, "--json", help="Machine-readable output")
 
 
+def _add_local_only(sessions_subparsers) -> None:
+    local_only = sessions_subparsers.add_parser(
+        "local-only", help="Keep session(s) on this machine: trace upload refuses them and their continuations",
+        description="Mark sessions local-only. `hermes sessions export --format trace --upload` then refuses the "
+            "session and every session continuing it (branches, compression continuations, subagent children); "
+            "exporting to a local file still works. --off clears the mark.")
+    local_only.add_argument("session_ids", nargs="+", help="Session ID(s) or unique prefix(es)")
+    _flag(local_only, "--off", help="Clear the local-only mark")
+
+
 _ALL_HELP = "Show every source (cron, webhook, push, kanban, tool, one-shot) and sessions with no messages"
 
 
@@ -323,6 +333,7 @@ def build_sessions_parser(subparsers, *, cmd_sessions: Callable) -> None:
     sessions_unpin.add_argument(
         "session_ids", nargs="+", help="Session ID(s) or unique prefix(es) to unpin")
 
+    _add_local_only(sessions_subparsers)
     sessions_pinned = sessions_subparsers.add_parser("pinned", help="List pinned sessions")
     add_json_flag(sessions_pinned, "Emit machine-readable JSON (for backup/restore scripting)")
 

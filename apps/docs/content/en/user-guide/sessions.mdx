@@ -483,6 +483,15 @@ hermes sessions export --format trace --session-id 20250305_091523_a1b2c3d4 --up
 
 Trace exports are secret-redacted by default (they're meant to leave the machine); `--no-redact` opts out after manual review. `--upload` is private unless `--public`. Bulk trace export with filters writes one `<id>.trace.jsonl` per session.
 
+To keep a session on this machine, mark it local-only. `--upload` then refuses it and every session continuing it (branches, compression continuations, subagent children), before any token lookup or network call. Exporting it to a local file still works:
+
+```bash
+hermes sessions local-only 20250305_091523_a1b2c3d4
+hermes sessions local-only 20250305_091523_a1b2c3d4 --off   # clear the mark
+```
+
+`privacy.trace_upload` (`allow` / `private` / `off`) restricts uploads for every session; an administrator can pin it through [managed scope](./managed-scope.md#organization-rule-transcript-uploads).
+
 #### Markdown / QMD
 
 Pass `--format md` or `--format qmd` when you want a readable, file-based archive before hiding or deleting old sessions. Markdown/QMD exports write one file per session into a directory (default: `~/.hermes/session-exports`).

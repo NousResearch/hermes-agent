@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from agent import tool_executor
 from agent.interrupt_compat import request_hard_interrupt
 from hermes_state import SessionDB
 from run_agent import AIAgent
@@ -53,16 +54,15 @@ def _agent(db: SessionDB) -> AIAgent:
 def test_stop_racing_the_last_failing_result_has_one_cause(tmp_path, stop, flush_fails):
     db = SessionDB(tmp_path / "state.db")
     ran: list[str] = []
-    first_done = threading.Event()
+    both_started = threading.Barrier(2, timeout=10)
     try:
         agent = _agent(db)
 
         def tool(name, args, task_id=None, tool_call_id=None, **_kw):
             ran.append(str(tool_call_id))
+            both_started.wait()
             if tool_call_id == "ok":
-                first_done.set()
                 return json.dumps({"ok": True})
-            first_done.wait(10)
             STOPS[stop](agent)  # the stop lands while the last call is failing
             return json.dumps({"error": "disk quota exceeded"})
 
@@ -76,8 +76,12 @@ def test_stop_racing_the_last_failing_result_has_one_cause(tmp_path, stop, flush
         agent._interruptible_api_call = model
         real_flush = agent._flush_messages_to_session_db
 
+        refused = False
+
         def flush(messages, *a, **k):
-            if flush_fails and messages and messages[-1].get("role") == "tool":
+            nonlocal refused
+            if flush_fails and not refused and messages and messages[-1].get("role") == "tool":
+                refused = True
                 return False
             return real_flush(messages, *a, **k)
 
@@ -85,6 +89,8 @@ def test_stop_racing_the_last_failing_result_has_one_cause(tmp_path, stop, flush
         completed: list[str] = []
         agent.tool_progress_callback = lambda event, *a, **k: completed.append(event) if event == "tool.completed" else None
         with patch("tools.calls.handle_function_call", side_effect=tool), \
+                patch.object(tool_executor, "_flush_session_db_after_tool_progress",
+                             wraps=tool_executor._flush_session_db_after_tool_progress) as progress, \
                 patch.object(agent, "_flush_messages_to_session_db", side_effect=flush), \
                 patch("agent.turn_stop_gates._verify_on_stop_nudge", return_value=nudge):
             result = agent.run_conversation("do the task")
@@ -110,8 +116,10 @@ def test_stop_racing_the_last_failing_result_has_one_cause(tmp_path, stop, flush
         # Fresh replay from what the store holds: a new agent resumes the session and never re-runs a call.
         stored = db.get_messages_as_conversation(SESSION)
         stored_results = {m["tool_call_id"]: str(m.get("content")) for m in stored if m.get("role") == "tool"}
-        if not flush_fails:
-            assert "disk quota exceeded" in stored_results["late-fail"]
+        if flush_fails:
+            assert refused
+            assert sum(c.kwargs["stage"].startswith("tool result ") for c in progress.call_args_list) == 1
+        assert stored_results == results
         resumed = _agent(db)
         resumed._interruptible_api_call = lambda kw: requests.append(kw["messages"]) or _mock_response(content="done")
         set_interrupt(False)

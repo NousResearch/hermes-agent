@@ -44,3 +44,17 @@ def test_a_continue_stopped_before_its_turn_does_not_report_the_earlier_answer()
     assert entry["status"] == "interrupted" and entry["api_calls"] == 0
     assert "first answer" not in entry["summary"], entry
     assert entry["summary"] == "Stopped before this turn started. Your message was not processed."
+
+    # Compaction changed the saved prefix. Only the continuation can supply partial text.
+    result["messages"] = [history[1], {"role": "user", "content": "continue"}]
+    result["current_turn_user_idx"] = 1
+    result["final_response"] = "Operation interrupted."
+
+    def summary():
+        return _build_result_entry(child, result, 0, 0.03, _SchemaOutcome(None, None, [], 0))["summary"]
+
+    assert summary() == "Operation interrupted."
+    result["messages"].append({"role": "assistant", "content": "new partial"})
+    assert summary() == "new partial"
+    del result["current_turn_user_idx"]
+    assert summary() == "Operation interrupted."

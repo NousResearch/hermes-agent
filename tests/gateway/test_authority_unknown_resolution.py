@@ -205,3 +205,26 @@ async def test_discarded_lost_turn_is_closed_and_never_merged_into_the_follower_
         provider.shutdown()
         await viewer.close()
         store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_session_info_shows_the_fenced_head_without_attaching_or_acknowledging(tmp_path, monkeypatch):
+    """A read-only observer tells a queue waiting behind a lost turn from a running one through
+    ``session.info``: the receipts carry status and generation, never input text, and reading them
+    neither attaches, acknowledges the head nor releases its follower."""
+    executed = []
+    _store, authority, _ref, unknown, follower = await _restarted_owner_with_unknown_head(tmp_path, monkeypatch, executed)
+    authority.runner._cached_agent_for = lambda route: None  # a lazy session: no agent was ever built
+    observer = AuthorityConnection(authority, Peer(), {'user_id': 'human'})
+    reply = await observer.dispatch({'id': 1, 'method': 'session.info', 'params': {'session_id': 's'}})
+    pending = reply['result']['pending']
+    assert [(r['admission_id'], r['status']) for r in pending] == [
+        (unknown['admission_id'], 'unknown'), (follower.admission_id, 'queued')]
+    assert pending[0]['execution_generation'] == unknown['generation']
+    assert all('text' not in r for r in pending)
+    assert observer.subscriptions == {}
+    live = authority.sessions['s']
+    await async_wait_until(lambda: live.task is None or live.task.done(), what='no live drain')
+    assert executed == []
+    statuses = {r.admission_id: r.status for r in authority.persistence.admissions.list(session_id='s')}
+    assert statuses == {unknown['admission_id']: 'unknown', follower.admission_id: 'queued'}

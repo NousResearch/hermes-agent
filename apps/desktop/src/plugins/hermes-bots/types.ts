@@ -47,6 +47,7 @@ export interface CanonicalSession {
   resolved_id?: string
   last_active?: number
   message_count?: number
+  live_message_count?: ProfileSessionPreview['live_message_count']
   preview?: string
   root_title?: string
   title?: string

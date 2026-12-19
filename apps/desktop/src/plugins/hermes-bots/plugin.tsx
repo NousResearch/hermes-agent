@@ -764,7 +764,7 @@ export default {
                   }
 
                   $openBotChat.set({
-                    key: claim.key,
+                    ...claim,
                     openedRegistryId: opened.registryId,
                     openedSessionId: opened.openedId
                   })

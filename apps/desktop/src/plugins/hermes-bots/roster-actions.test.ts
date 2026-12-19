@@ -153,21 +153,22 @@ describe('new activity after the seed', () => {
     expect(markUnreadMock.mock.calls).toEqual([['root', 'research', 'studio']])
   })
 
+  const bot = (message_count: number, remoteSource: boolean, sideAt = 200) => ({
+    name: 'research',
+    connectionId: 'studio',
+    sourceScoped: true,
+    remoteSource,
+    canonical_session: { id: 'chat', last_active: 100, message_count },
+    last_session: { id: 'side', last_active: sideAt }
+  })
+
   it('does not replay activity observed on the active gateway after a switch', async () => {
     const { trackInboundActivity } = await loadActions()
-    const bot = (message_count: number, remoteSource: boolean) => ({
-      name: 'research',
-      connectionId: 'studio',
-      sourceScoped: true,
-      remoteSource,
-      canonical_session: { id: 'chat', last_active: 100, message_count },
-      last_session: { id: 'side', last_active: 200 }
-    })
     trackInboundActivity([bot(2, true)])
     hostMock.setFocused('chat', { connectionId: 'studio', profile: 'research' })
     trackInboundActivity([bot(4, false)])
     expect(markUnreadMock).not.toHaveBeenCalled()
-    trackInboundActivity([{ ...bot(4, false), last_session: { id: 'side', last_active: 201 } }])
+    trackInboundActivity([bot(4, false, 201)])
     expect(markUnreadMock.mock.calls).toEqual([['side', 'research']])
     hostMock.setFocused('')
     markUnreadMock.mockClear()
@@ -175,6 +176,41 @@ describe('new activity after the seed', () => {
     expect(markUnreadMock).not.toHaveBeenCalled()
     trackInboundActivity([bot(6, true)])
     expect(markUnreadMock.mock.calls).toEqual([['chat', 'research', 'studio']])
+  })
+
+  it.each([100, 300])('seeds history without live status before activating a gateway (side: %i)', async side => {
+    const { trackInboundActivity } = await loadActions()
+    const bot = {
+      ...chatting('research', 200),
+      connectionId: 'studio',
+      sourceScoped: true,
+      last_session: { id: 'side', last_active: side }
+    }
+    trackInboundActivity([{ ...bot, remoteSource: true, remoteTurn: 'unknown' }])
+    trackInboundActivity([bot])
+    expect(markUnreadMock).not.toHaveBeenCalled()
+    trackInboundActivity([{ ...bot, last_session: { id: 'side', last_active: 400 } }])
+    expect(markUnreadMock.mock.calls).toEqual([['side', 'research']])
+  })
+
+  it.each(['background', 'focused', 'prompt', 'both'])('keeps a pending reply across gateway activation (%s)', async via => {
+    const { trackInboundActivity } = await loadActions()
+    trackInboundActivity([bot(2, true)])
+    trackInboundActivity([{ ...bot(3, true), remoteTurn: 'working' }])
+    if (via === 'focused') {
+      hostMock.setFocused('chat', { connectionId: 'studio', profile: 'research' })
+    } else if (via === 'prompt') {
+      trackInboundActivity([bot(3, false)])
+      expect(markUnreadMock).not.toHaveBeenCalled()
+    }
+    trackInboundActivity([bot(4, false, via === 'both' ? 300 : 200)])
+    hostMock.setFocused('')
+    trackInboundActivity([bot(4, true)])
+    const expected = via === 'focused' ? [] : [['chat', 'research', 'studio']]
+    if (via === 'both') {
+      expected.unshift(['side', 'research'])
+    }
+    expect(markUnreadMock.mock.calls).toEqual(expected)
   })
 
   it('uses the observed turn edge on peers without a message count', async () => {

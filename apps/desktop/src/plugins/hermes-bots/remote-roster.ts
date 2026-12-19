@@ -1,6 +1,17 @@
 import { host } from '@hermes/plugin-sdk'
 
-import type { ProfileRoute, RosterRow } from './types'
+import type { CanonicalSession, ProfileRoute, RosterRow } from './types'
+
+// The active gateway confirms turns after publishing the row. Use the same
+// per-owner observations on both sides of a switch, never for navigation.
+export interface RosterWatermark {
+  lastActive: number
+  canonical?: { tip: string; at: number; count?: number } | null
+  pending?: { tip: string; count?: number; read?: boolean }
+  refreshing?: { tip: string; count: number }
+}
+
+export const rosterWatermarks = new Map<string, RosterWatermark>()
 
 interface RemoteRosterSnapshot {
   install_id?: string
@@ -15,8 +26,8 @@ interface LiveSessions {
 // a stuck dial cannot park the whole roster (and all future polls) behind it.
 const READ_BUDGET_MS = 2000
 
-// Capture this at profiles.list dispatch. Advance only on local read/open
-// edges, not on every poll: identical polls must still share their rows.
+// Capture this at profiles.list dispatch. Only local edges and unresolved
+// turns need a new revision: identical idle polls must still share rows.
 export let rosterRevision = 0
 
 export function advanceRosterRevision() {
@@ -77,6 +88,12 @@ export function botUnreadConnection(bot: RosterRow) {
   return bot.route?.connectionId || bot.connectionId || undefined
 }
 
+// A configured alias becomes the backend profile when its gateway is
+// active. Only navigation follows the alias; the conversation stays put.
+export function botUnreadKey(bot: RosterRow) {
+  return `${botUnreadConnection(bot) || 'legacy'}::${botUnreadProfile(bot)}`
+}
+
 function ownerProfile(row: RosterRow, snapshot: RemoteRosterSnapshot | null | undefined) {
   if (
     !Array.isArray(snapshot?.profiles) ||
@@ -90,26 +107,66 @@ function ownerProfile(row: RosterRow, snapshot: RemoteRosterSnapshot | null | un
 
 /** Sample the owning gateway at the read edge, not at the next poll:
  * a later reply is not part of what the user saw. */
-export async function readThrough(bot: RosterRow) {
+export async function readThrough(bot: RosterRow, checkLiveTurn = false) {
   if (!bot.route || (bot.remoteSource ? !readyRemote(bot) : unavailableSource(bot))) {
     return null
   }
 
   const snapshot = await readRemote<RemoteRosterSnapshot>(bot.route, 'profiles.list', {})
+  // A transport failure tells us nothing about a live read. A successful
+  // snapshot that no longer identifies this chat must invalidate it.
+  if (!snapshot) {
+    return undefined
+  }
   const chat = ownerProfile(bot, snapshot)?.canonical_session
   const tip = chat?.resolved_id || chat?.id
   if (!chat || !tip) {
     return null
   }
 
+  // If the socket still reports working, verify which side of its finish
+  // the click sampled before retiring that edge.
+  if (checkLiveTurn) {
+    const { canonical_session, remoteTurn } = await readPolledChat(bot, bot.route, chat, true)
+
+    return { chat: canonical_session, tip, turn: remoteTurn }
+  }
+
   // Older peers may only expose a timestamp. A click on a still-running
   // prompt must leave its pending completion for the first idle poll.
   const turn = chat.message_count == null ? await readTurn(bot.route, botUnreadProfile(bot), tip) : undefined
 
-  return turn === 'unknown' ? null : { chat, tip, turn }
+  return { chat, tip, turn }
 }
 
-/** One roster read per ready gateway, not a dial per profile. Keep the union's
+// profiles.list can still contain just the prompt when active_list reports
+// idle. Before delivering a changed count, sample it on the idle side of the
+// edge. If it moved, check that we haven't caught the next turn in flight.
+export async function readPolledChat(row: RosterRow, route: ProfileRoute, chat: CanonicalSession, reconcile: boolean) {
+  const tip = chat.resolved_id || chat.id
+  const profile = botUnreadProfile(row)
+  const turn = tip ? await readTurn(route, profile, tip) : 'unknown'
+  if (!tip || turn || !reconcile || chat.message_count == null) {
+    return { canonical_session: chat, remoteTurn: turn }
+  }
+
+  const snapshot = await readRemote<RemoteRosterSnapshot>(route, 'profiles.list', {})
+  const latest = ownerProfile(row, snapshot)?.canonical_session
+  if (
+    !latest ||
+    (latest.resolved_id || latest.id) !== tip ||
+    latest.message_count == null ||
+    latest.message_count < chat.message_count
+  ) {
+    return { canonical_session: chat, remoteTurn: 'unknown' as const }
+  }
+
+  const remoteTurn = latest.message_count > chat.message_count ? await readTurn(route, profile, tip) : undefined
+
+  return { canonical_session: latest, remoteTurn }
+}
+
+/** Share the initial roster read across profiles. Keep the union's
  * identity and routing; only session summaries come from the remote owner. */
 export async function hydrateRemoteRoster(rows: RosterRow[], checkOwner: () => void): Promise<RosterRow[]> {
   const routes = new Map<string, ProfileRoute>()
@@ -146,10 +203,17 @@ export async function hydrateRemoteRoster(rows: RosterRow[], checkOwner: () => v
       // null means explicitly empty; older gateways may omit the field altogether.
       const { canonical_session, last_session, worker_session } = remote
 
-      const id = canonical_session?.resolved_id || canonical_session?.id
-      const remoteTurn = id ? await readTurn(route, botUnreadProfile(row), id) : undefined
+      const prior = rosterWatermarks.get(botUnreadKey(row))
+      const changed =
+        prior &&
+        (prior.pending ||
+          prior.canonical?.tip !== (canonical_session?.resolved_id || canonical_session?.id) ||
+          prior.canonical?.count !== canonical_session?.message_count)
+      const observed = canonical_session
+        ? await readPolledChat(row, route, canonical_session, Boolean(changed))
+        : { canonical_session, remoteTurn: undefined }
 
-      return { ...row, canonical_session, last_session, worker_session, remoteTurn, rosterRevision: revision }
+      return { ...row, ...observed, last_session, worker_session, rosterRevision: revision }
     })
   )
 }

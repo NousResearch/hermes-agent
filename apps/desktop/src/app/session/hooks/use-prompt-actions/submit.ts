@@ -1,6 +1,7 @@
 import { type PromptSubmitResult, randomUuid } from '@hermes/shared'
 import { type MutableRefObject, useCallback } from 'react'
 
+import { desktopClientOrigin, isUnsupportedClientOriginError } from '@/api/canonical-protocol'
 import { getSession, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS } from '@/hermes'
 import { translateNow, type Translations } from '@/i18n'
 import { type ChatMessage, finalizeInterruptedMessages, textPart } from '@/lib/chat-messages'
@@ -1430,7 +1431,8 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           // the live turn with text the user explicitly queued.
           ...delivery,
           ...(options?.replyTo && { reply_to: replyToWire(options.replyTo) }),
-          ...(titlePreview && { title_preview: titlePreview })
+          ...(titlePreview && { title_preview: titlePreview }),
+          client_origin: desktopClientOrigin({ voiceTurn: options?.voiceTurn, surface: options?.surface })
         })
 
         const prepared: NonNullable<typeof retained> = retained ?? {
@@ -1492,13 +1494,20 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
                   // key (version skew) before any handler ran. Both are pre-admission and
                   // safe to retry identityless. Never downgrade on a timeout, malformed
                   // ACK or an ambiguous retry.
-                  if (!isPreAdmissionRefusal(error) || prepared.legacyAttempted) {
+                  if (
+                    (!isPreAdmissionRefusal(error) && !isUnsupportedClientOriginError(error)) ||
+                    prepared.legacyAttempted
+                  ) {
                     throw error
                   }
 
+                  const unsupportedOriginOnly = isUnsupportedClientOriginError(error) && !isPreAdmissionRefusal(error)
+
                   prepared.legacyAttempted = true
                   await writePreparedSubmission(await journaled, prepared)
-                  const { submission_id: _id, ...legacyParams } = params
+                  const { submission_id: _id, client_origin: _origin, ...withoutBoth } = params
+                  const { client_origin: _onlyOrigin, ...withoutOrigin } = params
+                  const legacyParams = unsupportedOriginOnly ? withoutOrigin : withoutBoth
 
                   let result: SubmitReceipt
 
@@ -1518,7 +1527,9 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
                     throw legacyError
                   }
 
-                  legacyAccepted = true
+                  if (!unsupportedOriginOnly) {
+                    legacyAccepted = true
+                  }
 
                   return result
                 }

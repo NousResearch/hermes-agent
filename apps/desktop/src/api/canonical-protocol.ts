@@ -4,8 +4,120 @@
 // Unsupported explicit semantics fail before network admission.
 
 import { randomUuid } from '@hermes/shared'
+import type { ClientOrigin } from '@hermes/shared'
 
 export const CANONICAL_GATEWAY_PROTOCOL = 'hermes-gateway-v1'
+
+export function desktopClientOrigin(opts?: { voiceTurn?: boolean; surface?: string }): ClientOrigin {
+  return {
+    client_id: 'desktop',
+    input_kind: opts?.voiceTurn || opts?.surface === 'voice-live' ? 'voice' : 'text'
+  }
+}
+
+const UNSUPPORTED_CLIENT_ORIGIN_FIELD =
+  /(?:extra inputs are not permitted|extra_forbidden|unexpected keyword(?: argument)?|unknown (?:field|key|parameter)|additional propert(?:y|ies))/i
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error ?? '')
+}
+
+function errorCode(error: unknown): unknown {
+  return typeof error === 'object' && error !== null && 'code' in error ? (error as { code?: unknown }).code : undefined
+}
+
+function errorData(error: unknown): { reason?: unknown; fields?: unknown } | undefined {
+  return typeof error === 'object' && error !== null && 'data' in error
+    ? (error as { data?: { reason?: unknown; fields?: unknown } }).data
+    : undefined
+}
+
+function messageNamesClientOrigin(message: string): boolean {
+  return /\bclient_origin\b/i.test(message)
+}
+
+function unsupportedOriginFieldMessage(message: string): boolean {
+  return messageNamesClientOrigin(message) && UNSUPPORTED_CLIENT_ORIGIN_FIELD.test(message)
+}
+
+function canonicalFieldsRejectOnlyOrigin(message: string, data: { reason?: unknown; fields?: unknown } | undefined): boolean {
+  const fields = Array.isArray(data?.fields) ? data.fields.map(String) : []
+  return (
+    (message === 'invalid_params' || data?.reason === 'invalid_params') &&
+    fields.includes('client_origin') &&
+    fields.every(field => !field.startsWith('client_origin.'))
+  )
+}
+
+export function isUnsupportedClientOriginError(error: unknown): boolean {
+  const message = errorMessage(error)
+  const data = errorData(error)
+
+  // Only an unexpected/unknown-field rejection means an older server never knew the field.
+  // Validation errors for a malformed value (bad client_id, newline, unsupported input_kind)
+  // must surface to the sender instead of permanently stripping client_origin.
+  if (
+    /invalid params for prompt\.(submit|replace_queued):[^\n]*\bclient_origin\b/i.test(message) &&
+    UNSUPPORTED_CLIENT_ORIGIN_FIELD.test(message)
+  ) {
+    return true
+  }
+  if (unsupportedOriginFieldMessage(message)) {
+    return true
+  }
+  if (errorCode(error) === 4000 && unsupportedOriginFieldMessage(message)) {
+    return true
+  }
+  return canonicalFieldsRejectOnlyOrigin(message, data)
+}
+
+export function stripUnsupportedClientOrigin(
+  params: Record<string, unknown>,
+  error: unknown
+): Record<string, unknown> | null {
+  if (!('client_origin' in params) || !isUnsupportedClientOriginError(error)) {
+    return null
+  }
+
+  const { client_origin: _unsupported, ...rest } = params
+
+  return rest
+}
+
+function isBotTurnAuthor(author: unknown): boolean {
+  return typeof author === 'object' && author !== null && Boolean((author as { is_bot?: unknown }).is_bot)
+}
+
+export function withDefaultDesktopOrigin(
+  method: string,
+  params: Record<string, unknown>
+): Record<string, unknown> {
+  if (method !== 'prompt.submit' && method !== 'prompt.replace_queued') {
+    return params
+  }
+
+  if ('client_origin' in params) {
+    if (params.client_origin === null) {
+      const { client_origin: _suppressed, ...rest } = params
+
+      return rest
+    }
+
+    return params
+  }
+
+  if (isBotTurnAuthor(params._turn_author) || isBotTurnAuthor(params.turn_author)) {
+    return params
+  }
+
+  return {
+    ...params,
+    client_origin: desktopClientOrigin({
+      voiceTurn: params.voice_turn === true,
+      surface: typeof params.surface === 'string' ? params.surface : undefined
+    })
+  }
+}
 
 /** Dial `/api/ws` or a sibling stream beside it. A local gateway's one-use ticket leaves the URL
  *  for the gateway subprotocol; a remote route keeps its own query credential. */

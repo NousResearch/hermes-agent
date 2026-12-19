@@ -96,7 +96,8 @@ describe('usePromptActions sleep/wake session recovery', () => {
     expect(calls[2]?.params).toEqual({
       submission_id: expect.any(String),
       session_id: RECOVERED_SESSION_ID,
-      text: 'message after wake'
+      text: 'message after wake',
+      client_origin: { client_id: 'desktop', input_kind: 'text' }
     })
   })
 
@@ -150,7 +151,8 @@ describe('usePromptActions sleep/wake session recovery', () => {
     expect(calls[2]?.params).toEqual({
       submission_id: expect.any(String),
       session_id: RECOVERED_SESSION_ID,
-      text: 'remote follow-up after reap'
+      text: 'remote follow-up after reap',
+      client_origin: { client_id: 'desktop', input_kind: 'text' }
     })
   })
 
@@ -370,7 +372,8 @@ describe('usePromptActions sleep/wake session recovery', () => {
       queued: true,
       session_id: 'rt-background-stale',
       submission_id: expect.any(String),
-      text: 'queued background message after wake'
+      text: 'queued background message after wake',
+      client_origin: { client_id: 'desktop', input_kind: 'text' }
     })
     expect(calls[1]?.params).toEqual({
       session_id: STORED_SESSION_ID,
@@ -381,7 +384,8 @@ describe('usePromptActions sleep/wake session recovery', () => {
       queued: true,
       session_id: RECOVERED_SESSION_ID,
       submission_id: expect.any(String),
-      text: 'queued background message after wake'
+      text: 'queued background message after wake',
+      client_origin: { client_id: 'desktop', input_kind: 'text' }
     })
     expect(handle!.activeSessionIdRef.current).toBe(RUNTIME_SESSION_ID)
   })
@@ -569,7 +573,8 @@ describe('usePromptActions sleep/wake session recovery', () => {
     expect(calls[2]?.params).toEqual({
       session_id: RECOVERED_SESSION_ID,
       submission_id: expect.any(String),
-      text: 'message during starved loop'
+      text: 'message during starved loop',
+      client_origin: { client_id: 'desktop', input_kind: 'text' }
     })
   })
 
@@ -693,7 +698,8 @@ describe('usePromptActions sleep/wake session recovery', () => {
       {
         submission_id: expect.any(String),
         session_id: RECOVERED_SESSION_ID,
-        text: 'follow-up while the profile route is rebinding'
+        text: 'follow-up while the profile route is rebinding',
+        client_origin: { client_id: 'desktop', input_kind: 'text' }
       },
       1_800_000
     )
@@ -735,7 +741,8 @@ describe('usePromptActions sleep/wake session recovery', () => {
       {
         submission_id: expect.any(String),
         session_id: RECOVERED_SESSION_ID,
-        text: 'stay in the routed profile session'
+        text: 'stay in the routed profile session',
+        client_origin: { client_id: 'desktop', input_kind: 'text' }
       },
       1_800_000
     )
@@ -768,7 +775,12 @@ describe('usePromptActions sleep/wake session recovery', () => {
     expect(resumeStoredSession).not.toHaveBeenCalled()
     expect(requestGateway).toHaveBeenCalledWith(
       'prompt.submit',
-      { submission_id: expect.any(String), session_id: RECOVERED_SESSION_ID, text: 'normal follow-up' },
+      {
+        submission_id: expect.any(String),
+        session_id: RECOVERED_SESSION_ID,
+        text: 'normal follow-up',
+        client_origin: { client_id: 'desktop', input_kind: 'text' }
+      },
       1_800_000
     )
   })
@@ -825,7 +837,12 @@ describe('usePromptActions sleep/wake session recovery', () => {
     expect(await handle!.submitText('retry after recovery')).toBe(true)
     expect(requestGateway).toHaveBeenCalledWith(
       'prompt.submit',
-      { submission_id: expect.any(String), session_id: RECOVERED_SESSION_ID, text: 'retry after recovery' },
+      {
+        submission_id: expect.any(String),
+        session_id: RECOVERED_SESSION_ID,
+        text: 'retry after recovery',
+        client_origin: { client_id: 'desktop', input_kind: 'text' }
+      },
       1_800_000
     )
   })

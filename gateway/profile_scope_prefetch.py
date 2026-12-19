@@ -12,9 +12,8 @@ Sender authorization (#152902): an async entry defers its event until the transp
 prepared (:func:`authorize_prepared`): a cold or reloading secret-source pull runs in a worker while the
 event waits, and the check then reads the fresh policy, so the loop never stalls and no sender is
 refused because a pull had not finished. A synchronous check on the loop that cannot await (adapter
-callbacks, guards) binds through :func:`authorization_scope`: a ready home binds as before; a home whose
-pull is still running binds the last scope prepared for it (the policy in force before the pull) and
-refreshes it off the loop, so it neither waits nor judges on an empty allowlist.
+callbacks, guards) binds through :func:`authorization_scope`: a ready home binds as before; a home that
+still needs a pull binds the last scope prepared for it (when one exists) and refreshes it off the loop.
 """
 from __future__ import annotations
 
@@ -62,17 +61,26 @@ def _last_prepared(profile_home: Path) -> Optional[tuple]:
 def _refresh_off_loop(profile_home: Path) -> None:
     """Start one off-loop preparation of *profile_home* unless one is already running."""
     key = hermes_home_key(profile_home)
+
+    async def _run_refresh() -> None:
+        # Contain ConfigBackendUnavailable (SystemExit) inside the task so it never terminates the
+        # shared gateway event loop, and drop the stale fallback snapshot on failure.
+        try:
+            await prepare_profile_scope(Path(profile_home), fresh=True)
+        except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- background refresh must never crash the shared loop
+            with _LAST_LOCK:
+                _LAST_PREPARED.pop(key, None)
+            logger.debug("Off-loop refresh of %s failed; cleared stale policy", profile_home, exc_info=True)
+
     with _LAST_LOCK:
         if key in _REFRESHING:
             return
-        task = asyncio.get_running_loop().create_task(prepare_profile_scope(Path(profile_home), fresh=True))
+        task = asyncio.get_running_loop().create_task(_run_refresh())
         _REFRESHING[key] = task
 
-    def _done(done: asyncio.Task) -> None:
+    def _done(_done_task: asyncio.Task) -> None:
         with _LAST_LOCK:
             _REFRESHING.pop(key, None)
-        if not done.cancelled() and done.exception() is not None:
-            logger.debug("Off-loop refresh of %s failed", profile_home, exc_info=done.exception())
     task.add_done_callback(_done)
 
 
@@ -110,12 +118,12 @@ def _on_loop() -> bool:
     return True
 
 
-async def authorize_prepared(runner: Any, source: Any, check: Optional[Any] = None, **kwargs: Any) -> Any:
-    """``runner._is_user_authorized_for_source(source, **kwargs)`` (or *check()*) for an async entry: the
+async def authorize_prepared(runner: Any, source: Any, check: Optional[Any] = None) -> Any:
+    """``runner._is_user_authorized_for_source(source)`` (or *check()*) for an async entry: the
     transport profile's scope is prepared off the loop first, so the event waits for a cold or reloading
     pull and is then judged on the fresh policy, never refused for it."""
     async with prefetched_profile_scopes([runner._authorization_home_for_source(source)]):
-        return check() if check is not None else runner._is_user_authorized_for_source(source, **kwargs)
+        return check() if check is not None else runner._is_user_authorized_for_source(source)
 
 
 @contextlib.asynccontextmanager

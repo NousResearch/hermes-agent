@@ -231,7 +231,7 @@ _PULLED_FOR_REQUEST: ContextVar[Optional[str]] = ContextVar("dashboard_profile_p
 async def prepare_requested_profile_secrets(profile: Optional[str]) -> None:
     """Pull a requested profile's external secret sources in a worker before its handler enters
     ``_config_profile_scope`` on the event loop: the request waits for a cold or reloading pull there,
-    and the scope's own hydrate then returns the loaded snapshot instead of stalling the loop (#152902).
+    and ``_PULLED_FOR_REQUEST`` lets the scope skip a redundant on-loop hydrate (#152902).
     Best effort: an unknown name or a failing source leaves the handler to meet it as before."""
     from hermes_cli.config_backend import ConfigBackendUnavailable
     from hermes_cli.env_loader import hydrate_profile_secret_sources, secret_sources_ready

@@ -49,8 +49,7 @@ def resumable(runner: Any, entry: Any, window: float, *, recheck: bool = False) 
     from gateway.run import _is_fresh_gateway_interruption
     from gateway.session_authorities import all_authorities, holds_admission
     if recheck:
-        with runner.session_store._lock:
-            live = runner.session_store._entries.get(entry.session_key)
+        live = runner.session_store.lookup_by_session_key(entry.session_key)
         if live is None or live.session_id != entry.session_id or not live.resume_pending or live.suspended:
             return None
     # Canonical admissions own restart decisions, including unknown pauses: legacy synthetic resume must

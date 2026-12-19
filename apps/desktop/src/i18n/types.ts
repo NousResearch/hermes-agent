@@ -1490,6 +1490,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       downloadPausedLabel: string
       downloadPauseAction: string
       downloadResumeAction: string
+      /** An earlier, unfinished download's verified bytes, shown after a restart. */
+      savedProgress: (saved: string, total: string) => string
+      resumeSavedAction: string
+      startOverAction: string
+      startOverConfirm: (model: string) => string
+      startOverFailed: (model: string) => string
       downloadDoneToast: (model: string) => string
       installDoneToast: string
       quickstartTitle: string

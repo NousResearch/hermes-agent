@@ -467,7 +467,7 @@ def test_download_tolerates_stale_catalog_size(client, monkeypatch):
     tolerance the sha removal was for — being out of date must not break
     downloads.)"""
 
-    body = b"x" * 48  # server-consistent: Content-Length == body length
+    body = b"GGUF" + b"x" * 44  # server-consistent: Content-Length == body length
 
     monkeypatch.setattr(
         "pm.downloader._OPENER", _FakeRangeOpener(body))
@@ -508,7 +508,7 @@ def test_download_survives_a_held_finished_file(client, monkeypatch):
     published (Windows), which refuses the rename with a permission error. The job must wait the
     hold out and land the file — not copy it, and not report a complete download as failed."""
 
-    body = b"x" * 48
+    body = b"GGUF" + b"x" * 44
 
     monkeypatch.setattr("pm.downloader._OPENER", _FakeRangeOpener(body))
 
@@ -631,7 +631,7 @@ def _pause_when_flowing(client, job_id):
     raise AssertionError("pause never reached the live download handle")
 
 
-_BIG_BODY = bytes(range(256)) * (8 * 1024 * 1024 // 256)  # 8 MiB, deterministic
+_BIG_BODY = b"GGUF" + (bytes(range(256)) * (8 * 1024 * 1024 // 256))[4:]  # 8 MiB GGUF-headed, deterministic
 
 
 def test_download_resume_completes_bytes(client, monkeypatch, dl_server,

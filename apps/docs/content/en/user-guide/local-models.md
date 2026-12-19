@@ -41,6 +41,20 @@ Partial downloads use PM's writable `cache/partials` area, outside a signed
 app package. Range-capable hosts resume missing bytes. Hosts without Range
 support restart the current file. Completed files are reused.
 
+A catalog download interrupted by quitting Hermes or restarting the machine
+keeps its saved bytes. When you reopen Local Models, the model's row shows how
+much is already saved (for example *6.2 GB of 17.6 GB already saved from an
+earlier download*) with two choices:
+
+- **Resume download** continues from the saved bytes.
+- **Start over** asks first, then discards only that model's unfinished files
+  and starts them from zero. Finished files of the same model and every other
+  model stay on disk.
+
+Every model file must start with the GGUF header. If a server answers with
+something else (a sign-in or error page, for example), Hermes discards it
+and reports the failure instead of listing the model as downloaded.
+
 ## Getting started
 
 1. Open **Settings → Providers → Local Models** (or choose **Run models

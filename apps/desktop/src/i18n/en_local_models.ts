@@ -48,6 +48,12 @@ export const enLocalModels: Translations['settings']['localModels'] = {
   downloadPausedLabel: 'Paused',
   downloadPauseAction: 'Pause',
   downloadResumeAction: 'Resume',
+  savedProgress: (saved, total) => `${saved} of ${total} already saved from an earlier download`,
+  resumeSavedAction: 'Resume download',
+  startOverAction: 'Start over',
+  startOverConfirm: model =>
+    `Discard the unfinished download of ${model} and start again from zero? Finished files and other models stay on disk.`,
+  startOverFailed: model => `Couldn't clear the unfinished download of ${model}`,
   downloadDoneToast: model => `${model} is ready.`,
   installDoneToast: 'Local runtime installed and ready.',
   quickstartTitle: 'Run a model on this machine',

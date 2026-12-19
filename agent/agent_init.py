@@ -1542,16 +1542,16 @@ def _scope_context_length_to_default_runtime(
 def set_config_context_length(agent, value: Optional[int]) -> None:
     """Store the durable ``model.context_length`` pin on EVERY cached copy of it.
 
-    The pin is read from config exactly once, at construction, then cached twice: on
-    ``agent._config_context_length`` (switch/fallback resolution plus every display and ``/usage``
+    The pin is cached on ``agent._config_context_length`` (switch/fallback resolution plus every display
     surface) and on ``context_compressor._config_context_length`` (the compressor's own
     re-resolution). Live paths that updated only one copy left the other stale, so a session could
     report a pinned ceiling while compressing against a different window (#116467).
     """
     agent._config_context_length = value
     _compressor = getattr(agent, "context_compressor", None)
-    if _compressor is not None:
-        _compressor._config_context_length = value
+    if _compressor is not None:  # Plugin engines need not expose a writable private pin.
+        with suppress(AttributeError):
+            _compressor._config_context_length = value
 
 
 def config_context_length_for_runtime(agent, config=None) -> Optional[int]:

@@ -49,19 +49,27 @@ def _queued_member_turn(hosted_owner, monkeypatch, task_id, prompt):
     return service, rpc, identity, lease
 
 
-def test_a_deferred_turn_s_queued_input_is_refused_and_the_next_turn_runs(hosted_owner, monkeypatch):
+@pytest.mark.parametrize('room_state', ['deferred', 'indeterminate'])
+def test_a_deferred_turn_s_queued_input_is_refused_and_the_next_turn_runs(hosted_owner, monkeypatch, room_state):
+    """``indeterminate`` (#150885): a new driver lease marked the attempt lost while its input still
+    sat queued here. It can never run at that generation (execute needs ``running``; a Retry starts a
+    new generation), so pausing behind it only stranded the member and blocked the room's Retry."""
     from gateway import hosted_room_driver as tasks, session_authority
     authority, loop, _, _ = hosted_owner
     _, rpc, stale, lease = _queued_member_turn(hosted_owner, monkeypatch, 'stale', 'first ask')
-    # The member is busy past the room's deadline: the room fences that turn as deferred.
+    # The driver's lease expired mid-turn: the next lease marks the attempt indeterminate, and the room
+    # may then fence it as deferred (the member is busy past the room's deadline).
     later, store = time.time() + 121, authority_persistence(authority)
     recovered = tasks.acquire_lease(store, placement='profile', room_id='room', gateway_id=lease.gateway_id,
         authority_epoch=1, process_generation='after', ttl_seconds=120, clock=lambda: later)
     tasks.recover_room(store, recovered, placement='profile', clock=lambda: later)
-    tasks.defer_indeterminate_task(store, stale, recovered, placement='profile', expected_execution_generation=1,
-        expected_cancel_generation=0, reason='member_unavailable', clock=lambda: later)
+    if room_state == 'deferred':
+        tasks.defer_indeterminate_task(store, stale, recovered, placement='profile', expected_execution_generation=1,
+            expected_cancel_generation=0, reason='member_unavailable', clock=lambda: later)
+    assert tasks.get_task(store, stale, placement='profile')['status'] == room_state
     tasks.release_lease(store, recovered, placement='profile', clock=lambda: later)
-    _queued_member_turn(hosted_owner, monkeypatch, 'live', 'second ask')
+    if room_state == 'deferred':
+        _queued_member_turn(hosted_owner, monkeypatch, 'live', 'second ask')
 
     claimed = []
     original = session_authority.SessionAuthority._claim_next
@@ -83,7 +91,14 @@ def test_a_deferred_turn_s_queued_input_is_refused_and_the_next_turn_runs(hosted
     rows = {r['payload']['text']: (r['status'], r['outcome'])
             for r in _admissions(authority_persistence(authority), session_id=rpc.ref.session_id, pending_only=False)}
     assert rows['first ask'] == ('terminal', 'cancelled')
-    assert claimed and claimed[-1] == 'second ask'
+    if room_state == 'deferred':
+        assert claimed and claimed[-1] == 'second ask'
+    else:
+        # Nothing holds the attempt open any more: the room's Retry requeues it (a new generation)
+        # instead of refusing "the original task attempt is still active" for good.
+        service = authority.hosted_room_service
+        service.runtime.retry_indeterminate(stale)
+        assert tasks.get_task(store, stale, placement='profile')['status'] == 'queued'
 
 
 def test_a_running_turn_s_changed_input_is_still_a_hard_denial(hosted_owner, monkeypatch):
@@ -246,3 +261,24 @@ def test_a_source_s_stale_verdict_crosses_the_owner_socket_and_settles_the_head(
     finally:
         for s in servers:
             asyncio.run_coroutine_threadsafe(s.stop(), loop).result()
+
+
+def test_a_room_cancel_withdraws_the_member_s_queued_input_at_once(hosted_owner, monkeypatch):
+    """#150885: Stop on a deferred turn cancelled the room's task but left its input queued in the
+    member's session until a drain happened to reach it. The cancel now withdraws it there too."""
+    from gateway import hosted_room_driver as tasks
+    authority, _, _, _ = hosted_owner
+    service, rpc, stale, lease = _queued_member_turn(hosted_owner, monkeypatch, 'stale', 'first ask')
+    later, store = time.time() + 121, authority_persistence(authority)
+    recovered = tasks.acquire_lease(store, placement='profile', room_id='room', gateway_id=lease.gateway_id,
+        authority_epoch=1, process_generation='after', ttl_seconds=120, clock=lambda: later)
+    tasks.recover_room(store, recovered, placement='profile', clock=lambda: later)
+    tasks.defer_indeterminate_task(store, stale, recovered, placement='profile', expected_execution_generation=1,
+        expected_cancel_generation=0, reason='member_unavailable', clock=lambda: later)
+    tasks.release_lease(store, recovered, placement='profile', clock=lambda: later)
+    monkeypatch.setattr(service, 'confirm_deferred_stop', lambda room_id, task: True, raising=False)
+    monkeypatch.setattr(service.runtime, 'confirm_deferred_stop', lambda room_id, task: True)
+    assert service.runtime.cancel(stale, cancel_id='stop-1')['status'] == 'cancelled'
+    rows = {r['payload']['text']: (r['status'], r['outcome'])
+            for r in _admissions(store, session_id=rpc.ref.session_id, pending_only=False)}
+    assert rows['first ask'] == ('terminal', 'cancelled'), rows

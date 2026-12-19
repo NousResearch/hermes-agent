@@ -815,7 +815,17 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   // below on every tick). Weights are folded in separately for the budget.
   const groups = useMemo(() => buildGroups(structuralSignature), [structuralSignature])
   const identitySignature = useAuiState(s => transcriptIdentitySignature(s.thread.messages))
-  const [rowKeyLedger] = useState(() => new TranscriptRowKeys())
+  // Durable rows are per session: a fresh ledger per session keeps one session's
+  // row keys from ever carrying into another's.
+  const [rowKeyOwner, setRowKeyOwner] = useState(() => ({ sessionKey, ledger: new TranscriptRowKeys() }))
+
+  if (rowKeyOwner.sessionKey !== sessionKey) {
+    setRowKeyOwner({ sessionKey, ledger: new TranscriptRowKeys() })
+  }
+
+  // The setState above re-renders at once; this pass uses the old ledger, which
+  // is discarded with it, so nothing carries into the new session.
+  const rowKeyLedger = rowKeyOwner.ledger
   const renderEmpty = groups.length === 0 && Boolean(emptyPlaceholder)
 
   const { olderAvailable, expandWindow, expandNewerWindow, isHistorical, newerAvailable, returnToLatest } =

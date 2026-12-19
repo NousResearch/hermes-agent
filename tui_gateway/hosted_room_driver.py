@@ -599,7 +599,7 @@ class HostedRoomRuntime:
     def _stop_outcome(
         self, binding: HostedRoomBinding, task: Mapping[str, Any]) -> bool | _TerminalReceipt:
         transport, profile, session_id = self._open_session(binding, task)
-        if session_id is None:
+        if transport is None or profile is None or session_id is None:
             # A local turn cannot survive without its canonical session, so an authoritative
             # absence is a safe Stop acknowledgement (errors raise); a peer stays uncertain.
             return transport is not None and transport is self.rpc
@@ -608,9 +608,11 @@ class HostedRoomRuntime:
                 and callable(getattr(transport, "discard", None))):
             return self._discard_unknown_stop(transport, profile, session_id, task, info)
         if not _info_active(info):
-            # History was checked just before this probe: an inactive exact session cannot
-            # keep executing, and after a restart its process-local task marker is absent.
-            return True
+            # An inactive exact session cannot keep executing, and after a restart its
+            # process-local task marker is absent. A Discard may have committed the attempt's
+            # answer since history was last read: read it again, so that answer is settled rather
+            # than cancelled (a failed read raises, and the Stop stays pending).
+            return self._terminal_from_history(transport, profile, session_id, task) or True
         if not _info_is_active_for(info, task["identity"], require_exact=True):
             return self._interrupt_stale_admission(transport, binding, profile, session_id, info)
         result = transport.interrupt(

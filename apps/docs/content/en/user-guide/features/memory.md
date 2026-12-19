@@ -368,6 +368,13 @@ staged before this pinning existed has no verifiable target and is refused too:
 reject it and recreate the change. `/memory approve` lists the full text of
 every entry it overwrote or removed.
 
+`/memory pending` also previews each staged write against the store as it is
+now, without changing anything: the size it would leave the file at
+(`capacity if approved: 88/120 chars (memory)`), `over budget` when approval
+would be refused because the result exceeds the char limit, or `stale` when the
+entry it is pinned to has changed since it was staged. Each write is previewed
+on its own, so approving several adds their growth together.
+
 ## Background review notifications (`display.memory_notifications`)
 
 After a turn, the background self-improvement review may quietly save a memory

@@ -9,6 +9,7 @@ subcommand dispatch.
 
 import json
 import os
+import re
 import tempfile
 import shutil
 
@@ -267,6 +268,38 @@ def test_approve_refuses_unpinned_legacy_remove(hermes_home):
     assert "Approved 0" in out and "predates entry pinning" in out, out
     assert _REVIEWED in load_on_disk_store().memory_entries
     assert wa.get_pending(wa.MEMORY, pid) is not None
+
+
+def test_pending_list_previews_each_write_capacity_without_writing(hermes_home):
+    """/memory pending dry-runs each staged write alone: where it would leave the target,
+    which one approval would refuse as over budget, and which pinned entry went stale,
+    while memory, the pending records and the live store's failure count stay untouched."""
+    from hermes_cli.write_approval_commands import handle_pending_subcommand
+    from tools.memory_tool import MemoryStore
+    from approval import write_approval as wa
+    store = MemoryStore(memory_char_limit=80); store.load_from_disk()
+    assert store.add("memory", "Repo in ~/src/app")["success"]  # 17 chars
+    fits = wa.stage_write(wa.MEMORY, {"action": "add", "target": "memory", "content": "Tests: make test"},
+                          summary="fits", origin="foreground")["id"]
+    big = wa.stage_write(wa.MEMORY, {"action": "add", "target": "memory", "content": "x" * 70},
+                         summary="big", origin="foreground")["id"]
+    stale = wa.stage_write(wa.MEMORY, {"action": "batch", "target": "memory", "operations": [
+        {"action": "remove", "old_text": "Staging", "matched_entry": "Staging DB: retired"}]},
+        summary="stale", origin="background_review")["id"]
+    md = os.path.join(hermes_home, "memories", "MEMORY.md")
+    before = open(md, encoding="utf-8").read()
+
+    out = handle_pending_subcommand(wa.MEMORY, ["pending"], memory_store=store)
+
+    assert out is not None
+    # One block per record: its "  <id> ..." line plus the indented detail lines under it.
+    blocks = {block.split()[0]: block for block in re.split(r"\n  (?=\S)", out)[1:]}
+    assert "capacity if approved: 36/80 chars (memory)" in blocks[fits], out
+    assert "over budget: approving would put memory at 90/80 chars" in blocks[big], out
+    assert "stale: the pinned entry changed" in blocks[stale], out
+    assert open(md, encoding="utf-8").read() == before
+    assert wa.pending_count(wa.MEMORY) == 3 and store._consolidation_failures == 0
+
 
 def test_handle_approval_on(hermes_home):
     from hermes_cli.write_approval_commands import handle_pending_subcommand

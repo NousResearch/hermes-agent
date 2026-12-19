@@ -58,7 +58,7 @@ def test_reply_to_mode_is_always_a_known_mode(raw, expected):
     assert PlatformConfig.from_dict(data).reply_to_mode == expected
 
 
-@pytest.mark.parametrize("platform", [Platform.TELEGRAM, Platform.DISCORD])
+@pytest.mark.parametrize("platform", ["telegram", "discord", "buzz"])
 @pytest.mark.parametrize("block", [
     "  reply_to_mode: 'off'\n",
     "  reply_to_mode: off\n",  # YAML 1.1 reads a bare off as False
@@ -68,11 +68,11 @@ def test_root_level_block_reply_to_mode_reaches_a_secondary_profile(secondary, p
     """#172731: a root-level ``<platform>:`` block only reached ``reply_to_mode`` through the env
     bridge, which a multiplexed secondary skips, so the secondary kept quoting every reply."""
     (secondary / "config.yaml").write_text(
-        f"{platform.value}:\n  enabled: true\n{block}", encoding="utf-8")
+        f"{platform}:\n  enabled: true\n{block}", encoding="utf-8")
 
     cfg = _load_in_scope(secondary)
 
-    assert cfg.platforms[platform].reply_to_mode == "off"
+    assert cfg.platforms[Platform(platform)].reply_to_mode == "off"
 
 
 def test_root_level_block_reply_to_mode_beats_the_nested_one(secondary):
@@ -94,3 +94,37 @@ def test_authored_nested_extra_still_beats_the_root_block(secondary):
     cfg = _load_in_scope(secondary)
 
     assert cfg.platforms[Platform.TELEGRAM].reply_to_mode == "all"
+
+
+@pytest.fixture
+def launch(tmp_path, monkeypatch):
+    """The launch profile, whose hooks DO write ``TELEGRAM_REPLY_TO_MODE``; the env is restored after."""
+    import os
+    saved = dict(os.environ)
+    for key in [k for k in os.environ if k.startswith("TELEGRAM_")]:
+        monkeypatch.delenv(key)
+    home = tmp_path / "launch"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    discover_plugins()
+    yield home
+    os.environ.clear()
+    os.environ.update(saved)
+
+
+@pytest.mark.parametrize(("root", "nested", "expected"), [
+    ("sometimes", "all", "all"),  # an invalid root value never displaces a valid nested one
+    ("' ALL '", "'off'", "off"),  # the env route does not strip, so the padded value is ignored
+    ("'off'", "all", "off"),
+])
+@pytest.mark.parametrize("profile", ["launch", "secondary"])
+def test_a_secondary_resolves_like_the_launch_profile(profile, root, nested, expected, request):
+    """A secondary gets the typed value only where the launch profile's env route would apply it."""
+    home = request.getfixturevalue(profile)
+    (home / "config.yaml").write_text(
+        f"platforms:\n  telegram:\n    reply_to_mode: {nested}\n"
+        f"telegram:\n  enabled: true\n  reply_to_mode: {root}\n", encoding="utf-8")
+
+    cfg = _load_in_scope(home) if profile == "secondary" else load_gateway_config()
+
+    assert cfg.platforms[Platform.TELEGRAM].reply_to_mode == expected

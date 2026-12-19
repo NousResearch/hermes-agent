@@ -34,6 +34,9 @@ status display, gateway setup, and more.
   and returns the same values for `extra` (read `extra` first in the adapter
   via `_shared.extra_or_secret`).  Called during `load_gateway_config()`
   after the generic shared-key loop and before `_apply_env_overrides()`.
+  A returned `reply_to_mode` is the exception: it is a typed field, so under
+  a multiplexed secondary (env write skipped) the loader sets
+  `PlatformConfig.reply_to_mode` from it instead of `extra`.
 - `is_connected: (config) -> bool` — for env-only platforms use
   `_shared.env_is_connected("YOUR_TOKEN_VAR", ...)` instead of a hand-rolled
   `get_env_value` check.

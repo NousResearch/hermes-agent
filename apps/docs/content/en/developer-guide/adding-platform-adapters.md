@@ -642,6 +642,8 @@ The hook is invoked during `load_gateway_config()` after the generic shared-key 
 
 Exceptions raised by the hook are swallowed and logged at debug level — a misbehaving plugin never aborts gateway config load.
 
+The returned mapping is merged into `PlatformConfig.extra`, with one exception: a returned `reply_to_mode` is a typed field. On the launch profile it reaches `PlatformConfig.reply_to_mode` through your `*_REPLY_TO_MODE` env write. Under a multiplexed secondary profile, where env writes are skipped, the loader puts the returned value on that field instead (only `off`, `first` or `all`, as the env route accepts).
+
 
 ## Cron Delivery
 

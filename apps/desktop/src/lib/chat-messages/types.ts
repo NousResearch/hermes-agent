@@ -133,6 +133,10 @@ export type ChatMessage = {
   /** Something said to Voice Chat while a task ran (`display_metadata.voice_aside`): the mid-turn
    *  steer row, or the turn its leftover became. It continues that voice turn; it is not a new prompt. */
   voiceAside?: true
+  /** A mid-turn steer this user typed: the optimistic row the composer inserts, or the durable
+   *  `display_kind: steer` row the core persisted for it. Only such a row may drop the
+   *  model-facing `[OUT-OF-BAND USER MESSAGE]` delivery envelope when its words are compared. */
+  steering?: true
   /** Backend transcript rows this message represents — the hydration fold
    *  merges a turn's tool rows into the assistant message they belong to, so a
    *  message is not one backend row. The older-page offset (transcript-tail) is

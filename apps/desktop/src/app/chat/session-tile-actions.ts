@@ -493,7 +493,8 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
           id: messageId,
           role: 'user' as const,
           parts: [textPart(text)],
-          ...(voiceAside && { voiceAside: true as const })
+          ...(voiceAside && { voiceAside: true as const }),
+          ...(mode === 'steer' && { steering: true as const })
         }
 
         return { ...state, messages: [...state.messages, message] }

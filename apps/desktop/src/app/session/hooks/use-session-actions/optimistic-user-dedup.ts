@@ -155,17 +155,46 @@ export function optimisticUserAlreadyRepresented(
   )
 }
 
+/** The user's own words in a steering row. Only a row typed as steering may drop the
+ *  model-facing `[OUT-OF-BAND USER MESSAGE]` delivery envelope; an ordinary prompt that
+ *  happens to carry the marker text stays literal. */
+export function steeringText(message: ChatMessage): string {
+  const text = textWithoutReferenceLines(chatMessageText(message)).trim()
+
+  if (!message.steering) {
+    return text
+  }
+
+  const inner = text.match(/^\[OUT-OF-BAND USER MESSAGE[^\]]*\]\s*([\s\S]*?)\s*\[\/OUT-OF-BAND USER MESSAGE\]$/)
+
+  return (inner?.[1] ?? text).trim()
+}
+
+/** Committed steering rows of the newest turn on the page, in delivery order. */
+function committedSteersInTurn(nextMessages: ChatMessage[]): ChatMessage[] {
+  const promptIndex = nextMessages.findLastIndex(
+    message => message.role === 'user' && !message.steering && !isGatewaySystemMarker(message)
+  )
+  // A page that starts mid-turn has no prompt row: the turn's steers follow its newest reply.
+  const from =
+    promptIndex >= 0
+      ? promptIndex
+      : nextMessages.findLastIndex(message => message.role === 'assistant' && !isLiveTailRow(message))
+
+  return nextMessages.slice(from + 1).filter(message => message.role === 'user' && message.steering === true)
+}
+
 /**
- * Whether a committed user row already represents an optimistic `user-*` prompt.
- * #122079: the tolerant text/attachment arms stay inside the identity gate so a
- * rowId-bearing optimistic row is never swallowed by a committed row it provably
- * is not; matching `submissionId` pairs the same send even when stored text differs.
+ * Whether a committed user row already represents an optimistic `user-*` prompt by exact
+ * identity (the send it was submitted as) or by its attachment turn. #122079: the tolerant
+ * arms stay inside the identity gate so a rowId-bearing optimistic row is never swallowed
+ * by a committed row it provably is not. Word equality is matched by occurrence instead —
+ * see `optimisticUserMatchedOnPage`.
  */
 export function optimisticUserMatchesCommitted(message: ChatMessage, candidate: ChatMessage): boolean {
   return (
     !conflictingTranscriptIdentity(message, candidate) &&
     (heldSubmissionIds(candidate).some(id => message.id === `user-${id}`) ||
-      textWithoutReferenceLines(chatMessageText(candidate)) === textWithoutReferenceLines(chatMessageText(message)) ||
       sameAttachmentTurn(candidate, message))
   )
 }
@@ -174,15 +203,64 @@ function isOptimisticUserMessage(message: ChatMessage): boolean {
   return message.role === 'user' && message.id.startsWith('user-')
 }
 
+/**
+ * Whether the page already holds the committed row for this optimistic `user-*` row.
+ *
+ * Words are matched by occurrence, never by presence alone: one turn can carry identical
+ * repeated corrections (or prompts), so the n-th local row with these words is acknowledged
+ * by the n-th committed twin and no further — an unpersisted repeat keeps its bubble.
+ *
+ * A mid-turn steer adds the turn's committed steer rows to the candidate pool. The core
+ * persists its words as a `display_kind: steer` row wherever the model read it — above the
+ * live reply, and often already on both pages by the time a refresh arrives — so the
+ * acknowledged-boundary window (`acknowledgedUserCandidates`) alone never sees it.
+ */
 function optimisticUserMatchedOnPage(
   message: ChatMessage,
   lastStoredRowId: number,
-  acknowledgedUserCandidates: ChatMessage[]
+  acknowledgedUserCandidates: ChatMessage[],
+  committedSteers: ChatMessage[],
+  previousMessages: ChatMessage[],
+  index: number
 ): boolean {
-  return (
-    (message.rowId !== undefined && message.rowId <= lastStoredRowId) ||
-    acknowledgedUserCandidates.some(candidate => optimisticUserMatchesCommitted(message, candidate))
-  )
+  if (message.rowId !== undefined && message.rowId <= lastStoredRowId) {
+    return true
+  }
+
+  if (acknowledgedUserCandidates.some(candidate => optimisticUserMatchesCommitted(message, candidate))) {
+    return true
+  }
+
+  const text = steeringText(message)
+
+  if (!text) {
+    return false
+  }
+
+  const candidates = message.steering ? [...acknowledgedUserCandidates, ...committedSteers] : acknowledgedUserCandidates
+  const seen = new Set<string>()
+  const pool = candidates.filter(candidate => {
+    if (seen.has(candidate.id)) {
+      return false
+    }
+
+    seen.add(candidate.id)
+
+    return true
+  })
+  const committedWords = pool.filter(
+    candidate => !conflictingTranscriptIdentity(message, candidate) && steeringText(candidate) === text
+  ).length
+
+  if (!committedWords) {
+    return false
+  }
+
+  const earlierLocalWords = previousMessages
+    .slice(0, index)
+    .filter(row => isOptimisticUserMessage(row) && steeringText(row) === text).length
+
+  return earlierLocalWords < committedWords
 }
 
 function optimisticUserCoveredByTruncatedPage(
@@ -232,11 +310,22 @@ export function optimisticUserPersistedOnPage(params: {
     refusedCounterparts
   } = params
 
+  const committedSteers = committedSteersInTurn(nextMessages)
+
   if (optimisticUserAlreadyRepresented(message, liveOptimisticUsers, refusedCounterparts)) {
     return true
   }
 
-  if (optimisticUserMatchedOnPage(message, lastStoredRowId, acknowledgedUserCandidates)) {
+  if (
+    optimisticUserMatchedOnPage(
+      message,
+      lastStoredRowId,
+      acknowledgedUserCandidates,
+      committedSteers,
+      previousMessages,
+      index
+    )
+  ) {
     return true
   }
 
@@ -246,7 +335,14 @@ export function optimisticUserPersistedOnPage(params: {
     (candidate, at) =>
       at > index &&
       isOptimisticUserMessage(candidate) &&
-      optimisticUserMatchedOnPage(candidate, lastStoredRowId, acknowledgedUserCandidates)
+      optimisticUserMatchedOnPage(
+        candidate,
+        lastStoredRowId,
+        acknowledgedUserCandidates,
+        committedSteers,
+        previousMessages,
+        at
+      )
   )
 
   if (laterPromptPersisted) {
@@ -274,11 +370,7 @@ export function isInflightUserAlreadyPersisted(params: {
     return false
   }
 
-  if (
-    latestUserRun.some(
-      message => textWithoutReferenceLines(chatMessageText(message)) === textWithoutReferenceLines(inflightUser)
-    )
-  ) {
+  if (latestUserRun.some(message => steeringText(message) === textWithoutReferenceLines(inflightUser).trim())) {
     return true
   }
 

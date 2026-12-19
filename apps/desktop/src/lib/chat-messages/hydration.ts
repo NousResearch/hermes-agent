@@ -979,6 +979,10 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       ...promptSubmission(message),
       ...replyToField(message),
       ...voiceAsideField(message),
+      // A durable mid-turn steer row: its `display_content` already carries the user's own
+      // words; the flag marks it so comparisons may also unwrap an older row that kept the
+      // model-facing `[OUT-OF-BAND USER MESSAGE]` envelope.
+      ...(displayRole === 'user' && message.display_kind === 'steer' ? { steering: true as const } : {}),
       ...(pendingAbsorbedRows > 0 ? { serverRowSpan: pendingAbsorbedRows + 1 } : {}),
       ...(reactions.length ? { reactions } : {}),
       ...(message.role === 'assistant' && messageInterrupted(message.display_metadata) ? { interrupted: true } : {}),

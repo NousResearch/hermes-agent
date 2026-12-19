@@ -11,7 +11,7 @@ import {
   threadScrollTargetTop
 } from '@/store/thread-scroll'
 
-import { captureReadingAnchor } from './reading-anchor'
+import { captureReadingAnchor, readingAnchorTop } from './reading-anchor'
 import type { ReaderHold } from './use-reader-hold'
 
 /** The timeline rail: pressing a tick, or Enter/Space on one, jumps the transcript. */
@@ -424,11 +424,34 @@ export function useThreadResizePin({
       }
     }
 
+    let previousWidth = el.clientWidth
+    let consumedInput = readerInput.get(el)
+    const pendingInput = () => {
+      const input = readerInput.get(el)
+
+      return input && input !== consumedInput && performance.now() - input.at <= READER_INTENT_WINDOW_MS
+    }
+    const stationaryReader = (top: number, metrics: ThreadScrollRestoreResizeMetrics) =>
+      hold.active &&
+      (top === lastTop || (top < lastTop && Math.abs(metrics.scrollHeight - metrics.clientHeight - top) <= 1)) &&
+      !pendingInput() &&
+      !activePress &&
+      !isEditing(el) &&
+      !isSelecting(el) &&
+      !isTimelineJumping(el) &&
+      !stickState.animation
+
     const update = () => {
       const nextResizeMetrics = resizeMetrics()
 
       const top = el.scrollTop
 
+      // Closing the dock can shrink the scroll range past the held top. If
+      // Chrome sends that clamp first, leave the saved reply for onResize.
+      if (top < lastTop && stationaryReader(top, nextResizeMetrics) && el.clientWidth !== previousWidth) {
+        return
+      }
+      consumedInput = readerInput.get(el)
       if (loadSettledRef.current && !isHistorical && !isEditing(el)) {
         trackReader(nextResizeMetrics, top)
       }
@@ -483,6 +506,9 @@ export function useThreadResizePin({
       shouldReapplyFrozenThreadScrollOffset(state, settled, previousResizeMetrics, next)
 
     const onResize = () => {
+      const width = el.clientWidth
+      const reflowed = previousWidth !== width
+      previousWidth = width
       const nextResizeMetrics = resizeMetrics()
       const settledLive = loadSettledRef.current && !isHistorical
       // The one read of the frame, taken before any write below. Every comparison and the final
@@ -529,6 +555,19 @@ export function useThreadResizePin({
           el.scrollTop = pinnedTop
           ownPinnedScrollTop = pinnedTop
           resolvedTop = pinnedTop
+        }
+      }
+
+      // Opening a dock rewraps earlier turns without moving scrollTop. Correct
+      // only a stationary reader, before paint. A pending scroll, a drag or a
+      // jump owns the view; ordinary stream growth needs no scroll correction.
+      if (reflowed && settledLive && stationaryReader(top, nextResizeMetrics)) {
+        const anchored = readingAnchorTop(el, liveScrollStateRef.current)
+        if (anchored !== undefined && Math.abs(top - anchored) > 1) {
+          const maxTop = nextResizeMetrics.scrollHeight - nextResizeMetrics.clientHeight
+          resolvedTop = Math.max(0, Math.min(anchored, maxTop))
+          el.scrollTop = resolvedTop
+          lastTop = resolvedTop
         }
       }
 

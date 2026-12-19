@@ -17,6 +17,26 @@ def committed_row_id(message: Any) -> int | None:
     return row_id if message.get(_DB_PERSISTED_MARKER) and type(row_id) is int and row_id > 0 else None
 
 
+def _same_stored_body(stored: Any, raw: Any) -> bool:
+    """Compare the stored row verbatim against the reply or either storage path's output."""
+    if stored == raw:
+        return True
+    if not isinstance(stored, str) or not isinstance(raw, str):
+        return False
+    try:
+        from agent.redact_phone_policy import redact_assistant_reply
+
+        # Codex scrubs as written; chat first removes reasoning and trims whitespace.
+        if stored == redact_assistant_reply(raw):
+            return True
+        from agent.agent_runtime_helpers import strip_think_blocks
+
+        visible = strip_think_blocks(None, raw).strip()
+        return visible != raw and stored == redact_assistant_reply(visible)
+    except Exception:  # health: allow BLE001 -- a failed transform cannot verify the row
+        return False
+
+
 def persisted_turn_receipt(
     messages: Any, start: Any, history: list, raw: Any, status: str, *,
     compression_unchanged: bool, prefix_row_matches: Callable[[Any, Any], bool],
@@ -53,7 +73,8 @@ def persisted_turn_receipt(
     last = tail[-1]
     # Equality only verifies the structurally selected final row's body: it never selects an identity.
     if (status == "complete" and last.get("role") == "assistant" and not last.get("tool_calls")
-            and last.get("content") == raw and (final_id := committed_row_id(last)) is not None):
+            and _same_stored_body(last.get("content"), raw)
+            and (final_id := committed_row_id(last)) is not None):
         receipt["final_assistant_row_id"] = final_id
     prefix_unchanged = start == len(history) and all(
         prefix_row_matches(before, after) for before, after in zip(history, messages[:start]))

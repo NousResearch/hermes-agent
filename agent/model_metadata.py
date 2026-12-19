@@ -34,7 +34,8 @@ from hermes_constants import OPENROUTER_MODELS_URL, openrouter_variant_base
 from agent.message_metadata import PERSISTENCE_ONLY_MESSAGE_FIELDS, unpriced_replay_fields, without_persistence_fields
 from agent.replayed_reasoning import codex_reasoning_replay_tokens, strip_opaque_replay_items
 from agent.model_metadata_token_memo import (  # _MSG_TOKENS_CACHE: tests and benches read it here
-    _MSG_TOKENS_CACHE, MemoPins, lookup_message_tokens, message_fingerprint, remember_message_tokens,
+    _MSG_TOKENS_CACHE, MemoPins, lookup_message_tokens, lookup_tools_tokens, message_fingerprint,
+    remember_message_tokens, remember_tools_tokens,
 )
 from agent.media_input import AUDIO_PART_TYPES, audio_context_tokens
 from session_rules.turns import _IMAGE_PART_TYPES
@@ -2451,9 +2452,9 @@ def estimate_request_tokens_rough(
     return total
 
 
-# Keyed by ``id(tools)``; bounded, oldest-first eviction. Repeated ``str(tools)`` on
-# large schemas stalls GUI event loops under GIL pressure.
-_TOOLS_TOKENS_CACHE: dict[int, tuple[int, str, str, int]] = {}
+# Keyed by ``id(tools)``; bounded, oldest-first eviction. Entries pin the list so the id
+# cannot be recycled into a stale hit (#172852); ``str(tools)`` on big schemas stalls GUI loops.
+_TOOLS_TOKENS_CACHE: dict[int, tuple[int, str, str, int, list[dict[str, Any]]]] = {}
 _TOOLS_TOKENS_CACHE_MAX = 256
 
 
@@ -2471,9 +2472,9 @@ def _estimate_tools_tokens_rough(tools: list[dict[str, Any]]) -> int:
         return 0
     key = id(tools)
     signature = (len(tools), _tool_name_for_cache(tools[0]), _tool_name_for_cache(tools[-1]))
-    cached = _TOOLS_TOKENS_CACHE.get(key)
-    if cached is not None and cached[:3] == signature:
-        return cached[3]
+    cached = lookup_tools_tokens(_TOOLS_TOKENS_CACHE, key, signature, tools)
+    if cached is not None:
+        return cached
     # Sum the major schema fields (descriptions + parameters dominate).
     total_chars = 0
     for tool in tools:
@@ -2488,7 +2489,5 @@ def _estimate_tools_tokens_rough(tools: list[dict[str, Any]]) -> int:
         except Exception:
             total_chars += len(str(params))
     tokens = (total_chars + 3) // 4
-    if len(_TOOLS_TOKENS_CACHE) >= _TOOLS_TOKENS_CACHE_MAX:
-        _TOOLS_TOKENS_CACHE.pop(next(iter(_TOOLS_TOKENS_CACHE)), None)
-    _TOOLS_TOKENS_CACHE[key] = (*signature, tokens)
+    remember_tools_tokens(_TOOLS_TOKENS_CACHE, _TOOLS_TOKENS_CACHE_MAX, key, (*signature, tokens, tools))
     return tokens

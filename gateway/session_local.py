@@ -453,9 +453,13 @@ def publish_local_policy(authority, session_id, *, evict=True):
 def _lazy_model(authority, policy):
     """The model a not-yet-built session will run: with no provider pinned, the free tier's agent
     build pins ``nous/welcome`` even for a bare launch model (``pin_model_for_route``)."""
-    model = policy.current_model(authority) if policy else None
-    if (policy is None or json.loads(policy.request_json).get('base_url')
-            or str(policy.provider or '').strip().lower() not in {'', 'auto'}):
+    if policy is None:
+        return None
+    from hermes_cli.runtime_provider import uses_local_endpoint
+    config, model = policy.effective(authority, secrets=False)
+    route = config.get('model') or {}
+    if (json.loads(policy.request_json).get('base_url') or uses_local_endpoint(route)
+            or str(route.get('provider') or '').strip().lower() not in {'', 'auto'}):
         return model
     from gateway.session_authorities import owner_scope
     from hermes_cli.anon_auth import GUEST_MODEL, free_tier_route

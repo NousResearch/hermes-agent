@@ -73,6 +73,8 @@ async def test_a_beat_after_a_reset_pins_the_routed_successor_and_lands_once(hea
     assert pinned == child
     local = _local_owner(headless.authority)
     assert _bot_sessions(headless.authority, local.actor)['canonical_session']['resolved_id'] == child
+    listed = await _headless_gateway._rpc(local, 'session.list', title='Bot Chat')
+    assert listed['sessions'][0]['resolved_id'] == child
     assert bot_chat_tip(headless.authority, child)['id'] == child
     with pytest.raises(AuthorityRefusal) as refused:
         await _deliver(headless.authority, 'c', root)

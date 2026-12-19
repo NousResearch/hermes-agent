@@ -68,6 +68,7 @@ class FailoverReason(enum.Enum):
     multimodal_tool_content_unsupported = "multimodal_tool_content_unsupported"  # Provider rejected list-type content in tool messages (e.g. Xiaomi MiMo) — downgrade to text and retry
     reasoning_mandatory = "reasoning_mandatory"  # Route rejects reasoning: {enabled: false} — send the disable no more on this route and retry
     reasoning_configuration = "reasoning_configuration"  # Workspace refused the effort; requires a configuration change
+    context_window_too_small = "context_window_too_small"
 
     # Provider-specific
     thinking_signature = "thinking_signature"  # Anthropic thinking block sig invalid
@@ -1116,8 +1117,11 @@ def _moa_special_cases(c: _Ctx) -> Optional[Verdict]:
     # back would silently replace the MoA route with a single model (#55933).
     if c.provider_slug == "moa" and any(s in str(c.error) for s in _MOA_ADAPTER_SHAPE_BUGS):
         return _v(_R.format_error, retryable=False)
+    # TYPED refusals win before text matching (the floor refusal says "context window"); also MoA presets.
+    from agent.context_floor import MinimumContextWindowError
     from agent.errors import InvalidProviderResponseError, MoAPresetNotFoundError, RedirectRefusedError
-    typed = ((MoAPresetNotFoundError, _v(_R.model_not_found, retryable=False)),  # renamed/deleted preset: config error
+    typed = ((MinimumContextWindowError, _v(_R.context_window_too_small, retryable=False, should_compress=False, should_fallback=False)),
+             (MoAPresetNotFoundError, _v(_R.model_not_found, retryable=False)),  # renamed/deleted preset: config error
              (InvalidProviderResponseError, _v(_R.incomplete_response, **_ABORT_FALLBACK)),
              (RedirectRefusedError, _v(_R.unknown, **_ABORT_FALLBACK)))  # every resend meets the same redirect
     return next((verdict for kind, verdict in typed if isinstance(c.error, kind)), None)

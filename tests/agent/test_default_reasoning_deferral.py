@@ -66,6 +66,39 @@ def test_gate_refuses_missing_effort_and_non_chat_wires():
         ) is False
 
 
+def test_gate_refuses_an_explicit_request_override():
+    """A request_overrides reasoning_effort is never the profile default, even when its
+    value differs from the default (the reviewer's regression)."""
+    from agent.turn_api_request import _default_reasoning_present
+    agent = _Agent()
+    agent.request_overrides = {"reasoning_effort": "high"}
+    api_kwargs = {"model": "moonshotai/kimi-k3", "reasoning_effort": "high"}
+    with patch("agent.models_dev.get_model_capabilities", return_value=None):
+        assert _default_reasoning_present(agent, api_kwargs) is False
+
+
+def test_gate_refuses_an_explicit_override_equal_to_the_default():
+    """The stricter case: an override equal to the profile default must still be visible
+    to the middleware — the default is never deferred over an explicit value."""
+    from agent.turn_api_request import _default_reasoning_present
+    agent = _Agent()
+    agent.request_overrides = {"reasoning_effort": "medium"}
+    api_kwargs = {"model": "moonshotai/kimi-k3", "reasoning_effort": "medium"}
+    with patch("agent.models_dev.get_model_capabilities", return_value=None):
+        assert _default_reasoning_present(agent, api_kwargs) is False
+
+
+def test_gate_still_defers_with_other_overrides():
+    """request_overrides carrying only unrelated keys (e.g. speed) must not disable the
+    deferral — the payload's reasoning_effort is still the profile default."""
+    from agent.turn_api_request import _default_reasoning_present
+    agent = _Agent()
+    agent.request_overrides = {"speed": "fast"}
+    api_kwargs = {"model": "moonshotai/kimi-k3", "reasoning_effort": "medium"}
+    with patch("agent.models_dev.get_model_capabilities", return_value=None):
+        assert _default_reasoning_present(agent, api_kwargs) is True
+
+
 def test_reapply_fills_the_profile_default_when_the_plugin_left_it_bare():
     from agent.turn_api_request import _reapply_default_reasoning
     agent = _Agent()

@@ -71,6 +71,13 @@ def _default_reasoning_present(agent: Any, api_kwargs: Any) -> bool:
         return False
     if getattr(agent, "reasoning_config", None) is not None:
         return False
+    # An explicit reasoning_effort from request_overrides — the one per-request channel that
+    # lands top-level keys after the profile extras — is never the profile default: the
+    # middleware must see the user's value, and the default must not replace it. The
+    # fast-window / tier layers only ever layer speed/service_tier, never reasoning_effort.
+    overrides = getattr(agent, "request_overrides", None)
+    if isinstance(overrides, dict) and "reasoning_effort" in overrides:
+        return False
     try:
         from agent.reasoning_params import unset_reasoning_default
         default = unset_reasoning_default(agent)

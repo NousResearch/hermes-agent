@@ -10,12 +10,7 @@ import {
 } from '@/components/pane-shell/tree/model'
 import { resolveDisplayedGroupPanes } from '@/components/pane-shell/tree/renderer/strip-visibility'
 import { paneChrome } from '@/components/pane-shell/tree/renderer/track-model'
-import {
-  $hiddenTreePanes,
-  $layoutTree,
-  $narrowViewport,
-  isSessionStripPane
-} from '@/components/pane-shell/tree/store'
+import { $hiddenTreePanes, $layoutTree, $narrowViewport, isSessionStripPane } from '@/components/pane-shell/tree/store'
 import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
 import { $workspaceMode, $workspaceOwnerKey, workspaceScopeKey } from '@/components/pane-shell/workspace-scope'
 import { $registryVersion, registry } from '@/contrib/registry'
@@ -47,7 +42,8 @@ export function isConversationPane(paneId: string): boolean {
  *  chat's place, so in Simple mode its zone carries the chat column's right-sidebar toggle. */
 export function isPageTabPane(paneId: string): boolean {
   return (
-    paneId.startsWith(`${ROUTE_TILE_PREFIX}:`) || (paneId.startsWith('plugin-workspace:') && !isConversationPane(paneId))
+    paneId.startsWith(`${ROUTE_TILE_PREFIX}:`) ||
+    (paneId.startsWith('plugin-workspace:') && !isConversationPane(paneId))
   )
 }
 

@@ -123,7 +123,10 @@ export function createNotificationTray<T extends TrayItemSource>(items: readonly
     },
     clear: id => {
       const states = $states.get()
-      const token = announced(states, items.findIndex(item => item.id === id))
+      const token = announced(
+        states,
+        items.findIndex(item => item.id === id)
+      )
 
       if (token === null) {
         return

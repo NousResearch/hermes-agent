@@ -118,13 +118,29 @@ _opened: OrderedDict[str, tuple[str, LiveCredential]] = OrderedDict()
 _opened_lock = threading.Lock()
 
 
+# AuthError codes meaning "no ChatGPT sign-in is stored at all" — a normal state for profiles
+# that voice on Grok/Gemini or an API key, not a fault. Every voice-status probe (the desktop
+# polls /api/audio/voice-live/status) lands here on such profiles, so warning per probe spams
+# errors.log with a message the user cannot act on until they add a sign-in.
+_NO_SIGNIN_CODES = frozenset({
+    "codex_auth_missing",
+    "codex_auth_missing_access_token",
+    "codex_auth_missing_refresh_token",
+})
+
+
 def _chatgpt_sign_in(read_only: bool) -> Optional[LiveCredential]:
     """The profile's ``openai-codex`` sign-in (bearer + Codex base URL), or None."""
     try:
         creds = auth_codex.resolve_codex_runtime_credentials(read_only=read_only)
     except (AuthError, httpx.HTTPError, OSError) as exc:
         # A refresh the login server cannot answer must not block a working API key (auto).
-        logger.warning("GPT-Live: the ChatGPT sign-in is unavailable (%s)", type(exc).__name__)
+        # "No sign-in configured" is expected, not a fault: log it quietly and only warn when
+        # a stored sign-in fails to resolve or refresh.
+        if isinstance(exc, AuthError) and exc.code in _NO_SIGNIN_CODES:
+            logger.debug("GPT-Live: no ChatGPT sign-in configured (%s)", exc.code)
+        else:
+            logger.warning("GPT-Live: the ChatGPT sign-in is unavailable (%s)", type(exc).__name__)
         return None
     token = str(creds.get("api_key") or "").strip()
     base = str(creds.get("base_url") or "").strip().rstrip("/")

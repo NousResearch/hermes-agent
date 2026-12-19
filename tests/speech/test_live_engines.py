@@ -580,3 +580,36 @@ def test_a_chatgpt_refresh_the_login_server_cannot_answer_leaves_the_api_key_wor
     assert live.gpt_live_status({})["source"] == "OpenAI API key"
     result = create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))
     assert dialled == ["https://api.openai.com/v1/live/sessions"] and result["transport"]["sdp"] == "answer"
+
+
+@pytest.mark.parametrize("code", ["codex_auth_missing", "codex_auth_missing_access_token",
+                                  "codex_auth_missing_refresh_token"])
+def test_a_missing_chatgpt_sign_in_is_quiet_but_a_broken_one_still_warns(openai_creds, monkeypatch, caplog, code):
+    """A profile without a ChatGPT sign-in is a normal state, not a fault: every voice-status
+    probe lands on it, so it must not log a warning per probe. A sign-in that exists but cannot
+    be resolved (login server unreachable) is a genuine failure and must keep warning."""
+    import logging
+
+    import httpx
+    from hermes_cli import auth_codex
+    from hermes_cli.auth_constants import AuthError
+
+    _use_config(monkeypatch, {"voice_chat_mode": "gpt-live"})
+
+    # 1. No sign-in stored (the common case): status resolves, nothing is warned.
+    def missing(**_kw):
+        raise AuthError("No Codex credentials stored", provider="openai-codex", code=code)
+
+    monkeypatch.setattr(auth_codex, "resolve_codex_runtime_credentials", missing)
+    with caplog.at_level(logging.WARNING, logger="speech.voice.live"):
+        assert live.gpt_live_status({})["available"] is False
+    assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+    # 2. A stored sign-in the login server cannot answer: still warns.
+    def unreachable(**_kw):
+        raise httpx.ConnectError("auth.openai.com unreachable")
+
+    monkeypatch.setattr(auth_codex, "resolve_codex_runtime_credentials", unreachable)
+    with caplog.at_level(logging.WARNING, logger="speech.voice.live"):
+        live.gpt_live_status({})
+    assert any("ChatGPT sign-in is unavailable" in r.getMessage() for r in caplog.records)

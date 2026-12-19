@@ -2,9 +2,19 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `d0f28080fca7f95cc3d76f295a489024eb44fb0a`
+Pinned commit: `a0e9591e6389a553c9f9d8c483babbefe271c882`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `a0e9591e638`
+
+The interval `d0f28080fca7f95cc3d76f295a489024eb44fb0a..a0e9591e6389a553c9f9d8c483babbefe271c882` contains **1 non-merge commit** (**1 total** including **0 merge commits**). The commit diff touches **4 commit-file entries** across **4 distinct paths** and sums to **`+101/-0`**; with one commit, the net tree delta is likewise **4 files**, **`+101/-0`**. The cumulative interval `580460aaab995a8091689a1ef53f4fe0191d97eb..a0e9591e6389a553c9f9d8c483babbefe271c882` contains **2,454 non-merge commits** (**2,612 total** including **158 merge commits**). Its individual non-merge commit diffs touch **8,400 commit-file entries** across **3,091 distinct path entries** and sum to **`+199,582/-51,630`**; the net tree delta is **3,059 files**, **`+176,521/-28,569`** (**net `+147,952`**), because the message component already appears in the cumulative delta. Neither interval changes a `.rs` path. The new commit changes no `skills/`, `optional-skills/`, or `locales/` path; the cumulative net delta's **3** `skills/`, **7** `optional-skills/`, and **35** `locales/` paths all predate this interval. No Rust source was changed.
+
+The commit takes the edit hold when the message edit action is opened from the keyboard (Enter or Space without a prior pointer press), so an edit that wraps does not move the editor. Timeline navigation keys (ArrowUp, ArrowDown, Home, End) on a tick keep the rail's focus on the destination tick through a re-render or a virtualized focus move, until the next pointer move or other key. Coverage adds a timeline keyboard-focus test and a keyboard edit-gesture case.
+
+| Upstream commit | Subsystem | Files | `+/-` | Change |
+|---|---|---|---:|---|
+| `a0e9591e6389` | desktop message edit and timeline focus | 4 | `+101/-0` | A keyboard edit open takes the edit hold before the editor mounts, and timeline navigation keys keep focus on the destination tick until pointer movement or another key. |
 
 ## Synchronization through `d0f28080fca`
 

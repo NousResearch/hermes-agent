@@ -919,6 +919,7 @@ let
           ''
             ${run}${configFiles.mergeScript} ${configFiles.generated} ${hermesHome}/config.yaml
             ${run}chmod ${modes.config} ${hermesHome}/config.yaml
+            ${lib.optionalString (owner != null) "${run}chown -h ${owner} ${hermesHome}/config.yaml"}
           ''
       }
 

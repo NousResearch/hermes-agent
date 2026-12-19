@@ -30,6 +30,7 @@ import {
   SelectLabel,
   SelectTrigger,
   SelectValue,
+  Switch,
   Tip,
   useI18n,
   useMutation,
@@ -320,12 +321,14 @@ function BoardSettingsDialog({ board, onClose }: { board: BoardMeta | null; onCl
   const [project, setProject] = useState<BoardProjectChoice>(NO_CHOICE)
   // Set once the user picks: a later project-list refresh must not overwrite their choice.
   const [edited, setEdited] = useState(false)
+  const [decisionLog, setDecisionLog] = useState(false)
   // Null while closed — see RenameBoardDialog on why this can't live inside
   // the mutation callback.
   const slug = board?.slug ?? ''
 
   useEffect(() => {
     setEdited(false)
+    setDecisionLog(Boolean(board?.decision_log))
   }, [board])
 
   useEffect(() => {
@@ -337,7 +340,7 @@ function BoardSettingsDialog({ board, onClose }: { board: BoardMeta | null; onCl
   // The name lives in the rename dialog; '' clears the scope, which also
   // drops the mirrored default_workdir on the backend.
   const save = useBoardWrite(
-    () => updateBoard(slug, projectFields(project)),
+    () => updateBoard(slug, { ...projectFields(project), decision_log: decisionLog }),
     onClose
   )
 
@@ -362,6 +365,13 @@ function BoardSettingsDialog({ board, onClose }: { board: BoardMeta | null; onCl
         }}
         value={project}
       />
+      <label className="flex flex-col gap-1">
+        <span className="flex cursor-pointer items-center gap-2 text-[0.75rem] text-(--ui-text-secondary)">
+          <Switch aria-label={k.decisionLog} checked={decisionLog} onCheckedChange={setDecisionLog} size="xs" />
+          {k.decisionLog}
+        </span>
+        <span className="text-[0.6875rem] leading-relaxed text-(--ui-text-quaternary)">{k.decisionLogHint}</span>
+      </label>
     </BoardDialog>
   )
 }

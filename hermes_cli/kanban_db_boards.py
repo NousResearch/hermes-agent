@@ -51,6 +51,8 @@ def read_board_metadata(board: Optional[str] = None) -> dict:
         # The agent whose projects.db holds project_id. Absent on boards made before it was
         # recorded: those resolve in the requesting agent's store, as they always did.
         "project_profile": None,
+        # Workers on this board comment each decision as they make it.
+        "decision_log": False,
         "created_at": None,
         "archived": False,
     }
@@ -73,7 +75,7 @@ def write_board_metadata(
     board: Optional[str], *, name: Optional[str] = None, description: Optional[str] = None,
     icon: Optional[str] = None, color: Optional[str] = None, archived: Optional[bool] = None,
     default_workdir: Optional[str] = None, project_id: Optional[str] = None,
-    project_profile: Optional[str] = None,
+    project_profile: Optional[str] = None, decision_log: Optional[bool] = None,
 ) -> dict:
     """Create/update ``board.json``; unmentioned fields are preserved, ``created_at``
     set on first write. ``project_id``/``project_profile``/``default_workdir``: ``None`` =
@@ -90,6 +92,8 @@ def write_board_metadata(
             meta[key] = str(value)
     if archived is not None:
         meta["archived"] = bool(archived)
+    if decision_log is not None:
+        meta["decision_log"] = bool(decision_log)
     if project_id is not None and project_profile is None:
         project_profile = ""  # a project set without its owner (or cleared) keeps no stale owner
     for key, value in (("default_workdir", default_workdir), ("project_id", project_id),

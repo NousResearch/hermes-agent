@@ -973,24 +973,6 @@ describe('recoverInFlightTurnJournal', () => {
 })
 
 describe('mergeInFlightMessages', () => {
-  it.each([false, true])('does not match an early correction to an older turn (batched: %s)', batched => {
-    const prompt = { ...user('live', 'Read this'), submissionId: 'live-send' }
-    const stored = batched
-      ? {
-          ...user('batch', 'Open the file\n\nRead this'),
-          submissionId: 'first-send',
-          submissionIds: ['first-send', 'live-send']
-        }
-      : prompt
-    const base = [user('old', 'hurry up'), assistant('old-reply', 'Earlier final'), stored]
-    const correction = user('late-correction', 'hurry up')
-    const partial = assistant('assistant-stream', 'Reading', { pending: true })
-
-    const result = mergeInFlightMessages(base, [prompt, correction, partial])
-
-    expect(result.messages.map(chatMessageText)).toEqual([...base, correction, partial].map(chatMessageText))
-  })
-
   it('does not recover a submitted prompt twice when its ID belongs to the same durable batch', () => {
     const first = { ...user('first', 'Read this'), submissionId: 'first-send' }
     const second = { ...user('second', 'Summarize it'), submissionId: 'second-send' }

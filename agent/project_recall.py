@@ -100,9 +100,20 @@ def refuse_refile_across_boundary(store, session_id: str, membership) -> None:
     # row of it shares that start, so the requested row's side is the side of each row the refile changes.
     project, started = current
     target = membership.project_id if membership.state == "assigned" else None
+    if _carries_nothing(store, session_id):
+        # A new chat filed before its first prompt (Desktop's "New chat in <project>"): nothing was built from
+        # either side yet, so it starts clean on the side it is filed to.
+        return
     if scope.side_of(project, started) != scope.side_of(target, started):
         raise AuthorityRefusal("invalid_project", field="project_id", detail=(
             "a chat cannot move into or out of a project with project-only recall; start a new chat there instead"))
+
+
+def _carries_nothing(store, session_id: str) -> bool:
+    """True for a chat with no messages, no stored system prompt and no parent: no history or memory to carry."""
+    record = _get(store, session_id)
+    return (record is not None and not record.message_count and not record.system_prompt
+            and not record.parent_session_id)
 
 
 def project_memory_dir(home: Path | str, project_id: str) -> Path:

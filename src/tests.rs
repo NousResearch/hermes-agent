@@ -1552,6 +1552,34 @@ mod driver_tests {
         })
     }
 
+    #[test]
+    fn environment_store_opens_healthy_state_without_wal_quarantine() {
+        let directory = tempdir().unwrap();
+        let home = HermesHome::new(directory.path().join("home"), "default").unwrap();
+        home.ensure_layout().unwrap();
+        let environment = Environment {
+            home,
+            config: HermesConfig::default(),
+            secrets: Arc::new(SecretScope::in_memory()),
+        };
+        let store = environment.store().unwrap();
+        assert!(environment.home.db_file().is_file());
+        drop(store);
+        let quarantined_wal = std::fs::read_dir(environment.home.root())
+            .unwrap()
+            .any(|entry| {
+                entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("state.db-wal.corrupt.")
+            });
+        assert!(
+            !quarantined_wal,
+            "a healthy state store must not quarantine its WAL sidecar"
+        );
+    }
+
     #[tokio::test]
     async fn interactive_approval_round_trips_choices_and_survives_stray_responses() {
         let harness = DriverHarness::new();

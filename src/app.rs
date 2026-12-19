@@ -96,7 +96,18 @@ impl Environment {
 
     /// Open the profile's persistent state store.
     pub(crate) fn store(&self) -> HermesResult<Arc<StateStore>> {
-        Ok(Arc::new(StateStore::open(&self.home.db_file())?))
+        let (store, quarantined) = StateStore::open_with_wal_quarantine(&self.home.db_file())?;
+        if let Some(sidecar) = quarantined {
+            let sidecar = sidecar.file_name().map_or_else(
+                || "unknown".to_owned(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+            tracing::warn!(
+                %sidecar,
+                "quarantined corrupted state-store WAL sidecar during open"
+            );
+        }
+        Ok(Arc::new(store))
     }
 
     /// Construct the profile's skill manager.

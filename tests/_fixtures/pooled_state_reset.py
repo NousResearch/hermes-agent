@@ -204,7 +204,7 @@ def _reset_env_loader() -> None:
         "_LOADED_DOTENV_KEYS", "_MANAGED_DOTENV_KEYS",
         "_SECRET_SOURCE_VALUES_BY_HOME", "_SECRET_SOURCE_RESTORE_BY_HOME",
         "_SECRET_SOURCE_WRITES_BY_HOME", "_RELEASED_BRIDGE_CLAIMS_BY_HOME",
-        "_APPLIED_HOMES", "_DOTENV_PUBLISHED",
+        "_APPLIED_HOMES", "_SOURCELESS_HOMES", "_DOTENV_PUBLISHED",
     ):
         obj = getattr(el, name, None)
         if isinstance(obj, (dict, set)):

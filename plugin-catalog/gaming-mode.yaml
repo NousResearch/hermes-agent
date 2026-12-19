@@ -1,18 +1,17 @@
 name: gaming-mode
 repo: https://github.com/Essemito2/gaming-mode
-sha: 3ba8f512b6bc7e7d7d5c4d1d1e0d4c0393e00536
+sha: 83672e163b47e77e0929d5fb372c518ef6f113c6
 title: "Gaming Mode"
-description: "Pause local llama.cpp inference to free VRAM for gaming: /gaming on vetoes new local-model turns and unloads the model, a daily auto-off re-arms it, and a boot catch-up fires a late auto-off after reboots. Disclosure — local-only: reads Hermes' managed llama.cpp endpoint file (runtimes/llamacpp/server.json, including its local API key) and calls only that loopback router to list and unload models; status probes memory best-effort with your environment inherited: nvidia-smi (Linux/Windows), rocm-smi or /sys/class/drm counters (AMD, Linux), and system RAM via free or /proc/meminfo (Linux), sysctl plus memory_pressure or vm_stat (macOS), or PowerShell (Windows); the agent can also switch gaming mode through the gaming tool; one in-process daemon thread runs the auto-off timer and dies with the gateway; no third-party network calls, no telemetry."
+description: "Pause local inference (Strata or Hermes-managed llama.cpp) to free VRAM for gaming: /gaming on blocks new local-model turns and unloads the model once the running work finishes (the wait has no deadline; turns are never interrupted), and /gaming off unblocks so open sessions continue on their next message and the model reloads on the first request. The model-callable gaming tool is read-only (status). Includes live status, a daily auto-off, a dashboard badge, and a desktop-app surface (status chip that toggles the mode on single or double click, settings page, palette commands, state-change toasts). Disclosure — local-only: reads the local runtime's own endpoint files — Strata's engine instances (~/.strata/data/native-instances/*.json), its terminal-build state (~/.local/state/strata/runtime/*.ready.json and launch/*.json), or Hermes' managed llama.cpp endpoint file (runtimes/llamacpp/server.json) — including their local API keys, used only to authenticate with that same loopback runtime to list and unload models; status probes memory best-effort with your environment inherited: nvidia-smi (NVIDIA, Linux/Windows), rocm-smi or /sys/class/drm counters (AMD, Linux), and system RAM via free or /proc/meminfo (Linux), memory_pressure/vm_stat/sysctl (macOS), or PowerShell Win32_OperatingSystem (Windows); one in-process daemon thread runs the auto-off timer and dies with the gateway; no third-party network calls, no telemetry."
 maintainer: Essemito2
 tier: community
 category: models
 requires_hermes: ">=0.23.0"
 docs_url: https://github.com/Essemito2/gaming-mode#readme
-version: "0.1.8"
+version: "0.8.0"
 platforms: []
 known_issues:
-  - "Auto-off notification is not visible in terminal sessions (CLI/TUI): send /gaming on from Telegram or the Web UI to receive it. The auto-off itself always fires."
-  - "Notification requires plugins.entries.gaming-mode.allow_gateway_injection: true; without it the auto-off still fires but is log-only."
+  - "/gaming on waits (no deadline) for running local-model work to finish before unloading, and never interrupts other sessions' turns; precise cross-session turn control awaits a public Hermes API (upstream PR https://github.com/NousResearch/hermes-agent/pull/169921)."
 capabilities:
   provides_tools:
     - gaming

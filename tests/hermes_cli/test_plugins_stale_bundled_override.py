@@ -20,6 +20,19 @@ _STALE = "from hermes_cli.module_removed_long_ago import thing\n"  # what an old
 _HEALTHY = "def register(ctx):\n    pass\n"
 
 
+@pytest.fixture(autouse=True)
+def _fresh_process_state():
+    """Each test is one process start: this process's failure notices start empty."""
+    import importlib
+
+    try:
+        plugins_overrides = importlib.import_module("hermes_cli.plugins_overrides")
+    except ImportError:  # a revision without in-memory notices has nothing to reset
+        return
+    with plugins_overrides._LOCK:
+        plugins_overrides._FAILED.clear()
+
+
 def _config(home: Path, **plugins) -> None:
     (home / "config.yaml").write_text(json.dumps({"plugins": {"isolation": "in_process", **plugins}}), encoding="utf-8")
 
@@ -85,18 +98,22 @@ def test_a_failing_override_is_off_and_says_so_everywhere_with_the_reset_remedy(
     else:
         assert state == ("user", False), state  # off, as on main: never switched to the bundled copy
     reset_hint = f"hermes plugins reset {name}"
-    warned = [r.getMessage() for r in caplog.records if str(copy) in r.getMessage() and reset_hint in r.getMessage()]
+    where = os.path.join("plugins", copy.name).lower()  # the copy, however the temp root is spelled (8.3 on Windows)
+
+    def names_copy(text: str) -> bool:
+        return where in text.lower()
+    warned = [r.getMessage() for r in caplog.records if names_copy(r.getMessage()) and reset_hint in r.getMessage()]
     assert bool(warned) == failed, warned
-    notices = [n for n in _merged_plugins_hub(force_refresh=True).get("override_notices", []) if str(copy) in n]
+    notices = [n for n in _merged_plugins_hub(force_refresh=True).get("override_notices", []) if names_copy(n)]
     assert bool(notices) == failed and all(reset_hint in n and "failed to load" in n for n in notices), notices
 
     capsys.readouterr()
     issues = [i for _title, check in doctor.DOCTOR_CHECKS if "shadowed" in check.__name__
               for i in check(False).manual_issues]
     shown = capsys.readouterr().out
-    assert str(copy) in shown, "doctor lists the override in every case"
+    assert names_copy(shown), "doctor lists the override in every case"
     # A copy that failed in this process says it failed and what to run.
-    assert bool([i for i in issues if str(copy) in i and reset_hint in i and "failed" in i]) == failed, issues
+    assert bool([i for i in issues if names_copy(i) and reset_hint in i and "failed" in i]) == failed, issues
 
 
 @pytest.mark.parametrize("kind", ["agent", "dashboard", "no-twin"])

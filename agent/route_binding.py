@@ -233,4 +233,8 @@ def reinstall_primary_runtime(
     agent._explicit_route_api_key = agent._explicit_route_entry = None
     agent._fallback_activated = False
     agent._fallback_index = 0
-    agent._rate_limit_backoff_count = 0
+    # NOTE: _rate_limit_backoff_count is NOT reset here. It must only reset
+    # when the primary model actually succeeds after recovery — resetting
+    # on every restore_primary_runtime call (which runs before the API
+    # call) makes backoff accumulate to 0 every turn, so exponential
+    # backoff (60s → 2m → 4m → ...) never kicks in. See #29702 follow-up.

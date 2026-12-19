@@ -2,9 +2,13 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `a2e7a2a638c0f1c1cbbe70c00b9ba98565b1ec8a`
+Pinned commit: `af4f79a561facc11e25c30d1e258f85e4fd731ef`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `af4f79a561fa`
+
+The interval `a2e7a2a638c0f1c1cbbe70c00b9ba98565b1ec8a..af4f79a561facc11e25c30d1e258f85e4fd731ef` contains **4 non-merge commits** (**4 total** including **0 merge commits**) and a net tree delta of **7 files** under `apps/desktop/` (**6 modified, 1 added, 0 deleted**; **`+124/-3`**). The commits are desktop Electron and Nous Portal changes: hidden-submit and session-tile prompt routing, plus local-file reveal classification and its tests. No `.rs`, `crates/`, `src/`, `Cargo.toml`, or `Cargo.lock` path changes, so nothing applies to the Rust CLI or library. No Rust source was changed.
 
 ## Synchronization through `a2e7a2a638c`
 

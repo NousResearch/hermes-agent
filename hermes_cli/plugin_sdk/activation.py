@@ -56,6 +56,7 @@ class Activation:
             call = ToolCall(
                 session_id or "",
                 task_id=task_id,
+                _interrupted=self.ctx.tool_interrupted,
                 _services=self.services,
                 _session=self.session(session_id or ""),
             )
@@ -141,20 +142,26 @@ class Activation:
         self, command: "CliCommand"
     ) -> Callable[..., tuple[str, int] | None]:
         from hermes_sdk import CliContext, CliResult
-        from hermes_sdk.commands import CliScalar, CliValue
+        from hermes_sdk.commands import CliScalar, CliUI, CliValue
 
         def invoke(
             values: Mapping[str, "CliScalar | list[CliScalar] | None"],
             *,
             cli_echo: Callable[[str], object],
             cli_wait: Callable[[float | None], object],
+            cli_choose: Callable[[str, list[str], int], int | None],
+            cli_checklist: Callable[[str, list[str], list[int]], list[int] | None],
+            cli_ask: Callable[[str, str, bool], str | None],
+            cli_confirm: Callable[[str, bool], bool],
+            cli_model: Callable[[list[str], str, str], str | None],
         ) -> tuple[str, int] | None:
             frozen: dict[str, CliValue] = {
                 key: tuple(value) if isinstance(value, list) else value
                 for key, value in values.items()
             }
             context = CliContext(
-                self.ctx.plugin_id, self.services, _echo=cli_echo, _wait=cli_wait
+                self.ctx.plugin_id, self.services, _echo=cli_echo, _wait=cli_wait,
+                ui=CliUI(cli_choose, cli_checklist, cli_ask, cli_confirm, cli_model),
             )
             result = command.callback(context, frozen)
             if result is None:

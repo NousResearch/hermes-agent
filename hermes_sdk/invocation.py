@@ -1,5 +1,6 @@
 """Values supplied by Hermes, never by the model."""
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from .services import Services, SessionService
@@ -32,6 +33,12 @@ class ToolCall(_Invocation):
 
     session_id: str
     task_id: str | None = None
+    _interrupted: Callable[[], bool] = field(default=bool, repr=False, kw_only=True)
+
+    @property
+    def interrupted(self) -> bool:
+        """Whether the caller has requested this tool to stop."""
+        return self._interrupted()
 
 
 @dataclass(frozen=True, slots=True)

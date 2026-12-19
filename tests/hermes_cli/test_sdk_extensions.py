@@ -258,6 +258,74 @@ def configure(ctx, args):
         assert rejected.value.code == 2
 
 
+def test_cli_pickers_use_the_calling_terminal(package, monkeypatch, capsys):
+    _, activate, _ = package
+    activate("""
+import json
+from hermes_sdk import Choice, Plugin
+plugin = Plugin()
+@plugin.cli_command('pick')
+def pick(ctx, args):
+    choices = [Choice('a', 'Alpha'), Choice('b', 'Bravo')]
+    ui = ctx.ui
+    return json.dumps([ui.choose('Pick', choices, selected='b'),
+                       ui.checklist('Keep', choices, selected=['a']),
+                       ui.ask('Key', secret=True), ui.confirm('Save?', default=True),
+                       ui.prompt_model(['fast', 'deep'], current='fast')])
+""")
+    monkeypatch.setattr('hermes_cli.curses_ui.curses_single_select', lambda title, rows, selected: selected)
+    monkeypatch.setattr('hermes_cli.curses_ui.curses_checklist', lambda title, rows, selected, **kw: {0, 1} - selected)
+    monkeypatch.setattr('hermes_cli.cli_output.masked_secret_prompt', lambda _: 'hidden')
+    monkeypatch.setattr('hermes_cli.cli_output.line_input', lambda _: '')
+    monkeypatch.setattr('hermes_cli.auth_model_picker.prompt_model_selection', lambda models, **kw: models[-1])
+    parsed = _cli('pick').parse_args(['pick'])
+    capsys.readouterr()
+    assert parsed.func(parsed) == 0
+    assert json.loads(capsys.readouterr().out) == ['b', ['b'], 'hidden', True, 'deep']
+
+
+def test_nested_tool_inherits_the_callers_selection_and_stop_signal(package, monkeypatch):
+    from tools.calls import handle_function_call
+    from tools.context import set_interrupt
+
+    folder, activate, _ = package
+    sibling = folder.parent.parent / "profiles" / "bravo"
+    sibling.mkdir(parents=True)
+    (sibling / "config.yaml").write_text("{}")
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "test-task")
+    activate("""
+from hermes_sdk import Plugin, ToolCall, tool
+from hermes_sdk.hooks import ToolBlock
+plugin = Plugin()
+@plugin.on(tool.before_call)
+def guard(ctx, event):
+    if event.tool_name == 'inner' and event.args.get('deny'): return ToolBlock('refused')
+@plugin.tool
+def inner(ctx: ToolCall, deny: bool = False):
+    s = ctx.services
+    return [ctx.session_id, ctx.interrupted, s.profile, s.profiles.names, s.process_role]
+@plugin.tool
+def outer(ctx: ToolCall, deny: bool = False): return ctx.services.tools.call('inner', {'deny': deny})
+""", 'provides_tools: [outer, inner]\nprovides_hooks: [pre_tool_call]\n')
+
+    def call(*allowed, deny=False):
+        return json.loads(handle_function_call('outer', {'deny': deny}, session_id='s1', enabled_tools=list(allowed)))
+
+    assert 'error' in call('outer')
+    assert 'refused' in call('outer', 'inner', deny=True)['error']
+    assert call('outer', 'inner') == ['s1', False, 'default', ['default', 'bravo'], 'worker']
+    plugins.set_thread_tool_whitelist({'outer'})
+    try:
+        assert 'error' in call('outer', 'inner')
+    finally:
+        plugins.clear_thread_tool_whitelist()
+    set_interrupt(True)
+    try:
+        assert call('outer', 'inner')[1] is True
+    finally:
+        set_interrupt(False)
+
+
 class _Terminal(io.StringIO):
     def __init__(self) -> None:
         super().__init__()

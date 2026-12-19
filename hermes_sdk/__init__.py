@@ -1,7 +1,7 @@
 """Public Python declarations for Hermes plugins."""
 
 from . import terminal
-from .commands import CliArgument, CliContext, CliResult
+from .commands import CliArgument, CliContext, CliResult, CliUI
 from .invocation import CommandContext, HookContext, ToolCall
 from .snapshots import ModelOutput
 from .hooks import (
@@ -24,6 +24,9 @@ from .hooks import (
 from .plugin import Plugin
 from .tools import ToolError, ToolParams
 from .services import (
+    Choice,
+    Profiles,
+    ToolsService,
     LlmService,
     ModelServices,
     NavigationDecision,
@@ -45,9 +48,11 @@ API_VERSION: str = "1.0"
 
 __all__ = [
     "API_VERSION",
+    "Choice",
     "CliArgument",
     "CliContext",
     "CliResult",
+    "CliUI",
     "CommandContext",
     "HookContext",
     "LlmService",
@@ -60,6 +65,7 @@ __all__ = [
     "OAuthStatus",
     "Plugin",
     "PolicyService",
+    "Profiles",
     "RedactionService",
     "SecretsService",
     "Services",
@@ -69,6 +75,7 @@ __all__ = [
     "ToolCall",
     "ToolError",
     "ToolParams",
+    "ToolsService",
     "approval",
     "command",
     "curator",

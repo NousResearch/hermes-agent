@@ -57,6 +57,10 @@ _UNEXPLAINED_REJECTION_FRACTION = 0.5
 
 _MINIMAX_ANTHROPIC_URLS = ("https://api.minimax.io/anthropic", "https://api.minimaxi.com/anthropic")
 
+# Deterministic-truncation budget: messages only (no system/tool overhead) under 85% of the
+# provider-reported window, so request overhead and the estimator's ±30% error still fit.
+_EMERGENCY_TRUNCATION_BUDGET_RATIO = 0.85
+
 
 def _pass_proved_nothing(agent: Any) -> bool:
     """The last compaction pass aborted (summariser failure, configured abort, overload) or hit the
@@ -131,6 +135,10 @@ class _Recovery(OverflowVerdict):
     result: Optional[dict[str, Any]] = None
     provider_overflow_recovery_pending: bool = False
     is_context_length_error: bool = False
+    # The provider-reported window adopted for this route (0 = none): an aborted overflow
+    # compression may only fall back to deterministic truncation against an explicit
+    # provider maximum, never a guessed one (#173101).
+    provider_reported_limit: int = 0
 
     def done(self, action: str, result: Optional[dict[str, Any]] = None) -> OverflowVerdict:
         self.action, self.result = action, result
@@ -233,9 +241,13 @@ class _Recovery(OverflowVerdict):
             agent._persist_session(self.messages, self.conversation_history if same else self.messages)
             return self.done("return", deferred)
         if fail_on_timeout and context_compression_timed_out(agent):
-            return self.fail_turn(
-                _COMPRESSION_TIMEOUT_FINAL_RESPONSE, turn_exit_reason="context_compression_timeout"
-            )
+            # A host-timeout pass may still leave a recoverable transcript when the server
+            # quoted an explicit window: the caller runs emergency truncation instead of
+            # ending a session that re-sending would only overflow again (#173101).
+            if not self.provider_reported_limit:
+                return self.fail_turn(
+                    _COMPRESSION_TIMEOUT_FINAL_RESPONSE, turn_exit_reason="context_compression_timeout"
+                )
         self.conversation_history = conversation_history_after_compression(
             agent, self.messages, self.conversation_history
         )
@@ -492,6 +504,130 @@ def _clamp_output_cap(st: _Recovery, _retry: TurnRetryState, available_out: int,
     return st.done("break")
 
 
+def _emergency_truncation_plan(
+    messages: list[dict[str, Any]], budget: int,
+) -> Optional[tuple[int, int, int, int, int]]:
+    """(new_messages, cut_idx, dropped_count, dropped_tokens, new_estimate) or None when no middle
+    drop brings the messages under ``budget``: an oversized head or tail cannot be truncated
+    into fit (that needs /new, not history destruction). Only ``user`` rows are drop boundaries —
+    dropping from an orphan ``tool`` result or mid-tool assistant would break the wire contract."""
+    from agent.model_metadata import estimate_messages_tokens_rough
+
+    if len(messages) < 3 or estimate_messages_tokens_rough(messages) <= budget:
+        return None
+    head_end = 1
+    user_indices = [i for i, m in enumerate(messages) if isinstance(m, dict) and m.get("role") == "user"]
+    if len(user_indices) < 2:
+        return None
+    total = estimate_messages_tokens_rough(messages)
+    # Greedy newest-first tail: the longest run of whole user turns whose estimate fits the
+    # budget; the tail may never consume the head rows (a cut below the head is not a
+    # middle-drop at all).
+    cut_idx = None
+    tail_tokens = 0
+    for i in range(len(user_indices) - 1, 0, -1):
+        tail_tokens = estimate_messages_tokens_rough(messages[user_indices[i]:])
+        if tail_tokens <= budget and user_indices[i] > head_end:
+            cut_idx = user_indices[i]
+            break
+    if cut_idx is None or cut_idx <= head_end:
+        return None
+    new_messages = messages[:head_end] + messages[cut_idx:]
+    new_estimate = estimate_messages_tokens_rough(new_messages)
+    if new_estimate > budget:
+        return None
+    return new_messages, cut_idx, cut_idx - head_end, total - new_estimate, new_estimate
+
+
+def _emit_truncation_warning(agent: Any, dropped_count: int, dropped_tokens: int, new_estimate: int, limit: int) -> None:
+    """Loud, explicit notice of the emergency drop: uncompressed history is being lost as a
+    last resort, so the user must see exactly what was sacrificed and why."""
+    message = (
+        f"⚠️  Compression produced no summary, so Hermes dropped the {dropped_count:,} oldest "
+        f"conversation messages (~{dropped_tokens:,} tokens) to fit the provider's "
+        f"{limit:,}-token context limit; the remaining history is ~{new_estimate:,} tokens. "
+        "The dropped messages are unrecoverable — use /new for a clean session."
+    )
+    # One loud emission: the agent's warning channel when it has one, else the buffered
+    # status line flushed immediately (never both — the user would see it twice).
+    emit = getattr(agent, "_emit_warning", None)
+    if callable(emit):
+        emit(message)
+        return
+    buffer = getattr(agent, "_buffer_vprint", None)
+    if callable(buffer):
+        buffer(message)
+        flush = getattr(agent, "_flush_status_buffer", None)
+        if callable(flush):
+            flush()
+
+
+def _emergency_truncate_overflow(st: _Recovery, _retry: TurnRetryState, limit: int) -> OverflowVerdict:
+    """Last resort when an overflow-triggered compression failed/aborted (ceiling exhausted,
+    cancelled, zero chunks) and the server quoted an explicit window (#173101): deterministically
+    drop the oldest middle turns under a budget the provider maximum leaves room for — keeping
+    the system prompt's rows and the most recent tail — then restart the request. Without this
+    the session is guaranteed-dead: every retry re-sends the identical oversized payload. Only
+    ever runs against a provider-confirmed maximum (``st.provider_reported_limit``); an
+    unexplained rejection keeps today's fail-closed verdict."""
+    from agent.conversation_compression import conversation_history_after_compression, reset_context_compression_timeout_outcome
+    from agent.model_metadata import estimate_messages_tokens_rough
+
+    agent = st.agent
+    output_reservation = max(0, int(getattr(agent, "max_tokens", 0) or 0))
+    budget = int(limit * _EMERGENCY_TRUNCATION_BUDGET_RATIO) - output_reservation
+    if budget <= 0:
+        return None
+    messages = st.messages
+    estimate = estimate_messages_tokens_rough(messages)
+    if estimate <= budget:
+        # The adopted window already fits the current history (the server's measured input can
+        # exceed the local rough estimate): nothing to drop, the corrected threshold is enough.
+        return None
+    plan = _emergency_truncation_plan(messages, budget)
+    if plan is None:
+        logger.error(
+            "%sEmergency truncation could not fit the %s-token limit (history ~%s tokens; head or "
+            "tail alone exceeds the budget); failing closed.", agent.log_prefix, f"{limit:,}", f"{estimate:,}",
+        )
+        return st.fail_turn(
+            "The conversation exceeds the provider's context limit and even dropping the oldest "
+            f"messages cannot make the remaining history fit ({estimate:,} estimated tokens against "
+            f"a {limit:,}-token limit).",
+            notices=(
+                "❌ Emergency truncation could not make this conversation fit the provider's context limit.",
+                "   💡 Start a fresh session with /new — the current history cannot be reduced enough.",
+            ),
+            log=("%sEmergency truncation could not fit %s tokens under %s.", agent.log_prefix, f"{estimate:,}", f"{limit:,}"),
+            reason=FailoverReason.context_overflow.value,
+        )
+    new_messages, _cut_idx, dropped_count, dropped_tokens, new_estimate = plan
+    logger.warning(
+        "%sEmergency overflow truncation: dropped %s oldest messages (~%s tokens) to fit the "
+        "provider-reported %s-token limit (compression produced no summary).",
+        agent.log_prefix, dropped_count, f"{dropped_tokens:,}", f"{limit:,}",
+    )
+    st.messages = new_messages
+    # The truncated transcript IS the live in-place session: stamp the in-place flush baseline
+    # BEFORE rebinding history (the helper reads these flags), clear the timeout latch so the
+    # retry is not mislabelled, then persist what the user is left with.
+    agent._last_compression_attempt_in_place = True
+    agent._last_compression_attempt_recorded = True
+    reset_context_compression_timeout_outcome(agent)
+    st.conversation_history = conversation_history_after_compression(agent, new_messages, st.conversation_history)
+    st.approx_tokens = new_estimate
+    agent._persist_session(new_messages, st.conversation_history)
+    _emit_truncation_warning(agent, dropped_count, dropped_tokens, new_estimate, limit)
+    stopped = restart_after_compression(
+        agent, _retry, messages=new_messages, conversation_history=st.conversation_history,
+        api_call_count=st.api_call_count,
+    )
+    if stopped is not None:
+        return st.done("return", stopped)
+    st.provider_overflow_recovery_pending = True
+    return st.done("break")
+
+
 def _adopt_provider_context_limit(st: _Recovery, error_msg: str, old_ctx: int) -> Optional[int]:
     """Shrink context_length only when the provider reports the real limit; else keep
     the window and compress. Guessed probe tiers can turn a configured 1M window into
@@ -569,6 +705,8 @@ def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: st
         )
 
     new_ctx = _adopt_provider_context_limit(st, error_msg, old_ctx)
+    if new_ctx:
+        st.provider_reported_limit = new_ctx
 
     # A rejection the transcript cannot explain (#114644): the request sits far below the window
     # Hermes knows for this model (after adopting any limit the server reported), so compressing
@@ -613,6 +751,21 @@ def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: st
     if deferred is not None:
         return deferred
     st.approx_tokens = new_tokens
+    if not shrank and _pass_proved_nothing(agent) and st.provider_reported_limit:
+        # The overflow compression aborted (ceiling exhausted / cancelled / zero chunks): do
+        # NOT "continue without compression" into a guaranteed-identical rejection — every
+        # retry would fail the same way and the session is permanently stuck (#173101).
+        truncated = _emergency_truncate_overflow(st, _retry, st.provider_reported_limit)
+        if truncated is not None:
+            return truncated
+        # The truncation declined (the adopted window already fits the local estimate of the
+        # unchanged transcript, or there is nothing droppable): the server still rejects the
+        # identical request, so keep the terminal verdict instead of re-sending it (#98722).
+        from agent.conversation_loop import _COMPRESSION_TIMEOUT_FINAL_RESPONSE
+
+        return st.fail_turn(
+            _COMPRESSION_TIMEOUT_FINAL_RESPONSE, turn_exit_reason="context_compression_timeout"
+        )
     if shrank or (new_ctx and new_ctx < old_ctx):
         stopped = restart_after_compression(
             agent, _retry, messages=st.messages, conversation_history=st.conversation_history,

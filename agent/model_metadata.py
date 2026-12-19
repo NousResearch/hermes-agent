@@ -672,7 +672,13 @@ def _probe_local_context_length(model: str, base_url: str, api_key: str, provide
 def _reconcile_local_cached_context_length(model: str, base_url: str, cached: int, api_key: str = "") -> int:
     """*cached* unless a live local probe reports a different limit (operators restart
     vLLM/Ollama with a new --max-model-len / num_ctx under the same id). A failed
-    probe keeps the disk entry; sub-minimum live windows invalidate but are not persisted."""
+    probe keeps the disk entry; sub-minimum live windows invalidate but are not persisted.
+    A provider-confirmed entry (a runtime rejection proved the real window) is never
+    reconciled over an advertisement: servers such as sglang report ``max_model_len`` via
+    /v1/models while enforcing a smaller KV-cache bound at runtime, so the advertisement
+    must not raise the confirmed limit back (#173101)."""
+    if _provider_confirmed_context_length(model, base_url, cached):
+        return cached
     live_ctx = _query_local_context_length(model, base_url, api_key=api_key)
     if not (live_ctx and live_ctx > 0 and live_ctx != cached):
         return cached
@@ -680,7 +686,7 @@ def _reconcile_local_cached_context_length(model: str, base_url: str, cached: in
         logger.info("Live local probe for %s@%s reports %s (< minimum %s); invalidating stale cache — agent init should reject", model, base_url, f"{live_ctx:,}", f"{MINIMUM_CONTEXT_LENGTH:,}")
     else:
         logger.info("Reconciling stale local cache entry %s@%s: %s -> %s (live probe)", model, base_url, f"{cached:,}", f"{live_ctx:,}")
-    _invalidate_cached_context_length(model, base_url)
+    _drop_unconfirmed_context_cache_row(model, base_url, cached)
     if live_ctx >= MINIMUM_CONTEXT_LENGTH:
         _maybe_cache_local_context_length(model, base_url, live_ctx)
     return live_ctx
@@ -1085,7 +1091,7 @@ def _load_context_cache_document() -> dict:
             data = yaml.safe_load(f)
             if not isinstance(data, dict):
                 return {}
-            for section in ("context_lengths", "bedrock_confirmed_v1"):
+            for section in ("context_lengths", "bedrock_confirmed_v1", "provider_confirmed_v1"):
                 if not isinstance(data.get(section), dict):
                     data[section] = {}
             return data
@@ -1118,28 +1124,50 @@ def save_context_length(model: str, base_url: str, length: int, *, source: str =
     confirmed = document.get("bedrock_confirmed_v1") or {}
     confirmed = confirmed if isinstance(confirmed, dict) else {}
     old_confirmed = confirmed.copy()
+    # Both provenance maps bind to the value; a generic write revokes every marker so an older
+    # writer cannot leave mismatched evidence behind.
+    provider_confirmed = document.get("provider_confirmed_v1") or {}
+    provider_confirmed = provider_confirmed if isinstance(provider_confirmed, dict) else {}
+    old_provider_confirmed = provider_confirmed.copy()
     # Generic writes revoke provenance even for the same number. The marker
     # binds to the value, so an older writer cannot leave mismatched evidence.
     for alias in (key, f"{model}@{base_url}", f"{key}/"):
         confirmed.pop(alias, None)
+        provider_confirmed.pop(alias, None)
     if source == "bedrock-confirmed-v1":
         confirmed[key] = length
-    if cache.get(key) == length and confirmed == old_confirmed:
+    elif source == "provider-confirmed-v1":
+        provider_confirmed[key] = length
+    if cache.get(key) == length and confirmed == old_confirmed and provider_confirmed == old_provider_confirmed:
         return  # already stored
     cache[key] = length
     try:
-        _write_context_cache(cache, confirmed)
+        _write_context_cache(cache, confirmed, provider_confirmed)
         logger.info("Cached context length %s -> %s tokens", key, f"{length:,}")
     except Exception as e:
         logger.debug("Failed to save context length cache: %s", e)
 
 
 def save_provider_context_length(model: str, base_url: str, length: int, provider: str = "") -> None:
-    """Persist a provider-confirmed window, distinguishing it from legacy Bedrock fallbacks."""
+    """Persist a provider-confirmed window, distinguishing it from probe-discovered ones (and
+    legacy Bedrock fallbacks). A provider-confirmed value survives later live probes: a server
+    that advertises one window but enforces a smaller one at runtime must not be reconciled
+    back onto the advertisement (#173101)."""
     if _is_bedrock_context(base_url, provider):
         save_context_length(model, base_url or "bedrock://", length, source="bedrock-confirmed-v1")
     else:
-        save_context_length(model, base_url, length)
+        save_context_length(model, base_url, length, source="provider-confirmed-v1")
+
+
+def _provider_confirmed_context_length(model: str, base_url: str, cached: int) -> bool:
+    """True when the persisted entry carries a provider-confirmed marker bound to ``cached``."""
+    confirmed = _load_context_cache_document().get("provider_confirmed_v1") or {}
+    if not isinstance(confirmed, dict):
+        return False
+    for alias in (_context_cache_key(model, base_url), f"{model}@{base_url}", f"{_context_cache_key(model, base_url)}/"):
+        if confirmed.get(alias) == cached:
+            return True
+    return False
 
 
 def get_cached_context_length(model: str, base_url: str, *, bedrock_confirmed: bool = False) -> Optional[int]:
@@ -1184,6 +1212,15 @@ def _invalidate_cached_context_length(model: str, base_url: str) -> None:
             _BEDROCK_PROBE_FAILURE_CACHE.pop(memo_key, None)
     # Every key shape get_cached_context_length consults.
     drop_context_cache_rows({key, f"{model}@{base_url}", f"{key}/"}, key)
+
+
+def _drop_unconfirmed_context_cache_row(model: str, base_url: str, cached: int) -> None:
+    """Drop a probe-rejected local cache row that carries NO provider-confirmed marker: a
+    confirmed row may only be removed through ``save_context_length`` (which revokes it
+    itself), so this is the narrow invalidation path left for reconciling and stale-row rules."""
+    if _provider_confirmed_context_length(model, base_url, cached):
+        return
+    _invalidate_cached_context_length(model, base_url)
 
 
 def get_next_probe_tier(current_length: int) -> Optional[int]:

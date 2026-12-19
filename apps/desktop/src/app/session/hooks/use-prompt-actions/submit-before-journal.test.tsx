@@ -224,3 +224,11 @@ it('sends even when browser storage is full and retains the exact payload for an
   expect(chat.submits()).toHaveLength(2)
   expect(chat.submits()[1]?.[1]).toEqual(chat.submits()[0]?.[1])
 })
+
+it('submits a keyed message even when all browser journal reads are denied', async () => {
+  const chat = existingChat(vi.fn())
+  delete bridge.hermesDesktop
+  vi.spyOn(pageStorage(), 'getItem').mockImplementation(() => { throw new DOMException('blocked', 'SecurityError') })
+  await act(async () => { await chat.send('message', { submission_id: 'unique', composerScope: 'stored-a' }) })
+  expect(chat.submits()).toHaveLength(1)
+})

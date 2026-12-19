@@ -723,15 +723,17 @@ def _has_upgraded_title(session_db, session_id: str, *, persistence=None) -> boo
         return True
 
 
+# Enough for the default ten concurrent children even if the base title was
+# already taken and a different sibling wins every numbered write.
+_MAX_TITLE_SUFFIX_RETRIES = 10
+
+
 def _persist_session_title(session_db, session_id, title, *, source, dedupe=True, persistence=None):
     """Persist at *source* authority via ``set_auto_title`` (precedence check + write in one
     transaction, so a manual ``/title`` is never overwritten); None when a higher authority held the row.
-    ``ValueError`` = unique-title index collision → append ``#N`` via ``get_next_title_in_lineage``;
-    ``dedupe=False`` re-raises instead (the derived title is on the critical path, collides constantly
-    on "hi", and the model replaces it a second later anyway).
-
-    ``ValueError`` means the name is taken by an unrelated session (the unique-title index); rather than
-    leave the session untitled (#50537), append a ``#N`` suffix via ``get_next_title_in_lineage``.
+    A lineage read does not reserve the suffix. If a sibling wins the write, read
+    again from the original title, bounding the work under sustained contention.
+    The instant stage (``dedupe=False``) still declines collisions without a scan.
     """
     if persistence is not None:
         from persistence.conversation.sessions import TitleSource
@@ -751,15 +753,21 @@ def _persist_session_title(session_db, session_id, title, *, source, dedupe=True
             raise RuntimeError(f"session {session_id} not found when storing title")
         return candidate
 
-    try:
-        return _set(title)
-    except ValueError:
-        next_title_fn = (persistence.sessions.next_title_in_lineage if persistence is not None
-                         else getattr(session_db, "get_next_title_in_lineage", None))
-        deduped = next_title_fn(title) if dedupe and next_title_fn is not None else None
-        if not deduped or deduped == title:
-            raise
-        return _set(deduped)
+    candidate = title
+    retries = _MAX_TITLE_SUFFIX_RETRIES if dedupe else 0
+    while True:
+        try:
+            return _set(candidate)
+        except ValueError:
+            if not retries:
+                raise
+            next_title_fn = (persistence.sessions.next_title_in_lineage if persistence is not None
+                             else getattr(session_db, "get_next_title_in_lineage", None))
+            suffix = next_title_fn(title) if next_title_fn is not None else None
+            if not suffix or suffix == candidate:
+                raise
+            candidate = suffix
+            retries -= 1
 
 
 def apply_subagent_title(session_db, session_id: str, goal: str, *, persistence=None) -> Optional[str]:

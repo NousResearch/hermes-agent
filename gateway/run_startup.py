@@ -630,29 +630,25 @@ class GatewayStartupMixin:
             logger.warning("Skipping auto-resume for %s: authorization check failed: %s", session_key, exc)
         return False
 
-    def _schedule_resume_pending_sessions(self, platform=None) -> int:
+    def _schedule_resume_pending_sessions(self, platform=None, *, candidates=None, started=None) -> int:
         """Auto-continue fresh restart-interrupted sessions: synthesize an empty-text turn (the
         ``_is_resume_pending`` injection path owns the wording). Sessions whose adapter is offline stay
         ``resume_pending`` for the reconnect watcher, which re-calls this scoped to that ``platform``;
-        sessions with a running agent are skipped so none is resumed twice."""
-        candidates = self._resume_pending_candidates(platform)
-        if candidates is None:
+        sessions with a running agent are skipped so none is resumed twice. *candidates* / *started*: the
+        deferred pass over an already-selected list, collecting the resume tasks it starts."""
+        if candidates is None and (candidates := self._resume_pending_candidates(platform)) is None:
             return 0
         # Cold/reloading owner allowlists: prepared off the loop, then this same list is judged (#152902).
-        if not (homes := self._unready_authorization_homes(self._restored_source(e) for e in candidates)):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-            return len(self._schedule_resume_candidates(candidates))
-        task = self._retain_background_task(asyncio.create_task(self._resume_candidates_when_prepared(homes, candidates)))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-        if getattr(self, "_startup_restore_in_progress", False):  # the restore gate waits for it and its turns
-            self._startup_restore_tasks = [*(getattr(self, "_startup_restore_tasks", None) or []), task]
-        return 0
-
-    def _schedule_resume_candidates(self, candidates) -> list:
-        """The scheduling pass of ``_schedule_resume_pending_sessions``; returns the resume tasks."""
+        if started is None and (homes := self._unready_authorization_homes(self._restored_source(e) for e in candidates)):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            task = self._retain_background_task(asyncio.create_task(self._resume_candidates_when_prepared(homes, candidates)))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            if getattr(self, "_startup_restore_in_progress", False):  # the restore gate waits for it and its turns
+                self._startup_restore_tasks = [*(getattr(self, "_startup_restore_tasks", None) or []), task]
+            return 0
         from gateway.run import (
             _AGENT_PENDING_SENTINEL, _auto_continue_freshness_window, _is_fresh_gateway_interruption,
         )
         window = _auto_continue_freshness_window()
-        scheduled = []
+        scheduled = 0
         for entry in candidates:
             # Canonical admissions own restart decisions, including unknown pauses.
             # Legacy synthetic resume must not race their restored FIFO.
@@ -694,9 +690,11 @@ class GatewayStartupMixin:
                 if tasks is None:
                     tasks = self._startup_restore_tasks = []
                 tasks.append(task)
-            scheduled.append(task)
+            if started is not None:
+                started.append(task)
+            scheduled += 1
         if scheduled:
-            logger.info("Scheduled auto-resume for %d restart-interrupted session(s)", len(scheduled))
+            logger.info("Scheduled auto-resume for %d restart-interrupted session(s)", scheduled)
         return scheduled
 
     def _startup_should_abort(self) -> bool:

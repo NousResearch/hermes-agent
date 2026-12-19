@@ -526,8 +526,9 @@ class GatewayAuthorizationMixin:
         run the usual synchronous pass over the same *candidates* and wait for the turns it started."""
         import asyncio
         from gateway.profile_scope_prefetch import prefetched_profile_scopes
+        tasks: list = []
         async with prefetched_profile_scopes(homes):
-            tasks = self._schedule_resume_candidates(candidates)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            self._schedule_resume_pending_sessions(candidates=candidates, started=tasks)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         await asyncio.gather(*tasks, return_exceptions=True)
 
     def _authorization_home_for_source(self, source: SessionSource):

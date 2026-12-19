@@ -66,13 +66,157 @@ export function splitSlotTemplate(template: string): { after: string; before: st
     : { after: template.slice(slot + 3), before: template.slice(0, slot) }
 }
 
+type Message = (...args: unknown[]) => string
+
+/** Separates a function message's key from one of its cases in a pack: `cron.count#0:one`. */
+export const MESSAGE_CASE_SEPARATOR = '#'
+
+/** One condition of a message case, on the call argument at `arg`: equal to a number (`0=1`), in a
+ *  CLDR plural category of the pack's language (`0:few`), or empty (`0:none`: undefined, null, `''`
+ *  or `false`). */
+export type MessageCaseCondition =
+  | { arg: number; kind: 'category'; category: Intl.LDMLPluralRule }
+  | { arg: number; kind: 'exact'; value: number }
+  | { arg: number; kind: 'none' }
+
+const CONDITION_RE = /^(\d+)(?:=(-?\d+)|:(zero|one|two|few|many|other|none))$/
+
+/** The conditions of a case: `*` is the default case (none), others join conditions with `&`
+ *  (`0=1&1:none`). Null for text that is not a case, so a typo never matches every call. */
+export function parseMessageCase(text: string): MessageCaseCondition[] | null {
+  if (text === '*') {
+    return []
+  }
+
+  const conditions: MessageCaseCondition[] = []
+
+  for (const part of text.split('&')) {
+    const match = CONDITION_RE.exec(part)
+
+    if (!match) {
+      return null
+    }
+
+    const arg = Number(match[1])
+
+    if (match[2] !== undefined) {
+      conditions.push({ arg, kind: 'exact', value: Number(match[2]) })
+    } else if (match[3] === 'none') {
+      conditions.push({ arg, kind: 'none' })
+    } else {
+      conditions.push({ arg, kind: 'category', category: match[3] as Intl.LDMLPluralRule })
+    }
+  }
+
+  return conditions
+}
+
+/** A number argument, or a numeric string (some call sites pass counts as text). */
+function numericArg(value: unknown): null | number {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : null
+  }
+
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value)
+
+    return Number.isFinite(parsed) ? parsed : null
+  }
+
+  return null
+}
+
+const pluralRules = new Map<string, Intl.PluralRules>()
+
+/** CLDR plural rules for a pack's language id; unsupported or invalid ids fall back to English. */
+function pluralRulesFor(locale: string): Intl.PluralRules {
+  let rules = pluralRules.get(locale)
+
+  if (!rules) {
+    try {
+      rules = new Intl.PluralRules([locale, 'en'])
+    } catch {
+      rules = new Intl.PluralRules('en')
+    }
+
+    pluralRules.set(locale, rules)
+  }
+
+  return rules
+}
+
+function holds(condition: MessageCaseCondition, args: readonly unknown[], rules: Intl.PluralRules): boolean {
+  const value = args[condition.arg]
+
+  if (condition.kind === 'none') {
+    return value === undefined || value === null || value === '' || value === false
+  }
+
+  const number = numericArg(value)
+
+  if (number === null) {
+    return false
+  }
+
+  return condition.kind === 'exact' ? number === condition.value : rules.select(number) === condition.category
+}
+
+interface MessageCase {
+  key: string
+  conditions: MessageCaseCondition[]
+  template: string
+}
+
+/** Which case a call takes when several hold: more conditions first, then more exact numbers,
+ *  then key order, so the outcome never depends on the order a pack lists them in. */
+function caseOrder(a: MessageCase, b: MessageCase): number {
+  const exact = (c: MessageCase) => c.conditions.filter(condition => condition.kind === 'exact').length
+
+  return (
+    b.conditions.length - a.conditions.length || exact(b) - exact(a) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
+  )
+}
+
+/**
+ * A function message from a pack's cases of it (`{ '0=1': '1 Datei', '*': '{0} Dateien' }`): the
+ * first case whose conditions all hold renders its positional template; a call no case covers
+ * renders `below`, the message the pack overlays. Pure data: a case is text and a condition is
+ * one of three comparisons, so a pack never runs code. Malformed cases are ignored.
+ */
+export function messageFromCases(cases: Readonly<Record<string, string>>, locale: string, below: Message): Message {
+  const ordered = Object.entries(cases)
+    .flatMap(([key, template]) => {
+      const conditions = parseMessageCase(key)
+
+      return conditions ? [{ key, conditions, template }] : []
+    })
+    .sort(caseOrder)
+
+  if (!ordered.length) {
+    return below
+  }
+
+  const rules = pluralRulesFor(locale)
+
+  return (...args: unknown[]) => {
+    const hit = ordered.find(entry => entry.conditions.every(condition => holds(condition, args, rules)))
+
+    return hit ? formatPositional(hit.template, args) : below(...args)
+  }
+}
+
 /** Where the base catalog holds a function (`(n) => string`) and a pack
  *  supplies a plain string, wrap the string into a positional formatter so
- *  the merged catalog keeps the base's call shape. Records recurse; every
- *  other shape passes through untouched (a string over a string, a function
- *  over a function, arrays wholesale). Packs come from YAML, which cannot
- *  express functions — this is the only bridge between the two. */
-export function adaptStringOverrides(base: unknown, overrides: unknown): unknown {
+ *  the merged catalog keeps the base's call shape. A pack line
+ *  `<key>#<case>` is one case of function `<key>` (`messageFromCases`), for
+ *  copy whose words depend on an argument (plural forms, an optional part);
+ *  the pack's language (`locale`) picks the plural categories. Records
+ *  recurse; every other shape passes through untouched (a string over a
+ *  string, a function over a function, arrays wholesale). Packs come from
+ *  YAML, which cannot express functions — this is the only bridge between
+ *  the two. A client without case support sees `<key>#<case>` as a key no
+ *  code reads, so its English stays. */
+export function adaptStringOverrides(base: unknown, overrides: unknown, locale = 'en'): unknown {
   if (typeof base === 'function' && typeof overrides === 'string') {
     return (...args: unknown[]) => formatPositional(overrides, args)
   }
@@ -82,9 +226,25 @@ export function adaptStringOverrides(base: unknown, overrides: unknown): unknown
   }
 
   const result: Record<string, unknown> = {}
+  const cases = new Map<string, Record<string, string>>()
 
   for (const [key, value] of Object.entries(overrides)) {
-    result[key] = adaptStringOverrides(base[key], value)
+    const split = key.indexOf(MESSAGE_CASE_SEPARATOR)
+
+    if (split > 0 && typeof value === 'string' && !Object.hasOwn(base, key)) {
+      const name = key.slice(0, split)
+      cases.set(name, { ...cases.get(name), [key.slice(split + 1)]: value })
+    } else {
+      result[key] = adaptStringOverrides(base[key], value, locale)
+    }
+  }
+
+  for (const [name, entries] of cases) {
+    const below = result[name] ?? base[name]
+
+    if (typeof base[name] === 'function' && typeof below === 'function') {
+      result[name] = messageFromCases(entries, locale, below as Message)
+    }
   }
 
   return result

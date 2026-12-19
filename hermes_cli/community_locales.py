@@ -11,9 +11,11 @@ mapping and bounded in key count and text length. A surface sharing no key with 
 catalog (``en.yaml`` for core, the TS packages' ``locales/_keys.<surface>.json`` for tui/desktop) is
 refused. Every message is then kept only when English fills each of its placeholders at that key:
 core's ``str.format`` fields; for tui/desktop (``locales/_placeholders.<surface>.json``), positional
-``{0}`` on a function-valued key, or a string key's own English ``{name}`` tokens. Unknown keys are
-discarded. A dropped message falls back to English instead of showing a raw ``{count}``. All surfaces
-of one language are then written atomically as one JSON object,
+``{0}`` on a function-valued key, or a string key's own English ``{name}`` tokens. A Desktop case
+line ``<key>#<case>`` is kept only when its case is well formed and ``<key>`` is a function there, and
+then only with positional placeholders, like the function itself. Unknown keys are discarded. A
+dropped message falls back to English instead of showing a raw ``{count}``. All surfaces of one
+language are then written atomically as one JSON object,
 ``<HERMES_HOME>/cache/community-locales/<lang>.json`` keyed by surface.
 There is no process-wide registration and no startup hook: ``agent.i18n_layers.overlay_layer`` and
 ``overlay_surfaces`` read that file as the bottom of the same home's overlay, beneath the user's own
@@ -33,7 +35,9 @@ from agent.i18n_layers import (
     CORE_SURFACE, SURFACES, community_cache_dir, flatten, is_language_id, non_text_leaves, normalize_language_id,
 )
 from hermes_cli.github_raw import github_repository, raw_file_url
-from hermes_cli.plugin_validate_locales import reference_key, reference_keys, reference_placeholders
+from hermes_cli.plugin_validate_locales import (
+    brace_tokens, reference_case, reference_key, reference_keys, reference_placeholders,
+)
 from hermes_cli.urllib_security import NoRedirectHandler
 from hermes_constants import get_hermes_home
 from utils.files import atomic_json_write, read_json_or_empty
@@ -46,8 +50,7 @@ _MAX_BYTES = 1024 * 1024       # Czech Desktop exceeds 512 KiB
 _MAX_KEYS = 20_000
 _MAX_TEXT = 8_192              # per message
 _MAX_KEY = 256
-_BRACE_TOKEN = re.compile(r"\{([A-Za-z0-9_]+)\}")
-_CACHE_VERSION = 3              # 3: tui/desktop placeholders filtered too; a v2 file is refetched on next pick
+_CACHE_VERSION = 4              # 4: Desktop case lines kept; a v3 file (which dropped them) is refetched on next pick
 
 
 class CommunityLocaleError(ValueError):
@@ -163,11 +166,11 @@ def _client_english(surface: str) -> _English:
         raise CommunityLocaleError(f"Cannot validate translations: missing English {surface} references")
 
     def english_key(key: str) -> str | None:
-        return reference_key(surface, key, keys)
+        return reference_key(surface, key, keys) or reference_case(surface, key, keys, placeholders)
 
     def fills(key: str, text: str) -> bool:
         target = english_key(key)
-        return target is not None and placeholders.allows(target, _BRACE_TOKEN.findall(text))
+        return target is not None and placeholders.allows(target, brace_tokens(text))
 
     return _English(lambda key: english_key(key) is not None, fills)
 

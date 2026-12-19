@@ -55,6 +55,36 @@ describe('registerAppLocale', () => {
     expect(typeof pl.connectorsPage.card.fact.toolsSomeOn).toBe('function')
   })
 
+  it('renders `<key>#<case>` pack lines by the language plural rules, redesign cases in that shell only', () => {
+    registerAppLocale(
+      'uk',
+      {
+        translations: {
+          'cron.count#0:one': '{0} завдання',
+          'cron.count#*': '{0} завдань',
+          'redesign.catalog.cron.count#0:one': '{0} процедура',
+          'redesign.catalog.cron.count#0:few': '{0} процедури',
+          'redesign.catalog.cron.count#*': '{0} процедур'
+        }
+      },
+      'backend'
+    )
+
+    const classic = resolveTranslations('uk', 'classic').cron.count
+    const redesign = resolveTranslations('uk', 'redesign').cron.count
+
+    expect([1, 21, 3, 5].map(n => classic(n))).toEqual(['1 завдання', '21 завдання', '3 завдань', '5 завдань'])
+    expect([1, 3, 5, 12].map(n => redesign(n))).toEqual(['1 процедура', '3 процедури', '5 процедур', '12 процедур'])
+  })
+
+  it('keeps English for a function whose pack cases cover no call, in both shells', () => {
+    registerAppLocale('uk', { translations: { 'cron.count#0=7': '7 завдань' } }, 'backend')
+
+    expect(resolveTranslations('uk', 'classic').cron.count(2)).toBe(TRANSLATIONS.en.cron.count(2))
+    expect(resolveTranslations('uk', 'classic').cron.count(7)).toBe('7 завдань')
+    expect(resolveTranslations('uk', 'redesign').cron.count(2)).toBe('2 routines')
+  })
+
   it('keeps dotted leaf keys (keybinds.actions) addressable from a flat pack', () => {
     registerAppLocale('pl', { translations: { 'keybinds.actions.session.new': 'Nowa sesja' } })
 

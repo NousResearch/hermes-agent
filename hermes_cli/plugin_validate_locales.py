@@ -6,12 +6,18 @@ are a WARNING naming them — a pack written against a newer or older Hermes sti
 carries dead keys. Core keys come from the bundled ``locales/en.yaml``; TUI/Desktop keys from
 ``locales/_keys.tui.json`` / ``locales/_keys.desktop.json`` (exported by the TS packages' build
 scripts). When an export is absent the key check for that surface is skipped, never failed.
+
+A Desktop key may also be a case line ``<function key>#<case>`` (one wording of a function message,
+chosen by its call arguments; ``apps/shared/src/i18n.ts`` ``messageFromCases``). A malformed case,
+or case text with a placeholder other than positional ``{0}``, fails; a well-formed case of a key
+that is no function in ``locales/_placeholders.desktop.json`` WARNs like an unknown key.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional
@@ -23,6 +29,11 @@ logger = logging.getLogger(__name__)
 _KEY_EXPORTS = {"tui": "_keys.tui.json", "desktop": "_keys.desktop.json"}
 _PLACEHOLDER_EXPORTS = {"tui": "_placeholders.tui.json", "desktop": "_placeholders.desktop.json"}
 _DESKTOP_SHELL_PREFIX = "redesign.catalog."
+# Desktop case lines ``<function key>#<case>`` (``apps/shared/src/i18n.ts`` ``parseMessageCase``).
+# ASCII digits only: JavaScript's ``\d`` never matches ``٣``, so neither may ours.
+_CASE_SEPARATOR = "#"
+_CASE_CONDITION = re.compile(r"[0-9]+(?:=-?[0-9]+|:(?:zero|one|two|few|many|other|none))")
+_BRACE_TOKEN = re.compile(r"\{([A-Za-z0-9_]+)\}")
 
 
 def _bundled_locales_dir() -> Path:
@@ -92,6 +103,37 @@ def reference_key(surface: str, key: str, reference: set[str]) -> Optional[str]:
     return None
 
 
+def brace_tokens(text: str) -> list[str]:
+    """The ``{token}`` names a tui/desktop translation interpolates (:meth:`PlaceholderReference.allows`)."""
+    return _BRACE_TOKEN.findall(text)
+
+
+def message_case(key: str) -> Optional[tuple[str, str]]:
+    """``("cron.count", "0:one")`` for a Desktop case line ``cron.count#0:one`` (``apps/shared``
+    ``adaptStringOverrides``: the text before the first ``#`` names the function); None for any
+    other key. Says nothing about whether the case is well formed (:func:`valid_message_case`)."""
+    name, separator, case = key.partition(_CASE_SEPARATOR)
+    return (name, case) if separator and name else None
+
+
+def valid_message_case(case: str) -> bool:
+    """Whether Desktop's ``parseMessageCase`` accepts *case*: ``*``, or ``&``-joined conditions
+    ``i=n``, ``i:<CLDR plural category>`` or ``i:none``. Anything else Desktop ignores silently."""
+    return case == "*" or all(_CASE_CONDITION.fullmatch(part) for part in case.split("&"))
+
+
+def reference_case(surface: str, key: str, reference: set[str],
+                   placeholders: PlaceholderReference) -> Optional[str]:
+    """The English Desktop function a well-formed case line *key* selects a wording of, or ``None``:
+    cases exist only on Desktop, only for function-valued keys (``placeholders.positional``), and a
+    key English itself has is never a case."""
+    parts = message_case(key)
+    if surface != "desktop" or key in reference or parts is None or not valid_message_case(parts[1]):
+        return None
+    target = reference_key(surface, parts[0], reference)
+    return target if target in placeholders.positional else None
+
+
 def _load_document(path: Path) -> Any:
     import hermes_yaml as yaml
     with path.open("r", encoding="utf-8-sig") as handle:
@@ -148,11 +190,55 @@ def _check_locale_file(report, lang_id: str, surface: str, path: Path) -> None:
     if reference is None:
         report.add(label, True, f"{path.name}: {len(flat)} key(s); no {surface} key reference available, key check skipped")
         return
-    unknown = sorted(key for key in flat if reference_key(surface, key, reference) is None)
+    cases = _case_lines(surface, flat, reference)
+    accepted = _check_cases(report, label, path.name, cases, reference) if cases else set()
+    if accepted is None:
+        return
+    unknown = sorted(key for key in flat if key not in cases and reference_key(surface, key, reference) is None)
     if unknown:
         report.warn(f"{path.name}: {len(unknown)} key(s) not in the English {surface} catalog (ignored at runtime): "
                     + ", ".join(unknown))
-    report.add(label, True, f"{path.name}: {len(flat)} key(s), {len(flat) - len(unknown)} match the English {surface} catalog")
+    matched = len(flat) - len(unknown) - (len(cases) - len(accepted))
+    report.add(label, True, f"{path.name}: {len(flat)} key(s), {matched} match the English {surface} catalog")
 
 
-__all__ = ["PlaceholderReference", "check_language_packs", "reference_key", "reference_keys", "reference_placeholders"]
+def _case_lines(surface: str, flat: dict[str, str], reference: set[str]) -> dict[str, tuple[str, str, str]]:
+    """The Desktop case lines of a pack, well formed or not (``<key>#<case>`` English lacks)."""
+    if surface != "desktop":
+        return {}
+    return {key: (*parts, text) for key, text in flat.items()
+            if key not in reference and (parts := message_case(key)) is not None}
+
+
+def _check_cases(report, label: str, file_name: str, cases: dict[str, tuple[str, str, str]],
+                 reference: set[str]) -> set[str] | None:
+    """The case lines Desktop renders, or ``None`` after failing the file. Malformed case lines fail
+    (Desktop drops them without a word, so the pack author must hear it), and so does case text
+    naming a placeholder no call argument fills. A well-formed case of a key that is no Desktop
+    function in this Hermes WARNs, like any key English lacks."""
+    malformed = sorted(key for key, (_, case, _) in cases.items() if not valid_message_case(case))
+    if malformed:
+        report.add(label, False, f"{file_name}: malformed case line(s) {', '.join(malformed)}: a case is *, or "
+                                 "i=n, i:<zero|one|two|few|many|other> or i:none joined by &")
+        return None
+    placeholders = reference_placeholders("desktop")
+    targets = {key: reference_key("desktop", name, reference) for key, (name, _, _) in cases.items()}
+    if placeholders is not None:
+        targets = {key: target if target in placeholders.positional else None for key, target in targets.items()}
+        unfilled = sorted(key for key, target in targets.items()
+                          if target is not None and not placeholders.allows(target, brace_tokens(cases[key][2])))
+        if unfilled:
+            report.add(label, False, f"{file_name}: case line(s) {', '.join(unfilled)} use a placeholder other "
+                                     "than a positional {0}, {1}, ... call argument")
+            return None
+    stray = sorted(key for key, target in targets.items() if target is None)
+    if stray:
+        report.warn(f"{file_name}: {len(stray)} case line(s) on a key that is not a Desktop function in this "
+                    "Hermes (ignored at runtime): " + ", ".join(stray))
+    return {key for key, target in targets.items() if target is not None}
+
+
+__all__ = [
+    "PlaceholderReference", "brace_tokens", "check_language_packs", "message_case", "reference_case", "reference_key",
+    "reference_keys", "reference_placeholders", "valid_message_case",
+]

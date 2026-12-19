@@ -93,9 +93,10 @@ def test_surface_sharing_no_english_key_is_refused_and_previous_data_kept(entry,
     assert overlay_layer(tmp_path, "ca", "desktop") == {"common.save": "Desa"}
 
 
-def test_data_cached_before_client_filtering_is_fetched_again(entry, tmp_path, monkeypatch):
+@pytest.mark.parametrize("version", [2, 3])  # 2: unfiltered client surfaces; 3: Desktop case lines dropped
+def test_data_cached_before_client_filtering_is_fetched_again(entry, tmp_path, monkeypatch, version):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    unfiltered = {"version": 2, "lang": "ca", "source": {"name": entry.name, "sha": entry.sha},
+    unfiltered = {"version": version, "lang": "ca", "source": {"name": entry.name, "sha": entry.sha},
                   "surfaces": {"core": {"hello": "Hola"}, "tui": {"ready": "Llest {0}"}, "desktop": {}}}
     cache = community_cache_dir(tmp_path)
     cache.mkdir(parents=True)
@@ -118,3 +119,34 @@ def test_invalid_last_surface_preserves_previous_language(entry, tmp_path, monke
     clear_cache()
     assert overlay_layer(tmp_path, "ca") == {"hello": "Hola"}
     assert overlay_layer(tmp_path, "ca", "desktop") == {"common.save": "Desa"}
+
+
+def test_desktop_case_lines_are_kept_only_for_well_formed_cases_of_functions(entry, tmp_path, monkeypatch):
+    desktop = "\n".join([
+        'common.count#0:one: "{0} element"',
+        'common.count#*: "{0} elements"',
+        'common.count#0=0&1:none: Cap element',
+        'common.count#0=-1: "{0} menys"',
+        'redesign.catalog.common.count#0:few: "{0} elements del shell"',
+        "common:",
+        '  count#0:two: "{0} dos"',              # nested spelling of the same line
+        '  count#0:many: "{count} molts"',       # a function never fills a named token
+        'common.count#0:plural: "{0} x"',        # not a CLDR category
+        'common.count#0>1: "{0} x"',
+        'common.count#0=1&: "{0} x"',
+        'common.count#: "{0} x"',
+        'common.count#\u0663:one: "{0} x"',     # Arabic-Indic digit: JS \\d is ASCII-only
+        'common.count#0:one.x: "{0} x"',
+        'common.save#*: Desa',                   # a string key has no cases
+        'common.save: Desa',
+        'common.gone#*: "{0} antic"',            # no such English function
+        '"#*": orfe',
+    ]).encode()
+    _serve(monkeypatch, entry, core=b"hello: Hola", tui=b'files#*: "{0} fitxers"\nready: Llest', desktop=desktop)
+    community_locales.install_locale_data(entry, "ca", home=tmp_path)
+    assert overlay_layer(tmp_path, "ca", "desktop") == {
+        "common.count#0:one": "{0} element", "common.count#*": "{0} elements",
+        "common.count#0=0&1:none": "Cap element", "common.count#0=-1": "{0} menys",
+        "redesign.catalog.common.count#0:few": "{0} elements del shell", "common.count#0:two": "{0} dos",
+        "common.save": "Desa"}
+    assert overlay_layer(tmp_path, "ca", "tui") == {"ready": "Llest"}  # cases are a Desktop feature

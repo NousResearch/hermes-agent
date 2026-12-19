@@ -1,11 +1,15 @@
 """``hermes plugins validate`` on language packs: bad keys WARN by name, non-text leaves fail, a
-manifest-only pack is loadable, a declared id with no file fails."""
+manifest-only pack is loadable, a declared id with no file fails, malformed Desktop cases fail."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
 import hermes_yaml as yaml
+
+import json
+
+import pytest
 
 from hermes_cli.plugin_validate import validate_plugin_dir
 
@@ -97,3 +101,65 @@ def test_pack_with_register_function_still_probes(tmp_path):
     assert report.ok, report.failures
     ok, _ = _check(report, "capability probe")
     assert ok
+
+
+@pytest.fixture
+def desktop_english(tmp_path, monkeypatch):
+    """Bundled English with one Desktop string (``common.save``) and one function (``common.count``)."""
+    from agent import i18n
+
+    bundled = tmp_path / "bundled"
+    bundled.mkdir()
+    (bundled / "en.yaml").write_text("approval:\n  denied: Denied\n", encoding="utf-8")
+    (bundled / "_keys.desktop.json").write_text(json.dumps({"keys": ["common.save", "common.count"]}))
+    (bundled / "_placeholders.desktop.json").write_text(json.dumps({"positional": ["common.count"], "named": {}}))
+    monkeypatch.setattr(i18n, "_locales_dir", lambda: bundled)
+
+
+def _desktop_pack(tmp_path, desktop: str, tui: dict | None = None) -> Path:
+    plugin = _pack(tmp_path, core={"approval": {"denied": "Odrzucono"}}, tui=tui)
+    (plugin / "locales" / "pl.desktop.yaml").write_text(desktop, encoding="utf-8")
+    return plugin
+
+
+def test_well_formed_desktop_cases_of_a_function_pass_silently(tmp_path, desktop_english):
+    plugin = _desktop_pack(tmp_path, 'common.count#0:one: "{0} plik"\ncommon.count#0:few: "{0} pliki"\n'
+                                     'common.count#0=0&1:none: Brak\ncommon.count#*: "{0} plików"\n'
+                                     'redesign.catalog.common.count#0:many: "{0} plików"\ncommon:\n  save: Zapisz\n')
+    report = validate_plugin_dir(plugin)
+    assert report.ok, report.failures
+    ok, detail = _check(report, "locale pl.desktop")
+    assert ok and "6 key(s), 6 match" in detail, detail
+    assert not any("pl.desktop.yaml" in warning for warning in report.warnings), report.warnings
+
+
+@pytest.mark.parametrize("line", [
+    'common.count#0:plural: "{0}"', 'common.count#0>1: "{0}"', 'common.count#: "{0}"', 'common.count#*&0:one: "{0}"',
+    'common.count#0=1.5: "{0}"', 'common.count#\u0663:one: "{0}"', 'common.count#0:One: "{0}"',
+])
+def test_malformed_desktop_case_fails_naming_the_line(tmp_path, desktop_english, line):
+    report = validate_plugin_dir(_desktop_pack(tmp_path, f"common.save: Zapisz\n{line}\n"))
+    assert not report.ok
+    ok, detail = _check(report, "locale pl.desktop")
+    assert not ok and "malformed case" in detail and "common.count#" in detail, detail
+
+
+def test_desktop_case_with_a_named_placeholder_fails(tmp_path, desktop_english):
+    report = validate_plugin_dir(_desktop_pack(tmp_path, 'common.count#*: "{count} plików"\n'))
+    ok, detail = _check(report, "locale pl.desktop")
+    assert not ok and "common.count#*" in detail and "positional" in detail, detail
+
+
+def test_case_off_a_desktop_function_warns_like_an_unknown_key(tmp_path, desktop_english):
+    """A case of a string key, of a key this Hermes lacks, or on the TUI never renders, but a pack
+    built against another Hermes may carry one, so it installs with a warning naming it."""
+    plugin = _desktop_pack(tmp_path, 'common.save#*: Zapisz\ncommon.gone#0:one: "{0}"\ncommon.save: Zapisz\n',
+                           tui={"files#*": "{0} plików"})
+    (plugin.parent / "bundled" / "_keys.tui.json").write_text('{"keys": ["files"]}', encoding="utf-8")
+    report = validate_plugin_dir(plugin)
+    assert report.ok, report.failures
+    ok, detail = _check(report, "locale pl.desktop")
+    assert ok and "3 key(s), 1 match" in detail, detail
+    assert any("not a Desktop function" in w and "common.save#*" in w and "common.gone#0:one" in w
+               for w in report.warnings), report.warnings
+    assert any("files#*" in w and "pl.tui.yaml" in w for w in report.warnings), report.warnings

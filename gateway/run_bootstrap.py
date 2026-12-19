@@ -362,6 +362,7 @@ async def _start_gateway_start_control_socket(runner):
         # path as SIGUSR1/service restarts (request_restart(via_service=True)); the updater (or the service
         # manager) relaunches after the code swap.
         _main_loop = asyncio.get_running_loop()
+        from gateway.control_socket import UPDATE_PAUSE_HANDLER_WAIT_SECONDS
 
         def _pause_for_update_handler(params: dict) -> dict:
             # ``{"force": true}`` (hermes update --force): stop live work now instead of waiting for idle.
@@ -390,7 +391,7 @@ async def _start_gateway_start_control_socket(runner):
                     _done.set()
 
             _main_loop.call_soon_threadsafe(_request)
-            _done.wait(timeout=5.0)
+            _done.wait(timeout=UPDATE_PAUSE_HANDLER_WAIT_SECONDS)
             if accepted_box and accepted_box[0] == "not_draining":
                 return {
                     "pausing": False, "already_stopping": False,
@@ -417,7 +418,7 @@ async def _start_gateway_start_control_socket(runner):
                     _done.set()
 
             _main_loop.call_soon_threadsafe(_cancel)
-            _done.wait(timeout=5.0)
+            _done.wait(timeout=UPDATE_PAUSE_HANDLER_WAIT_SECONDS)
             outcome = outcome_box[0] if outcome_box else {"cancelled": False, "plan_restored": False}
             return {
                 "cancelled": bool(outcome.get("cancelled")),

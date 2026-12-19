@@ -26,6 +26,7 @@ reported, never stopped here.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import ntpath
 import os
@@ -35,7 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable, Mapping, Sequence
 
-from hermes_platform.resolver.windows_package import package_full_name
+from hermes_platform.resolver.windows_package import package_full_name, package_member
 
 
 @dataclass(frozen=True)
@@ -87,19 +88,50 @@ def _gateway_mode(home: Path, pid: int) -> tuple[bool, bool]:
     return running_gateway_is_sessions_only(home, pid), isinstance(argv, list) and "--idle-exit" in argv
 
 
+def _member_key(exe: str | None) -> tuple[str, str] | None:
+    """``(package, member)`` of an executable, the same for every spelling of one file."""
+    location = package_member(exe, os.environ) if exe else None
+    return (location[1], location[2].casefold()) if location else None
+
+
 def _package_processes(own_package: str, owner_pid: int) -> list[dict]:
     """The processes still running from ``own_package``'s folder, other than the app (``owner_pid``'s
     executable) and this helper: what Windows refuses to replace the package under, the rule the
-    relaunch waiter's Wait-PackageRelease applies. Whatever started them, a profile scan cannot hide one."""
+    relaunch waiter's Wait-PackageRelease applies. Whatever started them, a profile scan cannot hide one.
+
+    A process of this user whose executable cannot be read (an elevated one, say) is counted when its
+    name is one this package runs (the app's, the payload python's): it may run from the package, so
+    it is reported with ``exe`` None and keeps the package held. Another account's is not this
+    package's (MSIX processes run as the user who started the app), nor is a differently named one.
+    psutil reads the executable of nearly every Windows process, so this is the rare case."""
     import psutil
 
     skip = {os.getpid(), *(parent.pid for parent in psutil.Process().parents())}
     owner_exe = _process_exe(owner_pid)
+    owner = _member_key(owner_exe)
+    names = {ntpath.basename(path.replace("/", "\\")).casefold() for path in (owner_exe, sys.executable) if path}
+    user = psutil.Process().username()
     found = []
-    for proc in psutil.process_iter():
-        exe = None if proc.pid in skip else _process_exe(proc.pid)
-        if exe and exe != owner_exe and package_full_name(exe, os.environ) == own_package:
-            found.append({"pid": proc.pid, "exe": ntpath.basename(exe)})
+    for pid in psutil.pids():
+        if pid in skip:
+            continue
+        try:
+            # A fresh object each poll: psutil caches exe() per object, so process_iter's reused
+            # objects would report a process that has since exited (a zombie) as still running.
+            proc = psutil.Process(pid)
+        except (psutil.Error, OSError):
+            continue
+        try:
+            key = _member_key(proc.exe())
+        except psutil.AccessDenied:
+            with contextlib.suppress(psutil.Error, OSError):
+                if proc.name().casefold() in names and proc.username() == user:
+                    found.append({"pid": proc.pid, "exe": None})
+            continue
+        except (psutil.Error, OSError):
+            continue
+        if key and key != owner and key[0] == own_package:
+            found.append({"pid": proc.pid, "exe": ntpath.basename(key[1])})
     return found
 
 
@@ -118,17 +150,27 @@ def pause(owner_pid: int, record: Path, *, wait_seconds: float = 0.0) -> dict:
     waiter can release the package: wait that long for the paused gateways (and anything else of
     this package) to exit, and report ``all_exited``. Nothing is stopped: work still running at the
     deadline fails the update, and the caller's cancel lets those gateways keep serving.
+
+    The install also needs the paused gateways to stay down, so first the app (``owner_pid``) claims
+    the update marker: the Startup login item then does not relaunch a gateway that exited 75 for
+    the pause, and ``gateway ensure`` does not start one. The claim ends when the app quits after
+    the install, or at ``cancel``.
     """
     from gateway.control_socket import pause_gateway_for_update
     from hermes_cli.gateway import find_profile_gateway_processes
+    from hermes_cli.update_lock import claim_marker_for
     from utils import atomic_json_write
 
+    started = time.monotonic()  # the wait counts from here: Desktop's timeout covers the pauses too
     record.unlink(missing_ok=True)  # an earlier attempt's record names gateways this one never paused
     own_package = package_full_name(sys.executable, os.environ)
     if own_package is None:
         return {"package": None, "gateways": [], **({"all_exited": False} if wait_seconds > 0 else {})}
     entries = []
     result = {"owner_pid": owner_pid, "package": own_package, "gateways": entries}
+    if wait_seconds > 0 and (fence := claim_marker_for(owner_pid)) is not None:
+        result["fence"] = fence.decode("latin-1")
+        atomic_json_write(record, result, ensure_ascii=True)  # cancel withdraws it even if we time out
     for gateway in package_gateways(find_profile_gateway_processes(), own_package, _process_exe, os.environ):
         # Read before the pause: a gateway that then exits takes its PID record with it.
         sessions_only, idle_exit = _gateway_mode(gateway.home, gateway.pid)
@@ -145,7 +187,7 @@ def pause(owner_pid: int, record: Path, *, wait_seconds: float = 0.0) -> dict:
         if accepted:
             atomic_json_write(record, result, ensure_ascii=True)
     if wait_seconds > 0:
-        result["remaining"] = _wait_for_release(own_package, owner_pid, wait_seconds)
+        result["remaining"] = _wait_for_release(own_package, owner_pid, started + wait_seconds - time.monotonic())
         result["all_exited"] = not result["remaining"]
     return result
 
@@ -183,16 +225,21 @@ def cancel(record: Path) -> dict:
     """Let the gateways a failed update paused keep serving, and start again the ones whose stop had
     already begun. The record stays until every one is settled: it is all that names them."""
     from gateway.control_socket import cancel_gateway_update_pause
+    from hermes_cli.update_lock import withdraw_marker_claim
+    from utils import atomic_json_write
 
     try:
         recorded = json.loads(record.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return {"gateways": []}
+    if isinstance(fence := recorded.pop("fence", None), str):
+        # First: while the pause's update marker stands, ``gateway ensure`` starts nothing.
+        withdraw_marker_claim(fence.encode("latin-1", "replace"))
     # Every paused gateway hears the cancel before any wait or restart: one still draining could
     # otherwise finish and exit while an earlier one's stop is waited on.
     paused = [entry for entry in recorded.get("gateways") or [] if entry.get("paused")]
     acks = [cancel_gateway_update_pause(Path(entry["home"])) for entry in paused]
-    outcomes = []
+    outcomes, unsettled = [], []
     for entry, ack in zip(paused, acks):
         outcome = {"pid": entry.get("pid"), "cancelled": bool(ack and ack.get("cancelled"))}
         if ack and ack.get("plan_restored"):
@@ -201,8 +248,13 @@ def cancel(record: Path) -> dict:
             outcome["restarted"] = _restart_exited(
                 int(entry["pid"]), entry.get("started"), Path(entry["home"]),
                 idle_exit=bool(entry.get("idle_exit")), sessions_only=bool(entry.get("sessions_only")))
+            if not outcome["restarted"]:
+                unsettled.append(entry)
         outcomes.append(outcome)
-    record.unlink(missing_ok=True)
+    if unsettled:
+        atomic_json_write(record, {**recorded, "gateways": unsettled}, ensure_ascii=True)
+    else:
+        record.unlink(missing_ok=True)
     return {"gateways": outcomes}
 
 

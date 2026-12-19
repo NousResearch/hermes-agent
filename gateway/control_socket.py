@@ -38,6 +38,11 @@ _MAX_UNIX_PATH = 100  # sun_path limit is 104 on macOS/BSD, 108 on Linux; margin
 _MAX_REQUEST_BYTES = 64 * 1024
 _MAX_RESPONSE_BYTES = 512 * 1024
 _DEFAULT_CLIENT_TIMEOUT = 2.0
+# How long the gateway's pause-for-update / cancel-update-pause handlers wait for the event loop to
+# act. The client waits that long plus the usual round trip: one that gave up first would miss a
+# pause the gateway still accepts, so nothing would record it and no cancel could undo it.
+UPDATE_PAUSE_HANDLER_WAIT_SECONDS = 5.0
+UPDATE_PAUSE_CLIENT_TIMEOUT = UPDATE_PAUSE_HANDLER_WAIT_SECONDS + _DEFAULT_CLIENT_TIMEOUT
 # What a filesystem that cannot host a private AF_UNIX node answers: a Docker Desktop (virtiofs) bind mount
 # refuses the socket, and an inode a previous container left there can be neither stat'ed nor
 # removed from inside (#123761). ``_bind_posix`` also raises EOPNOTSUPP itself when the bound socket
@@ -651,7 +656,7 @@ def identify_gateway(home: Path, *, timeout: float = _DEFAULT_CLIENT_TIMEOUT) ->
     return query_gateway_control(home, "identify", timeout=timeout)
 
 
-def pause_gateway_for_update(home: Path, *, timeout: float = _DEFAULT_CLIENT_TIMEOUT,
+def pause_gateway_for_update(home: Path, *, timeout: float = UPDATE_PAUSE_CLIENT_TIMEOUT,
                              force: bool = False,
                              only_if_draining: bool = False) -> Optional[dict[str, Any]]:
     """Ask the gateway serving ``home`` to restart for an update. Returns the ACK ``{"pausing",
@@ -673,7 +678,7 @@ def pause_gateway_for_update(home: Path, *, timeout: float = _DEFAULT_CLIENT_TIM
 
 
 def cancel_gateway_update_pause(home: Path, *,
-                                timeout: float = _DEFAULT_CLIENT_TIMEOUT) -> Optional[dict[str, Any]]:
+                                timeout: float = UPDATE_PAUSE_CLIENT_TIMEOUT) -> Optional[dict[str, Any]]:
     """Cancel a pending ``pause-for-update`` wait if teardown has not begun yet."""
     return query_gateway_control(home, "cancel-update-pause", timeout=timeout)
 

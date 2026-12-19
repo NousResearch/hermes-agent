@@ -88,3 +88,25 @@ test('a Store update installs only once the helper confirms the package released
     assert.doesNotMatch(message, /gateway stop/)
   }
 })
+
+test('a cancel that leaves a paused gateway down still restores the app, then fails the update visibly', async (): Promise<void> => {
+  const restoreAfter = async (stdout: string, code = 0): Promise<[string, boolean]> => {
+    let restored = false
+    const run = (async () => ({ code, stdout })) as unknown as typeof runAppInstallerChecker
+
+    const verdict = await packageUpdateGateways({
+      python: 'python.exe', pythonPath: 'payload', env: {}, hermesHome: 'home', ownerPid: 91,
+      log: () => {}, run, record: 'pause.json', teardown: () => {}, restore: async () => { restored = true }
+    }).restore().then(() => 'resumed', (error: Error) => error.message)
+
+    return [verdict, restored]
+  }
+
+  assert.deepEqual(await restoreAfter('{"gateways": [{"pid": 41, "cancelled": true}, {"pid": 42, "restarted": true}]}'), ['resumed', true])
+
+  for (const [stdout, code] of [['{"gateways": [{"pid": 41, "cancelled": false, "restarted": false}]}', 0], ['', 1]] as const) {
+    const [verdict, restored] = await restoreAfter(stdout, code)
+    assert.match(verdict, /could not be resumed/)
+    assert.equal(restored, true)
+  }
+})

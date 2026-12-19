@@ -1706,6 +1706,15 @@ slash:
   quit:
     description: "離開 CLI（加上 --delete 同時移除工作階段歷史）"
 cli:
+  diff_browse:
+    files_title: "± {label}差異 — {count} 個檔案；選擇要評論的行"
+    files_hint: "已變更的檔案 · ↑↓ 選擇 · ↵ 開啟 · d 將已儲存的 {count} 個範圍放入草稿 · q 取消"
+    lines_hint: "↑↓ 行 · v 開始範圍 · 空白鍵 儲存 · n/p 下一個/上一個檔案 · ← 檔案清單 · d 草稿（已儲存 {count} 個） · q 取消"
+    location_new: "{path}:{lines}"
+    location_removed: "{path}:{lines}（已刪除）"
+    location_both: "{path}：舊 {old}，新 {new}"
+    drafted: "± 已將儲存的 {count} 個範圍作為一份草稿放入輸入框。補充評論後按 Enter 傳送。"
+    cancelled: "± 已關閉差異瀏覽器；已儲存的 {count} 個範圍已捨棄，未傳送任何內容。"
   backtrack:
     title: "↺ 對話紀錄 — 選擇要編輯的提示"
     keys_hint: "瀏覽對話紀錄 · ↑↓/jk 捲動 · ←→/hl 提示 · ↵ 編輯 · f 分支 · esc 返回"

@@ -1706,6 +1706,15 @@ slash:
   quit:
     description: "Scoir den CLI (úsáid --delete chun stair an tseisiúin a bhaint freisin)"
 cli:
+  diff_browse:
+    files_title: "± Difríocht {label} — {count} comhad; roghnaigh línte le trácht orthu"
+    files_hint: "Comhaid athraithe · ↑↓ roghnaigh · ↵ oscail · d cuir {count} raon sábháilte i ndréacht · q cealaigh"
+    lines_hint: "↑↓ líne · v tosaigh raon · spás sábháil · n/p an chéad chomhad eile/roimhe · ← comhaid · d dréacht ({count} sábháilte) · q cealaigh"
+    location_new: "{path}:{lines}"
+    location_removed: "{path}:{lines} (bainte)"
+    location_both: "{path}: sean {old}, nua {new}"
+    drafted: "± Tá {count} raon sábháilte sa bhosca ionchuir mar dhréacht amháin. Cuir do thráchtanna leis agus brúigh Enter chun é a sheoladh."
+    cancelled: "± Brabhsálaí na difríochta dúnta; caitheadh {count} raon sábháilte i leataobh, níor seoladh aon rud."
   backtrack:
     title: "↺ Tras-scríbhinn — roghnaigh leid le cur in eagar"
     keys_hint: "Ag brabhsáil na tras-scríbhinne · ↑↓/jk scrollaigh · ←→/hl leideanna · ↵ cuir in eagar · f gabhlaigh · esc siar"

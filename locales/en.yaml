@@ -1773,6 +1773,15 @@ slash:
   quit:
     description: "Exit the CLI (use --delete to also remove session history)"
 cli:
+  diff_browse:
+    files_title: "± {label} diff — {count} file(s); pick lines to comment on"
+    files_hint: "Changed files · ↑↓ pick · ↵ open · d put {count} saved range(s) in a draft · q cancel"
+    lines_hint: "↑↓ line · v start range · space save · n/p next/prev file · ← files · d draft ({count} saved) · q cancel"
+    location_new: "{path}:{lines}"
+    location_removed: "{path}:{lines} (removed)"
+    location_both: "{path}: old {old}, new {new}"
+    drafted: "± {count} saved range(s) are in the composer as one draft. Add your comments, then press Enter to send."
+    cancelled: "± Diff browser closed; {count} saved range(s) discarded, nothing was sent."
   backtrack:
     title: "↺ Transcript — pick a prompt to edit"
     keys_hint: "Browsing transcript · ↑↓/jk scroll · ←→/hl prompts · ↵ edit · f fork · esc back"

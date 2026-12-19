@@ -1706,6 +1706,15 @@ slash:
   quit:
     description: "Esci dalla CLI (usa --delete per eliminare anche la cronologia della sessione)"
 cli:
+  diff_browse:
+    files_title: "± Diff {label} — {count} file; scegli le righe da commentare"
+    files_hint: "File modificati · ↑↓ scegli · ↵ apri · d metti {count} intervallo/i salvato/i in una bozza · q annulla"
+    lines_hint: "↑↓ riga · v inizia intervallo · spazio salva · n/p file successivo/precedente · ← file · d bozza ({count} salvati) · q annulla"
+    location_new: "{path}:{lines}"
+    location_removed: "{path}:{lines} (rimossa)"
+    location_both: "{path}: prima {old}, dopo {new}"
+    drafted: "± {count} intervallo/i salvato/i sono nel compositore come un'unica bozza. Aggiungi i commenti e premi Invio per inviare."
+    cancelled: "± Browser del diff chiuso; {count} intervallo/i salvato/i scartato/i, non è stato inviato nulla."
   backtrack:
     title: "↺ Trascrizione — scegli un prompt da modificare"
     keys_hint: "Navigazione trascrizione · ↑↓/jk scorri · ←→/hl prompt · ↵ modifica · f dirama · esc indietro"

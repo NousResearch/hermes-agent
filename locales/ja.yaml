@@ -1706,6 +1706,15 @@ slash:
   quit:
     description: "CLI を終了（--delete でセッション履歴も削除）"
 cli:
+  diff_browse:
+    files_title: "± {label} の差分 — {count} ファイル。コメントする行を選択"
+    files_hint: "変更ファイル · ↑↓ 選択 · ↵ 開く · d 保存した {count} 範囲を下書きへ · q キャンセル"
+    lines_hint: "↑↓ 行 · v 範囲開始 · Space 保存 · n/p 次/前のファイル · ← ファイル一覧 · d 下書き（{count} 件保存） · q キャンセル"
+    location_new: "{path}:{lines}"
+    location_removed: "{path}:{lines}（削除）"
+    location_both: "{path}: 旧 {old}、新 {new}"
+    drafted: "± 保存した {count} 範囲を 1 つの下書きとして入力欄に入れました。コメントを書き足して Enter で送信します。"
+    cancelled: "± 差分ブラウザを閉じました。保存した {count} 範囲は破棄され、何も送信されていません。"
   backtrack:
     title: "↺ トランスクリプト — 編集するプロンプトを選択"
     keys_hint: "トランスクリプトを閲覧中 · ↑↓/jk スクロール · ←→/hl プロンプト · ↵ 編集 · f 分岐 · esc 戻る"

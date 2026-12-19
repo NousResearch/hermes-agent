@@ -1706,6 +1706,15 @@ slash:
   quit:
     description: "退出 CLI（加 --delete 可同时删除会话历史）"
 cli:
+  diff_browse:
+    files_title: "± {label}差异 — {count} 个文件；选择要评论的行"
+    files_hint: "已更改的文件 · ↑↓ 选择 · ↵ 打开 · d 将已保存的 {count} 个范围放入草稿 · q 取消"
+    lines_hint: "↑↓ 行 · v 开始范围 · 空格 保存 · n/p 下一个/上一个文件 · ← 文件列表 · d 草稿（已保存 {count} 个） · q 取消"
+    location_new: "{path}:{lines}"
+    location_removed: "{path}:{lines}（已删除）"
+    location_both: "{path}：旧 {old}，新 {new}"
+    drafted: "± 已将保存的 {count} 个范围作为一份草稿放入输入框。补充评论后按 Enter 发送。"
+    cancelled: "± 已关闭差异浏览器；已保存的 {count} 个范围已丢弃，未发送任何内容。"
   backtrack:
     title: "↺ 对话记录 — 选择要编辑的提示"
     keys_hint: "浏览对话记录 · ↑↓/jk 滚动 · ←→/hl 提示 · ↵ 编辑 · f 分叉 · esc 返回"

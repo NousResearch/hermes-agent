@@ -1706,6 +1706,15 @@ slash:
   quit:
     description: "Salir de la CLI (usa --delete para eliminar también el historial de la sesión)"
 cli:
+  diff_browse:
+    files_title: "± Diff {label} — {count} archivo(s); elige líneas para comentar"
+    files_hint: "Archivos cambiados · ↑↓ elegir · ↵ abrir · d poner {count} rango(s) guardado(s) en un borrador · q cancelar"
+    lines_hint: "↑↓ línea · v iniciar rango · espacio guardar · n/p archivo siguiente/anterior · ← archivos · d borrador ({count} guardados) · q cancelar"
+    location_new: "{path}:{lines}"
+    location_removed: "{path}:{lines} (eliminada)"
+    location_both: "{path}: antes {old}, ahora {new}"
+    drafted: "± {count} rango(s) guardado(s) están en el compositor como un borrador. Añade tus comentarios y pulsa Enter para enviar."
+    cancelled: "± Navegador de diff cerrado; {count} rango(s) guardado(s) descartado(s), no se envió nada."
   backtrack:
     title: "↺ Transcripción — elige un prompt para editar"
     keys_hint: "Explorando la transcripción · ↑↓/jk desplazar · ←→/hl prompts · ↵ editar · f bifurcar · esc volver"

@@ -1706,6 +1706,15 @@ slash:
   quit:
     description: "CLI beenden (--delete entfernt zusätzlich den Sitzungsverlauf)"
 cli:
+  diff_browse:
+    files_title: "± {label}-Diff — {count} Datei(en); Zeilen zum Kommentieren wählen"
+    files_hint: "Geänderte Dateien · ↑↓ wählen · ↵ öffnen · d {count} gespeicherte(n) Bereich(e) als Entwurf · q abbrechen"
+    lines_hint: "↑↓ Zeile · v Bereich beginnen · Leertaste speichern · n/p nächste/vorige Datei · ← Dateien · d Entwurf ({count} gespeichert) · q abbrechen"
+    location_new: "{path}:{lines}"
+    location_removed: "{path}:{lines} (entfernt)"
+    location_both: "{path}: alt {old}, neu {new}"
+    drafted: "± {count} gespeicherte(r) Bereich(e) stehen als ein Entwurf im Eingabefeld. Kommentare ergänzen, dann Enter zum Senden."
+    cancelled: "± Diff-Browser geschlossen; {count} gespeicherte(r) Bereich(e) verworfen, nichts wurde gesendet."
   backtrack:
     title: "↺ Verlauf — einen Prompt zum Bearbeiten wählen"
     keys_hint: "Verlauf durchsuchen · ↑↓/jk scrollen · ←→/hl Prompts · ↵ bearbeiten · f abzweigen · esc zurück"

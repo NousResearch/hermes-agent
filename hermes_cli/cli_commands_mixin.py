@@ -488,13 +488,15 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
     def _handle_diff_command(self, command: str):
         """Handle /diff [working|staged|all|session] [--stat] [<path>...] — git changes in the
         cwd; ``session`` is everything Hermes changed since the checkpoint baseline."""
-        stat_only = False
+        stat_only = pick = False
         mode = "working"
         paths: list[str] = []
         for arg in _shlex_args(command):  # shlex preserves quoted paths
             low = arg.lower()
             if low in ("--stat", "stat"):
                 stat_only = True
+            elif low in ("pick", "--pick"):
+                pick = True
             elif low in _DIFF_MODES:
                 mode = _DIFF_MODES[low]
             else:
@@ -510,6 +512,10 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         untracked = result.get("untracked", [])
         if result.get("empty") or (not stat and not diff and not untracked):
             return print(f"  {_gt('diff.no_changes')}")
+        if pick and not stat_only:
+            from hermes_cli.cli_diff_browse import open_diff_browser
+            if open_diff_browser(self, diff, _t(_DIFF_LABELS[mode])):
+                return None
         if stat:
             print(f"\n  {_t(_DIFF_LABELS[mode])}:")
             self._print_diff_text(stat)

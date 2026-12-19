@@ -1706,6 +1706,15 @@ slash:
   quit:
     description: "CLI'dan çık (oturum geçmişini de silmek için --delete kullanın)"
 cli:
+  diff_browse:
+    files_title: "± {label} farkı — {count} dosya; yorum yapılacak satırları seçin"
+    files_hint: "Değişen dosyalar · ↑↓ seç · ↵ aç · d kayıtlı {count} aralığı taslağa koy · q iptal"
+    lines_hint: "↑↓ satır · v aralık başlat · boşluk kaydet · n/p sonraki/önceki dosya · ← dosyalar · d taslak ({count} kayıtlı) · q iptal"
+    location_new: "{path}:{lines}"
+    location_removed: "{path}:{lines} (silindi)"
+    location_both: "{path}: eski {old}, yeni {new}"
+    drafted: "± Kayıtlı {count} aralık tek bir taslak olarak giriş alanında. Yorumlarınızı ekleyip göndermek için Enter'a basın."
+    cancelled: "± Fark tarayıcısı kapandı; kayıtlı {count} aralık atıldı, hiçbir şey gönderilmedi."
   backtrack:
     title: "↺ Döküm — düzenlemek için bir istem seç"
     keys_hint: "Döküme göz atılıyor · ↑↓/jk kaydır · ←→/hl istemler · ↵ düzenle · f çatalla · esc geri"

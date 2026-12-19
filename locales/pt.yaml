@@ -1706,6 +1706,15 @@ slash:
   quit:
     description: "Sair da CLI (use --delete para também remover o histórico da sessão)"
 cli:
+  diff_browse:
+    files_title: "± Diff {label} — {count} arquivo(s); escolha linhas para comentar"
+    files_hint: "Arquivos alterados · ↑↓ escolher · ↵ abrir · d colocar {count} intervalo(s) salvo(s) num rascunho · q cancelar"
+    lines_hint: "↑↓ linha · v iniciar intervalo · espaço salvar · n/p próximo/anterior arquivo · ← arquivos · d rascunho ({count} salvos) · q cancelar"
+    location_new: "{path}:{lines}"
+    location_removed: "{path}:{lines} (removida)"
+    location_both: "{path}: antes {old}, depois {new}"
+    drafted: "± {count} intervalo(s) salvo(s) estão no compositor como um rascunho. Adicione seus comentários e pressione Enter para enviar."
+    cancelled: "± Navegador de diff fechado; {count} intervalo(s) salvo(s) descartado(s), nada foi enviado."
   backtrack:
     title: "↺ Transcrição — escolha um prompt para editar"
     keys_hint: "Navegando na transcrição · ↑↓/jk rolar · ←→/hl prompts · ↵ editar · f bifurcar · esc voltar"

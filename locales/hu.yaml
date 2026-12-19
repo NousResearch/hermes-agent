@@ -1723,6 +1723,15 @@ slash:
   quit:
     description: "Kilépés a CLI-ből (a --delete a munkamenet előzményeit is törli)"
 cli:
+  diff_browse:
+    files_title: "± {label} diff — {count} fájl; válaszd ki a kommentálandó sorokat"
+    files_hint: "Módosított fájlok · ↑↓ választás · ↵ megnyitás · d {count} mentett tartomány piszkozatba · q mégse"
+    lines_hint: "↑↓ sor · v tartomány kezdete · szóköz mentés · n/p következő/előző fájl · ← fájlok · d piszkozat ({count} mentve) · q mégse"
+    location_new: "{path}:{lines}"
+    location_removed: "{path}:{lines} (törölve)"
+    location_both: "{path}: régi {old}, új {new}"
+    drafted: "± A(z) {count} mentett tartomány egy piszkozatként a beviteli mezőbe került. Írd hozzá a megjegyzéseidet, majd Enter a küldéshez."
+    cancelled: "± A diff böngésző bezárult; a(z) {count} mentett tartomány elveszett, semmi sem lett elküldve."
   backtrack:
     title: "↺ Átirat — válassz egy szerkesztendő promptot"
     keys_hint: "Átirat böngészése · ↑↓/jk görgetés · ←→/hl promptok · ↵ szerkesztés · f elágazás · esc vissza"

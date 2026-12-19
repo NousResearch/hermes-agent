@@ -1706,6 +1706,15 @@ slash:
   quit:
     description: "CLI 종료 (--delete를 붙이면 세션 기록도 삭제)"
 cli:
+  diff_browse:
+    files_title: "± {label} 변경 사항 — 파일 {count}개, 댓글을 달 줄을 선택하세요"
+    files_hint: "변경된 파일 · ↑↓ 선택 · ↵ 열기 · d 저장한 범위 {count}개를 초안으로 · q 취소"
+    lines_hint: "↑↓ 줄 · v 범위 시작 · 스페이스 저장 · n/p 다음/이전 파일 · ← 파일 목록 · d 초안 ({count}개 저장됨) · q 취소"
+    location_new: "{path}:{lines}"
+    location_removed: "{path}:{lines} (삭제됨)"
+    location_both: "{path}: 이전 {old}, 이후 {new}"
+    drafted: "± 저장한 범위 {count}개를 하나의 초안으로 입력창에 넣었습니다. 댓글을 덧붙인 뒤 Enter로 보내세요."
+    cancelled: "± 변경 사항 브라우저를 닫았습니다. 저장한 범위 {count}개는 버려졌고 아무것도 전송되지 않았습니다."
   backtrack:
     title: "↺ 대화 기록 — 편집할 프롬프트 선택"
     keys_hint: "대화 기록 탐색 중 · ↑↓/jk 스크롤 · ←→/hl 프롬프트 · ↵ 편집 · f 분기 · esc 뒤로"

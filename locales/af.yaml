@@ -1706,6 +1706,15 @@ slash:
   quit:
     description: "Verlaat die CLI (gebruik --delete om ook sessiegeskiedenis te verwyder)"
 cli:
+  diff_browse:
+    files_title: "± {label}-verskil — {count} lêer(s); kies reëls om op kommentaar te lewer"
+    files_hint: "Veranderde lêers · ↑↓ kies · ↵ maak oop · d sit {count} gestoorde reeks(e) in 'n konsep · q kanselleer"
+    lines_hint: "↑↓ reël · v begin reeks · spasie stoor · n/p volgende/vorige lêer · ← lêers · d konsep ({count} gestoor) · q kanselleer"
+    location_new: "{path}:{lines}"
+    location_removed: "{path}:{lines} (verwyder)"
+    location_both: "{path}: oud {old}, nuut {new}"
+    drafted: "± {count} gestoorde reeks(e) is as een konsep in die invoerveld. Voeg jou kommentaar by en druk Enter om te stuur."
+    cancelled: "± Verskilblaaier gesluit; {count} gestoorde reeks(e) weggegooi, niks is gestuur nie."
   backtrack:
     title: "↺ Transkripsie — kies 'n opdrag om te wysig"
     keys_hint: "Blaai deur transkripsie · ↑↓/jk rol · ←→/hl opdragte · ↵ wysig · f vurk · esc terug"

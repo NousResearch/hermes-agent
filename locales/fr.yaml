@@ -1946,6 +1946,15 @@ slash:
   quit:
     description: "Quitter la CLI (--delete supprime aussi l'historique de session)"
 cli:
+  diff_browse:
+    files_title: "± Diff {label} — {count} fichier(s) ; choisissez des lignes à commenter"
+    files_hint: "Fichiers modifiés · ↑↓ choisir · ↵ ouvrir · d mettre {count} plage(s) en brouillon · q annuler"
+    lines_hint: "↑↓ ligne · v début de plage · espace enregistrer · n/p fichier suivant/précédent · ← fichiers · d brouillon ({count} enregistrée(s)) · q annuler"
+    location_new: "{path}:{lines}"
+    location_removed: "{path}:{lines} (supprimée)"
+    location_both: "{path} : avant {old}, après {new}"
+    drafted: "± {count} plage(s) enregistrée(s) sont dans la zone de saisie sous forme d'un brouillon. Ajoutez vos commentaires puis Entrée pour envoyer."
+    cancelled: "± Navigateur de diff fermé ; {count} plage(s) enregistrée(s) abandonnée(s), rien n'a été envoyé."
   backtrack:
     title: "↺ Transcription — choisir un prompt à modifier"
     keys_hint: "Parcours de la transcription · ↑↓/jk défiler · ←→/hl prompts · ↵ modifier · f bifurquer · esc retour"

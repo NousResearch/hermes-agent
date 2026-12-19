@@ -120,3 +120,58 @@ def test_disconnect_can_remove_a_retired_account_by_its_label(portal):
 
     assert rc == 0
     assert portal == [("conn-retired", "deleted")]
+
+
+def test_accounts_mark_existing_accounts_for_review_under_a_domain_policy(portal, monkeypatch, capsys):
+    """Accounts connected before the policy are listed with a review status, not removed."""
+    from tools.connectors.gateway.config import ConnectorConfig
+
+    monkeypatch.setattr("tools.connectors.gateway.config.load_config",
+                        lambda: ConnectorConfig.from_raw({"allowed_account_domains": "x.test"}))
+    real = __import__("tools.connectors.portal.client", fromlist=["x"]).PortalConnectorClient.list_accounts
+
+    def listed(self):
+        rows = real(self)
+        rows[0]["verifiedEmailDomain"] = "x.test"
+        rows[1]["verifiedEmailDomain"] = "home.example"
+        return rows
+
+    monkeypatch.setattr("tools.connectors.portal.client.PortalConnectorClient.list_accounts", listed)
+    assert cmd_connectors(_parse("connectors", "accounts", "gmail")) == 0
+
+    lines = {line.split()[1]: line for line in capsys.readouterr().out.splitlines() if line.startswith("gmail")}
+    assert lines["work"].endswith("domain allowed")
+    assert lines["home"].endswith("needs review: home.example not allowed")
+    assert lines["c@x.test"].endswith("needs review: no verified domain")  # its label is not evidence
+    assert portal == []
+
+
+def test_connect_shows_the_reason_the_portal_refused_the_account(monkeypatch, capsys):
+    """Under an org allowedAccountDomains list the Portal answers the finished sign-in as failed with
+    a statusReason naming the domain; the CLI prints that reason, not a generic failure."""
+    from tools.connectors import managed
+
+    reason = "This account's verified email domain (gmail.com) is not one your organization allows (corp.example)."
+
+    class RefusingGateway:
+        def connections(self, connectors, **kwargs):
+            return {"results": [{"connector": "gmail", "status": "initiated", "connection_id": "ca_gmail",
+                                 "connect_url": "https://connect.example/gmail"}]}
+
+        def account_status(self, connection_id, *, timeout=None):
+            return {"connectionId": connection_id, "connector": "gmail", "status": "failed",
+                    "statusReason": reason, "label": "gmail_a", "active": False,
+                    "verifiedEmailDomain": "gmail.com"}
+
+        def list_connectors(self, *, timeout=None):
+            return [{"connector": "gmail", "enabled": True, "connected": False}]
+
+    monkeypatch.setattr(managed, "managed_client", lambda **kwargs: RefusingGateway())
+    monkeypatch.setattr(managed, "WATCH_TICK_SECONDS", 0.01)
+    monkeypatch.setattr("tools.connectors.connectors_available", lambda: True, raising=False)
+    monkeypatch.setattr("hermes_cli.connectors_cmd._POLL_SECONDS", 0.01)
+
+    rc = cmd_connectors(_parse("connectors", "connect", "gmail"))
+
+    assert rc == 1
+    assert capsys.readouterr().err.strip() == reason

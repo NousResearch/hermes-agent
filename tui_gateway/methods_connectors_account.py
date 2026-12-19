@@ -104,13 +104,17 @@ def _(rid, request):
     from tools.managed_tool_gateway import read_nous_access_token
     from tui_gateway.contracts.connectors import ConnectorAccountRow, ConnectorAccountsResult
 
+    from tools.connectors.account_domains import allowed_domains
+
     accounts = PortalConnectorClient().list_accounts() if read_nous_access_token() else []
     rows = [account for account in accounts if request.connector is None or account["connector"] == request.connector]
-    result = ConnectorAccountsResult(accounts=[_account_row(account) for account in rows])
+    domains = allowed_domains()
+    result = ConnectorAccountsResult(accounts=[_account_row(account, domains) for account in rows])
     return _ok(rid, result.model_dump(mode="json"))
 
 
-def _account_row(account):
+def _account_row(account, domains=frozenset()):
+    from tools.connectors.account_domains import domain_review
     from tui_gateway.contracts.connectors import ConnectorAccountRow
 
     return ConnectorAccountRow(
@@ -124,6 +128,8 @@ def _account_row(account):
         disabled=bool(account.get("disabled")),
         created_at=account["createdAt"],
         updated_at=account["updatedAt"],
+        verified_email_domain=account.get("verifiedEmailDomain"),
+        domain_review=domain_review(account, domains),
     )
 
 

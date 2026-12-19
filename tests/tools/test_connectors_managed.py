@@ -37,8 +37,9 @@ class GatewayFake:
     repair check only; the watcher reads accounts."""
 
     def __init__(self, connected=(), flips=None, rows=None, mint_status="initiated", status_reason=None,
-                 mint_connection_id=True, mint_overrides=None):
+                 mint_connection_id=True, mint_overrides=None, verified=None):
         self.connected = set(connected)
+        self.verified = dict(verified or {})  # connector -> the provider-verified email domain
         self.flips = dict(flips or {})
         self.rows = dict(rows or {})
         self.mint_status = mint_status
@@ -83,6 +84,7 @@ class GatewayFake:
             return None
         return {"connectionId": connection_id, "connector": slug, "status": status,
                 "statusReason": self.status_reason or "", "label": f"{slug}_a", "active": status == "active",
+                "alias": "work@corp.example", "verifiedEmailDomain": self.verified.get(slug),
                 "createdAt": "2026-09-14T10:00:00.000Z", "updatedAt": "2026-09-14T10:00:00.000Z"}
 
     def _status_of(self, slug, nth):
@@ -381,3 +383,62 @@ def test_interrupt_wakes_the_loop_and_settles_before_the_next_tick():
         set_interrupt(False, worker.get("tid"))
     assert out["settled_by"] == "interrupt"
     assert time.monotonic() - started < 2.0  # woke on the interrupt, not on the 5 s tick
+
+
+@pytest.mark.parametrize("mint_status", ["initiated", "active"])
+def test_a_domain_policy_refuses_an_account_by_its_verified_domain_never_its_name(mint_status):
+    """Both accounts are named like work accounts; only the provider-verified domain decides. An
+    account the provider did not verify is refused too, since its name proves nothing."""
+    from tools.connectors.gateway.config import ConnectorConfig
+
+    policy = ConnectorConfig.from_raw({"allowed_account_domains": ["Corp.Example"]})
+    gw = GatewayFake(flips={"gmail": 1, "notion": 1}, mint_status=mint_status,
+                     verified={"gmail": "gmail.com", "notion": "corp.example"})
+    with patch("tools.connectors.gateway.config.load_config", return_value=policy), \
+         patch("tools.connectors.operation.OPERATION_DEADLINE_SECONDS", 0.2):
+        out = _run({"action": "connect", "connectors": ["gmail", "notion"]}, gw, callback=_desktop_callback(), tick=0.01)
+        unverified = _run({"action": "connect", "connectors": ["gmail"]}, GatewayFake(flips={"gmail": 1}),
+                          callback=_desktop_callback(), tick=0.01)
+    by_name = {t["name"]: t for t in out["targets"]}
+    assert by_name["notion"]["state"] == "connected"
+    assert by_name["gmail"]["state"] == "not_connected"
+    assert "(gmail.com) is not one your organization allows (corp.example)" in by_name["gmail"]["detail"]
+    assert unverified["targets"][0]["state"] == "not_connected"
+    assert "did not report a verified email domain" in unverified["targets"][0]["detail"]
+
+
+@pytest.mark.parametrize("local_policy", [None, ["corp.example"]])
+def test_a_connect_the_portal_refuses_shows_the_portal_reason(local_policy):
+    """Under an org allowedAccountDomains list the Portal refuses the sign-in itself: the account
+    read answers failed with a statusReason naming the domain. That reason reaches the tool result
+    and the live operation Desktop's card reads, with or without a local list."""
+    from tools.connectors.gateway.config import ConnectorConfig
+
+    reason = "This account's verified email domain (gmail.com) is not one your organization allows (corp.example)."
+    policy = ConnectorConfig.from_raw({"allowed_account_domains": local_policy} if local_policy else {})
+    gw = GatewayFake(rows={"gmail": ["pending", "failed"]}, verified={"gmail": "gmail.com"})
+    gw.status_reason = None
+    real = gw.account_status
+
+    def read(connection_id, *, timeout=None):
+        row = real(connection_id, timeout=timeout)
+        if row and row["status"] == "failed":
+            row["statusReason"] = reason
+        return row
+
+    gw.account_status = read
+    seen = {}
+
+    def cb(payload):
+        seen["op"] = live.get("s1", payload["op_id"])
+
+    with patch("tools.connectors.gateway.config.load_config", return_value=policy), \
+         patch("tools.connectors.operation.OPERATION_DEADLINE_SECONDS", 0.3):
+        out = _run({"action": "connect", "connectors": ["gmail"]}, gw, callback=cb, tick=0.01)
+    (target,) = out["targets"]
+    assert target["state"] == "not_connected"
+    assert target["detail"] == reason
+    # What connectors.operation.status and connection.update hand Desktop's card, after redaction.
+    from tui_gateway.connector_payload import connector_ui_payload
+
+    assert connector_ui_payload(seen["op"].snapshot())["targets"][0]["detail"] == reason

@@ -312,7 +312,10 @@ export default function PluginsPage() {
   }, [showToast, t.common.loading]);
 
   const loadCatalog = useCallback(() => {
-    return api.getPluginsCatalog().then(setCatalog).catch(() => setCatalog(null));
+    return api
+      .getPluginsCatalog()
+      .then(setCatalog)
+      .catch(() => setCatalog(null));
   }, []);
 
   useEffect(() => {
@@ -963,8 +966,6 @@ export default function PluginsPage() {
         </div>
 
         {(hub?.orphan_dashboard_plugins?.length ?? 0) > 0 ? (
-
-
           <div className="flex flex-col gap-3 opacity-95">
 
             <h3 className="font-mondwest text-display text-xs tracking-[0.12em] text-text-secondary">

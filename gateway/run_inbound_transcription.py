@@ -91,6 +91,9 @@ def _take_gate_transcript(path: str) -> Optional[str]:
         return _GATE_TRANSCRIPTS.pop(key, None)
 
 
+_UNTRANSCRIBED_AUDIO_PREFIX = "[voice message could not be transcribed automatically; the audio is "
+
+
 def snapshot_admitted_stt(event, paths: list[str]) -> list[tuple[int, str | None, str | None, bool]]:
     clip_memo = getattr(event, "_gateway_pending_stt_clips", None) or {}
     if not clip_memo:
@@ -103,8 +106,7 @@ def snapshot_admitted_stt(event, paths: list[str]) -> list[tuple[int, str | None
         if path not in clip_memo:
             continue
         transcript, note = clip_memo[path]
-        failure_note = (note if transcript is None
-                        and note != GatewayInboundTranscriptionMixin._untranscribed_audio_note(path) else None)
+        failure_note = note if transcript is None and not note.startswith(_UNTRANSCRIBED_AUDIO_PREFIX) else None
         records.append((index, transcript, failure_note, path in echoed))
     return records
 
@@ -126,6 +128,8 @@ class GatewayInboundTranscriptionMixin:
         if not stt_enabled_for_turn(self):
             return clips, shown
         for index, transcript, failure_note, echoed in getattr(event, "_gateway_admitted_stt", ()):
+            if not (0 <= index < len(event.media_urls)):
+                continue
             path = event.media_urls[index]
             if path not in paths:
                 continue

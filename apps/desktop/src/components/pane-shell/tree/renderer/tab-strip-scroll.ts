@@ -75,11 +75,11 @@ export function useActiveTabVisible(
       return
     }
 
-    // Right-to-left strips start at the right edge, and Chromium counts their
-    // scrollLeft from 0 down to -max: measure from the start edge and flip the sign.
-    const sign = getComputedStyle(scroller).direction === 'rtl' ? -1 : 1
-
     const target = () => {
+      // Right-to-left strips start at the right edge, and Chromium counts their
+      // scrollLeft from 0 down to -max: measure from the start edge and flip the
+      // sign. Read each time: a language switch flips it without a remount.
+      const sign = getComputedStyle(scroller).direction === 'rtl' ? -1 : 1
       // Rects, not offsetLeft: the tab's offsetParent is the header strip (the
       // scroller itself isn't positioned), so offsets would be measured against
       // the wrong origin.
@@ -134,7 +134,9 @@ export function useActiveTabVisible(
 
     observer.observe(scroller)
 
-    for (const child of scroller.children) {
+    // The tabs themselves: their session wrappers are display: contents and
+    // never report a size of their own.
+    for (const child of [...scroller.children, ...scroller.querySelectorAll('[data-tree-tab]')]) {
       observer.observe(child)
     }
 

@@ -50,7 +50,15 @@ def _interactive(authority, session_id):
         found = authority_persistence(authority).sessions.list_row(session_id)
         if found is None:
             return False
-        source = sources[session_id] = found.source
+        source = found.source
+        if source == 'local':
+            # The transcript stores a routing label; the immutable binding records the actual
+            # launcher (e.g. gui). A local producer alone is not an interactive viewer.
+            try:
+                source = authority_persistence(authority).bindings.receipt(session_id).policy.get('source')
+            except AuthorityRefusal:
+                return False
+        sources[session_id] = source
     return source in _INTERACTIVE_SOURCES
 
 
@@ -59,7 +67,11 @@ def queued_controls(authority, row):
     lists none, so its clients show none)."""
     payload = row.get('payload') or {}
     text = payload.get('text')
-    if (row.get('status') != 'queued' or set(payload) - _TEXT_ONLY or not isinstance(text, str) or not text.strip()
+    # Desktop sends its batch-clarification preference with plain input. Other per-turn
+    # fields (model override, API text, author) must still travel as a whole turn.
+    cli = payload.get('cli_turn_v1', {})
+    if (row.get('status') != 'queued' or set(payload) - _TEXT_ONLY - {'cli_turn_v1'}
+            or cli not in ({}, {'clarify_batch': True}) or not isinstance(text, str) or not text.strip()
             or (payload.get('display_v1') or {}).get('kind') == 'hidden'
             or not _interactive(authority, row['target_session_id'])):
         return []

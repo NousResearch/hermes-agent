@@ -65,10 +65,10 @@ class PluginMedia:
         name = transcriber._get_provider(stt)
         tts = tts_tool._load_tts_config()
         wake = listener.load_wake_word_config()
-        voice = tts.get("voice")
+        provider = tts_tool._get_provider(tts)
         return SpeechSettings(
             transcriber.is_stt_enabled(stt), name, transcriber._resolve_stt_language(name, stt),
-            tts_tool._get_provider(tts), voice if isinstance(voice, str) else None, listener.wake_phrase(wake),
+            provider, _configured_voice(provider, tts), listener.wake_phrase(wake),
             tuple(s for s in ("cli", "tui", "gui") if listener.wake_surface_enabled(s, wake)),
         )
 
@@ -100,7 +100,7 @@ class PluginMedia:
         paths = reply.get("file_paths")
         provider = reply.get("provider")
         if not reply.get("success") or not isinstance(provider, str) or not isinstance(paths, list) or not paths:
-            raise ValueError("Speech synthesis failed")
+            raise _failure(reply, "Speech synthesis failed")
         if not all(isinstance(p, str) and p for p in paths):
             raise ValueError("Invalid speech output")
         return SpeechAudio(tuple(paths), provider, reply.get("voice_compatible") is True)
@@ -164,13 +164,42 @@ class PluginMedia:
 
         reply = await _vision_analyze_native(source, question)
         if not isinstance(reply, dict) or reply.get("_multimodal") is not True:
-            raise ValueError("Could not prepare an inline image")
+            raise _failure(reply, "Could not prepare an inline image")
         text, image = reply["content"]
         return NativeImage(text["text"], image["image_url"]["url"], reply["text_summary"])
+
+
+def _configured_voice(provider: str, settings: dict[str, object]) -> str | None:
+    from hermes_cli.config_defaults import DEFAULT_CONFIG
+    from speech.command_provider import BUILTIN_TTS_PROVIDERS
+    from speech.synthesis.delivery import _section
+    from speech.synthesis.plugins import _plugin_voice_kwargs
+
+    if provider in BUILTIN_TTS_PROVIDERS:
+        defaults = _section(DEFAULT_CONFIG["tts"], provider)
+        key = "voice_id" if "voice_id" in defaults else "voice"
+        voice = _section(settings, provider).get(key, defaults.get(key))
+    else:
+        voice = _plugin_voice_kwargs(settings)["voice"]
+    return voice if isinstance(voice, str) and voice else None
+
+
+def _failure(reply: object, fallback: str) -> ValueError:
+    from agent.redact import redact_for_egress
+
+    if isinstance(reply, str):
+        try:
+            reply = json.loads(reply)
+        except ValueError:
+            return ValueError(fallback)
+    reason = reply.get("error") if isinstance(reply, dict) else None
+    if isinstance(reason, str) and reason.strip():
+        return ValueError(redact_for_egress(reason, urls=True))
+    return ValueError(fallback)
 
 
 def _transcript(reply: dict[str, object]) -> Transcript:
     text, provider = reply.get("transcript"), reply.get("provider")
     if reply.get("success") is not True or not isinstance(text, str) or not isinstance(provider, str):
-        raise ValueError("Transcription failed or is disabled")
+        raise _failure(reply, "Transcription failed or is disabled")
     return Transcript(text, provider)

@@ -134,6 +134,10 @@ def test_local_recognition_never_switches_to_the_configured_cloud_or_ignores_dis
     config = home / "config.yaml"
     config.write_text("stt: {enabled: true, provider: elsewhere}\n", encoding="utf-8")
     media = plugins.PluginContext(plugins.PluginManifest(name="offline"), plugins.get_plugin_manager()).media
+    with pytest.raises(ValueError, match="Audio file not found"):
+        media.transcribe(str(tmp_path / "missing.wav"))
+    with pytest.raises(ValueError, match="Text is required"):
+        media.synthesize("")
     recording = tmp_path / "voice.mp3"
     recording.write_bytes(b"voice")
     monkeypatch.setattr(transcriber, "_HAS_FASTER_WHISPER", True)
@@ -141,9 +145,28 @@ def test_local_recognition_never_switches_to_the_configured_cloud_or_ignores_dis
         "provider": "local", "success": True, "transcript": Path(path).read_bytes().decode(),
     })
     assert media.transcribe_local(str(recording)).text == "voice"
+    monkeypatch.setattr(transcriber, "_transcribe_local", lambda path, model: {
+        "success": False, "error": "Recognizer unavailable at https://example.invalid?token=not-for-display",
+    })
+    with pytest.raises(ValueError, match="Recognizer unavailable") as failure:
+        media.transcribe_local(str(recording))
+    assert "not-for-display" not in str(failure.value)
     config.write_text("stt: {enabled: false}\n", encoding="utf-8")
     with pytest.raises(PermissionError, match="disabled"):
         media.transcribe_local(str(recording))
+
+
+@pytest.mark.parametrize(("provider", "key", "voice"), [("edge", "voice", "en-GB-SoniaNeural"), ("xai", "voice_id", "eve2")])
+def test_selected_voice_does_not_inherit_plugin_defaults(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str, key: str, voice: str,
+) -> None:
+    home = _home_with_plugins(tmp_path, monkeypatch, {}, isolation="in_process")
+    (home / "config.yaml").write_text(
+        f"tts:\n  provider: {provider}\n  voice: stale\n  {provider}:\n    {key}: {voice}\nstt: {{enabled: false}}\n",
+        encoding="utf-8",
+    )
+    media = plugins.PluginContext(plugins.PluginManifest(name="speaker"), plugins.get_plugin_manager()).media
+    assert media.settings().voice == voice
 
 
 def test_cached_media_obeys_the_host_route(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -172,6 +195,8 @@ def test_cached_media_obeys_the_host_route(tmp_path: Path, monkeypatch: pytest.M
     set_runtime_main("openrouter", "anthropic/claude-opus-4.6")
     try:
         monkeypatch.setattr("agent.image_routing.decide_image_input_mode", lambda *args: "native")
+        with pytest.raises(ValueError, match="image_url is required"):
+            asyncio.run(media.native_image("", "Which color?"))
         inline = asyncio.run(media.native_image(str(image), "Which color?"))
         assert inline.data_url.startswith("data:image/png;base64,") and "Which color?" in inline.text
         monkeypatch.setattr("agent.image_routing.decide_image_input_mode", lambda *args: "text")

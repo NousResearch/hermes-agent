@@ -18,7 +18,8 @@ def build_trash_parser(subparsers) -> None:
         description="Recoverable removal on the machine this command runs on. Items move to the "
             "Trash of their own volume (a symbolic link moves as the link, its target stays). "
             "When a volume has no usable Trash nothing is moved or deleted. Exit 0: done; 1: failed, "
-            "nothing changed; 3: no usable Trash, nothing changed.")
+            "nothing changed; 3: no usable Trash, nothing changed; 4: put stopped part-way, the moved "
+            "items' restore commands are printed and the rest were left in place.")
     actions = trash_parser.add_subparsers(dest="trash_action", required=True)
     put_parser = actions.add_parser(
         "put", help="Move files or folders to the Trash",

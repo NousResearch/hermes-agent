@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { noteQueuedLaunchPick } from './composer-queued-pick'
+import { getPendingModelPicks, noteQueuedLaunchPick, trackPendingModelPick } from './composer-queued-pick'
 import { getComposerSelectionScope, setComposerSelectionOwner, setConnection } from './session'
 import { dropTilesForProfile, migrateTilesForProfile } from './session-states'
 
@@ -15,6 +15,31 @@ function queueOn(profile: string) {
 afterEach(() => {
   setConnection(null)
   window.localStorage.clear()
+})
+
+it.each(['deferred', 'applied'])('only retires older attempts once the replacement is %s', async outcome => {
+  const lifetime = new AbortController()
+  const start = (model: string) => trackPendingModelPick('key', 's', { model, provider: 'p' }, 1, lifetime.signal)
+  try {
+    const queued = start('queued')
+    queued.acknowledgeDeferred(1)
+    const older = start('older')
+    const replacement = start('replacement')
+    const newer = start('newer')
+    expect(getPendingModelPicks('key')).toEqual([newer, replacement, older, queued])
+    if (outcome === 'deferred') {
+      expect(replacement.acknowledgeDeferred(1)).toBe(true)
+      expect(getPendingModelPicks('key')).toEqual([newer, replacement])
+    } else {
+      replacement.acknowledgeApplied()
+      expect(getPendingModelPicks('key')).toEqual([newer])
+    }
+    expect(older.acknowledgeDeferred(1)).toBe(false)
+    await expect(older.committed).resolves.toBeNull()
+    await expect(queued.committed).resolves.toBeNull()
+  } finally {
+    lifetime.abort()
+  }
 })
 
 describe('a queued launch pick follows its profile', () => {

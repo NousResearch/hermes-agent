@@ -97,11 +97,17 @@ def _queue_then_apply(homes, monkeypatch, raw_model, pick, resolved):
         success=True, is_global=True, **resolved))
     swaps, notices = [], []
     for name in ("_restart_slash_worker", "_persist_live_session_runtime", "_persist_live_session_system_prompt",
-                 "_append_model_switch_marker", "_emit_session_info", "_merge_preflight_warning"):
+                 "_append_model_switch_marker", "_merge_preflight_warning"):
         monkeypatch.setattr(server, name, lambda *a, **kw: None)
     monkeypatch.setattr(server, "_emit", lambda event, sid, payload=None: notices.append((event, payload)))
     agent = SimpleNamespace(model="live/model", provider="nous", base_url="", api_key="", reasoning_config=None,
-                            switch_model=lambda **kw: swaps.append(kw))
+                            tools=[])
+
+    def switch_model(**kw):
+        swaps.append(kw)
+        agent.model, agent.provider = kw["new_model"], kw["new_provider"]
+
+    agent.switch_model = switch_model
     server._sessions["queued-pick"] = session = {"session_key": "queued-pick", "agent": agent, "running": True}
     try:
         answer = _set(key="model", value=pick, session_id="queued-pick", confirm_expensive_model=True)
@@ -116,11 +122,13 @@ def test_tui_queued_same_route_pick_keeps_a_pinned_context_length(homes, monkeyp
     """Only model.context_length is pinned and the same route keeps it: queued (as on main), then applied
     without touching it. The queue-time check must not count a clear the resolved plan doesn't make."""
     raw = "model:\n  default: same/model\n  provider: custom\n  base_url: http://localhost:1234/v1\n  context_length: 4096\n"
-    answer, session, swaps, notices = _queue_then_apply(homes, monkeypatch, raw, "same/model --global", {
+    answer, session, swaps, notices = _queue_then_apply(homes, monkeypatch, raw, "model --provider custom --global", {
         "new_model": "same/model", "target_provider": "custom", "base_url": "http://localhost:1234/v1"})
     assert answer["result"]["deferred"] is True, answer
     assert [kw["new_model"] for kw in swaps] == ["same/model"]
     assert not [p for e, p in notices if e == "notification.show"]
+    [info] = [payload for event, payload in notices if event == "session.info"]
+    assert (info["target_model"], info["target_provider"], info["model"]) == ("model", "custom", "same/model")
     model = yaml.safe_load((homes / "config.yaml").read_text())["model"]
     assert (model["default"], model["provider"], model["context_length"]) == ("same/model", "custom", 4096)
     assert session["model_override"]["model"] == "same/model"

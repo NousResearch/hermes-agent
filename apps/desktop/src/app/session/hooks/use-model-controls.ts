@@ -1,6 +1,6 @@
 import type { ModelOptionsResult } from '@hermes/shared'
 import { type QueryClient } from '@tanstack/react-query'
-import { useCallback, useRef } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 
 import type { ModelSelection } from '@/app/shell/model-menu-panel'
 import { getGlobalModelInfo } from '@/hermes'
@@ -19,7 +19,13 @@ import {
 } from '@/lib/model-options'
 import { notifyModelSwitchError } from '@/lib/model-switch-error'
 import { isTimeoutError } from '@/lib/with-timeout'
-import { noteQueuedLaunchPick } from '@/store/composer-queued-pick'
+import {
+  clearPendingConfirmCommit,
+  type DeferredModelPick,
+  notePendingConfirmCommit,
+  noteQueuedLaunchPick,
+  trackPendingModelPick
+} from '@/store/composer-queued-pick'
 import { notify } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import {
@@ -27,12 +33,11 @@ import {
   $currentModel,
   $currentProvider,
   $currentReasoningEffortWire,
-  getComposerModelSelection,
   getComposerSelectionGeneration,
   getComposerSelectionScope,
   getCurrentModelSource,
-  markComposerSelectionManual,
-  releaseComposerModelSelection,
+  noteComposerSelectionIntent,
+  saveComposerModelSelection,
   setCurrentFastMode,
   setCurrentModel,
   setCurrentModelSource,
@@ -54,6 +59,7 @@ import {
   hasPendingModelPick,
   isPickSuperseded,
   modelPickKey,
+  type ModelPickSettlement,
   type ModelPickSnapshot,
   noteReconciledPickRoute,
   retireModelPickEpoch,
@@ -77,6 +83,7 @@ interface ModelSwitchResponse {
   model?: string
   provider?: string
   revision?: number
+  value?: string
 }
 
 function readLiveAuthoritative(liveSessionId: null | string): AuthoritativeModelState | undefined {
@@ -204,13 +211,18 @@ function applyRollbackPolicyGlobals(policy: AuthoritativePolicySnapshot | undefi
   }
 }
 
+function confirmsPick(settlement: ModelPickSettlement): boolean {
+  return settlement.kind === 'reconcile' ||
+    (settlement.kind === 'keep' && (settlement.confirmed === true || settlement.superseded === false))
+}
+
 function receiptFromSwitchResult(selection: ModelSelection, result: ModelSwitchResponse | undefined) {
   if (!result) {
     return undefined
   }
 
   return {
-    model: result.model || selection.model,
+    model: result.model || result.value || selection.model,
     provider: result.provider || selection.provider,
     ...(!result.deferred && typeof result.revision === 'number' ? { revision: result.revision } : {})
   }
@@ -270,6 +282,12 @@ export function useModelControls({
   const { t } = useI18n()
   const copy = t.desktop
   const profileRefreshEpochRef = useRef(0)
+  const pickLifetime = useRef<AbortController | null>(null)
+
+  useEffect(() => () => {
+    pickLifetime.current?.abort()
+    pickLifetime.current = null
+  }, [])
 
   // All callbacks here read reactive session state from the store (.get())
   // rather than capturing it as a prop. The actions bag in wiring.tsx mutates
@@ -316,6 +334,7 @@ export function useModelControls({
     (provider: string, model: string) => {
       const liveSessionId = $activeSessionId.get()
 
+      noteComposerSelectionIntent()
       setCurrentModelSource('default')
 
       if (!liveSessionId) {
@@ -427,13 +446,13 @@ export function useModelControls({
   // Drop a sticky composer pick so new chats follow Settings → Model again,
   // without making the user re-apply the default they already have (#107410).
   const followDefaultModel = useCallback(() => {
+    noteComposerSelectionIntent()
     setCurrentModelSource('default')
     void refreshCurrentModel()
   }, [refreshCurrentModel])
 
-  // Returns whether the switch was applied so callers can await it before
-  // applying follow-up changes. `true` means applied (or deferred/busy-queued
-  // for the next turn). `false` means NOT applied — either pending
+  // A deferred reply closes the picker, but consumers must wait for its
+  // committed route before remembering the pick. `false` means NOT applied — either pending
   // confirmation (warning with Confirm action already shown, pill rolled back)
   // or a real failure (error toast). Callers must NOT treat `false` as a
   // generic failure: for `pending` the gateway intentionally returned
@@ -449,7 +468,7 @@ export function useModelControls({
   // switch must not touch the primary globals — and must not be blocked by a
   // busy primary turn.
   const selectModel = useCallback(
-    async (selection: ModelSelection): Promise<boolean> => {
+    async (selection: ModelSelection): Promise<boolean | DeferredModelPick> => {
       const primaryRuntimeId = $activeSessionId.get()
       const liveSessionId = 'sessionId' in selection ? (selection.sessionId ?? null) : primaryRuntimeId
       const touchesPrimary = !liveSessionId || liveSessionId === primaryRuntimeId
@@ -459,12 +478,10 @@ export function useModelControls({
         // renders `view.$model`, which is slice-first for a live session, so a
         // snapshot taken from the globals would paint a model the gateway never
         // accepted back into the pill when a switch is rejected. The globals stay
-        // as the fallback for a session that has no slice yet (cold resume);
-        // `composerSelection` pins the persisted pick separately.
+        // as the fallback for a session that has no slice yet (cold resume).
         const liveState = liveSessionId ? $sessionStates.get()[liveSessionId] : undefined
 
         return {
-          composerSelection: getComposerModelSelection(),
           model: liveState ? liveState.model : touchesPrimary ? $currentModel.get() : '',
           provider: liveState ? liveState.provider : touchesPrimary ? $currentProvider.get() : '',
           reasoningEffortWire: liveState
@@ -480,12 +497,20 @@ export function useModelControls({
       const composerScope = getComposerSelectionScope()
       const liveGatewayProfile = cacheProfile || $activeGatewayProfile.get()
       const owner = modelSetupOwner(cacheOwnerConnectionId, liveGatewayProfile, setupProfile)
+      const isActiveOwner = () =>
+        touchesPrimary && $activeSessionId.get() === liveSessionId && getComposerSelectionScope() === composerScope
+
+      const saveAcceptedPick = (model: string, provider: string) => {
+        if (isActiveOwner()) {
+          saveComposerModelSelection(model, provider)
+        }
+      }
 
       const paintSelection = () => {
         if (touchesPrimary) {
-          setCurrentModel(selection.model)
-          setCurrentProvider(selection.provider)
-          markComposerSelectionManual()
+          setCurrentModelTransient(selection.model)
+          setCurrentProviderTransient(selection.provider)
+          setCurrentReasoningEffortWire('')
         }
 
         // Optimistic — session.info confirms; a failed pick rolls back. The wire stamp belongs to
@@ -519,10 +544,6 @@ export function useModelControls({
         // The composer globals are what the UI currently shows, so they are
         // only repainted while the user is still looking at this session.
         if (touchesPrimary && repaintUi) {
-          setCurrentModel(snapshot.composerSelection.model)
-          setCurrentProvider(snapshot.composerSelection.provider)
-          setCurrentModelSource(snapshot.composerSelection.source)
-          // Restore runtime paint/stamp separately; neither is sticky launch intent.
           setCurrentModelTransient(snapshot.model)
           setCurrentProviderTransient(snapshot.provider)
           setCurrentReasoningEffortWire(snapshot.reasoningEffortWire)
@@ -551,6 +572,7 @@ export function useModelControls({
       // No live session yet: session.create snapshots the persisted composer pick
       // (not the runtime display) and applies it as that session's override.
       if (!liveSessionId) {
+        saveComposerModelSelection(selection.model, selection.provider)
         bumpModelPickEpoch(modelPickKey('draft', cacheOwnerConnectionId, liveGatewayProfile))
 
         return true
@@ -558,8 +580,33 @@ export function useModelControls({
 
       // Per owner: another owner can hold a session with the same id (imports).
       const pickKey = modelPickKey(liveSessionId, cacheOwnerConnectionId, liveGatewayProfile)
+      clearPendingConfirmCommit(pickKey)
       const pickToken = beginModelPick(pickKey, before, readSnapshot(), baseRevision)
       pending(true)
+      const lifetime = (pickLifetime.current ??= new AbortController()).signal
+      const trackPick = (revision: number | undefined) =>
+        trackPendingModelPick(pickKey, liveSessionId, selection, revision, lifetime)
+      const pendingPick = trackPick(baseRevision)
+      const captureComposerGeneration = () =>
+        touchesPrimary && pickKey === modelPickKey(liveSessionId, undefined, undefined, true)
+          ? getComposerSelectionGeneration()
+          : undefined
+      const composerGeneration = captureComposerGeneration()
+
+      const deferredAnswer = (pick: typeof pendingPick, token: number, generation?: number): DeferredModelPick => ({
+        accepted: true,
+        committed: pick.committed.then(route => {
+          if (
+            route && generation !== undefined &&
+            getComposerSelectionScope() === composerScope && getComposerSelectionGeneration() === generation
+          ) {
+            saveComposerModelSelection(route.model, route.provider)
+            noteQueuedLaunchPick(liveSessionId, null, composerScope, token)
+          }
+
+          return route
+        })
+      })
 
       const handleApplied = (token: number, result?: ModelSwitchResponse) => {
         const receipt = receiptFromSwitchResult(selection, result)
@@ -570,10 +617,7 @@ export function useModelControls({
         })
         // Track the ledger's confirmed route even under a newer optimistic pick.
         // A rejection restores that route, not necessarily the running one.
-        if (
-          settlement.kind === 'reconcile' ||
-          (settlement.kind === 'keep' && (settlement.confirmedWhilePending || settlement.superseded === false))
-        ) {
+        if (confirmsPick(settlement)) {
           queueCatalogPick(
             queryClient.getQueryCache().find(catalog),
             result?.deferred ? selection : undefined,
@@ -583,6 +627,10 @@ export function useModelControls({
         pending(hasPendingModelPick(pickKey))
 
         if (settlement.kind !== 'reconcile') {
+          if (confirmsPick(settlement) && result && !result.deferred) {
+            saveAcceptedPick(receipt?.model ?? selection.model, receipt?.provider ?? selection.provider)
+          }
+
           if (settlement.kind === 'keep' && settlement.superseded === false) {
             noteReconciledPickRoute(
               pickKey,
@@ -609,6 +657,10 @@ export function useModelControls({
           settlement.revision
         )
 
+        if (result && !result.deferred) {
+          saveAcceptedPick(settlement.model, settlement.provider)
+        }
+
         paintLiveSessionState(liveSessionId, {
           model: settlement.model,
           provider: settlement.provider,
@@ -630,7 +682,7 @@ export function useModelControls({
 
       // Settle an unapplied pick: leave newer server state intact on `overtaken`,
       // or return the rollback snapshot + whether this session is still on screen.
-      const handleUnapplied = (token: number) => {
+      const handleUnapplied = (token: number, error?: unknown) => {
         const settlement = settleModelPick(pickKey, token, false, {
           liveAuthoritative: readLiveAuthoritative(liveSessionId)
         })
@@ -643,38 +695,40 @@ export function useModelControls({
 
           cacheSelection(auth.provider || liveState?.provider || '', auth.model || liveState?.model || '')
 
-          if (touchesPrimary && !confirmedSameRoute) {
-            releaseComposerModelSelection(selection, composerScope)
+          if (auth.model && auth.provider && (liveState?.model !== auth.model || liveState?.provider !== auth.provider)) {
+            paintLiveSessionState(liveSessionId, auth)
+
+            if (isActiveOwner()) {
+              setCurrentModelTransient(auth.model)
+              setCurrentProviderTransient(auth.provider)
+              setCurrentReasoningEffortWire(auth.reasoningEffortWire ?? '')
+            }
+          }
+
+          const confirmedRoute = isConfirmedRouteTimeout(confirmedSameRoute, error)
+            ? { model: auth.model, provider: auth.provider }
+            : null
+          if (confirmedRoute) {
+            saveAcceptedPick(confirmedRoute.model, confirmedRoute.provider)
           }
 
           return {
-            confirmedSameRoute,
-            restored: null as null | {
-              policy?: AuthoritativePolicySnapshot
-              repaintUi: boolean
-              revision?: number
-              snapshot: ModelPickSnapshot
-            }
+            confirmedRoute,
+            restored: null
           }
         }
 
         if (settlement.kind !== 'rollback') {
-          return { confirmedSameRoute: false, restored: null }
+          return { confirmedRoute: null, restored: null }
         }
 
         clearReconciledPickRoute(pickKey, token)
 
-        const movedAway = touchesPrimary && $activeSessionId.get() !== liveSessionId
-
-        if (movedAway) {
-          releaseComposerModelSelection(selection, composerScope)
-        }
-
         return {
-          confirmedSameRoute: false,
+          confirmedRoute: null,
           restored: {
             policy: settlement.policy,
-            repaintUi: !movedAway,
+            repaintUi: !touchesPrimary || isActiveOwner(),
             revision: settlement.revision,
             snapshot: settlement.snapshot
           }
@@ -705,31 +759,48 @@ export function useModelControls({
           ...(confirmExpensiveModel ? { confirm_expensive_model: true } : {})
         })
 
-      const finishSwitch = (result: ModelSwitchResponse | undefined, token: number) => {
-        noteQueuedLaunchPick(liveSessionId, touchesPrimary && result?.deferred ? selection : null, composerScope, token)
-
+      const finishSwitch = (
+        result: ModelSwitchResponse | undefined,
+        token: number,
+        pick: typeof pendingPick | undefined
+      ): boolean | DeferredModelPick => {
         // A pick made DURING a turn is queued by the gateway and applied at the
         // next turn start (`deferred`). Re-fetching now would answer with the
         // model still running and repaint the old name over the user's choice —
         // the switch publishes session.info when it lands, and that is what
         // re-syncs every surface.
         if (!result?.deferred) {
+          if (composerGeneration !== undefined) {
+            noteQueuedLaunchPick(liveSessionId, null, composerScope, token)
+          }
+
           if (!hasPendingModelPick(pickKey)) {
             void queryClient.invalidateQueries(catalog)
           }
-        } else {
-          notify({
-            id: `model-pick-deferred-${liveSessionId}`,
-            kind: 'info',
-            message: t.shell.modelMenu.pickDeferred(selection.model)
-          })
+          pick?.acknowledgeApplied()
+
+          return true
         }
+
+        notify({
+          id: `model-pick-deferred-${liveSessionId}`,
+          kind: 'info',
+          message: t.shell.modelMenu.pickDeferred(selection.model)
+        })
+        if (!pick) {
+          return true
+        }
+
+        pick.acknowledgeDeferred(result.revision, getComposerSelectionScope() === composerScope ? composerGeneration : undefined)
+
+        return deferredAnswer(pick, token, pick.intentGeneration)
       }
 
       try {
         const result = await requestSwitch()
 
         if (result?.confirm_required) {
+          pendingPick.fail()
           // A newer pick already owns the pill; asking to confirm this one
           // would only offer to undo it.
           const { restored } = handleUnapplied(pickToken)
@@ -748,6 +819,9 @@ export function useModelControls({
           }
 
           let retryToken: null | number = null
+          let retryPick: typeof pendingPick | undefined
+          const confirmation = Promise.withResolvers<{ model: string; provider: string } | null>()
+          notePendingConfirmCommit(pickKey, selection, confirmation.promise)
           // ONE shared applier for guarded switches (#95293): the same
           // confirm flow the Bots editor routes through — never fork this
           // logic per surface.
@@ -762,14 +836,14 @@ export function useModelControls({
             // bail (with a notice) if the live state no longer matches the
             // snapshot this prompt was created for.
             isStale: () =>
-              touchesPrimary
+              lifetime.aborted || (touchesPrimary
                 ? $activeSessionId.get() !== liveSessionId ||
                   ($sessionStates.get()[liveSessionId]?.model ?? $currentModel.get()) !== restored.snapshot.model ||
                   ($sessionStates.get()[liveSessionId]?.provider ?? $currentProvider.get()) !==
                     restored.snapshot.provider
                 : !liveSessionId ||
                   $sessionStates.get()[liveSessionId]?.model !== restored.snapshot.model ||
-                  $sessionStates.get()[liveSessionId]?.provider !== restored.snapshot.provider,
+                  $sessionStates.get()[liveSessionId]?.provider !== restored.snapshot.provider),
             model: selection.model,
             // The confirmed retry is a fresh pick in the ledger: it joins whatever is still in
             // flight, becomes the confirmed selection when it applies, and settles like any pick
@@ -781,6 +855,7 @@ export function useModelControls({
               cacheSelection(selection.provider, selection.model)
               retryToken = beginModelPick(pickKey, retryBefore, readSnapshot(), retryBaseRevision)
               pending(true)
+              retryPick = trackPick(retryBaseRevision)
             },
             requestConfirmed: () => requestSwitch(true),
             finish: confirmedResult => {
@@ -788,14 +863,24 @@ export function useModelControls({
                 handleApplied(retryToken, confirmedResult)
               }
 
-              finishSwitch(confirmedResult, retryToken ?? pickToken)
+              const answer = finishSwitch(confirmedResult, retryToken ?? pickToken, retryPick)
+
+              if (typeof answer === 'object' && answer.committed) {
+                void answer.committed.then(confirmation.resolve)
+              } else {
+                confirmation.resolve({
+                  model: confirmedResult?.model || confirmedResult?.value || selection.model,
+                  provider: confirmedResult?.provider || selection.provider
+                })
+              }
             },
             rollback: err => {
+              retryPick?.fail()
               if (retryToken === null) {
                 return
               }
 
-              const { confirmedSameRoute, restored: retryRestored } = handleUnapplied(retryToken)
+              const { confirmedRoute, restored: retryRestored } = handleUnapplied(retryToken, err)
 
               if (retryRestored) {
                 restoreSnapshot(
@@ -806,9 +891,14 @@ export function useModelControls({
                 )
               }
 
-              if (isConfirmedRouteTimeout(confirmedSameRoute, err)) {
+              if (confirmedRoute) {
+                confirmation.resolve(confirmedRoute)
                 return 'confirmed'
               }
+            }
+          }).then(applied => {
+            if (!applied) {
+              confirmation.resolve(null)
             }
           })
 
@@ -816,10 +906,10 @@ export function useModelControls({
         }
 
         handleApplied(pickToken, result)
-        finishSwitch(result, pickToken)
 
-        return true
+        return finishSwitch(result, pickToken, pendingPick)
       } catch (err) {
+        pendingPick.fail()
         // An OLDER gateway refuses a mid-turn switch outright (4009) instead of
         // deferring it. Don't punish the user for a backend they haven't
         // updated: keep the pick painted as the composer's selection, which is
@@ -836,13 +926,13 @@ export function useModelControls({
         const abandoned =
           isPickSuperseded(pickKey, pickToken) || (touchesPrimary && $activeSessionId.get() !== liveSessionId)
 
-        const { confirmedSameRoute, restored } = handleUnapplied(pickToken)
+        const { confirmedRoute, restored } = handleUnapplied(pickToken, err)
 
         if (restored) {
           restoreSnapshot(restored.snapshot, restored.repaintUi, restored.revision, restored.policy)
         }
 
-        if (!abandoned && !isConfirmedRouteTimeout(confirmedSameRoute, err)) {
+        if (!abandoned && !confirmedRoute) {
           notifyModelSwitchError(err, copy.modelSwitchFailed, owner)
         }
 

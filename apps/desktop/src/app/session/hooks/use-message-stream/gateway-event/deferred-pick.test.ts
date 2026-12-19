@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { trackPendingModelPick } from '@/store/composer-queued-pick'
 import { $currentModel, $currentProvider, setCurrentModelTransient, setCurrentProviderTransient } from '@/store/session'
+
+import { modelPickKey } from '../../model-pick-ledger'
 
 import { handleDeferredPickEvent } from './deferred-pick'
 import type { GatewayEventContext } from './types'
@@ -43,6 +46,97 @@ function context(payload: Record<string, unknown>, overrides: Record<string, unk
 
 describe('handleDeferredPickEvent', () => {
   afterEach(() => { vi.clearAllMocks() })
+
+  it('reports a reasoning refusal without disturbing a queued model pick until deletion', async () => {
+    const target = { model: 'picked', provider: 'custom' }
+    const pick = trackPendingModelPick(modelPickKey('s', undefined, undefined, true), 's', target, 1, new AbortController().signal)
+    pick.acknowledgeDeferred(1)
+    const { ctx, states } = context({
+      operation: 'reasoning', status: 'refused', session_id: 's', reason: 'invalid_argument', detail: 'Persistent unavailable'
+    })
+
+    expect(handleDeferredPickEvent(ctx)).toBe(true)
+    expect(notifyError).toHaveBeenCalledWith(expect.objectContaining({ message: 'Persistent unavailable' }), 'Reasoning')
+    expect(ctx.deps.queryClient.invalidateQueries).not.toHaveBeenCalled()
+    expect(states.s).toEqual(target)
+    expect(pick.settled).toBe(false)
+    expect(handleDeferredPickEvent(context({ operation: 'delete', session_id: 's' }).ctx)).toBe(false)
+    await expect(pick.committed).resolves.toBeNull()
+  })
+
+  it('consumes unscoped and inactive reasoning refusals silently', () => {
+    const refusal = { operation: 'reasoning', status: 'refused' }
+
+    expect(handleDeferredPickEvent(context(refusal, { sessionId: null }).ctx)).toBe(true)
+    expect(handleDeferredPickEvent(context(refusal, { fromActiveSource: () => false }).ctx)).toBe(true)
+    expect(handleDeferredPickEvent(context({ ...refusal, operation: 'model' }, { sessionId: null }).ctx)).toBe(false)
+    expect(notifyError).not.toHaveBeenCalled()
+  })
+
+  it.each(['model', 'reasoning'])('ignores a %s refusal naming a different session', operation => {
+    const { ctx } = context({ operation, status: 'refused', session_id: 'other' })
+
+    expect(handleDeferredPickEvent(ctx)).toBe(false)
+    expect(notifyError).not.toHaveBeenCalled()
+    expect(ctx.deps.queryClient.invalidateQueries).not.toHaveBeenCalled()
+  })
+
+  it('settles a queued OAuth refusal by requested route and reconnects the resolved provider', async () => {
+    const target = { model: 'picked', provider: 'nous-portal' }
+    const key = modelPickKey('s', 'remote', 'beta', true)
+    const pick = trackPendingModelPick(key, 's', target, 1, new AbortController().signal)
+    pick.acknowledgeDeferred(1)
+    setCurrentModelTransient(target.model)
+    setCurrentProviderTransient(target.provider)
+    const { ctx, states } = context({
+      operation: 'model', status: 'refused', reason: 'provider_reauth_required', field: 'nous',
+      target_model: target.model, target_provider: target.provider, model: 'previous', provider: 'openrouter'
+    }, { event: { connectionId: 'remote', profile: 'beta', type: 'session.updated' } })
+    states.s = target
+
+    expect(handleDeferredPickEvent(ctx)).toBe(true)
+    await expect(pick.committed).resolves.toBeNull()
+    expect(states.s).toMatchObject({ model: 'previous', provider: 'openrouter' })
+    expect([$currentModel.get(), $currentProvider.get()]).toEqual(['previous', 'openrouter'])
+    expect(ctx.deps.queryClient.invalidateQueries).toHaveBeenCalledOnce()
+    expect(notifyError).not.toHaveBeenCalled()
+    expect(notify).toHaveBeenCalledOnce()
+    notify.mock.lastCall?.[0].action.onClick()
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', { connectionId: 'remote', profile: 'beta' })
+  })
+
+  it.each(['sending', 'queued', 'restored'])('ignores a late refusal for the same model on a different provider (%s)', phase => {
+    const target = { model: 'picked', provider: 'provider-b' }
+    const key = modelPickKey('s', undefined, undefined, true)
+    const lifetime = new AbortController()
+    const first = trackPendingModelPick(key, 's', { ...target, provider: 'provider-a' }, 1, lifetime.signal)
+    first.acknowledgeDeferred(1)
+    const next = trackPendingModelPick(key, 's', target, 1, lifetime.signal)
+    if (phase !== 'sending') {
+      next.acknowledgeDeferred(1)
+    }
+    if (phase === 'restored') {
+      lifetime.abort()
+    }
+    setCurrentModelTransient(target.model)
+    setCurrentProviderTransient(target.provider)
+    const { ctx, states } = context({
+      operation: 'model', status: 'refused', target_model: target.model, target_provider: 'provider-a',
+      model: 'previous', provider: 'openrouter', reason: 'provider_reauth_required', field: 'provider-a'
+    })
+    states.s = target
+    try {
+      handleDeferredPickEvent(ctx)
+      expect(states.s).toEqual(target)
+      expect([$currentModel.get(), $currentProvider.get()]).toEqual([target.model, target.provider])
+      expect(first.settled).toBe(true)
+      if (phase !== 'restored') {
+        expect(next.settled).toBe(false)
+      }
+    } finally {
+      lifetime.abort()
+    }
+  })
 
   it.each(['Revoked', undefined])('reconnects the refused provider on a deferred pick with detail %s', detail => {
     const { ctx } = context({ operation: 'model', status: 'refused', reason: 'provider_reauth_required',

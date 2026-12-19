@@ -12,6 +12,8 @@ export interface GuardedModelSwitchResult {
   confirm_message?: string
   confirm_required?: boolean
   deferred?: boolean
+  reason?: string
+  status?: string
 }
 
 export interface SurfaceModelSwitchConfirmOptions<T extends GuardedModelSwitchResult> {
@@ -86,6 +88,10 @@ export async function surfaceModelSwitchConfirm<T extends GuardedModelSwitchResu
 
   try {
     const result = await options.requestConfirmed()
+
+    if (result?.status === 'refused') {
+      throw Object.assign(new Error(result.reason ?? 'refused'), { data: result })
+    }
 
     if (result?.confirm_required) {
       throw new Error(result.confirm_message?.trim() || options.failureMessage)

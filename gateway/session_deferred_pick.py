@@ -156,5 +156,6 @@ async def apply_deferred_pick(authority, ref, live):
         current = await store.aio.sessions.get(ref.session_id)
         provider = current.model_config.get('provider') if current else None
         live.event_stream.publish(ref.session_id, {
-            **result, 'target_model': pick['payload']['model'], 'model': current.model if current else None,
+            **result, 'target_model': pick['payload']['model'], 'target_provider': pick['payload'].get('provider'),
+            'model': current.model if current else None,
             **({'provider': provider} if provider else {})}, event_type='session.updated')

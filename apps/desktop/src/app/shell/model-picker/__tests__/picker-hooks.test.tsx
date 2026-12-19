@@ -9,7 +9,7 @@ import {
   trackModelPickerOpened,
   type WebTelemetryEvent
 } from '../telemetry'
-import { useModelPickerFilterState, usePickerProviders } from '../use-model-picker-filters'
+import { useCustomSlugProviders, useModelPickerFilterState, usePickerProviders } from '../use-model-picker-filters'
 
 vi.mock('@/lib/platform', () => ({ isBrowserHostedDesktop: () => true }))
 
@@ -25,6 +25,25 @@ beforeEach(() => {
 function openedIds() {
   return events.flatMap(event => (event.name === 'model_picker_opened' ? [event.picker_open_id] : []))
 }
+
+it.each([
+  ['claude-opus-5-5', ['anthropic', 'nous']],
+  ['anthropic/claude-opus-5.5', ['nous', 'anthropic']],
+  ['qwen3-5-plus', ['nous', 'anthropic']]
+])('orders custom slug targets for %s', (customSlug, expected) => {
+  const { result } = renderHook(() =>
+    useCustomSlugProviders({
+      currentProvider: 'nous',
+      customSlug,
+      providers: [
+        { models: ['deepseek/v4'], name: 'Nous', slug: 'nous' },
+        { models: ['claude-sonnet-5-5'], name: 'Anthropic', slug: 'anthropic' }
+      ]
+    })
+  )
+
+  expect(result.current.map(row => row.slug)).toEqual(expected)
+})
 
 describe('portal picker telemetry wiring', () => {
   it('uses a random picker_open_id per mount and reports a search in the close event', () => {

@@ -6,13 +6,17 @@ import { PRIMARY_SESSION_VIEW } from '@/app/chat/session-view'
 import type { ClientSessionState } from '@/app/types'
 import { getGlobalModelInfo } from '@/hermes'
 import { modelOptionsQueryKey } from '@/lib/model-options'
+import * as QueuedPicks from '@/store/composer-queued-pick'
+import * as Gateway from '@/store/gateway'
 import { $activeGatewayProfile } from '@/store/profile'
 import {
   $activeSessionId,
   $currentModel,
   $currentProvider,
   $currentReasoningEffortWire,
+  getComposerModelSelection,
   getCurrentModelSource,
+  saveComposerModelSelection,
   setComposerSelectionOwner,
   setConnection,
   setCurrentModel,
@@ -24,10 +28,17 @@ import * as SessionStates from '@/store/session-states'
 
 import { deferred } from '../../../test/deferred'
 
+import { modelPickKey } from './model-pick-ledger'
+import { handleDeferredPickEvent } from './use-message-stream/gateway-event/deferred-pick'
+import { handleSessionInfoEvent, handleSessionUpdatedEvent } from './use-message-stream/gateway-event/session-info'
+import type { GatewayEventContext } from './use-message-stream/gateway-event/types'
 import { useModelControls } from './use-model-controls'
 
 const startManualProviderOAuth = vi.hoisted(() => vi.fn())
-vi.mock('@/store/onboarding', () => ({ startManualProviderOAuth }))
+vi.mock('@/store/onboarding', () => ({
+  requestDesktopOnboardingForCredentialWarning: vi.fn(),
+  startManualProviderOAuth
+}))
 
 const setGlobalModel = vi.fn()
 const tile = vi.hoisted(() => ({ delegate: null as unknown }))
@@ -114,6 +125,34 @@ function sliceBackedTileDelegate() {
   }
 
   return published
+}
+
+function emitModelEvent(
+  queryClient: QueryClient,
+  sessionId: string,
+  activeSessionId: string,
+  type: string,
+  payload: Record<string, unknown>
+) {
+  const context = {
+    deps: {
+      activeGatewayProfile: 'default',
+      activeSessionIdRef: { current: activeSessionId },
+      queryClient,
+      sessionStateByRuntimeIdRef: { current: new Map() },
+      pendingSubmissionsRef: { current: new Map() },
+      updateSessionState: vi.fn()
+    },
+    event: { payload, session_id: sessionId, type },
+    explicitSid: sessionId,
+    fromActiveSource: () => true,
+    isActiveEvent: sessionId === activeSessionId,
+    payload,
+    scheduleConfigRefresh: vi.fn(),
+    sessionId
+  } as unknown as GatewayEventContext
+
+  return handleSessionInfoEvent(context) || handleDeferredPickEvent(context) || handleSessionUpdatedEvent(context)
 }
 
 describe('useModelControls', () => {
@@ -336,7 +375,10 @@ describe('useModelControls', () => {
 
     render(<Harness onReady={value => (controls = value)} requestGateway={requestGateway} />)
 
-    await expect(controls.selectModel({ model: 'grok-4.5', provider: 'xai' })).resolves.toBe(true)
+    await expect(controls.selectModel({ model: 'grok-4.5', provider: 'xai' })).resolves.toMatchObject({
+      accepted: true,
+      committed: expect.any(Promise)
+    })
 
     expect($currentModel.get()).toBe('grok-4.5')
     expect($currentProvider.get()).toBe('xai')
@@ -345,23 +387,304 @@ describe('useModelControls', () => {
     expect(notify).toHaveBeenCalledWith(expect.objectContaining({ message: 'grok-4.5 applies from your next message' }))
   })
 
-  it('offers sign-in on the original owner after a refused switch', async () => {
+  it.each([
+    'commit', 'confirm', 'classic', 'classic alias', 'refuse', 'drop', 'decline',
+    'supersede', 'overtake', 'older commit', 'secondary session', 'delete', 'reset', 'unmount',
+    'rejected newer pick', 'late drop', 'legacy vendor prefix', 'legacy stripped vendor prefix'
+  ] as const)(
+    'settles a deferred live model pick on %s',
+    async outcome => {
+      const sessionId = 'deferred-session'
+      const previous = { model: 'previous', provider: 'openrouter' }
+      const routes = {
+        'classic alias': ['gpt-5.5', 'openai/gpt-5.5', 'openrouter'],
+        'legacy vendor prefix': ['gpt-5.5', 'openai/gpt-5.5', 'openrouter'],
+        'legacy stripped vendor prefix': ['OpenAI/GPT-5.4', 'gpt-5.4', 'openrouter']
+      }
+      const [requested, wireModel, provider] = routes[outcome as keyof typeof routes] ??
+        ['claude-opus-5-5', 'anthropic/claude-opus-5.5', 'nous']
+      const selection = { model: requested, provider }
+      const canonical = { model: wireModel, provider }
+      const queryClient = new QueryClient()
+      const ack = Promise.withResolvers<unknown>()
+      const receipt = { deferred: true, ...selection, revision: 1 }
+      const requestGateway = vi.fn(async () => (outcome === 'older commit' ? await ack.promise : receipt) as never)
+      const confirmed = vi.spyOn(Gateway, 'requestGatewayForAgent').mockResolvedValue({ ...canonical, status: 'applied' })
+      const activeSessionId = outcome === 'secondary session' ? 'primary-session' : sessionId
+      $activeSessionId.set(activeSessionId)
+      saveComposerModelSelection(previous.model, previous.provider)
+      const { result, unmount } = renderHook(() => useModelControls({ queryClient, requestGateway }))
+      const answering = result.current.selectModel({ ...selection, sessionId })
+
+      const emit = (type: string, payload: Record<string, unknown>) =>
+        emitModelEvent(queryClient, sessionId, activeSessionId, type, payload)
+
+      if (outcome === 'older commit') {
+        emit('session.updated', { model: 'older', provider: 'nous', operation: 'model', revision: 2 })
+        ack.resolve({ ...receipt, revision: 2 })
+      }
+
+      const answer = await answering
+      expect(answer).toMatchObject({ accepted: true, committed: expect.any(Promise) })
+      const committed = typeof answer === 'object' ? answer.committed! : Promise.resolve(null)
+      expect(getComposerModelSelection()).toMatchObject(previous)
+
+      const stillPending = vi.fn()
+      void committed.then(stillPending)
+      emit('session.info', { ...selection, model_switch_pending: true })
+      await Promise.resolve()
+      expect(stillPending).not.toHaveBeenCalled()
+      expect(getComposerModelSelection()).toMatchObject(previous)
+
+      const commit = () => emit('session.updated', {
+        ...canonical, operation: 'model', revision: 3,
+        target_model: selection.model, target_provider: selection.provider
+      })
+      const chooseConfirmation = (accepted: boolean) => {
+        confirmMock.mockResolvedValueOnce(accepted)
+        emit('session.updated', {
+          confirm: 'owner-token', operation: 'model', payload: selection, status: 'confirmation_required',
+          target_model: canonical.model, target_provider: canonical.provider
+        })
+      }
+      const settle = {
+        commit,
+        confirm: () => chooseConfirmation(true),
+        classic: () => emit('session.info', { ...canonical, model_switch_pending: false }),
+        'classic alias': () => emit('session.info', {
+          ...canonical, model_switch_pending: false, target_model: selection.model, target_provider: selection.provider
+        }),
+        'legacy vendor prefix': () => emit('session.info', canonical),
+        'legacy stripped vendor prefix': () => emit('session.info', canonical),
+        refuse: () => emit('session.updated', {
+          ...previous, operation: 'model', status: 'refused', target_model: selection.model
+        }),
+        drop: () => emit('notification.show', { key: 'model_switch.dropped' }),
+        'late drop': () => {
+          emit('notification.show', { key: 'model_switch.dropped', target_model: 'older', target_provider: provider })
+          commit()
+        },
+        decline: () => chooseConfirmation(false),
+        supersede: () => {
+          requestGateway.mockResolvedValueOnce({ model: 'newer', provider: 'nous' } as never)
+
+          return result.current.selectModel({ model: 'newer', provider: 'nous' })
+        },
+        'rejected newer pick': async () => {
+          emit('session.info', { ...selection, running: false, model_switch_pending: true })
+          requestGateway.mockRejectedValueOnce(new Error('400: unknown model'))
+          await expect(result.current.selectModel({ model: 'refused', provider })).resolves.toBe(false)
+          emit('session.info', { ...canonical, model_switch_pending: false })
+        },
+        overtake: () => emit('session.updated', { model: 'external', provider: 'nous', operation: 'model', revision: 3 }),
+        'older commit': commit,
+        'secondary session': commit,
+        delete: () => SessionStates.dropSessionState(sessionId),
+        reset: SessionStates.clearAllSessionStates,
+        unmount
+      }
+
+      await settle[outcome]()
+      const applied = [
+        'commit', 'confirm', 'classic', 'classic alias', 'older commit', 'secondary session',
+        'rejected newer pick', 'late drop', 'legacy vendor prefix', 'legacy stripped vendor prefix'
+      ].includes(outcome)
+      await vi.waitFor(() => expect(stillPending).toHaveBeenCalledWith(applied ? canonical : null), { timeout: 500 })
+      expect(getComposerModelSelection()).toMatchObject(
+        outcome === 'supersede' ? { model: 'newer', provider: 'nous' } :
+          applied && outcome !== 'secondary session' ? canonical : previous
+      )
+
+      if (outcome === 'confirm') {
+        expect(confirmed).toHaveBeenCalledWith(null, 'default', 'session.model', {
+          confirm: 'owner-token', payload: selection, session_id: sessionId
+        })
+      }
+    }
+  )
+
+  it.each(['fails first', 'fails later', 'is declined'])(
+    'adopts the earlier deferred pick when an overlapping replacement %s',
+    async outcome => {
+      const sessionId = 'overlapping-picks'
+      const first = { model: 'first', provider: 'nous' }
+      const second = { model: 'second', provider: 'nous' }
+      const earlier = deferred<unknown>()
+      const later = deferred<unknown>()
+      const queryClient = new QueryClient()
+      const requestGateway = vi.fn().mockReturnValueOnce(earlier.promise).mockReturnValueOnce(later.promise)
+      $activeSessionId.set(sessionId)
+      saveComposerModelSelection('previous', 'openrouter')
+      const { result } = renderHook(() => useModelControls({ queryClient, requestGateway }))
+      const a = result.current.selectModel(first)
+      const b = result.current.selectModel(second)
+      if (outcome === 'fails first') {
+        later.reject(new Error('rejected'))
+        await expect(b).resolves.toBe(false)
+      }
+      earlier.resolve({ deferred: true, revision: 1 })
+      const answer = await a
+      if (outcome === 'is declined') {
+        confirmMock.mockResolvedValueOnce(false)
+        later.resolve({ confirm_required: true })
+        await expect(b).resolves.toBe(false)
+        const key = modelPickKey(sessionId, undefined, undefined)
+        await expect(QueuedPicks.consumePendingConfirmCommit(key, second)).resolves.toBeNull()
+      } else if (outcome === 'fails later') {
+        later.reject(new Error('rejected'))
+        await expect(b).resolves.toBe(false)
+      }
+      expect(getComposerModelSelection()?.model).toBe('previous')
+      emitModelEvent(queryClient, sessionId, sessionId, 'session.updated', { ...first, operation: 'model', revision: 2 })
+      await expect(typeof answer === 'object' && answer.committed).resolves.toEqual(first)
+      expect(getComposerModelSelection()).toMatchObject(first)
+    }
+  )
+
+  it.each([false, true])(
+    'adopts the second of two overlapping deferred picks unless the user follows the default (%s)',
+    async followDefault => {
+      const sessionId = 'overlapping-deferred'
+      const first = { model: 'first', provider: 'nous' }
+      const second = { model: 'second', provider: 'nous' }
+      const earlier = deferred<unknown>()
+      const later = deferred<unknown>()
+      const queryClient = new QueryClient()
+      const requestGateway = vi.fn().mockReturnValueOnce(earlier.promise).mockReturnValueOnce(later.promise)
+      $activeSessionId.set(sessionId)
+      saveComposerModelSelection('previous', 'openrouter')
+      const { result } = renderHook(() => useModelControls({ queryClient, requestGateway }))
+      const a = result.current.selectModel(first)
+      const b = result.current.selectModel(second)
+
+      earlier.resolve({ deferred: true, revision: 1 })
+      const firstAnswer = await a
+      if (followDefault) {
+        result.current.followDefaultModel()
+      }
+      const beforeCommit = getComposerModelSelection()
+      later.resolve({ deferred: true, revision: 1 })
+      const secondAnswer = await b
+      await expect(typeof firstAnswer === 'object' && firstAnswer.committed).resolves.toBeNull()
+      expect(getComposerModelSelection()).toEqual(beforeCommit)
+      emitModelEvent(queryClient, sessionId, sessionId, 'session.updated', { ...second, operation: 'model', revision: 2 })
+      await expect(typeof secondAnswer === 'object' && secondAnswer.committed).resolves.toEqual(second)
+      expect(getComposerModelSelection()).toEqual(followDefault ? beforeCommit : { ...second, source: 'manual' })
+    }
+  )
+
+  it.each(['applied', 'declined', 'refused', 'retry failed', 'immediate'] as const)(
+    'hands off the guarded model pick when confirmation is %s',
+    async outcome => {
+      const previous = { model: 'previous', provider: 'openrouter' }
+      const selection = { model: 'claude-opus-5-5', provider: 'nous' }
+      const canonical = { model: 'anthropic/claude-opus-5.5', provider: 'nous' }
+      const sessionId = 'guarded-handoff'
+      const answer = Promise.withResolvers<boolean>()
+      const queryClient = new QueryClient()
+      const requestGateway = vi.fn()
+        .mockResolvedValueOnce({ confirm_required: true })
+        .mockResolvedValueOnce(outcome === 'immediate' ? canonical : { ...selection, deferred: true })
+      if (outcome === 'retry failed') {
+        requestGateway.mockReset().mockResolvedValueOnce({ confirm_required: true })
+          .mockRejectedValueOnce(new Error('model unavailable'))
+      }
+      confirmMock.mockReturnValueOnce(answer.promise)
+      $activeSessionId.set(sessionId)
+      saveComposerModelSelection(previous.model, previous.provider)
+      const { result } = renderHook(() => useModelControls({ queryClient, requestGateway }))
+
+      await expect(result.current.selectModel(selection)).resolves.toBe(false)
+      const key = modelPickKey(sessionId, undefined, undefined)
+      const committed = QueuedPicks.consumePendingConfirmCommit?.(key, selection)
+      expect(committed).toBeInstanceOf(Promise)
+      expect(QueuedPicks.consumePendingConfirmCommit?.(key, selection)).toBeUndefined()
+
+      answer.resolve(outcome !== 'declined')
+      if (outcome === 'applied' || outcome === 'refused') {
+        await waitFor(() => expect(notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'info' })))
+        expect(getComposerModelSelection()).toMatchObject(previous)
+        const payload = outcome === 'applied'
+          ? { ...canonical, target_model: selection.model, target_provider: selection.provider, model_switch_pending: false }
+          : { ...previous, operation: 'model', status: 'refused', target_model: selection.model }
+        emitModelEvent(queryClient, sessionId, sessionId, outcome === 'applied' ? 'session.info' : 'session.updated', payload)
+      }
+
+      const applied = outcome === 'applied' || outcome === 'immediate'
+      await expect(committed).resolves.toEqual(applied ? canonical : null)
+      expect(getComposerModelSelection()).toMatchObject(applied ? canonical : previous)
+    }
+  )
+
+  it.each(['immediate', 'confirmed'] as const)('offers sign-in on the original owner after an %s OAuth refusal', async phase => {
+    notify.mockClear()
+    startManualProviderOAuth.mockClear()
+    setCurrentModel('previous')
+    setCurrentProvider('openrouter')
+    const previous = getComposerModelSelection()
     $activeSessionId.set('session-1')
     const detail = 'Session for test@gmail.com expired. Reconnect to resume.'
     const reason = 'provider_reauth_required'
     const error = Object.assign(new Error(reason), { data: { detail, field: 'google-ai-ultra', reason } })
+    const requestGateway = vi.fn().mockRejectedValue(error)
+    if (phase === 'confirmed') {
+      confirmMock.mockResolvedValueOnce(true)
+      requestGateway.mockResolvedValueOnce({ confirm_required: true })
+    }
     const { result } = renderHook(() => useModelControls({
       cacheOwnerConnectionId: 'machine-b',
       cacheProfile: 'target',
       setupProfile: 'beta',
       queryClient: new QueryClient(),
-      requestGateway: vi.fn().mockRejectedValue(error)
+      requestGateway
     }))
-    await expect(result.current.selectModel({ model: 'gemini', provider: 'alias' })).resolves.toBe(false)
+    const selection = { model: 'gemini', provider: 'alias' }
+    await expect(result.current.selectModel(selection)).resolves.toBe(false)
+    if (phase === 'confirmed') {
+      const key = modelPickKey('session-1', 'machine-b', 'target')
+      await expect(QueuedPicks.consumePendingConfirmCommit(key, selection)).resolves.toBeNull()
+    }
+    expect([$currentModel.get(), $currentProvider.get()]).toEqual(['previous', 'openrouter'])
+    expect(getComposerModelSelection()).toEqual(previous)
+    expect(notifyError).not.toHaveBeenCalled()
+    expect(notify).toHaveBeenCalledOnce()
     const toast = notify.mock.lastCall?.[0]
     expect(toast).toMatchObject({ action: { label: 'Sign in again' }, message: detail, title: 'Google AI Ultra plan sign-in expired' })
     toast.action.onClick()
     expect(startManualProviderOAuth).toHaveBeenCalledWith('google-ai-ultra', { connectionId: 'machine-b', profile: 'beta' })
+  })
+
+  it.each(['throw', 'receipt'])('rolls back a deferred confirmation OAuth refusal once (%s)', async mode => {
+    const sessionId = 'deferred-confirm'
+    const selection = { model: 'guarded', provider: 'nous' }
+    const previous = { model: 'previous', provider: 'openrouter' }
+    const refusal = { status: 'refused', reason: 'provider_reauth_required', field: 'nous' }
+    const retry = vi.spyOn(Gateway, 'requestGatewayForAgent')
+    if (mode === 'throw') {
+      retry.mockRejectedValueOnce(Object.assign(new Error(refusal.reason), { data: refusal }))
+    } else {
+      retry.mockResolvedValueOnce(refusal)
+    }
+    $activeSessionId.set(sessionId)
+    saveComposerModelSelection(previous.model, previous.provider)
+    confirmMock.mockResolvedValueOnce(true)
+    const queryClient = new QueryClient()
+    const { result } = renderHook(() => useModelControls({
+      queryClient, requestGateway: vi.fn().mockResolvedValue({ deferred: true })
+    }))
+    const answer = await result.current.selectModel(selection)
+    notify.mockClear()
+    emitModelEvent(queryClient, sessionId, sessionId, 'session.updated', {
+      operation: 'model', status: 'confirmation_required', payload: selection, confirm: 'token',
+      committed_model: previous.model, committed_provider: previous.provider
+    })
+    await expect(typeof answer === 'object' && answer.committed).resolves.toBeNull()
+    expect([$currentModel.get(), $currentProvider.get()]).toEqual([previous.model, previous.provider])
+    expect(getComposerModelSelection()).toMatchObject(previous)
+    expect(notifyError).not.toHaveBeenCalled()
+    expect(notify).toHaveBeenCalledOnce()
+    notify.mock.lastCall?.[0].action.onClick()
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', { connectionId: null, profile: 'default' })
   })
 
   it('names the owner refusal of a pick in the failure toast', async () => {
@@ -500,28 +823,31 @@ describe('useModelControls', () => {
     expect(notifyError).not.toHaveBeenCalled()
   })
 
-  it('still rolls back and reports a real switch failure', async () => {
-    $activeSessionId.set('session-1')
-    setCurrentModel('fable-5')
-    setCurrentProvider('nous')
-    setCurrentReasoningEffortWire('max')
+  it.each(['no such model', '400: Unknown model: session busy before switching models'])(
+    'still rolls back and reports a real switch failure (%s)',
+    async message => {
+      $activeSessionId.set('session-1')
+      setCurrentModel('fable-5')
+      setCurrentProvider('nous')
+      setCurrentReasoningEffortWire('max')
 
-    const requestGateway = vi.fn(async () => {
-      throw new Error('no such model')
-    })
+      const requestGateway = vi.fn(async () => {
+        throw new Error(message)
+      })
 
-    let controls!: Controls
+      let controls!: Controls
 
-    render(<Harness onReady={value => (controls = value)} requestGateway={requestGateway} />)
+      render(<Harness onReady={value => (controls = value)} requestGateway={requestGateway} />)
 
-    await expect(controls.selectModel({ model: 'bogus', provider: 'xai' })).resolves.toBe(false)
+      await expect(controls.selectModel({ model: 'bogus', provider: 'xai' })).resolves.toBe(false)
 
-    expect($currentModel.get()).toBe('fable-5')
-    expect($currentProvider.get()).toBe('nous')
-    // The old route's clamp is true again once the switch is undone.
-    expect($currentReasoningEffortWire.get()).toBe('max')
-    expect(notifyError).toHaveBeenCalled()
-  })
+      expect($currentModel.get()).toBe('fable-5')
+      expect($currentProvider.get()).toBe('nous')
+      // The old route's clamp is true again once the switch is undone.
+      expect($currentReasoningEffortWire.get()).toBe('max')
+      expect(notifyError).toHaveBeenCalled()
+    }
+  )
 
   it('session-scopes MoA preset selections so they cannot persist as the global gateway default', async () => {
     $activeSessionId.set('session-1')

@@ -15,6 +15,7 @@ import type { HermesGateway } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { modelOptionsQueryKey, requestModelOptions } from '@/lib/model-options'
 import { currentPickerSelection } from '@/lib/model-status-label'
+import { consumePendingConfirmCommit, type DeferredModelPick } from '@/store/composer-queued-pick'
 import { $daybreakByProfile, daybreakKey, setDaybreak, syncDaybreak } from '@/store/daybreak'
 import {
   $modelPresets,
@@ -53,7 +54,7 @@ export interface ModelSelection {
 export interface ModelMenuHostProps {
   gateway?: HermesGateway
   ownerConnectionId?: string
-  onSelectModel: (selection: ModelSelection) => Promise<boolean> | void
+  onSelectModel: (selection: ModelSelection) => Promise<boolean | DeferredModelPick> | void
   profile?: string
   requestGateway: <T>(method: string, params?: Record<string, unknown>) => Promise<T>
 }
@@ -176,7 +177,8 @@ export function useModelMenuController({
 
     setModelPreset(row.provider, row.model, patch)
 
-    if (touchesPrimary) {
+    // A model selection owns its composer route, including when its preset is queued.
+    if (touchesPrimary && !guard) {
       markComposerSelectionManual()
     }
 
@@ -242,6 +244,7 @@ export function useModelMenuController({
   }
 
   const controller: ModelMenuController = {
+    consumeConfirmCommit: selection => consumePendingConfirmCommit(pickLedgerKey, selection),
     // Selecting a model row restores that model's remembered preset onto the
     // session (effort/fast). applyModelPreset owns the batched gateway write.
     applyPreset: (preset, row, pickToken) => {
@@ -310,7 +313,7 @@ export function useModelMenuController({
 
       return pending.then(
         applied => {
-          if (applied === false && pickToken !== undefined) {
+          if ((applied === false || (typeof applied === 'object' && !applied.accepted)) && pickToken !== undefined) {
             selectCallEpochs.delete(pickToken)
           }
 

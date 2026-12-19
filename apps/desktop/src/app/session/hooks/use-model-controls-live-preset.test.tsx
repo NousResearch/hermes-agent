@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CanonicalDesktopProtocol } from '@/api/canonical-protocol'
 import { PRIMARY_SESSION_VIEW } from '@/app/chat/session-view'
 import { useModelMenuController } from '@/app/shell/use-model-menu-controller'
+import type { DeferredModelPick } from '@/store/composer-queued-pick'
 import { $modelPresets, setModelPreset } from '@/store/model-presets'
 import { $activeGatewayProfile } from '@/store/profile'
 import {
@@ -212,7 +213,7 @@ describe('live primary model pick repaint and follow-up preset fencing', () => {
     setModelPreset(B.provider, B.model, { effort: 'medium' })
     const h = mountLivePicker()
 
-    let pick!: Promise<boolean | void>
+    let pick!: Promise<boolean | void | DeferredModelPick>
 
     act(() => {
       pick = h.selectWithPreset(B)
@@ -258,8 +259,8 @@ describe('live primary model pick repaint and follow-up preset fencing', () => {
     setModelPreset(C.provider, C.model, { effort: 'high' })
     const h = mountLivePicker()
 
-    let older!: Promise<boolean | void>
-    let newer!: Promise<boolean | void>
+    let older!: Promise<boolean | void | DeferredModelPick>
+    let newer!: Promise<boolean | void | DeferredModelPick>
 
     act(() => {
       older = h.selectWithPreset(B)

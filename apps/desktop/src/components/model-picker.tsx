@@ -26,13 +26,15 @@ import {
   findCatalogProvider,
   modelOptionsQueryKey,
   modelSetupOwner,
-  requestModelOptions
+  requestModelOptions,
+  sortCustomSlugProviders
 } from '@/lib/model-options'
 import { currentPickerSelection } from '@/lib/model-status-label'
 import { accountResetMs, formatReset, modelResetMs } from '@/lib/provider-limit'
 import { foldIncludes, normalize } from '@/lib/text'
 import { formatPercentUsed, formatResetsIn } from '@/lib/usage-percent'
 import { cn } from '@/lib/utils'
+import type { ConsumeModelConfirmation, DeferredModelPick } from '@/store/composer-queued-pick'
 import { $customModels, addCustomModel, customModelCandidate, withCustomModels } from '@/store/custom-models'
 import { $localModelsEnabled, localModelsSelectable } from '@/store/local-models-flag'
 import {
@@ -60,6 +62,7 @@ import { Skeleton } from './ui/skeleton'
 import { hasPersistentUsage, usePickerUsage } from './use-picker-usage'
 
 interface ModelPickerDialogProps {
+  consumeConfirmCommit?: ConsumeModelConfirmation
   open: boolean
   onOpenChange: (open: boolean) => void
   onCloseAutoFocus?: (event: Event) => void
@@ -67,7 +70,8 @@ interface ModelPickerDialogProps {
   sessionId?: string | null
   currentModel: string
   currentProvider: string
-  onSelect: (selection: { provider: string; model: string }) => void
+  onSelect: (selection: { provider: string; model: string }) =>
+    boolean | void | DeferredModelPick | Promise<boolean | void | DeferredModelPick>
   ownerConnectionId?: null | string
   profile?: string
   /** Desktop route profile for provider setup; `profile` may be the backend-side target. */
@@ -102,6 +106,7 @@ function useCurrentRowHighlight(
 }
 
 export function ModelPickerDialog({
+  consumeConfirmCommit,
   open,
   onOpenChange,
   onCloseAutoFocus,
@@ -208,14 +213,32 @@ export function ModelPickerDialog({
       : String(modelOptions.error)
     : null
 
-  const selectModel = (provider: ModelOptionProvider, model: string) => {
-    onSelect({ provider: provider.slug, model })
-    onOpenChange(false)
-  }
+  const selectModel = async (provider: ModelOptionProvider, model: string, custom = false) => {
+    const selection = { provider: provider.slug, model }
+    let result: Awaited<ReturnType<ModelPickerDialogProps['onSelect']>>
 
-  const selectCustomModel = (provider: ModelOptionProvider, model: string) => {
-    addCustomModel(provider.slug, model, provider)
-    selectModel(provider, model)
+    try {
+      result = await onSelect(selection)
+    } catch {
+      // The selection owner reports the rejection. Keep the picker open for another choice.
+      return
+    }
+
+    const deferred = typeof result === 'object' && result !== null ? result : undefined
+    const rejected = result === false || deferred?.accepted === false
+
+    if (!rejected) {
+      onOpenChange(false)
+    }
+
+    if (custom) {
+      const committed = rejected ? consumeConfirmCommit?.(selection) : deferred?.committed
+      const route = committed ? await committed : rejected ? null : selection
+
+      if (route) {
+        addCustomModel(route.provider, route.model, provider)
+      }
+    }
   }
 
   // Open the full onboarding provider selector to add/switch a provider.
@@ -279,7 +302,7 @@ export function ModelPickerDialog({
               loadingModels={loadingModels}
               offerCustom={slugEntry}
               onReauth={openProviderSetup}
-              onSelectCustomModel={selectCustomModel}
+              onSelectCustomModel={(provider, model) => void selectModel(provider, model, true)}
               onSelectModel={selectModel}
               owner={owner}
               providers={providers}
@@ -413,12 +436,7 @@ function ModelResults({
   // way unless the user asked for it via "Add custom model…".
   const customSlug = offerCustom || !hasMatches ? customModelCandidate(search, configured) : null
 
-  const customProviders = customSlug
-    ? [...configured].sort(
-        (a, b) =>
-          Number(catalogProviderMatches(b, currentProvider)) - Number(catalogProviderMatches(a, currentProvider))
-      )
-    : []
+  const customProviders = customSlug ? sortCustomSlugProviders(configured, currentProvider, customSlug) : []
 
   return (
     <>

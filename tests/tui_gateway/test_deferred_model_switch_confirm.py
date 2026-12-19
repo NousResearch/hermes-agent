@@ -247,7 +247,7 @@ class TestDroppedQueuedPickIsNotATurnError:
     def _run(self, monkeypatch, apply):
         session = _session(pending_model_switch={
             "raw": UNGUARDED_MODEL, "confirm_expensive_model": False,
-            "display_model": UNGUARDED_MODEL, "display_provider": ""})
+            "display_model": UNGUARDED_MODEL, "display_provider": "nous"})
         session["agent"] = types.SimpleNamespace(model="deepseek/deepseek-v4.1-flash")
         monkeypatch.setattr(server, "_apply_model_switch", apply)
         emitted = []
@@ -262,6 +262,7 @@ class TestDroppedQueuedPickIsNotATurnError:
         assert "error" not in kinds
         notice = next(a[2] for a in emitted if a[0] == "notification.show")
         assert notice["level"] == "warn" and UNGUARDED_MODEL in notice["text"]
+        assert (notice["target_model"], notice["target_provider"]) == (UNGUARDED_MODEL, "nous")
         assert "\n" not in notice["text"], "the guard banner belongs in the re-pick confirm, not the toast"
         assert "session.info" in kinds
 

@@ -18,6 +18,7 @@ import { DropdownMenu, DropdownMenuContent } from '@/components/ui/dropdown-menu
 import { registry } from '@/contrib/registry'
 import { modelDisplayParts } from '@/lib/model-status-label'
 import { queryClient } from '@/lib/query-client'
+import { $customModels } from '@/store/custom-models'
 import { $favoriteModels, favoriteModelKey, toggleFavoriteModel } from '@/store/favorite-models'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import { localModelsKey, localModelsOwner } from '@/store/local-runtime-jobs'
@@ -497,6 +498,83 @@ function renderMenu(current: Partial<ModelMenuController['current']> = {}, host:
 
   return select
 }
+
+it('waits for the composer custom pick to commit before remembering it', async () => {
+  const key = 'hermes.desktop.custom-models'
+  const slug = 'queued-custom-model'
+  const { promise: committed, resolve } = Promise.withResolvers<{ model: string; provider: string } | null>()
+  const select = vi.fn(async () => ({ accepted: true, committed }))
+  renderMenu({ model: 'gemini-2.5-flash', provider: 'google' }, { select })
+
+  try {
+    await screen.findByText('Gemini 2.5')
+    const search = screen.getByRole('textbox', { name: 'Search models' })
+    fireEvent.change(search, { target: { value: slug } })
+    fireEvent.keyDown(search, { key: 'Enter' })
+    await waitFor(() => expect(closeMenu).toHaveBeenCalled())
+    expect(select).toHaveBeenCalledWith(slug, 'google', undefined)
+
+    const storedWhileQueued = localStorage.getItem(key)
+    await act(async () => resolve(null))
+
+    expect(storedWhileQueued).toBeNull()
+    expect(localStorage.getItem(key)).toBeNull()
+  } finally {
+    $customModels.set([])
+    localStorage.removeItem(key)
+  }
+})
+
+it.each([null, { model: 'google/guarded-custom-model', provider: 'google' }])(
+  'remembers a guarded composer custom pick only after confirmation settles (%j)',
+  async route => {
+    const key = 'hermes.desktop.custom-models'
+    const { promise, resolve } = Promise.withResolvers<typeof route>()
+    const consumeConfirmCommit = vi.fn(() => promise)
+    const select = vi.fn(async () => false)
+    renderMenu({ model: 'gemini-2.5-flash', provider: 'google' }, { consumeConfirmCommit, select })
+
+    try {
+      await screen.findByText('Gemini 2.5')
+      const search = screen.getByRole('textbox', { name: 'Search models' })
+      fireEvent.change(search, { target: { value: 'guarded-custom-model' } })
+      fireEvent.keyDown(search, { key: 'Enter' })
+      await waitFor(() => expect(consumeConfirmCommit).toHaveBeenCalledWith({
+        model: 'guarded-custom-model', provider: 'google'
+      }))
+      expect(localStorage.getItem(key)).toBeNull()
+
+      await act(async () => resolve(route))
+      expect($customModels.get()).toEqual(route ? [route] : [])
+    } finally {
+      $customModels.set([])
+      localStorage.removeItem(key)
+    }
+  }
+)
+
+it('allows an active provider to reuse a custom ID saved on an expired provider', async () => {
+  const model = 'claude-opus-5-5'
+  const saved = { model, provider: 'anthropic' }
+  $customModels.set([saved])
+  getGlobalModelOptions.mockResolvedValue({ providers: [
+    { models: [], name: 'Anthropic', slug: 'anthropic', reauth_required: true },
+    { models: ['deepseek/v4'], name: 'Nous', slug: 'nous' }
+  ] })
+  const select = renderMenu()
+  try {
+    await screen.findByText('Sign in again')
+    fireEvent.click(screen.getByText('Add custom model…'))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search models' }), { target: { value: model } })
+    expect(screen.queryByText(/custom model on Anthropic/)).toBeNull()
+    fireEvent.click(screen.getByText(/custom model on Nous/))
+    await waitFor(() => expect($customModels.get()).toEqual([saved, { model, provider: 'nous' }]))
+    expect(select).toHaveBeenCalledWith(model, 'nous', undefined)
+    expect(startManualProviderOAuth).not.toHaveBeenCalled()
+  } finally {
+    $customModels.set([])
+  }
+})
 
 it.each(['click', 'keyboard'])('replaces expired models and favorites with a sign-in action via %s', async input => {
   $favoriteModels.set([favoriteModelKey('google-ai-ultra', 'gemini-3.1-pro')])

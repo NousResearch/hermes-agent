@@ -22,6 +22,18 @@ export function catalogProviderMatches(provider: CatalogProviderIdentity, curren
   )
 }
 
+export function sortCustomSlugProviders(
+  providers: readonly ModelOptionProvider[],
+  currentProvider: string,
+  model: string
+): ModelOptionProvider[] {
+  const nativeClaudeId = /^claude-[a-z0-9-]+(?:\[[^\]]+\])?$/i.test(model)
+  const rank = (row: ModelOptionProvider) =>
+    nativeClaudeId && row.slug === 'anthropic' ? 2 : Number(catalogProviderMatches(row, currentProvider))
+
+  return [...providers].sort((a, b) => rank(b) - rank(a))
+}
+
 /** Whether the backend offers GPT-6.3 Astra Persistent reasoning for `model` on this catalog row
  *  (`capabilities.persistent_reasoning`, the only signal; never inferred from the slug). A `-900k`
  *  pick the row lists answers for itself; one it does not list falls back to its base model. */
@@ -194,12 +206,24 @@ export function queueCatalogPick(query: object | undefined, pick?: { model: stri
   }
 }
 
-export function releaseCatalogPick(query: object | undefined, model: unknown, provider?: unknown, revision?: number) {
+export function releaseCatalogPick(
+  query: object | undefined,
+  model: unknown,
+  provider?: unknown,
+  revision?: number,
+  match?: (target: { model: string; provider: string }, model: string, provider: string) => boolean
+) {
   if (!query) {
     return false
   }
   const queued = queuedCatalogs.get(query)
-  if (!queued || queued.model !== model || (provider && queued.provider !== provider)) {
+  if (!queued || typeof model !== 'string') {
+    return false
+  }
+  const matches = match && typeof provider === 'string' && provider
+    ? match(queued, model, provider)
+    : queued.model === model && (!provider || queued.provider === provider)
+  if (!matches) {
     return false
   }
   // A deferred receipt reports the current revision, not the future commit.

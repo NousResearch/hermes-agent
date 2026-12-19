@@ -2,9 +2,53 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `a978188dac9f6c1aa49a06240ff8620cb5215672`
+Pinned commit: `ca270f84d05ea55bea99ba715a28252550644f9f`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `ca270f84`
+
+The interval `a978188dac9f6c1aa49a06240ff8620cb5215672..ca270f84d05ea55bea99ba715a28252550644f9f` contains **21 non-merge commits** (**21 total** including **0 merge commits**). The individual commit diffs touch **45 commit-file entries** across **10 distinct paths** and sum to **`+1138/-331`**; the net tree delta is **9 files**, **`+840/-33`**, because the new session-affinity suite and lease module are revised by several successors, the lease and browser command-line files are rewritten as the fail-closed rules tighten, and one endpoint helper is added and removed again in the same interval. The cumulative interval `580460aaab995a8091689a1ef53f4fe0191d97eb..ca270f84d05ea55bea99ba715a28252550644f9f` contains **2,361 non-merge commits** (**2,519 total** including **158 merge commits**) over **2,982 changed paths**, **`+169,267/-27,260`**. None of the 21 commits changes a `.rs`, `skills/`, `optional-skills/`, or `locales/` path. The cumulative net delta also contains no `.rs` path; its 3 `skills/`, 7 `optional-skills/`, and 35 `locales/` paths predate this interval. No Rust source was changed.
+
+The 21 commits group into thirteen browser harness daemon, lease, and idle-expiry commits, seven provider session-header layering commits, and one contributor identity-alias mapping. Every commit is listed once below with its file count and `+/-` total.
+
+- Browser harness lifecycle (13): `6d8dec65956`, `a6232597df4`, `a9c37883b8f`, `f664d88e893`, `15edc5ef28c`, `f63d2041f67`, `dcd661dbfa1`, `44e442f232b`, `41d81f6f2d7`, `c3bc89a1073`, `ed10ad6c2e5`, `42ef093500b`, `5897cbf07ab`.
+- Provider session header (7): `a50de9abbc2`, `52a95470665`, `22fdc9e1ef2`, `9f6b7de114c`, `46b5ee69e8c`, `b04081154b6`, `ca270f84d05e`.
+- Contributor mapping (1): `56cb5cf740a`.
+
+| Upstream commit | Subsystem | Files | `+/-` | Change |
+|---|---|---|---:|---|
+| `6d8dec65956` | browser harness | 3 | `+112/-1` | Named harness instances on routes without a session record now expire when idle: each driven instance records in-flight calls and a last-use time, and the periodic sweep stops named instances idle past the inactivity timeout while preserving a driven instance, the shared unnamed instance, and names a live record still maps to. |
+| `a6232597df4` | browser harness | 1 | `+3/-3` | The teardown test waits for the busy call with a condition helper instead of a sleep loop; no runtime change. |
+| `a9c37883b8f` | browser harness | 3 | `+38/-19` | The idle stop now runs under the owning profile's scope, and the keep set pairs each home with its instance name so a same-named record in another profile no longer preserves it; the lifecycle module claims an idle instance before stopping it. |
+| `f664d88e893` | browser harness | 1 | `+6/-9` | The stop path reuses the existing owner-scope helper with an explicit home instead of a second scope helper; no behavior change. |
+| `15edc5ef28c` | browser harness | 4 | `+232/-23` | Cross-process use becomes visible: each call holds a lease beside the instance's pid file and stamps a shared activity file at start and end; expiry takes a gate without waiting and stops only when no lease is held and the shared stamp is older than the owner's own timeout, which is read under the owner's profile scope. |
+| `f63d2041f67` | browser harness | 1 | `+1/-0` | Release removes the lease file only when the lease has a path; type-check correction only. |
+| `dcd661dbfa1` | browser harness | 3 | `+53/-34` | The lease and call registration are released in a `finally` that starts immediately after acquisition, so a setup failure cannot leave the instance marked busy; a profile whose configuration backend is unavailable is contained so its instances remain for the next sweep. |
+| `44e442f232b` | browser harness | 3 | `+69/-16` | A call must hold the expiry gate before it starts; a gate still held after the bounded wait now yields a retryable refusal instead of running beside a stop. A stale lease is closed before it is removed. |
+| `41d81f6f2d7` | browser harness | 3 | `+30/-15` | A gate or lease that cannot be opened, created, or locked now refuses the call with the same retryable result instead of admitting it uncoordinated. |
+| `c3bc89a1073` | browser harness | 2 | `+185/-60` | The lease module fails closed on every I/O error: expiry requires positive proof of idleness from a complete directory scan, readable unlocked leases, and a readable old activity stamp, while acquisition turns every gate or lease error into a refusal and closes descriptors on all non-success paths. |
+| `ed10ad6c2e5` | browser harness | 1 | `+2/-2` | Narrows the gate descriptor before unlocking it; type-check correction only. |
+| `42ef093500b` | browser harness | 2 | `+81/-22` | Activity stamps join the fail-closed rule: a failed start stamp refuses the call, a failed end stamp leaves the lease for the reclaimer, the reclaimer refreshes activity before removing residue, and lease files are set owner-readable/writable so the owner's other processes can reopen them under any umask. |
+| `5897cbf07ab` | browser harness | 2 | `+19/-5` | The activity stamp is opened and set owner-readable/writable like the gate and leases, so a restrictive umask no longer makes every later call fail closed; the test covers the restrictive-umask path. |
+| `a50de9abbc2` | provider headers | 3 | `+149/-1` | Adds the destination check and the session-id header required by that destination: the header is added to the main and auxiliary request builders, sanitized to printable ASCII up to 256 characters, and falls back to a one-shot identifier when no conversation key exists; a caller-pinned header wins regardless of case. |
+| `52a95470665` | provider headers | 2 | `+75/-75` | Rewrites the new suite to two invariant tests that drive the production request builders for both transports and the auxiliary builder, and records the header in the provider wire snapshot. |
+| `56cb5cf740a` | contributors | 1 | `+1/-0` | Adds one contributor identity-alias mapping; no runtime behavior. |
+| `22fdc9e1ef2` | provider headers | 2 | `+2/-10` | The destination check calls the shared host matcher directly and drops the one-use endpoint helper and its broad exception guard. |
+| `9f6b7de114c` | provider headers | 2 | `+30/-5` | A caller's extra headers are laid over the built headers instead of replacing them, so the destination-required session header survives both the first auxiliary attempt and the rebuilt-client retry while the caller still wins per header name. |
+| `46b5ee69e8c` | provider headers | 2 | `+14/-13` | Moves the header-layering helper beside the existing affinity merge; no behavior change. |
+| `b04081154b6` | provider headers | 2 | `+27/-15` | The destination host alone decides whether the session header is sent; the provider label counts only when no base URL is known, so a labelled route pointed elsewhere no longer leaks the header. Identifiers outside the accepted printable-ASCII length bound are sent as a stable hashed value instead of being stripped or regenerated per request. |
+| `ca270f84d05` | provider headers | 2 | `+9/-3` | An identifier with leading or trailing spaces is sent as the same stable hashed value rather than as an illegal header value; the test builds a strict HTTP request for each odd identifier. |
+
+### Rust counterpart review
+
+Searches of the Rust workspace under `crates/` and `src/` covered all three groups.
+
+- **Browser harness lifecycle.** `crates/hermes-browser/src/session.rs` keeps an in-process registry of named tabs keyed by session and tab, with a default 30-minute idle lifetime (`:20-21`), lazy transport refresh (`:272-300`), and a sweep that removes expired entries and closes their transports concurrently (`:406-424`); the call path sweeps expired tabs before dispatch (`crates/hermes-browser/src/tools.rs:144-145`). There is no external harness process, pid file, lease, activity stamp, expiry gate, profile-scoped stop, or cross-process coordination under `crates/`; `browser_exec`, `harness_pid_file`, and `_driven_daemons` have no Rust matches. `PARITY.md` row 48 already records the external script-harness daemon and approval contract as `todo`, so these 13 commits refine a surface the workspace has not adopted. No new card is needed; row 48 remains the tracking item if that surface is requested.
+- **Provider session headers.** `ChatRequest` has no caller header map (`crates/hermes-providers/src/types.rs:95-119`), `LlmProvider::complete` takes only that request and an optional stream channel (`:185-194`), and the provider adapter writes its fixed protocol and credential headers directly. No curated preset for the destination named by these commits exists in `crates/hermes-providers/src/catalog.rs`, and the compatible route in `router.rs` accepts a base URL but still has no caller header map to layer, so there is no path where a required session header could be dropped. No card is required.
+- **Contributor mapping.** The workspace has no `contributors/` tree; commit attribution is fixed by the local Git identity. No card is required.
+
+No new Rust follow-up card is recommended from this range; the browser gap remains tracked by `PARITY.md` row 48. No Rust source was changed.
 
 ## Synchronization through `a978188dac9f`
 

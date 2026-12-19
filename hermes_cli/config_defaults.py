@@ -5,6 +5,8 @@ docs of config.yaml.
 """
 
 from typing import Any
+
+from hermes_cli.config_defaults_agent import AGENT_REVIEW_DEFAULTS
 from hermes_cli.config_defaults_auxiliary import _aux
 from hermes_cli.config_defaults_voice import VOICE_DEFAULTS
 from hermes_cli.config_schema import (
@@ -268,12 +270,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # `reasoning_echo: true` on a `model:` or `fallback_providers:` entry for a custom gateway
         # proxying one of them. Strict providers (Mistral, Groq, Cerebras) never get the field.
         "reasoning_echo": False,
-        # Turn liveness watchdog: a turn with no observable progress for `timeout_s` seconds is
-        # logged, force-interrupted so the UI can retry, and its lease stops renewing so stale-turn
-        # cleanup can reclaim the session even if the interrupt can't unwind a wedged frame.
-        # timeout_s <= 0 disables; poll_s = sampling interval. Invalid values (NaN, Inf,
-        # non-positive poll) warn and fall back to defaults. See agent/turn_liveness.py.
-        "turn_liveness": {"timeout_s": 600.0, "poll_s": 15.0},
+        **AGENT_REVIEW_DEFAULTS,
     },
     "terminal": {
         "backend": "local",

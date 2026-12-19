@@ -3,6 +3,7 @@ the profile/config scope context managers, skills-hub and tools/analytics catalo
 """
 
 import asyncio
+import functools
 import logging
 import hashlib
 import os
@@ -228,10 +229,10 @@ def _profile_scope(profile: Optional[str]):
 _PULLED_FOR_REQUEST: ContextVar[Optional[str]] = ContextVar("dashboard_profile_pulled", default=None)
 
 
-# (home key, scope generation) -> when its off-loop pull last left the home unloaded: a failing source
-# is retried at most once per window per generation (a reload or ``.env`` write starts a new one).
-_FAILED_PULL_AT: dict[tuple, float] = {}
-_FAILED_PULL_RETRY_S = 30.0
+# (event loop, home key, scope generation) -> the off-loop pull in flight for it: concurrent requests
+# for one profile share one pull; once it finishes the next request pulls afresh (as main re-pulled on
+# every scope entry), so a source fixed outside the dashboard is seen at once.
+_PULLS_IN_FLIGHT: dict[tuple, asyncio.Task] = {}
 
 
 def route_reads_profile(request: Any) -> bool:
@@ -252,11 +253,9 @@ async def prepare_requested_profile_secrets(profile: Optional[str]) -> None:
     """Pull a requested profile's external secret sources in a worker before its handler enters
     ``_config_profile_scope`` on the event loop: the request waits for a cold or reloading pull there,
     and the scope's own hydrate then returns the loaded snapshot instead of stalling the loop (#152902).
-    A source that just failed is not retried before ``_FAILED_PULL_RETRY_S`` (the scope then binds what
-    that attempt left, as a failed retry would). Best effort: an unknown name or a failing source leaves
-    the handler to meet it as before."""
-    import time
-
+    One pull per (home, scope generation) at a time, shared by every request that arrives while it
+    runs. Best effort: an unknown name or a failing source leaves the handler to meet it as before,
+    without pulling again on the loop."""
     from agent.prepared_scopes import scope_generation
     from hermes_cli.config_backend import ConfigBackendUnavailable
     from hermes_cli.env_loader import hydrate_profile_secret_sources, secret_sources_ready
@@ -266,19 +265,23 @@ async def prepare_requested_profile_secrets(profile: Optional[str]) -> None:
         profile_dir = _resolve_profile_dir(str(profile).strip())
         if profile_dir.resolve() == get_process_hermes_home().resolve() or secret_sources_ready(profile_dir):
             return
-        attempt = (hermes_home_key(profile_dir), scope_generation())
-        failed_at = _FAILED_PULL_AT.get(attempt)
-        if failed_at is None or time.monotonic() - failed_at >= _FAILED_PULL_RETRY_S:
-            await asyncio.to_thread(hydrate_profile_secret_sources, profile_dir)
-            if secret_sources_ready(profile_dir):
-                _FAILED_PULL_AT.pop(attempt, None)
-            else:
-                if len(_FAILED_PULL_AT) >= 256:
-                    _FAILED_PULL_AT.clear()
-                _FAILED_PULL_AT[attempt] = time.monotonic()
-        _PULLED_FOR_REQUEST.set(attempt[0])  # a failed source is not re-pulled on the loop
+        key = hermes_home_key(profile_dir)
+        attempt = (asyncio.get_running_loop(), key, scope_generation())
+        if (pull := _PULLS_IN_FLIGHT.get(attempt)) is None:
+            pull = asyncio.ensure_future(asyncio.to_thread(hydrate_profile_secret_sources, profile_dir))
+            _PULLS_IN_FLIGHT[attempt] = pull
+            pull.add_done_callback(functools.partial(_pull_done, attempt))
+        _PULLED_FOR_REQUEST.set(key)  # this request's scope binds what the shared pull loaded
+        await asyncio.shield(pull)
     except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- the handler's own scope entry meets it (its 503 included)
         _log.debug("Off-loop secret preparation for profile %r failed", profile, exc_info=True)
+
+
+def _pull_done(attempt: tuple, pull: asyncio.Future) -> None:
+    if _PULLS_IN_FLIGHT.get(attempt) is pull:
+        del _PULLS_IN_FLIGHT[attempt]
+    if not pull.cancelled() and pull.exception() is not None:
+        _log.debug("Off-loop secret pull for %s failed", attempt[1], exc_info=pull.exception())
 
 
 @contextmanager

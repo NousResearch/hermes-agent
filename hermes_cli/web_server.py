@@ -459,6 +459,9 @@ async def _plugin_api_runtime_gate(request: Request, call_next):
         or _has_valid_session_token(request)
         or _has_valid_query_token(request, path)
     ):
+        if profile := request.query_params.get("profile"):  # its pull runs off the loop first (#152902)
+            from hermes_cli.web_server_profiles import prepare_requested_profile_secrets
+            await prepare_requested_profile_secrets(profile)
         with plugin_request_scope(request.scope):  # a secondary profile's plugins run in its host
             if await _plugin_api_request_refused(plugin_name):
                 return JSONResponse(status_code=404, content={"detail": "Plugin not found"})

@@ -333,7 +333,8 @@ def test_sender_checks_never_deny_on_pending_policy_and_only_unawaited_entries_s
     supplies: a check never denies a sender the loaded policy allows, never allows one it denies once
     loaded, and only an unawaited entry may hold the loop for the pull. Plus the reviewer's Telegram
     paths during a reload that adds 77: group text intake (predicate called unawaited) and the root-DM
-    topic transfer (called on its first invocation)."""
+    topic transfer (called on its first invocation). Plus the dashboard's ?profile= preparation
+    (``dashboard_cases``)."""
     from types import SimpleNamespace as NS
 
     from gateway import profile_scope_prefetch as prefetch
@@ -441,7 +442,38 @@ def test_sender_checks_never_deny_on_pending_policy_and_only_unawaited_entries_s
                 assert transfers == ["77"]
             await reload
 
+    async def dashboard_cases():
+        """The dashboard's ?profile= preparation (reviewer probe): four concurrent requests while team_b's
+        source fails share ONE off-loop pull; fixing the source outside the dashboard (no in-process
+        write, same scope generation) is seen by the very next request; a plugin API route pulls off
+        the loop before its selection binds."""
+        import httpx
+
+        from hermes_cli import web_server
+
+        loop_thread = threading.current_thread()
+        client = httpx.AsyncClient(transport=httpx.ASGITransport(app=web_server.app), base_url="http://127.0.0.1",
+                                   headers={web_server._SESSION_HEADER_NAME: web_server._SESSION_TOKEN})
+
+        def get(path):
+            return client.get(path, params={"profile": "team_b"})
+        async with client:
+            (team_b / "allow.txt").unlink()  # the source command now fails
+            (team_b / "delay.txt").write_text("0.3")
+            reset()
+            start = len(pulls)
+            assert {r.status_code for r in await asyncio.gather(*(get("/api/config/raw") for _ in range(4)))} == {200}
+            assert len(pulls) - start == 1 and loop_thread not in pulls[start:]
+            policy("99,77")  # fixed outside the dashboard: no write through it, no new generation
+            await get("/api/config/raw")
+            assert env_loader.secret_sources_ready(team_b) and loop_thread not in pulls[start:]
+            reset()
+            start = len(pulls)
+            await asyncio.gather(get("/api/plugins/no-such-plugin/x"), get("/api/plugins/no-such-plugin/y"))
+            assert len(pulls) - start == 1 and loop_thread not in pulls[start:]
+
     async def _run():
+        await dashboard_cases()
         policy("99")  # warm-up: first contact loads the platform registry/plugins once, on any path
         await asyncio.to_thread(env_loader.hydrate_profile_secret_sources, team_b)
         await check(awaited=True)

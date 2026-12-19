@@ -6,8 +6,25 @@ import { ArrowUpRight } from '@/lib/icons'
 import { IS_MAC } from '@/lib/keybinds/combo'
 import { $alwaysExternalLinks } from '@/store/external-links'
 
-import { resolveBrandIcon } from './brand-icon'
+import type { BrandIcon } from './brand-icon'
 import { cn } from './utils'
+
+type ResolveBrandIconFn = (hostname: string) => BrandIcon | null
+
+let cachedResolveBrandIcon: ResolveBrandIconFn | null = null
+let brandIconLoader: Promise<ResolveBrandIconFn> | null = null
+
+function loadBrandIconResolver(): Promise<ResolveBrandIconFn> {
+  if (!brandIconLoader) {
+    brandIconLoader = import('./brand-icon').then(mod => {
+      cachedResolveBrandIcon = mod.resolveBrandIcon
+
+      return mod.resolveBrandIcon
+    })
+  }
+
+  return brandIconLoader
+}
 
 const titleCache = new Map<string, string>()
 const titleInflight = new Map<string, Promise<string>>()
@@ -337,7 +354,28 @@ export function ExternalLinkIcon({ className }: { className?: string }) {
 // to the brand name, which lands in the anchor's textContent and accessible
 // name — a PR link would read "GitHub#123".
 export function LinkBrandIcon({ className, href }: { className?: string; href: string }) {
-  const Icon = resolveBrandIcon(shortHostLabel(href))
+  const host = shortHostLabel(href)
+  const [resolver, setResolver] = useState<ResolveBrandIconFn | null>(() => cachedResolveBrandIcon)
+
+  useEffect(() => {
+    if (resolver || !host) {
+      return
+    }
+
+    let cancelled = false
+
+    void loadBrandIconResolver().then(fn => {
+      if (!cancelled) {
+        setResolver(() => fn)
+      }
+    })
+
+    return () => {
+      cancelled = true
+    }
+  }, [host, resolver])
+
+  const Icon = resolver ? resolver(host) : null
 
   return Icon ? (
     <Icon aria-hidden className={cn('mr-1 inline size-[0.85em] align-[-0.12em] opacity-80', className)} title="" />

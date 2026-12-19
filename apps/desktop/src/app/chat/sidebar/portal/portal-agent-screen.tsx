@@ -1,14 +1,12 @@
 import { Codicon, host } from '@hermes/plugin-sdk'
 import { useStore } from '@nanostores/react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import { RowButton } from '@/components/ui/row-button'
 import { $lastRoster, botSelectionKey } from '@/plugins/hermes-bots/data'
 import { botsText, useBots } from '@/plugins/hermes-bots/i18n'
 import { displayRequest, type DisplayThumbnail } from '@/plugins/hermes-bots/screen-connection'
-import { ScreenHero } from '@/plugins/hermes-bots/screen-hero'
-import { openBotScreen } from '@/plugins/hermes-bots/screen-open'
 import {
   type PortalTone,
   screenBotOwnFirst,
@@ -17,6 +15,10 @@ import {
 } from '@/plugins/hermes-bots/screen-portal'
 import type { RosterRow } from '@/plugins/hermes-bots/types'
 import { notifyError } from '@/store/notifications'
+
+const LazyScreenHero = lazy(() =>
+  import('@/plugins/hermes-bots/screen-hero').then(mod => ({ default: mod.ScreenHero }))
+)
 
 import { useBotModeLoaded } from '../simplified-bot-chat-row'
 import { useRestingHover } from '../use-resting-hover'
@@ -45,6 +47,7 @@ export async function openAgentScreen(connectionId: null | string, profile: stri
     const served = (await host.profileRoutes()).find(route => route.connectionId === machine && route.profile === profile)
     const bot = screenBotOwnFirst({ connectionId, profile }, $lastRoster.get())
 
+    const { openBotScreen } = await import('@/plugins/hermes-bots/screen-open')
     openBotScreen(served ? { ...bot, targetProfile: served.targetProfile || served.profile } : bot, null)
 
     return screenOpens()
@@ -153,7 +156,9 @@ function LiveScreenRow({ mark, screen }: { mark: 'needs-input' | 'working'; scre
             side="right"
             {...preview.hoverHandlers}
           >
-            <ScreenHero bot={bot} />
+            <Suspense fallback={null}>
+              <LazyScreenHero bot={bot} />
+            </Suspense>
           </PopoverContent>
         </Popover>
       </div>
@@ -169,7 +174,9 @@ export function AgentScreenThumbnail({ bot, onOpened }: { bot: RosterRow; onOpen
   return (
     // The thumbnail is the control; this only hears its click on the way up.
     <div className="portal-agent-screen-thumbnail" onClick={() => screenOpens() && onOpened()} role="presentation">
-      <ScreenHero bot={bot} />
+      <Suspense fallback={null}>
+        <LazyScreenHero bot={bot} />
+      </Suspense>
     </div>
   )
 }

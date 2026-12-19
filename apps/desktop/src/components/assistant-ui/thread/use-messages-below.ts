@@ -1,5 +1,6 @@
 import { type ReactNode, type RefObject, useEffect } from 'react'
 
+import { hasNativeResizeObserver } from '@/lib/native-observer'
 import { publishThreadMessagesBelow } from '@/store/thread-scroll'
 
 const GROUP_ROOT = '[data-slot="aui_message-group"]'
@@ -191,7 +192,11 @@ export function useMessagesBelow({
     const reader = createMessagesBelowReader(viewport, content)
 
     const measure = () => {
-      frame = 0
+      if (frame) {
+        cancelAnimationFrame(frame)
+        frame = 0
+      }
+
       const { count, settled } = reader.read()
 
       // One extra frame lets the skipped turn gain boxes; then publish what is
@@ -213,9 +218,17 @@ export function useMessagesBelow({
       }
     }
 
-    schedule()
+    const nativeRO = hasNativeResizeObserver()
+
+    // In real browsers, ResizeObserver fires after layout is already clean on
+    // initial observe and on resizes; measuring directly avoids forcing a dirty
+    // rAF reflow on every tab switch.
+    if (!nativeRO) {
+      schedule()
+    }
+
     viewport.addEventListener('scroll', schedule, { passive: true })
-    const resize = new ResizeObserver(schedule)
+    const resize = new ResizeObserver(nativeRO ? measure : schedule)
     resize.observe(viewport)
     resize.observe(content)
 

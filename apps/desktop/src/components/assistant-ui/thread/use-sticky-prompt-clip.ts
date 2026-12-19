@@ -1,7 +1,8 @@
-import { type ReactNode, type RefObject, useLayoutEffect, useRef } from 'react'
+import { type ReactNode, type RefObject, useEffect, useRef } from 'react'
 
 import { COMPOSER_HEIGHT_VAR } from '@/app/chat/surface-vars'
 import { browserUiScale } from '@/lib/browser-zoom'
+import { hasNativeIntersectionObserver } from '@/lib/native-observer'
 import { usePromptPinActive } from '@/store/prompt-pin'
 
 const GROUP = '[data-slot="aui_message-group"]'
@@ -22,22 +23,48 @@ const EDGE = '--sticky-prompt-edge'
 // composer, suppress the fade curtain so it never blacks out the narrow live strip.
 const MIN_EDGE_VISIBLE_PX = 144
 
-function findActivePrompt(visible: ReadonlySet<HTMLElement>, viewportTop: number, scale: number) {
+function findActivePrompt(
+  visible: ReadonlySet<HTMLElement>,
+  viewportTop: number,
+  scale: number,
+  stickyTopCache: WeakMap<HTMLElement, number>,
+  promptCache: WeakMap<HTMLElement, HTMLElement | null>,
+  knownGroupRects?: ReadonlyMap<HTMLElement, DOMRectReadOnly>
+) {
   let activePrompt: HTMLElement | null = null
   let exclusionBottom = viewportTop
   let atRest = false
 
   for (const group of visible) {
+    // When IntersectionObserver already computed each group's rect, skip groups
+    // whose top is well below the sticky band — a prompt inside them cannot be
+    // stuck at viewportTop + stickyTop, avoiding per-prompt getBoundingClientRect().
+    const groupRect = knownGroupRects?.get(group)
+
+    if (groupRect && groupRect.top > viewportTop + 128 * scale) {
+      continue
+    }
+
     // Read only intersecting groups: measuring a skipped turn's descendants
     // would defeat content-visibility and wake the entire transcript.
-    const prompt = group.querySelector<HTMLElement>(PROMPT)
+    let prompt = promptCache.get(group)
+
+    if (prompt === undefined || (prompt !== null && !prompt.isConnected)) {
+      prompt = group.querySelector<HTMLElement>(PROMPT)
+      promptCache.set(group, prompt)
+    }
 
     if (!prompt) {
       continue
     }
 
     const promptRect = prompt.getBoundingClientRect()
-    const stickyTop = (Number.parseFloat(getComputedStyle(prompt).top) || 0) * scale
+    let rawTop = stickyTopCache.get(prompt)
+    if (rawTop === undefined) {
+      rawTop = prompt.style.top ? Number.parseFloat(prompt.style.top) || 0 : Number.parseFloat(getComputedStyle(prompt).top) || 0
+      stickyTopCache.set(prompt, rawTop)
+    }
+    const stickyTop = rawTop * scale
 
     if (promptRect.top > viewportTop + stickyTop + 1 || promptRect.bottom <= viewportTop) {
       continue
@@ -110,7 +137,7 @@ function collectClippedElements(
 
 function availableHeightBelowEdge(
   viewport: HTMLElement,
-  viewportRect: DOMRect,
+  viewportRect: DOMRectReadOnly,
   exclusionBottom: number,
   scale: number
 ): number {
@@ -143,7 +170,11 @@ export function useStickyPromptClip({ contentRef, edgeRef, scrollRef, paneVisibl
   const controller = useRef<ReturnType<typeof observeStickyPromptClip> | null>(null)
   const active = usePromptPinActive() && paneVisible
 
-  useLayoutEffect(() => {
+  // Run in useEffect (post-paint, when Blink layout is already clean) instead
+  // of useLayoutEffect so reconcile() never forces a synchronous full-transcript
+  // reflow during a session or tab switch.
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- DOM observer controller lifecycle, not an atom mirror
+  useEffect(() => {
     const viewport = scrollRef.current
     const content = contentRef.current
     const previous = controller.current
@@ -155,13 +186,13 @@ export function useStickyPromptClip({ contentRef, edgeRef, scrollRef, paneVisibl
 
     if (active && viewport && content) {
       controller.current ??= observeStickyPromptClip(viewport, content, edgeRef?.current ?? null)
-      // Reconcile before paint without tearing down surviving clips when a
-      // stream appends a message or the history window changes its rows.
+      // Reconcile without tearing down surviving clips when a stream appends
+      // a message or the history window changes its rows.
       controller.current.reconcile()
     }
   }, [contentRef, edgeRef, scrollRef, active, rows])
 
-  useLayoutEffect(
+  useEffect(
     () => () => {
       controller.current?.dispose()
       controller.current = null
@@ -174,16 +205,32 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
   const observed = new Set<HTMLElement>()
   const visible = new Set<HTMLElement>()
   const clipped = new Set<HTMLElement>()
+  const stickyTopCache = new WeakMap<HTMLElement, number>()
+  const promptCache = new WeakMap<HTMLElement, HTMLElement | null>()
   let frame = 0
 
-  const measure = () => {
+  const measure = (knownViewportRect?: DOMRectReadOnly, knownGroupRects?: ReadonlyMap<HTMLElement, DOMRectReadOnly>) => {
     frame = 0
+
+    if (visible.size === 0 && clipped.size === 0 && !edge?.hasAttribute('data-sticky-prompt-edge')) {
+      return
+    }
     // Boxes are measured in screen pixels; CSS lengths (a prompt's `top`, the clips written below)
     // are not, under the web app's own UI scale. One factor converts between them.
-    const viewportRect = viewport.getBoundingClientRect()
+    const viewportRect =
+      knownViewportRect && knownViewportRect.width > 0 && knownViewportRect.height > 0
+        ? knownViewportRect
+        : viewport.getBoundingClientRect()
     const scale = browserUiScale(viewport, viewportRect)
     const viewportTop = viewportRect.top
-    const { activePrompt, atRest, exclusionBottom } = findActivePrompt(visible, viewportTop, scale)
+    const { activePrompt, atRest, exclusionBottom } = findActivePrompt(
+      visible,
+      viewportTop,
+      scale,
+      stickyTopCache,
+      promptCache,
+      knownGroupRects
+    )
     const { hasStraddlingClip, next } = activePrompt
       ? collectClippedElements(visible, activePrompt, exclusionBottom, scale)
       : { hasStraddlingClip: false, next: new Map<HTMLElement, number>() }
@@ -233,34 +280,64 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
 
   const schedule = () => {
     if (!frame) {
-      frame = requestAnimationFrame(measure)
+      frame = requestAnimationFrame(() => measure())
     }
   }
 
-  const sizes = new ResizeObserver(schedule)
+  const sizes = new ResizeObserver(
+    hasNativeIntersectionObserver()
+      ? () => {
+          if (frame) {
+            cancelAnimationFrame(frame)
+            frame = 0
+          }
+
+          measure()
+        }
+      : schedule
+  )
 
   const intersections = new IntersectionObserver(
     entries => {
+      let rootBounds: DOMRectReadOnly | undefined
+      const groupRects = new Map<HTMLElement, DOMRectReadOnly>()
+
       for (const entry of entries) {
         const group = entry.target as HTMLElement
+
+        if (!rootBounds && entry.rootBounds) {
+          rootBounds = entry.rootBounds
+        }
 
         if (entry.isIntersecting) {
           visible.add(group)
           sizes.observe(group)
+          groupRects.set(group, entry.boundingClientRect)
         } else {
           visible.delete(group)
           sizes.unobserve(group)
         }
       }
 
-      schedule()
+      // Native IntersectionObserver callbacks run right after Blink's natural
+      // layout pass (layout is clean and `rootBounds` is already computed), so
+      // measuring inline avoids deferring into a dirty rAF frame before layout.
+      if (hasNativeIntersectionObserver()) {
+        if (frame) {
+          cancelAnimationFrame(frame)
+          frame = 0
+        }
+
+        measure(rootBounds, groupRects)
+      } else {
+        schedule()
+      }
     },
     { root: viewport }
   )
 
   const reconcile = () => {
     const groups = new Set(content.querySelectorAll<HTMLElement>(GROUP))
-    const viewportRect = viewport.getBoundingClientRect()
 
     for (const group of observed) {
       if (!groups.has(group)) {
@@ -271,10 +348,41 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
       }
     }
 
+    // Native IntersectionObserver delivers initial intersecting entries right
+    // after Blink's natural layout pass with zero forced synchronous reflow.
+    // Only fall back to synchronous getBoundingClientRect() scanning under
+    // non-native test stubs that never auto-deliver initial entries.
+    if (hasNativeIntersectionObserver()) {
+      let added = false
+
+      for (const group of groups) {
+        if (!observed.has(group)) {
+          intersections.observe(group)
+          observed.add(group)
+          added = true
+        }
+      }
+
+      if (!added && (visible.size > 0 || clipped.size > 0)) {
+        schedule()
+      }
+
+      return
+    }
+
+    const viewportRect = viewport.getBoundingClientRect()
+    const hasViewportBox = viewportRect.height > 0
+
     for (const group of groups) {
       if (!observed.has(group)) {
         intersections.observe(group)
         observed.add(group)
+      }
+
+      if (!hasViewportBox) {
+        visible.delete(group)
+        sizes.unobserve(group)
+        continue
       }
 
       // A row commit can rehome a turn before IO delivers. Measure only outer
@@ -291,7 +399,9 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
     }
 
     cancelAnimationFrame(frame)
-    measure()
+    if (hasViewportBox) {
+      measure(viewportRect)
+    }
   }
 
   sizes.observe(viewport)

@@ -5,10 +5,13 @@ import { useStore } from '@nanostores/react'
 import {
   type ComponentProps,
   type Dispatch,
+  type FocusEvent,
   type ReactNode,
   type SetStateAction,
+  useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState
 } from 'react'
 
@@ -937,8 +940,76 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
     )
   }
 
+  const focusedItemRef = useRef<HTMLElement | null>(null)
+  const focusedRowRef = useRef<HTMLElement | null>(null)
+
+  const clearSidebarFocusAttrs = useCallback(() => {
+    focusedItemRef.current?.removeAttribute('data-focus-visible-within')
+    focusedItemRef.current = null
+    focusedRowRef.current?.removeAttribute('data-open-focus-visible')
+    focusedRowRef.current = null
+  }, [])
+
+  const handleSidebarFocus = useCallback(
+    (event: FocusEvent<HTMLDivElement>) => {
+      clearSidebarFocusAttrs()
+
+      const target = event.target
+
+      if (!(target instanceof Element)) {
+        return
+      }
+
+      let isFocusVisible = false
+
+      try {
+        isFocusVisible = target.matches(':focus-visible')
+      } catch {
+        isFocusVisible = false
+      }
+
+      if (!isFocusVisible) {
+        return
+      }
+
+      const item = target.closest<HTMLElement>('.portal-session-item')
+
+      if (item) {
+        item.setAttribute('data-focus-visible-within', '')
+        focusedItemRef.current = item
+      }
+
+      if (target.matches('.portal-session-open')) {
+        const row = target.closest<HTMLElement>('.portal-session-row')
+
+        if (row) {
+          row.setAttribute('data-open-focus-visible', '')
+          focusedRowRef.current = row
+        }
+      }
+    },
+    [clearSidebarFocusAttrs]
+  )
+
+  const handleSidebarBlur = useCallback(
+    (event: FocusEvent<HTMLDivElement>) => {
+      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+        clearSidebarFocusAttrs()
+      }
+    },
+    [clearSidebarFocusAttrs]
+  )
+
+  useEffect(() => clearSidebarFocusAttrs, [clearSidebarFocusAttrs])
+
   return (
-    <Sidebar className="portal-sidebar" collapsible="none" data-tour="sessions-sidebar">
+    <Sidebar
+      className="portal-sidebar"
+      collapsible="none"
+      data-tour="sessions-sidebar"
+      onBlur={handleSidebarBlur}
+      onFocus={handleSidebarFocus}
+    >
       <SidebarContent className="portal-sidebar-content">
         <PortalSidebarHead search={searchBox} />
         {/* One slot under the header: New chat's row, or the search field in its place while it is

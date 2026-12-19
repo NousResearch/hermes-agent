@@ -357,6 +357,61 @@ function holdTransitionsThroughModeSwitch(root: HTMLElement, rendered: 'dark' | 
   requestAnimationFrame(() => requestAnimationFrame(() => delete root.dataset.themeSwitching))
 }
 
+const lastAppliedThemeSig = new WeakMap<HTMLElement, string>()
+
+function isThemeAlreadyApplied(
+  root: HTMLElement,
+  themeSig: string,
+  skinName: string,
+  rendered: 'light' | 'dark',
+  customSkin: boolean,
+  isDark: boolean,
+  foreground: string,
+  hasCustomCss: boolean
+): boolean {
+  return (
+    lastAppliedThemeSig.get(root) === themeSig &&
+    root.dataset.hermesTheme === skinName &&
+    root.dataset.hermesMode === rendered &&
+    Boolean('customSkin' in root.dataset) === customSkin &&
+    root.classList.contains('dark') === isDark &&
+    root.style.getPropertyValue('--theme-foreground') === foreground &&
+    hasCustomCss === Boolean(document.getElementById('hermes-desktop-custom-css'))
+  )
+}
+
+function syncRootThemeAttributes(
+  root: HTMLElement,
+  skinName: string,
+  rendered: 'light' | 'dark',
+  customSkin: boolean,
+  isDark: boolean
+): void {
+  if (root.style.getPropertyValue('color-scheme') !== rendered) {
+    root.style.setProperty('color-scheme', rendered)
+  }
+  if (root.dataset.hermesTheme !== skinName) {
+    root.dataset.hermesTheme = skinName
+  }
+  if (root.dataset.hermesMode !== rendered) {
+    root.dataset.hermesMode = rendered
+  }
+
+  if (customSkin) {
+    if (!('customSkin' in root.dataset)) {
+      root.dataset.customSkin = ''
+    }
+  } else if ('customSkin' in root.dataset) {
+    delete root.dataset.customSkin
+  }
+
+  root.classList.toggle('dark', isDark)
+}
+
+function resolveThemeSkinName(themeName: string, mode: 'light' | 'dark'): string {
+  return themeName.endsWith(`-${mode}`) ? themeName.slice(0, -mode.length - 1) : themeName
+}
+
 function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily = $chatFontFamily.get()) {
   if (typeof document === 'undefined') {
     return
@@ -368,7 +423,7 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily 
   const rendered = renderedModeFor(c, mode)
   const isDark = rendered === 'dark'
   const midground = c.midground ?? c.ring
-  const skinName = theme.name.endsWith(`-${mode}`) ? theme.name.slice(0, -mode.length - 1) : theme.name
+  const skinName = resolveThemeSkinName(theme.name, mode)
   // The Portal palette is the only skin that owns the redesign's Figma token layer. Every other skin
   // — a VS Code Marketplace theme, a local YAML skin, a plugin theme, another built-in — paints the
   // shell out of its own seeds. The attribute is the CSS switch (tokens/color.css,
@@ -376,18 +431,15 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily 
   // exactly as drawn. An accent-retinted copy of Portal is still Portal (it only moves the accent).
   const customSkin = (theme.accentOf ?? skinName) !== PORTAL_SKIN_NAME
 
-  holdTransitionsThroughModeSwitch(root, rendered)
-  root.style.setProperty('color-scheme', rendered)
-  root.dataset.hermesTheme = skinName
-  root.dataset.hermesMode = rendered
-
-  if (customSkin) {
-    root.dataset.customSkin = ''
-  } else {
-    delete root.dataset.customSkin
+  const customCSSTrimmed = theme.customCSS?.trim() ?? ''
+  const themeSig = JSON.stringify([skinName, rendered, customSkin, chatFontFamily, customCSSTrimmed, c, typo])
+  if (isThemeAlreadyApplied(root, themeSig, skinName, rendered, customSkin, isDark, c.foreground, Boolean(customCSSTrimmed))) {
+    return
   }
+  lastAppliedThemeSig.set(root, themeSig)
 
-  root.classList.toggle('dark', isDark)
+  holdTransitionsThroughModeSwitch(root, rendered)
+  syncRootThemeAttributes(root, skinName, rendered, customSkin, isDark)
 
   // Translucency is tuned per appearance, and "appearance" means the palette
   // actually painted — a skin that keeps a bright surface in "dark" wants

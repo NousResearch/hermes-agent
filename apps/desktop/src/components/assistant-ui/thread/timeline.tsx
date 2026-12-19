@@ -6,6 +6,7 @@ import { useSessionView } from '@/app/chat/session-view'
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
+import { hasNativeResizeObserver } from '@/lib/native-observer'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { $hideThreadTimeline } from '@/store/thread-timeline'
 
@@ -283,7 +284,10 @@ const ActiveThreadTimeline: FC = () => {
     const position = createTimelinePositionReader(viewport, indexes)
 
     const compute = () => {
-      frame = 0
+      if (frame) {
+        cancelAnimationFrame(frame)
+        frame = 0
+      }
 
       if (viewport.dataset.following === 'true' && !history.isHistorical) {
         setActiveIndex(Math.max(0, railEntries.length - 1))
@@ -305,8 +309,11 @@ const ActiveThreadTimeline: FC = () => {
       schedule()
     })
 
+    const nativeRO = hasNativeResizeObserver()
     const content = viewport.querySelector('[data-slot="aui_thread-content"]')
-    const resize = new ResizeObserver(schedule)
+    // Inside native ResizeObserver, Blink has already finished layout for the
+    // frame; computing directly avoids forcing a dirty-DOM rAF reflow on reveal.
+    const resize = new ResizeObserver(nativeRO ? compute : schedule)
 
     if (content) {
       observer.observe(content, {
@@ -321,7 +328,10 @@ const ActiveThreadTimeline: FC = () => {
     resize.observe(viewport)
     viewport.addEventListener('scroll', schedule, { passive: true })
     viewport.addEventListener('wheel', cancelJump, { passive: true })
-    schedule()
+
+    if (!nativeRO) {
+      schedule()
+    }
 
     return () => {
       cancelAnimationFrame(frame)

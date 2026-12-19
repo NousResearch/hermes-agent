@@ -1,6 +1,7 @@
 import { type RefObject, useEffect, useRef, useState } from 'react'
 
 import { useContributions } from '@/contrib/react/use-contributions'
+import { hasNativeResizeObserver } from '@/lib/native-observer'
 
 import { COMPOSER_AREAS } from '../contrib'
 import { composerPlainText } from '../rich-editor'
@@ -187,6 +188,12 @@ export function usePortalComposerGrown(
     }
 
     const measureSingleRow = (text: string, fromResize: boolean) => {
+      if (!fromResize && !text.trim() && singleRowWidthRef.current > 0) {
+        lastText = text
+
+        return
+      }
+
       // Single-row mode: coalesce duplicate MutationObserver + input callbacks for the same edit.
       const currentClientWidth = editor.clientWidth
       const currentScrollHeight = editor.scrollHeight
@@ -241,24 +248,48 @@ export function usePortalComposerGrown(
       }
     }
 
-    const onInputOrMutation = () => measure(false)
+    const nativeRO = hasNativeResizeObserver()
+    let mutationRafId = 0
+
+    const onInput = () => measure(false)
+    const onMutation = nativeRO
+      ? () => {
+          if (mutationRafId !== 0) {
+            return
+          }
+
+          mutationRafId = requestAnimationFrame(() => {
+            mutationRafId = 0
+            measure(false)
+          })
+        }
+      : onInput
     const onResize = () => measure(true)
 
-    measure(true)
+    // In real browsers, ResizeObserver delivers the initial measurement right after
+    // Blink's natural layout pass (before paint), avoiding a forced synchronous
+    // reflow + getComputedStyle on every chat/tab switch.
+    if (attachmentCount > 0 || !nativeRO) {
+      measure(true)
+    }
 
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(onResize)
     // Programmatic draft writes (a queued edit, a restored draft, clearing) do not always emit an
     // input event; watch the text nodes so the row still collapses.
-    const mutations = typeof MutationObserver === 'undefined' ? null : new MutationObserver(onInputOrMutation)
+    const mutations = typeof MutationObserver === 'undefined' ? null : new MutationObserver(onMutation)
 
     observer?.observe(editor)
     mutations?.observe(editor, { characterData: true, childList: true, subtree: true })
-    editor.addEventListener('input', onInputOrMutation)
+    editor.addEventListener('input', onInput)
 
     return () => {
+      if (mutationRafId !== 0) {
+        cancelAnimationFrame(mutationRafId)
+      }
+
       observer?.disconnect()
       mutations?.disconnect()
-      editor.removeEventListener('input', onInputOrMutation)
+      editor.removeEventListener('input', onInput)
     }
   }, [attachmentCount, editorRef, forcedExpanded])
 

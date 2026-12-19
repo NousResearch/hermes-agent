@@ -1,5 +1,6 @@
 import { type MutableRefObject, type RefObject, useCallback, useEffect, useRef, useState } from 'react'
 
+import { hasNativeResizeObserver } from '@/lib/native-observer'
 import { onThreadPageScrollRequest, threadScrollStateFromMetrics } from '@/store/thread-scroll'
 
 import {
@@ -318,11 +319,17 @@ export function useTranscriptEdgePaging({
       seeded = true
     }
 
-    const seedFrame = window.requestAnimationFrame(() => {
-      if (!seeded) {
-        seedFrom(el.scrollTop)
-      }
-    })
+    // In real browsers with native ResizeObserver, seed lazily on the first
+    // actual scroll event (onScroll handles !seeded and edge checks) instead of
+    // scheduling a mount-time rAF that reads el.scrollTop and forces a full
+    // transcript layout on every view/tab switch where the user never scrolls.
+    const seedFrame = hasNativeResizeObserver()
+      ? 0
+      : window.requestAnimationFrame(() => {
+          if (!seeded) {
+            seedFrom(el.scrollTop)
+          }
+        })
 
     const tryShowEarlier = (wheelDeltaY?: number) => {
       if (el.hasAttribute('data-timeline-jumping')) {
@@ -450,7 +457,9 @@ export function useTranscriptEdgePaging({
     el.addEventListener('touchmove', onTouchMove, { passive: true })
 
     return () => {
-      window.cancelAnimationFrame(seedFrame)
+      if (seedFrame) {
+        window.cancelAnimationFrame(seedFrame)
+      }
       el.removeEventListener('scroll', onScroll)
       el.removeEventListener('wheel', onWheel)
       el.removeEventListener('touchstart', onTouchStart)

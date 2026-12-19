@@ -1016,31 +1016,6 @@
   font-size: 0.875em;
 }
 
-/* Hover-reveal suppression — the shared, declarative escape hatch.
-   A collapsed pane slides in when the pointer dwells on its thin edge trigger.
-   Controls that sit over that edge gutter would drag the panel in by accident.
-   Mark any such region and, while it's hovered, the matching edge trigger(s) go
-   pointer-transparent. Auto-resets on mouse-out, no JS.
-
-   - data-suppress-pane-reveal       → kills BOTH edges (use for small regions
-                                         like the thread timeline).
-   - data-suppress-pane-reveal-side  → kills only the hovered region's OWN side
-                                         (side read from its [data-pane-side]
-                                         pane ancestor), so the opposite sidebar
-                                         stays summonable while you work a pane. */
-[data-pane-shell]:has([data-suppress-pane-reveal]:hover) [data-pane-reveal-trigger] {
-  pointer-events: none;
-}
-
-[data-pane-shell]:has([data-pane-side='left'] [data-suppress-pane-reveal-side]:hover)
-  [data-pane-side='left']
-  [data-pane-reveal-trigger],
-[data-pane-shell]:has([data-pane-side='right'] [data-suppress-pane-reveal-side]:hover)
-  [data-pane-side='right']
-  [data-pane-reveal-trigger] {
-  pointer-events: none;
-}
-
 /* A pane's self-naming label ("REVIEW" atop the review pane) is redundant
    when its zone header is showing a tab with the same name — hide it there.
    Headerless zones (and the pane used outside the tree) keep the label. */
@@ -1518,10 +1493,10 @@ body[data-scroll-locked] *::after {
 [data-slot='dialog-content'],
 [data-slot='thread-timeline-popover'] {
   border-color: var(--ui-stroke-secondary);
-  background: color-mix(in srgb, var(--ui-bg-elevated) 96%, transparent);
+  background: var(--ui-bg-elevated);
   box-shadow: var(--shadow-md);
-  backdrop-filter: blur(0.75rem) saturate(1.08);
-  -webkit-backdrop-filter: blur(0.75rem) saturate(1.08);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 /* Invisible dialog shells (the image lightbox). The rule above paints the
@@ -4293,20 +4268,25 @@ html[data-hermes-desktop-host='browser'] [data-remote-screen-cursor] {
    `visibility: visible`) can paint through the hidden pane over the active
    view (#79833). Force every descendant to follow the pane's visibility; an
    author `!important` rule beats the widget's inline non-important style. */
-[data-pane-hidden] * {
+[data-pane-hidden] [style*='visibility'] {
   visibility: inherit !important;
 }
 
-/* Visibility suppresses pixels, not work: a hidden tab keeps ticking every CSS
-   animation (spinners, arc borders, the streaming-card pulse) and keeps their
-   promoted layers, so N background tabs burn compositor frames forever.
-   Pause them instead. The layout box is untouched here — no display /
-   visibility / content-visibility change — so xterm and scroll restoration
-   round-trip exactly as before. */
-[data-pane-hidden],
-[data-pane-hidden] *,
-[data-pane-hidden] *::before,
-[data-pane-hidden] *::after {
+/* Visibility suppresses pixels, not work: a hidden tab keeps ticking CSS
+   animations (spinners, arc borders, streaming pulses) and keeps promoted
+   layers, so N background tabs burn compositor frames forever.
+   Pause known animated selectors instead of `[data-pane-hidden] *`, which
+   invalidates thousands of descendants on every tab switch. */
+[data-pane-hidden] :is(
+  .animate-spin,
+  .animate-pulse,
+  .animate-bounce,
+  .animate-ping,
+  [data-slot='glyph-spinner'],
+  .glyph-spinner__strip,
+  .arc-border,
+  .arc-border::before
+) {
   animation-play-state: paused !important;
 }
 

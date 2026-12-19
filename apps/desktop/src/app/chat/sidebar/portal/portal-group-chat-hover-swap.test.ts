@@ -28,9 +28,9 @@ describe('a Desktop group chat row yields its member count to the row ellipsis',
     // drift into its own copy: pointer, keyboard focus and an open action menu all reach it.
     expect(selector).toContain('.portal-session-item[data-actions]')
     expect(selector).toContain(':hover')
-    expect(selector).toContain(':has(:focus-visible)')
+    expect(selector).toContain('[data-focus-visible-within]')
     expect(selector).toContain("[data-state='open']")
-    expect(selector).toContain(":has(.portal-row-action[data-state='open'])")
+    expect(selector).toContain('[data-action-menu-open]')
     expect(selector).toContain('.portal-session-meta > :not(.portal-session-source-badge)')
     expect(selector).toContain("[data-slot='canonical-group-meta']")
   })

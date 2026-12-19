@@ -135,10 +135,11 @@
 }
 
 /* Hide agent name leaves the tab's face and drops the label, the merged form
-   of the chip's compact state. */
+   of the chip's compact state. Keyed off `data-compact-avatar` stamped by
+   BotChatTabLeadButton so [role='tab'] never carries :has() selectors. */
 :root[data-shell='portal']
   [data-zone-tabstrip]
-  [role='tab']:has(.chat-agent-tab-avatar[data-compact])
+  [role='tab'][data-compact-avatar]
   [data-slot='pane-tab-label'] {
   display: none;
 }
@@ -146,17 +147,17 @@
 /* Compact tab: the face alone, so the 160→100px chat-tab track and the lead's
    own margins would leave a dead shelf around it. Both the chat track and the
    generic strip are matched so the fixed-width rule cannot win. */
-:root[data-shell='portal'] [data-zone-tabstrip] [role='tab']:has(.chat-agent-tab-avatar[data-compact]),
+:root[data-shell='portal'] [data-zone-tabstrip] [role='tab'][data-compact-avatar],
 :root[data-shell='portal']
   [data-tree-group][data-zone-pane='workspace']
   > [data-panel-header]
-  [role='tab']:has(.chat-agent-tab-avatar[data-compact]) {
+  [role='tab'][data-compact-avatar] {
   flex: 0 0 auto;
   min-inline-size: auto;
   max-inline-size: none;
 }
 
-:root[data-shell='portal'] [data-zone-tabstrip] [role='tab']:has(.chat-agent-tab-avatar[data-compact])
+:root[data-shell='portal'] [data-zone-tabstrip] [role='tab'][data-compact-avatar]
   > .pane-tab-content
   > span:first-child {
   margin-inline: 0;
@@ -164,14 +165,14 @@
 
 /* The hover close lane must never paint over the face (and the hover fade mask
    would erode it): reserve the close width and keep the face unmasked. */
-:root[data-shell='portal'] [data-zone-tabstrip] [role='tab']:has(.chat-agent-tab-avatar[data-compact])
+:root[data-shell='portal'] [data-zone-tabstrip] [role='tab'][data-compact-avatar]
   > .pane-tab-content {
   mask-image: none;
 }
 
 :root[data-shell='portal']
   [data-zone-tabstrip]
-  [role='tab'][data-closeable]:has(.chat-agent-tab-avatar[data-compact])
+  [role='tab'][data-closeable][data-compact-avatar]
   > .pane-tab-content {
   padding-inline-end: var(--pane-tab-close-width, 1.5rem);
 }

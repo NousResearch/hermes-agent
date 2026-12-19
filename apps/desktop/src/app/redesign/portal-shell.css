@@ -77,7 +77,7 @@
     margin-block-end: var(--portal-workspace-inset-bottom);
   }
 
-  :root[data-shell='portal'] [data-slot='layout-cover']:has(+ [data-slot='developer-rail']) {
+  :root[data-shell='portal'][data-developer-rail] [data-slot='layout-cover'] {
     margin-inline-end: 0;
   }
 

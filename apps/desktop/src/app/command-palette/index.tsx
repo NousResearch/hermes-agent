@@ -1,7 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
-import { Dialog as DialogPrimitive } from 'radix-ui'
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router'
 
 import { useConnectionsCopy } from '@/app/capabilities/connectors/redesign/connections-copy'
@@ -348,12 +348,23 @@ const paletteValue = (item: PaletteItem): string => `${item.label}\u0001${item.i
 
 const EMPTY_GROUPS: PaletteGroup[] = []
 
-// Backstop only. The palette normally retires on the content's real
-// `animationend`, so the CSS owns the close duration; this just guarantees the
-// body can't stay mounted forever somewhere animations never run (jsdom,
-// `animation: none`). Deliberately longer than any plausible exit so it never
-// races the real signal and truncates the fade.
-const EXIT_FALLBACK_MS = 1000
+let palettePortalHost: HTMLDivElement | null = null
+
+function getPalettePortalHost(): HTMLElement {
+  if (palettePortalHost && palettePortalHost.isConnected) {
+    return palettePortalHost
+  }
+
+  const host = document.createElement('div')
+  host.dataset.slot = 'command-palette-portal'
+  host.style.contain = 'layout style'
+  document.body.appendChild(host)
+  palettePortalHost = host
+
+  return host
+}
+
+// Palette retires immediately on close (no exit animation delay).
 
 /**
  * The palette's row list, split out so an OPENING palette paints before it
@@ -613,38 +624,12 @@ function themeSupportsMode(name: string, target: 'light' | 'dark'): boolean {
  */
 export function CommandPalette() {
   const open = useStore($commandPaletteOpen)
-  const [mounted, setMounted] = useState(open)
-  const [openCount, setOpenCount] = useState(0)
 
-  const retire = useCallback(() => {
-    // Only retire the body if the palette is still closed — a reopen mid-fade
-    // must not unmount the fresh instance.
-    if (!$commandPaletteOpen.get()) {
-      setMounted(false)
-    }
-  }, [])
+  if (!open) {
+    return null
+  }
 
-  useEffect(() => {
-    if (open) {
-      setOpenCount(count => count + 1)
-      setMounted(true)
-
-      return
-    }
-
-    // Safety net for environments where the exit animation never runs (jsdom,
-    // `animation: none`), so the body can't be stranded mounted. The real
-    // unmount is `onExited` below; whichever fires first wins.
-    const timer = setTimeout(retire, EXIT_FALLBACK_MS)
-
-    return () => clearTimeout(timer)
-  }, [open, retire])
-
-  return (
-    <DialogPrimitive.Root onOpenChange={setCommandPaletteOpen} open={open}>
-      {mounted && <CommandPaletteBody key={openCount} onExited={retire} />}
-    </DialogPrimitive.Root>
-  )
+  return <CommandPaletteBody />
 }
 
 function useConnectionsPaletteTerms(portal: boolean) {
@@ -708,7 +693,219 @@ function usePaletteInputs() {
   }
 }
 
-function CommandPaletteBody({ onExited }: { onExited: () => void }) {
+/** Manage focus and Escape directly without Radix Dialog's useFocusGuards,
+ *  which injects/removes nodes at document.body afterbegin and forces a
+ *  full-document BODY subtree style recalc on every ⌘K open and close. */
+function usePaletteFocusAndEscape(inputRef: React.RefObject<HTMLInputElement | null>): void {
+  useEffect(() => {
+    const previouslyFocused =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null
+
+    const focusRaf = requestAnimationFrame(() => {
+      inputRef.current?.focus({ preventScroll: true })
+    })
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
+        event.preventDefault()
+        setCommandPaletteOpen(false)
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown)
+
+    return () => {
+      cancelAnimationFrame(focusRaf)
+      window.removeEventListener('keydown', onKeyDown)
+
+      if (previouslyFocused?.isConnected) {
+        requestAnimationFrame(() => {
+          const active = document.activeElement
+          if (previouslyFocused.isConnected && (!active || active === document.body)) {
+            previouslyFocused.focus({ preventScroll: true })
+          }
+        })
+      }
+    }
+  }, [inputRef])
+}
+
+interface PaletteSubPageArgs {
+  availableThemes: ReturnType<typeof useTheme>['availableThemes']
+  mode: ThemeMode
+  page: string | null
+  previewTheme: ReturnType<typeof useTheme>['previewTheme']
+  resolvedMode: 'light' | 'dark'
+  resolveThemeMode: (target: ThemeMode) => 'light' | 'dark'
+  setMode: ReturnType<typeof useTheme>['setMode']
+  setTheme: ReturnType<typeof useTheme>['setTheme']
+  settingsPageGroups: PaletteGroup[]
+  t: Translations
+  themeName: string
+}
+
+function buildPaletteSubPage({
+  availableThemes,
+  mode,
+  page,
+  previewTheme,
+  resolvedMode,
+  resolveThemeMode,
+  setMode,
+  setTheme,
+  settingsPageGroups,
+  t,
+  themeName
+}: PaletteSubPageArgs): PalettePage | null {
+  if (!page) {
+    return null
+  }
+
+  switch (page) {
+    case 'theme':
+      return {
+        title: t.settings.appearance.themeTitle,
+        placeholder: t.settings.appearance.themeDesc,
+        groups: [
+          {
+            items: [
+              {
+                icon: Download,
+                id: 'theme-install',
+                keywords: ['install', 'marketplace', 'vscode', 'vs code', 'download', 'new', 'color'],
+                label: t.commandCenter.installTheme.title,
+                to: 'install-theme'
+              }
+            ]
+          },
+          {
+            heading: t.settings.appearance.colorMode,
+            items: THEME_MODES.map(entry => ({
+              active: mode === entry.mode,
+              icon: entry.icon,
+              id: `theme-mode-${entry.mode}`,
+              keepOpen: true,
+              keywords: ['appearance', 'brightness', 'color mode', t.settings.modeOptions[entry.mode].label],
+              label: t.settings.modeOptions[entry.mode].label,
+              onHighlight: () => previewTheme(themeName, resolveThemeMode(entry.mode)),
+              run: () => recordPaletteModePick(entry.mode, mode, setMode)
+            }))
+          },
+          {
+            heading: t.settings.appearance.themeTitle,
+            items: availableThemes.map(theme => {
+              const previewMode = themeSupportsMode(theme.name, resolvedMode)
+                ? resolvedMode
+                : resolvedMode === 'dark'
+                  ? 'light'
+                  : 'dark'
+
+              return {
+                active: themeName === theme.name,
+                icon: Palette,
+                id: `theme-${theme.name}`,
+                keepOpen: true,
+                keywords: ['theme', 'appearance', 'palette', theme.label, theme.description ?? ''],
+                label: theme.label,
+                onHighlight: () => previewTheme(theme.name, previewMode),
+                run: () => {
+                  setTheme(theme.name)
+
+                  if (previewMode !== resolvedMode) {
+                    setMode(previewMode)
+                  }
+                }
+              }
+            })
+          }
+        ]
+      }
+    case 'color-mode':
+      return {
+        title: t.settings.appearance.colorMode,
+        placeholder: t.settings.appearance.colorModeDesc,
+        groups: [
+          {
+            heading: t.settings.appearance.colorMode,
+            items: THEME_MODES.map(entry => ({
+              active: mode === entry.mode,
+              icon: entry.icon,
+              id: `mode-${entry.mode}`,
+              keepOpen: true,
+              keywords: ['appearance', 'brightness', t.settings.modeOptions[entry.mode].label],
+              label: t.settings.modeOptions[entry.mode].label,
+              onHighlight: () => previewTheme(themeName, resolveThemeMode(entry.mode)),
+              run: () => recordPaletteModePick(entry.mode, mode, setMode)
+            }))
+          }
+        ]
+      }
+    case 'pets':
+      return {
+        title: t.commandCenter.pets.title,
+        placeholder: t.commandCenter.pets.placeholder,
+        groups: EMPTY_GROUPS
+      }
+    case 'install-theme':
+      return {
+        title: t.commandCenter.installTheme.pageTitle,
+        placeholder: t.commandCenter.installTheme.placeholder,
+        groups: EMPTY_GROUPS
+      }
+    case 'settings':
+      return {
+        title: t.commandCenter.nav.settings.title,
+        placeholder: t.settings.search.placeholder,
+        groups: settingsPageGroups
+      }
+    default:
+      return null
+  }
+}
+
+function usePaletteSearchSources(hasSearch: boolean) {
+  // Server-backed sources for the type-to-search groups: only needed once the
+  // user actually types a filter (empty root ⌘K never displays sessions,
+  // archived chats, or MCP servers). Gating on `hasSearch` eliminates 3 HTTP
+  // requests and 200-row session indexing on every empty ⌘K open.
+  const configQuery = useQuery({
+    enabled: hasSearch,
+    queryKey: ['command-palette', 'config'],
+    queryFn: () => getHermesConfigRecord()
+  })
+
+  // staleTime 0 (not the 60s client default): renames, pins, and archives
+  // happen in the sidebar while this component is unmounted, so nothing can
+  // invalidate these keys — every search must revalidate. The cached page
+  // still paints instantly; the live-store overlay below covers the gap.
+  const sessionsQuery = useQuery({
+    enabled: hasSearch,
+    queryKey: ['command-palette', 'sessions'],
+    queryFn: () => listAllProfileSessions(200, 1, 'exclude'),
+    staleTime: 0
+  })
+
+  const archivedQuery = useQuery({
+    enabled: hasSearch,
+    queryKey: ['command-palette', 'archived'],
+    queryFn: () => listAllProfileSessions(200, 0, 'only'),
+    staleTime: 0
+  })
+
+  return {
+    archivedQuery,
+    configQuery,
+    liveCronSessions: useStore($cronSessions),
+    liveMessagingSessions: useStore($messagingSessions),
+    liveSessions: useStore($sessions),
+    pinnedSessionIds: useStore($pinnedSessionIds),
+    removedSessionIds: useStore($removedSessionIds),
+    sessionsQuery,
+    unconfirmedPinWrites: useStore($unconfirmedPinWrites)
+  }
+}
+
+function CommandPaletteBody() {
   useEnsurePaletteProjects()
   const { t, locale } = useI18n()
   const portal = usePortalShell()
@@ -736,6 +933,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   const [search, setSearch] = useState('')
   const [page, setPage] = useState<string | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+  const hasSearch = search.trim().length > 0
 
   const updateVersionLabel = useUpdateRowLabel()
 
@@ -747,57 +945,44 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     shiftKey: false
   })
 
-  const noteSelectMods = (event: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) => {
+  const noteSelectMods = useCallback((event: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) => {
     lastSelectMods.current = {
       ctrlKey: event.ctrlKey,
       metaKey: event.metaKey,
       shiftKey: event.shiftKey
     }
-  }
+  }, [])
 
   const modHeld = useModHeld()
 
-  // Server-backed sources for the type-to-search groups. This component only
-  // exists while the palette is open, so the queries are inherently lazy — no
-  // `enabled` gate needed. react-query handles caching/dedup/staleness, so a
-  // reopen paints from cache and revalidates in the background.
-  const configQuery = useQuery({
-    queryKey: ['command-palette', 'config'],
-    queryFn: () => getHermesConfigRecord()
-  })
-
-  // staleTime 0 (not the 60s client default): renames, pins, and archives
-  // happen in the sidebar while this component is unmounted, so nothing can
-  // invalidate these keys — every open must revalidate. The cached page
-  // still paints instantly; the live-store overlay below covers the gap.
-  const sessionsQuery = useQuery({
-    queryKey: ['command-palette', 'sessions'],
-    queryFn: () => listAllProfileSessions(200, 1, 'exclude'),
-    staleTime: 0
-  })
-
-  const archivedQuery = useQuery({
-    queryKey: ['command-palette', 'archived'],
-    queryFn: () => listAllProfileSessions(200, 0, 'only'),
-    staleTime: 0
-  })
-
-  const liveSessions = useStore($sessions)
-  const liveCronSessions = useStore($cronSessions)
-  const liveMessagingSessions = useStore($messagingSessions)
-  const pinnedSessionIds = useStore($pinnedSessionIds)
-  const unconfirmedPinWrites = useStore($unconfirmedPinWrites)
-  const removedSessionIds = useStore($removedSessionIds)
+  const {
+    archivedQuery,
+    configQuery,
+    liveCronSessions,
+    liveMessagingSessions,
+    liveSessions,
+    pinnedSessionIds,
+    removedSessionIds,
+    sessionsQuery,
+    unconfirmedPinWrites
+  } = usePaletteSearchSources(hasSearch)
 
   // getServers is the shared choke point that also drops malformed (null/
   // scalar) entries, so the palette never lists a server the MCP tab dropped.
-  const mcpServers = useMemo(() => Object.keys(getServers(configQuery.data ?? null)).sort(), [configQuery.data])
+  const mcpServers = useMemo(
+    () => (hasSearch ? Object.keys(getServers(configQuery.data ?? null)).sort() : []),
+    [configQuery.data, hasSearch]
+  )
 
   // The sidebar's stores are where a rename / pin / archive lands first (the
   // server page confirms later). Overlay them on the fetched 200-row page so
   // the palette says what the sidebar says: same title, same pin, and no row
   // the user just archived or deleted.
   const liveRows = useMemo(() => {
+    if (!hasSearch) {
+      return []
+    }
+
     const byId = new Map(
       [...liveCronSessions, ...liveMessagingSessions, ...liveSessions].map(row => [row.id, row] as const)
     )
@@ -809,26 +994,34 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
 
         return live ? { ...session, pinned: live.pinned, title: live.title } : session
       })
-  }, [liveCronSessions, liveMessagingSessions, liveSessions, removedSessionIds, sessionsQuery.data])
+  }, [hasSearch, liveCronSessions, liveMessagingSessions, liveSessions, removedSessionIds, sessionsQuery.data])
 
   // Same resolution as the sidebar's Pinned section: local pin order first,
   // then server-flagged pins, minus our own in-flight unpins.
   const pinnedSessions = useMemo(() => {
+    if (!hasSearch || liveRows.length === 0) {
+      return []
+    }
+
     const byAnyId = buildSessionByAnyId(liveRows, [], [])
 
     return resolvePinnedSessions(pinnedSessionIds, byAnyId, liveRows, unconfirmedPinWrites).map(toSessionEntry)
-  }, [liveRows, pinnedSessionIds, unconfirmedPinWrites])
+  }, [hasSearch, liveRows, pinnedSessionIds, unconfirmedPinWrites])
 
   const sessions = useMemo(() => {
+    if (!hasSearch || liveRows.length === 0) {
+      return []
+    }
+
     const pinned = new Set(pinnedSessions.map(session => session.id))
 
     return liveRows.filter(session => !pinned.has(session.id)).map(toSessionEntry)
-  }, [liveRows, pinnedSessions])
+  }, [hasSearch, liveRows, pinnedSessions])
 
   // Archived-only pages also backfill active pins; those belong in Pinned, not Archived chats.
   const archivedSessions = useMemo(
-    () => (archivedQuery.data?.sessions ?? []).filter(session => session.archived).map(toSessionEntry),
-    [archivedQuery.data]
+    () => (hasSearch ? (archivedQuery.data?.sessions ?? []).filter(session => session.archived).map(toSessionEntry) : []),
+    [archivedQuery.data, hasSearch]
   )
 
   // Search/sub-page are local to a mount, and this component remounts per open
@@ -844,11 +1037,19 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
 
   // Landing on a page (deep-link open onto Settings, drilling into a submenu,
   // stepping back out) must leave the filter typeable immediately — the whole
-  // point of the pill/⌘K hand-off is "just start typing". Radix only
-  // autofocuses on mount; a page swap re-renders the same input, and the
-  // back-button click moves focus to the button.
+  // point of the pill/⌘K hand-off is "just start typing". Initial mount focus is
+  // handled asynchronously in rAF below so opening ⌘K never forces a synchronous
+  // UpdateLayoutTree inside commit; only focus eagerly here when `page` changes.
+  const prevPageRef = useRef(page)
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- tracks submenu transitions vs initial mount, not an atom mirror
   useEffect(() => {
-    inputRef.current?.focus()
+    if (prevPageRef.current === page) {
+      return
+    }
+
+    prevPageRef.current = page
+    inputRef.current?.focus({ preventScroll: true })
   }, [page])
 
   // Type-to-search hand-off: the keystroke that opened the palette (typing on
@@ -863,7 +1064,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   const go = useCallback((path: string) => () => navigateToWorkspacePage(navigate, path), [navigate])
 
   // The active agent's own settings pages: ⌘K is the settings search everywhere.
-  const agentSettingsItems = useAgentSettingsItems(go, locale, t, portal)
+  const agentSettingsItems = useAgentSettingsItems(go, locale, t, portal && hasSearch)
 
   // Sessions: plain select = open beside what's already loaded (focus existing
   // tile/main, else a new tab — main only when it's a blank draft);
@@ -1215,7 +1416,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   // page serves), not a hardcoded key list: ⌘K is the de-facto settings
   // search everywhere, so root and the settings page must agree. The body
   // mounts per open, so the catalog queries fire on open and stay warm.
-  const settingsCatalog = useSettingsSearchCatalog(true)
+  const settingsCatalog = useSettingsSearchCatalog(hasSearch)
 
   const settingsEntryItem = useCallback(
     (entry: SettingsSearchEntry): PaletteItem => ({
@@ -1492,6 +1693,10 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   // always list; the granular entries surface on type, same contract as the
   // root.
   const settingsPageGroups = useMemo<PaletteGroup[]>(() => {
+    if (page !== 'settings') {
+      return EMPTY_GROUPS
+    }
+
     const settingsTab = (tab: string) => `${SETTINGS_ROUTE}?tab=${tab}`
     const cc = t.commandCenter
 
@@ -1540,118 +1745,30 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     }
 
     return result
-  }, [agentSettingsItems, connections, go, locale, portal, search, settingsCatalog, settingsEntryItem, t])
+  }, [agentSettingsItems, connections, go, locale, page, portal, search, settingsCatalog, settingsEntryItem, t])
 
-  // Nested palette pages (VS Code-style submenus). Reusable: add an entry here
-  // and point a root item at it via `to`.
-  const subPages = useMemo<Record<string, PalettePage>>(
-    () => ({
-      theme: {
-        title: t.settings.appearance.themeTitle,
-        placeholder: t.settings.appearance.themeDesc,
-        groups: [
-          // Pinned at the top: drills into the Marketplace browser.
-          {
-            items: [
-              {
-                icon: Download,
-                id: 'theme-install',
-                keywords: ['install', 'marketplace', 'vscode', 'vs code', 'download', 'new', 'color'],
-                label: t.commandCenter.installTheme.title,
-                to: 'install-theme'
-              }
-            ]
-          },
-          // Brightness lives with the palettes: one mode toggle for the whole
-          // list instead of splitting every theme across a Light and a Dark group.
-          {
-            heading: t.settings.appearance.colorMode,
-            items: THEME_MODES.map(entry => ({
-              active: mode === entry.mode,
-              icon: entry.icon,
-              id: `theme-mode-${entry.mode}`,
-              keepOpen: true,
-              keywords: ['appearance', 'brightness', 'color mode', t.settings.modeOptions[entry.mode].label],
-              label: t.settings.modeOptions[entry.mode].label,
-              onHighlight: () => previewTheme(themeName, resolveThemeMode(entry.mode)),
-              run: () => recordPaletteModePick(entry.mode, mode, setMode)
-            }))
-          },
-          // Every palette once, applied on top of the selected mode. An import
-          // that only ships one variant (Dracula) flips the mode to the side it
-          // can actually render.
-          {
-            heading: t.settings.appearance.themeTitle,
-            items: availableThemes.map(theme => {
-              const previewMode = themeSupportsMode(theme.name, resolvedMode)
-                ? resolvedMode
-                : resolvedMode === 'dark'
-                  ? 'light'
-                  : 'dark'
-
-              return {
-                active: themeName === theme.name,
-                icon: Palette,
-                id: `theme-${theme.name}`,
-                keepOpen: true,
-                keywords: ['theme', 'appearance', 'palette', theme.label, theme.description ?? ''],
-                label: theme.label,
-                onHighlight: () => previewTheme(theme.name, previewMode),
-                run: () => {
-                  setTheme(theme.name)
-
-                  if (previewMode !== resolvedMode) {
-                    setMode(previewMode)
-                  }
-                }
-              }
-            })
-          }
-        ]
-      },
-      'color-mode': {
-        title: t.settings.appearance.colorMode,
-        placeholder: t.settings.appearance.colorModeDesc,
-        groups: [
-          {
-            heading: t.settings.appearance.colorMode,
-            items: THEME_MODES.map(entry => ({
-              active: mode === entry.mode,
-              icon: entry.icon,
-              id: `mode-${entry.mode}`,
-              keepOpen: true,
-              keywords: ['appearance', 'brightness', t.settings.modeOptions[entry.mode].label],
-              label: t.settings.modeOptions[entry.mode].label,
-              onHighlight: () => previewTheme(themeName, resolveThemeMode(entry.mode)),
-              run: () => recordPaletteModePick(entry.mode, mode, setMode)
-            }))
-          }
-        ]
-      },
-      // Server-driven page: browse petdex gallery, adopt/switch, toggle off.
-      pets: {
-        title: t.commandCenter.pets.title,
-        placeholder: t.commandCenter.pets.placeholder,
-        groups: []
-      },
-      // Server-driven page: items come from the Marketplace, rendered by
-      // <MarketplaceThemePage> (loader + live search + per-row install).
-      'install-theme': {
-        title: t.commandCenter.installTheme.pageTitle,
-        placeholder: t.commandCenter.installTheme.placeholder,
-        groups: []
-      },
-      // Settings-scoped search (⌘K while the Settings overlay is up, or the
-      // search pill beside its close button).
-      settings: {
-        title: t.commandCenter.nav.settings.title,
-        placeholder: t.settings.search.placeholder,
-        groups: settingsPageGroups
-      }
-    }),
+  // Nested palette pages (VS Code-style submenus). Only construct the active
+  // subpage so opening the root ⌘K palette never runs theme luminance checks
+  // or allocates unused subpage item trees.
+  const activePage = useMemo<PalettePage | null>(
+    () =>
+      buildPaletteSubPage({
+        availableThemes,
+        mode,
+        page,
+        previewTheme,
+        resolvedMode,
+        resolveThemeMode,
+        setMode,
+        setTheme,
+        settingsPageGroups,
+        t,
+        themeName
+      }),
     [
       availableThemes,
       mode,
+      page,
       previewTheme,
       resolvedMode,
       resolveThemeMode,
@@ -1663,7 +1780,6 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     ]
   )
 
-  const activePage = page ? subPages[page] : null
   const unrankedGroups = activePage ? activePage.groups : groups
   const visibleGroups = useMemo(() => rankGroups(unrankedGroups, search), [unrankedGroups, search])
   const placeholder = activePage ? activePage.placeholder : t.commandCenter.searchPlaceholder
@@ -1717,7 +1833,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
 
   useEffect(() => clearThemePreview, [clearThemePreview])
 
-  const handleSelect = (item: PaletteItem) => {
+  const handleSelect = useCallback((item: PaletteItem) => {
     if (item.to) {
       setPage(item.to)
       setSearch('')
@@ -1750,30 +1866,36 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     // Staying open means the rows are still on screen — re-read anything they
     // report (a toggle's on/off) so the note isn't showing the previous state.
     setSelectTick(tick => tick + 1)
+  }, [])
+
+  usePaletteFocusAndEscape(inputRef)
+
+  if (typeof document === 'undefined') {
+    return null
   }
 
-  return (
-    <DialogPrimitive.Portal>
-      {/* Transparent overlay: keeps click-away + focus trap, but no dim/blur. */}
-      <DialogPrimitive.Overlay className="fixed inset-0 z-(--z-over-modal)" />
-      <DialogPrimitive.Content
-        aria-describedby={undefined}
+  return createPortal(
+    <>
+      {paletteOpen && (
+        <div
+          aria-hidden
+          className="fixed inset-0 z-(--z-over-modal)"
+          onPointerDown={event => {
+            event.preventDefault()
+            setCommandPaletteOpen(false)
+          }}
+        />
+      )}
+      <div
+        aria-label={t.commandCenter.paletteTitle}
+        aria-modal="true"
         className={cn(
           HUD_POSITION,
           HUD_SURFACE,
-          'z-(--z-over-modal-content) w-[min(34rem,calc(100vw-2rem))] overflow-hidden duration-150 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:slide-in-from-top-2 data-[state=open]:zoom-in-95'
+          'z-(--z-over-modal-content) w-[min(34rem,calc(100vw-2rem))] overflow-hidden [contain:layout_style]'
         )}
-        // The close animation finishing is what retires this whole subtree —
-        // the CSS owns the duration, not a hardcoded timer. Guarded on the
-        // content itself (descendants animate too) and on the closed state, so
-        // an OPEN animation never unmounts the palette we just opened.
-        onAnimationEnd={event => {
-          if (event.target === event.currentTarget && event.currentTarget.dataset.state === 'closed') {
-            onExited()
-          }
-        }}
+        role="dialog"
       >
-        <DialogPrimitive.Title className="sr-only">{t.commandCenter.paletteTitle}</DialogPrimitive.Title>
         <Command className="bg-transparent" loop shouldFilter={false}>
           <HighlightWatcher onValue={handleHighlight} />
           {activePage && (
@@ -1840,7 +1962,8 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
             )}
           </CommandList>
         </Command>
-      </DialogPrimitive.Content>
-    </DialogPrimitive.Portal>
+      </div>
+    </>,
+    getPalettePortalHost()
   )
 }

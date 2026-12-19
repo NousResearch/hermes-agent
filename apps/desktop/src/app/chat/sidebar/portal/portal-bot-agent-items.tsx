@@ -22,7 +22,6 @@ import {
 import { Monitor } from '@/lib/icons'
 import { ensureBotMetadata, ensureBotProfile } from '@/plugins/hermes-bots/canonical-chat'
 import { $botMeta, saveBotMeta } from '@/plugins/hermes-bots/data'
-import { openGroupChat } from '@/plugins/hermes-bots/group-chat-view'
 import { botGroups } from '@/plugins/hermes-bots/group-membership'
 import { isBotPinned } from '@/plugins/hermes-bots/hidden-bots'
 import { useBots } from '@/plugins/hermes-bots/i18n'
@@ -251,7 +250,9 @@ export function PortalBotAgentDialogs() {
         <LazyGroupDialog
           bot={grouping}
           onClose={() => $portalGroupBot.set(null)}
-          onCreated={(group, origin) => openGroupChat(group, origin)}
+          onCreated={(group, origin) =>
+            void import('@/plugins/hermes-bots/group-chat-view').then(m => m.openGroupChat(group, origin))
+          }
         />
       ) : null}
       {filing ? (

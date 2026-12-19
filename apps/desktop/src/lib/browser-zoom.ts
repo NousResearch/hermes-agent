@@ -1,8 +1,10 @@
+import { hasNativeResizeObserver } from './native-observer'
 import { readKey, writeKey } from './storage'
 
 type ZoomState = { level: number; percent: number }
 
 const storedUiScale = () => Number(document.documentElement.style.getPropertyValue('--browser-ui-scale')) || 1
+let nonUnitZoomSeen = false
 
 /** The zoom the element's measured box carries, or 0 when it has no layout box to compare. The
  *  layout box (offsetWidth/Height) is whole pixels, so the ratio is only exact to within a pixel
@@ -36,6 +38,19 @@ function measuredZoom(element: Element, box?: DOMRectReadOnly): number {
  * box it already measured passes it as `box`.
  */
 export const browserUiScale = (element?: Element | null, box?: DOMRectReadOnly): number => {
+  const stored = storedUiScale()
+  const rootZoom = typeof document === 'undefined' ? '' : document.documentElement.style.zoom
+
+  if (stored !== 1 || (rootZoom !== '' && rootZoom !== '1')) {
+    nonUnitZoomSeen = true
+  } else if (!nonUnitZoomSeen && hasNativeResizeObserver()) {
+    // At 100% scale (all native Electron windows and unzoomed Webapp tabs),
+    // no CSS zoom is active anywhere in the document; returning 1 directly
+    // avoids reading `element.currentCSSZoom`, which forces a synchronous
+    // Blink UpdateStyleAndLayoutTree on every measurement call.
+    return 1
+  }
+
   const zoom = element && 'currentCSSZoom' in element ? (element as { currentCSSZoom?: number }).currentCSSZoom : 0
 
   if (Number.isFinite(zoom) && zoom && zoom > 0) {
@@ -44,7 +59,7 @@ export const browserUiScale = (element?: Element | null, box?: DOMRectReadOnly):
 
   const measured = element ? measuredZoom(element, box) : 0
 
-  return measured > 0 ? measured : storedUiScale()
+  return measured > 0 ? measured : stored
 }
 
 export interface LayoutRect {

@@ -50,14 +50,17 @@
    the transcript's height settles (deferred markdown, budget backfill). The
    rows can be painted at their pre-snap offset in that gap, which reads as a
    visible top-to-bottom jump. Hide only the scrolling viewport for the settle
-   window; the spinner is a sibling and stays visible. holdSessionSwitching
-   releases the marker when the settle loop finds a stable height, and each
-   holder's own safety timer reveals the transcript even if that release is
-   lost, so the mask can never strand content hidden. */
+   window; the spinner is a sibling and stays visible. Keep this opacity-only
+   (no inherited `pointer-events: none` — toggling an inherited property on the
+   viewport invalidates style across every descendant node in the transcript on
+   every session/tab switch). holdSessionSwitching releases the marker when the
+   settle loop finds a stable height, and each holder's own safety timer
+   reveals the transcript even if that release is lost, so the mask can never
+   strand content hidden. */
 :root[data-shell='portal'] [data-chat-surface][data-session-switching] [data-slot='aui_thread-viewport']:not(
     [data-hud-shell] *
   ) {
-  visibility: hidden;
+  opacity: 0;
 }
 
 :root[data-shell='portal']:not(.dark) :is([data-slot='aui_thread-content'], [data-room-transcript]) {
@@ -726,7 +729,7 @@
   border-color: var(--ui-stroke-secondary);
 }
 
-:root[data-shell='portal'] .composer-human-message :has(> [data-slot='aui_user-message-text']) {
+:root[data-shell='portal'] .composer-human-message [data-slot='aui_user-message-text-wrap'] {
   min-height: 0;
 }
 

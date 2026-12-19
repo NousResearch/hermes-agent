@@ -932,7 +932,7 @@ button.portal-section-title:hover {
 
 .portal-session-item:hover > .portal-session-row:not([aria-current='page'])::before,
 .portal-session-item[data-state='open'] > .portal-session-row:not([aria-current='page'])::before,
-.portal-session-item:has(.portal-row-action[data-state='open'])
+.portal-session-item[data-action-menu-open]
   > .portal-session-row:not([aria-current='page'])::before,
 .portal-session-row:not([aria-current='page']):hover::before {
   opacity: 1;
@@ -1000,7 +1000,7 @@ button.portal-section-title:hover {
   outline: none;
 }
 
-.portal-sidebar .portal-session-row:has(.portal-session-open:focus-visible) {
+.portal-sidebar .portal-session-row[data-open-focus-visible] {
   outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
   outline-offset: var(--portal-focus-ring-offset);
   box-shadow: none;
@@ -1205,25 +1205,24 @@ button.portal-section-title:hover {
   color: var(--ui-text-primary);
 }
 
-.portal-session-item:is(:hover, :has(:focus-visible), [data-state='open'], :has(.portal-row-action[data-state='open'])):not(
-    :has(.portal-session-source-badge:is(:hover, :focus-visible, [data-state='open']))
+.portal-session-item:is(:hover, [data-focus-visible-within], [data-state='open'], [data-action-menu-open]):not(
+    [data-source-badge-active]
   )
   > .portal-row-action {
   opacity: 1;
 }
 
-.portal-session-item:has(.portal-session-source-badge:is(:hover, :focus-visible, [data-state='open']))
-  > .portal-row-action {
+.portal-session-item[data-source-badge-active] > .portal-row-action {
   opacity: 0;
   pointer-events: none;
 }
 
 .portal-session-item[data-actions]:is(
     :hover,
-    :has(:focus-visible),
+    [data-focus-visible-within],
     [data-state='open'],
-    :has(.portal-row-action[data-state='open'])
-  ):not(:has(.portal-session-source-badge:is(:hover, :focus-visible, [data-state='open'])))
+    [data-action-menu-open]
+  ):not([data-source-badge-active])
   :is(
     .portal-session-meta > :not(.portal-session-source-badge),
     [data-slot='canonical-group-meta'],

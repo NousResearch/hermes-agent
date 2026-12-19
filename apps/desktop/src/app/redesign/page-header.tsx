@@ -242,7 +242,7 @@ export function usePageStickyTitle(root: HTMLElement | null, sentinel: HTMLEleme
     let inset: number | null = null
 
     const observe = () => {
-      const next = parseFloat(getComputedStyle(root).paddingTop) || 0
+      const next = parseFloat(root.style.paddingTop || getComputedStyle(root).paddingTop) || 0
 
       if (next === inset) {
         return
@@ -257,8 +257,15 @@ export function usePageStickyTitle(root: HTMLElement | null, sentinel: HTMLEleme
       observer.observe(sentinel)
     }
 
-    observe()
+    // Inline paddingTop is free to read; CSS-driven padding defers to ResizeObserver
+    // (which fires after layout, before first paint) so mounting a page never forces
+    // a synchronous full-document style recalc.
     const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(observe)
+
+    if (!resize || root.style.paddingTop) {
+      observe()
+    }
+
     resize?.observe(root)
 
     return () => {
@@ -358,6 +365,7 @@ export function PageTabs({ label, onChange, tabs, value, variant = 'underline' }
   const containerRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const tabWidthsRef = useRef<number[]>([])
+  const availableWidthRef = useRef(0)
   const [widthsKey, setWidthsKey] = useState('')
   const [availableWidth, setAvailableWidth] = useState(0)
   const [moreOpen, setMoreOpen] = useState(false)
@@ -395,7 +403,8 @@ export function PageTabs({ label, onChange, tabs, value, variant = 'underline' }
       const host = container.parentElement
       const nextWidth = host ? host.clientWidth : container.clientWidth
 
-      if (nextWidth > 0 && nextWidth !== availableWidth) {
+      if (nextWidth > 0 && nextWidth !== availableWidthRef.current) {
+        availableWidthRef.current = nextWidth
         setAvailableWidth(nextWidth)
       }
 
@@ -411,11 +420,18 @@ export function PageTabs({ label, onChange, tabs, value, variant = 'underline' }
         setIndicator(null)
       }
     }
-  }, [availableWidth, tabs.length, variant])
+  }, [tabs.length, variant])
 
   const tabsSignature = tabs.map(tab => `${tab.id}\0${tab.label}\0${tab.meta ?? ''}`).join('\n')
 
   useLayoutEffect(() => {
+    // On initial mount with ResizeObserver available, defer the first DOM measurement
+    // to the ResizeObserver callback (which fires after layout, before first paint) so
+    // mounting a page never forces a synchronous full-document layout + double render.
+    if (typeof ResizeObserver !== 'undefined' && availableWidthRef.current === 0) {
+      return
+    }
+
     measure()
   }, [measure, tabsSignature, value, visible.length])
 
@@ -426,10 +442,24 @@ export function PageTabs({ label, onChange, tabs, value, variant = 'underline' }
       return
     }
 
-    const observer = new ResizeObserver(measure)
+    let frame = 0
+    const observer = new ResizeObserver(() => {
+      if (frame !== 0) {
+        return
+      }
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        measure()
+      })
+    })
     observer.observe(target)
 
-    return () => observer.disconnect()
+    return () => {
+      if (frame !== 0) {
+        cancelAnimationFrame(frame)
+      }
+      observer.disconnect()
+    }
   }, [measure])
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (event.metaKey || event.ctrlKey || event.altKey) {

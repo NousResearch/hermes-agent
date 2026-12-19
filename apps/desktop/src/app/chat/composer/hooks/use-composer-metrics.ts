@@ -11,6 +11,7 @@ import {
 import { useResizeObserver } from '@/hooks/use-resize-observer'
 import { browserUiScale } from '@/lib/browser-zoom'
 import { hostHas } from '@/lib/host-capabilities'
+import { hasNativeResizeObserver } from '@/lib/native-observer'
 
 import {
   COMPOSER_COMPACT_PILL_PX,
@@ -153,6 +154,62 @@ export function useComposerMetrics({
   // would re-register the observation.
   const poppedOutRef = useRef(poppedOut)
   poppedOutRef.current = poppedOut
+  const isEmptyRef = useRef(isEmpty)
+  isEmptyRef.current = isEmpty
+
+  const pendingSurfaceVarsRef = useRef<{ composer: HTMLElement; height?: string; surfaceHeight?: string } | null>(null)
+  const surfaceVarRafRef = useRef(0)
+
+  const publishSurfaceVars = useCallback(
+    (composer: HTMLElement, nextHeight: string | undefined, nextSurfaceHeight: string | undefined) => {
+      if (nextHeight === undefined && nextSurfaceHeight === undefined) {
+        return
+      }
+
+      if (!hasNativeResizeObserver()) {
+        if (nextHeight !== undefined) {
+          setSurfaceVar(composer, COMPOSER_HEIGHT_VAR, nextHeight)
+        }
+        if (nextSurfaceHeight !== undefined) {
+          setSurfaceVar(composer, COMPOSER_SURFACE_HEIGHT_VAR, nextSurfaceHeight)
+        }
+
+        return
+      }
+
+      // Defer inline CSS custom-property mutations on [data-chat-surface] out of
+      // ResizeObserver callbacks into the next rAF so sibling ResizeObservers
+      // (use-thread-resize-pin, use-stick-to-bottom) finish reading clean layout
+      // in this frame instead of forcing a full-surface UpdateLayoutTree.
+      const pending = pendingSurfaceVarsRef.current
+      pendingSurfaceVarsRef.current = {
+        composer,
+        height: nextHeight ?? pending?.height,
+        surfaceHeight: nextSurfaceHeight ?? pending?.surfaceHeight
+      }
+
+      if (surfaceVarRafRef.current === 0) {
+        surfaceVarRafRef.current = window.requestAnimationFrame(() => {
+          surfaceVarRafRef.current = 0
+          const flush = pendingSurfaceVarsRef.current
+          pendingSurfaceVarsRef.current = null
+
+          if (!flush) {
+            return
+          }
+
+          if (flush.height !== undefined) {
+            setSurfaceVar(flush.composer, COMPOSER_HEIGHT_VAR, flush.height)
+          }
+
+          if (flush.surfaceHeight !== undefined) {
+            setSurfaceVar(flush.composer, COMPOSER_SURFACE_HEIGHT_VAR, flush.surfaceHeight)
+          }
+        })
+      }
+    },
+    []
+  )
 
   const syncComposerMetrics = useCallback(() => {
     const composer = composerRef.current
@@ -187,14 +244,18 @@ export function useComposerMetrics({
     // min-height + padding); a second line clears ~36px. We only ever expand
     // here — collapse is handled by the emptied-draft effect to avoid
     // oscillating across the wrap boundary as the input switches widths.
+    // An empty draft can never be wrapped text, so skip getComputedStyle and
+    // scrollHeight completely when empty.
     const editor = editorRef.current
 
-    // A skin's taller writing area is not wrapped text; otherwise an empty
-    // draft repeatedly expands here and collapses in the emptiness effect.
-    const baseline = editor ? parseFloat(getComputedStyle(editor).minHeight) || 0 : 0
+    if (editor && !isEmptyRef.current) {
+      // A skin's taller writing area is not wrapped text; otherwise an empty
+      // draft repeatedly expands here and collapses in the emptiness effect.
+      const baseline = parseFloat(getComputedStyle(editor).minHeight) || 0
 
-    if (editor && editor.scrollHeight > Math.max(COMPOSER_SINGLE_LINE_MAX_PX, baseline)) {
-      setExpanded(true)
+      if (editor.scrollHeight > Math.max(COMPOSER_SINGLE_LINE_MAX_PX, baseline)) {
+        setExpanded(true)
+      }
     }
 
     // Floats still need their width-driven controls, but no pane reserves
@@ -202,18 +263,20 @@ export function useComposerMetrics({
     if (poppedOutRef.current) {
       lastBucketedHeightRef.current = 0
       lastBucketedSurfaceHeightRef.current = 0
-      setSurfaceVar(composer, COMPOSER_HEIGHT_VAR, '0px')
-      setSurfaceVar(composer, COMPOSER_SURFACE_HEIGHT_VAR, '0px')
+      publishSurfaceVars(composer, '0px', '0px')
 
       return
     }
+
+    let nextHeightVar: string | undefined
+    let nextSurfaceHeightVar: string | undefined
 
     if (height > 0) {
       const bucket = Math.round(height / 8) * 8
 
       if (bucket !== lastBucketedHeightRef.current) {
         lastBucketedHeightRef.current = bucket
-        setSurfaceVar(composer, COMPOSER_HEIGHT_VAR, `${bucket}px`)
+        nextHeightVar = `${bucket}px`
       }
     }
 
@@ -222,18 +285,32 @@ export function useComposerMetrics({
 
       if (bucket !== lastBucketedSurfaceHeightRef.current) {
         lastBucketedSurfaceHeightRef.current = bucket
-        setSurfaceVar(composer, COMPOSER_SURFACE_HEIGHT_VAR, `${bucket}px`)
+        nextSurfaceHeightVar = `${bucket}px`
       }
     }
-  }, [composerDockRef, composerRef, composerSurfaceRef, editorRef])
+
+    publishSurfaceVars(composer, nextHeightVar, nextSurfaceHeightVar)
+  }, [composerDockRef, composerRef, composerSurfaceRef, editorRef, publishSurfaceVars])
 
   useResizeObserver(syncComposerMetrics, composerDockRef, composerRef, composerSurfaceRef, editorRef)
 
   // Toggling pop-out changes whether the composer reserves thread clearance.
   // The ResizeObserver may not fire (the box can keep the same box size), so
   // re-sync explicitly: docked republishes the measured height, floating zeroes
-  // it so the thread reclaims the bottom space.
+  // it so the thread reclaims the bottom space. On initial mount in a real
+  // browser with native ResizeObserver, useResizeObserver already delivers
+  // pre-paint with clean layout, so skip the redundant eager mount read.
+  const prevPoppedOutRef = useRef<boolean | null>(null)
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- tracks initial mount vs poppedOut toggle to avoid duplicate pre-RO read, not an atom mirror
   useEffect(() => {
+    const prev = prevPoppedOutRef.current
+    prevPoppedOutRef.current = poppedOut
+
+    if (prev === null && hasNativeResizeObserver()) {
+      return
+    }
+
     syncComposerMetrics()
   }, [poppedOut, syncComposerMetrics])
 
@@ -247,6 +324,11 @@ export function useComposerMetrics({
     const root = chatSurfaceRoot(composerRef.current)
 
     return () => {
+      if (surfaceVarRafRef.current !== 0) {
+        window.cancelAnimationFrame(surfaceVarRafRef.current)
+        surfaceVarRafRef.current = 0
+      }
+      pendingSurfaceVarsRef.current = null
       clearSurfaceVar(root, COMPOSER_HEIGHT_VAR)
       clearSurfaceVar(root, COMPOSER_SURFACE_HEIGHT_VAR)
       // The bucket refs mirror what is published, so clearing the vars must

@@ -8,7 +8,7 @@
  * the other direction.
  */
 
-import { type RefObject, useLayoutEffect } from 'react'
+import { type RefObject, useEffect } from 'react'
 
 export interface TabStripGeometry {
   /** Visible width of the strip. */
@@ -59,39 +59,47 @@ export function useActiveTabVisible(
   activeId: string,
   { enabled, last, tabCount }: { enabled: boolean; last: boolean; tabCount: number }
 ): void {
-  // Layout effect: the scroll write lands in the same frame as the tab's
-  // insertion, so a new tab never paints off-screen first.
-  useLayoutEffect(() => {
-    const scroller = scrollerRef.current
-
-    if (!enabled || !scroller) {
+  // Defer geometry reads to rAF inside useEffect so switching tabs never
+  // forces a synchronous style recalc + layout during the React commit.
+  useEffect(() => {
+    if (!enabled) {
       return
     }
 
-    const tab = scroller.querySelector<HTMLElement>(`[data-tree-tab="${CSS.escape(activeId)}"]`)
+    const frame = window.requestAnimationFrame(() => {
+      const scroller = scrollerRef.current
 
-    if (!tab) {
-      return
-    }
+      if (!scroller) {
+        return
+      }
 
-    // Rects, not offsetLeft: the tab's offsetParent is the header strip (the
-    // scroller itself isn't positioned), so offsets would be measured against
-    // the wrong origin.
-    const view = scroller.getBoundingClientRect()
-    const rect = tab.getBoundingClientRect()
-    const tabStart = rect.left - view.left + scroller.scrollLeft
+      const tab = scroller.querySelector<HTMLElement>(`[data-tree-tab="${CSS.escape(activeId)}"]`)
 
-    const next = tabStripScrollLeft({
-      clientWidth: scroller.clientWidth,
-      last,
-      scrollLeft: scroller.scrollLeft,
-      scrollWidth: scroller.scrollWidth,
-      tabEnd: tabStart + rect.width,
-      tabStart
+      if (!tab) {
+        return
+      }
+
+      // Rects, not offsetLeft: the tab's offsetParent is the header strip (the
+      // scroller itself isn't positioned), so offsets would be measured against
+      // the wrong origin.
+      const view = scroller.getBoundingClientRect()
+      const rect = tab.getBoundingClientRect()
+      const tabStart = rect.left - view.left + scroller.scrollLeft
+
+      const next = tabStripScrollLeft({
+        clientWidth: scroller.clientWidth,
+        last,
+        scrollLeft: scroller.scrollLeft,
+        scrollWidth: scroller.scrollWidth,
+        tabEnd: tabStart + rect.width,
+        tabStart
+      })
+
+      if (next !== scroller.scrollLeft) {
+        scroller.scrollLeft = next
+      }
     })
 
-    if (next !== scroller.scrollLeft) {
-      scroller.scrollLeft = next
-    }
+    return () => window.cancelAnimationFrame(frame)
   }, [activeId, enabled, last, scrollerRef, tabCount])
 }

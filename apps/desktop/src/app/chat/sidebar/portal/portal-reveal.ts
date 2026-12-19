@@ -1,11 +1,35 @@
 import { type RefObject, useEffect, useRef } from 'react'
 
+import { hasNativeResizeObserver } from '@/lib/native-observer'
+
 /** How long a just-selected row keeps itself in view while the sidebar settles: the agents list
  *  shares its height with the sections under it, which grow and shrink as the new chat loads. */
 const SETTLE_MS = 2000
 
 /** The nearest ancestor that scrolls vertically: the sidebar's own list, never the window. */
 function scrollerOf(el: HTMLElement): HTMLElement | null {
+  // Fast path: check inline style and common Tailwind scroll utility classes before
+  // invoking getComputedStyle() up the ancestor chain (which forces style recalc
+  // during tab and session switches).
+  for (let node = el.parentElement; node; node = node.parentElement) {
+    const inline = node.style.overflowY
+
+    if (inline === 'auto' || inline === 'scroll') {
+      return node
+    }
+
+    const cls = node.classList
+
+    if (
+      cls.contains('overflow-y-auto') ||
+      cls.contains('overflow-auto') ||
+      cls.contains('overflow-y-scroll') ||
+      cls.contains('overflow-scroll')
+    ) {
+      return node
+    }
+  }
+
   for (let node = el.parentElement; node; node = node.parentElement) {
     if (/(auto|scroll)/.test(getComputedStyle(node).overflowY)) {
       return node
@@ -47,10 +71,17 @@ export function useRevealWhenSelected<T extends HTMLElement>(selected: boolean):
       return
     }
 
-    revealInScroller(el, scroller)
-
     if (typeof ResizeObserver === 'undefined') {
+      revealInScroller(el, scroller)
+
       return
+    }
+
+    // Native ResizeObserver fires immediately after Blink's natural layout pass
+    // before first paint; skip the synchronous getBoundingClientRect() reflow
+    // during React commit and let the observer deliver it.
+    if (!hasNativeResizeObserver()) {
+      revealInScroller(el, scroller)
     }
 
     const follow = new ResizeObserver(() => revealInScroller(el, scroller))

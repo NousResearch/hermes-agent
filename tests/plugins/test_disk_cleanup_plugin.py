@@ -19,6 +19,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 from datetime import datetime, timedelta, timezone, UTC
 from pathlib import Path
 
@@ -778,3 +779,35 @@ def test_unrelated_file_not_found_on_a_live_home_still_raises(tmp_path, monkeypa
     monkeypatch.setattr(pi.dg, "quick", _vanished)
     with pytest.raises(FileNotFoundError, match="tracked file vanished"):
         pi._handle_slash("quick")
+
+
+def test_concurrent_save_tracked_uses_a_per_writer_tmp_file():
+    """One fixed ``.json.tmp`` made two concurrent hooks race on the rename.
+
+    ``post_tool_call`` runs for every tool in a turn, so two calls finishing at the same time
+    wrote the same tmp path; the loser's ``replace()`` raised ``FileNotFoundError`` after the
+    winner moved it. Both writes must land, and no tmp file may survive.
+    """
+    dg = _load_lib()
+    writers = 4
+    barrier = threading.Barrier(writers)
+    failures: list[BaseException] = []
+
+    def _write(n: int) -> None:
+        barrier.wait()
+        try:
+            dg.save_tracked([{"path": f"/tmp/hermes-race/{n}", "category": "temp",
+                              "timestamp": datetime.now(UTC).isoformat(), "size": 1}])
+        except BaseException as exc:  # nothing may escape the writer thread
+            failures.append(exc)
+
+    threads = [threading.Thread(target=_write, args=(n,)) for n in range(writers)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert failures == []
+    state_dir = Path(os.environ["HERMES_HOME"]) / "disk-cleanup"
+    assert isinstance(json.loads((state_dir / "tracked.json").read_text(encoding="utf-8")), list)
+    assert list(state_dir.glob("tracked.json.*.tmp")) == []

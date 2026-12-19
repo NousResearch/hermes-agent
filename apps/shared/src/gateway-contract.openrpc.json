@@ -24502,7 +24502,7 @@
       },
       "KeptAppIssueBindParams": {
         "additionalProperties": false,
-        "description": "The destination is chosen here, outside the page: GitHub or a loopback receiver only.",
+        "description": "The repository is chosen here, outside the page; issues always go to GitHub.",
         "properties": {
           "profile": {
             "anyOf": [
@@ -24527,18 +24527,6 @@
           "repo": {
             "title": "Repo",
             "type": "string"
-          },
-          "api": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Api"
           },
           "app_revision": {
             "title": "App Revision",
@@ -24729,6 +24717,7 @@
       },
       "KeptAppIssueListResult": {
         "additionalProperties": false,
+        "description": "``api``, ``agent`` and ``app_revision`` are what a new button would bind to now.",
         "properties": {
           "bindings": {
             "items": {
@@ -24743,11 +24732,26 @@
             },
             "title": "Filed",
             "type": "array"
+          },
+          "api": {
+            "title": "Api",
+            "type": "string"
+          },
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "app_revision": {
+            "title": "App Revision",
+            "type": "integer"
           }
         },
         "required": [
           "bindings",
-          "filed"
+          "filed",
+          "api",
+          "agent",
+          "app_revision"
         ],
         "title": "KeptAppIssueListResult",
         "type": "object"
@@ -24806,11 +24810,29 @@
             "title": "Title",
             "type": "string"
           },
+          "status": {
+            "enum": [
+              "pending",
+              "filed",
+              "unknown"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
           "number": {
-            "title": "Number",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Number"
           },
           "url": {
+            "default": "",
             "title": "Url",
             "type": "string"
           },
@@ -24834,8 +24856,7 @@
           "repo",
           "api",
           "title",
-          "number",
-          "url",
+          "status",
           "agent",
           "at"
         ],

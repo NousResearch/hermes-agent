@@ -5292,13 +5292,12 @@ export interface KeptAppRoutineReceipt {
   at: number
   repeated: boolean
 }
-/** The destination is chosen here, outside the page: GitHub or a loopback receiver only. */
+/** The repository is chosen here, outside the page; issues always go to GitHub. */
 export interface KeptAppIssueBindParams {
   profile?: string | null
   id: string
   label: string
   repo: string
-  api?: string | null
   app_revision: number
 }
 export interface KeptAppIssueBindResult {
@@ -5318,9 +5317,13 @@ export interface KeptAppIssueParams {
   id: string
   binding: string
 }
+/** ``api``, ``agent`` and ``app_revision`` are what a new button would bind to now. */
 export interface KeptAppIssueListResult {
   bindings: KeptAppIssueBindingStatus[]
   filed: KeptAppIssueReceipt[]
+  api: string
+  agent: string
+  app_revision: number
 }
 export interface KeptAppIssueBindingStatus {
   id: string
@@ -5338,8 +5341,9 @@ export interface KeptAppIssueReceipt {
   repo: string
   api: string
   title: string
-  number: number
-  url: string
+  status: 'pending' | 'filed' | 'unknown'
+  number?: number | null
+  url?: string
   agent: string
   at: number
   repeated?: boolean

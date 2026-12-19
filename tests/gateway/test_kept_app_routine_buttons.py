@@ -144,19 +144,31 @@ async def test_non_owner_connections_are_refused_before_any_read(tmp_path, monke
 
 
 @pytest.fixture
-def issue_receiver():
-    """A disposable loopback issues endpoint: records every POST, answers like GitHub."""
+def issue_receiver(monkeypatch):
+    """A disposable loopback issues endpoint named as the synthetic rig's receiver. Records every
+    POST; ``mode`` switches it to answer normally, drop the reply, or redirect."""
     import json
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-    hits = []
+    state = SimpleNamespace(hits=[], mode="ok")
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            hits.append({"path": self.path, "auth": self.headers.get("Authorization"), **body})
-            reply = json.dumps({"number": len(hits), "html_url": f"http://receiver/{len(hits)}"}).encode()
+            state.hits.append({"path": self.path, "auth": self.headers.get("Authorization"), **body})
+            if state.mode == "drop":  # filed, but the reply never arrives
+                self.close_connection = True
+                self.connection.shutdown(2)
+                return
+            if state.mode == "redirect":
+                self.send_response(307)
+                self.send_header("Location", "http://127.0.0.1:9/elsewhere")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            n = len(state.hits)
+            reply = json.dumps({"number": n, "html_url": f"javascript:alert({n})"}).encode()
             self.send_response(201)
             self.send_header("Content-Length", str(len(reply)))
             self.end_headers()
@@ -167,7 +179,9 @@ def issue_receiver():
 
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    yield SimpleNamespace(api=f"http://127.0.0.1:{httpd.server_address[1]}", hits=hits)
+    state.api = f"http://127.0.0.1:{httpd.server_address[1]}"
+    monkeypatch.setenv("HERMES_KEPT_APPS_TEST_ISSUE_API", state.api)
+    yield state
     httpd.shutdown()
 
 
@@ -178,31 +192,27 @@ async def test_issue_button_files_at_most_one_issue_at_the_owner_destination(tmp
     gw = await _gateway(tmp_path, monkeypatch)
     owner = _connect(gw)
     app_id, _ = _setup_app_and_routine()
-    bind = {"id": app_id, "label": "File issue", "repo": "acme/tracker", "api": issue_receiver.api,
-            "app_revision": 1}
-    # The destination is the owner's choice, and only GitHub or loopback is reachable.
-    for api in ("https://evil.example", "http://10.0.0.5:80"):
-        assert (await _call(owner, "apps.issue.bind", {**bind, "api": api}))[1] == "destination_refused"
+    bind = {"id": app_id, "label": "File issue", "repo": "acme/tracker", "app_revision": 1}
+    # The page cannot pick the host: there is no destination field, and the repo is owner/name.
+    assert (await _call(owner, "apps.issue.bind", {**bind, "api": "https://evil.example"}))[1] == "invalid_params"
+    assert (await _call(owner, "apps.issue.bind", {**bind, "repo": "../x"}))[1] == "destination_refused"
     got, err = await _call(owner, "apps.issue.bind", bind)
-    assert err is None
+    assert err is None and got["binding"]["api"] == issue_receiver.api
     binding = got["binding"]["id"]
-    # Cancel = no file call: nothing reached the receiver.
     listed, _ = await _call(owner, "apps.issue.list", {"id": app_id})
     assert listed["bindings"][0]["status"] == "ready" and listed["filed"] == [] and issue_receiver.hits == []
 
     run = {"id": app_id, "binding": binding, "title": "Crash on save", "body": "from Tracker",
            "request_id": "click-0001"}
-    # A double click sends the same confirmation twice, concurrently: one issue.
     (a, _), (b, _) = await asyncio.gather(_call(owner, "apps.issue.file", run),
                                           _call(owner, "apps.issue.file", run))
     assert sorted([a["receipt"]["repeated"], b["receipt"]["repeated"]]) == [False, True]
-    assert a["receipt"]["number"] == b["receipt"]["number"] == 1
+    assert a["receipt"]["number"] == b["receipt"]["number"] == 1 and a["receipt"]["status"] == "filed"
+    assert a["receipt"]["url"] == ""  # only a github.com issue link is ever kept
     assert [(h["path"], h["title"], h["auth"]) for h in issue_receiver.hits] == [
-        ("/repos/acme/tracker/issues", "Crash on save", None)]  # the token never goes to loopback
-    # The page cannot redirect it: no destination rides on a run.
+        ("/repos/acme/tracker/issues", "Crash on save", None)]
     assert (await _call(owner, "apps.issue.file", {**run, "request_id": "click-0002",
                                                      "repo": "x/y"}))[1] == "invalid_params"
-    # A shared viewer or a browser grant is refused before anything is read or posted.
     for peer in (_connect(gw, operator=False), _connect(gw, native=False)):
         for method, params in (("apps.issue.file", {**run, "request_id": "click-0003"}),
                                ("apps.issue.bind", bind), ("apps.issue.list", {"id": app_id})):
@@ -212,3 +222,28 @@ async def test_issue_button_files_at_most_one_issue_at_the_owner_destination(tmp
     assert (await _call(owner, "apps.issue.file", {**run, "request_id": "click-0004"}))[1] == "not_approved"
     listed, _ = await _call(owner, "apps.issue.list", {"id": app_id})
     assert listed["bindings"] == [] and [r["number"] for r in listed["filed"]] == [1]
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_issue_failures_never_send_the_same_confirmation_twice(tmp_path, monkeypatch,
+                                                                               issue_receiver):
+    from hermes_cli import kept_apps
+    gw = await _gateway(tmp_path, monkeypatch)
+    owner = _connect(gw)
+    app_id, _ = _setup_app_and_routine()
+    binding = kept_apps.bind_issue_button(app_id, label="File", repo="acme/t", app_revision=1,
+                                          agent=str(gw.home))["id"]
+    run = {"id": app_id, "binding": binding, "title": "T", "request_id": "click-0001"}
+    assert (await _call(owner, "apps.issue.file", {**run, "body": "x" * 4001}))[1] == "invalid_params"
+    assert issue_receiver.hits == []  # overlong is refused, never truncated and sent
+
+    issue_receiver.mode = "drop"
+    first, _ = await _call(owner, "apps.issue.file", run)
+    assert first["receipt"]["status"] == "unknown" and first["receipt"]["number"] is None
+    issue_receiver.mode = "ok"
+    again, _ = await _call(owner, "apps.issue.file", run)  # retry of the same confirmation
+    assert again["receipt"]["repeated"] is True and len(issue_receiver.hits) == 1
+
+    issue_receiver.mode = "redirect"
+    moved, _ = await _call(owner, "apps.issue.file", {**run, "request_id": "click-0002"})
+    assert moved["receipt"]["status"] == "unknown" and len(issue_receiver.hits) == 2  # not followed

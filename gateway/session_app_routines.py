@@ -69,7 +69,7 @@ def _run(kept_apps, params, agent):
 
 def _issue_bind(kept_apps, params, agent):
     return {'binding': kept_apps.bind_issue_button(
-        params['id'], label=params['label'], api=params.get('api') or '', repo=params['repo'],
+        params['id'], label=params['label'], repo=params['repo'],
         app_revision=params['app_revision'], agent=agent)}
 
 

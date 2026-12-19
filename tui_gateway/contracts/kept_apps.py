@@ -254,11 +254,10 @@ canonical_method("apps.routine.run", params=KeptAppRoutineRunParams, result=Kept
 
 
 class KeptAppIssueBindParams(KeptAppIdParams):
-    """The destination is chosen here, outside the page: GitHub or a loopback receiver only."""
+    """The repository is chosen here, outside the page; issues always go to GitHub."""
 
     label: str
     repo: str
-    api: str | None = None
     app_revision: int
 
 
@@ -298,16 +297,22 @@ class KeptAppIssueReceipt(Result):
     repo: str
     api: str
     title: str
-    number: int
-    url: str
+    status: Literal["pending", "filed", "unknown"]
+    number: int | None = None
+    url: str = ""
     agent: str
     at: int
     repeated: bool = False
 
 
 class KeptAppIssueListResult(Result):
+    """``api``, ``agent`` and ``app_revision`` are what a new button would bind to now."""
+
     bindings: list[KeptAppIssueBindingStatus]
     filed: list[KeptAppIssueReceipt]
+    api: str
+    agent: str
+    app_revision: int
 
 
 class KeptAppIssueFileResult(Result):

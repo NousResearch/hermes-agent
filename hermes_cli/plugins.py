@@ -45,7 +45,7 @@ from hermes_cli.plugins_manifest import (
 from hermes_cli.plugins_discovery import (
     ENTRY_POINTS_GROUP, _get_disabled_plugins, _get_enabled_plugins, collect_directory_manifests,
     discover_entrypoint_manifests, gate_manifest, plugin_discovery_suppressed, plugin_tree_signature,
-    resolve_manifest_winners, scan_directory,
+    resolve_manifest_winners, scan_directory, shadowed_bundled_manifests,
 )
 from hermes_cli.plugins_loader import (
     PluginHomeMoved, PluginLoaderMixin, _BARE_MODULE_SCOPE, _MODULE_NAMESPACE_LOCK, _NS_PARENT, _evict_modules,
@@ -642,15 +642,44 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         # bundled key from another directory (resolve_manifest_winners); gate the winners, then
         # load survivors in requires_plugins order (see resolve_plugin_load_order).
         winners = resolve_manifest_winners(manifests)
+        shadowed = shadowed_bundled_manifests(manifests, winners)
+        self._warn_unreadable_overrides(manifests, winners)
         to_load = {k: m for k, m in winners.items() if self._gate_manifest(m, disabled, enabled, frozenset(winners))}
         for lookup_key in resolve_plugin_load_order(to_load):
             manifest = to_load[lookup_key]
             self._warn_python_dependencies(manifest)
             self._validate_plugin_config_schema(manifest)
             self._load_plugin(manifest)
+            self._fall_back_to_bundled(lookup_key, shadowed.get(lookup_key))
         if manifests:
             logger.info("Plugin discovery complete: %d found, %d enabled", len(self._plugins),
                         sum(1 for p in self._plugins.values() if p.enabled))
+
+    def _warn_unreadable_overrides(self, manifests: list[PluginManifest], winners: dict) -> None:
+        """A same-named user copy whose plugin.yaml does not parse is skipped, so the bundled plugin loads;
+        say so next to the parse warning, which alone reads as if the plugin were gone."""
+        parsed = {os.path.normcase(str(m.path)) for m in manifests if m.source == "user" and m.path}
+        for key, winner in winners.items():
+            if winner.source != "bundled" or not winner.path:
+                continue
+            for candidate in {self.home_path / "plugins" / key, self.home_path / "plugins" / Path(winner.path).name}:
+                if not (candidate / "plugin.yaml").is_file() or os.path.normcase(str(candidate)) in parsed:
+                    continue
+                logger.warning("Plugin '%s' at %s has an unreadable plugin.yaml; using the bundled copy at %s "
+                               "instead. Remove or fix %s to stop this.", key, candidate, winner.path, candidate)
+                break
+
+    def _fall_back_to_bundled(self, lookup_key: str, pair) -> None:
+        """A same-named user copy overrides the bundled plugin by design, but one that fails to load (a copy
+        left behind by an older install, #125437 R) must not take the plugin away: load the bundled copy."""
+        failed = self._plugins.get(lookup_key)
+        if pair is None or failed is None or failed.enabled:
+            return
+        override, bundled = pair
+        logger.warning("Plugin '%s' at %s (%s) failed to load (%s); using the bundled copy at %s instead. "
+                       "Remove or fix %s to stop this.", lookup_key, override.path, override.source,
+                       failed.error or "unknown error", bundled.path, override.path)
+        self._load_plugin(bundled)
 
     def _gate_manifest(
         self, manifest: PluginManifest, disabled: set[str], enabled: Optional[set[str]], keys=frozenset(),

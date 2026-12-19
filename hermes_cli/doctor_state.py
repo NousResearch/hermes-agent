@@ -678,6 +678,22 @@ def _check_plugins_in_both_lists(should_fix: bool, f: Finding) -> None:
                                f"memory.provider set), or keep it off with `hermes plugins disable {name}`")
 
 
+@doctor_check("")  # best-effort: an unreadable plugin tree is discovery's finding
+def _check_shadowed_bundled_plugins(should_fix: bool, f: Finding) -> None:
+    """A same-named copy under the user (or project) plugins dir overrides the bundled plugin by design;
+    one left behind by an older install silently keeps old code running after updates (#125437 R)."""
+    from hermes_cli.plugins_discovery import collect_directory_manifests, shadowed_bundled_manifests
+    shadowed = shadowed_bundled_manifests(collect_directory_manifests())
+    if not shadowed:
+        return
+    _section("Bundled Plugins Overridden by Your Copies")
+    for key, (override, bundled) in sorted(shadowed.items()):
+        check_warn(f"{key}: your copy at {override.path} replaces the bundled one",
+                   f"(yours {override.version or 'unversioned'}, bundled {bundled.version or 'unversioned'})")
+        f.manual_issues.append(f"Plugin '{key}' loads from {override.path} instead of the copy that ships with "
+                               f"Hermes. If you did not mean to override it, remove that folder.")
+
+
 @doctor_check("")  # best-effort: profile enumeration must never break doctor
 def _check_profiles(should_fix: bool, f: Finding) -> None:
     from hermes_constants import PROFILE_ID_RE

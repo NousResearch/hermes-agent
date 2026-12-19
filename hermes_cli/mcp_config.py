@@ -481,6 +481,7 @@ def _probe_single_server(
                     desc = desc[:77] + "..."
                 tools_found.append((t.name, desc))
             if details is not None:
+                details["dropped_tools"] = dict(getattr(server, "_dropped_tools", None) or {})
                 try:
                     import json as _json
                     from tools.mcp.schema import _convert_mcp_schema
@@ -1232,8 +1233,9 @@ def cmd_mcp_test(args):
         _info("Auth: none")
 
     start = time.monotonic()
+    details: dict = {}
     try:
-        tools = _probe_single_server(name, cfg)
+        tools = _probe_single_server(name, cfg, details=details)
     except Exception as exc:
         elapsed = time.monotonic() - start
         _error(f"Connection failed ({elapsed:.1f}s): {_probe_failure_reason(exc)}")
@@ -1241,6 +1243,8 @@ def cmd_mcp_test(args):
         return 1
     _success(f"Connected ({(time.monotonic() - start) * 1000:.0f}ms)")
     _success(f"Tools discovered: {len(tools)}")
+    for dropped_name, reason in sorted((details.get("dropped_tools") or {}).items()):
+        _warning(f"Skipped tool '{dropped_name}': its definition is invalid ({reason})")
     if tools:
         print()
         _print_tools(tools, 36, 55)

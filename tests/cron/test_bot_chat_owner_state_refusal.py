@@ -79,7 +79,9 @@ async def test_a_report_refused_for_owner_state_is_parked_then_admitted_once(wir
     assert 'Reminder: the tea is ready' in json.dumps(dict(rows[0].payload))
 
 
-@pytest.mark.parametrize('outcome', ['ready', 'suspended', 'permission_denied', 'admission_conflict'])
+@pytest.mark.parametrize('outcome', [
+    'ready', 'suspended', 'store_unavailable', 'ambiguous', 'permission_denied', 'admission_conflict',
+])
 @pytest.mark.asyncio
 async def test_a_parked_report_sent_through_the_delivery_queue_settles_only_after_its_hand_off(wired, monkeypatch, outcome):
     """The gateway's delivery queue finishes the row once the send returns, but a parked page
@@ -109,6 +111,23 @@ async def test_a_parked_report_sent_through_the_delivery_queue_settles_only_afte
             assert record['status'] == 'queued' and not record.get('refusals')
             monkeypatch.setattr(bot_chat_legacy, '_now', lambda: record.get('retry_at', 0) + 1)
         store._update_entry(route, lambda entry: setattr(entry, 'suspended', False))
+    elif outcome in ('store_unavailable', 'ambiguous'):
+        # Point only the parked target at an offline path (the fixture's
+        # open SQLite file cannot be renamed on Windows).
+        [path] = (wired.home / 'cron' / 'bot_chat_pending').glob('*.json')
+        [record] = _pending(wired)
+        if outcome == 'ambiguous':
+            path.write_text(json.dumps(dict(record, status='ambiguous')), encoding='utf-8')
+            await asyncio.to_thread(drain_legacy_pending)
+            assert settled_outcome('run-q') == 'failed' and not _admissions(wired)
+            return
+        path.write_text(json.dumps(dict(record, home=str(wired.home / 'offline'))), encoding='utf-8')
+        await asyncio.to_thread(drain_legacy_pending)
+        [pending] = _pending(wired)
+        assert pending['status'] == 'queued' and not pending.get('refusals')
+        assert settled_outcome('run-q') is None and not _admissions(wired)
+        pending['home'] = record['home']
+        path.write_text(json.dumps(pending), encoding='utf-8')
     elif outcome != 'ready':
         refusal = _refuse(monkeypatch, outcome)
         await asyncio.to_thread(drain_legacy_pending)

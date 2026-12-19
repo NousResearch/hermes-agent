@@ -17,6 +17,7 @@ from __future__ import annotations
 from typing import Any
 
 import errno
+import re
 import importlib.abc
 import importlib.util
 import os
@@ -692,6 +693,79 @@ if _legacy_post_swap is not None:
     raise SystemExit(_continue_legacy_post_swap(_handoff_path, argv_tail=_argv_tail))
 
 
+def _is_hermes_launch(root: Path) -> bool:
+    """Whether this process is a Hermes launch that may relaunch into the store interpreter.
+
+    ``hermes_bootstrap`` is imported by every Hermes entry point, but it is also imported as
+    an ordinary library when another program points ``sys.path`` at a checkout (a foreign
+    interpreter's plugin test, an embedding application). ``prepare_launch`` would answer
+    "stale" for that process too, and the exec below would replace it with the store
+    interpreter — which cannot run the foreign program and exits silently (#173100). A
+    relaunch therefore needs positive proof that the process IS Hermes: a relaunched child
+    (``relaunch_command`` sets its marker), a minted launcher (``_launchers`` pins its home
+    before importing this module), a process whose own identity lives inside the install
+    tree — a PATH launch of a published entry point (``sys.argv[0]`` names it), a script or
+    package inside it (``__main__`` resolves there: ``python cli.py`` /
+    ``python -m gateway.run``) — or an interpreter this install owns: its store Python
+    (the Desktop command wrapper's ``-c`` shape). Only a ``-c``/``-`` process on an
+    interpreter the install does not own runs as-is: a plugin test venv importing hermes
+    as a library.
+    """
+    if getattr(sys, "_hermes_relaunched", False) or getattr(sys, "_hermes_pin_default_home", False):
+        return True
+    argv0 = (sys.argv[0] if sys.argv else "").rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+    if re.sub(r"(?i)\.(exe|pyw)$", "", argv0) in ("hermes", "hermes-agent", "hermes-acp"):
+        return True
+    if _on_store_python(root):
+        return True
+    if _option_invocation():
+        return False
+    return _main_lives_in(root)
+
+
+def _option_invocation() -> bool:
+    """Whether Python was handed an option (``-c``/``-``) instead of a named script.
+
+    ``sys.orig_argv`` is what the interpreter itself was invoked with, so it survives a
+    bootstrap that rewrites ``sys.argv`` (a cron script's ``-c`` shim rebuilds argv around
+    its script; ``relaunch_command``'s child runs a prefixed ``-c`` body and re-enters this
+    module). With no script to place, such a process can only be Hermes through the
+    interpreter checks above (the Desktop command wrapper's shape) — an anonymous ``-c``
+    that merely imports hermes as a library stays rejected.
+    """
+    return sys.orig_argv[1:2] in (["-c"], ["-"])
+
+
+def _main_lives_in(root: Path) -> bool:
+    """Whether ``__main__`` — the script or package Python ran — is inside *root*."""
+    main_module = sys.modules.get("__main__")
+    origin = getattr(main_module, "__file__", None) or getattr(
+        getattr(main_module, "__spec__", None), "origin", None)
+    if not origin:
+        return False
+    try:
+        resolved = Path(origin).resolve()
+    except OSError:
+        return False
+    return resolved.is_relative_to(root)
+
+
+def _on_store_python(root: Path) -> bool:
+    """Whether this interpreter is the store Python this install resolved (the Desktop
+    command wrapper's shape). The lexical rule venv_sync._relaunch_target uses, never
+    resolve(): a symlinked store interpreter is not the binary it points at."""
+    try:
+        from hermes_cli._launchers import resolve_store_python
+
+        store_python = resolve_store_python(root)
+    except Exception:
+        return False
+    return store_python is not None and (
+        os.path.normcase(os.path.abspath(store_python))
+        == os.path.normcase(os.path.abspath(sys.executable))
+    )
+
+
 class RelaunchExit(SystemExit):
     """Exit carrying a relaunched child's status: that child already produced this run's output,
     so callers that report their own boot failures (the Bot Chat delivery runner) must not."""
@@ -708,8 +782,10 @@ _pm_repair = command_argv(sys.argv[1:])[:2] == ["pm", "repair"]
 if not _pm_repair:
     from hermes_cli.venv_sync import prepare_launch, relaunch_command
 
+    # A library import from a foreign interpreter (#173100) must run as-is: only a genuine
+    # Hermes launch may hand itself to the store interpreter below.
     try:
-        _launch_python = prepare_launch(_root, sys.argv[1:])
+        _launch_python = prepare_launch(_root, sys.argv[1:]) if _is_hermes_launch(_root) else None
         if _launch_python is not None:
             _main_spec = getattr(sys.modules.get("__main__"), "__spec__", None)
             _command = relaunch_command(
@@ -731,7 +807,8 @@ if not _pm_repair:
         # usable Hermes plus a warning. Activation below is the real gate — a tree whose
         # dependencies cannot load still exits with the repair remedy.
         print(f"hermes: source-update completion failed: {exc}; "
-              "running with the previous dependencies — run `hermes update` to finish it",
+              "running with the previous dependencies — run `hermes update` to finish it "
+              "(HERMES_DISABLE_LAZY_INSTALLS=1 skips this check entirely)",
               file=sys.stderr)
     try:
         recover_if_needed(_root)

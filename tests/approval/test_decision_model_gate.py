@@ -194,6 +194,8 @@ def test_enforce_an_unlisted_class_keeps_the_human_gate(monkeypatch, tmp_path):
     assert len(asks) == 1
     assert asks[0]["description"] == "recursive delete"
     assert "is not an auto-pass class" in asks[0]["model_reason"]
+    assert records[0]["disposition"] == "existing"
+    assert hooks == []
 
 
 def test_enforce_a_prompt_band_verdict_asks_even_over_a_session_grant(monkeypatch, tmp_path):

@@ -121,7 +121,7 @@ def finish(info: dict, session_id: str | None, *, ask: bool) -> None:
         return  # clean and idle: removed with its branch, as before the shared gateway
     # Quitting detaches a viewer; the gateway may still be executing in
     # this checkout and future resumes retain its frozen cwd.
-    if session_id:
+    if session_id and not info.get("adapter"):
         # The launch lock names this (exiting) pid; hand it to the session so a later
         # launch's stale prune keeps the tree while the session is resumable.
         from hermes_cli.worktree_ops import _retain_worktree_for_session, _retention_store

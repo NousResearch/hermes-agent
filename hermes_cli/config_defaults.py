@@ -467,12 +467,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "archive_dirty": True,  # false = never remove a dirty/unpushed tree (the pre-archive behaviour)
         # Untracked files larger than this (MB) are not archived, so a tree holding one is kept.
         "archive_max_file_mb": 50,
-        # The sweep deletes archive refs older than this many days. 0 keeps them forever.
-        "archive_retention_days": 30,
+        "archive_retention_days": 30,  # the sweep deletes archive refs older than this many days; 0 = keep forever
         # Optional size budget (GB) for idle trees: past it the oldest idle trees are archived and
         # removed first. Live, young and Kanban trees are never counted or touched. 0 = off.
         "max_total_gb": 0,
         "install_state_retention_days": 14,  # installs/<key> of a missing checkout, unused this long, goes; 0 = never
+        "adapter": {"create": [], "remove": [], "timeout_s": 60},  # opt-in -w outside Git: git-worktrees docs
     },
     # Filesystem checkpoints: snapshot the working directory once per turn (on the first
     # write_file/patch call); restore with /rollback. Opt-in via `hermes chat --checkpoints` or

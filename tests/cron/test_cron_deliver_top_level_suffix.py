@@ -67,3 +67,12 @@ def test_an_accidentally_flat_target_still_warns(monkeypatch, caplog):
     with caplog.at_level(logging.WARNING, logger=sd.logger.name):
         _prepare({"platform": "slack", "chat_id": "C0TEAM", "thread_id": None})
     assert "lost it" in caplog.text
+
+
+def test_none_after_a_thread_is_refused_and_reported(monkeypatch):
+    """``telegram:<chat>:<thread>:none`` contradicts itself: nothing is sent, and the run result says why."""
+    monkeypatch.setattr(sd, "_get_home_target_chat_id", lambda platform: "DHOME")
+    skipped: list = []
+    job = {"id": "j1", "deliver": "telegram:167384518:631677:none", "origin": TELEGRAM_ORIGIN}
+    assert sd._resolve_delivery_targets(job, skipped=skipped) == []
+    assert any("cannot follow a thread" in s and "telegram:<chat>:none" in s for s in skipped), skipped

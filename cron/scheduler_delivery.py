@@ -619,10 +619,6 @@ def cron_delivery_targets() -> list[dict]:
     return targets
 
 
-# Cron-only deliver-token suffix that selects a chat's top level instead of the origin thread.
-_TOP_LEVEL_SUFFIX = ":none"
-
-
 def _origin_thread_is_stale(origin: dict) -> bool:
     """True when a Slack origin's thread is a stale creation-turn artifact. Thread-per-message
     Slack stamps each top-level message id as the session thread (a KEY, not a location); old jobs
@@ -703,11 +699,7 @@ def _resolve_single_delivery_target(
     if ":" in deliver_value:
         platform_name, rest = deliver_value.split(":", 1)
         platform_key = platform_name.lower()
-        # ``<platform>:<chat>:none`` pins the chat's top level: no origin-thread inherit (#148033).
-        # Stripped here, before the platform parser, so no adapter has to know the suffix.
-        top_level = rest.lower().endswith(_TOP_LEVEL_SUFFIX) and len(rest) > len(_TOP_LEVEL_SUFFIX)
-        if top_level:
-            rest = rest[:-len(_TOP_LEVEL_SUFFIX)]
+        rest, top_level = _origin.split_top_level(rest)
         from gateway.outbound.send import prepare_send_message_platforms, resolve_send_target
         prepare_send_message_platforms()
         # pass_unresolved_references: no model in the loop to react; an unknown-to-directory target
@@ -717,6 +709,7 @@ def _resolve_single_delivery_target(
         if resolution_error and _unloaded.moved_platform_hint(platform_key):
             # No plugin here to parse it; resolve_cron_destination sends it only where a route serves it.
             chat_id, thread_id, resolution_error = _unloaded._moved_platform_ref(platform_key, rest)
+        resolution_error = resolution_error or _origin.top_level_error(platform_key, thread_id, top_level)
         if resolution_error:
             # Recorded in the run result, not only logged: another target reaching its chat must not
             # hide this one (a saved route to a platform that left core carries its install command).
@@ -724,21 +717,8 @@ def _resolve_single_delivery_target(
             if skipped is not None:
                 skipped.append(f"delivery target '{deliver_value}' skipped: {resolution_error}")
             return None
-        # Chat-only target on the origin chat adopts the origin lane where it is a durable place
-        # (Telegram topic, Slack thread); Matrix/Mattermost threads are per-message ids -> top-level.
-        if top_level and thread_id is not None:
-            logger.warning("Invalid cron delivery target '%s': ':none' cannot follow a thread", deliver_value)
-            return None
-        if (
-            thread_id is None and platform_key in ("telegram", "slack")
-            and not top_level
-            and origin
-            and str(origin.get("platform") or "").lower() == platform_key
-            and str(origin.get("chat_id")) == str(chat_id)
-            and origin.get("thread_id")
-            and not _origin_thread_is_stale(origin)
-        ):
-            thread_id = origin.get("thread_id")
+        thread_id = _origin.adopt_origin_thread(
+            origin, platform_key, chat_id, thread_id, top_level, _origin_thread_is_stale)
         target = {
             "platform": platform_name,
             "chat_id": chat_id,

@@ -367,6 +367,23 @@ class TestUnicodeSpaceAndMinusNormalized:
         assert "標題\u3000第二章" in new, f"Got {new!r}"
 
 
+@pytest.mark.parametrize("file_form,old_form", [("NFD", "NFC"), ("NFC", "NFD")])
+def test_canonically_equivalent_text_matches_and_keeps_file_form(file_form, old_form):
+    """Port of anomalyco/opencode#70876: a decomposed (macOS-saved) file must match the
+    model's composed text exactly — Hangul/Vietnamese otherwise never match at all — and
+    the edit keeps the file's own normalization form."""
+    import unicodedata
+
+    def f(s, form):
+        return unicodedata.normalize(form, s)
+
+    content = f("title = 'Xin chào thế giới'\nmsg = '안녕하세요'\nlabel = 'Résumé'\n", file_form)
+    new, count, strategy, err = fuzzy_find_and_replace(
+        content, f("msg = '안녕하세요'", old_form), f("msg = '감사합니다'", old_form))
+    assert (count, strategy, err) == (1, "exact", None)
+    assert new == f("title = 'Xin chào thế giới'\nmsg = '감사합니다'\nlabel = 'Résumé'\n", file_form)
+
+
 class TestBlockAnchorThreshold:
     """Tests for the raised block_anchor threshold (Bug 4)."""
 

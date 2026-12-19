@@ -11,6 +11,7 @@ still land on the intended region::
 
 import bisect
 import re
+import unicodedata
 from difflib import SequenceMatcher
 from typing import Callable, Iterable, Optional
 
@@ -437,6 +438,8 @@ def fuzzy_find_and_replace(content: str, old_string: str, new_string: str,
     # would accept the raw paste and write the prefixes into the file.
     keep = kept_lines if keep_line_endings and kept_lines is not None else keep_line_endings
     result = _run_strategy_chain(content, old_string, new_string, replace_all, _PRECISE_STRATEGIES, keep)
+    if result is None:
+        result = _canonical_form_retry(content, old_string, new_string, replace_all, keep)
     stripped = None if result else _gutter_stripped_old(content, old_string)
     if result is None and stripped is not None:
         result = _gutter_recovery(content, *stripped, new_string, replace_all, correction_notes, keep)
@@ -449,6 +452,25 @@ def fuzzy_find_and_replace(content: str, old_string: str, new_string: str,
     if result[3] is None and correction_note and correction_notes is not None:
         correction_notes.append(correction_note)
     return result
+
+
+def _canonical_form_retry(content: str, old_string: str, new_string: str, replace_all: bool,
+                          keep_line_endings: KeepEndings) -> Optional[tuple]:
+    """Retry the precise chain with both strings in the other Unicode canonical form.
+
+    Models emit composed (NFC) text, but files saved on macOS or by some editors hold
+    decomposed (NFD) text: Hangul, Vietnamese and accented Latin then never compare equal
+    and the edit misses or lands on the similarity tier. Converting ``new_string`` the same
+    way keeps the file in the form it already uses.
+    """
+    for form in ("NFC", "NFD"):
+        old = unicodedata.normalize(form, old_string)
+        if old != old_string:
+            result = _run_strategy_chain(content, old, unicodedata.normalize(form, new_string),
+                                         replace_all, _PRECISE_STRATEGIES, keep_line_endings)
+            if result is not None:
+                return result
+    return None
 
 
 def _run_strategy_chain(content: str, old_string: str, new_string: str, replace_all: bool,

@@ -1180,6 +1180,11 @@ def create_task(
     parents = tuple(p for p in parents if p)
     skills_list = _normalize_task_skills(skills)
 
+    # Normalize before any lookup or insert: "" and blanks are not keys. The
+    # UNIQUE partial index's predicate includes "", so treating it as a key
+    # would let the second create hit a constraint instead of making a task.
+    idempotency_key = (idempotency_key or "").strip() or None
+
     # Lock-free fast path for replays. Only the re-check inside write_txn below is
     # authoritative: two creates can both miss here.
     if idempotency_key:

@@ -737,13 +737,49 @@ function useThreadScrollStorageKey(sessionKey: string | null | undefined, scroll
   return scrollOwner.storageKey
 }
 
+// Reading intent lasts until restore is cancelled by input or replaced by a jump.
+// Both a live runStart event and the initial isRunning snapshot may arrive
+// before history backfill, when the clamped viewport looks near the bottom.
+function useReplyRestore() {
+  const loadTargetRef = useRef<ThreadScrollState>(THREAD_SCROLL_BOTTOM)
+  const applyRestoreRef = useRef<(() => void) | null>(null)
+  const restoringReply = useCallback(() => {
+    const target = loadTargetRef.current
+
+    return Boolean(applyRestoreRef.current && target.kind === 'offset' && target.anchor)
+  }, [])
+
+  return { applyRestoreRef, loadTargetRef, restoringReply }
+}
+
+function useRunningRestore(
+  isRunning: boolean,
+  hasGroups: boolean,
+  sessionKey: string | null | undefined,
+  restoringReply: () => boolean,
+  cancelRestoreRef: RefObject<(() => void) | null>
+) {
+  // A thread can mount with a run already active, without a runStart event.
+  // That is not reader input. Keep an anchored restore alive until the reply
+  // mounts: the first page may contain only the live tail, not the saved row.
+  useEffect(() => {
+    if (isRunning && !restoringReply()) {
+      cancelRestoreRef.current?.()
+    }
+  }, [hasGroups, isRunning, restoringReply, sessionKey])
+}
+
 // New run → snap to the latest turn only when already near the bottom.
 function useThreadRunStartSnap(
+  restoringReply: () => boolean,
   cancelRestoreRef: RefObject<(() => void) | null>,
   scrollRef: RefObject<HTMLElement | null>,
   scrollToBottomUnlessSelecting: (...args: Parameters<ScrollToBottom>) => unknown
 ): void {
   useAuiEvent('thread.runStart', () => {
+    if (restoringReply()) {
+      return
+    }
     cancelRestoreRef.current?.()
     const el = scrollRef.current
 
@@ -857,9 +893,8 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   const settleActiveRef = useRef(false)
   // What the in-flight load is steering toward; decides whether a backfill
   // step may anchor while the load is still unsettled.
-  const loadTargetRef = useRef<ThreadScrollState>(THREAD_SCROLL_BOTTOM)
+  const { applyRestoreRef, loadTargetRef, restoringReply } = useReplyRestore()
   const cancelRestoreRef = useRef<(() => void) | null>(null)
-  const applyRestoreRef = useRef<(() => void) | null>(null)
   // Pages auto-spent toward the current parked offset; reset at each park.
   const autoGrowPagesRef = useRef(0)
   // Bumped when the settle loop parks an offset, so the grow effect below
@@ -1041,7 +1076,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     scrollToBottomUnlessSelecting
   })
   useThreadEditHold(scrollRef, stopScroll)
-  useThreadRunStartSnap(cancelRestoreRef, scrollRef, scrollToBottomUnlessSelecting)
+  useThreadRunStartSnap(restoringReply, cancelRestoreRef, scrollRef, scrollToBottomUnlessSelecting)
 
   // Live scroll state of the CURRENT session, updated on every scroll event
   // AND on content height changes (ResizeObserver). The RO leg is what keeps
@@ -1473,6 +1508,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       // A jump replaces reading intent, including an in-flight prepend anchor.
       // Re-arm resize protection: deferred markdown may grow after this click.
       target = THREAD_SCROLL_BOTTOM
+      loadTargetRef.current = target
       restoreFromBottomRef.current = null
       liveScrollStateRef.current = target
       restoreActive = true
@@ -1550,12 +1586,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     return holdSessionSwitching(scrollRef.current)
   }, [paneVisible, scrollRef, sessionLoading])
 
-  // A thread can mount with a run already active, without a runStart event.
-  useEffect(() => {
-    if (isRunning) {
-      cancelRestoreRef.current?.()
-    }
-  }, [hasGroups, isRunning, sessionKey])
+  useRunningRestore(isRunning, hasGroups, sessionKey, restoringReply, cancelRestoreRef)
 
   // A window request owns no position while in flight. Capture at application
   // time, when the reader may be somewhere else. A session/visibility change

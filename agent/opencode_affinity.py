@@ -128,12 +128,9 @@ def is_commandcode_target(provider: Optional[str], base_url: Optional[str]) -> b
     normalized_provider = str(provider or "").strip().lower()
     if normalized_provider in _COMMANDCODE_PROVIDERS:
         return True
-    try:
-        from agent.anthropic_endpoints import _is_commandcode_endpoint
+    from utils import base_url_host_matches
 
-        return _is_commandcode_endpoint(str(base_url or ""))
-    except Exception:
-        return False
+    return base_url_host_matches(str(base_url or ""), "commandcode.ai")
 
 
 def _sanitize_commandcode_session_id(raw: str) -> str:

@@ -42,11 +42,6 @@ def _is_opencode_endpoint(base_url: str | None) -> bool:
     return base_url_host_matches(base_url or "", "opencode.ai")
 
 
-def _is_commandcode_endpoint(base_url: str | None) -> bool:
-    """CommandCode's API endpoints (commandcode.ai, e.g. api.commandcode.ai)."""
-    return base_url_host_matches(base_url or "", "commandcode.ai")
-
-
 # Kimi / Moonshot family model-name prefixes: official slugs (``kimi-k2.5``, ``kimi_thinking``,
 # ``moonshot-v1-8k``) and release lines (``k1.5-…``, ``k2-thinking``, ``k25-…``, ``k3.x``/``k3-…``).
 # Matched case-insensitively after stripping any ``vendor/`` prefix.

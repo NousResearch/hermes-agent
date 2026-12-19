@@ -3540,6 +3540,7 @@ export const en: Translations = {
       rollupNeedsYou: count => `${count} needs you`,
       rollupWorking: count => `${count} working`,
       rollupRunning: count => `${count} running`,
+      rollupUnread: count => `${count} unread`,
       handoffOrigin: platform => `Handed off from ${platform}`,
       ownedByProfile: profile => `Profile: ${profile}`,
       renamed: 'Renamed',

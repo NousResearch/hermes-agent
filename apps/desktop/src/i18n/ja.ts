@@ -2670,6 +2670,7 @@ export const jaOverrides = {
       rollupNeedsYou: count => `${count} 確認待ち`,
       rollupWorking: count => `${count} 作業中`,
       rollupRunning: count => `${count} 実行中`,
+      rollupUnread: count => `${count} 件未読`,
       handoffOrigin: platform => `${platform} から引き継ぎ`,
       ownedByProfile: profile => `プロファイル: ${profile}`,
       renamed: '名前を変更しました',

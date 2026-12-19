@@ -3129,6 +3129,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       rollupNeedsYou: (count: number) => string
       rollupWorking: (count: number) => string
       rollupRunning: (count: number) => string
+      rollupUnread: (count: number) => string
       handoffOrigin: (platform: string) => string
       ownedByProfile: (profile: string) => string
       renamed: string

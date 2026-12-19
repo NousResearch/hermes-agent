@@ -4085,6 +4085,7 @@ export const frOverrides = {
       rollupNeedsYou: count => `${count} vous attend`,
       rollupWorking: count => `${count} en cours`,
       rollupRunning: count => `${count} actif`,
+      rollupUnread: count => (count === 1 ? '1 non lu' : `${count} non lus`),
       handoffOrigin: platform => `Transférée depuis ${platform}`,
       ownedByProfile: profile => `Profil : ${profile}`,
       renamed: 'Renommée',

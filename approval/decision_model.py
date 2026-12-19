@@ -690,7 +690,7 @@ def _verdict(disposition: str, reason: str, *, enforce: bool) -> Verdict:
 
 
 def decide(result: dict | None, command: str, findings: list[tuple[str, str]], config: dict, *,
-           enforce: bool) -> Verdict:
+           enforce: bool, class_scan: tuple[set[str], bool] | None = None) -> Verdict:
     """Turn a score into a verdict, keeping the existing gate authoritative.
 
     ``skipped`` when the block opts out with ``enabled: false``, ``model_unavailable`` when scoring
@@ -698,6 +698,12 @@ def decide(result: dict | None, command: str, findings: list[tuple[str, str]], c
     or every pattern key is listed in ``auto_pass_classes``; a score at or above
     ``prompt_threshold`` with a truthy ``prompt_band`` prompts by model. Everything else stays
     ``existing``.
+
+    *class_scan* is the decision step's independent ``(keys, complete)`` scan of the whole command
+    (see :func:`approval.decision_model_gate.dangerous_class_scan`). When given, a model pass needs
+    every key it found to be listed too, and an incomplete scan never passes: the gate's finding
+    list keeps only the first verb-level match, so on its own it cannot prove the command holds
+    nothing else. ``None`` keeps the finding-list test alone.
     """
     pass_threshold = _number(config, "pass_threshold", DEFAULT_PASS_THRESHOLD)
     prompt_threshold = _number(config, "prompt_threshold", DEFAULT_PROMPT_THRESHOLD)
@@ -719,15 +725,23 @@ def decide(result: dict | None, command: str, findings: list[tuple[str, str]], c
             f"the command is over the scorer's limit of {COMMAND_LIMIT} characters and was scored "
             f"on a cut of it (gate score {gate:.2f} of that cut)", detail), enforce=enforce)
     if gate < pass_threshold:
-        keys = [str(key) for key, _ in (findings or [])]
+        keys = {str(key) for key, _ in (findings or [])}
+        scanned_complete = True
+        if class_scan is not None:
+            scanned, scanned_complete = class_scan
+            keys |= {str(key) for key in scanned}
         classes = config.get("auto_pass_classes") or []
         listed = isinstance(classes, (list, tuple, set, frozenset))
-        eligible = not keys or (listed and all(key in classes for key in keys))
+        eligible = scanned_complete and (not keys or (listed and all(key in classes for key in keys)))
         score = f"decision model gate score {gate:.2f} is below the pass threshold {pass_threshold:.2f}"
         if eligible:
             return _verdict("passed_by_model", _join_reason(score, detail), enforce=enforce)
+        if not scanned_complete:
+            return _verdict("existing", _join_reason(
+                f"{score}, but the whole command could not be scanned cleanly for its other classes",
+                detail), enforce=enforce)
         return _verdict("existing", _join_reason(
-            f"{score}, but {', '.join(keys)} is not an auto-pass class", detail), enforce=enforce)
+            f"{score}, but {', '.join(sorted(keys))} is not an auto-pass class", detail), enforce=enforce)
     if gate >= prompt_threshold and config.get("prompt_band"):
         score = (f"decision model gate score {gate:.2f} is at or above the prompt threshold "
                  f"{prompt_threshold:.2f}")

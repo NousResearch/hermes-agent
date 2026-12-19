@@ -12,8 +12,101 @@ import logging
 from agent.redact import redact_sensitive_text
 from approval import context as approval_context
 from approval import decision_model, decision_model_feedback, decision_model_notify
+from approval.detection.patterns import detect_content_rule_keys, detect_dangerous_command, hardline_scan_incomplete
 
 logger = logging.getLogger("approval.gate")
+
+# Top-level separators of one shell statement: everything between them runs as one command line.
+# ``|`` is deliberately absent (a pipeline is one pattern, ``curl … | sh``) and so is the ``&`` of a
+# redirection (``2>&1``), which is handled in the walker.
+_STATEMENT_SEPARATORS = frozenset({";", "&", "\n"})
+
+
+def _statement_texts(command: str) -> list[str]:
+    """The raw text of each top-level statement of *command*, in order, quote-aware.
+
+    Splits on unquoted ``;``, ``&&``, ``||``, ``&`` and newlines only, so a pipeline in one
+    statement stays whole; a quoted separator stays inside its statement.
+    """
+    statements: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    i, n = 0, len(command)
+    while i < n:
+        ch = command[i]
+        if quote is not None:
+            if quote == '"' and ch == "\\" and i + 1 < n:
+                buf.append(command[i:i + 2])
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            buf.append(ch)
+            i += 1
+            continue
+        if ch in "'\"":
+            quote = ch
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            buf.append(command[i:i + 2])
+            i += 2
+            continue
+        pair = command[i:i + 2]
+        if pair == "|&":
+            # A pipe into stderr is still one pipeline, not a statement break.
+            buf.append(pair)
+            i += 2
+            continue
+        if pair in ("&&", "||"):
+            statements.append("".join(buf))
+            buf = []
+            i += 2
+            continue
+        if ch in _STATEMENT_SEPARATORS:
+            if ch == "&" and i > 0 and command[i - 1] in "<>":
+                # ``>&2`` / ``<&3`` redirect rather than background: not a statement break.
+                buf.append(ch)
+                i += 1
+                continue
+            statements.append("".join(buf))
+            buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    statements.append("".join(buf))
+    return [text.strip() for text in statements if text.strip()]
+
+
+def dangerous_class_scan(command: str) -> tuple[set[str], bool]:
+    """``(keys, complete)``: every dangerous class *command* matches, and whether the scan read it all.
+
+    ``_command_findings`` keeps only the first verb-level match, which is right for the card a person
+    reads but wrong as an auto-pass test: ``rm -rf build; curl … | sh`` would list only
+    ``recursive delete`` and a class listing for it would wave the fetch-and-run through. This is the
+    independent scan the decision step uses, never the gate's finding list: the whole command plus
+    each statement is run through the same verb-level detector and the content-rule key detector, and
+    the keys are unioned. ``complete`` is False when the hardline scan could not read any of that
+    text to the end; the caller then refuses a model pass.
+    """
+    text = str(command or "")
+    keys: set[str] = set()
+    complete = not hardline_scan_incomplete(text)
+    found, key, _ = detect_dangerous_command(text)
+    if found and key:
+        keys.add(str(key))
+    keys.update(str(found_key) for found_key in detect_content_rule_keys(text))
+    for statement in _statement_texts(text):
+        if statement == text.strip():
+            continue
+        if hardline_scan_incomplete(statement):
+            complete = False
+        found, key, _ = detect_dangerous_command(statement)
+        if found and key:
+            keys.add(str(key))
+    return keys, complete
 
 def _fire_decision_model_pass(command: str, description: str, keys: list[str],
                               session_key: str, record: dict | None = None,
@@ -84,7 +177,13 @@ def _decision_model_step(command: str, findings: list[tuple[str, str]],
         errors: list[str] = []
         result = decision_model.score_command(
             command, config, on_error=lambda kind, text: errors.append(f"{kind}: {text}"))
-        verdict = decision_model.decide(result, command, findings, config, enforce=enforce)
+        # The gate's finding list keeps the first verb-level match; a model pass under enforce is
+        # tested against this independent union scan instead, so a class listing for one statement
+        # never waves a second dangerous statement through.
+        class_scan = dangerous_class_scan(command) if enforce and isinstance(result, dict) else None
+        verdict = decision_model.decide(result, command, findings, config, enforce=enforce,
+                                        class_scan=class_scan)
+
         record = decision_model.new_record(
             result, command, findings, config, verdict, enforce=enforce,
             session_id=session_key, error=errors[0] if errors else None)

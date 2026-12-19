@@ -62,6 +62,19 @@ test('a split unit gets its shard, and a failing unit fails its shard after the 
   ])
 }, 60_000)
 
+test('CI requests JSON only from the desktop UI check and keeps its shard and console reporter', () => {
+  const root = workspace('ui-report', { other: 'node ../../print-args.mjs' })
+  const run = spawnSync(process.execPath, [script, '--shard=1/1'], {
+    cwd: root, encoding: 'utf8', timeout: 50_000,
+    env: { ...process.env, GITHUB_ACTIONS: 'true', RUNNER_TEMP: scratch },
+  })
+  expect(run.status, run.stderr).toBe(0)
+  expect(run.stdout).toContain(
+    `ui args: --shard=1/1 --reporter=default --reporter=json --outputFile=${join(scratch, 'desktop-ui.json')}`,
+  )
+  expect(run.stdout.match(/^ui args: .*--reporter=json/gm)).toHaveLength(1)
+}, 60_000)
+
 test('a shard with no check to run fails instead of reporting green', () => {
   // Units without a measured cost are placed largest-first: two shards, one unit -> one empty shard.
   const root = join(scratch, 'single')

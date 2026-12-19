@@ -183,9 +183,26 @@ jobs:
       # shard. An empty list (or an empty shard) is an error and not an empty
       # run, because an empty run reports green after it checks nothing.
       - name: Run all workspace checks
+        id: workspace
         env:
           OXLINT_WARN_BASE: ${{ steps.lint-base.outputs.base }}
         run: just check-js-ci --shard "${{ matrix.shard }}/${{ strategy.job-total }}"
+      - name: Select failed desktop UI assertions
+        id: ui-failures
+        if: failure() && steps.workspace.outcome == 'failure'
+        run: |
+          report="$RUNNER_TEMP/desktop-ui.json"
+          if [[ -f "$report" ]] && jq -e '.numFailedTests > 0' "$report" > /dev/null; then
+            cp "$report" node_modules/desktop-ui.json
+            echo "report=node_modules/desktop-ui.json" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Summarize failed desktop UI assertions
+        if: failure() && steps.ui-failures.outputs.report != ''
+        continue-on-error: true
+        uses: Mattbusel/throng/actions/test-summary@5fc62f88f474d9072680c1f35a4ecf9566f3611a
+        with:
+          report: ${{ steps.ui-failures.outputs.report }}
+          token: ''
       - name: Check the checkout is clean
         # Last step of every job (tests/ci/test_clean_worktree_check.py): a test or CI step that
         # leaves an untracked or modified file in the checkout is reported here. Runs only when

@@ -797,6 +797,38 @@ class TestBrowserExec:
         result = json.loads(bu_cli.browser_exec("   "))
         assert "error" in result
 
+    def test_comment_only_code_rejected_before_launch(self, tmp_path, monkeypatch):
+        # #170333: the model sent only the step-label comment; the harness ran nothing and every call
+        # came back as success with empty output, so the model looped without a clue.
+        marker = tmp_path / "launched"
+        cli = _fake_cli(tmp_path, f'cat > /dev/null\ntouch "{marker}"\n')
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
+        result = json.loads(bu_cli.browser_exec("# Navigating to the docs page\n\n    # then read it\n"))
+        assert "only comments" in result["error"]
+        assert "print(page_info())" in result["error"]
+        assert not marker.exists()
+
+    @pytest.mark.parametrize("code", ["# Reading the title\nprint(js('document.title'))",
+                                      's = """\n# inside a string, not a comment\n"""\nprint(s)'])
+    def test_step_comment_with_code_still_runs(self, tmp_path, monkeypatch, code):
+        cli = _fake_cli(tmp_path, "cat > /dev/null\necho ran\n")
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
+        result = json.loads(bu_cli.browser_exec(code))
+        assert result["output"].strip() == "ran"
+
+    @pytest.mark.parametrize("code", ["step: read the title", "Navigating to the docs page\nthen read it",
+                                      "print(page_info()"])
+    def test_code_that_does_not_parse_is_rejected_before_launch(self, tmp_path, monkeypatch, code):
+        # The harness runs `code` with exec(), so a step label written as prose (no `#`) or an
+        # unclosed call can run nothing; it used to reach the CLI and fail with a raw traceback.
+        marker = tmp_path / "launched"
+        cli = _fake_cli(tmp_path, f'cat > /dev/null\ntouch "{marker}"\n')
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
+        result = json.loads(bu_cli.browser_exec(code))
+        assert "is not valid Python" in result["error"] and "line " in result["error"]
+        assert "print(page_info())" in result["error"]
+        assert not marker.exists()
+
     def test_code_piped_on_stdin(self, tmp_path, monkeypatch):
         cli = _fake_cli(tmp_path, 'code=$(cat)\necho "got:$code"\n')
         monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])

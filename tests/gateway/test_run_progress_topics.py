@@ -882,9 +882,9 @@ def test_discord_truncated_tool_url_links_to_full_destination(monkeypatch, tmp_p
 
     assert result["final_response"] == "done"
     assert adapter.sent
-    visible = UrlPreviewAgent.URL[:37] + "..."
-    label = visible.removeprefix("https://")
-    assert f"[{label}](<{UrlPreviewAgent.URL}>)" in adapter.sent[0]["content"]
+    content = adapter.sent[0]["content"]  # full URL kept in target; meaningful tail stays visible
+    assert f"](<{UrlPreviewAgent.URL}>)" in content
+    assert "/tool-progress" in content and "..." in content
 
 
 class CommentaryAgent:

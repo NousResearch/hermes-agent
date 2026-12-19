@@ -151,6 +151,57 @@ def test_genuine_hermes_launch_still_relaunches(tmp_path):
             f"the genuine {mode} launch did not re-exec into the relaunch target")
 
 
+def test_in_tree_venv_module_does_not_relaunch(tmp_path):
+    """(#173100, PR #173189) ``__main__`` inside the install is Hermes proof — except under
+    an in-tree venv: pre-PM installs keep ``<root>/venv/``, and a module of THAT interpreter's
+    site-packages (``<root>/venv/bin/python -m fakerunner``) imports hermes as a library
+    exactly like a foreign interpreter would. Its ``-m`` run must survive: only the launch
+    guard may stop the exec, so no store facts are staged and ``prepare_launch`` itself is
+    stubbed to answer stale."""
+    root = _stage_root(tmp_path)
+    marker = tmp_path / "marker"
+    site_packages = root / "venv" / "lib" / "python3.12" / "site-packages"
+    site_packages.mkdir(parents=True)
+    (site_packages / "fakerunner.py").write_text(
+        textwrap.dedent(f"""
+            import sys
+            from pathlib import Path
+
+            sys.path.insert(0, {str(root)!r})  # the staged bootstrap is the module under test
+            sys.path.insert(1, {str(REPO)!r})
+            from hermes_cli import venv_sync
+
+            # Stale, and the relaunch target exists and works: on a foreign import the
+            # process must keep running; only the launch guard may stop the exec.
+            venv_sync.prepare_launch = lambda *_a, **_k: Path(sys.executable)
+
+            import os
+
+            def _execv_hijack(*_a, **_k):
+                Path({str(marker)!r}).write_text("HIJACKED", encoding="utf-8")
+                os._exit(97)
+
+            os.execv = _execv_hijack
+            Path({str(marker)!r}).write_text("IMPORTED", encoding="utf-8")
+            import hermes_bootstrap  # __main__ is this module, inside the venv under the root
+            Path({str(marker)!r}).write_text("SURVIVED", encoding="utf-8")
+            print("ALIVE")
+        """),
+        encoding="utf-8",
+    )
+    env = _child_env(tmp_path)
+    env["PYTHONPATH"] = str(site_packages)  # where ``-m fakerunner`` resolves, like a real venv's site
+    result = subprocess.run(
+        [sys.executable, "-m", "fakerunner", "chat"],
+        cwd=str(tmp_path), env=env,
+        capture_output=True, text=True, timeout=120, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "ALIVE" in result.stdout, "the bootstrap did not run the imported program to its end"
+    assert marker.read_text(encoding="utf-8") == "SURVIVED", (
+        "the bootstrap replaced this in-tree venv process instead of running as imported")
+
+
 def test_failed_completion_names_the_skip_env_var(tmp_path):
     """A genuine launch whose completion fails must stay usable AND say the remedy: the
     ``HERMES_DISABLE_LAZY_INSTALLS=1`` escape hatch — not a silent exit."""

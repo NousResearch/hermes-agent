@@ -42,7 +42,7 @@ from cron.jobs_normalize import (
 )
 from cron import jobs_time
 from cron.scheduler_ownership import _claim_owner_is_dead
-from cron import extra_fire, jobs_error_text, store_health
+from cron import extra_fire, jobs_error_text, jobs_removal, store_health
 from typing import Optional, Dict, List, Any, Callable, Set, Tuple, Union, Collection
 
 logger = logging.getLogger(__name__)
@@ -2308,20 +2308,20 @@ def rearm_oneshot(job_id: str, run_at: Any) -> Optional[dict[str, Any]]:
 
 def remove_job(job_id: str) -> bool:
     """Remove a job by ID or name."""
-    job = resolve_job_ref(job_id)
-    if not job:
+    if not (job := resolve_job_ref(job_id)):
         return False
     canonical_id = job["id"]
     with _jobs_lock():
         jobs = load_jobs()
-        original_len = len(jobs)
-        jobs = [j for j in jobs if j["id"] != canonical_id]
-        if len(jobs) == original_len:
+        remaining = [j for j in jobs if j["id"] != canonical_id]
+        if len(remaining) == len(jobs):
             return False
+        marker = _self_removal_delivery.get()
+        if marker is None or marker.job_id != canonical_id:
+            jobs_removal.check_subprocess_removal(canonical_id)
         # Resolve BEFORE saving so a legacy unsafe ID fails closed without a half-applied removal.
         job_output_dir = _job_output_dir(canonical_id)
-        save_jobs(jobs, removed_ids={canonical_id})
-        marker = _self_removal_delivery.get()
+        save_jobs(remaining, removed_ids={canonical_id})
         if marker is not None and marker.job_id == canonical_id:
             marker.removed = True
         else:  # someone else removed it: its live run must stop, not burn tokens to a discard

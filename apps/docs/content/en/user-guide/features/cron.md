@@ -484,6 +484,12 @@ cadence, or run a "cron librarian" job that reconciles the whole table
   is not written there. Deleting the record from *outside* the run (another
   process, or a replacement job reusing the id) still discards the stale
   run's output, as before.
+- **In a script or terminal subprocess of a restart-safe worker**, use
+  `hermes cron pause <job-id>` instead of `hermes cron remove <job-id>` to stop
+  future runs. The child cannot preserve the parent’s delivery when deleting
+  its own active job, so removal is refused. This applies on later ticks too.
+  A script that exits on the failed command can still fail the run. Remove the
+  paused job from an independent session after the final run finishes.
 
 Prefer prompts that update existing jobs (list first, then update by ID)
 over ones that create new jobs each run.

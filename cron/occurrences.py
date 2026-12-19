@@ -1,9 +1,65 @@
 """Exact scheduled identities, independent of mutable jobs.json dispatch stamps, plus the
 profile-local stale-schedule catch-up counter marker."""
 from datetime import datetime, timedelta, timezone, UTC
+import hashlib
 import logging
+import os
+import secrets
 
 logger = logging.getLogger(__name__)
+
+# The ticker fires up to one tick after a slot; a spread never reaches into the catch-up window.
+_SPREAD_TICK_SLACK_SECONDS = 60
+
+
+def _spread_salt():
+    """Profile-local random salt, created once and kept, so offsets survive restarts but differ
+    between installs that share job ids. Empty when the store cannot hold it (offsets then key on
+    job and slot only, still stable)."""
+    from cron.jobs import _current_cron_store
+
+    path = _current_cron_store().cron_dir / "spread_salt"
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(secrets.token_hex(16))
+    except FileExistsError:
+        pass
+    except OSError:
+        return ""
+    try:
+        return path.read_text(encoding="utf-8-sig").strip()
+    except OSError:
+        return ""
+
+
+def spread_offset_seconds(job, instant):
+    """Fixed late-only start offset for one cron slot of an opted-in job (``jitter_seconds``).
+
+    Deterministic in (local salt, job id, nominal slot), so a restart, a second scan or a restored
+    pending slot all wait the same amount, and the slot keeps its nominal identity. Bounded below
+    the job's catch-up window so a spread run is never booked as missed. Zero for one-shots and
+    interval jobs (their next slot follows the run), for manual fires, and for jobs that did not
+    opt in."""
+    from cron.jobs import _compute_grace_seconds
+
+    instant = scheduled_instant(instant)
+    schedule = job.get("schedule") or {}
+    if (not job.get("jitter_seconds") or instant is None or schedule.get("kind") != "cron"
+            or job.get("manual_run_at") == job.get("next_run_at")):
+        return 0
+    cap = _compute_grace_seconds(schedule, job.get("grace_minutes")) - _SPREAD_TICK_SLACK_SECONDS
+    bound = min(int(job["jitter_seconds"]), max(0, cap))
+    key = f"{_spread_salt()}|{job['id']}|{instant}".encode()
+    return int.from_bytes(hashlib.sha256(key).digest()[:8], "big") % (bound + 1)
+
+
+def spread_holds(job, due_at, now):
+    """Whether an opted-in job's due slot is still inside its spread offset (not due yet). Stamps
+    the offset on the dispatch snapshot so lateness is judged against the spread start."""
+    offset = spread_offset_seconds(job, job.get("next_run_at"))
+    job["_spread_seconds"] = offset
+    return offset > 0 and (now - due_at).total_seconds() < offset
 
 
 def scheduled_instant(value):

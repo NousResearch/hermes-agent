@@ -1128,15 +1128,13 @@ def _span_texts(message: Mapping[str, Any], content: Any) -> Optional[list[str]]
     return texts if pos == len(content) else None
 
 
-def _constituents(message: Mapping[str, Any], content: str) -> Optional[list[list]]:
-    """``message``'s layout before a merge: its recorded spans, one span for a row never merged (or merged only
-    from rows without a uid), ``None`` when an earlier merge left uids at unknown offsets."""
+def _constituents(message: Mapping[str, Any], content: str) -> list[list]:
+    """``message``'s layout before a merge: its recorded spans, else one span. A composite without spans (restored,
+    or copied by compaction) is ONE unattributed span: its uids sit at unknown offsets, the turn merged after it not."""
     if _span_texts(message, content) is not None:
         return [list(span) for span in message[MERGED_TURN_SPANS]]
-    uid = message_uid_or_none(message)
-    if uid_list(message.get(ABSORBED_MESSAGE_UIDS)) or (uid and MERGED_TURN_PREFIX in message):
-        return None
-    return [[uid, len(content)]]
+    opaque = uid_list(message.get(ABSORBED_MESSAGE_UIDS)) or MERGED_TURN_PREFIX in message
+    return [[None if opaque else message_uid_or_none(message), len(content)]]
 
 
 def splice_turn_constituent(message: Mapping[str, Any], content: Any, replacement: Any,
@@ -1638,9 +1636,9 @@ def _merge_consecutive_users(messages: list[dict]) -> tuple[list[dict], int]:
                 (prev_content + "\n\n" + new_content) if prev_content and new_content else (prev_content or new_content)
             )
             # Which constituent text is whose, by uid (read before the merge rewrites either dict).
-            ours = _constituents(prev, prev_content) if prev_content else []
-            theirs = _constituents(msg, new_content) if new_content else []
-            if (layout := None if ours is None or theirs is None else ours + theirs) and any(u for u, _ in layout):
+            layout = (_constituents(prev, prev_content) if prev_content else []) + (
+                _constituents(msg, new_content) if new_content else [])
+            if any(u for u, _ in layout):
                 prev[MERGED_TURN_SPANS] = layout
             else:
                 prev.pop(MERGED_TURN_SPANS, None)

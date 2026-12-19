@@ -2,6 +2,7 @@
 
 from unittest.mock import patch
 
+import pytest
 from rich.console import Console
 
 from hermes_cli import banner
@@ -81,3 +82,12 @@ def test_baked_banner_uses_live_identity(monkeypatch):
 
     monkeypatch.setattr(version_info, "get_code_identity", lambda: {"short_sha": "a1b2c3d4"})
     assert banner._baked_banner_state() == {"upstream": "a1b2c3d4", "local": "a1b2c3d4", "ahead": 0}
+
+
+@pytest.mark.parametrize(("value", "shown"), [("0", False), ("false", False), ("", False), ("1", True), ("true", True)])
+def test_yolo_banner_line_uses_the_approval_gates_truthy_parsing(monkeypatch, value, shown):
+    """HERMES_YOLO_MODE=0 keeps approvals on (approval.gate), so the banner must not claim they are bypassed."""
+    monkeypatch.setenv("HERMES_YOLO_MODE", value)
+    lines = banner._banner_left_lines("anthropic/test-model", "/tmp/project", None, None, "anthropic",
+                                      accent="white", dim="grey50")
+    assert any("approval prompts bypassed" in line for line in lines) is shown

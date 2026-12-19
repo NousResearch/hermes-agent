@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -11,16 +12,24 @@ import aiohttp
 import pytest
 
 from gateway.config import PlatformConfig
-from gateway.platforms.webhook import WebhookAdapter
+from gateway.platforms import webhook_replay
+from gateway.platforms.base import SendResult
+from gateway.platforms.webhook import WebhookAdapter, _WebhookDeliveryIdentity
 
 SECRET = "restart-replay-secret"
+CRON_ROUTES = {name: {"cron_job": "routine-a", "prompt": "{text}"} for name in ("routine", "routine-b")}
 
 
-async def _post_once(route: str, body: bytes, timestamp: str) -> tuple[int, dict]:
+def _adapter(routes=None) -> WebhookAdapter:
+    return WebhookAdapter(PlatformConfig(enabled=True, extra={
+        "host": "127.0.0.1", "port": 0, "secret": SECRET, "routes": routes or CRON_ROUTES}))
+
+
+async def _post_once(route: str, body: bytes, timestamp: str, routes=None, direct_deliver=None) -> tuple[int, dict]:
     """One webhook server lifetime: start on loopback, take one POST, let its effect run, stop."""
-    adapter = WebhookAdapter(PlatformConfig(enabled=True, extra={
-        "host": "127.0.0.1", "port": 0, "secret": SECRET,
-        "routes": {name: {"cron_job": "routine-a", "prompt": "{text}"} for name in ("routine", "routine-b")}}))
+    adapter = _adapter(routes)
+    if direct_deliver is not None:
+        adapter._direct_deliver = direct_deliver
     assert await adapter.connect()
     port = next(iter(adapter._runner.sites))._server.sockets[0].getsockname()[1]
     signature = hmac.new(SECRET.encode(), timestamp.encode() + b"." + body, hashlib.sha256).hexdigest()
@@ -36,11 +45,9 @@ async def _post_once(route: str, body: bytes, timestamp: str) -> tuple[int, dict
     return resp.status, reply
 
 
-@pytest.mark.platforms("posix")  # the routine is a /bin/sh script
-@pytest.mark.asyncio
-async def test_replay_after_restart_returns_receipt_without_second_run():
+def _routine(home: Path):
+    """A no-agent cron routine that appends a line per run; returns a run counter."""
     from cron.jobs import create_job
-    home = Path(os.environ["HERMES_HOME"])
     fires = home / "fires.log"
     (home / "scripts").mkdir(parents=True, exist_ok=True)
     script = home / "scripts" / "fire.sh"
@@ -48,11 +55,18 @@ async def test_replay_after_restart_returns_receipt_without_second_run():
     script.chmod(0o755)
     create_job(prompt=None, schedule="every 1000m", name="routine-a", script="fire.sh", no_agent=True,
                deliver="local")
-    body, timestamp = json.dumps({"text": "deploy finished"}).encode(), str(int(time.time()))
+    return lambda: len(fires.read_text(encoding="utf-8-sig").splitlines()) if fires.exists() else 0
 
-    def runs() -> int:
-        return len(fires.read_text(encoding="utf-8-sig").splitlines()) if fires.exists() else 0
 
+def _delivery() -> tuple[bytes, str]:
+    return json.dumps({"text": "deploy finished"}).encode(), str(int(time.time()))
+
+
+@pytest.mark.platforms("posix")  # the routine is a /bin/sh script
+@pytest.mark.asyncio
+async def test_replay_after_restart_returns_receipt_without_second_run():
+    runs = _routine(Path(os.environ["HERMES_HOME"]))
+    body, timestamp = _delivery()
     first = await _post_once("routine", body, timestamp)
     assert first[0] == 202 and runs() == 1, (first, runs())
     # A fresh server instance (empty memory) sees the same signed delivery inside its window.
@@ -62,3 +76,76 @@ async def test_replay_after_restart_returns_receipt_without_second_run():
     # Receipts are per route: another routine's route with the same delivery id still runs.
     other = await _post_once("routine-b", body, timestamp)
     assert other[0] == 202 and runs() == 2, (other, runs())
+
+
+@pytest.mark.platforms("posix")  # the routine is a /bin/sh script
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ledger", ["{not json", "[]"])
+async def test_unparseable_ledger_refuses_instead_of_rerunning(ledger):
+    home = Path(os.environ["HERMES_HOME"])
+    runs = _routine(home)
+    body, timestamp = _delivery()
+    assert (await _post_once("routine", body, timestamp))[0] == 202 and runs() == 1
+    # The ledger that held this delivery's receipt is damaged; a replay must not be taken as new.
+    (home / webhook_replay.LEDGER_FILENAME).write_text(ledger, encoding="utf-8")
+    replay = await _post_once("routine", body, timestamp)
+    assert replay == (503, {"error": "Replay receipt unavailable; retry this delivery"})
+    assert runs() == 1
+    assert (home / webhook_replay.LEDGER_FILENAME).read_text(encoding="utf-8") == ledger
+
+
+@pytest.mark.asyncio
+async def test_retry_overlapping_a_failed_receipt_write_is_still_processed(monkeypatch, tmp_path):
+    adapter = _adapter()
+    identity = _WebhookDeliveryIdentity.from_parts(None, "routine", "sha256:abc")
+    entered, release, calls = threading.Event(), threading.Event(), []
+    real_claim = webhook_replay.claim
+
+    def claim(*args):
+        calls.append(args)
+        if len(calls) == 1:  # the original's receipt write stalls, then fails
+            entered.set()
+            release.wait(5)
+            raise OSError("disk full")
+        return real_claim(*args)
+
+    monkeypatch.setattr(webhook_replay, "claim", claim)
+    original = asyncio.create_task(adapter._claim_non_durable_delivery(identity, tmp_path, time.time()))
+    await asyncio.to_thread(entered.wait, 5)
+    retry = asyncio.create_task(adapter._claim_non_durable_delivery(identity, tmp_path, time.time()))
+    for _ in range(5):  # let the retry reach its claim while the original's write is still stalled
+        await asyncio.sleep(0)
+    release.set()
+    first, second = await original, await retry
+    assert first is not None and first.status == 503
+    assert second is None  # the retry claims the delivery itself; nobody was told "duplicate"
+
+
+@pytest.mark.asyncio
+async def test_deliver_only_502_is_retryable_after_restart():
+    routes = {"notify": {"deliver_only": True, "deliver": "telegram", "deliver_extra": {"chat_id": "1"},
+                         "prompt": "{text}"}}
+    body, timestamp = _delivery()
+
+    async def rejected(prompt, delivery):
+        return SendResult(success=False, error="target down")
+
+    async def delivered(prompt, delivery):
+        return SendResult(success=True)
+
+    failed = await _post_once("notify", body, timestamp, routes, rejected)
+    assert failed[0] == 502, failed
+    retried = await _post_once("notify", body, timestamp, routes, delivered)
+    assert retried[0] == 200 and retried[1]["status"] == "delivered", retried
+
+
+@pytest.mark.asyncio
+async def test_replay_after_restart_keeps_the_receipt_expiry(tmp_path):
+    identity = _WebhookDeliveryIdentity.from_parts(None, "routine", "sha256:abc")
+    accepted_at = 1_000_000.0
+    assert webhook_replay.claim(tmp_path, "routine", "sha256:abc", accepted_at, 3600).fresh
+    restarted = _adapter()
+    replay = await restarted._claim_non_durable_delivery(identity, tmp_path, accepted_at + 3599)
+    assert replay is not None and json.loads(replay.body)["status"] == "duplicate"
+    # The receipt expires an hour after the original delivery, not an hour after the replay.
+    assert await restarted._claim_non_durable_delivery(identity, tmp_path, accepted_at + 3600) is None

@@ -27,6 +27,7 @@ PAGES = {
     "providers": "Provider interfaces",
     "provider-profile": "Model provider profile",
     "surface": "Approvals, prompts and session settings",
+    "testing": "Testing a plugin offline",
 }
 
 

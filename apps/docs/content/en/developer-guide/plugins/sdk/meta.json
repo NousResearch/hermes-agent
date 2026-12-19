@@ -15,6 +15,7 @@
     "platform",
     "providers",
     "provider-profile",
-    "surface"
+    "surface",
+    "testing"
   ]
 }

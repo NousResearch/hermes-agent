@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import logging
+from typing import Any
+
 from agent.agent_runtime_helpers import _ra
-from agent.model_metadata import query_ollama_num_ctx
+from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, query_ollama_num_ctx
 from agent.process_transport import is_local_server
+
+logger = logging.getLogger("run_agent")
 
 
 def _configure_ollama_num_ctx(agent, _model_cfg, _config_context_length):
@@ -66,3 +71,83 @@ def _clamp_compressor_to_ollama_num_ctx(agent):
             model=agent.model, context_length=agent._ollama_num_ctx, base_url=agent.base_url,
             api_key=getattr(agent, "api_key", ""), provider=agent.provider, api_mode=agent.api_mode,
         )
+
+
+def _config_flag_enabled(value: Any) -> bool:
+    """Coerce a YAML config flag to bool: real bools pass through, strings accept 1/true/yes/on."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    if isinstance(value, (int, float)):
+        return value != 0
+    return False
+
+
+# Warn once per (model, window) that an explicit below-floor window is in use.
+_BELOW_FLOOR_WARNED: set = set()
+
+
+def _enforce_minimum_context(agent):
+    # Reject windows below the 64K floor needed for reliable tool-calling; an explicit
+    # positive model.context_length on LM Studio is allowed below the floor.
+    _ctx = getattr(agent.context_compressor, "context_length", 0)
+    # A local Ollama server serves num_ctx, not the GGUF's advertised window: a Modelfile or
+    # model.ollama_num_ctx at 64K+ is a usable window even when the metadata says 40K (#100437).
+    # Only a local endpoint can honour num_ctx, so a stale override never admits a hosted model.
+    if agent._ollama_num_ctx and is_local_server(agent.base_url, agent.provider):
+        _ctx = max(_ctx or 0, agent._ollama_num_ctx)
+    _allow_lmstudio_explicit_below_floor = (
+        str(agent.provider or "").strip().lower() == "lmstudio"
+        and isinstance(agent._config_context_length, int)
+        and not isinstance(agent._config_context_length, bool)
+        and agent._config_context_length > 0
+    )
+    # General opt-in (#53347): model.allow_context_below_minimum lets any provider keep an
+    # explicitly declared window below the floor (lightweight local models on 16GB boxes).
+    # Only an explicit declaration counts — a stale auto-detected value must never opt in.
+    _explicit_window = (
+        isinstance(agent._config_context_length, int)
+        and not isinstance(agent._config_context_length, bool)
+        and agent._config_context_length > 0
+    ) or bool(agent._ollama_num_ctx and is_local_server(agent.base_url, agent.provider))
+    _allow_explicit_below_floor = _allow_lmstudio_explicit_below_floor or (
+        bool(getattr(agent, "_allow_context_below_minimum", False)) and _explicit_window
+    )
+    if _ctx and _ctx < MINIMUM_CONTEXT_LENGTH and not _allow_explicit_below_floor:
+        floor_k = MINIMUM_CONTEXT_LENGTH // 1000
+        if is_local_server(agent.base_url, agent.provider):
+            # Any OpenAI-compatible local server (llama.cpp, vLLM, Ollama, ...) — the window is the
+            # server's runtime setting, not the model's; never assume Ollama here (#87075).
+            remedy = (
+                f"Your local server is serving a {_ctx:,}-token window.  Start it with at least "
+                f"{floor_k}K context (llama.cpp: -c {MINIMUM_CONTEXT_LENGTH}; vLLM: --max-model-len; "
+                f"Ollama: OLLAMA_CONTEXT_LENGTH={MINIMUM_CONTEXT_LENGTH} or a Modelfile num_ctx), "
+                f"or set model.ollama_num_ctx in config.yaml to the window it really serves "
+                f"(at least {floor_k}K)."
+            )
+        else:
+            remedy = (
+                f"Choose a model with at least {floor_k}K context.  If your server "
+                f"reports a window smaller than the model's true window, set "
+                f"model.context_length in config.yaml to the real value "
+                f"(this must be at least {floor_k}K)."
+            )
+        raise ValueError(
+            f"Model {agent.model} has a context window of {_ctx:,} tokens, "
+            f"which is below the minimum {MINIMUM_CONTEXT_LENGTH:,} required "
+            f"by Hermes Agent.  {remedy}"
+        )
+    if _ctx and _ctx < MINIMUM_CONTEXT_LENGTH:
+        # Explicit opt-in (model.allow_context_below_minimum, or an LM Studio pin): the
+        # session runs, but below the floor the tool-call loop has less room to recover.
+        _key = (str(agent.model or ""), int(_ctx))
+        if _key not in _BELOW_FLOOR_WARNED:
+            _BELOW_FLOOR_WARNED.add(_key)
+            logger.warning(
+                "Model %s is running with a %s-token window, below the %s-token minimum Hermes "
+                "requires for reliable tool-calling (model.allow_context_below_minimum is on). "
+                "Long tool chains and compaction can degrade — keep sessions short, and raise the "
+                "window to %s tokens if the server supports it.",
+                agent.model, f"{_ctx:,}", f"{MINIMUM_CONTEXT_LENGTH:,}", f"{MINIMUM_CONTEXT_LENGTH:,}",
+            )

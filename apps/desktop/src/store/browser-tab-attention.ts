@@ -1,23 +1,20 @@
 /**
  * Tab attention for the Webapp: while the tab is in the background and an
- * event that would raise an OS notification arrives, the tab title alternates
- * between that notification's title and the normal one, and the favicon wears
- * a dot, until the user comes back to the tab. The browser counterpart of
- * Electron's `flashFrame`; it never focuses or navigates on its own.
+ * event that would raise an OS notification arrives, the tab title shows that
+ * notification's title and the favicon wears a dot, until the user comes back
+ * to the tab. The browser counterpart of Electron's `flashFrame`; it never
+ * focuses or navigates on its own.
  */
 
 import { atom } from 'nanostores'
 
 import { hostHas } from '@/lib/host-capabilities'
 
-const FLASH_INTERVAL_MS = 1000
 const BADGE_COLOR = '#f59e0b'
 
-/** The text shown in place of the normal title right now; null shows the normal title. */
+/** The attention text shown in place of the normal title; null shows the normal title. */
 export const $tabFlashText = atom<null | string>(null)
 
-let label: null | string = null
-let timer: null | ReturnType<typeof setInterval> = null
 const originalIconHrefs = new Map<HTMLLinkElement, string>()
 
 function userIsAway(): boolean {
@@ -91,12 +88,6 @@ export function setTabIcon(href: string): void {
 }
 
 function stop(): void {
-  if (timer) {
-    clearInterval(timer)
-  }
-
-  timer = null
-  label = null
   $tabFlashText.set(null)
   restoreFavicon()
   window.removeEventListener('focus', onReturn)
@@ -116,23 +107,9 @@ export function flagTabAttention(text: string): void {
     return
   }
 
-  label = text
   $tabFlashText.set(text)
   badgeFavicon()
 
-  if (timer) {
-    return
-  }
-
   window.addEventListener('focus', onReturn)
   document.addEventListener('visibilitychange', onReturn)
-  timer = setInterval(() => {
-    if (!userIsAway()) {
-      stop()
-
-      return
-    }
-
-    $tabFlashText.set($tabFlashText.get() === null ? label : null)
-  }, FLASH_INTERVAL_MS)
 }

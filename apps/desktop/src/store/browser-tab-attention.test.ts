@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-// The background tab flash must leave nothing behind once the user is back:
-// title, favicon and interval all reset however they return, and an icon that
-// finishes loading after the return must not re-badge the tab.
+// The background tab attention must leave nothing behind once the user is back:
+// title and favicon reset however they return, and an icon that finishes
+// loading after the return must not re-badge the tab.
 import { cleanup } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -83,19 +83,19 @@ afterEach(() => {
 
 describe('flagTabAttention', () => {
   it.each(['focus', 'visibilitychange'] as const)(
-    'retargets one flash and resets title, favicon and timer on return via %s',
+    'keeps one attention title and resets title and favicon on return via %s',
     how => {
       flagTabAttention('Approval needed')
       expect(document.title).toBe('Approval needed')
       images[0].onload?.()
       expect(link.href).toBe(BADGED)
 
-      vi.advanceTimersByTime(1000)
-      expect(document.title).toBe('Hermes')
+      vi.advanceTimersByTime(5000)
+      expect(document.title).toBe('Approval needed')
 
       flagTabAttention('Question for you')
       expect(document.title).toBe('Question for you')
-      expect(vi.getTimerCount()).toBe(1)
+      expect(vi.getTimerCount()).toBe(0)
       expect(images).toHaveLength(1)
       vi.advanceTimersByTime(2000)
       expect(document.title).toBe('Question for you')

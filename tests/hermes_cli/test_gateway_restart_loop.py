@@ -224,6 +224,10 @@ class TestGatewayLifecyclePattern:
         # #92372 Branch D: `p?kill` without a leading \b matched the "kill"
         # tail of "skill".
         "hermes skill view gateway-notes && echo hermes gateway docs",
+        # #164042 Branch D: systemd-run's OOMPolicy=kill option value ends in
+        # "=kill" which satisfies \b, so it must not be read as a kill command.
+        "systemd-run --wait --pipe --property=OOMPolicy=kill -- python3 -m pytest /opt/hermes-agent/tests/gateway -q",
+        "systemd-run -p OOMPolicy=kill -- python3 -m pytest /opt/gateway/hermes -q",
         # #77173/#77536: a file path with embedded spaces containing the
         # lifecycle words must not match — `hermes` is a path component
         # there, not a command.
@@ -244,6 +248,10 @@ class TestGatewayLifecyclePattern:
         "true && hermes gateway stop",
         "echo $(hermes gateway restart)",
         "echo `hermes gateway restart`",
+        # #164042: real kill commands (including env/var assignments) stay blocked.
+        "FOO=1 kill hermes gateway",
+        "x=kill; $x hermes gateway",
+        "kill -TERM 123 gateway hermes",
     ])
     def test_boundary_fix_still_blocks_real_commands(self, text):
         assert _contains_gateway_lifecycle_command(text), f"Should match: {text!r}"

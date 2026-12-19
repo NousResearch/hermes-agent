@@ -9,11 +9,13 @@ from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from terminal_backends.local import LocalEnvironment
+from tools.builtin.files.models import WriteResult
 from tools.builtin.files.operations import ShellFileOperations
 from tools.builtin.files.tool import patch_tool, read_file_tool
 from tools.builtin.files.fuzzy import fuzzy_find_and_replace
 from tools.builtin.files.v4a import (
     PATCH_SHAPE_ERROR,
+    OperationType,
     PatchShape,
     apply_v4a_operations,
     parse_v4a_patch,
@@ -288,6 +290,65 @@ def test_v4a_overlay_key_respects_symlink_dotdot_resolution(tmp_path):
     assert res.success is True, res.error
     assert sub_file.read_text() == "top-updated\n"
     assert real_parent_file.read_text() == "real-updated\n"
+
+
+@pytest.mark.parametrize("hunk", [
+    " ctx\n-old\n+new\n\\ No newline at end of file",
+    "@@ hint @@\nctx\n-old\n+new",
+])
+def test_v4a_marker_and_implicit_context(hunk):
+    ops, err = parse_v4a_patch(f"*** Begin Patch\n*** Update File: a.txt\n{hunk}\n*** End Patch")
+    assert err is None
+    update, = ops
+    parsed, = update.hunks
+    assert [(line.prefix, line.content) for line in parsed.lines] == [(" ", "ctx"), ("-", "old"), ("+", "new")]
+
+
+@pytest.mark.parametrize("update_first", [False, True])
+def test_v4a_move_preserves_pending_update(tmp_path, update_first):
+    src, dst = tmp_path / "a.txt", tmp_path / "b.txt"
+    src.write_bytes(b"ctx\nold\n")
+    update = f"*** Update File: {src}\n ctx\n-old\n+new\n" if update_first else ""
+    ops, err = parse_v4a_patch(f"*** Begin Patch\n{update}*** Move File: {src} -> {dst}\n*** End Patch")
+    assert err is None
+    if update_first:
+        edit, move = ops
+        assert edit.operation is OperationType.UPDATE and edit.file_path == str(src)
+        hunk, = edit.hunks
+        assert [(line.prefix, line.content) for line in hunk.lines] == [(" ", "ctx"), ("-", "old"), ("+", "new")]
+    else:
+        move, = ops
+    assert move.operation is OperationType.MOVE and (move.file_path, move.new_path) == (str(src), str(dst))
+    fops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    result = apply_v4a_operations(ops, fops)
+    assert result.success, result.error
+    assert result.files_modified == ([str(src)] if update_first else []) + [f"{src} -> {dst}"]
+    assert not src.exists()
+    assert dst.read_bytes() == (b"ctx\nnew\n" if update_first else b"ctx\nold\n")
+
+
+@pytest.mark.parametrize("verb,method", [
+    ("add", "write_file"), ("update", "write_file"), ("delete", "delete_file"), ("move", "move_file"),
+])
+def test_v4a_backend_refusal_after_validation(tmp_path, verb, method):
+    src, dst = tmp_path / "a.txt", tmp_path / "b.txt"
+    src.write_bytes(b"old\n")
+    body = {
+        "add": f"Add File: {dst}\n+new",
+        "update": f"Update File: {src}\n-old\n+new",
+        "delete": f"Delete File: {src}",
+        "move": f"Move File: {src} -> {dst}",
+    }[verb]
+    ops, err = parse_v4a_patch(f"*** Begin Patch\n*** {body}\n*** End Patch")
+    assert err is None
+    fops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    with patch.object(fops, method, return_value=WriteResult(error="disk full")) as refused:
+        result = apply_v4a_operations(ops, fops)
+    refused.assert_called_once()
+    assert result.success is False and result.error is not None
+    assert f"Failed to {verb} {dst if verb == 'add' else src}: disk full" in result.error
+    assert (result.files_created, result.files_modified, result.files_deleted) == ([], [], [])
+    assert src.read_bytes() == b"old\n" and not dst.exists()
 
 
 def test_v4a_atomicity_delete_add_move_bom_and_lsp_propagation(tmp_path):

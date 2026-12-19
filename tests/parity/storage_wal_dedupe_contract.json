@@ -1,0 +1,304 @@
+{
+  "upstream_sha": "2c772fda02709747d85929a7cde7559b9e8b3d20",
+  "family": "storage_wal_dedupe_contract",
+  "description": "Detached-result insert-once dedupe, presence lookup, timestamp pruning, key validation, and SQLite quick_check contracts on an in-memory state store.",
+  "cases": [
+    {
+      "name": "presence_before_and_after_first_insert",
+      "steps": [
+        {
+          "operation": "has_detached_result",
+          "result_key": "detached-result-alpha"
+        },
+        {
+          "operation": "record_detached_result_once",
+          "result_key": "detached-result-alpha",
+          "session_id": "session-alpha",
+          "payload_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "recorded_at": 1000
+        },
+        {
+          "operation": "has_detached_result",
+          "result_key": "detached-result-alpha"
+        }
+      ],
+      "expected": [
+        false,
+        true,
+        true
+      ]
+    },
+    {
+      "name": "duplicate_insert_ignored_with_changed_fields",
+      "steps": [
+        {
+          "operation": "record_detached_result_once",
+          "result_key": "detached-result-beta",
+          "session_id": "session-beta",
+          "payload_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "recorded_at": 2000
+        },
+        {
+          "operation": "record_detached_result_once",
+          "result_key": "detached-result-beta",
+          "session_id": "session-gamma",
+          "payload_sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+          "recorded_at": 3000
+        },
+        {
+          "operation": "has_detached_result",
+          "result_key": "detached-result-beta"
+        }
+      ],
+      "expected": [
+        true,
+        false,
+        true
+      ]
+    },
+    {
+      "name": "distinct_keys_insert_independently",
+      "steps": [
+        {
+          "operation": "record_detached_result_once",
+          "result_key": "detached-result-delta",
+          "session_id": "session-delta",
+          "payload_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "recorded_at": 4000
+        },
+        {
+          "operation": "record_detached_result_once",
+          "result_key": "detached-result-epsilon",
+          "session_id": "session-delta",
+          "payload_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "recorded_at": 4000
+        },
+        {
+          "operation": "has_detached_result",
+          "result_key": "detached-result-delta"
+        },
+        {
+          "operation": "has_detached_result",
+          "result_key": "detached-result-epsilon"
+        }
+      ],
+      "expected": [
+        true,
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "name": "duplicate_insert_ignored_without_session",
+      "steps": [
+        {
+          "operation": "record_detached_result_once",
+          "result_key": "detached-result-zeta",
+          "session_id": "session-zeta",
+          "payload_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "recorded_at": 5000
+        },
+        {
+          "operation": "record_detached_result_once",
+          "result_key": "detached-result-zeta",
+          "session_id": null,
+          "payload_sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+          "recorded_at": 6000
+        },
+        {
+          "operation": "has_detached_result",
+          "result_key": "detached-result-zeta"
+        }
+      ],
+      "expected": [
+        true,
+        false,
+        true
+      ]
+    },
+    {
+      "name": "prune_removes_strictly_older_rows",
+      "steps": [
+        {
+          "operation": "record_detached_result_once",
+          "result_key": "older-a",
+          "session_id": null,
+          "payload_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "recorded_at": 100
+        },
+        {
+          "operation": "record_detached_result_once",
+          "result_key": "older-b",
+          "session_id": null,
+          "payload_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "recorded_at": 199
+        },
+        {
+          "operation": "record_detached_result_once",
+          "result_key": "detached-result-equal",
+          "session_id": null,
+          "payload_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "recorded_at": 200
+        },
+        {
+          "operation": "record_detached_result_once",
+          "result_key": "detached-result-newer",
+          "session_id": null,
+          "payload_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "recorded_at": 201
+        },
+        {
+          "operation": "prune_detached_results_before",
+          "cutoff_unix_ts": 200
+        },
+        {
+          "operation": "has_detached_result",
+          "result_key": "older-a"
+        },
+        {
+          "operation": "has_detached_result",
+          "result_key": "older-b"
+        },
+        {
+          "operation": "has_detached_result",
+          "result_key": "detached-result-equal"
+        },
+        {
+          "operation": "has_detached_result",
+          "result_key": "detached-result-newer"
+        },
+        {
+          "operation": "prune_detached_results_before",
+          "cutoff_unix_ts": 200
+        }
+      ],
+      "expected": [
+        true,
+        true,
+        true,
+        true,
+        2,
+        false,
+        false,
+        true,
+        true,
+        0
+      ]
+    },
+    {
+      "name": "prune_before_all_rows_removes_nothing",
+      "steps": [
+        {
+          "operation": "record_detached_result_once",
+          "result_key": "detached-result-eta",
+          "session_id": null,
+          "payload_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "recorded_at": 1000
+        },
+        {
+          "operation": "prune_detached_results_before",
+          "cutoff_unix_ts": 999
+        },
+        {
+          "operation": "has_detached_result",
+          "result_key": "detached-result-eta"
+        }
+      ],
+      "expected": [
+        true,
+        0,
+        true
+      ]
+    },
+    {
+      "name": "prune_after_all_rows_removes_everything",
+      "steps": [
+        {
+          "operation": "record_detached_result_once",
+          "result_key": "detached-result-theta",
+          "session_id": null,
+          "payload_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "recorded_at": 10
+        },
+        {
+          "operation": "record_detached_result_once",
+          "result_key": "detached-result-iota",
+          "session_id": null,
+          "payload_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "recorded_at": 20
+        },
+        {
+          "operation": "prune_detached_results_before",
+          "cutoff_unix_ts": 21
+        },
+        {
+          "operation": "has_detached_result",
+          "result_key": "detached-result-theta"
+        },
+        {
+          "operation": "has_detached_result",
+          "result_key": "detached-result-iota"
+        }
+      ],
+      "expected": [
+        true,
+        true,
+        2,
+        false,
+        false
+      ]
+    },
+    {
+      "name": "empty_result_key_rejected",
+      "steps": [
+        {
+          "operation": "record_detached_result_once",
+          "result_key": "",
+          "session_id": null,
+          "payload_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "recorded_at": 100
+        },
+        {
+          "operation": "has_detached_result",
+          "result_key": ""
+        }
+      ],
+      "expected": [
+        "validation error: detached result result_key must not be empty",
+        "validation error: detached result result_key must not be empty"
+      ]
+    },
+    {
+      "name": "control_character_result_key_rejected",
+      "steps": [
+        {
+          "operation": "record_detached_result_once",
+          "result_key": "bad\nkey",
+          "session_id": null,
+          "payload_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "recorded_at": 100
+        },
+        {
+          "operation": "has_detached_result",
+          "result_key": "bad\nkey"
+        }
+      ],
+      "expected": [
+        "validation error: detached result result_key must not contain control characters or NUL",
+        "validation error: detached result result_key must not contain control characters or NUL"
+      ]
+    },
+    {
+      "name": "quick_check_healthy_in_memory_store",
+      "steps": [
+        {
+          "operation": "quick_check"
+        }
+      ],
+      "expected": [
+        true
+      ]
+    }
+  ]
+}

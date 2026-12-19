@@ -266,9 +266,6 @@ class ComputeHost:
                     if db is not None:
                         server._reopen_if_finalized(db, str(session.get("session_key") or ""))
             with contextlib.suppress(Exception):
-                import hermes_undo
-                hermes_undo.on_user_message_appended(session["session_key"])
-            with contextlib.suppress(Exception):
                 server._persist_branch_seed(session)
             # JSON turns the queue's (submission time, text) tuples into lists. Only
             # queue frames carry this projection; ordinary rich input stays ordinary input.

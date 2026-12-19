@@ -361,6 +361,37 @@ def _provider_stream_error_from_text(text: str, finish_reason: Optional[str], *,
     return None
 
 
+_PROVIDER_ERROR_TEXT_RE = re.compile(
+    r"^(?:error|api\s*error|upstream\s*(?:provider\s*)?error|provider\s*error|"
+    r"http\s*[45]\d{2}|[45]\d{2}\s+error):",
+    re.IGNORECASE,
+)
+
+
+def is_provider_error_stream_text(exc: Any, text: str) -> bool:
+    """Return True when *text* streamed before a ``ProviderStreamError`` is an
+    error message/payload rather than substantive assistant progress."""
+    if not isinstance(exc, ProviderStreamError):
+        return False
+    stripped = (text or "").strip()
+    if not stripped or len(stripped) > 512:
+        return False
+    if _PROVIDER_ERROR_TEXT_RE.match(stripped):
+        return True
+    payload = _json_object_from_text(stripped)
+    if payload is not None and _payload_has_error_shape(payload):
+        return True
+    if not stripped.lower().startswith(("event:", "data:", "status:", "status_code:", "http_status:", ":")):
+        return False
+    for event in _parse_provider_sse_events(stripped):
+        is_error_event = str(event.get("event") or "").strip().lower() == "error"
+        ev_payload = _json_object_from_text(event.get("data") or "") or {}
+        ev_status = event.get("status_code") or _status_code_from_payload(ev_payload)
+        if is_error_event or (ev_status is not None and ev_status >= 400) or _payload_has_error_shape(ev_payload):
+            return True
+    return False
+
+
 def _image_part_chars(part: dict[str, Any], image_cost: int) -> int:
     """Char-equivalent of one image content part: the per-image cost learned from provider usage
     (x4 chars/token), never the base64 payload length. A single native screenshot priced as text

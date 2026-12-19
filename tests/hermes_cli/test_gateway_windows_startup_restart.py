@@ -69,15 +69,17 @@ def _chainer(entry: Path) -> subprocess.Popen:
     return subprocess.Popen([str(wscript), "//B", "//Nologo", str(entry)], stdin=subprocess.DEVNULL)
 
 
-_READS = ("absent", "unreadable", "directory", "damaged", "n", "n+1")
+_UNKNOWN_READS = ("absent", "unreadable", "directory", "damaged")
 
 
 def _logon_generation_property(monkeypatch, script: Path, marker: Path, live: str) -> None:
     """The entry's copy, the first question and the polls, over every shape a read can take: Hermes
     stops iff some successful read exceeds an earlier successful one (a stop only increments the
     record); absent, unreadable, directory and damaged reads count for nothing; otherwise it launches."""
-    import itertools
     import shutil
+
+    from hypothesis import HealthCheck, given, settings
+    from hypothesis import strategies as hs
 
     from hermes_cli import gateway_windows_startup as st
 
@@ -87,27 +89,33 @@ def _logon_generation_property(monkeypatch, script: Path, marker: Path, live: st
     monkeypatch.setattr(Path, "read_bytes", lambda self: (
         (_ for _ in ()).throw(PermissionError(13, "denied", str(self))) if unreadable and self == record
         else real_read(self)))
+    stop, launch = st.STOP, st.LAUNCH
+    base = vars(st).get("WAIT_KNOWN") or vars(st)["WAIT_BASE"]  # the waits the entry carries forward
 
-    def put(state: str) -> None:
+    def put(read) -> None:
         unreadable.clear()
         if record.is_dir():
             shutil.rmtree(record)
         record.unlink(missing_ok=True)
-        if state == "directory":
+        if read == "directory":
             record.mkdir()
-        elif state == "damaged":
+        elif read == "damaged":
             record.write_bytes(b"\xff\xfe x")
-        elif state.startswith("n"):
-            record.write_bytes(b"6\r\n" if state == "n+1" else b"5\r\n")
-        elif state == "unreadable":
+        elif isinstance(read, int):
+            record.write_bytes(f"{read}\r\n".encode())
+        elif read == "unreadable":
             record.write_bytes(b"5\r\n")
             unreadable.append(True)
 
-    stop, launch = st.STOP, st.LAUNCH
-    base = vars(st).get("WAIT_KNOWN") or vars(st)["WAIT_BASE"]  # the waits the entry carries forward
-    copies = {"absent": "", "unreadable": "=?", "directory": "=?", "damaged": "=\xff x", "n": "=5", "n+1": "=6"}
-    for copy, *reads in itertools.product(_READS, repeat=4):
-        good = [{"n": 5, "n+1": 6}[r] for r in (copy, *reads) if r.startswith("n")]
+    def copy_of(read) -> str:  # what the entry passes for the record it read at logon
+        return {"absent": "", "unreadable": "=?", "directory": "=?", "damaged": "=\xff x"}.get(read, f"={read}")
+
+    a_read = hs.one_of(hs.sampled_from(_UNKNOWN_READS), hs.integers(min_value=1, max_value=12))
+
+    @settings(max_examples=300, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
+    @given(copy=a_read, reads=hs.lists(a_read, min_size=1, max_size=6))
+    def check(copy, reads) -> None:
+        good = [r for r in (copy, *reads) if isinstance(r, int)]
         should_stop = any(later > earlier for i, earlier in enumerate(good) for later in good[i + 1:])
         phase, answer = "logon", None
         for index, read in enumerate(reads):
@@ -116,11 +124,13 @@ def _logon_generation_property(monkeypatch, script: Path, marker: Path, live: st
                 marker.unlink(missing_ok=True)  # the update ends: the last question decides
             else:
                 marker.write_text(live, encoding="ascii", newline="")
-            answer = st.decide(script, copies[copy], phase)
+            answer = st.decide(script, copy_of(copy), phase)
             if answer in (stop, launch) or index == len(reads) - 1:
                 break
             phase = f"wait:{answer - base}" if answer >= base else "wait:"  # what the entry passes back
         assert answer in (stop, launch) and (answer == stop) == should_stop, (copy, reads, answer)
+
+    check()
 
 
 def _marker_body(ct_offset: float) -> str:

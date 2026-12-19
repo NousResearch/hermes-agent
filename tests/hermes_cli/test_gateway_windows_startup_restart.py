@@ -113,7 +113,8 @@ def test_startup_entry_relaunches_75_under_a_rolling_cap_every_logon_shares(
 @pytest.mark.parametrize("case", ["update-at-logon", "delegated-update-at-logon", "stale-update-at-logon",
                                   "update-during-run", "stop-during-pause", "stop-over-a-damaged-generation",
                                   "logon-over-two-generation-lines", "logon-over-a-tab-prefixed-generation",
-                                  "stop-when-the-login-item-lookup-fails"])
+                                  "stop-when-the-login-item-lookup-fails",
+                                  "stop-during-an-update-wait-over-a-damaged-generation"])
 def test_startup_entry_stays_off_a_stopped_gateway_and_a_live_update(tmp_path, monkeypatch, case):
     """``pause-for-update`` drains to 75 too, and a stop leaves no PID to drain in the pause after a
     75: neither may be undone by a relaunch. The marker is the one ``update_lock`` names for this
@@ -146,6 +147,16 @@ def test_startup_entry_stays_off_a_stopped_gateway_and_a_live_update(tmp_path, m
         return
     if case.startswith("logon-over"):  # damaged, never bumped: the entry and Hermes must read it alike
         generation.write_bytes(b"1\r\n2\r\n" if "lines" in case else b"\t5\r\n")
+    if case == "stop-during-an-update-wait-over-a-damaged-generation":
+        generation.write_bytes(b"\xff\xfe")
+        marker.write_text(live, encoding="ascii", newline="")
+        chainer = _chainer(entry)
+        time.sleep(2)  # health: allow HX013 -- the entry must be waiting on the update; nothing signals it
+        gateway_windows.stop()  # rewrites the damaged record: this logon must not launch afterwards
+        marker.unlink()
+        assert chainer.wait(timeout=90) == 0
+        assert _runs(runs) == [], "launched after a stop during the update wait"
+        return
 
     if case == "stop-over-a-damaged-generation":  # never aborts the stop; read as no generation
         gateway_windows.get_task_script_path().with_suffix(".relaunch-generation").write_bytes(b"\xff\xfe" + b"9" * 40)

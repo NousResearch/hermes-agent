@@ -173,14 +173,17 @@ method("shell.exec", params=ShellExecParams, result=ShellExecResult,
 
 
 class CanonicalShellExecParams(Params):
-    session_id: str
+    # Absent for a Desktop plugin's ``host.request('shell.exec')`` (#143503): no session to name,
+    # so the command runs in the owner's cwd behind the connection's capability.
+    session_id: str | None = None
     command: str
     profile: str | None = None
 
 
 canonical_method("shell.exec", params=CanonicalShellExecParams, result=ShellExecResult,
-                 doc="Ink ``!cmd`` / ``{!cmd}`` on the shared owner: one safe command for a local session, in "
-                     "its frozen launch cwd (``gateway/session_shell.py``).")
+                 doc="Ink ``!cmd`` / ``{!cmd}``, or a plugin's command with no session, on the shared owner: one "
+                     "safe command for a local session in its frozen launch cwd, else in the owner's cwd "
+                     "(``gateway/session_shell.py``).")
 
 
 class CliExecParams(Params):

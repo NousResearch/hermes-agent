@@ -6,6 +6,9 @@ the daemon's directory (the install root for an auto-started one), not the sessi
 Here the command runs for exactly one local session, in its frozen launch cwd, behind the same
 hardline/dangerous-command refusal, with Hermes-managed secrets scrubbed from the child and the
 output redacted before it crosses the wire. Nothing enters the transcript or the admission FIFO.
+A Desktop plugin's generic ``host.request('shell.exec')`` names no session (#143503): that call
+keeps the TUI gateway's session-less shape, running in the owner's cwd for a connection that may
+control a session, and never on a sandboxed terminal backend.
 """
 import asyncio
 from functools import partial
@@ -25,13 +28,32 @@ def handlers(connection):
 
 async def shell_exec(connection, ref, params):
     command = params.get('command')
-    if (set(params) - {'session_id', 'profile', 'command'} or not isinstance(ref.session_id, str)
-            or not ref.session_id or not isinstance(command, str) or not command.strip()):
+    session_id = ref.session_id or ''
+    if (set(params) - {'session_id', 'profile', 'command'} or not isinstance(session_id, str)
+            or not isinstance(command, str) or not command.strip()):
         raise AuthorityRefusal('invalid_params')
-    from gateway.session_busy_controls import authorize
-    authorize(connection, ref, params, 'session:control')
+    from gateway.session_busy_controls import authorize, authorize_unscoped
     authority = connection.authority
+    if session_id:
+        authorize(connection, ref, params, 'session:control')
+    else:
+        # A Desktop plugin has no session to name (#143503): the connection's capability and the
+        # profile scope still gate the call, without a session to look up.
+        authorize_unscoped(connection, ref, params, 'session:control')
     authority._require_admission_open()
+    from approval.detection.patterns import detect_dangerous_command, detect_hardline_command
+    cwd = _session_cwd(authority, ref) if session_id else _owner_cwd()
+    # No prompt here, so anything the agent's gate would ask about is refused, including a command
+    # the scanners could not read to the end (detect_dangerous_command reports that too).
+    if detect_hardline_command(command)[0] or detect_dangerous_command(command)[0]:
+        raise AuthorityRefusal('dangerous_command')
+    return await asyncio.to_thread(_run, command, cwd)
+
+
+def _session_cwd(authority, ref):
+    """The local session's frozen launch cwd. A sandboxed terminal policy (docker, ssh, ...) is not
+    the owner's host shell, so it is refused rather than run on the host behind the session's back,
+    and the refusal names the backend so the client can say where the command would have run."""
     from gateway.session_local import authorize_local_source
     from gateway.session_policy import policy_for_source
     live = authority.sessions[ref.session_id]
@@ -42,18 +64,28 @@ async def shell_exec(connection, ref, params):
     policy = policy_for_source(authority.runner, live.source)
     if policy is None:
         raise AuthorityRefusal('permission_denied')
-    # The frozen terminal policy chose a sandbox (docker, ssh, ...): the owner's host shell is not
-    # that backend, so refuse rather than run on the host behind the session's back.
-    # The refusal names the backend so the client can say where the command would have run.
-    backend = str(json.loads(policy.terminal_json).get('TERMINAL_ENV') or '').strip().lower()
+    _require_host_backend(json.loads(policy.terminal_json).get('TERMINAL_ENV'))
+    return policy.cwd
+
+
+def _owner_cwd():
+    """A plugin's call names no session, so it runs in the owner's cwd, as it did in the TUI
+    gateway's own ``shell.exec`` before #106742 routed plugin RPCs here. Host shell only: a profile
+    whose terminal backend is a sandbox meant every command it starts to run there. ``process_cwd``
+    reads a cwd the process has outlived (a deleted worktree or temp dir) as ``""``, which ``_run``
+    already answers as ``cwd_unavailable`` rather than raising out of the dispatch boundary."""
+    from agent.runtime_cwd import process_cwd
+    from terminal_backends.config import _tenv
+    from tools.terminal_tool import _ensure_terminal_env_bridged
+    _ensure_terminal_env_bridged()
+    _require_host_backend(_tenv('TERMINAL_ENV', 'local'))
+    return process_cwd()
+
+
+def _require_host_backend(name):
+    backend = str(name or '').strip().lower()
     if backend not in _LOCAL_BACKENDS:
         raise AuthorityRefusal('unsupported_terminal_backend', field='terminal.backend', detail=backend)
-    from approval.detection.patterns import detect_dangerous_command, detect_hardline_command
-    # No prompt here, so anything the agent's gate would ask about is refused, including a command
-    # the scanners could not read to the end (detect_dangerous_command reports that too).
-    if detect_hardline_command(command)[0] or detect_dangerous_command(command)[0]:
-        raise AuthorityRefusal('dangerous_command')
-    return await asyncio.to_thread(_run, command, policy.cwd)
 
 
 def _run(command, cwd):

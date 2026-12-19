@@ -74,6 +74,22 @@ function rememberAppend(text: string, blocks: string[]): void {
   }
 }
 
+// marked normalizes line endings before returning token.raw. Restore them
+// before each block is parsed: code payloads and append-cache offsets depend
+// on the original source. If a lexer transform isn't just EOLs, parse the
+// unsplit document rather than match positions against different text.
+function lexBlocks(text: string): string[] {
+  const blocks = parseMarkdownIntoBlocks(text)
+  if (!text.includes('\r')) {
+    return blocks
+  }
+  if (blocks.join('') !== text.replace(/\r\n?/g, '\n')) {
+    return [text]
+  }
+  const endings = text.matchAll(/\r\n?|\n/g)
+  return blocks.map(block => block.replace(/\n/g, () => endings.next().value?.[0] ?? '\n'))
+}
+
 function lexIncrementally(text: string): null | string[] {
   const entry = appendCache.find(cached => text.length > cached.text.length && text.startsWith(cached.text))
 
@@ -121,7 +137,7 @@ function lexIncrementally(text: string): null | string[] {
     return null
   }
 
-  return [...settled, ...parseMarkdownIntoBlocks(text.slice(settledLength))]
+  return [...settled, ...lexBlocks(text.slice(settledLength))]
 }
 
 export function parseMarkdownIntoBlocksCached(markdown: string, streaming = true): string[] {
@@ -152,7 +168,7 @@ function parseMarkdownIntoBlocksCachedUnsafe(markdown: string, streaming: boolea
     return hit.blocks
   }
 
-  const blocks = lexIncrementally(markdown) ?? parseMarkdownIntoBlocks(markdown)
+  const blocks = lexIncrementally(markdown) ?? lexBlocks(markdown)
 
   rememberAppend(markdown, blocks)
   exactCache.set(markdown, { blocks, settled: !streaming })

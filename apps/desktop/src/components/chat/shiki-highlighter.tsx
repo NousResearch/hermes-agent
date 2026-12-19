@@ -16,7 +16,6 @@ import { CopyButton } from '@/components/ui/copy-button'
 import { useSeenOnce } from '@/hooks/use-seen-once'
 import { useI18n } from '@/i18n'
 import { hostHas } from '@/lib/host-capabilities'
-import { isLikelyProseCodeBlock } from '@/lib/markdown-code'
 
 import type { CachedShikiBlockProps } from './shiki-block'
 import { isChunkLoadError, ShikiChunkBoundary } from './shiki-chunk-boundary'
@@ -231,10 +230,6 @@ export const SyntaxHighlighter: FC<HermesSyntaxHighlighterProps> = ({
   // than a transient empty card.
   if (!content.trim()) {
     return null
-  }
-
-  if (isLikelyProseCodeBlock(language, content)) {
-    return <div className="aui-prose-fence whitespace-pre-wrap wrap-anywhere text-foreground">{content}</div>
   }
 
   const plain = defer || exceedsHighlightBudget(content)

@@ -53,6 +53,7 @@ import {
   validImageDimensions
 } from '@/lib/media'
 import { previewTargetFromMarkdownHref } from '@/lib/preview-targets'
+import { remarkFenceLineEnding } from '@/lib/remark-fence-line-ending'
 import { remarkSoftBreaks } from '@/lib/remark-soft-breaks'
 import { remarkWrittenListNumbers } from '@/lib/remark-written-list-numbers'
 import { sessionRefFromMarkdownHref } from '@/lib/session-refs'
@@ -92,6 +93,7 @@ const PLUGINS = { math: mathPlugin }
 const REMARK_PLUGINS = [
   ...Object.values(defaultRemarkPlugins),
   remarkTranscriptDirectives,
+  remarkFenceLineEnding,
   remarkSoftBreaks,
   remarkWrittenListNumbers
 ]
@@ -99,13 +101,15 @@ const REMARK_PLUGINS = [
 // Replaces Streamdown's `parseIncompleteMarkdown` (full-text remend per
 // flush) with a tail-bounded repair. Must stay module-scope so the prop
 // identity is stable across renders.
-function preprocessWithTailRepair(text: string): string {
+function preprocessWithTailRepair(text: string, streaming = false): string {
   try {
-    return tailBoundedRemend(preprocessMarkdown(text))
+    return tailBoundedRemend(preprocessMarkdown(text, streaming))
   } catch {
     return text
   }
 }
+
+const preprocessStreamingWithTailRepair = (text: string) => preprocessWithTailRepair(text, true)
 
 function MediaAttachment({ path }: { path: string }) {
   // Never auto-read UNC or remote-host file:// media on render (triggers
@@ -862,7 +866,7 @@ function MarkdownTextSurface({
               isStreaming ? parseMarkdownIntoBlocksCached : parseSettledMarkdownIntoBlocksCached
             }
             plugins={PLUGINS}
-            preprocess={preprocessWithTailRepair}
+            preprocess={isStreaming ? preprocessStreamingWithTailRepair : preprocessWithTailRepair}
             remarkPlugins={REMARK_PLUGINS}
           />
         </TextMessagePartProvider>

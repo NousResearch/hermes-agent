@@ -792,16 +792,18 @@ class PluginLoaderMixin:
 
     @staticmethod
     def _is_manifest_only_frontend_plugin(manifest: PluginManifest) -> bool:
-        """A desktop/dashboard-only plugin (``desktop/plugin.js`` or ``dashboard/plugin_api.py``)
-        with no ``__init__.py`` is complete without a Python module."""
-        if not manifest.path:
+        """A desktop/dashboard-only plugin (``plugin.js``, ``desktop/plugin.js``, or
+        ``dashboard/manifest.json``) with no ``__init__.py`` and no declared Python
+        capabilities (``provides_tools`` / ``provides_hooks``) is complete without Python."""
+        if not manifest.path or manifest.provides_tools or manifest.provides_hooks:
             return False
         plugin_dir = Path(manifest.path)
         if (plugin_dir / "__init__.py").is_file():
             return False
         return (
-            (plugin_dir / "desktop" / "plugin.js").is_file()
-            or (plugin_dir / "dashboard" / "plugin_api.py").is_file()
+            (plugin_dir / "plugin.js").is_file()
+            or (plugin_dir / "desktop" / "plugin.js").is_file()
+            or (plugin_dir / "dashboard" / "manifest.json").is_file()
         )
 
     def _register_declared_locales(self, manifest: PluginManifest, ctx) -> None:

@@ -17,6 +17,24 @@ from tools.calls import handle_function_call
 from tools.registry import invalidate_check_fn_cache, registry
 
 
+@pytest.mark.parametrize("child_first", [False, True])
+def test_cli_parent_cannot_take_positionals(child_first):
+    from hermes_sdk import CliArgument, Plugin
+
+    def declare(plugin, child):
+        name = "yard show" if child else "yard"
+        args = () if child else (CliArgument("name"),)
+        plugin.cli_command(name, arguments=args)(lambda ctx, args: None)
+
+    plugin, group = Plugin(), Plugin()
+    declare(plugin, child_first)
+    with pytest.raises(ValueError, match="positional"):
+        declare(plugin, not child_first)
+    declare(group, not child_first)
+    with pytest.raises(ValueError, match="positional"):
+        plugin.include(group)
+
+
 @pytest.mark.parametrize("mode", ["in_process", "host"])
 def test_sdk_tool_visibility_and_dispatch(
     tmp_path: Path, monkeypatch, caplog, mode: str
@@ -117,7 +135,8 @@ plugin.tool(label_box, available=ready)
             "reason": "reserved",
         }
         unknown = handle_function_call("label_box", {"text": "ok", "old_hint": "fold"})
-        assert "error" in json.loads(unknown)
+        failure = json.loads(unknown)
+        assert "error" in failure and failure["error_type"] == "invalid_arguments"
         caplog.set_level(logging.DEBUG)
         for bad, problem in (
             (

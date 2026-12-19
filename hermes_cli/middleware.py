@@ -154,6 +154,17 @@ def run_llm_execution_middleware(
         request=request, original_request=context.pop("original_request", request), **context)
 
 
+def agent_tool_wrappers() -> tuple[list[Callable], list[Callable]]:
+    """Native wrappers may rewrite before policy. SDK wrappers see the authorized call."""
+    from hermes_cli.plugins import _delivery_manager
+
+    native: list[Callable] = []
+    sdk: list[Callable] = []
+    for callback in _delivery_manager()._middleware.get(TOOL_EXECUTION_MIDDLEWARE, ()):
+        (sdk if isinstance(callback, SdkMiddleware) else native).append(callback)
+    return native, sdk
+
+
 def run_tool_execution_middleware(
     tool_name: str, args: dict[str, Any], next_call: Callable[[dict[str, Any]], Any], **context: Any,
 ) -> Any:
@@ -171,7 +182,9 @@ def run_checked_tool_execution(
     from tools.registry import tool_error
 
     manager = _delivery_manager()
-    wrappers = manager._middleware.get(TOOL_EXECUTION_MIDDLEWARE)
+    wrappers = context.pop("wrappers", None)
+    if wrappers is None:
+        wrappers = list(manager._middleware.get(TOOL_EXECUTION_MIDDLEWARE, ()))
     if not wrappers:
         return next_call(args)
     # SDK tool edits belong before validation, even when no pre-call hook is installed.
@@ -187,7 +200,7 @@ def run_checked_tool_execution(
             return tool_error("Tool arguments changed after authorization; make edits in tool_request instead")
         return next_call(checked)
 
-    return run_tool_execution_middleware(tool_name, args, dispatch, **context)
+    return run_tool_execution_middleware(tool_name, args, dispatch, wrappers=wrappers, **context)
 
 
 class _DownstreamExecutionError(Exception):
@@ -199,13 +212,14 @@ class _DownstreamExecutionError(Exception):
         self.original = original
 
 
-def _run_execution_chain(kind: str, terminal_call: Callable[[Any], Any], **kwargs: Any) -> Any:
+def _run_execution_chain(kind: str, terminal_call: Callable[[Any], Any], *,
+                         wrappers: list[Callable] | None = None, **kwargs: Any) -> Any:
     from hermes_cli.plugins import _delivery_manager
     from hermes_cli.plugins_dispatch import PluginDispatchMixin
 
     payload_key = "request" if "request" in kwargs else "args"
     manager = _delivery_manager()
-    callbacks = list(manager._middleware.get(kind, []))
+    callbacks = wrappers if wrappers is not None else list(manager._middleware.get(kind, []))
     if not callbacks:
         return terminal_call(kwargs[payload_key])
 

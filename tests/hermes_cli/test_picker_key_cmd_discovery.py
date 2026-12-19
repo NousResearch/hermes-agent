@@ -32,8 +32,11 @@ def test_picker_command_auth_is_lazy_and_credential_scoped(monkeypatch, route, s
     entry = {"name": "Gateway", "base_url": "https://gateway.invalid/v1", "key_cmd": "tenant-a",
              "model": "fallback", "default_model": "fallback", **static}
 
-    def rows(entries, *, probe=True):
-        b = picker._PickerBuild("", "", "", None, False, False, probe, False, False, set(), {})
+    def rows(entries, *, probe=True, non_blocking=False):
+        b = picker._PickerBuild(
+            "", "", "", None, non_blocking, False, probe, False, False, set(), {},
+            non_blocking_catalogs=non_blocking,
+        )
         if route == "providers":
             picker._lap_user_provider_rows(b, {f"gateway-{i}": e for i, e in enumerate(entries)})
         else:
@@ -50,6 +53,23 @@ def test_picker_command_auth_is_lazy_and_credential_scoped(monkeypatch, route, s
     assert mints == ["tenant-a"] and probes == ["token-tenant-a"]
     for probe in [False, True]:
         assert rows([entry], probe=probe)[0]["models"] == first
+    assert mints == ["tenant-a"] and probes == ["token-tenant-a"]
+
+    models.clear_provider_models_cache()
+    mints.clear()
+    probes.clear()
+    pending_refreshes = []
+    monkeypatch.setattr(
+        models,
+        "_spawn_swr_refresh",
+        lambda _key, refresh_fn=None, **_kwargs: pending_refreshes.append(refresh_fn),
+    )
+    cold = rows([entry], probe=False, non_blocking=True)[0]
+    assert cold["models"] == ["fallback"]
+    assert mints == [] and probes == []
+    assert len(pending_refreshes) == 1
+    refreshed = pending_refreshes[0]()
+    assert refreshed["models"] == ["fallback", "catalog-token-tenant-a"]
     assert mints == ["tenant-a"] and probes == ["token-tenant-a"]
 
     from hermes_cli.config import save_config, load_config

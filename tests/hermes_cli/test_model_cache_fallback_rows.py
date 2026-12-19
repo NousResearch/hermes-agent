@@ -16,11 +16,12 @@ import hermes_cli.models as mod
 
 @pytest.fixture(autouse=True)
 def _reset_swr_state():
-    with mod._swr_refresh_lock:
-        mod._swr_refresh_inflight.clear()
+    from hermes_cli import models_cache_lock
+    with models_cache_lock._refresh_lock:
+        models_cache_lock._refresh_inflight.clear()
     yield
-    with mod._swr_refresh_lock:
-        mod._swr_refresh_inflight.clear()
+    with models_cache_lock._refresh_lock:
+        models_cache_lock._refresh_inflight.clear()
 
 
 def _row(models, age_seconds, **extra):

@@ -363,7 +363,8 @@ class TestSalvageFollowups:
         assert saved["custom:https://gw.example.com/v1#fp"]["models"] == ["refreshed"]
         # The save fires before the worker's finally drops the inflight key (and the cache lock
         # release sits between them): wait for the dedupe slot instead of racing the thread.
-        wait_until(lambda: "custom:https://gw.example.com/v1#fp" not in mod._swr_refresh_inflight,
+        from hermes_cli import models_cache_lock
+        wait_until(lambda: "custom:https://gw.example.com/v1#fp" not in models_cache_lock._refresh_inflight,
                    what="SWR inflight key released")
 
     def test_corrupt_at_field_degrades_to_live_fetch_instead_of_raising(self):

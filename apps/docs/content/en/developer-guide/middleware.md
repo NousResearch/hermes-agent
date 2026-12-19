@@ -44,6 +44,12 @@ Every middleware callback receives:
 - Runtime context such as `session_id`, `task_id`, `turn_id`,
   `api_request_id`, `provider`, `model`, `api_mode`, `tool_name`, and
   `tool_call_id` when applicable.
+- `provider_id` and `provider_id_source` on LLM middleware (`llm_request` /
+  `llm_execution`): the resolved provider identity. `provider` is the config
+  spelling (`nous`, `custom`, `custom:<name>`); `provider_id` is the built-in
+  provider id after `custom:` alias resolution (or the named custom provider),
+  and `provider_id_source` says which: `builtin`, `alias` or `custom`. Key
+  per-provider state on `provider_id` — e.g. a rung table — never on `provider`.
 
 Supported middleware kinds:
 

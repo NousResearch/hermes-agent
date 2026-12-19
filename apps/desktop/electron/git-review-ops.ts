@@ -330,9 +330,13 @@ async function defaultBranchName(git) {
     'refs/remotes/origin/master'
   ]) {
     try {
-      await git.raw(['rev-parse', '--verify', '--quiet', ref])
+      // `--quiet` makes a missing ref exit 1 with empty stderr, and simple-git
+      // resolves that as success with ''. Only a non-empty object id proves the ref exists.
+      const sha = (await git.raw(['rev-parse', '--verify', '--quiet', ref])).trim()
 
-      return ref.replace(/^refs\/(?:heads|remotes\/origin)\//, '')
+      if (sha) {
+        return ref.replace(/^refs\/(?:heads|remotes\/origin)\//, '')
+      }
     } catch {
       // Ref doesn't exist; try the next candidate.
     }

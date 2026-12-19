@@ -391,6 +391,25 @@ row does not prove its client has disconnected. After closing the relevant edito
 sessions, inspect unwanted rows with `hermes sessions show <id>` and remove only
 confirmed unwanted sessions with `hermes sessions delete <id>`.
 
+### Continuing TUI and CLI chats from an editor
+
+`session/list` offers only sessions created over ACP. To pick up a chat you
+started in the TUI, CLI or Desktop, add its surface to
+`acp.session_list_surfaces`:
+
+```yaml
+acp:
+  session_list_surfaces: [acp, tui]   # also: cli, desktop
+```
+
+`session/load` attaches the editor to that same conversation as one more
+viewer: the chat keeps its own tools, model and policy, and the editor's turns
+land in the same transcript. Two things still follow ACP's load rules. Loading it with a
+different `cwd` moves the chat to that folder for every viewer (see
+[Working directory behavior](#working-directory-behavior)). Editor-provided
+MCP servers attach only to sessions created over ACP, so loading a TUI chat
+with a non-empty `mcpServers` list is refused.
+
 ## Working directory behavior
 
 ACP sessions bind the editor's cwd to the Hermes task ID so file and terminal tools run relative to the editor workspace, not the server process cwd.

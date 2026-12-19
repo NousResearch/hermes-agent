@@ -1,0 +1,130 @@
+{
+  "upstream_sha": "6f415df206dd20882f5a15e69e6466a049460d7b",
+  "family": "platform_media_markers_contract",
+  "description": "Fail-closed MEDIA marker extraction with exact text stripping, first-seen deduplication, and policy filtering for remote, local, credential, traversal, and Hermes-store targets.",
+  "homes": [
+    "/sandbox/home"
+  ],
+  "hermes_roots": [
+    "/sandbox/hermes"
+  ],
+  "cases": [
+    {
+      "name": "plain_text_without_markers",
+      "input": "No attachments here.\nJust a normal reply.\n",
+      "expected": {
+        "cleaned_text": "No attachments here.\nJust a normal reply.\n",
+        "kept_markers": []
+      }
+    },
+    {
+      "name": "allowed_http_and_https_urls",
+      "input": "Media links:\nMEDIA:https://cdn.example.invalid/chart.png\nMEDIA:http://cdn.example.invalid/audio.mp3\nBoth are remote.\n",
+      "expected": {
+        "cleaned_text": "Media links:\nBoth are remote.\n",
+        "kept_markers": [
+          "https://cdn.example.invalid/chart.png",
+          "http://cdn.example.invalid/audio.mp3"
+        ]
+      }
+    },
+    {
+      "name": "denied_non_http_schemes",
+      "input": "Denied scheme markers:\nMEDIA:file:///sandbox/public/chart.png\nMEDIA:ftp://cdn.example.invalid/chart.png\nMEDIA:javascript:alert(1)\nEnd.\n",
+      "expected": {
+        "cleaned_text": "Denied scheme markers:\nEnd.\n",
+        "kept_markers": []
+      }
+    },
+    {
+      "name": "denied_tilde_home_path",
+      "input": "Private link:\nMEDIA:~/Pictures/chart.png\nEnd.\n",
+      "expected": {
+        "cleaned_text": "Private link:\nEnd.\n",
+        "kept_markers": []
+      }
+    },
+    {
+      "name": "denied_home_ssh_private_key",
+      "input": "Key:\nMEDIA:/sandbox/home/.ssh/id_rsa\nEnd.\n",
+      "expected": {
+        "cleaned_text": "Key:\nEnd.\n",
+        "kept_markers": []
+      }
+    },
+    {
+      "name": "denied_home_aws_credentials",
+      "input": "Cloud:\nMEDIA:/sandbox/home/.aws/credentials\nEnd.\n",
+      "expected": {
+        "cleaned_text": "Cloud:\nEnd.\n",
+        "kept_markers": []
+      }
+    },
+    {
+      "name": "denied_shell_rc_and_env_file",
+      "input": "Shell config:\nMEDIA:/sandbox/home/.bashrc\nMEDIA:/sandbox/home/.env\nEnd.\n",
+      "expected": {
+        "cleaned_text": "Shell config:\nEnd.\n",
+        "kept_markers": []
+      }
+    },
+    {
+      "name": "denied_hermes_store_path",
+      "input": "Store:\nMEDIA:/sandbox/hermes/vault/item.json\nEnd.\n",
+      "expected": {
+        "cleaned_text": "Store:\nEnd.\n",
+        "kept_markers": []
+      }
+    },
+    {
+      "name": "denied_parent_traversal",
+      "input": "Traversal:\nMEDIA:/sandbox/hermes/vault/../vault/item.json\nEnd.\n",
+      "expected": {
+        "cleaned_text": "Traversal:\nEnd.\n",
+        "kept_markers": []
+      }
+    },
+    {
+      "name": "allowed_benign_absolute_path",
+      "input": "Chart:\nMEDIA:/sandbox/public/chart.png\nEnd.\n",
+      "expected": {
+        "cleaned_text": "Chart:\nEnd.\n",
+        "kept_markers": [
+          "/sandbox/public/chart.png"
+        ]
+      }
+    },
+    {
+      "name": "mixed_allowed_and_denied_reply",
+      "input": "Attached MEDIA:/sandbox/public/chart.png and MEDIA:/sandbox/home/.bashrc for review.\nMEDIA:https://cdn.example.invalid/audio.mp3\nMEDIA:file:///sandbox/public/blocked.png\nDone.\n",
+      "expected": {
+        "cleaned_text": "Attached and for review.\nDone.\n",
+        "kept_markers": [
+          "/sandbox/public/chart.png",
+          "https://cdn.example.invalid/audio.mp3"
+        ]
+      }
+    },
+    {
+      "name": "duplicate_marker_lines_keep_first_seen",
+      "input": "MEDIA:/sandbox/public/chart.png\nMEDIA:/sandbox/public/chart.png\nChart repeated.\nMEDIA:/sandbox/public/chart.png\n",
+      "expected": {
+        "cleaned_text": "Chart repeated.\n",
+        "kept_markers": [
+          "/sandbox/public/chart.png"
+        ]
+      }
+    },
+    {
+      "name": "multiple_inline_markers_keep_first_seen_order",
+      "input": "A MEDIA:/sandbox/public/chart.png B MEDIA:/sandbox/public/chart.png C MEDIA:/sandbox/public/audio.mp3 D\n",
+      "expected": {
+        "cleaned_text": "A B C D\n",
+        "kept_markers": [
+          "/sandbox/public/chart.png",
+          "/sandbox/public/audio.mp3"
+        ]
+      }
+    }
+  ]
+}

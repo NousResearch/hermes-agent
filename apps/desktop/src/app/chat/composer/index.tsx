@@ -1374,7 +1374,7 @@ export function ChatBar({
 
     // Cmd/Ctrl+Enter queues a follow-up while a turn runs. Plain Enter steers
     // a text-only draft, so both live-turn actions stay reachable by keyboard.
-    if (submitOnModEnter(event, { busy, disabled, draftRef, editorRef, queueDraft, setComposerText, submitDraft })) {
+    if (submitOnModEnter(event, { busy, disabled, draftRef, editorRef, queueDraft, setComposerText, submitDraft: gestures.confirmGraceSend })) {
       return
     }
 

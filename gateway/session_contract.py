@@ -1,6 +1,7 @@
 """Public session authority contract; live execution state never crosses this boundary."""
 
 from dataclasses import dataclass, field
+from enum import StrEnum
 from typing import Literal, Mapping, Protocol
 
 JsonObject = Mapping[str, object]
@@ -9,6 +10,15 @@ JsonObject = Mapping[str, object]
 CANONICAL_GATEWAY_PROTOCOL = 'hermes-gateway-v1'
 # Refusal tags for requests that require an active ``session.resume`` subscription on this connection.
 SUBSCRIPTION_REQUIRED = {'field': 'subscription', 'detail': 'resume required'}
+
+
+class InputRecoveryCapability(StrEnum):
+    SUBMISSION_RECEIPT = 'submission-receipt-v1'
+    ADMISSION_HISTORY = 'admission-history-v1'
+    ORDINARY_INPUT_EVENTS = 'ordinary-input-events-v1'
+
+
+INPUT_RECOVERY_CAPABILITIES = tuple(InputRecoveryCapability)
 
 
 @dataclass(frozen=True)
@@ -79,6 +89,7 @@ class PendingAdmission(AdmissionReceipt):
     automation: bool = False
     # ``hidden`` for model-facing text no client may show as a user bubble (``session_display``).
     display_kind: str | None = None
+    input: JsonObject | None = None
 
 
 @dataclass(frozen=True)
@@ -92,6 +103,7 @@ class SubscriptionSnapshot:
     prompts: tuple[JsonObject, ...]
     # The physical transcript a history-less attach read with the rest of its snapshot (``history=False``).
     transcript_target: str | None = None
+    admission_cursor: int = 0
 
 
 class SessionAuthority(Protocol):
@@ -102,7 +114,8 @@ class SessionAuthority(Protocol):
     async def detach(self, actor: SessionActor, subscription_id: str, *, end_reason: str | None = None,
                      reset_to: str | None = None) -> None: ...
     async def submit(self, actor: SessionActor, request: Submission) -> AdmissionReceipt: ...
-    async def receipt(self, actor: SessionActor, ref: SessionRef, admission_id: str) -> AdmissionReceipt: ...
+    async def receipt(self, actor: SessionActor, ref: SessionRef, admission_id: str | None = None,
+                      *, submission_id: str | None = None) -> AdmissionReceipt: ...
     async def cancel_queued(self, actor: SessionActor, ref: SessionRef, admission_id: str) -> AdmissionReceipt: ...
     async def interrupt(self, actor: SessionActor, ref: SessionRef, generation: int) -> SessionHandle: ...
     async def respond(self, actor: SessionActor, ref: SessionRef, generation: int,

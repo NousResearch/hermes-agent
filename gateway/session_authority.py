@@ -485,7 +485,7 @@ class SessionAuthority:
         return snapshot
 
     def _read_attach(self, ref, live, history, prepared):
-        """Worker: ``(handle, pending, history, transcript_target, restored_prompts)`` of *ref* for ``attach``:
+        """Worker: ``(handle, pending, history, transcript_target, restored_prompts, admission_cursor)`` of *ref* for ``attach``:
         storage reads only, with no lock (``attach`` checks the durable fence before it uses them)."""
         from gateway.session_local_recovery import local_history, stored_transcript_target
         from gateway.session_queued_controls import pending_rows
@@ -495,12 +495,13 @@ class SessionAuthority:
         from gateway.session_prompt_restore import restored_prompts
         lost = {receipt.execution_generation for receipt in pending if receipt.status == 'unknown'}
         restored = restored_prompts(self, ref.session_id, lost) if lost else ()
+        cursor = authority_persistence(self).admissions.last_seq(session_id=ref.session_id)
         if not history:
-            return handle, pending, (), target, restored
+            return handle, pending, (), target, restored, cursor
         rows = self.unless_deleted(ref, lambda: tuple(local_history(self, ref, prepared, target=target)))
-        return handle, pending, rows, None, restored
+        return handle, pending, rows, None, restored, cursor
 
-    def _join_viewer(self, actor, ref, live, replay_from, handle, pending, history, target, restored=()):
+    def _join_viewer(self, actor, ref, live, replay_from, handle, pending, history, target, restored=(), cursor=0):
         """``attach``'s join, on the loop under the stream lock: in-memory state only."""
         subscription = next((key for key, member in live.subscribers.items()
                              if member == actor), None) or uuid.uuid4().hex
@@ -523,7 +524,7 @@ class SessionAuthority:
         live.controls.restored.update((p['prompt_id'], p['execution_generation']) for p in restored)
         epoch, sequence = live.event_stream.watermark()
         return SubscriptionSnapshot(subscription, handle, epoch, sequence, history, pending, prompts,
-                                    transcript_target=target)
+                                    transcript_target=target, admission_cursor=cursor)
 
     def _retire_overflowed(self, session_id, transport):
         """The fanout dropped this peer's backlog: its subscription is over even though the
@@ -582,12 +583,14 @@ class SessionAuthority:
         if text is None:
             text = payload.get('native_text_v1', {}).get('event', {}).get('text', '')
         from gateway.session_queued_controls import queued_controls
+        from gateway.session_automation import admission_display
         # The automation descriptor ``session_automation.admission_display`` reads its card from.
         automation = bool(payload.get('local_automation_v1') or (payload.get('native_text_v1') or {}).get('automation'))
         return PendingAdmission(**vars(self._receipt(row)), input_id=row['request_id'], text=text,
                                 controls=queued_controls(self, row), steering=row['outcome'] == STEERING,
                                 client=(payload.get('surface_v1') or {}).get('client'), automation=automation,
-                                display_kind=(payload.get('display_v1') or {}).get('kind'))
+                                display_kind=(payload.get('display_v1') or {}).get('kind'),
+                                input=admission_display(payload).get('input'))
 
     def _publish_pending(self, ref):
         from gateway.session_retirement import restore_retired
@@ -1149,11 +1152,17 @@ class SessionAuthority:
             logging.getLogger(__name__).exception(
                 'Releasing refused attachments of request %s failed', request.request_id)
 
-    async def receipt(self, actor, ref, admission_id):
+    async def receipt(self, actor, ref, admission_id=None, *, submission_id=None):
         self.authorize(actor, ref, 'session:submit')
         # Off the owner loop like the cancel and claim paths: Kanban workers poll this route, and
         # the synchronous read was caught in watchdog stacks stalling every session (#145022).
         store = authority_persistence(self)
+        if submission_id is not None:
+            found = admission_row(await store.aio.admissions.find(
+                principal_id=actor.subject, session_id=ref.session_id, request_id=submission_id))
+            if found is None:
+                raise AuthorityRefusal('not_found')
+            admission_id = found['admission_id']
         # Before the row read: a full-disk reply's settlement commits, then clears ``shown``, so a row
         # read as started before that commit still reads as the end its viewers were shown.
         live = self.sessions.get(ref.session_id)

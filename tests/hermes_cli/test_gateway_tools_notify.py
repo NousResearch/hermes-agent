@@ -148,7 +148,7 @@ def test_idle_tick_without_an_admitted_turn_queues_nothing():
         conn.close()
 
 
-def test_stamp_claim_publishes_the_card_and_an_ordinary_claim_stays_empty():
+def test_stamp_claim_publishes_automation_card_or_ordinary_input():
     from gateway.session_authority import SessionAuthority
     from gateway.session_contract import SessionRef
     from gateway.session_events import SessionEvents
@@ -170,7 +170,7 @@ def test_stamp_claim_publishes_the_card_and_an_ordinary_claim_stays_empty():
     turn_ids = [card.pop("turn_id"), ordinary.pop("turn_id")]
     assert all(isinstance(t, str) and t for t in turn_ids) and turn_ids[0] != turn_ids[1]
     assert card == {"display_kind": "process_complete", "display_text": DISPLAY, "text": MODEL_TEXT}
-    assert ordinary == {}
+    assert ordinary == {"input": {"text": "typed"}}
 
 
 def test_claim_stamp_carries_the_automation_card_on_message_start():
@@ -183,7 +183,7 @@ def test_claim_stamp_carries_the_automation_card_on_message_start():
     diagnostic = {"text": "x", "native_text_v1": {"automation": {
         "display_kind": "process_complete", "display_text": DISPLAY, "notification_category": "diagnostic"}}}
     assert admission_display(diagnostic)["notification_category"] == "diagnostic"
-    assert admission_display({"text": "typed by the user"}) == {}
+    assert admission_display({"text": "typed by the user"}) == {"input": {"text": "typed by the user"}}
     assert admission_display({"text": "x", "local_automation_v1": {"identity": "i"}}) == {}
 
 

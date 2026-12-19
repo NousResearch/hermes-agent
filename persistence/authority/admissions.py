@@ -458,6 +458,14 @@ class AdmissionRepository(Protocol):
         """The live row, else its terminal tombstone, else ``None``."""
         ...
 
+    def history(self, *, session_id: str, after_seq: int, limit: int) -> list[AdmissionRecord]:
+        """At most ``limit`` of the session's live rows with ``seq > after_seq``, of any status, in ``seq`` order."""
+        ...
+
+    def last_seq(self, *, session_id: str) -> int:
+        """The highest ``seq`` among the session's live rows, ``0`` when it has none."""
+        ...
+
     def queue_hold(self, *, session_id: str) -> frozenset[str]:
         """The request ids of the session's queue hold (:meth:`hold_queue`); empty when nothing is held."""
         ...

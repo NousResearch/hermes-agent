@@ -15,6 +15,14 @@ interface LiveSessions {
 // a stuck dial cannot park the whole roster (and all future polls) behind it.
 const READ_BUDGET_MS = 2000
 
+// Capture this at profiles.list dispatch. Advance only on local read/open
+// edges, not on every poll: identical polls must still share their rows.
+export let rosterRevision = 0
+
+export function advanceRosterRevision() {
+  return ++rosterRevision
+}
+
 async function readRemote<T>(route: ProfileRoute, method: string, params: Record<string, unknown>) {
   let timer: ReturnType<typeof setTimeout> | undefined
 
@@ -32,8 +40,12 @@ async function readRemote<T>(route: ProfileRoute, method: string, params: Record
   }
 }
 
+export function unavailableSource(row: RosterRow) {
+  return row.retained || row.sourceError || row.sourceReachable === false
+}
+
 function readyRemote(row: RosterRow) {
-  return row.remoteSource && row.sourceScoped && row.sourceReachable === true && !row.sourceError && !row.retained
+  return row.remoteSource && row.sourceScoped && row.sourceReachable === true && !unavailableSource(row)
 }
 
 // Reuse the inventory socket. A host-scoped gateway can answer for a sibling
@@ -76,16 +88,25 @@ function ownerProfile(row: RosterRow, snapshot: RemoteRosterSnapshot | null | un
   return snapshot.profiles.find(profile => profile?.name === botUnreadProfile(row))
 }
 
-/** A whole turn may have finished between polls. Sample before resume,
- * never after: a later reply is not part of what the click acknowledged. */
-export async function remoteReadThrough(bot: RosterRow) {
-  if (!bot.route || !readyRemote(bot)) {
-    return bot.canonical_session
+/** Sample the owning gateway at the read edge, not at the next poll:
+ * a later reply is not part of what the user saw. */
+export async function readThrough(bot: RosterRow) {
+  if (!bot.route || (bot.remoteSource ? !readyRemote(bot) : unavailableSource(bot))) {
+    return null
   }
 
   const snapshot = await readRemote<RemoteRosterSnapshot>(bot.route, 'profiles.list', {})
+  const chat = ownerProfile(bot, snapshot)?.canonical_session
+  const tip = chat?.resolved_id || chat?.id
+  if (!chat || !tip) {
+    return null
+  }
 
-  return ownerProfile(bot, snapshot)?.canonical_session ?? bot.canonical_session
+  // Older peers may only expose a timestamp. A click on a still-running
+  // prompt must leave its pending completion for the first idle poll.
+  const turn = chat.message_count == null ? await readTurn(bot.route, botUnreadProfile(bot), tip) : undefined
+
+  return turn === 'unknown' ? null : { chat, tip, turn }
 }
 
 /** One roster read per ready gateway, not a dial per profile. Keep the union's
@@ -101,6 +122,7 @@ export async function hydrateRemoteRoster(rows: RosterRow[], checkOwner: () => v
     }
   }
 
+  const revision = rosterRevision
   const snapshots = new Map(
     [...routes].map(([id, route]) => [id, readRemote<RemoteRosterSnapshot>(route, 'profiles.list', {})])
   )
@@ -127,7 +149,7 @@ export async function hydrateRemoteRoster(rows: RosterRow[], checkOwner: () => v
       const id = canonical_session?.resolved_id || canonical_session?.id
       const remoteTurn = id ? await readTurn(route, botUnreadProfile(row), id) : undefined
 
-      return { ...row, canonical_session, last_session, worker_session, remoteTurn }
+      return { ...row, canonical_session, last_session, worker_session, remoteTurn, rosterRevision: revision }
     })
   )
 }

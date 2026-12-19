@@ -14,7 +14,7 @@ import { isBackfilledFacePng } from './avatar-image'
 import { botsText } from './i18n'
 import { defaultBotMachineName, displayName } from './labels'
 import { findQualifiedMentionBot } from './mention-match'
-import { hydrateRemoteRoster } from './remote-roster'
+import { hydrateRemoteRoster, rosterRevision } from './remote-roster'
 import {
   aliasIdentityFor,
   beginAliasRouteIndex,
@@ -953,6 +953,7 @@ async function readActiveRoster(
     ? routes.find(r => r?.connectionId === activeConnectionId && r?.profile === activeBot.name)
     : undefined
 
+  const revision = rosterRevision
   const response = route
     ? await host.requestProfile<RosterSnapshot>(route, 'profiles.list', {})
     : await requestForBot<RosterSnapshot>(activeBot, 'profiles.list', {})
@@ -973,17 +974,17 @@ async function readActiveRoster(
       )
 
       const owner = exact || (targets.length === 1 ? targets[0] : undefined)
-
+      const observed = row.canonical_session === undefined ? row : { ...row, rosterRevision: revision }
       return owner
         ? {
-            ...row,
+            ...observed,
             connectionId: owner.connectionId,
             connectionKind: owner.mode,
             targetProfile: owner.targetProfile || row.name,
             route: owner,
             sourceScoped: true
           }
-        : row
+        : observed
     })
   }
 

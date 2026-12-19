@@ -1,10 +1,10 @@
 import { useStore } from '@nanostores/react'
 
 import { type Translations, useI18n } from '@/i18n'
-import { useStoreSelector } from '@/lib/use-session-slice'
+import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { $sessionColorById, sessionColorFor } from '@/store/session-color'
-import { $sessionDotStateById, type SessionDotState } from '@/store/session-dot-state'
+import { $ownedSessionStatus, $sessionDotStateById, type SessionDotState } from '@/store/session-dot-state'
 import { $unreadFinishedMarkers, ownerUnreadId } from '@/store/session-unread'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -155,8 +155,31 @@ export function SessionStatusDot({
 
   // Selector, not a plain useStore: the map is rebuilt whenever any session's
   // status changes, but a given dot only repaints when ITS OWN state flips.
-  const dotState = useStoreSelector($sessionDotStateById, states =>
-    storedSessionId ? (states[storedSessionId] ?? 'idle') : 'draft'
+  const dotState = useStoresSelector<SessionDotState>(
+    ownerMarker && !remoteStatus ? [$sessionDotStateById, $ownedSessionStatus] : [$sessionDotStateById],
+    () => {
+      if (!storedSessionId) {
+        return 'draft'
+      }
+
+      const state = $sessionDotStateById.get()[storedSessionId] ?? 'idle'
+      if (!ownerMarker || remoteStatus) {
+        return state
+      }
+
+      // Keep the full dot priority (including stalls and async delegation)
+      // unless a different gateway actually owns this runtime id.
+      const scoped = $ownedSessionStatus.get()
+      const claim = scoped[ownerUnreadId(storedSessionId, ownerMarker.profile, ownerMarker.connectionId)]
+      if (!claim) {
+        return scoped[storedSessionId] === undefined ? state : 'idle'
+      }
+      if (scoped[storedSessionId] === null) {
+        return claim === 'working' && state === 'stalled' ? state : claim
+      }
+
+      return state
+    }
   )
 
   const marker = ownerMarker && ownerUnreadId(ownerMarker.id, ownerMarker.profile, ownerMarker.connectionId)
@@ -170,7 +193,7 @@ export function SessionStatusDot({
       branchStem={branchStem}
       className={className}
       color={color}
-      state={marked && state === 'idle' ? 'unread' : state}
+      state={marked && (state === 'idle' || state === 'draft') ? 'unread' : state}
     />
   )
 }

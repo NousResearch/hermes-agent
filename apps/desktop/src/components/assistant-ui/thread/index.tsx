@@ -7,7 +7,11 @@ import { ChatEmptySlot } from '@/components/assistant-ui/chat-empty-slot'
 import { AssistantMessage } from '@/components/assistant-ui/thread/assistant-message'
 import { bindChatEmptyOwner } from '@/components/assistant-ui/thread/empty-host'
 import { ThreadMessageList } from '@/components/assistant-ui/thread/list'
-import { BackgroundResumeNotice, CenteredThreadSpinner } from '@/components/assistant-ui/thread/status'
+import {
+  BackgroundResumeNotice,
+  CenteredThreadSpinner,
+  ManualCompactionIndicator
+} from '@/components/assistant-ui/thread/status'
 import { SystemMessage } from '@/components/assistant-ui/thread/system-message'
 import { ThreadTimeline } from '@/components/assistant-ui/thread/timeline'
 import { useTranscriptWindow } from '@/components/assistant-ui/thread/transcript-window'
@@ -243,7 +247,15 @@ export const Thread = memo(function Thread({
   // element every render defeats the bail-out and drags the whole transcript
   // into the switch's render pass. It takes no props, so one element is
   // always correct.
-  const loadingIndicator = useMemo(() => <BackgroundResumeNotice />, [])
+  const loadingIndicator = useMemo(
+    () => (
+      <>
+        <BackgroundResumeNotice />
+        <ManualCompactionIndicator />
+      </>
+    ),
+    []
+  )
 
   return (
     <ThreadEditContext.Provider value={editContext}>

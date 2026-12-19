@@ -179,6 +179,30 @@ If the clipboard contains only an image (no text), the terminal has nothing to s
 
 This is why Hermes uses a separate clipboard check — instead of receiving image data through the terminal paste event, it calls OS-level tools (`osascript`, `powershell.exe`, `xclip`, `wl-paste`) directly via subprocess to read the clipboard independently.
 
+## Video analysis with GPT-6.3 Astra
+
+Enable the `video` toolset for the intended platform (`hermes tools enable video --platform discord`
+for Discord). In `config.yaml`, explicitly select the vision provider and model, then start a fresh
+session. This also selects the provider for auxiliary image analysis.
+
+```yaml
+auxiliary:
+  vision:
+    provider: openai-codex
+    model: gpt-6.3-astra
+```
+
+- **`openai-codex` (subscription):** Requires local FFmpeg. Hermes sends up to 30 JPEG frames
+  (one per second from the start) plus the first 30 seconds of audio, if decoded, to Codex.
+  This is sampled analysis, not native seeking. Fast events and later content can be missed.
+- **`openai` (separately billed API key):** Set `OPENAI_API_KEY`. Hermes uploads the entire MP4
+  to OpenAI Files and uses [server-side video_read](https://developers.openai.com/api/docs/guides/tools-video-understanding).
+  It requests deletion after the call, with a one-hour expiry as a backup.
+
+Both routes use `video_analyze`, require the standard endpoints and MP4 under 37.5 MiB,
+and do not switch billing routes on failure. Automatic provider selection and custom vision
+endpoints keep the existing generic video path.
+
 ## Supported Models
 
 Image paste works with any vision-capable model. The image is sent as a base64-encoded data URL in the OpenAI vision content format:

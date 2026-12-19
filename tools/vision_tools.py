@@ -1159,6 +1159,15 @@ async def video_analyze_tool(
             raise ValueError(_unsupported_video_format(temp_video_path.suffix))
         if video_size_bytes > _VIDEO_SIZE_WARN_BYTES:
             logger.warning("Video is %.1f MB — may be slow or rejected", video_size_mb)
+        cfg = _cfg_auxiliary("vision", default={}) or {}
+        if (cfg.get("model") == "gpt-6.3-astra" and model in (None, "gpt-6.3-astra")
+                and cfg.get("provider") in ("openai", "openai-codex")
+                and not cfg.get("base_url") and not cfg.get("api_key")):
+            from tools.astra_video import analyze
+
+            if detected_mime != "video/mp4" or (video_size_bytes + 2) // 3 * 4 + 22 > _MAX_VIDEO_BASE64_BYTES:
+                raise ValueError("Astra video requires an MP4 under 37.5 MiB")
+            return await analyze(temp_video_path, prompt, cfg["provider"])
         video_data_url = _video_to_base64_data_url(temp_video_path, mime_type=detected_mime)
         if len(video_data_url) > _MAX_VIDEO_BASE64_BYTES:
             raise ValueError(

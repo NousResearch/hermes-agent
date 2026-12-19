@@ -57,6 +57,16 @@ def _acp_launch(runner, source) -> bool:
         return False
 
 
+def _record_gateway_turn_completion(session_store, sid, final_uid):
+    """The gateway's transcript writer persisted the accepted final itself: record the claimed turn's
+    completion against it through the one recorder (``agent.turn_completion_scope``)."""
+    from agent.turn_completion_scope import record_turn_completion
+    try:
+        store = session_store._persistence_for_session_id(sid)
+        record_turn_completion(store, session_store._follow_reroutes(sid), final_uid)
+    except Exception:
+        logger.warning("Turn completion for session %s not recorded", sid, exc_info=True)
+
 class GatewayTurnPersistenceMixin:
     @staticmethod
     def _is_intentional_silence(agent_result, response) -> bool:
@@ -700,7 +710,8 @@ class GatewayTurnPersistenceMixin:
                 if final_uid and agent_result.get("completed"):
                     # This writer, not the agent, persisted the accepted final answer: it records the
                     # claimed turn's completion (only when that reply is durable; see turn_completion_scope).
-                    await asyncio.to_thread(self._hmwa_record_turn_completion, sid, final_uid)
+                    await asyncio.to_thread(_record_gateway_turn_completion,
+                                            self.session_store, sid, final_uid)  # ty: ignore[missing-attribute]  # GatewayRunner mixin attribute
 
         # The agent persists token counts/model itself; keep only last_prompt_tokens for hygiene.
         await store.update_session(
@@ -712,14 +723,6 @@ class GatewayTurnPersistenceMixin:
         # the coherence guard snapshots at agent-BUILD time, so our own writes would otherwise
         # trigger a rebuild next turn (destroying prompt caching).
         await self._refresh_agent_cache_message_count(session_key, sid)
-
-    def _hmwa_record_turn_completion(self, sid, final_uid):
-        from agent.turn_completion_scope import record_turn_completion
-        try:
-            store = self.session_store._persistence_for_session_id(sid)
-            record_turn_completion(store, self.session_store._follow_reroutes(sid), final_uid)
-        except Exception:
-            logger.warning("Turn completion for session %s not recorded", sid, exc_info=True)
 
     async def _hmwa_retain_content_policy_refused_turn(self, sid, session_key, boundary_row_id=None, *,
                                                        source=None, event=None):

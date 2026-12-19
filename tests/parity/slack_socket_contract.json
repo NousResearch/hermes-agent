@@ -1,0 +1,203 @@
+{
+  "upstream_sha": "2c772fda02709747d85929a7cde7559b9e8b3d20",
+  "family": "slack_socket_contract",
+  "description": "Slack Socket Mode envelope parsing and fail-closed interactive clicker allowlist contracts.",
+  "cases": [
+    {
+      "name": "envelope_valid_interactive",
+      "operation": "parse_envelope",
+      "input": {
+        "envelope_id": "event-alpha",
+        "type": "interactive",
+        "accepts_response_payload": true,
+        "retry_attempt": 0,
+        "payload": {
+          "type": "block_actions",
+          "team": {"id": "TEAM_ALPHA"},
+          "channel": {"id": "CHANNEL_ALPHA"},
+          "user": {"id": "USER_ALPHA"},
+          "actions": []
+        }
+      },
+      "max_bytes": 4096,
+      "expected": {
+        "envelope_id": "event-alpha",
+        "envelope_type": "interactive",
+        "accepts_response_payload": true,
+        "retry_attempt": 0,
+        "payload": {
+          "type": "block_actions",
+          "team": {"id": "TEAM_ALPHA"},
+          "channel": {"id": "CHANNEL_ALPHA"},
+          "user": {"id": "USER_ALPHA"},
+          "actions": []
+        }
+      }
+    },
+    {
+      "name": "envelope_valid_hello",
+      "operation": "parse_envelope",
+      "input": {
+        "type": "hello",
+        "connection_info": {"app_id": "APP_ALPHA"}
+      },
+      "max_bytes": 4096,
+      "expected": {
+        "envelope_id": "",
+        "envelope_type": "hello",
+        "accepts_response_payload": false,
+        "retry_attempt": null,
+        "payload": null
+      }
+    },
+    {
+      "name": "envelope_valid_disconnect",
+      "operation": "parse_envelope",
+      "input": {
+        "type": "disconnect",
+        "envelope_id": "disconnect-alpha",
+        "reason": "requested"
+      },
+      "max_bytes": 4096,
+      "expected": {
+        "envelope_id": "disconnect-alpha",
+        "envelope_type": "disconnect",
+        "accepts_response_payload": false,
+        "retry_attempt": null,
+        "payload": null
+      }
+    },
+    {
+      "name": "envelope_reject_missing_id",
+      "operation": "parse_envelope",
+      "input": {"type": "interactive", "payload": {}},
+      "max_bytes": 4096,
+      "expected": "protocol error: Slack envelope_id is required for this envelope type"
+    },
+    {
+      "name": "envelope_reject_ascii_whitespace_id",
+      "operation": "parse_envelope",
+      "input": {"type": "events_api", "envelope_id": "event alpha"},
+      "max_bytes": 4096,
+      "expected": "validation error: Slack envelope_id must be non-empty, at most 256 bytes, and contain no whitespace, control, or invisible formatting characters"
+    },
+    {
+      "name": "envelope_reject_unicode_whitespace_id",
+      "operation": "parse_envelope",
+      "input": {"type": "events_api", "envelope_id": "event{codepoint}alpha"},
+      "id_codepoint": 8195,
+      "max_bytes": 4096,
+      "expected": "validation error: Slack envelope_id must be non-empty, at most 256 bytes, and contain no whitespace, control, or invisible formatting characters"
+    },
+    {
+      "name": "envelope_reject_soft_hyphen_id",
+      "operation": "parse_envelope",
+      "input": {"type": "events_api", "envelope_id": "event{codepoint}alpha"},
+      "id_codepoint": 173,
+      "max_bytes": 4096,
+      "expected": "validation error: Slack envelope_id must be non-empty, at most 256 bytes, and contain no whitespace, control, or invisible formatting characters"
+    },
+    {
+      "name": "envelope_reject_zero_width_space_id",
+      "operation": "parse_envelope",
+      "input": {"type": "events_api", "envelope_id": "event{codepoint}alpha"},
+      "id_codepoint": 8203,
+      "max_bytes": 4096,
+      "expected": "validation error: Slack envelope_id must be non-empty, at most 256 bytes, and contain no whitespace, control, or invisible formatting characters"
+    },
+    {
+      "name": "envelope_reject_bidi_override_id",
+      "operation": "parse_envelope",
+      "input": {"type": "events_api", "envelope_id": "event{codepoint}alpha"},
+      "id_codepoint": 8238,
+      "max_bytes": 4096,
+      "expected": "validation error: Slack envelope_id must be non-empty, at most 256 bytes, and contain no whitespace, control, or invisible formatting characters"
+    },
+    {
+      "name": "envelope_reject_oversized_input",
+      "operation": "parse_envelope",
+      "input": {"type": "hello"},
+      "max_bytes": 64,
+      "padding_bytes": 64,
+      "expected": "validation error: Slack Socket Mode envelope exceeds the 64-byte limit"
+    },
+    {
+      "name": "allowlist_reject_empty_users",
+      "operation": "clicker_allowlist",
+      "allowed_users": [],
+      "allowed_channels": null,
+      "allowed_teams": null,
+      "event": {
+        "user_id": "USER_ALPHA",
+        "channel_id": "CHANNEL_ALPHA",
+        "team_id": "TEAM_ALPHA"
+      },
+      "expected": false
+    },
+    {
+      "name": "allowlist_allow_scoped_user_channel_team",
+      "operation": "clicker_allowlist",
+      "allowed_users": [" USER_ALPHA "],
+      "allowed_channels": [" CHANNEL_ALPHA "],
+      "allowed_teams": [" TEAM_ALPHA "],
+      "event": {
+        "user_id": "USER_ALPHA",
+        "channel_id": "CHANNEL_ALPHA",
+        "team_id": "TEAM_ALPHA"
+      },
+      "expected": true
+    },
+    {
+      "name": "allowlist_reject_denied_user",
+      "operation": "clicker_allowlist",
+      "allowed_users": ["USER_ALPHA"],
+      "allowed_channels": ["CHANNEL_ALPHA"],
+      "allowed_teams": ["TEAM_ALPHA"],
+      "event": {
+        "user_id": "USER_BETA",
+        "channel_id": "CHANNEL_ALPHA",
+        "team_id": "TEAM_ALPHA"
+      },
+      "expected": false
+    },
+    {
+      "name": "allowlist_reject_denied_channel",
+      "operation": "clicker_allowlist",
+      "allowed_users": ["USER_ALPHA"],
+      "allowed_channels": ["CHANNEL_ALPHA"],
+      "allowed_teams": ["TEAM_ALPHA"],
+      "event": {
+        "user_id": "USER_ALPHA",
+        "channel_id": "CHANNEL_BETA",
+        "team_id": "TEAM_ALPHA"
+      },
+      "expected": false
+    },
+    {
+      "name": "allowlist_reject_denied_team",
+      "operation": "clicker_allowlist",
+      "allowed_users": ["USER_ALPHA"],
+      "allowed_channels": ["CHANNEL_ALPHA"],
+      "allowed_teams": ["TEAM_ALPHA"],
+      "event": {
+        "user_id": "USER_ALPHA",
+        "channel_id": "CHANNEL_ALPHA",
+        "team_id": "TEAM_BETA"
+      },
+      "expected": false
+    },
+    {
+      "name": "allowlist_reject_explicit_empty_channels",
+      "operation": "clicker_allowlist",
+      "allowed_users": ["USER_ALPHA"],
+      "allowed_channels": [],
+      "allowed_teams": null,
+      "event": {
+        "user_id": "USER_ALPHA",
+        "channel_id": "CHANNEL_ALPHA",
+        "team_id": "TEAM_ALPHA"
+      },
+      "expected": false
+    }
+  ]
+}

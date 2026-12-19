@@ -2,9 +2,51 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `51000b9c5de57df67ac62fd97920824428bedcb5`
+Pinned commit: `234d84c19e6597e954146e610e9a2b25bab800b8`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `234d84c19e6`
+
+The interval `51000b9c5de57df67ac62fd97920824428bedcb5..234d84c19e6597e954146e610e9a2b25bab800b8` contains **23 non-merge commits** (**23 total** including **0 merge commits**). The individual commit diffs touch **55 commit-file entries** across **21 distinct paths** and sum to **`+1,115/-413`**; the net tree delta is **21 files**, **`+815/-113`** (**net `+702`**), because several gateway, token-estimation, skills, and stylesheet files are revised by successive commits. The cumulative interval `580460aaab995a8091689a1ef53f4fe0191d97eb..234d84c19e6597e954146e610e9a2b25bab800b8` contains **2,385 non-merge commits** (**2,543 total** including **158 merge commits**). Its individual non-merge commit diffs touch **8,143 commit-file entries** and sum to **`+191,789/-48,892`**; the net tree delta is **2,999 changed paths**, **`+170,310/-27,413`** (**net `+142,897`**). Neither interval changes a `.rs` path. The 23 commits change no `skills/`, `optional-skills/`, or `locales/` path; the cumulative net delta's **3** `skills/`, **7** `optional-skills/`, and **35** `locales/` paths all predate this interval, and the only local difference in those trees remains the unreferenced Desktop key file `locales/_keys.desktop.json`. No Rust source was changed.
+
+The 23 commits group into six gateway device-bridge and drain commits, five token-estimate memo commits, six skills legacy-lookup walk commits, four Desktop stylesheet lint commits plus one stylesheet fix, and one review-replay commit. Every commit is listed once below with its file count and `+/-` total.
+
+| Upstream commit | Subsystem | Files | `+/-` | Change |
+|---|---|---|---:|---|
+| `ef298a815674` | gateway device bridge | 2 | `+28/-1` | Updates comments in `gateway/drain_control.py` (`+3/-1`) and adds a regression test pinning reconnect behavior for `client.capabilities` in the restart-wait handshake allowlist (the allowlist entry itself predates this commit, introduced in `989911c7dbc3`). |
+| `4a1ba208cce4` | gateway device bridge | 4 | `+132/-18` | Runs capability handling under an owner-draining scope: a declaration during the restart wait registers the prompt responder and defers device configuration or local Desktop boot, and deferred declarations are applied once on the next non-draining dispatch. |
+| `d67d7c3c6d21` | gateway device bridge | 1 | `+1/-1` | Uses a guarded transport lookup when applying deferred capabilities, so a connection built without a transport has nothing to apply. |
+| `955975728110` | gateway device bridge | 4 | `+93/-70` | A draining owner now applies only the prompt responder, client label, and device withdrawals; the declaration is validated in full before any part takes effect and no other setting is retained for later. |
+| `597294afaf97` | gateway device bridge | 3 | `+64/-58` | A draining owner withdraws matching existing device routes only and never declares, re-homes, installs, or reactivates a route; the socket itself receives no device. |
+| `234d84c19e65` | gateway device bridge | 3 | `+118/-40` | Moves the drain rule into the device bridge so every declaration path withdraws only while the owner drains; a reconnect during the restart wait can no longer reinstall a withdrawn route, and withdrawals also clear the socket's own stale device state. |
+| `819edc142b0a` | token estimate | 4 | `+53/-30` | Releases request-only memo entries when a turn owner retires, covering request-only strings that are no longer reachable from history while retaining entries owned by another live turn. |
+| `97c9023e627e` | token estimate | 3 | `+70/-36` | Scopes memo keys to the bound provider registration and resolves that scope once per history walk; long strings compare by value so reloaded history entries can be released. |
+| `b2fda9b7cad9` | token estimate | 3 | `+26/-31` | Weights each message once before trimming reference context and reuses the initial total while dropping frames, instead of re-estimating after every pop. |
+| `7d7c283bfdc5` | token estimate | 3 | `+67/-18` | Fences memo inserts from a retired turn owner and preserves sibling entries during compaction by evicting only the acting owner's or unowned entries. |
+| `294e043e4777` | token estimate | 3 | `+23/-12` | Passes a non-retiring owner during compaction so sibling entries survive, and refreshes the retained-byte wording. |
+| `28ccfa65810e` | skills lookup | 1 | `+61/-0` | Pins that the legacy flat lookup skips documents inside a skill package directory. |
+| `e5cd64f6a05f` | skills lookup | 2 | `+56/-2` | Prunes package-owned directories from the legacy flat lookup walk so nested skill packages are never entered. |
+| `bc03cd35a044` | skills lookup | 1 | `+1/-1` | Writes legacy-walk fixtures as UTF-8; test-only. |
+| `42e4825bda43` | skills lookup | 2 | `+49/-17` | Falls back to the recursive glob for path-shaped, glob-shaped, dotted, or otherwise non-simple lookup names, preserving its match and error behavior. |
+| `1737deaeb2f5` | skills lookup | 2 | `+12/-10` | Retains the recursive glob on Python below 3.13 and asserts that the directory-scan path fired on newer versions. |
+| `d73fb80d8f73` | skills lookup | 1 | `+4/-4` | Guards the pruning assertion to Python 3.13 and later; test-only. |
+| `9fe7d8eb8e71` | Desktop stylesheet lint | 2 | `+63/-40` | Resolves effective per-block transition property and duration pairs in declaration order, honors `!important`, and reports the triggering declaration. |
+| `34efcd9cc558` | Desktop stylesheet lint | 2 | `+43/-9` | Handles `!important`, case, top-level commas, and `transition-property` in the universal-transition guard. |
+| `4b883c4ea0c6` | Desktop stylesheet lint | 2 | `+38/-4` | Rejects token-driven or dynamic universal transition durations in addition to non-zero literals. |
+| `036db8092576` | Desktop stylesheet lint | 3 | `+64/-7` | Adds the universal-transition rule to the design-token linter, failing a non-zero transition on every element, and updates the dropdown clamp comment. |
+| `f386a5c6f166` | Desktop stylesheet | 1 | `+10/-1` | Sets the reduced-motion universal transition duration to zero and keeps a near-zero duration only on elements that declare a transition, preventing an implicit all-property transition on every element. |
+| `ad28b987583d` | review queue | 3 | `+39/-3` | Records when a review fork has examined its snapshot to completion, so a cancellation that lands during teardown is not replayed as an unexamined deferred review. |
+
+### Rust counterpart review
+
+- **Gateway device bridge and drain.** Searches under `crates/` and `src/` found no `user_device_bridge`, `SessionAuthority`, `owner_draining`, `deferred_capabilities`, `desktop_local`, device-route registry, or `client.*` handshake namespace. The Rust gateway dispatches a small JSON-RPC surface (`health`, `session.list`, `session.history`, `session.create`, `turn.send`, `turn.steer`, `turn.cancel`, `approval.respond`, `cron.list`) in `crates/hermes-gateway/src/server.rs`; it has no per-connection device grants, capability declarations, or draining-owner handover. The six commits refine a Python Desktop bridge with no counterpart here, so no card is required.
+- **Token-estimate memo.** The compression module (`compressor.rs:293`) estimates tokens as UTF-8 characters divided by four per message and sums that direct computation. It has no per-message memo, no provider-registration scope in a key, no request-only retention, no owner tagging, and no retirement fence. It also has no reference-context trim loop. The Python memo lifecycle changes therefore have no Rust state to fence or release, and no card is required.
+- **Skills legacy lookup walk.** Discovery walks each configured root with a bounded directory walk, accepts only `SKILL.md`, and resolves a name from the discovered records (`crates/hermes-skills/src/registry.rs:495-585`); the whole-skill loader calls that lookup. There is no recursive `rglob`-style legacy flat `<name>.md` search, no package-owned-directory pruning, and no Python-version-dependent walk. No card is required.
+- **Desktop stylesheet lint.** There is no `apps/desktop` tree or `scripts/check_desktop_design_tokens.py` linter in this workspace, so the four lint-rule commits and one Desktop stylesheet fix have no direct counterpart there. The behavior `f386a5c6f166` fixes does have a web counterpart: `web/src/styles/app.css:133-141` still sets `transition-duration: 0.01ms` on `*` under `prefers-reduced-motion: reduce`, which leaves the implicit all-property transition enabled on every element. No Rust card is required; one small web stylesheet card is recommended to set zero on the universal rule and retain a near-zero duration only where a transition is declared.
+- **Review replay.** The Rust runtime has no deferred review queue, review fork, review-usage recorder, or idle replay path; `review` appears only as a board-column label, in Kanban review-note handling, in the approval explanation (`crates/hermes-tui/src/widgets.rs:163`), and in unrelated test roles. The replay guard has no counterpart, and no card is required.
+
+No Rust follow-up card is recommended from this range; the only actionable divergence is the web reduced-motion rule above. No Rust source was changed.
 
 ## Synchronization through `51000b9c5de5`
 

@@ -1,0 +1,222 @@
+{
+  "upstream_sha": "2c772fda02709747d85929a7cde7559b9e8b3d20",
+  "family": "a2a_jsonrpc_contract",
+  "description": "A2A bearer validation, agent-card wire metadata, and deterministic JSON-RPC validation responses.",
+  "cases": [
+    {
+      "name": "auth_accept_visible_ascii",
+      "operation": "auth_config",
+      "input": "valid!credential-123456",
+      "expected": "accepted"
+    },
+    {
+      "name": "auth_reject_short_input",
+      "operation": "auth_config",
+      "input": "short-123456789",
+      "expected": "security refusal: A2A bearer token must contain at least 16 bytes"
+    },
+    {
+      "name": "auth_reject_whitespace",
+      "operation": "auth_config",
+      "input": "valid credential-12345",
+      "expected": "security refusal: A2A bearer token must contain only visible ASCII without whitespace"
+    },
+    {
+      "name": "auth_reject_control",
+      "operation": "auth_config",
+      "input": "valid-credential-",
+      "append_codepoint": 7,
+      "expected": "security refusal: A2A bearer token must contain only visible ASCII without whitespace"
+    },
+    {
+      "name": "auth_reject_non_ascii",
+      "operation": "auth_config",
+      "input": "valid-credential-",
+      "append_codepoint": 233,
+      "expected": "security refusal: A2A bearer token must contain only visible ASCII without whitespace"
+    },
+    {
+      "name": "agent_card_valid_ordered_skills",
+      "operation": "agent_card",
+      "input": {
+        "name": "Parity Agent",
+        "description": "Deterministic protocol fixture",
+        "url": "https://agent.example.invalid/a2a",
+        "version": "1.0.0",
+        "skills": [
+          {
+            "id": "alpha",
+            "name": "Alpha",
+            "description": "First advertised skill"
+          },
+          {
+            "id": "beta",
+            "name": "Beta",
+            "description": "Second advertised skill"
+          }
+        ],
+        "authentication": {"schemes": ["Bearer"]}
+      },
+      "expected": {
+        "name": "Parity Agent",
+        "description": "Deterministic protocol fixture",
+        "url": "https://agent.example.invalid/a2a",
+        "version": "1.0.0",
+        "skills": [
+          {
+            "id": "alpha",
+            "name": "Alpha",
+            "description": "First advertised skill"
+          },
+          {
+            "id": "beta",
+            "name": "Beta",
+            "description": "Second advertised skill"
+          }
+        ],
+        "authentication": {"schemes": ["Bearer"]}
+      }
+    },
+    {
+      "name": "jsonrpc_reject_malformed_json",
+      "operation": "json_rpc",
+      "input": null,
+      "raw_input": "not-json",
+      "expected": {
+        "jsonrpc": "2.0",
+        "id": null,
+        "error": {"code": -32700, "message": "Parse error"}
+      }
+    },
+    {
+      "name": "jsonrpc_reject_non_object_request",
+      "operation": "json_rpc",
+      "input": [],
+      "expected": {
+        "jsonrpc": "2.0",
+        "id": null,
+        "error": {"code": -32600, "message": "Invalid Request"}
+      }
+    },
+    {
+      "name": "jsonrpc_reject_wrong_version",
+      "operation": "json_rpc",
+      "input": {
+        "jsonrpc": "1.0",
+        "id": 1,
+        "method": "tasks/get",
+        "params": {"id": "task.alpha"}
+      },
+      "expected": {
+        "jsonrpc": "2.0",
+        "id": null,
+        "error": {"code": -32600, "message": "Invalid Request"}
+      }
+    },
+    {
+      "name": "jsonrpc_reject_boolean_id",
+      "operation": "json_rpc",
+      "input": {
+        "jsonrpc": "2.0",
+        "id": true,
+        "method": "tasks/get",
+        "params": {"id": "task.alpha"}
+      },
+      "expected": {
+        "jsonrpc": "2.0",
+        "id": null,
+        "error": {"code": -32600, "message": "Invalid Request"}
+      }
+    },
+    {
+      "name": "jsonrpc_reject_unknown_method",
+      "operation": "json_rpc",
+      "input": {
+        "jsonrpc": "2.0",
+        "id": "request-alpha",
+        "method": "tasks/unknown"
+      },
+      "expected": {
+        "jsonrpc": "2.0",
+        "id": "request-alpha",
+        "error": {"code": -32601, "message": "Method not found"}
+      }
+    },
+    {
+      "name": "jsonrpc_missing_task_is_deterministic",
+      "operation": "json_rpc",
+      "input": {
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "tasks/get",
+        "params": {"id": "task.absent"}
+      },
+      "expected": {
+        "jsonrpc": "2.0",
+        "id": 4,
+        "error": {"code": -32001, "message": "Task not found"}
+      }
+    },
+    {
+      "name": "jsonrpc_reject_task_id_with_space",
+      "operation": "json_rpc",
+      "input": {
+        "jsonrpc": "2.0",
+        "id": 5,
+        "method": "tasks/send",
+        "params": {"id": "task alpha", "prompt": "valid prompt"}
+      },
+      "expected": {
+        "jsonrpc": "2.0",
+        "id": 5,
+        "error": {"code": -32602, "message": "Invalid params"}
+      }
+    },
+    {
+      "name": "jsonrpc_reject_missing_prompt",
+      "operation": "json_rpc",
+      "input": {
+        "jsonrpc": "2.0",
+        "id": 6,
+        "method": "tasks/send",
+        "params": {"id": "task.alpha"}
+      },
+      "expected": {
+        "jsonrpc": "2.0",
+        "id": 6,
+        "error": {"code": -32602, "message": "Invalid params"}
+      }
+    },
+    {
+      "name": "jsonrpc_reject_blank_prompt",
+      "operation": "json_rpc",
+      "input": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tasks/send",
+        "params": {"id": "task.alpha", "prompt": "   "}
+      },
+      "expected": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "error": {"code": -32602, "message": "Invalid params"}
+      }
+    },
+    {
+      "name": "jsonrpc_reject_control_prompt",
+      "operation": "json_rpc",
+      "input": {
+        "jsonrpc": "2.0",
+        "id": 8,
+        "method": "tasks/send",
+        "params": {"id": "task.alpha", "prompt": "before{codepoint}after"}
+      },
+      "prompt_codepoint": 0,
+      "expected": {
+        "jsonrpc": "2.0",
+        "id": 8,
+        "error": {"code": -32602, "message": "Invalid params"}
+      }
+    }
+  ]
+}

@@ -112,6 +112,7 @@ describe('Quick Entry gateway compatibility', () => {
     $newChatProfile.set('docker')
     $newChatRoute.set(null)
     applyConfiguredDefaultProjectDir(cwd)
+    // A deliberate pick in the main composer does not belong to Quick Entry.
     $currentCwdExplicit.set(true)
 
     const acceptedCreates: Record<string, unknown>[] = []
@@ -147,14 +148,15 @@ describe('Quick Entry gateway compatibility', () => {
     expect(acceptedCreates).toHaveLength(1)
     expect(acceptedCreates[0]).toMatchObject({ cwd, profile: 'docker' })
     const attempts = requestGateway.mock.calls.filter(([method]) => method === 'session.create')
-    expect(attempts[0][1]).toMatchObject({ cwd_explicit: true })
+    expect(attempts[0][1]).toMatchObject({ cwd_explicit: false })
+    expect($currentCwdExplicit.get()).toBe(true)
 
     if (older) {
       const { cwd_explicit: _flag, ...compatible } = attempts[0][1]!
       expect(attempts.map(([, params]) => params)).toEqual([attempts[0][1], compatible])
     } else {
       expect(attempts).toHaveLength(1)
-      expect(acceptedCreates[0]).toHaveProperty('cwd_explicit', true)
+      expect(acceptedCreates[0]).toHaveProperty('cwd_explicit', false)
     }
 
     expect(requestGateway.mock.calls.filter(([method]) => method === 'prompt.submit')).toEqual([

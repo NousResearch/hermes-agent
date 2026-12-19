@@ -7,6 +7,7 @@ import {
   $currentBranch,
   $currentCwd,
   $newChatWorkspaceTarget,
+  applyConfiguredDefaultProjectDir,
   type NewChatWorkspaceTarget,
   setCurrentBranch,
   setCurrentCwd,
@@ -19,6 +20,7 @@ import { startWorkspaceSession } from './workspace-session-target'
 
 describe('startWorkspaceSession', () => {
   afterEach(() => {
+    applyConfiguredDefaultProjectDir(null)
     setCurrentBranch('')
     setCurrentCwd('')
     setNewChatWorkspaceTarget(undefined)
@@ -27,6 +29,18 @@ describe('startWorkspaceSession', () => {
     $activeGatewayProfile.set('default')
     $newChatProfile.set(null)
     vi.restoreAllMocks()
+  })
+
+  it('does not turn an inherited default into a folder pick for a pathless project', async () => {
+    applyConfiguredDefaultProjectDir('/default')
+    const startFreshSessionDraft = vi.fn()
+    const requestGateway = vi.fn().mockResolvedValue({ cwd: '/default' })
+
+    startWorkspaceSession({ activeSessionIdRef: { current: null }, path: '', requestGateway, startFreshSessionDraft })
+    await Promise.resolve()
+
+    expect(startFreshSessionDraft).toHaveBeenCalledWith(undefined)
+    expect($currentCwd.get()).toBe('/default')
   })
 
   it('keeps a newer sidebar target when an older project lookup resolves', async () => {

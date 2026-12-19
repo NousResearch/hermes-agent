@@ -72,12 +72,11 @@ export function startWorkspaceSession({
     return
   }
 
-  // A worktree lane carries its own path. Empty string (legacy/path-less trunk)
-  // can fall back to the active project's root, but null was handled above.
+  // A pathless project inherits the default without making it a deliberate folder pick.
   const explicitTarget = path.trim()
   const target = explicitTarget || resolveNewSessionCwd()
 
-  startFreshSessionDraft(target ? { workspaceTarget: target } : undefined)
+  startFreshSessionDraft(explicitTarget ? { workspaceTarget: explicitTarget } : undefined)
 
   if (!target) {
     return

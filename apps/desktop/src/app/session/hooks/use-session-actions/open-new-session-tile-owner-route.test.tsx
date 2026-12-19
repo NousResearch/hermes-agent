@@ -30,7 +30,7 @@ import { createClientSessionState } from '@/lib/chat-runtime'
 import { requestGatewayForAgent } from '@/store/gateway'
 import { $activeGatewayProfile, $newChatProfile, $profiles } from '@/store/profile'
 import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
-import { setConnection } from '@/store/session'
+import { $currentCwdExplicit, setConnection } from '@/store/session'
 import { $sessionTiles } from '@/store/session-states'
 
 import type { ClientSessionState } from '../../../types'
@@ -90,6 +90,7 @@ describe('openNewSessionTile owner route', () => {
 
   afterEach(() => {
     cleanup()
+    $currentCwdExplicit.set(false)
     $sessionTiles.set([])
     $newChatProfile.set(null)
     $activeGatewayProfile.set('default')
@@ -98,7 +99,8 @@ describe('openNewSessionTile owner route', () => {
     vi.restoreAllMocks()
   })
 
-  it('keeps a remote secondary agent’s create route on its new tab', async () => {
+  it('keeps a remote secondary agent’s route and leaves the main draft’s workspace choice alone', async () => {
+    $currentCwdExplicit.set(true)
     const storedSessionId = 'stored-remote-secondary-tab'
     const route = { connectionId: 'workbox', mode: 'remote' as const, profile: 'ops' }
 
@@ -124,5 +126,6 @@ describe('openNewSessionTile owner route', () => {
     })
 
     expect($sessionTiles.get()).toContainEqual(expect.objectContaining({ ownerRoute: route, storedSessionId }))
+    expect($currentCwdExplicit.get()).toBe(true)
   })
 })

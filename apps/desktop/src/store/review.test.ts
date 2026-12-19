@@ -23,7 +23,6 @@ import {
   $reviewSelectedPath,
   $reviewShipBusy,
   $reviewShipInfo,
-  $reviewTurnBase,
   clearReviewSelection,
   closeReview,
   commitChanges,
@@ -43,6 +42,16 @@ import {
   toggleReview,
   unstageReviewFile
 } from './review'
+import {
+  $reviewCommentDraft,
+  $reviewComments,
+  addReviewComment,
+  clearReviewComments,
+  formatReviewCommentsPrompt,
+  removeReviewComment,
+  startReviewComment
+} from './review-comments'
+import { $reviewTurnBase } from './review-turn-base'
 import { $busy, $currentCwd, $selectedStoredSessionId, $sessions } from './session'
 import { $sessionStates } from './session-states'
 
@@ -55,7 +64,11 @@ vi.mock('@/lib/oneshot', () => ({ requestOneShot: (args: unknown) => requestOneS
 // doesn't try to hit the (absent) probe and log. repoStatusForCwd is read when a
 // new PR binds its session to the branch it came from — no probe here, so no
 // branch either.
-vi.mock('./coding-status', () => ({ refreshRepoStatus: vi.fn(), repoStatusForCwd: () => ({ get: () => null }) }))
+vi.mock('./coding-status', async () => ({
+  $repoStatusByCwd: (await import('nanostores')).atom({}),
+  refreshRepoStatus: vi.fn(),
+  repoStatusForCwd: () => ({ get: () => null })
+}))
 
 function file(path: string, over: Partial<HermesReviewFile> = {}): HermesReviewFile {
   return { path, status: 'modified', staged: false, added: 1, removed: 0, ...over } as HermesReviewFile
@@ -347,6 +360,25 @@ describe('selectReviewFile', () => {
     expect($reviewSelectedPath.get()).toBe('a.ts')
     expect($reviewDiff.get()).toBe('current diff')
     expect($reviewDiffLoading.get()).toBe(false)
+  })
+
+  it('publishes only the newest quiet re-read when two overlap and finish newest first', async () => {
+    const older = deferred<string>()
+    const newer = deferred<string>()
+    let call = 0
+    stubReview({ diff: vi.fn(() => (++call === 1 ? older.promise : newer.promise)) })
+    $reviewSelectedPath.set('a.ts')
+    $reviewDiff.set('on screen')
+
+    const olderRead = selectReviewFile(file('a.ts'), { quiet: true })
+    const newerRead = selectReviewFile(file('a.ts'), { quiet: true })
+
+    newer.resolve('newer diff')
+    await newerRead
+    older.resolve('older diff')
+    await olderRead
+
+    expect($reviewDiff.get()).toBe('newer diff')
   })
 
   it('clears path, diff and loading', () => {
@@ -761,5 +793,67 @@ describe('mutation gating', () => {
     await stageReviewFile('a.ts')
 
     expect(review.stage).toHaveBeenCalledWith('/repo', 'a.ts')
+  })
+})
+
+describe('review line comments', () => {
+  beforeEach(() => {
+    $reviewComments.set([])
+    $reviewCommentDraft.set(null)
+  })
+
+  it('adds, removes and clears comments, and adding clears the draft', () => {
+    startReviewComment({ kind: 'add', line: 3, path: 'a.ts', side: 'new', snippet: 'const x = 1' }, null)
+    expect($reviewCommentDraft.get()).not.toBeNull()
+
+    addReviewComment({ body: 'rename this', kind: 'add', line: 3, path: 'a.ts', side: 'new', snippet: 'const x = 1' })
+
+    expect($reviewCommentDraft.get()).toBeNull()
+    expect($reviewComments.get()).toHaveLength(1)
+
+    removeReviewComment($reviewComments.get()[0].id)
+    expect($reviewComments.get()).toEqual([])
+
+    addReviewComment({ body: 'one', kind: 'remove', line: 2, path: 'b.ts', side: 'old', snippet: 'old' })
+    clearReviewComments()
+    expect($reviewComments.get()).toEqual([])
+
+    // Comments belong to the repo they were written against: re-homing an
+    // open pane to another worktree must not carry them into its prompt.
+    openReview('/repo-a', 'tile:a')
+    addReviewComment({ body: 'keep', kind: 'add', line: 1, path: 'a.ts', side: 'new', snippet: 'x' })
+    revealReview('/repo-a', 'tile:a')
+    expect($reviewComments.get()).toHaveLength(1)
+    startReviewComment({ kind: 'add', line: 2, path: 'a.ts', side: 'new', snippet: 'y' }, null)
+    revealReview('/repo-b', 'tile:b')
+    expect($reviewComments.get()).toEqual([])
+    expect($reviewCommentDraft.get()).toBeNull()
+
+    // Same when the main chat's own checkout moves under an unpinned pane.
+    closeReview()
+    openReview()
+    addReviewComment({ body: 'main', kind: 'add', line: 1, path: 'a.ts', side: 'new', snippet: 'x' })
+    $currentCwd.set('/repo-c')
+    expect($reviewComments.get()).toEqual([])
+  })
+
+  it('formats the agent prompt with file/line anchors and diff snippets', () => {
+    addReviewComment({ body: 'rename this', kind: 'add', line: 3, path: 'a.ts', side: 'new', snippet: 'const x = 1' })
+    addReviewComment({
+      body: 'why removed?',
+      kind: 'remove',
+      line: 2,
+      path: 'a.ts',
+      side: 'old',
+      snippet: 'const y = 2'
+    })
+
+    const prompt = formatReviewCommentsPrompt($reviewComments.get())
+
+    expect(prompt).toContain('- a.ts:3 (new line)')
+    expect(prompt).toContain('diff: +const x = 1')
+    expect(prompt).toContain('comment: rename this')
+    expect(prompt).toContain('- a.ts:2 (old line)')
+    expect(prompt).toContain('diff: -const y = 2')
   })
 })

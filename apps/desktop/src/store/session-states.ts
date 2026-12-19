@@ -34,7 +34,7 @@ import {
 } from '@/components/pane-shell/tree/store'
 import { resolveRememberedActivePane, workspaceScopeKey } from '@/components/pane-shell/workspace-scope'
 import type { WorkspaceMode } from '@/contrib/types'
-import { dropBrowserProfilePrefs, migrateBrowserProfilePrefs } from '@/lib/browser-profile-prefs'
+import { migrateBrowserProfilePrefs } from '@/lib/browser-profile-prefs'
 import { finalizeInterruptedMessages, sealOpenToolParts } from '@/lib/chat-messages'
 import { tileFocusStampOnFocusChange } from '@/lib/session-timer-since'
 import { stableArray } from '@/lib/stable-array'
@@ -42,7 +42,7 @@ import { readJson, writeJson } from '@/lib/storage'
 import type { SessionInfo } from '@/types/hermes'
 
 import { dropAgentSidebarPreferences, migrateAgentSidebarPreferences } from './agent-sidebar-preferences'
-import { dropQueuedLaunchPicksForProfile, migrateQueuedLaunchPicksForProfile } from './composer-queued-pick'
+import { migrateQueuedLaunchPicksForProfile } from './composer-queued-pick'
 import { dropStatusDrawersForProfile, migrateStatusDrawersForProfile } from './composer-status-drawer'
 import { registryConnectionKind } from './connection-registry-state'
 import { dropDesktopMetricsForProfile, migrateDesktopMetricsForProfile, recordDislike } from './desktop-metrics'
@@ -52,7 +52,6 @@ import { primaryConnectionForProfile } from './gateway-shared-route'
 import { dropPortalAgentProjects, rekeyPortalAgentProjects } from './portal-projects'
 import {
   adoptPendingRuntimeTabs,
-  dropPreviewTabsForProfile,
   migratePreviewTabsForProfile,
   rekeyPreviewTabsSession,
   setPreviewScope
@@ -60,10 +59,12 @@ import {
 import { forgetPendingRuntimeTabs } from './preview-ownership'
 import { dropPreviewArtifactsForProfile, migratePreviewArtifactsForProfile } from './preview-status'
 import { $activeGatewayProfile, normalizeProfileKey } from './profile'
+import { dropProfileKeyedFamilies } from './profile-keyed-families'
 import { renameLocalOwnerRoute } from './profile-owner-rename'
 import { $projectTree, allProjectTreeSessions } from './project-tree'
 import { clearAllProviderWaits, clearSessionProviderWait } from './provider-wait'
 import { matchesReconnectScope, type ReconcileBusyReconnectScope } from './reconnect-scope'
+import { migrateReviewViewedForProfile } from './review-viewed'
 import {
   $activeSessionId,
   $connection,
@@ -2548,6 +2549,7 @@ export function dropTilesForProfile(
   const name = normalizeProfileKey(profile)
   dropPreviewArtifactsForProfile(name, route)
   dropStatusDrawersForProfile(name, route)
+
   // Route fields go through the SAME canonicalization as `name` below — a
   // source-scoped delete must not be defeated by stray whitespace around a
   // profile name that a non-route delete trims away.
@@ -2638,17 +2640,6 @@ export function dropTilesForProfile(
   dropProfileKeyedFamilies(name, route)
 }
 
-/** The other profile-keyed families a deleted profile leaves behind: a later same-named profile must
- *  not inherit its browser tabs, browser prefs or queued launch picks. */
-function dropProfileKeyedFamilies(name: string, route?: { connectionId?: string }): void {
-  const connection = String(route?.connectionId ?? '').trim()
-
-  // F4: the cookie jar lives in LOCAL userData — clear it only for a LOCAL delete, never a remote one.
-  dropPreviewTabsForProfile(name, (connection || LOCAL_CONNECTION_ID) === LOCAL_CONNECTION_ID)
-  dropBrowserProfilePrefs(name, connection || undefined)
-  dropQueuedLaunchPicksForProfile(name, route ? (route.connectionId ?? '') : undefined)
-}
-
 /**
  * Rename counterpart of dropTilesForProfile: the profile's sessions still exist
  * under the new name, so its persisted tabs, Bot tiles routed at it, cached
@@ -2700,6 +2691,7 @@ export async function migrateTilesForProfile(oldProfile: string, newProfile: str
   migrateSessionOwnerHintsForProfile(from, to)
   migratePreviewArtifactsForProfile(from, to)
   migrateStatusDrawersForProfile(from, to)
+  migrateReviewViewedForProfile(from, to)
   // Sibling family: the rail's profile-keyed buckets move with the rename, or
   // the renamed profile opens with an empty rail and the old name keeps them.
   migratePreviewTabsForProfile(from, to)

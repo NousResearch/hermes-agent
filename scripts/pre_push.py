@@ -202,6 +202,11 @@ def _resolve_push_base(
         remote_commit = gitio.commit_or_none(repo, remote_sha)
         if remote_commit:
             if remote_commit == local_sha or _is_ancestor(repo, remote_commit, local_sha):
+                # A fast-forward that merges newer main in: main's own commits are not this
+                # push's changes, so judge the branch's net diff against main instead.
+                default = _try_default_base(repo, local_sha)
+                if default and default != local_sha and not _is_ancestor(repo, default, remote_commit):
+                    return default
                 return remote_commit
             mb = gitio.git(repo, "merge-base", local_sha, remote_commit, check=False).strip() or None
             default = _try_default_base(repo, local_sha)

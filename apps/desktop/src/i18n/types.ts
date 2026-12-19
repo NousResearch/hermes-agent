@@ -3491,6 +3491,25 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       agentShip: string
       agentShipUnavailable: string
       agentShipPrompt: string
+      commentOnLine: (path: string, line: string) => string
+      commentOutdated: string
+      commentOutdatedHint: string
+      markViewed: string
+      markUnviewed: string
+      viewed: string
+      viewedCount: (viewed: number, total: number) => string
+      nextUnviewed: string
+      viewedRenamedHint: (from: string) => string
+      commentPlaceholder: (shortcut: string) => string
+      addComment: string
+      commentsCount: (count: number) => string
+      commentsSelected: (selected: number, total: number) => string
+      includeCommentInSend: string
+      commentsNotRechecked: (files: string) => string
+      clearComments: string
+      removeComment: string
+      sendComments: string
+      editCommentsInComposer: string
       newBranch: string
       branchOffFrom: (base: string) => string
       switchTo: (branch: string) => string

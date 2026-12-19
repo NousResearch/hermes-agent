@@ -28,9 +28,12 @@ WHISPER_HALLUCINATIONS = {
     "amara.org", "www.mooji.org", "ご視聴ありがとうございました",
 }
 
-# Repetitive hallucinations (e.g. "Thank you. Thank you. Thank you.")
-_HALLUCINATION_REPEAT_RE = re.compile(r'^(?:thank you|thanks|bye|you|ok|okay|the end|\.|\s|,|!)+$',
-                                      flags=re.IGNORECASE)
+# One "OK"/"Okay" is a valid reply; a loop like "OK. Okay." is still filler.
+# Use regex syntax supported by both Python and the client-direct JS filter.
+WHISPER_HALLUCINATION_REPEAT_PATTERN = (
+    r"^(?!ok(?:ay)?[.,!\s]*$)(?:thank you|thanks|bye|you|ok|okay|the end|[.,!\s])+$"
+)
+_HALLUCINATION_REPEAT_RE = re.compile(WHISPER_HALLUCINATION_REPEAT_PATTERN, re.IGNORECASE)
 
 
 def is_whisper_hallucination(transcript: str) -> bool:

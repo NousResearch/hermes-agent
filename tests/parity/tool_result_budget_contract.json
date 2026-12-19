@@ -1,0 +1,171 @@
+{
+  "upstream_sha": "0dee5cb273541b60aa9b55bf97223f08371c7399",
+  "family": "tool_result_budget_contract",
+  "description": "Deterministic per-result and aggregate tool-result pruning contract.",
+  "cases": [
+    {
+      "name": "under_budget_matches_legacy",
+      "messages": [
+        {"role": "system", "content": "SYS"},
+        {"role": "tool", "content": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "tool_call_id": "large-1", "name": "example"},
+        {"role": "tool", "content": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm", "tool_call_id": "medium", "name": "example"},
+        {"role": "tool", "content": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé", "tool_call_id": "large-2", "name": "example"},
+        {"role": "user", "content": "latest"}
+      ],
+      "keep_recent_messages": 1,
+      "max_tool_result_bytes": 100,
+      "max_total_tool_bytes": 142,
+      "expected": {
+        "messages": [
+          {"role": "system", "content": "SYS"},
+          {"role": "tool", "content": "[tool result pruned: 120 bytes]", "tool_call_id": "large-1", "name": "example"},
+          {"role": "tool", "content": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm", "tool_call_id": "medium", "name": "example"},
+          {"role": "tool", "content": "[tool result pruned: 200 bytes]", "tool_call_id": "large-2", "name": "example"},
+          {"role": "user", "content": "latest"}
+        ],
+        "pruned_count": 2,
+        "bytes_saved": 258
+      }
+    },
+    {
+      "name": "per_result_oversized_pruned_first",
+      "messages": [
+        {"role": "system", "content": "SYS"},
+        {"role": "tool", "content": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "tool_call_id": "oversized", "name": "example"},
+        {"role": "tool", "content": "ok", "tool_call_id": "small", "name": "example"}
+      ],
+      "keep_recent_messages": 0,
+      "max_tool_result_bytes": 100,
+      "max_total_tool_bytes": 10000,
+      "expected": {
+        "messages": [
+          {"role": "system", "content": "SYS"},
+          {"role": "tool", "content": "[tool result pruned: 120 bytes]", "tool_call_id": "oversized", "name": "example"},
+          {"role": "tool", "content": "ok", "tool_call_id": "small", "name": "example"}
+        ],
+        "pruned_count": 1,
+        "bytes_saved": 89
+      }
+    },
+    {
+      "name": "parallel_medium_results_pruned_oldest_first",
+      "messages": [
+        {"role": "system", "content": "SYS"},
+        {"role": "assistant", "content": "parallel calls"},
+        {"role": "tool", "content": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "tool_call_id": "parallel-0", "name": "example"},
+        {"role": "tool", "content": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "tool_call_id": "parallel-1", "name": "example"},
+        {"role": "tool", "content": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "tool_call_id": "parallel-2", "name": "example"},
+        {"role": "tool", "content": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "tool_call_id": "parallel-3", "name": "example"},
+        {"role": "tool", "content": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "tool_call_id": "parallel-4", "name": "example"}
+      ],
+      "keep_recent_messages": 0,
+      "max_tool_result_bytes": 100,
+      "max_total_tool_bytes": 260,
+      "expected": {
+        "messages": [
+          {"role": "system", "content": "SYS"},
+          {"role": "assistant", "content": "parallel calls"},
+          {"role": "tool", "content": "[tool result pruned: 80 bytes]", "tool_call_id": "parallel-0", "name": "example"},
+          {"role": "tool", "content": "[tool result pruned: 80 bytes]", "tool_call_id": "parallel-1", "name": "example"},
+          {"role": "tool", "content": "[tool result pruned: 80 bytes]", "tool_call_id": "parallel-2", "name": "example"},
+          {"role": "tool", "content": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "tool_call_id": "parallel-3", "name": "example"},
+          {"role": "tool", "content": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "tool_call_id": "parallel-4", "name": "example"}
+        ],
+        "pruned_count": 3,
+        "bytes_saved": 150
+      }
+    },
+    {
+      "name": "index_zero_system_and_tool_never_modified",
+      "messages": [
+        {"role": "tool", "content": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", "tool_call_id": "zero", "name": "example"}
+      ],
+      "keep_recent_messages": 0,
+      "max_tool_result_bytes": 10,
+      "max_total_tool_bytes": 0,
+      "expected": {
+        "messages": [
+          {"role": "tool", "content": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", "tool_call_id": "zero", "name": "example"}
+        ],
+        "pruned_count": 0,
+        "bytes_saved": 0
+      }
+    },
+    {
+      "name": "trailing_keep_recent_messages_never_modified",
+      "messages": [
+        {"role": "tool", "content": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", "tool_call_id": "zero", "name": "example"},
+        {"role": "tool", "content": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "tool_call_id": "old-1", "name": "example"},
+        {"role": "tool", "content": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "tool_call_id": "old-2", "name": "example"},
+        {"role": "tool", "content": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr", "tool_call_id": "recent-1", "name": "example"},
+        {"role": "tool", "content": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss", "tool_call_id": "recent-2", "name": "example"}
+      ],
+      "keep_recent_messages": 2,
+      "max_tool_result_bytes": 100,
+      "max_total_tool_bytes": 0,
+      "expected": {
+        "messages": [
+          {"role": "tool", "content": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", "tool_call_id": "zero", "name": "example"},
+          {"role": "tool", "content": "[tool result pruned: 80 bytes]", "tool_call_id": "old-1", "name": "example"},
+          {"role": "tool", "content": "[tool result pruned: 80 bytes]", "tool_call_id": "old-2", "name": "example"},
+          {"role": "tool", "content": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr", "tool_call_id": "recent-1", "name": "example"},
+          {"role": "tool", "content": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss", "tool_call_id": "recent-2", "name": "example"}
+        ],
+        "pruned_count": 2,
+        "bytes_saved": 100
+      }
+    },
+    {
+      "name": "compact_and_fixed_point_stub_rows_not_grown",
+      "messages": [
+        {"role": "system", "content": "SYS"},
+        {"role": "tool", "content": "x", "tool_call_id": "compact", "name": "example"},
+        {"role": "tool", "content": "[tool result pruned: 31 bytes]", "tool_call_id": "stubbed", "name": "example"}
+      ],
+      "keep_recent_messages": 0,
+      "max_tool_result_bytes": 100,
+      "max_total_tool_bytes": 0,
+      "expected": {
+        "messages": [
+          {"role": "system", "content": "SYS"},
+          {"role": "tool", "content": "x", "tool_call_id": "compact", "name": "example"},
+          {"role": "tool", "content": "[tool result pruned: 31 bytes]", "tool_call_id": "stubbed", "name": "example"}
+        ],
+        "pruned_count": 0,
+        "bytes_saved": 0
+      }
+    },
+    {
+      "name": "keep_recent_exceeds_len_is_noop",
+      "messages": [
+        {"role": "system", "content": "SYS"},
+        {"role": "tool", "content": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk", "tool_call_id": "kept", "name": "example"},
+        {"role": "user", "content": "latest"}
+      ],
+      "keep_recent_messages": 99,
+      "max_tool_result_bytes": 10,
+      "max_total_tool_bytes": 0,
+      "expected": {
+        "messages": [
+          {"role": "system", "content": "SYS"},
+          {"role": "tool", "content": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk", "tool_call_id": "kept", "name": "example"},
+          {"role": "user", "content": "latest"}
+        ],
+        "pruned_count": 0,
+        "bytes_saved": 0
+      }
+    },
+    {
+      "name": "empty_messages_is_noop",
+      "messages": [],
+      "keep_recent_messages": 0,
+      "max_tool_result_bytes": 100,
+      "max_total_tool_bytes": 0,
+      "expected": {
+        "messages": [],
+        "pruned_count": 0,
+        "bytes_saved": 0
+      }
+    }
+  ]
+}

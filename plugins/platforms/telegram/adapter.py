@@ -2919,7 +2919,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                     "[%s] Telegram network error, scheduling reconnect: %s", self.name, _redact_telegram_error_text(error, self._ptb_proxy_url))
                 self._spawn_polling_recovery(loop, self._handle_polling_network_error(error))
             else:
-                logger.error("[%s] Telegram polling error: %s", self.name, _redact_telegram_error_text(error, self._ptb_proxy_url), exc_info=describe_proxy_error(error, self._ptb_proxy_url) is None)
+                logger.error("[%s] Telegram polling error (%s): %s", self.name, type(error).__name__, _redact_telegram_error_text(error, self._ptb_proxy_url))  # no exc_info: tracebacks skip redaction
 
         self._polling_error_callback_ref = _polling_error_callback  # reused by _handle_polling_conflict
         drop_pending = self._cold_boot_drop_pending(is_reconnect=is_reconnect)
@@ -4879,9 +4879,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                     chat_id, p or source_path, caption, reply_to, metadata, **kwargs), f"voice {os.path.basename(source_path)}",
                     source_path, metadata) or _unconfirmed(e, f"voice {os.path.basename(source_path)}")):
                 return recovered  # a flood recovery, or an upload that may be in the chat (#62079): no fallback notice
-            logger.error(
-                "[%s] Failed to send Telegram voice/audio, falling back to base adapter: %s", self.name,
-                _redact_telegram_error_text(e), exc_info=True)
+            forbidden = "voice_messages_forbidden" in str(e).lower()  # recipient privacy setting, not a fault
+            logger.log(logging.INFO if forbidden else logging.ERROR, "[%s] Failed to send Telegram voice/audio to chat %s, falling back to base adapter: %s",
+                       self.name, chat_id, _redact_telegram_error_text(e), exc_info=not forbidden)
             return await super().send_voice(chat_id, audio_path, caption, reply_to, metadata=metadata)
         finally:
             if _transcoded_voice_path:

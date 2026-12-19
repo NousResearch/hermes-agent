@@ -7,7 +7,7 @@ from inspect import isawaitable, iscoroutinefunction
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .services import bind_services
+from .services import bind_services, bind_session
 
 if TYPE_CHECKING:
     from hermes_cli.plugin_host_child import RemotePluginContext
@@ -28,9 +28,8 @@ class Activation:
         self.services = bind_services(ctx)
 
     def session(self, session_id: str) -> "SessionService":
-        from hermes_sdk import SessionService
-
-        return SessionService(
+        return bind_session(
+            self.ctx,
             session_id,
             lambda: self.ctx.session_cwd(),
             lambda: self.ctx.session_surface(),

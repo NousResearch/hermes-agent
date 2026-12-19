@@ -14,6 +14,7 @@ from .ids import (
     ToolCallId,
     TurnId,
 )
+from .models import UsageCost
 from .projection import (
     Arguments,
     Event,
@@ -194,6 +195,8 @@ class ApiReceived(Attempt):
     response_model: str | None = None
     response_preview: Arguments | None = None
     usage: Arguments | None = None
+    cost: UsageCost | None = None
+    """Hermes' price for this request's usage; None without usage."""
     context_length: int | None = None
     assistant_message: Arguments
     assistant_content_chars: int
@@ -243,6 +246,8 @@ class AuxFinished(Aux):
     finish_reason: str | None = None
     response_model: str | None = None
     usage: Arguments | None = None
+    cost: UsageCost | None = None
+    """Hermes' price for this call's usage; None without usage."""
     response_preview: Arguments | None = None
     assistant_content_chars: int
     assistant_tool_call_count: int

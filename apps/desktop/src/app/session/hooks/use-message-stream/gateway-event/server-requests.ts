@@ -21,6 +21,7 @@ import { restorePendingClarifyToolCall } from '@/lib/chat-messages'
 import { hostHas } from '@/lib/host-capabilities'
 import type { PreviewActAction } from '@/lib/preview-act/act-in-page'
 import type { TourAction, TourStep } from '@/lib/tour'
+import { markdownPreviewText } from '@/lib/turn-done-notification-body'
 import { type AppearanceValues, applyAppearance, THEME_MODES } from '@/store/appearance-apply'
 import { type ClarifyRequest, normalizeQuestions, setClarifyRequest } from '@/store/clarify'
 import type { ScopedServerRequest } from '@/store/gateway'
@@ -310,7 +311,7 @@ const parkClarify = (ctx: ServerRequestContext, clarifyRequest: ClarifyRequest) 
     // explicit jump should leave scrollback, even on the active session.
   }
 
-  notifyInput(ctx, clarifyRequest.questions.map(q => q.question).join(' · '))
+  notifyInput(ctx, clarifyRequest.questions.map(q => markdownPreviewText(q.question)).join(' · '))
 }
 
 const clarify: Handler = ctx => {
@@ -815,7 +816,7 @@ const setupBeat: Handler = ctx => {
     toolCallId: str(request.params.tool_call_id) || null
   })
   markNeedsInput(ctx)
-  notifyInput(ctx, question)
+  notifyInput(ctx, markdownPreviewText(question))
 }
 
 // ── plugin.request ──────────────────────────────────────────────────────────

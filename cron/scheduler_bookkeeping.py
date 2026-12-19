@@ -65,6 +65,9 @@ def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, rec
         update_job(job["id"], {"last_delivery_queued": None})
         job["last_delivery_queued"] = None
     mark_kwargs: dict = {"delivery_error": d.delivery_error}
+    if d.run_metadata:
+        # Duration/token/cost statistics stamped by run_job on the job copy it owned.
+        mark_kwargs["run_metadata"] = d.run_metadata
     from cron.scheduler_authority import journal_path
     journal = journal_path(job['id'], execution_id)
     if not job.get('no_agent'):

@@ -1,5 +1,7 @@
 """Job-level visibility for a recovered, acknowledged worker death."""
 
+from typing import Any
+
 
 def record_unknown_worker_outcome(
     job: dict, *, error=None, adapters=None, loop=None
@@ -33,6 +35,7 @@ def record_unknown_worker_outcome(
             )
         finally:
             scheduler._reset_fire_secret_scope(scope_tokens)
+            _rung: dict[str, Any] = {"ladder_rung": True} if is_retry_run(job) else {}
             scheduler.mark_job_run(
                 job["id"],
                 False,
@@ -40,7 +43,7 @@ def record_unknown_worker_outcome(
                 delivery_error=delivery_error,
                 expected_fire_owner=owner,
                 # A ladder re-run's occurrence already counted toward repeat.
-                **({"ladder_rung": True} if is_retry_run(job) else {}),
+                **_rung,
             )
     return True
 

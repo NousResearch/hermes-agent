@@ -147,7 +147,7 @@ def test_cron_run_job_codex_path_handles_internal_401_refresh(monkeypatch, tmp_p
 
     assert success is True
     assert error is None
-    assert final_response == "Recovered via refresh"
+    assert final_response.split("\n\n### Run Statistics", 1)[0] == "Recovered via refresh"
     assert "Recovered via refresh" in output
     assert _Codex401ThenSuccessAgent.refresh_attempts == 1
     assert _Codex401ThenSuccessAgent.last_init["provider"] == "openai-codex"

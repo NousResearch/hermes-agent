@@ -119,7 +119,7 @@ def test_run_job_cron_execute_code_deny_does_not_pollute_later_gateway_execute_c
 
     assert success is True
     assert error is None
-    assert final_response == "cron execute_code blocked"
+    assert final_response.split("\n\n### Run Statistics", 1)[0] == "cron execute_code blocked"
     assert os.environ.get("HERMES_CRON_SESSION") is None
     assert get_session_env("HERMES_CRON_SESSION") == ""
 

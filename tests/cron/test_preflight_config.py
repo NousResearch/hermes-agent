@@ -230,7 +230,7 @@ class TestHealthyJobUnaffected:
 
         assert success is True
         assert error is None
-        assert final_response == "ok"
+        assert final_response.split("\n\n### Run Statistics", 1)[0] == "ok"
         assert agent_constructed is True
 
     def test_recovery_clears_alert_marker(self, tmp_path):

@@ -45,6 +45,7 @@ def test_fallback_run_prepends_the_switch_notice_to_the_delivered_report(tmp_pat
     assert (success, error) == (True, None)
     assert agent_kwargs["provider"] == "anthropic" and agent_kwargs["model"] == "claude-sonnet-5"
     assert "_fallback_notice" not in agent_kwargs
+    final = final.split("\n\n### Run Statistics", 1)[0]
     first, _, rest = final.partition("\n\n")
     assert "openai-codex/gpt-5.6-sol" in first and "anthropic/claude-sonnet-5" in first
     assert rest == "Morning brief: all green."
@@ -52,7 +53,7 @@ def test_fallback_run_prepends_the_switch_notice_to_the_delivered_report(tmp_pat
 
 def test_primary_run_and_silent_fallback_run_are_untouched(tmp_path):
     _s, final, _e, _k = _run(tmp_path, response="Morning brief: all green.", primary_fails=False)
-    assert final == "Morning brief: all green."
+    assert final.split("\n\n### Run Statistics", 1)[0] == "Morning brief: all green."
     # [SILENT] keeps its whole-response contract so the delivery stays suppressed.
     _s, final, _e, _k = _run(tmp_path, response="[SILENT]", primary_fails=True)
     assert final == "[SILENT]"

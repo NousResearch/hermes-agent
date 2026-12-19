@@ -59,7 +59,7 @@ def test_sessiondb_init_preserves_multiplex_profile_context(owner_run, tmp_path)
             success, _, response, error = scheduler.run_job(job, execution_id=execution_id)
     finally:
         reset_hermes_home_override(token)
-    assert (success, response, error) == (True, "ok", None)
+    assert (success, response.split("\n\n### Run Statistics", 1)[0], error) == (True, "ok", None)
     assert observed == [(owner.persistence.scope, True, profile_home)]
     assert agent_cls.call_args.kwargs["session_db"] is owner.db
     assert agent_cls.call_args.kwargs["persistence"] is owner.db

@@ -316,9 +316,12 @@ def test_default_plugins_install_before_the_paused_gateways_resume(monkeypatch, 
         calls.append("plugins")
         if fails:
             raise RuntimeError("catalog down")
+        return {"owed": []}
 
     monkeypatch.setattr(update_cmd_maint, "_invalidate_live_plugin_catalog_caches", lambda: calls.append("invalidate"))
     monkeypatch.setattr(default_plugins, "install_and_record", install)
     monkeypatch.setattr(update_cmd._m(), "_resume_windows_gateways_after_update", lambda t: calls.append("resume"))
-    update_completion._resume_paused_before_build({"windows_resume": {"resume_needed": True, "platform": "posix"}})
+    ready = update_completion._resume_paused_before_build(
+        {"windows_resume": {"resume_needed": True, "platform": "posix"}})
+    assert ready is not fails
     assert calls == ["invalidate", "plugins", "resume"]

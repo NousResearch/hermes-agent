@@ -433,10 +433,10 @@ def _complete_selected(request: dict) -> bool:
     runtime_safe = False
     prepared: list[bool] = []
 
-    def prepare_gateways() -> None:
+    def prepare_gateways() -> bool:
         prepared.append(True)
         refresh_launch_files()
-        _resume_paused_before_build(request)
+        return _resume_paused_before_build(request)
 
     try:
         runtime_safe = complete_source_checkout(
@@ -493,7 +493,7 @@ def _complete_selected(request: dict) -> bool:
     return complete
 
 
-def _resume_paused_before_build(request: dict) -> None:
+def _resume_paused_before_build(request: dict) -> bool:
     """Restart the gateways the POSIX pause stopped: the dependencies are prepared, the launchers
     published and the launch files rewritten; the product builds (minutes) have not started. A
     gateway needs nothing later to boot. A failure stays owed: the post-build resume retries it
@@ -503,19 +503,21 @@ def _resume_paused_before_build(request: dict) -> None:
     keeps resuming after the fleet restart, which would otherwise drain it a second time."""
     token = request.get("windows_resume")
     if not token or not token.get("resume_needed") or token.get("platform") != "posix":
-        return
+        return False
+    plugins_ready = False
     from hermes_cli.update_cmd import _m
     try:  # A default plugin's dependency sync starts a new environment: land it before the gateways (#166693).
         from hermes_cli.default_plugins import install_and_record
         from hermes_cli.update_cmd_maint import _invalidate_live_plugin_catalog_caches
         _invalidate_live_plugin_catalog_caches()
-        install_and_record()
+        plugins_ready = not install_and_record().get("owed")
     except Exception as exc:  # health: allow BLE001 -- never keeps the gateways stopped; maintenance retries it
         print(f"  ⚠ Default plugin install before the gateway restart failed ({exc}); retrying after the build")
     try:
         _m()._resume_windows_gateways_after_update(token)
     except Exception as exc:  # health: allow BLE001 -- retried (and recorded) after the build
         print(f"  ⚠ Paused gateway restart incomplete ({exc}); retrying after the build")
+    return plugins_ready
 
 
 class _ForwardedOutput:

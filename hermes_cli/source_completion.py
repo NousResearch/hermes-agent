@@ -150,8 +150,15 @@ def _complete_locked(
             record_followup(name, reason)
             owed.append((name, reason))
 
+    plugins_ready = False
+
+    def prepare_gateways() -> None:
+        nonlocal plugins_ready
+        plugins_ready = after_dependencies() is True
+
     step("launchers", lambda: publish_launchers(root))
-    step("build", lambda: build_update_products(root, desktop=desktop, after_dependencies=after_dependencies))
+    step("build", lambda: build_update_products(
+        root, desktop=desktop, after_dependencies=prepare_gateways if after_dependencies else None))
     if announce:
         print(announce)
     verdict: list[bool] = []
@@ -162,7 +169,7 @@ def _complete_locked(
         had_desktop_app_before_update=desktop,
         pre_update_version=pre_update_version,
         completion_message=completion_message,
-        followups=owed,
+        followups=owed, plugins_ready=plugins_ready,
     )))
     tail_done = not owed
     if tail_done:

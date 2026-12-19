@@ -96,8 +96,12 @@ _SET_DISPLAY_META_SQL = "UPDATE messages SET display_metadata = ? WHERE id = ?"
 _ARCHIVE_ACTIVE_SQL = "UPDATE messages SET active = 0, compacted = 1 WHERE session_id = ? AND active = 1"
 
 
-_SHADOWED_CHECKPOINT_ROWS_SQL = ("SELECT id, codex_reasoning_items FROM messages WHERE session_id = ? AND active = 1 "
-    "AND role = 'assistant' AND id < ? AND codex_reasoning_items LIKE '%\"compaction\"%'")
+# Keep the id range outside the covering active-id lookup: otherwise SQLite can walk every archived
+# row via (session_id, id) on each new checkpoint, inside the writer transaction.
+_SHADOWED_CHECKPOINT_ROWS_SQL = (
+    "SELECT id, codex_reasoning_items FROM messages "
+    "WHERE id IN (SELECT id FROM messages WHERE session_id = ? AND active = 1) "
+    "AND id < ? AND role = 'assistant' AND codex_reasoning_items LIKE '%\"compaction\"%' ORDER BY id")
 
 
 _SET_CODEX_REASONING_SQL = "UPDATE messages SET codex_reasoning_items = ? WHERE id = ?"

@@ -11,6 +11,7 @@ import sqlite3
 
 import pytest
 
+from persistence.conversation.messages import NewMessage
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite._state.errors import CompressionSessionClosedError
 from persistence.sqlite.conversation._store import messages as messages_store
@@ -271,3 +272,44 @@ class TestShadowedCheckpointRowsArePruned:
         assert messages[3]["codex_reasoning_items"] == [self._reasoning(1), self._checkpoint(1)]
         assert agent._flush_messages_to_session_db(messages) is True
         assert message_count(db, "sess-batch") == 4
+
+    def test_checkpoint_flush_skips_archived_history(self, persistence, db):
+        """An append must prune the previous active carrier without walking the archive."""
+        history = [{"role": "user", "content": str(i)} for i in range(4096)]
+        history.append({"role": "assistant", "content": "archived", "codex_reasoning_items": [self._checkpoint(0)]})
+        persistence.messages.append_batch(
+            "sess-batch", [NewMessage.from_live(m) for m in history], chunk_rows=500)
+        persistence.messages.compact("sess-batch", [NewMessage.from_live({
+            "role": "assistant",
+            "content": "previous",
+            "codex_reasoning_items": [self._reasoning(1), self._checkpoint(1)],
+        })])
+        agent = self._agent(persistence)
+        messages = [
+            {"role": "user", "content": "u1"},
+            {"role": "assistant", "content": "a1", "codex_reasoning_items": [self._reasoning(2), self._checkpoint(2)]},
+        ]
+        callbacks = 0
+
+        def progress():
+            nonlocal callbacks
+            callbacks += 1
+            return 0
+
+        db._conn.set_progress_handler(progress, 100)
+        try:
+            assert agent._flush_messages_to_session_db(messages) is True
+        finally:
+            db._conn.set_progress_handler(None, 0)
+
+        rows = db._conn.execute(
+            "SELECT active, codex_reasoning_items FROM messages WHERE session_id = ? AND role = 'assistant' "
+            "ORDER BY id", ("sess-batch",)).fetchall()
+        assert [(row["active"], json.loads(row["codex_reasoning_items"])) for row in rows] == [
+            (0, [self._checkpoint(0)]),
+            (1, [self._reasoning(1)]),
+            (1, [self._reasoning(2), self._checkpoint(2)]),
+        ]
+        # Each callback fires per 100 SQLite VM steps; ordinary active-row flush stays well under 100,
+        # whereas walking the 4,097-row archived prefix exceeds 200 callbacks.
+        assert callbacks < 100

@@ -68,3 +68,8 @@ class TestSharedSlugTiebreak:
         authed.clear()
         # Nothing usable anywhere: a fresh session still fails loudly on the first guess.
         assert models.detect_provider_for_model("gpt-5.6-luna", "auto") == ("openai-api", "gpt-5.6-luna")
+
+    def test_first_party_home_beats_reseller_relisting(self, no_live_catalog, authed):
+        """MiniMax relists ``DeepSeek-Flash``; with both keys the vendor's own provider still wins."""
+        authed.update({"minimax", "deepseek"})
+        assert models.detect_provider_for_model("deepseek-flash", "anthropic") == ("deepseek", "deepseek-flash")

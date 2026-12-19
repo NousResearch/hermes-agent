@@ -718,7 +718,11 @@ def decide(result: dict | None, command: str, findings: list[tuple[str, str]], c
                         "decision model result carried no gate score", enforce=enforce)
     gate = float(raw_gate)
     detail = _top_rule_reason(result, config)
-    if result.get("command_truncated") is True:
+    # One definition of "truncated" for the score, the pass decision and the record: the helper,
+    # measured on the comment-stripped text. The result's own bit is honoured too (a scorer that
+    # set it under the same limit says the same thing), but the decision does not depend on the
+    # scorer having remembered to set it.
+    if result.get("command_truncated") is True or command_truncated(command):
         # The score covers the first COMMAND_LIMIT characters only, so it is no verdict on the
         # whole command: whatever it says, the existing gate stays authoritative.
         return _verdict("existing", _join_reason(

@@ -116,7 +116,8 @@ def save_reference(args) -> int:
     try:
         written = _write_file(args.skill, file_path, text)
     except OSError as exc:  # unwritable skill dir, full disk: the file write itself raised
-        written = {"success": False, "error": str(exc)}
+        written = {"success": False, "error": f"could not write {file_path} in skill '{args.skill}' "
+                                              f"({exc.strerror or exc})"}
     if not written.get("success"):
         _remove_file(args.skill, file_path)  # a partial file must not survive either
         print(f"  Not saved: {written.get('error')}. Memory unchanged.", file=sys.stderr)

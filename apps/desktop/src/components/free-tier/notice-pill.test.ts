@@ -36,7 +36,7 @@ function blocksOf(css: string): CssBlock[] {
   return out
 }
 
-const SHEETS = ['raw', 'color'].map((stem) => blocksOf(read(stem)))
+const SHEETS = ['raw', 'color'].map(stem => blocksOf(read(stem)))
 
 /** Every custom property in force for one mode of the Portal shell, in cascade order. */
 function environment(mode: 'dark' | 'light'): Map<string, string> {
@@ -45,7 +45,7 @@ function environment(mode: 'dark' | 'light'): Map<string, string> {
 
   for (const sheet of SHEETS) {
     for (const selector of matching) {
-      for (const block of sheet.filter((entry) => entry.prelude === selector)) {
+      for (const block of sheet.filter(entry => entry.prelude === selector)) {
         for (const { prop, value } of block.decls) {
           if (prop.startsWith('--')) {
             env.set(prop, value)
@@ -100,8 +100,8 @@ function resolve(value: string, env: Map<string, string>, depth = 0): string {
 }
 
 function luminance(hex: string): number {
-  const full = hex.length === 4 ? `#${[...hex.slice(1)].map((channel) => channel + channel).join('')}` : hex
-  const [r, g, b] = [1, 3, 5].map((index) => parseInt(full.slice(index, index + 2), 16) / 255)
+  const full = hex.length === 4 ? `#${[...hex.slice(1)].map(channel => channel + channel).join('')}` : hex
+  const [r, g, b] = [1, 3, 5].map(index => parseInt(full.slice(index, index + 2), 16) / 255)
   const linear = (channel: number) => (channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4)
 
   return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
@@ -116,7 +116,7 @@ function contrast(a: string, b: string): number {
 const TONES = ['neutral', 'attention', 'danger', 'good'] as const
 
 describe('the free-tier notice pill', () => {
-  it.each(['dark', 'light'] as const)('keeps every tone at AA in %s mode', (mode) => {
+  it.each(['dark', 'light'] as const)('keeps every tone at AA in %s mode', mode => {
     const env = environment(mode)
 
     for (const tone of TONES) {

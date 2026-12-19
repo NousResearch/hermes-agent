@@ -1,14 +1,6 @@
 import { ComposerPrimitive } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
-import {
-  type ClipboardEvent,
-  type FormEvent,
-  type KeyboardEvent,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef
-} from 'react'
+import { type ClipboardEvent, type FormEvent, type KeyboardEvent, useCallback, useEffect, useMemo, useRef } from 'react'
 
 import { useTourMarker } from '@/app/chat/tour-marker'
 import { useHudComposerDrag } from '@/app/hud/composer-drag'
@@ -140,8 +132,6 @@ import {
 } from './url-refs'
 import { VoiceActivity, VoicePlaybackActivity } from './voice-activity'
 
-
-
 /** The Portal/Classic surface split (body, input a11y label, classic-only dictation banner), kept
  *  out of ChatBar's own branch count. `portal` is the simplified composer, not the HUD. */
 function composerSurfaceMode(
@@ -237,7 +227,11 @@ function ComposerAboveStrip({
   return (
     <div className={cn(composerFloatingStrip, 'px-[5px] pb-1.5 empty:hidden')} data-slot="composer-above">
       {connection?.notice && (
-        <ComposerConnectionNotice machine={connection.connectionName} message={connection.notice} onRetry={connection.retry} />
+        <ComposerConnectionNotice
+          machine={connection.connectionName}
+          message={connection.notice}
+          onRetry={connection.retry}
+        />
       )}
       <SendTargetHint />
       <ActionBadges sessionId={statusSessionId} />
@@ -411,21 +405,29 @@ function canBrowseForwardHistory(sessionLoading: boolean, sessionId: null | stri
   return !sessionLoading && isBrowsingHistory(sessionId)
 }
 
-function isEnterBlocked(sessionLoading: boolean, disabled: boolean, replyPaused: boolean, blockPendingPaste: () => boolean): boolean {
+function isEnterBlocked(
+  sessionLoading: boolean,
+  disabled: boolean,
+  replyPaused: boolean,
+  blockPendingPaste: () => boolean
+): boolean {
   return sessionLoading || enterLocked(disabled, replyPaused) || blockPendingPaste()
 }
 
-function handleComposerEscape(event: KeyboardEvent<HTMLDivElement>, state: {
-  awaitingInput: boolean
-  busy: boolean
-  exitQueuedEdit: (action: 'cancel' | 'save') => boolean
-  haltRun: () => unknown
-  pendingReply: boolean
-  queueEdit: boolean
-  replySessionKey: null | string | undefined
-  sessionLoading: boolean
-  voiceStatus: 'idle' | 'recording' | 'transcribing'
-}): void {
+function handleComposerEscape(
+  event: KeyboardEvent<HTMLDivElement>,
+  state: {
+    awaitingInput: boolean
+    busy: boolean
+    exitQueuedEdit: (action: 'cancel' | 'save') => boolean
+    haltRun: () => unknown
+    pendingReply: boolean
+    queueEdit: boolean
+    replySessionKey: null | string | undefined
+    sessionLoading: boolean
+    voiceStatus: 'idle' | 'recording' | 'transcribing'
+  }
+): void {
   // Editing a queued turn → Esc cancels the edit, restoring the prior draft.
   if (state.queueEdit) {
     event.preventDefault()
@@ -537,9 +539,7 @@ export function ChatBar({
   const activeQueueSessionKey = useComposerQueueScopeKey(queueSessionKey, sessionId, freshDraftKey)
   // Same durable key the transcript's message actions file a pending reply under.
   const replySessionKey = scope.sessionKey
-  const pendingReply = useStoreSelector($replyTargets, targets =>
-    Boolean(replySessionKey && targets[replySessionKey])
-  )
+  const pendingReply = useStoreSelector($replyTargets, targets => Boolean(replySessionKey && targets[replySessionKey]))
   const guidedChat = useSetupChatView()
   const statusDrawer = useStatusDrawer(activeQueueSessionKey, { compact: compactSheet.enabled, setupChat: guidedChat })
   const { codingDrawerId, collapsed: statusDrawerCollapsed, statusDrawerId, toggle: toggleStatusDrawer } = statusDrawer
@@ -761,13 +761,20 @@ export function ChatBar({
   })
 
   const drop = useComposerDrop({
-    cwd, inputDisabled, insertInlineRefs, onAttachDroppedItems, recordUndoPoint, requestMainFocus, sessionId,
+    cwd,
+    inputDisabled,
+    insertInlineRefs,
+    onAttachDroppedItems,
+    recordUndoPoint,
+    requestMainFocus,
+    sessionId,
     queueEntryId: queueEdit?.entryId,
     sessionKey: activeQueueSessionKey
   })
   const { dragActive, handleDragEnter, handleDragLeave, handleDragOver, handleDrop } = drop
   const { blockPendingPaste, handleFilePaste, handleInputDragOver, handleInputDrop } = drop
-  const exitQueuedEdit = (action: 'cancel' | 'save') => (action === 'cancel' || !blockPendingPaste()) && exitEdit(action)
+  const exitQueuedEdit = (action: 'cancel' | 'save') =>
+    (action === 'cancel' || !blockPendingPaste()) && exitEdit(action)
 
   // The submit engine — the orchestration seam where draft + queue meet. Owns
   // the submit decision tree, the send-with-restore primitive, and steer.
@@ -1554,7 +1561,11 @@ export function ChatBar({
     <ComposerControls
       autoSpeak={autoSpeak}
       busy={busy}
-      {...pausedReplyControls(activePausedReply(replyPaused, sessionLoading), busyAction, canSteer ? () => steerDraft('steer') : undefined)}
+      {...pausedReplyControls(
+        activePausedReply(replyPaused, sessionLoading),
+        busyAction,
+        canSteer ? () => steerDraft('steer') : undefined
+      )}
       canSubmit={canSubmit}
       cardWaiting={cardWaiting}
       compactModelPill={poppedOut || compactPill}
@@ -1927,7 +1938,10 @@ export function ChatBar({
                       draftRef={draftRef}
                       guidedChat={guidedChat}
                       input={input}
-                      inputRowClass={cn('composer-input-row grid w-full', controlRowGridClass(singleColumn, redesigned || stacked))}
+                      inputRowClass={cn(
+                        'composer-input-row grid w-full',
+                        controlRowGridClass(singleColumn, redesigned || stacked)
+                      )}
                       model={state.model}
                       onChangeCwd={onChangeCwd}
                       onRemoveAttachment={onRemoveAttachment}

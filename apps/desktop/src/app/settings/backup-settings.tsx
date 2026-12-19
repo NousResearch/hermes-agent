@@ -372,18 +372,26 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
   const phase: Phase = operation ? { ...operation.status, agent: operation.agent } : selection
   const target = 'agent' in phase ? phase.agent : undefined
   const activity = target && targets.activity(target, operation?.target, operation?.controller)
-  const busy = activity && target && {
-    backup: copy.backupRunning,
-    restore: copy.stepRestore(target.name),
-    undoing: copy.undoing,
-    upload: copy.stepUpload
-  }[activity]
+  const busy =
+    activity &&
+    target &&
+    {
+      backup: copy.backupRunning,
+      restore: copy.stepRestore(target.name),
+      undoing: copy.undoing,
+      upload: copy.stepUpload
+    }[activity]
 
   const pickFailed = useCallback(
     (message: string) => setSelection({ kind: 'error', message, retry: () => setSelection({ kind: 'agents' }) }),
     []
   )
-  const pick = useAgentPick(phase.kind === 'confirm' ? phase.agent : undefined, operation?.org ?? cloud.org, owner, pickFailed)
+  const pick = useAgentPick(
+    phase.kind === 'confirm' ? phase.agent : undefined,
+    operation?.org ?? cloud.org,
+    owner,
+    pickFailed
+  )
 
   const signIn = () =>
     hostHas('cloudPortalLogin') ? void cloudLogin().then(backToAgents) : navigate(PROVIDER_ACCOUNTS_ROUTE)
@@ -433,7 +441,9 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
           onCancel={operation ? backToAgents : () => setSelection({ kind: 'agents', org: cloud.org, resume: true })}
           onChange={pick.change}
           onCopy={() =>
-            operation ? retryTransfer(operation, pick.choices) : startTransfer(owner, phase.agent, pick.choices, cloud.org)
+            operation
+              ? retryTransfer(operation, pick.choices)
+              : startTransfer(owner, phase.agent, pick.choices, cloud.org)
           }
           rows={pick.rows}
         />
@@ -501,9 +511,11 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
       }
       const partial = phase.action === 'transfer' && operation.points.get(phase.agent.id)
       const changed = requiresConfirmation(operation)
-      const message = changed ? copy.sourceChanged : phase.error instanceof TransferTargetChanged
-        ? `${t.prompts.reconnect}: ${phase.agent.name}`
-        : transferErrorMessage(phase.error)
+      const message = changed
+        ? copy.sourceChanged
+        : phase.error instanceof TransferTargetChanged
+          ? `${t.prompts.reconnect}: ${phase.agent.name}`
+          : transferErrorMessage(phase.error)
       return (
         <Outcome
           actions={[
@@ -589,28 +601,26 @@ export function BackupSettings() {
   const support = useHostSupport(profile)
   const unavailable = !support.configFile
 
-  const transferSection = transfer
-    ? unavailable
-      ? redesign
-        ? (
-            <SettingsGroup description={copy.transferHelp} title={copy.transferTitle}>
-              <SettingsCard>
-                <div className="global-settings-card-body py-1">
-                  <UnavailableNote copy={copy} />
-                </div>
-              </SettingsCard>
-            </SettingsGroup>
-          )
-        : (
-            <SettingsSection icon={CloudUpload} title={copy.transferTitle}>
-              <p className="text-xs text-muted-foreground">{copy.transferHelp}</p>
+  const transferSection = transfer ? (
+    unavailable ? (
+      redesign ? (
+        <SettingsGroup description={copy.transferHelp} title={copy.transferTitle}>
+          <SettingsCard>
+            <div className="global-settings-card-body py-1">
               <UnavailableNote copy={copy} />
-            </SettingsSection>
-          )
-      : support.pending
-        ? null
-        : <TransferCard copy={copy} hint={hint} owner={owner} />
-    : null
+            </div>
+          </SettingsCard>
+        </SettingsGroup>
+      ) : (
+        <SettingsSection icon={CloudUpload} title={copy.transferTitle}>
+          <p className="text-xs text-muted-foreground">{copy.transferHelp}</p>
+          <UnavailableNote copy={copy} />
+        </SettingsSection>
+      )
+    ) : support.pending ? null : (
+      <TransferCard copy={copy} hint={hint} owner={owner} />
+    )
+  ) : null
 
   return (
     <SettingsContent>

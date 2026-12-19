@@ -3823,9 +3823,15 @@ def _wait_for_tcp_port_free(host: str, port: int, *, timeout: float = 10.0) -> b
     the race logs EADDRINUSE and keeps running with no API. Connection-refused means the
     listener is gone; a timed-out connect is a live listener with a slow accept queue.
     """
+    # Windows can take ~2 s to report WSAECONNREFUSED on a closed loopback
+    # port. Preserve the short probe elsewhere and never treat a timeout as free.
+    slow_refusal = sys.platform == "win32" and host in ("127.0.0.1", "::1")
+    deadline = time.monotonic() + timeout
+
     def _port_free() -> bool:
+        wait = min(3.0, max(0.2, deadline - time.monotonic())) if slow_refusal else 0.2
         try:
-            with socket.create_connection((host, port), timeout=0.2):
+            with socket.create_connection((host, port), timeout=wait):
                 return False
         except ConnectionRefusedError:
             return True

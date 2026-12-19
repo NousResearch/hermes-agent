@@ -264,6 +264,44 @@ class TestFetchMessages:
         assert result["messages"][0]["content"] == "Hello world"
         assert result["messages"][0]["author"]["username"] == "user1"
 
+    @patch("tools.discord_tool._discord_request")
+    def test_fetch_messages_includes_quoted_message_context(self, mock_req, monkeypatch):
+        """Regression for #168880."""
+        monkeypatch.setenv("DISCORD_BOT_TOKEN", "test-token")
+        author = {"id": "42", "username": "user1", "global_name": "User One"}
+        mock_req.return_value = [
+            {
+                "id": "1001", "type": 21, "content": "", "author": author,
+                "referenced_message": {
+                    "id": "999", "channel_id": "11", "content": "Thread brief",
+                    "author": {"id": "7", "username": "starter", "global_name": "Starter"},
+                    "timestamp": "2024-01-01T11:00:00Z",
+                    "attachments": [{"filename": "brief.txt", "url": "https://cdn.test/brief", "size": 12}],
+                },
+            },
+            {
+                "id": "1002", "type": 19, "content": "Yes", "author": author,
+                "referenced_message": {"id": "998", "content": "Proceed?", "author": author},
+            },
+            {
+                "id": "1003", "type": 0, "content": "", "author": author,
+                "message_snapshots": [{"message": {"content": "Forwarded text", "author": author}}],
+            },
+            {"id": "1004", "type": 0, "content": "Plain message", "author": author},
+        ]
+
+        result = json.loads(discord_core(action="fetch_messages", channel_id="11"))
+        starter, reply, forwarded, plain = result["messages"]
+
+        assert starter["thread_starter"]["content"] == "Thread brief"
+        assert starter["thread_starter"]["author"]["display_name"] == "Starter"
+        assert starter["thread_starter"]["attachments"] == [
+            {"filename": "brief.txt", "url": "https://cdn.test/brief", "size": 12}
+        ]
+        assert reply["replying_to"]["content"] == "Proceed?"
+        assert forwarded["forwarded"][0]["content"] == "Forwarded text"
+        assert not {"thread_starter", "replying_to", "forwarded"} & plain.keys()
+
 
 # ---------------------------------------------------------------------------
 # Action: create_thread

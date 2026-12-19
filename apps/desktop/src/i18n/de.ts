@@ -2761,6 +2761,8 @@ export const deOverrides = {
       loadFailed: 'Agent-Plugins konnten nicht geladen werden',
       toggleFailed: name => `${name} konnte nicht umgeschaltet werden`,
       restartRequired: 'Neustart erforderlich',
+      folderIdWarning: (id: string, folder: string) =>
+        `Der Ordner „${folder}“ exportiert die ID „${id}“. Die Ein/Aus-Einstellung gilt für den Ordner.`,
       restartRequiredTip: 'Starten Sie Hermes neu, damit dieses Plugin wirksam wird.',
       restartRequiredToast: (name: string) => `${name} ist aktiviert. Starten Sie Hermes neu, damit es wirksam wird.`,
       restartRequiredBanner: (count: number, names: string) =>

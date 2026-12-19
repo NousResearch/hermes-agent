@@ -1118,6 +1118,10 @@ describe('loader hardening: hangs, leaks, duplicate ids, stale incarnations', ()
       expect(counters.__staleHits).toBe(1)
       expect($pluginRecords.get().stale).toBeUndefined()
       expect($pluginRecords.get()['stale-folder']).toMatchObject({ status: 'error' })
+      await setPluginEnabled('stale-folder', true)
+      emitGatewayEvent({ type: 'bot_relay.outbox.pending' } as never)
+      expect(counters.__staleHits).toBe(1)
+      expect($pluginRecords.get()['stale-folder'].status).toBe('error')
     } finally {
       unloadRuntimePlugin('stale')
       delete counters.__staleHits

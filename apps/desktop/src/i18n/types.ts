@@ -2092,6 +2092,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         loadFailed: string
         toggleFailed: (name: string) => string
         restartRequired: string
+        folderIdWarning: (id: string, folder: string) => string
         restartRequiredTip: string
         restartRequiredToast: (name: string) => string
         restartRequiredBanner: (count: number, names: string) => string

@@ -2352,6 +2352,8 @@ export const zhOverrides = {
       loadFailed: '无法加载 agent 插件',
       toggleFailed: (name: string) => `无法切换 ${name}`,
       restartRequired: '需要重启',
+      folderIdWarning: (id: string, folder: string) =>
+        `文件夹“${folder}”导出的 ID 为“${id}”。开关设置按文件夹保存。`,
       restartRequiredTip: '重启 Hermes 后此插件才会生效。',
       restartRequiredToast: (name: string) => `${name} 已开启。重启 Hermes 后生效。`,
       restartRequiredBanner: (count: number, names: string) =>

@@ -3,7 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesReadDirResult } from '@/global'
 
-import { $pluginRecords, enableCatalogDesktopPlugin, publishPlugin } from './plugins-store'
+// NousResearch/hermes-official-plugins@29d4315d151fed9cd4c8c4e196f3dc5007ad4167, accent-picker/desktop/plugin.js (MIT).
+import accentPicker from './__fixtures__/accent-picker-1.1.1/plugin.js?raw'
+import { $pluginDecisions, $pluginRecords, enableCatalogDesktopPlugin, publishPlugin } from './plugins-store'
 import { discoverRuntimePlugins } from './runtime-loader'
 import { routeBlobImportsToDataUrls } from './runtime-loader.test-helpers'
 
@@ -47,6 +49,7 @@ let restore: () => void
 
 beforeEach(() => {
   $pluginRecords.set({})
+  $pluginDecisions.set({})
   readDir.mockReset()
   readFileText.mockReset()
   ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = {
@@ -67,15 +70,29 @@ afterEach(() => {
   delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
 })
 
-const OFF_BY_DEFAULT = 'export default { id: "accent", defaultEnabled: false, register() {} }'
+const OFF_BY_DEFAULT = 'export default { id: "accent-picker", defaultEnabled: false, register() {} }'
 
 describe('a standalone plugin installed from the catalog', () => {
+  it('retries a corrected module on catalog enable without a rescan', async () => {
+    const files = {
+      '.hermes-origin.json': JSON.stringify(ORIGIN),
+      'plugin.js': 'export default {}'
+    }
+    stubDisk([folder('corrected', files)])
+    await discoverRuntimePlugins()
+    expect($pluginRecords.get().corrected.status).toBe('error')
+
+    files['plugin.js'] = 'export default { id: "corrected", register() {} }'
+    await enableCatalogDesktopPlugin('accent-picker')
+    expect($pluginRecords.get().corrected.status).toBe('loaded')
+  })
+
   it('carries its catalog entry on its record and stays standalone', async () => {
     stubDisk([folder('accent-picker', { 'plugin.js': OFF_BY_DEFAULT, '.hermes-origin.json': JSON.stringify(ORIGIN) })])
 
     await discoverRuntimePlugins()
 
-    const record = $pluginRecords.get().accent
+    const record = $pluginRecords.get()['accent-picker']
     expect(record).toMatchObject({ kind: 'disk', packageOrigin: ORIGIN })
     expect(record.packageName).toBeUndefined()
   })
@@ -96,28 +113,28 @@ describe('a standalone plugin installed from the catalog', () => {
     const files: Record<string, string> = { 'plugin.js': OFF_BY_DEFAULT }
     stubDisk([folder('accent-picker', files)])
     await discoverRuntimePlugins()
-    expect($pluginRecords.get().accent.packageOrigin).toBeUndefined()
+    expect($pluginRecords.get()['accent-picker'].packageOrigin).toBeUndefined()
 
     files['.hermes-origin.json'] = JSON.stringify(ORIGIN)
     await discoverRuntimePlugins()
 
-    expect($pluginRecords.get().accent.packageOrigin).toEqual(ORIGIN)
+    expect($pluginRecords.get()['accent-picker'].packageOrigin).toEqual(ORIGIN)
   })
 
   it('a reload reads again what a folder is (a Force reinstall made it a package half)', async () => {
     const files: Record<string, string> = { 'plugin.js': OFF_BY_DEFAULT, '.hermes-origin.json': JSON.stringify(ORIGIN) }
     stubDisk([folder('accent-picker', files)])
     await discoverRuntimePlugins()
-    expect($pluginRecords.get().accent.packageName).toBeUndefined()
+    expect($pluginRecords.get()['accent-picker'].packageName).toBeUndefined()
 
     files['.hermes-package.json'] = JSON.stringify({ package: 'accent-pkg', repo: ORIGIN.repo })
     await discoverRuntimePlugins()
 
-    expect($pluginRecords.get().accent).toMatchObject({
+    expect($pluginRecords.get()['accent-picker']).toMatchObject({
       packageName: 'accent-pkg',
       packageOrigin: { repo: ORIGIN.repo }
     })
-    expect($pluginRecords.get().accent.packageOrigin?.catalogName).toBeUndefined()
+    expect($pluginRecords.get()['accent-picker'].packageOrigin?.catalogName).toBeUndefined()
   })
 
   it('a reload that finds a linked package half watches its source, as a fresh load does', async () => {
@@ -188,18 +205,35 @@ describe('a standalone plugin installed from the catalog', () => {
     release()
     await Promise.all([first, second])
 
-    expect($pluginRecords.get().accent.packageOrigin).toEqual(ORIGIN)
+    expect($pluginRecords.get()['accent-picker'].packageOrigin).toEqual(ORIGIN)
   })
 
   it('enableCatalogDesktopPlugin turns on the plugin that entry installed, and only that one', async () => {
     stubDisk([folder('accent-picker', { 'plugin.js': OFF_BY_DEFAULT, '.hermes-origin.json': JSON.stringify(ORIGIN) })])
     await discoverRuntimePlugins()
     publishPlugin({ id: 'other', kind: 'disk', name: 'Other', status: 'disabled' })
-    expect($pluginRecords.get().accent.status).toBe('disabled')
+    expect($pluginRecords.get()['accent-picker'].status).toBe('disabled')
 
     await enableCatalogDesktopPlugin('accent-picker')
 
-    expect($pluginRecords.get().accent.status).toBe('loaded')
+    expect($pluginRecords.get()['accent-picker'].status).toBe('loaded')
     expect($pluginRecords.get().other.status).toBe('disabled')
+  })
+
+  it('loads Accent Picker 1.1.1 under accent on catalog enable', async () => {
+    stubDisk([folder('accent-picker', { 'plugin.js': accentPicker, '.hermes-origin.json': JSON.stringify(ORIGIN) })])
+    await discoverRuntimePlugins()
+    expect($pluginRecords.get().accent.status).toBe('disabled')
+    await enableCatalogDesktopPlugin('accent-picker')
+    expect($pluginDecisions.get()).toEqual({ 'accent-picker': true })
+    await discoverRuntimePlugins()
+
+    expect($pluginRecords.get().accent).toMatchObject({
+      name: 'Accent Picker',
+      status: 'loaded',
+      folder: 'accent-picker',
+      packageOrigin: ORIGIN
+    })
+    expect($pluginRecords.get()['accent-picker']).toBeUndefined()
   })
 })

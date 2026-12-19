@@ -2295,6 +2295,8 @@ export const en: Translations = {
       loadFailed: 'Could not load agent plugins',
       toggleFailed: (name: string) => `Could not toggle ${name}`,
       restartRequired: 'Restart required',
+      folderIdWarning: (id: string, folder: string) =>
+        `Exports id "${id}" from folder "${folder}"; its on/off choice follows the folder.`,
       restartRequiredTip: 'Restart Hermes for this plugin to take effect.',
       restartRequiredToast: (name: string) => `${name} is on. Restart Hermes for it to take effect.`,
       restartRequiredBanner: (count: number, names: string) =>

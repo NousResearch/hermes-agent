@@ -2752,6 +2752,8 @@ export const esOverrides = {
       loadFailed: 'No se pudieron cargar los plugins del agente',
       toggleFailed: (name: string) => `No se pudo cambiar ${name}`,
       restartRequired: 'Reinicio necesario',
+      folderIdWarning: (id: string, folder: string) =>
+        `La carpeta «${folder}» exporta el ID «${id}». La activación se guarda por carpeta.`,
       restartRequiredTip: 'Reinicia Hermes para que este plugin surta efecto.',
       restartRequiredToast: (name: string) => `${name} está activado. Reinicia Hermes para que surta efecto.`,
       restartRequiredBanner: (count: number, names: string) =>

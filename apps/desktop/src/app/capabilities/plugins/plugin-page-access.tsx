@@ -2,7 +2,7 @@ import { useStore } from '@nanostores/react'
 
 import { Codicon } from '@/components/ui/codicon'
 import { PREVIEW_SCRIPT_CAPABILITY } from '@/contrib/plugin-preview'
-import type { PluginRecord } from '@/contrib/plugins-store'
+import { pluginGrantId, type PluginRecord } from '@/contrib/plugins-store'
 import { useI18n } from '@/i18n'
 import { notify } from '@/store/notifications'
 import { $previewScriptGrants, revokePreviewScript } from '@/store/plugin-preview-grants'
@@ -11,7 +11,7 @@ import { Pill } from '../../settings/primitives'
 
 interface PluginPageAccessProps {
   /** The Desktop half of the package; absent for agent-only packages. */
-  plugin?: null | Pick<PluginRecord, 'capabilities' | 'id'>
+  plugin?: null | Pick<PluginRecord, 'capabilities' | 'grantId' | 'id'>
   pluginName: string
 }
 
@@ -19,19 +19,25 @@ interface PluginPageAccessProps {
  * The revocation side of `ctx.preview.executeJavaScript` consent, shown on a
  * Desktop plugin's row: every page origin the user allowed it to script, each
  * with its own revoke. A revoked origin asks again on the plugin's next call.
- * Rendered only for plugins that declared the capability.
+ * Inert rows have no module metadata, but their saved grants are still revocable.
  */
 export function PluginPageAccess({ plugin, pluginName }: PluginPageAccessProps) {
   const { t } = useI18n()
   const copy = t.skills.plugins
   const grants = useStore($previewScriptGrants)
 
-  if (!plugin?.capabilities?.includes(PREVIEW_SCRIPT_CAPABILITY)) {
+  const pluginId = pluginGrantId(plugin)
+
+  if (!plugin || !pluginId) {
     return null
   }
 
-  const pluginId = plugin.id
   const origins = grants[pluginId] ?? []
+  const hasSavedAccess = Array.isArray(origins) && origins.length > 0
+
+  if (!(plugin.capabilities?.includes(PREVIEW_SCRIPT_CAPABILITY) ?? hasSavedAccess)) {
+    return null
+  }
 
   return (
     <div

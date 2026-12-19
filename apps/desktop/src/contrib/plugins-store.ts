@@ -20,6 +20,10 @@ export interface PluginRecord {
   status: PluginStatus
   /** One-liner from the plugin's own metadata (what it adds). */
   description?: string
+  /** Disk decision key, known before the module exports its runtime id. */
+  folder?: string
+  /** Grant lookup for a provisional row (last known export or legacy folder name), not an id claim. */
+  grantId?: null | string
   /** Sensitive doors the plugin declared (`HermesPlugin.capabilities`). */
   capabilities?: string[]
   /** Load/registration failure message (status 'error'). */
@@ -77,7 +81,7 @@ export const $pluginDecisions = atom<Record<string, boolean>>(loadDecisions())
 export function pluginActive(id: string, defaultEnabled = true): boolean {
   const decisions = $pluginDecisions.get()
 
-  return id in decisions ? decisions[id] : defaultEnabled
+  return Object.hasOwn(decisions, id) ? decisions[id] : defaultEnabled
 }
 
 function saveDecisions(next: Record<string, boolean>) {
@@ -90,7 +94,42 @@ function saveDecisions(next: Record<string, boolean>) {
   }
 }
 
+// Inert folders cannot be imported to reconstruct the id that owns their grants after restart.
+export function diskGrantId(file: string, update?: null | string): null | string {
+  const key = `hermes.desktop.pluginGrantId.v1:${file}`
+
+  try {
+    if (update === undefined) {
+      return window.localStorage.getItem(key)
+    }
+
+    if (update === null) {
+      window.localStorage.removeItem(key)
+    } else {
+      window.localStorage.setItem(key, update)
+    }
+  } catch {
+    // As with decisions, keep the current window usable if persistence is unavailable.
+  }
+
+  return update ?? null
+}
+
 export const $pluginRecords = atom<Record<string, PluginRecord>>({})
+
+/** A cached export is for revocation, never a claim on a different plugin's grants. */
+export function pluginGrantId(row?: null | Pick<PluginRecord, 'grantId' | 'id'>): null | string {
+  if (!row || row.grantId === null) {
+    return null
+  }
+  if (row.grantId === undefined) {
+    return row.id
+  }
+
+  const owner = $pluginRecords.get()[row.grantId]
+
+  return owner && owner.id !== row.id && owner.grantId === undefined ? null : row.grantId
+}
 
 /** Loader-owned lifecycle controls for a plugin (activate/deactivate). */
 interface PluginHandle {
@@ -103,6 +142,15 @@ const handles = new Map<string, PluginHandle>()
 
 /** Publish/refresh a plugin's record + its activate/deactivate handles. */
 export function publishPlugin(record: PluginRecord, handle?: PluginHandle): void {
+  // A file has one row even when an enable replaces a provisional key with an exported id.
+  if (record.file && $pluginRecords.get()[record.id]?.file !== record.file) {
+    const prior = Object.values($pluginRecords.get()).find(row => row.file === record.file)
+
+    if (prior) {
+      dropPlugin(prior.id)
+    }
+  }
+
   $pluginRecords.set({ ...$pluginRecords.get(), [record.id]: record })
 
   if (handle) {
@@ -164,11 +212,12 @@ async function enableDesktopPlugins(matches: (record: PluginRecord) => boolean, 
   const decisions = $pluginDecisions.get()
 
   for (const record of Object.values($pluginRecords.get())) {
-    if (!matches(record) || record.status !== 'disabled') {
+    // An error row is retried: its toggle loads the file as it is now.
+    if (!matches(record) || record.status === 'loaded') {
       continue
     }
 
-    if (!keepUserChoice || !(record.id in decisions)) {
+    if (!keepUserChoice || !Object.hasOwn(decisions, record.folder ?? record.id)) {
       await setPluginEnabled(record.id, true)
     }
   }
@@ -176,7 +225,8 @@ async function enableDesktopPlugins(matches: (record: PluginRecord) => boolean, 
 
 /** Live toggle: deactivate + remember, or forget + reactivate. */
 export async function setPluginEnabled(id: string, enabled: boolean): Promise<void> {
-  saveDecisions({ ...$pluginDecisions.get(), [id]: enabled })
+  const key = $pluginRecords.get()[id]?.folder ?? id
+  saveDecisions({ ...$pluginDecisions.get(), [key]: enabled })
 
   const handle = handles.get(id)
 

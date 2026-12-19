@@ -2769,6 +2769,8 @@ export const frOverrides = {
       loadFailed: "Impossible de charger les plugins de l'agent",
       toggleFailed: name => `Impossible de modifier l'état de ${name}`,
       restartRequired: 'Redémarrage requis',
+      folderIdWarning: (id: string, folder: string) =>
+        `Le dossier « ${folder} » exporte l’identifiant « ${id} ». Le choix d’activation est enregistré par dossier.`,
       restartRequiredTip: 'Redémarrez Hermes pour que ce plugin prenne effet.',
       restartRequiredToast: (name: string) => `${name} est activé. Redémarrez Hermes pour qu’il prenne effet.`,
       restartRequiredBanner: (count: number, names: string) =>

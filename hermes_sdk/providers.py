@@ -163,8 +163,8 @@ def __dir__() -> list[str]:
     return sorted({*globals(), *__all__})
 
 
-def identity(provider: "Provider") -> tuple[type, str]:
-    """Resolve each extension to exactly one registrar without importing unrelated provider families."""
+def _matches(provider: object) -> list[type]:
+    """Resolve provider families without importing unrelated registries."""
     matches: list[type] = []
     for module_name, attr_name in _families():
         mod = sys.modules.get(module_name)
@@ -173,6 +173,16 @@ def identity(provider: "Provider") -> tuple[type, str]:
         family = getattr(mod, attr_name, None)
         if isinstance(family, type) and isinstance(provider, family):
             matches.append(family)
+    return matches
+
+
+def is_provider(value: object) -> bool:
+    return bool(_matches(value))
+
+
+def identity(provider: object) -> tuple[type, str]:
+    """Resolve each extension to exactly one registrar."""
+    matches = _matches(provider)
     if len(matches) != 1:
         raise TypeError(
             "Expected one provider instance. Use plugin.memory(factory) for memory."

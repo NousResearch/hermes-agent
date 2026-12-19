@@ -95,11 +95,12 @@ def publish_profiles(
         or declaration.extensions
         or declaration.initializer
         or declaration.memory_factory
+        or declaration.provider_factories
         or declaration.speech_factories
     ):
         raise ValueError("A model-provider package may declare only model profiles")
     profiles: list[object] = [*declaration.providers]
-    clients = any(isinstance(p, ModelProvider) and isinstance(p.transport, ExternalProcess) and p.transport.client
+    clients = any(isinstance(p, ModelProvider) and isinstance(p.transport, ExternalProcess)
                   for p in profiles)
     if declaration.model_factories or clients:
         from pathlib import Path

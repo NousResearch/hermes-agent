@@ -8,6 +8,7 @@ export const zhHantCommandCenter = {
     back: '返回',
     searchPlaceholder: '搜尋工作階段、檢視和動作',
     goTo: '前往',
+    recent: '最近使用',
     goToSession: '前往工作階段',
     branches: '分支',
     startInBranch: branch => `在 ${branch} 中開始新對話`,

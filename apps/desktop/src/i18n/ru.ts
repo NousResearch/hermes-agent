@@ -1870,6 +1870,7 @@ export const ruOverrides = {
     back: 'Назад',
     searchPlaceholder: 'Поиск сеансов, представлений и действий',
     goTo: 'Перейти',
+    recent: 'Недавние',
     goToSession: 'Перейти к сеансу',
     branches: 'Ветви',
     projects: 'Проекты',

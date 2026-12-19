@@ -2268,6 +2268,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     searchPlaceholder: string
     goTo: string
     goToSession: string
+    /** ⌘K: heading of the most-used rows an empty palette opens with. */
+    recent: string
     branches: string
     projects: string
     openFolder: string

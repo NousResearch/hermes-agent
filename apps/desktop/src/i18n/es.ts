@@ -2926,6 +2926,7 @@ export const esOverrides = {
     back: 'Atrás',
     searchPlaceholder: 'Buscar sesiones, vistas y acciones',
     goTo: 'Ir a',
+    recent: 'Recientes',
     goToSession: 'Ir a la sesión',
     branches: 'Ramas',
     projects: 'Proyectos',

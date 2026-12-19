@@ -110,6 +110,28 @@ class TestWhatsAppCommonUsesSecretScope:
         finally:
             ss.reset_secret_scope(tok)
 
+    def test_effective_reply_prefix_normalizes_mode(self, tmp_path, monkeypatch):
+        """A stray " Self-Chat " selects self-chat, like the bridge."""
+        from gateway.platforms.whatsapp_common import WhatsAppBehaviorMixin
+
+        monkeypatch.delenv("WHATSAPP_MODE", raising=False)
+        monkeypatch.delenv("WHATSAPP_REPLY_PREFIX", raising=False)
+        ss.set_multiplex_active(True)
+
+        (tmp_path / ".env").write_text("WHATSAPP_MODE= Self-Chat \n")
+        tok = ss.set_secret_scope(ss.build_profile_secret_scope(tmp_path))
+        try:
+            mixin = object.__new__(WhatsAppBehaviorMixin)
+            mixin.config = type("C", (), {"extra": {}})()
+            mixin.name = "test"
+            mixin._reply_prefix = None
+            mixin.MAX_MESSAGE_LENGTH = 4096
+            mixin.DEFAULT_REPLY_PREFIX = "[Reply] "
+
+            assert mixin._effective_reply_prefix() == "[Reply] "
+        finally:
+            ss.reset_secret_scope(tok)
+
     def test_whatsapp_require_mention_uses_scope(self, tmp_path, monkeypatch):
         """_whatsapp_require_mention respects the profile's env from scope."""
         from gateway.platforms.whatsapp_common import WhatsAppBehaviorMixin

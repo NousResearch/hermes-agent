@@ -967,6 +967,10 @@ What changes in `host` mode:
   drops any `Set-Cookie` header they carry (logging it once per plugin) rather than let a plugin set or
   overwrite the dashboard's cookies. This also applies to another agent's plugins, which always run in
   a host.
+- **No gateway credentials.** A request Hermes forwards to a hosted plugin's API arrives without the
+  dashboard's own `Authorization`, `Cookie`, session-token and gateway-ticket headers and without its
+  `token` / `ticket` query credentials. A route that calls `_require_token` still works: the gateway's
+  decision reaches the host on its private channel.
 
 **Locking it for a shared deployment.** `plugins.isolation` is ordinary agent config, so whoever can
 edit an agent's `config.yaml` can turn it off. When the agents belong to people you are isolating from

@@ -17,7 +17,7 @@ import logging
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from typing import List, Optional, Tuple, TYPE_CHECKING
+from typing import Any, List, Optional, Tuple, TYPE_CHECKING
 
 from hermes_cli.config import cfg_get
 from plugins import plugin_loader as _loader
@@ -493,6 +493,13 @@ class _ProviderCollector:
 
     def register_memory_provider(self, provider):
         self.provider = provider
+
+    def call_mcp(
+        self, server: str, tool: str, arguments: Optional[dict[str, Any]] = None,
+        timeout: float = 30,
+    ) -> dict[str, Any]:
+        """Use the provider's plugin context so its MCP grants and errors apply."""
+        return self._plugin_context().call_mcp(server, tool, arguments, timeout=timeout)
 
     def register_tool(self, name, toolset, schema, handler, *args, **kwargs):
         """Forward to the real ``PluginContext.register_tool`` with the handler gated on this

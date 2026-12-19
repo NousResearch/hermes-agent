@@ -13,6 +13,7 @@ pub mod local;
 pub mod machines;
 mod process_group;
 pub mod types;
+pub mod verify;
 
 pub use adapters::{
     DEFAULT_DOCKER_MEMORY_MB, DEFAULT_DOCKER_MOUNT_TARGET, DEFAULT_DOCKER_PIDS_LIMIT,
@@ -28,6 +29,15 @@ pub use process_group::{kill_optional_process_group, wait_and_cleanup_group};
 pub use types::{
     BackgroundProcessInfo, ExecOutput, ExecRequest, PinnedCwd, ProcessCompletionEvent,
     ProcessState, TerminalBackend,
+};
+pub use verify::{
+    ComposeServiceStatus, MAX_COMPOSE_PS_INPUT_BYTES, MAX_COMPOSE_SERVICES, MAX_READINESS_ATTEMPTS,
+    MAX_READINESS_INTERVAL, MAX_READINESS_REQUEST_TIMEOUT, MAX_READINESS_URL_BYTES,
+    MAX_VERIFY_ARG_BYTES, MAX_VERIFY_ARGS, MAX_VERIFY_NAME_BYTES, MAX_VERIFY_OUTPUT_BYTES,
+    MAX_VERIFY_TIMEOUT, MIN_READINESS_ATTEMPTS, MIN_READINESS_INTERVAL,
+    MIN_READINESS_REQUEST_TIMEOUT, MIN_VERIFY_TIMEOUT, ReadinessConfig, ReadinessProbe,
+    VerifyError, VerifyPhase, VerifyPhaseResult, VerifyRecipe, compose_ps_recipe,
+    parse_compose_ps_output, poll_readiness_with, run_verify_phase, validate_readiness_url,
 };
 
 /// Crate semantic version string.

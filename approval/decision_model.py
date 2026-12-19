@@ -93,11 +93,14 @@ _UNSAFE_OPTIONS = {
     "-o": ("time", "/usr/bin/time"), "--output": ("time", "/usr/bin/time"),
     "-s": ("date",), "--set": ("date",),
 }
-_UNSAFE_OPTION_PREFIXES = (
-    ("--split-string=", ("env",)),
-    ("--output=", ("time", "/usr/bin/time")),
-    ("--set=", ("date",)),
-)
+# Short options of those programs that consume the rest of their word (or the next word) as their
+# argument; a letter inside such an argument is not another short flag.
+_SHORT_OPTION_ARGUMENTS = {
+    "env": frozenset({"u", "C"}),
+    "time": frozenset({"f"}),
+    "/usr/bin/time": frozenset({"f"}),
+    "date": frozenset({"d", "f", "r"}),
+}
 _ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 # Operators that end one simple command: whatever follows them is another command.
 _CONTROL_TOKENS = frozenset({";", ";;", "&", "&&", "|", "||", "|&", "(", ")", "\n"})
@@ -574,13 +577,54 @@ def _segment_executable(words: list[str]) -> str | None:
     return None
 
 
+def _unsafe_long_option_programs(body: str) -> tuple[str, ...]:
+    """Owners of a long unsafe option written as an exact name or unambiguous prefix plus a value."""
+    name, separator, _value = body.partition("=")
+    if not separator:
+        name, separator, _value = body.partition(":")
+    if not separator or not name:
+        return ()
+    spelled = "--" + name
+    owners: list[str] = []
+    for option, programs in _UNSAFE_OPTIONS.items():
+        if option.startswith("--") and option.startswith(spelled):
+            owners.extend(program for program in programs if program not in owners)
+    return tuple(owners)
+
+
+def _unsafe_short_option_programs(body: str) -> tuple[str, ...]:
+    """Owners of a short unsafe option, standalone, with its value attached or in a flag cluster."""
+    leading: list[str] = []
+    for character in body:
+        if not character.isalnum():
+            break
+        leading.append(character)
+    for index, letter in enumerate(leading):
+        programs = _UNSAFE_OPTIONS.get("-" + letter)
+        if not programs:
+            continue
+        arguments = {argument for program in programs
+                     for argument in _SHORT_OPTION_ARGUMENTS.get(program, frozenset())}
+        if any(before in arguments for before in leading[:index]):
+            continue
+        return programs
+    return ()
+
+
 def _unsafe_option_programs(word: str) -> tuple[str, ...]:
-    """Programs whose option *word* is: empty when it is not one of the unsafe options."""
+    """Programs whose option *word* is: empty when it is not one of the unsafe options.
+
+    Besides the exact spellings, a short option counts with its value attached (``-S'...'``,
+    ``-o/tmp/out``, ``-s2030-01-01``) or in a cluster of short flags (``-iS'...'``), and a long
+    option counts as an exact name or an unambiguous prefix followed by ``=`` (or ``:``). The
+    caller still requires the owning program earlier on the segment.
+    """
     if word in _UNSAFE_OPTIONS:
         return _UNSAFE_OPTIONS[word]
-    for prefix, programs in _UNSAFE_OPTION_PREFIXES:
-        if word.startswith(prefix):
-            return programs
+    if word.startswith("--"):
+        return _unsafe_long_option_programs(word[2:])
+    if word.startswith("-") and len(word) > 1:
+        return _unsafe_short_option_programs(word[1:])
     return ()
 
 

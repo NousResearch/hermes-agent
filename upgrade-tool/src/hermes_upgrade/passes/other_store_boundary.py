@@ -27,22 +27,23 @@ def _check_readable(db):
     db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone()
 
 
-def _denied(info, required):
-    if info is None or info.mode is None:
-        return False
-    if info.owned_by_effective_user is True:
-        return info.mode & (required << 6) != required << 6
-    return all(info.mode & (required << bits) != required << bits for bits in (0, 3, 6))
+REFUSED = "stored permissions prevent opening for write"
 
 
-def _unwritable(home, key):
-    main = home.info(key)
-    if _denied(main, 2):
+def opener_refused(home, key):
+    """Whether stored permissions refuse the target's own opener a write to the existing store at key.
+
+    An existing main file must be writable (an absent one is created in its directory) and its
+    nearest existing directory must admit a new entry (the journal, or the store itself). Only the
+    engine's platform-neutral opener fact counts (POSIX mode/ownership, Windows read-only attribute
+    and ACL); a staged copy or a privilege is never the opener's access.
+    """
+    if home.opener_writable(key) is False:
         return True
     parent = key.rpartition("/")[0]
-    while (info := home.info(parent)) is None and parent:
+    while (writable := home.opener_writable(parent)) is None and parent:
         parent = parent.rpartition("/")[0]
-    return _denied(info, 3)
+    return writable is not True
 
 
 def protect(binding, variants):
@@ -59,8 +60,8 @@ def protect(binding, variants):
                     # Binding only opens for write after a slot probes pending.
                     if write and reader.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
                         refusal = _Refusal("original failed SQLite integrity checking", "Q07")
-                if write and refusal is None and _unwritable(home, key):
-                    refusal = _Refusal("stored permissions prevent opening for write")
+                if write and refusal is None and opener_refused(home, key):
+                    refusal = _Refusal(REFUSED)
                 if refusal is None:
                     work = stack.enter_context(binding.open_work(ctx, member, write, machine))
             except sqlite3.DatabaseError as exc:

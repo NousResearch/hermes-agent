@@ -285,7 +285,7 @@ Datum: fixed projects.db
 ### Pass `executions-open`
 Datum: fixed cron/executions.db
 **each-home** · sqlite connection · cron/executions.db  
-**Trigger:** Class (a), established scheduler-owning boot only under cron §3: existing execution ledger plus valid ticker marker and no stored veto. Incident DDL alone is class (c), on that ledger and only for an absent or tagged shape, independently of idle recovery. Apply J22/J23 on authorized work.
+**Trigger:** Class (a), established scheduler-owning boot only under cron §3: existing execution ledger plus valid ticker marker and no stored veto. Incident DDL alone is class (c), on that ledger and only for an absent or tagged shape, independently of idle recovery. Apply J22 on authorized work; J23 is retired (§4, existing modes and failed openers).
 
 **Operations / exact per-variant input, side effects and termination:** [executions-declared-schema](cron.md#executions-declared-schema), [executions-widen-status](cron.md#executions-widen-status), [executions-handoff-columns](cron.md#executions-handoff-columns), [executions-delivery-outcome](cron.md#executions-delivery-outcome), [executions-occurrence-column](cron.md#executions-occurrence-column), [executions-progress-column](cron.md#executions-progress-column).
 
@@ -1355,7 +1355,7 @@ Input errors are not notices. Consult the owning §3 damaged-input rules and §6
 
 **All SQLite writer passes (Q07 — pre-existing store damage).** After establishing pending work, before the first writing statement, validate the original admitted SQLite family with the engine’s integrity check. This is the single whole-store-read exception to normal narrow inspection. A failing original check or a non-database at the store path is left exactly as found, including sidecars and modes; report the path once (no SQL/data/exception payload), skip every write to that store and continue other stores and homes. Where the release would write on, this is a declared deviation; do not treat it as a new FK-check rule or confuse an engine failure with original corruption. A genuinely absent store follows its creation gate. `state.db` keeps Q01–Q06 and its tagged quarantine and related recovery; this general rule does not replace them.
 
-**Existing modes and failed openers.** Where the tagged opener cannot write the store under its stored permissions, keep it unchanged and report one failed opener by path; do not use stage writability as grant. Preserve a reached tagged permission repair and avoid assuming mode alone proves every statement fails. The explicitly declared cron J23 exception remains in force; it does not override Q07.
+**Existing modes and failed openers.** Where the tagged opener cannot write the store under its stored permissions, keep it unchanged and report one failed opener by path; do not use stage writability as grant. Preserve a reached tagged permission repair and avoid assuming mode alone proves every statement fails. One rule for every store (owner decision; the former cron J23 private-copy exception is retired for executions, deliveries and notepad alike): a store whose opener is refused is never upgraded on a private copy. The refusal is the engine's platform-neutral opener fact on the original (POSIX mode and ownership; Windows read-only attribute and the account's effective ACL), never an unknown mode read as writable. Q07 applies first.
 
 ## 5. Golden driver entry points
 
@@ -1712,7 +1712,6 @@ The following are input errors, not additional user-facing notices. Apply the ow
 |K11|`kanban-declared-schema`|Keep original board on unsuccessful partial REINDEX; discard staged repair but retain diagnostic backup.|
 |K12|`kanban-declared-schema`|Hash and copy the post-probe image from a private recovered family, never probe the original read/write.|
 |J22|`executions-widen-status`, `deliveries-declared-schema`|Reject whole release pair on newly introduced FK violation; retain preimage.|
-|J23|`executions-declared-schema`, `deliveries-declared-schema`|Stage authorized work on a readable read-only original; keep original mode at publish.|
 
 ### CATALOGUE ISSUES
 

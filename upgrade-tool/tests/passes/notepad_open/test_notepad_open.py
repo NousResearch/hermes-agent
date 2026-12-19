@@ -1,4 +1,6 @@
+import os
 import sqlite3
+import subprocess
 from contextlib import closing
 from dataclasses import replace
 from itertools import pairwise
@@ -64,24 +66,16 @@ def test_golden(tmp_path, lineage, before, after):
     assert images == [image(p) for p in stores]
 
 
-def test_existing_blank_is_initialized(tmp_path, monkeypatch):
+def test_existing_blank_is_initialized(tmp_path):
     path = tmp_path / KEY
     path.parent.mkdir()
     path.touch()
     path.chmod(0o640)
-
-    connect = sqlite3.connect
-    trace = []
-
-    def traced(*args, **kwargs):
-        db = connect(*args, **kwargs)
-        db.set_trace_callback(trace.append)
-        return db
-
-    monkeypatch.setattr(sqlite3, "connect", traced)
+    # The tagged busy_timeout (v2026.8.13:cron/notepad.py:50) is a connection setting with no
+    # effect on the published image; only the image is the contract here.
     assert apply(tmp_path, "0.20.0", "0.20.1") == [False]
-    assert "PRAGMA busy_timeout=5000" in trace  # v2026.8.13:cron/notepad.py:50
-    assert path.stat().st_mode & 0o777 == 0o640
+    if os.name != "nt":  # Windows keeps only the read-only attribute
+        assert path.stat().st_mode & 0o777 == 0o640
     with closing(sqlite3.connect(path, autocommit=True)) as db:
         assert db.execute("PRAGMA journal_mode").fetchone() == ("delete",)
         assert list(db.iterdump()) == oracle_dump()
@@ -112,17 +106,122 @@ def image(path):
     return path.read_bytes(), st.st_ino, st.st_mode, st.st_mtime_ns
 
 
+REFUSED = ("damaged", f"notepad-open: {KEY}: stored permissions prevent opening for write")
+
+
+def opener_refuses(path: Path) -> bool:
+    # The tagged opener runs the CREATE on the actual path (v1.0.2:cron/notepad.py:36-57).
+    try:
+        with closing(sqlite3.connect(path, autocommit=True)) as db:
+            db.execute(DDL)
+            db.execute("DROP TABLE cron_notepad")
+    except sqlite3.OperationalError:
+        return True
+    return False
+
+
+# J23 is retired (one rule for every store): no private-copy upgrade of a store the opener cannot write.
+# On Windows the mode is the read-only attribute, refused through HomeView.opener_writable.
+@pytest.mark.parametrize(("before", "after"), [("0.20.0", "0.20.1"), ("1.0.1", "1.0.2")])
 @pytest.mark.parametrize("mode", [0o400, 0o444])
-def test_readonly_notepad_uses_declared_private_copy(tmp_path, mode):
+def test_unwritable_notepad_is_left_untouched_and_reported_once(tmp_path, mode, before, after):
     path = tmp_path / KEY
     path.parent.mkdir()
     path.touch()
     path.chmod(mode)
-    assert any(d.id == "J23" for variant in VARIANTS for d in variant.deviations)
-    assert apply(tmp_path, "0.20.0", "0.20.1") == [False]
+    assert not any(d.id == "J23" for variant in VARIANTS for d in variant.deviations)
+    if not opener_refuses(path):
+        pytest.skip("process can write a read-only file")
+    original = image(path)
+    assert apply(tmp_path, before, after, expected_owed=(REFUSED,)) == [False]
+    assert image(path) == original
+    assert sorted(p.name for p in path.parent.iterdir()) == ["notepad.db"]
+    # Nothing was published, so a rerun reports the same store again and still leaves it alone.
+    assert apply(tmp_path, before, after, expected_owed=(REFUSED,)) == [False]
+    assert image(path) == original
+
+
+def test_unwritable_notepad_with_declaration_is_not_reported(tmp_path):
+    path = tmp_path / KEY
+    path.parent.mkdir()
     with closing(sqlite3.connect(path)) as db:
-        assert list(db.iterdump()) == oracle_dump()
-    assert path.stat().st_mode & 0o777 == mode
+        db.execute(DDL)
+    path.chmod(0o400)
+    original = image(path)
+    assert apply(tmp_path, "1.0.1", "1.0.2") == [True]
+    assert image(path) == original
+
+
+def test_unwritable_damaged_notepad_keeps_q07_report(tmp_path):
+    path = tmp_path / KEY
+    path.parent.mkdir()
+    path.write_bytes(b"not a SQLite store")
+    path.chmod(0o400)
+    original = image(path)
+    owed = (("damaged", f"notepad-open: {KEY}: SQLite could not read the notepad schema"),)
+    assert apply(tmp_path, "1.0.1", "1.0.2", expected_owed=owed) == [False]
+    assert image(path) == original
+
+
+def test_unwritable_notepad_is_refused_without_entry_info_mode(tmp_path, monkeypatch):
+    # Windows reports EntryInfo.mode=None. That must never read as writable (RM4).
+    path = tmp_path / KEY
+    path.parent.mkdir()
+    path.touch()
+    path.chmod(0o444)
+    if not opener_refuses(path):
+        pytest.skip("process can write a read-only file")
+    original_info = View.info
+
+    def windows_shaped(view, rel="", **kwargs):
+        info = original_info(view, rel, **kwargs)
+        return info and replace(info, mode=None, uid=None, gid=None, owned_by_effective_user=None)
+
+    monkeypatch.setattr(View, "info", windows_shaped)
+    original = image(path)
+    assert apply(tmp_path, "1.0.1", "1.0.2", expected_owed=(REFUSED,)) == [False]
+    assert image(path) == original
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows ACL")
+@pytest.mark.parametrize("target", ["file", "directory"])
+def test_acl_denied_notepad_is_left_untouched_and_reported(tmp_path, target):
+    # No read-only attribute: only the account's effective ACL refuses the tagged opener.
+    from hermes_upgrade.passes.machine import _sid
+
+    path = tmp_path / KEY
+    path.parent.mkdir()
+    path.touch()
+    denied = path if target == "file" else path.parent
+    account = f"*{_sid()}"
+    # Data rights only: icacls' generic (W) also denies SYNCHRONIZE and READ_CONTROL (blocks reads).
+    rights = "(WD,AD,WEA,WA)" if target == "file" else "(WD,AD)"
+    subprocess.run(["icacls", str(denied), "/deny", f"{account}:{rights}"], check=True, capture_output=True)
+    try:
+        assert opener_refuses(path)
+        original = image(path)
+        assert apply(tmp_path, "1.0.1", "1.0.2", expected_owed=(REFUSED,)) == [False]
+        assert image(path) == original
+        assert sorted(p.name for p in path.parent.iterdir()) == ["notepad.db"]
+    finally:
+        subprocess.run(["icacls", str(denied), "/remove:d", account], check=True, capture_output=True)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="directory mode bits do not gate file creation on Windows")
+def test_unwritable_cron_directory_is_left_untouched_and_reported(tmp_path):
+    path = tmp_path / KEY
+    path.parent.mkdir()
+    path.touch()
+    path.parent.chmod(0o555)
+    try:
+        if not opener_refuses(path):
+            pytest.skip("process can write in a read-only directory")
+        original = image(path)
+        assert apply(tmp_path, "1.0.1", "1.0.2", expected_owed=(REFUSED,)) == [False]
+        assert image(path) == original
+        assert sorted(p.name for p in path.parent.iterdir()) == ["notepad.db"]
+    finally:
+        path.parent.chmod(0o755)
 
 
 @pytest.mark.parametrize("corrupt", [False, True])

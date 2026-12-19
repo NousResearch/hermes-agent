@@ -4,7 +4,7 @@ import sqlite3
 
 from hermes_upgrade.lib import sqlitex
 from hermes_upgrade.passes.api import Variant
-from hermes_upgrade.passes.executions_open_memory import PREEXISTING_DAMAGE, READONLY_COPY
+from hermes_upgrade.passes.executions_open_memory import PREEXISTING_DAMAGE
 from hermes_upgrade.passes.notepad_open_memory import State
 
 
@@ -35,8 +35,4 @@ def run(db: sqlite3.Connection, state: State) -> None:
         state.stop("notepad-open", f"{state.key}: SQLite could not declare the notepad schema")
 
 
-VARIANTS = (
-    Variant(
-        "notepad-declared-schema", "0.20.1", pending, run, deviations=(READONLY_COPY, PREEXISTING_DAMAGE)
-    ),
-)
+VARIANTS = (Variant("notepad-declared-schema", "0.20.1", pending, run, deviations=(PREEXISTING_DAMAGE,)),)

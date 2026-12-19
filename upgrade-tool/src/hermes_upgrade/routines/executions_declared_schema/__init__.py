@@ -1,7 +1,7 @@
 """Release-specific execution and incident schema declarations."""
 
 from hermes_upgrade.passes.api import Variant
-from hermes_upgrade.passes.executions_open_memory import PREEXISTING_DAMAGE, READONLY_COPY, State
+from hermes_upgrade.passes.executions_open_memory import PREEXISTING_DAMAGE, State
 
 from . import since_0_20_0 as floor
 from . import since_0_20_6 as incident
@@ -29,7 +29,7 @@ VARIANTS = tuple(
         item.SINCE,
         item.PENDING,
         phases=item.PHASES | {"base": _guard_base(item.PHASES["base"])},
-        deviations=(READONLY_COPY, PREEXISTING_DAMAGE),
+        deviations=(PREEXISTING_DAMAGE,),
     )
     for item in (floor, incident, handoff, outcome, alerted, progress, widened)
 )

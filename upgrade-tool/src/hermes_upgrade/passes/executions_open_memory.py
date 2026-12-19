@@ -36,12 +36,6 @@ FK_REBUILD = Deviation(
     "A tagged rebuild would publish a new foreign-key violation",
     "cron.md J22",
 )
-READONLY_COPY = Deviation(
-    "J23",
-    "Upgrade a readable read-only SQLite original on a private copy and publish with its mode kept",
-    "The tagged opener writes the original path",
-    "cron.md J23",
-)
 
 PREEXISTING_DAMAGE = Deviation(
     "Q07",

@@ -27,6 +27,7 @@ from hermes_upgrade.passes.deliveries_open_memory import (
 )
 from hermes_upgrade.passes.executions_open_memory import integrity_failed, schema_probe
 from hermes_upgrade.passes.machine import Machine
+from hermes_upgrade.passes.other_store_boundary import REFUSED, opener_refused
 from hermes_upgrade.routines import (
     deliveries_declared_schema,
     deliveries_widen_status,
@@ -53,6 +54,14 @@ def open_work(
         )
         with closing(sqlite3.connect(":memory:", autocommit=True)) as db:
             yield db, replace(memory, damage=damage)
+        return
+    # Write opens follow a pending probe only. The tagged queue opener runs its initializer on the
+    # actual path (v2026.9.7:cron/delivery_queue.py:97-129; v1.0.2:89-151), so stored permissions
+    # that refuse that write leave the queue untouched and reported once (J23 retired); the staged
+    # copy is not the opener's access.
+    if write and opener_refused(home, KEY):
+        with closing(sqlite3.connect(":memory:", autocommit=True)) as db:
+            yield db, replace(memory, damage=REFUSED)
         return
     db = home.store(KEY) if write else probe
     if write:

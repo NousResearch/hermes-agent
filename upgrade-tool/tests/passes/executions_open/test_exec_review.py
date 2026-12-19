@@ -268,17 +268,73 @@ def test_effective_config_unknown_marker_is_never_coerced(tmp_path, monkeypatch,
         assert db.execute("PRAGMA journal_mode").fetchone() == ("delete",)
 
 
-def test_readonly_main_known_difference(tmp_path: Path) -> None:
+def owed(root: Path, before: str, after: str) -> list[tuple[str, str]]:
+    installation = discover(root)
+    result = run(installation, [migration(before, after)], reporter=Mock(spec=Reporter),
+                 evidence=detect(installation))
+    return [(o.kind, o.message) for o in result.owed]
+
+
+def refuses_write(path: Path) -> bool:
+    # The tagged opener initializes the actual path (v1.0.2:hermes_cli/sqlite_util.py:42-66).
+    try:
+        with closing(sqlite3.connect(path, autocommit=True)) as db:
+            db.execute("CREATE TABLE probe(x)")
+    except sqlite3.OperationalError:
+        return True
+    return False
+
+
+def image(path: Path):
+    st = path.stat()
+    return path.read_bytes(), st.st_ino, st.st_mode, st.st_mtime_ns
+
+
+LEDGER_REFUSED = ("damaged", f"executions-open: {KEY}: stored permissions prevent opening for write")
+
+
+# J23 is retired (one rule for every store): no private-copy upgrade of a ledger the opener cannot write.
+@pytest.mark.parametrize("before,after", [("0.20.0", "0.20.1"), ("0.23.1", "0.23.2"), ("1.0.1", "1.0.2")])
+@pytest.mark.parametrize("mode", [0o400, 0o444])
+def test_unwritable_main_is_left_untouched_and_reported_once(tmp_path: Path, mode, before, after) -> None:
+    from hermes_upgrade.passes.executions_open import VARIANTS
+
+    assert not any(d.id == "J23" for variant in VARIANTS for d in variant.deviations)
     path = tmp_path / KEY
     path.parent.mkdir()
     with closing(sqlite3.connect(path, autocommit=True)) as db:
         db.execute("CREATE TABLE retained(id TEXT)")
+    path.chmod(mode)
+    if not refuses_write(path):
+        pytest.skip("process can write a read-only file")
+    original = image(path)
+    for _ in range(2):  # Nothing was published, so a rerun reports the same ledger again.
+        assert owed(tmp_path, before, after) == [LEDGER_REFUSED]
+        assert image(path) == original
+        assert sorted(p.name for p in path.parent.iterdir()) == ["executions.db"]
+
+
+def test_unwritable_main_with_complete_declaration_is_not_reported(tmp_path: Path) -> None:
+    path = tmp_path / KEY
+    path.parent.mkdir()
+    path.touch()
+    assert owed(tmp_path, "1.0.1", "1.0.2") == []
     path.chmod(0o400)
-    before = path.stat().st_ino
-    # The current staging engine grants itself write access; the tagged opener cannot.
-    assert execute(tmp_path, "0.23.1", "0.23.2") == [False]
-    assert path.stat().st_ino != before
-    assert path.stat().st_mode & 0o777 == 0o400
+    original = image(path)
+    assert owed(tmp_path, "1.0.1", "1.0.2") == []
+    assert image(path) == original
+
+
+def test_unwritable_damaged_main_keeps_q07_report(tmp_path: Path) -> None:
+    path = tmp_path / KEY
+    path.parent.mkdir()
+    path.write_bytes(b"not a SQLite store")
+    path.chmod(0o400)
+    original = image(path)
+    assert owed(tmp_path, "1.0.1", "1.0.2") == [
+        ("damaged", f"executions-open: {KEY}: SQLite could not read the execution schema")
+    ]
+    assert image(path) == original
 
 
 def test_readonly_sidecars_known_difference(tmp_path: Path) -> None:

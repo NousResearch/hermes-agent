@@ -145,6 +145,82 @@ def _link_target(path: Path, *, windows: bool) -> Path:
     return Path(raw)
 
 
+def _windows_writable(path: Path, *, directory: bool) -> bool:
+    """Ask Windows whether this process may open ``path`` for write, without opening it.
+
+    A file needs no read-only attribute and GENERIC_READ|GENERIC_WRITE (what SQLite's read/write
+    open requests); a directory needs FILE_ADD_FILE (a rollback journal is created beside the
+    store). The rights come from AccessCheck of the path's owner, group, DACL and integrity label
+    against an impersonation copy of the process token. Any failure to establish them is a refusal.
+    """
+    import ctypes
+    from ctypes import wintypes as w
+
+    class GenericMapping(ctypes.Structure):
+        _fields_ = (("read", w.DWORD), ("write", w.DWORD), ("execute", w.DWORD), ("all", w.DWORD))
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    security = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel.GetFileAttributesW.argtypes = (w.LPCWSTR,)
+    kernel.GetFileAttributesW.restype = w.DWORD
+    kernel.GetCurrentProcess.restype = w.HANDLE
+    kernel.CloseHandle.argtypes = (w.HANDLE,)
+    security.GetFileSecurityW.argtypes = (
+        w.LPCWSTR, w.DWORD, ctypes.c_void_p, w.DWORD, ctypes.POINTER(w.DWORD),
+    )
+    security.GetFileSecurityW.restype = w.BOOL
+    security.OpenProcessToken.argtypes = (w.HANDLE, w.DWORD, ctypes.POINTER(w.HANDLE))
+    security.OpenProcessToken.restype = w.BOOL
+    security.DuplicateToken.argtypes = (w.HANDLE, ctypes.c_int, ctypes.POINTER(w.HANDLE))
+    security.DuplicateToken.restype = w.BOOL
+    security.MapGenericMask.argtypes = (ctypes.POINTER(w.DWORD), ctypes.POINTER(GenericMapping))
+    security.MapGenericMask.restype = None
+    security.AccessCheck.argtypes = (
+        ctypes.c_void_p, w.HANDLE, w.DWORD, ctypes.POINTER(GenericMapping), ctypes.c_void_p,
+        ctypes.POINTER(w.DWORD), ctypes.POINTER(w.DWORD), ctypes.POINTER(w.BOOL),
+    )
+    security.AccessCheck.restype = w.BOOL
+
+    name = str(path)
+    if not directory:
+        attributes = kernel.GetFileAttributesW(name)
+        if attributes == 0xFFFFFFFF or attributes & 0x1:  # INVALID_FILE_ATTRIBUTES, FILE_ATTRIBUTE_READONLY
+            return False
+    # OWNER | GROUP | DACL | LABEL security information; reading them needs READ_CONTROL only.
+    wanted = 0x1 | 0x2 | 0x4 | 0x10
+    size = w.DWORD()
+    security.GetFileSecurityW(name, wanted, None, 0, ctypes.byref(size))
+    if not size.value:
+        return False
+    descriptor = ctypes.create_string_buffer(size.value)
+    if not security.GetFileSecurityW(name, wanted, descriptor, size, ctypes.byref(size)):
+        return False
+    token, impersonation = w.HANDLE(), w.HANDLE()
+    # TOKEN_DUPLICATE | TOKEN_QUERY
+    if not security.OpenProcessToken(kernel.GetCurrentProcess(), 0x2 | 0x8, ctypes.byref(token)):
+        return False
+    try:
+        if not security.DuplicateToken(token, 2, ctypes.byref(impersonation)):  # SecurityImpersonation
+            return False
+        try:
+            # FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_GENERIC_EXECUTE, FILE_ALL_ACCESS
+            mapping = GenericMapping(0x120089, 0x120116, 0x1200A0, 0x1F01FF)
+            desired = w.DWORD(0x2 if directory else 0x80000000 | 0x40000000)  # FILE_ADD_FILE | GENERIC_RW
+            security.MapGenericMask(ctypes.byref(desired), ctypes.byref(mapping))
+            privileges = ctypes.create_string_buffer(1024)
+            length, granted, status = w.DWORD(len(privileges)), w.DWORD(), w.BOOL()
+            if not security.AccessCheck(
+                descriptor, impersonation, desired, ctypes.byref(mapping), privileges,
+                ctypes.byref(length), ctypes.byref(granted), ctypes.byref(status),
+            ):
+                return False
+            return bool(status.value) and granted.value & desired.value == desired.value
+        finally:
+            kernel.CloseHandle(impersonation)
+    finally:
+        kernel.CloseHandle(token)
+
+
 class View:
     """A logical home; all path identity is canonicalized before addressing the shared overlay."""
 
@@ -239,6 +315,43 @@ class View:
                          st.st_size, st.st_mtime_ns, st.st_ctime_ns if unix else None,
                          os.readlink(q) if kind == 'symlink' else None,  # noqa: PTH115 -- literal link text
                          st.st_uid == os.geteuid() if unix else None)
+
+    def opener_writable(self, rel: str = "") -> bool | None:
+        """Whether the stored permissions let this account's own opener write the entry.
+
+        A file: open it for write. A directory: create entries in it. ``None`` when the entry has no
+        original (absent, or only created or removed in this transaction). The original is judged,
+        never a staged copy. POSIX keeps the mode/ownership rule: the owner class when the effective
+        user owns the entry, otherwise any class; privileges (root) are not counted. Windows has no
+        mode, so it asks the OS: the read-only attribute of a file, then the access the process
+        token is granted by the entry's security descriptor (AccessCheck). Never reads
+        ``EntryInfo.mode``; opens nothing for write.
+        """
+        try:
+            logical = self._resolve(rel)
+        except FileNotFoundError:
+            return None
+        q = self.overlay.lookup(logical) if self.overlay else logical
+        if q is None:
+            return None
+        if self.overlay is not None and q.is_relative_to(self.overlay.work):
+            q = logical  # A staged copy's access is not the original's.
+        try:
+            st = q.stat()
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        except PermissionError:
+            return False
+        directory = stat.S_ISDIR(st.st_mode)
+        if os.name == 'nt':
+            return _windows_writable(q, directory=directory)
+        mode = stat.S_IMODE(st.st_mode)
+        if self.overlay:
+            mode = self.overlay.mode(logical, mode)
+        required = 3 if directory else 2
+        if st.st_uid == os.geteuid():
+            return mode & (required << 6) == required << 6
+        return any(mode & (required << bits) == required << bits for bits in (0, 3, 6))
 
     def chmod(self, rel: str, mode: int) -> None:
         if self.readonly or self.overlay is None:

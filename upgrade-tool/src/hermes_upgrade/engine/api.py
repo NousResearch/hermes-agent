@@ -162,6 +162,18 @@ class HomeView(Protocol):
         """Metadata of an entry as the overlay shows it, ``None`` when it does not exist. Read-only."""
         ...
 
+    def opener_writable(self, rel: str = "") -> bool | None:
+        """Whether the stored permissions let this account's own opener write the entry; read-only.
+
+        A file: open it for write; a directory: create entries in it. ``None`` when the entry has no
+        original (absent, or only created or removed in this transaction). Platform-neutral: POSIX
+        applies the mode/ownership rule (privileges such as root's do not count); Windows evaluates
+        the read-only attribute and the access the process token is granted by the entry's security
+        descriptor. The original is judged, never a staged
+        copy, and the answer never depends on ``EntryInfo.mode`` (``None`` on Windows).
+        """
+        ...
+
     def location(self, rel: str = "") -> str:
         """The real absolute path this entry has (or would have) in the installation, symlinks resolved.
 

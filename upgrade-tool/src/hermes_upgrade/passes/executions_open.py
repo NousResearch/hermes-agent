@@ -29,6 +29,7 @@ from hermes_upgrade.passes.executions_open_memory import (
     schema_probe,
 )
 from hermes_upgrade.passes.machine import Machine
+from hermes_upgrade.passes.other_store_boundary import REFUSED, opener_refused
 from hermes_upgrade.routines import (
     executions_declared_schema,
     executions_delivery_outcome,
@@ -146,6 +147,14 @@ def open_work(
         )
         with closing(sqlite3.connect(":memory:", autocommit=True)) as empty:
             yield empty, replace(memory, damage=damage)
+        return
+    # Write opens follow a pending probe only. The tagged opener initializes the actual path and
+    # propagates a failed write (v1.0.2:hermes_cli/sqlite_util.py:42-66), so stored permissions that
+    # refuse it leave the ledger untouched and reported once (J23 retired); the staged copy is not
+    # the opener's access.
+    if write and exists and opener_refused(home, key):
+        with closing(sqlite3.connect(":memory:", autocommit=True)) as empty:
+            yield empty, replace(memory, damage=REFUSED)
         return
     if write and not exists and home.info("cron") is None:
         home.mkdir("cron", mode=machine.created_mode(0o777))

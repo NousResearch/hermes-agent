@@ -72,10 +72,13 @@ def test_damaged_store_does_not_block_healthy_profile(tmp_path, name, target, ke
     assert good.read_bytes() != original_good
 
 
-@pytest.mark.skipif(os.name == 'nt', reason='requires POSIX modes')
 @pytest.mark.parametrize('name,target,key', CASES)
 @pytest.mark.parametrize('entry', ['file', 'directory'])
 def test_unwritable_opener_keeps_original(tmp_path, name, target, key, entry):
+    # On Windows a file mode without write bits is the read-only attribute (RM4: refused there too);
+    # directory mode bits do not gate file creation on Windows.
+    if os.name == 'nt' and entry == 'directory':
+        pytest.skip('directory mode bits do not gate file creation on Windows')
     root = tmp_path / 'home'
     bad = root / 'profiles/blocked' / key
     good = root / 'profiles/healthy' / key

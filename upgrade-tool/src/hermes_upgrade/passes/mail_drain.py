@@ -14,6 +14,7 @@ from hermes_upgrade.engine.api import HomeView, StepContext
 from hermes_upgrade.engine.versions import index_of
 from hermes_upgrade.lib import sqlitex
 from hermes_upgrade.passes.api import Binding, Member, NoticePredicate
+from hermes_upgrade.passes.executions_open_memory import damaged_store
 from hermes_upgrade.passes.machine import Machine
 from hermes_upgrade.passes.mail_drain_memory import (
     EXEC,
@@ -90,22 +91,38 @@ def claimed(ctx: StepContext) -> Iterator[str]:
 
 
 def missing_outcome(ctx: StepContext) -> Iterator[str]:
-    if not ctx.home.store_exists(EXEC):
-        return
-    db = ctx.home.store_reader(EXEC)
-    if not sqlitex.has_column(db, "executions", "delivery_outcome"):
-        return
+    candidates = []
     for key in paths(ctx.home):
         record = read_record(ctx.home, key, bom=True).data or {}
         job = record.get("job")
         eid = job.get("execution_id") if isinstance(job, dict) else None
-        if not eid or record.get("status") not in {"suppressed", "transferred", "settled"}:
-            continue
-        active = db.execute(
-            "SELECT 1 FROM executions WHERE id=? AND delivery_outcome='queued'", (str(eid),)
-        ).fetchone()
-        receipt = _status(ctx.home, str(eid))
-        if active and (not receipt or receipt[0] not in {"delivered", "suppressed", "failed", "unknown"}):
+        status = record.get("status")
+        # A JSON list or object status is valid in the envelope but is no terminal status.
+        if eid and isinstance(status, str) and status in {"suppressed", "transferred", "settled"}:
+            candidates.append((key, str(eid)))
+    if not candidates or not ctx.home.store_exists(EXEC):
+        return
+    try:
+        db = ctx.home.store_reader(EXEC)
+        if not sqlitex.has_column(db, "executions", "delivery_outcome"):
+            return
+        active = {
+            eid
+            for _, eid in candidates
+            if db.execute(
+                "SELECT 1 FROM executions WHERE id=? AND delivery_outcome='queued'", (eid,)
+            ).fetchone()
+        }
+    except sqlite3.DatabaseError as exc:
+        # Original: a corrupt or non-database ledger is executions-open's single Q07 report; for this
+        # read-only notice it is only unavailable evidence. I/O and other failures stay fatal.
+        if not damaged_store(exc):
+            raise
+        return
+    settled = {"delivered", "suppressed", "failed", "unknown"}
+    for key, eid in candidates:
+        receipt = _status(ctx.home, eid)
+        if eid in active and (not receipt or receipt[0] not in settled):
             yield key
 
 

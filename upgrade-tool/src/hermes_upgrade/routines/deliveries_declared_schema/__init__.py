@@ -5,7 +5,7 @@ import sqlite3
 from hermes_upgrade.lib import sqlitex
 from hermes_upgrade.passes.api import Variant
 from hermes_upgrade.passes.deliveries_open_memory import WIDE, State, attempted, stop_on_input_error
-from hermes_upgrade.passes.executions_open_memory import PREEXISTING_DAMAGE, READONLY_COPY
+from hermes_upgrade.passes.executions_open_memory import PREEXISTING_DAMAGE
 
 # Copied from hermes-agent v2026.9.7 cron/delivery_queue.py:98-124; changes: extracted SQL.
 DDL = (
@@ -32,13 +32,21 @@ DDL = (
 )
 
 
+# A same-name view satisfies CREATE IF NOT EXISTS but not ALTER (whatever it exposes), so the
+# release attempts the statement on every open; never introspect a view, whose columns need its
+# source to resolve.
+# Original: the ALTER is a no-op only on an ordinary table that already has the column.
+def failure_bit_declared(db: sqlite3.Connection) -> bool:
+    return sqlitex.table_exists(db, "deliveries") and sqlitex.has_column(db, "deliveries", "for_failure")
+
+
 # Original: probe for the exact target declarations and mode updates.
 def pending(db: sqlite3.Connection, state: State) -> bool:
     return (
         bool(state.extra.damage)
         or (state.extra.private and "mode-not-decided" not in attempted(state))
         or state.extra.journal.enable_wal
-        or not sqlitex.has_column(db, "deliveries", "for_failure")
+        or not failure_bit_declared(db)
         or not (
             sqlitex.table_exists(db, "delivery_tombstones") or sqlitex.view_exists(db, "delivery_tombstones")
         )
@@ -81,11 +89,7 @@ def run(db: sqlite3.Connection, state: State) -> None:
 
 
 VARIANTS = (
-    Variant(
-        "deliveries-declared-schema", "0.21.1", pending, run, deviations=(READONLY_COPY, PREEXISTING_DAMAGE)
-    ),
-    Variant(
-        "deliveries-declared-schema", "0.21.4", pending, run, deviations=(READONLY_COPY, PREEXISTING_DAMAGE)
-    ),
+    Variant("deliveries-declared-schema", "0.21.1", pending, run, deviations=(PREEXISTING_DAMAGE,)),
+    Variant("deliveries-declared-schema", "0.21.4", pending, run, deviations=(PREEXISTING_DAMAGE,)),
 )
 __all__ = ["VARIANTS", "declare"]

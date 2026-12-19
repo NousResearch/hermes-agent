@@ -1,3 +1,4 @@
+import os
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass, replace
@@ -376,3 +377,137 @@ def test_deliveries_view_reports_tagged_alter_failure(tmp_path):
     owed = (("damaged", f"deliveries-open: {KEY}: SQLite could not declare the queue schema"),)
     apply(tmp_path, "0.21.0", "0.21.1", expected_owed=owed)
     assert image(path) == before
+
+
+VIEW_PAIRS = [("0.21.0", "0.21.1"), ("0.21.2", "0.21.3"), ("0.21.3", "0.21.4"), ("1.0.1", "1.0.2")]
+VIEW_REPORT = (("damaged", f"deliveries-open: {KEY}: SQLite could not declare the queue schema"),)
+ALTER = "ALTER TABLE deliveries ADD COLUMN for_failure INTEGER NOT NULL DEFAULT 0"
+NARROW_TOMBSTONES = (
+    "CREATE TABLE delivery_tombstones(execution_id TEXT PRIMARY KEY, terminal_status TEXT NOT NULL"
+    " CHECK(terminal_status IN ('delivered','failed','unknown')), finished_at TEXT)"
+)
+
+
+def schema(path):
+    with closing(sqlite3.connect(path)) as db:
+        return db.execute(
+            "SELECT type,name,sql FROM sqlite_schema WHERE type IN ('table','view') ORDER BY name"
+        ).fetchall()
+
+
+@pytest.mark.parametrize("before,after", VIEW_PAIRS)
+def test_broken_deliveries_view_keeps_tagged_tombstone_prefix(tmp_path, before, after):
+    # v2026.9.7:cron/delivery_queue.py:97-124, v1.0.2:109-136: the deliveries CREATE IF NOT EXISTS
+    # is satisfied by the view, the tombstone CREATE commits, then the ALTER raises on the view.
+    view = "CREATE VIEW deliveries AS SELECT * FROM missing"
+    path = tmp_path / KEY
+    path.parent.mkdir()
+    with closing(sqlite3.connect(path, autocommit=True)) as db:
+        db.execute(view)
+    with closing(sqlite3.connect(":memory:", autocommit=True)) as oracle:
+        oracle.execute(view)
+        oracle.execute("CREATE TABLE IF NOT EXISTS deliveries(execution_id TEXT PRIMARY KEY)")
+        with pytest.raises(sqlite3.OperationalError, match="Cannot add a column to a view"):
+            oracle.execute(ALTER)
+    for _ in range(2):
+        assert apply(tmp_path, before, after, expected_owed=VIEW_REPORT) == [False]
+        (kind, name, sql), tombstones = schema(path)
+        assert (kind, name, sql) == ("view", "deliveries", view)
+        assert tombstones[:2] == ("table", "delivery_tombstones")
+        indent = 21 if after in ("0.21.1", "0.21.2") else 13
+        assert f"\n{' ' * indent}terminal_status TEXT NOT NULL" in tombstones[2]
+        assert ("'unknown','suppressed'" in tombstones[2]) == (after in ("0.21.4", "1.0.2"))
+
+
+@pytest.mark.parametrize("before,after", VIEW_PAIRS)
+def test_deliveries_view_exposing_failure_bit_still_reports_alter(tmp_path, before, after):
+    # The tagged ALTER runs on every open regardless of the columns a view exposes.
+    path = tmp_path / KEY
+    path.parent.mkdir()
+    with closing(sqlite3.connect(path, autocommit=True)) as db:
+        db.execute("CREATE VIEW deliveries AS SELECT 0 AS for_failure")
+        db.execute(NARROW_TOMBSTONES)
+    oracle = tmp_path / "oracle.db"
+    oracle.write_bytes(path.read_bytes())
+    with closing(sqlite3.connect(oracle, autocommit=True)) as db:
+        if after in ("0.21.4", "1.0.2"):
+            tagged_widen(db, "delivery_tombstones")
+        with pytest.raises(sqlite3.OperationalError, match="Cannot add a column to a view"):
+            db.execute(ALTER)
+    for _ in range(2):
+        assert apply(tmp_path, before, after, expected_owed=VIEW_REPORT) == [False]
+        assert dump(path) == dump(oracle)
+        saved = image(path)
+    assert apply(tmp_path, before, after, expected_owed=VIEW_REPORT) == [False]
+    assert image(path) == saved
+
+
+QUEUE_REFUSED = ("damaged", f"deliveries-open: {KEY}: stored permissions prevent opening for write")
+
+
+def refuses_write(path):
+    # The tagged queue opener runs its initializer on the actual path (v1.0.2:cron/delivery_queue.py:89-151).
+    try:
+        with closing(sqlite3.connect(path, autocommit=True)) as db:
+            db.execute("CREATE TABLE probe(x)")
+    except sqlite3.OperationalError:
+        return True
+    return False
+
+
+# J23 is retired (one rule for every store): an unwritable queue is left untouched and reported once.
+@pytest.mark.parametrize("before,after", [("0.21.0", "0.21.1"), ("0.21.3", "0.21.4"), ("1.0.1", "1.0.2")])
+@pytest.mark.parametrize("mode", [0o400, 0o444])
+def test_unwritable_queue_is_left_untouched_and_reported_once(tmp_path, mode, before, after):
+    assert not any(d.id == "J23" for variant in VARIANTS for d in variant.deviations)
+    path = tmp_path / KEY
+    path.parent.mkdir()
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("CREATE TABLE deliveries(execution_id TEXT PRIMARY KEY)")
+        db.execute("INSERT INTO deliveries VALUES ('kept')")
+    path.chmod(mode)
+    if not refuses_write(path):
+        pytest.skip("process can write a read-only file")
+    original = image(path)
+    for _ in range(2):  # Nothing was published, so a rerun reports the same store again.
+        assert apply(tmp_path, before, after, expected_owed=(QUEUE_REFUSED,)) == [False]
+        assert image(path) == original
+        assert sorted(p.name for p in path.parent.iterdir()) == ["deliveries.db"]
+
+
+def test_unwritable_queue_with_complete_declaration_is_not_reported(tmp_path):
+    path = tmp_path / KEY
+    path.parent.mkdir()
+    path.touch()
+    assert apply(tmp_path, "1.0.1", "1.0.2") == [False]
+    path.chmod(0o400)
+    original = image(path)
+    assert apply(tmp_path, "1.0.1", "1.0.2") == [True]
+    assert image(path) == original
+
+
+def test_unwritable_damaged_queue_keeps_q07_report(tmp_path):
+    path = tmp_path / KEY
+    path.parent.mkdir()
+    path.write_bytes(b"not a SQLite store")
+    path.chmod(0o400)
+    original = image(path)
+    owed = (("damaged", f"deliveries-open: {KEY}: SQLite could not read the queue schema"),)
+    assert apply(tmp_path, "1.0.1", "1.0.2", expected_owed=owed) == [False]
+    assert image(path) == original
+
+
+@pytest.mark.skipif(os.name == "nt", reason="directory mode bits do not gate file creation on Windows")
+def test_unwritable_cron_directory_keeps_queue_and_reports(tmp_path):
+    path = tmp_path / KEY
+    path.parent.mkdir()
+    path.touch()
+    path.parent.chmod(0o555)
+    try:
+        if not refuses_write(path):
+            pytest.skip("process can write in a read-only directory")
+        original = image(path)
+        assert apply(tmp_path, "1.0.1", "1.0.2", expected_owed=(QUEUE_REFUSED,)) == [False]
+        assert image(path) == original
+    finally:
+        path.parent.chmod(0o755)

@@ -122,8 +122,9 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     setIgnoreMouse: ignore => ipcRenderer.send('hermes:pet-overlay:ignore-mouse', ignore),
     // Flip the overlay focusable (and focus it) while the composer needs keys.
     setFocusable: focusable => ipcRenderer.send('hermes:pet-overlay:set-focusable', focusable),
-    // Main renderer → overlay (forwarded by main): push the latest pet state.
+    // Main renderer → overlay (forwarded by main): push activity state and model bytes separately.
     pushState: payload => ipcRenderer.send('hermes:pet-overlay:state', payload),
+    pushModel: payload => ipcRenderer.send('hermes:pet-overlay:model', payload),
     // Overlay → main renderer (forwarded by main): pop back in / composer submit.
     control: payload => ipcRenderer.send('hermes:pet-overlay:control', payload),
     // Overlay subscribes to state pushes.
@@ -132,6 +133,12 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
       ipcRenderer.on('hermes:pet-overlay:state', listener)
 
       return () => ipcRenderer.removeListener('hermes:pet-overlay:state', listener)
+    },
+    onModel: callback => {
+      const listener = (_event, payload) => callback(payload)
+      ipcRenderer.on('hermes:pet-overlay:model', listener)
+
+      return () => ipcRenderer.removeListener('hermes:pet-overlay:model', listener)
     },
     // Main renderer subscribes to overlay control messages.
     onControl: callback => {

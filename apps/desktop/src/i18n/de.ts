@@ -1248,6 +1248,9 @@ export const deOverrides = {
         chooseTitle: 'Haustier auswählen',
         chooseDesc: 'Auswählen installiert eines (falls nötig) und macht es aktiv.',
         searchPlaceholder: 'Haustiere suchen…',
+        browseFile: 'Durchsuchen…',
+        importFailed: 'Import fehlgeschlagen. Wählen Sie eine VRM- oder petdex-WebP-Datei bis 100 MiB.',
+        importContextChanged: 'Verbindung oder Profil geändert. Wählen Sie die Datei erneut.',
         unreachable:
           'Die Petdex-Galerie konnte nicht erreicht werden. Prüfen Sie Ihre Verbindung und öffnen Sie diese Seite erneut.',
         noMatch: query => `Keine Haustiere passen zu „${query}“.`,

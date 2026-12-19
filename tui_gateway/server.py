@@ -33,7 +33,9 @@ from hermes_cli.config_backend import ConfigBackendUnavailable, config_exists
 from hermes_cli.env_loader import load_hermes_dotenv
 # The slash-worker client (slash_worker_client.py) runs on these globals; tests patch them here.
 from hermes_cli.process_identity import release_process_group_once_empty, spawn_owned
-from tui_gateway.pet_sheet import _clone_pet_payload, _pet_row_frame_counts, _pet_sheet_revision, _pet_state_rows
+from tui_gateway.pet_sheet import (
+    _clone_pet_payload, _pet_model_revision, _pet_row_frame_counts, _pet_sheet_revision, _pet_state_rows,
+)
 from utils import is_truthy_value
 from session_rules.session_ids import new_session_id
 from terminal_backends.local import hermes_subprocess_env
@@ -192,7 +194,7 @@ _LONG_HANDLERS = frozenset({
     "billing.state", "subscription.state", "subscription.preview", "subscription.change",
     "subscription.resume", "subscription.upgrade", "usage.bars", "session.usage", "billing.step_up",
     "browser.manage", "cli.exec", "complete.path", "complete.slash", "llm.oneshot", "model.options",
-    "pet.cells", "pet.gallery", "pet.generate", "pet.hatch", "pet.info", "pet.select", "pet.thumb",
+    "pet.cells", "pet.gallery", "pet.generate", "pet.hatch", "pet.import", "pet.info", "pet.model", "pet.select", "pet.thumb",
     "image.render", "learning.frames", "plugins.manage", "plugins.catalog.lookup", "reload.mcp", "mcp.servers.test",
     "mcp.servers.oauth.start",
     "process.list", "profiles.configure", "profiles.create", "profiles.describe", "profiles.get_asset",
@@ -1357,8 +1359,9 @@ def _current_profile_name() -> str:
 # v2 file.attach; v3 approvals.mode RPCs + session.info reconciliation; v4 session.create fast=false = explicit normal tier;
 # v5 ws_max_size >16 MiB file.attach frames; v6 plugins.manage rows carry the canonical registry key;
 # v7 blocking prompts are JSON-RPC server->client requests (`srq-<n>` frames, `open_requests` replay) — a v6
-# backend still emits `<kind>.request` notifications the renderer no longer listens for.
-DESKTOP_BACKEND_CONTRACT = 8
+# backend still emits `<kind>.request` notifications the renderer no longer listens for; v8 added initial VRM pet support;
+# v9 adds renderer-aware metadata and separate model-byte delivery.
+DESKTOP_BACKEND_CONTRACT = 9
 
 
 def _session_usage_snapshot(session: dict | None) -> dict:
@@ -1661,36 +1664,48 @@ def _pet_config_scale() -> float:
 
 
 def _pet_sprite_payload(pet, *, scale: float) -> dict:
-    """Renderer payload (spritesheet bytes + geometry) for *pet* — one shape for ``pet.info`` (active
-    mascot) and ``pet.hatch`` (unadopted preview)."""
+    """Renderer metadata and optional spritesheet for an active pet or hatch preview."""
     import base64
     from agent.pet import constants
+
+    sheet = pet.spritesheet if pet.has_spritesheet else None
+    model_revision = _pet_model_revision(pet.model_path) if pet.has_model else None
     try:
-        stat = pet.spritesheet.stat()
-        cache_key = (str(pet.spritesheet), stat.st_mtime_ns, stat.st_size, pet.slug, pet.display_name, round(scale, 4))
-    except Exception:
+        sheet_stat = sheet.stat() if sheet else None
+        model_stat = pet.model_path.stat() if pet.has_model else None
+        cache_key = (
+            str(sheet) if sheet else "", sheet_stat.st_mtime_ns if sheet_stat else 0,
+            sheet_stat.st_size if sheet_stat else 0, str(pet.model_path or ""),
+            model_stat.st_mtime_ns if model_stat else 0, model_stat.st_size if model_stat else 0,
+            pet.slug, pet.display_name, pet.renderer, round(scale, 4),
+        )
+    except OSError:
         cache_key = None
     if cache_key is not None:
         with _pet_payload_cache_lock:
             cached = _pet_payload_cache.get(cache_key)
         if cached is not None:
             return _clone_pet_payload(cached)
-    try:  # real (padding-trimmed) frame count per state; {} → the canvas uses the static framesPerState
-        from agent.pet import render
-        frames_by_state = render.state_frame_counts(str(pet.spritesheet))
-    except Exception:
-        frames_by_state = {}
-    raw = pet.spritesheet.read_bytes()
-    mime = "image/png" if pet.spritesheet.suffix.lower() == ".png" else "image/webp"
+
     payload = {
-        "slug": pet.slug, "displayName": pet.display_name, "mime": mime,
-        "spritesheetBase64": base64.standard_b64encode(raw).decode("ascii"),
-        "spritesheetRevision": _pet_sheet_revision(pet.spritesheet), "frameW": constants.FRAME_W,
-        "frameH": constants.FRAME_H, "framesPerState": constants.FRAMES_PER_STATE,
-        "framesByState": frames_by_state,
-        "framesByRow": _pet_row_frame_counts(pet.spritesheet), "loopMs": constants.LOOP_MS,
-        "scale": scale, "stateRows": _pet_state_rows(pet.spritesheet),
+        "slug": pet.slug, "displayName": pet.display_name, "renderer": pet.renderer,
+        "modelRevision": model_revision, "scale": scale,
+        "frameW": constants.FRAME_W, "frameH": constants.FRAME_H,
+        "framesPerState": constants.FRAMES_PER_STATE, "loopMs": constants.LOOP_MS,
     }
+    if sheet:
+        try:  # Real (padding-trimmed) frame counts; absent details use the renderer's defaults.
+            from agent.pet import render
+            payload["framesByState"] = render.state_frame_counts(str(sheet))
+        except Exception:
+            payload["framesByState"] = {}
+        raw = sheet.read_bytes()
+        payload.update({
+            "mime": "image/png" if sheet.suffix.lower() == ".png" else "image/webp",
+            "spritesheetBase64": base64.standard_b64encode(raw).decode("ascii"),
+            "spritesheetRevision": _pet_sheet_revision(sheet),
+            "framesByRow": _pet_row_frame_counts(sheet), "stateRows": _pet_state_rows(sheet),
+        })
     if cache_key is not None:
         with _pet_payload_cache_lock:
             _pet_payload_cache[cache_key] = payload

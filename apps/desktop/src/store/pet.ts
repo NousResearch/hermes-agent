@@ -21,6 +21,8 @@ export interface PetInfo {
   enabled: boolean
   slug?: string
   displayName?: string
+  renderer?: 'sprite' | 'vrm'
+  modelRevision?: string
   mime?: string
   spritesheetBase64?: string
   // Stable sheet revision (`mtime_ns:size`) from the gateway; lets the desktop
@@ -41,12 +43,61 @@ export interface PetInfo {
   stateRows?: string[]
 }
 
+export function petFrameWidth(info: PetInfo): number {
+  return (info.frameW ?? 192) * (info.renderer === 'vrm' ? 0.95 : 1)
+}
+
 export interface PetInfoMeta {
   enabled: boolean
   slug?: string
   displayName?: string
   scale?: number
+  renderer?: 'sprite' | 'vrm'
   spritesheetRevision?: string
+  modelRevision?: string
+}
+
+export interface PetModelAsset {
+  profile: string
+  modelRevision: string
+  mime: 'model/gltf-binary'
+  modelBase64: string
+}
+
+export const $petModel = atom<PetModelAsset | null>(null)
+
+const petModelCache = new Map<string, PetModelAsset>()
+
+function petModelCacheKey(profile: string, revision: string): string {
+  return `${profile}\u0000${revision}`
+}
+
+export function cachedPetModel(profile: string, revision: string): PetModelAsset | null {
+  return petModelCache.get(petModelCacheKey(profile, revision)) ?? null
+}
+
+export function setPetModel(profile: string, asset: Omit<PetModelAsset, 'profile'>): void {
+  const model = { ...asset, profile }
+  petModelCache.set(petModelCacheKey(profile, asset.modelRevision), model)
+
+  while (petModelCache.size > 4) {
+    const oldest = petModelCache.keys().next()
+
+    if (oldest.done) {
+      break
+    }
+
+    petModelCache.delete(oldest.value)
+  }
+
+  $petModel.set(model)
+}
+
+export function activatePetModel(profile: string, revision?: string): PetModelAsset | null {
+  const asset = revision ? cachedPetModel(profile, revision) : null
+  $petModel.set(asset)
+
+  return asset
 }
 
 export function hasPetSpriteForMeta(info: PetInfo, meta: PetInfoMeta): boolean {
@@ -58,6 +109,18 @@ export function hasPetSpriteForMeta(info: PetInfo, meta: PetInfoMeta): boolean {
     Boolean(info.spritesheetRevision) &&
     info.spritesheetRevision === meta.spritesheetRevision
   )
+}
+
+export function hasPetRendererForMeta(info: PetInfo, meta: PetInfoMeta, modelLoaded = false): boolean {
+  if (!meta.enabled || !info.enabled || info.slug !== meta.slug) {
+    return false
+  }
+
+  if ((meta.renderer ?? 'sprite') === 'vrm') {
+    return info.renderer === 'vrm' && Boolean(meta.modelRevision) && info.modelRevision === meta.modelRevision && modelLoaded
+  }
+
+  return hasPetSpriteForMeta(info, meta)
 }
 
 export function mergePetInfoMeta(info: PetInfo, meta: PetInfoMeta): PetInfo {
@@ -73,7 +136,9 @@ export function mergePetInfoMeta(info: PetInfo, meta: PetInfoMeta): PetInfo {
     info.slug === meta.slug &&
     info.displayName === meta.displayName &&
     info.scale === meta.scale &&
-    info.spritesheetRevision === meta.spritesheetRevision
+    (info.renderer ?? 'sprite') === (meta.renderer ?? 'sprite') &&
+    info.spritesheetRevision === meta.spritesheetRevision &&
+    info.modelRevision === meta.modelRevision
   ) {
     return info
   }
@@ -84,7 +149,9 @@ export function mergePetInfoMeta(info: PetInfo, meta: PetInfoMeta): PetInfo {
     slug: meta.slug,
     displayName: meta.displayName,
     scale: meta.scale,
-    spritesheetRevision: meta.spritesheetRevision
+    renderer: meta.renderer ?? 'sprite',
+    spritesheetRevision: meta.spritesheetRevision,
+    modelRevision: meta.modelRevision
   }
 }
 
@@ -141,8 +208,10 @@ export function derivePetState(activity: PetActivity): PetState {
 export const $petInfo = atom<PetInfo>({ enabled: false })
 export const $petActivity = atom<PetActivity>({})
 
-/** Pet installed + enabled with a loaded spritesheet (ready to show/react). */
-export const $petActive = computed($petInfo, info => info.enabled && Boolean(info.spritesheetBase64))
+/** Pet installed + enabled with a renderer asset advertised by the gateway. */
+export const $petActive = computed($petInfo, info =>
+  info.enabled && (info.renderer === 'vrm' ? Boolean(info.modelRevision) : Boolean(info.spritesheetBase64))
+)
 
 /**
  * Profile the pet RPCs should resolve against. Pets are per-profile — the active

@@ -19,6 +19,9 @@ vi.mock('@/components/pet/pet-sprite', () => ({
   PetSprite: () => <canvas aria-label="Boba pet" />,
   roamWalkRow: () => ({ mirror: false, row: undefined })
 }))
+vi.mock('@/components/pet/pet-vrm', () => ({
+  PetVrm: () => <canvas aria-label="VRM pet" />
+}))
 
 const PET = {
   displayName: 'Boba',
@@ -164,5 +167,51 @@ describe('FloatingPet titlebar rescue', () => {
 
     act(() => fireEvent.pointerUp(pet, { clientX: 110, clientY: -50, pointerId: 1 }))
     expect(storedPosition()).toEqual({ x: 100, y: 37 })
+  })
+
+  it('drags a VRM in layout coordinates under Webapp CSS zoom', () => {
+    setViewport(1280, 800)
+    setPetInfo({ enabled: true, renderer: 'vrm', modelRevision: 'test', frameW: 192, frameH: 208, scale: 0.33 })
+    localStorage.setItem(PET_POSITION_KEY, JSON.stringify({ x: 100, y: 200 }))
+    globalThis.document.documentElement.style.setProperty('--browser-ui-scale', '1.5')
+
+    try {
+      const pet = mount()
+      pet.setPointerCapture = vi.fn()
+      pet.releasePointerCapture = vi.fn()
+      vi.spyOn(pet, 'getBoundingClientRect').mockReturnValue({
+        bottom: 402, height: 102, left: 150, right: 246, top: 300, width: 96, x: 150, y: 300, toJSON: () => ({})
+      } as DOMRect)
+
+      act(() => {
+        fireEvent.pointerDown(pet, { clientX: 165, clientY: 315, pointerId: 1 })
+        fireEvent.pointerMove(pet, { clientX: 315, clientY: 375, pointerId: 1 })
+        fireEvent.pointerUp(pet, { clientX: 315, clientY: 375, pointerId: 1 })
+      })
+
+      expect(storedPosition()).toEqual({ x: 200, y: 240 })
+      expect(pet.querySelector('canvas')?.parentElement?.style.transform).toBe('none')
+    } finally {
+      globalThis.document.documentElement.style.removeProperty('--browser-ui-scale')
+    }
+  })
+
+  it('keeps a VRM facing forward while dragging and saves its position on lost capture', () => {
+    setPetInfo({ enabled: true, renderer: 'vrm', modelRevision: 'test', frameW: 192, frameH: 208, scale: 0.33 })
+    const pet = mount()
+    pet.setPointerCapture = vi.fn()
+    vi.spyOn(pet, 'getBoundingClientRect').mockReturnValue({
+      bottom: 364, height: 64, left: 100, right: 164, top: 300, width: 64, x: 100, y: 300, toJSON: () => ({})
+    } as DOMRect)
+
+    act(() => {
+      fireEvent.pointerDown(pet, { clientX: 110, clientY: 310, pointerId: 1 })
+      fireEvent.pointerMove(pet, { clientX: 210, clientY: 350, pointerId: 1 })
+      fireEvent.lostPointerCapture(pet, { pointerId: 1 })
+    })
+
+    expect(pet.querySelector('canvas')?.parentElement?.style.transform).toBe('none')
+    expect(storedPosition()).toEqual({ x: 200, y: 340 })
+    expect(pet.style.cursor).toBe('grab')
   })
 })

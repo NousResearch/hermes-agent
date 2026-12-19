@@ -104,7 +104,7 @@ The install also ships `hermes-agent`, a minimal runner that sends one query and
 | `hermes portal` | Nous Portal status, subscription link, and Tool Gateway routing. See [Tool Gateway](../user-guide/features/tool-gateway.mdx). |
 | `hermes tools` | Configure enabled tools per platform. |
 | `hermes computer-use` | Install or check the Computer Use (cua-driver) backend (macOS/Windows/Linux). |
-| `hermes pets` | Browse, install, and select [petdex](../user-guide/features/pets.md) animated pets shown across the CLI, TUI, and desktop app. Subcommands: `list`, `install`, `select`, `show`, `off`, `scale`, `remove`, `doctor`. |
+| `hermes pets` | Browse and select [pets](../user-guide/features/pets.md): Petdex sprites work across the CLI, TUI, and desktop; local VRM pets render in desktop. Subcommands: `list`, `install`, `select`, `show`, `off`, `scale`, `remove`, `doctor`. |
 | `hermes clipboard image` | Write this machine's clipboard image to a file (`--json` for scripts). Device-local: no gateway, no session store. |
 | `hermes sessions` | Browse, export, prune, rename, and delete sessions. |
 | `hermes insights` | Show token/cost/activity analytics. |
@@ -1951,14 +1951,14 @@ subcommand, so it cannot see the host's clipboard and `--out` is a path inside t
 hermes pets <list|install|select|show|off|scale|remove|doctor>
 ```
 
-[Petdex](https://github.com/crafter-station/petdex) is a public gallery of animated sprite pets for coding agents. Install one and Hermes shows it reacting to agent activity across the CLI, TUI, and desktop app.
+[Petdex](https://github.com/crafter-station/petdex) is a public gallery of animated sprite pets for coding agents. Install one and Hermes shows it reacting to agent activity across the CLI, TUI, and desktop app. Desktop also supports locally supplied VRM pets; see [Pets](../user-guide/features/pets.md#rendering).
 
 | Subcommand | Description |
 |------------|-------------|
 | `list` | Browse the petdex gallery. |
 | `install` | Install a pet from the gallery. |
 | `select` | Set the active pet (writes `display.pet.*`). |
-| `show` | Animate the active pet in the terminal. |
+| `show` | Animate a pet's spritesheet in the terminal (not VRM-only pets). |
 | `off` | Disable the pet display. |
 | `scale` | Resize the pet everywhere (`display.pet.scale`). |
 | `remove` | Delete an installed pet. |

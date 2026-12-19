@@ -453,6 +453,10 @@ def test_renderable_pet_broadcasts_meta_payload(watcher_home, monkeypatch):
         slug = "boba"
         display_name = "Boba"
         exists = True
+        has_spritesheet = True
+        has_model = False
+        renderer = "sprite"
+        model_path = None
         spritesheet = sheet
 
     monkeypatch.setattr(server, "_pet_active_selection", lambda: (True, FakePet(), 0.33))

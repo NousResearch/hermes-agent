@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type ReactNode, useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 
 import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
 import { PetThumb } from '@/components/pet/pet-thumb'
@@ -24,8 +24,10 @@ import {
   $petGalleryError,
   $petGalleryStatus,
   adoptPet,
+  capturePetImportRoute,
   exportPet as exportPetAction,
   type GalleryPet,
+  importPet,
   loadPetGallery,
   loadPetThumb,
   PET_SCALE_DEFAULT,
@@ -63,6 +65,8 @@ export function PetSettings() {
   const [confirmDelete, setConfirmDelete] = useState<GalleryPet | null>(null)
   const [renameTarget, setRenameTarget] = useState<GalleryPet | null>(null)
   const [renameValue, setRenameValue] = useState('')
+  const fileRef = useRef<HTMLInputElement>(null)
+  const importRoute = useRef<ReturnType<typeof capturePetImportRoute> | null>(null)
   const scale = petInfo.scale ?? PET_SCALE_DEFAULT
 
   useEffect(() => {
@@ -132,13 +136,45 @@ export function PetSettings() {
         <ToggleRow
           below={
             <>
-              <SearchField
-                containerClassName="mt-3 w-full"
-                inputClassName="flex-1"
-                onChange={setQuery}
-                placeholder={copy.searchPlaceholder}
-                value={query}
-              />
+              <div className="mt-3 flex items-center gap-2">
+                <SearchField
+                  containerClassName="flex-1"
+                  inputClassName="flex-1"
+                  onChange={setQuery}
+                  placeholder={copy.searchPlaceholder}
+                  value={query}
+                />
+                <Button
+                  disabled={gatewayState !== 'open' || Boolean(busySlug)}
+                  onClick={() => {
+                    importRoute.current = capturePetImportRoute()
+                    fileRef.current?.click()
+                  }}
+                  size="sm"
+                  type="button"
+                  variant="outline"
+                >
+                  {copy.browseFile}
+                </Button>
+                <Input
+                  accept=".vrm,.webp"
+                  className="hidden"
+                  onChange={event => {
+                    const file = event.target.files?.[0]
+                    event.target.value = ''
+                    if (file && importRoute.current) {
+                      void importPet(requestGateway, file, copy.importFailed, copy.importContextChanged, importRoute.current).then(ok => {
+                        if (ok) {
+                          setQuery('')
+                          triggerHaptic('crisp')
+                        }
+                      })
+                    }
+                  }}
+                  ref={fileRef}
+                  type="file"
+                />
+              </div>
               {/* Fixed-height scroll area so filtering never grows/shrinks the
                   page (no layout thrash); the grid scrolls inside it. */}
               <div className="mt-3 h-72 overflow-y-auto pr-1">
@@ -225,13 +261,12 @@ export function PetSettings() {
                                 />
                               )}
                               {pet.installed && (
-                                // Generated pets have no remote source — deletion is
-                                // permanent, so confirm; petdex pets just uninstall.
+                                // Local pets have no remote source and need confirmation before deletion.
                                 <PetAction
                                   danger
                                   icon={<Trash2 className="size-3.5" />}
-                                  label={pet.generated ? copy.delete(pet.displayName) : copy.uninstall(pet.displayName)}
-                                  onClick={() => (pet.generated ? setConfirmDelete(pet) : removePet(pet.slug))}
+                                  label={pet.generated || pet.imported ? copy.delete(pet.displayName) : copy.uninstall(pet.displayName)}
+                                  onClick={() => (pet.generated || pet.imported ? setConfirmDelete(pet) : removePet(pet.slug))}
                                 />
                               )}
                             </div>

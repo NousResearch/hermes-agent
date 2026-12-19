@@ -23,6 +23,7 @@ import type { WakeIndicatorState } from './lib/wake-indicator'
 import type {
   PetOverlayBounds,
   PetOverlayControl,
+  PetOverlayModelPayload,
   PetOverlayOpenRequest,
   PetOverlayStatePayload
 } from './store/pet-overlay'
@@ -172,8 +173,10 @@ declare global {
         setIgnoreMouse: (ignore: boolean) => void
         setFocusable: (focusable: boolean) => void
         pushState: (payload: PetOverlayStatePayload) => void
+        pushModel?: (payload: PetOverlayModelPayload) => void
         control: (payload: PetOverlayControl) => void
         onState: (callback: (payload: PetOverlayStatePayload) => void) => () => void
+        onModel?: (callback: (payload: PetOverlayModelPayload) => void) => () => void
         onControl: (callback: (payload: PetOverlayControl) => void) => () => void
       }
       // HUD mode: the chrome-free floating chat. A FULL app renderer with its

@@ -23,7 +23,8 @@ def _cmd_list(args) -> int:
             return 0
         print(f"Installed pets ({len(pets)}):")
         for pet in pets:
-            print(f"  {pet.slug:<24} {pet.display_name}")
+            renderer_note = " (VRM; desktop only)" if pet.renderer == "vrm" else ""
+            print(f"  {pet.slug:<24} {pet.display_name}{renderer_note}")
         return 0
 
     from agent.pet.manifest import ManifestError, fetch_manifest
@@ -140,6 +141,10 @@ def _cmd_show(args) -> int:
         _err("✗ no pet to show — run: hermes pets install boba")
         return 1
 
+    if not pet.has_spritesheet:
+        _err(f"✗ '{pet.slug}' is a VRM pet; terminal rendering supports spritesheet pets only")
+        return 1
+
     mode_cfg = args.mode or str(cfg.get("render_mode", "auto") or "auto")
     scale = float(args.scale or cfg.get("scale", DEFAULT_SCALE) or DEFAULT_SCALE)
     cols = resolve_cols(scale, cfg.get("unicode_cols", 0))
@@ -225,6 +230,7 @@ def _cmd_doctor(args) -> int:
     print(f"  display.pet.enabled:     {enabled}")
     print(f"  display.pet.slug:        {configured_slug or '(unset)'}")
     print(f"  active (resolved):       {active.slug if active else '(none)'}")
+    print(f"  active renderer:         {active.renderer if active else '(none)'}")
     print(f"  display.pet.render_mode: {mode_cfg}")
     print(f"  detected graphics:       {detect_terminal_graphics()}")
     print(f"  effective mode (TTY):    {resolve_mode(mode_cfg)}")
@@ -239,11 +245,14 @@ def _cmd_doctor(args) -> int:
     elif not enabled:
         print("  → pet display is disabled. Run: hermes pets select " + active.slug)
 
-    try:
-        import PIL
-    except ImportError:
-        print("  ✗ Pillow not importable — sprite decoding will be unavailable")
-        ok = False
+    if active is not None and active.has_spritesheet:
+        try:
+            import PIL
+        except ImportError:
+            print("  ✗ Pillow not importable — sprite decoding will be unavailable")
+            ok = False
+    elif active is not None and active.renderer == "vrm":
+        print("  → VRM pet is available in Desktop; terminal rendering remains spritesheet-only")
 
     print("  ✓ ready" if ok and enabled else "  (run the suggestions above to finish setup)")
     return 0

@@ -8759,6 +8759,10 @@ def test_pet_info_known_revision_elides_spritesheet(monkeypatch):
         slug = "codex"
         display_name = "Codex"
         exists = True
+        has_spritesheet = True
+        has_model = False
+        renderer = "sprite"
+        model_path = None
         spritesheet = None
 
     payload = {
@@ -8767,6 +8771,8 @@ def test_pet_info_known_revision_elides_spritesheet(monkeypatch):
         "mime": "image/png",
         "spritesheetBase64": "A" * 1024,
         "spritesheetRevision": "123:456",
+        "renderer": "sprite",
+        "modelRevision": None,
         "frameW": 192,
         "frameH": 208,
         "scale": 0.33,
@@ -8794,6 +8800,26 @@ def test_pet_info_known_revision_elides_spritesheet(monkeypatch):
     # No revision (legacy callers): full payload.
     resp = server.handle_request({"id": "3", "method": "pet.info", "params": {}})
     assert resp["result"]["spritesheetBase64"] == "A" * 1024
+
+
+def test_pet_model_delivers_active_vrm_bytes_and_revision(tmp_path, monkeypatch):
+    import base64
+    from types import SimpleNamespace
+
+    model_path = tmp_path / "avatar.vrm"
+    model_path.write_bytes(b"glTF-vrm-model")
+    pet = SimpleNamespace(
+        slug="summer3d", display_name="Summer", exists=True, has_spritesheet=False,
+        has_model=True, renderer="vrm", model_path=model_path, spritesheet=tmp_path / "missing.webp",
+    )
+    monkeypatch.setattr(server, "_pet_active_selection", lambda: (True, pet, 0.33))
+
+    response = server.handle_request({"id": "model", "method": "pet.model", "params": {}})
+
+    assert "error" not in response
+    assert response["result"]["modelBase64"] == base64.b64encode(b"glTF-vrm-model").decode("ascii")
+    assert response["result"]["modelRevision"] == f"{model_path.stat().st_mtime_ns}:{model_path.stat().st_size}"
+    assert response["result"]["mime"] == "model/gltf-binary"
 
 
 def test_config_set_approval_mode_rejects_unknown_value():

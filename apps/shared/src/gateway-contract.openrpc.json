@@ -2437,6 +2437,24 @@
       }
     },
     {
+      "name": "pet.import",
+      "summary": "Import and select a user-supplied VRM or WebP pet in the selected profile.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/PetImportParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PetImportResult"
+        }
+      }
+    },
+    {
       "name": "pet.info",
       "summary": "Active pet for sprite renderers: spritesheet (base64) + frame geometry + state-row taxonomy.",
       "params": [
@@ -2469,6 +2487,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/PetInfoMetaResult"
+        }
+      }
+    },
+    {
+      "name": "pet.model",
+      "summary": "Active VRM pet model bytes, fetched only when its model revision changes.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProfileParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PetModelResult"
         }
       }
     },
@@ -29775,6 +29811,22 @@
             "default": null,
             "title": "Scale"
           },
+          "renderer": {
+            "anyOf": [
+              {
+                "enum": [
+                  "sprite",
+                  "vrm"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Renderer"
+          },
           "spritesheetRevision": {
             "anyOf": [
               {
@@ -29786,6 +29838,18 @@
             ],
             "default": null,
             "title": "Spritesheetrevision"
+          },
+          "modelRevision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Modelrevision"
           }
         },
         "required": [
@@ -29872,6 +29936,11 @@
           "generated": {
             "default": false,
             "title": "Generated",
+            "type": "boolean"
+          },
+          "imported": {
+            "default": false,
+            "title": "Imported",
             "type": "boolean"
           }
         },
@@ -30331,6 +30400,61 @@
         "title": "PetHatchResult",
         "type": "object"
       },
+      "PetImportParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "dataBase64": {
+            "title": "Database64",
+            "type": "string"
+          }
+        },
+        "required": [
+          "filename",
+          "dataBase64"
+        ],
+        "title": "PetImportParams",
+        "type": "object"
+      },
+      "PetImportResult": {
+        "additionalProperties": false,
+        "properties": {
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "slug": {
+            "title": "Slug",
+            "type": "string"
+          },
+          "displayName": {
+            "title": "Displayname",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "slug",
+          "displayName"
+        ],
+        "title": "PetImportResult",
+        "type": "object"
+      },
       "PetInfoMetaResult": {
         "additionalProperties": false,
         "properties": {
@@ -30374,6 +30498,22 @@
             "default": null,
             "title": "Scale"
           },
+          "renderer": {
+            "anyOf": [
+              {
+                "enum": [
+                  "sprite",
+                  "vrm"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Renderer"
+          },
           "spritesheetRevision": {
             "anyOf": [
               {
@@ -30385,6 +30525,18 @@
             ],
             "default": null,
             "title": "Spritesheetrevision"
+          },
+          "modelRevision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Modelrevision"
           }
         },
         "required": [
@@ -30456,6 +30608,34 @@
             ],
             "default": null,
             "title": "Displayname"
+          },
+          "renderer": {
+            "anyOf": [
+              {
+                "enum": [
+                  "sprite",
+                  "vrm"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Renderer"
+          },
+          "modelRevision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Modelrevision"
           },
           "mime": {
             "anyOf": [
@@ -30617,6 +30797,31 @@
         "title": "PetInfoResult",
         "type": "object"
       },
+      "PetModelResult": {
+        "additionalProperties": false,
+        "properties": {
+          "modelBase64": {
+            "title": "Modelbase64",
+            "type": "string"
+          },
+          "modelRevision": {
+            "title": "Modelrevision",
+            "type": "string"
+          },
+          "mime": {
+            "const": "model/gltf-binary",
+            "title": "Mime",
+            "type": "string"
+          }
+        },
+        "required": [
+          "modelBase64",
+          "modelRevision",
+          "mime"
+        ],
+        "title": "PetModelResult",
+        "type": "object"
+      },
       "PetRenameParams": {
         "additionalProperties": false,
         "properties": {
@@ -30773,6 +30978,34 @@
             ],
             "default": null,
             "title": "Displayname"
+          },
+          "renderer": {
+            "anyOf": [
+              {
+                "enum": [
+                  "sprite",
+                  "vrm"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Renderer"
+          },
+          "modelRevision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Modelrevision"
           },
           "mime": {
             "anyOf": [

@@ -21,6 +21,7 @@
 <tr><td><b>File browser</b></td><td>Explore and preview the working directory without leaving the app.</td></tr>
 <tr><td><b>Voice</b></td><td>Talk to Hermes and hear it back.</td></tr>
 <tr><td><b>Settings & onboarding</b></td><td>Manage providers, models, tools, and credentials from a real UI. First-run setup gets you to your first message in seconds.</td></tr>
+<tr><td><b>Animated pets</b></td><td>Adopt a petdex mascot or import a local VRM 0.x/1.0 model or petdex-format WebP spritesheet using Browse beside the pet search in Settings → Appearance. Hermes copies the file into the active profile's pet library and selects it, leaving the original untouched. See the <a href="../docs/content/en/user-guide/features/pets.md">pet guide</a> for supported spritesheet layouts and file limits.</td></tr>
 <tr><td><b>Stays current</b></td><td>Built-in updates pull the latest agent and rebuild the app in place.</td></tr>
 </table>
 

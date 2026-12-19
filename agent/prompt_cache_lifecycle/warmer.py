@@ -25,6 +25,7 @@ from agent.prompt_cache_lifecycle.edge import (
     _offload_reason,
     _Spent,
     human_paced,
+    session_retired,
 )
 from agent.prompt_cache_lifecycle.replay import (
     WARMABLE_API_MODES,
@@ -576,6 +577,12 @@ class PromptCacheWarmer:
             reason = "cache refresh deadline missed"
         if reason is None and self.warming_disabled:
             reason = WARMING_DISABLED
+        # Tool-wait and in-flight keep-alives stay: an archived chat mid-turn still sends its next request.
+        if reason is None and not self._booked_on_run(run):
+            if session_retired(self.agent):
+                reason = "session archived"
+            elif time.time() > run.refresh_deadline_at:
+                reason = "cache refresh deadline missed"
         if reason is not None:
             self._stop(reason)
         return reason is None

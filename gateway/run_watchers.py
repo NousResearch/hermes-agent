@@ -174,6 +174,7 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
         """Run the claimed cache-edge *action* on one idle chat: ``compact`` through the manual
         ``/compress`` pipeline (temporary agent, compression lease, persist, evict) with an automatic
         trigger, ``offload`` through the cold prune; in the chat's profile scope."""
+        from agent.prompt_cache_lifecycle.edge import SessionRetired
         claimed_session = getattr(live_agent, "session_id", None)
         async with slots:
             try:
@@ -188,6 +189,8 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
                     # arriving mid-summary starts its turn on the compacted history, not the old one.
                     async with live.claim_gate if live is not None else contextlib.nullcontext():
                         await self._compact_claimed_session(key, entry, live_agent, action)
+            except SessionRetired:
+                logger.info("Automatic compaction skipped, session archived: session=%s", key)
             except Exception as e:
                 logger.warning("Cache-expiry compaction failed for %s: %s", key, e, exc_info=True)
 
@@ -207,6 +210,7 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
         ``offload`` claim (the cache is over, nothing compacted it) instead runs the cold prune on the
         stored transcript through the live agent, which commits it to the session store."""
         from agent.prompt_cache_lifecycle import TRIGGER
+        from agent.prompt_cache_lifecycle.edge import session_retired
         from agent.conversation_compression_manual import MIN_MESSAGES, CompressRequest
         if self._is_session_running(key):
             return
@@ -218,6 +222,9 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
             after = await asyncio.to_thread(offload_cold_history, live_agent, history, entry.session_id)
             if after is not history:
                 logger.info("Cache-expiry offload: session=%s", key)
+            return
+        # Archived while the claim waited for a summary slot or the claim gate: no summary.
+        if await asyncio.to_thread(session_retired, live_agent) or self._is_session_running(key):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             return
         if action == IDLE_ACTION:
             await self._compact_idle_session(key, entry, live_agent, history)

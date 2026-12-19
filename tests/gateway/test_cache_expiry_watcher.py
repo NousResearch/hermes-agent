@@ -104,6 +104,112 @@ async def _compact_and_settle(runner):
 
 
 @pytest.mark.asyncio
+async def test_archive_after_claim_skips_cache_expiry_summary(make_runner):
+    from persistence.conversation.sessions import NewSession
+    from persistence_assembly import open_persistence, profile_scope
+
+    runner = make_runner({"k1": _entry("k1", "s1", _source())}, ["k1"])
+    agent = runner._agent_cache["k1"][0]
+    slots = runner.__dict__["_cache_expiry_slots"] = asyncio.Semaphore(0)
+
+    async def compress(*args, **kwargs):
+        runner.compacted.append(True)
+
+    runner._run_manual_compression = compress
+    with open_persistence(profile_scope(), eager=True) as store:
+        store.sessions.create(NewSession(session_id="s1", source="telegram"))
+        agent._session_db = agent.persistence = store
+        await runner._compact_idle_sessions_before_cache_expiry()
+        assert agent._prompt_cache_warmer.claims == [False]
+        store.sessions.set_archived("s1", True)
+        slots.release()
+        await asyncio.gather(*runner._background_tasks)
+    assert runner.compacted == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["compact", "idle"])
+@pytest.mark.parametrize("archived", [False, True])
+async def test_archive_during_agent_setup_stops_the_summary(make_runner, monkeypatch, caplog, tmp_path,
+                                                           action, archived):
+    """Real AIAgent, store and compression core; only the summary LLM call is stubbed."""
+    import logging
+    from unittest.mock import patch
+
+    import agent.turn_context_compaction as tcc
+    from gateway import run_watchers
+    from run_agent import AIAgent
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+    from tests.gateway.fixtures.storage_handles import storage_handle
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr(tcc, "_codex_native_auto_compaction", lambda agent: False)
+    monkeypatch.setattr(tcc, "idle_compaction_admission", lambda *a: object())
+    monkeypatch.setattr(tcc, "idle_reference_timestamp", lambda *a: 1.0)
+    monkeypatch.setattr(run_watchers, "idle_policy_seconds", lambda agent: 60)
+    monkeypatch.setattr(run_watchers, "has_buffered_input", lambda runner, key: False)
+    store = storage_handle(tmp_path)
+    seed_session(store, "s1", "telegram", model="test/model")
+    seed_messages(store, "s1", *(
+        {"role": role, "content": f"{role} message {i} " + "context " * 200}
+        for i in range(10) for role in ("user", "assistant")))
+
+    def real_agent():
+        built = AIAgent(api_key="test-key", base_url="https://openrouter.ai/api/v1", model="test/model",
+                        quiet_mode=True, persistence=store, session_id="s1", skip_context_files=True,
+                        skip_memory=True)
+        built.compression_in_place = True
+        built.context_compressor.tail_token_budget = 10
+        return built
+
+    builder = real_agent()
+    entry = _entry("k1", "s1", _source())
+    runner = make_runner({"k1": entry}, ["k1"])
+    runner.session_store.load_transcript = lambda session_id: [
+        {"role": role, "content": f"{role} message {i} " + "context " * 200}
+        for i in range(10) for role in ("user", "assistant")]
+    live_agent = runner._agent_cache["k1"][0]
+    live_agent._session_db = live_agent.persistence = store
+    persisted = []
+
+    async def build(session_id, model, runtime_kwargs):
+        if archived:
+            store.sessions.set_archived("s1", True)
+        return builder
+
+    async def persist(*args, **kwargs):
+        persisted.append(True)
+
+    async def in_executor(func):
+        return await asyncio.to_thread(func)
+
+    async def cleanup(*args, **kwargs):
+        pass
+
+    runner._session_key_for_source = lambda source: "k1"
+    runner._resolve_session_agent_runtime = lambda **kwargs: ("test/model", {"api_key": "test-key"})
+    runner._resolve_session_reasoning_config = lambda **kwargs: None
+    runner._build_manual_compression_agent = build
+    runner._persist_manual_compression = persist
+    runner._run_in_executor_with_context = in_executor
+    runner._cached_agent_for = lambda *args, **kwargs: None
+    runner._evict_cached_agent = lambda key: None
+    runner._cleanup_agent_resources_off_loop = cleanup
+    caplog.set_level(logging.INFO, logger="gateway.run")
+    with patch.object(builder.context_compressor, "_generate_summary", return_value="SUMMARY") as summary:
+        await runner._compact_before_cache_expiry("k1", live_agent, asyncio.Semaphore(1),
+                                                  run_watchers.IDLE_ACTION if action == "idle" else action)
+    builder.close()
+    lines = [record.getMessage() for record in caplog.records]
+    assert summary.call_count == (0 if archived else 1), lines
+    assert persisted == ([] if archived else [True]), lines
+    assert any("Automatic compaction skipped, session archived" in line for line in lines) is archived, lines
+    if archived:
+        assert not any("Cache-expiry compaction: session" in line for line in lines), lines
+        assert not any("Background idle compaction: session" in line for line in lines), lines
+
+
+@pytest.mark.asyncio
 async def test_standalone_gateway_compacts_inside_the_launch_profile_scope(make_runner):
     """``multiplex_profiles`` off still binds the launch scope: once a hosted room flips the
     credential guard, an unscoped summary would fail closed on every credential read."""

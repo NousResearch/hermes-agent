@@ -697,11 +697,15 @@ def _compact_before_cache_expiry(sid: str, session: dict, action: str = "compact
     from agent.conversation_compression import finalize_context_engine_compression_notification
     from agent.manual_compression_feedback import summarize_manual_compression
     from agent.prompt_cache_lifecycle import TRIGGER
+    from agent.prompt_cache_lifecycle.edge import session_retired
     agent = session["agent"]
     if action == "offload":
         _offload_expired_cache(sid, session)
         return
     with _session_profile_runtime_scope(session), _manual_compress_turn(sid, session):
+        # Recheck after the queued job acquired its own compaction turn.
+        if session_retired(agent):
+            return
         with session["history_lock"]:
             before, version = list(session.get("history", [])), int(session.get("history_version", 0))
         try:

@@ -432,7 +432,8 @@ def _db_flush_write(agent, batch_rows: list[dict[str, Any]], batch_msgs: list[di
                 continue
             row.update((key, value) for key, value in outcome.as_row_annotation().items() if value is not None)
     else:
-        _mint_final_reply_uids(batch_rows, batch_msgs)
+        # The legacy handle mints at insert and stamps the dicts on acknowledgement; a final whose
+        # insert failed there carries no uid, so it never proves a completion either.
         agent._session_db.append_messages_batch(
             session_id=agent.session_id, messages=batch_rows,
             compression_lock_holder=getattr(agent, "_active_compression_lock_holder", None), **guards)

@@ -426,6 +426,19 @@ class TestAgentCannotSetModelPin:
         assert "provider" not in props
         assert "base_url" not in props
 
+    def test_schema_is_closed_and_has_no_duplicate_keys(self):
+        import ast
+        import inspect
+
+        import tools.cronjob_tools as mod
+        from tools.cronjob_tools import CRONJOB_SCHEMA
+
+        assert CRONJOB_SCHEMA["parameters"]["additionalProperties"] is False
+        tree = ast.parse(inspect.getsource(mod))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Dict) and all(isinstance(key, ast.Constant) for key in node.keys):
+                keys = [key.value for key in node.keys if isinstance(key, ast.Constant)]
+                assert len(keys) == len(set(keys)), f"duplicate keys at line {node.lineno}: {keys}"
 
     def test_handler_update_leaves_user_pin_untouched(self):
         """An update through the agent handler must not clear or change a

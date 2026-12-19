@@ -9,6 +9,7 @@ import { resetSessionBackground } from '@/store/composer-status'
 import { clearSessionGoal } from '@/store/goals'
 import { $pinnedSessionIds } from '@/store/layout'
 import { clearNotifications } from '@/store/notifications'
+import { withoutPinIntent } from '@/store/pinned-sessions'
 import { prunePreviewTabsForSession } from '@/store/preview'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $projectTree, getProjectTreeConnectionId, refreshProjectTree } from '@/store/projects'
@@ -254,7 +255,7 @@ function ownerScopedDeletion(
 
     tombstoneSessions(mutationIds, removed ?? owner)
     beginSessionMutation(mutationIds)
-    $pinnedSessionIds.set(previousPins.filter(id => !removedPins.includes(id)))
+    withoutPinIntent(() => $pinnedSessionIds.set(previousPins.filter(id => !removedPins.includes(id))))
 
     const rollback = () => {
       for (const { store, removedRows } of snapshots) {
@@ -273,7 +274,9 @@ function ownerScopedDeletion(
       }
 
       untombstoneSessions(mutationIds)
-      $pinnedSessionIds.set([...new Set([...$pinnedSessionIds.get(), ...removedPins.filter(canClearId)])])
+      withoutPinIntent(() =>
+        $pinnedSessionIds.set([...new Set([...$pinnedSessionIds.get(), ...removedPins.filter(canClearId)])])
+      )
 
       // The listed lookup may now resolve a surviving twin; usage belongs to the deleted row.
       return removed
@@ -379,7 +382,9 @@ function idScopedDeletion(profile: string | undefined, listed: ListedSession): S
     // the delete RPC is in flight, so a racing refresh can't flash it back.
     tombstoneSessions(removedIds, removed ?? profile)
     beginSessionMutation(removedIds)
-    $pinnedSessionIds.set(previousPinned.filter(id => id !== storedSessionId && id !== removedPinId))
+    withoutPinIntent(() =>
+      $pinnedSessionIds.set(previousPinned.filter(id => id !== storedSessionId && id !== removedPinId))
+    )
 
     const rollback = () => {
       if (listed) {
@@ -390,7 +395,7 @@ function idScopedDeletion(profile: string | undefined, listed: ListedSession): S
       $archivedSessions.set(previousArchived)
 
       untombstoneSessions(removedIds)
-      $pinnedSessionIds.set(previousPinned)
+      withoutPinIntent(() => $pinnedSessionIds.set(previousPinned))
 
       return findListedSession(storedSessionId)?.session
     }

@@ -90,8 +90,9 @@ def cached_git_updates(install_metadata: dict) -> dict[str, str]:
         if not isinstance(row, dict) or row.get("class") != "git" or row.get("update_available") is not True:
             continue
         current = _install_fingerprint(install_metadata.get(row.get("name")))
-        if current and not current["pinned"] and current == row.get("checked_install") and row.get("latest"):
-            out[str(row["name"])] = str(row["latest"])
+        target = row.get("latest_version") or row.get("latest")
+        if current and not current["pinned"] and current == row.get("checked_install") and target:
+            out[str(row["name"])] = str(target)
     return out
 
 

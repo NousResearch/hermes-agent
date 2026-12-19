@@ -146,3 +146,24 @@ def test_stop_keeps_a_deferred_lost_turn_until_its_attempt_is_resolved(mux, monk
     assert service.stop_room('room', cancel_id='room-disbanded', require_acknowledged=True) == 1
     assert [row['status'] for row in _admissions(target, sid)] == ['terminal']
     _admits_next_turn(service, binding, rpc, profile, sid)
+
+
+@pytest.mark.platforms('linux')
+@pytest.mark.parametrize('member', ['host', 'helper'])
+def test_retry_of_a_deferred_lost_turn_resolves_its_attempt_and_runs_it_again(mux, member):
+    """Retry of a deferred turn whose lost attempt still heads the bot's session resolves that exact
+    attempt first, instead of refusing it as an unknown execution forever."""
+    from gateway import hosted_room_driver as tasks
+    from gateway.session_authorities import owner_scope
+
+    service, binding, identity, _rpc, target, sid, _profile = _seed_lost_turn(mux, member)
+    tasks.defer_indeterminate_task(service.store, identity, service.runtime._ensure_lease(binding),
+        placement=service.placement, expected_execution_generation=1, expected_cancel_generation=0,
+        reason='member_unavailable', clock=time.time)
+    source = mux[0].session_authorities.require(mux[1]['alpha'])
+    with owner_scope(source):
+        retried = service.retry_room_task('room', member_id=member, task_id=identity.task_id,
+                                          execution_generation=1)
+
+    assert retried['status'] == 'queued'
+    assert _admissions(target, sid)[0]['status'] == 'terminal'

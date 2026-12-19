@@ -511,5 +511,6 @@ def iter_cache_files(container_base: str = "/root/.hermes") -> list[dict[str, st
 
 
 def clear_credential_files() -> None:
-    """Reset the skill-scoped registry (e.g. on session reset)."""
+    """Drop skill registrations and re-expand configured paths on the next mount."""
     _get_registered().clear()
+    _config_files.clear()

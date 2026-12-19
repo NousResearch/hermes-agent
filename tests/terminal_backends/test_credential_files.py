@@ -23,12 +23,9 @@ from terminal_backends.credential_files import (
 @pytest.fixture(autouse=True)
 def _clean_state():
     """Reset module state between tests."""
-    import terminal_backends.credential_files as _cred_mod
     clear_credential_files()
-    _cred_mod._config_files = {}
     yield
     clear_credential_files()
-    _cred_mod._config_files = {}
 
 
 class TestRegisterCredentialFiles:
@@ -374,6 +371,17 @@ class TestConfigPathTraversal:
         assert len(mounts) == 1
         assert "oauth.json" in mounts[0]["container_path"]
 
+    def test_reset_reexpands_configured_mounts(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        for name in ("old.json", "new.json"):
+            (tmp_path / name).write_text("{}")
+        self._write_config(tmp_path, ["${MOUNT_NAME}"])
+        monkeypatch.setenv("MOUNT_NAME", "old.json")
+        assert [Path(m["host_path"]).name for m in get_credential_file_mounts()] == ["old.json"]
+
+        monkeypatch.setenv("MOUNT_NAME", "new.json")
+        clear_credential_files()
+        assert [Path(m["host_path"]).name for m in get_credential_file_mounts()] == ["new.json"]
 
     def test_config_edit_takes_effect_without_restart(self, tmp_path, monkeypatch):
         """Removing a mount from config.yaml stops mounting it on the next sandbox, and an

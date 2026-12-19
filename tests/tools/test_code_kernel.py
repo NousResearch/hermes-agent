@@ -65,6 +65,68 @@ def _run(code, **kwargs):
     return json.loads(execute_code(code, task_id="kernel-test", **kwargs))
 
 
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("failure", ["deleted", "unwritable"])
+def test_execute_code_recovers_from_unusable_cached_tmpdir(failure, tmp_path, monkeypatch, caplog):
+    if failure == "unwritable" and os.geteuid() == 0:
+        pytest.skip("root can write to a read-only directory")
+    for key in ("TERMINAL_TEMP_DIR", "TMPDIR", "TMP", "TEMP"):
+        monkeypatch.delenv(key, raising=False)
+    configured = tmp_path / "shell scratch"
+    configured.mkdir()
+    monkeypatch.setenv("TMPDIR", str(configured))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes [profile]"))
+    monkeypatch.setattr(tempfile, "tempdir", None)
+
+    with _kernel_config():
+        code = "from pathlib import Path; print(Path.cwd().parent)"
+        healthy = _run(code, enabled_tools=[])
+        assert healthy["status"] == "success", healthy
+        assert Path(healthy["output"].strip()) == configured
+        if failure == "deleted":
+            shutdown_all_kernels()
+            configured.rmdir()
+        else:
+            configured.chmod(0o500)
+        try:
+            result = _run(code, enabled_tools=[], reset=True)
+        finally:
+            if failure == "unwritable":
+                configured.chmod(0o700)
+
+    assert result["status"] == "success", result
+    assert Path(result["output"].strip()) == tmp_path / "hermes [profile]" / "cache" / "scratch"
+    assert Path(tempfile.gettempdir()) == configured
+    assert str(configured) in caplog.text
+
+
+@pytest.mark.platforms("linux")
+def test_execute_code_recovers_with_multibyte_scratch_path(monkeypatch):
+    # Keep the scratch path under 50 characters while its encoded socket path exceeds 108 bytes.
+    with tempfile.TemporaryDirectory(prefix="k-", dir="/tmp") as root:  # no-tmp: ok — short AF_UNIX test root
+        configured = Path(root) / "temp"
+        configured.mkdir()
+        home = Path(root) / ("界" * 19)
+        monkeypatch.setenv("TMPDIR", str(configured))
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        monkeypatch.setattr(tempfile, "tempdir", None)
+
+        with _kernel_config():
+            code = "from pathlib import Path; print(Path.cwd().parent)"
+            healthy = _run(code, enabled_tools=[])
+            assert healthy["status"] == "success", healthy
+            assert Path(healthy["output"].strip()) == configured
+            shutdown_all_kernels()
+            configured.rmdir()
+
+            try:
+                recovered = _run(code, enabled_tools=[], reset=True)
+                assert recovered["status"] == "success", recovered
+                assert Path(recovered["output"].strip()) == home / "cache" / "scratch"
+            finally:
+                shutdown_all_kernels()
+
+
 class TestSessionStatePersistence(unittest.TestCase):
     def test_state_persists_across_cells(self):
         with _kernel_config():

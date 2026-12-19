@@ -3,6 +3,7 @@ import type { Terminal } from '@xterm/xterm'
 import { writeClipboardText } from '@/lib/clipboard'
 import { triggerHaptic } from '@/lib/haptics'
 import { keybindHandled } from '@/lib/keybinds/handled-keys'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 
 import { terminalClipboardIntent } from './clipboard'
 import { isMacPlatform } from './selection'
@@ -26,14 +27,23 @@ export function bindTerminalActivity(term: Terminal, host: HTMLElement, markActi
     }
   }
 
+  // Capture: xterm's textarea stops a native paste from bubbling.
+  const onPasteActivity = (event: ClipboardEvent) => {
+    if (event.clipboardData?.getData('text/plain')) {
+      markActivity()
+    }
+  }
+
   host.addEventListener('beforeinput', markActivity)
   host.addEventListener('compositionstart', markActivity)
+  host.addEventListener('paste', onPasteActivity, true)
   host.addEventListener('pointerdown', onPointerActivity)
   host.addEventListener('wheel', onWheelActivity)
 
   return () => {
     keyDisposable.dispose()
     host.removeEventListener('beforeinput', markActivity)
+    host.removeEventListener('paste', onPasteActivity, true)
     host.removeEventListener('compositionstart', markActivity)
     host.removeEventListener('pointerdown', onPointerActivity)
     host.removeEventListener('wheel', onWheelActivity)
@@ -100,6 +110,14 @@ export function bindTerminalClipboard(
 
     if (!intent) {
       return true
+    }
+
+    // A browser denies or prompts for clipboard reads (Firefox), so leave the
+    // chord uncancelled: its native paste reaches xterm's textarea, which
+    // brackets it. Returning false keeps the chord itself off the PTY; the
+    // paste listener in bindTerminalActivity records the activity.
+    if (intent === 'paste' && isBrowserHostedDesktop()) {
+      return false
     }
 
     event.preventDefault()

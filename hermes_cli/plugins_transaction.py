@@ -186,7 +186,10 @@ def update_plugin(
                 pc._check_manifest_version({"requires_hermes": feed["min_hermes"]}, target.name)
     refuse_if_installed_removed(target.name, target)
     before = tree_digest(target)
-    with tempfile.TemporaryDirectory(prefix=".update-", dir=target.parent) as directory:
+    # ignore_cleanup_errors: staged clone may still be briefly held on Windows (#146288).
+    with tempfile.TemporaryDirectory(
+        prefix=".update-", dir=target.parent, ignore_cleanup_errors=True,
+    ) as directory:
         staged = Path(directory) / "plugin"
         try:
             if catalog_entry:

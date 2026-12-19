@@ -12,6 +12,7 @@ import re
 import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from enum import Enum
 from typing import Any, Callable, Dict, List, Optional
 
 from hermes_scope import carry as ctx_bound
@@ -51,6 +52,21 @@ class RecallStatus:
     provider_label: str
     count: int
     glyph: str = INDICATOR_GLYPH
+
+
+class RecallOutcome(str, Enum):
+    """Why one provider's prefetch injected what it did this turn (``MemoryManager.recall_outcomes``).
+
+    Content-free by design: a code, never the query, the recalled text or a count of what a provider
+    held back, so it can be logged and shown without leaking what was (not) remembered."""
+
+    RECALLED = "recalled"
+    NO_MATCH = "no_match"            # the provider answered with nothing
+    TRUNCATED = "truncated"          # recalled, but cut to the prefetch size cap
+    TIMED_OUT = "timed_out"          # still running after the prefetch timeout; nothing injected
+    SKIPPED_STUCK = "skipped_stuck"  # an earlier call is still stuck, so this turn did not ask
+    FAILED = "failed"                # the provider raised
+    REFUSED = "refused"              # the caller is not the profile the provider is bound to
 
 
 # Prompts with no semantic signal; single source of truth for the core prefetch gate and

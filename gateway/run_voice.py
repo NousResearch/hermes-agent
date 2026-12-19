@@ -477,7 +477,7 @@ class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
             guild = client.get_guild(guild_id) if client else None
             source.role_authorized = guild is not None and adapter._role_grants(
                 str(user_id), guild=guild, is_dm=False) is True
-        if not await self._authorize_source_prepared(source):  # waits for a cold/reloading scope (#152902)
+        if not await self._authorize_source_prepared(source):  # ty: ignore[missing-attribute]  # waits for a cold/reloading scope (#152902)
             logger.debug("Unauthorized voice input from user %d, ignoring", user_id)
             return
         if adapter._voice_text_channels.get(guild_id) != text_ch_id:  # /voice join moved it during that wait

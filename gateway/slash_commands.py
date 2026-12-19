@@ -577,7 +577,7 @@ class GatewaySlashCommandsMixin(
             if fallback_keys == sibling_keys
             else "stop_command_chat_scope"
         )
-        if fallback_keys and await self._authorize_source_prepared(source):
+        if fallback_keys and await self._authorize_source_prepared(source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             if deferred_fallback_ids:
                 self._revoke_slash_confirm_for_stop(event, *fallback_keys, expected_ids=deferred_fallback_ids)
             processes |= chat_process_ids(fallback_keys)  # their runs are live: no later turn holds them
@@ -1589,7 +1589,7 @@ class GatewaySlashCommandsMixin(
             try:
                 from gateway.platform_registry import platform_registry
                 # The answering bot's registration: a routed chat's profile may not load that plugin.
-                entry = await self._authorize_source_prepared(src, lambda: self._under_authorization_profile(
+                entry = await self._authorize_source_prepared(src, lambda: self._under_authorization_profile(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                     src, lambda: platform_registry.get(src.platform.value)))
                 if not entry or not entry.allow_update_command:
                     return t("gateway.update.platform_not_messaging")

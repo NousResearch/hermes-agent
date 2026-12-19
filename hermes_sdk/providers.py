@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from agent.browser_provider import BrowserProvider
     from agent.context_engine import ContextEngine
     from agent.context_references import ContextCompletionItem, ContextReferenceProvider
-    from agent.delegation_provider import DelegationProvider, DelegationRouteError
+    from agent.delegation_provider import DelegationProvider, DelegationRouteError, RouteContext
     from agent.image_gen_provider import (
         DEFAULT_ASPECT_RATIO,
         ImageGenProvider,
@@ -81,6 +81,7 @@ __all__ = [
     "ModelProvider",
     "PageValue",
     "ProviderProfile",
+    "RouteContext",
     "SecretSource",
     "TTSProvider",
     "TerminalEnvironmentProvider",
@@ -109,6 +110,7 @@ def _exports() -> dict[str, tuple[str, str]]:
         "ContextCompletionItem": ("agent.context_references", "ContextCompletionItem"),
         "DEFAULT_ASPECT_RATIO": ("agent.image_gen_provider", "DEFAULT_ASPECT_RATIO"),
         "DelegationRouteError": ("agent.delegation_provider", "DelegationRouteError"),
+        "RouteContext": ("agent.delegation_provider", "RouteContext"),
         "ErrorKind": ("agent.secret_sources.base", "ErrorKind"),
         "FetchResult": ("agent.secret_sources.base", "FetchResult"),
         "MemoryProvider": ("agent.memory_provider", "MemoryProvider"),

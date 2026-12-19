@@ -1,13 +1,30 @@
 """Profile-scoped service implementations and conversion of host RPC results."""
 
+import asyncio
+import base64
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
 from urllib.parse import unquote
 
 if TYPE_CHECKING:
+    from cron.execution_identity import CronExecution
+    from agent.plugin_llm import PluginLlmStructuredResult
     from hermes_cli.plugins_manifest import PluginManifest
     from hermes_sdk import NavigationDecision, OAuthResponse, OAuthStatus, Services
+    from hermes_sdk.services import (
+        Choice,
+        PostedMessage,
+        SessionHit,
+        SessionInfo,
+        SessionMessage,
+        SessionOrigin,
+        SessionService,
+        SessionUsage,
+    )
+    from hermes_sdk.services import HttpResponse
+    from hermes_sdk.services import Completion, Image
+    from hermes_sdk.models import AccountUsage, ModelRoute, ProviderRow
     from .activation import Registrar
 
 
@@ -62,6 +79,26 @@ class HostPolicy:
 
         with _plugin_home_scope(self._home()):
             return get_write_denied_error(str(path))
+
+    def check_fetch(self, url: str) -> str | None:
+        from agent.redact import contains_secret_prefix
+        from hermes_cli.plugins_loader import _plugin_home_scope
+        from tools.website_policy import check_website_access
+        from utils.url_safety import is_safe_url, normalize_url_for_request
+
+        target = normalize_url_for_request(url)
+        if any(contains_secret_prefix(s) for s in (url, unquote(url), target, unquote(target))):
+            return (
+                "Blocked: URL contains what appears to be an API key or token. "
+                "Secrets must not be sent in URLs."
+            )
+        with _plugin_home_scope(self._home()):
+            denied = check_website_access(target)
+            if denied:
+                return denied["message"]
+            if not is_safe_url(target):
+                return "Blocked: URL is not public http(s), or resolves to a private or internal address"
+        return None
 
     def check_navigation(self, url: str) -> "NavigationDecision":
         from agent.redact import contains_secret_prefix
@@ -150,6 +187,9 @@ class _Secrets:
     def get(self, name: str) -> str | None:
         return self._ctx.declared_secret(name)
 
+    def set(self, name: str, value: str) -> None:
+        self._ctx.set_declared_secret(name, value)
+
     def location(self) -> str:
         return self._ctx.secret_location()
 
@@ -173,6 +213,43 @@ class _Tools:
         return self._ctx.call_tool(name, dict(args))
 
 
+def _picture(image: "Image") -> tuple[str, bytes]:
+    mime, data = image
+    if not isinstance(mime, str) or not isinstance(data, bytes):
+        raise TypeError("An image is a (mime type, bytes) pair")
+    return mime, data
+
+
+def _with_images(messages: Sequence[Mapping[str, object]], images: Sequence["Image"]) -> list[dict[str, object]]:
+    sent = [dict(m) for m in messages]
+    parts: list[object] = []
+    for image in images:
+        mime, data = _picture(image)
+        url = f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
+        parts.append({"type": "image_url", "image_url": {"url": url}})
+    if not parts:
+        return sent
+    for message in reversed(sent):
+        if message.get("role") == "user":
+            content = message.get("content")
+            text = [{"type": "text", "text": content}] if isinstance(content, str) else content
+            message["content"] = [*(text if isinstance(text, list) else ()), *parts]
+            return sent
+    sent.append({"role": "user", "content": parts})
+    return sent
+
+
+def _blocks(inputs: Sequence["str | Image"]) -> list[dict[str, object]]:
+    blocks: list[dict[str, object]] = []
+    for item in inputs:
+        if isinstance(item, str):
+            blocks.append({"type": "text", "text": item})
+        else:
+            mime, data = _picture(item)
+            blocks.append({"type": "image", "data": data, "mime_type": mime})
+    return blocks
+
+
 class _Llm:
     def __init__(self, ctx: "Registrar") -> None:
         self._ctx = ctx
@@ -181,6 +258,7 @@ class _Llm:
         self,
         messages: Sequence[Mapping[str, object]],
         *,
+        images: Sequence["Image"] = (),
         max_tokens: int | None = None,
         task: str | None = None,
         purpose: str | None = None,
@@ -188,13 +266,148 @@ class _Llm:
         timeout: float | None = None,
     ) -> str:
         return self._ctx.llm.complete(
-            [dict(m) for m in messages],
+            _with_images(messages, images),
             max_tokens=max_tokens,
             task=task,
             purpose=purpose,
             temperature=temperature,
             timeout=timeout,
         ).text
+
+    async def acomplete(
+        self,
+        messages: Sequence[Mapping[str, object]],
+        *,
+        images: Sequence["Image"] = (),
+        max_tokens: int | None = None,
+        task: str | None = None,
+        purpose: str | None = None,
+        temperature: float | None = None,
+        timeout: float | None = None,
+    ) -> str:
+        result = await self._ctx.llm.acomplete(
+            _with_images(messages, images),
+            max_tokens=max_tokens,
+            task=task,
+            purpose=purpose,
+            temperature=temperature,
+            timeout=timeout,
+        )
+        return result.text
+
+    def structured(
+        self,
+        instructions: str,
+        inputs: Sequence["str | Image"],
+        *,
+        schema: Mapping[str, object] | None = None,
+        system: str | None = None,
+        max_tokens: int | None = None,
+        task: str | None = None,
+        purpose: str | None = None,
+        temperature: float | None = None,
+        timeout: float | None = None,
+    ) -> "Completion":
+        result = self._ctx.llm.complete_structured(**_structured_call(
+            instructions, inputs, schema, system,
+            max_tokens=max_tokens, task=task, purpose=purpose, temperature=temperature, timeout=timeout,
+        ))
+        return self._completion(result)
+
+    async def astructured(
+        self,
+        instructions: str,
+        inputs: Sequence["str | Image"],
+        *,
+        schema: Mapping[str, object] | None = None,
+        system: str | None = None,
+        max_tokens: int | None = None,
+        task: str | None = None,
+        purpose: str | None = None,
+        temperature: float | None = None,
+        timeout: float | None = None,
+    ) -> "Completion":
+        result = await self._ctx.llm.acomplete_structured(**_structured_call(
+            instructions, inputs, schema, system,
+            max_tokens=max_tokens, task=task, purpose=purpose, temperature=temperature, timeout=timeout,
+        ))
+        return await asyncio.to_thread(self._completion, result)
+
+    def _completion(self, result: "PluginLlmStructuredResult") -> "Completion":
+        from hermes_sdk.services import Completion
+
+        usage = result.usage
+        cached, written = usage.cache_read_tokens, usage.cache_write_tokens
+        buckets = {
+            "input_tokens": max(0, usage.input_tokens - cached - written),
+            "output_tokens": usage.output_tokens,
+            "cache_read_tokens": cached,
+            "cache_write_tokens": written,
+        }
+        return Completion(
+            result.text, result.model, result.parsed, result.provider, usage.input_tokens, usage.output_tokens,
+            self._ctx.models.usage_cost(result.provider, result.model, buckets),
+        )
+
+
+def _structured_call(
+    instructions: str,
+    inputs: Sequence["str | Image"],
+    schema: Mapping[str, object] | None,
+    system: str | None,
+    **options: object,
+) -> dict[str, object]:
+    return {
+        "instructions": instructions,
+        "input": _blocks(inputs),
+        "json_schema": None if schema is None else dict(schema),
+        "json_mode": schema is None,
+        "system_prompt": system,
+        **options,
+    }
+
+
+class _Models:
+    def __init__(self, ctx: "Registrar") -> None:
+        self._ctx = ctx
+
+    def providers(self) -> "tuple[ProviderRow, ...]":
+        from hermes_sdk.models import ProviderRow
+
+        return tuple(_rebuilt(ProviderRow, row) for row in self._ctx.models.providers())
+
+    def models(self, provider: str) -> tuple[str, ...]:
+        return tuple(str(model) for model in self._ctx.models.models(provider))
+
+    def efforts(self, provider: str, model: str) -> tuple[str, ...]:
+        return tuple(str(level) for level in self._ctx.models.efforts(provider, model))
+
+    def known(self, provider: str) -> bool:
+        return self._ctx.models.known(provider) is True
+
+    def route(self) -> "ModelRoute":
+        from hermes_sdk.models import ModelRoute
+
+        return _rebuilt(ModelRoute, self._ctx.models.route())
+
+    def account_usage(self, provider: str) -> "AccountUsage | None":
+        from hermes_sdk.models import AccountUsage, UsageWindow
+
+        value = self._ctx.models.account_usage(provider)
+        if value is None or isinstance(value, AccountUsage):
+            return value
+        if not isinstance(value, Mapping):
+            raise TypeError(f"Expected AccountUsage, got {type(value).__name__}")
+        fields = {str(key): item for key, item in value.items()}
+        windows = fields.pop("windows", ())
+        details = fields.pop("details", ())
+        if not isinstance(windows, (list, tuple)) or not isinstance(details, (list, tuple)):
+            raise TypeError("Expected AccountUsage windows and details")
+        return _rebuilt(AccountUsage, {
+            **fields,
+            "windows": tuple(_rebuilt(UsageWindow, window) for window in windows),
+            "details": tuple(str(detail) for detail in details),
+        })
 
 
 _Value = TypeVar("_Value")
@@ -247,6 +460,111 @@ class _OAuth:
         return bool(self._ctx.oauth.sign_out(client))
 
 
+class _Sessions:
+    def __init__(self, ctx: "Registrar") -> None:
+        self._ctx = ctx
+
+    def list(self, *, limit: int = 20, offset: int = 0) -> "tuple[SessionInfo, ...]":
+        from hermes_sdk.services import SessionInfo
+
+        rows = self._ctx.sessions.list_sessions(limit, offset)
+        return tuple(_rebuilt(SessionInfo, row) for row in rows)
+
+    def transcript(
+        self, session_id: str, *, limit: int | None = None
+    ) -> "tuple[SessionMessage, ...]":
+        from hermes_sdk.services import SessionMessage
+
+        rows = self._ctx.sessions.transcript(session_id, limit)
+        return tuple(_rebuilt(SessionMessage, row) for row in rows)
+
+    def usage(self, session_id: str) -> "SessionUsage | None":
+        from hermes_sdk.services import SessionUsage
+
+        row = self._ctx.sessions.usage(session_id)
+        return None if row is None else _rebuilt(SessionUsage, row)
+
+    def search(self, query: str, *, limit: int = 20) -> "tuple[SessionHit, ...]":
+        from hermes_sdk.services import SessionHit
+
+        rows = self._ctx.sessions.search(query, limit)
+        return tuple(_rebuilt(SessionHit, row) for row in rows)
+
+    def delete(self, session_id: str) -> tuple[str, ...]:
+        return tuple(str(removed) for removed in self._ctx.sessions.delete(session_id))
+
+
+def bind_session(
+    ctx: "Registrar",
+    session_id: str,
+    cwd: Callable[[], str],
+    surface: Callable[[], str],
+    cron: "Callable[[], CronExecution | None]",
+) -> "SessionService":
+    """The session a call serves. Chat operations run on the host in the calling context."""
+    from hermes_sdk.services import PostedMessage, SessionOrigin, SessionService
+
+    def identity() -> "tuple[str, SessionOrigin | None]":
+        answer = ctx.sessions.identity()
+        origin = answer.get("origin")
+        return str(answer.get("key") or ""), None if origin is None else _rebuilt(SessionOrigin, origin)
+
+    def posted(answer: Mapping[str, object]) -> "PostedMessage":
+        message_id = answer.get("message_id")
+        error = answer.get("error")
+        return PostedMessage(
+            bool(answer.get("ok")),
+            None if message_id is None else str(message_id),
+            None if error is None else str(error),
+            lambda mid, text: posted(ctx.sessions.edit(mid, text, str(answer.get("receipt", "")))),
+        )
+
+    def post(text: str) -> "PostedMessage":
+        return posted(ctx.sessions.post(text))
+
+    def ask(question: str, choices: "Sequence[Choice]") -> str | None:
+        offered = [
+            {"value": c.value, "label": c.label, "description": c.description}
+            for c in choices
+        ]
+        answer = ctx.sessions.ask(question, offered)
+        return None if answer is None else str(answer)
+
+    def inject(text: str) -> bool:
+        return bool(ctx.sessions.inject(text))
+
+    return SessionService(session_id, cwd, surface, cron, identity, post, ask, inject)
+
+
+class _Http:
+    def __init__(self, ctx: "Registrar") -> None:
+        self._ctx = ctx
+
+    def request(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: Mapping[str, str] | None = None,
+        json: object = None,
+        content: bytes | None = None,
+        auth: str | None = None,
+        timeout: float = 30.0,
+    ) -> "HttpResponse":
+        from hermes_sdk.services import HttpResponse
+
+        answer = self._ctx.http.request(
+            method,
+            url,
+            headers=None if headers is None else dict(headers),
+            json=json,
+            content=content,
+            auth=auth,
+            timeout=timeout,
+        )
+        return _rebuilt(HttpResponse, answer)
+
+
 def _rebuilt(cls: type[_Value], value: object) -> _Value:
     """*value* as *cls*: a host-mode answer arrives as a field mapping."""
     if isinstance(value, cls):
@@ -265,6 +583,7 @@ def _media_dir(kind: str) -> Path:
 def bind_services(ctx: "Registrar") -> "Services":
     from hermes_sdk import Services
     from hermes_sdk.services import Profiles
+    from .backends import PluginBackends
 
     def profiles() -> Profiles:
         names, active = ctx.sdk_profiles()
@@ -272,7 +591,8 @@ def bind_services(ctx: "Registrar") -> "Services":
 
     return Services(
         _Settings(ctx), _Secrets(ctx), _Llm(ctx), _Redaction(ctx), ctx.policy,
-        _OAuth(ctx), lambda: ctx.media, lambda: Path(ctx.state.data_dir), lambda: Path(ctx.state.profile_home),
+        _OAuth(ctx), _Sessions(ctx), PluginBackends(ctx), _Http(ctx), _Models(ctx),
+        lambda: ctx.media, lambda: Path(ctx.state.data_dir), lambda: Path(ctx.state.profile_home),
         _media_dir, ctx.has_provider, ctx.inventory,
         tools=_Tools(ctx), _profiles=profiles,
         _process_role=ctx.process_role,

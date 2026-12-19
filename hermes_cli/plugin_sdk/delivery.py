@@ -23,6 +23,10 @@ class SdkCallback:
         # Project before the host wire turns live provider and gateway objects into opaque values.
         from hermes_sdk.projection import UnrepresentableValue
 
+        if self.hook.name in _PRICED:
+            from .facts import event_cost
+
+            kwargs = {**kwargs, "cost": event_cost(kwargs)}
         try:
             event = self.hook.snapshot(kwargs)
         except (UnrepresentableValue, TypeError):
@@ -31,6 +35,8 @@ class SdkCallback:
             raise
         return self.callback(event, str(kwargs.get("session_id") or ""))
 
+
+_PRICED = frozenset({"post_api_request", "post_auxiliary_call"})
 
 _TRANSFORM_FIELDS = MappingProxyType({
     "transform_llm_output": "response_text",

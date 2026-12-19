@@ -8,7 +8,7 @@ from inspect import get_annotations
 from ipaddress import IPv4Address, ip_address
 from math import isfinite
 from types import MappingProxyType, UnionType
-from typing import Literal, NewType, TypeAlias, TypeGuard, Union, get_args, get_origin
+from typing import Literal, NewType, TypeAlias, TypeGuard, Union, get_args, get_origin, is_typeddict
 from urllib.parse import urlsplit
 
 Json: TypeAlias = (
@@ -85,6 +85,8 @@ def _matches(t: object, value: Json) -> bool:
         return type(value) is t.__supertype__
     if t is Json:
         return True  # Already validated by the recursive copy.
+    if is_typeddict(t):
+        return type(value) is dict and set(value) == set(t.__annotations__)
     if get_origin(t) is dict:
         return isinstance(value, dict)
     origin, args = get_origin(t), get_args(t)

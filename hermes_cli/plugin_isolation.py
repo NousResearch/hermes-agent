@@ -67,7 +67,10 @@ HOST_SKIPPED_CTX_METHODS: dict[str, str] = {
 
 # Live ctx facades the host reaches by method call; each call returns plain data.
 HOST_REMOTE_FACADES: frozenset[str] = frozenset({
-    "state", "llm", "media", "policy", "oauth", "platform_actions", "subagent_lifecycle", "delegation_backends",
+    "state", "llm", "media", "policy", "oauth", "http", "platform_actions", "subagent_lifecycle", "delegation_backends",
+    "sessions",
+    "backends",
+    "models",
 })
 
 # Object-taking ctx methods and the ABC the parent checks. The host sends the object's method table

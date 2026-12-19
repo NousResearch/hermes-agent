@@ -200,6 +200,10 @@ class LocalSessionPolicy:
     # An ACP session's edit approval (``session.mutate edit_policy``; main's ACP modes): ``ask`` (Default),
     # ``workspace_session`` (Accept Edits) or ``session`` (Don't Ask). Sensitive paths always ask.
     edit_approval_policy: str = 'ask'
+    # Toolsets of plugins the session's project recommends and the user accepted for it
+    # (``hermes_cli.plugins_project``), decided once at creation: on for this session only, never
+    # written to the profile, and a later accept or revoke applies to new chats, not this one.
+    project_toolsets: tuple[str, ...] = ()
 
     def client_env(self):
         return None if self.client_env_json is None else json.loads(self.client_env_json)
@@ -316,7 +320,8 @@ class LocalSessionPolicy:
             return self.toolsets
         # The workspace decision is the creation-time one: a project file the agent writes mid-session must
         # not switch this conversation's toolsets (prompt cache). Only a profile change (``focus`` off) does.
-        return tuple(sorted(_resolve_toolsets({}, config, self.source, self.safe_mode, self.coding_posture)))
+        resolved = _resolve_toolsets({}, config, self.source, self.safe_mode, self.coding_posture)
+        return tuple(sorted(set(resolved) | set(self.project_toolsets)))
 
     def current_reasoning_config(self, runner, session_key=None):
         """The next turn's reasoning: a typed session /reasoning (the messaging handler's override), else
@@ -534,6 +539,11 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
     named = workspace_posture and source != 'tool' and cwd_named and 'toolsets' not in params
     coding_posture = named and _in_coding_workspace(config, source, cwd)
     enabled = _resolve_toolsets(params, config, source, safe_mode, coding_posture, bypass=ignore_user_config)
+    project_toolsets = ()
+    if cwd_named and source != 'tool' and 'toolsets' not in params and not ignore_user_config:
+        from hermes_cli.plugins_project import session_toolsets
+        project_toolsets = session_toolsets(cwd, config, set(enabled))
+        enabled |= set(project_toolsets)
     terminal = build_profile_terminal_scope(get_hermes_home()) if profile_terminal else default_terminal_scope()
     # The client's launch folder is a path on THIS host: a remote or container backend keeps its own
     # configured cwd unless the user picked this folder for the session.
@@ -560,7 +570,7 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
                               safe_mode=safe_mode, ignore_user_config=ignore_user_config,
                               coding_posture=coding_posture, client_env_json=client_env,
                               client_env_remote=client_env is not None and not client_local,
-                              client_env_rules_json=rules)
+                              client_env_rules_json=rules, project_toolsets=project_toolsets)
 
 
 def terminal_uses_host_cwd(terminal):
@@ -1237,6 +1247,9 @@ def restore_policy(data):
             raise _policy_refused('skills_prompt', 'the stored skills prompt is not a string')
         if type(policy.coding_posture) is not bool:
             raise _policy_refused('coding_posture', 'the stored flag is not a boolean')
+        if not isinstance(policy.project_toolsets, (list, tuple)) or any(
+                not isinstance(name, str) for name in policy.project_toolsets):
+            raise _policy_refused('project_toolsets', 'the stored project toolsets are not a list of names')
         if not _valid_client_env(policy.client_env_json):
             raise _policy_refused('client_env_json', 'the stored client environment map is malformed')
         if type(policy.client_env_remote) is not bool:
@@ -1268,7 +1281,8 @@ def restore_policy(data):
         # ``acp``; local-interactive approval reads cli/tui/gui/acp), so a peer-refreshed ``local``
         # receipt runs under the label its platform says it was created with.
         source = _LABEL_FOR_PLATFORM[policy.platform] if policy.source == 'local' else policy.source
-        return replace(policy, source=source, toolsets=tuple(policy.toolsets))
+        return replace(policy, source=source, toolsets=tuple(policy.toolsets),
+                       project_toolsets=tuple(policy.project_toolsets))
     except AuthorityRefusal:
         # A refusal that already names its field keeps its own reason (it is a ValueError subclass,
         # so the blanket wrap below would otherwise flatten it back to the bare code).

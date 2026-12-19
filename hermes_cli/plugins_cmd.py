@@ -1304,6 +1304,12 @@ def _action_pack(args):
     pack_command(args)
 
 
+def _action_project(args):
+    from hermes_cli.plugins_project import cmd_project
+    if cmd_project(args):
+        sys.exit(1)
+
+
 def _action_idle_tasks(args):
     from hermes_cli.plugins_idle_tasks import cmd_idle_tasks
     cmd_idle_tasks(args.name, pause=args.pause, resume=args.resume)
@@ -1345,6 +1351,7 @@ _PLUGIN_ACTIONS = {
     "ls": lambda args: cmd_list(args),
     "doctor": lambda args: cmd_plugin_doctor(args.target, ci=getattr(args, "ci", False)),
     "pack": _action_pack,
+    "project": _action_project,
     "show": lambda args: cmd_show(args.name),
     "info": lambda args: _catalog().cmd_info(args.name),
     **dict.fromkeys(("config", "configure", "settings"), lambda args: _settings_cli().cmd_config(args.name)),

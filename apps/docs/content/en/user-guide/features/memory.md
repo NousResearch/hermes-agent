@@ -280,6 +280,10 @@ Beyond viewing, the journey is also where you **prune and correct** what Hermes 
 
 The same `list` / `delete <id>` / `edit <id>` subcommands work from the in-chat `/journey` command on the CLI, and the desktop panel offers edit/delete on nodes directly.
 
+### Memory dates
+
+Each memory entry carries its own dates: when it was **first seen**, when it was last **corrected**, and when it was last **confirmed** (saved again, added or corrected). Correcting one entry re-dates only that entry, and a corrected entry keeps the day it was first learned. Entries saved before Hermes kept these dates, or written into `MEMORY.md`/`USER.md` by hand, show an **unknown** date instead of the file's save time. The dates live beside each file in `memories/MEMORY.md.dates.json` and `memories/USER.md.dates.json`; the `hermes journey --json` payload exposes them per memory card as `firstSeen`, `corrected` and `confirmed`.
+
 ## Configuration
 
 ```yaml

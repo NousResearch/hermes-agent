@@ -3,6 +3,9 @@ Entries are joined by ``ENTRY_DELIMITER``; budgets are in chars (model-independe
 Module state that tests monkeypatch (``get_memory_dir``, ``fcntl``/``msvcrt``) stays
 in ``tools.memory_tool`` and is read lazily."""
 
+import difflib
+import hashlib
+import json
 import logging
 import os
 import re
@@ -23,6 +26,62 @@ MEMORY_BLOCK_HEADERS = {
     "memory": "MEMORY (your personal notes)", "user": "USER PROFILE (who the user is)"}
 
 ENTRY_DELIMITER = "\n§\n"
+
+
+def _dates_path(path: Path) -> Path:
+    """Per-entry dates ledger beside the memory file (``MEMORY.md.dates.json``)."""
+    return path.with_suffix(path.suffix + ".dates.json")
+
+
+def _entry_key(entry: str) -> str:
+    return hashlib.sha256(entry.strip().encode("utf-8")).hexdigest()
+
+
+def _load_dates(path: Path) -> dict[str, dict[str, Optional[int]]]:
+    try:
+        data = json.loads(_dates_path(path).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
+
+
+def entry_dates(path: Path, entries: list[str]) -> list[Optional[dict[str, Optional[int]]]]:
+    """``{"first_seen", "corrected", "confirmed"}`` epoch seconds per entry, or None when the
+    entry predates the ledger (hand-written, imported, cloned): its age is unknown, never the
+    file's save time, because one write re-dates every entry in the file."""
+    ledger = _load_dates(path)
+    return [ledger.get(_entry_key(e)) for e in entries]
+
+
+def _record_dates(path: Path, before: list[str], after: list[str], confirmed: tuple[str, ...] = ()) -> None:
+    """Date what this write changed. Untouched entries keep their record (or stay unknown);
+    an entry rewritten in place (replace/patch, matched by position) keeps the first-seen day
+    of the text it corrects; a new entry is first seen now; each *confirmed* entry (saved again
+    while already stored) re-dates its last confirmation. Records for entries no longer in the file are dropped. Callers hold the
+    memory file's lock; a ledger failure never fails the memory write."""
+    ledger, now = _load_dates(path), int(time.time())
+    corrects: dict[str, str] = {}
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, before, after, autojunk=False).get_opcodes():
+        if tag == "replace":
+            corrects.update(zip(after[j1:j2], before[i1:i2]))
+    kept, out = set(before), {}
+    for entry in after:
+        key = _entry_key(entry)
+        if entry in kept:
+            if key in ledger:
+                out[key] = ledger[key]
+        elif entry in corrects:
+            old = ledger.get(_entry_key(corrects[entry])) or {}
+            out[key] = {"first_seen": old.get("first_seen"), "corrected": now, "confirmed": now}
+        else:
+            out[key] = {"first_seen": now, "corrected": None, "confirmed": now}
+    for entry in confirmed:
+        key = _entry_key(entry)
+        out[key] = {**(out.get(key) or {"first_seen": None, "corrected": None}), "confirmed": now}
+    try:
+        atomic_write_text(_dates_path(path), json.dumps(out, sort_keys=True), tmp_prefix=".mem_", create_mode=0o600)
+    except OSError as exc:
+        logger.debug("memory dates ledger not written for %s: %s", path.name, exc)
 
 
 def _scan_memory_content(content: str) -> Optional[str]:
@@ -400,6 +459,7 @@ class MemoryStore:
 
             mkdir_under_hermes_home(path.parent)
             self._write_file(path, result[0])
+            _record_dates(path, before, result[0])
             return self._success_response(target, result[1], **extra_fields)
 
     def add(self, target: str, content: str) -> dict[str, Any]:
@@ -411,7 +471,8 @@ class MemoryStore:
             return _error(scan_error, "scan_blocked")
 
         def _add(entries, limit):
-            if content in entries:
+            if content in entries:  # saving a stored fact again confirms it
+                _record_dates(self._path_for(target), entries, entries, confirmed=(content,))
                 return self._success_response(target, "Entry already exists (no duplicate added).")
             if len(ENTRY_DELIMITER.join(entries + [content])) > limit:
                 return self._add_overflow(target, content, limit)
@@ -637,6 +698,9 @@ class MemoryStore:
                     "over_budget")
             if not commit:
                 return {"success": True, "matched_entries": matched}
+            if again := tuple(c for op in ops if op.get("action") == "add"
+                              and (c := str(op.get("content") or op.get("new_text") or "").strip()) in entries):
+                _record_dates(self._path_for(target), entries, entries, confirmed=again)  # saved again = confirmed
             # op index -> full entry text its replace/remove selected (#117952), 1-based to
             # match the "Operation N" error numbering the model sees for failed ops.
             replaced, removed, patched = {}, {}, {}

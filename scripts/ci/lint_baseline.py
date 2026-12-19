@@ -6,7 +6,7 @@ once so pull requests can restore the exact baseline for ``HEAD^1`` from cache i
 of checking out a full ``git worktree`` and re-running both linters on the base commit.
 On a cache miss, ``diff`` checks out the base commit in a temporary worktree. The blocking
 gate checks unchanged callers too. Local ``ty-gate`` keeps the most recent full isolated
-base report in the Git directory, including advisory test diagnostics.
+base report in the shared Git directory, including advisory test diagnostics.
 """
 
 from __future__ import annotations
@@ -153,9 +153,8 @@ def _ty_version_of(cmd: list[str]) -> str | None:
     return parts[1] if len(parts) >= 2 and parts[0] == "ty" else None
 
 
-def resolve_ty(repo: Path) -> list[str]:
+def resolve_ty(pin: str) -> list[str]:
     """Command prefix for the pinned ty: a matching install, else ``uvx ty@<pin>``."""
-    pin = pinned_ty_version(repo)
     candidates = [Path(sys.prefix) / "bin" / "ty", Path(sys.prefix) / "Scripts" / "ty.exe"]
     on_path = shutil.which("ty")
     if on_path:
@@ -691,30 +690,55 @@ def _has_external_ty_config() -> bool:
     return any((Path(root) / "ty/ty.toml").is_file() for root in (config_home, appdata) if root)
 
 
+@contextmanager
+def _base_lock(cache: Path) -> Generator[None]:
+    """Coalesce simultaneous POSIX cache misses. Atomic replacement suffices without flock."""
+    if os.name != "posix":
+        yield
+        return
+    import fcntl
+
+    try:
+        handle = cache.with_suffix(".lock").open("ab")
+    except OSError:
+        yield
+        return
+    with handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        except OSError:
+            pass  # e.g. an unsupported network filesystem: still run the check
+        yield
+
+
 def _local_base_ty(
-    repo: Path, base_sha: str, ty_cmd: str | list[str], ty_python: Path, *, cacheable: bool,
+    repo: Path, base_sha: str, ty_cmd: str | list[str], ty_python: Path, *, cache_pin: str | None,
 ) -> str:
-    """Keep one base per checkout. The commit covers all tracked base configs and sources."""
-    if cacheable:
-        git_dir = _git(repo, "rev-parse", "--absolute-git-dir").stdout.strip()
-        cache = Path(git_dir) / "hermes-ty-base"
-        key = json.dumps(["local", KEY_SCHEMA_VERSION, base_sha, pinned_ty_version(repo), sys.platform])
+    """One isolated base report per clone, shared by its linked worktrees. Never cache HEAD."""
+    def scan() -> str:
+        with _base_worktree(repo, base_sha) as wt:
+            return _run_ty(wt, None, ty_cmd, ty_python=ty_python)
+
+    if cache_pin is None:
+        return scan()
+    common = _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
+    cache = Path(common) / "hermes-ty-base"
+    key = json.dumps(["local", KEY_SCHEMA_VERSION, base_sha, cache_pin, sys.platform,
+                      sys.version_info[:2], sys.executable])
+    with _base_lock(cache):
         try:
             digest, _, report = cache.read_text(encoding="utf-8-sig").partition("\n")
+            if report and digest == hashlib.sha256((key + report).encode()).hexdigest():
+                return report
         except (OSError, UnicodeError):
-            report = ""
-        if report and digest == hashlib.sha256((key + report).encode()).hexdigest():
-            return report
-
-    with _base_worktree(repo, base_sha) as wt:
-        report = _run_ty(wt, None, ty_cmd, ty_python=ty_python)
-    if cacheable:
+            pass
+        report = scan()
         digest = hashlib.sha256((key + report).encode()).hexdigest()
         try:
             _atomic_write_text(cache, f"{digest}\n{report}")
         except OSError as exc:
             print(f"ty gate: could not cache base report: {exc}", file=sys.stderr)
-    return report
+        return report
 
 
 def cmd_ty_gate(args: argparse.Namespace) -> int:
@@ -733,14 +757,15 @@ def cmd_ty_gate(args: argparse.Namespace) -> int:
         print(f"ty gate: 0 files changed vs {base_sha[:12]} (ok)")
         return 0
     try:
-        ty_cmd: str | list[str] = args.ty_bin if args.ty_bin != "ty" else resolve_ty(repo)
+        pin = pinned_ty_version(repo) if args.ty_bin == "ty" else None
+        ty_cmd: str | list[str] = resolve_ty(pin) if pin is not None else args.ty_bin
         # Overlap tokenization with ty, but never hold two full type graphs in memory.
         with _ty_analysis_python(args.ty_python) as ty_python, ThreadPoolExecutor(max_workers=1) as pool:
             context = pool.submit(_build_diff_context, repo, base_sha, args.head, changes, renames)
             head_ty = _run_ty(repo, None, ty_cmd, ty_python=ty_python)
             base_ty = _local_base_ty(
                 repo, base_sha, ty_cmd, ty_python,
-                cacheable=args.ty_bin == "ty" and args.ty_python is None and not _has_external_ty_config(),
+                cache_pin=pin if args.ty_python is None and not _has_external_ty_config() else None,
             )
             line_map, base_sigs, head_sigs = context.result()
     except RuntimeError as exc:

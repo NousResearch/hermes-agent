@@ -149,6 +149,11 @@
   },
   {
     "path": "hermes_cli/doctor_platform.py",
+    "symbol": "_check_windows_profile_home_leftovers",
+    "kind": "bare_which"
+  },
+  {
+    "path": "hermes_cli/doctor_platform.py",
     "symbol": "_macos_desktop_dr",
     "kind": "bare_which"
   },

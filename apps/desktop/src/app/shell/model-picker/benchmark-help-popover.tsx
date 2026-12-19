@@ -2,6 +2,7 @@ import { randomUuid } from '@hermes/shared'
 import { ExternalLink, Info } from 'lucide-react'
 import { type KeyboardEvent, type PointerEvent, useEffect, useId, useRef, useState } from 'react'
 
+import { handleExternalAnchorAuxClick, handleExternalAnchorClick } from '@/lib/external-open'
 import { cn } from '@/lib/utils'
 
 import type { ModelPickerCopy } from './copy'
@@ -259,6 +260,7 @@ export function BenchmarkHelpPopover({ copy, onOpenChange, pickerOpenId }: Bench
           aria-label={`${copy.viewBench}${copy.opensInNewTab}`}
           className="mp-help-link"
           href="https://portal.nousresearch.com/bench"
+          onAuxClick={event => handleExternalAnchorAuxClick(event, 'https://portal.nousresearch.com/bench')}
           onClick={event => {
             const input =
               event.detail === 0
@@ -275,6 +277,7 @@ export function BenchmarkHelpPopover({ copy, onOpenChange, pickerOpenId }: Bench
               inputMethod: input,
               pickerOpenId
             })
+            handleExternalAnchorClick(event, 'https://portal.nousresearch.com/bench')
           }}
           onPointerDown={event => {
             lastPointerType.current = event.pointerType === 'touch' ? 'touch' : 'pointer'

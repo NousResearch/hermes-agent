@@ -9,6 +9,7 @@ import { Input } from '@/components/ui/input'
 import { Loader } from '@/components/ui/loader'
 import { getGlobalModelOptions, profileScopeKey } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { handleExternalAnchorAuxClick, handleExternalAnchorClick } from '@/lib/external-open'
 import { ExternalLink, Loader2 } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import {
@@ -406,7 +407,9 @@ function ConfirmingModelPanel({
     p => String(p.slug).toLowerCase() === flow.providerSlug.toLowerCase()
   )
 
-  const price = providerRow?.pricing?.[flow.currentModel]
+  // Usage-window plans cover requests under the plan allowance; keep pay-as-you-go Mtok rates off the onboarding confirm card.
+  const price =
+    providerRow?.plan_usage?.kind === 'usage_window' ? undefined : providerRow?.pricing?.[flow.currentModel]
   const freeTier = providerRow?.free_tier
 
   return (
@@ -569,7 +572,13 @@ function ProviderAccountNotice({ provider }: { provider: OAuthProvider }) {
 export function DocsLink({ children, href }: { children: React.ReactNode; href: string }) {
   return (
     <Button asChild size="xs" variant="text">
-      <a href={href} rel="noreferrer" target="_blank">
+      <a
+        href={href}
+        onAuxClick={event => handleExternalAnchorAuxClick(event, href)}
+        onClick={event => handleExternalAnchorClick(event, href)}
+        rel="noreferrer"
+        target="_blank"
+      >
         <ExternalLink className="size-3" />
         {children}
       </a>

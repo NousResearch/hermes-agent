@@ -1,13 +1,14 @@
 import type { ModelOptionProvider, ModelOptionsResult, ProviderUsage } from '@hermes/shared'
 import { fuzzyRank, modelSearchText } from '@hermes/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ReactElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import { localModelsKey, localModelsOwner } from '@/store/local-runtime-jobs'
+import { setShowModelPricing } from '@/store/model-pricing'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 import type { LocalRuntimeJob } from '@/types/hermes'
 
@@ -16,6 +17,9 @@ import { ModelPickerDialog } from './model-picker'
 // The jobs query refetches on mount and would replace a seeded cache entry with
 // whatever the backend answers; answering with the seeded jobs keeps the two equal.
 const seededJobs: { current: readonly LocalRuntimeJob[] } = vi.hoisted(() => ({ current: [] }))
+
+const startManualProviderOAuth = vi.hoisted(() => vi.fn())
+vi.mock('@/store/onboarding', () => ({ startManualProviderOAuth }))
 
 vi.mock('@/hermes', () => ({
   getLocalModelsJobs: vi.fn(async () => ({ jobs: [...seededJobs.current] })),
@@ -101,11 +105,23 @@ beforeEach(() => {
   setRuntimeJobs([])
   // These suites exercise the local-models rows, which ship behind --local.
   $localModelsEnabled.set(true)
+  // Prices are opt-in chrome; tests that assert them turn the setting on themselves.
+  setShowModelPricing(false)
 })
 
 afterEach(() => {
   cleanup()
+  setShowModelPricing(false)
   vi.clearAllMocks()
+})
+
+it('offers sign-in for a model-less expired provider on the dialog owner', async () => {
+  vi.mocked(requestModelOptions).mockResolvedValue({ providers: [{ name: 'Example', reauth_required: true, slug: 'example' }] })
+  const onOpenChange = vi.fn()
+  renderPicker({ onOpenChange, ownerConnectionId: 'remote', profile: 'target', setupProfile: 'alias' })
+  fireEvent.click(await screen.findByText('Sign in again'))
+  expect(onOpenChange).toHaveBeenCalledWith(false)
+  expect(startManualProviderOAuth).toHaveBeenCalledWith('example', { connectionId: 'remote', profile: 'alias' })
 })
 
 describe('persistent pooled usage in the dialog', () => {
@@ -503,6 +519,7 @@ describe('ModelPickerDialog plan usage', () => {
   })
 
   it('keeps prices and shows no plan chrome for a credit-grant subscription', async () => {
+    setShowModelPricing(true)
     vi.mocked(requestModelOptions).mockResolvedValue({
       providers: [
         {
@@ -544,6 +561,7 @@ describe('ModelPickerDialog plan usage', () => {
   })
 
   it('shows no sections or usage chips for a credit-grant account', async () => {
+    setShowModelPricing(true)
     vi.mocked(requestModelOptions).mockResolvedValue({
       providers: [
         {
@@ -638,6 +656,65 @@ describe('ModelPickerDialog plan usage', () => {
     )
     expect([tone('0.4×'), tone('10×'), tone('20×'), tone('55×')]).toEqual(['low', 'low', 'mid', 'high'])
   })
+
+  it('shows per-Mtok prices beside the multiplier only when the pricing setting is on', async () => {
+    vi.mocked(requestModelOptions).mockResolvedValue({
+      providers: [
+        {
+          slug: 'nous',
+          name: 'Nous',
+          models: ['example/model-d', 'example/model-b', 'example/model-free:free'],
+          authenticated: true,
+          plan_usage: WINDOW_USAGE,
+          ...WINDOW_CHIPS,
+          pricing: {
+            'example/model-b': { input: '$3.00', output: '$15.00', free: false },
+            'example/model-d': { input: '$1.00', output: '$5.00', free: false },
+            'example/model-free:free': { input: 'Free', output: 'Free', free: true }
+          }
+        }
+      ]
+    })
+    renderPicker({ currentModel: 'example/model-d', currentProvider: 'nous' })
+
+    // Off (the default): the plan's multiplier/Free chips own the row and no prices paint.
+    expect(await screen.findByText('15×')).toBeTruthy()
+    expect(screen.queryByText('$1.00 / $5.00')).toBeNull()
+
+    act(() => setShowModelPricing(true))
+
+    expect(await screen.findByText('$1.00 / $5.00')).toBeTruthy()
+    expect(screen.getByText('$3.00 / $15.00')).toBeTruthy()
+    // The multipliers stay beside the prices.
+    expect(screen.getByText('15×')).toBeTruthy()
+    expect(screen.getByText('1×')).toBeTruthy()
+    // A free row is labelled once, by the multiplier chip — the price column does not repeat it.
+    expect(screen.getAllByText('Free')).toHaveLength(1)
+  })
+})
+
+describe('ModelPickerDialog model pricing setting', () => {
+  it('shows $/Mtok prices on a standard provider once the pricing setting is on', async () => {
+    vi.mocked(requestModelOptions).mockResolvedValue({
+      providers: [
+        {
+          slug: 'openrouter',
+          name: 'OpenRouter',
+          models: ['example/model-d'],
+          authenticated: true,
+          pricing: { 'example/model-d': { input: '$1.00', output: '$5.00', free: false } }
+        }
+      ]
+    })
+    renderPicker({ currentModel: 'example/model-d', currentProvider: 'openrouter' })
+
+    await screen.findByText('example/model-d')
+    expect(screen.queryByText('$1.00 / $5.00')).toBeNull()
+
+    act(() => setShowModelPricing(true))
+
+    expect(await screen.findByText('$1.00 / $5.00')).toBeTruthy()
+  })
 })
 
 describe('ModelPickerDialog search ranking', () => {
@@ -690,5 +767,32 @@ describe('ModelPickerDialog search ranking', () => {
 
       expect(rows).toContain(expected)
     })
+  })
+})
+
+describe('Enter with no query', () => {
+  // The provider order changed (Nous first, then alphabetical); Enter must still keep the
+  // current model instead of committing whichever row the new order put on top.
+  it.each([
+    ['without Nous', []],
+    ['with Nous connected', [{ slug: 'nous', name: 'Nous Portal', models: ['hermes-test'], authenticated: true }]]
+  ])('keeps the current model %s', async (_label, extra) => {
+    vi.mocked(requestModelOptions).mockResolvedValue({
+      model: 'gemini-test',
+      provider: 'google',
+      providers: [
+        { slug: 'google', name: 'Google', models: ['gemini-test'], is_current: true, authenticated: true },
+        { slug: 'anthropic', name: 'Anthropic', models: ['claude-test'], authenticated: true },
+        ...extra
+      ]
+    })
+    const onSelect = vi.fn()
+    renderPicker({ currentModel: 'gemini-test', currentProvider: 'google', onSelect })
+
+    await screen.findByText('claude-test')
+    fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' })
+
+    await waitFor(() => expect(onSelect).toHaveBeenCalled())
+    expect(onSelect.mock.calls[0][0]).toMatchObject({ model: 'gemini-test', provider: 'google' })
   })
 })

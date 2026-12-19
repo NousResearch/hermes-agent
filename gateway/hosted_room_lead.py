@@ -48,12 +48,11 @@ def lead_member(room: DiscussionRoom, context: Mapping[str, str]) -> DiscussionM
 def routes_through_lead(discussion: _ValidatedEvent, room: DiscussionRoom, events: Sequence[_ValidatedEvent]) -> bool:
     """A human message that opens a new thread and addresses nobody goes to the lead first."""
     from gateway.hosted_room_context import scheduled_post_kind
-    from gateway.hosted_room_discussion import _MENTION_RE
+    from gateway.hosted_room_discussion import resolve_mentions
 
     if scheduled_post_kind(discussion.actor) is not None:
         return False
-    handles = {member.handle.casefold() for member in room.members} | {"all", "everyone"}
-    if any(match.group(1).casefold() in handles for match in _MENTION_RE.finditer(str(discussion.payload["text"]))):
+    if resolve_mentions((str(discussion.payload["text"]),), room.members, default_all=False):
         return False
     thread_id = discussion.payload["thread_id"]
     return not any(
@@ -103,12 +102,21 @@ def _first_assign_object(text: str) -> Mapping[str, Any] | None:
 
 def parse_assignment(text: Any, room: DiscussionRoom) -> tuple[str, ...]:
     """Member ids the lead's answer names, in roster order; empty when it names none (or is not JSON)."""
+    from gateway.hosted_room_discussion import _MENTION_RE, resolve_mentions
+
     answer = _first_assign_object(str(text or ""))
     picked = answer.get("assign") if answer is not None else None
     if not isinstance(picked, list):
         return ()
-    handles = {str(item).strip().lstrip("@").casefold() for item in picked if isinstance(item, str)}
-    return tuple(member.member_id for member in room.members if member.handle.casefold() in handles)
+    tokens = [
+        f"@{tag}"
+        for item in picked
+        if isinstance(item, str)
+        and (tag := item.strip().lstrip("@"))
+        and tag.casefold() not in {"all", "everyone"}
+        and _MENTION_RE.fullmatch(f"@{tag}")
+    ]
+    return tuple(member.member_id for member in resolve_mentions(tokens, room.members, default_all=False))
 
 
 def assignment(events: Sequence[_ValidatedEvent], discussion_event_id: str) -> _ValidatedEvent | None:

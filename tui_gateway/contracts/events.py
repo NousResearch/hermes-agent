@@ -62,6 +62,8 @@ class GatewayReadyPayload(Payload):
     # WebSocket transport bound to a session authority: session verbs speak the canonical wire
     # (``runtime.describe`` / ``session.create source=…``), so an explicit attach must negotiate it.
     session_authority: bool | None = None
+    # Accepts ordinary reply formats as well as HUD/live voice on canonical submissions.
+    reply_surface: bool | None = None
     #: Content etag of ``skin`` (``change_watcher.skin_etag``): a client that already holds this
     #: skin body can tell it is unchanged without comparing the body. Reconnects are the case this
     #: exists for; a first connect has no cache either way.
@@ -329,6 +331,9 @@ class MessageCompletePayload(Payload):
     persisted_turn: PersistedTurn | None = None
     #: An interrupted turn its interrupter will continue (``session.interrupt`` ``resume``): not stopped for good.
     paused: bool | None = None
+    #: The session store did not take this turn's reply (``storage_errors.classify_persistence_error``
+    #: cause, e.g. ``disk``); ``warning`` says so. A viewer offers no resume for it.
+    unsaved: str | None = None
 
 
 event("message.complete", MessageCompletePayload, doc="The turn ended: final text, usage and outcome.")
@@ -661,6 +666,18 @@ class SideAgentCompletePayload(Payload):
 event("background.complete", SideAgentCompletePayload, doc="A /background side agent finished.")
 event("btw.complete", SideAgentCompletePayload, doc="A /btw side question was answered.")
 event("preview.restart.complete", SideAgentCompletePayload, doc="The hidden preview-restart agent finished.")
+
+
+class PromptSuggestionPayload(Payload):
+    """``gateway/session_prompt_suggestion.publish_suggestion``: the likely next message after the
+    turn whose ``message.start`` carried ``turn_id``; published only while the session is idle on it."""
+
+    text: str
+    turn_id: str
+
+
+event("prompt.suggestion", PromptSuggestionPayload,
+      doc="Ghost text for an empty composer after a finished turn; accepting it fills the draft, never sends.")
 
 
 class PreviewRestartProgressPayload(Payload):

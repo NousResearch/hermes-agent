@@ -204,7 +204,7 @@ def bundled_permission_host_app(driver_cmd: Optional[str]) -> Optional[str]:
         return None
     app_path = _resolve_cua_driver_app_path(driver_cmd)
     if app_path:
-        _validate_cua_driver_app_signature(app_path)
+        _validate_cua_driver_app_signature(app_path, timeout=15)
     return app_path
 
 

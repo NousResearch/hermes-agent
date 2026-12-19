@@ -71,7 +71,8 @@ export function getCronJob(jobId: string): Promise<CronJob> {
 
 /** A Run-history row: a run session, plus the verdict of its own matched scheduler execution. */
 export interface CronRunRow extends SessionInfo {
-  execution_outcome?: { delivery_outcome?: string; status: string }
+  /** `blocked`: this execution was a fire the pre-run check refused (its own error carries the marker). */
+  execution_outcome?: { blocked?: boolean; delivery_outcome?: string; status: string }
 }
 
 export async function getCronJobRuns(jobId: string, limit = 20, scope?: CronOwnerScope): Promise<CronRunRow[]> {

@@ -144,6 +144,42 @@ screen, and clicks, typing and scrolling land there, while the agent's switch is
   still offered, for `device="user"` only.
 - Tested on Linux (X11). The same commands run on macOS and Windows where cua-driver supports them.
 
+## Routines that need your computer
+
+A routine (scheduled job) runs where Hermes runs, not on your computer. A routine that works on your
+computer's files or programs declares that with `requires_device`:
+
+- `requires_device: user`: the computer attached to the chat the routine was created from.
+- `requires_device: <device id>`: one particular computer that has connected to this Hermes.
+
+Just before each run, Hermes checks that the computer's Desktop app is connected with this setting
+**On**. If it is not (the laptop is asleep, the app is closed, or you turned it Off), the run is
+skipped and reported as blocked, naming the computer and when this routine last saw it connected.
+It is never run on another machine or on the agent's own machine instead, and the next scheduled
+time checks again. `cron.preflight: false` does not turn this check off. Routines without
+`requires_device` are server-only and run as usual whether or not your computer is connected.
+
+Each check is stamped on the routine as `device_probe` (`connected`, `checked_at`, `last_seen_at`),
+shown alongside `requires_device` when you list routines, so you can tell how fresh the answer is.
+Hybrid mode does not make a routine portable: only `requires_device` says it needs your computer.
+
+In the Desktop app, open a routine in **Routines**: its **Where it runs** card shows, each on its own
+line, the machine it runs on, the computer it needs (or "Nothing on your computer" for a server-only
+routine) and the last check of that computer with its time (older than a day reads as possibly
+changed). For an agent on another machine, **Needs this computer** sets or clears the dependency on
+the computer you are using. Before it is turned on, and before such a routine is resumed, the app
+lists whatever here would leave the computer disconnected while you are away and asks you to
+confirm:
+
+- the agent's **This computer** setting is **Off**;
+- **Minimize to tray** is off, so closing Hermes disconnects it;
+- **Keep awake** is not **Always**, so a timed sleep disconnects it.
+
+A routine that needs a different computer is shown but not changed from here, and a browser window
+(which has no device bridge) says it cannot keep a computer connected. The check only decides whether
+a run may start: a routine's own run is a fresh session, so it does not gain the `device` parameter
+from this setting.
+
 ## For developers
 
 The wire contract is `client.capabilities {device}` (`UserDeviceDescriptor`, whose `off_profiles`

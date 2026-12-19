@@ -110,18 +110,20 @@ async def test_run_history_keeps_each_sessions_own_ledger_outcome(owner, clock):
     job = jobs.create_job(prompt='report', schedule='every 1h', deliver='local')['id']
     expected = {}
     cases = [
-        ('Earlier failure', False, None, {'status': 'failed'}),
-        ('Earlier delivery error', True, 'failed', {'status': 'completed', 'delivery_outcome': 'failed'}),
-        ('Newest success', True, 'delivered', {'status': 'completed', 'delivery_outcome': 'delivered'}),
+        ('Earlier refused fire', False, None, {'status': 'failed', 'blocked': True}, '[blocked_config] needs laptop-1'),
+        ('Earlier failure', False, None, {'status': 'failed'}, 'Script exited with code 1'),
+        ('Refused again', False, None, {'status': 'failed', 'blocked': True}, '[blocked_config:silent] needs laptop-1'),
+        ('Earlier delivery error', True, 'failed', {'status': 'completed', 'delivery_outcome': 'failed'}, None),
+        ('Newest success', True, 'delivered', {'status': 'completed', 'delivery_outcome': 'delivered'}, None),
     ]
-    for index, (title, success, delivery, outcome) in enumerate(cases):
+    for index, (title, success, delivery, outcome, error) in enumerate(cases):
         clock['seconds'] = index * 60
         session_id, execution_id, claim = await _start_fire(owner, job)
         owner.persistence.sessions.set_title(session_id, title)
         _close_run(owner, session_id, claim)
         clock['seconds'] += 5
         jobs.save_job_output(job, '# Cron Job: report\n\nreport done')
-        executions.finish_execution(execution_id, success=success, delivery_outcome=delivery)
+        executions.finish_execution(execution_id, success=success, error=error, delivery_outcome=delivery)
         expected[session_id] = (title, execution_id, outcome)
 
     legacy = f'cron_{job}_20261011_120000'

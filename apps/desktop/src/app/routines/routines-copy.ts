@@ -17,6 +17,7 @@ export interface RoutinesCopy {
   groups: { attention: string; scheduled: string; paused: string; finished: string }
   search: string
   status: {
+    blocked: string
     failed: string
     delivery: string
     overdue: string
@@ -30,6 +31,8 @@ export interface RoutinesCopy {
   noMatchesDescription: string
   emptyDescription: string
   banner: {
+    /** The pre-run check refused the fire (e.g. the computer it needs was not connected). */
+    blocked: RunDayWords
     failed: RunDayWords
     notDelivered: RunDayWords
     failedStreak: (runs: number) => string
@@ -69,7 +72,7 @@ export interface RoutinesCopy {
   runs: string
   noRuns: string
   startingRun: string
-  runChips: { running: string; failed: string; delivery: string; stopped: string; succeeded: string; missed: string }
+  runChips: { running: string; blocked: string; failed: string; delivery: string; stopped: string; succeeded: string; missed: string }
   deleteRoutine: string
   agent: string
   name: string
@@ -165,6 +168,7 @@ const en: RoutinesCopy = {
   groups: { attention: 'Needs attention', scheduled: 'Scheduled', paused: 'Paused', finished: 'Finished' },
   search: 'Search routines',
   status: {
+    blocked: 'Blocked',
     failed: 'Failed',
     delivery: 'Not delivered',
     overdue: 'Overdue',
@@ -178,6 +182,12 @@ const en: RoutinesCopy = {
   noMatchesDescription: 'No routine matches this search.',
   emptyDescription: 'Let an agent do something on its own at the times you choose, and send you the results.',
   banner: {
+    blocked: {
+      today: () => 'Today’s run was blocked',
+      yesterday: () => 'Yesterday’s run was blocked',
+      date: date => `The run on ${date} was blocked`,
+      last: 'The last run was blocked'
+    },
     failed: {
       today: () => 'Today’s run failed',
       yesterday: () => 'Yesterday’s run failed',
@@ -224,7 +234,7 @@ const en: RoutinesCopy = {
   runs: 'Run history',
   noRuns: 'No runs yet',
   startingRun: 'Starting a run…',
-  runChips: { running: 'Running', failed: 'Failed', delivery: 'Not delivered', stopped: 'Stopped', succeeded: 'Succeeded', missed: 'Missed' },
+  runChips: { running: 'Running', blocked: 'Blocked', failed: 'Failed', delivery: 'Not delivered', stopped: 'Stopped', succeeded: 'Succeeded', missed: 'Missed' },
   deleteRoutine: 'Delete routine',
   agent: 'Agent',
   name: 'Name',
@@ -314,6 +324,7 @@ const fr: RoutinesCopy = {
   groups: { attention: 'À vérifier', scheduled: 'Planifiées', paused: 'En pause', finished: 'Terminées' },
   search: 'Rechercher des routines',
   status: {
+    blocked: 'Bloquée',
     failed: 'Échec',
     delivery: 'Non envoyée',
     overdue: 'En retard',
@@ -327,6 +338,12 @@ const fr: RoutinesCopy = {
   noMatchesDescription: 'Aucune routine ne correspond à cette recherche ou à ce filtre.',
   emptyDescription: 'Laissez un agent agir seul aux moments choisis et vous envoyer les résultats.',
   banner: {
+    blocked: {
+      today: () => 'L’exécution d’aujourd’hui a été bloquée',
+      yesterday: () => 'L’exécution d’hier a été bloquée',
+      date: date => `L’exécution du ${date} a été bloquée`,
+      last: 'La dernière exécution a été bloquée'
+    },
     failed: {
       today: () => 'L’exécution d’aujourd’hui a échoué',
       yesterday: () => 'L’exécution d’hier a échoué',
@@ -373,7 +390,7 @@ const fr: RoutinesCopy = {
   runs: 'Historique des exécutions',
   noRuns: 'Aucune exécution pour le moment',
   startingRun: 'Lancement d’une exécution…',
-  runChips: { running: 'En cours', failed: 'Échec', delivery: 'Non envoyée', stopped: 'Arrêtée', succeeded: 'Réussie', missed: 'Manquée' },
+  runChips: { running: 'En cours', blocked: 'Bloquée', failed: 'Échec', delivery: 'Non envoyée', stopped: 'Arrêtée', succeeded: 'Réussie', missed: 'Manquée' },
   deleteRoutine: 'Supprimer la routine',
   agent: 'Agent',
   name: 'Nom',
@@ -463,6 +480,7 @@ const de: RoutinesCopy = {
   groups: { attention: 'Braucht Aufmerksamkeit', scheduled: 'Geplant', paused: 'Pausiert', finished: 'Beendet' },
   search: 'Routinen suchen',
   status: {
+    blocked: 'Blockiert',
     failed: 'Fehlgeschlagen',
     delivery: 'Nicht zugestellt',
     overdue: 'Überfällig',
@@ -476,6 +494,12 @@ const de: RoutinesCopy = {
   noMatchesDescription: 'Keine Routine passt zu dieser Suche oder diesem Filter.',
   emptyDescription: 'Lass einen Agenten zu festen Zeiten selbst etwas erledigen und dir die Ergebnisse schicken.',
   banner: {
+    blocked: {
+      today: () => 'Der heutige Lauf wurde blockiert',
+      yesterday: () => 'Der gestrige Lauf wurde blockiert',
+      date: date => `Der Lauf am ${date} wurde blockiert`,
+      last: 'Der letzte Lauf wurde blockiert'
+    },
     failed: {
       today: () => 'Der heutige Lauf ist fehlgeschlagen',
       yesterday: () => 'Der gestrige Lauf ist fehlgeschlagen',
@@ -522,7 +546,7 @@ const de: RoutinesCopy = {
   runs: 'Laufverlauf',
   noRuns: 'Noch keine Läufe',
   startingRun: 'Lauf wird gestartet…',
-  runChips: { running: 'Läuft', failed: 'Fehlgeschlagen', delivery: 'Nicht zugestellt', stopped: 'Gestoppt', succeeded: 'Erfolgreich', missed: 'Verpasst' },
+  runChips: { running: 'Läuft', blocked: 'Blockiert', failed: 'Fehlgeschlagen', delivery: 'Nicht zugestellt', stopped: 'Gestoppt', succeeded: 'Erfolgreich', missed: 'Verpasst' },
   deleteRoutine: 'Routine löschen',
   agent: 'Agent',
   name: 'Name',
@@ -612,6 +636,7 @@ const es: RoutinesCopy = {
   groups: { attention: 'Requieren atención', scheduled: 'Programadas', paused: 'En pausa', finished: 'Terminadas' },
   search: 'Buscar rutinas',
   status: {
+    blocked: 'Bloqueada',
     failed: 'Falló',
     delivery: 'No entregada',
     overdue: 'Atrasada',
@@ -625,6 +650,12 @@ const es: RoutinesCopy = {
   noMatchesDescription: 'Ninguna rutina coincide con esta búsqueda o filtro.',
   emptyDescription: 'Deja que un agente haga algo por su cuenta a las horas que elijas y te envíe los resultados.',
   banner: {
+    blocked: {
+      today: () => 'La ejecución de hoy se bloqueó',
+      yesterday: () => 'La ejecución de ayer se bloqueó',
+      date: date => `La ejecución del ${date} se bloqueó`,
+      last: 'La última ejecución se bloqueó'
+    },
     failed: {
       today: () => 'La ejecución de hoy falló',
       yesterday: () => 'La ejecución de ayer falló',
@@ -671,7 +702,7 @@ const es: RoutinesCopy = {
   runs: 'Historial de ejecuciones',
   noRuns: 'Aún no hay ejecuciones',
   startingRun: 'Iniciando una ejecución…',
-  runChips: { running: 'En curso', failed: 'Falló', delivery: 'No entregada', stopped: 'Detenida', succeeded: 'Correcta', missed: 'Perdida' },
+  runChips: { running: 'En curso', blocked: 'Bloqueada', failed: 'Falló', delivery: 'No entregada', stopped: 'Detenida', succeeded: 'Correcta', missed: 'Perdida' },
   deleteRoutine: 'Eliminar rutina',
   agent: 'Agente',
   name: 'Nombre',
@@ -761,6 +792,7 @@ const ja: RoutinesCopy = {
   groups: { attention: '要確認', scheduled: 'スケジュール済み', paused: '一時停止中', finished: '終了' },
   search: 'ルーティンを検索',
   status: {
+    blocked: 'ブロック',
     failed: '失敗',
     delivery: '未配信',
     overdue: '遅延',
@@ -774,6 +806,12 @@ const ja: RoutinesCopy = {
   noMatchesDescription: 'この検索・フィルターに一致するルーティンはありません。',
   emptyDescription: '決めた時刻にエージェントが自動で作業し、結果を届けます。',
   banner: {
+    blocked: {
+      today: () => '今日の実行はブロックされました',
+      yesterday: () => '昨日の実行はブロックされました',
+      date: date => `${date} の実行はブロックされました`,
+      last: '前回の実行はブロックされました'
+    },
     failed: {
       today: () => '今日の実行が失敗しました',
       yesterday: () => '昨日の実行が失敗しました',
@@ -820,7 +858,7 @@ const ja: RoutinesCopy = {
   runs: '実行履歴',
   noRuns: 'まだ実行されていません',
   startingRun: '実行を開始しています…',
-  runChips: { running: '実行中', failed: '失敗', delivery: '未配信', stopped: '停止', succeeded: '成功', missed: '未実行' },
+  runChips: { running: '実行中', blocked: 'ブロック', failed: '失敗', delivery: '未配信', stopped: '停止', succeeded: '成功', missed: '未実行' },
   deleteRoutine: 'ルーティンを削除',
   agent: 'エージェント',
   name: '名前',
@@ -910,6 +948,7 @@ const zh: RoutinesCopy = {
   groups: { attention: '需要处理', scheduled: '已计划', paused: '已暂停', finished: '已结束' },
   search: '搜索例行任务',
   status: {
+    blocked: '已阻止',
     failed: '失败',
     delivery: '未送达',
     overdue: '已逾期',
@@ -923,6 +962,12 @@ const zh: RoutinesCopy = {
   noMatchesDescription: '没有例行任务符合当前搜索或筛选条件。',
   emptyDescription: '让智能体在你选定的时间自动完成工作，并把结果发给你。',
   banner: {
+    blocked: {
+      today: () => '今天的运行被阻止了',
+      yesterday: () => '昨天的运行被阻止了',
+      date: date => `${date} 的运行被阻止了`,
+      last: '上次运行被阻止了'
+    },
     failed: {
       today: () => '今天的运行失败了',
       yesterday: () => '昨天的运行失败了',
@@ -969,7 +1014,7 @@ const zh: RoutinesCopy = {
   runs: '运行记录',
   noRuns: '还没有运行记录',
   startingRun: '正在开始运行…',
-  runChips: { running: '运行中', failed: '失败', delivery: '未送达', stopped: '已停止', succeeded: '成功', missed: '已错过' },
+  runChips: { running: '运行中', blocked: '已阻止', failed: '失败', delivery: '未送达', stopped: '已停止', succeeded: '成功', missed: '已错过' },
   deleteRoutine: '删除例行任务',
   agent: '智能体',
   name: '名称',
@@ -1059,6 +1104,7 @@ const zhHant: RoutinesCopy = {
   groups: { attention: '需要處理', scheduled: '已排程', paused: '已暫停', finished: '已結束' },
   search: '搜尋例行任務',
   status: {
+    blocked: '已阻擋',
     failed: '失敗',
     delivery: '未送達',
     overdue: '已逾期',
@@ -1072,6 +1118,12 @@ const zhHant: RoutinesCopy = {
   noMatchesDescription: '沒有例行任務符合目前的搜尋或篩選條件。',
   emptyDescription: '讓智慧體在你選定的時間自動完成工作，並把結果傳給你。',
   banner: {
+    blocked: {
+      today: () => '今天的執行被阻擋了',
+      yesterday: () => '昨天的執行被阻擋了',
+      date: date => `${date} 的執行被阻擋了`,
+      last: '上次執行被阻擋了'
+    },
     failed: {
       today: () => '今天的執行失敗了',
       yesterday: () => '昨天的執行失敗了',
@@ -1118,7 +1170,7 @@ const zhHant: RoutinesCopy = {
   runs: '執行紀錄',
   noRuns: '還沒有執行紀錄',
   startingRun: '正在開始執行…',
-  runChips: { running: '執行中', failed: '失敗', delivery: '未送達', stopped: '已停止', succeeded: '成功', missed: '已錯過' },
+  runChips: { running: '執行中', blocked: '已阻擋', failed: '失敗', delivery: '未送達', stopped: '已停止', succeeded: '成功', missed: '已錯過' },
   deleteRoutine: '刪除例行任務',
   agent: '智慧體',
   name: '名稱',
@@ -1224,6 +1276,7 @@ const ru: RoutinesCopy = {
   },
   search: 'Поиск регулярных задач',
   status: {
+    blocked: 'Заблокирован',
     failed: 'Ошибка',
     delivery: 'Не доставлено',
     overdue: 'Просрочено',
@@ -1237,6 +1290,12 @@ const ru: RoutinesCopy = {
   noMatchesDescription: 'Ни одна регулярная задача не подходит под этот поиск или фильтр.',
   emptyDescription: 'Пусть агент сам выполняет работу в выбранное время и присылает вам результаты.',
   banner: {
+    blocked: {
+      today: () => 'Сегодняшний запуск заблокирован',
+      yesterday: () => 'Вчерашний запуск заблокирован',
+      date: date => `Запуск ${date} заблокирован`,
+      last: 'Последний запуск заблокирован'
+    },
     failed: {
       today: () => 'Сегодняшний запуск завершился ошибкой',
       yesterday: () => 'Вчерашний запуск завершился ошибкой',
@@ -1283,7 +1342,7 @@ const ru: RoutinesCopy = {
   runs: 'История запусков',
   noRuns: 'Запусков пока не было',
   startingRun: 'Запуск начинается…',
-  runChips: { running: 'Выполняется', failed: 'Ошибка', delivery: 'Не доставлено', stopped: 'Остановлен', succeeded: 'Успешно', missed: 'Пропущен' },
+  runChips: { running: 'Выполняется', blocked: 'Заблокирован', failed: 'Ошибка', delivery: 'Не доставлено', stopped: 'Остановлен', succeeded: 'Успешно', missed: 'Пропущен' },
   deleteRoutine: 'Удалить регулярную задачу',
   agent: 'Агент',
   name: 'Название',
@@ -1374,6 +1433,7 @@ const ar: RoutinesCopy = {
   groups: { attention: 'تحتاج إلى انتباه', scheduled: 'مجدولة', paused: 'متوقفة مؤقتًا', finished: 'منتهية' },
   search: 'البحث في المهام الروتينية',
   status: {
+    blocked: 'محظورة',
     failed: 'فشلت',
     delivery: 'لم تُرسل',
     overdue: 'متأخرة',
@@ -1387,6 +1447,12 @@ const ar: RoutinesCopy = {
   noMatchesDescription: 'لا توجد مهمة روتينية تطابق هذا البحث أو عامل التصفية.',
   emptyDescription: 'دع وكيلًا ينجز عملًا بنفسه في الأوقات التي تختارها ويرسل إليك النتائج.',
   banner: {
+    blocked: {
+      today: () => 'حُظر تشغيل اليوم',
+      yesterday: () => 'حُظر تشغيل الأمس',
+      date: date => `حُظر تشغيل ${date}`,
+      last: 'حُظر آخر تشغيل'
+    },
     failed: {
       today: () => 'فشل تشغيل اليوم',
       yesterday: () => 'فشل تشغيل الأمس',
@@ -1433,7 +1499,7 @@ const ar: RoutinesCopy = {
   runs: 'سجل التشغيل',
   noRuns: 'لا توجد مرات تشغيل بعد',
   startingRun: 'جارٍ بدء التشغيل…',
-  runChips: { running: 'قيد التشغيل', failed: 'فشل', delivery: 'لم يُرسل', stopped: 'أُوقف', succeeded: 'نجح', missed: 'فات' },
+  runChips: { running: 'قيد التشغيل', blocked: 'محظورة', failed: 'فشل', delivery: 'لم يُرسل', stopped: 'أُوقف', succeeded: 'نجح', missed: 'فات' },
   deleteRoutine: 'حذف المهمة الروتينية',
   agent: 'الوكيل',
   name: 'الاسم',

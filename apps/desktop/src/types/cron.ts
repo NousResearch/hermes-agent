@@ -24,6 +24,10 @@ export interface CronJob {
   next_run_at?: null | string
   no_agent?: boolean
   profile?: string
+  /** The newest pre-fire check of `requires_device` (cron/scheduler_device.py). */
+  device_probe?: CronDeviceProbe | null
+  /** The computer each run needs: `"user"` (its chat's) or a device id; absent = server-only. */
+  requires_device?: null | string
   prompt?: null | string
   provider?: null | string
   /** Run limit: `times` null = no limit; `completed` counts the runs so far. */
@@ -92,6 +96,8 @@ export interface CronJobUpdates {
   provider?: null | string
   /** A run limit; null clears it. */
   repeat?: null | number
+  /** A device id, or `""` to make the routine server-only again. */
+  requires_device?: string
   schedule?: string
 }
 
@@ -148,4 +154,14 @@ export interface AutomationBlueprintPrefill {
   prompt: string
   schedule: string
   skills?: string[]
+}
+
+/** A routine's last pre-fire check of the computer it needs (`device_probe`, cron/scheduler_device.py). */
+export interface CronDeviceProbe {
+  checked_at?: null | string
+  connected?: boolean
+  device_id?: null | string
+  hostname?: null | string
+  /** When this routine last found it connected; null = never. */
+  last_seen_at?: null | string
 }

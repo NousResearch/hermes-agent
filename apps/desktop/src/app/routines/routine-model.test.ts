@@ -58,6 +58,40 @@ describe('needs attention', () => {
   })
 })
 
+describe('a fire the pre-run check refused', () => {
+  const blocked = '[blocked_config] needs laptop-rig00001, but it has not connected to this Hermes since it started'
+
+  it('is Blocked, not Failed, on the routine and in its history, and still needs attention', () => {
+    const subject = job({ failure_streak: 1, last_error: blocked, last_status: 'blocked_config' })
+    const row = (title: string) => ({ ended_at: 10, id: 'r', source: 'cron_output', title }) as CronRunRow
+
+    expect(routineIssue(subject, NOW)).toBe('blocked')
+    expect(routineStatus(subject, false, NOW)).toBe('blocked')
+    expect(routineGroup(subject, NOW)).toBe('attention')
+    expect(runChip(row(`FAILED · ${blocked}`), subject)).toBe('blocked')
+    expect(runChip(row('BLOCKED CONFIG · needs laptop-rig00001'), subject)).toBe('blocked')
+    // A run that really failed keeps its verdict.
+    expect(runChip(row('FAILED · Script exited with code 1'), subject)).toBe('failed')
+    expect(routineIssue(job({ last_status: 'error' }), NOW)).toBe('failed')
+  })
+
+  it("reads each run session's own execution, never the job's newest status", () => {
+    const subject = job({ last_error: blocked, last_status: 'blocked_config' })
+
+    const session = (id: string, outcome: CronRunRow['execution_outcome']) =>
+      ({ cron_execution_id: id, ended_at: 10, execution_outcome: outcome, id, source: 'cron', title: null }) as CronRunRow
+
+    // The shape the real refused fire lands in: a cron session, no status title, its execution failed + suppressed.
+    expect(runChip(session('e3', { blocked: true, delivery_outcome: 'suppressed', status: 'failed' }), subject)).toBe('blocked')
+    const latest = { latest_execution: { error: blocked, id: 'e3', status: 'failed' } }
+    expect(runChip(session('e3', undefined), latest)).toBe('blocked')
+    expect(runChip(session('e2', undefined), latest)).toBeNull()
+    // An older real failure under the same now-blocked routine stays Failed; an older success stays Succeeded.
+    expect(runChip(session('e2', { delivery_outcome: 'suppressed', status: 'failed' }), subject)).toBe('failed')
+    expect(runChip(session('e1', { status: 'completed' }), subject)).toBe('succeeded')
+  })
+})
+
 describe('grouping by status', () => {
   const jobs = [
     job({ name: 'Weekly review' }),

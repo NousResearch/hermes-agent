@@ -13,6 +13,11 @@ const AGENT_NOT_RUNNING_RE = /\bprofile_(?:parked|unserved|unavailable)\b|\bdoes
 /** The backend's full text of what went wrong with the routine's last run, or '' when nothing did. */
 export function routineErrorText(job: CronJob): string {
   const issue = routineIssue(job)
+
+  if (issue === 'blocked') {
+    return (job.last_error || job.latest_execution?.error || '').trim()
+  }
+
   const raw = issue === 'failed' ? (job.latest_execution?.error ?? job.last_error) : issue === 'delivery' ? job.last_delivery_error : ''
 
   return (raw ?? '').trim()

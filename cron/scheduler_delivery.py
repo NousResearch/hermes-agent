@@ -1443,6 +1443,7 @@ def _live_send_text(
             f"configured thread_id {requested_thread_id} for "
             f"{t.where} was not found; delivered without thread_id",
             delivery_errors)
+        _origin.forget_dead_origin_thread(job, requested_thread_id if t.origin_target else None)
     return True, False, delivered_message_id
 
 

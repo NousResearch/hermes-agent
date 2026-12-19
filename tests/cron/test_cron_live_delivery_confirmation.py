@@ -431,3 +431,39 @@ def test_standalone_fallback_carries_the_cron_notify_choice(cron_cfg, expected):
                                   cron_cfg=cron_cfg)
 
     assert [call["kwargs"]["notify"] for call in standalone_calls] == [expected]
+
+
+class TestDeadOriginThreadForgotten:
+    """#170778: a Telegram DM topic the adapter reports gone is dropped from the origin so the
+    next fire delivers to the chat instead of re-adopting the dead topic."""
+
+    def test_thread_fallback_clears_the_origin_thread(self):
+        job = _job("631677")
+        result = _SendResult(message_id=1234, raw_response={
+            "thread_fallback": True, "requested_thread_id": "631677"})
+        with patch("cron.jobs.update_job") as update_job:
+            error, router_calls, _ = _run(job, "Nightly report.", result)
+        assert error is not None and "was not found" in error
+        assert len(router_calls) == 1
+        assert "thread_id" not in job["origin"]
+        update_job.assert_called_once_with(job["id"], {"origin": job["origin"]})
+
+    def test_fallback_for_another_lane_keeps_the_origin_thread(self):
+        job = _job("631677")
+        result = _SendResult(message_id=1234, raw_response={
+            "thread_fallback": True, "requested_thread_id": "999"})
+        with patch("cron.jobs.update_job") as update_job:
+            error, _, _ = _run(job, "Nightly report.", result)
+        assert error is not None and "was not found" in error
+        assert job["origin"]["thread_id"] == "631677"
+        update_job.assert_not_called()
+
+    def test_same_topic_number_on_another_chat_keeps_the_origin_thread(self):
+        job = {**_job("17"), "deliver": "telegram:-1009999999999:17"}
+        result = _SendResult(message_id=1234, raw_response={
+            "thread_fallback": True, "requested_thread_id": "17"})
+        with patch("cron.jobs.update_job") as update_job:
+            error, _, _ = _run(job, "Nightly report.", result)
+        assert error is not None and "was not found" in error
+        assert job["origin"]["thread_id"] == "17"
+        update_job.assert_not_called()

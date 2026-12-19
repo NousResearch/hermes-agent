@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 
 def stamp_origin_discriminators(t: Any, route_metadata: dict, media_metadata: dict) -> None:
@@ -21,3 +24,35 @@ def stamp_origin_discriminators(t: Any, route_metadata: dict, media_metadata: di
         if value:
             route_metadata.setdefault(key, str(value))
             media_metadata.setdefault(key, str(value))
+
+
+def forget_dead_origin_thread(job: dict, requested_thread_id: Any) -> None:
+    """Drop a dead topic from the job's origin after the adapter confirmed it was gone.
+
+    A chat-only target adopts ``origin.thread_id`` on every fire while the platform has no
+    staleness heuristic (Telegram DM topics, #170778): the send keeps hitting the deleted topic,
+    falls back to the chat root and records a delivery error forever. Clear the thread from the
+    origin so the next fire resolves to the chat. Under the jobs lock, re-read the stored origin
+    and clear only while its thread id is still the rejected one — another writer (a profile
+    distribution merge importing the job) may have moved it during this fire, and its newer value
+    must not be overwritten with the origin this fire was handed. A dead thread that is not the
+    origin's (an explicitly addressed lane) leaves the origin alone. Never raises.
+    """
+    origin = job.get("origin")
+    if not isinstance(origin, dict) or origin.get("thread_id") is None:
+        return
+    if str(origin["thread_id"]) != str(requested_thread_id):
+        return
+    try:
+        from cron.jobs import _jobs_lock, get_job, update_job
+        with _jobs_lock():
+            stored = get_job(job["id"])
+            current = stored.get("origin") if stored else None
+            if isinstance(current, dict) and str(current.get("thread_id")) != str(requested_thread_id):
+                job["origin"] = current
+                return
+            updated = {key: value for key, value in (current or origin).items() if key != "thread_id"}
+            job["origin"] = updated
+            update_job(job["id"], {"origin": updated})
+    except Exception:
+        logger.debug("Job '%s': could not clear dead origin thread", job.get("id"), exc_info=True)

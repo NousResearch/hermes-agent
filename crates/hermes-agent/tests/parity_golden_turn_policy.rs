@@ -47,6 +47,8 @@ enum MessageSpec {
     },
     User {
         content: String,
+        #[serde(default)]
+        display_kind: Option<String>,
     },
     Assistant {
         content: String,
@@ -68,7 +70,14 @@ struct Evaluation {
 fn message(spec: &MessageSpec) -> Message {
     match spec {
         MessageSpec::System { content } => Message::system(content.as_str()),
-        MessageSpec::User { content } => Message::user(content.as_str()),
+        MessageSpec::User {
+            content,
+            display_kind,
+        } => {
+            let mut message = Message::user(content.as_str());
+            message.display_kind.clone_from(display_kind);
+            message
+        }
         MessageSpec::Assistant {
             content,
             tool_call_id,
@@ -109,7 +118,7 @@ fn turn_policy_retry_guidance_contract_matches_every_golden_case_twice()
     assert_eq!(fixture.upstream_sha, UPSTREAM_SHA);
     assert_eq!(fixture.family, "turn_policy_retry_guidance_contract");
     assert_ne!(fixture.description.trim(), "");
-    assert_eq!(fixture.cases.len(), 10);
+    assert_eq!(fixture.cases.len(), 12);
 
     let unique_names: BTreeSet<&str> = fixture
         .cases

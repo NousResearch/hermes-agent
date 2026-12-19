@@ -146,6 +146,36 @@
         "slice_len": 0,
         "notice": "The Hermes turn failed safely; please retry."
       }
+    },
+    {
+      "name": "steer_anchor_falls_back_to_storage_offset",
+      "messages": [
+        {"role": "user", "content": "earlier"},
+        {"role": "assistant", "content": "", "tool_call_id": "earlier"},
+        {"role": "user", "content": "current", "display_kind": "steer"},
+        {"role": "assistant", "content": "pending"}
+      ],
+      "current_turn_user_idx": 2,
+      "storage_offset": 1,
+      "expected": {
+        "slice_len": 3,
+        "notice": "This turn did not complete. Some actions may already have run; verify their effects before resending."
+      }
+    },
+    {
+      "name": "non_steer_display_kind_anchor_is_accepted",
+      "messages": [
+        {"role": "user", "content": "earlier"},
+        {"role": "assistant", "content": "", "tool_call_id": "earlier"},
+        {"role": "user", "content": "current", "display_kind": "note"},
+        {"role": "assistant", "content": "pending"}
+      ],
+      "current_turn_user_idx": 2,
+      "storage_offset": 1,
+      "expected": {
+        "slice_len": 2,
+        "notice": "The Hermes turn failed safely; please retry."
+      }
     }
   ]
 }

@@ -2,9 +2,13 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `af4f79a561facc11e25c30d1e258f85e4fd731ef`
+Pinned commit: `5abe67e420005e743a83beabd463644e01cb7d7d`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `5abe67e42000`
+
+The interval `af4f79a561facc11e25c30d1e258f85e4fd731ef..5abe67e420005e743a83beabd463644e01cb7d7d` contains **26 non-merge commits** (**26 total** including **0 merge commits**) and a net tree delta of **14 files** (**12 modified, 2 added, 0 deleted**; **`+82/-26`**). All changes are plugin-catalog manifest updates and contributor-email mappings: catalog pins, listing copy, disclosure text, marketplace banner fields, and four contributor identity entries. No `.rs`, `crates/`, `src/`, `Cargo.toml`, or `Cargo.lock` path changes, so nothing applies to the Rust CLI or library. Neither `plugin-catalog/` nor `contributors/` exists in this worktree, and no Rust source was changed.
 
 ## Synchronization through `af4f79a561fa`
 

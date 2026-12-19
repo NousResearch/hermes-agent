@@ -129,6 +129,8 @@ followBrowserWindowKind($bindings, defaultBindings, keepOffUserChords)
 // Window-dependent actions, declared beside the bindings every keybind surface (panel, dispatcher,
 // hints) already reads, so none of them depends on which store happened to load first.
 declareKeybindAvailability('view.toggleProfileRail', $profileRailAvailable)
+// The Portal global navigation rail only exists in the redesigned Portal shell.
+declareKeybindAvailability('view.toggleNavRail', $portalPreferred)
 // Back/Forward live in the redesign's band; the classic shell has no history controls.
 declareKeybindAvailability('nav.back', $portalPreferred)
 declareKeybindAvailability('nav.forward', $portalPreferred)

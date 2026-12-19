@@ -1,5 +1,3 @@
-# Catalog entry for NousResearch/hermes-agent plugin-catalog/freesaas.yaml.
-# Pin is the public repository commit of FreeSaaSProject/hermes-plugin-freesaas.
 name: freesaas
 title: FreeSaaS
 repo: https://github.com/FreeSaaSProject/hermes-plugin-freesaas

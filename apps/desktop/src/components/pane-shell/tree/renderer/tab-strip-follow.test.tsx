@@ -1,0 +1,82 @@
+import { act, cleanup, render } from '@testing-library/react'
+import { useRef } from 'react'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+
+import { useActiveTabVisible } from './tab-strip-scroll'
+
+// A 300px strip, scrolled to its end, whose last (active) tab then grows — the title and status
+// mark a sent chat puts in its tab — with no scroll event of its own.
+let resize: () => void = () => undefined
+let tabWidth = 100
+let contentWidth = 600
+
+beforeEach(() => {
+  resize = () => undefined
+  tabWidth = 100
+  contentWidth = 600
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(callback: () => void) {
+        resize = callback
+      }
+      observe() {}
+      disconnect() {}
+    }
+  )
+})
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+
+function Strip() {
+  const ref = useRef<HTMLDivElement | null>(null)
+  useActiveTabVisible(ref, 'b', { enabled: true, last: true, tabCount: 2 })
+
+  return (
+    <div ref={ref}>
+      <div data-tree-tab="a" />
+      <div data-tree-tab="b" />
+    </div>
+  )
+}
+
+function mountStrip() {
+  const proto = HTMLElement.prototype
+  vi.spyOn(proto, 'clientWidth', 'get').mockReturnValue(300)
+  vi.spyOn(proto, 'scrollWidth', 'get').mockImplementation(() => contentWidth)
+  vi.spyOn(proto, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const scroller = this.querySelector('[data-tree-tab]') ? this : null
+    const left = scroller ? 0 : contentWidth - tabWidth - (this.parentElement?.scrollLeft ?? 0)
+
+    return { left, width: scroller ? 300 : tabWidth } as DOMRect
+  })
+  const { container } = render(<Strip />)
+
+  return container.firstElementChild as HTMLDivElement
+}
+
+it('keeps the last tab and its "+" in view when the tab grows without a scroll', () => {
+  const strip = mountStrip()
+  expect(strip.scrollLeft).toBe(300)
+
+  tabWidth = 140
+  contentWidth = 640
+  act(() => resize())
+
+  expect(strip.scrollLeft).toBe(340)
+})
+
+it('leaves the strip where the user scrolled it', () => {
+  const strip = mountStrip()
+
+  strip.scrollLeft = 0
+  strip.dispatchEvent(new Event('scroll'))
+  tabWidth = 140
+  contentWidth = 640
+  act(() => resize())
+
+  expect(strip.scrollLeft).toBe(0)
+})

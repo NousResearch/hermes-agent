@@ -14,7 +14,6 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from agent import chat_completion_wait_notice as wn
-from agent.acp_openai_bridge import ACPCompletionStream
 from agent.process_transport import is_local_server
 from agent.proxy_bypass import is_loopback_host
 from agent.sleep_clock import SleepWatch
@@ -38,7 +37,6 @@ class StreamingWaitMonitor:
     _lifetime_kill = None  # (attempt id, elapsed s) of the latest cap kill
     _released_attempt = 0  # the attempt the worker's except path last caught (it let go of it)
 
-    _attempt_acp_stream: ACPCompletionStream | None = None
     _acp_activity_shown = False
     agent: Any
     last_chunk_time: dict[str, float]
@@ -51,15 +49,14 @@ class StreamingWaitMonitor:
         def _shutdown_stale_attempt_socket(self, response: Any) -> None: ...
 
     def _is_acp_activity(self, chunk: Any) -> bool:
-        return self._attempt_acp_stream is not None and getattr(chunk, "hermes_acp_activity", None) is True
+        return getattr(chunk, "hermes_acp_activity", None) is True
 
     def _consume_progress(self, chunk: Any, is_progress: bool) -> bool:
-        stream = self._attempt_acp_stream
-        if stream is not None and self._is_acp_activity(chunk):
+        if self._is_acp_activity(chunk):
             # Received through the managed stream, after the current-attempt fence. This is
             # liveness, not a provider delta; don't update diagnostics' first token or usage.
             self.last_chunk_time["t"] = time.time()
-            if not stream.live and not self._acp_activity_shown:
+            if getattr(chunk, "hermes_acp_activity_live", True) is False and not self._acp_activity_shown:
                 self._acp_activity_shown = True
                 self.agent._emit_wait_notice("⚙ Model is processing")
             return True  # Not content, reasoning, usage, or first-token delivery.
@@ -70,18 +67,6 @@ class StreamingWaitMonitor:
         if self._acp_activity_shown:
             self._acp_activity_shown = False
             self.agent._call_callback("thinking_callback", "", origin="acp_activity")
-
-
-    def _cancel_current_stream_attempt(self, reason: str) -> None:
-        with self.stream_attempt_lock:
-            current = int(self.stream_attempt_state["current"])
-            if current:
-                self.stream_attempt_state["cancelled"].add(current)
-            stream = self._attempt_acp_stream
-        if stream is not None:
-            stream.abort()
-        if current:
-            logging.getLogger("agent.chat_completion_helpers").debug("Marked stream attempt %s cancelled: %s", current, reason)
 
 
     def _reabort_if_cancelled(self, response: Any) -> None:
@@ -102,20 +87,6 @@ class StreamingWaitMonitor:
             abort = (self.agent._abort_request_anthropic_client if self.agent.api_mode == "anthropic_messages"
                      else self.agent._abort_request_openai_client)
             abort(self._attempt_request_client, reason="cancelled_attempt_late_connect")
-
-
-    def _register_acp_stream(self, raw_stream: Any, attempt_id: int) -> None:
-        if isinstance(raw_stream, ACPCompletionStream):
-            # Stop can win during create(). Only publish the exact wire's
-            # signal-only handle, never close Relay or the cached ACP client here.
-            with self.stream_attempt_lock:
-                state = self.stream_attempt_state
-                active = (attempt_id == state["current"] and attempt_id not in state["cancelled"]
-                          and not self._request_cancelled["value"] and not self.agent._interrupt_requested)
-                if active:
-                    self._attempt_acp_stream = raw_stream
-            if not active:
-                raw_stream.abort()
 
 
     def _close_half_read_stream(self, stream: Any, reason: str) -> None:

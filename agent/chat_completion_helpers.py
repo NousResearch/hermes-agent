@@ -30,6 +30,7 @@ from hermes_constants import PARTIAL_STREAM_STUB_ID, FINISH_REASON_LENGTH
 from agent.error_classifier import (
     FailoverReason, PROVIDER_STREAM_EMPTY_FRAME_ERROR_CODE, PROVIDER_STREAM_NON_JSON_ERROR_CODE,
     _extract_status_code)
+from agent.acp_openai_bridge import ACPCompletionStream
 from agent.sdk_transform_bypass import bypass_chat_sdk_request_transform
 from agent.errors import EmptyStreamError
 from agent.chat_completion_local import _streams_llamacpp, stale_giveup
@@ -2678,8 +2679,6 @@ class _StreamingCall(StreamingWaitMonitor):
         return stream
 
     def _close_managed_stream(self) -> None:
-        with self.stream_attempt_lock:
-            self._attempt_acp_stream = None
         self._clear_acp_activity()
         close = getattr(self.managed_stream_holder.pop("stream", None), "close", None)
         if callable(close):
@@ -2697,6 +2696,14 @@ class _StreamingCall(StreamingWaitMonitor):
         self.provider_tool_in_flight["yes"], self.prompt_progress["progress"] = False, None
         self.result["partial_tool_names"] = []
         return attempt_id
+
+    def _cancel_current_stream_attempt(self, reason: str) -> None:
+        with self.stream_attempt_lock:
+            current = int(self.stream_attempt_state["current"])
+            if current:
+                self.stream_attempt_state["cancelled"].add(current)
+        if current:
+            logger.debug("Marked stream attempt %s cancelled: %s", current, reason)
 
     def _stream_attempt_is_active(self, stream_attempt_id: int) -> bool:
         with self.stream_attempt_lock:
@@ -2860,7 +2867,17 @@ class _StreamingCall(StreamingWaitMonitor):
         return api_timed_open(self.agent, request_client.chat.completions.create, **stream_kwargs)
 
     def _chat_stream_created(self, raw_stream: Any, attempt_id: int) -> None:
-        self._register_acp_stream(raw_stream, attempt_id)
+        if isinstance(raw_stream, ACPCompletionStream):
+            # Stop can win during create(). Publish only this attempt's signal-only handle,
+            # never Relay or the cached ACP client. Registration is atomic with cancellation.
+            with self.stream_attempt_lock:
+                state = self.stream_attempt_state
+                active = (attempt_id == state["current"] and attempt_id not in state["cancelled"]
+                          and not self._request_cancelled["value"] and not self.agent._interrupt_requested)
+                if active:
+                    self.clients.set_stream_handle(raw_stream)
+            if not active:
+                raw_stream.abort()
         response = self._attempt_stream_response = getattr(raw_stream, "response", None)
         self.agent._capture_rate_limits(response)
         self.agent._capture_credits(response)

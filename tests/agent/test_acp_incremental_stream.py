@@ -252,9 +252,10 @@ def test_attempt_interrupt_reaps_only_its_child_and_leaves_two_siblings(tmp_path
             target, *siblings = client.children
             assert all(p.returncode is None for p in client.children)
             canceled._cancel_current_stream_attempt("fixture interrupt")
+            canceled.clients.close_once("fixture interrupt")
             if cancel_before_registration:
                 canceled._chat_stream_created(streams[0], ident)
-            # No .close() or global client teardown to make these assertions pass.
+            # No global client teardown to make these assertions pass.
             assert pool.submit(list, readers[0]).result(timeout=3) == []
             streams[0]._worker.join(timeout=3)
             assert not streams[0]._worker.is_alive()
@@ -297,6 +298,7 @@ def test_staged_tool_turn_only_releases_activity_until_the_result(tmp_path):
             iterator = iter(stream)
             first = pool.submit(next, iterator).result(timeout=3)
             assert first.hermes_acp_activity is True and first.choices == [] and first.usage is None
+            assert first.hermes_acp_activity_live is False
             assert not client.released.is_set()
             _continue(client.children[0])
             chunks = pool.submit(list, iterator).result(timeout=5)

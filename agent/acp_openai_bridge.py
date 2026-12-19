@@ -321,7 +321,8 @@ class ACPCompletionStream:
             now = time.monotonic()
             if not self._closed.is_set() and now >= self._next_activity_at:
                 self._next_activity_at = now + 0.1  # No per-token status flood; reset liveness well inside the stale floor.
-                self._events.put(SimpleNamespace(choices=[], model=self.model, usage=None, hermes_acp_activity=True))
+                self._events.put(SimpleNamespace(choices=[], model=self.model, usage=None,
+                                                 hermes_acp_activity=True, hermes_acp_activity_live=self.live))
 
     def check_open(self) -> None:
         if self._closed.is_set():

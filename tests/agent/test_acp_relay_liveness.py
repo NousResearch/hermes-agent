@@ -86,6 +86,7 @@ def test_staged_activity_resets_only_the_real_relay_stream_stale_clock(tmp_path,
             async for chunk in upstream:
                 if isinstance(chunk, dict) and chunk.get('hermes_acp_activity') is True:
                     assert not chunk['choices'] and chunk.get('usage') is None
+                    assert chunk.get('hermes_acp_activity_live') is False
                     pulses.append(monotonic())
                 yield chunk
         return stream()

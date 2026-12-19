@@ -1073,10 +1073,10 @@ def _init_session_state(agent, session_id, session_db, parent_session_id, reason
 
 
 def _apply_display_config(agent, _agent_cfg, platform):
-    # show_commentary: Codex phase=commentary → interim path (true) or reasoning channel.
-    agent.show_commentary = bool(_cfg_dict(_agent_cfg, "display").get("show_commentary", True))
-
-    # Window (seconds) for the bounded /fast auto|cold modes (agent.fast_mode).
+    from agent.system_prompt import response_style
+    display = _cfg_dict(_agent_cfg, "display")
+    agent._response_style = response_style(display.get("response_style"))
+    agent.show_commentary = bool(display.get("show_commentary", True))  # Codex commentary vs reasoning
     agent.fast_auto_seconds = (_agent_cfg.get("agent") or {}).get("fast_auto_seconds", 60)
 
     # lmstudio_load_mode: "explicit" (preload via management API) or "jit" (Auto-Evict path).
@@ -1084,10 +1084,8 @@ def _apply_display_config(agent, _agent_cfg, platform):
     _load_mode = str(_model_section.get("lmstudio_load_mode", "explicit") or "explicit").strip().lower()
     agent.lmstudio_load_mode = _load_mode if _load_mode in {"explicit", "jit"} else "explicit"
     if agent.lmstudio_load_mode != _load_mode:
-        logger.warning(
-            "Invalid model.lmstudio_load_mode=%r; expected 'explicit' or 'jit'. Using explicit.",
-            _model_section.get("lmstudio_load_mode"),
-        )
+        logger.warning("Invalid model.lmstudio_load_mode=%r; expected 'explicit' or 'jit'. Using explicit.",
+                       _model_section.get("lmstudio_load_mode"))
 
     # model.streaming=false seeds _disable_streaming (the loop's runtime fallback) for backends with broken
     # streaming tool calls; a route change resets to this seed (route_verdicts). Orthogonal to display.streaming.

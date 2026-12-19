@@ -751,6 +751,12 @@ async def get_status(profile: Optional[str] = None,
         # package-managed install, whose config.yaml PUT /api/config refuses to write.
         status["config_unset"] = [] if is_managed() else [".".join(block) for block in UNSETTABLE_CONFIG_BLOCKS]
 
+        # The `display.response_style.<trait>` keys this runtime writes into a new chat's prompt,
+        # read from the prompt builder's own table. Absent on an older runtime: its config merge
+        # saves the keys but never applies them, so a client must not offer the controls there.
+        from agent.system_prompt import _STYLE_CHOICES
+        status["response_style_traits"] = list(_STYLE_CHOICES)
+
         # Whether browser.use_real_profile can work here (a supported default Chromium is installed
         # and has a profile), and if not why; false on a headless host such as a cloud agent.
         # Host detail, so verified only.

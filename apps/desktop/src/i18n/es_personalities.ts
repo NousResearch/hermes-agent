@@ -28,5 +28,19 @@ export const esPersonalities: PersonalitiesTranslations = {
   deleteTitle: name => `¿Eliminar la personalidad ${name}?`,
   deleteDescription: 'Si está seleccionada, los chats nuevos vuelven a no tener personalidad.',
   deleteUnsupported:
-    'Este agente no puede eliminar personalidades desde aquí: su Hermes es más antiguo o un gestor de paquetes administra su configuración. Quita la entrada donde se guarda su configuración.'
+    'Este agente no puede eliminar personalidades desde aquí: su Hermes es más antiguo o un gestor de paquetes administra su configuración. Quita la entrada donde se guarda su configuración.',
+  responseStyle: {
+    title: 'Estilo de respuesta',
+    scope: p => `Se aplica a ${p} · solo chats nuevos`,
+    reset: 'Restablecer',
+    resetLabel: 'Restablecer el estilo de respuesta al predeterminado',
+    updateRequired: 'Actualiza Hermes para usar estilos de respuesta. Esta versión los guarda, pero no los aplica a los chats.',
+    levels: { less: 'Menos', default: 'Predeterminado', more: 'Más' },
+    traits: {
+      warmth: { label: 'Calidez', hint: 'Qué tan amables y personales suenan las respuestas' },
+      enthusiasm: { label: 'Entusiasmo', hint: 'Cuánta energía y entusiasmo muestran las respuestas' },
+      formatting: { label: 'Formato', hint: 'Cuánto usan las respuestas encabezados y listas' },
+      emoji: { label: 'Emoji', hint: 'Con qué frecuencia las respuestas usan emoji' }
+    }
+  }
 }

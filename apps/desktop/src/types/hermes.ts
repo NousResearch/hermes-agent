@@ -1569,6 +1569,9 @@ export interface StatusResponse {
    *  launched and so has no profile to copy yet. Absent when it is true. */
   real_browser_profile_blocker?: 'no_default_browser' | 'no_profile'
   release_date: string
+  /** The `display.response_style.<trait>` keys this runtime writes into a new chat's prompt.
+   *  Absent on an older runtime, which saves the keys but never applies them. */
+  response_style_traits?: string[]
   version: string
 }
 

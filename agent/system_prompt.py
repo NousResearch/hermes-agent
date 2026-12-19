@@ -800,6 +800,61 @@ def _context_files_part(agent: Any, ctx_len: Optional[int], soul_loaded: bool) -
         allow_install_tree_fallback=agent.platform in ("cli", "tui"), home_override=_agent_home(agent))]
 
 
+_STYLE_CHOICES = {
+    "warmth": {"less": "Use a more neutral tone.", "more": "Use a warmer tone."},
+    "enthusiasm": {"less": "Be more understated.", "more": "Show more enthusiasm."},
+    "formatting": {"less": "Use fewer headings and lists.", "more": "Use more headings and lists."},
+    "emoji": {"less": "Use fewer emoji.", "more": "Use more emoji."},
+}
+_STYLE_LABEL = "Response style: "
+
+
+def response_style(value: Any) -> str:
+    """Only fixed choices enter the prompt. Defaults cost no tokens."""
+    if not isinstance(value, dict):
+        return ""
+    parts = []
+    for key, choices in _STYLE_CHOICES.items():
+        selection = value.get(key)
+        if isinstance(selection, str) and (level := selection.strip().lower()) in choices:
+            parts.append(choices[level])
+    return _STYLE_LABEL + " ".join(parts) if parts else ""
+
+
+def restore_response_style(prompt: str) -> str:
+    """Keep the original style across a subsequent rebuild, not today's profile settings.
+    The style paragraph sits right before the identity trailer (the last paragraph ahead of the
+    runtime block); the trailer may be empty, so the final two paragraphs are the only candidates."""
+    text = prompt.rsplit("\n\n" + _pb.RUNTIME_ENVIRONMENT_HEADING + "\n\n", 1)[0]
+    for block in reversed(text.rsplit("\n\n", 2)[-2:]):
+        if not block.startswith(_STYLE_LABEL):
+            continue
+        selected = {k: level for k, choices in _STYLE_CHOICES.items() for level, phrase in choices.items() if phrase in block}
+        if response_style(selected) == block:
+            return block
+    return ""
+
+
+def adopt_saved_response_style(agent: Any, prompt: Any) -> None:
+    """Every path that adopts saved prompt bytes freezes the style those bytes were built with."""
+    if isinstance(prompt, str) and prompt:
+        agent._response_style = restore_response_style(prompt)
+        agent._style_session = getattr(agent, "session_id", None)
+
+
+def _session_style(agent: Any) -> str:
+    """Cold compression or a model switch can build before the first normal turn."""
+    session = getattr(agent, "session_id", None)
+    if session and getattr(agent, "_style_session", None) != session:
+        adopt_saved_response_style(agent, _session_prompt(agent))
+        agent._style_session = session
+    if getattr(agent, "_response_style", "") is None:  # reused agent, no saved prompt
+        from hermes_cli.config import load_config_readonly
+        display = load_config_readonly().get("display")
+        agent._response_style = response_style(display.get("response_style") if isinstance(display, dict) else None)
+    return getattr(agent, "_response_style", "")
+
+
 def _join_tier(parts: list[Optional[str]]) -> str:
     """Join non-empty parts; None/blank entries are dropped."""
     return "\n\n".join(p.strip() for p in parts if p and p.strip())
@@ -861,6 +916,10 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
     # The profile line names this home's path, so it rides in the volatile tier: the stable
     # prefix then stays byte-identical across every profile (and home) on the host.
     volatile_parts.append(_active_profile_line(agent))
+    # Style precedes the identity trailer: rebuild checks read only the paragraph ending identity.
+    style = _session_style(agent)
+    if isinstance(style, str) and style:
+        volatile_parts.append(style)
     volatile_parts.append(_timestamp_line(agent))
     # Keep the renderer-owned runtime anchor after all user/plugin prose so quoted
     # host examples cannot shadow it during persisted-prompt validation.

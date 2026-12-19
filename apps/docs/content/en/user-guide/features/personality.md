@@ -231,6 +231,29 @@ In the desktop app you can do the same without editing the file: open an agent's
 
 Your selection is stored as a name in `display.personality`. Personalities never touch `agent.system_prompt` — that field is reserved for a manual system prompt you write yourself, and it applies only when no personality is selected.
 
+## Adjusting response style
+
+To keep your personality but ask for fewer emoji, change just **Emoji** to **Less** beside the personality selector in Desktop. Save and start a new chat on that profile. Existing chats keep their previous style. These are writing preferences, not hard limits.
+
+The equivalent profile configuration is:
+
+```yaml
+display:
+  response_style:
+    emoji: less
+```
+
+Each setting accepts `less`, `default`, or `more`:
+
+| Setting | What it changes |
+| --- | --- |
+| `display.response_style.warmth` | How warm or matter-of-fact replies sound |
+| `display.response_style.enthusiasm` | How much excitement replies express |
+| `display.response_style.formatting` | How often replies use headings and lists |
+| `display.response_style.emoji` | How often replies include emoji |
+
+A default trait adds no instruction. Resetting the style removes these instructions from new chats without rewriting the personality, `SOUL.md`, manual system prompt, or model selection. Clearing a personality does not reset these separate preferences.
+
 ## Resetting to the default
 
 To cancel the active personality overlay and return to base behavior (your `SOUL.md` persona, plus `agent.system_prompt` if you set one), use any of:

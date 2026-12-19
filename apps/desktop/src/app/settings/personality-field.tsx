@@ -31,6 +31,7 @@ import {
   withoutPersonality,
   withPersonality
 } from './personalities'
+import { ResponseStyleField } from './response-style-field'
 
 // The picker entry that opens the create dialog; never saved as a value.
 const CUSTOM_OPTION = '__custom_personality__'
@@ -41,12 +42,14 @@ interface PersonalityFieldProps extends Omit<ConfigFieldProps, 'onChange'> {
   profile?: ProfileScope
   /** Applies an edit to the page draft; *removed* names the entries a Delete dropped. */
   onConfigChange: (next: HermesConfigRecord, removed?: readonly string[][]) => void
+  /** The profile the page's "Applies to" names, shown as the Response style scope. */
+  profileName?: null | string
 }
 
 /** `display.personality`: the picker plus a "Custom…" entry, and Edit/Delete for the selected
  *  user-defined personality. Every write goes through the page draft, so it lands on the profile
  *  the page's "Applies to" names. */
-export function PersonalityField({ config, onConfigChange, profile, ...props }: PersonalityFieldProps) {
+export function PersonalityField({ config, onConfigChange, profile, profileName, ...props }: PersonalityFieldProps) {
   const { t } = useI18n()
   const p = t.settings.personalities
   const [dialog, setDialog] = useState<null | { editing?: CustomPersonality }>(null)
@@ -104,6 +107,12 @@ export function PersonalityField({ config, onConfigChange, profile, ...props }: 
           }
         }}
         optionLabels={{ ...props.optionLabels, [CUSTOM_OPTION]: p.custom }}
+      />
+      <ResponseStyleField
+        config={config}
+        onConfigChange={onConfigChange}
+        profile={profile}
+        profileName={profileName}
       />
       {dialog && (
         <PersonalityDialog

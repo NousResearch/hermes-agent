@@ -537,6 +537,13 @@ declare global {
       beginPreviewGuestActivity?: (webContentsId: number) => Promise<number>
       endPreviewGuestActivity?: (token: number) => Promise<void>
       executePreviewGuestScript?: (token: number, code: string) => Promise<unknown>
+      /** Opt-in, time-bounded failed-request watch on one preview guest this window embeds. */
+      previewNetwork?: {
+        /** `watchId` is the renderer's id for this watch; main tags each event with it. */
+        start: (webContentsId: number, watchId: number) => Promise<{ expiresAt: number }>
+        stop: (webContentsId: number, watchId: number) => Promise<void>
+        onEvent: (callback: (payload: unknown) => void) => () => void
+      }
       openExternal: (url: string) => Promise<void>
       onExternalOpenFailed?: (callback: (payload: ExternalOpenFailedPayload) => void) => () => void
       /** The free tier's browser challenge (electron/challenge-window.ts): load

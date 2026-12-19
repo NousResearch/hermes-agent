@@ -114,7 +114,19 @@ export const zhHantArtifacts = {
       empty: '暫無主控台訊息。',
       promptHeader: '預覽主控台：',
       sentTitle: '已傳送至聊天',
-      sentMessage: count => `已將 ${count} 條記錄新增至輸入框`
+      sentMessage: count => `已將 ${count} 條記錄新增至輸入框`,
+      network: {
+        toggle: '失敗的請求',
+        startHint: '監看此分頁的失敗請求 5 分鐘。僅保留方法、不含查詢的位址、狀態和發起方；從不讀取標頭、Cookie 和內文。',
+        stopHint: '停止監看此分頁的失敗請求',
+        watching: minutes => `剩餘 ${minutes} 分鐘`,
+        title: count => `失敗的請求（${count}）`,
+        privacy: '不含查詢、標頭或內文',
+        empty: '尚無失敗的請求。重新載入頁面即可擷取其最初的載入。',
+        unavailable: '無法監看此分頁。請重新載入頁面後再試。',
+        promptHeader: '預覽中失敗的請求（已省略查詢字串、標頭和內文）：',
+        sentMessage: count => `已將 ${count} 個失敗的請求新增至輸入框`
+      }
     },
     web: {
       embeddedPreviewHint: '部分網站不允許嵌入式預覽。請在瀏覽器分頁中開啟原始頁面。',

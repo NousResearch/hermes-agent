@@ -29,6 +29,33 @@ export interface ConsoleEntryInput {
   source?: string
 }
 
+export const PREVIEW_FAILED_REQUESTS_MAX = 100
+
+/** One failed request as main reports it: already stripped of credentials,
+ *  query, fragment, headers and body (electron/preview-network-watch.ts). */
+export interface FailedRequest {
+  /** How many times this same request failed the same way (repeats collapse into one row). */
+  count: number
+  error?: string
+  id: number
+  initiator?: string
+  method: string
+  status?: number
+  type?: string
+  url: string
+}
+
+export type FailedRequestInput = Omit<FailedRequest, 'count' | 'id'>
+
+const sameFailure = (a: FailedRequestInput, b: FailedRequestInput) =>
+  a.method === b.method && a.url === b.url && a.status === b.status && a.error === b.error
+
+/** The tab's opt-in watch: off, starting, or on until `expiresAt`. */
+export type NetworkWatchState =
+  | { status: 'off'; error?: string }
+  | { status: 'starting' }
+  | { expiresAt: number; status: 'on' }
+
 function updateAtom<T>(store: WritableStore<T>, next: Updater<T>) {
   store.set(typeof next === 'function' ? (next as (current: T) => T)(store.get()) : next)
 }
@@ -83,14 +110,33 @@ export function createPreviewConsoleState() {
   const $logCount = computed($logs, logs => logs.length)
   const $open = atom(false)
   const $selectedLogIds = atom<ReadonlySet<number>>(new Set())
+  const $requests = atom<FailedRequest[]>([])
+  const $networkWatch = atom<NetworkWatchState>({ status: 'off' })
   let nextLogId = 0
+  let nextRequestId = 0
 
   return {
     $height,
     $logCount,
     $logs,
+    $networkWatch,
     $open,
+    $requests,
     $selectedLogIds,
+    appendRequest(request: FailedRequestInput) {
+      const current = $requests.get()
+      const repeat = current.find(existing => sameFailure(existing, request))
+      const rest = repeat ? current.filter(existing => existing !== repeat) : current
+      const entry = { ...request, count: (repeat?.count ?? 0) + 1, id: repeat?.id ?? ++nextRequestId }
+
+      $requests.set([...rest, entry].slice(-PREVIEW_FAILED_REQUESTS_MAX))
+    },
+    clearRequests() {
+      $requests.set([])
+    },
+    setNetworkWatch(next: NetworkWatchState) {
+      $networkWatch.set(next)
+    },
     append(entry: ConsoleEntryInput) {
       const nextEntry: ConsoleEntry = {
         ...entry,
@@ -130,6 +176,7 @@ export function createPreviewConsoleState() {
     reset() {
       nextLogId = 0
       $logs.set([])
+      $requests.set([])
       $selectedLogIds.set(new Set())
     },
     setHeight(next: Updater<number>) {

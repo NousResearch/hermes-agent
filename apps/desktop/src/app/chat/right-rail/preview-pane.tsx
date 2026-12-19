@@ -86,6 +86,7 @@ import { usePreviewFileWatch, usePreviewReloads, useRemoteHtmlPreviewData } from
 import { usePreviewGuestOffscreen } from './preview-guest-offscreen'
 import { type PreviewInputEvent } from './preview-input'
 import { PREVIEW_BROWSER_ATTR, registerPreviewNav } from './preview-nav'
+import { networkWatchToggle } from './preview-network'
 import { registerPreviewPageReader } from './preview-reader'
 import { watchPreviewDocumentLifecycle } from './preview-script-runner'
 import { RealProfileConsentDialog } from './real-profile-consent-dialog'
@@ -420,6 +421,7 @@ function PortalAnnotatePill({
   )
 }
 
+// health: allow FUNC_LINES -- one prop line wires the console's failed-request toggle; its logic lives in preview-network.ts
 export function PreviewPane({
   embedded = false,
   onClose,
@@ -1575,6 +1577,7 @@ export function PreviewPane({
             onFlushComments={() => void flushComments()}
             onSaveDraft={() => void saveAnnotateDraft()}
             onStopAnnotate={stopAnnotate}
+            onToggleNetworkWatch={networkWatchToggle(usesWebview, webviewRef, consoleState)}
             portal={portal}
             previewContentRef={previewContentRef}
             startConsoleResize={startConsoleResize}
@@ -1602,6 +1605,7 @@ function PreviewAnnotateAndConsoleOverlays({
   onFlushComments,
   onSaveDraft,
   onStopAnnotate,
+  onToggleNetworkWatch,
   portal,
   previewContentRef,
   startConsoleResize,
@@ -1626,6 +1630,7 @@ function PreviewAnnotateAndConsoleOverlays({
   onFlushComments: () => void
   onSaveDraft: () => void
   onStopAnnotate: () => void
+  onToggleNetworkWatch?: () => void
   portal: boolean
   previewContentRef: React.RefObject<HTMLDivElement | null>
   startConsoleResize: (event: React.PointerEvent<HTMLDivElement>) => void
@@ -1666,6 +1671,7 @@ function PreviewAnnotateAndConsoleOverlays({
             consoleBodyRef={consoleBodyRef}
             consoleShouldStickRef={consoleShouldStickRef}
             consoleState={consoleState}
+            onToggleNetworkWatch={onToggleNetworkWatch}
             startConsoleResize={startConsoleResize}
           />
         </div>

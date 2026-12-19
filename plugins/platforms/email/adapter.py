@@ -465,6 +465,9 @@ class EmailAdapter(BasePlatformAdapter):
     serial_receive_loop = True  # the IMAP poll loop awaits each message before dispatching the next
     # One email carries the whole body, so cron delivery hands over the full payload untruncated.
     splits_long_messages = True
+    # A reply's text and its files ride ONE MIME message (one SMTP send) instead of the
+    # gateway's default text send followed by one message per attachment (#74321).
+    supports_combined_text_attachments = True
 
     # Per-account seen-UID snapshot surviving adapter recreation: the reconnect watcher builds a FRESH
     # adapter per retry; without this connect(is_reconnect=True) would re-mark the mailbox seen and skip
@@ -999,6 +1002,24 @@ class EmailAdapter(BasePlatformAdapter):
         """Send an email with a single file attachment via SMTP (raises if unattachable)."""
         return self._send_with_files(to_addr, body, [(Path(file_path), file_name or Path(file_path).name)], lenient=False,
                                      reply_to_msg_id=reply_to_msg_id)
+
+    async def send_text_with_attachments(self, chat_id: str, content: str, file_paths: list[str], *,
+                                         reply_to: Optional[str] = None,
+                                         metadata: Optional[dict[str, Any]] = None) -> SendResult:
+        """Send the final reply text and every attachment in ONE threaded MIME email (#74321)."""
+        return await self._run_send(self._send_email_with_text_and_files,
+                                    (chat_id, content, file_paths, reply_to),
+                                    "[Email] Send failed to %s: %s", hash_for_log(chat_id))
+
+    def _send_email_with_text_and_files(self, to_addr: str, body: str, file_paths: list[str],
+                                        reply_to_msg_id: Optional[str] = None) -> str:
+        """Send body plus all files as one message; raises if any file cannot be attached."""
+        files = [(Path(path), Path(path).name) for path in file_paths]
+        msg_id = self._send_with_files(to_addr, body, files, lenient=False,
+                                       reply_to_msg_id=reply_to_msg_id)
+        logger.info("[Email] Sent reply %s to %s with %d attachment(s)", msg_id,
+                    hash_for_log(to_addr), len(files))
+        return msg_id
 
     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
         """Return basic info about the email chat."""

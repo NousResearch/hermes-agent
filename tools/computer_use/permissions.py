@@ -50,6 +50,18 @@ APP_ACCESS_BYPASS_TOOLSETS = ("terminal", "code_execution")
 # widens nothing until a new session / runtime is built. Off (the default) leaves a profile exactly as before.
 READ_ONLY_SESSION_TOOLSETS = ("terminal", "code_execution", "browser")
 READ_ONLY_SESSION_RULE = "*"
+# File edits are withheld too (schemas dropped at agent build, calls refused at dispatch); reads stay available.
+READ_ONLY_SESSION_TOOLS = ("write_file", "patch")
+
+
+def read_only_session_refusal(tool: str) -> Optional[str]:
+    """Refusal JSON for *tool* while the profile is in read-only session mode, else None. Dispatch-time, so it
+    also covers chats that were already running when the mode was turned on."""
+    if tool not in READ_ONLY_SESSION_TOOLS or not read_only_session():
+        return None
+    error = (f"{tool} refused: this profile runs read-only chats (computer_use.read_only_session); "
+             "files can be read, not changed")
+    return json.dumps({"error": error, "code": "read_only_session"})
 
 
 def read_only_session(cfg: Optional[dict[str, Any]] = None) -> bool:

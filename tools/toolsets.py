@@ -534,8 +534,10 @@ def tool_selection_key(enabled: Optional[list[str]], disabled: Optional[list[str
 def agent_tool_drops(agent: Any) -> frozenset:
     """Tool names *agent* never carries, whatever its toolsets resolved to: the side-agent drops and
     the toolsets its session platform does not get. Applied at load, MCP refresh and prefix restore."""
+    from tools.computer_use.permissions import READ_ONLY_SESSION_TOOLS, read_only_session
     from tools.connectors.turn import side_agent_tool_drops
-    return side_agent_tool_drops(agent) | session_platform_tool_drops(getattr(agent, "platform", None))
+    drops = side_agent_tool_drops(agent) | session_platform_tool_drops(getattr(agent, "platform", None))
+    return drops | frozenset(READ_ONLY_SESSION_TOOLS) if read_only_session() else drops
 
 
 def agent_tool_surface(agent: Any, tools: list[dict[str, Any]]) -> list[dict[str, Any]]:

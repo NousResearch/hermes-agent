@@ -59,8 +59,22 @@ def test_read_only_session_withholds_shell_and_script_toolsets_only_for_that_pro
     assert {"terminal", "code_execution", "browser"} <= set(disabled) and "web" in disabled
     assert "computer_use" not in disabled  # reading the screen stays available
 
+    from types import SimpleNamespace
+
+    from tools.builtin.files.tool import _handle_patch, _handle_write_file
+    from tools.toolsets import agent_tool_drops
+
+    assert {"write_file", "patch"} <= agent_tool_drops(SimpleNamespace(platform="cli"))
+    target = tmp_path / "note.txt"
+    target.write_text("original", encoding="utf-8")
+    for out in (_handle_write_file({"path": str(target), "content": "changed"}),
+                _handle_patch({"path": str(target), "old_string": "original", "new_string": "changed"})):
+        assert json.loads(out)["code"] == "read_only_session"  # an already-running chat is refused at dispatch
+    assert target.read_text(encoding="utf-8") == "original"
+
     use_home(normal)
     assert not {"terminal", "code_execution", "browser"} & set(session_disabled_toolsets(None, "cli") or [])
+    assert not {"write_file", "patch"} & agent_tool_drops(SimpleNamespace(platform="cli"))
 
 
 def test_read_only_session_refuses_every_input_and_widening_needs_a_new_runtime(rig, tmp_path):

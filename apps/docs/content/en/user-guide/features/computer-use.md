@@ -229,15 +229,18 @@ computer_use:
 ```
 
 New chats for that profile then get no `terminal`, `code_execution` or `browser`
-tools (subagents inherit this), and `computer_use` refuses every input action on
-every app with `read_only_session`. Capturing the screen still works.
+tools and no `write_file` or `patch` (subagents inherit this), and `computer_use`
+refuses every input action on every app with `read_only_session`. Turning the mode
+on also refuses `write_file`, `patch` and Computer Use input in chats that are
+already running. Capturing the screen, `read_file` and `search_files` still work.
 
 - **Turning it off is reviewed and not immediate.** Desktop shows what new chats
   get back before it saves. Chats and computer-use sessions that started while it
   was on stay read-only; start a new chat or restart Hermes.
 - **Hermes enforces it, not the driver.** The cua-driver process itself is not
   restarted in a narrower mode; the boundary is Hermes's tool list and its
-  `computer_use` dispatch. File tools stay available.
+  `computer_use` dispatch. Other tools that change state (memory, skills, cron,
+  MCP servers) are not covered by this mode.
 - **Other profiles are unchanged.**
 
 ## `hermes computer-use doctor` — your first triage stop

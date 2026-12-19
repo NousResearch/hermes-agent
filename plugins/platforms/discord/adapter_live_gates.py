@@ -20,6 +20,7 @@ _PASTED_USER_ENTRY = re.compile(r"<@!?([0-9]+)>|[Uu][Ss][Ee][Rr]:([0-9]+)")
 _LIVE_GATE_EXTRA_KEYS = (
     "allow_from", "allowed_users", "allowed_roles", "allowed_channels", "ignored_channels",
     "no_thread_channels", "free_response_channels", "allow_all_users", "allow_bots",
+    "mentionable", "mention_handle",  # this profile's own $<profile> opt-in (adapter_profile_mentions.py)
 )
 
 

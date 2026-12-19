@@ -70,6 +70,7 @@ If a cloned agent has no model selection of its own, creation inherits the curre
 
 - `--isolated-auth` copies the logins (`auth.json`) once instead of sharing them. An agent created from a named agent always gets a copy of that agent's logins; its subscription (single-use OAuth) logins can't be copied, so for those providers the new agent reads the default agent's and `profile create` says which. The exception is a provider for which the copy's saved logins (`auth.json`) kept another credential (a stored API key, or for Nous an agent key): the new agent uses that instead.
 - `--no-credentials` copies no keys, logins or model; run `mybot setup` afterwards.
+- `--discord-mention[=HANDLE]` lets a multiplexed gateway's shared Discord bot hand `$mybot` (or `$HANDLE`) messages to this agent. It writes `discord.mentionable: true` (and `discord.mention_handle`) into the new agent's own `config.yaml`. See [Addressing a profile by name](messaging/discord.md#profile-mentions). It is refused with `HERMES_TUI_GATEWAY_URL` set, because that agent's `config.yaml` is on the gateway's machine.
 
 When a gateway is running for the current agent, `profile create` asks it to make the agent, so the CLI, the dashboard and the Desktop app all create through the same running process. With `HERMES_TUI_GATEWAY_URL` set, the agent is made on that gateway's machine; if it can't be reached the command fails and nothing is created locally. With no gateway running, the agent is made in the terminal's own process, as before.
 

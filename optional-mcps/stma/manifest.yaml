@@ -1,0 +1,41 @@
+# Nous-approved MCP catalog entry.
+# Presence in this directory = approval. Merged via PR review.
+manifest_version: 1
+
+name: stma
+description: >-
+  Mission control for a team's coding agents: who holds which files, work handed
+  over at an exact Git commit, the team's rules and the evidence each run reported.
+source: https://stma.ai/docs
+
+# STMA's own hosted remote MCP server (URL-only: Hermes never spawns a local
+# process for this entry). Native OAuth 2.1 + Dynamic Client Registration over
+# Streamable HTTP (verified live: the 401 names RFC 9728 protected-resource
+# metadata -> RFC 8414 authorization-server metadata with registration_endpoint,
+# PKCE S256, rotating refresh tokens). Hermes's MCP client handles discovery,
+# PKCE, token exchange and refresh.
+transport:
+  type: http
+  url: https://stma.ai/mcp
+
+auth:
+  type: oauth
+
+# Composer-suggestion triggers (desktop brand pills).
+suggest:
+  keywords:
+    - stma
+  hosts:
+    - stma.ai
+
+post_install: |
+  On first connection Hermes opens a browser to sign in to STMA (or run
+  `hermes mcp login stma`). STMA's consent page asks which machine Hermes runs
+  on and what the connection may reach: your whole account, one workspace or
+  one project. Approve it, then restart the session so the tools load.
+
+  STMA's write tools reach your team (messages, assignments, run claims). To
+  have Hermes ask before each of them, add `trust: untrusted` under
+  `mcp_servers.stma` in config.yaml; tools marked read-only run without asking.
+
+  Needs an STMA account, free during the public beta: https://stma.ai/signup

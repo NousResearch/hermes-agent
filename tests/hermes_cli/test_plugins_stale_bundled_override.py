@@ -5,6 +5,7 @@ before, and Hermes never switches copies on its own; nothing is stored. The fail
 warning where the load fails names the copy's path as discovered and what to do, and `hermes doctor` lists
 every override that discovery accepts for the active profile (a linked checkout and a plugins dir shared by
 profiles included), with the same failure line for an agent plugin that fails to load.
+main's own failure warning is never suppressed; the remedy line is added beside it on every attempt path.
 """
 from __future__ import annotations
 
@@ -111,35 +112,96 @@ def _doctor(home: Path) -> tuple[list, str]:
     return issues, out.getvalue()
 
 
-@pytest.mark.parametrize("case", ["agent-stale", "dashboard-stale", "category-stale", "linked-stale",
-                                  "healthy", "disabled"])
-def test_a_failing_override_is_off_with_one_warning_naming_its_path(case, caplog):
+_EMPTY = "def register(ctx):\n    raise RuntimeError()\n"  # a failure whose message is empty
+
+
+def _generic(key: str, kind: str):
+    """main's own failure warning, left exactly as it is."""
+    needle = f"Failed to load plugin {key} API routes" if kind == "dashboard" else "Failed to load plugin '"
+    return lambda text: needle in text
+
+
+def _bundled_failing_firecrawl(home: Path, monkeypatch) -> Path:
+    """A bundled tree whose web/firecrawl fails to load (HERMES_BUNDLED_PLUGINS points discovery at it)."""
+    bundled = home.parent / "bundled"
+    _agent_files(bundled / "web" / "firecrawl", "web/firecrawl", 'raise RuntimeError("BUNDLED-FAILURE")\n')
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(bundled))
+    return bundled
+
+
+def _host_restart_reload(home: Path, copy: Path) -> None:
+    """reload.py host: a healthy override in the plugin host, then a broken edit and a host crash; the host
+    restart reloads the override directly, without a discovery sweep."""
+    from hermes_cli.plugins import PluginManager
+    from tests.waiting import wait_until
+
+    manager = PluginManager()
+    manager.discover_and_load(force=True)
+    assert manager._plugins["disk-cleanup"].enabled
+    host = manager._plugin_host()
+    try:
+        (copy / "__init__.py").write_text('raise RuntimeError("HOST-RELOAD-FAILURE")\n', encoding="utf-8")
+        host._proc.terminate()
+        wait_until(lambda: getattr(manager._plugins.get("disk-cleanup"), "load_failed", False), timeout=30)
+    finally:
+        host.shutdown()
+
+
+@pytest.mark.parametrize("case", ["agent-stale", "dashboard-stale", "category-stale", "linked-stale", "empty-stale",
+                                  "host-reload-stale", "bundled-after-removal", "healthy", "disabled"])
+def test_a_failing_override_keeps_mains_warning_and_adds_one_line_naming_its_path(case, caplog, monkeypatch):
     home = Path(os.environ["HERMES_HOME"])
     kind = "dashboard" if case == "dashboard-stale" else "agent"
-    key = {"dashboard-stale": "kanban", "category-stale": "web/firecrawl"}.get(case, "disk-cleanup")
-    _config(home, **({"disabled": [key]} if case == "disabled" else {"enabled": [key]}))
-    copy = _kanban_copy(home) if kind == "dashboard" else _agent_copy(
-        home, key, _HEALTHY if case == "healthy" else _STALE, linked=case == "linked-stale")
+    key = {"dashboard-stale": "kanban", "category-stale": "web/firecrawl",
+           "bundled-after-removal": "web/firecrawl"}.get(case, "disk-cleanup")
+    isolation = "host" if case == "host-reload-stale" else "in_process"
+    plugins = {"disabled": [key]} if case == "disabled" else {"enabled": [key]}
+    (home / "config.yaml").write_text(json.dumps({"plugins": {"isolation": isolation, **plugins}}), encoding="utf-8")
+    body = {"healthy": _HEALTHY, "empty-stale": _EMPTY, "host-reload-stale": _HEALTHY,
+            "bundled-after-removal": _HEALTHY}.get(case, _STALE)
+    if case == "bundled-after-removal":
+        _bundled_failing_firecrawl(home, monkeypatch)
+    copy = _kanban_copy(home) if kind == "dashboard" else _agent_copy(home, key, body, linked=case == "linked-stale")
 
     with caplog.at_level(logging.WARNING):
-        state = _load(kind, key)
-    failed = case.endswith("-stale")
-    if case == "healthy":
-        assert state == ("user", True)  # a working override wins, as always
-    elif case == "disabled":
-        assert not (state or (None, False))[1]
-    else:
-        assert state == ("user", False), state  # off, as on main: never switched to the bundled copy
-    about = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING and f"'{key}'" in r.getMessage()]
-    if not failed:
-        assert not about, about
+        if case == "host-reload-stale":
+            _host_restart_reload(home, copy)
+        elif case == "bundled-after-removal":  # reload.py bundled: the override goes, the bundled copy fails
+            from hermes_cli.plugins import PluginManager
+
+            manager = PluginManager()  # one manager across both sweeps, as in a running process
+            manager.discover_and_load(force=True)
+            assert (manager._plugins[key].manifest.source, manager._plugins[key].enabled) == ("user", True)
+            caplog.clear()
+            copy.rename(home / "retired-firecrawl")
+            manager.discover_and_load(force=True)
+            assert (manager._plugins[key].manifest.source, manager._plugins[key].enabled) == ("bundled", False)
+        else:
+            state = _load(kind, key)
+            if case == "healthy":
+                assert state == ("user", True)  # a working override wins, as always
+            elif case == "disabled":
+                assert not (state or (None, False))[1]
+            else:
+                assert state == ("user", False), state  # off, as on main: never switched to the bundled copy
+    messages = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    generic = [m for m in messages if _generic(key, kind)(m)]
+    remedy = [m for m in messages if m.startswith("Your copy of ")]
+    if case in ("healthy", "disabled"):
+        assert not generic and not remedy, messages
         return
-    assert len(about) == 1, about  # ONE warning, at the place the load failed
-    assert about[0].startswith(f"Your copy of '{key}' at ") and _names(copy)(about[0]) and _REMEDY in about[0]
-    assert "checkouts" not in about[0], "the path as discovered: the link, not where it points"
+    assert generic, messages  # main's own warning is never suppressed
+    if case == "bundled-after-removal":
+        assert "BUNDLED-FAILURE" in " ".join(generic) and not remedy, messages  # no user copy is involved
+        return
+    assert len(remedy) == 1, messages  # one extra line, at the failed attempt
+    assert remedy[0].startswith(f"Your copy of '{key}' at ") and _names(copy)(remedy[0]) and _REMEDY in remedy[0]
+    assert "checkouts" not in remedy[0], "the path as discovered: the link, not where it points"
+    if case == "empty-stale":
+        assert any("RuntimeError" in m for m in generic), generic  # an empty message still names the failure
 
 
-@pytest.mark.parametrize("case", ["agent-failed", "dashboard", "linked", "shared-plugins-dir", "healthy"])
+@pytest.mark.parametrize("case", ["agent-failed", "empty-error", "dashboard", "linked", "shared-plugins-dir", "healthy"])
 def test_doctor_lists_every_accepted_override_of_the_active_profile(case):
     home = Path(os.environ["HERMES_HOME"])
     if case == "dashboard":
@@ -165,9 +227,12 @@ def test_doctor_lists_every_accepted_override_of_the_active_profile(case):
         assert not issues, "a profile that does not load the copy is not told it failed"
         return
     _config(home, enabled=["disk-cleanup"])
-    copy = _agent_copy(home, "disk-cleanup", _HEALTHY if case == "healthy" else _STALE, linked=case == "linked")
+    body = {"healthy": _HEALTHY, "empty-error": _EMPTY}.get(case, _STALE)
+    copy = _agent_copy(home, "disk-cleanup", body, linked=case == "linked")
     issues, shown = _doctor(home)
     assert _names(copy)(shown), "doctor lists the accepted override"
     failed = [i for i in issues if _names(copy)(i) and _REMEDY in i and "failed to load" in i]
     assert bool(failed) == (case != "healthy"), issues
     assert not [i for i in failed if "checkouts" in i], "the link's path, not its target"
+    if case == "empty-error":  # decided from the attempt's load_failed, not from a truthy error string
+        assert "RuntimeError" in failed[0], failed

@@ -19,13 +19,38 @@ logger = logging.getLogger(__name__)
 
 
 def message(name: str, path: str | os.PathLike, error: str) -> str:
-    return (f"Your copy of '{name}' at {path} failed to load ({str(error)[:300]}), so it is off. "
+    """Doctor's failure line."""
+    return (f"Your copy of '{name}' at {path} failed to load ({error}), so it is off. "
             "Delete or rename that folder to use the built-in copy.")
 
 
-def warn_failed(name: str, path: str | os.PathLike, error: str) -> None:
-    """An accepted user copy of the bundled plugin *name* failed to load: it stays off; say so, once, here."""
-    logger.warning("%s", message(name, path, error))
+def remedy(name: str, path: str | os.PathLike) -> str:
+    """The extra line logged after the loader's own failure warning."""
+    return f"Your copy of '{name}' at {path} is off. Delete or rename that folder to use the built-in copy."
+
+
+def has_bundled_twin(key: str) -> bool:
+    from hermes_cli.plugins import get_bundled_plugins_dir
+
+    root = get_bundled_plugins_dir() / key
+    return any((root / name).is_file() for name in ("plugin.yaml", "plugin.yml"))
+
+
+def warn_if_override(manifest) -> None:
+    """Called at the moment an attempt to load *manifest* failed (after the loader's own warning, which is left
+    as it is). Decided from this manifest alone: a user/project copy whose key a bundled plugin also has gets one
+    extra line naming its path as discovered and the remedy. Nothing is stored."""
+    from hermes_cli.plugins_manifest import manifest_key
+
+    key = manifest_key(manifest)
+    if manifest.source in ("user", "project") and manifest.path and has_bundled_twin(key):
+        logger.warning("%s", remedy(key, manifest.path))
+
+
+def warn_if_dashboard_override(plugin: dict) -> None:
+    """The same, at the moment a dashboard plugin's API failed to mount."""
+    if plugin.get("source") != "bundled" and plugin.get("name") in bundled_dashboard_names():
+        logger.warning("%s", remedy(str(plugin["name"]), Path(plugin["_dir"]).parent))
 
 
 def _under(path: str | os.PathLike, root: Path) -> bool:

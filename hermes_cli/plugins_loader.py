@@ -201,7 +201,7 @@ def _load_error_text(exc: BaseException) -> str:
     """Human-readable load failure; ``sys.exit(0)`` has an empty ``str()`` so name the class and code."""
     if isinstance(exc, SystemExit):
         return f"SystemExit({exc.code!r}) raised during import/register()"
-    return str(exc)
+    return str(exc) or type(exc).__name__  # an empty message still names what failed
 
 
 def _dist_name(req: str) -> str:
@@ -705,8 +705,7 @@ class PluginLoaderMixin:
         reason = hermes_fit_error(manifest)
         if reason:
             loaded.error = reason
-            if not self._override_says_it(plugin_key):
-                logger.warning("Plugin '%s' skipped: %s", plugin_key, reason)
+            logger.warning("Plugin '%s' skipped: %s", plugin_key, reason)
             self._plugins[plugin_key] = loaded
             return
         registration_start = len(self._registration_order)
@@ -744,8 +743,7 @@ class PluginLoaderMixin:
                 register_fn = getattr(module, "register", None)
             if register_fn is None:
                 loaded.error = "no register() function"
-                if not self._override_says_it(plugin_key):
-                    logger.warning("Plugin '%s' has no register() function", manifest.name)
+                logger.warning("Plugin '%s' has no register() function", manifest.name)
                 return False
             register_fn(ctx)
             return True
@@ -771,8 +769,10 @@ class PluginLoaderMixin:
             # register() may have subscribed before raising; a failed plugin must leave no callable reachable
             # from later event dispatch.
             self._remove_plugin_subscriptions(plugin_key)
-            if not self._override_says_it(plugin_key):
-                logger.warning("Failed to load plugin '%s': %s", manifest.name, _load_error_text(exc), exc_info=_PLUGINS_DEBUG)
+            logger.warning("Failed to load plugin '%s': %s", manifest.name, _load_error_text(exc), exc_info=_PLUGINS_DEBUG)
+            from hermes_cli.plugins_overrides import warn_if_override
+
+            warn_if_override(manifest)  # a user copy of a bundled plugin: the remedy, on every attempt path
         # The failure path swept this plugin's whole ledger (not just the registration_start slice), so
         # discovery-time pre-registrations are gone too.
         # There is no live tool left to credit — attribution and the registry agree at zero. Only the
@@ -781,11 +781,6 @@ class PluginLoaderMixin:
         if not loaded.enabled:
             self._predeclared_tools.pop(plugin_key, None)
         self._plugins[plugin_key] = loaded
-
-    def _override_says_it(self, plugin_key: str) -> bool:
-        """A user copy overriding a bundled plugin gets ONE warning from discovery (its path and the remedy,
-        #125437 R) instead of the generic one here."""
-        return plugin_key in getattr(self, "_bundled_override_keys", ())
 
     @staticmethod
     def _is_manifest_only_language_pack(manifest: PluginManifest) -> bool:

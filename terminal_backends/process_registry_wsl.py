@@ -7,6 +7,12 @@ import shlex
 
 _WSL_LAUNCHER_NAMES = frozenset({"wsl", "wsl.exe"})
 
+_WSL_CHAIN_NOTE = (
+    "Spawned via a wsl[.exe] launcher: the recorded host PID is the short-lived "
+    "launcher, not the Linux-side workers. Inspect them with `wsl -e ps` / "
+    "`wsl --list --running` from the host."
+)
+
 
 def _is_wsl_launcher_command(command: str) -> bool:
     """True when *command* routes through a ``wsl[.exe]`` launcher chain (#120546).

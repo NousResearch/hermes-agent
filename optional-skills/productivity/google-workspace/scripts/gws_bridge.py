@@ -76,7 +76,16 @@ def refresh_token(token_data: dict) -> dict:
         tz=UTC,
     ).isoformat()
 
-    write_private_json(get_token_path(), _normalize_authorized_user_payload(token_data))
+    token_path = get_token_path()
+    refreshed_payload = _normalize_authorized_user_payload(token_data)
+    try:
+        write_private_json(token_path, refreshed_payload)
+    except OSError as exc:
+        print(
+            f"WARNING: Could not persist refreshed Google token to {token_path} ({exc}); "
+            "continuing with in-memory credentials.",
+            file=sys.stderr,
+        )
     return token_data
 
 

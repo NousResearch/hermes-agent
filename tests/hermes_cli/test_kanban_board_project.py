@@ -27,7 +27,8 @@ def fresh_home(tmp_path, monkeypatch):
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    for var in ("HERMES_KANBAN_DB", "HERMES_KANBAN_WORKSPACES_ROOT", "HERMES_KANBAN_HOME", "HERMES_KANBAN_BOARD"):
+    for var in ("HERMES_KANBAN_DB", "HERMES_KANBAN_WORKSPACES_ROOT", "HERMES_KANBAN_HOME", "HERMES_KANBAN_BOARD",
+                "HERMES_KANBAN_TASK", "HERMES_DELEGATED_CHILD_CONTEXT"):
         monkeypatch.delenv(var, raising=False)
     try:
         import hermes_constants
@@ -86,6 +87,96 @@ def test_create_task_explicit_project_beats_board(fresh_home, tmp_path):
         assert kb.get_task(conn, tid).project_id == task_proj
     finally:
         conn.close()
+
+
+def test_session_project_board_is_workspace_fallback_and_respects_explicit_pins(fresh_home, tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    with pdb.connect_closing() as pconn:
+        pdb.create_project(pconn, name="Workspace", primary_path=str(repo), board_slug="workspace-board")
+    kb.create_board("workspace-board", name="Workspace Board")
+    kb.create_board("explicit-board", name="Explicit Board")
+
+    assert kb.project_board_for_path(str(repo)) == "workspace-board"
+    with kb.session_project_board("workspace-board"):
+        assert kb.get_current_board() == "workspace-board"
+        monkeypatch.setenv("HERMES_KANBAN_BOARD", "default")
+        assert kb.get_current_board() == "default"
+        monkeypatch.delenv("HERMES_KANBAN_BOARD")
+        with kb.scoped_current_board("explicit-board"):
+            assert kb.get_current_board() == "explicit-board"
+
+
+def test_tui_startup_prefers_the_project_board(fresh_home, tmp_path, monkeypatch):
+    import os
+    from hermes_cli.main_tui_launch import _pin_kanban_board_env
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    with pdb.connect_closing() as pconn:
+        pdb.create_project(pconn, name="Workspace", primary_path=str(repo), board_slug="tui-board")
+    kb.create_board("tui-board", name="TUI Board")
+    monkeypatch.chdir(repo)
+    monkeypatch.delenv("HERMES_KANBAN_BOARD", raising=False)
+    monkeypatch.delenv("HERMES_KANBAN_DB", raising=False)
+    _pin_kanban_board_env()
+    assert os.environ["HERMES_KANBAN_BOARD"] == "tui-board"
+
+
+def test_tui_startup_keeps_an_explicit_database_pin(fresh_home, monkeypatch, tmp_path):
+    import os
+    from hermes_cli.main_tui_launch import _pin_kanban_board_env
+
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "pinned.db"))
+    monkeypatch.delenv("HERMES_KANBAN_BOARD", raising=False)
+    _pin_kanban_board_env()
+    assert "HERMES_KANBAN_BOARD" not in os.environ
+
+
+def test_session_project_board_context_is_isolated_between_threads(fresh_home):
+    from concurrent.futures import ThreadPoolExecutor
+
+    kb.create_board("board-a", name="Board A")
+    kb.create_board("board-b", name="Board B")
+
+    def resolve(slug):
+        with kb.session_project_board(slug):
+            return kb.get_current_board()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert list(pool.map(resolve, ("board-a", "board-b"))) == ["board-a", "board-b"]
+    assert kb.get_current_board() == "default"
+
+
+def test_project_board_lookup_ignores_missing_board(fresh_home, tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    with pdb.connect_closing() as pconn:
+        pdb.create_project(pconn, name="Workspace", primary_path=str(repo), board_slug="deleted-board")
+    assert kb.project_board_for_path(str(repo)) is None
+
+
+def test_project_board_is_suppressed_for_worker_and_delegated_context(fresh_home, monkeypatch, tmp_path):
+    kb.create_board("workspace-board", name="Workspace Board")
+    with kb.session_project_board("workspace-board"):
+        monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "worker.db"))
+        assert kb.session_project_board_slug() is None
+        monkeypatch.delenv("HERMES_KANBAN_DB")
+        monkeypatch.setenv("HERMES_KANBAN_TASK", "task-1")
+        assert kb.session_project_board_slug() is None
+        monkeypatch.delenv("HERMES_KANBAN_TASK")
+        monkeypatch.setenv("HERMES_DELEGATED_CHILD_CONTEXT", str(tmp_path))
+        assert kb.session_project_board_slug() is None
+
+
+def test_project_board_lookup_does_not_create_missing_projects_db(fresh_home, tmp_path):
+    repo = tmp_path / "untracked"
+    repo.mkdir()
+    db_path = pdb.projects_db_path()
+    if db_path.exists():
+        db_path.unlink()
+    assert kb.project_board_for_path(str(repo)) is None
+    assert not db_path.exists()
 
 
 def test_create_task_explicit_scratch_beats_board(fresh_home, tmp_path):

@@ -571,11 +571,13 @@ def _pin_kanban_board_env() -> None:
     chat sees its tool calls hit board A while its shell calls hit board B (#20074). Pinning at chat boot
     mirrors what the dispatcher already does for spawned workers.
     """
-    if os.environ.get("HERMES_KANBAN_BOARD"):
+    if os.environ.get("HERMES_KANBAN_BOARD") or os.environ.get("HERMES_KANBAN_DB"):
         return
     with contextlib.suppress(Exception):
-        from hermes_cli.kanban_db import get_current_board
-        os.environ["HERMES_KANBAN_BOARD"] = get_current_board()
+        from hermes_cli.kanban_db import get_current_board, project_board_for_path, session_project_board
+        project_board = project_board_for_path(os.getcwd())
+        with session_project_board(project_board):
+            os.environ["HERMES_KANBAN_BOARD"] = get_current_board()
 
 
 def _sync_bundled_skills_quietly() -> None:

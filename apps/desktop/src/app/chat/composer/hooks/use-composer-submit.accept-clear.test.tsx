@@ -1,15 +1,17 @@
 import { useStore } from '@nanostores/react'
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { $freshDraftKey, clearSessionDraft, mainComposerScope, rotateFreshDraftKey, takeSessionDraft } from '@/store/composer'
 import { readDraftRetry } from '@/store/composer-draft-retry'
+import { clearReplyTarget, type ReplyTarget, replyTargetFor, setReplyTarget } from '@/store/reply-target'
 
 import { DRAFT_PERSIST_DEBOUNCE_MS, type QueueEditState } from '../composer-utils'
 import { composerPlainText, RICH_INPUT_SLOT } from '../rich-editor'
 
 import type { returnSlashFiles } from './return-slash-files'
 import { useComposerDraft } from './use-composer-draft'
+import { useComposerDrop } from './use-composer-drop'
 import { useComposerSubmit } from './use-composer-submit'
 
 // The draft hook, submit hook, shared draft store and outgoing journal are real.
@@ -51,6 +53,8 @@ const OTHER = 'accept-clear-other'
 const queueEditRef = { current: null as QueueEditState | null }
 let returnUnconsumed: ReturnType<typeof returnSlashFiles> | undefined
 let lastSubmissionId: string | undefined
+let lastQuote: ReplyTarget | undefined
+let finishDrop: () => void
 let submitDraft: () => void
 let accept: (accepted: boolean) => void
 
@@ -63,6 +67,18 @@ function Harness({ scope }: { scope: string }) {
     sessionId: scope
   })
 
+  const drop = useComposerDrop({
+    cwd: null, fileGeneration: draft.fileGeneration, inputDisabled: false, insertInlineRefs: () => false,
+    queueEntryId: undefined, recordUndoPoint: vi.fn(), requestMainFocus: vi.fn(), sessionKey: scope,
+    onAttachDroppedItems: ([file], isCurrent) => new Promise<boolean>(resolve => {
+      finishDrop = () => {
+        if (isCurrent?.()) {
+          mainComposerScope.$attachments.set([{ id: 'next-file', kind: 'file', label: file!.file!.name }])
+        }
+        resolve(true)
+      }
+    })
+  })
   const submit = useComposerSubmit({
     ...draft,
     activeQueueSessionKey: scope,
@@ -77,6 +93,7 @@ function Harness({ scope }: { scope: string }) {
     onSteerHidden: async () => true,
     onSubmit: (_text, options) => {
       lastSubmissionId = options?.submission_id
+      lastQuote = options?.replyTo
       returnUnconsumed = options?.onAttachmentsUnconsumed
 
       return new Promise<boolean>(resolve => (accept = resolve))
@@ -94,6 +111,7 @@ function Harness({ scope }: { scope: string }) {
       contentEditable
       data-slot={RICH_INPUT_SLOT}
       data-testid="editor"
+      onDrop={drop.handleInputDrop}
       ref={draft.editorRef}
       suppressContentEditableWarning
     />
@@ -118,6 +136,7 @@ afterEach(() => {
   cleanup()
   vi.useRealTimers()
   mainComposerScope.clear()
+  clearReplyTarget(SCOPE)
   clearSessionDraft(SCOPE)
   clearSessionDraft(OTHER)
   window.localStorage.clear()
@@ -231,6 +250,48 @@ it('keeps text typed before the next frame when a slash command returns its draf
   })
 
   expect(composerPlainText(editor).trim()).toBe(`next message\n${text}`)
+})
+
+it('keeps a rejected send separate from a pending drop before its chip appears', async () => {
+  const { getByTestId, rerender } = render(<Harness scope={SCOPE} />)
+  const editor = getByTestId('editor')
+  typeAndSave(editor, 'first message')
+  act(() => submitDraft())
+  const sentId = lastSubmissionId
+  const file = new File(['clip'], 'next.mp4', { type: 'video/mp4' })
+  fireEvent.drop(editor, { dataTransfer: { types: ['Files'], files: { length: 1, item: () => file }, items: [], getData: () => '' } })
+  await act(async () => accept(false))
+  expect(composerPlainText(editor).trim()).toBe('')
+  const chip = { id: 'next-file', kind: 'file' as const, label: 'next.mp4' }
+  await act(async () => finishDrop())
+  expect(composerPlainText(editor).trim()).toBe('')
+  expect(mainComposerScope.$attachments.get()).toEqual([chip])
+  act(() => mainComposerScope.clear())
+  rerender(<Harness scope={OTHER} />)
+  await act(async () => rerender(<Harness scope={SCOPE} />))
+  expect(composerPlainText(editor).trim()).toBe('first message')
+  expect(readDraftRetry(SCOPE)?.id).toBe(sentId)
+})
+
+it('recovers the deferred quote only with the original draft and retry id', async () => {
+  const { getByTestId, rerender } = render(<Harness scope={SCOPE} />)
+  const editor = getByTestId('editor')
+  const quote = { author: 'assistant' as const, messageId: 'reply', excerpt: 'Original answer' }
+  setReplyTarget(SCOPE, quote)
+  typeAndSave(editor, 'first message')
+  act(() => submitDraft())
+  const sentId = lastSubmissionId
+  typeAndSave(editor, 'new draft')
+  await act(async () => accept(false))
+  expect(replyTargetFor(SCOPE)).toBeUndefined()
+  typeAndSave(editor, '')
+  rerender(<Harness scope={OTHER} />)
+  await act(async () => rerender(<Harness scope={SCOPE} />))
+  expect(replyTargetFor(SCOPE)).toEqual(quote)
+  act(() => submitDraft())
+  expect(lastSubmissionId).toBe(sentId)
+  expect(lastQuote).toEqual(quote)
+  await act(async () => accept(true))
 })
 
 it('preserves an attachment added to the empty editor before a late rejection', async () => {

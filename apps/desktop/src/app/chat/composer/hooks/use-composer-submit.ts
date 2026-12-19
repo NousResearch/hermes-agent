@@ -77,6 +77,7 @@ interface UseComposerSubmitArgs {
   backendTransition?: BackendTransitionKind | null
   connectionUnusable?: boolean
   blockPendingPaste?: () => boolean
+  hasPendingFiles?: () => boolean
   busy: boolean
   busyInputMode?: BusyInputMode | null
   compacting?: boolean
@@ -137,6 +138,7 @@ export function useComposerSubmit({
   backendTransition = null,
   connectionUnusable = false,
   blockPendingPaste,
+  hasPendingFiles,
   busy,
   busyInputMode = 'interrupt',
   compacting = false,
@@ -256,7 +258,7 @@ export function useComposerSubmit({
           }
         : takeSessionDraft(restoreScope)
 
-      const occupied = current.text.trim() || current.attachments.length
+      const occupied = current.text.trim() || current.attachments.length || (loaded && hasPendingFiles?.())
 
       const newerDraft =
         loaded || (savedDraftAt(restoreScope) ?? 0) > submittedAt || !stashStillHoldsSent(current, text, submittedAttachments)
@@ -264,7 +266,7 @@ export function useComposerSubmit({
       if (occupied && newerDraft) {
         // The user already started their next draft. Release the old send to the normal
         // draft recovery path, which offers it under its original id when the scope opens empty.
-        outgoing?.defer(submittedAttachments)
+        outgoing?.defer(submittedAttachments, replyTo)
         outgoing = undefined
 
         return

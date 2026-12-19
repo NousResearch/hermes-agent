@@ -717,7 +717,6 @@ const ChatViewContent = memo(function ChatViewContent({
   const { dragKind, dropHandlers } = useConversationFileDrop({
     cwd: currentCwd,
     enabled: composerAcceptsDrops(showChatBar, readOnlyByFreeTier),
-    onAttachDroppedItems,
     target: composerScope.target
   })
 

@@ -23,12 +23,14 @@ import { ModelSelect } from '../model-select'
 
 import {
   draftFromRoute,
+  draftWorkerKeys,
   emptyRouteDraft,
   type ModelRouteDraft,
   type RouteField,
   routeFromDraft,
   SERVICE_TIERS,
-  validateRouteDraft
+  validateRouteDraft,
+  type WorkerKey
 } from './routes'
 
 // Radix Select cannot hold an empty value; this item stands for "no override".
@@ -42,11 +44,21 @@ interface ModelRouteDialogProps {
   scope: ProfileScope
   /** Route keys the installed backend declares (`DelegationProvider.route_keys`). */
   routeKeys: readonly string[]
+  /** Core route keys the installed backend hands to the child (`DelegationProvider.forwarded_route_keys`). */
+  forwardedKeys?: readonly string[]
   onClose: () => void
   onSave: (route: DelegationModelRoute) => Promise<boolean>
 }
 
-export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSave }: ModelRouteDialogProps) {
+export function ModelRouteDialog({
+  route,
+  taken,
+  scope,
+  routeKeys,
+  forwardedKeys = [],
+  onClose,
+  onSave
+}: ModelRouteDialogProps) {
   const { t } = useI18n()
   const r = t.settings.model.subagents.routing
   const { providers } = useOwnerCatalog(scope)
@@ -71,6 +83,11 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
     : daybreakOffered
       ? r.daybreakHint
       : r.daybreakUnlisted
+
+  // Worker terms reach the child only through a backend that forwards them; the server refuses the rest, so an
+  // unsupported control stays off (a value a stored route already carries can still be cleared).
+  const forwards = (key: WorkerKey) => forwardedKeys.includes(key)
+  const unsupported = draftWorkerKeys(draft).filter(key => !forwards(key))
 
   const set = (field: RouteField, value: string) => setDraft(current => ({ ...current, [field]: value }))
   const touch = (field: RouteField) => setTouched(current => ({ ...current, [field]: true }))
@@ -99,7 +116,7 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
     event.preventDefault()
     setSubmitted(true)
 
-    if (Object.keys(errors).length > 0) {
+    if (Object.keys(errors).length > 0 || unsupported.length > 0) {
       return
     }
 
@@ -254,6 +271,77 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
             </div>
           )}
 
+          <fieldset className="grid gap-3 rounded-lg border border-border/60 p-3" data-slot="delegation-route-worker">
+            <legend className="px-1 text-sm font-medium">{r.workerTitle}</legend>
+            <p className="-mt-1 text-xs text-muted-foreground">{r.workerDesc}</p>
+            <div className="grid items-start gap-4 sm:grid-cols-2">
+              <Field htmlFor="delegation-route-vision" label={r.visionLabel} optional optionalLabel={r.optional}>
+                <Select
+                  disabled={!forwards('requires') && !draft.requires_vision}
+                  onValueChange={value => setDraft(current => ({ ...current, requires_vision: value === 'on' }))}
+                  value={draft.requires_vision ? 'on' : 'off'}
+                >
+                  <SelectTrigger id="delegation-route-vision">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="off">{r.visionOff}</SelectItem>
+                    <SelectItem value="on">{r.visionOn}</SelectItem>
+                  </SelectContent>
+                </Select>
+                <WorkerHint
+                  hint={r.visionHint}
+                  keyName="requires"
+                  set={draft.requires_vision}
+                  supported={forwards('requires')}
+                />
+              </Field>
+              <Field
+                htmlFor="delegation-route-result-chars"
+                label={r.resultCharsLabel}
+                optional
+                optionalLabel={r.optional}
+              >
+                <Input
+                  aria-invalid={Boolean(errorFor('result_chars'))}
+                  disabled={!forwards('result_chars') && !draft.result_chars}
+                  id="delegation-route-result-chars"
+                  inputMode="numeric"
+                  onBlur={() => touch('result_chars')}
+                  onChange={event => set('result_chars', event.target.value)}
+                  placeholder={r.resultCharsPlaceholder}
+                  value={draft.result_chars}
+                />
+                {errorFor('result_chars') ? (
+                  <FieldHint error>{errorFor('result_chars')}</FieldHint>
+                ) : (
+                  <WorkerHint
+                    hint={r.resultCharsHint}
+                    keyName="result_chars"
+                    set={Boolean(draft.result_chars.trim())}
+                    supported={forwards('result_chars')}
+                  />
+                )}
+              </Field>
+            </div>
+            <Field htmlFor="delegation-route-usage-label" label={r.usageLabelLabel} optional optionalLabel={r.optional}>
+              <Input
+                className="sm:max-w-56"
+                disabled={!forwards('usage_label') && !draft.usage_label}
+                id="delegation-route-usage-label"
+                onChange={event => set('usage_label', event.target.value)}
+                placeholder={r.usageLabelPlaceholder}
+                value={draft.usage_label}
+              />
+              <WorkerHint
+                hint={r.usageLabelHint}
+                keyName="usage_label"
+                set={Boolean(draft.usage_label.trim())}
+                supported={forwards('usage_label')}
+              />
+            </Field>
+          </fieldset>
+
           <DialogFooter>
             <Button disabled={busy} onClick={onClose} type="button" variant="ghost">
               {t.common.cancel}
@@ -265,5 +353,32 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
         </form>
       </DialogContent>
     </Dialog>
+  )
+}
+
+/** A worker control's hint: its meaning when the backend applies it, else why it is unavailable (an error when the
+ *  route still carries a value the backend would drop, so the save is refused until it is cleared). */
+function WorkerHint({
+  hint,
+  keyName,
+  set,
+  supported
+}: {
+  hint: string
+  keyName: WorkerKey
+  set: boolean
+  supported: boolean
+}) {
+  const { t } = useI18n()
+  const r = t.settings.model.subagents.routing
+
+  if (supported) {
+    return <FieldHint>{hint}</FieldHint>
+  }
+
+  return (
+    <FieldHint error={set}>
+      <span data-unsupported={keyName}>{set ? r.workerNeedsPluginSet : r.workerNeedsPlugin}</span>
+    </FieldHint>
   )
 }

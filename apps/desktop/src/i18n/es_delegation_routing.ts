@@ -85,7 +85,29 @@ export const esDelegationRouting: DelegationRoutingTranslations = {
   daybreakUnlisted: 'Este modelo no figura para Daybreak en tu cuenta. Desactívalo o elige otro modelo.',
   daybreakNeedsPlugin: 'Tu plugin Advanced Delegation aún no ejecuta rutas Daybreak. Actualízalo o desactiva esto.',
   optional: 'opcional',
-  errors: { required: 'Obligatorio', spaces: 'Sin espacios', duplicate: 'Otra ruta ya usa este nombre' },
+  workerTitle: 'Condiciones del trabajador',
+  workerDesc:
+    'Para un trabajador como un navegador: el agente le pasa la tarea larga y recibe un único resultado acotado.',
+  visionLabel: 'Visión',
+  visionOff: 'No requerida',
+  visionOn: 'Requerida',
+  visionHint:
+    'Se comprueba con el modelo propio de esta ruta al ejecutar una tarea. Un modelo sin visión rechaza la tarea; nunca cambia de modelo.',
+  resultCharsLabel: 'Límite del resultado',
+  resultCharsPlaceholder: 'Límite común',
+  resultCharsHint: 'Máximo de caracteres que recibe el agente; el texto completo queda en un archivo.',
+  usageLabelLabel: 'Etiqueta de uso',
+  usageLabelPlaceholder: 'browser',
+  usageLabelHint: 'Se informa con los tokens y el coste de este trabajador, aparte de los del agente.',
+  workerNeedsPlugin: 'Tu plugin de rutas de modelo aún no aplica esto. Actualízalo para usarlo.',
+  workerNeedsPluginSet:
+    'Tu plugin de rutas de modelo no aplica esto, así que la ruta no se puede guardar con ello. Bórralo o actualiza el plugin.',
+  errors: {
+    resultChars: 'Un número entero de al menos 200',
+    required: 'Obligatorio',
+    spaces: 'Sin espacios',
+    duplicate: 'Otra ruta ya usa este nombre'
+  },
   saveRoute: 'Guardar ruta',
   createRoute: 'Añadir ruta',
 

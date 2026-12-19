@@ -82,7 +82,29 @@ export const jaDelegationRouting: DelegationRoutingTranslations = {
   daybreakNeedsPlugin:
     'お使いの Advanced Delegation プラグインはまだ Daybreak ルートに対応していません。更新するか、オフにしてください。',
   optional: '任意',
-  errors: { required: '必須', spaces: 'スペースは使えません', duplicate: 'この名前は別のルートで使われています' },
+  workerTitle: 'ワーカー条件',
+  workerDesc: 'ブラウザーなどのワーカー向け：エージェントが長い作業を任せ、上限付きの結果を1つ受け取ります。',
+  visionLabel: '画像認識',
+  visionOff: '不要',
+  visionOn: '必須',
+  visionHint:
+    'タスク実行時にこのルート自身のモデルで確認します。画像を扱えないモデルはタスクを拒否し、別のモデルに切り替えることはありません。',
+  resultCharsLabel: '結果の上限',
+  resultCharsPlaceholder: '共通の上限',
+  resultCharsHint: 'エージェントが受け取る最大文字数です。全文はファイルに保存されます。',
+  usageLabelLabel: '使用量ラベル',
+  usageLabelPlaceholder: 'browser',
+  usageLabelHint: 'このワーカーのトークンとコストをエージェントとは別に表示します。',
+  workerNeedsPlugin:
+    'お使いのモデルルートプラグインはまだこれに対応していません。使うにはプラグインを更新してください。',
+  workerNeedsPluginSet:
+    'お使いのモデルルートプラグインはこれに対応していないため、このままでは保存できません。値を消すか、プラグインを更新してください。',
+  errors: {
+    resultChars: '200以上の整数',
+    required: '必須',
+    spaces: 'スペースは使えません',
+    duplicate: 'この名前は別のルートで使われています'
+  },
   saveRoute: 'ルートを保存',
   createRoute: 'ルートを追加',
 

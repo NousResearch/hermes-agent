@@ -84,7 +84,25 @@ export const deDelegationRouting: DelegationRoutingTranslations = {
   daybreakNeedsPlugin:
     'Dein Advanced-Delegation-Plugin unterstützt noch keine Daybreak-Routen. Aktualisiere es oder schalte das aus.',
   optional: 'optional',
+  workerTitle: 'Worker-Vorgaben',
+  workerDesc:
+    'Für einen Worker wie einen Browser: Der Agent übergibt die lange Aufgabe und erhält ein begrenztes Ergebnis zurück.',
+  visionLabel: 'Bildverständnis',
+  visionOff: 'Nicht nötig',
+  visionOn: 'Erforderlich',
+  visionHint:
+    'Wird beim Start einer Aufgabe am eigenen Modell dieser Route geprüft. Ein Modell ohne Bildverständnis lehnt die Aufgabe ab; es wird nie ein anderes Modell genutzt.',
+  resultCharsLabel: 'Ergebnislimit',
+  resultCharsPlaceholder: 'Gemeinsames Limit',
+  resultCharsHint: 'Höchstens so viele Zeichen erhält der Agent; der volle Text liegt in einer Datei.',
+  usageLabelLabel: 'Verbrauchslabel',
+  usageLabelPlaceholder: 'browser',
+  usageLabelHint: 'Wird mit Tokens und Kosten dieses Workers getrennt vom Agenten angezeigt.',
+  workerNeedsPlugin: 'Dein Modellrouten-Plugin wendet das noch nicht an. Aktualisiere das Plugin, um es zu nutzen.',
+  workerNeedsPluginSet:
+    'Dein Modellrouten-Plugin wendet das nicht an, daher kann die Route so nicht gespeichert werden. Leere das Feld oder aktualisiere das Plugin.',
   errors: {
+    resultChars: 'Eine ganze Zahl ab 200',
     required: 'Erforderlich',
     spaces: 'Keine Leerzeichen',
     duplicate: 'Eine andere Route verwendet diesen Namen bereits'

@@ -74,7 +74,28 @@ export const enDelegationRouting: DelegationRoutingTranslations = {
   daybreakUnlisted: 'This model is not listed for Daybreak on your account. Turn it off or pick another model.',
   daybreakNeedsPlugin: 'Your Advanced Delegation plugin does not run Daybreak routes yet. Update it, or turn this off.',
   optional: 'optional',
-  errors: { required: 'Required', spaces: 'No spaces', duplicate: 'Another route already uses this name' },
+  workerTitle: 'Worker terms',
+  workerDesc: 'For a worker such as a browser: the agent hands it the long job and gets back one bounded result.',
+  visionLabel: 'Vision',
+  visionOff: 'Not required',
+  visionOn: 'Required',
+  visionHint:
+    "Checked against this route's own model when a task runs. A model that cannot see refuses the task; it never switches models.",
+  resultCharsLabel: 'Result limit',
+  resultCharsPlaceholder: 'Shared limit',
+  resultCharsHint: 'Most characters the agent gets back; the full text is kept in a file.',
+  usageLabelLabel: 'Usage label',
+  usageLabelPlaceholder: 'browser',
+  usageLabelHint: "Reported with this worker's tokens and cost, apart from the agent's.",
+  workerNeedsPlugin: 'Your model routes plugin does not apply this yet. Update the plugin to use it.',
+  workerNeedsPluginSet:
+    'Your model routes plugin does not apply this, so the route cannot be saved with it. Clear it or update the plugin.',
+  errors: {
+    resultChars: 'A whole number of at least 200',
+    required: 'Required',
+    spaces: 'No spaces',
+    duplicate: 'Another route already uses this name'
+  },
   saveRoute: 'Save route',
   createRoute: 'Add route',
 

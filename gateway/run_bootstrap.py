@@ -22,13 +22,17 @@ def _start_deferred_state_db_integrity_check(evidence: dict) -> None:
     On the event loop it held every local listener open but unanswered for the whole
     ``quick_check`` (minutes on a multi-GB ``state.db``), so local clients hung instead of being
     refused. A daemon thread nothing waits on; it only appends the forensic exit-diag record.
+
+    ``deadline_s`` is deliberately NOT pinned here: ``run_deferred_integrity_check`` computes a
+    size-aware deadline from the store (a fixed 1800 s was shorter than the measured 1898 s a
+    CLEAN scan of the live 68.8 GB store takes, so every unclean exit false-alarmed corruption).
     """
     from agent.memory_provider import spawn_context_thread
-    from gateway.lifecycle_ledger import STATE_DB_INTEGRITY_DEADLINE_S, run_deferred_integrity_check
+    from gateway.lifecycle_ledger import run_deferred_integrity_check
     # Under the caller's profile scope: the scan resolves this gateway's state.db through it.
     spawn_context_thread(
         run_deferred_integrity_check, args=(evidence,),
-        kwargs={"deadline_s": STATE_DB_INTEGRITY_DEADLINE_S}, name="state-db-integrity-check").start()
+        name="state-db-integrity-check").start()
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")

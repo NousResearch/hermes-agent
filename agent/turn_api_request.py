@@ -141,13 +141,13 @@ def _reapply_default_reasoning(agent: Any, api_kwargs: Any) -> Any:
     profile = get_provider_profile(str(getattr(agent, "provider", "") or ""))
     if profile is not None:
         try:
+            _is_lmstudio = (getattr(agent, "provider", "") or "").strip().lower() == "lmstudio"
             _, top_level = profile.build_api_kwargs_extras(
                 reasoning_config=default,
                 model=getattr(agent, "model", None),
                 base_url=getattr(agent, "base_url", None),
-                session_id=getattr(agent, "session_id", None) or "",
-                cache_scope_id=None,
-                ollama_num_ctx=getattr(agent, "_ollama_num_ctx", None),
+                supports_reasoning=agent._supports_reasoning_extra_body(),
+                lmstudio_reasoning_options=agent._lmstudio_reasoning_options_cached() if _is_lmstudio else None,
             )
         except Exception:
             top_level = {}

@@ -124,6 +124,54 @@ describe('MessageRenderBoundary', () => {
     spy.mockRestore()
   })
 
+  it('spans the retries over real time instead of burning them in one tick', () => {
+    // A keyed lookup miss that heals tens of milliseconds after the error (the
+    // next consistent store snapshot) used to stay blank: all five 0ms retries
+    // burned inside the same tick, before the snapshot could arrive. After the
+    // immediate first retry, the next one must wait for the clock.
+    vi.useFakeTimers()
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+
+    let attempts = 0
+
+    function AlwaysBoom(): null {
+      attempts += 1
+      throw new Error('useClientLookup: Key "history-synthetic-assistant-row-1" not found')
+    }
+
+    render(
+      <MessageRenderBoundary resetKey="a">
+        <AlwaysBoom />
+      </MessageRenderBoundary>
+    )
+
+    // First retry runs immediately (the common case).
+    act(() => {
+      vi.advanceTimersByTime(0)
+    })
+
+    const immediate = attempts
+
+    expect(immediate).toBeGreaterThan(0)
+
+    // The next retry sits on a backoff delay, so a few milliseconds later the
+    // boundary is still waiting for the store snapshot instead of already
+    // having spent its retry budget.
+    act(() => {
+      vi.advanceTimersByTime(10)
+    })
+
+    expect(attempts).toBe(immediate)
+
+    // The delayed retry fires once the clock reaches it.
+    act(() => {
+      vi.advanceTimersByTime(60)
+    })
+
+    expect(attempts).toBeGreaterThan(immediate)
+    spy.mockRestore()
+  })
+
   it('stops retrying after the transient retry cap', () => {
     // If the lookup stays out of bounds the boundary must give up instead of
     // looping a setState/render cycle forever.
@@ -144,10 +192,12 @@ describe('MessageRenderBoundary', () => {
     )
 
     // Drain retries (bounded, so a boundary that never gives up fails here
-    // instead of hanging); the exact cap is an implementation choice.
+    // instead of hanging); the exact cap is an implementation choice. Each
+    // retry can sit behind a growing delay, so step the clock far enough to
+    // fire whichever one is armed.
     for (let retry = 0; retry < 50 && vi.getTimerCount() > 0; retry += 1) {
       act(() => {
-        vi.advanceTimersByTime(0)
+        vi.advanceTimersByTime(10_000)
       })
     }
 

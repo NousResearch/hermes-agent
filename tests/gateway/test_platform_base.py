@@ -146,6 +146,15 @@ class TestMessageEventGetCommandArgs:
         event = MessageEvent(text="/status check @url:https://example.com")
         assert event.get_command_args() == "check @url:https://example.com"
 
+    def test_dashes_inside_json_string_are_kept(self):
+        """A dash inside a JSON string value is data, so it reaches the command unchanged (#169569)."""
+        event = MessageEvent(text='/json-echo {"label":"A\u2014B","range":"1\u20132"}')
+        assert event.get_command_args() == '{"label":"A\u2014B","range":"1\u20132"}'
+
+    def test_autocorrected_flag_dashes_are_still_normalized(self):
+        event = MessageEvent(text='/x \u2014global \u2013v "keep \\" \u2014 quoted" \u2014\u2014out')
+        assert event.get_command_args() == '--global -v "keep \\" \u2014 quoted" --out'
+
 
 # ---------------------------------------------------------------------------
 # extract_images

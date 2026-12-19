@@ -103,8 +103,10 @@ def print_exit_summary(session_id: str, *, command: str, unsaved: str | None = N
     if title:
         print(f"Title:          {title}")
     print(f"Messages:       {message_count}")
+    # Reasoning tokens are a subset of output tokens; exclude them from the headline total.
+    total_tokens = tokens["input"] + tokens["output"] + tokens["cache_read"] + tokens["cache_write"]
     print(
         "Tokens:         "
-        f"{sum(tokens.values())} (in {tokens['input']}, out {tokens['output']}, "
+        f"{total_tokens} (in {tokens['input']}, out {tokens['output']}, "
         f"cache {tokens['cache_read'] + tokens['cache_write']}, reasoning {tokens['reasoning']})"
     )

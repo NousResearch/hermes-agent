@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { type ChatMessage, chatMessageText } from '@/lib/chat-messages'
+import { appendReasoningPart, type ChatMessage, chatMessageText } from '@/lib/chat-messages'
 import {
   clearInFlightTurnJournal,
   type JournalableSessionState,
@@ -1068,6 +1068,30 @@ describe('mid-turn redirect corrections', () => {
       { sameActiveTurn: true, keepPending: true }
     )
     expect(result.messages.map(m => m.id)).toEqual(['prompt', 'missing', 'stored', 'live'])
+  })
+
+  it('matches stored corrections in order when the final correction repeats an earlier one', () => {
+    const prompt = { ...user('prompt', 'Look'), submissionId: 'first-send' }
+    const result = mergeInFlightMessages(
+      [prompt, user('dbA', 'A'), user('dbB', 'B'), assistant('live', 'reply', { pending: true })],
+      [prompt, user('a1', 'A'), user('b', 'B'), user('a2', 'A'), assistant('saved', 'reply')],
+      { sameActiveTurn: true, keepPending: true }
+    )
+    expect(result.messages.map(m => m.id)).toEqual(['prompt', 'dbA', 'dbB', 'a2', 'live'])
+    expect(result.streamId).toBe('live')
+  })
+
+  it.each(['Original continued', 'Updated'])('extends reasoning in place on resume: %s', text => {
+    const prompt = { ...user('prompt', 'Look'), submissionId: 'first-send' }
+    const saved = assistantWithTool('saved', 'Original')
+    const live = assistantWithTool('live', text, { pending: true })
+    const reasoning = appendReasoningPart([], 'Checking')
+    saved.parts.unshift(...reasoning)
+    live.parts.unshift(...appendReasoningPart(reasoning, ' the image'))
+    const result = mergeInFlightMessages([prompt, live], [prompt, user('steer', 'first'), saved], {
+      sameActiveTurn: true, keepPending: true
+    })
+    expect(result.messages.at(-1)?.parts).toEqual(live.parts)
   })
 
   // A redirect inserts its correction as a second user row directly before the

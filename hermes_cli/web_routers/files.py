@@ -491,9 +491,10 @@ def _chat_image_dir(home: Path) -> Path:
 def _is_host_file(path: str, profile: Optional[str]) -> bool:
     """Whether *path* is a file the profile keeps on this host even when its workspace is an SSH
     machine, read back to be previewed and sent: a browser paste or gateway media in its image,
-    audio, video, document or screenshot cache, or a file the browser's picker staged in its
-    uploads folder. Only a file directly in one of those folders counts, after resolving symlinks
-    and ``..``, so an SSH profile reads no other host file here.
+    audio, video, document or screenshot cache, a file ``file.attach`` staged in its attachments
+    folder, or a file the browser's picker staged in its uploads folder. Only a file directly in
+    one of those folders counts, after resolving symlinks and ``..``, so an SSH profile reads no
+    other host file here.
     A ``file:`` URL counts by the native path it names, decoded once as ``_fs_path`` decodes it."""
     if path.lower().startswith("file:"):
         try:
@@ -510,10 +511,10 @@ def _is_host_file(path: str, profile: Optional[str]) -> bool:
 
     with _profile_scope(profile):
         home = get_hermes_home()
-        caches = HomeLayout.for_home(home).media_cache_dirs()
-    for cache in caches:
+        folders = (*HomeLayout.for_home(home).media_cache_dirs(), home / "attachments")
+    for folder in folders:
         try:
-            if target.parent == cache.resolve(strict=True):
+            if target.parent == folder.resolve(strict=True):
                 return True
         except (OSError, RuntimeError):
             pass

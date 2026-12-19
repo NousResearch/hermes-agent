@@ -1353,6 +1353,14 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         return (not self.context.is_token_valid()
                 or (expiry is not None and expiry - time.time() <= _SET_ASIDE_RECHECK_MARGIN_SECONDS))
 
+    def _hermes_should_refresh_after_401(self, response, sent_access_token) -> bool:
+        """A bare 401 on the current, refreshable token (not a 403 / scope step-up). No validity check: a
+        concurrent request's 401 may already have marked this token expired, and it must join that refresh."""
+        tokens = self.context.current_tokens
+        return (getattr(response, "status_code", None) == 401
+                and tokens is not None and tokens.access_token == sent_access_token
+                and bool(self.context.can_refresh_token()))
+
     async def async_auth_flow(self, request):
         if self._hermes_grant_set_aside and self._hermes_token_due_soon():
             self._hermes_grant_set_aside, self._initialized = False, False
@@ -1362,6 +1370,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
             self._log_nonfatal("pre-flow disk-watch", exc)
         inner = self._drive_sdk_auth_flow(request)
         resource_lock_released = retry_after_concurrent_auth = False
+        refreshed_after_401 = False
         sent_access_token = None
         try:
             outgoing = await inner.__anext__()
@@ -1392,6 +1401,17 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                     await inner.aclose()
                     retry_after_concurrent_auth = True
                     break
+                if (outgoing is request and not refreshed_after_401
+                        and self._hermes_should_refresh_after_401(incoming, sent_access_token)):
+                    # The server refused a token we still consider live (it expires on its side a little
+                    # early, or was revoked): spend the stored refresh token before the SDK escalates a bare
+                    # 401 to a full authorization, which has no interactive session to run in on a gateway.
+                    refreshed_after_401 = True
+                    await inner.aclose()
+                    self.context.token_expiry_time = time.time() - 1
+                    inner = self._drive_sdk_auth_flow(request)
+                    outgoing = await inner.__anext__()
+                    continue
                 await self._maybe_flag_poisoned_client(incoming)
                 outgoing = await inner.asend(incoming)
         except StopAsyncIteration:

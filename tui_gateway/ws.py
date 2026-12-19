@@ -1069,7 +1069,7 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
         reaped_sessions = detached_sessions = 0
         if transport is not None:
             server.unregister_live_transport(transport)
-            app_vault_lock.client_left(lambda: bool(server._live_transports))
+            app_vault_lock.client_left()
             transport.close()
             try:
                 await asyncio.to_thread(server._release_wake_for_transport, transport)

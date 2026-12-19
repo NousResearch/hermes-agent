@@ -108,10 +108,13 @@ def end_grace(monkeypatch):
         def start(self):
             armed.append(self)
 
+        def cancel(self):
+            pass  # firing a cancelled timer anyway is the race the generation check covers
+
     monkeypatch.setattr(app_vault_lock, "Timer", ManualTimer)
 
-    def end():
-        while armed:
+    def end(count=None):
+        for _ in range(len(armed) if count is None else count):
             armed.pop(0).fire()
 
     return end
@@ -140,6 +143,20 @@ def test_unlock_from_settings_survives_a_reconnect(unlocked_from_settings, end_g
         end_grace()
         assert _shown_unlocked()
         await again.leave()
+
+    asyncio.run(run())
+
+
+@pytest.mark.platforms("posix")
+def test_only_the_last_disconnect_starts_the_grace(unlocked_from_settings, end_grace):
+    """Leave, come back, leave again: the first disconnect's grace ending must not lock early."""
+    async def run():
+        await (await _Client.connect()).leave()
+        await (await _Client.connect()).leave()
+        end_grace(1)
+        assert _shown_unlocked(), "the second disconnect's grace is still running"
+        end_grace()
+        assert not _shown_unlocked()
 
     asyncio.run(run())
 

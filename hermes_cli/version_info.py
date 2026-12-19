@@ -68,6 +68,18 @@ def _git_unusable(cwd: Path | None = None) -> bool:
     return _git_argv0_unusable(["git"], cwd=cwd)
 
 
+# Budget for the first attempt of a git probe: enough for a warm checkout.
+_GIT_PROBE_TIMEOUT_S = 3
+# Retry budget for a probe that timed out. On a cold or slow filesystem — first
+# read after boot, an OS cache flush, a large pack not yet cached — even a
+# trivial probe can take many times the short budget (measured 19.6 s for
+# `git describe --tags --long` and 34 s for `git status --porcelain -uno` on a
+# large checkout), which made version_info report "unknown" on an install
+# sitting exactly on a release tag. One retry with this larger budget keeps a
+# hung git bounded (3 s + 20 s) while letting a cold read finish.
+_GIT_SLOW_PROBE_TIMEOUT_S = 20
+
+
 def _git(repo_dir: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
     """``git *args`` in ``repo_dir``, or None when git is unusable, failed to start or timed out."""
     if _git_unusable(repo_dir):
@@ -75,8 +87,19 @@ def _git(repo_dir: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
     try:
         return subprocess.run(
             ["git", *args], capture_output=True, stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
-            timeout=3, cwd=str(repo_dir), check=False,
+            timeout=_GIT_PROBE_TIMEOUT_S, cwd=str(repo_dir), check=False,
         )
+    except subprocess.TimeoutExpired:
+        # A cold filesystem (first read after boot, an OS cache flush, a huge pack
+        # not yet cached) can overrun the short budget without git being broken —
+        # retry once with the slow budget before reporting no identity.
+        try:
+            return subprocess.run(
+                ["git", *args], capture_output=True, stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
+                timeout=_GIT_SLOW_PROBE_TIMEOUT_S, cwd=str(repo_dir), check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
     except (OSError, subprocess.SubprocessError):
         return None
 

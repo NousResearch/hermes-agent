@@ -4,6 +4,7 @@ checks its launch path depends on. Config/policy helpers are looked up lazily th
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import os
 import re
@@ -119,33 +120,92 @@ def ensure_standard_daemon_from_pinned_app(driver_cmd: Optional[str]) -> bool:
 
     Returns True when this call started the daemon. Anything else (not macOS, a driver outside an app bundle, a
     daemon already running, an unverifiable signature, a start that times out) leaves the driver's own behaviour
-    unchanged, so this never makes a working setup fail. Why no daemon answers, if so, is kept for
-    :func:`raise_if_no_standard_daemon`.
+    unchanged, so this never makes a working setup fail. Why no daemon answers, if so, is kept for this
+    thread's :func:`start_standard_daemon`.
     """
-    started, failure = _start_standard_daemon(driver_cmd)
-    with _standard_failures_lock:
-        _standard_failures[str(driver_cmd or "")] = failure
+    started, _start_outcome.failure = _start_standard_daemon(driver_cmd)
     return started
 
 
-_standard_failures: dict[str, str] = {}
-_standard_failures_lock = threading.Lock()
+_start_outcome = threading.local()  # the calling thread's last start: per invocation, never shared
 
 
-def raise_if_no_standard_daemon(driver_cmd: Optional[str]) -> None:
-    """After :func:`ensure_standard_daemon_from_pinned_app`, in a standard-mode session start: fail with its
-    reason when no daemon answers and the driver's own fallback has nothing to launch.
+def start_standard_daemon(driver_cmd: Optional[str]) -> str:
+    """A standard-mode session's start of the shared daemon (:func:`ensure_standard_daemon_from_pinned_app`):
+    returns why no daemon from the pinned bundle answers, or ``""``. The result belongs to this invocation
+    alone; the session surfaces it only if its connection then fails (see :func:`connect_failure_reason`)."""
+    _start_outcome.failure = ""
+    ensure_standard_daemon_from_pinned_app(driver_cmd)
+    return getattr(_start_outcome, "failure", "")
 
-    ``cua-driver mcp`` uses whatever daemon listens on the default socket, and only when none does it launches
-    ``/Applications/CuaDriver.app`` (#167160: a Mac with only the app bundled in Hermes Agent.app). That launch
-    fails opaquely ("launching /Applications/CuaDriver.app exited Some(1)"), so it is not attempted. The shared
-    default-socket daemon, run from the bundled app (its TCC identity), stays the only mode of operation; an
-    ``/Applications`` copy keeps the driver's fallback as before."""
-    with _standard_failures_lock:
-        failure = _standard_failures.pop(str(driver_cmd or ""), "")
-    if failure and not os.path.isdir(_DRIVER_FALLBACK_APP):
-        raise RuntimeError(f"computer use could not start its cua-driver daemon: {failure}. Run "
-                           f"`hermes computer-use doctor` for details; nothing was launched from {_DRIVER_FALLBACK_APP}.")
+
+def connect_failure_reason(driver_cmd: Optional[str], start_failure: str) -> str:
+    """After ``cua-driver mcp`` failed to connect: *start_failure* when it still explains that, i.e. there is no
+    ``/Applications`` copy for the driver's own relaunch and, rechecked now, no daemon answers; else ``""``.
+
+    ``cua-driver mcp`` uses whatever daemon listens on the default socket and only when none does relaunches
+    ``/Applications/CuaDriver.app`` (#167160), which fails opaquely ("launching /Applications/CuaDriver.app
+    exited Some(1)") on a Mac with only the app bundled in Hermes Agent.app. A daemon that became ready late is
+    not blamed: the listener is rechecked."""
+    if not driver_cmd or not start_failure or os.path.isdir(_DRIVER_FALLBACK_APP):
+        return ""
+    if _standard_daemon_running(driver_cmd, _cb().sanitized_cua_driver_env(), 3.0):
+        return ""
+    return start_failure
+
+
+_PERMISSIONS_HOST_ARG = "__permissions-host-request"  # cua-driver-rs check_permissions.rs (0.52.0 through 0.76.3)
+
+
+def run_bundled_permission_host(app_path: str, *, probe_direct_capture: bool = False,
+                                timeout: float = 200.0) -> Optional[dict[str, Any]]:
+    """Run the pinned bundle's own permission host, as ``cua-driver permissions grant`` does with its
+    hardcoded ``/Applications/CuaDriver.app`` (cli.rs ``launchservices_permission_host``, 0.52.0 through 0.76.3):
+    ``open -n -W -g <app> --args __permissions-host-request --result-file <file>``. LaunchServices starts the
+    app as its own responsible process, so macOS attributes the prompt to ``com.trycua.driver``; the host asks
+    for the next missing grant (Accessibility, then Screen Recording) and writes its status. The host accepts
+    any CuaDriver.app location but only a ``cua-driver-permissions-*.json`` result file directly in ITS
+    temporary directory, which for an app LaunchServices starts is the user's Darwin temp dir. Returns the
+    host's ``structuredContent`` or None (with a logged reason)."""
+    temp_dir = tempfile.gettempdir()
+    with contextlib.suppress(ValueError, OSError, AttributeError):
+        temp_dir = os.confstr("CS_DARWIN_USER_TEMP_DIR") or temp_dir
+    result_file = os.path.join(temp_dir, f"cua-driver-permissions-{os.getpid()}-{uuid.uuid4().hex}.json")
+    try:
+        os.close(os.open(result_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    except OSError as exc:
+        logger.warning("cannot create the cua-driver permission result file %s: %s", result_file, exc)
+        return None
+    try:
+        argv = ["/usr/bin/open", "-n", "-W", "-g", app_path, "--args", _PERMISSIONS_HOST_ARG, "--result-file", result_file]
+        if probe_direct_capture:
+            argv.append("--probe-direct-capture")
+        done = _cb()._run_quiet(argv, timeout=timeout, env=_cb().sanitized_cua_driver_env(), swallow=_QUIET_ERRORS)
+        if done is None or done.returncode != 0:
+            logger.warning("the cua-driver permission host in %s failed: %s", app_path,
+                           (getattr(done, "stderr", "") or "").strip() or "no result")
+            return None
+        with open(result_file, encoding="utf-8") as fh:
+            status = json.load(fh).get("structuredContent")
+        return status if isinstance(status, dict) else None
+    except (OSError, ValueError, AttributeError) as exc:
+        logger.warning("the cua-driver permission host in %s returned no status: %s", app_path, exc)
+        return None
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(result_file)
+
+
+def bundled_permission_host_app(driver_cmd: Optional[str]) -> Optional[str]:
+    """The pinned CuaDriver.app to run the permission host from, when ``cua-driver permissions grant`` cannot:
+    macOS with no ``/Applications`` copy (the CLI always opens that path). Raises RuntimeError when the bundle's
+    signature does not verify; None when the CLI should run as before."""
+    if facts.os_family() != "darwin" or not driver_cmd or os.path.isdir(_DRIVER_FALLBACK_APP):
+        return None
+    app_path = _resolve_cua_driver_app_path(driver_cmd)
+    if app_path:
+        _validate_cua_driver_app_signature(app_path)
+    return app_path
 
 
 def _start_standard_daemon(driver_cmd: Optional[str]) -> tuple[bool, str]:

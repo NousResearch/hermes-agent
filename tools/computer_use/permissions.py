@@ -139,6 +139,14 @@ def request_permissions_grant(driver_cmd: Optional[str] = None) -> int:
     print("Requesting Accessibility + Screen Recording for CuaDriver.\n"
           f"macOS will show a dialog attributed to CuaDriver ({CUA_DRIVER_BUNDLE_ID}) — approve it, then return here.")
     _ensure_pinned_daemon(binary)
+    from tools.computer_use import cua_backend_daemon  # health: allow PLC0415 -- cua_backend_daemon imports CUA_DRIVER_BUNDLE_ID from this module
+    try:
+        host_app = cua_backend_daemon.bundled_permission_host_app(binary)
+    except RuntimeError as exc:
+        print(f"cua-driver permissions grant: {exc}", file=sys.stderr)
+        return 1
+    if host_app:  # `permissions grant` would open /Applications/CuaDriver.app, which is not there (#167160)
+        return _grant_via_bundled_host(binary, host_app, cua_backend_daemon)
     try:
         return int(subprocess.run([binary, "permissions", "grant"], env=_child_env(), stdin=subprocess.DEVNULL, check=False).returncode)
     except KeyboardInterrupt:  # pragma: no cover - interactive
@@ -146,3 +154,45 @@ def request_permissions_grant(driver_cmd: Optional[str] = None) -> int:
     except Exception as exc:  # pragma: no cover - defensive
         print(f"cua-driver permissions grant failed: {exc}", file=sys.stderr)
         return 2
+
+
+def _granted(status: Optional[dict[str, Any]], *fields: str) -> bool:
+    return isinstance(status, dict) and all(status.get(f) is True for f in fields)
+
+
+def _grant_via_bundled_host(binary: str, app_path: str, daemon_mod: Any, *, wait_s: float = 180.0) -> int:
+    """``cua-driver permissions grant`` with the pinned bundle as the permission host (macOS with no
+    ``/Applications/CuaDriver.app``, which the CLI always opens). Same steps as the CLI (0.52.0
+    ``run_permissions_grant``): ask for the next missing grant through the host, poll ``permissions status``
+    until both are on (Screen Recording is asked for once Accessibility is), then a test screenshot through
+    the host, which also asks macOS about picker-free capture. 0 when granted and verified."""
+    import time
+
+    status = daemon_mod.run_bundled_permission_host(app_path)  # asks for Accessibility first
+    asked_screen_recording = _granted(status, "screen_recording")
+    deadline = time.monotonic() + wait_s
+    while not _granted(status, "accessibility", "screen_recording"):
+        if time.monotonic() >= deadline:
+            missing = [label for field, label in (("accessibility", "Accessibility"), ("screen_recording", "Screen Recording"))
+                       if not _granted(status, field)]
+            print(f"\nStill off after {wait_s:.0f} s: {' and '.join(missing)}. Turn on CuaDriver in System Settings "
+                  f"→ Privacy & Security (click + and choose {app_path} if it is not listed), then run "
+                  "`hermes computer-use permissions grant` again.")
+            return 1
+        if _granted(status, "accessibility") and not asked_screen_recording:
+            asked_screen_recording = True
+            print("Accessibility is on. Next: Screen Recording.")
+            status = daemon_mod.run_bundled_permission_host(app_path) or status
+            continue
+        time.sleep(2)
+        with suppress(Exception):
+            polled = _json_out(binary, "permissions", "status", "--json", timeout=10)
+            status = polled if isinstance(polled, dict) else status
+    print("\nAccessibility and Screen Recording are on. Taking a test screenshot (macOS may ask whether CuaDriver "
+          "can take screenshots without a picker each time: click Allow)…")
+    verified = daemon_mod.run_bundled_permission_host(app_path, probe_direct_capture=True)
+    if not _granted(verified, "screen_recording_capturable") or (verified or {}).get("direct_capture_verification_error"):
+        print("The test screenshot failed; run `hermes computer-use doctor` for details.", file=sys.stderr)
+        return 1
+    print("Computer use is ready.")
+    return 0

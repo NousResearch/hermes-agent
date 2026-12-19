@@ -7,6 +7,7 @@ is exhausted the primary (narrowed) error still surfaces as a controlled failure
 share the walk. A quarantined candidate is hidden for a TTL that matches its failure class: seconds
 for a transient 429 / dropped connection, the long payment hold only for depleted credit.
 """
+import asyncio
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -44,8 +45,8 @@ def _payment_402(lane: str) -> Exception:
     return exc
 
 
-def _quarantine_remaining(base_url: str) -> float:
-    key = ac._unhealthy_cache_key("custom", base_url)
+def _quarantine_remaining(base_url: str, model: str | None = None) -> float:
+    key = ac._unhealthy_cache_key("custom", base_url, model)
     return ac._aux_unhealthy_until[key] - time.time()
 
 
@@ -133,7 +134,45 @@ def test_candidate_quarantine_ttl_is_short_for_transient_429_and_long_for_paymen
         result = call_llm(task="title_generation", messages=[{"role": "user", "content": "Reply OK"}])
 
     assert result.choices[0].message.content == "OK"
-    assert 0 < _quarantine_remaining("http://127.0.0.1:2/v1") <= 60
+    assert 0 < _quarantine_remaining("http://127.0.0.1:2/v1", "modelB") <= 60
     assert _quarantine_remaining("http://127.0.0.1:3/v1") > 60
-    marks = [r.getMessage() for r in caplog.records if "marking local/custom unhealthy" in r.getMessage()]
+    marks = [r.getMessage() for r in caplog.records if "marking local/custom model modelB unhealthy" in r.getMessage()]
     assert marks and "payment" not in marks[0] and "rate limit" in marks[0]
+
+
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("main_provider", ["custom", "auto"], ids=["configured-main", "no-selected-main"])
+def test_explicit_task_keeps_its_routing_policy_after_last_fallback_throttles(monkeypatch, main_provider, is_async):
+    router_url = "https://router.example/v1"
+    upstream_error = _plain_429("primary")
+    create = AsyncMock if is_async else MagicMock
+    primary = _client(router_url, create(side_effect=upstream_error))
+    busy = _client(router_url, create(side_effect=_plain_429("busy")))
+    main = _client(router_url, create(return_value=_ok_response("main")))
+    ambient = _client("https://ambient.example/v1", create(return_value=_ok_response("ambient")))
+    chain = [{"provider": "custom", "model": "busy", "base_url": router_url}]
+
+    monkeypatch.setattr(ac, "_resolve_task_provider_model", lambda *_: ("custom", "primary", router_url, None, None))
+    monkeypatch.setattr(ac, "_get_cached_client", lambda *a, **kw: (primary, "primary"))
+    monkeypatch.setattr(ac, "_get_auxiliary_task_config", lambda *a, **kw: {"fallback_chain": chain})
+    monkeypatch.setattr(ac, "_read_main_provider", lambda: main_provider)
+    monkeypatch.setattr(ac, "_read_main_model", lambda: "main")
+    monkeypatch.setattr(ac, "_current_custom_base_url", lambda: router_url)
+    monkeypatch.setattr(ac, "resolve_provider_client", lambda provider, model, **kw: ({"busy": busy, "main": main}[model], model))
+    monkeypatch.setattr(ac, "_get_provider_chain", lambda: [("nous", lambda: (ambient, "ambient"))])
+    monkeypatch.setattr(ac, "_recoverable_pool_provider", lambda *a, **kw: None)
+    monkeypatch.setattr(ac, "_to_async_client", lambda client, model, **kw: (client, model))
+    monkeypatch.setattr(ac, "_transient_retry_count", lambda: 0)
+
+    def call():
+        kwargs = dict(task="title_generation", messages=[{"role": "user", "content": "title this"}])
+        return asyncio.run(async_call_llm(**kwargs)) if is_async else call_llm(**kwargs)
+
+    if main_provider == "auto":
+        with pytest.raises(Exception) as caught:
+            call()
+        assert caught.value is upstream_error
+    else:
+        assert call().choices[0].message.content == "main"
+    busy.chat.completions.create.assert_called_once()
+    ambient.chat.completions.create.assert_not_called()

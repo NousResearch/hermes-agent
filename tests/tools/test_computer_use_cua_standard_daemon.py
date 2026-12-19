@@ -217,3 +217,46 @@ def test_standard_session_starts_the_pinned_daemon_before_spawning_mcp(tmp_path,
         reset_backend()
 
     assert order == ["ensure /opt/cua-driver", "spawn /opt/cua-driver mcp"]
+
+
+@pytest.mark.parametrize("case", ["daemon_answers", "daemon_never_answers", "applications_copy_present"])
+def test_a_bundled_nous_signed_driver_runs_standard_mode_without_an_applications_copy(monkeypatch, tmp_path, case):
+    """#167160: on a Mac with only the CuaDriver.app bundled in Hermes Agent.app (re-signed by Nous, team
+    763K57MW7Z) and no /Applications copy, standard mode starts the shared daemon from the bundled app through the
+    real signature check, so `cua-driver mcp` finds it running (cua-driver-rs 0.52.0 `run_mcp_via_daemon_proxy`
+    only launches /Applications/CuaDriver.app when no daemon listens). When that daemon cannot start, the session
+    fails with the reason instead of the driver's opaque "launching /Applications/CuaDriver.app exited Some(1)";
+    with an /Applications copy present the driver's own fallback is left as it was."""
+    monkeypatch.setattr(cua_backend_daemon.facts, "os_family", lambda: "darwin")
+    monkeypatch.setattr(cua_backend_daemon.shutil, "which", lambda name: "/usr/bin/codesign")
+    monkeypatch.setattr(cua_backend_daemon._driver, "_mcp_args_with_overlay_flag", lambda args, driver_cmd="": list(args))
+    fallback = tmp_path / "Applications" / "CuaDriver.app"
+    if case == "applications_copy_present":
+        fallback.mkdir(parents=True)
+    monkeypatch.setattr(cua_backend_daemon, "_DRIVER_FALLBACK_APP", str(fallback), raising=False)
+    now = [0.0]  # the readiness poll's clock: each sleep advances it
+    monkeypatch.setattr(cua_backend_daemon.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(cua_backend_daemon.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    fake = _FakeDriver(running=False, comes_up=case == "daemon_answers")
+
+    def run(argv, *args, **kwargs):
+        if str(argv[0]) == "/usr/bin/codesign":  # what codesign -dv reports for the bundled app
+            fake.calls.append([str(a) for a in argv])
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr=(
+                "Executable=.../CuaDriver.app/Contents/MacOS/cua-driver\nIdentifier=com.trycua.driver\n"
+                "Authority=Developer ID Application: Nous Research (763K57MW7Z)\nTeamIdentifier=763K57MW7Z\n"))
+        return fake(argv)
+
+    monkeypatch.setattr(cua_backend.subprocess, "run", run)
+    driver, app = _pinned_driver(tmp_path)
+
+    started = cua_backend_daemon.ensure_standard_daemon_from_pinned_app(driver)
+    assert fake.opens() == [["/usr/bin/open", "-n", "-g", "-a", app, "--args", "serve"]]  # the bundled app
+    if case == "daemon_never_answers":
+        with pytest.raises(RuntimeError, match="did not answer") as raised:
+            cua_backend_daemon.raise_if_no_standard_daemon(driver)
+        assert app in str(raised.value)
+    else:
+        cua_backend_daemon.raise_if_no_standard_daemon(driver)  # mcp proceeds (to the daemon, or the fallback)
+        assert started is (case == "daemon_answers")
+    assert not any(str(fallback) in " ".join(c) for c in fake.calls)

@@ -102,6 +102,11 @@ def _standard_daemon_running(driver_cmd: str, env: dict[str, str], remaining: fl
     return probe is not None and probe.returncode == 0
 
 
+# Where cua-driver's own `mcp` / `permissions` relaunch looks when no daemon answers on the default socket:
+# hardcoded in the CLI (cua-driver-rs 0.52.0 `bundle::app_bundle_path`), with no flag or env override.
+_DRIVER_FALLBACK_APP = "/Applications/CuaDriver.app"
+
+
 def ensure_standard_daemon_from_pinned_app(driver_cmd: Optional[str]) -> bool:
     """macOS standard mode: start the shared daemon from the CuaDriver.app that carries *driver_cmd*.
 
@@ -114,10 +119,40 @@ def ensure_standard_daemon_from_pinned_app(driver_cmd: Optional[str]) -> bool:
 
     Returns True when this call started the daemon. Anything else (not macOS, a driver outside an app bundle, a
     daemon already running, an unverifiable signature, a start that times out) leaves the driver's own behaviour
-    unchanged, so this never makes a working setup fail.
+    unchanged, so this never makes a working setup fail. Why no daemon answers, if so, is kept for
+    :func:`raise_if_no_standard_daemon`.
     """
+    started, failure = _start_standard_daemon(driver_cmd)
+    with _standard_failures_lock:
+        _standard_failures[str(driver_cmd or "")] = failure
+    return started
+
+
+_standard_failures: dict[str, str] = {}
+_standard_failures_lock = threading.Lock()
+
+
+def raise_if_no_standard_daemon(driver_cmd: Optional[str]) -> None:
+    """After :func:`ensure_standard_daemon_from_pinned_app`, in a standard-mode session start: fail with its
+    reason when no daemon answers and the driver's own fallback has nothing to launch.
+
+    ``cua-driver mcp`` uses whatever daemon listens on the default socket, and only when none does it launches
+    ``/Applications/CuaDriver.app`` (#167160: a Mac with only the app bundled in Hermes Agent.app). That launch
+    fails opaquely ("launching /Applications/CuaDriver.app exited Some(1)"), so it is not attempted. The shared
+    default-socket daemon, run from the bundled app (its TCC identity), stays the only mode of operation; an
+    ``/Applications`` copy keeps the driver's fallback as before."""
+    with _standard_failures_lock:
+        failure = _standard_failures.pop(str(driver_cmd or ""), "")
+    if failure and not os.path.isdir(_DRIVER_FALLBACK_APP):
+        raise RuntimeError(f"computer use could not start its cua-driver daemon: {failure}. Run "
+                           f"`hermes computer-use doctor` for details; nothing was launched from {_DRIVER_FALLBACK_APP}.")
+
+
+def _start_standard_daemon(driver_cmd: Optional[str]) -> tuple[bool, str]:
+    """``(started, failure)``: *failure* is empty when a daemon from the pinned bundle answers (started now or
+    already running) or nothing applies (not macOS, a driver outside an app bundle); otherwise why none answers."""
     if facts.os_family() != "darwin" or not driver_cmd:
-        return False
+        return False, ""
     # ONE budget for every probe, the launch and the readiness poll: callers (the 30 s session startup) still
     # need time for manifest discovery and the MCP handshake after this returns.
     deadline = time.monotonic() + _STANDARD_DAEMON_START_TIMEOUT_SECONDS
@@ -127,40 +162,40 @@ def ensure_standard_daemon_from_pinned_app(driver_cmd: Optional[str]) -> bool:
 
     app_path = _resolve_cua_driver_app_path(driver_cmd)
     if not app_path:
-        return False
+        return False, ""
     env = _cb().sanitized_cua_driver_env()
     if _standard_daemon_running(driver_cmd, env, left()):
-        return False
+        return False, ""
     try:
         _validate_cua_driver_app_signature(app_path, timeout=left())
     except RuntimeError as exc:
         logger.warning("not starting the cua-driver daemon from %s: %s", app_path, exc)
-        return False
+        return False, str(exc)
     # The ``--help`` overlay probe keeps its own 3 s cap (cached per driver), so it needs that much budget left,
     # and ``open`` is never started once the budget is spent: a daemon launched past it races the caller.
     if left() < 3.0:
         logger.warning("not starting the cua-driver daemon from %s: its %.0fs start budget is spent", app_path,
                        _STANDARD_DAEMON_START_TIMEOUT_SECONDS)
-        return False
+        return False, f"checking {app_path} used up its {_STANDARD_DAEMON_START_TIMEOUT_SECONDS:.0f}s start budget"
     serve_args = _driver._mcp_args_with_overlay_flag(["serve"], driver_cmd=driver_cmd)
     if (remaining := left()) <= 0:
-        return False
+        return False, f"checking {app_path} used up its {_STANDARD_DAEMON_START_TIMEOUT_SECONDS:.0f}s start budget"
     launched = _cb()._run_quiet(["/usr/bin/open", "-n", "-g", "-a", app_path, "--args", *serve_args],
                                 timeout=remaining, env=env, swallow=_QUIET_ERRORS)
     if launched is None or launched.returncode != 0:
-        logger.warning("could not launch the cua-driver daemon from %s: %s", app_path,
-                       (getattr(launched, "stderr", "") or "").strip() or "open failed")
-        return False
+        reason = (getattr(launched, "stderr", "") or "").strip() or "open failed"
+        logger.warning("could not launch the cua-driver daemon from %s: %s", app_path, reason)
+        return False, f"could not launch {app_path} ({reason})"
     while (remaining := left()) > 0:
         if _standard_daemon_running(driver_cmd, env, remaining):
             logger.info("started the cua-driver daemon from %s", app_path)
-            return True
+            return True, ""
         if (remaining := left()) <= 0:
             break
         time.sleep(min(0.1, remaining))
     logger.warning("the cua-driver daemon from %s did not become ready within %.0fs", app_path,
                    _STANDARD_DAEMON_START_TIMEOUT_SECONDS)
-    return False
+    return False, f"the daemon from {app_path} did not answer within {_STANDARD_DAEMON_START_TIMEOUT_SECONDS:.0f}s"
 
 def _wait_or_kill(process: Any) -> None:
     """Wait 5s for a graceful exit, then terminate (2s), then kill."""

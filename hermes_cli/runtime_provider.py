@@ -1318,6 +1318,22 @@ def _resolve_requested_shortcuts(requested_provider, explicit_api_key, explicit_
     return None
 
 
+def nous_welcome_selected(model: str) -> bool:
+    """Preview the Nous endpoint without selecting, consuming or refreshing a pool key."""
+    from hermes_cli.anon_auth import has_free_tier_account, route_is_welcome_host
+
+    override = _nous_inference_env_override()
+    if override:
+        return route_is_welcome_host(override)
+    try:
+        picked = choose_pool_key(load_pool("nous"), "nous", model=model, mode="choose")
+    except (OSError, ValueError):
+        return False
+    if picked is not None:
+        return route_is_welcome_host(_pool_entry_base_url(picked.entry))
+    return has_free_tier_account()
+
+
 def uses_local_endpoint(model_cfg: dict[str, Any]) -> bool:
     """Whether this profile bypasses auto provider selection for a non-cloud endpoint."""
     url = str(model_cfg.get("base_url") or "").strip()

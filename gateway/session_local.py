@@ -456,16 +456,17 @@ def _lazy_model(authority, policy):
     build pins ``nous/welcome`` even for a bare launch model (``pin_model_for_route``)."""
     if policy is None:
         return None
-    from hermes_cli.runtime_provider import uses_local_endpoint
+    from hermes_cli.runtime_provider import nous_welcome_selected, uses_local_endpoint
     config, model = policy.effective(authority, secrets=False)
     route = config.get('model') or {}
-    if (json.loads(policy.request_json).get('base_url') or uses_local_endpoint(route)
-            or str(route.get('provider') or '').strip().lower() not in {'', 'auto'}):
+    provider = str(route.get('provider') or '').strip().lower()
+    if json.loads(policy.request_json).get('base_url') or uses_local_endpoint(route) or provider not in {'', 'auto', 'nous'}:
         return model
     from gateway.session_authorities import owner_scope
     from hermes_cli.anon_auth import GUEST_MODEL, free_tier_route
     with owner_scope(authority):
-        return GUEST_MODEL if free_tier_route() else model
+        welcome = nous_welcome_selected(model) if provider == 'nous' else free_tier_route()
+        return GUEST_MODEL if welcome else model
 
 
 def _resolved_provider_identity(provider, requested_provider, base_url, model, *, config=None):

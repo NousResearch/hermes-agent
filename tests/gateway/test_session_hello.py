@@ -192,25 +192,74 @@ async def test_a_malformed_client_in_the_hello_is_refused_before_anything_applie
         await conn.connection.close()
 
 
-@pytest.mark.asyncio
-async def test_a_client_reconnecting_into_a_restart_wait_can_still_answer_the_parked_prompt(tmp_path, monkeypatch):
-    """#151379: the after-turn wait keeps the turn parked on a clarify/approval answerable, but a client
-    that declares itself with ``client.capabilities`` (the TUI, any client without the fold) was refused
-    ``runtime_draining`` there, so the owner treated it as a build that cannot answer and failed the
-    prompt ("not sent: the attached client predates server→client requests")."""
+_DEVICE = {"device_id": "testdevice01", "mode": "ask", "os": "linux", "os_version": "Linux", "arch": "x64",
+           "hostname": "box", "username": "u", "home": "/home/u", "shell": "bash", "shell_available": True,
+           "cwd": "/home/u", "temp_dir": "/tmp"}
+
+
+async def _draining_connection(tmp_path, monkeypatch):
+    """A real operator socket on a draining owner, recording device declarations and the Desktop boot."""
+    from gateway import user_device_bridge
     from tests.tui_gateway.test_client_identity_hello import _hello_connection
-    from tui_gateway import server_requests
+    from tui_gateway import server
 
     conn, connection, peer = await _hello_connection(tmp_path, monkeypatch)
     monkeypatch.setattr(connection, "_operator", True)
     monkeypatch.setattr(conn.authority.runner, "_draining", True, raising=False)
+    peer.auth_identity = {**(peer.auth_identity or {}), "provider": "local", "native_bootstrap": True}
+    seen = {"devices": [], "boots": 0}
+    real_declare = user_device_bridge.declare
+
+    def declare(transport, device):
+        seen["devices"].append(None if device is None else device.get("mode"))
+        real_declare(transport, device)
+
+    monkeypatch.setattr(user_device_bridge, "declare", declare)
+    monkeypatch.setattr(server, "begin_local_desktop_boot", lambda: seen.__setitem__("boots", seen["boots"] + 1))
+    return conn, connection, peer, seen
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("folded", [False, True])
+async def test_a_client_reconnecting_into_a_restart_wait_can_answer_but_not_reconfigure(tmp_path, monkeypatch, folded):
+    """#151379: the after-turn wait keeps the turn parked on a clarify/approval answerable, but a client
+    that declares itself with ``client.capabilities`` (the TUI, any client without the fold) was refused
+    ``runtime_draining`` there, so the owner treated it as a build that cannot answer and failed the
+    prompt. Either handshake now registers the responder; a new device setting and the local Desktop boot
+    wait, and a device withdrawal lands at once."""
+    from tui_gateway import server_requests
+
+    conn, connection, peer, seen = await _draining_connection(tmp_path, monkeypatch)
+    declaration = {"server_requests": True, "device": _DEVICE, "desktop_local": True}
+    method, params = ("client.hello", {"capabilities": declaration}) if folded else ("client.capabilities", declaration)
     try:
-        reply = await _request(connection, peer, 1, "client.capabilities", {"server_requests": True})
+        reply = await _request(connection, peer, 1, method, params)
         assert "result" in reply, reply
         assert peer in server_requests._answering_clients
+        assert (seen, peer.desktop_local, getattr(peer, "user_device", None)) == ({"devices": [], "boots": 0}, False, None)
+        withdrawn = await _request(connection, peer, 2, "client.capabilities", {"device": None})
+        assert "result" in withdrawn and seen["devices"] == [None]
         # The wait still never lets that socket change the owner's state.
-        refused = await _request(connection, peer, 2, "session.create", {})
+        refused = await _request(connection, peer, 3, "session.create", {})
         assert refused["error"]["data"]["reason"] == "runtime_draining", refused
+    finally:
+        server_requests.forget(peer)
+        await connection.close()
+        await conn.connection.close()
+
+
+@pytest.mark.asyncio
+async def test_what_the_restart_wait_put_off_applies_once_the_owner_stops_draining(tmp_path, monkeypatch):
+    from tui_gateway import server_requests
+
+    conn, connection, peer, seen = await _draining_connection(tmp_path, monkeypatch)
+    try:
+        await _request(connection, peer, 1, "client.capabilities",
+                       {"server_requests": True, "device": _DEVICE, "desktop_local": True})
+        assert seen == {"devices": [], "boots": 0}
+        monkeypatch.setattr(conn.authority.runner, "_draining", False)  # the restart was called off
+        await _request(connection, peer, 2, "client.capabilities", {"server_requests": True})
+        assert (seen, peer.desktop_local, peer.user_device["mode"]) == ({"devices": ["ask"], "boots": 1}, True, "ask")
     finally:
         server_requests.forget(peer)
         await connection.close()

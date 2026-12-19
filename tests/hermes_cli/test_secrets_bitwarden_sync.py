@@ -85,15 +85,44 @@ def test_preserve_existing_wins_over_the_default_override_in_preview_and_apply(s
     assert _action(sync_env, "EXISTING_VAR") == "[dim]skip (already set)[/dim]"
 
 
+def test_onepassword_environment_set_and_preview(monkeypatch, tmp_path, capsys):
+    from agent.secret_sources import onepassword as op_src
+    from hermes_cli import onepassword_secrets_cli as op_cli
+
+    cfg = {"secrets": {"onepassword": {"enabled": True}}}
+    monkeypatch.setattr(op_cli, "load_config", lambda: cfg)
+    save = mock.Mock()
+    monkeypatch.setattr(op_cli, "save_config", save)
+    monkeypatch.delenv("APP_TOKEN", raising=False)
+    for ref in ("environment:///--help/KEY", "environment:///id/", "environment:///id/KEY/extra"):
+        assert op_cli.cmd_set(argparse.Namespace(env_var="APP_TOKEN", reference=ref)) == 1
+    save.assert_not_called()
+
+    ref = "environment:///abc123/KEY"
+    assert op_cli.cmd_set(argparse.Namespace(env_var="APP_TOKEN", reference=f" {ref} ")) == 0
+    save.assert_called_once_with(cfg)
+    assert cfg["secrets"]["onepassword"]["env"] == {"APP_TOKEN": ref}
+    monkeypatch.setattr(op_src, "find_op", lambda binary_path: tmp_path / "op")
+    response = mock.Mock(returncode=0, stdout='[{"name":"KEY","value":"mock-private","concealed":true}]', stderr="")
+    run = mock.Mock(return_value=response)
+    monkeypatch.setattr(op_src.subprocess, "run", run)
+    assert op_cli.cmd_sync(argparse.Namespace(apply=False)) == 0
+    run.assert_called_once()
+    assert "APP_TOKEN" not in os.environ
+    output = capsys.readouterr().out
+    assert "would export" in output and "mock-private" not in output
+
+
+@pytest.mark.parametrize("reference", ["op://V/I/F", "environment:///abc123/KEY"])
 @pytest.mark.parametrize("kept_by", ["preserve_existing", "override_existing"])
 @pytest.mark.parametrize("apply", [False, True])
-def test_onepassword_sync_honours_preserve_existing_in_preview_and_apply(monkeypatch, apply, kept_by):
+def test_onepassword_sync_honours_preserve_existing_in_preview_and_apply(monkeypatch, apply, kept_by, reference):
     """The same startup rule binds ``hermes secrets onepassword sync``: a kept name is neither
     advertised as an override nor replaced, and neither the preview nor --apply resolves it,
     so a missing ``op`` fails neither."""
     from agent.secret_sources import onepassword as op_src
     from hermes_cli import onepassword_secrets_cli as op_cli
-    op_cfg = {"enabled": True, "env": {"EXISTING_VAR": "op://V/I/F"}}
+    op_cfg = {"enabled": True, "env": {"EXISTING_VAR": reference}}
     cfg = {"secrets": {"onepassword": op_cfg}}
     if kept_by == "preserve_existing":
         cfg["secrets"]["preserve_existing"] = ["EXISTING_VAR"]

@@ -1,8 +1,8 @@
 """1Password (`op` CLI) secret source.
 
-Users map env-var names to ``op://vault/item/field`` references in
-``secrets.onepassword.env``; each is resolved with one ``op read -- <ref>``
-call using whatever auth the user's ``op`` already has (``OP_SERVICE_ACCOUNT_TOKEN``
+In ``secrets.onepassword.env``, Vault references use ``op read``. Hermes resolves
+``environment:///<id>/<variable>`` mappings with one list call per Environment,
+keeping only selected values. Both use the user's existing ``op`` auth (``OP_SERVICE_ACCOUNT_TOKEN``
 headless, ``OP_SESSION_*`` interactive) — Hermes never authenticates on the
 user's behalf, and failures never block startup. Complete pulls are cached
 in-process and under ``<hermes_home>/op_cache.json`` (values only; auth
@@ -11,8 +11,10 @@ material is fingerprinted, never stored).
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+import re
 import shutil
 import subprocess  # tests monkeypatch ``op.subprocess.run``; production goes through run_cli
 import time
@@ -30,6 +32,7 @@ from hermes_constants import is_launch_only_env_key
 logger = logging.getLogger(__name__)
 
 _OP_RUN_TIMEOUT = 30
+_ENVIRONMENT_REF = re.compile(r"environment:///([A-Za-z0-9][A-Za-z0-9_-]*)/([A-Za-z_][A-Za-z0-9_]*)")
 
 # `op` itself reads OP_SERVICE_ACCOUNT_TOKEN; `service_account_token_env` lets
 # the user source it from another name, and _op_child_env normalizes it back.
@@ -83,7 +86,7 @@ def _classify_op_error(message: str) -> ErrorKind:
 
 
 def _validate_references(references: Optional[dict[str, str]]) -> tuple[dict[str, str], list[str]]:
-    """``(valid_refs, warnings)``: keep valid env names bound to stripped ``op://`` strings."""
+    """Validate Vault and Hermes Environment references for both CLI and startup."""
     valid: dict[str, str] = {}
     warnings: list[str] = []
     for name, ref in (references or {}).items():
@@ -91,8 +94,8 @@ def _validate_references(references: Optional[dict[str, str]]) -> tuple[dict[str
             warnings.append(f"Skipping {name!r}: not a valid env-var name")
         elif not isinstance(ref, str):
             warnings.append(f"Skipping {name!r}: reference is not a string")
-        elif not ref.strip().startswith("op://"):
-            warnings.append(f"Skipping {name!r}: {ref!r} is not an op:// secret reference")
+        elif not ref.strip().startswith("op://") and not _ENVIRONMENT_REF.fullmatch(ref.strip()):
+            warnings.append(f"Skipping {name!r}: expected op://vault/item/field or environment:///ID/VARIABLE")
         else:
             valid[name] = ref.strip()
     return valid, warnings
@@ -162,12 +165,50 @@ def _run_op_read(op: Path, reference: str, *, account: str = "", token_value: st
     return value
 
 
+def _read_environment(op: Path, environment_id: str, selected: set[str], *,
+                      account: str, token_value: str) -> dict[str, str]:
+    """Keep the full CLI response local. Neither output stream is safe for diagnostics."""
+    cmd = [str(op), "environment", "secret", "list", "--reveal", "--format=json"]
+    if account:
+        cmd += ["--account", account]
+    cmd += ["--", environment_id]
+    proc = run_cli(cmd, env=_op_child_env(token_value), timeout=_OP_RUN_TIMEOUT, label="op",
+                   timeout_message=f"op environment secret list timed out after {_OP_RUN_TIMEOUT}s")
+    if proc.returncode:
+        raise RuntimeError(f"op environment secret list exited {proc.returncode}. "
+                           "Check CLI support and Environment access.")
+    invalid = "Invalid response from op environment secret list"
+    try:
+        rows = json.loads(proc.stdout)
+    except (ValueError, RecursionError):
+        raise RuntimeError(invalid) from None
+    if not isinstance(rows, list):
+        raise RuntimeError(invalid)
+
+    values = {}
+    seen = set()
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("name"), str):
+            raise RuntimeError(invalid)
+        name = row["name"]
+        if name not in selected:
+            continue
+        if name in seen:
+            raise RuntimeError(invalid)
+        seen.add(name)
+        value = row.get("value")
+        # JSON can encode NUL and lone surrogates that cannot be exported safely.
+        if isinstance(value, str) and value.strip() and not re.search(r"[\x00\ud800-\udfff]", value):
+            values[name] = value
+    return values
+
+
 def fetch_onepassword_secrets(
     *, references: dict[str, str], account: str = "", token_env: str = _DEFAULT_TOKEN_ENV,
     binary: Optional[Path] = None, binary_path: str = "", use_cache: bool = True,
     cache_ttl_seconds: float = 300, home_path: Optional[Path] = None,
 ) -> tuple[dict[str, str], list[str]]:
-    """Resolve ``references`` (name → ``op://…``) to ``(secrets, warnings)``.
+    """Resolve Vault and Environment mappings to ``(secrets, warnings)``.
 
     Raises ``RuntimeError`` only when no ``op`` binary is available; per-ref
     failures become warnings. Only a complete, error-free pull is cached, so a
@@ -193,15 +234,32 @@ def fetch_onepassword_secrets(
                            "secrets.onepassword.binary_path to its absolute location.")
 
     secrets: dict[str, str] = {}
-    read_errors = 0
+    environments: dict[str, dict[str, str]] = {}
     for name in sorted(valid):
+        match = _ENVIRONMENT_REF.fullmatch(valid[name])
+        if match:
+            environment_id, variable = match.groups()
+            environments.setdefault(environment_id, {})[name] = variable
+            continue
         try:
             secrets[name] = _run_op_read(op, valid[name], account=account, token_value=token_value)
         except RuntimeError as exc:
             warnings.append(str(exc))
-            read_errors += 1
 
-    if use_cache and not read_errors and secrets:
+    for environment_id, bindings in environments.items():
+        try:
+            values = _read_environment(op, environment_id, set(bindings.values()),
+                                       account=account, token_value=token_value)
+        except RuntimeError as exc:
+            warnings.append(f"Skipping {', '.join(bindings)}: {exc}")
+            continue
+        for target, variable in bindings.items():
+            if variable in values:
+                secrets[target] = values[variable]
+            else:
+                warnings.append(f"Skipping {target}: missing or invalid 1Password Environment value")
+
+    if use_cache and secrets and len(secrets) == len(valid):
         _STORE.store(cache_key, CachedFetch(secrets=dict(secrets), fetched_at=time.time()),
                      cache_ttl_seconds, home_path)
 
@@ -233,7 +291,7 @@ def apply_onepassword_secrets(
     override_existing: bool = True, cache_ttl_seconds: float = 300, home_path: Optional[Path] = None,
     preserve: frozenset = frozenset(),
 ) -> FetchResult:
-    """Resolve configured ``op://`` references and set them on ``os.environ``
+    """Resolve configured 1Password references and set them on ``os.environ``
     (``hermes secrets onepassword sync --apply``). Never raises. Refs already
     satisfied by the env (``override_existing`` false, or the name in ``preserve``,
     ``secrets.preserve_existing``) and the token var
@@ -290,7 +348,7 @@ class OnePasswordSource(SecretSource):
     scheme = "op"
     token_env_key = "service_account_token_env"
     default_token_env = _DEFAULT_TOKEN_ENV
-    # override_existing defaults True: an explicit VAR→op:// binding is the
+    # override_existing defaults True: an explicit variable binding is the
     # strongest user intent; a stale .env line must not silently defeat it.
     override_existing_default = True
     _AUTH_HINT = ("Run `hermes secrets onepassword token` to paste a fresh service-account token "
@@ -301,7 +359,8 @@ class OnePasswordSource(SecretSource):
     def config_schema(self) -> dict:
         return {
             "enabled": {"description": "Master switch", "default": False},
-            "env": {"description": "Map of ENV_VAR -> op://vault/item/field reference", "default": {}},
+            "env": {"description": "Map ENV_VAR to op://vault/item/field or environment:///ID/VARIABLE",
+                    "default": {}},
             "account": {"description": "op --account shorthand (empty = default account)", "default": ""},
             "service_account_token_env": {"description": "Env var holding the service-account token "
                                                          "(unset = desktop/interactive session)",
@@ -321,7 +380,7 @@ class OnePasswordSource(SecretSource):
         if not valid:
             if not warnings:
                 result.fail("secrets.onepassword.enabled is true but the env: map is "
-                            "empty.  Add ENV_VAR: op://vault/item/field entries.", ErrorKind.NOT_CONFIGURED)
+                            "empty. Add a Vault or Environment reference.", ErrorKind.NOT_CONFIGURED)
             return result
 
         binary_path = str(cfg.get("binary_path") or "")

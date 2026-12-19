@@ -71,9 +71,9 @@ def register_cli(parent_parser: argparse.ArgumentParser) -> None:
             arg("--token", "Provide the new token non-interactively (default: masked prompt)"),
             flag("--no-verify", "Store without probing 1Password first (not recommended)"),
         )),
-        ("set", "Map an env var to an op:// reference", cmd_set, (
+        ("set", "Map an env var to a 1Password Vault or Environment secret", cmd_set, (
             arg("env_var", "Environment variable name, e.g. OPENAI_API_KEY"),
-            arg("reference", "1Password reference, e.g. op://Private/OpenAI/api key"),
+            arg("reference", "op://vault/item/field or Hermes mapping environment:///ID/VARIABLE"),
         )),
         ("remove", "Remove an env-var → reference mapping", cmd_remove, (
             arg("env_var", "Environment variable name to unmap"),
@@ -90,7 +90,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
     console.print(
         Panel.fit(
             "[bold]1Password secret source setup[/bold]\n\n"
-            "Hermes resolves [cyan]op://vault/item/field[/cyan] references through your\n"
+            "Hermes resolves [cyan]op://vault/item/field[/cyan] and [cyan]environment:///ID/VARIABLE[/cyan] through your\n"
             "already-installed, already-authenticated 1Password CLI (`op`).\n\n"
             f"Don't have it yet? Install + sign in: [cyan]{_DOCS_URL}[/cyan]",
             border_style="cyan",
@@ -307,7 +307,7 @@ def cmd_sync(args: argparse.Namespace) -> int:
     references = _references(op_cfg)
     if not references:
         console.print(
-            "[yellow]No op:// references configured.  Add one with "
+            "[yellow]No 1Password references configured.  Add one with "
             "`hermes secrets onepassword set ENV_VAR \"op://…\"`.[/yellow]"
         )
         return 0

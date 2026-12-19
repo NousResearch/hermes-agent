@@ -120,7 +120,7 @@ def _emit_post_tool_call_hook(
 ) -> None:
     """Emit the ``post_tool_call`` observer hook; gated on has_hook, and ok/error
     fields are derived from the result only past that gate when status is None.
-    ``cancellation`` (``{issuer, phase}``) rides along only on a call an interrupt cut short."""
+    ``cancellation`` (``{issuer, phase}``) records a stop, deadline, or skip after a failed save."""
     if _post_tool_call_hook_suppressed.get():
         return
     try:

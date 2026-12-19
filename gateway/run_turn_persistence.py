@@ -11,6 +11,7 @@ import os
 import queue
 import threading
 import time
+import uuid
 from agent.i18n import t
 from agent.turn_failure_copy import (
     FAILED_TURN_DISPLAY_KIND, FAILED_TURN_NOTICE, OPEN_TURN_TAIL_ROLES, PARTIAL_FAILED_TURN_NOTICE,
@@ -665,22 +666,28 @@ class GatewayTurnPersistenceMixin:
                 # counts session_meta entries stripped before the agent saw them.
                 history_len = agent_result.get("history_offset", len(history))
                 new_messages = agent_messages[history_len:] if len(agent_messages) > history_len else []
+                final_uid = None
                 if not new_messages:
                     # Edge case: fall back to simple user/assistant rows.
                     await store.append_to_transcript(sid, _user_row, skip_db=agent_persisted)
                     if response:
+                        final_uid = None if agent_persisted else uuid.uuid4().hex
                         await store.append_to_transcript(
-                            sid, {"role": "assistant", "content": response, "timestamp": ts},
+                            sid, {"role": "assistant", "content": response, "timestamp": ts,
+                                  **({"message_uid": final_uid} if final_uid else {})},
                             skip_db=agent_persisted,
                         )
                 else:
                     # Attach the inbound platform message_id to the first user entry so platform-level
                     # quote-resolution (e.g. Yuanbao) can find earlier @bot messages by original id.
                     _user_msg_id_attached = False
+                    tail = next((m for m in reversed(new_messages) if m.get("role") != "system"), None)
                     for msg in new_messages:
                         if msg.get("role") == "system":
                             continue  # rebuilt each run
                         entry = {**msg, "timestamp": ts}
+                        if msg is tail and not agent_persisted and msg.get("role") == "assistant":
+                            final_uid = entry.setdefault("message_uid", uuid.uuid4().hex)
                         if (
                             not _user_msg_id_attached
                             and msg.get("role") == "user"
@@ -690,6 +697,10 @@ class GatewayTurnPersistenceMixin:
                             entry["message_id"] = str(event.message_id)
                             _user_msg_id_attached = True
                         await store.append_to_transcript(sid, entry, skip_db=agent_persisted)
+                if final_uid and agent_result.get("completed"):
+                    # This writer, not the agent, persisted the accepted final answer: it records the
+                    # claimed turn's completion (only when that reply is durable; see turn_completion_scope).
+                    await asyncio.to_thread(self._hmwa_record_turn_completion, sid, final_uid)
 
         # The agent persists token counts/model itself; keep only last_prompt_tokens for hygiene.
         await store.update_session(
@@ -701,6 +712,14 @@ class GatewayTurnPersistenceMixin:
         # the coherence guard snapshots at agent-BUILD time, so our own writes would otherwise
         # trigger a rebuild next turn (destroying prompt caching).
         await self._refresh_agent_cache_message_count(session_key, sid)
+
+    def _hmwa_record_turn_completion(self, sid, final_uid):
+        from agent.turn_completion_scope import record_turn_completion
+        try:
+            store = self.session_store._persistence_for_session_id(sid)
+            record_turn_completion(store, self.session_store._follow_reroutes(sid), final_uid)
+        except Exception:
+            logger.warning("Turn completion for session %s not recorded", sid, exc_info=True)
 
     async def _hmwa_retain_content_policy_refused_turn(self, sid, session_key, boundary_row_id=None, *,
                                                        source=None, event=None):

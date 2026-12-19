@@ -1181,16 +1181,18 @@ class MessageRepository(Protocol):
         """Append one row and bump the session counters in one transaction; returns its id. With ``turn_lease_holder`` the turn lease on the session's conversation must still name that holder (an expired row that still names it is renewed for ``turn_lease_ttl_seconds``), else ``TurnLeaseLost``; ``None`` or an empty holder appends unfenced. A live compression lock never blocks an append. A session ended by compression raises ``CompressionClosed`` and a missing session row ``SessionRowMissing``."""
         ...
 
-    def append_batch(self, session_id: SessionId, messages: Sequence[NewMessage], *, turn_lease_holder: Optional[str] = None, chunk_rows: Optional[int] = None, turn_lease_ttl_seconds: float = 300.0, completion: Any = None) -> BatchAppendResult:
+    def append_batch(self, session_id: SessionId, messages: Sequence[NewMessage], *, turn_lease_holder: Optional[str] = None, chunk_rows: Optional[int] = None, turn_lease_ttl_seconds: float = 300.0) -> BatchAppendResult:
         """Append the batch in one transaction (one per ``chunk_rows`` rows when given) with the same guards as ``append``, resolving each row that names a stored row to a repair or adoption instead of a duplicate insert. Returns one ``RowOutcome`` per row; an empty batch writes nothing. A chunked batch stamps its tool-call uids over the whole batch first, so a result pairs with its call across a chunk boundary.
-
-        ``completion`` (a :class:`persistence.conversation.turn_completion.TurnCompletion`): the claimed turn the batch belongs to. When the batch ends on that turn's final, non-interrupted assistant reply and is written to the admission's own transcript lineage while the admission is ``started`` or ``unknown`` at that generation, the same transaction records the turn's completion (admission, generation, reply uid); see :meth:`turn_completion`.
 
         On a failure the error raised carries a :class:`BatchAppendProgress` (:func:`batch_progress`): the outcomes of the chunks that committed before it and every row's uids, so a caller stamps the committed rows and a retry of the batch repairs them instead of appending them again."""
         ...
 
+    def record_turn_completion(self, session_id: SessionId, completion: Any, message_uid: str) -> bool:
+        """Record that the claimed turn ``completion`` (a :class:`persistence.conversation.turn_completion.TurnCompletion`) finished with the accepted final reply ``message_uid``. Called once the turn's final answer is accepted (every stop/continuation gate returned finish), never by a generic flush. Writes only when that reply is durable (an active row of ``session_id`` with that uid that is a final, non-interrupted assistant reply), ``session_id`` is in the admission's own transcript lineage, and the admission is ``started`` or ``unknown`` at that generation; True when the record was written. The record therefore always implies a durable reply."""
+        ...
+
     def turn_completion(self, message_uid: str) -> Optional[tuple[str, int]]:
-        """The claimed turn (admission id, generation) whose completion record names the reply ``message_uid`` (written by ``append_batch(completion=...)``), or None: a reply without one was never proven to be a turn's final answer."""
+        """The claimed turn (admission id, generation) whose completion record names the reply ``message_uid`` (:meth:`record_turn_completion`), or None: a reply without one was never proven to be a turn's final answer."""
         ...
 
     def record_tool_attempt(self, session_id: SessionId, *, message_uid: str, call_id: str, call_uid: str,

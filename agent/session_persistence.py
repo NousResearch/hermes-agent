@@ -395,13 +395,6 @@ def _db_flush_write(agent, batch_rows: list[dict[str, Any]], batch_msgs: list[di
         "turn_lease_holder": getattr(agent, "_active_session_turn_lease_holder", None),
         "turn_lease_ttl_seconds": getattr(agent, "_active_session_turn_lease_ttl_seconds", 300.0) or 300.0,
     }
-    # The claimed turn this flush belongs to (store path only): the batch persisting its final reply
-    # records the turn's completion in the same transaction (persistence.conversation.turn_completion).
-    from agent.turn_completion_scope import completion_for
-    completion = completion_for(agent) if agent_interface(agent) is not None else None
-    if completion is not None:
-        guards["completion"] = completion
-
     if (store := agent_interface(agent)) is not None:
         _reserve_tool_batch_uids(agent, batch_rows, batch_msgs)
         result = store.messages.append_batch(agent.session_id, [_new_message(row) for row in batch_rows], **guards)

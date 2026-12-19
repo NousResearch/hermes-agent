@@ -166,7 +166,15 @@ export function useComposerDrop({
 
     event.preventDefault()
     resetDragState()
-    void ingestFiles(extractDroppedFiles(event.dataTransfer))
+
+    const candidates = extractDroppedFiles(event.dataTransfer)
+
+    if (candidates.length === 0) {
+      return
+    }
+
+    event.stopPropagation()
+    void ingestFiles(candidates)
   }
 
   const pasteFiles = (files: DroppedFile[] | null) => {

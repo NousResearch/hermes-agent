@@ -306,6 +306,8 @@ function appendNativeFiles(transfer: DataTransfer, result: DroppedFile[], seenPa
   // items (not transfer.files). Must be read here, inside the drop handler,
   // before the DataTransfer detaches.
   const items = transfer.items
+  const fileList = transfer.files
+  let fileIndex = 0
 
   if (items) {
     for (let i = 0; i < items.length; i += 1) {
@@ -324,7 +326,10 @@ function appendNativeFiles(transfer: DataTransfer, result: DroppedFile[], seenPa
         isDirectory = false
       }
 
-      const file = item.getAsFile()
+      // FileList exposes the same file slots in order. A browser image can have a
+      // different File wrapper in each view, so read each slot only once.
+      const file = item.getAsFile() ?? fileList?.item(fileIndex)
+      fileIndex += 1
 
       if (!file) {
         continue
@@ -334,13 +339,9 @@ function appendNativeFiles(transfer: DataTransfer, result: DroppedFile[], seenPa
     }
   }
 
-  // Fallback for environments that populate transfer.files but not items.
-  // webkitGetAsEntry isn't available on this path, so directory detection
-  // relies on the items pass above; anything reaching here is treated as a file.
-  const fileList = transfer.files
-
-  if (fileList && fileList.length > seenFiles.size) {
-    for (let i = 0; i < fileList.length; i += 1) {
+  // Some hosts provide files without corresponding items.
+  if (fileList) {
+    for (let i = fileIndex; i < fileList.length; i += 1) {
       const file = fileList.item(i)
 
       if (!file) {

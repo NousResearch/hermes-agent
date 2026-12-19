@@ -278,9 +278,9 @@ def _config_permitted_names(agent) -> set:
     here is no config choice); ``disabled_toolsets`` still strips it."""
     from agent.oneshot_footprint import ONESHOT_DISABLED_TOOLSETS, agent_is_oneshot
     from tools.toolsets import _select_tool_names
-    from tools.toolsets import CLIENT_SURFACE_TOOLSETS
+    from tools.toolsets import CLIENT_SURFACE_TOOLSETS, PRESET_TOOLSETS
     enabled = getattr(agent, "enabled_toolsets", None)
-    if enabled is not None:
+    if enabled is not None and not PRESET_TOOLSETS.intersection(enabled):  # a preset is the whole surface
         enabled = [*enabled, *CLIENT_SURFACE_TOOLSETS]
     disabled = getattr(agent, "disabled_toolsets", None)
     if disabled and agent_is_oneshot(agent):  # the one-shot gate is no config choice either: a pinned clarify stays,

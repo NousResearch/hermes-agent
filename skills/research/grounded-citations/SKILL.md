@@ -88,6 +88,7 @@ id within a ledger, so ids stay stable across many search/extract rounds.
 | Render only what a draft cites | `sources.py render --cited-in draft.md` |
 | Rewrite a draft's Sources block in place | `sources.py render --replace-in draft.md` |
 | Check a draft's citations | `sources.py verify draft.md [--strict] [--min-coverage 0.6] [--evidence]` |
+| Narrow a running report's scope | `sources.py --report DIR brief --exclude SITE --reason R --draft D`, then `resume` (`references/report-provenance.md` §5) |
 | Report-scoped ledger / a parallel writer's fragment | `sources.py --report DIR [--worker NAME] <cmd>` |
 | Merge worker fragments, rewrite their drafts | `sources.py --report DIR merge --rewrite NAME=draft.md` |
 | Record what was actually read | `sources.py read <id> --state discovered\|partial\|retrieved\|unavailable` |

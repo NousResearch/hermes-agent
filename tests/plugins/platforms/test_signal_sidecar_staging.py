@@ -10,14 +10,14 @@ import httpx
 import pytest
 
 from gateway.config import Platform, load_gateway_config
+from gateway.outbound.send import _send_to_platform
 from plugins.platforms.signal.adapter import SignalAdapter
 from plugins.platforms.signal.signal_rate_limit import _reset_scheduler
-from gateway.outbound.send import _send_to_platform
 
 
 @pytest.fixture
 def sidecar(tmp_path):
-    shared = tmp_path / "shared"
+    shared = tmp_path.resolve() / "shared"
     shared.mkdir()
     received = []
     reject = [False]
@@ -79,6 +79,7 @@ async def test_outbound_staging_through_http(route, failure, sidecar, tmp_path, 
         json.dumps({"platforms": {"signal": {"enabled": True, "extra": extra}}}), encoding="utf-8")
     config = load_gateway_config().platforms[Platform.SIGNAL]
     adapter = SignalAdapter(config)
+    assert adapter.http_url == url
     async with httpx.AsyncClient() as client:
         adapter.client = client
         if route == "gateway":
@@ -106,21 +107,25 @@ async def test_outbound_staging_through_http(route, failure, sidecar, tmp_path, 
     for paths, contents in attachment_calls:
         assert contents == ([b"private attachment"] if route == "gateway" else
                             [b"private attachment", b"already shared attachment"])
-        assert all(p.parent == shared for p in paths)
+        assert paths[0].is_relative_to(shared) and paths[0].name == source.name
+        assert paths[0] != existing
+        if route != "gateway":
+            assert paths[1] == existing
         assert all(not p.exists() for p in paths if p != existing)
     assert source.read_bytes() == b"private attachment"
     assert existing.read_bytes() == b"already shared attachment"
     assert list(shared.iterdir()) == [existing]
 
 
-def test_partial_staging_failure_removes_only_temporary_copies(tmp_path):
-    from plugins.platforms.signal.attachments import staged_signal_attachments
+@pytest.mark.asyncio
+async def test_partial_staging_failure_removes_only_temporary_copies(tmp_path):
+    from plugins.platforms.signal.attachments import AttachmentStagingError, staged_signal_attachments
 
     source = tmp_path / "report.pdf"
     source.write_bytes(b"report")
     shared = tmp_path / "shared"
-    with pytest.raises(FileNotFoundError):
-        with staged_signal_attachments([str(source), str(tmp_path / "removed.pdf")], shared):
+    with pytest.raises(AttachmentStagingError, match="removed.pdf"):
+        async with staged_signal_attachments([str(source), str(tmp_path / "removed.pdf")], shared):
             pytest.fail("An incomplete batch must not be sent")
     assert source.read_bytes() == b"report"
     assert list(shared.iterdir()) == []

@@ -34,6 +34,7 @@ from gateway.platforms.helpers import redact_phone
 from gateway.platforms.helpers import cancel_task
 from gateway.platforms.media_cache import mime_for_ext
 from speech.audio_container import CONTAINER_TO_EXT, sniff_container
+from plugins.platforms.signal.attachments import AttachmentStagingError, staged_signal_attachments
 from plugins.platforms.signal.signal_format import markdown_to_signal
 from plugins.platforms.signal.signal_rate_limit import (
     SIGNAL_BATCH_PACING_NOTICE_THRESHOLD, SIGNAL_MAX_ATTACHMENTS_PER_MSG, SIGNAL_RATE_LIMIT_MAX_ATTEMPTS,
@@ -708,9 +709,7 @@ class SignalAdapter(BasePlatformAdapter):
         return [(f"{txt} ({idx}/{len(chunks)})", st) for idx, (txt, st) in enumerate(chunks, start=1)]
 
     async def _rpc_send_attachments(self, params: dict[str, Any], **rpc_kwargs: Any) -> Any:
-        from plugins.platforms.signal.attachments import staged_signal_attachments
-
-        with staged_signal_attachments(params["attachments"], self.attachment_staging_dir) as paths:
+        async with staged_signal_attachments(params["attachments"], self.attachment_staging_dir) as paths:
             return await self._rpc("send", dict(params, attachments=paths), **rpc_kwargs)
 
     async def _rpc_send(self, params: dict[str, Any], fail_error: str) -> tuple[Any, Optional[SendResult]]:
@@ -718,8 +717,8 @@ class SignalAdapter(BasePlatformAdapter):
         try:
             result = (await self._rpc_send_attachments(params) if params.get("attachments")
                       else await self._rpc("send", params))
-        except OSError as exc:
-            return None, SendResult(success=False, error=f"Signal attachment staging failed: {exc}")
+        except AttachmentStagingError as exc:
+            return None, SendResult(success=False, error=str(exc))
         if result is None:
             return None, SendResult(success=False, error=fail_error)
         success, err_msg = self._validate_send_result(result)
@@ -842,10 +841,9 @@ class SignalAdapter(BasePlatformAdapter):
                 if await self._send_attachment_batch(scheduler, dict(base_params, attachments=att_batch), n,
                                                      f"{idx}/{n_batches}"):
                     delivered = True
-            except OSError as exc:
-                error = f"Signal attachment staging failed: {exc}"
-                logger.error("%s", error)
-                return SendResult(success=delivered, error=error)
+            except AttachmentStagingError as exc:
+                logger.error("Signal: attachment staging failed for batch %d/%d", idx, n_batches)
+                return SendResult(success=delivered, error=str(exc))
         return SendResult(
             success=delivered,
             error=None if delivered else "all Signal attachment batches failed")

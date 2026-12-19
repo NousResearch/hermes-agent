@@ -540,10 +540,11 @@ describe('reader hold only follows the reader (#171390)', () => {
     await settleScroll(3, 5)
     expect(vp.scrollTop).toBe(SCROLL_H - CLIENT_H)
 
-    // Rows above settle and the browser anchors scrollTop 40px up: no gesture, or only a
-    // click on transcript text, which scrolls nothing.
+    // Rows above settle and the browser anchors scrollTop 40px up: no gesture, only a click on
+    // transcript text and a bare modifier, which scroll nothing.
     act(() => {
       content.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+      vp.ownerDocument.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Shift' }))
       vp.scrollTop = SCROLL_H - CLIENT_H - 40
       vp.dispatchEvent(new Event('scroll'))
     })

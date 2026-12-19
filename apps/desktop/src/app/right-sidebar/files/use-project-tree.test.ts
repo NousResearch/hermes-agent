@@ -7,7 +7,7 @@ import { $connection } from '@/store/session'
 import { notifyWorkspaceChanged } from '@/store/workspace-events'
 
 import { clearProjectDirCache, readProjectDir } from './ipc'
-import { $showIgnoredRoots } from './prefs'
+import { $showHiddenFiles, $showIgnoredRoots } from './prefs'
 import { resetProjectTreeState, useProjectTree } from './use-project-tree'
 
 const readDir = vi.fn<(path: string) => Promise<HermesReadDirResult>>()
@@ -16,6 +16,7 @@ beforeEach(() => {
   $connection.set(null)
   resetProjectTreeState()
   $showIgnoredRoots.set([])
+  $showHiddenFiles.set(false)
   readDir.mockReset()
   ;(window as unknown as { hermesDesktop: { readDir: typeof readDir } }).hermesDesktop = { readDir }
 })
@@ -25,6 +26,7 @@ afterEach(() => {
   $connection.set(null)
   resetProjectTreeState()
   $showIgnoredRoots.set([])
+  $showHiddenFiles.set(false)
   delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
 })
 
@@ -781,6 +783,116 @@ describe('useProjectTree', () => {
 
     // The stale read carried only the filtered row; committing it would have
     // replaced the placeholder with a listing the new preference disagrees with.
+    expect(result.current.data.find(n => n.name === 'src')?.children?.map(c => c.name)).not.toEqual(['app.ts'])
+  })
+
+  // Same contract as the gitignore toggle, for the global hidden-files
+  // preference: flipping it re-reads the root and every loaded subtree, keeps
+  // expansion state, and dot-entries appear and disappear with it.
+  it('keeps expanded folders populated when the show-hidden preference flips', async () => {
+    readDir.mockImplementation(async path => {
+      if (path === '/p') {
+        return ok([
+          { name: '.env', path: '/p/.env', isDirectory: false },
+          { name: 'README.md', path: '/p/README.md', isDirectory: false },
+          { name: 'src', path: '/p/src', isDirectory: true }
+        ])
+      }
+
+      if (path === '/p/src') {
+        return ok([
+          { name: '.config', path: '/p/src/.config', isDirectory: true },
+          { name: 'app.ts', path: '/p/src/app.ts', isDirectory: false }
+        ])
+      }
+
+      return ok([])
+    })
+    ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = { readDir }
+
+    const { result } = renderHook(() => useProjectTree('/p'))
+
+    await waitFor(() => expect(result.current.rootLoading).toBe(false))
+
+    expect(result.current.showHidden).toBe(false)
+    expect(result.current.data.map(n => n.name)).toEqual(['README.md', 'src'])
+
+    act(() => {
+      result.current.setNodeOpen('/p/src', true)
+    })
+
+    await act(async () => {
+      await result.current.loadChildren('/p/src')
+    })
+
+    expect(result.current.data.find(n => n.name === 'src')?.children?.map(c => c.name)).toEqual(['app.ts'])
+
+    await act(async () => {
+      result.current.setShowHidden(true)
+    })
+
+    // Full reconcile: root and the expanded folder re-read under the new
+    // preference; `.env` and `.config` reappear, expansion is kept.
+    await waitFor(() => expect(result.current.data.map(n => n.name)).toEqual(['.env', 'README.md', 'src']))
+    await waitFor(() =>
+      expect(result.current.data.find(n => n.name === 'src')?.children?.map(c => c.name)).toEqual([
+        '.config',
+        'app.ts'
+      ])
+    )
+    expect(result.current.showHidden).toBe(true)
+    expect(result.current.openState['/p/src']).toBe(true)
+
+    await act(async () => {
+      result.current.setShowHidden(false)
+    })
+
+    await waitFor(() => expect(result.current.data.map(n => n.name)).toEqual(['README.md', 'src']))
+    expect(result.current.showHidden).toBe(false)
+  })
+
+  it('drops a child listing read before the hidden-files preference flipped', async () => {
+    // Mirror of the show-ignored race test: the stale read predates the flip
+    // and carries no dot-entries, so committing it would re-hide what the
+    // toggle just revealed.
+    let releaseChild: ((value: HermesReadDirResult) => void) | undefined
+
+    readDir.mockImplementation(async path => {
+      if (path === '/p') {
+        return ok([{ name: 'src', path: '/p/src', isDirectory: true }])
+      }
+
+      if (path === '/p/src') {
+        return new Promise<HermesReadDirResult>(resolve => {
+          releaseChild = resolve
+        })
+      }
+
+      return ok([])
+    })
+    ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = { readDir }
+
+    const { result } = renderHook(() => useProjectTree('/p'))
+
+    await waitFor(() => expect(result.current.rootLoading).toBe(false))
+
+    let pendingChild: Promise<void> | undefined
+
+    act(() => {
+      pendingChild = result.current.loadChildren('/p/src')
+    })
+
+    await waitFor(() => expect(releaseChild).toBeTypeOf('function'))
+
+    act(() => {
+      result.current.setShowHidden(true)
+    })
+
+    await act(async () => {
+      releaseChild?.(ok([{ name: 'app.ts', path: '/p/src/app.ts', isDirectory: false }]))
+      await pendingChild
+    })
+
     expect(result.current.data.find(n => n.name === 'src')?.children?.map(c => c.name)).not.toEqual(['app.ts'])
   })
 })

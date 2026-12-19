@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 
-import { $showIgnoredRoots, setShowIgnoredFiles, showsIgnoredFiles } from './prefs'
+import { $showHiddenFiles, $showIgnoredRoots, setShowHiddenFiles, setShowIgnoredFiles, showsHiddenFiles, showsIgnoredFiles } from './prefs'
 
 describe('files show-ignored preference', () => {
   beforeEach(() => {
@@ -54,5 +54,28 @@ describe('files show-ignored preference', () => {
     setShowIgnoredFiles('/repo/', true)
 
     expect($showIgnoredRoots.get()).toHaveLength(1)
+  })
+})
+
+describe('files show-hidden preference', () => {
+  beforeEach(() => {
+    $showHiddenFiles.set(false)
+  })
+
+  it('defaults to hidden files being filtered, for every project', () => {
+    expect(showsHiddenFiles()).toBe(false)
+  })
+
+  it('toggles globally and reports whether it changed', () => {
+    expect(setShowHiddenFiles(true)).toBe(true)
+    expect(showsHiddenFiles()).toBe(true)
+
+    // Setting the same value again changes nothing, and says so — the caller
+    // skips a tree reload on a no-op.
+    expect(setShowHiddenFiles(true)).toBe(false)
+    expect(showsHiddenFiles()).toBe(true)
+
+    setShowHiddenFiles(false)
+    expect(showsHiddenFiles()).toBe(false)
   })
 })

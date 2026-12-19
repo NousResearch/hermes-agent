@@ -58,20 +58,20 @@ export function fetchImageUrl(
         return;
       }
       settled = true;
+      clearTimeout(deadline);
       reject(error);
     };
 
     const req = client.get(parsed, (res) => {
       const status = res.statusCode || 500;
       if (status >= 400) {
-        res.resume();
         fail(new Error("Failed to fetch " + rawUrl + ": " + status));
+        req.destroy();
         return;
       }
 
       const declared = Number(res.headers["content-length"] || 0);
       if (Number.isFinite(declared) && declared > maxBytes) {
-        res.resume();
         fail(new Error("Image is larger than " + maxBytes + " bytes"));
         req.destroy();
         return;
@@ -95,6 +95,7 @@ export function fetchImageUrl(
           return;
         }
         settled = true;
+        clearTimeout(deadline);
         resolve({
           buffer: Buffer.concat(chunks),
           mimeType: String(
@@ -104,9 +105,11 @@ export function fetchImageUrl(
       });
     });
 
-    req.setTimeout(timeoutMs, () => {
-      req.destroy(new Error("Image fetch timed out after " + timeoutMs + "ms"));
-    });
+    // Socket inactivity resets with every chunk. Bound the entire transfer.
+    const deadline = setTimeout(() => {
+      fail(new Error("Image fetch timed out after " + timeoutMs + "ms"));
+      req.destroy();
+    }, timeoutMs);
     req.on("error", fail);
   });
 }

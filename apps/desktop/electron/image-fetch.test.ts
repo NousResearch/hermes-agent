@@ -32,6 +32,16 @@ beforeAll(async () => {
       return;
     }
 
+    if (req.url === "/stream") {
+      let remaining = 20;
+      const timer = setInterval(() => {
+        res.write("x");
+        if (--remaining === 0) res.end();
+      }, 20);
+      res.on("close", () => clearInterval(timer));
+      return;
+    }
+
     if (req.url === "/slow") {
       return;
     }
@@ -77,6 +87,12 @@ describe("fetchImageUrl", () => {
     await expect(
       fetchImageUrl(base + "/declared-large", { maxBytes: 16 }),
     ).rejects.toThrow("larger than 16 bytes");
+  });
+
+  it("bounds total download time even while data keeps arriving", async () => {
+    await expect(
+      fetchImageUrl(base + "/stream", { timeoutMs: 150 }),
+    ).rejects.toThrow("timed out");
   });
 
   it("rejects after the timeout", async () => {

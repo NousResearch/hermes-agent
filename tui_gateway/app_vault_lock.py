@@ -7,11 +7,12 @@ Settings or the Browser bar belongs to no chat, so it ends here, once no app is 
 The rule: this module keeps its own set of app connections, changed only under ``_guard``. A
 connection joins when it names its kind (``client.kind``: Desktop, the Webapp, a TUI, a phone) or
 calls ``vault.unlock``, and leaves the moment ``handle_ws`` sees it disconnect, before its in-flight
-requests drain. When the set empties a grace starts; if no app joined by its end, the app's unlocks are
-released and the lock epoch moves on. An unlock that began in an older epoch is released when it
-returns, so a slow ``bw unlock`` never outlives the lock that ended its app. Cron jobs, ACP and bot
-delivery dial the same WebSocket without a kind and never call ``vault.unlock``, so they never keep an
-app's unlock alive.
+requests drain. When the set empties a grace starts; if no app joined by its end, the app's unlocks
+are released. The token store fences the rest: an unlock the app began before that release (a slow
+``bw unlock``) cannot commit afterwards (``unlock.release_session``), and a request a departed
+connection still had queued is refused before it reaches the manager. Cron jobs, ACP and bot
+delivery dial the same WebSocket without a kind and never call ``vault.unlock``, so they never keep
+an app's unlock alive.
 """
 
 from __future__ import annotations
@@ -31,7 +32,6 @@ _apps: set[Any] = set()
 _departed: weakref.WeakSet[Any] = weakref.WeakSet()  # a request still draining must not rejoin
 _pending: Optional[Timer] = None
 _generation = 0  # moves whenever a grace is armed or abandoned: an older timer firing does nothing
-_epoch = 0  # moves every time the app's unlocks are released
 
 
 def _release() -> None:
@@ -83,12 +83,11 @@ def client_left(transport: Any) -> None:
         mine = _generation
 
         def lock_if_still_alone() -> None:
-            global _pending, _epoch
+            global _pending
             with _guard:
                 if mine != _generation or _apps:
                     return
                 _pending = None
-                _epoch += 1
                 _release()
 
         timer = Timer(GRACE_S, lock_if_still_alone)
@@ -97,21 +96,16 @@ def client_left(transport: Any) -> None:
         _pending = timer
 
 
-def unlock_started(transport: Any) -> Optional[int]:
-    """An app unlock begins on *transport*, which counts as the app from now on. Returns the lock epoch,
-    or ``None`` for an in-process call with no connection to end it (only the idle lock applies)."""
+class AppDisconnected(RuntimeError):
+    """The connection that asked for an unlock has already gone."""
+
+
+def unlock_started(transport: Any) -> None:
+    """An app unlock begins on *transport*, which counts as the app from now on. A request its
+    connection left queued when it disconnected is refused: nothing would end what it unlocks."""
     if transport is None:
-        return None
+        return  # an in-process call: only the idle lock applies
     with _guard:
+        if _gone(transport):
+            raise AppDisconnected("the app that asked for this unlock has disconnected")
         _join(transport)
-        return _epoch
-
-
-def unlock_finished(started_epoch: Optional[int]) -> None:
-    """The unlock begun in *started_epoch* returned. The token it just stored goes too when the app's
-    unlocks were released meanwhile, or when no app is left and no grace is running to end it."""
-    if started_epoch is None:
-        return
-    with _guard:
-        if started_epoch != _epoch or (not _apps and _pending is None):
-            _release()

@@ -128,12 +128,9 @@ def _(rid, params: dict) -> dict:
     if not password:
         return _err(rid, 5095, "master password is required")
     try:
-        started = app_vault_lock.unlock_started(current_transport())
-        try:
-            with owned_by_app():
-                backend.unlock(password)  # type: ignore[attr-defined]
-        finally:
-            app_vault_lock.unlock_finished(started)
+        app_vault_lock.unlock_started(current_transport())
+        with owned_by_app():
+            backend.unlock(password)  # type: ignore[attr-defined]
     except Exception as e:
         return _err(rid, 5095, str(e).replace(password, "[REDACTED]"))
     finally:

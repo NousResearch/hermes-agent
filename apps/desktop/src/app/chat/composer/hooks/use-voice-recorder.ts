@@ -158,6 +158,10 @@ export function useVoiceRecorder({
       return
     }
 
+    if (!result) {
+      notify({ kind: 'warning', title: voiceCopy.recordingFailed, message: voiceCopy.tryRecordingAgain })
+    }
+
     if (!result || !onTranscribeAudio) {
       settle('')
       finish(dictation)

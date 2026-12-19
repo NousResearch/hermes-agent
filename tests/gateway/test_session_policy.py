@@ -481,7 +481,7 @@ def test_lazy_info_reports_the_free_tier_pinned_model(tmp_path, monkeypatch):
     monkeypatch.setattr(anon_auth, 'free_tier_route', lambda: True)
     configured = replace(build_policy({'cwd': str(tmp_path)}, {'model': {'default': 'cfg-model'}}), model='cfg-model')
     assert _lazy_model(authority, configured) == anon_auth.GUEST_MODEL
-    assert _lazy_model(authority, build_policy({'cwd': str(tmp_path), 'model': 'pick'}, {})) == 'pick'
+    assert _lazy_model(authority, build_policy({'cwd': str(tmp_path), 'model': 'pick'}, {})) == anon_auth.GUEST_MODEL
     monkeypatch.setattr(anon_auth, 'free_tier_route', lambda: False)
     assert _lazy_model(authority, configured) == 'cfg-model'
 

@@ -45,12 +45,12 @@ class ConfigContext:
         return replace(self, **kw) if kw else self
 
 
-def load_picker_context() -> ConfigContext:
-    """Load the disk-config snapshot every consumer needs."""
+def load_picker_context(*, config: dict | None = None) -> ConfigContext:
+    """Build the picker context from the supplied profile snapshot, or load it from disk."""
     from hermes_cli.config import (
         coerce_provider_id, get_compatible_custom_providers, load_config, stringify_provider_map,
     )
-    cfg = load_config()
+    cfg = load_config() if config is None else config
     model_cfg = cfg.get("model", {})
     if isinstance(model_cfg, dict):
         # YAML parses unquoted scalars as int (`provider: 2070`); keep strings so picker/options

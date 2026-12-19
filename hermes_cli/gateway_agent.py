@@ -1292,6 +1292,42 @@ class GatewayAgent:
         if self.notice_clear_callback is not None:
             deliver_notice_clear(self.notice_clear_callback, payload.get("key"), payload.get("scope"))
 
+    def _on_provider_auth_changed(self, payload, stream_callback, starts):
+        from hermes_cli.provider_auth_notice import (
+            ProviderAuthNoticeTrack,
+            apply_provider_auth_event,
+            format_restored_cli_notice,
+            format_stale_cli_notice,
+        )
+
+        track = getattr(self, "_provider_auth_track", None)
+        if track is None:
+            track = ProviderAuthNoticeTrack()
+            self._provider_auth_track = track
+        changed, restored = apply_provider_auth_event(track, payload)
+        if not changed:
+            return
+        provider = str(payload.get("provider") or "").strip().lower()
+        key = f"provider.auth.{provider}"
+        if restored is not None:
+            if self.notice_clear_callback is not None:
+                deliver_notice_clear(self.notice_clear_callback, key, "account")
+            if self.notice_callback is not None:
+                from agent.credits_tracker import AgentNotice
+                self.notice_callback(AgentNotice(
+                    text=format_restored_cli_notice(restored), level="success", kind="ttl",
+                    ttl_ms=4000, key=f"{key}.restored",
+                ))
+            return
+        status = str(payload.get("status") or "").strip().lower()
+        if status == "stale" and self.notice_callback is not None:
+            from agent.credits_tracker import AgentNotice
+            self.notice_callback(AgentNotice(
+                text=format_stale_cli_notice(payload), level="warn", kind="sticky", key=key,
+            ))
+        elif status in ("healthy", "absent") and self.notice_clear_callback is not None:
+            deliver_notice_clear(self.notice_clear_callback, key, "account")
+
     def _on_reaction(self, payload, stream_callback, starts):
         if self.reaction_callback is not None:
             self.reaction_callback(payload.get("kind"))
@@ -1750,6 +1786,7 @@ _HANDLERS = {
     "moa.aggregating": _moa_handler("moa.aggregating"),
     "notification.show": GatewayAgent._on_notice,
     "notification.clear": GatewayAgent._on_notice_clear,
+    "provider.auth.changed": GatewayAgent._on_provider_auth_changed,
     "reaction": GatewayAgent._on_reaction,
     "agent.print": GatewayAgent._on_print,
     "review.summary": GatewayAgent._on_review_summary,

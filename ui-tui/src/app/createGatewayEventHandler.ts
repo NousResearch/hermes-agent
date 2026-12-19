@@ -46,6 +46,7 @@ import type { GatewayEventHandlerContext, NoticeLevel } from './interfaces.js'
 import { applyControlSnapshot } from './loopStatus.js'
 import { getOverlayState, patchOverlayState, SENSITIVE_PROMPTS } from './overlayStore.js'
 import { takePastes } from './pasteStore.js'
+import { createProviderAuthHealthHandler } from './providerAuthHealth.js'
 import { markBubbleShown, newlyStartedRows } from './pendingBubbles.js'
 import { flashGoodVibes, flashPet } from './petFlashStore.js'
 import { notePromptSuggestionFrame } from './promptSuggestionStore.js'
@@ -1218,10 +1219,20 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
     })
   }
 
+  const providerAuthHealth = createProviderAuthHealthHandler({
+    clearNotice: key => turnController.clearNotice(key),
+    showNotice: payload => showGatewayNotice(payload)
+  })
+
   // Shared-control settles and the skills.changed catalog refetch need no per-event state. The
   // next-prompt suggestion track only watches the frames, so nothing here stops on it.
   const handledBeforeSwitch = (ev: AnyGatewayEvent, sid: null | string) => {
     notePromptSuggestionFrame(ev, sid)
+    if (ev.type === 'provider.auth.changed') {
+      providerAuthHealth.handleEvent(ev.payload)
+
+      return true
+    }
 
     return settleSharedPrompt(ev) || refreshSlashCatalogOnSkillsChange(ev, rpc, setCatalog)
   }

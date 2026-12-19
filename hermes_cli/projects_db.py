@@ -893,28 +893,32 @@ def set_project_agents(
 
 # --- Shared-store profile lifecycle (rename/delete) ---------------------------
 
-def legacy_projects_pending(home: Path) -> bool:
-    """Whether the named agent at *home* has a pre-shared-store ``projects.db`` the host's shared
-    store has not imported as it is now (read-only: nothing is migrated)."""
-    root, owner = shared_projects_root(home)
-    legacy = home / "projects.db"
-    if owner == "default" or not legacy.is_file():
-        return False
+def _read_agent_projects(source: Path, keep_ids: bool):
+    """``(projects, active id)`` of *source*'s agent. For a copy to another host (*keep_ids*) the
+    host's store is read through a private snapshot that the agent's own pre-shared-store file is
+    imported into, exactly as opening the store would: every project the agent has, and nothing on
+    this host written (no migration, backfill or journal change here)."""
+    root, owner = shared_projects_root(source)
     shared = root / "projects.db"
-    if not shared.is_file():
-        return True
-    try:
-        conn = sqlite3.connect(f"{shared.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
-    except sqlite3.Error:
-        return True
-    try:
-        if not _table_exists(conn, "project_meta"):
-            return True
-        return _get_meta(conn, f"migrated_profile:{owner}") != _migration_signature(legacy)
-    except sqlite3.Error:
-        return True
-    finally:
-        conn.close()
+    if not keep_ids:
+        with connect_closing(shared, profile=owner) as src:
+            return list_projects(src, include_archived=True, profile=owner), get_active_id(src, profile=owner)
+    import tempfile
+    with tempfile.TemporaryDirectory() as scratch:
+        snapshot = Path(scratch) / "projects.db"
+        if shared.is_file():
+            src = sqlite3.connect(f"{shared.resolve().as_uri()}?mode=ro", uri=True, timeout=5.0)
+            dst = sqlite3.connect(snapshot)
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
+                src.close()
+        legacy = source / "projects.db"
+        with connect_closing(snapshot, profile=owner, migrate=False) as conn:
+            if owner != "default" and legacy.is_file() and (signature := _migration_signature(legacy)):
+                _import_legacy_profile(conn, legacy, owner, signature)
+            return list_projects(conn, include_archived=True, profile=owner), get_active_id(conn, profile=owner)
 
 
 def clone_profile_projects(source: Path, staging: Path, *, keep_ids: bool = False) -> None:
@@ -922,16 +926,11 @@ def clone_profile_projects(source: Path, staging: Path, *, keep_ids: bool = Fals
     *source*'s agent, as a per-profile ``projects.db`` the receiving host imports on first use. New
     ids for a clone on this host. *keep_ids* for a copy to another host, where the agent's chats
     still name its projects by id (a project id names one project on every host, so a repeat copy
-    joins the project the first one brought): the shared store is only read, never migrated."""
-    root, owner = shared_projects_root(source)
-    shared = root / "projects.db"
-    if not shared.exists() and not (source / "projects.db").exists():
+    joins the project the first one brought); this host's store is left as it is."""
+    root, _owner = shared_projects_root(source)
+    if not (root / "projects.db").exists() and not (source / "projects.db").exists():
         return
-    if keep_ids and not shared.exists():
-        return
-    with connect_closing(shared, profile=owner, migrate=not keep_ids) as src:
-        projects = list_projects(src, include_archived=True, profile=owner)
-        active = get_active_id(src, profile=owner)
+    projects, active = _read_agent_projects(source, keep_ids)
     if not projects:
         return
     with connect_closing(staging / "projects.db", migrate=False) as dst, write_txn(dst):

@@ -24,6 +24,8 @@ export function SkillDetail({
   editor,
   onArchive,
   onEdit,
+  onEditFile,
+  openFile = null,
   profile,
   skill
 }: {
@@ -33,6 +35,10 @@ export function SkillDetail({
   editor?: ReactNode
   onArchive: () => void
   onEdit: () => void
+  /** Open one supporting file (`references/…`) in the editor; omitted = the file list is read-only. */
+  onEditFile?: (file: string) => void
+  /** The supporting file the editor has open, if any (marks its row). */
+  openFile?: null | string
   profile?: ProfileScope
   skill: SkillInfo
 }) {
@@ -144,7 +150,60 @@ export function SkillDetail({
             {parsed.body.trim() || t.skills.noDescription}
           </pre>
         ) : null)}
+      <SkillFiles
+        disabled={editLoading}
+        files={contentQuery.data?.files ?? []}
+        onOpen={editable ? onEditFile : undefined}
+        openFile={openFile}
+      />
     </>
+  )
+}
+
+/** A skill's supporting files (references, templates, scripts, assets): each opens in the
+ *  skill editor, so a single reference detail is fixed without rewriting SKILL.md.
+ *  Inspired by ChatGPT's plugin editor (Dec 2026), which edits a skill's reference files in place. */
+function SkillFiles({
+  disabled,
+  files,
+  onOpen,
+  openFile
+}: {
+  disabled: boolean
+  files: string[]
+  onOpen?: (file: string) => void
+  openFile: null | string
+}) {
+  const { t } = useI18n()
+
+  if (files.length === 0) {
+    return null
+  }
+
+  return (
+    <section aria-label={t.skills.files} className="grid gap-1" data-slot="skill-files">
+      <h3 className="text-xs font-medium text-(--ui-text-tertiary)">{t.skills.files}</h3>
+      <ul className="grid gap-0.5">
+        {files.map(file => (
+          <li key={file}>
+            {onOpen ? (
+              <Button
+                aria-pressed={openFile === file}
+                className={cn('h-auto justify-start px-0 font-mono text-xs', openFile === file && 'text-foreground')}
+                disabled={disabled}
+                onClick={() => onOpen(file)}
+                size="xs"
+                variant="text"
+              >
+                {file}
+              </Button>
+            ) : (
+              <span className="font-mono text-xs text-(--ui-text-secondary)">{file}</span>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
   )
 }
 

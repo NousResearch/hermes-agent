@@ -3578,6 +3578,16 @@ class GatewayRunner(
                     metadata.setdefault("scope_id", str(team_id))
                 if user_id:
                     metadata.setdefault("user_id", str(user_id))
+        platform = getattr(source, "platform", None)
+        platform_name = str(getattr(platform, "value", platform) or "").lower()
+        if platform_name == "qqbot" and reply_to_message_id is not None:
+            reply_anchor = str(reply_to_message_id).strip()
+            if reply_anchor:
+                metadata = dict(metadata or {})
+                metadata["reply_to_message_id"] = reply_anchor
+                user_id = getattr(source, "user_id", None)
+                if user_id:
+                    metadata.setdefault("user_id", str(user_id))
         from gateway.session_context import source_route_metadata
         metadata = source_route_metadata(source, metadata)
         # Routed profile for shared state.db namespaces: under profile_routes the transport adapter's

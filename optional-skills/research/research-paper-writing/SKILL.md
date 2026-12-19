@@ -749,7 +749,7 @@ Each pass produces three candidates from fresh, isolated agents:
 **Key parameters:**
 - k=2 convergence (k=1 premature, k=3 too expensive, no quality gain)
 - CoT judges always (3x faster convergence)
-- Temperature 0.8 authors, 0.3 judges
+- Temperature 0.8 authors, 0.3 judges in the original runs; omit sampling parameters on current Claude models, which reject non-default `temperature`/`top_p`/`top_k` — get diversity/consistency from prompting and `effort` instead. Sampling parameters apply only to providers and models that still accept them
 - Conservative tiebreak: incumbent wins ties
 - Every role is a fresh agent with no shared context
 
@@ -791,7 +791,7 @@ Generate reviews from multiple perspectives. The key insight from automated rese
 
 **Step 1: Generate N independent reviews** (N=3-5)
 
-Use different models or temperature settings. Each reviewer sees only the paper, not other reviews. **Default to negative bias** — LLMs have well-documented positivity bias in evaluation.
+Use different models or, where the provider/model accepts them, temperature settings. Each reviewer sees only the paper, not other reviews. **Default to negative bias** — LLMs have well-documented positivity bias in evaluation.
 
 ```
 You are an expert reviewer for [VENUE]. You are critical and thorough.

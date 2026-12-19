@@ -497,8 +497,9 @@ class TestExaClientConfig:
         fake_exa = types.ModuleType("exa_py")
 
         class Exa:
-            def __init__(self, api_key):
+            def __init__(self, api_key, timeout=600.0):
                 self.api_key = api_key
+                self.timeout = timeout
                 self.headers = {}
 
             def search(self, query, num_results, contents):
@@ -516,6 +517,12 @@ class TestExaClientConfig:
         os.environ.pop("EXA_API_KEY", None)
         sys.modules.pop("exa_py", None)
         self._lazy_gate_patch.stop()
+
+    def test_exa_client_bounds_sdk_request_timeout(self, monkeypatch):
+        from plugins.web.exa.provider import _get_exa_client
+
+        monkeypatch.setenv("EXA_API_KEY", "test-key")
+        assert _get_exa_client().timeout == 30
 
     def test_multiplexed_profiles_search_with_their_own_key(self, tmp_path, monkeypatch):
         """One process serving two profiles: each turn's search goes out with its own profile's key, and a

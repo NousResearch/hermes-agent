@@ -100,6 +100,10 @@ def _current_scope_key() -> str:
     return current_sandbox_key() or ""
 
 
+_VERSION_FIELDS = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
+_HANDLE_BIND_FIELDS = ("st_dev", "st_ino", "st_size", "st_mtime_ns")
+
+
 def _host_version_for_compat(resolved: str) -> Version | None:
     """Stat + hash *resolved* on the host for legacy module-level wrappers.
 
@@ -107,20 +111,24 @@ def _host_version_for_compat(resolved: str) -> Version | None:
     """
     if hosted_scope() is not None:
         return None
+    # Same rule as tracking._file_version (#126622): metadata from path os.stat on both
+    # sides; the handle is bound on every field except ctime, which os.stat and os.fstat
+    # report differently on Windows with Python 3.12+.
     try:
-        st0 = os.stat(resolved)
-        if not stat.S_ISREG(st0.st_mode):
+        before = os.stat(resolved)
+        if not stat.S_ISREG(before.st_mode):
             return None
         fd = os.open(resolved, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
         with os.fdopen(fd, "rb") as stream:
-            before = os.fstat(stream.fileno())
-            if not stat.S_ISREG(before.st_mode):
+            handle = os.fstat(stream.fileno())
+            if not stat.S_ISREG(handle.st_mode):
+                return None
+            if any(getattr(handle, name) != getattr(before, name) for name in _HANDLE_BIND_FIELDS):
                 return None
             digest = hashlib.file_digest(stream, "sha256").digest()
-            after = os.stat(resolved)
-        fields = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
-        snap = tuple(getattr(before, name) for name in fields)
-        if snap == tuple(getattr(after, name) for name in fields):
+        after = os.stat(resolved)
+        snap = tuple(getattr(before, name) for name in _VERSION_FIELDS)
+        if snap == tuple(getattr(after, name) for name in _VERSION_FIELDS):
             return version_from_snapshot((*snap, digest))
         return None
     except OSError:

@@ -12,7 +12,7 @@ import pytest
 
 from scripts.code_health import gitio, replay
 from scripts.code_health.cli import run
-from scripts.code_health.compare import compare
+from scripts.code_health.compare import compare, module_renames
 from scripts.code_health.measure import Measurer, _executable_lines, _scan_python_comments
 from scripts.code_health.report import apply_allows
 from scripts.code_health.ruff_runner import resolve_ruff
@@ -305,3 +305,16 @@ def test_executable_lines_handles_multibyte_and_crlf():
     lines = _executable_lines(src, ast.parse(src), spans)
     assert "os.environ.copy" not in lines[0]
     assert "os.environ.copy()" in lines[1] and "comment" not in lines[1]
+
+
+def test_module_renames_trie_handles_overlapping_prefixes():
+    renamed = module_renames({
+        "tools.approval": "approval.gate",
+        "tools.approval_context": "approval.context",
+        "tools.environments": "terminal_backends",
+        "tools.environments.base": "terminal_backends.environment",
+    })
+    assert renamed("import approval.gate") == "import tools.approval"
+    assert renamed("import approval.context") == "import tools.approval_context"
+    assert renamed("path = 'terminal_backends/environment.py'") == "path = 'tools/environments/base.py'"
+    assert renamed("path = 'terminal_backends/x.py'") == "path = 'tools/environments/x.py'"

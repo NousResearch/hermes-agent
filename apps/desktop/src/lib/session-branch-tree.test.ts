@@ -24,6 +24,21 @@ describe('forkParentId', () => {
     expect(forkParentId(fork('branch', 'parent'))).toBe('parent')
   })
 
+  it('does not treat a compression continuation as a fork', () => {
+    const continuation = session('tip', { _lineage_root_id: 'root', parent_session_id: 'previous-tip' })
+
+    expect(forkParentId(continuation)).toBeUndefined()
+  })
+
+  it('preserves explicit branch ancestry when a genuine fork later compresses', () => {
+    const continuation = fork('branch-tip', 'parent', {
+      _lineage_root_id: 'branch-root',
+      parent_session_id: 'branch-root'
+    })
+
+    expect(forkParentId(continuation)).toBe('parent')
+  })
+
   it('falls back to parent_session_id for legacy/optimistic forks without the marker', () => {
     expect(forkParentId(session('branch', { parent_session_id: 'parent' }))).toBe('parent')
   })

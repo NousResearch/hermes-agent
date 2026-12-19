@@ -1315,6 +1315,8 @@ class GoalManager:
         if reset_budget:
             self._state.turns_used = 0
             self._state.round += 1
+            for gate in self._state.gates:
+                gate.attempts = 0
         return self._save()
 
     def clear(self) -> None:

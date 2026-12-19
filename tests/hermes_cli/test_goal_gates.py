@@ -199,6 +199,55 @@ def test_gate_retry_exhaustion_pauses_goal():
     assert "gate" in (mgr.state.paused_reason or "")
 
 
+def test_goal_resume_renews_exhausted_gate_retries():
+    from hermes_cli.goal_command import dispatch_goal_command
+
+    session_id = "gate-resume-sid"
+    mgr = _mgr_with_goal(session_id)
+    command = f'"{sys.executable}" -c "print(123); raise SystemExit(1)"'
+    mgr.add_gate(command, max_retries=1)
+    assert mgr.evaluate_after_turn("first failure")["should_continue"]
+    assert mgr.evaluate_after_turn("retries exhausted")["status"] == "paused"
+
+    dispatch_goal_command(mgr, "resume", authorize_gate=lambda: None)
+    mgr = GoalManager(session_id=session_id)
+    state = mgr.state
+    assert state is not None
+    assert state.status == "active"
+    assert state.turns_used == 0
+    gate = state.gates[0]
+    assert gate.command == command
+    assert gate.max_retries == 1
+    assert gate.last_exit_code == 1
+    assert "123" in gate.last_output_tail
+
+    retry = mgr.evaluate_after_turn("first failure after resume")
+    assert retry["verdict"] == "gate_failed"
+    assert retry["should_continue"]
+    assert gate.attempts == 1
+    assert mgr.evaluate_after_turn("retries exhausted again")["status"] == "paused"
+
+
+def test_resume_without_budget_reset_keeps_gate_retries_spent():
+    session_id = "gate-resume-preserve-budget-sid"
+    mgr = _mgr_with_goal(session_id)
+    mgr.add_gate(f'"{sys.executable}" -c "raise SystemExit(1)"', max_retries=1)
+    assert mgr.evaluate_after_turn("first failure")["should_continue"]
+    assert mgr.evaluate_after_turn("retries exhausted")["status"] == "paused"
+
+    mgr.resume(reset_budget=False)
+    mgr = GoalManager(session_id=session_id)
+    state = mgr.state
+    assert state is not None
+    assert state.status == "active"
+    assert state.turns_used == 2
+    assert state.gates[0].attempts == 2
+    failure = mgr.evaluate_after_turn("failure after resume")
+    assert failure["verdict"] == "gate_failed"
+    assert failure["status"] == "paused"
+    assert not failure["should_continue"]
+
+
 def test_failed_gate_reruns_when_untracked_file_content_changes(tmp_path, monkeypatch):
     """#110649: `git status --porcelain` reports the same `?? untracked/` for `before` and
     `after`, so a status-based cache replayed the stale failure; the gate must execute again."""

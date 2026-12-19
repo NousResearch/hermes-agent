@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 from hermes_dir_acl import make_user_dir
+from persistence.workers.vocabulary import RECEIPT_PAYLOAD_MAX_BYTES
 
 logger = logging.getLogger(__name__)
 
@@ -340,11 +341,13 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
     # Set from ``owner_requests_tool_dispatch`` (agent/tool_dispatch_evidence.py).
     records_tool_dispatch = False
 
-    def __init__(self, rpc, scope, outbox_dir, adopted=None, *, max_bytes=4 * 1024 * 1024):
+    def __init__(self, rpc, scope, outbox_dir, adopted=None, *, max_bytes=None):
         self.rpc = rpc
         self.dispatch_receipts = _advertises_dispatch_receipts(adopted)
         self.scope = dict(scope)
-        self.max_bytes = max_bytes
+        # Room for a receipt the owner accepts at its largest, twice over (the journal's own framing
+        # and a pending entry under replay): a cap below the owner's refused prunes it would take (#150588).
+        self.max_bytes = max_bytes = 2 * RECEIPT_PAYLOAD_MAX_BYTES if max_bytes is None else max_bytes
         self.lock = threading.RLock()
         self.failure = None
         self._failure_retryable = False

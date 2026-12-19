@@ -19,7 +19,6 @@ __all__ = [
     "RECEIPT_PAYLOAD_MAX_BYTES",
     "ROW_ANNOTATION_KEYS",
     "SIDECAR_KEYS",
-    "TRANSCRIPT_BATCH_MAX",
     "USAGE_ANCHOR_MODEL_CONFIG_KEY",
     "WORKER_CONSTRUCTOR_CONFIG_KEYS",
     "WORKER_MESSAGE_FIELDS",
@@ -82,11 +81,12 @@ SIDECAR_KEYS = frozenset({
 #: The ``model_config`` keys the worker's constructor upsert accepts.
 WORKER_CONSTRUCTOR_CONFIG_KEYS = frozenset({"max_iterations", "max_tokens", "reasoning_config", "yolo_mode"})
 
-#: The largest encoded payload one worker receipt accepts.
-RECEIPT_PAYLOAD_MAX_BYTES = 4 * 1024 * 1024
-
-#: The most rows one transcript batch carries.
-TRANSCRIPT_BATCH_MAX = 1000
+#: The largest encoded payload one worker receipt accepts. A prune or compaction hands the whole
+#: kept transcript over in one receipt, so this bounds a real session, not one message: it stays well
+#: inside the owner listener's frame cap (384 MiB, ``hermes_cli/web_server_boundary.py``) and the
+#: worker journal holds two such entries (``agent/runtime_session_store.py``). No row-count cap: a
+#: long transcript is no larger for having more rows (#150588).
+RECEIPT_PAYLOAD_MAX_BYTES = 64 * 1024 * 1024
 
 
 def row_annotations(messages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:

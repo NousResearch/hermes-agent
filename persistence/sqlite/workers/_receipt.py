@@ -11,7 +11,7 @@ from typing import Any
 
 from persistence.authority.vocabulary import admission_fingerprint
 from persistence.core.errors import AuthorityRefusal
-from persistence.workers.vocabulary import WORKER_MESSAGE_FIELDS, row_annotations
+from persistence.workers.vocabulary import RECEIPT_PAYLOAD_MAX_BYTES, WORKER_MESSAGE_FIELDS, row_annotations
 
 from ..authority._runtime import _epoch, _json, _text
 
@@ -23,7 +23,7 @@ def _worker_append(holder, conn, session_id, payload):
     if set(payload) - {'messages', 'turn_lease_holder'} or 'messages' not in payload:
         raise AuthorityRefusal('invalid_params')
     messages = payload['messages']
-    if not isinstance(messages, list) or len(messages) > 1000:
+    if not isinstance(messages, list):
         raise AuthorityRefusal('invalid_params')
     for msg in messages:
         if (not isinstance(msg, dict) or set(msg) - _MESSAGE_FIELDS
@@ -185,7 +185,7 @@ def apply_worker_receipt(holder, *, epoch, execution_id, session_id, generation,
     if type(sequence) is not int or sequence < 1 or not isinstance(operation, str) or operation not in handlers:
         raise AuthorityRefusal('invalid_params')
     encoded = _json(payload)
-    if len(encoded.encode('utf-8', errors='surrogatepass')) > 4 * 1024 * 1024:
+    if len(encoded.encode('utf-8', errors='surrogatepass')) > RECEIPT_PAYLOAD_MAX_BYTES:
         raise AuthorityRefusal('invalid_params')
     digest = admission_fingerprint(canonical_target=session_id,
                                   payload={'operation': operation, 'payload': json.loads(encoded)})

@@ -688,7 +688,7 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
 def _search_session(persistence, session_id: str, query: str, role_filter: Optional[list[str]], limit: int,
                     sort: Optional[str], detail: str, current_session_id: str | None = None,
                     profile: str | None = None, after_ts: Optional[int] = None,
-                    before_ts: Optional[int] = None) -> str:
+                    before_ts: Optional[int] = None, room_only: bool = False) -> str:
     """Search-in-session shape: message search scoped in SQL to ``session_id``'s compression lineage.
 
     One result per matching message (no per-session dedup), each with a
@@ -697,8 +697,12 @@ def _search_session(persistence, session_id: str, query: str, role_filter: Optio
     result demoted at compaction), selected in SQL so live rows can't fill the scan;
     those lead, then the other lineage sessions under the scroll guard's live-context rule.
     """
+    if room_only and not _is_room_discussion_session(persistence, session_id):
+        # Same single refusal as the read and scroll shapes — misses included, so
+        # existence is not an oracle (owner direction 2026-12-17).
+        return tool_error(_ROOM_ONLY_DENIAL, success=False)
     if not _get_session_meta(persistence, session_id):
-        return _read_scoped(persistence, session_id, profile)  # same not-found error + cross-profile hint
+        return _read_scoped(persistence, session_id, profile, room_only=room_only)  # same not-found error + cross-profile hint
     scope = list(_quiet(lambda: persistence.lineage.lineage(session_id), (),
                         "compression lineage lookup failed for %s", session_id)) or [session_id]
 
@@ -771,13 +775,52 @@ def _cross_profile_reads_confined(*policy) -> bool:
     return hermes_home_key(get_hermes_home()) != hermes_home_key(get_profile_dir("default"))
 
 
+# Owner direction 2026-12-17 (kanban card t_b2bc4af2): a confined tenant (hosted-room
+# turn, A2A, cron, messaging) may read another profile's TEAM-ROOM DISCUSSIONS — the
+# hosted-room member session, a hidden row titled "Group: <room_id>" (see
+# tui_gateway/hosted_room_driver.py ROOM_SESSION_SOURCE and
+# persistence/gateway/hosted_rooms.py record_member_session). Private chats stay
+# blocked for confined tenants; the default profile and the operator keep the full
+# cross-profile reads. The gate is the session SOURCE — the same marker every room
+# admission and transport boundary already enforces — never a title match, which a
+# private chat could forge.
+_ROOM_DISCUSSION_SOURCE = "bot_room"
+_ROOM_ONLY_DENIAL = ("this profile may read another profile's team-room discussions "
+                     "only; private sessions stay confined to the default profile")
+
+
+def _confined_other_profile(profile: Optional[str]) -> bool:
+    """True when the caller is a confined tenant and *profile* names a store other than
+    its own — the reads that must be gated to room discussions."""
+    if not profile or not str(profile).strip() or not _cross_profile_reads_confined():
+        return False
+    from hermes_cli import profiles as profiles_mod  # health: allow PLC0415 -- mirrors this module's existing lazy hermes_cli.profiles imports; it is heavy (config backend, archive tooling) and sits on the tool registry's startup path
+    from hermes_constants import get_hermes_home, hermes_home_key  # health: allow PLC0415 -- same lazy pattern as _cross_profile_reads_confined above
+    try:
+        canon = profiles_mod.normalize_profile_name(profile)
+        profiles_mod.validate_profile_name(canon)
+        return hermes_home_key(profiles_mod.get_profile_dir(canon)) != hermes_home_key(get_hermes_home())
+    except ValueError:
+        return False  # an unparseable name is refused downstream by the resolver, as today
+
+
+def _is_room_discussion_session(persistence, session_id: str) -> bool:
+    """True when *session_id* is a hosted-room member session — the team-room discussion
+    record a confined reader may name across profiles. Source is the marker: only the
+    room creation paths write it (persistence/gateway/hosted_rooms.py
+    record_member_session, tui_gateway/hosted_room_peer_http.py), a compression
+    continuation inherits the parent's source (#112550), and every room admission
+    boundary already enforces exactly this string."""
+    meta = _get_session_meta(persistence, session_id)
+    return meta is not None and meta.source == _ROOM_DISCUSSION_SOURCE
+
+
 def _resolve_profile_db(profile: str, handles: ExitStack):
     """Another profile's store opened read-only (safe on a live DB) and closed with *handles*; None = current."""
     if profile is None or not str(profile).strip():
         return None
     from hermes_cli import profiles as profiles_mod
     from hermes_constants import get_hermes_home, hermes_home_key
-    from persistence_assembly import open_persistence_reader
     canon = profiles_mod.normalize_profile_name(profile)
     profiles_mod.validate_profile_name(canon)
     target = profiles_mod.get_profile_dir(canon)
@@ -786,9 +829,30 @@ def _resolve_profile_db(profile: str, handles: ExitStack):
                               "profile's sessions is limited to the default profile")
     if not profiles_mod.profile_exists(canon):
         raise ValueError(f"profile '{canon}' does not exist")
+    return _open_profile_reader(target, handles)
+
+
+def _open_profile_reader(target, handles: ExitStack):
+    """Open a profile's store read-only (safe on a live DB), closed with *handles*."""
+    from persistence_assembly import open_persistence_reader  # health: allow PLC0415 -- moved verbatim from _resolve_profile_db's lazy import; keeps the registry startup path free of the persistence assembly
     reader = handles.enter_context(open_persistence_reader(target))
     reader.ready()
     return reader
+
+
+def _resolve_room_profile_db(profile: str, handles: ExitStack):
+    """Another profile's store for a confined room-only reader: the same validation and
+    read-only open as ``_resolve_profile_db``, minus the confinement refusal — the
+    per-session room gate (``_is_room_discussion_session``) is what keeps private chats
+    out, so the store may open but every session read is checked against it."""
+    if profile is None or not str(profile).strip():
+        return None
+    from hermes_cli import profiles as profiles_mod  # health: allow PLC0415 -- same lazy pattern as _resolve_profile_db above
+    canon = profiles_mod.normalize_profile_name(profile)
+    profiles_mod.validate_profile_name(canon)
+    if not profiles_mod.profile_exists(canon):
+        raise ValueError(f"profile '{canon}' does not exist")
+    return _open_profile_reader(profiles_mod.get_profile_dir(canon), handles)
 
 
 def _read_session(persistence, session_id: str, head: int = 20, tail: int = 10, link_profile: str | None = None) -> str:
@@ -809,14 +873,20 @@ def _read_session(persistence, session_id: str, head: int = 20, tail: int = 10, 
                                "Pass around_message_id (any id above) to scroll the middle.")} if truncated else {}))
 
 
-def _read_scoped(persistence, sid: str, profile: Optional[str]) -> str:
+def _read_scoped(persistence, sid: str, profile: Optional[str], room_only: bool = False) -> str:
     """Read shape scoped to ONE store: the caller's profile, or the profile it named.
 
     A miss is a miss. Profiles are isolated islands, so a bare id never falls through to
     a scan of every other profile's ``state.db`` — that returned another profile's full
     transcript to any caller holding the id (#106761). The hint tells the model how to
     ask properly: ``@session:<profile>/<id>`` or ``profile=``.
+
+    ``room_only`` (a confined tenant naming another profile's store): only that profile's
+    team-room discussion record may be read. One denial covers misses and private
+    sessions alike, so existence is not an oracle (owner direction 2026-12-17).
     """
+    if room_only and not _is_room_discussion_session(persistence, sid):
+        return tool_error(_ROOM_ONLY_DENIAL, success=False)
     result = _read_session(persistence, sid, link_profile=profile)
     if json.loads(result).get("success") is not False or profile:
         return result
@@ -906,7 +976,7 @@ def _snap_to_nearest(persistence, session_id: str, anchor: int, window: int, cur
 
 
 def _scroll(persistence, session_id: str, around_message_id: int, window: int = 5,
-            current_session_id: str | None = None) -> str:
+            current_session_id: str | None = None, room_only: bool = False) -> str:
     """Scroll shape: a window centered on an anchor (no FTS5, no bookends)."""
     try:
         around_message_id = int(around_message_id)
@@ -919,6 +989,10 @@ def _scroll(persistence, session_id: str, around_message_id: int, window: int = 
     if current_session_id and _anchor_in_live_context(persistence, anchor_state, owning or session_id, current_session_id):
         return tool_error("scroll rejected: anchor lives in the current session lineage (already in your active context)", success=False)
     session_meta = _get_session_meta(persistence, session_id)
+    if room_only and not _is_room_discussion_session(persistence, session_id):
+        # A confined room-only reader gets the same refusal for every non-room session,
+        # misses included — existence is not an oracle (owner direction 2026-12-17).
+        return tool_error(_ROOM_ONLY_DENIAL, success=False)
     if not session_meta:
         return tool_error(f"session_id not found: {session_id}", success=False)
     view, err = _loud(lambda: persistence.messages.read_around(session_id, around_message_id, window=window),
@@ -965,15 +1039,15 @@ def _scroll(persistence, session_id: str, around_message_id: int, window: int = 
 
 def _dispatch(query, role_filter, limit, persistence, current_session_id, session_id,
               around_message_id, window, sort, profile, detail,
-              after=None, before=None, exclude_session_ids=None) -> str:
+              after=None, before=None, exclude_session_ids=None, room_only: bool = False) -> str:
     """Mode dispatch (see module docstring); scroll wins when an anchor is set, and a
     query with a session_id searches inside that session instead of reading it whole."""
     sid = session_id.strip() if isinstance(session_id, str) else ""
     has_query = isinstance(query, str) and bool(query.strip())
     if sid and around_message_id is not None:
-        return _scroll(persistence, sid, around_message_id, window, current_session_id)
+        return _scroll(persistence, sid, around_message_id, window, current_session_id, room_only=room_only)
     if sid and not has_query:
-        return _read_scoped(persistence, sid, profile)
+        return _read_scoped(persistence, sid, profile, room_only=room_only)
     # Browse lists enough recent sessions to pick from; discovery returns a few ranked hits.
     limit = _clamp_int(limit, 3 if has_query else 10, 1, 10)
     if not has_query:
@@ -988,7 +1062,7 @@ def _dispatch(query, role_filter, limit, persistence, current_session_id, sessio
     detail = "full" if isinstance(detail, str) and detail.strip().lower() == "full" else "adaptive"
     if sid:
         return _search_session(persistence, sid, query.strip(), roles, limit, sort_norm, detail, current_session_id,
-                               profile, after_ts=after_ts, before_ts=before_ts)
+                               profile, after_ts=after_ts, before_ts=before_ts, room_only=room_only)
     return _discover(
         persistence=persistence, query=query.strip(), limit=limit, sort=sort_norm, role_filter=roles, detail=detail,
         current_session_id=current_session_id, link_profile=profile, after_ts=after_ts, before_ts=before_ts,
@@ -1017,8 +1091,14 @@ def session_search(query: str = "", role_filter: str | None = None, limit: int |
     try:
         # Cross-profile: swap in the named profile's store (read-only) for every shape;
         # current-lineage guards key off ids that won't collide, so they stay inert.
+        # A confined tenant (hosted-room turn, A2A, cron, messaging) naming another
+        # profile's store opens it room-only: the read shapes gate every session to
+        # the team-room discussion record, and browse/discovery stays confined (owner
+        # direction 2026-12-17, kanban t_b2bc4af2).
+        room_only = bool(session_id and str(session_id).strip()) and _confined_other_profile(profile)
         try:
-            profile_store = _resolve_profile_db(profile, handles) if profile else None
+            profile_store = (_resolve_room_profile_db(profile, handles) if room_only
+                             else _resolve_profile_db(profile, handles)) if profile else None
         except Exception as e:
             logging.debug("session_search: cannot open profile %r", profile, exc_info=True)
             return tool_error(f"profile '{profile}': {e}", success=False)
@@ -1040,7 +1120,8 @@ def session_search(query: str = "", role_filter: str | None = None, limit: int |
                 return tool_error(format_session_db_unavailable(), success=False)
         return _dispatch(query, role_filter, limit, persistence, current_session_id, session_id,
                          around_message_id, window, sort, profile, detail,
-                         after=after, before=before, exclude_session_ids=exclude_session_ids)
+                         after=after, before=before, exclude_session_ids=exclude_session_ids,
+                         room_only=room_only)
     finally:
         _quiet(handles.close, None, "Failed to close the session_search store")
 
@@ -1185,7 +1266,9 @@ SESSION_SEARCH_SCHEMA = {
                     "Optional. Read sessions from another Hermes profile's database "
                     "(read-only). Use when resolving an `@session:<profile>/<id>` link: "
                     "pass the profile segment here with session_id as the id segment. "
-                    "Omit to use the current profile."
+                    "Omit to use the current profile. A confined tenant (hosted-room "
+                    "turn, A2A, cron, messaging) may read another profile's team-room "
+                    "discussion sessions only; private chats stay confined."
                 ),
             },
         },

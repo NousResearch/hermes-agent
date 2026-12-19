@@ -71,7 +71,8 @@ async function readTurn(route: ProfileRoute, profile: string, chat: CanonicalSes
   // report its current segment instead. Both ids come from profiles.list's
   // receipt-backed lookup; only the segment owns the transcript count.
   const find = (id?: string) => id ? live.sessions?.find(session => (session?.session_key || session?.id) === id) : undefined
-  const entry = find(chat.id) ?? find(chat.resolved_id)
+  const owner = find(chat.id)
+  const entry = !owner || owner.status === 'idle' ? find(chat.resolved_id) : owner
 
   if (!entry || entry.status === 'idle') {
     return undefined

@@ -1273,6 +1273,11 @@ def _settings_cli():
     return cli
 
 
+def _archive_import():
+    from hermes_cli import plugins_archive_import
+    return plugins_archive_import
+
+
 def _action_update(args):
     if args.name:
         if getattr(args, "yes", False):
@@ -1319,6 +1324,9 @@ _PLUGIN_ACTIONS = {
         allow_removed=getattr(args, "allow_removed", False),
         no_deps=getattr(args, "no_deps", False),
         yes_deps=getattr(args, "yes_deps", False)),
+    "import": lambda args: _archive_import().cmd_import(
+        args.archive, dry_run=getattr(args, "dry_run", False), accept_partial=getattr(args, "accept_partial", False),
+        digest=getattr(args, "digest", None), yes_deps=getattr(args, "yes_deps", False)),
     "search": lambda args: _catalog().cmd_search(
         getattr(args, "term", "") or "", json_output=getattr(args, "json", False)),
     "browse": lambda args: _catalog().cmd_search(""),

@@ -105,6 +105,17 @@ describe('terminal error message.complete frames', () => {
     ])
   })
 
+  it('keeps an unrelated later compression error separate from the failed reply', async () => {
+    mountStream()
+    await start()
+    await delta('Already visible')
+    await completeWithError({ text: '', error: 'Stream closed' })
+    await act(() => stream.handleEvent({ payload: { message: 'compression failed: busy' }, session_id: SID, type: 'error' }))
+    expect(getState().messages.map(m => [chatMessageText(m), m.error])).toEqual([
+      ['Already visible', 'Stream closed'], ['', 'compression failed: busy']
+    ])
+  })
+
   it('keeps streamed partial text visible on a partial failure', async () => {
     mountStream()
     await start()

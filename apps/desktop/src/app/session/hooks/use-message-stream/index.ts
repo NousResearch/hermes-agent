@@ -114,10 +114,18 @@ function continuesInterim(finalText: string, existingText: string) {
   )
 }
 
-function repeatsFailure(message: ChatMessage, anchorId?: string | null) {
-  // A new start fences off the preceding reply even without a user row.
-  // Agent-init errors can carry a longer explanation on the bare event.
-  return message.id !== anchorId && Boolean(message.error)
+function repeatsFailure(messages: ChatMessage[], index: number, detail: string, anchorId?: string | null) {
+  const previous = messages[index]?.error
+  if (!previous || (anchorId && index <= messages.findLastIndex(row => row.id === anchorId))) {
+    return false
+  }
+  // A bare event has no turn id. Pair equivalent or expanded details (the
+  // agent-init wrapper embeds the detail), never an unrelated later error.
+  const expands = (text: string, shorter: string) =>
+    text === shorter || text.startsWith(`${shorter} `) || text.includes(`Details: ${shorter}`)
+  const first = normalizeWs(previous)
+  const second = normalizeWs(detail)
+  return expands(first, second) || expands(second, first)
 }
 
 const nextStreamMessageId = (prefix: string) => `${prefix}-${Date.now()}-${++streamMessageSeq}`
@@ -1144,7 +1152,7 @@ export function useMessageStream({
             // A bare `error` event (e.g. the agent build failing) already
             // painted this turn's error card; the turn's terminal error frame
             // is the same failure, so it settles onto that card.
-            const failureRepeatsErrorCard = completionError && repeatsFailure(existing, state.turnAnchorId)
+            const failureRepeatsErrorCard = completionError && repeatsFailure(prev, index, completionError, state.turnAnchorId)
 
             // The terminal frame names the stored row it settled; this
             // trailing bubble is a still-unsettled display-only interim that
@@ -1353,9 +1361,10 @@ export function useMessageStream({
 
         // Only the trailing reply can belong to this failure. Never search
         // past a newer reply or the prompt that started another turn.
-        const tail = prev.findLast(message => message.role === 'user' || (message.role === 'assistant' && !message.hidden))
+        const index = prev.findLastIndex(message => message.role === 'user' || (message.role === 'assistant' && !message.hidden))
+        const tail = prev[index]
         const reuseTail = !state.streamId && tail?.role === 'assistant' && (
-          (tail.interim && state.interimBoundaryPending) || repeatsFailure(tail, state.turnAnchorId)
+          (tail.interim && state.interimBoundaryPending) || repeatsFailure(prev, index, error, state.turnAnchorId)
         )
         const targetId = reuseTail ? tail.id : streamId
 

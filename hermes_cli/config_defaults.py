@@ -259,6 +259,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Voice notes keep going through STT; vision_analyze stays a tool regardless.
         "image_input_mode": "auto", "audio_input_mode": "auto", "video_input_mode": "auto",
         "disabled_toolsets": [],
+        # Global default reasoning effort: "ultra" | "max" | "xhigh" | "high" | "medium" | "low"
+        # | "minimal" | "none" ("" = provider default). Dict form allowed for bespoke tiers
+        # (see cli-config.yaml.example). Read by hermes_constants.resolve_reasoning_config and
+        # written by `hermes model`'s effort step; per-model reasoning_overrides wins over it.
+        "reasoning_effort": "",
         # Model name (any reasonable spelling) -> effort level; overrides agent.reasoning_effort
         # when the current model matches. Edit in config.yaml (no CLI support: dots in keys).
         "reasoning_overrides": {},

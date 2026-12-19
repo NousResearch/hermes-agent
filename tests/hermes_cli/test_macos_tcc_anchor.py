@@ -278,6 +278,74 @@ class TestEnsureTccAnchor:
         assert dst.read_bytes() == src_dylib.read_bytes()
         assert dst.stat().st_ino == src_dylib.stat().st_ino
 
+    def test_failed_libpython_refresh_keeps_the_live_dylib(self, tmp_path, monkeypatch):
+        # #165802: a reinstall that can neither link nor copy the new store's libpython must
+        # leave the dylib the anchored interpreter already loads; without it every `hermes`
+        # command dies in dyld (#95425).
+        old_bin = _build_store(tmp_path, version="3.11.15", with_libpython=True)
+        root = _build_checkout(tmp_path, store_bin=old_bin)
+        assert tcc.ensure_tcc_anchor(root) is not None
+        live = root / ".venv" / "lib" / "libpython3.11.dylib"
+        before = live.read_bytes()
+
+        new_bin = _build_store(tmp_path, version="3.11.16", with_libpython=True)
+        (new_bin.parent / "lib" / "libpython3.11.dylib").write_bytes(b"new dylib")
+        (root / ".venv" / "pyvenv.cfg").write_text(f"home = {new_bin}\n")
+
+        def no_link(src, dst, **kw):
+            raise OSError(errno.EXDEV, "Cross-device link")
+
+        def no_space(src, dst, **kw):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        monkeypatch.setattr(tcc.os, "link", no_link)
+        monkeypatch.setattr(tcc.shutil, "copy2", no_space)
+
+        assert tcc.ensure_tcc_anchor(root) is None
+        assert live.read_bytes() == before
+        assert not list(live.parent.glob(".libpython*"))
+
+    def test_interrupted_libpython_copy_never_reaches_the_final_path(self, tmp_path, monkeypatch):
+        # A cross-device store always takes the copy; a copy cut short must not leave a
+        # truncated dylib under the live name, and a completed one swaps in whole.
+        store_bin = _build_store(tmp_path, with_libpython=True)
+        src = store_bin.parent / "lib" / "libpython3.11.dylib"
+        src.write_bytes(b"new dylib " * 64)
+        venv = tmp_path / "venv"
+        live = venv / "lib" / "libpython3.11.dylib"
+        live.parent.mkdir(parents=True)
+        live.write_bytes(b"old dylib")
+        real_copy2 = shutil.copy2
+
+        def no_link(src, dst, **kw):
+            raise OSError(errno.EXDEV, "Cross-device link")
+
+        def torn_copy(src, dst, **kw):
+            Path(dst).write_bytes(Path(src).read_bytes()[:8])
+            raise OSError(errno.EIO, "Input/output error")
+
+        monkeypatch.setattr(tcc.os, "link", no_link)
+        monkeypatch.setattr(tcc.shutil, "copy2", torn_copy)
+        tcc._provision_libpython(venv, store_bin / "python3.11", refresh=True)
+
+        assert live.read_bytes() == b"old dylib"
+        assert not list(live.parent.glob(".libpython*"))
+
+        monkeypatch.setattr(tcc.shutil, "copy2", real_copy2)
+        tcc._provision_libpython(venv, store_bin / "python3.11", refresh=True)
+
+        assert live.read_bytes() == src.read_bytes()
+        assert not list(live.parent.glob(".libpython*"))
+
+        # Same-device refreshes hardlink; the second one renames between two links of one
+        # inode, which rename() turns into a no-op: the staged name must still be removed.
+        monkeypatch.undo()
+        tcc._provision_libpython(venv, store_bin / "python3.11", refresh=True)
+        tcc._provision_libpython(venv, store_bin / "python3.11", refresh=True)
+
+        assert [p.name for p in live.parent.iterdir()] == [live.name]
+        assert live.stat().st_ino == src.stat().st_ino
+
     def test_boot_gate_refusal_leaves_venv_untouched(self, tmp_path, monkeypatch):
         store_bin = _build_store(tmp_path)
         root = _build_checkout(tmp_path, store_bin=store_bin)

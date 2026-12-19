@@ -195,11 +195,6 @@ def environment_pairs(value: str) -> dict[str, str]:
             _unverified("the manager environment has an invalid entry")
         result[key] = _decode_systemd_c_quoting(val)
     return result
-        key, separator, val = item.partition("=")
-        if not separator:
-            _unverified("a manager environment entry has no =")
-        result[key] = val
-    return result
 
 
 def apply_unset_environment(env: dict[str, str], value: str) -> dict[str, str]:

@@ -3264,6 +3264,8 @@ def _evaluate_due_job(job: dict[str, Any], scan: _DueScan, run_claim_ttl: float)
             "lateness_seconds": round(lateness, 1),
             "kind": _classify_dispatch_lateness(lateness - job.get("_spread_seconds", 0), grace),
         }
+        if missed_slots := job.pop("_missed_slots", None):
+            dispatch_stamp["missed_slots"] = missed_slots
         job["last_dispatch"] = dispatch_stamp
         # The tick advances next_run_at past this occurrence before any fire claim exists; the
         # stamp survives a process death in that window so the slot is restored, not lost.

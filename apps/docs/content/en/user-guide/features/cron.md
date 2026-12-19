@@ -1363,6 +1363,25 @@ logged. Jobs inside grace and explicit manual triggers still run normally; if th
 next occurrence cannot be computed, the existing run-once fallback is preserved.
 This does not change resume behavior or the hosted-provider sweep below.
 
+**Hear about a catch-up as it starts.** Off by default. With
+
+```yaml
+cron:
+  announce_catch_up: true
+```
+
+a catch-up run first sends one short message to the job's delivery target, before the run's
+own result:
+
+```text
+Catching up: "Morning brief" missed 6 scheduled runs (first due Sat Dec 12 07:00) and is running once now.
+Owner: default profile.
+To stop this run: hermes cron cancel <job_id>
+```
+
+It is sent once per missed slot: a restart or a second scheduler on the same home replaying
+that dispatch stays quiet, and a job whose misses are skipped (`catch_up` off) sends nothing.
+
 **Per job.** A job can override the default with `catch_up`:
 
 ```bash

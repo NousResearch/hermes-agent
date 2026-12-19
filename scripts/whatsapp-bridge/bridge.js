@@ -1074,7 +1074,60 @@ app.post('/edit', async (req, res) => {
   }
 });
 
-// Send media (image, video, document) natively
+// React to a message with one emoji (empty emoji retracts it). Baileys needs the target
+// message key: an omitted messageId means "the newest message the USER sent in this chat",
+// never our own message, and an explicit messageId may name a message we did not remember
+// (retractions after a restart) with `fromMe` saying whose it is.
+app.post('/react', async (req, res) => {
+  if (!sock || connectionState !== 'connected') {
+    return res.status(503).json({ error: 'Not connected to WhatsApp' });
+  }
+
+  const { chatId, emoji, messageId, fromMe } = req.body || {};
+  if (!chatId) {
+    return res.status(400).json({ error: 'chatId is required' });
+  }
+  const text = typeof emoji === 'string' ? emoji : '';
+
+  try {
+    let stored = null;
+    let key;
+    if (messageId) {
+      stored = messageStore.get(messageId);
+      // An explicit id is looked up globally: refuse to react in chat B with a message
+      // remembered from chat A, or the reaction key would name the wrong chat.
+      const rememberedChat = normalizeWhatsAppId(stored?.key?.remoteJid || '');
+      const requestedChat = normalizeWhatsAppId(chatId);
+      if (rememberedChat && requestedChat && rememberedChat !== requestedChat) {
+        return res.status(404).json({ error: `messageId ${messageId} was not received in ${chatId}` });
+      }
+      key = {
+        id: messageId,
+        remoteJid: stored?.key?.remoteJid || chatId,
+        fromMe: stored?.key ? Boolean(stored.key.fromMe) : fromMe === true,
+      };
+      if (stored?.key?.participant) key.participant = stored.key.participant;
+    } else {
+      stored = messageStore.lastFor(chatId, { fromMe: false });
+      if (!stored?.key?.id) {
+        return res.status(404).json({ error: `No message from the user in ${chatId} to react to` });
+      }
+      key = {
+        id: stored.key.id,
+        remoteJid: stored.key.remoteJid || chatId,
+        fromMe: Boolean(stored.key.fromMe),
+      };
+      if (stored.key.participant) key.participant = stored.key.participant;
+    }
+
+    const sent = await sendWithTimeout(chatId, { react: { text, key } });
+    trackSentMessageId(sent);
+    res.json({ success: true, chatId, messageId: key.id, fromMe: key.fromMe, emoji: text });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.post('/send-media', async (req, res) => {
   if (!sock || connectionState !== 'connected') {
     return res.status(503).json({ error: 'Not connected to WhatsApp' });
@@ -1304,7 +1357,7 @@ app.get('/health', (req, res) => {
     versionRefusals,
     // path.resolve, not realpath: the adapter compares against os.path.abspath, which keeps symlinks.
     session: path.resolve(SESSION_DIR),
-    capabilities: { outboundMentions: true },
+    capabilities: { outboundMentions: true, reactions: true },
   });
 });
 

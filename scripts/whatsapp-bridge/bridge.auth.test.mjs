@@ -24,6 +24,7 @@ const ROUTES = [
   ['GET', `/chat/${CHAT}`],
   ['POST', '/send', { chatId: CHAT, message: 'hi' }],
   ['POST', '/edit', { chatId: CHAT, messageId: 'M1', message: 'hi' }],
+  ['POST', '/react', { chatId: CHAT, emoji: '👍' }],
   ['POST', '/send-media', { chatId: CHAT, filePath: '/nonexistent' }],
   ['POST', '/send-poll', { chatId: CHAT, question: 'q', options: ['a', 'b'] }],
   ['POST', '/send-location', { chatId: CHAT, latitude: 1, longitude: 2 }],
@@ -65,6 +66,7 @@ test('bridge.js serves /auth-proof openly and puts every other route behind the 
           async groupMetadata() { record('group'); return { subject: 'g', participants: [] }; },
         };
         setImmediate(() => socket.ev.emit('connection.update', { connection: 'open' }));
+        setImmediate(() => socket.ev.emit('messages.upsert', { type: 'notify', messages: [{ key: { id: 'INBOUND-1', remoteJid: '15551234567@s.whatsapp.net', fromMe: true }, message: { conversation: 'note to self' } }] }));
         return socket;
       }
     `);
@@ -119,6 +121,18 @@ test('bridge.js serves /auth-proof openly and puts every other route behind the 
     assert.equal((await request('GET', '/health', undefined, bearer)).status, 200);
     assert.equal((await request('POST', '/send', ROUTES[3][2], bearer)).status, 200, output);
     assert.match(readFileSync(sentFile, 'utf8'), /send/);
+
+    // Regression: an explicit messageId remembered from another chat must be refused,
+    // never reacted in CHAT with a key that names the message's own chat.
+    const crossChat = await request('POST', '/react',
+      { chatId: CHAT, emoji: '👍', messageId: 'INBOUND-1' }, bearer);
+    assert.equal(crossChat.status, 404, output);
+    assert.equal(readFileSync(sentFile, 'utf8').split('\n').filter((l) => l === 'send').length, 1, output);
+    // Reacting in the chat the message was actually received in works and hits the socket.
+    const okReact = await request('POST', '/react',
+      { chatId: '15551234567@s.whatsapp.net', emoji: '👍', messageId: 'INBOUND-1' }, bearer);
+    assert.equal(okReact.status, 200, output);
+    assert.equal(readFileSync(sentFile, 'utf8').split('\n').filter((l) => l === 'send').length, 2, output);
   } finally {
     if (child && child.exitCode === null) {
       const exited = new Promise(resolve => child.once('exit', resolve));

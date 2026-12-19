@@ -83,6 +83,30 @@ import {
   console.log('  ✓ unresolved replyTo falls back to plain text');
 }
 
+// -- reactions ------------------------------------------------------------
+{
+  const store = createBoundedMessageStore(4);
+  const jid = '15551234567@s.whatsapp.net';
+  for (const [id, fromMe] of [['m-1', false], ['m-2', false], ['other-chat', true], ['m-3', true]]) {
+    store.remember({
+      key: { id, remoteJid: id === 'other-chat' ? '15559999999@s.whatsapp.net' : jid, fromMe },
+    });
+  }
+
+  assert.equal(store.lastFor(jid).key.id, 'm-3');
+  assert.equal(store.lastFor('15559999999@s.whatsapp.net').key.id, 'other-chat');
+  assert.equal(store.lastFor('15550000000@s.whatsapp.net'), null);
+  assert.equal(store.lastFor(''), null);
+  assert.equal(store.get('m-2').key.id, 'm-2');
+  // A reaction defaults to what the USER said: our own newest message must never win.
+  assert.equal(store.lastFor(jid, { fromMe: false }).key.id, 'm-2');
+  assert.equal(store.lastFor(jid, { fromMe: true }).key.id, 'm-3');
+  store.remember({ key: { id: 'm-4', remoteJid: jid, fromMe: false } });
+  assert.equal(store.lastFor(jid, { fromMe: false }).key.id, 'm-4');
+  assert.equal(store.lastFor(jid).key.id, 'm-4');
+  console.log('  ✓ lastFor returns the newest remembered message in a chat, filterable by author');
+}
+
 {
   const mentions = ['15550001111@s.whatsapp.net'];
   const { content } = buildTextSendPayload('hello @15550001111', { mentions });

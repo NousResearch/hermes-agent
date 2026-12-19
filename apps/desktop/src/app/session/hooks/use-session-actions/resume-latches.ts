@@ -1,3 +1,5 @@
+import { gatewayFailureKind } from '@hermes/shared'
+
 import { clearNotifications, notifyError } from '@/store/notifications'
 import { setResumeExhaustedSessionId, setResumeFailedSessionId, setResumeReattachSessionId } from '@/store/session'
 
@@ -30,6 +32,21 @@ const RESUME_RETRY_MAX_MS = 8_000
 
 export function resumeRetryDelayMs(attempt: number): number {
   return Math.min(RESUME_RETRY_MAX_MS, RESUME_RETRY_BASE_MS * 2 ** attempt)
+}
+
+// A timeout can leave the socket open, so another reconnect may never
+// trigger the history refresh that follows a successful attachment.
+export async function activateForResume<T>(activate: () => Promise<T>, canRetry: () => boolean): Promise<T> {
+  try {
+    return await activate()
+  } catch (error) {
+    if (gatewayFailureKind(error) !== 'no_reply' || !canRetry()) { throw error }
+
+    await new Promise(resolve => setTimeout(resolve, resumeRetryDelayMs(0)))
+    if (!canRetry()) { throw error }
+
+    return activate()
+  }
 }
 
 export const resumeFailedToastId = (storedSessionId: string) => `resume-failed:${storedSessionId}`

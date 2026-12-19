@@ -140,6 +140,28 @@ def test_stamp_version_info_ignores_fallback_commit(tmp_path, monkeypatch):
     assert info.commit is None
 
 
+def test_stamp_version_info_accepts_version_without_commit(tmp_path, monkeypatch):
+    stamp = {
+        "schemaVersion": 2,
+        "commit": "0" * 40,
+        "baseVersion": "0.23.4",
+        "displayVersion": "0.23.4",
+        "distance": 0,
+        "source": "fallback",
+        "updateMechanism": "external",
+    }
+    stamp_file = tmp_path / "install-stamp.json"
+    stamp_file.write_text(json.dumps(stamp), encoding="utf-8")
+    monkeypatch.setattr("hermes_cli.version_info._resolve_stamp_file", lambda: stamp_file)
+    monkeypatch.setattr("hermes_cli.version_info._resolve_repo_dir", lambda: None)
+
+    info = get_version_info()
+
+    assert info.display_version == "0.23.4"
+    assert info.commit is None
+    assert info.source == "fallback"
+
+
 def test_stamp_version_info_returns_none_when_file_missing(tmp_path, monkeypatch):
     monkeypatch.setattr("hermes_cli.version_info._resolve_stamp_file", lambda: None)
     assert _stamp_version_info() is None

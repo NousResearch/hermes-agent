@@ -638,6 +638,17 @@ gateway:
     enabled: "⚡ 이 세션에서 YOLO 모드 **켜짐** — 모든 명령이 자동 승인됩니다. 주의해서 사용하세요."
     admin_only: "게이트웨이 관리자만 YOLO 모드를 켤 수 있습니다."
     shared_refused: "공유 채팅이나 스레드에서는 YOLO 모드를 켤 수 없습니다 — 다른 멤버에게도 적용됩니다. DM을 사용하세요."
+  gate:
+    notice_head: "**의사결정 모델 {score} ({band}, {prompt}에서 질문): 묻지 않고 실행했습니다**"
+    notice_head_unscored: "**의사결정 모델 (점수 없음): 묻지 않고 실행했습니다**"
+    notice_band_low: "낮음"
+    notice_band_mid: "보통"
+    notice_band_high: "높음"
+    notice_why_none: "**이유:** 적용된 규칙이 없습니다. 가장 가까운 \"{policy}\"의 점수는 {score}입니다"
+    notice_why_rule: "**이유:** \"{policy}\" 규칙의 점수는 {score}입니다"
+    notice_no_rule_why: "**이유:** 점수를 낸 정책 규칙이 없습니다"
+    notice_calibration_hint: "**로그:** decision_gate.jsonl의 `{verdict_id}`"
+    notice_down: "**의사결정 모델: 응답 없음**\n모델이 최근 5개 명령에 답하지 않았습니다. 승인 방식은 그대로이며, 결정 로그에 점수가 남지 않습니다."
   shared:
     fallback_model_suffix: " — 대체 모델, 기본: `{primary}`"
     session_db_unavailable: "세션 데이터베이스를 사용할 수 없습니다."

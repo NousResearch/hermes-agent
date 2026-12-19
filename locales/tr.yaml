@@ -638,6 +638,17 @@ gateway:
     enabled: "⚡ Bu oturumda YOLO modu **AÇIK** — tüm komutlar otomatik onaylanır. Dikkatli kullanın."
     admin_only: "YOLO modunu yalnızca gateway yöneticileri açabilir."
     shared_refused: "YOLO modu paylaşılan bir sohbette veya ileti dizisinde açılamaz — diğer üyeler de devralır. Doğrudan mesaj kullanın."
+  gate:
+    notice_head: "**Karar modeli {score} ({band}, {prompt} değerinde sorar): size sormadan çalıştırdı**"
+    notice_head_unscored: "**Karar modeli (puansız): size sormadan çalıştırdı**"
+    notice_band_low: "düşük"
+    notice_band_mid: "orta"
+    notice_band_high: "yüksek"
+    notice_why_none: "**Neden:** hiçbir kural uygulanmadı; en yakın \"{policy}\" {score} puan aldı"
+    notice_why_rule: "**Neden:** \"{policy}\" kuralı {score} puan aldı"
+    notice_no_rule_why: "**Neden:** hiçbir ilke kuralı puan almadı"
+    notice_calibration_hint: "**Kayıt:** decision_gate.jsonl içindeki `{verdict_id}`"
+    notice_down: "**Karar modeli: yanıt vermiyor**\nModel son 5 komuta yanıt vermedi. Onaylar değişmedi; karar kaydında puanlar eksik."
   shared:
     fallback_model_suffix: " — yedek, asıl model `{primary}`"
     session_db_unavailable: "Oturum veritabanı kullanılamıyor."

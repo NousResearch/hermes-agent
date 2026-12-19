@@ -642,6 +642,17 @@ gateway:
     enabled: "⚡ YOLO mode **ON** for this session — all commands auto-approved. Use with caution."
     admin_only: "Only gateway admins can turn on YOLO mode."
     shared_refused: "YOLO mode can't be turned on in a shared chat or thread — other members would inherit it. Use a DM."
+  gate:
+    notice_head: "**Decision model {score} ({band}, asks at {prompt}): ran without asking you**"
+    notice_head_unscored: "**Decision model (unscored): ran without asking you**"
+    notice_band_low: "low"
+    notice_band_mid: "medium"
+    notice_band_high: "high"
+    notice_why_none: "**Why:** no rule applied; nearest \"{policy}\" scored {score}"
+    notice_why_rule: "**Why:** the rule \"{policy}\" scored {score}"
+    notice_no_rule_why: "**Why:** no policy rule scored"
+    notice_calibration_hint: "**Log:** `{verdict_id}` in decision_gate.jsonl"
+    notice_down: "**Decision model: not answering**\nThe model gave no answer for the last 5 commands. Approvals are unchanged; scores are missing from the decision log."
   shared:
     fallback_model_suffix: " — fallback for `{primary}`"
     session_db_unavailable: "Session database not available."

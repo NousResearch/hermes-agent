@@ -638,6 +638,17 @@ gateway:
     enabled: "⚡ YOLO-modus **AAN** vir hierdie sessie — alle opdragte word outomaties goedgekeur. Gebruik versigtig."
     admin_only: "Slegs gateway-administrateurs kan YOLO-modus aanskakel."
     shared_refused: "YOLO-modus kan nie in 'n gedeelde klets of draad aangeskakel word nie — ander lede sou dit erf. Gebruik 'n direkte boodskap."
+  gate:
+    notice_head: "**Besluitmodel {score} ({band}, vra by {prompt}): het sonder om jou te vra uitgevoer**"
+    notice_head_unscored: "**Besluitmodel (sonder telling): het sonder om jou te vra uitgevoer**"
+    notice_band_low: "laag"
+    notice_band_mid: "medium"
+    notice_band_high: "hoog"
+    notice_why_none: "**Hoekom:** geen reël het gegeld nie; die naaste \"{policy}\" het {score} behaal"
+    notice_why_rule: "**Hoekom:** die reël \"{policy}\" het {score} behaal"
+    notice_no_rule_why: "**Hoekom:** geen beleidsreël het 'n telling behaal nie"
+    notice_calibration_hint: "**Logboek:** `{verdict_id}` in decision_gate.jsonl"
+    notice_down: "**Besluitmodel: antwoord nie**\nDie model het geen antwoord gegee vir die laaste 5 opdragte nie. Goedkeurings bly dieselfde; die tellings ontbreek in die besluitlogboek."
   shared:
     fallback_model_suffix: " — terugval vir `{primary}`"
     session_db_unavailable: "Sessie-databasis is nie beskikbaar nie."

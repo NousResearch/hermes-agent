@@ -638,6 +638,17 @@ gateway:
     enabled: "⚡ 本工作階段 YOLO 模式 **已開啟** — 所有指令自動批准。請謹慎使用。"
     admin_only: "只有閘道管理員可以開啟 YOLO 模式。"
     shared_refused: "無法在共享聊天或討論串中開啟 YOLO 模式——其他成員也會繼承它。請使用私訊。"
+  gate:
+    notice_head: "**決策模型 {score}（{band}，{prompt} 起會詢問）: 未詢問你就執行了**"
+    notice_head_unscored: "**決策模型（未評分）: 未詢問你就執行了**"
+    notice_band_low: "低"
+    notice_band_mid: "中"
+    notice_band_high: "高"
+    notice_why_none: "**原因:** 沒有符合任何規則；最接近的「{policy}」得分為 {score}"
+    notice_why_rule: "**原因:** 規則「{policy}」的得分為 {score}"
+    notice_no_rule_why: "**原因:** 沒有任何政策規則得分"
+    notice_calibration_hint: "**日誌:** decision_gate.jsonl 中的 `{verdict_id}`"
+    notice_down: "**決策模型: 無回應**\n模型對最近 5 個指令沒有給出回答。批准流程不變；決策日誌中缺少評分。"
   shared:
     fallback_model_suffix: " — 備援，原為 `{primary}`"
     session_db_unavailable: "工作階段資料庫無法使用。"

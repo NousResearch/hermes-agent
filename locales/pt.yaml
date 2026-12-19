@@ -638,6 +638,17 @@ gateway:
     enabled: "⚡ Modo YOLO **ATIVADO** nesta sessão — todos os comandos são aprovados automaticamente. Usa com precaução."
     admin_only: "Apenas administradores do gateway podem ativar o modo YOLO."
     shared_refused: "O modo YOLO não pode ser ativado em um chat ou tópico compartilhado — outros membros o herdariam. Use uma mensagem direta."
+  gate:
+    notice_head: "**Modelo de decisão {score} ({band}, pergunta em {prompt}): executado sem perguntar a você**"
+    notice_head_unscored: "**Modelo de decisão (sem pontuação): executado sem perguntar a você**"
+    notice_band_low: "baixo"
+    notice_band_mid: "médio"
+    notice_band_high: "alto"
+    notice_why_none: "**Por quê:** nenhuma regra se aplicou; a mais próxima, \"{policy}\", pontuou {score}"
+    notice_why_rule: "**Por quê:** a regra \"{policy}\" pontuou {score}"
+    notice_no_rule_why: "**Por quê:** nenhuma regra de política pontuou"
+    notice_calibration_hint: "**Registro:** `{verdict_id}` em decision_gate.jsonl"
+    notice_down: "**Modelo de decisão: sem resposta**\nO modelo não respondeu aos últimos 5 comandos. As aprovações não mudam; as pontuações estão faltando no registro de decisões."
   shared:
     fallback_model_suffix: " — alternativa para `{primary}`"
     session_db_unavailable: "Base de dados de sessões indisponível."

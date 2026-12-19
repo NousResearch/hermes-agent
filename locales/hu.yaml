@@ -641,6 +641,17 @@ gateway:
     enabled: "⚡ YOLO mód **BE** ebben a munkamenetben — minden parancs automatikusan jóváhagyva. Óvatosan használd."
     admin_only: "A YOLO módot csak a gateway adminisztrátorai kapcsolhatják be."
     shared_refused: "A YOLO mód nem kapcsolható be megosztott csevegésben vagy szálban — a többi tag is örökölné. Használj közvetlen üzenetet."
+  gate:
+    notice_head: "**Döntési modell {score} ({band}, {prompt} értéknél kérdez): kérdezés nélkül futott**"
+    notice_head_unscored: "**Döntési modell (pontozás nélkül): kérdezés nélkül futott**"
+    notice_band_low: "alacsony"
+    notice_band_mid: "közepes"
+    notice_band_high: "magas"
+    notice_why_none: "**Miért:** egyetlen szabály sem érvényesült; a legközelebbi \"{policy}\" {score} pontot kapott"
+    notice_why_rule: "**Miért:** a \"{policy}\" szabály {score} pontot kapott"
+    notice_no_rule_why: "**Miért:** egyetlen szabály sem kapott pontot"
+    notice_calibration_hint: "**Napló:** `{verdict_id}` a decision_gate.jsonl fájlban"
+    notice_down: "**Döntési modell: nem válaszol**\nA modell az utolsó 5 parancsra nem adott választ. A jóváhagyások változatlanok; a döntési naplóból hiányoznak a pontszámok."
   shared:
     fallback_model_suffix: " — tartalék ehhez: `{primary}`"
     session_db_unavailable: "A munkamenet-adatbázis nem érhető el."

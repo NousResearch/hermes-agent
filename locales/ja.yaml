@@ -638,6 +638,17 @@ gateway:
     enabled: "⚡ このセッションの YOLO モードは **ON** — すべてのコマンドが自動承認されます。注意して使用してください。"
     admin_only: "YOLO モードを有効にできるのはゲートウェイ管理者だけです。"
     shared_refused: "共有チャットやスレッドでは YOLO モードを有効にできません — 他のメンバーにも適用されてしまいます。DM を使ってください。"
+  gate:
+    notice_head: "**判定モデル {score}（{band}、{prompt} で確認）: あなたに確認せず実行しました**"
+    notice_head_unscored: "**判定モデル（未採点）: あなたに確認せず実行しました**"
+    notice_band_low: "低"
+    notice_band_mid: "中"
+    notice_band_high: "高"
+    notice_why_none: "**理由:** 適用されたルールはありません。最も近い \"{policy}\" のスコアは {score} でした"
+    notice_why_rule: "**理由:** ルール \"{policy}\" のスコアは {score} でした"
+    notice_no_rule_why: "**理由:** スコアを付けたポリシールールはありません"
+    notice_calibration_hint: "**ログ:** decision_gate.jsonl の `{verdict_id}`"
+    notice_down: "**判定モデル: 応答なし**\nモデルは直近 5 件のコマンドに応答しませんでした。承認の流れは変わりません。決定ログにスコアが残りません。"
   shared:
     fallback_model_suffix: " — 代替モデル、本来は `{primary}`"
     session_db_unavailable: "セッションデータベースが利用できません。"

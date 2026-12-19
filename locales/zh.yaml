@@ -638,6 +638,17 @@ gateway:
     enabled: "⚡ 本会话 YOLO 模式 **已开启** — 所有命令自动批准。请谨慎使用。"
     admin_only: "只有网关管理员可以开启 YOLO 模式。"
     shared_refused: "不能在共享聊天或话题中开启 YOLO 模式——其他成员也会继承它。请使用私信。"
+  gate:
+    notice_head: "**决策模型 {score}（{band}，{prompt} 起会询问）: 未询问你就执行了**"
+    notice_head_unscored: "**决策模型（未评分）: 未询问你就执行了**"
+    notice_band_low: "低"
+    notice_band_mid: "中"
+    notice_band_high: "高"
+    notice_why_none: "**原因:** 没有命中任何规则；最接近的“{policy}”得分为 {score}"
+    notice_why_rule: "**原因:** 规则“{policy}”的得分为 {score}"
+    notice_no_rule_why: "**原因:** 没有任何策略规则给出评分"
+    notice_calibration_hint: "**日志:** decision_gate.jsonl 中的 `{verdict_id}`"
+    notice_down: "**决策模型: 无响应**\n模型对最近 5 条命令没有给出回答。审批流程不变；决策日志中缺少评分。"
   shared:
     fallback_model_suffix: " — 备用，原为 `{primary}`"
     session_db_unavailable: "会话数据库不可用。"

@@ -1481,7 +1481,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
                   prepared.legacyAttempted = true
                   await writePreparedSubmission(await journaled, prepared)
-                  const { submission_id: _id, ...legacyParams } = params
+                  const { submission_id: _id, attachments: _attachments, ...legacyParams } = params
 
                   let result: SubmitReceipt
 

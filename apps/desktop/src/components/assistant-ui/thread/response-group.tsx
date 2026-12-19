@@ -254,7 +254,7 @@ export const ResponseMessages = memo(
 
 /** One turn's fold inside a response section: its "Worked for" line sits above `startId`. */
 export interface StretchWorkFold extends TurnWorkFold {
-  /** The turn's place in the section, counting every turn: its open state's lasting identity. Live
+  /** The turn's place in the section, counting every turn with rows: its open state's lasting identity. Live
    *  bubbles and the stored rows that replace them carry different ids, but the same turns in order. */
   ordinal: number
   startId: string
@@ -311,11 +311,15 @@ export function responseTurnWorkFoldSignature(
       .rows.push(turnWorkRow(id, Array.isArray(message.content) ? message.content : [], message.metadata?.custom))
   }
 
-  const folds: StretchWorkFold[] = stretches.flatMap(({ rows, start }, ordinal) => {
-    const fold = rows.length ? turnWorkFold(rows, finiteSeconds(start?.metadata?.custom?.timelineTimestamp)) : null
+  // Only turns with rows count: back-to-back deliveries open empty stretches live and stored history
+  // need not draw alike.
+  const folds: StretchWorkFold[] = stretches
+    .filter(({ rows }) => rows.length)
+    .flatMap(({ rows, start }, ordinal) => {
+      const fold = turnWorkFold(rows, finiteSeconds(start?.metadata?.custom?.timelineTimestamp))
 
-    return fold ? [{ ...fold, ordinal, startId: rows[0]!.id }] : []
-  })
+      return fold ? [{ ...fold, ordinal, startId: rows[0]!.id }] : []
+    })
 
   return folds.length ? JSON.stringify(folds) : ''
 }

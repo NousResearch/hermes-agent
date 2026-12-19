@@ -120,6 +120,8 @@ describe('a response fold across background deliveries', () => {
     const stored = stretches([reply('a', [call('t1'), said('A')]), processNotice('proc'), woken])
 
     expect(live.map(f => f.ordinal)).toEqual(stored.map(f => f.ordinal))
+    // Back-to-back deliveries open empty stretches; they do not shift the count either.
+    expect(stretches([reply('a', [call('t1'), said('A')]), delegation('bg1'), delegation('bg2'), woken]).map(f => f.ordinal)).toEqual(live.map(f => f.ordinal))
   })
 
   it('leaves a turn that called no tool unfolded', () => {

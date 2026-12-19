@@ -513,15 +513,16 @@ def _collect_diff_reports(
             head_sigs,
             f"Comparison mode: sparse fallback (0 Python files changed vs {base_sha[:12]}).",
         )
-    ty_head_files = None if full_ty_on_miss else head_py
     with _base_worktree(repo, base_sha) as wt, ThreadPoolExecutor(max_workers=4) as pool:
         present_base = [rel for rel in base_py if (wt / rel).is_file()]
-        ty_base_files = None if full_ty_on_miss else present_base
         f_hr = pool.submit(_run_ruff, repo, head_py, ruff_bin)
-        f_ht = pool.submit(_run_ty, repo, ty_head_files, ty_bin, ty_python=ty_python)
         f_br = pool.submit(_run_ruff, wt, present_base, ruff_bin)
-        f_bt = pool.submit(_run_ty, wt, ty_base_files, ty_bin, ty_python=ty_python)
-        head_ruff, head_ty, base_ruff, base_ty = f_hr.result(), f_ht.result(), f_br.result(), f_bt.result()
+        f_ht = pool.submit(_run_ty, repo, None if full_ty_on_miss else head_py, ty_bin, ty_python=ty_python)
+        # Defer the second full type graph until the first scan and both Ruff jobs succeed.
+        f_bt = None if full_ty_on_miss else pool.submit(_run_ty, wt, present_base, ty_bin, ty_python=ty_python)
+        head_ruff, base_ruff = f_hr.result(), f_br.result()
+        head_ty = f_ht.result()
+        base_ty = f_bt.result() if f_bt is not None else _run_ty(wt, None, ty_bin, ty_python=ty_python)
     if full_ty_on_miss:
         note = (
             f"Comparison mode: full ty diff + sparse ruff fallback "

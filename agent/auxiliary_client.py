@@ -1726,7 +1726,11 @@ class _AnthropicCompletionsAdapter:
             message=SimpleNamespace(content=_nr.content, tool_calls=_nr.tool_calls, reasoning=_nr.reasoning),
             finish_reason=_nr.finish_reason,
         )
-        return SimpleNamespace(choices=[choice], model=model, usage=usage)
+        # The Messages API reports the model that actually served the call; keep it so
+        # auxiliary usage accounting prices the model that ran, not the one we asked for.
+        # Fall back to the requested id only when the server leaves the field out, which
+        # is the same rule the chat-completions stream path uses.
+        return SimpleNamespace(choices=[choice], model=getattr(response, "model", None) or model, usage=usage)
 
 
 class AnthropicAuxiliaryClient:

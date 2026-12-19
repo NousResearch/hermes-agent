@@ -525,7 +525,7 @@ class GatewayAuthorizationMixin:
         call *then()* inside that prepared body, so it re-enters its check ready (#152902)."""
         import asyncio
         from gateway.profile_scope_prefetch import deferred_rerun
-        self._retain_background_task(asyncio.create_task(self._authorize_source_prepared(
+        self._retain_background_task(asyncio.create_task(self._authorize_source_prepared(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             source, lambda: deferred_rerun(then))))
 
     def _authorization_home_for_source(self, source: SessionSource):

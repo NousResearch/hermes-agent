@@ -357,6 +357,29 @@ class TestRunJobTerminalCwd:
         assert os.environ["TERMINAL_CWD"] == baseline
         assert get_session_cwd(observed["task_id"]) is None
 
+    def test_prompt_truncation_during_cron_agent_startup_has_regex_support(self, monkeypatch):
+        """The no-provider scheduler path builds a truncated prompt without a model call."""
+        from agent import prompt_builder
+        import cron.scheduler as sched
+
+        class PromptBuildingAgent:
+            def run_conversation(self, *_args, **_kwargs):
+                content = "prefix\n" + ("x" * 80) + "\n## Cron-only section\n" + ("y" * 80)
+                rendered = prompt_builder._truncate_content(content, "AGENTS.md", max_chars=64)
+                assert "Cron-only section" in rendered
+                return {"final_response": "done", "messages": [{"role": "assistant", "content": "done"}]}
+
+            def get_activity_summary(self):
+                return {"seconds_since_activity": 0.0}
+
+        monkeypatch.setenv("HERMES_CRON_TIMEOUT", "0")
+        result = sched._run_agent_with_watchdog(
+            PromptBuildingAgent(), "cron prompt", {"id": "cron-regex"}, "cron-regex", "cron-regex",
+            "cron:cron-regex:test", None,
+        )
+
+        assert result["final_response"] == "done"
+
     def test_agent_prerun_script_receives_configured_workdir(
         self, monkeypatch, tmp_path
     ):

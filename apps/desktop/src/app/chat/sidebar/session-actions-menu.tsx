@@ -25,6 +25,11 @@ import { ColorSwatches } from '@/components/ui/color-swatches'
 import { CopyButton } from '@/components/ui/copy-button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import {
+  type MenuShortcut,
+  menuShortcutAttributes,
+  MenuShortcutChip
+} from '@/components/ui/menu-shortcut'
 import { renameSession } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
@@ -113,6 +118,10 @@ import type { SessionTitleResponse } from '../../types'
  *  `$sessionStates` is keyed by runtime id with `storedSessionId` on each state.
  *  Consulting those lets the working `session.title` RPC path fire for a
  *  just-branched draft instead of falling through to a 404. (#70317) */
+// Submenu mnemonics: `A` is Archive, so Appearance takes `S` (style).
+const APPEARANCE_SHORTCUT: MenuShortcut = { key: 's' }
+const MOVE_TO_PROJECT_SHORTCUT: MenuShortcut = { key: 'm' }
+
 function resolveRuntimeIdForStored(storedSessionId: string): null | string {
   if (storedSessionId === $selectedStoredSessionId.get()) {
     const active = $activeSessionId.get()
@@ -340,7 +349,11 @@ function PortalMoveToProjectItems({
 
   const agentLabel = owner.profile
   const entry = agentPortalProjectsFor(allProjects, owner)
-  const backendSupportsProjectId = ownerSupportsProjectMembership(owner, session ? [session] : undefined, backendSupport)
+  const backendSupportsProjectId = ownerSupportsProjectMembership(
+    owner,
+    session ? [session] : undefined,
+    backendSupport
+  )
   const optimistic = optimisticMap[portalOptimisticKey(owner, sessionId)]
   const sessionProbe = {
     cwd: session?.cwd,
@@ -517,6 +530,7 @@ function openInNewTabMenuItem({
     disabled: !sessionId || alreadyTabbed,
     icon: 'browser',
     label,
+    shortcut: { key: 'o' },
     onSelect: () => {
       triggerHaptic('selection')
       onOpen()
@@ -604,6 +618,7 @@ function useSessionActions({
             disabled: !sessionId,
             icon: 'link-external',
             label: r.newWindow,
+            shortcut: { key: 'n' },
             onSelect: () => {
               triggerHaptic('selection')
               openSession(sessionId, () => undefined, 'window', actionScope.workspace)
@@ -620,6 +635,7 @@ function useSessionActions({
             disabled: !sessionId,
             icon: 'terminal',
             label: r.openInTerminal,
+            shortcut: { key: 't' },
             onSelect: () => {
               triggerHaptic('selection')
 
@@ -648,6 +664,7 @@ function useSessionActions({
             disabled: !sessionId,
             icon: 'edit',
             label: r.rename,
+            shortcut: { key: 'r' },
             onSelect: () => {
               triggerHaptic('selection')
               // Keep focus off the row trigger so it lands in the dialog input.
@@ -661,6 +678,7 @@ function useSessionActions({
       disabled: !onPin,
       icon: 'pin',
       label: pinned ? r.unpin : r.pin,
+      shortcut: { key: 'p' },
       onSelect: () => {
         triggerHaptic('selection')
         onPin?.()
@@ -676,6 +694,7 @@ function useSessionActions({
       // mail-read, but no mail-unread glyph — verified against the font css).
       icon: unread || isUnread ? 'mail-read' : 'mail',
       label: unread || isUnread ? r.markRead : r.markUnread,
+      shortcut: { key: 'u' },
       onSelect: () => {
         triggerHaptic('selection')
 
@@ -705,6 +724,7 @@ function useSessionActions({
       // glyph (only `git-fork-private`); `repo-forked` is the fork icon.
       icon: 'repo-forked',
       label: r.branchFrom,
+      shortcut: { key: 'b' },
       onSelect: () => {
         triggerHaptic('selection')
         onBranch?.()
@@ -714,6 +734,7 @@ function useSessionActions({
       disabled: !sessionId,
       icon: 'cloud-download',
       label: r.export,
+      shortcut: { key: 'e' },
       onSelect: () => {
         triggerHaptic('selection')
         void exportSession(sessionId, { profile: actionScope.profile, title })
@@ -802,6 +823,7 @@ function useSessionActions({
       icon: archived ? undefined : 'archive',
       iconNode: archived ? <ArchiveOff className="size-3.5" /> : undefined,
       label: archived ? r.unarchive : r.archive,
+      shortcut: { key: 'a' },
       onSelect: () => {
         triggerHaptic('selection')
         onArchive?.()
@@ -812,6 +834,7 @@ function useSessionActions({
       disabled: !onDelete,
       icon: 'trash',
       label: t.common.delete,
+      shortcut: { key: 'd' },
       onSelect: () => {
         triggerHaptic('warning')
 
@@ -845,9 +868,10 @@ function useSessionActions({
       {openItems.length > 0 && <kit.Separator />}
       {identityItems.map(item => renderActionItem(kit, item))}
       <kit.Sub>
-        <kit.SubTrigger disabled={!sessionId}>
+        <kit.SubTrigger disabled={!sessionId} {...menuShortcutAttributes(APPEARANCE_SHORTCUT)}>
           <Codicon name="symbol-color" size="0.875rem" />
           <span>{t.sidebar.projects.menuAppearance}</span>
+          <MenuShortcutChip shortcut={APPEARANCE_SHORTCUT} />
         </kit.SubTrigger>
         <kit.SubContent className="p-2">
           <SessionColorSwatches sessionId={sessionId} />
@@ -861,14 +885,19 @@ function useSessionActions({
         key={r.copyId}
         label={r.copyId}
         onCopyError={err => notifyError(err, r.copyIdFailed)}
+        shortcut={{ key: 'c' }}
         text={sessionId}
       />
       <kit.Separator />
       {workItems.map(item => renderActionItem(kit, item))}
       <kit.Sub>
-        <kit.SubTrigger disabled={!sessionId || (!portal && !actionScope.ambient)}>
+        <kit.SubTrigger
+          disabled={!sessionId || (!portal && !actionScope.ambient)}
+          {...menuShortcutAttributes(MOVE_TO_PROJECT_SHORTCUT)}
+        >
           <Codicon name="folder" size="0.875rem" />
           <span>{t.sidebar.projects.moveToProject}</span>
+          <MenuShortcutChip shortcut={MOVE_TO_PROJECT_SHORTCUT} />
         </kit.SubTrigger>
         <kit.SubContent>
           {portal ? (
@@ -1051,7 +1080,9 @@ function RenameSessionDialog({
       // Same all-slices resolution as above: a messaging row's rename must
       // carry its owning bot profile, not the ambient gateway profile.
       const targetProfile =
-        (profile ?? '').trim() || ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, sessionId))?.profile || undefined
+        (profile ?? '').trim() ||
+        ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, sessionId))?.profile ||
+        undefined
 
       const result = await renameSessionPreferringRpc(sessionId, next, targetProfile, ownerRoute)
       const finalTitle = result.title || next || ''

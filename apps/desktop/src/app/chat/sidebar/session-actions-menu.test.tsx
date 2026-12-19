@@ -298,6 +298,25 @@ describe('SessionActionsMenu', () => {
     expect(within(contextItem).getByText('Already open')).toBeTruthy()
   })
 
+  it('keeps O dead while the chat is already a tab', async () => {
+    windowState.canOpenSessionWindow = true
+    $selectedStoredSessionId.set('s1')
+    vi.mocked(openSession).mockClear()
+
+    renderMenu()
+
+    const trigger = screen.getByRole('button', { name: 'Session actions' })
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.click(trigger)
+
+    await screen.findByRole('menuitem', { name: 'Open in new tab, unavailable, already open' })
+
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'o' })
+    expect(openSession).not.toHaveBeenCalled()
+    expect(screen.getByRole('menu')).toBeTruthy()
+  })
+
   it('omits Open in new tab entirely from a tab surface menu', async () => {
     windowState.canOpenSessionWindow = true
 
@@ -317,6 +336,102 @@ describe('SessionActionsMenu', () => {
     await screen.findByRole('menu')
     expect(screen.queryByRole('menuitem', { name: /open in new tab/i })).toBeNull()
     expect(screen.getByRole('menuitem', { name: 'New window' })).toBeTruthy()
+  })
+
+  it('chips each row with its key and runs the row on that key alone', async () => {
+    const onArchive = vi.fn()
+
+    render(
+      <SessionActionsMenu onArchive={onArchive} sessionId="s1" title="My session">
+        <button aria-label="Session actions" type="button">
+          ⋮
+        </button>
+      </SessionActionsMenu>
+    )
+
+    const trigger = screen.getByRole('button', { name: 'Session actions' })
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.click(trigger)
+
+    const archive = await screen.findByRole('menuitem', { name: /archive/i })
+
+    // Every verb a triage pass needs, chipped; the chip stays out of the name,
+    // so the row is still found by its label alone.
+    expect(within(archive).getByText('A')).toBeTruthy()
+    expect(within(screen.getByRole('menuitem', { name: /rename/i })).getByText('R')).toBeTruthy()
+    expect(within(screen.getByRole('menuitem', { name: /^pin/i })).getByText('P')).toBeTruthy()
+    // This dictionary has no markUnread label (the row is unlabeled here), so
+    // read the mnemonic the menu actually carries.
+    expect(screen.getByRole('menu').querySelector('[data-menu-shortcut="u"]')?.textContent).toBe('U')
+    expect(within(screen.getByRole('menuitem', { name: /copy id/i })).getByText('C')).toBeTruthy()
+    expect(within(screen.getByRole('menuitem', { name: /delete/i })).getByText('D')).toBeTruthy()
+
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'a' })
+
+    expect(onArchive).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['s', 'Appearance'],
+    ['m', 'Move to project']
+  ])('chips the %s submenu row and opens it with focus inside, leaving A inert there', async (key, label) => {
+    const onArchive = vi.fn()
+
+    render(
+      <SessionActionsMenu onArchive={onArchive} sessionId="s1" title="My session">
+        <button aria-label="Session actions" type="button">
+          ⋮
+        </button>
+      </SessionActionsMenu>
+    )
+
+    const trigger = screen.getByRole('button', { name: 'Session actions' })
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.click(trigger)
+
+    const menu = await screen.findByRole('menu')
+    const row = screen.getByRole('menuitem', { name: label })
+
+    // The chip advertises the key without joining the accessible name.
+    expect(within(row).getByText(key.toUpperCase())).toBeTruthy()
+    expect(row.getAttribute('aria-keyshortcuts')).toBe(key.toUpperCase())
+
+    fireEvent.keyDown(menu, { key })
+
+    await waitFor(() => expect(screen.getAllByRole('menu')).toHaveLength(2))
+    const submenu = screen.getAllByRole('menu')[1]
+
+    // The key opens the submenu and lands focus inside it so arrows and Enter work.
+    expect(submenu.contains(globalThis.document.activeElement)).toBe(true)
+
+    // `A` belongs to the parent menu's Archive row: inside the submenu it must
+    // not reach the chat behind it.
+    fireEvent.keyDown(submenu, { key: 'a' })
+    expect(onArchive).not.toHaveBeenCalled()
+    expect(screen.getAllByRole('menu')).toHaveLength(2)
+  })
+
+  it('chips both submenu rows in the right-click menu and opens them from the keyboard', async () => {
+    render(
+      <SessionContextMenu sessionId="s1" title="My session">
+        <button aria-label="Session row" type="button">
+          Row
+        </button>
+      </SessionContextMenu>
+    )
+
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Session row' }))
+
+    const appearance = await screen.findByRole('menuitem', { name: 'Appearance' })
+    const moveToProject = screen.getByRole('menuitem', { name: 'Move to project' })
+    expect(within(appearance).getByText('S')).toBeTruthy()
+    expect(within(moveToProject).getByText('M')).toBeTruthy()
+
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 's' })
+    await waitFor(() => expect(screen.getAllByRole('menu')).toHaveLength(2))
+    expect(screen.getAllByRole('menu')[1].contains(globalThis.document.activeElement)).toBe(true)
   })
 
   it('opens the rename dialog focused on its input, not the row trigger', async () => {
@@ -718,7 +833,11 @@ it('exports a remote search result using the exact owner from its row', async ()
 it.each([false, true])('offers Move to project on another owner’s row (redesign=%s)', async redesign => {
   $shellChoice.set(redesign)
   render(
-    <SessionActionsMenu ownerRoute={{ connectionId: 'remote-b', profile: 'research' }} sessionId="remote" title="Remote">
+    <SessionActionsMenu
+      ownerRoute={{ connectionId: 'remote-b', profile: 'research' }}
+      sessionId="remote"
+      title="Remote"
+    >
       <button>Actions</button>
     </SessionActionsMenu>
   )
@@ -739,7 +858,13 @@ it('reads an older project chat’s filing from its hydrated project rows, so Un
     { id: 'p_alpha', name: 'Alpha' },
     { id: 'p_beta', name: 'Beta' }
   ])
-  const oldChat = { connection_id: 'remote-b', id: 'old-chat', profile: 'research', project_id: 'p_alpha', started_at: 1 }
+  const oldChat = {
+    connection_id: 'remote-b',
+    id: 'old-chat',
+    profile: 'research',
+    project_id: 'p_alpha',
+    started_at: 1
+  }
   $portalProjectSessions.set({
     [portalProjectCacheKey(owner, 'p_alpha')]: {
       failed: false,

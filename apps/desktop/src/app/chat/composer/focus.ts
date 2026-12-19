@@ -952,12 +952,16 @@ export const focusComposerInput = (el: HTMLElement | null) => {
   }
 
   const retry = () => {
-    // Newer native-control or tab navigation, or a composer that gave the
-    // keyboard away since, wins over queued retries. A fresh explicit composer
-    // request still gets the synchronous focus call below.
+    // Newer media, tab, or dialog focus, or a composer that gave the keyboard
+    // away since, wins over queued retries. A fresh explicit composer request
+    // still gets the synchronous focus call below.
     const active = document.activeElement
 
-    if (focusYields !== yieldsSeen || active instanceof HTMLMediaElement || active?.closest('[role="tab"]')) {
+    if (
+      focusYields !== yieldsSeen ||
+      active instanceof HTMLMediaElement ||
+      active?.closest('[role="tab"], [role="dialog"], [role="alertdialog"], dialog[open]')
+    ) {
       return
     }
 

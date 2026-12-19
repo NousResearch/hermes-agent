@@ -43,7 +43,10 @@ from agent.turn_retry_state import RouteAttemptTally, TurnRetryState
 from agent.turn_scripted_prelude import Prelude, play_prelude
 # Phase helpers of the turn loop, bound at import so a source-tree swap cannot load a
 # skewed phase mid-turn.
-from agent.turn_api_call import handle_api_interrupt, nous_rate_limit_guard, perform_api_call
+from agent.turn_api_call import (
+    handle_api_interrupt, handle_model_call_blocked, nous_rate_limit_guard, perform_api_call,
+)
+from hermes_cli.middleware import ModelCallBlocked
 from agent.turn_api_error import handle_api_error
 from agent.turn_api_request import build_api_request
 from agent.turn_failure_copy import FAILED_TURN_DISPLAY_KIND, OPEN_TURN_TAIL_ROLES, failed_turn_notice, site_copy
@@ -1596,6 +1599,9 @@ def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
         except InterruptedError:
             if _run_phase(handle_api_interrupt, agent, s).action == "break":
                 return None
+        except ModelCallBlocked as blocked:
+            _run_phase(handle_model_call_blocked, agent, s, blocked=blocked)
+            return _finalize_from_state(agent, s)
         except Exception as api_error:
             _ae = _run_phase(handle_api_error, agent, s, api_error=api_error)
             if _ae.action == "return":

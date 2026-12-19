@@ -221,6 +221,22 @@ def _note_attempt_route(base_url: str) -> None:
         logger.debug("auxiliary route class unavailable", exc_info=True)
 
 
+def gate_aux_attempt(client: Any, kwargs: dict[str, Any], *, provider: Optional[str], api_mode: Optional[str]) -> None:
+    """``pre_model_call_policy`` for one auxiliary provider attempt (each retry and fallback rung of
+    ``agent.auxiliary_client`` passes here); a block raises ``ModelCallBlocked`` past every
+    ``except Exception`` recovery rung, and the call's relay scope turns it into ``ModelCallDenied``."""
+    from agent.auxiliary_client import _RELAY_AUX_CALL_CONTEXT
+    from hermes_cli.middleware import gate_model_call
+
+    context = _RELAY_AUX_CALL_CONTEXT.get() or {}
+    gate_model_call(
+        kwargs, call_kind="auxiliary", aux_task=str(context.get("task") or "unknown"),
+        api_request_id=str(context.get("request_id") or ""), retry_count=int(context.get("attempt_count") or 0),
+        provider=str(provider or context.get("provider") or ""), model=str(context.get("model") or ""),
+        base_url=str(getattr(client, "base_url", "") or ""), api_mode=str(api_mode or context.get("api_mode") or ""),
+    )
+
+
 def _has_hook(name: str) -> bool:
     try:
         from hermes_cli.lifecycle import has_hook

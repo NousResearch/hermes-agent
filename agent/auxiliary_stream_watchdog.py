@@ -178,3 +178,16 @@ def consume_chat_stream(chunks: Any, acc: Any, no_progress: Optional[tuple[float
         watchdog.finish()
     if watchdog.fired and not acc.finish_reason:  # outside the handler: no context, the deadline is the verdict
         raise watchdog.timeout_error()
+
+
+def release_semaphore_after_stream(stream: Any, semaphore: threading.BoundedSemaphore):
+    """Release a permit only after a streaming response is consumed or closed."""
+    try:
+        yield from stream
+    finally:
+        try:
+            close = getattr(stream, "close", None)
+            if callable(close):
+                close()
+        finally:
+            semaphore.release()

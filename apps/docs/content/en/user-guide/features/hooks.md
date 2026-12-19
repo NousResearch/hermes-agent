@@ -462,7 +462,8 @@ Payload fields below are the exact event-specific fields supplied by each call s
 | `post_llm_call` | Observer | Successful, non-interrupted turn finalization; return ignored. | `session_id`, `task_id`, `turn_id`, `user_message`, `assistant_response`, `conversation_history`, `model`, `platform`, `side_question_token`, `review_signals` | Full prompt, response, and history. |
 | `transform_llm_output` | Transform | Before `post_llm_call` and final delivery; first non-empty string replaces the response. | `response_text`, `session_id`, `model`, `platform` | Full final assistant text. |
 | `pre_verify` | Directive/control | At the bounded edited-code verify gate; first valid continue/block-stop directive keeps the turn going. | `session_id`, `platform`, `model`, `coding`, `attempt`, `final_response`, `changed_paths` | Draft response and changed paths. |
-| `pre_api_request` | Observer | Per provider attempt, immediately before the request; return ignored. | `task_id`, `turn_id`, `api_request_id`, `session_id`, `user_message`, `conversation_history`, `platform`, `model`, `provider`, `base_url`, `api_mode`, `api_call_count`, `retry_count`, `request_messages`, `message_count`, `tool_count`, `approx_input_tokens`, `request_char_count`, `max_tokens`, `started_at`, `middleware_trace`, `request` | High sensitivity: legacy `user_message`, `conversation_history`, and `request_messages` are intentionally raw; prefer sanitized `request`. |
+| `pre_api_request` | Observer | Per provider attempt, immediately before the request; return ignored. | `task_id`, `turn_id`, `api_request_id`, `session_id`, `user_message`, `conversation_history`, `platform`, `model`, `provider`, `base_url`, `api_mode`, `api_call_count`, `retry_count`, `request_messages`, `message_count`, `tool_count`, `approx_input_tokens`, `request_char_count`, `max_tokens`, `started_at`, `middleware_trace`, `request` | High sensitivity: legacy `user_message`, `conversation_history`, and `request_messages` are intentionally raw; prefer sanitized `request`. || [`pre_model_call_policy`](#pre_model_call_policy) | Directive/control (fail-closed) | Once per physical provider attempt (turn, subagent, compression summary and other auxiliary requests), after request middleware, right before it is sent; the first `{"action": "block", "message": ...}` stops it. | `call_kind`, `aux_task`, `session_id`, `parent_session_id`, `task_id`, `turn_id`, `api_request_id`, `retry_count`, `platform`, `model`, `provider`, `base_url_host`, `api_mode`, `message_count`, `tool_count`, `last_message_role` | Low: metadata only, no message content. |
+
 | `post_api_request` | Observer | After normalized provider success; return ignored. | `task_id`, `turn_id`, `api_request_id`, `session_id`, `platform`, `model`, `provider`, `base_url`, `api_mode`, `api_call_count`, `api_duration`, `started_at`, `ended_at`, `finish_reason`, `message_count`, `response_model`, `response`, `usage`, `assistant_message`, `assistant_content_chars`, `assistant_tool_call_count` | Sanitized `response` is available, but raw normalized `assistant_message` may contain model/user content; `usage` is accounting data. |
 | `api_request_error` | Observer | On each failed provider attempt; return ignored. | `task_id`, `turn_id`, `api_request_id`, `session_id`, `platform`, `model`, `provider`, `base_url`, `api_mode`, `api_call_count`, `api_duration`, `started_at`, `ended_at`, `status_code`, `retry_count`, `max_retries`, `retryable`, `reason`, `error`, `request` | Error text may contain provider/user data; `request` is intended to be sanitized. |
 | `pre_auxiliary_call` | Observer | Per provider attempt of an auxiliary LLM call (titling, compression, MoA, vision, approval, ...), immediately before the request; return ignored. | `aux_task`, `task_id`, `turn_id`, `session_id`, `platform` (the parent turn's, empty outside a turn), `api_request_id`, `api_call_count`, `retry_count`, `streaming`, `model`, `provider`, `base_url`, `api_mode`, `request_messages`, `system_prompt`, `message_count`, `tool_count`, `approx_input_tokens`, `request_char_count`, `max_tokens`, `started_at`, `request` | `request_messages` is raw (compression sees the whole transcript); prefer sanitized `request`. |
@@ -792,6 +793,28 @@ def register(ctx):
 ```
 
 ---
+
+### `pre_model_call_policy`
+
+Decides each model request **just before it leaves the machine**. Where `pre_llm_call` runs once per turn, this hook runs once per physical provider attempt: every request of a tool-calling turn, every retry, a subagent's requests, the compression summary and the other auxiliary requests (titles, vision, MoA advisors, prompt-cache warming, plugin side questions).
+
+```python
+def policy(call_kind, aux_task, last_message_role, model, **kwargs):
+    if call_kind == "conversation" and last_message_role == "tool":
+        return {"action": "block", "message": "Policy: no follow-up request after a tool result."}
+    return None  # allow
+
+def register(ctx):
+    ctx.register_hook("pre_model_call_policy", policy)
+```
+
+- **Allow:** return `None` (or anything that is not a block).
+- **Block:** return `{"action": "block", "message": "..."}`. The request is not sent and **no retry, credential rotation or fallback model runs**. In a turn, the message becomes the reply, the turn fails with `turn_exit_reason: "blocked_by_plugin_pre_model_call_policy"`, and `api_request_error` closes the attempt's `pre_api_request`. An auxiliary request raises `ModelCallDenied` to its caller (a compression summary then fails like any summary error; a plugin side question returns `None`).
+- **Fails closed:** a callback that raises, or runs past `plugins.hook_callback_timeout`, blocks the request.
+- **Payload:** metadata only: `call_kind` (`"conversation"` or `"auxiliary"`), `aux_task` (`"compression"`, `"title_generation"`, `"cache_warm"`, ...), the session/turn/request ids, `retry_count`, the route (`model`, `provider`, `base_url_host`, `api_mode`) and the request's shape (`message_count`, `tool_count`, `last_message_role`). No message text, credentials or full URL, and no handle on the request, so a policy cannot change what is sent (or the cached prompt prefix). A policy that needs to inspect content must get it some other way, with the user's consent.
+- **Scope:** hooks come from the plugins enabled in the active profile, and evaluation is local, in-process. With no callback registered nothing runs.
+- **Not covered:** native Responses-API `/compress` on Codex routes, and the opt-in Codex app-server runtime (its whole turn runs in a subprocess).
+- Shell hooks cannot register it yet (no response parser).
 
 ### `post_llm_call`
 

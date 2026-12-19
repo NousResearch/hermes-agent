@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import math
+import threading
 import time
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -185,8 +186,63 @@ def _nous_logged_in() -> bool:
         return False
 
 
-def _fetch_portal_account(timeout: float, *, stored_token_only: bool = False):
-    """Wall-clock-bounded fresh portal account fetch (raises on any failure/timeout).
+# How old an account read ``session.usage`` may serve. While reads succeed and finish within a caller's
+# timeout, a client that polls the RPC costs the portal at most two requests a minute per account and read
+# mode, however many sessions it polls. While the portal fails, nothing is remembered and each poll reads.
+SESSION_USAGE_ACCOUNT_MAX_AGE = 30.0
+_PORTAL_ACCOUNT_MEMO_MAX = 16  # (read mode, account) pairs
+
+# Account reads, shared per (read mode, signed-in account). Reentrant: a read that is already done runs its
+# done-callback inside the caller that registers it.
+_PORTAL_ACCOUNT_LOCK = threading.RLock()
+_portal_account_memo: dict[tuple[bool, str], tuple[float, Any]] = {}  # -> (time.monotonic() when the read ended, account)
+_portal_account_inflight: dict[tuple[bool, str], tuple[float, Any]] = {}  # -> (time.monotonic() when it began, its Future)
+
+
+def _account_identity() -> Optional[str]:
+    """Who is signed in to Nous in the current profile scope (portal and token owner, as
+    ``hermes_cli.nous_account`` names the account), or None when the login does not say."""
+    try:
+        from hermes_cli.nous_account import _current_account_identity
+        return _current_account_identity() or None
+    except Exception:
+        logger.debug("Nous account identity unreadable; the account read is not shared", exc_info=True)
+        return None
+
+
+def _read_with_identity(read: Any) -> tuple[Optional[str], Any]:
+    """Run *read* and say whose account it returned: the login's identity when it was the same before and
+    after the read. A login that changed meanwhile (a token refresh can wait many seconds on the auth lock)
+    leaves the answer unattributable: None, and the answer is neither remembered nor handed to a joiner."""
+    before = _account_identity()
+    account = read()
+    after = _account_identity()
+    return (after if before == after else None), account
+
+
+def _remember_portal_account(stored_token_only: bool, inflight_key: Optional[tuple[bool, str]], future: Any) -> None:
+    """Done-callback of every read: it is no longer in flight, and a good result is kept under the account it
+    belongs to, so a fresher read (``/usage``, ``/billing``) also updates what pollers are served. A failure, a
+    ``None`` (signed out), an ``error`` snapshot, a signed-out account and an unattributable read are not kept.
+    It runs when the read ends, also after every caller has given up on it."""
+    with _PORTAL_ACCOUNT_LOCK:
+        if inflight_key is not None:
+            running = _portal_account_inflight.get(inflight_key)
+            if running is not None and running[1] is future:
+                del _portal_account_inflight[inflight_key]
+        if future.cancelled() or future.exception() is not None:
+            return
+        identity, account = future.result()
+        if identity is None or account is None or getattr(account, "source", None) == "error" \
+                or not getattr(account, "logged_in", True):
+            return
+        _portal_account_memo[(stored_token_only, identity)] = (time.monotonic(), account)
+        while len(_portal_account_memo) > _PORTAL_ACCOUNT_MEMO_MAX:
+            del _portal_account_memo[min(_portal_account_memo, key=lambda k: _portal_account_memo[k][0])]
+
+
+def _fetch_portal_account(timeout: float, *, stored_token_only: bool = False, max_age: float = 0.0):
+    """Wall-clock-bounded portal account read: fresh, unless ``max_age`` > 0 (raises on any failure/timeout).
 
     No ``with`` block on purpose: ``Executor.__exit__`` joins the worker via
     ``shutdown(wait=True)``, so a portal that accepts the connection but never
@@ -194,23 +250,54 @@ def _fetch_portal_account(timeout: float, *, stored_token_only: bool = False):
     ``timeout``. The abandoned daemon worker runs on to its own network timeout
     and never blocks the caller or process exit; its eventual exception is
     drained so GC never logs "exception was never retrieved". ``stored_token_only``: read with the stored
-    token, never refreshing it (``stored_token_account_info``)."""
+    token, never refreshing it (``stored_token_account_info``).
+
+    ``max_age`` > 0 is for a caller that polls: it accepts a read of the same account that ended at most
+    that many seconds ago, and joins a read already in flight (one that began within its own ``timeout``,
+    since an older one may be stuck) instead of starting another, so, while reads succeed, any number of
+    callers cost one portal request per ``max_age`` for each account and read mode. A joiner whose read turns
+    out to belong to another account reads for itself.
+    0 (the default, for ``/usage`` and ``/billing``) always reads fresh and joins nothing, but its result is
+    left for the callers that poll."""
     import contextvars
     from functools import partial
     from hermes_cli.nous_account import get_nous_portal_account_info, stored_token_account_info
     from agent.daemon_pool import DaemonThreadPoolExecutor
 
-    context = contextvars.copy_context()
-    pool = DaemonThreadPoolExecutor(max_workers=1)
-    read = stored_token_account_info if stored_token_only else partial(get_nous_portal_account_info, force_fresh=True)
-    future = pool.submit(context.run, read)
+    began = time.monotonic()
+    identity = _account_identity()
+    shared = (stored_token_only, identity) if identity else None
+    pool = None
+    joined = None
+    with _PORTAL_ACCOUNT_LOCK:
+        if max_age > 0 and shared is not None:
+            remembered = _portal_account_memo.get(shared)
+            if remembered is not None and time.monotonic() - remembered[0] < max_age:
+                return remembered[1]
+            running = _portal_account_inflight.get(shared)
+            if running is not None and time.monotonic() - running[0] <= timeout:
+                joined = running[1]
+        future = joined
+        if future is None:
+            read = stored_token_account_info if stored_token_only else partial(get_nous_portal_account_info, force_fresh=True)
+            pool = DaemonThreadPoolExecutor(max_workers=1)
+            future = pool.submit(contextvars.copy_context().run, _read_with_identity, read)
+            registered = shared if max_age > 0 else None
+            if registered is not None:
+                _portal_account_inflight[registered] = (time.monotonic(), future)
+            future.add_done_callback(partial(_remember_portal_account, stored_token_only, registered))
     try:
-        return future.result(timeout=timeout)
+        answered_for, account = future.result(timeout=timeout)
     except BaseException:
         future.add_done_callback(lambda f: f.exception())
         raise
     finally:
-        pool.shutdown(wait=False)
+        if pool is not None:
+            pool.shutdown(wait=False)
+    if joined is not None and answered_for != identity:
+        # The read this caller joined ended on another account (or could not say which): read for this caller alone.
+        return _fetch_portal_account(max(0.0, timeout - (time.monotonic() - began)), stored_token_only=stored_token_only)
+    return account
 
 
 def _header_gauge_percent(bp: Any) -> Optional[float]:
@@ -266,17 +353,18 @@ def nous_credits_lines(*, markdown: bool = False, timeout: float = 10.0, credits
 
 
 def nous_credits_view(*, markdown: bool = False, timeout: float = 10.0, credits_state: Any = None,
-                      nous_route: bool = True) -> tuple[list[str], bool]:
+                      nous_route: bool = True, max_age: float = 0.0) -> tuple[list[str], bool]:
     """``nous_credits_lines`` plus whether they are the usage-window layout (callers keep today's
     presentation for everyone else). ``nous_route=False`` (a session on another provider): the stored
-    token only, never refreshed, and no top-up lines. Fail-open → ``([], False)``."""
+    token only, never refreshed, and no top-up lines. ``max_age``: see ``_fetch_portal_account``.
+    Fail-open → ``([], False)``."""
     lines, is_window, _account = _nous_account_view(markdown=markdown, timeout=timeout, credits_state=credits_state,
-                                                    nous_route=nous_route)
+                                                    nous_route=nous_route, max_age=max_age)
     return lines, is_window
 
 
 def _nous_account_view(*, markdown: bool, timeout: float, credits_state: Any,
-                       nous_route: bool) -> tuple[list[str], bool, Any]:
+                       nous_route: bool, max_age: float = 0.0) -> tuple[list[str], bool, Any]:
     """``nous_credits_view`` plus the account it read (None: the dev fixture, signed out or a failed read)."""
     from agent.account_usage import render_account_usage_lines
     try:
@@ -291,7 +379,7 @@ def _nous_account_view(*, markdown: bool, timeout: float, credits_state: Any,
     if not _nous_logged_in():
         return [], False, None
     try:
-        account = _fetch_portal_account(timeout, stored_token_only=not nous_route)
+        account = _fetch_portal_account(timeout, stored_token_only=not nous_route, max_age=max_age)
         snapshot = apply_header_gauge(build_nous_credits_snapshot(account, cta=nous_route), credits_state)
         return render_account_usage_lines(snapshot, markdown=markdown), bool(snapshot and snapshot.usage_window), account
     except Exception:
@@ -303,10 +391,13 @@ def _nous_account_view(*, markdown: bool, timeout: float, credits_state: Any,
 def nous_credits_usage_fields(agent: Any = None, *, nous_route: bool = True) -> dict[str, Any]:
     """The ``session.usage`` fields for the Nous credits block: ``credits_lines`` (when there are any) and
     ``credits_usage_window`` for the usage-window layout. Reads *agent*'s live credits headers; off a Nous
-    route the lines are :func:`nous_usage_lines`' separate section. Never raises."""
+    route the lines are :func:`nous_usage_lines`' separate section. The account behind them may be up to
+    ``SESSION_USAGE_ACCOUNT_MAX_AGE`` old and is shared by every session of that account (a fresher read by
+    ``/usage`` or ``/billing`` updates it): a client polls this RPC, and each reply must not cost a portal
+    request. Never raises."""
     try:
         lines, is_window = nous_credits_view(credits_state=getattr(agent, "_credits_state", None) if agent else None,
-                                             nous_route=nous_route)
+                                             nous_route=nous_route, max_age=SESSION_USAGE_ACCOUNT_MAX_AGE)
     except Exception:
         logger.debug("credits ▸ /usage fields unavailable", exc_info=True)
         return {}

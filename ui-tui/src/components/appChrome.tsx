@@ -310,7 +310,7 @@ function ctxBar(pct: number | undefined, w = 10) {
 }
 
 // `minLeftContent` is the display width of the high-priority left segments
-// (status indicator + model + context). Reserving it makes the cwd/branch
+// (status indicator + context + model). Reserving it makes the cwd/branch
 // segment on the right yield FIRST on narrow terminals, instead of squeezing
 // the loading indicator and model down to nothing.
 export function statusRuleWidths(cols: number, cwdLabel: string, minLeftContent = 0) {
@@ -666,12 +666,12 @@ export function StatusRule({
   // The notice slot is shrinkable (flexShrink={1}, truncate-end), so reserve
   // only a small bounded width for it in the essentials budget — enough that
   // a short notice never gets crushed, but a long one ellipsizes instead of
-  // shoving `model │ ctx` off-screen (R3-M7). Cap at the notice's own width
+  // shoving `ctx │ model` off-screen (R3-M7). Cap at the notice's own width
   // so short notices reserve exactly what they need.
   const NOTICE_RESERVE_MAX = 24
   const noticeReserve = showNotice ? Math.min(stringWidth(notice!.text), NOTICE_RESERVE_MAX) : 0
 
-  // Width of the must-keep left segments (indicator + model + context). They
+  // Width of the must-keep left segments (indicator + context + model). They
   // are pinned (never shrink) and reserved so the cwd/branch on the right
   // yields first. The busy face width depends on the active /statusbar indicator style
   // (kaomoji is wide + verb; unicode is a bare 1-col spinner). When a notice
@@ -687,8 +687,8 @@ export function StatusRule({
     batteryWidth +
     slotWidth +
     stringWidth(' │ ') +
-    stringWidth(modelText) +
-    (ctxLabel ? stringWidth(' │ ') + stringWidth(ctxLabel) : 0)
+    (ctxLabel ? stringWidth(ctxLabel) + stringWidth(' │ ') : 0) +
+    stringWidth(modelText)
 
   const rightLabel = sessionTitle && ok('title') ? ` ${sessionTitle} ` : cwdLabel
   const { leftWidth, rightWidth, separatorWidth } = statusRuleWidths(cols, rightLabel, essentialWidth)
@@ -697,7 +697,7 @@ export function StatusRule({
   // if it fits in the space left after the pinned essentials, evaluated in
   // descending priority order — bar, duration, compressions, voice, session
   // count, bg, cost. Lower-priority segments drop first and nothing truncates
-  // mid-segment, so status/model/context are never crushed.
+  // mid-segment, so status/context/model are never crushed.
   const SEP = stringWidth(' │ ')
   let tailBudget = Math.max(0, leftWidth - essentialWidth)
 
@@ -790,7 +790,7 @@ export function StatusRule({
         {/* Leading pinned chrome: border + busy face / idle status. When a
             notice occupies the slot the status text is dropped — the notice
             renders as a separate shrinkable box below so a long notice
-            ellipsizes instead of crushing model │ ctx (R3-M7). */}
+            ellipsizes instead of crushing ctx │ model (R3-M7). */}
         <Box flexDirection="row" flexShrink={0}>
           <Text color={t.color.border}>{'─ '}</Text>
           {showBattery ? (
@@ -814,7 +814,7 @@ export function StatusRule({
         </Box>
         {/* Notice slot — the only shrinkable left element (R3-M7). Sits in a
             flexShrink={1} box with truncate-end so it yields/ellipsizes
-            before the pinned model │ ctx box ever clips. */}
+            before the pinned ctx │ model box ever clips. */}
         {showNotice ? (
           <Box flexDirection="row" flexShrink={1} overflow="hidden">
             <Text color={noticeColor(notice!.level, t)} wrap="truncate-end">
@@ -822,23 +822,23 @@ export function StatusRule({
             </Text>
           </Box>
         ) : null}
-        {/* Pinned essentials — model + context never shrink, always visible. */}
+        {/* Pinned essentials — context + model never shrink, always visible. */}
         <Box flexDirection="row" flexShrink={0}>
           {DEV_CREDITS_MODE ? (
             <Text color={t.color.warn} wrap="truncate-end">
               {T.status.devCredits}
             </Text>
           ) : null}
-          <Text color={t.color.muted} wrap="truncate-end">
-            {' │ '}
-            {modelText}
-          </Text>
           {ctxLabel ? (
             <Text color={t.color.muted} wrap="truncate-end">
               {' │ '}
               {ctxLabel}
             </Text>
           ) : null}
+          <Text color={t.color.muted} wrap="truncate-end">
+            {' │ '}
+            {modelText}
+          </Text>
         </Box>
         {showFocus ? (
           <Box flexDirection="row" flexShrink={0}>

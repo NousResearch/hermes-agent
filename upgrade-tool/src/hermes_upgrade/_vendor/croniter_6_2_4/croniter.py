@@ -4,7 +4,6 @@ import calendar
 import copy
 import datetime
 import math
-import platform
 import random
 import re
 import struct
@@ -28,10 +27,8 @@ def is_32bit() -> bool:
     bits = struct.calcsize("P") * 8
 
     # Method 2: Check platform architecture string
-    try:
-        architecture = platform.architecture()[0]
-    except RuntimeError:
-        architecture = None
+    # hermes_upgrade: platform.architecture() runs `file` on sys.executable; never at import.
+    architecture = None
 
     # Method 3: Check maxsize
     is_small_maxsize = sys.maxsize <= 2**32

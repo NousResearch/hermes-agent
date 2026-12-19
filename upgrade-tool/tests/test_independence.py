@@ -142,6 +142,25 @@ def test_migration_boundaries() -> None:
         assert not check(snippet, path, allowed_modules())
 
 
+def test_standalone_lock_policy() -> None:
+    # uv takes resolver settings from the nearest [tool.uv]; without one here a copy outside the
+    # Hermes checkout sees a different policy than the lock records and re-resolves (offline: fails).
+    with (ROOT / 'pyproject.toml').open('rb') as file:
+        policy = tomllib.load(file)['tool']['uv']
+    with (ROOT / 'uv.lock').open('rb') as file:
+        options = tomllib.load(file).get('options', {})
+    days = re.fullmatch(r'(\d+) days?', policy['exclude-newer'])
+    assert days, policy['exclude-newer']
+    assert options.get('exclude-newer-span') == f'P{days[1]}D'
+    assert options.get('exclude-newer-package', {}) == policy.get('exclude-newer-package', {})
+
+
+SPAWN_EVENTS = frozenset({
+    'subprocess.Popen', 'os.system', 'os.popen', 'os.fork', 'os.forkpty', 'os.startfile',
+    '_winapi.CreateProcess', 'pty.spawn',
+})
+
+
 def test_isolated_imports(tmp_path: Path) -> None:
     modules = []
     for path in sorted(PACKAGE.rglob('*.py')):
@@ -152,8 +171,18 @@ def test_isolated_imports(tmp_path: Path) -> None:
     import sysconfig
 
     dependencies = {sysconfig.get_path('purelib'), sysconfig.get_path('platlib')}
-    script = f'import sys\nsys.path[:0] = {[str(SRC)]!r}\nsys.path.extend({sorted(dependencies)!r})\n'
+    # Importing must not try to start a process (platform.architecture() runs `file`, for one).
+    # The hook records attempts, so a caller that catches the failure is still caught here.
+    script = (
+        'import sys\nspawned = []\n'
+        'def audit(event, args):\n'
+        '    if event in SPAWN or event.startswith(("os.exec", "os.spawn", "os.posix_spawn")):\n'
+        '        spawned.append((event, repr(args[:2])[:200]))  # program and argv; never the environment\n'
+        f'SPAWN = {sorted(SPAWN_EVENTS)!r}\nsys.addaudithook(audit)\n'
+        f'sys.path[:0] = {[str(SRC)]!r}\nsys.path.extend({sorted(dependencies)!r})\n'
+    )
     script += '\n'.join(f'import {module}' for module in modules)
+    script += '\nassert not spawned, spawned\n'
     # -B: -I ignores PYTHONDONTWRITEBYTECODE, and this test must not write into the source tree.
     result = subprocess.run([sys.executable, '-I', '-B', '-W', 'error', '-S', '-c', script],
                             cwd=tmp_path, capture_output=True, text=True, check=False)

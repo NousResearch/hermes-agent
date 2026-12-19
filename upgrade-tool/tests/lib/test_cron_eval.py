@@ -7,6 +7,8 @@ import random
 import re
 import subprocess
 import sys
+import zoneinfo
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -20,14 +22,77 @@ from hermes_upgrade.lib.cron_eval import CronError, evaluator
 VENDOR = Path(_vendor.__file__).parent
 
 
+def fixture_path(key: str) -> Path:
+    # Fixed test-only TZif data (pytz's copy) even without a system TZPATH or tzdata, as on
+    # Windows. Never a production fallback: passes take the zone the machine supplies.
+    import pytz
+
+    return Path(pytz.__file__).parent / 'zoneinfo' / key
+
+
+def fixture_zone(key: str) -> ZoneInfo:
+    with fixture_path(key).open('rb') as fixture:
+        return ZoneInfo.from_file(fixture)
+
+
+@pytest.fixture
+def no_ambient_zones() -> Iterator[None]:
+    # ZoneInfo(key) finds no system zone data here, so the fixture files are the only zone input.
+    zoneinfo.reset_tzpath([])
+    zoneinfo.ZoneInfo.clear_cache()
+    try:
+        yield
+    finally:
+        zoneinfo.reset_tzpath()
+        zoneinfo.ZoneInfo.clear_cache()
+
+
+def manifest_block(manifest: str, heading: str, info: str) -> str:
+    match = re.search(rf'^{re.escape(heading)}.*?^```{info}\n(.*?)^```$', manifest, re.MULTILINE | re.DOTALL)
+    assert match, heading
+    return match.group(1)
+
+
+def digests(block: str) -> dict[str, str]:
+    rows = re.findall(r'^([0-9a-f]{64})  (\S+)$', block, re.MULTILINE)
+    assert len(rows) == len(block.splitlines())
+    return {name: digest for digest, name in rows}
+
+
+def unpatch(text: str, hunks: list[list[str]]) -> str:
+    # Reverse-apply exact hunks: each installed span must occur once and become the wheel span.
+    for hunk in hunks:
+        installed = ''.join(line[1:] + '\n' for line in hunk if line[0] in ' +')
+        wheel = ''.join(line[1:] + '\n' for line in hunk if line[0] in ' -')
+        assert text.count(installed) == 1, hunk
+        text = text.replace(installed, wheel)
+    return text
+
+
 def test_original_bytes() -> None:
+    # The wheel bytes stay provable: installed files minus the documented patch hash to the wheel digests.
     manifest = (VENDOR / 'VENDORED.md').read_text(encoding='utf-8')
-    hashes = re.findall(r'^([0-9a-f]{64})  (\S+)$', manifest, re.MULTILINE)
+    wheel = digests(manifest_block(manifest, 'Wheel SHA-256', 'text'))
+    installed = digests(manifest_block(manifest, 'SHA-256 of the installed', 'text'))
     names = ('__init__.py', 'croniter.py', 'LICENSE')
-    files = {f'croniter_{v}/{name}' for v in ('6_0_0', '6_2_4') for name in names}
-    assert {name for _, name in hashes} == files
-    for digest, name in hashes:
-        assert hashlib.sha256((VENDOR / name).read_bytes()).hexdigest() == digest, name
+    assert set(wheel) == {f'croniter_{v}/{name}' for v in ('6_0_0', '6_2_4') for name in names}
+    hunks: dict[str, list[list[str]]] = {}
+    current: list[str] = []
+    for line in manifest_block(manifest, '## Local patch', 'diff').splitlines():
+        if line.startswith('+++ b/'):
+            hunks[line[6:]] = []
+        elif line.startswith('@@ '):
+            current = []
+            hunks[list(hunks)[-1]].append(current)
+        elif not line.startswith('--- a/'):
+            current.append(line or ' ')  # Markdown keeps no trailing blank; GNU patch reads it as context
+    assert set(installed) == set(hunks) == {'croniter_6_0_0/croniter.py', 'croniter_6_2_4/croniter.py'}
+    for name, digest in wheel.items():
+        data = (VENDOR / name).read_bytes()
+        assert hashlib.sha256(data).hexdigest() == installed.get(name, digest), name
+        if name in hunks:
+            data = unpatch(data.decode('utf-8'), hunks[name]).encode('utf-8')
+        assert hashlib.sha256(data).hexdigest() == digest, name
 
 
 def test_pins() -> None:
@@ -45,12 +110,8 @@ def test_pins() -> None:
     ('@monthly', '03-31T23:00:00-04:00', '04-01T00:00:00-04:00'),
     ('15 8 * * MON-FRI', '03-11T07:15:00-04:00', '03-11T08:15:00-04:00'),
 ])
-def test_transition(expr: str, old: str, new: str) -> None:
-    # Fixed 2024 test fixture even on Windows without a system TZPATH. Never a production fallback.
-    import pytz
-
-    with (Path(pytz.__file__).parent / 'zoneinfo/America/New_York').open('rb') as fixture:
-        base = datetime(2024, 3, 9, 23, tzinfo=ZoneInfo.from_file(fixture))
+def test_transition(expr: str, old: str, new: str, no_ambient_zones: None) -> None:
+    base = datetime(2024, 3, 9, 23, tzinfo=fixture_zone('America/New_York'))
     for target, expected in [('0.22.5', old), ('0.22.6', new)]:
         assert next(evaluator(target).following(expr, base)).isoformat() == '2024-' + expected
 
@@ -92,6 +153,23 @@ def test_redaction_and_clock(target: str, monkeypatch: pytest.MonkeyPatch) -> No
         ev.previous('private', base)
 
 
+@pytest.mark.parametrize('target', ['0.22.5', '0.22.6'])
+@pytest.mark.parametrize('expr', ['0 0 31 FEB *', '0 0 30 2 *', '0 0 31 APR,JUN,SEP,NOV *'])
+def test_accepted_without_occurrence(target: str, expr: str) -> None:
+    # Validation is constructor acceptance as tagged (cron/jobs.py), not "has a next run":
+    # the expression is valid and every iteration form fails. Malformed syntax is the other case.
+    ev = evaluator(target)
+    base = datetime(2024, 1, 1, tzinfo=UTC)
+    assert ev.is_valid(expr)
+    with pytest.raises(CronError, match=r'^cron evaluation failed$'):
+        next(ev.following(expr, base))
+    with pytest.raises(CronError, match=r'^cron evaluation failed$'):
+        next(ev.following(expr, base.replace(tzinfo=None)))
+    with pytest.raises(CronError, match=r'^cron evaluation failed$'):
+        ev.previous(expr, base)
+    assert not ev.is_valid('0 0 32 FEB *')
+
+
 # Run only the unmodified distribution in the child. Keep the two cursor advances
 # together, and compare fold separately (aware equality can hide a fold change).
 ORACLE = '''
@@ -101,8 +179,13 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 import croniter
 assert Path(croniter.__file__).resolve().parent == Path.cwd().resolve() / 'croniter'
-for expr, zone, instant in json.load(sys.stdin):
-    base = datetime.fromisoformat(instant).astimezone(ZoneInfo(zone))
+data = json.load(sys.stdin)
+zones = {}
+for key, path in data['zones'].items():
+    with open(path, 'rb') as fixture:
+        zones[key] = ZoneInfo.from_file(fixture)
+for expr, zone, instant in data['cases']:
+    base = datetime.fromisoformat(instant).astimezone(zones[zone])
     try:
         croniter.croniter(expr)
         row = [True]
@@ -149,21 +232,26 @@ def cases():
 
 
 @pytest.mark.parametrize(('target', 'version'), [('0.22.5', '6.0.0'), ('0.22.6', '6.2.4')])
-def test_wheel(target: str, version: str) -> None:
+def test_wheel(target: str, version: str, no_ambient_zones: None) -> None:
     cache = Path(os.environ.get('UV_CACHE_DIR', Path.home() / '.cache/uv')) / 'archive-v0'
     metadata = next(cache.glob(f'*/croniter-{version}.dist-info/METADATA'), None)
     if metadata is None:
         pytest.skip(f'provide UV_CACHE_DIR containing unpacked croniter {version} for differential')
     triples = list(cases())
     assert len(set(triples)) == 20_000
+    keys = sorted({zone for _, zone, _ in triples})
+    # Both interpreters read the same fixture files; the child has no ambient zone data either.
+    data = {'zones': {key: str(fixture_path(key)) for key in keys}, 'cases': triples}
     result = subprocess.run(
         [sys.executable, '-B', '-W', 'error::DeprecationWarning', '-c', ORACLE],
-        cwd=metadata.parents[1], env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'},
-        input=json.dumps(triples), capture_output=True, text=True, check=True,
+        cwd=metadata.parents[1], env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONTZPATH': ''},
+        input=json.dumps(data), capture_output=True, text=True, check=False,
     )
+    assert result.returncode == 0, result.stderr
+    zones = {key: fixture_zone(key) for key in keys}
     ev = evaluator(target)
     for (expr, zone, instant), line in zip(triples, result.stdout.splitlines(), strict=True):
-        base = datetime.fromisoformat(instant).astimezone(ZoneInfo(zone))
+        base = datetime.fromisoformat(instant).astimezone(zones[zone])
         row: list[object] = [ev.is_valid(expr)]
         for start in (base, base.replace(tzinfo=None)):
             cursor = ev.following(expr, start)

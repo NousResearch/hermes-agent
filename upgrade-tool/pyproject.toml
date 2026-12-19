@@ -26,6 +26,13 @@ dev = [
   "ruff>=0.14,<1",
 ]
 
+[tool.uv]
+# The tool's own resolver policy, so uv stops looking here: inside the Hermes checkout it would
+# otherwise take the enclosing pyproject's [tool.uv], and a standalone copy (git archive, review
+# export) would see that policy vanish and re-resolve, which fails offline. Same 3-day quarantine
+# as Hermes; its per-package exceptions name nothing this project depends on.
+exclude-newer = "3 days"
+
 [build-system]
 requires = ["hatchling>=1.27,<2"]
 build-backend = "hatchling.build"

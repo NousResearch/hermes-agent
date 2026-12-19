@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import weakref
 from collections.abc import Mapping
 from pathlib import Path
 from types import ModuleType
@@ -522,6 +523,20 @@ def test_ty_finishes_before_guards_allocate_their_index_even_when_ty_fails(tmp_p
     assert sorted(events[1:]) == ["health", "index"]
     assert list(results) == list(jobs)
     assert results == {"guard": (0, "ok"), "ty": (1, "failed"), "health": (1, "failed")}
+
+
+@pytest.mark.parametrize("cache_asts", [False, True])
+def test_guard_index_releases_private_trees_and_reuses_shared_trees(tmp_path, cache_asts):
+    source = tmp_path / "sample.py"
+    source.write_text("x = 1\n", encoding="utf-8")
+    index = guard_runner.RepoIndex(tmp_path, cache_asts=cache_asts)
+    tree = index.parse_ast_strict(source)
+    ref = weakref.ref(tree)
+    del tree
+    if cache_asts:
+        assert ref() is index.parse_ast_strict(source)
+    else:
+        assert ref() is None
 
 
 def test_single_process_guard_runner_reports_every_failing_guard_and_gha_annotations(tmp_path):

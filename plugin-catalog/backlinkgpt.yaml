@@ -1,0 +1,17 @@
+name: backlinkgpt
+title: BacklinkGPT
+repo: https://github.com/fmd-labs/backlinkgpt-skills
+sha: ec6950cd9b0e10cccb7fa925980b3905624d1ac7
+subdir: plugins/backlinkgpt
+description: Ten SEO skills for finding link prospects, reviewing outreach, tracking backlinks and reporting on search visibility. Connect BacklinkGPT separately via Hermes MCP and OAuth.
+maintainer: fmd-labs
+tier: community
+category: tools
+docs_url: https://github.com/fmd-labs/backlinkgpt-skills/tree/ec6950cd9b0e10cccb7fa925980b3905624d1ac7#hermes
+version: "0.3.5"
+readme: false
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

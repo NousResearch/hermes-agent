@@ -431,7 +431,9 @@ export function BoardSwitcher() {
           <DropdownMenuTrigger asChild>
             <Button
               aria-label={`${k.board}: ${label}`}
-              className="h-full min-w-0 max-w-full shrink gap-1.5 px-2"
+              // The pinned tabs beside it scroll, so they give up width first and the current board
+              // keeps its name; max-w-full still truncates a name wider than the whole row.
+              className="h-full min-w-0 max-w-full shrink-0 gap-1.5 px-2"
               size="sm"
               variant="ghost"
             >

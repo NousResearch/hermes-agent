@@ -200,4 +200,57 @@ describe('cached pins after a connection rescope (#152798, #157222)', () => {
     expect(JSON.parse(window.localStorage.getItem(PIN_KEY) ?? '[]')).toEqual([])
     expect($pinnedSessionIds.get()).toEqual(['b-pinned'])
   })
+
+  it('does not re-pin a chat unpinned elsewhere when a switch back repaints inside a batch', async () => {
+    // Returning to the primary republishes it inside batch(): the connection listener seeds the
+    // repainted pins first, and the queued pin listener then sees the old scope's list as `previous`.
+    const { $pinnedSessionIds, $sessions, setConnection } = await bootWithCachedPins(['stale'])
+    setConnection(remote('https://gw-b.example'))
+    await flush()
+
+    const { batch } = await import('nanostores')
+    batch(() => setConnection({ mode: 'local' } as unknown as HermesConnection))
+    $sessions.set([row('stale', { pinned: false })])
+    await flush()
+
+    expect(patch).not.toHaveBeenCalled()
+    expect($pinnedSessionIds.get()).toEqual([])
+  })
+
+  it("keeps the previous gateway's late pin result away from the new gateway's pins", async () => {
+    const { $sessions, pinSession, setConnection } = await bootWithCachedPins([])
+    $sessions.set([row('a', { pinned: false })])
+    let fail: (reason: Error) => void = () => undefined
+    patch.mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)))
+    pinSession('a')
+    $sessions.set([])
+    setConnection({ ...remote('https://gw-b.example'), connectionId: 'box' } as HermesConnection)
+    patch.mockClear()
+
+    fail(new Error('offline'))
+    await flush()
+    await flush()
+    $sessions.set([row('b', { pinned: false })])
+
+    expect(patch).not.toHaveBeenCalled()
+  })
+})
+
+describe('pin and unpin intent survives a restart', () => {
+  it('sends an unpin made offline once the app is back, instead of re-adopting the old pin', async () => {
+    const first = await bootWithCachedPins(['a'])
+    first.$sessions.set([row('a', { pinned: true })])
+    patch.mockRejectedValueOnce(new Error('offline'))
+    first.unpinSession('a')
+    await flush()
+    await flush()
+    patch.mockClear()
+
+    const second = await bootWithCachedPins(first.$pinnedSessionIds.get())
+    second.$sessions.set([row('a', { pinned: true })])
+    await flush()
+
+    expect(patch).toHaveBeenCalledWith('a', false, undefined)
+    expect(second.$pinnedSessionIds.get()).toEqual([])
+  })
 })

@@ -854,6 +854,7 @@ class GatewayInboundMixin(
         running_agent = _ra_state.turn.agent if _ra_state else None
         if running_agent is _AGENT_PENDING_SENTINEL:  # agent still being set up
             if event.get_command() == "stop":  # force-clean the sentinel so the session is unlocked
+                self.cancel_concurrent_tasks(_quick_key)
                 cancel_preagent_setup(self, _quick_key)  # and end the setup still holding its claim
                 self._release_running_agent_state(_quick_key)
                 logger.info("HARD STOP (pending) for session %s — sentinel cleared", _quick_key)
@@ -871,6 +872,11 @@ class GatewayInboundMixin(
                 if queue_during_drain
                 else t("gateway.busy.drain_rejected", action=self._status_action_gerund())
             )
+        if effective_busy_input_mode == "concurrent":
+            adapter = self._delivery_adapter_for(source)
+            if adapter:
+                await self._spawn_concurrent_task(event, _quick_key, adapter)
+            return None
         if effective_busy_input_mode == "queue":
             logger.debug("PRIORITY queue follow-up for session %s", _quick_key)
             self._queue_or_replace_pending_event(_quick_key, event)

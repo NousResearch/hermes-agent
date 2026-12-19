@@ -1297,6 +1297,10 @@ platform:
       confirm_selection: "Model seçimini onayla"
       group_not_found: "Grup bulunamadı."
       cancelled: "Model seçimi iptal edildi."
+      commands_title: "📋 Komutlar — ne yaptığını görmek için dokun, sonra Çalıştır:"
+      run: "▶ Çalıştır"
+      close: "✗ Kapat"
+      running: "`/{command}` çalıştırılıyor…"
     prompt:
       default_hint: " (varsayılan: {default})"
       update_header: "Güncelleme girişinizi bekliyor:"

@@ -1297,6 +1297,10 @@ platform:
       confirm_selection: "Підтвердьте вибір моделі"
       group_not_found: "Групу не знайдено."
       cancelled: "Вибір моделі скасовано."
+      commands_title: "📋 Команди — торкніться, щоб побачити, що вона робить, потім Запустити:"
+      run: "▶ Запустити"
+      close: "✗ Закрити"
+      running: "Виконання `/{command}`…"
     prompt:
       default_hint: " (за замовчуванням: {default})"
       update_header: "Оновлення потребує вашої відповіді:"

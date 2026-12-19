@@ -1297,6 +1297,10 @@ platform:
       confirm_selection: "모델 선택 확인"
       group_not_found: "그룹을 찾을 수 없어요."
       cancelled: "모델 선택이 취소되었어요."
+      commands_title: "📋 명령 — 눌러 설명 보고 실행하세요:"
+      run: "▶ 실행"
+      close: "✗ 닫기"
+      running: "`/{command}` 실행 중…"
     prompt:
       default_hint: " (기본값: {default})"
       update_header: "업데이트에 입력이 필요해요:"

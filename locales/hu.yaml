@@ -1314,6 +1314,10 @@ platform:
       confirm_selection: "Modellválasztás megerősítése"
       group_not_found: "A csoport nem található."
       cancelled: "Modellválasztás megszakítva."
+      commands_title: "📋 Parancsok — érintsd meg, hogy meglásd mit csinál, majd Futtatás:"
+      run: "▶ Futtatás"
+      close: "✗ Bezárás"
+      running: "`/{command}` futtatása…"
     prompt:
       default_hint: " (alapértelmezett: {default})"
       update_header: "A frissítéshez a válaszod kell:"

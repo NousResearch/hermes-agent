@@ -611,6 +611,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         self._max_doc_bytes: int = 2 * 1024 * 1024 * 1024 if extra.get("base_url") else 20 * 1024 * 1024
         self._model_picker_state: dict[str, dict] = {}  # per-chat interactive picker state
         self._choice_picker_state: dict[str, dict] = {}
+        self._commands_picker_state: dict[str, dict] = {}  # per-chat /help command picker state
         self._approval_state: dict[int, str] = {}  # message_id → session_key
         self._approval_request_ids: dict[int, str] = {}  # message_id → approval.gate request id
         self._slash_confirm_state: dict[str, str] = {}  # confirm_id → session_key
@@ -4005,6 +4006,90 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         await answer_callback(query)
         self._choice_picker_state.pop(chat_id, None)
 
+    _COMMANDS_PAGE_SIZE = 8
+
+    def _commands_picker_keyboard(self, commands: list, page: int) -> tuple:
+        """Paginated ``/{command}`` buttons for the /help picker card (``cmdp:d:<index>``), with the
+        shared ``cmdp:x`` close row. A full registry exceeds one inline keyboard, so it pages."""
+        page_commands, page_meta = self._format_choice_page(commands, page, self._COMMANDS_PAGE_SIZE)
+        buttons = [InlineKeyboardButton(f"/{c.get('command', '')}", callback_data=f"cmdp:d:{page_meta['start'] + i}")
+                   for i, c in enumerate(page_commands)]
+        rows = self._rows_of_two(buttons)
+        if page_meta["total_pages"] > 1:
+            rows.append(self._picker_nav_row(page_meta["page"], page_meta["total_pages"], "cmdp:pg"))
+        rows.append([InlineKeyboardButton(t("platform.telegram.picker.close"), callback_data="cmdp:x")])
+        return InlineKeyboardMarkup(rows), page_meta["page_info"]
+
+    async def send_commands_picker(self, chat_id: str, commands: list, *, on_command_selected=None,
+                                   metadata: Optional[dict[str, Any]] = None) -> SendResult:
+        """Inline-keyboard catalog of the caller's commands (the /help picker card). Each button is
+        ``/{name}``; a tap shows its description and a ▶ Run / ✗ Close row. ``commands`` is a list of
+        ``{"command": str, "description": str}`` — the gateway derives it structurally from the
+        command registry, never by parsing help text."""
+        def build():
+            if not commands:
+                return SendResult(success=False, error="No commands")
+            keyboard, page_info = self._commands_picker_keyboard(commands, 0)
+
+            def _remember(msg):
+                self._commands_picker_state[str(chat_id)] = {
+                    "msg_id": msg.message_id, "commands": commands, "on_command_selected": on_command_selected}
+            return self.format_message(
+                f"{t('platform.telegram.picker.commands_title')}{page_info}"), keyboard, _remember
+        return await self._send_prompt(
+            "send_commands_picker", chat_id, metadata, build, thread_id=self._metadata_thread_id(metadata),
+            reply_to_mode=self._reply_to_mode)
+
+    async def _handle_commands_picker_callback(self, query, data: str, chat_id: str) -> None:
+        """Handle commands picker button taps (``cmdp:d:<index>`` shows a command's description,
+        ``cmdp:u:<index>`` runs it, ``cmdp:pg:<page>`` pages, ``cmdp:x`` closes the card)."""
+        state = self._commands_picker_state.get(chat_id)
+        if not state:
+            await answer_or_note(self, query, _toast("platform.telegram.picker.expired_rerun"))
+            return
+        commands = state["commands"]
+        # ``cmdp:<verb>[:arg]`` — verb is ``x`` (close), ``pg`` (page), ``d`` (show) or ``u`` (run).
+        parts = data.split(":")
+        verb = parts[1] if len(parts) >= 2 else ""
+        if verb == "x":  # close: card stays as-is, its state is dropped (a Run then says expired)
+            self._commands_picker_state.pop(chat_id, None)
+            await answer_callback(query)
+            await self._edit_result_text(query, t("platform.telegram.picker.cancelled"))
+            return
+        if verb == "pg":
+            page = await self._parse_page(query, parts[2] if len(parts) > 2 else "")
+            if page is None:
+                return
+            keyboard, page_info = self._commands_picker_keyboard(commands, page)
+            await self._picker_edit(query, f"{t('platform.telegram.picker.commands_title')}{page_info}", keyboard)
+            return
+        try:
+            index = int(parts[2])
+            entry = commands[index]
+        except (ValueError, IndexError):
+            await answer_callback(query, _toast("platform.telegram.picker.invalid_selection"))
+            return
+        command = str(entry.get("command") or "")
+        if verb == "d":  # ``cmdp:d:<i>`` description card with Run / Close
+            keyboard = InlineKeyboardMarkup([
+                [InlineKeyboardButton(t("platform.telegram.picker.run"), callback_data=f"cmdp:u:{index}"),
+                 InlineKeyboardButton(t("platform.telegram.picker.close"), callback_data="cmdp:x")]])
+            await self._picker_edit(query, f"`/{command}`\n\n{entry.get('description') or ''}", keyboard)
+            return
+        callback = state.get("on_command_selected")  # ``cmdp:u:<i>`` run it through the gateway
+        if not callback:
+            await answer_or_note(self, query, _toast("platform.telegram.picker.expired"))
+            return
+        await answer_callback(query, _toast("platform.telegram.picker.running", command=command))
+        try:
+            result_text = await callback(chat_id, command)
+        except Exception as exc:
+            logger.exception("Commands picker run failed")
+            result_text = t("platform.telegram.picker.apply_error", error=str(exc))
+        if result_text:
+            await self._edit_result_text(query, result_text)
+        self._commands_picker_state.pop(chat_id, None)
+
     _MODEL_PAGE_SIZE = 8
 
     @staticmethod
@@ -4328,10 +4413,11 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         query = self._dm_prompt_index.track(query, self._bot)
         data = query.data or ""
         cb = self._callback_ctx(query)
-        # Model picker / generic choice picker (/reasoning, /fast) need a chat id.
+        # Model picker / generic choice picker (/reasoning, /fast) / commands picker (/help) need a chat id.
         for prefixes, handler, states in (
             (("mp:", "mpg:", "mpv:", "mm:", "mc:", "mb", "mx", "mg:"), self._handle_model_picker_callback, "_model_picker_state"),
-            (("cp:",), self._handle_choice_picker_callback, "_choice_picker_state")):
+            (("cp:",), self._handle_choice_picker_callback, "_choice_picker_state"),
+            (("cmdp:",), self._handle_commands_picker_callback, "_commands_picker_state")):
             if data.startswith(prefixes):
                 if query.message is None:  # no card to bind to: answer, or the tap spins forever (#163068)
                     await answer_callback(query, _toast("platform.telegram.picker.expired_rerun"))
@@ -4345,7 +4431,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                         await answer_or_note(self, query, _toast("platform.telegram.picker.expired_rerun"))
                         return
                     if not await refuse_tap(query, picker_refusal(
-                            state.get("on_model_selected") or state.get("on_choice_selected"), query.from_user.id,
+                            state.get("on_model_selected") or state.get("on_choice_selected") or state.get("on_command_selected"),
+                            query.from_user.id,
                             extra=self.config.extra)):
                         await handler(query, data, chat_id)
                 return

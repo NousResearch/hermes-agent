@@ -1351,6 +1351,10 @@ platform:
       confirm_selection: "Confirm model selection"
       group_not_found: "Group not found."
       cancelled: "Model selection cancelled."
+      commands_title: "📋 Commands — tap one to see what it does, then Run:"
+      run: "▶ Run"
+      close: "✗ Close"
+      running: "Running `/{command}`…"
     # Update (/update watcher) and clarify prompts.
     prompt:
       default_hint: " (default: {default})"

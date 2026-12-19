@@ -1297,6 +1297,10 @@ platform:
       confirm_selection: "Bevestig modelkeuse"
       group_not_found: "Groep nie gevind nie."
       cancelled: "Modelkeuse gekanselleer."
+      commands_title: "📋 Opdragte — tik om te sien wat dit doen, dan Voer uit:"
+      run: "▶ Voer uit"
+      close: "✗ Sluit"
+      running: "`/{command}` word uitgevoer…"
     prompt:
       default_hint: " (verstek: {default})"
       update_header: "Opdatering het jou insette nodig:"

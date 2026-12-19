@@ -1297,6 +1297,10 @@ platform:
       confirm_selection: "Dearbhaigh rogha na samhla"
       group_not_found: "Grúpa gan a aimsiú."
       cancelled: "Roghnú na samhla cealaithe."
+      commands_title: "📋 Orduithe — tapáil chun feiscint cad a dhéanann sé, ansin Rith:"
+      run: "▶ Rith"
+      close: "✗ Dún"
+      running: "Á rith `/{command}`…"
     prompt:
       default_hint: " (réamhshocrú: {default})"
       update_header: "Tá d'ionchur de dhíth ar an nuashonrú:"

@@ -1297,6 +1297,10 @@ platform:
       confirm_selection: "Modellauswahl bestätigen"
       group_not_found: "Gruppe nicht gefunden."
       cancelled: "Modellauswahl abgebrochen."
+      commands_title: "📋 Befehle — zum Ansehen tippen, dann Ausführen:"
+      run: "▶ Ausführen"
+      close: "✗ Schließen"
+      running: "`/{command}` wird ausgeführt…"
     prompt:
       default_hint: " (Standard: {default})"
       update_header: "Das Update benötigt Ihre Eingabe:"

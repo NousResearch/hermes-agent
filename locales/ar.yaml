@@ -1297,6 +1297,10 @@ platform:
       confirm_selection: "تأكيد اختيار النموذج"
       group_not_found: "المجموعة غير موجودة."
       cancelled: "أُلغي اختيار النموذج."
+      commands_title: "📋 الأوامر — اضغط لرؤية ما تفعله، ثم شغّل:"
+      run: "▶ تشغيل"
+      close: "✗ إغلاق"
+      running: "جارٍ تشغيل `/{command}`…"
     prompt:
       default_hint: " (الافتراضي: {default})"
       update_header: "التحديث يحتاج إلى إدخالك:"

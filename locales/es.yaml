@@ -1297,6 +1297,10 @@ platform:
       confirm_selection: "Confirmar selección de modelo"
       group_not_found: "Grupo no encontrado."
       cancelled: "Selección de modelo cancelada."
+      commands_title: "📋 Comandos — toca para ver qué hace y luego Ejecutar:"
+      run: "▶ Ejecutar"
+      close: "✗ Cerrar"
+      running: "Ejecutando `/{command}`…"
     prompt:
       default_hint: " (predeterminado: {default})"
       update_header: "La actualización necesita tu respuesta:"

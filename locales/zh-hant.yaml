@@ -1297,6 +1297,10 @@ platform:
       confirm_selection: "確認模型選擇"
       group_not_found: "找不到群組。"
       cancelled: "已取消模型選擇。"
+      commands_title: "📋 指令 — 點按以檢視說明，然後執行："
+      run: "▶ 執行"
+      close: "✗ 關閉"
+      running: "正在執行 `/{command}`…"
     prompt:
       default_hint: " (預設：{default})"
       update_header: "更新程序需要你的輸入："

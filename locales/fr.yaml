@@ -1497,6 +1497,10 @@ platform:
       confirm_selection: "Confirmer le choix du modèle"
       group_not_found: "Groupe introuvable."
       cancelled: "Sélection du modèle annulée."
+      commands_title: "📋 Commandes — touchez-en pour voir ce qu'elles font, puis Exécuter :"
+      run: "▶ Exécuter"
+      close: "✗ Fermer"
+      running: "Exécution de `/{command}`…"
     prompt:
       default_hint: " (par défaut : {default})"
       update_header: "Mise à jour : réponse requise"

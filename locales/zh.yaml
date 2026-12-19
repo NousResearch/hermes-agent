@@ -1297,6 +1297,10 @@ platform:
       confirm_selection: "确认模型选择"
       group_not_found: "未找到分组。"
       cancelled: "已取消模型选择。"
+      commands_title: "📋 指令 — 点按以查看说明，然后运行："
+      run: "▶ 运行"
+      close: "✗ 关闭"
+      running: "正在运行 `/{command}`…"
     prompt:
       default_hint: " （默认：{default}）"
       update_header: "更新需要你的输入："

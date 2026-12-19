@@ -1297,6 +1297,10 @@ platform:
       confirm_selection: "モデル選択の確認"
       group_not_found: "グループが見つかりません。"
       cancelled: "モデルの選択をキャンセルしました。"
+      commands_title: "📋 コマンド — タップして説明を確認し、実行："
+      run: "▶ 実行"
+      close: "✗ 閉じる"
+      running: "`/{command}` を実行中…"
     prompt:
       default_hint: " (デフォルト: {default})"
       update_header: "アップデートに入力が必要です:"

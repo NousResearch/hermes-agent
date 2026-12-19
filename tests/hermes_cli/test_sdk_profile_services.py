@@ -127,8 +127,35 @@ def test_existing_hashed_state_survives_an_upgrade(tmp_path: Path, monkeypatch: 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     old = tmp_path / "plugin-data" / _portable_data_namespace("sample-ledger")
     old.mkdir(parents=True)
-    (old / "state.json").write_text('{"marker": "saved"}')
+    (old / "state.json").write_text('{"marker": "saved"}', encoding="utf-8")
     assert PluginState("sample-ledger").get("marker") == "saved"
+
+
+def test_legacy_plugin_state_survives_when_plugin_data_dir_also_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hermes_cli.plugins_manifest import _portable_data_namespace
+    from plugins.plugin_storage import plugin_data_dir
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    for name in ("standalone", "ledger", "ledger-json"):
+        old_dir = tmp_path / "plugin-data" / _portable_data_namespace(name)
+        old_dir.mkdir(parents=True)
+        old_path = old_dir / "state.json"
+        old_path.write_text('{"cursor": 42}', encoding="utf-8")
+        if name == "ledger":
+            (plugin_data_dir(name) / "history.txt").write_text("existing report", encoding="utf-8")
+        elif name == "ledger-json":
+            (plugin_data_dir(name) / "state.json").write_text('{"managed": true}', encoding="utf-8")
+        state = PluginState(name)
+        assert state.get("cursor") == 42
+        assert state.path == old_path
+        state.set("next", 43)
+        assert state.get("cursor") == 42
+        assert state.get("next") == 43
+        assert json.loads(old_path.read_text(encoding="utf-8")) == {"cursor": 42, "next": 43}
+    assert (plugin_data_dir("ledger") / "history.txt").read_text(encoding="utf-8") == "existing report"
+    assert json.loads((plugin_data_dir("ledger-json") / "state.json").read_text(encoding="utf-8")) == {"managed": True}
 
 
 def test_services_exports_include_media_oauth_and_state() -> None:
@@ -152,40 +179,67 @@ def test_state_service_and_media_dir_follow_owning_profile(
             "vault": (
                 "from hermes_sdk import Plugin, ToolCall\n"
                 "plugin = Plugin()\n"
+                "@plugin.setup\n"
+                "def init(ctx):\n"
+                "    ctx.services.state.set('count', 7)\n"
                 "@plugin.tool\n"
                 "def state_probe(ctx: ToolCall, op: str, key: str, value: str = ''):\n"
-                "    st = ctx.services.state\n"
+                "    s = ctx.services\n"
+                "    st = s.state\n"
                 "    if op == 'set': st.set(key, value); return 'ok'\n"
                 "    if op == 'del': st.delete(key); return 'ok'\n"
-                "    return {'val': st.get(key, 'missing'), 'media': str(ctx.services.media_dir('audio')), 'home': str(ctx.services.profile_home)}\n"
+                "    if op == 'set_cfg': s.settings.set(key, value); return 'ok'\n"
+                "    return {\n"
+                "        'val': st.get(key, 'missing'),\n"
+                "        'count': st.get('count'),\n"
+                "        'label': s.settings.get('label'),\n"
+                "        'data_matches_home': s.data_dir.parent.parent == s.profile_home,\n"
+                "        'media': str(s.media_dir('audio')),\n"
+                "        'home': str(s.profile_home),\n"
+                "        'secret_loc': s.secrets.location(),\n"
+                "    }\n"
             ),
         },
         isolation=mode,
     )
+    with (home / "config.yaml").open("a", encoding="utf-8") as cfg:
+        cfg.write("  vault:\n    label: ready\n")
     plugins.discover_plugins(force=True)
     manager = plugins.get_plugin_manager()
     other = tmp_path / "other-profile"
     other.mkdir()
+    (other / "config.yaml").write_text("plugins:\n  vault:\n    label: wrong\n", encoding="utf-8")
     try:
         assert not manager.failed_loads()
         assert handle_function_call("state_probe", {"op": "del", "key": "absent"}) == "ok"
         assert handle_function_call("state_probe", {"op": "set", "key": "k", "value": "v1"}) == "ok"
-        assert json.loads(handle_function_call("state_probe", {"op": "get", "key": "k"})) == {
+        expected = {
             "val": "v1",
+            "count": 7,
+            "label": "ready",
+            "data_matches_home": True,
             "media": str(home / "cache" / "generated" / "audio"),
             "home": str(home),
+            "secret_loc": str(home / ".env"),
         }
+        res_owner = json.loads(handle_function_call("state_probe", {"op": "get", "key": "k"}))
+        assert {**res_owner, "secret_loc": str(Path(res_owner["secret_loc"]).expanduser())} == expected
         token = set_hermes_home_override(other)
         try:
             from tools.registry import registry
             entry = registry.get_entry("state_probe", scope=manager.scope_key)
             assert entry is not None
             res = json.loads(entry.handler({"op": "get", "key": "k"}))
+            assert entry.handler({"op": "set", "key": "written", "value": "99"}) == "ok"
+            assert entry.handler({"op": "set_cfg", "key": "written_cfg", "value": "owner-only"}) == "ok"
         finally:
             reset_hermes_home_override(token)
-        assert res["media"] == str(home / "cache" / "generated" / "audio")
-        assert res["home"] == str(home)
+        assert {**res, "secret_loc": str(Path(res["secret_loc"]).expanduser())} == expected
         assert not (other / "cache").exists()
+        assert not (other / "plugin-data").exists()
+        assert "owner-only" not in (other / "config.yaml").read_text(encoding="utf-8")
+        assert json.loads(handle_function_call("state_probe", {"op": "get", "key": "written"}))["val"] == "99"
+        assert "owner-only" in (home / "config.yaml").read_text(encoding="utf-8")
         assert handle_function_call("state_probe", {"op": "del", "key": "k"}) == "ok"
         assert json.loads(handle_function_call("state_probe", {"op": "get", "key": "k"}))["val"] == "missing"
     finally:

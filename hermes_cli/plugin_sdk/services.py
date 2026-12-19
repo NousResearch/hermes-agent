@@ -6,15 +6,30 @@ from typing import TYPE_CHECKING, TypeVar, get_args
 from urllib.parse import unquote
 
 if TYPE_CHECKING:
+    from hermes_cli.plugins_context import PluginContext
     from hermes_sdk import NavigationDecision, OAuthResponse, OAuthStatus, Services
     from .activation import Registrar
+
+_Value = TypeVar("_Value")
 
 
 class HostPolicy:
     """Host-only operations. RPC carries plain decisions, never a matcher or config tree."""
 
-    def __init__(self, home: Callable[[], Path]) -> None:
+    def __init__(self, home: Callable[[], Path], ctx: "PluginContext | None" = None) -> None:
         self._home = home
+        self._ctx = ctx
+
+    def _require_ctx(self) -> "PluginContext":
+        if self._ctx is None:
+            raise RuntimeError("HostPolicy requires an owning PluginContext for this operation")
+        return self._ctx
+
+    def _in_owner_home(self, fn: Callable[[], _Value]) -> _Value:
+        from hermes_cli.plugins_loader import _plugin_home_scope
+
+        with _plugin_home_scope(self._home()):
+            return fn()
 
     def version(self) -> str:
         from hermes_cli.version_info import get_version_info
@@ -26,10 +41,37 @@ class HostPolicy:
 
         if not all(key.split(".")):
             raise ValueError("Expected a dotted configuration key")
-        return any(
+        return self._in_owner_home(lambda: any(
             key == pin or key.startswith(pin + ".") or pin.startswith(key + ".")
             for pin in managed_config_keys()
-        )
+        ))
+
+    def data_dir(self) -> str:
+        return self._in_owner_home(lambda: str(self._require_ctx().state.data_dir))
+
+    def state_get(self, key: str, default: object = None) -> object:
+        return self._in_owner_home(lambda: self._require_ctx().state.get(key, default))
+
+    def state_set(self, key: str, value: object) -> None:
+        self._in_owner_home(lambda: self._require_ctx().state.set(key, value))
+
+    def state_delete(self, key: str) -> None:
+        self._in_owner_home(lambda: self._require_ctx().state.delete(key))
+
+    def get_config(self, key: str, default: object = None) -> object:
+        return self._in_owner_home(lambda: self._require_ctx().get_config(key, default))
+
+    def set_config(self, key: str, value: object) -> None:
+        self._in_owner_home(lambda: self._require_ctx().set_config(key, value))
+
+    def declared_secret(self, name: str) -> str | None:
+        return self._in_owner_home(lambda: self._require_ctx().declared_secret(name))
+
+    def secret_location(self) -> str:
+        return self._in_owner_home(lambda: self._require_ctx().secret_location())
+
+    def redact_text(self, text: str) -> str:
+        return self._in_owner_home(lambda: self._require_ctx().redact_text(text, force=True))
 
     def redact_registered(self, text: str) -> str:
         from agent.redact import redact_registered_vault_values
@@ -137,17 +179,21 @@ def _ensure_active(is_disposed: Callable[[], bool] | None) -> Callable[[], None]
 
 
 class _Settings:
-    def __init__(self, ctx: "Registrar", check: Callable[[], None]) -> None:
+    def __init__(self, ctx: "Registrar", check: Callable[[], None], scoped: Callable[[], bool]) -> None:
         self._ctx = ctx
         self._check = check
+        self._scoped = scoped
 
     def get(self, key: str, default: object = None) -> object:
         self._check()
-        return self._ctx.get_config(key, default)
+        return self._ctx.policy.get_config(key, default) if self._scoped() else self._ctx.get_config(key, default)
 
     def set(self, key: str, value: object) -> None:
         self._check()
-        self._ctx.set_config(key, value)
+        if self._scoped():
+            self._ctx.policy.set_config(key, value)
+        else:
+            self._ctx.set_config(key, value)
 
     def provider(self, family: str, name: str, key: str, default: object = None) -> object:
         self._check()
@@ -155,45 +201,54 @@ class _Settings:
 
 
 class _State:
-    def __init__(self, ctx: "Registrar", check: Callable[[], None]) -> None:
+    def __init__(self, ctx: "Registrar", check: Callable[[], None], scoped: Callable[[], bool]) -> None:
         self._ctx = ctx
         self._check = check
+        self._scoped = scoped
 
     def get(self, key: str, default: object = None) -> object:
         self._check()
-        return self._ctx.state.get(key, default)
+        return self._ctx.policy.state_get(key, default) if self._scoped() else self._ctx.state.get(key, default)
 
     def set(self, key: str, value: object) -> None:
         self._check()
-        self._ctx.state.set(key, value)
+        if self._scoped():
+            self._ctx.policy.state_set(key, value)
+        else:
+            self._ctx.state.set(key, value)
 
     def delete(self, key: str) -> None:
         self._check()
-        self._ctx.state.delete(key)
+        if self._scoped():
+            self._ctx.policy.state_delete(key)
+        else:
+            self._ctx.state.delete(key)
 
 
 class _Secrets:
-    def __init__(self, ctx: "Registrar", check: Callable[[], None]) -> None:
+    def __init__(self, ctx: "Registrar", check: Callable[[], None], scoped: Callable[[], bool]) -> None:
         self._ctx = ctx
         self._check = check
+        self._scoped = scoped
 
     def get(self, name: str) -> str | None:
         self._check()
-        return self._ctx.declared_secret(name)
+        return self._ctx.policy.declared_secret(name) if self._scoped() else self._ctx.declared_secret(name)
 
     def location(self) -> str:
         self._check()
-        return self._ctx.secret_location()
+        return self._ctx.policy.secret_location() if self._scoped() else self._ctx.secret_location()
 
 
 class _Redaction:
-    def __init__(self, ctx: "Registrar", check: Callable[[], None]) -> None:
+    def __init__(self, ctx: "Registrar", check: Callable[[], None], scoped: Callable[[], bool]) -> None:
         self._ctx = ctx
         self._check = check
+        self._scoped = scoped
 
     def redact(self, text: str) -> str:
         self._check()
-        return self._ctx.redact_text(text, force=True)
+        return self._ctx.policy.redact_text(text) if self._scoped() else self._ctx.redact_text(text, force=True)
 
     def redact_registered(self, text: str) -> str:
         self._check()
@@ -258,9 +313,6 @@ class _Llm:
             temperature=temperature,
             timeout=timeout,
         ).text
-
-
-_Value = TypeVar("_Value")
 
 
 class _OAuth:
@@ -330,10 +382,17 @@ def bind_services(
     from hermes_sdk import Services
 
     check = _ensure_active(is_disposed)
+    use_policy: bool | None = None
+
+    def owner_scoped() -> bool:
+        nonlocal use_policy
+        if use_policy is None:
+            use_policy = ctx.policy.profile_home() is not None
+        return use_policy
 
     def data_dir() -> Path:
         check()
-        return Path(ctx.state.data_dir)
+        return Path(ctx.policy.data_dir() if owner_scoped() else ctx.state.data_dir)
 
     def profile_home() -> Path:
         check()
@@ -349,8 +408,8 @@ def bind_services(
         return bool(ctx.has_provider(family, name))
 
     return Services(
-        _Settings(ctx, check), _Secrets(ctx, check), _Llm(ctx, check),
-        _Redaction(ctx, check), _Policy(ctx, check), _OAuth(ctx, check),
-        _State(ctx, check), data_dir, profile_home,
+        _Settings(ctx, check, owner_scoped), _Secrets(ctx, check, owner_scoped), _Llm(ctx, check),
+        _Redaction(ctx, check, owner_scoped), _Policy(ctx, check), _OAuth(ctx, check),
+        _State(ctx, check, owner_scoped), data_dir, profile_home,
         media_dir, has_provider,
     )

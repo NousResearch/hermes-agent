@@ -877,9 +877,15 @@ def _cli_refresh(args: Any, slot: _Slot) -> bool:
 
 
 def _cli_logout(args: Any, slot: _Slot) -> bool:
-    _remove(slot)
-    print(f"Signed out of {slot.client.id} for plugin '{slot.key.rsplit(':', 1)[0]}'; "
-          "the grant was removed from this profile.")
+    plugin = slot.key.rsplit(":", 1)[0]
+    if _remove(slot):
+        print(f"Signed out of {slot.client.id} for plugin '{plugin}'; "
+              "the grant was removed from this profile.")
+    elif slot.provider and _read(slot) is not None:
+        print(f"Kept existing provider record '{slot.provider}' for plugin '{plugin}'; "
+              "it was not written by this plugin.")
+    else:
+        print(f"No stored grant for {slot.client.id} (plugin '{plugin}'); nothing to remove.")
     return True
 
 

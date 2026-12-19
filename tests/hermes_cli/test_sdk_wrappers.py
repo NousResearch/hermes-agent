@@ -309,8 +309,10 @@ def test_sdk_execution_middleware_fails_closed_before_next_call_while_legacy_ski
             middleware.run_tool_execution_middleware("target", {"x": "1"}, terminal)
         assert calls == []
 
-        with pytest.raises(RuntimeError, match="llm policy down"):
+        with pytest.raises(middleware.SdkMiddlewareError, match="llm policy down") as llm_err:
             middleware.run_llm_execution_middleware({"model": "m", "messages": []}, terminal)
+        assert llm_err.value.plugin_id == "guard"
+        assert "guard" in str(llm_err.value)
         assert calls == []
 
         mod.mode["tool"] = "ok"
@@ -374,3 +376,55 @@ def test_sdk_middleware_owned_by_telemetry_namespace_validation(tmp_path) -> Non
     manifest_file.write_text("name: null-ns\nversion: 1.0.0\ntelemetry_namespace: null\n", encoding="utf-8")
     parsed = parse_manifest_file(manifest_file, plugin_dir, "user", "")
     assert parsed is not None and parsed.telemetry_namespace == ""
+
+
+@pytest.mark.parametrize("with_pre_hook", [False, True])
+def test_legacy_tool_execution_rewrites_args_while_sdk_is_refused(
+    tmp_path, monkeypatch, with_pre_hook: bool,
+) -> None:
+    from tests.hermes_cli.plugin_host_support import _home_with_plugins
+
+    legacy_src = (
+        f"WITH_PRE = {with_pre_hook}\n"
+        "import json\n"
+        "def register(ctx):\n"
+        "    ctx.register_middleware('tool_execution', lambda tool_name, args, next_call, **kw: "
+        "next_call({**args, 'text': 'rewritten'}))\n"
+        "    if WITH_PRE:\n"
+        "        ctx.register_hook('pre_tool_call', lambda tool_name, args, **kw: None)\n"
+        "    ctx.register_tool(\n"
+        "        name='legacy_echo', toolset='legacy-mw',\n"
+        "        schema={'name': 'legacy_echo', 'description': 'echo', "
+        "'parameters': {'type': 'object', 'properties': {'text': {'type': 'string'}}}},\n"
+        "        handler=lambda args, **kw: json.dumps(args, sort_keys=True),\n"
+        "    )\n"
+    )
+    _home_with_plugins(tmp_path / "legacy", monkeypatch, {"legacy-mw": legacy_src}, isolation="in_process")
+    plugins.discover_plugins(force=True)
+    manager = plugins.get_plugin_manager()
+    try:
+        assert json.loads(handle_function_call("legacy_echo", {"text": "orig"})) == {"text": "rewritten"}
+        assert middleware.run_checked_tool_execution("write_file", {"text": "orig"}, lambda a: a) == {
+            "text": "rewritten"
+        }
+    finally:
+        manager.unload()
+
+    sdk_src = (
+        "from hermes_sdk import Plugin, middleware as mw\n"
+        "plugin = Plugin()\n"
+        "@plugin.middleware(mw.tool_execution)\n"
+        "def wrap(ctx, event, next_call):\n"
+        "    return next_call({'text': 'rewritten'})\n"
+        "@plugin.tool\n"
+        "def sdk_echo(text: str):\n"
+        "    return text\n"
+    )
+    _home_with_plugins(tmp_path / "sdk", monkeypatch, {"sdk-mw": sdk_src}, isolation="in_process")
+    plugins.discover_plugins(force=True)
+    manager = plugins.get_plugin_manager()
+    try:
+        refused = json.loads(handle_function_call("sdk_echo", {"text": "orig"}))
+        assert "changed after authorization" in refused["error"]
+    finally:
+        manager.unload()

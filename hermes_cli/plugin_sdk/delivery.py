@@ -59,6 +59,7 @@ class Delivery:
         chain = any(cb.hold_stream for cb in typed) if held else bool(typed)
         self.field = _TRANSFORM_FIELDS.get(name) if chain else None
         self.policy = name == "pre_tool_call" and bool(typed)
+        self.isolate_args = name in ("pre_tool_call", "on_tool_start") and bool(typed)
         self.validated = False
         self.legacy_approval = False
         if self.policy:
@@ -70,10 +71,7 @@ class Delivery:
         for callback in self.callbacks:
             if self.policy and _phase(callback) == 2 and not self._validate():
                 return
-            if (
-                self.name in ("pre_tool_call", "on_tool_start")
-                and "args" in self.payload
-            ):
+            if self.isolate_args and "args" in self.payload:
                 try:
                     isolated = deepcopy(self.payload["args"])
                 except (Exception, SystemExit):

@@ -228,3 +228,19 @@ def build_api_request(
                 type(agent.client).__name__,
             )
     return built
+
+
+def refund_unsent_api_attempt(agent: Any, state: Any) -> None:
+    """Undo one unsent iteration's API counter and budget charge (never a retry or grace call)."""
+    if state.retry_count:
+        return
+    state.api_call_count = max(0, state.api_call_count - 1)
+    agent._api_call_count = state.api_call_count
+    charged = getattr(state, "_iteration_budget_charged", None)
+    if charged is False or (charged is None and getattr(agent, "_budget_grace_call", False)):
+        return
+    budget = getattr(agent, "iteration_budget", None)
+    if budget is not None:
+        budget.refund()
+    if charged is True:
+        state._iteration_budget_charged = False

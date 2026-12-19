@@ -95,7 +95,11 @@ class Activation:
             if isinstance(result, str):
                 return result
             if isinstance(result, ToolError):
-                return tool_error(result.message, **result.details)
+                payload = json.loads(tool_error(result.message))
+                for detail_key, detail_value in result.details.items():
+                    if detail_key != "error":
+                        payload[detail_key] = detail_value
+                return json.dumps(payload, allow_nan=False, ensure_ascii=False)
             return json.dumps(result, allow_nan=False, ensure_ascii=False)
 
         return handle

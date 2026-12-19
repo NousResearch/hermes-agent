@@ -35,6 +35,11 @@ if TYPE_CHECKING:
     from hermes_cli.plugins import PluginManager
 
 _UNSET = object()
+_PLUGIN_CATEGORY_ROOTS = frozenset({
+    "image_gen", "video_gen", "web", "browser", "tts", "transcription",
+    "memory", "context_engine", "cron_providers", "computer_use", "platforms",
+    "delegation", "secret_sources", "terminal_env", "model-providers", "config_backends",
+})
 
 
 def _facade():
@@ -68,7 +73,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
     def policy(self) -> HostPolicy:
         """Bind policy checks to the profile owning this plugin."""
         from hermes_cli.plugin_sdk.services import HostPolicy
-        return HostPolicy(lambda: self._manager.owner_home)
+        return HostPolicy(lambda: self._manager.owner_home, self)
 
     def has_provider(self, family: str, name: str) -> bool:
         """Check a profile-scoped provider registration without loading or calling it."""
@@ -120,7 +125,10 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
             value = _facade()._nested_plugin_value(source, segments, _facade()._UNSET)
             if value is not _facade()._UNSET:
                 return value
-        if self.plugin_id in DEFAULT_CONFIG["plugins"] or self.plugin_id in {"entries", "enabled", "disabled"}:
+        # Future mapping-valued ``plugins.*`` keys must stay in DEFAULT_CONFIG["plugins"] to stay fenced here.
+        if (self.plugin_id in DEFAULT_CONFIG["plugins"]
+                or self.plugin_id in {"entries", "enabled", "disabled"}
+                or self.plugin_id in _PLUGIN_CATEGORY_ROOTS):
             return default
         return _facade()._nested_plugin_value(config, ("plugins", self.plugin_id, *segments), default)
 

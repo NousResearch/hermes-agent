@@ -552,3 +552,49 @@ def test_bind_provider_does_not_eagerly_import_unrelated_families(tmp_path):
     env = {**os.environ, "HERMES_HOME": str(tmp_path)}
     proc = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stderr
+
+
+def test_memory_plugin_non_exclusive_kind_rejected_and_sdk_provider_role_known(tmp_path, caplog):
+    from hermes_cli.plugin_validate import _run_capability_probe
+    from hermes_cli.plugins_manifest import parse_manifest_file
+
+    memo = tmp_path / "memo"
+    memo.mkdir()
+    (memo / "__init__.py").write_text(
+        "from hermes_sdk import Plugin\n"
+        "from hermes_sdk.providers import MemoryProvider\n"
+        "class Local(MemoryProvider):\n"
+        "    name = 'memo'\n"
+        "    def is_available(self): return True\n"
+        "    def initialize(self, session_id, **kwargs): pass\n"
+        "    def get_tool_schemas(self): return []\n"
+        "plugin = Plugin()\n"
+        "plugin.memory(Local)\n",
+        encoding="utf-8",
+    )
+    (memo / "plugin.yaml").write_text(
+        "name: memo\nversion: 1.0.0\nkind: exclusive\ndescription: memo\n", encoding="utf-8",
+    )
+    rec, err = _run_capability_probe(memo, {"kind": "exclusive"})
+    assert rec is not None and err == ""
+
+    (memo / "plugin.yaml").write_text(
+        "name: memo\nversion: 1.0.0\nkind: standalone\ndescription: memo\n", encoding="utf-8",
+    )
+    rec, err = _run_capability_probe(memo, {"kind": "standalone"})
+    assert rec is None and "Memory providers require kind: exclusive in plugin.yaml" in err
+    report = validate_plugin_dir(memo)
+    assert not report.ok and any("Memory providers require kind: exclusive in plugin.yaml" in str(c) for c in report.checks)
+
+    journal = tmp_path / "journal"
+    journal.mkdir()
+    manifest_file = journal / "plugin.yaml"
+    manifest_file.write_text(
+        "name: journal\nversion: 1.0.0\nmanifest_version: 2\nsdk_provider_role: context_engine\n",
+        encoding="utf-8",
+    )
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        parsed = parse_manifest_file(manifest_file, journal, "user", "")
+    assert parsed is not None
+    assert not any("unknown manifest field" in r.getMessage() for r in caplog.records)

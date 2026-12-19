@@ -199,6 +199,30 @@ def registration(module: object) -> Callable[["Registrar"], object] | None:
     return _resolve(module, Activation.start)
 
 
+def _explicit_manifest_kind(ctx: object, module: object) -> str | None:
+    manifest = getattr(ctx, "manifest", None)
+    explicit = getattr(manifest, "kind", None)
+    if isinstance(explicit, str) and explicit.strip():
+        return explicit.strip().lower()
+    from pathlib import Path
+
+    root = getattr(manifest, "path", None)
+    if not root and isinstance(module, ModuleType) and module.__file__:
+        root = str(Path(module.__file__).parent)
+    if not root:
+        return None
+    from pm.plugin_declarations import native_manifest_file, read_native_manifest
+
+    manifest_file = native_manifest_file(Path(root))
+    if manifest_file is None:
+        return None
+    try:
+        raw = read_native_manifest(manifest_file).get("kind")
+    except (OSError, ValueError):
+        return None
+    return raw.strip().lower() if isinstance(raw, str) and raw.strip() else None
+
+
 def inspection(module: object) -> Callable[["PluginContext"], object] | None:
     declaration = _declaration(module)
     if declaration is None or declaration.memory_factory is None:
@@ -207,6 +231,9 @@ def inspection(module: object) -> Callable[["PluginContext"], object] | None:
     collect = None if extras else memory_registration(module)
 
     def inspect(ctx: "PluginContext") -> None:
+        kind = _explicit_manifest_kind(ctx, module)
+        if kind is not None and kind != "exclusive":
+            raise ValueError("Memory providers require kind: exclusive in plugin.yaml")
         if extras:
             raise ValueError(
                 "An exclusive SDK memory plugin cannot also declare "

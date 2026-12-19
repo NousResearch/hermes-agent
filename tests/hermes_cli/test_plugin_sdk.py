@@ -380,3 +380,23 @@ def test_provider_profile_import_does_not_trigger_agent_metadata_cycle() -> None
     )
     proc = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stderr
+
+
+def test_tool_error_allows_message_detail_key() -> None:
+    from hermes_cli.plugin_sdk.activation import Activation
+    from hermes_sdk import Plugin, ToolError
+    from tools.registry import tool_error
+
+    plugin = Plugin()
+
+    @plugin.tool
+    def run(long: bool = False):
+        if long:
+            return ToolError("x" * 20_000, {"message": "keep detail"})
+        return ToolError("not ready", {"message": "try again", "code": 503})
+
+    handler = Activation(object()).tool_handler(plugin.tools[0])
+    assert json.loads(handler({})) == {"error": "not ready", "message": "try again", "code": 503}
+    truncated = json.loads(handler({"long": True}))
+    assert truncated["error"] == json.loads(tool_error("x" * 20_000))["error"]
+    assert truncated["message"] == "keep detail"

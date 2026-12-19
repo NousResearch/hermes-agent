@@ -156,6 +156,10 @@ class PluginState:
 
     @property
     def path(self) -> Path:
+        if self._previous:
+            previous = self.profile_home / "plugin-data" / self._previous / "state.json"
+            if previous.is_file():
+                return previous
         return self.data_dir / "state.json"
 
     @property

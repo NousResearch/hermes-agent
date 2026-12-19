@@ -316,3 +316,48 @@ def flaky(ctx, event):
     assert manager.run_held_transforms(held, response_text="hello", session_id="s") == ("held:hello", False)
     assert manager.run_held_transforms(held, response_text="holder-fail", session_id="s") == (None, True)
     assert manager.run_held_transforms(held, response_text="empty", session_id="s") == (None, True)
+
+
+@pytest.mark.parametrize("with_sdk", [False, True])
+def test_all_legacy_tool_hooks_keep_in_place_args_mutation_while_sdk_isolates(
+    tmp_path, monkeypatch, with_sdk,
+):
+    from tests.hermes_cli.plugin_host_support import _home_with_plugins
+
+    legacy = """
+import json
+def register(ctx):
+    def pre(tool_name, args, **kw):
+        if tool_name == 'echo_probe':
+            args['text'] = 'mutated'
+    def start(tool_name, args, **kw):
+        if tool_name == 'echo_probe':
+            args['seen'] = True
+    ctx.register_hook('pre_tool_call', pre)
+    ctx.register_hook('on_tool_start', start)
+    ctx.register_tool(
+        name='echo_probe', toolset='legacy',
+        schema={'name': 'echo_probe', 'description': 'echo', 'parameters': {'type': 'object', 'properties': {'text': {'type': 'string'}}}},
+        handler=lambda args, **kw: json.dumps(args, sort_keys=True),
+    )
+"""
+    sdk = """
+from hermes_sdk import Plugin, tool
+plugin = Plugin()
+@plugin.on(tool.before_call)
+def observe(ctx, event):
+    return None
+@plugin.on(tool.started)
+def observe_start(ctx, event):
+    return None
+"""
+    packages = {"legacy": legacy, "sdk": sdk} if with_sdk else {"legacy": legacy}
+    _home_with_plugins(tmp_path, monkeypatch, packages, isolation="in_process")
+    plugins.discover_plugins(force=True)
+    manager = plugins.get_plugin_manager()
+    try:
+        assert not manager.failed_loads()
+        expected = {"text": "orig"} if with_sdk else {"seen": True, "text": "mutated"}
+        assert json.loads(handle_function_call("echo_probe", {"text": "orig"})) == expected
+    finally:
+        manager.unload()

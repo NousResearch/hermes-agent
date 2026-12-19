@@ -254,7 +254,7 @@ def test_provider_store_keeps_the_legacy_login_for_upgrade_and_rollback(tunes):
     assert any("Hermes provider" in p for p in oauth_admission_problems(manifest, _home() / "plugins" / "qwen-oauth"))
 
 
-def test_provider_store_cleanup_ownership_nested_keys_surface_and_unscoped_error(tunes, tmp_path, monkeypatch):
+def test_provider_store_cleanup_ownership_nested_keys_surface_and_unscoped_error(tunes, tmp_path, monkeypatch, capsys):
     from agent.secret_scope import UnscopedSecretError
     from hermes_cli import plugin_oauth, plugin_provider_requests as ppr
     from hermes_cli.plugins_cmd_catalog import plugin_surface, surface_delta
@@ -287,6 +287,10 @@ def test_provider_store_cleanup_ownership_nested_keys_surface_and_unscoped_error
     assert ctx_oauth is not None
     facade = plugin_oauth.PluginOAuth(Path(ctx_oauth), lambda: _home())
     assert facade.sign_out("tunes") is False
+    capsys.readouterr()
+    assert handle_auth_action("logout", argparse.Namespace(), "tunes:tunes") is True
+    logout_out = capsys.readouterr().out
+    assert "not written by this plugin" in logout_out and "was removed" not in logout_out
     assert _auth_json()["providers"]["tunes"] == {"access_token": "foreign-token"}
     assert _auth_json()["credential_pool"]["tunes"] == [{"access_token": "pool-keep"}]
 

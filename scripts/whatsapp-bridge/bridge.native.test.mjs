@@ -390,6 +390,29 @@ import {
 }
 
 {
+  for (const [filePath, fileName, expectedMime] of [
+    ['/tmp/song.mp3', 'song.mp3', 'audio/mpeg'],
+    ['/tmp/clip.m4a', 'clip.m4a', 'audio/mp4'],
+    ['/tmp/notes.txt', 'notes.txt', 'text/plain'],
+    ['/tmp/data.csv', 'data.csv', 'text/csv'],
+    ['/tmp/slides.pptx', 'slides.pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'],
+    ['/tmp/bundle.zip', 'bundle.zip', 'application/zip'],
+    ['/tmp/cache/abc123', 'invoice.pdf', 'application/pdf'],
+    ['/tmp/v1.0/blob', 'recording.mp3', 'audio/mpeg'],
+  ]) {
+    const payload = mediaPayloadForFile({
+      buffer: Buffer.from('data'),
+      filePath,
+      mediaType: 'document',
+      fileName,
+    });
+    assert.equal(payload.mimetype, expectedMime, `${filePath} (${fileName}) should resolve to ${expectedMime}`);
+    assert.equal(payload.fileName, fileName);
+  }
+  console.log('  ✓ document attachments resolve audio/text/office/archive MIME types and fall back to fileName extension');
+}
+
+{
   const payload = buildPollPayload({
     question: 'Proceed?',
     options: ['Approve', 'Deny'],

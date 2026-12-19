@@ -298,7 +298,7 @@ def _run_worker_turns(agent, frame, history):
                                           **({'task_id': task_id} if task_id else {}),
                                           **({'turn_author': author} if author is not None else {}))
     from hermes_cli.turn_exit import credential_failure_flags, turn_exit_code
-    code, last_output, steer = 1, '', None
+    code, last_output, steer, error = 1, '', None, None
     try:
         result = _run_task_turns(agent, frame, history, context)
         code = turn_exit_code(result, kanban_worker=True)
@@ -313,22 +313,40 @@ def _run_worker_turns(agent, frame, history):
         return result
     except Exception as exc:
         code = turn_exit_code(None, kanban_worker=True, **credential_failure_flags(exc))
+        # Book WHY beside the exit code: a startup fatal that dies with no reply printed
+        # otherwise reaches the board as nothing but ``rc=1``.
+        error = startup_failure_reason(exc)
         raise
     finally:
-        _record_worker_result(context, code, last_output, steer)
+        _record_worker_result(context, code, last_output, steer, error=error)
+
+
+_STARTUP_ERROR_CAP = 300
+
+
+def startup_failure_reason(exc):
+    """A named, bounded reason for a worker that died before its work: ``Type: message``,
+    redacted like every other card-facing value. Deliberately GENERAL — an unresolvable
+    forced-load skill was the live incident, but every startup-time fatal must reach the card
+    as a named reason instead of a silent rc=1 with empty output."""
+    from hermes_cli import kanban_db as kb
+    return kb.redact_review_value(f'{type(exc).__name__}: {exc}'.strip())[:_STARTUP_ERROR_CAP]
 
 
 def record_start_failure(frame, exc):
     """The worker died before any turn ran (agent construction resolves credentials): book the
-    one-shot CLI's credential exit (75 quota wall / 78 re-login / 1) instead of a bare crash."""
+    one-shot CLI's credential exit (75 quota wall / 78 re-login / 1) instead of a bare crash,
+    and the reason beside it — the retry-then-give-up cycle must be self-explaining from the
+    board alone."""
     context = json.loads(frame['policy'].get('kanban_json') or 'null')
     if context is None:
         return
     from hermes_cli.turn_exit import credential_failure_flags, turn_exit_code
-    _record_worker_result(context, turn_exit_code(None, kanban_worker=True, **credential_failure_flags(exc)), '')
+    _record_worker_result(context, turn_exit_code(None, kanban_worker=True, **credential_failure_flags(exc)), '',
+                          error=startup_failure_reason(exc))
 
 
-def _record_worker_result(context, code, last_output, pending_steer=None):
+def _record_worker_result(context, code, last_output, pending_steer=None, error=None):
     _TURNS_DONE.set()
     import os
     from hermes_cli.kanban_db_connect import connect_closing
@@ -339,7 +357,8 @@ def _record_worker_result(context, code, last_output, pending_steer=None):
             # result in the immutable attempt event stream instead.
             kb._append_event(conn, context['task_id'], 'worker_result',
                 {'pid': os.getpid(), 'claim_lock': context['claim_lock'], 'exit_code': code,
-                 'last_output': last_output, **({'pending_steer': pending_steer} if pending_steer else {})},
+                 'last_output': last_output, **({'pending_steer': pending_steer} if pending_steer else {}),
+                 **({'error': error} if error else {})},
                 run_id=context['run_id'])
 
 
@@ -445,7 +464,12 @@ def _run_task_turns(agent, frame, history, context):
     from agent.skill_commands import build_preloaded_skills_prompt
     skills, loaded, missing = build_preloaded_skills_prompt(context['skills'], task_id=agent.session_id)
     if missing and not loaded:
-        raise ValueError('kanban_skills_unavailable')
+        # Name the offenders and the profile that lacks them: this raise ends the attempt, and the
+        # board must show WHY. Silent version shipped twice-crashed cards (rc=1, empty log; the
+        # cause only surfaced through a manual `hermes -p <profile> chat -s <skill>` run).
+        from agent.skill_commands import format_missing_skills
+        raise ValueError(f"kanban_skills_unavailable: {format_missing_skills(missing)} — none of the "
+                         f"card's forced skills resolve for assignee profile {context['profile']!r}")
     prompt = '\n\n'.join(p for p in (skills, context['context'], frame['text']) if p)
     result = _run_card_turn(agent, context, prompt, history, turn_author=KANBAN_TURN_AUTHOR)
 

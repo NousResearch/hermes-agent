@@ -135,6 +135,11 @@ def _exit_code(receipt, params, board_db):
         raise GatewayClientError('Kanban execution unknown; retained by owner')
     from gateway.session_kanban import worker_result
     result = worker_result(board_db, params)
+    # A startup fatal is booked as ``error`` on the attempt's worker_result event and prints no
+    # reply of its own: name it on the log too, so the dead-worker sweep's crashed record quotes
+    # the reason instead of ``rc=1`` with empty output.
+    if result.get('error'):
+        print(f'kanban worker startup failed: {result["error"]}', file=sys.stderr, flush=True)
     # The attempt's reply ends the log, as a one-shot worker's did: crash diagnostics quote it.
     if result.get('last_output'):
         print(result['last_output'])

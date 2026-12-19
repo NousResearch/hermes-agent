@@ -56,7 +56,7 @@ def _args(live: bool = True) -> argparse.Namespace:
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch):
     """Strip backend credentials so each test opts in explicitly."""
-    for var in ("FIRECRAWL_API_KEY", "FAL_KEY", "OPENAI_API_KEY",
+    for var in ("FIRECRAWL_API_KEY", "FIRECRAWL_API_URL", "FAL_KEY", "OPENAI_API_KEY",
                 "ELEVENLABS_API_KEY", "GROQ_API_KEY"):
         monkeypatch.delenv(var, raising=False)
     # Default: empty config, no MCP servers, local tts/stt.
@@ -120,6 +120,20 @@ class TestConfiguredOnlySelection:
         results = {r.name: r for r in run_live_checks(issues)}
         assert results["Firecrawl"].status == "fail"
         assert any("FIRECRAWL" in i or "Firecrawl" in i for i in issues)
+
+    def test_self_hosted_firecrawl_skips_cloud_credit_probe(self, monkeypatch):
+        monkeypatch.setenv("FIRECRAWL_API_KEY", "fc-local")
+        monkeypatch.setenv("FIRECRAWL_API_URL", "http://127.0.0.1:3002")
+
+        def _no_net(*a, **k):
+            raise AssertionError("HTTP call made for self-hosted Firecrawl")
+
+        monkeypatch.setattr(doctor_live, "_http_get", _no_net)
+        issues: list[str] = []
+        results = {r.name: r for r in run_live_checks(issues)}
+        assert results["Firecrawl"].status == "skip"
+        assert "self-hosted" in results["Firecrawl"].detail
+        assert issues == []
 
 
     def test_mcp_servers_probed_per_configured_server(self, monkeypatch):

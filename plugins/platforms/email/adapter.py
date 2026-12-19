@@ -618,10 +618,10 @@ class EmailAdapter(BasePlatformAdapter):
             return True
         except smtplib.SMTPAuthenticationError as e:
             # 535 is ambiguous (wrong password vs transient throttling after IMAP burst, #161791),
-            # so retry up to _SMTP_AUTH_RETRY_LIMIT consecutive 5xx replies; 4xx never spends budget.
-            temporary = 400 <= (e.smtp_code or 0) < 500
-            streak = EmailAdapter._smtp_auth_streak.get(self._address, 0) + (0 if temporary else 1)
-            retryable = temporary or streak < EmailAdapter._SMTP_AUTH_RETRY_LIMIT
+            # so retry up to _SMTP_AUTH_RETRY_LIMIT 5xx replies since last login; 4xx/malformed never spend budget.
+            permanent_5xx = 500 <= (e.smtp_code or 0) < 600
+            streak = EmailAdapter._smtp_auth_streak.get(self._address, 0) + (1 if permanent_5xx else 0)
+            retryable = (not permanent_5xx) or streak < EmailAdapter._SMTP_AUTH_RETRY_LIMIT
             if retryable:
                 EmailAdapter._smtp_auth_streak[self._address] = streak
             else:
@@ -629,9 +629,9 @@ class EmailAdapter(BasePlatformAdapter):
                 # fix starts with a fresh retry budget rather than failing on its first transient 535.
                 EmailAdapter._smtp_auth_streak.pop(self._address, None)
             suffix = (
-                "(temporary 4xx rejection; will retry)"
-                if temporary
-                else f"(consecutive failure {streak}/{EmailAdapter._SMTP_AUTH_RETRY_LIMIT})"
+                f"(consecutive failure {streak}/{EmailAdapter._SMTP_AUTH_RETRY_LIMIT})"
+                if permanent_5xx
+                else "(temporary 4xx rejection; will retry)"
             )
             detail = (f"SMTP authentication failed for {self._address}: {e} {suffix}. Check "
                       "EMAIL_PASSWORD (for Gmail/Outlook this must be an app password, not the account password).")

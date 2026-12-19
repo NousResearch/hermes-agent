@@ -19,7 +19,7 @@ The Signal adapter uses `httpx` (already a core Hermes dependency) for all commu
 ## Prerequisites
 
 - **signal-cli** — Java-based Signal client ([GitHub](https://github.com/AsamK/signal-cli))
-- **Java 25+** runtime — required by current signal-cli 0.14.x releases
+- **Java 25+** for the [JVM build](https://github.com/AsamK/signal-cli#installation). The Linux native build runs without Java.
 - **A phone number** with Signal installed (for linking as a secondary device), or a numberless Signal account for the same linking flow
 
 ### Installing signal-cli
@@ -44,7 +44,7 @@ JRE remains the fallback when no native build exists for your architecture.
 :::caution
 signal-cli is **not** in apt or snap repositories. The Linux install above downloads directly from [GitHub releases](https://github.com/AsamK/signal-cli/releases).
 
-Current signal-cli 0.14.x builds require Java 25 or newer. Distro-packaged
+The signal-cli 0.14.x JVM builds require Java 25 or newer. Distro-packaged
 Java 21 fails with `UnsupportedClassVersionError`, and older signal-cli 0.13.x
 builds are rejected by Signal's servers as deprecated.
 :::
@@ -121,8 +121,8 @@ Keep this running in the background. You can use `systemd`, `tmux`, `screen`, or
 Verify it's running:
 
 ```bash
-curl http://127.0.0.1:8080/api/v1/check
-# Expect HTTP 200; the body carries no version field — use `signal-cli --version` instead
+curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/api/v1/check
+# Expect 200 even with an empty body. Use signal-cli --version to check the version.
 ```
 
 ---
@@ -298,10 +298,10 @@ The adapter monitors the SSE connection and automatically reconnects if:
 | **"signal-cli not found on PATH"** | Install signal-cli and ensure it's in your PATH. Do not substitute `bbernhard/signal-cli-rest-api` unless your Hermes version explicitly documents support for it. |
 | **`UnsupportedClassVersionError` on startup** | Install Java 25+ and set `JAVA_HOME` for the signal-cli daemon. |
 | **`Verify error: StatusCode: 499` / `DeprecatedVersionException`** | Upgrade to signal-cli 0.14.x or newer. Older clients are rejected by Signal's servers. |
-| **`409 AlreadyVerifiedException` during registration** | Complete and delete the Signal account once in the mobile app to clear the server-side registration state, then retry `signal-cli register --captcha`. |
+| **`409 AlreadyVerifiedException` during registration** | For an existing account, use `signal-cli link`. **Never delete an active account to clear this error.** For a new bot number stuck after interrupted registration, the [reporter](https://github.com/NousResearch/hermes-agent/issues/31674) completed registration on the phone, [permanently deleted the temporary account](https://support.signal.org/hc/en-us/articles/360007061192-Delete-Account) in the app, then retried registration with a fresh CAPTCHA. |
 | **`RATE_LIMIT_FAILURE` on the first message to a new recipient** | Signal can rate-limit a new account that starts conversations, with `retryAfterSeconds` as high as `86400` (24 hours). Let the recipient message the bot first, or wait out `retryAfterSeconds` and retry once. |
 | **`updateAccount`, `updateProfile` or `listDevices` hangs** | The running daemon holds the account lock, so a second `signal-cli` process waits for it. Stop the daemon, run the command, then start the daemon again. |
-| **Connection keeps dropping** | Check signal-cli logs for errors. Ensure Java 25+ is installed. |
+| **Connection keeps dropping** | Check signal-cli logs for errors. For the JVM build, verify the daemon uses Java 25+. |
 | **Gateway starts before signal-cli after reboot** | Add a systemd drop-in that waits for `http://127.0.0.1:8080/api/v1/check`, or rely on the gateway reconnect watcher to recover after startup. |
 | **Group messages ignored** | Configure `SIGNAL_GROUP_ALLOWED_USERS` with specific group IDs, or `*` to allow all groups. |
 | **Bot responds to no one** | Configure `SIGNAL_ALLOWED_USERS`, use DM pairing, or explicitly allow all users through gateway policy if you want broader access. |
@@ -328,7 +328,7 @@ The adapter monitors the SSE connection and automatically reconnects if:
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `SIGNAL_HTTP_URL` | Yes | — | signal-cli HTTP endpoint |
-| `SIGNAL_ACCOUNT` | Yes | — | Bot phone number (E.164) |
+| `SIGNAL_ACCOUNT` | Yes | — | Bot phone number (E.164) or ACI for a numberless account |
 | `SIGNAL_ALLOWED_USERS` | No | — | Comma-separated phone numbers/UUIDs |
 | `SIGNAL_GROUP_ALLOWED_USERS` | No | — | Group IDs to monitor, or `*` for all (omit to disable groups) |
 | `SIGNAL_ALLOW_ALL_USERS` | No | `false` | Allow any user to interact (skip allowlist) |

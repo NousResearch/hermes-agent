@@ -7,9 +7,10 @@ agent knows what was sent.  Standalone: works from CLI, cron and gateway context
 
 import json
 import logging
+import sqlite3
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from hermes_cli.config import get_hermes_home
 
@@ -105,16 +106,77 @@ def _find_session_id(platform: str, chat_id: str, thread_id: Optional[str] = Non
         data = json.loads(sessions_index.read_text(encoding="utf-8-sig"))
     except Exception:
         return None
+    own_ns = _active_key_namespace()
     for probe in probes:
-        session_id = _find_in_sessions_index(data, platform, chat_id, probe, user_id)
+        session_id = _find_in_sessions_index(
+            data, platform, chat_id, probe, user_id,
+            own_ns=own_ns, session_in_store=_session_exists_in_active_store,
+        )
         if session_id:
             return session_id
     return None
 
 
-def _find_in_sessions_index(data: dict, platform: str, chat_id: str, thread_id: str,
-                            user_id: Optional[str]) -> Optional[str]:
-    """One exact-thread lookup in the pre-migration ``sessions.json`` index."""
+def _active_key_namespace() -> str:
+    """``<ns>`` of the active profile's ``agent:<ns>:...`` session keys."""
+    from gateway.session import _session_key_namespace
+    from persistence_assembly import profile_scope
+    return _session_key_namespace(profile_scope().name).split(":", 1)[1]
+
+
+def _key_namespace(key: object) -> Optional[str]:
+    """Return ``<ns>`` from an ``agent:<ns>:...`` session key, or None if unprefixed."""
+    parts = str(key or "").split(":", 2)
+    return parts[1] if len(parts) >= 3 and parts[0] == "agent" and parts[1] else None
+
+
+def _session_exists_in_active_store(session_id: str) -> bool:
+    """True when *session_id* is a real session row in the active profile's state.db."""
+    from persistence.core.errors import PersistenceError
+    try:
+        from persistence_assembly import open_persistence, profile_scope
+        with open_persistence(profile_scope()) as store:
+            return store.sessions.get(session_id) is not None
+    except (OSError, RuntimeError, ValueError, sqlite3.Error, PersistenceError):
+        return False
+
+
+def _entry_owned_by_other_profile(
+    key: str,
+    entry: dict,
+    own_ns: Optional[str],
+    session_in_store: Optional[Callable[[str], bool]] = None,
+) -> bool:
+    """True when a ``sessions.json`` entry belongs to a different profile (#170246).
+
+    The multiplexed gateway writes every profile's keys into the launch profile's index, but a
+    session id lives only in its owner's state.db, so mirroring a foreign id into this store
+    fails the messages FOREIGN KEY. Standalone and pre-multiplex named profiles also write
+    ``agent:main:`` into their own index, so an ``agent:main:`` entry seen by a named profile
+    is kept only when its session_id exists in the active profile's state.db.
+    """
+    ns = _key_namespace(key) or _key_namespace(entry.get("session_key"))
+    if own_ns is None or ns is None or ns == own_ns:
+        return False
+    if ns != "main":
+        return True
+    sid = entry.get("session_id")
+    return not (sid and session_in_store is not None and session_in_store(str(sid)))
+
+
+def _find_in_sessions_index(
+    data: dict,
+    platform: str,
+    chat_id: str,
+    thread_id: str,
+    user_id: Optional[str],
+    own_ns: Optional[str] = None,
+    session_in_store: Optional[Callable[[str], bool]] = None,
+) -> Optional[str]:
+    """One exact-thread lookup in the pre-migration ``sessions.json`` index.
+
+    With *own_ns* (the active profile's key namespace), entries owned by another profile are skipped.
+    """
     def _matches(entry: dict) -> bool:
         origin = entry.get("origin") or {}
         return ((origin.get("platform") or entry.get("platform", "")).lower() == platform.lower()
@@ -122,7 +184,9 @@ def _find_in_sessions_index(data: dict, platform: str, chat_id: str, thread_id: 
                 and str(origin.get("thread_id") or "") == thread_id)
 
     # Keys starting with "_" (e.g. the gateway's "_README") are metadata sentinels.
-    candidates = [e for k, e in data.items() if not str(k).startswith("_") and isinstance(e, dict) and _matches(e)]
+    # Match origin before ownership so unrelated entries never trigger a state.db probe.
+    candidates = [e for k, e in data.items() if not str(k).startswith("_") and isinstance(e, dict)
+                  and _matches(e) and not _entry_owned_by_other_profile(k, e, own_ns, session_in_store)]
     if not candidates:
         return None
     if user_id:

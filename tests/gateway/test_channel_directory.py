@@ -395,3 +395,54 @@ class TestChannelAliases:
                  if e["id"] == "120363@g.us"]
         assert names == ["general"]
 
+
+class TestSessionsJsonProfileScoping:
+    """#170246: _build_from_sessions_json must skip foreign profiles' keys in a multiplexed index."""
+
+    @staticmethod
+    def _entry(session_id: str, chat_id: str, name: str, session_key: str | None = None) -> dict:
+        entry = {
+            "session_id": session_id,
+            "chat_type": "dm",
+            "origin": {"platform": "telegram", "chat_id": chat_id, "chat_name": name},
+        }
+        if session_key is not None:
+            entry["session_key"] = session_key
+        return entry
+
+    def test_default_profile_skips_sibling_keys_and_keeps_own_and_legacy(self, tmp_path, monkeypatch):
+        from gateway.channel_directory import _build_from_sessions_json
+
+        (tmp_path / "sessions").mkdir()
+        (tmp_path / "sessions" / "sessions.json").write_text(json.dumps({
+            "agent:main:telegram:dm:111": self._entry("s-own", "111", "Own"),
+            "agent:b:telegram:dm:222": self._entry("s-b", "222", "Sibling"),
+            "telegram:dm:333": self._entry("s-legacy", "333", "Legacy"),
+            "rewritten": self._entry("s-b2", "444", "Rewritten", session_key="agent:b:telegram:dm:444"),
+        }), encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+
+        entries = _build_from_sessions_json("telegram")
+        assert [e["id"] for e in entries] == ["111", "333"]
+
+    def test_named_profile_keeps_own_legacy_main_and_drops_foreign_default_main(self, tmp_path, monkeypatch):
+        from gateway.channel_directory import _build_from_sessions_json
+        from tests.fixtures.storage_seed import seed_session
+        from tests.gateway.fixtures.storage_handles import storage_handle
+
+        b_home = tmp_path / "profiles" / "b"
+        (b_home / "sessions").mkdir(parents=True)
+        b_db = storage_handle(b_home)
+        seed_session(b_db, "s-b-legacy", "telegram")
+        (b_home / "sessions" / "sessions.json").write_text(json.dumps({
+            "agent:main:telegram:dm:111": self._entry("s-default", "111", "ForeignDefault"),
+            "agent:main:telegram:dm:222": self._entry("s-b-legacy", "222", "OwnLegacy"),
+            "agent:b:telegram:dm:333": self._entry("s-b-own", "333", "OwnNamed"),
+            "agent:other:telegram:dm:444": self._entry("s-other", "444", "Other"),
+        }), encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(b_home))
+
+        entries = _build_from_sessions_json("telegram")
+        assert [e["id"] for e in entries] == ["222", "333"]
+
+

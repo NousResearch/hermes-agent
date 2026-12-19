@@ -669,6 +669,16 @@ def _nearest_existing_path(path: Path) -> Path:
 
 
 def _repo_root_for_worktree_target(path: Path) -> Optional[Path]:
+    """The repo owning a worktree under *path*: the nearest ancestor, as written, that is a
+    repo root. Read lexically so a symlinked ``.worktrees`` (worktrees kept on another volume)
+    never moves the anchor to wherever the link points; the resolved walk is kept for a path
+    that reaches its repo only through a link (``~/wt -> <repo>/.worktrees``)."""
+    for candidate in (path, *path.parents):
+        if candidate.is_symlink() or not (candidate / ".git").exists():
+            continue
+        root = _git_toplevel(candidate)
+        if root is not None and _path_key(root) == _path_key(candidate.resolve(strict=False)):
+            return root
     current = _nearest_existing_path(path).resolve(strict=False)
     while True:
         repo_root = _git_toplevel(current)
@@ -685,6 +695,15 @@ def _ensure_git_worktree(repo_root: Path, target: Path, branch_name: str) -> Non
     repo_common = _git_common_dir(repo_root)
     if target.exists() and repo_common is not None and _path_key(_git_common_dir(target)) == _path_key(repo_common):
         return
+    # A parent redirected into another checkout (``.worktrees`` linked into a second repo) would
+    # plant this worktree inside that repo; a link to storage outside any repo is fine (#67609).
+    owner = _git_toplevel(_nearest_existing_path(target.parent))
+    if owner is not None and _path_key(owner) != _path_key(repo_root):
+        raise ValueError(
+            f"worktree target {target} lands in a different git repo ({owner}) than {repo_root}: "
+            "its parent is redirected there (a symlinked .worktrees?). Point it at a folder "
+            "outside any git repo, or inside this one."
+        )
     target.parent.mkdir(parents=True, exist_ok=True)
     if _git_branch_exists(repo_root, branch_name):
         args = ["worktree", "add", str(target), branch_name]
@@ -746,8 +765,10 @@ def _resolve_worktree_workspace(task: Task, *, board: Optional[str] = None) -> t
 
     if requested.exists() and _is_linked_worktree_checkout(requested):
         actual_branch = _git_current_branch(requested)
+        # Hand back the path as written: a symlinked ``.worktrees`` must not swap the card's
+        # ``<repo>/.worktrees/<id>`` for its link target (dispatch persists what we return).
         if actual_branch == branch_name:
-            return requested_resolved, actual_branch
+            return requested, actual_branch
         # The requested path is an existing checkout of a DIFFERENT task's
         # branch (decompose children inherit the root's workspace_path
         # verbatim, so siblings all point here). Reusing it would run this task
@@ -758,10 +779,10 @@ def _resolve_worktree_workspace(task: Task, *, board: Optional[str] = None) -> t
             fallback = fallback_root / ".worktrees" / task.id
             if _path_key(fallback.resolve(strict=False)) != _path_key(requested_resolved):
                 _ensure_git_worktree(fallback_root, fallback, branch_name)
-                return fallback.resolve(strict=False), branch_name
+                return fallback, branch_name
         # No repo to anchor a fallback on (or the occupied path IS this task's
         # own canonical worktree): keep the legacy reuse rather than fail dispatch.
-        return requested_resolved, actual_branch or branch_name
+        return requested, actual_branch or branch_name
 
     repo_root = _git_toplevel(requested)
     if repo_root is not None and _path_key(requested_resolved) == _path_key(repo_root):

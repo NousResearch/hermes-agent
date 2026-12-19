@@ -248,6 +248,35 @@ def test_start_adopting_a_screen_the_sandbox_kept_records_the_marker(monkeypatch
     assert marker["display"] == ":20" and marker["container"] == env._container_id and marker["profile"] == "default"
 
 
+def test_idle_stop_reattaches_to_the_screen_after_gateway_restart(monkeypatch, isolated_home):
+    from bots.desktop import sandbox_host
+
+    marker = sandbox_host._marker()
+    marker.parent.mkdir(parents=True)
+    marker.write_text('{"backend": "DockerEnvironment", "container": "c0ffee"}')
+    runtime.state_dir().mkdir(parents=True, exist_ok=True)
+    runtime.touch_activity()
+    monkeypatch.setattr(runtime, "idle_seconds", lambda: 3600.0)
+    monkeypatch.setattr(runtime, "idle_stop_seconds", lambda: 1800.0)
+    monkeypatch.setattr(sandbox_host, "marker_sandbox_alive", lambda record: record["container"] == "c0ffee")
+    owner = _FakeDocker()
+    registry = []
+
+    def terminal_environment(*, create):
+        if create and not registry:
+            registry.append(owner)
+        return next(iter(registry), None)
+
+    monkeypatch.setattr(placement, "terminal_environment", terminal_environment)
+    monkeypatch.setattr(sandbox_host, "published_env", lambda env, profile: {"DISPLAY": ":20"} if env is owner else {})
+    stopped = []
+    monkeypatch.setattr(sandbox_host, "stop", lambda env, profile: stopped.append(env) or True)
+
+    assert runtime.stop_if_idle()
+    assert stopped == [owner]
+    assert not marker.exists()
+
+
 def test_marker_survives_a_gateway_restart_while_the_container_lives(monkeypatch, isolated_home):
     """After a restart the process-local terminal registry is empty but the persisted container (and the
     Xvnc in it) is still running. The marker must NOT be dropped on that observation: liveness comes from

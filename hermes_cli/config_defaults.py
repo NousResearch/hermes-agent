@@ -2244,10 +2244,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # routing path (fts5 / trigram / like_scan). 0 logs every search. Bridged to
         # HERMES_SEARCH_SLOW_MS.
         "search_slow_ms": 1000,
-        # Transcript guards (a runaway 100k+ row session can exhaust memory when materialized at
-        # once; 0 disables). Max active messages (across the compression lineage) for interactive
-        # resume.
+        # Max active messages across the compression lineage for interactive resume (0 disables the memory guard).
         "max_resume_messages": 20000,
+        # Seconds per acquisition of the state.db startup quarantine lock.
+        "quarantine_lock_timeout": 5.0,
         # Max active messages per session for in-memory export (`hermes sessions export`); checked
         # per session, so full-DB backups of small sessions work.
         "max_export_messages": 20000,

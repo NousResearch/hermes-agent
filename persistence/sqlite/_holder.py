@@ -56,6 +56,7 @@ from persistence.sqlite._state import lockguard as _lockguard
 from persistence.sqlite._state.lockowners import log_write_lock_holders
 from persistence.sqlite._state.write import WriterMutexTimeout, read_site, write_site, writer_mutex_until
 from persistence.sqlite._state.dbfile import (
+    DEFAULT_QUARANTINE_LOCK_TIMEOUT,
     _chmod_pinned_inode, _connect_tracked_db, _fd_is_truly_unlinked, _is_operator_store_link, _prepare_connection_retirement,
     _read_sqlite_application_id, _stat_sqlite_sidecar_identity,
     _watched_sqlite_sidecar_paths, has_invalid_sqlite_header_preopen, quarantine_cross_process_lock,
@@ -209,6 +210,21 @@ def _secure_state_db_files(db_path: Path, *, create_main: bool = False) -> None:
         if not stat.S_ISREG(st.st_mode):
             continue
         _chmod_pinned_inode(path, 0o600)
+
+
+def _configured_quarantine_lock_timeout(home: Path) -> float:
+    # Read the store's config, even when the caller is serving another profile.
+    from hermes_cli.config_effective import load_user_config_effective  # health: allow PLC0415 -- config loading depends on persistence during startup
+
+    sessions = load_user_config_effective(home / "config.yaml", backup=False).get("sessions")
+    value = sessions.get("quarantine_lock_timeout") if isinstance(sessions, dict) else None
+    if not isinstance(value, (int, float, str)) or isinstance(value, bool):
+        return DEFAULT_QUARANTINE_LOCK_TIMEOUT
+    try:
+        timeout = float(value)
+    except (ValueError, OverflowError):
+        return DEFAULT_QUARANTINE_LOCK_TIMEOUT
+    return timeout if 0 < timeout < float("inf") else DEFAULT_QUARANTINE_LOCK_TIMEOUT
 
 
 def _close_time_checkpoint_configurable() -> bool:
@@ -478,17 +494,18 @@ class StoreHolder:
                 # The directory must be writable before the lock file can be created in it; the
                 # directory never vanishes mid-quarantine, so checking it unlocked is race-free.
                 preflight_db_writability(self.db_path, db_label="state.db", directory_only=True)
-                with quarantine_cross_process_lock(self.db_path) as lock_acquired:
+                timeout = _configured_quarantine_lock_timeout(self.db_path.parent)
+                with quarantine_cross_process_lock(self.db_path, timeout=timeout) as lock_acquired:
                     if not lock_acquired:
                         logger.warning(
-                            "startup quarantine lock for %s not acquired within 5s; proceeding",
-                            self.db_path,
+                            "startup quarantine lock for %s not acquired within %gs; proceeding",
+                            self.db_path, timeout,
                         )
                     # Preflight under the lock: unlocked, it can list state.db just before a
                     # concurrent opener renames it aside, and os.access on the vanished path
                     # then reports a writable DB as "read-only for this user".
                     preflight_db_writability(self.db_path, db_label="state.db")
-                    self._handle_quarantine_if_invalid(already_locked=lock_acquired)
+                    self._handle_quarantine_if_invalid(already_locked=lock_acquired, timeout=timeout)
                     self._connect_and_init_with_lock_patience()
             else:
                 # Read-only file/sidecar preflight BEFORE the first connection: an actionable message
@@ -563,7 +580,7 @@ class StoreHolder:
         conn.row_factory = sqlite3.Row
         return conn
 
-    def _handle_quarantine_if_invalid(self, already_locked: bool = False) -> None:
+    def _handle_quarantine_if_invalid(self, already_locked: bool = False, timeout: float | None = None) -> None:
         """Quarantine a zero-byte/headerless state.db so a fresh one can open; if quarantine failed,
         raise the clear message instead of opening the zeroed file."""
         if not (self.db_path.exists() and has_invalid_sqlite_header_preopen(self.db_path)):
@@ -572,7 +589,9 @@ class StoreHolder:
             zsize = self.db_path.stat().st_size
         except OSError:
             zsize = -1
-        qpath = quarantine_invalid_state_db(self.db_path, already_locked=already_locked)
+        if timeout is None:
+            timeout = _configured_quarantine_lock_timeout(self.db_path.parent)
+        qpath = quarantine_invalid_state_db(self.db_path, already_locked=already_locked, timeout=timeout)
         where = f"moved aside to {qpath}" if qpath else "left in place (it could not be moved aside)"
         msg = (
             f"state.db was empty or damaged ({zsize} bytes) and has been {where}; Hermes started with a "

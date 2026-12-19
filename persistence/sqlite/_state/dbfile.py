@@ -629,8 +629,11 @@ def has_invalid_sqlite_header_preopen(path: Path, *, probe_bytes: int = 100, for
     return head is not None and not head.startswith(b"SQLite format 3")
 
 
+DEFAULT_QUARANTINE_LOCK_TIMEOUT = 5.0
+
+
 @contextlib.contextmanager
-def quarantine_cross_process_lock(path: Path, timeout: float = 5.0):
+def quarantine_cross_process_lock(path: Path, timeout: float = DEFAULT_QUARANTINE_LOCK_TIMEOUT):
     """Acquire the cross-process lock for path.quarantine.lock."""
     lock_path = path.with_name(path.name + ".quarantine.lock")
     lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -669,7 +672,9 @@ def quarantine_cross_process_lock(path: Path, timeout: float = 5.0):
             handle.close()
 
 
-def quarantine_invalid_state_db(path: Path, *, already_locked: bool = False) -> Optional[Path]:
+def quarantine_invalid_state_db(
+    path: Path, *, already_locked: bool = False, timeout: float = DEFAULT_QUARANTINE_LOCK_TIMEOUT,
+) -> Optional[Path]:
     """Move a non-SQLite state.db (zeroed or clobbered page 0) aside with its -wal/-shm sidecars,
     preserving bytes; return the quarantine path.  A cross-process lock stops two concurrent
     startups racing: the second re-checks under the lock and finds the file gone (or fresh)."""
@@ -706,14 +711,14 @@ def quarantine_invalid_state_db(path: Path, *, already_locked: bool = False) -> 
 
     if already_locked:
         return _do_quarantine()
-    with quarantine_cross_process_lock(path) as acquired:
+    with quarantine_cross_process_lock(path, timeout=timeout) as acquired:
         if not acquired:
-            logger.error("quarantine lock for %s not acquired within 5s — refusing to "
+            logger.error("quarantine lock for %s not acquired within %gs — refusing to "
                          "quarantine without the cross-process lock. The invalid file "
                          "is left in place. If sessions fail to load, run `hermes sessions recover "
                          "--source <state.db> --inspect-only`, or restore a snapshot with "
                          "`/snapshot list` / `/snapshot restore <id>` (terminal `hermes` chat only).",
-                         path)
+                         path, timeout)
             return None
         return _do_quarantine()
 

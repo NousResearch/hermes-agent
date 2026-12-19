@@ -324,7 +324,7 @@ test('built web freshness follows shared sources and build inputs, not mtimes or
   expect(productCurrent({ source, product: 'web', out })).toBe(false)
   await buildWeb({ source, icons, out })
   expect(readFileSync(path.join(out, 'favicon.ico'), 'utf8')).toBe('changed prepared icon')
-  for (const input of ['apps/shared/src/client.ts', 'scripts/build/web.mjs', 'scripts/build/run-tsrs.mjs', 'pnpm-lock.yaml', 'pnpm-workspace.yaml']) {
+  for (const input of ['apps/shared/src/client.ts', 'scripts/build/web.mjs', 'scripts/build/run-tsrs.mjs', 'scripts/build/react-compiler-cache.mjs', 'pnpm-lock.yaml', 'pnpm-workspace.yaml']) {
     put(source, input, 'changed input')
     expect(productCurrent({ source, product: 'web', out }), input).toBe(false)
     await buildWeb({ source, icons, out })
@@ -497,6 +497,7 @@ test('the Webapp receipt certifies its checkout inputs, not the workspace it com
     ['.npmrc', 'registry=https://mirror.invalid/\n'],
     ['pm/lock.json', '{}'],
     ['scripts/build/webapp.mjs', '// compiler changed'],
+    ['scripts/build/react-compiler-cache.mjs', '// shared cache changed'],
   ]) {
     put(source, input, content)
     expect(current(), input).toBe(false)

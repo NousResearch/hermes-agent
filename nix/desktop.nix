@@ -87,6 +87,8 @@ let
       "scripts/build/run-tsrs.mjs"
       "scripts/build/freshness.mjs"
       "scripts/build/frontend-common.mjs"
+      "scripts/build/react-compiler-cache.mjs"
+      "scripts/build/react-compiler-worker.mjs"
       # product-identity.cjs resolves the channel request through the
       # packaging helper (and its content-types table).
       "scripts/msix-shared.mjs"

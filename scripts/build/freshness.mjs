@@ -33,12 +33,19 @@ const tuiInputs = [
   'ui-tui/scripts/gateway_bootstrap.py', 'ui-tui/scripts/clipboard_image.py',
 ]
 
+// Shared Vite build plugins imported by web/ and apps/desktop/ vite configs.
+const sharedViteBuildHelpers = [
+  'scripts/build/react-compiler-cache.mjs',
+  'scripts/build/react-compiler-worker.mjs',
+]
+
 // The dashboard compiles web/ and apps/shared with prepared icons passed separately.
 // Release metadata (pyproject.toml, uv.lock, raw assets/) and other products' recipes
 // are not its inputs.
 const webInputs = [
   'web', 'apps/shared', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', 'pm/lock.json',
   'scripts/build/web.mjs', 'scripts/build/run-tsrs.mjs', 'scripts/build/frontend-common.mjs', 'scripts/build/freshness.mjs',
+  ...sharedViteBuildHelpers,
 ]
 
 const sharedNonBuildFiles = new Set([
@@ -59,6 +66,7 @@ const webappInputs = [
   'scripts/build/webapp.mjs', 'scripts/build/node-deps.mjs', 'scripts/build/node-deps-lock.mjs',
   'scripts/build/node-deps-heartbeat.mjs', 'scripts/build/node-deps-watcher.mjs', 'scripts/build/node-deps-relay.mjs',
   'scripts/build/frontend-common.mjs', 'scripts/build/freshness.mjs',
+  ...sharedViteBuildHelpers,
 ]
 
 // Native Desktop compiles apps/desktop, apps/shared, and official catalog artwork
@@ -69,6 +77,7 @@ const desktopInputs = [
   'apps/desktop', 'apps/shared', 'apps/docs/public/img/catalog',
   'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', 'pm/lock.json',
   'scripts/build/desktop.mjs', 'scripts/build/run-tsrs.mjs', 'scripts/build/frontend-common.mjs', 'scripts/build/freshness.mjs',
+  ...sharedViteBuildHelpers,
   'scripts/msix-shared.mjs', 'scripts/release-content-types.json',
 ]
 

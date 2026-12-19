@@ -37,7 +37,7 @@ from terminal_backends.local_env_policy import (
     _ALWAYS_STRIP_FOLDED, _ALWAYS_STRIP_KEYS, _HERMES_PROVIDER_ENV_BLOCKLIST,
     _HERMES_PROVIDER_ENV_FORCE_PREFIX, _NUMBERED_SIBLING_RE, _is_always_strip, _is_op_vault_auth,
     _is_hermes_internal_secret, _is_provider_env_blocklisted, _is_terminal_first_party_env,
-    _home_adapter_secret_env, _home_declared_key_env, _matches_terminal_first_party_prefix,
+    _home_adapter_secret_env, _home_declared_key_env, _matches_terminal_first_party_prefix, _otel_header_env,
     _plugin_terminal_env_strip_folded, _plugin_terminal_env_strip_keys,
     _bootstrap_token_env_now, _per_call_secret_env,
     _registered_adapter_secret_env, _registry_adapter_secret_env, _secret_source_bootstrap_env,
@@ -340,6 +340,7 @@ def _filter_secret_env(
         is_env_passthrough, resolve_passthrough_value = (lambda _: False), (lambda _n, fb: fb)
     plugin_strip_folded = frozenset(k.upper() for k in plugin_strip)
     registered = _per_call_secret_env()
+    otel = _otel_header_env()
     # Exact names only (no numbered siblings); unlike provider keys, env_passthrough may register them.
     plugin_secrets = plugin_secret_env()
     for key, value in items.items():
@@ -347,10 +348,10 @@ def _filter_secret_env(
             if not unwrap_force:
                 continue
             key = key[len(_HERMES_PROVIDER_ENV_FORCE_PREFIX):]
-            if not _is_hermes_internal_secret(key):
+            if not _is_hermes_internal_secret(key, otel):
                 out[key] = value
             continue
-        if _is_hermes_internal_secret(key) or key.upper() in plugin_strip_folded:
+        if _is_hermes_internal_secret(key, otel) or key.upper() in plugin_strip_folded:
             continue
         first_party = _is_terminal_first_party_env(key)
         # Tier 1 is stripped here as in hermes_subprocess_env; only the context-gated BUZZ_* carve-out
@@ -447,12 +448,13 @@ def _scrub_credentials(env: dict, *, inherit_credentials: bool) -> dict:
     strip_folded = (_ALWAYS_STRIP_FOLDED | _plugin_terminal_env_strip_folded()
                     | home_secrets | _bootstrap_token_env_now())
     registered = _registry_adapter_secret_env() | _home_declared_key_env()  # home_secrets already strip above
+    otel = _otel_header_env()
     drop_bridge_markers(env)
     for key in list(env):
         if (key.upper() in strip_folded or _is_op_vault_auth(key)
                 or (not inherit_credentials and _is_provider_env_blocklisted(key, registered))
                 or key.startswith(_HERMES_PROVIDER_ENV_FORCE_PREFIX)
-                or _is_hermes_internal_secret(key)):
+                or _is_hermes_internal_secret(key, otel)):
             del env[key]
     return env
 

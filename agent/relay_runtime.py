@@ -343,12 +343,55 @@ class _ProcessRelayPluginConfiguration:
         """Initialize Relay and report whether the resolved configuration needs managed execution."""
         config_path = _configured_plugin_inputs()
         # An explicit file replaces Relay's user file; its system file always remains above either source.
-        activation = _resolve_plugin_awaitable(relay.plugin.initialize({}, additional_plugins_toml=config_path))
+        activation = None
+        if config_path is None:
+            activation = self._initialize_otlp_export(relay)
+        else:
+            from agent import relay_otlp_config
+
+            if warning := relay_otlp_config.explicit_plugins_override_warning():
+                logger.warning("BYO OTel export disabled: %s", warning)
+        if activation is None:
+            activation = _resolve_plugin_awaitable(relay.plugin.initialize({}, additional_plugins_toml=config_path))
         if activation is None:
             raise RuntimeError("NeMo Relay plugin initialization returned no activation handle")
         self._activation = activation
         self._relay = relay
         return _activation_requires_managed_execution(activation)
+
+    @staticmethod
+    def _initialize_otlp_export(relay: Any) -> Any:
+        """Activate the ``telemetry.otlp`` export (agent/relay_otlp_config.py), or return None to let
+        Relay initialize as it would without it. Fails open: a refused or failing export never
+        stops Relay or startup. A host conflict still propagates (another owner holds Relay)."""
+        from agent import relay_otlp_config
+
+        relay_otlp_config.set_active(None)
+        synthesized = relay_otlp_config.synthesize(relay)
+        if synthesized is None:
+            relay_otlp_config.forget_standard_headers(keep_adopted=True)  # no Relay reads a published copy
+            return None
+        try:
+            activation = _resolve_plugin_awaitable(
+                relay.plugin.initialize({}, additional_plugins_toml=synthesized.path))
+        except Exception as exc:
+            relay_otlp_config.forget_standard_headers(keep_adopted=True)
+            if _is_relay_host_conflict(exc):
+                raise
+            logger.warning("BYO OTel export disabled: Relay could not activate telemetry.otlp (%s)", exc)
+            return None
+        finally:
+            synthesized.discard()  # Relay read it during initialize; the activation never re-reads it
+        if activation is None:
+            relay_otlp_config.forget_standard_headers(keep_adopted=True)
+        else:
+            relay_otlp_config.set_active(synthesized.settings)
+            logger.info(
+                "BYO OTel export active: Relay traces -> %s (content_mode=%s)",
+                relay_otlp_config.sanitized_endpoint(synthesized.settings.endpoint),
+                synthesized.settings.content_mode,
+            )
+        return activation
 
     def release(self, owner: Any) -> None:
         """Release one host and clear Relay after the final host exits."""
@@ -376,7 +419,16 @@ class _ProcessRelayPluginConfiguration:
 
         def close_configuration() -> Any:
             if callable(close := getattr(activation, "close", None)):
-                return _resolve_plugin_awaitable(close())
+                try:
+                    return _resolve_plugin_awaitable(close())
+                except Exception:
+                    # Relay 0.11 reports an exporter's final delivery failure (an unreachable OTLP
+                    # collector) as a close error AFTER tearing the host down; the activation is then
+                    # inactive and Relay can be initialized again. Only a live activation is a failure.
+                    if getattr(activation, "is_active", True) is not False:
+                        raise
+                    logger.warning("Relay plugin teardown completed with export delivery failures", exc_info=True)
+                    return None
             raise RuntimeError("NeMo Relay plugin activation has no close method")
 
         for what, step in (
@@ -389,6 +441,11 @@ class _ProcessRelayPluginConfiguration:
                 logger.warning("Hermes Relay plugin %s failed", what, exc_info=True)
                 return False
         self._relay = self._activation = None
+        from agent import relay_otlp_config
+
+        relay_otlp_config.set_active(None)
+        # Relay is gone: its HERMES_OTLP_HEADER_<n> copies must not outlive it in os.environ.
+        relay_otlp_config.forget_standard_headers(keep_adopted=True)
         return True
 
 
@@ -465,6 +522,17 @@ class RelayRuntime:
         """Push a fresh SESSION_SCOPE for ``session`` (bounded by ``SCOPE_OP_TIMEOUT``); record handle + context.
         Subagents parent under their spawning turn/session handle (``resolve_parent`` creates the parent when
         unknown). ``exit_fallback``: at interpreter shutdown the executor refuses futures; push synchronously."""
+        scope_metadata = dict(scope_metadata)
+        if session.session_id and "session_id" not in scope_metadata:
+            scope_metadata["session_id"] = session.session_id
+        if "user_id" not in scope_metadata:
+            try:
+                from agent import relay_otlp_config
+                instance_id = relay_otlp_config._resolved_instance_id()
+            except (ImportError, OSError, ValueError):
+                instance_id = None
+            if instance_id:
+                scope_metadata["user_id"] = instance_id
         parent_handle = None
         if session.parent_session_id:
             with self._sessions_lock:
@@ -1079,6 +1147,16 @@ class RelaySessionCoordinator:
                     **{"hermes.execution_surface": lease.platform or "unknown"},
                 )
             )
+            if lease.session is not None and lease.session.session_id and "session_id" not in turn_metadata:
+                turn_metadata["session_id"] = lease.session.session_id
+            if "user_id" not in turn_metadata:
+                try:
+                    from agent import relay_otlp_config
+                    instance_id = relay_otlp_config._resolved_instance_id()
+                except (ImportError, OSError, ValueError):
+                    instance_id = None
+                if instance_id:
+                    turn_metadata["user_id"] = instance_id
             turn.handle = _warn_on_error(
                 "turn initialization", host.run_in_session, lease.session, host.relay.scope.push,
                 TURN_SCOPE, host.relay.ScopeType.Function, handle=lease.session.handle,

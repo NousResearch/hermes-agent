@@ -85,14 +85,29 @@ def _otlp_config(config: dict[str, Any]) -> dict[str, Any]:
 
 
 def _resolve_headers(headers_env: Optional[dict[str, str]]) -> dict[str, str]:
-    """Resolve {header_name: ENV_VAR_NAME} -> {header_name: value}; missing vars skipped."""
+    """Resolve {header_name: ENV_VAR_NAME} -> {header_name: value}; missing vars skipped. With no
+    ``headers_env``, the adopted standard ``OTEL_EXPORTER_OTLP_HEADERS`` headers (decoded; the
+    variable leaves ``os.environ``, see ``agent.relay_otlp_config.adopt_standard_headers``)."""
+    if not headers_env:
+        from agent.relay_otlp_config import adopt_standard_headers, standard_headers_problem
+
+        standard = adopt_standard_headers()
+        if not standard and (problem := standard_headers_problem()):
+            logger.warning("Gateway Health OTLP export sends no auth header: %s", problem)
+        return standard
+    from hermes_cli.config_secret_refs import is_allowed_otel_header_env_name
+
     resolved: dict[str, str] = {}
-    for header_name, env_name in (headers_env or {}).items():
-        val = os.environ.get(str(env_name))
+    for header_name, env_name in headers_env.items():
+        name = str(env_name).strip()
+        if not is_allowed_otel_header_env_name(name, allow_datadog=True):
+            logger.warning("Gateway Health OTLP export skipped disallowed headers_env entry %s -> %s", header_name, name)
+            continue
+        val = os.environ.get(name)
         if val:
             resolved[str(header_name)] = val
         else:
-            logger.debug("OTLP header %s: env var %s not set; skipping", header_name, env_name)
+            logger.debug("OTLP header %s: env var %s not set; skipping", header_name, name)
     return resolved
 
 

@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import copy
 
+import pytest
+
 from tools.schema_sanitizer import (
+    cut_required_ref_loops,
     sanitize_tool_schemas,
     strip_pattern_and_format,
 )
@@ -630,3 +633,93 @@ def test_registered_tool_schemas_stay_inside_llama_cpp_repetition_limit():
                 if isinstance(val, int) and val >= 2000:
                     offenders.append((name, key, val))
     assert not offenders, offenders
+
+
+def _gemini_required_loop(schema: dict) -> bool:
+    """Independent oracle for Gemini's rule: a $ref loop is legal only through an optional or
+    nullable property, or array items that may be empty."""
+    def edges(node):
+        req = node.get("required") if isinstance(node.get("required"), list) else []
+        for key, val in node.items():
+            if key in ("properties", "patternProperties") and isinstance(val, dict):
+                for name, child in val.items():
+                    yield child, key == "properties" and name not in req
+            elif key in ("anyOf", "oneOf", "allOf") and isinstance(val, list):
+                for child in val:
+                    yield child, False
+            elif key == "items" and isinstance(val, dict):
+                yield val, not node.get("minItems")
+            elif key == "additionalProperties" and isinstance(val, dict):
+                yield val, False
+
+    def resolve(ref):
+        node = schema
+        for tok in ref[2:].split("/") if ref != "#" else ():
+            node = node[tok]
+        return node
+
+    def reaches(node, start, seen):
+        if nullable(node):
+            return False
+        ref = node.get("$ref")
+        if ref == start:
+            return True
+        if ref and ref not in seen and reaches(resolve(ref), start, seen | {ref}):
+            return True
+        return any(not opt and reaches(child, start, seen) for child, opt in edges(node))
+
+    def nullable(node):
+        return node.get("nullable") and "type" in node and "$ref" not in node
+
+    starts = [f"#/$defs/{n}" for n in schema.get("$defs", {})] + ["#"]
+    return any(not nullable(resolve(s)) and any(not opt and reaches(child, s, frozenset())
+                                                for child, opt in edges(resolve(s))) for s in starts)
+
+
+_LOOPS = {
+    "required self-loop": {"type": "object", "properties": {"v": {"$ref": "#/$defs/n"}}, "required": ["v"],
+                           "$defs": {"n": {"type": "object", "properties": {"c": {"$ref": "#/$defs/n"}},
+                                           "required": ["c"]}}},
+    "anyOf JSON value": {"type": "object", "properties": {"v": {"$ref": "#/$defs/a"}}, "required": ["v"],
+                         "$defs": {"a": {"type": "object", "required": ["items"], "properties": {
+                             "items": {"anyOf": [{"type": "string"}, {"$ref": "#/$defs/a"}]}}}}},
+    "indirect A->B->A": {"type": "object", "properties": {"a": {"$ref": "#/$defs/A"}}, "required": ["a"],
+                         "$defs": {"A": {"type": "object", "properties": {"b": {"$ref": "#/$defs/B"}}, "required": ["b"]},
+                                   "B": {"type": "object", "properties": {"a": {"$ref": "#/$defs/A"}}, "required": ["a"]}}},
+    "additionalProperties": {"type": "object", "properties": {"v": {"$ref": "#/$defs/j"}}, "required": ["v"],
+                             "$defs": {"j": {"anyOf": [{"type": "string"},
+                                                       {"type": "object", "additionalProperties": {"$ref": "#/$defs/j"}}]}}},
+    "null anyOf branch": {"type": "object", "properties": {"v": {"$ref": "#/$defs/n"}}, "required": ["v"],
+                          "$defs": {"n": {"type": "object", "required": ["c"], "properties": {
+                              "c": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/n"}]}}}}},
+    "root self-ref": {"type": "object", "required": ["next"],
+                      "properties": {"next": {"anyOf": [{"type": "string"}, {"$ref": "#"}]}}},
+}
+_LEGAL = {
+    "optional property loop": {"type": "object", "properties": {"v": {"$ref": "#/$defs/n"}}, "required": ["v"],
+                               "$defs": {"n": {"type": "object", "properties": {"c": {"$ref": "#/$defs/n"}}}}},
+    "possibly-empty items loop": {"type": "object", "properties": {"v": {"$ref": "#/$defs/n"}}, "required": ["v"],
+                                  "$defs": {"n": {"type": "object", "required": ["kids"], "properties": {
+                                      "kids": {"type": "array", "items": {"$ref": "#/$defs/n"}}}}}},
+    "nullable def loop": {"type": "object", "properties": {"v": {"$ref": "#/$defs/n"}}, "required": ["v"],
+                          "$defs": {"n": {"type": "object", "nullable": True, "required": ["c"],
+                                          "properties": {"c": {"$ref": "#/$defs/n"}}}}},
+    "acyclic refs": {"type": "object", "properties": {"v": {"$ref": "#/$defs/s"}}, "required": ["v"],
+                     "$defs": {"s": {"type": "string"}}},
+}
+
+
+@pytest.mark.parametrize("name", sorted({**_LOOPS, **_LEGAL}))
+def test_cut_required_ref_loops_leaves_no_gemini_rejected_loop_and_keeps_legal_schemas(name):
+    """Gemini 400s the whole request on a required-only $ref loop (live: "ref loops are only
+    supported if they include optional or nullable property values..."). After the cut no such
+    loop remains; a schema Gemini already accepts comes back as the very same tools list."""
+    tools = [_tool("t", copy.deepcopy({**_LOOPS, **_LEGAL}[name]))]
+    out = cut_required_ref_loops(tools)
+    params = out[0]["function"]["parameters"]
+    assert not _gemini_required_loop(params)
+    if name in _LEGAL:
+        assert out is tools
+    else:
+        assert _gemini_required_loop(tools[0]["function"]["parameters"])  # input untouched
+        assert out is not tools

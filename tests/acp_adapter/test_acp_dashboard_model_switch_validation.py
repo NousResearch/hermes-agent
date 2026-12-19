@@ -74,6 +74,30 @@ def test_acp_explicit_provider_prefix_becomes_explicit_provider(monkeypatch):
     assert made["requested_provider"] == "anthropic" and made["base_url"] == "https://api.anthropic.com"
 
 
+@pytest.mark.asyncio
+async def test_acp_set_session_model_accepts_a_cached_named_provider_id(monkeypatch):
+    cfg = {"providers": {"relay": {"name": "Relay", "base_url": "https://relay.example/v1"}}}
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: cfg)
+    seen = {}
+
+    def switch(**kwargs):
+        seen.update(kwargs)
+        return ModelSwitchResult(
+            success=True, new_model=kwargs["raw_input"], target_provider=kwargs["explicit_provider"]
+        )
+
+    monkeypatch.setattr("hermes_cli.model_switch.switch_model", switch)
+    agent, made = _acp_agent()
+    state = _state()
+    agent.session_manager.get_session = lambda sid: state
+
+    response = await agent.set_session_model("relay:vendor/model:latest", "s1")
+
+    assert response is not None
+    assert seen["explicit_provider"] == made["requested_provider"] == "custom:relay"
+    assert seen["raw_input"] == state.model == "vendor/model:latest"
+
+
 def test_acp_set_session_model_runs_switch_model_off_the_event_loop(monkeypatch):
     """``switch_model`` does ~10 s of sync network I/O on a cold cache; ACP must run it on a
     worker thread (like the gateway) or every session in the process stalls."""

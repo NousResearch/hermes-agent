@@ -428,7 +428,7 @@ class AuthorityConnection:
         from tui_gateway.connection_capabilities import apply_deferred_capabilities, owner_draining
         draining = bool(getattr(getattr(self.authority, 'runner', None), '_draining', False))
         if not draining:
-            apply_deferred_capabilities(self.transport)
+            apply_deferred_capabilities(getattr(self, 'transport', None))
         with owner_draining(draining):
             return await self._dispatch_checked(request, rid, method, params)
 

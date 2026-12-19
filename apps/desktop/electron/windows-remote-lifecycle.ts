@@ -364,15 +364,15 @@ function powerShellErrorDetail(value) {
 
 async function detectRemotePlatform(ssh, explicitHermesPath = '') {
   try {
-    const output = (await ssh.exec('uname -s; uname -m')).trim().split('\n')
+    const posix = await ssh.posixPlatform()
 
-    if (output[0] === 'Linux' || output[0] === 'Darwin') {
-      return { os: output[0], arch: output[1] || '' }
+    if (posix) {
+      return posix
     }
   } catch (error: any) {
-    // uname failing is the expected Windows fall-through; a TRANSPORT failure
-    // (auth/host-key/timeout/unreachable) is not a platform verdict — surface it
-    // as itself instead of letting the probe chain end in 'unsupported-platform'.
+    // A TRANSPORT failure (auth/host-key/timeout/unreachable) is not a platform
+    // verdict — surface it as itself instead of letting the probe chain end in
+    // 'unsupported-platform'.
     if (TRANSPORT_KINDS.has(error?.kind)) {
       throw error
     }

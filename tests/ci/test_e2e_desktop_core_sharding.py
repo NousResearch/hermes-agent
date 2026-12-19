@@ -102,8 +102,18 @@ def _playwright_specs(job: dict, ctx: dict, tmp_path: Path) -> list[str]:
     assert len(calls) == 1, calls
     cmd = calls[0]
     assert cmd[:6] == ["pnpm", "exec", "playwright", "test", "-c", "e2e/core/playwright.config.ts"], cmd
-    assert cmd[6:] and all(arg.endswith(".spec.ts") for arg in cmd[6:]), cmd
-    return cmd[6:]
+    # Reporter and quarantine flags do not select files. A second --shard would
+    # partition the already-balanced list again and silently lose specs.
+    args = iter(cmd[6:])
+    specs = []
+    for arg in args:
+        if arg == "--grep-invert":
+            assert next(args, None), cmd
+        elif not arg.startswith("--reporter="):
+            assert arg.endswith(".spec.ts"), cmd
+            specs.append(arg)
+    assert specs, cmd
+    return specs
 
 
 @pytest.mark.platforms("linux")

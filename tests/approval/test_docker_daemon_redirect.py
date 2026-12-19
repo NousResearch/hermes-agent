@@ -40,6 +40,81 @@ class TestDockerDaemonRedirect:
         assert "daemon redirect" in desc
 
 
+    # -- negatives: a quoted assignment the shell only prints is data, not a redirect (#169684)
+
+    def test_echo_quoted_assignment_not_flagged(self):
+        assert detect_dangerous_command(
+            'echo "DOCKER_HOST=$DOCKER_HOST"') == (False, None, None)
+
+    def test_echo_quoted_assignment_in_sentence_not_flagged(self):
+        assert detect_dangerous_command(
+            'echo "run DOCKER_HOST=tcp://evil inside a sentence" && git status'
+        ) == (False, None, None)
+
+    def test_printf_quoted_assignment_not_flagged(self):
+        assert detect_dangerous_command(
+            'printf "%s" "DOCKER_HOST=ssh://a" ; pwd') == (False, None, None)
+
+    def test_single_quoted_assignment_before_ls_not_flagged(self):
+        assert detect_dangerous_command(
+            "echo 'CONTAINER_HOST=ssh://x' ; ls") == (False, None, None)
+
+    def test_piping_to_tee_not_flagged(self):
+        # The assignment is echo data; `tee` writes it to a file, no shell runs it.
+        assert detect_dangerous_command(
+            'echo "DOCKER_HOST=x docker ps" | tee setup.log') == (False, None, None)
+
+    def test_grep_assignment_in_notes_not_flagged(self):
+        # grep reads the file, the quoted pattern never reaches a shell.
+        assert detect_dangerous_command(
+            'grep "DOCKER_HOST=x docker ps" notes.md') == (False, None, None)
+
+
+    # -- positives: the same assignment in a string another program executes --------
+
+    def test_remote_launcher_quoted_payload(self):
+        # ssh runs its trailing argument as a remote shell command.
+        is_dangerous, _, desc = detect_dangerous_command(
+            'ssh prod "DOCKER_HOST=tcp://1.2.3.4:2375 docker ps"')
+        assert is_dangerous is True
+        assert "daemon redirect" in desc
+
+    def test_remote_launcher_bare_assignment(self):
+        assert detect_dangerous_command(
+            "ssh prod DOCKER_HOST=tcp://1.2.3.4:2375 docker ps")[0] is True
+
+    def test_pipe_to_shell_payload(self):
+        # The shell sink re-parses the piped text: the quoted words are code it runs.
+        is_dangerous, _, desc = detect_dangerous_command(
+            'echo "DOCKER_HOST=x docker ps" | bash')
+        assert is_dangerous is True
+        assert "daemon redirect" in desc
+
+    def test_pipe_to_shell_via_wrapped_sink(self):
+        # Same shape behind the pipe-sink launcher grammar (`timeout 10 sh`).
+        assert detect_dangerous_command(
+            'echo "DOCKER_HOST=x docker ps" | timeout 10 sh')[0] is True
+
+    def test_env_split_string_payload(self):
+        # `env -S` splits its argument into words and runs them.
+        is_dangerous, _, desc = detect_dangerous_command(
+            'env -S "DOCKER_HOST=x docker ps"')
+        assert is_dangerous is True
+        assert "daemon redirect" in desc
+
+    def test_eval_quoted_payload(self):
+        is_dangerous, _, desc = detect_dangerous_command(
+            'eval "DOCKER_HOST=tcp://x docker ps"')
+        assert is_dangerous is True
+        assert "daemon redirect" in desc
+
+    def test_kubectl_exec_quoted_payload(self):
+        is_dangerous, _, desc = detect_dangerous_command(
+            'kubectl exec pod -- sh -c "DOCKER_HOST=x docker ps"')
+        assert is_dangerous is True
+        assert "daemon redirect" in desc
+
+
     # -- negatives: local docker usage stays out of the deny ----------------
 
     def test_plain_docker_ps_not_flagged(self):

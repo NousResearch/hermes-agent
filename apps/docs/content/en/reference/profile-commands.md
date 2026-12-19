@@ -80,9 +80,13 @@ Creates a new agent.
 | Argument / Option | Description |
 |-------------------|-------------|
 | `<name>` | Name for the new agent. Must be a valid directory name (alphanumeric, hyphens, underscores). |
-| `--clone` | Copy `config.yaml`, `.env`, `SOUL.md`, skills, the curated `memories/MEMORY.md` / `memories/USER.md`, and the active `memory.provider`'s own config (`<provider>/` or `<provider>.json`, e.g. `hindsight/config.json`) from the current agent. Sessions, `state.db` and cron jobs are not copied. |
+| `--clone` | Copy `config.yaml`, `.env`, `SOUL.md`, skills, the curated `memories/MEMORY.md` / `memories/USER.md`, and the active `memory.provider`'s own config (`<provider>/` or `<provider>.json`, e.g. `hindsight/config.json`) from the current agent. Sessions, `state.db` and cron jobs are not copied. Messaging bot tokens and allowlists are left behind unless you add `--clone-channels`. |
 | `--clone-all` | Copy everything (config, memories, skills, plugins) from the current agent. Excludes per-agent history: sessions, `state.db`, backups, state-snapshots, checkpoints — and cron jobs, which stay bound to the source agent (a clone that inherited them would fire every job twice). When the source is the default agent, the machine-scoped local-model trees (`models/`, `runtimes/`, `node/`) are also skipped — the same trees `hermes backup` excludes — and so are the host's own `portal-recovery/` and `lost+found/` at the root of `~/.hermes` (Hermes Cloud's recovery snapshots and the volume's `lost+found/`, often unreadable by the agent). |
 | `--clone-from <profile>` | Clone config/skills/SOUL from a specific agent instead of the current one. Implies `--clone` unless paired with `--clone-all`. |
+| `--clone-channels` | Also copy the source agent's messaging channels (bot tokens, allowlists, platform sections). Two agents holding one bot token collide, so this is refused while a running multiplexed gateway serves the source. See [Messaging channels are never cloned](../user-guide/profiles.md#messaging-channels-are-never-cloned---clone-channels-to-opt-in). |
+| `--sync-imports` | With `--clone` / `--clone-from`: also carry over the [`hermes import-agent`](../user-guide/import-from-other-agents.md) sync manifest, so the new agent stays registered against the same Claude Code / Codex trees (`hermes -p <name> import-agent --sync`). Config is never synced from the source agent. |
+| `--isolated-auth` | Copy the logins (`auth.json`) once instead of sharing the default agent's. Single-use OAuth logins are left out of the copy and read from the default agent, unless the copy kept another credential for that provider (an API key, or for Nous an agent key). Cloning from a named agent always copies its logins this way. |
+| `--no-credentials` | Copy no API keys, logins or model from the launch agent; run `<name> setup` afterwards. Not combinable with `--clone*`, which copies the source's keys. The default agent's logins stay readable for any provider the new agent has not signed in to. |
 | `--no-alias` | Skip wrapper script creation. |
 | `--description "<text>"` | One- or two-sentence description of what this agent is good at. Used by the kanban orchestrator to route tasks based on role instead of agent name alone. Skip and add later via `hermes profile describe`. Persisted in `<profile_dir>/profile.yaml`. |
 | `--no-skills` | Create an **empty** agent with zero bundled skills enabled. Writes a `.no-bundled-skills` marker into the agent so future `hermes update` runs won't re-seed the bundled set, and refuses to combine with `--clone`, `--clone-from`, or `--clone-all` (which would copy skills in anyway). Useful for narrow orchestrator agents or sandbox agents that should not inherit the full skill catalog. To toggle this on an already-created agent (including the default `~/.hermes`), use `hermes skills opt-out` / `hermes skills opt-in`. |
@@ -327,18 +331,18 @@ hermes profile export <name> [options]
 
 Exports an agent as a compressed tar.gz archive — a portable snapshot you can back up, move to another machine, or hand to someone else. `auth.json`, `.env` and the other credential stores are always excluded; see [what an export file contains](../user-guide/profile-distributions.md#what-an-export-file-contains).
 
-Also available in chat as [`/export`](./slash-commands.md), and in the desktop app via **⌘K → Export agent…** or an agent square's right-click menu. A desktop export additionally stages `desktop.json` (skin, light/dark mode, custom themes, rail color, window layout) into the archive.
+Also available in chat as [`/backup export`](./slash-commands.md), and in the desktop app via **⌘K → Export agent…** or an agent square's right-click menu. A desktop export additionally stages `desktop.json` (skin, light/dark mode, custom themes, rail color, window layout) into the archive.
 
 | Argument / Option | Description |
 |-------------------|-------------|
 | `<name>` | Agent to export. |
-| `-o`, `--output <path>` | Output file path (default: `<name>.tar.gz`). |
+| `-o`, `--output <path>` | Output file path. Default: `~/.hermes/profile-exports/<name>-<timestamp>.tar.gz` (under the default Hermes home, never the current directory). If that directory sits inside a Git checkout, Hermes uses `~/.hermes-profile-exports/` or a per-user temp directory instead, and refuses with an error if every candidate is inside a checkout; pass `-o` in that case. |
 
 **Example:**
 
 ```bash
 hermes profile export work
-# Creates work.tar.gz in the current directory
+# Creates ~/.hermes/profile-exports/work-<timestamp>.tar.gz and prints the path
 
 hermes profile export work -o ./work-2026-03-29.tar.gz
 ```
@@ -353,7 +357,7 @@ hermes profile import <archive> [options]
 
 Imports an agent from a tar.gz archive, as a new agent. Refuses to overwrite an existing agent, and cannot import as `default` (the built-in root agent) — pass `--name` in either case. A shell wrapper is created when the name doesn't collide with an existing command.
 
-Also available in chat as [`/import`](./slash-commands.md), and in the desktop app via **⌘K → Import agent…** or the import button beside the agent rail's **+**. A desktop import also applies any bundled `desktop.json` overlay (theme, layout) and switches you into the new agent.
+Also available in chat as [`/backup import`](./slash-commands.md), and in the desktop app via **⌘K → Import agent…** or the import button beside the agent rail's **+**. A desktop import also applies any bundled `desktop.json` overlay (theme, layout) and switches you into the new agent.
 
 | Argument / Option | Description |
 |-------------------|-------------|
@@ -388,7 +392,7 @@ The recipient's user data (memories, sessions, auth, their own edits to
 updates.
 
 :::info
-Two ways to share an agent, and they complement each other. `hermes profile export` / `import` (also `/export` and `/import` in chat) produce a **single file** — no repo, no manifest, and a desktop export carries your theme and layout too. Distribution (`install` / `update` / `info`) publishes an agent as a **git repo** so recipients can pull versioned updates later. Backup and restore is the export file's other job. See [Two ways to share an agent](../user-guide/profile-distributions.md#two-ways-to-share-a-profile).
+Two ways to share an agent, and they complement each other. `hermes profile export` / `import` (also `/backup export` and `/backup import` in chat) produce a **single file** — no repo, no manifest, and a desktop export carries your theme and layout too. Distribution (`install` / `update` / `info`) publishes an agent as a **git repo** so recipients can pull versioned updates later. Backup and restore is the export file's other job. See [Two ways to share an agent](../user-guide/profile-distributions.md#two-ways-to-share-a-profile).
 :::
 
 ### `hermes profile install`

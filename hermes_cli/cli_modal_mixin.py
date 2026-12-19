@@ -101,14 +101,12 @@ def _approval_gate_on(key: str) -> bool:
         return True
 
 
-def _gated_confirm(self, command, key, *, title, detail, choices, unchanged, always_msg, once_verb=None,
-                   persist_failed_msg=None):
+def _gated_confirm(self, command, key, *, title, detail, choices, unchanged):
     """Shared once/always/cancel confirm behind ``approvals.<key>`` (destructive slash, /reload mcp).
 
     Returns ``"once"`` without prompting when the gate is off; ``None`` on cancel / no input /
-    unrecognized answer (already reported to the user). Picking "always" persists the opt-out.
-    ``persist_failed_msg`` is the full sentence printed when the opt-out could not be saved;
-    ``once_verb`` is the legacy fragment spliced into the default sentence.
+    unrecognized answer (already reported to the user). The caller saves an "always" opt-out when its
+    action allows: the destructive confirm before it runs, /reload mcp once the reload has run.
     """
     if not _approval_gate_on(key):
         return "once"
@@ -123,12 +121,6 @@ def _gated_confirm(self, command, key, *, title, detail, choices, unchanged, alw
     if choice == "cancel":
         print(t("cli.modal.cancelled", command=command, unchanged=unchanged))
         return None
-    if choice == "always":
-        if persist_opt_out(key):
-            print(always_msg)
-            print(t("cli.modal.re_enable_hint", setting=key))
-        else:
-            print(persist_failed_msg or t("cli.modal.persist_opt_out_failed", once_verb=once_verb or ""))
     return choice
 
 
@@ -702,7 +694,7 @@ class CLIModalMixin:
         """
         if cmd_original and self._split_destructive_skip(cmd_original)[1]:
             return "once"
-        return _gated_confirm(
+        choice = _gated_confirm(
             self, command, "destructive_slash_confirm",
             title=t("cli.modal.destructive_title", command=command),
             detail=detail,
@@ -710,9 +702,14 @@ class CLIModalMixin:
                 ("once", t("cli.modal.approve_once"), t("cli.modal.approve_once_detail")),
                 ("always", t("cli.modal.always_approve"), t("cli.modal.always_approve_detail")),
                 ("cancel", t("cli.modal.cancel"), t("cli.modal.cancel_detail"))],
-            unchanged=t("cli.modal.conversation_unchanged"),
-            always_msg=t("cli.modal.destructive_always_msg"),
-            persist_failed_msg=t("cli.modal.persist_failed_proceeding"))
+            unchanged=t("cli.modal.conversation_unchanged"))
+        if choice == "always":
+            if persist_opt_out("destructive_slash_confirm"):
+                print(t("cli.modal.destructive_always_msg"))
+                print(t("cli.modal.re_enable_hint", setting="destructive_slash_confirm"))
+            else:
+                print(t("cli.modal.persist_failed_proceeding"))
+        return choice
 
     def _ring_bell(self, prompt: bool = False, context: str = "", detail: str = "") -> None:
         """Terminal bell (\\a) gated by ``display.bell_on_prompt`` (``prompt=True``, blocking modals)

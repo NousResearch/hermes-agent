@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -127,9 +127,12 @@ interface RedesignCustomEndpointsProps {
   apiModeOptions: readonly { id: CustomEndpointApiMode; label: string }[]
   canSave: boolean
   deleting: null | string
+  /** The saved endpoint whose editor is open; null while adding a new one. */
+  editingId: null | string
   endpoints: CustomEndpoint[]
   form: EndpointForm
   header?: ReactNode
+  nameInputRef: RefObject<HTMLInputElement | null>
   onActivate: (endpoint: CustomEndpoint) => void
   onDelete: (endpoint: CustomEndpoint) => void
   onFormChange: (update: (current: EndpointForm) => EndpointForm) => void
@@ -148,9 +151,11 @@ function RedesignCustomEndpoints({
   apiModeOptions,
   canSave,
   deleting,
+  editingId,
   endpoints,
   form,
   header,
+  nameInputRef,
   onActivate,
   onDelete,
   onFormChange,
@@ -169,15 +174,28 @@ function RedesignCustomEndpoints({
       {header}
       <SettingsProfileScope className="mb-5" />
       <SettingsOverview>
-        <SettingsGroup meta={`${endpoints.length}`} title={ce.title}>
+        <SettingsGroup
+          action={
+            endpoints.length > 0 ? (
+              <Button onClick={onNew} size="sm" type="button" variant="outline">
+                <Plus />
+                {ce.newEndpoint}
+              </Button>
+            ) : undefined
+          }
+          meta={`${endpoints.length}`}
+          title={ce.title}
+        >
           <SettingsCard>
             {endpoints.length ? (
               endpoints.map(endpoint => (
                 <div
-                  className="grid gap-3 global-settings-card-body py-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"
+                  className="portal-row-bleed-hover grid gap-3 global-settings-card-body py-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"
+                  data-selected={editingId === endpoint.id ? 'true' : undefined}
                   key={endpoint.id}
                 >
                   <button
+                    aria-current={editingId === endpoint.id ? 'true' : undefined}
                     className="min-w-0 text-left"
                     onClick={() => onSelect(endpoint)}
                     type="button"
@@ -234,7 +252,7 @@ function RedesignCustomEndpoints({
           </SettingsCard>
         </SettingsGroup>
 
-        <SettingsGroup title={form.id ? ce.editTitle : ce.addTitle}>
+        <SettingsGroup title={editingId !== null ? ce.editTitle : ce.addTitle}>
           <SettingsCard>
             <div className="grid gap-3 global-settings-card-body py-4">
               <div className="grid gap-3 sm:grid-cols-2">
@@ -243,6 +261,7 @@ function RedesignCustomEndpoints({
                   <Input
                     onChange={event => onFormChange(current => ({ ...current, name: event.target.value }))}
                     placeholder={t.settings.customEndpoints.namePlaceholder}
+                    ref={nameInputRef}
                     value={form.name}
                   />
                 </label>
@@ -296,7 +315,7 @@ function RedesignCustomEndpoints({
                 {ce.fields.apiKey}
                 <Input
                   onChange={event => onFormChange(current => ({ ...current, apiKey: event.target.value }))}
-                  placeholder={form.id ? ce.fields.apiKeyNewPlaceholder : ce.fields.apiKeyPlaceholder}
+                  placeholder={editingId !== null ? ce.fields.apiKeyNewPlaceholder : ce.fields.apiKeyPlaceholder}
                   type="password"
                   value={form.apiKey}
                 />
@@ -317,7 +336,13 @@ function RedesignCustomEndpoints({
                   {ce.fields.discoverModels}
                 </label>
               </div>
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap justify-end gap-2">
+                {editingId !== null && (
+                  <Button className="me-auto" onClick={onNew} type="button" variant="ghost">
+                    <Plus />
+                    {ce.newEndpoint}
+                  </Button>
+                )}
                 <Button disabled={testing || !form.baseUrl.trim()} onClick={onTest} variant="outline">
                   {testing ? <Loader2 className="animate-spin" /> : <Zap />}
                   {ce.test}
@@ -325,9 +350,6 @@ function RedesignCustomEndpoints({
                 <Button disabled={saving || !canSave} onClick={onSave}>
                   {saving ? <Loader2 className="animate-spin" /> : <Save />}
                   {ce.save}
-                </Button>
-                <Button className={cn(!form.id && 'hidden')} onClick={onNew} type="button" variant="ghost">
-                  {ce.newEndpoint}
                 </Button>
               </div>
             </div>
@@ -366,6 +388,10 @@ export function CustomEndpointsSettings({
   const [deleting, setDeleting] = useState<string | null>(null)
   const [endpoints, setEndpoints] = useState<CustomEndpoint[]>([])
   const [form, setForm] = useState<EndpointForm>(EMPTY_FORM)
+  // The saved endpoint the editor is bound to; null means a new endpoint is being added. Kept
+  // separate from `form.id`, which the user may also type for a new endpoint's provider id.
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const nameInputRef = useRef<HTMLInputElement>(null)
   const [discoveredModels, setDiscoveredModels] = useState<string[]>([])
   // Alias metadata from the last Test; the backend resolves a picked alias to its
   // canonical model + reasoning effort on Save (#93622).
@@ -385,6 +411,7 @@ export function CustomEndpointsSettings({
     mounted.current = true
     setLoading(true)
     setForm(EMPTY_FORM)
+    setEditingId(null)
     setDiscoveredModels([])
     setDiscoveredDetails([])
     setEndpoints([])
@@ -401,8 +428,11 @@ export function CustomEndpointsSettings({
         const current = data.endpoints.find(endpoint => endpoint.is_current) ?? data.endpoints[0]
 
         if (current) {
+          setEditingId(current.id)
           setForm(formFromEndpoint(current))
           setDiscoveredModels(current.models)
+        } else {
+          setEditingId(null)
         }
       } catch (err) {
         notifyError(err, copyRef.current.couldNotLoad)
@@ -424,7 +454,8 @@ export function CustomEndpointsSettings({
   async function handleSave() {
     try {
       setSaving(true)
-      const response = await saveCustomEndpoint(toPayload(form, discoveredModels, discoveredDetails), scopeProfile)
+      const saveForm = editingId && !form.id.trim() ? { ...form, id: editingId } : form
+      const response = await saveCustomEndpoint(toPayload(saveForm, discoveredModels, discoveredDetails), scopeProfile)
 
       if (!mounted.current) {
         return
@@ -434,6 +465,7 @@ export function CustomEndpointsSettings({
       const saved = response.endpoints.find(endpoint => endpoint.id === response.id)
 
       if (saved) {
+        setEditingId(saved.id)
         setForm(formFromEndpoint(saved))
         setDiscoveredModels(saved.models)
       }
@@ -551,8 +583,9 @@ export function CustomEndpointsSettings({
 
       setEndpoints(response.endpoints)
 
-      if (form.id === endpoint.id) {
-        setForm(EMPTY_FORM)
+      if (editingId === endpoint.id) {
+        setEditingId(null)
+        setForm({ ...EMPTY_FORM, makeDefault: response.endpoints.length === 0 })
         setDiscoveredModels([])
         setDiscoveredDetails([])
       }
@@ -568,6 +601,23 @@ export function CustomEndpointsSettings({
         setDeleting(null)
       }
     }
+  }
+
+  /** Switch the editor from a saved endpoint to a draft. Only the first endpoint becomes the chat
+   *  default by itself; adding another never silently takes over the active model. */
+  function startAdding() {
+    setEditingId(null)
+    setForm({ ...EMPTY_FORM, makeDefault: endpoints.length === 0 })
+    setDiscoveredModels([])
+    setDiscoveredDetails([])
+    requestAnimationFrame(() => nameInputRef.current?.focus())
+  }
+
+  function startEditing(endpoint: CustomEndpoint) {
+    setEditingId(endpoint.id)
+    setForm(formFromEndpoint(endpoint))
+    setDiscoveredModels(endpoint.models)
+    setDiscoveredDetails([])
   }
 
   if (loading) {
@@ -591,23 +641,17 @@ export function CustomEndpointsSettings({
         apiModeOptions={apiModeOptions}
         canSave={canSave}
         deleting={deleting}
+        editingId={editingId}
         endpoints={endpoints}
         form={form}
         header={header}
+        nameInputRef={nameInputRef}
         onActivate={endpoint => void handleActivate(endpoint)}
         onDelete={endpoint => void handleDelete(endpoint)}
         onFormChange={update => setForm(update)}
-        onNew={() => {
-          setForm(EMPTY_FORM)
-          setDiscoveredModels([])
-          setDiscoveredDetails([])
-        }}
+        onNew={startAdding}
         onSave={() => void handleSave()}
-        onSelect={endpoint => {
-          setForm(formFromEndpoint(endpoint))
-          setDiscoveredModels(endpoint.models)
-          setDiscoveredDetails([])
-        }}
+        onSelect={startEditing}
         onTest={() => void handleValidate()}
         saving={saving}
         testing={testing}
@@ -620,18 +664,35 @@ export function CustomEndpointsSettings({
       <SettingsProfileScope className="mb-5" />
       <div className="space-y-6">
         <section>
-          <SectionHeading icon={Globe} meta={`${endpoints.length}`} page title={t.settings.customEndpoints.title} />
-          <div className="divide-y divide-border/40 rounded-md border border-border/50">
+          <SectionHeading
+            aside={
+              endpoints.length > 0 ? (
+                <Button onClick={startAdding} size="sm" type="button" variant="outline">
+                  <Plus />
+                  {ce.newEndpoint}
+                </Button>
+              ) : undefined
+            }
+            icon={Globe}
+            meta={`${endpoints.length}`}
+            page
+            title={t.settings.customEndpoints.title}
+          />
+          <div className="divide-y divide-border/40 overflow-hidden rounded-md border border-border/50">
             {endpoints.length ? (
               endpoints.map(endpoint => (
-                <div className="grid gap-3 p-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center" key={endpoint.id}>
+                <div
+                  className={cn(
+                    'grid gap-3 p-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center',
+                    editingId === endpoint.id && 'bg-accent/40'
+                  )}
+                  data-selected={editingId === endpoint.id ? 'true' : undefined}
+                  key={endpoint.id}
+                >
                   <button
+                    aria-current={editingId === endpoint.id ? 'true' : undefined}
                     className="min-w-0 text-left"
-                    onClick={() => {
-                      setForm(formFromEndpoint(endpoint))
-                      setDiscoveredModels(endpoint.models)
-                      setDiscoveredDetails([])
-                    }}
+                    onClick={() => startEditing(endpoint)}
                     type="button"
                   >
                     <div className="flex min-w-0 items-center gap-2">
@@ -687,7 +748,7 @@ export function CustomEndpointsSettings({
         </section>
 
         <section>
-          <SectionHeading icon={Plus} title={form.id ? ce.editTitle : ce.addTitle} />
+          <SectionHeading icon={Plus} title={editingId !== null ? ce.editTitle : ce.addTitle} />
           <div className="grid gap-3 rounded-md border border-border/50 p-3">
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="grid gap-1.5 text-xs text-muted-foreground">
@@ -695,6 +756,7 @@ export function CustomEndpointsSettings({
                 <Input
                   onChange={event => setForm(current => ({ ...current, name: event.target.value }))}
                   placeholder={t.settings.customEndpoints.namePlaceholder}
+                  ref={nameInputRef}
                   value={form.name}
                 />
               </label>
@@ -748,7 +810,7 @@ export function CustomEndpointsSettings({
               {ce.fields.apiKey}
               <Input
                 onChange={event => setForm(current => ({ ...current, apiKey: event.target.value }))}
-                placeholder={form.id ? ce.fields.apiKeyNewPlaceholder : ce.fields.apiKeyPlaceholder}
+                placeholder={editingId !== null ? ce.fields.apiKeyNewPlaceholder : ce.fields.apiKeyPlaceholder}
                 type="password"
                 value={form.apiKey}
               />
@@ -782,18 +844,12 @@ export function CustomEndpointsSettings({
                 {saving ? <Loader2 className="animate-spin" /> : <Save />}
                 {ce.save}
               </Button>
-              <Button
-                className={cn(!form.id && 'hidden')}
-                onClick={() => {
-                  setForm(EMPTY_FORM)
-                  setDiscoveredModels([])
-                  setDiscoveredDetails([])
-                }}
-                type="button"
-                variant="ghost"
-              >
-                {ce.newEndpoint}
-              </Button>
+              {editingId !== null && (
+                <Button className="me-auto" onClick={startAdding} type="button" variant="ghost">
+                  <Plus />
+                  {ce.newEndpoint}
+                </Button>
+              )}
             </div>
           </div>
         </section>

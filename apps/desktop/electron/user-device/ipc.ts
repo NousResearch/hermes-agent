@@ -166,8 +166,8 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
   // The owner is the profile the backend named on the request, never the agent on screen (requestUserDeviceAgent).
   const owner = (rawAgent: unknown, params: unknown) => requestUserDeviceAgent(connectionOf(rawAgent), params)
 
-  ipcMain.handle('hermes:user-device:authorize', (_event, params, rawAgent: unknown) =>
-    authority.authorize(params, owner(rawAgent, params))
+  ipcMain.handle('hermes:user-device:authorize', (_event, params, rawAgent: unknown, consented: unknown) =>
+    authority.authorize(params, owner(rawAgent, params), consented === true)
   )
   ipcMain.handle('hermes:user-device:exec', (_event, params, rawAgent: unknown) =>
     authority.exec(params, owner(rawAgent, params))

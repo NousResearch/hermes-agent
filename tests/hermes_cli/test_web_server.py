@@ -817,32 +817,14 @@ CONFIG_SCHEMA = ProviderConfigSchema(
     def test_media_proxy_fetches_allowlisted_image_and_returns_data_url(self, monkeypatch):
         png_bytes = b"\x89PNG\r\n\x1a\n" + b"0" * 8
 
-        class _Resp:
-            status_code = 200
-            headers = {"content-type": "image/png"}
-            content = png_bytes
-
-        class _Client:
-            def __init__(self, *a, **k):
-                pass
-
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, *a):
-                return False
-
-            async def get(self, url):
-                assert url == "https://v3.fal.media/media/abc123"
-                return _Resp()
-
-        import hermes_cli.web_routers.files as files_router
-
-        monkeypatch.setattr(files_router, "_require_token", lambda request: None, raising=False)
-        # The route imports httpx locally; patch the module it resolves from.
         import httpx
 
-        monkeypatch.setattr(httpx, "AsyncClient", _Client, raising=False)
+        def handler(request):
+            assert request.url == "https://v3.fal.media/media/abc123"
+            return httpx.Response(200, headers={"content-type": "image/png"}, content=png_bytes)
+
+        client = httpx.AsyncClient
+        monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(handler), **kw))
 
         resp = self.client.get(
             "/api/media/proxy", params={"url": "https://v3.fal.media/media/abc123"}
@@ -855,27 +837,13 @@ CONFIG_SCHEMA = ProviderConfigSchema(
         )
 
     def test_media_proxy_rejects_non_image_content_type(self, monkeypatch):
-        class _Resp:
-            status_code = 200
-            headers = {"content-type": "text/html"}
-            content = b"<html>nope</html>"
-
-        class _Client:
-            def __init__(self, *a, **k):
-                pass
-
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, *a):
-                return False
-
-            async def get(self, url):
-                return _Resp()
-
         import httpx
 
-        monkeypatch.setattr(httpx, "AsyncClient", _Client, raising=False)
+        def handler(request):
+            return httpx.Response(200, headers={"content-type": "text/html"}, content=b"<html>nope</html>")
+
+        client = httpx.AsyncClient
+        monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(handler), **kw))
 
         resp = self.client.get(
             "/api/media/proxy", params={"url": "https://fal.media/media/abc123"}

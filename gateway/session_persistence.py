@@ -51,10 +51,11 @@ def owner_rule():
     sign-in providers whose stamps name that owner (a plugin-registered provider counts too), and every shipped
     messaging platform's label."""
     from gateway.owner_identity import _BUNDLED_LOGINS, host_owner_subject
-    from hermes_cli.dashboard_auth.registry import list_session_providers
+    from hermes_cli.dashboard_auth.registry import list_session_entries
     from persistence.authority.vocabulary import OwnerRule
+    # Registry keys: a session's ``provider`` (and so its stamp) is the key it signed in under.
     return OwnerRule(host_subject=host_owner_subject(),
-                     login_providers=_BUNDLED_LOGINS | {provider.name for provider in list_session_providers()},
+                     login_providers=_BUNDLED_LOGINS | {entry.name for entry in list_session_entries()},
                      messaging_labels=_messaging_labels())
 
 

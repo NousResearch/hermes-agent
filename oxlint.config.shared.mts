@@ -115,9 +115,6 @@ interface SharedConfigExtras {
   env?: OxlintConfig['env']
   ignorePatterns?: string[]
   jsPlugins?: NonNullable<OxlintConfig['jsPlugins']>
-  /** oxlint 1.94 rejects every `options.*` key outside the root config; non-root
-   *  consumers pass false to omit the whole block and inherit the root's. */
-  includeOptions?: boolean
   options?: OxlintConfig['options']
   overrides?: NonNullable<OxlintConfig['overrides']>
   rules?: DummyRuleMap
@@ -125,24 +122,11 @@ interface SharedConfigExtras {
 }
 
 export function createSharedConfig(extra: SharedConfigExtras = {}): OxlintConfig {
-  // oxlint 1.94 rejects `options.typeAware` in any non-root config — even set
-  // to false — so an explicit `typeAware: false` omits the key entirely and
-  // only root configs (and consumers not opting out) carry it.
-  const { typeAware: typeAwareOverride, ...restOptions } = extra.options ?? {}
-
   return {
     plugins: ['eslint', 'typescript', 'react'],
     categories: { correctness: 'off' },
     env: { builtin: true, node: true, ...extra.env },
-    ...(extra.includeOptions === false
-      ? {}
-      : {
-          options: {
-            reportUnusedDisableDirectives: 'error',
-            ...(typeAwareOverride === false ? {} : { typeAware: true }),
-            ...restOptions
-          }
-        }),
+    options: { typeAware: true, reportUnusedDisableDirectives: 'error', ...extra.options },
     ignorePatterns: [...sharedIgnorePatterns, ...(extra.ignorePatterns ?? [])],
     jsPlugins: [...sharedJsPlugins, ...(extra.jsPlugins ?? [])],
     rules: {

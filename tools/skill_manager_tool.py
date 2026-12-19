@@ -11,6 +11,7 @@ import contextvars as _ctxvars
 import hashlib
 import json
 from contextlib import ExitStack, suppress
+from functools import partial
 import logging
 import os
 import re
@@ -700,6 +701,10 @@ def _remove_file(name: str, file_path: str) -> dict[str, Any]:
 _skill_gate_bypass: _ctxvars.ContextVar[bool] = _ctxvars.ContextVar(
     "skill_gate_bypass", default=False)
 
+# Each batch owns its pending Curator events. Single writes record immediately.
+_batch_activity: _ctxvars.ContextVar[list[partial] | None] = _ctxvars.ContextVar(
+    "skill_batch_activity", default=None)
+
 
 def _run_write_gate(build_staging):
     """Shared write gate: None to proceed, else a JSON tool result (blocked/staged).
@@ -780,6 +785,14 @@ _ACTION_HANDLERS = {
     "remove_file": lambda a: _remove_file(a["name"], a["file_path"])}
 
 
+def _record_or_defer_activity(record, name, **kwargs) -> None:
+    pending = _batch_activity.get()
+    if pending is None:
+        record(name, **kwargs)
+    else:
+        pending.append(partial(record, name, **kwargs))
+
+
 def _record_success(action, name, result, *, file_path, absorbed_into, task_id,
                     session_id, ledger_before) -> None:
     """Best-effort post-mutation side effects (never break the tool): ledger, prompt-cache
@@ -809,10 +822,10 @@ def _record_success(action, name, result, *, file_path, absorbed_into, task_id,
         # Foreground, user-directed deletes keep their existing hard-delete semantics.
         from tools.skill_provenance import is_background_review
         if action == "create":
-            record_created(name, agent_created=is_background_review(),
-                           task_id=task_id, session_id=session_id)
+            _record_or_defer_activity(record_created, name, agent_created=is_background_review(),
+                                      task_id=task_id, session_id=session_id)
         elif action in {"patch", "edit", "write_file", "remove_file"}:
-            bump_patch(name, action=action, task_id=task_id, session_id=session_id)
+            _record_or_defer_activity(bump_patch, name, action=action, task_id=task_id, session_id=session_id)
         elif action == "delete" and not result.get("_archived"):
             forget(name)
 

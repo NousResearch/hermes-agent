@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -50,6 +51,23 @@ def test_timeout_is_a_failure_and_kills_the_run(tmp_path, monkeypatch):
     script.write_text(f"import time, pathlib\ntime.sleep(30)\npathlib.Path({str(marker)!r}).write_text('x')\n", encoding="utf-8")
     rc, report = _run(tmp_path, f"{sys.executable} {script}", "--timeout", "2")
     assert rc == 4 and report["status"] == "timeout" and report["findings"] == []
+    assert not marker.exists()
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.live_system_guard_bypass  # the orphaned helper is reparented away; the run's tag scopes the kill
+def test_timeout_kills_a_helper_that_left_the_process_group(tmp_path, monkeypatch):
+    # Real `hermes chat` starts its sessions-only gateway with setsid, out of reach of killpg.
+    monkeypatch.setenv("HERMES_REVIEW_API_KEY", "k")
+    marker = tmp_path / "helper-survived"
+    helper = f"import time, pathlib\ntime.sleep(6)\npathlib.Path({str(marker)!r}).write_text('x')\n"
+    script = tmp_path / "hermes_with_helper.py"
+    script.write_text("import subprocess, sys, time\n"
+                      f"subprocess.Popen([sys.executable, '-c', {helper!r}], start_new_session=True)\n"
+                      "time.sleep(30)\n", encoding="utf-8")
+    rc, report = _run(tmp_path, f"{sys.executable} {script}", "--timeout", "2")
+    assert rc == 4 and report["status"] == "timeout"
+    time.sleep(6)
     assert not marker.exists()
 
 

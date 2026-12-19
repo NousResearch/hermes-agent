@@ -252,6 +252,36 @@ it('binds a viewer that never sent the turn only when it shows exactly the recei
   })
 
   expect(h.state().messages.find(m => m.id === 'user-peer')?.rowId).toBe(71)
+  expect(h.hydrate).not.toHaveBeenCalled()
+  h.dispose()
+})
+
+it('hydrates a viewer whose completed turn names a prompt row it never showed (a Bot DM into the open chat)', async () => {
+  const h = mount()
+
+  h.update(state => ({
+    ...state,
+    messages: toChatMessages([
+      { id: 60, role: 'user', content: 'Earlier.' },
+      { id: 61, role: 'assistant', content: 'Before.' }
+    ])
+  }))
+
+  // Another surface admitted the local agent DM into this open Bot Chat: the
+  // viewer streams the recipient's reply but never painted the injected
+  // "Message from …" prompt row the stored transcript carries.
+  await h.send('message.start', { turn_id: 'turn-bot-dm' })
+  await h.send('message.delta', { text: 'PONG' })
+  await h.send('message.complete', {
+    text: 'PONG',
+    persisted_turn: {
+      row_ids: [71, 72], user_row_id: 71, user_row_ids: [71], final_assistant_row_id: 72, complete: true,
+      submission_id: 'bot:dm-delivery'
+    }
+  })
+
+  expect(h.state().messages.filter(m => m.role === 'user').map(chatMessageText)).toEqual(['Earlier.'])
+  expect(h.hydrate).toHaveBeenCalledWith(3, STORED, SID)
   h.dispose()
 })
 

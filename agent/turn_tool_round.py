@@ -12,6 +12,7 @@ from dataclasses import dataclass
 import logging
 from typing import Any, Dict, Optional, Tuple
 
+from agent.delegation_context import owned_kanban_task
 from agent.message_metadata import append_message
 from session_rules.turns import coalesce_tool_call_id
 from agent.turn_preflight import compress_after_tool_results
@@ -44,6 +45,20 @@ class ToolRoundVerdict:
     truncated_tool_call_retries: Any
     current_turn_user_idx: Any
     result: Optional[dict[str, Any]] = None
+
+
+def _guardrail_exit(agent: Any, call_count: int) -> tuple[str, str] | None:
+    decision = agent._tool_guardrail_halt_decision
+    if decision is not None:
+        return "guardrail_halt", agent._toolguard_controlled_halt_response(decision)
+    # Gateway card workers run as CLI. A delegate can inherit the task environment
+    # without owning its claim, so use the dispatcher's ownership check.
+    if owned_kanban_task():
+        refusal = agent._tool_guardrails.finish_kanban_round(call_count)
+        if refusal is not None:
+            agent._set_tool_guardrail_halt(refusal)
+            return refusal.code, refusal.message
+    return None
 
 
 def _fill_missing_call_ids(agent: Any, tool_calls: Any) -> None:
@@ -203,10 +218,10 @@ def run_tool_round(
         failed = True
         return _verdict("break")
 
-    if agent._tool_guardrail_halt_decision is not None:
+    halt = _guardrail_exit(agent, len(assistant_message.tool_calls) + len(_invalid_batch_calls))
+    if halt is not None:
         decision = agent._tool_guardrail_halt_decision
-        _turn_exit_reason = "guardrail_halt"
-        final_response = agent._toolguard_controlled_halt_response(decision)
+        _turn_exit_reason, final_response = halt
         agent._emit_diagnostic_status(f"⚠️ Tool guardrail halted {decision.tool_name}: {decision.code}")
         append_message(messages, {"role": "assistant", "content": final_response})
         # Emit the halt so it isn't mistaken for a crash; the stream callback is still

@@ -89,7 +89,9 @@ See the [Where the logs go](#where-the-logs-go) section below for the full routi
 The TUI uses this same supervised gateway as its local backend, including when no messaging platform is configured. An interactive `--tui` launch starts the registered s6 gateway automatically and waits for it to become ready. Normal named agents attach to the root gateway that serves them. Agents explicitly configured with `gateway.standalone: true` use their own registered slot. Client startup does not install a service or bypass s6 with an unmanaged process.
 
 :::note[Tool-loop hard stops for unattended gateways]
-Unattended gateway and cron sessions enable the tool-loop `same_tool_failure` hard stop by default through `non_interactive_hard_stop_enabled`; interactive CLI, TUI, Desktop, and ACP sessions remain warning-only there. A repeated identical call is steered (not run again, the turn continues) on every platform either way. To opt an unattended deployment out in the agent's `config.yaml`:
+Unattended gateway and cron sessions enable the `same_tool_failure` hard stop by default through `non_interactive_hard_stop_enabled`. Interactive CLI, TUI, Desktop, and ACP sessions only warn by default. The separate [Kanban replay limit](configuration.mdx#tool-loop-guardrails) still applies to dispatched workers if you disable the gateway hard stop.
+
+To disable the `same_tool_failure` default for unattended sessions, set this in the agent's `config.yaml` file.
 
 ```yaml
 tool_loop_guardrails:

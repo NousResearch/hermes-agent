@@ -8,6 +8,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from agent.delegation_context import delegated_child_context
+from hermes_cli.config import resolve_turn_limit
+from hermes_cli.turn_exit import turn_exit_code
 from run_agent import AIAgent
 
 
@@ -601,6 +604,47 @@ def _run_scripted_calls(agent: AIAgent, tool: str, calls: list[dict], result: st
         out = agent.run_conversation("go")
     tool_contents = [json.dumps(m["content"]) for m in out["messages"] if m.get("role") == "tool"]
     return out, dispatch.call_count, tool_contents
+
+
+@pytest.mark.parametrize("budget", [None, 50])
+@pytest.mark.parametrize("tool, response, steer", [
+    ("kanban_comment", {"ok": True, "comment_id": 1}, "repeated_successful_call_steer"),
+    ("web_search", {"error": "offline"}, "repeated_exact_failure_steer"),
+    ("web_search", {"results": []}, "idempotent_no_progress_steer"),
+])
+def test_kanban_worker_stops_after_ignored_replay_refusals(monkeypatch, budget, tool, response, steer):
+    """#170227: a dispatched worker runs as CLI, even when nobody is there to interrupt it."""
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "task-1")
+    monkeypatch.setenv("HERMES_KANBAN_STOP_NUDGE", "0")  # the scripted model ends with plain text
+    agent = _make_agent(tool, platform="cli", max_iterations=resolve_turn_limit(budget))
+    args = {"task_id": "task-1", "body": "hello"} if tool == "kanban_comment" else {"query": "same"}
+    out, dispatched, contents = _run_scripted_calls(agent, tool, [args] * 15, json.dumps(response))
+
+    assert dispatched == 5
+    assert out["api_calls"] == len(contents) == 8
+    assert all(steer in content for content in contents[5:])
+    assert out["failed"] and not out["completed"] and not out["failure_retryable"]
+    assert turn_exit_code(out, kanban_worker=True) == 1
+    assert out["guardrail"]["code"] == "kanban_replay_halt"
+    assert tool in out["final_response"]
+
+
+def test_kanban_replay_recovery_resets_on_progress(monkeypatch):
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "task-1")
+    monkeypatch.setenv("HERMES_KANBAN_STOP_NUDGE", "0")
+    agent = _make_agent("web_search", max_iterations=30)
+    repeated = {"query": "same"}
+    calls = [repeated] * 7 + [{"query": "next"}] + [repeated] * 2
+    out, dispatched, _ = _run_scripted_calls(agent, "web_search", calls, '{"results": []}')
+    assert dispatched == 6
+    assert out["final_response"] == "MODEL-ANSWERED"
+
+    # The child inherits the same task environment but has no claim to release.
+    with delegated_child_context():
+        child = _make_agent("web_search", max_iterations=30)
+        out, dispatched, _ = _run_scripted_calls(child, "web_search", [repeated] * 10, '{"results": []}')
+        assert dispatched == 5
+        assert out["final_response"] == "MODEL-ANSWERED"
 
 
 def test_identical_rate_limited_retries_are_steered_not_halted_on_a_gateway():

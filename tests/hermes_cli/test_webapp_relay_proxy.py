@@ -319,8 +319,10 @@ def test_a_relayed_path_with_dot_segments_is_not_sent(webapp, rest):
              "headers": [(b"host", b"localhost"), *((k.lower().encode(), v.encode()) for k, v in _SESSION.items())]}
     sent: list[dict] = []
 
+    messages = iter([{"type": "http.request", "body": b"", "more_body": False}])
+
     async def receive():
-        return {"type": "http.request", "body": b"", "more_body": False}
+        return next(messages, {"type": "http.disconnect"})
 
     async def send(message):
         sent.append(message)

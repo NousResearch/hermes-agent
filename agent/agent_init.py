@@ -1168,8 +1168,28 @@ def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
         try:
             _mem_provider_name = mem_config.get("provider", "") if mem_config else ""
             if not is_core_memory_provider(_mem_provider_name):
-                from agent.memory_manager import MemoryManager as _MemoryManager
-                agent._memory_manager = _MemoryManager()
+                from agent.memory_manager import (
+                    MemoryManager as _MemoryManager,
+                    _EXTERNAL_PREFETCH_TIMEOUT_S,
+                )
+                _raw_timeout = mem_config.get("prefetch_timeout_s") if mem_config else None
+                _prefetch_timeout = None
+                if _raw_timeout is not None:
+                    try:
+                        _parsed_timeout = float(_raw_timeout)
+                        if not isinstance(_raw_timeout, bool) and 0 < _parsed_timeout <= threading.TIMEOUT_MAX:
+                            _prefetch_timeout = _parsed_timeout
+                        else:
+                            _ra().logger.warning(
+                                "Ignoring out-of-range memory.prefetch_timeout_s=%r; using default %.1fs",
+                                _raw_timeout, _EXTERNAL_PREFETCH_TIMEOUT_S,
+                            )
+                    except (TypeError, ValueError, OverflowError):
+                        _ra().logger.warning(
+                            "Ignoring invalid memory.prefetch_timeout_s=%r; using default %.1fs",
+                            _raw_timeout, _EXTERNAL_PREFETCH_TIMEOUT_S,
+                        )
+                agent._memory_manager = _MemoryManager(external_prefetch_timeout=_prefetch_timeout)
                 _mp = resolve_memory_provider(_mem_provider_name, say=agent._emit_startup_warning, agent=agent)
                 if _mp is not None:
                     agent._memory_manager.add_provider(_mp)

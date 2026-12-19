@@ -204,3 +204,54 @@ def test_aiagent_reuses_handed_in_memory_manager_without_reinitializing():
     assert second._memory_manager is manager
     assert load_memory_provider.call_count == 1
     assert provider.init_session_id is None
+
+
+def test_memory_prefetch_timeout_s_configures_manager():
+    """memory.prefetch_timeout_s in config overrides _EXTERNAL_PREFETCH_TIMEOUT_S."""
+    provider = RecordingMemoryProvider()
+    cfg = {"memory": {"provider": "recording", "prefetch_timeout_s": 25.0}, "agent": {}}
+    with (
+        patch("hermes_cli.config.load_config", return_value=cfg),
+        patch("hermes_cli.config.load_config_readonly", return_value=cfg),
+        patch("plugins.memory.load_memory_provider", return_value=provider),
+        patch("agent.model_metadata.get_model_context_length", return_value=204_800),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
+        patch("agent.process_bootstrap.OpenAI"),
+    ):
+        from run_agent import AIAgent
+
+        agent = AIAgent(
+            api_key="test-key-1234567890", base_url="https://openrouter.ai/api/v1", quiet_mode=True,
+            skip_context_files=True, skip_memory=False, session_id="sess-timeout",
+        )
+
+    assert agent._memory_manager is not None
+    assert agent._memory_manager._external_prefetch_timeout == 25.0
+
+
+def test_memory_prefetch_timeout_s_invalid_falls_back_to_default():
+    """Invalid or out-of-range timeouts fall back without breaking memory init."""
+    from agent.memory_manager import _EXTERNAL_PREFETCH_TIMEOUT_S
+
+    for bad_value in (0, -5, "not-a-number", float("nan"), float("inf"), 1e16, True):
+        provider = RecordingMemoryProvider()
+        cfg = {"memory": {"provider": "recording", "prefetch_timeout_s": bad_value}, "agent": {}}
+        with (
+            patch("hermes_cli.config.load_config", return_value=cfg),
+            patch("hermes_cli.config.load_config_readonly", return_value=cfg),
+            patch("plugins.memory.load_memory_provider", return_value=provider),
+            patch("agent.model_metadata.get_model_context_length", return_value=204_800),
+            patch("tools.schemas.get_tool_definitions", return_value=[]),
+            patch("tools.schemas.check_toolset_requirements", return_value={}),
+            patch("agent.process_bootstrap.OpenAI"),
+        ):
+            from run_agent import AIAgent
+
+            agent = AIAgent(
+                api_key="test-key-1234567890", base_url="https://openrouter.ai/api/v1", quiet_mode=True,
+                skip_context_files=True, skip_memory=False, session_id="sess-bad-timeout",
+            )
+
+        assert agent._memory_manager is not None
+        assert agent._memory_manager._external_prefetch_timeout == _EXTERNAL_PREFETCH_TIMEOUT_S

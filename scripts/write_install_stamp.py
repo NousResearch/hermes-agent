@@ -21,6 +21,17 @@ Usage::
     python scripts/write_install_stamp.py --output install-stamp.json \\
         --commit <sha> [--base-version 0.19.0 --distance 0] \\
         --source ci --distribution docker --update-mechanism external
+
+    # A distribution package whose interpreter site directory holds Hermes and
+    # its dependencies opts in; PM then admits against that environment and
+    # never builds one (``pm/package_admission.py``):
+    python scripts/write_install_stamp.py --output install-stamp.json \\
+        --commit <sha> --base-version 0.19.0 --distance 0 \\
+        --source build --distribution exampleos --update-mechanism external \\
+        --dependency-owner package
+
+Optional stamp fields are omitted when not passed, so stamps from other packagers
+do not change.
 """
 
 from __future__ import annotations
@@ -130,6 +141,7 @@ def build_stamp(
     commit_date: int | None = None,
     source: str = "local",
     distribution: str | None = None,
+    dependency_owner: str | None = None,
     runtime_dir: str | None = None,
     channel_request: dict | None = None,
 ) -> dict:
@@ -153,6 +165,16 @@ def build_stamp(
         raise SystemExit(
             f"write_install_stamp: invalid --update-mechanism {update_mechanism!r} "
             f"(expected one of {', '.join(UPDATE_MECHANISMS)})"
+        )
+    if distribution is not None and not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", distribution):
+        raise SystemExit(
+            f"write_install_stamp: invalid --distribution {distribution!r} "
+            "(expected lowercase letters, digits, '.', '_' or '-')"
+        )
+    if dependency_owner not in (None, "package"):
+        raise SystemExit(
+            f"write_install_stamp: invalid --dependency-owner {dependency_owner!r} "
+            "(expected 'package')"
         )
     # Only a caller-supplied commit may stand in for a missing release version.
     commit_admitted = commit is not None
@@ -280,6 +302,8 @@ def build_stamp(
     if channel_request is not None:
         stamp["channelBuild"] = channel_request
         stamp["displayVersion"] = f'{base_version} ({channel_request["channel"]} #{channel_request["sequence"]}, {commit[:7]})'
+    if dependency_owner is not None:
+        stamp["dependencyOwner"] = dependency_owner
     if runtime_dir is not None:
         stamp["runtimeDir"] = runtime_dir
     return stamp
@@ -308,8 +332,12 @@ def main() -> int:
     parser.add_argument("--source", default="local", help="Stamp source label")
     parser.add_argument(
         "--distribution",
-        choices=("docker", "nix", "desktop-app", "apt-termux"),
-        help="Package distribution (the steward that replaces this tree)",
+        help="Package distribution identifier (the steward that replaces this tree)",
+    )
+    parser.add_argument(
+        "--dependency-owner",
+        choices=("package",),
+        help="Package owns the running interpreter's site directory and its dependencies",
     )
     parser.add_argument(
         "--update-mechanism",
@@ -341,6 +369,7 @@ def main() -> int:
         commit_date=args.commit_date,
         source=args.source,
         distribution=args.distribution,
+        dependency_owner=args.dependency_owner,
         runtime_dir=args.runtime_dir,
         channel_request=json.loads(args.channel_request.read_text(encoding="utf-8-sig")) if args.channel_request else None,
     )

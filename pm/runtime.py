@@ -55,6 +55,10 @@ def _inputs(project: Path, python: Path, *, as_spelled: bool = False) -> str:
 
 
 def is_runtime() -> bool:
+    from pm.package_admission import system_package
+
+    if system_package() is not None:
+        return True
     if (Path(sys.prefix) / "pm-runtime.json").is_file():
         return True
     resident = _resident_runtime()

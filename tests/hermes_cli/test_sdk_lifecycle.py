@@ -207,6 +207,32 @@ def test_companion_provider_follows_its_plugin(tmp_path, monkeypatch, mode, sour
                 host.shutdown()
 
 
+@pytest.mark.parametrize("mode", ["in_process", "host"])
+def test_companion_restores_shadowed_profile(tmp_path, monkeypatch, mode):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(empty))
+    monkeypatch.setattr(providers, "_BUNDLED_PLUGINS_DIR", empty)
+    for name in ("alpha", "zulu"):
+        parent = tmp_path / "plugins" / name
+        route = parent / "route"
+        route.mkdir(parents=True)
+        (parent / "plugin.yaml").write_text(f"name: {name}\nversion: 1.0.0\nprovides_model_providers: [route]\n")
+        (parent / "__init__.py").write_text("from hermes_sdk import Plugin\nplugin = Plugin()\n")
+        (route / "plugin.yaml").write_text("name: shared-kit\nkind: model-provider\n")
+        (route / "__init__.py").write_text(f"NAME='shared-kit'\nWINDOW='{name}'\nALIASES=('{name}',)\n" + _SDK)
+    lookup = providers.get_provider_profile
+    with isolated_provider_registry():
+        for enabled, winner, gone in [("alpha", "alpha", "zulu"), ("alpha, zulu", "zulu", "alpha"),
+                                      ("alpha", "alpha", "zulu")]:
+            (tmp_path / "config.yaml").write_text(f"plugins:\n  isolation: {mode}\n  enabled: [{enabled}]\n")
+            providers.refresh_bound_home()
+            current = lookup("shared-kit")
+            assert current is not None and current.display_name == winner
+            assert lookup(winner) is current and lookup(gone) is None
+
+
 _CLI_MODEL = """
 import os
 from hermes_sdk import Plugin

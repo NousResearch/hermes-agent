@@ -47,6 +47,10 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
             continue
         prop_schema = resolve_local_schema_ref(prop_schema, parameters)
         expected = prop_schema.get("type") or _union_branch_types(prop_schema, parameters)
+        if strict and isinstance(expected, list) and "null" in expected:
+            non_null = [kind for kind in expected if kind != "null"]
+            if len(non_null) == 1:
+                expected = non_null[0]
         if strict and isinstance(value, (list, dict)):
             args[key] = _normalize_json_strings_for_schema(value, prop_schema, parameters)
             continue

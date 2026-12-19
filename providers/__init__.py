@@ -116,6 +116,7 @@ class _HomeLayer:
     # ``providers.plugin_reload`` compares and swaps when a plugin is updated (#153300)
     trees: dict[str, tuple[str, str]] = field(default_factory=dict)
     owner: dict[str, str] = field(default_factory=dict)
+    publications: dict[str, _HomeLayer] = field(default_factory=dict)
     # plugin module base name -> the package directory last loaded under it: a scan that no longer loads it
     # (removed, disabled, recalled, or its parent plugin is off) disposes of it
     packages: dict[str, Path] = field(default_factory=dict)

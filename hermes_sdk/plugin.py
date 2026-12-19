@@ -57,6 +57,15 @@ class Wrapper:
     callback: Callable[..., object]
 
 
+def _check_cli_tree(items: tuple[Extension, ...]) -> None:
+    commands = [item for item in items if isinstance(item, CliCommand)]
+    for command in commands:
+        if any(not arg.name.startswith("--") for arg in command.arguments) and any(
+            other.name.startswith(command.name + " ") for other in commands
+        ):
+            raise ValueError(f"{command.name}: a command with subcommands cannot take positional arguments")
+
+
 class Plugin:
     """Export a module-level `plugin` to declare tools and event handlers."""
 
@@ -92,6 +101,7 @@ class Plugin:
             raise ValueError("Duplicate middleware handler")
         if overlap := self._platforms.keys() & group._platforms.keys():
             raise ValueError(f"Duplicate platforms: {sorted(overlap)}")
+        _check_cli_tree(self.extensions + group.extensions)
         self._platforms.update(group._platforms)
         self._wrappers.extend(group._wrappers)
         self._providers.update(group._providers)
@@ -160,6 +170,8 @@ class Plugin:
             raise ValueError(f"Invalid extension name: {item.name}")
         if key in self._extensions:
             raise ValueError(f"Duplicate {type(item).__name__}: {item.name}")
+        if isinstance(item, CliCommand):
+            _check_cli_tree((*self.extensions, item))
         self._extensions[key] = item
 
     def command(

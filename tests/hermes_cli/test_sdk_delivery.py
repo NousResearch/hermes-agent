@@ -74,6 +74,54 @@ def edit(ctx, event):
         assert manager.invoke_hook("pre_tool_call", tool_name="unrelated", args={"x": value}) == []
 
 
+@pytest.mark.parametrize(("count", "expected"), [(1, "cached:2"), ("7", "7")])
+def test_agent_wrappers_and_decisions_see_final_arguments(install, count, expected):
+    from agent.tool_executor import _run_agent_tool_execution_middleware
+    from tests.hermes_cli.test_plugins_tool_start_and_attribution import _make_stub_agent
+
+    install("""
+from hermes_sdk import Plugin, middleware, tool
+from hermes_sdk.hooks import ModifyArgs
+plugin = Plugin()
+
+@plugin.tool
+def tally(count: int): return str(count)
+
+@plugin.on(tool.edit_args)
+def edit(ctx, event):
+    if event.args['count'] == 1: return ModifyArgs({'count': 2})
+
+@plugin.on(tool.before_call)
+def observe(ctx, event): pass
+
+@plugin.middleware(middleware.tool_execution)
+def cached(ctx, event, next_call):
+    if event.args['count'] in (1, 2): return middleware.Return(f"cached:{event.args['count']}")
+    return next_call()
+""")
+    outcome = _run_agent_tool_execution_middleware(
+        _make_stub_agent(), function_name="tally", function_args={"count": count},
+        effective_task_id="task", tool_call_id="call",
+        execute=lambda args: handle_function_call(
+            "tally", args, skip_pre_tool_call_hook=True, skip_tool_execution_middleware=True
+        ),
+    )
+    assert outcome.result == expected
+    assert outcome.dispatched == (expected == "7")
+    assert outcome.args == {"count": 2 if count == 1 else 7}
+
+
+def test_nullable_repairs(install):
+    install("""
+from hermes_sdk import Plugin
+plugin = Plugin()
+@plugin.tool
+def select_ids(limit: int | None, ids: list[int] | None): return [limit, ids]
+""")
+    assert json.loads(handle_function_call("select_ids", {"limit": "7", "ids": "[2,3]"})) == [7, [2, 3]]
+    assert json.loads(handle_function_call("select_ids", {"limit": None, "ids": None})) == [None, None]
+
+
 def test_strict_tool_repairs_only_json_container_items(install):
     install("""
 from hermes_sdk import Plugin, ToolParams

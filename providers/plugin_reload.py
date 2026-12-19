@@ -298,6 +298,10 @@ def _publish(layer, base_name: str, tree: tuple[str, str] | None, staging) -> No
     with P._HOME_LAYERS_LOCK:
         live = layer.trees.get(base_name)
         previous = {n for n, owner in layer.owner.items() if owner == base_name}
+        if tree is None:
+            layer.publications.pop(base_name, None)
+        else:
+            layer.publications[base_name] = staging
         taken = set()
         for name, profile in staging.registry.items():
             if live is not None and layer.owner.get(name, base_name) != base_name:
@@ -310,10 +314,20 @@ def _publish(layer, base_name: str, tree: tuple[str, str] | None, staging) -> No
         # plugin took over, stops resolving.
         aliases = {a: t for a, t in layer.aliases.items() if t not in previous | taken}
         aliases.update({a: t for a, t in staging.aliases.items() if layer.owner.get(t) == base_name})
-        layer.aliases = aliases
         for name in previous - staging.registry.keys():
-            layer.registry.pop(name, None)
-            del layer.owner[name]
+            # Unchanged packages skip import, so restore the most recent surviving publisher here.
+            for owner, publication in reversed(layer.publications.items()):
+                if name in publication.registry:
+                    layer.registry[name] = publication.registry[name]
+                    layer.owner[name] = owner
+                    for alias, target in publication.aliases.items():
+                        if target == name:
+                            aliases.setdefault(alias, name)
+                    break
+            else:
+                layer.registry.pop(name, None)
+                del layer.owner[name]
+        layer.aliases = aliases
         if live is not None:
             layer.hosted.discard(live[1])
         if tree is None:

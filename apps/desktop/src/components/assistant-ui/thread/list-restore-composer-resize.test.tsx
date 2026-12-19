@@ -556,7 +556,15 @@ describe('reader hold only follows the reader (#171390)', () => {
     })
     await settleScroll(3, 2)
 
+    // Enter runs first, so no earlier gesture's intent window covers it.
     for (const [index, gesture] of [
+      // Enter on a focused timeline tick: a keyboard jump, not layout.
+      () => {
+        const tick = vp.ownerDocument.createElement('button')
+        container.appendChild(tick)
+        tick.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter' }))
+        tick.remove()
+      },
       () => vp.ownerDocument.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'PageUp' })),
       () => vp.dispatchEvent(new Event('pointerdown'))
     ].entries()) {
@@ -581,7 +589,9 @@ describe('reader hold only follows the reader (#171390)', () => {
   })
 
   it('a draft that grew while parked at the end resumes following when new rows arrive or it collapses', async () => {
-    const { container } = render(<ScrollHarness isRunning messages={sessionMessages('draft')} sessionKey="draft" />)
+    const { container, rerender } = render(
+      <ScrollHarness isRunning messages={sessionMessages('draft')} sessionKey="draft" />
+    )
     const vp = viewportEl(container)
     const content = contentEl(container)
 
@@ -615,5 +625,20 @@ describe('reader hold only follows the reader (#171390)', () => {
     fireResizeOf(content, viewportScrollHeight)
     await settleScroll(3, 2)
     expect(vp.scrollTop).toBe(viewportScrollHeight - CLIENT_H)
+
+    // A draft hold armed here never releases the next chat's restored reading position.
+    viewportScrollHeight += 72
+    clearanceHeight += 72
+    fireResizeOf(content, viewportScrollHeight)
+    await settleScroll(3, 2)
+    saveThreadScrollPosition('draft-b', { fromBottom: FROM_BOTTOM, kind: 'offset' })
+    rerender(<ScrollHarness isRunning messages={sessionMessages('draft-b')} sessionKey="draft-b" />)
+    await settleScroll(3, 5)
+    const reading = vp.scrollTop
+    expect(viewportScrollHeight - CLIENT_H - reading).toBeGreaterThan(FROM_BOTTOM / 2)
+    viewportScrollHeight += 200
+    fireResizeOf(contentEl(container), viewportScrollHeight)
+    await settleScroll(3, 2)
+    expect(vp.scrollTop).toBe(reading)
   })
 })

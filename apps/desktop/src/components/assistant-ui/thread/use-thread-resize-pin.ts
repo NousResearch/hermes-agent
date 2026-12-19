@@ -18,17 +18,14 @@ import type { ReaderHold } from './use-reader-hold'
 export const READER_INTENT_WINDOW_MS = 800
 
 /**
- * Whether a keydown can scroll the transcript up. PageUp is a global keybind
- * that pages the thread from anywhere; Arrow/Home only scroll it when focus is
- * not in a text field (there they move the caret).
+ * Whether a keydown can move the transcript. PageUp is a global keybind that
+ * pages the thread from anywhere; any other key counts only outside a text
+ * field, where it scrolls (arrows, Home, Space) or activates a control that
+ * scrolls (Enter/Space on a timeline tick). Typing in the composer never does.
  */
 export function isReaderScrollKey(event: Pick<KeyboardEvent, 'key' | 'target'>): boolean {
   if (event.key === 'PageUp') {
     return true
-  }
-
-  if (event.key !== 'ArrowUp' && event.key !== 'Home') {
-    return false
   }
 
   const target = event.target as HTMLElement | null
@@ -256,6 +253,9 @@ export function useThreadResizePin({
     // Clearance height the draft grew from while the hold it armed is the only
     // thing keeping the view off the end. null = no draft hold.
     let draftBaseline: number | null = null
+    // The hold generation the draft armed: any other hold change since (a
+    // session switch's restore, a reader scroll) makes the hold not the draft's.
+    let draftEpoch = -1
 
     let lastTop = el.scrollTop
 
@@ -276,8 +276,9 @@ export function useThreadResizePin({
         if (reader) {
           draftBaseline = null
           hold.set(true)
-        } else if (!hold.active && liveScrollStateRef.current.kind === 'bottom') {
-          // The downward write re-locks use-stick-to-bottom too.
+        } else if (!hold.active && liveScrollStateRef.current.kind === 'bottom' && !isSelecting(el)) {
+          // The downward write re-locks use-stick-to-bottom too. A live
+          // selection is never scrolled out from under the reader.
           return threadScrollTargetTop(THREAD_SCROLL_BOTTOM, next)
         }
       } else if (hold.active && atEnd && top > lastTop) {
@@ -356,7 +357,7 @@ export function useThreadResizePin({
       next: ThreadScrollRestoreResizeMetrics,
       top: number
     ) => {
-      if (!hold.active) {
+      if (!hold.active || hold.epoch !== draftEpoch) {
         draftBaseline = null
       }
 
@@ -373,7 +374,12 @@ export function useThreadResizePin({
             draftBaseline = previous.clearanceHeight
           }
 
+          const armed = draftBaseline !== null && !hold.active
           hold.set(true)
+
+          if (armed) {
+            draftEpoch = hold.epoch
+          }
         } else if (hold.active && (gap <= 1 || collapsed)) {
           releaseDraftHold()
         }

@@ -16,7 +16,11 @@ export function useReaderHold(
   const hold = useMemo(
     () => ({
       active: false,
+      // Bumped on every set, changed or not: a holder can tell whether the hold is still the one it armed.
+      epoch: 0,
       set(value: boolean) {
+        this.epoch += 1
+
         if (this.active !== value) {
           this.active = value
           setReading(value)

@@ -723,6 +723,8 @@ it('names the turn a warm activation adopts, not the one this tab last streamed'
 
 it.each([
   ['owner resume', false, false, false],
+  ['reconnect with newer output', false, false, false],
+  ['reconnect after a rewrite', false, false, false],
   ['REST fallback', true, false, false],
   ['owner resume with a stored correction', false, true, false],
   ['REST fallback with a stored correction', true, true, false],
@@ -738,6 +740,12 @@ it.each([
       : { submission_id: submissionId }
     const correction = 'hurry up'
     const partial = 'New image analysis'
+    const projected =
+      _route === 'reconnect after a rewrite'
+        ? 'Updated'
+        : _route === 'reconnect with newer output'
+          ? `${partial} continued`
+          : undefined
     const streamId = 'assistant-stream-repeated-correction'
     const admissionId = 'adm-repeated-correction'
     const page: SessionMessage[] = [
@@ -786,6 +794,7 @@ it.each([
       message_count: page.length,
       running: true,
       turn_started_at: 10,
+      inflight: projected ? { user: prompt, assistant: projected, streaming: true } : undefined,
       pending: [{ admission_id: admissionId, input_id: submissionId, status: 'started' }]
     } as SessionResumeResult)
 
@@ -802,7 +811,7 @@ it.each([
       'Earlier final',
       storedPrompt,
       correction,
-      partial
+      projected ?? partial
     ])
     expect(readInFlightTurnJournal(storedId)).not.toBeNull()
   }

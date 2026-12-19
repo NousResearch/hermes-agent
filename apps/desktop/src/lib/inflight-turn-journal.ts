@@ -989,6 +989,7 @@ interface TailSliceMergeInput {
   end: number
   keepPending: boolean
   emptyResult: InFlightRecoveryResult
+  recoverCorrections?: boolean
 }
 
 function mergeTailIntoSlice(input: TailSliceMergeInput): InFlightRecoveryResult {
@@ -1028,8 +1029,22 @@ function mergeTailIntoSlice(input: TailSliceMergeInput): InFlightRecoveryResult 
   // structure onto it instead of treating it as "caught up" — that is how
   // locally recorded tool progress used to get dropped.
   const projection = baseMessages[projectionIndex]
-  const merged = lastJournalRow ? overlayProjectionRow(projection, lastJournalRow) : projection
-  const sealedRows = remainder.filter(message => message !== lastJournalRow && assistantHasRecoverableContent(message))
+  const sealedRows = remainder.filter(
+    message =>
+      message !== lastJournalRow &&
+      (assistantHasRecoverableContent(message) || (input.recoverCorrections && message.role === 'user'))
+  )
+  // A journal from before a redirect can carry a different answer. Do not
+  // replace the owner's current reply merely because the old one was longer.
+  const projectionText = normalizedText(chatMessageText(projection))
+  const journalText = lastJournalRow && normalizedText(chatMessageText(lastJournalRow))
+  const divergent =
+    input.recoverCorrections &&
+    projectionText &&
+    journalText &&
+    !journalText.startsWith(projectionText) &&
+    !projectionText.startsWith(journalText)
+  const merged = lastJournalRow && !divergent ? overlayProjectionRow(projection, lastJournalRow) : projection
 
   return {
     applied: true,
@@ -1463,6 +1478,7 @@ export function mergeInFlightMessages(
   return mergeTailIntoSlice({
     baseMessages,
     remainder,
+    recoverCorrections: options.sameActiveTurn && matchingUserIndex === turnStart,
     start: matchingUserIndex + 1,
     end,
     keepPending: Boolean(options.keepPending),

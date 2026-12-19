@@ -182,8 +182,9 @@ def test_named_custom_profile_child_leases_its_own_account_on_a_shared_url(two_p
         "claude-ai": [entry("a", "pool-key-a")], "open-ai": [entry("b", "pool-key-b")]}}), encoding="utf-8")
 
     parent = _parent()
-    child, _ = _build(_route_to_task_route({"profile": "coder"}, parent, {}), parent)
+    child, built = _build(_route_to_task_route({"profile": "coder"}, parent, {}), parent)
     assert [e.access_token for e in child._credential_pool.entries()] == ["pool-key-b"]
+    assert (built["provider"], built["requested_provider"]) == ("open-ai", "open-ai")
 
 
 @pytest.mark.parametrize("agent_cfg, expected", [

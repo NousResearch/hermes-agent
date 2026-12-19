@@ -968,8 +968,8 @@ class TestDelegationCredentialResolution(unittest.TestCase):
         parent = _make_mock_parent(depth=0)
         cfg = {"model": "deepseek-v4-pro-CEER", "provider": "crof.ai"}
         creds = _resolve_delegation_credentials(cfg, parent)
-        # The key assertion: subagent must keep "crof.ai", NOT "custom"
-        self.assertEqual(creds["provider"], "crof.ai")
+        self.assertEqual(creds["provider"], "crof.ai")  # The key assertion: subagent must keep "crof.ai", NOT "custom"
+        self.assertNotEqual(creds.get("requested_provider"), "custom")
         self.assertEqual(creds["model"], "deepseek-v4-pro-CEER")
         self.assertEqual(creds["base_url"], "https://api.crof.ai/v1")
         self.assertEqual(creds["api_key"], "crof-key-abc")

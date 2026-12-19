@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from session_rules.turns import STEER_DISPLAY_KIND, turn_row_index, user_originated_turn_view
+from session_rules.turns import MERGED_TURN_SPANS, STEER_DISPLAY_KIND, turn_row_index, user_originated_turn_view
 
 
 def reanchor_current_turn_user_idx(messages: list[Any], user_message: Any) -> int:
@@ -51,17 +51,30 @@ def reanchor_current_turn_user_idx(messages: list[Any], user_message: Any) -> in
     return fallback
 
 
-def result_turn_anchor(value: dict, user_message: Any) -> int:
-    """This turn's user row in ``value['messages']``: the row holding the producer's ``current_turn_message_uid``,
-    else its exported ``current_turn_user_idx``, else (identity unknown: an older producer) the text re-anchor."""
+def result_turn_start(value: dict, user_message: Any) -> tuple[int, Any]:
+    """``(start, user_row)``: where this turn's output begins in ``value['messages']`` and its proven user row (or None).
+
+    A producer that staged the turn names it (``current_turn_message_uid``): the row holding that uid, and when no row
+    does (compaction summarized it, a context engine dropped the uids) only the final reply is provably this turn's,
+    never a row found by text. A producer without it (older, or no staged identity) keeps the exported index, else
+    the text re-anchor (``user_row`` None and ``start`` 0 when even that finds nothing)."""
     messages = value.get('messages') or []
-    if (found := turn_row_index(messages, value.get('current_turn_message_uid'))) >= 0:
-        return found
+    if isinstance(uid := value.get('current_turn_message_uid'), str) and uid:
+        if (found := turn_row_index(messages, uid)) >= 0:
+            return found + 1, found
+        last = messages[-1] if messages else None
+        return len(messages) - (isinstance(last, dict) and last.get('role') == 'assistant'), None
     anchor = value.get('current_turn_user_idx')
-    if (type(anchor) is int and 0 <= anchor < len(messages)
+    if not (type(anchor) is int and 0 <= anchor < len(messages)
             and isinstance(messages[anchor], dict) and messages[anchor].get('role') == 'user'):
-        return anchor
-    return reanchor_current_turn_user_idx(messages, user_message)
+        anchor = reanchor_current_turn_user_idx(messages, user_message)
+    return anchor + 1, anchor if anchor >= 0 else None
+
+
+def _without_turn_layout(messages: list) -> list:
+    """Copies of the rows a stored result keeps, without the in-memory constituent layout (live rows untouched)."""
+    return [{k: v for k, v in m.items() if k != MERGED_TURN_SPANS} if isinstance(m, dict) and MERGED_TURN_SPANS in m
+            else m for m in messages]
 
 
 def compact_result(result, *, user_message=None):
@@ -80,10 +93,11 @@ def compact_result(result, *, user_message=None):
         # assistant/tool suffix; previous_response_id stores its own history. Compression
         # is the exception: its replacement snapshot is the only immutable record of the
         # rewritten prefix for this turn. A later live transcript may include a successor.
+        value['messages'] = messages = _without_turn_layout(messages)
         if not value.get('_compressed') and not value.get('_messages_are_turn_suffix'):
-            anchor = result_turn_anchor(value, user_message)
-            value['messages'] = messages[anchor + 1:]
-            if anchor >= 0 and isinstance(messages[anchor], dict) and messages[anchor].get('api_content'):
+            start, anchor = result_turn_start(value, user_message)
+            value['messages'] = messages[start:]
+            if anchor is not None and isinstance(messages[anchor], dict) and messages[anchor].get('api_content'):
                 # The user row as the model saw it (memory prefetch, plugin context): a chained
                 # Responses turn replays it instead of a row rebuilt from the raw request text.
                 value['_turn_user_row'] = {k: messages[anchor][k] for k in ('role', 'content', 'api_content')}

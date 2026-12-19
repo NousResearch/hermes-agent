@@ -2,16 +2,17 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `4ffd00b41970a6b13a223766c27af2dfd6c2986c`
+Pinned commit: `134b65f869c9149b55dafd2e6c09113981acce8c`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
 
-## Synchronization through `4ffd00b41970`
+## Synchronization through `134b65f869c9`
 
 | Upstream range | Disposition | Source subsystems | Rust accounting |
 |---|---|---|---|
 | `db233300833e..4ffd00b41970` | N/A by construction — 77 commits in seven series with no Rust counterpart | prepared-compaction summary sidecar; ACP session tool scope; gateway stop session sweep; verify recipe environment; per-profile secret-store pull lock and reset; Windows access-control repair and startup-folder login item; cron pre-gate, monitor, staged commit, and nonce | Inspection of the Rust workspace found none of these subsystems or identifiers present: no prepared-compaction sidecar or worker summary key in the compressor or storage crates, no ACP session tool scope or policy binding, no persisted ACP session identifier sweep or gateway runtime settlement, no verify runner (`verify-app` / `run_verify` absent), no remote secret pull or reset path, no Windows access-control repair or startup login item, and no cron pre-gate, monitor, or prepared-consumption handling. No Rust behavior was changed. |
 | `4ffd00b41970..6e1c5755157d` | N/A by construction — 2 Python test-only commits | bundle-migration service tests; home-directory ACL tests (`tests/hermes_cli/test_bundle_migration_services.py`; `tests/test_hermes_dir_acl.py`) | `b2a78ae54c5` and `6e1c5755157` quote `HERMES_HOME` in systemd unit fixtures for Windows-path safety, stub the elevation probe in the unelevated tree-grant test, and gate the Linux-host dangling-gateway simulation to POSIX hosts. No Rust behavior or test counterpart was changed. |
+| `6e1c5755157d..134b65f869c9` | N/A by construction — 3 Python virtual-environment sync and managed-worker bootstrap commits | Python launch currency check; managed-worker bootstrap imports | `c9008443013`, `400b593167c`, and `134b65f869c` make the launch currency check ask the package-manager worker instead of answering in process while a managed worker boots, recognise that boot from the module name on the main module's specification alone rather than from script-path or half-imported-module heuristics, and pin the two invariants with a bootstrap-import regression that clears an inherited install-state directory so the probe cannot return early. N/A by construction: the pure-Rust workspace has no Python package manager or virtual-environment bootstrap, no in-process launch currency check to bypass, and no managed-worker entry point whose boot could read `sys.modules["__main__"].__spec__`; startup is the compiled binary reading its own configuration. No Rust behavior was changed. |
 
 ## Synchronization through `db233300833e`
 

@@ -904,6 +904,18 @@ function withoutBaseIds(rows: ChatMessage[], baseMessages: ChatMessage[]): ChatM
   return rows.filter(row => !baseIds.has(row.id))
 }
 
+// A projection can already contain folded progress. Use the same identities
+// when restoring missing parts and when deciding that history covers them.
+function missingProgress(row: ChatMessage, part: ChatMessagePart): boolean {
+  if (part.type === 'tool-call') {
+    return !part.toolCallId || !row.parts.some(p => p.type === 'tool-call' && p.toolCallId === part.toolCallId)
+  }
+  if (part.type === 'reasoning') {
+    return !row.parts.some(p => p.type === 'reasoning' && normalizedText(p.text) === normalizedText(part.text))
+  }
+  return false
+}
+
 /** Equal text in the last turn can retire a live row only if the prompts don't identify different sends. */
 function journalTailAlreadyCommitted(
   tailAssistants: ChatMessage[],
@@ -936,22 +948,7 @@ function journalTailAlreadyCommitted(
         identityCovers(base, index, message) &&
         base.error === message.error &&
         normalizedText(chatMessageText(base)) === normalizedText(chatMessageText(message)) &&
-        message.parts.every(part => {
-          if (part.type === 'tool-call') {
-            return base.parts.some(
-              candidate =>
-                candidate.type === 'tool-call' && Boolean(part.toolCallId) && candidate.toolCallId === part.toolCallId
-            )
-          }
-
-          return (
-            part.type !== 'reasoning' ||
-            base.parts.some(
-              candidate =>
-                candidate.type === 'reasoning' && normalizedText(candidate.text) === normalizedText(part.text)
-            )
-          )
-        })
+        message.parts.every(part => !missingProgress(base, part))
     )
   )
 }
@@ -1034,7 +1031,7 @@ function mergeTailIntoSlice(input: TailSliceMergeInput): InFlightRecoveryResult 
     }
   }
 
-  // Backend projection row present (text-only): overlay the journal's
+  // Backend projection row present: overlay the journal's
   // structure onto it instead of treating it as "caught up" — that is how
   // locally recorded tool progress used to get dropped.
   const projection = baseMessages[projectionIndex]
@@ -1047,10 +1044,14 @@ function mergeTailIntoSlice(input: TailSliceMergeInput): InFlightRecoveryResult 
   let merged = projection
   if (lastJournalRow && compatible) {
     merged = overlayProjectionRow(projection, lastJournalRow)
+    const liveProgress = projection.parts.filter(part => missingProgress(merged, part))
+    if (liveProgress.length) {
+      merged = { ...merged, parts: [...merged.parts, ...liveProgress] }
+    }
   } else if (lastJournalRow && input.correctionTurn === 'active') {
     // Same turn, rewritten prose. Keep the live row's identity and text,
-    // but don't lose progress that the text-only projection cannot carry.
-    const progress = lastJournalRow.parts.filter(part => part.type !== 'text')
+    // and restore only progress that hasn't already been folded into it.
+    const progress = lastJournalRow.parts.filter(part => missingProgress(projection, part))
     merged = { ...projection, parts: [...progress, ...projection.parts] }
   } else if (lastJournalRow) {
     // No evidence these snapshots describe the same reply. Keep both,
@@ -1413,6 +1414,30 @@ function mergeUnmatchedTail(
   }
 }
 
+// The last stored correction anchors the reply, but earlier corrections
+// need not have persisted. Match backwards, consuming each stored occurrence
+// once, except for a batch whose submission ids cover several sends.
+function restoreEarlierCorrections(base: ChatMessage[], start: number, anchor: number, corrections: ChatMessage[]) {
+  const run = base.slice(start, anchor + 1)
+  let cursor = run.length - 1
+  for (const correction of corrections.reverse()) {
+    if (correction.role !== 'user') {
+      continue
+    }
+    const submission = promptSubmissionId(correction)
+    if (submission && promptHoldsSubmission(run[cursor], submission)) {
+      continue
+    }
+    const match = findPromptIndex(run.slice(0, cursor), correction, 0)
+    if (match >= 0) {
+      cursor = match
+    } else if (!base.some(row => row.id === correction.id)) {
+      run.splice(Math.max(1, cursor), 0, correction)
+    }
+  }
+  return [...base.slice(0, start), ...run, ...base.slice(anchor + 1)]
+}
+
 export function mergeInFlightMessages(
   baseMessages: ChatMessage[],
   tailMessages: ChatMessage[],
@@ -1486,13 +1511,17 @@ export function mergeInFlightMessages(
   }
 
   const remainder = withoutCoveredAssistantPrefix(afterUser.filter(isCommittedRow), tailAssistants)
+  const restored = options.sameActiveTurn && turnStart >= 0 && matchingUserIndex > turnStart
+    ? restoreEarlierCorrections(baseMessages, turnStart, matchingUserIndex, tail.slice(firstUserIndex + 1, tailUserIndex))
+    : baseMessages
+  const inserted = restored.length - baseMessages.length
 
   return mergeTailIntoSlice({
-    baseMessages,
+    baseMessages: restored,
     remainder,
     correctionTurn: turnStart < 0 ? undefined : options.sameActiveTurn ? 'active' : 'unconfirmed',
-    start: matchingUserIndex + 1,
-    end,
+    start: matchingUserIndex + 1 + inserted,
+    end: end + inserted,
     keepPending: Boolean(options.keepPending),
     emptyResult: noop
   })

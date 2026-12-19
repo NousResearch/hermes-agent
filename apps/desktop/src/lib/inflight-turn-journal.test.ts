@@ -1046,6 +1046,30 @@ describe('mid-turn redirect corrections', () => {
     expect(result.streamId).toBe('live')
   })
 
+  it.each(['Updated', 'Original continued'])('keeps folded progress once alongside %s', text => {
+    const prompt = { ...user('prompt', 'Look'), submissionId: 'first-send' }
+    const saved = assistantWithTool('saved', 'Original')
+    const live = assistantWithTool('live', text, { pending: true })
+    saved.parts.unshift({ type: 'reasoning', text: 'Checking' })
+    live.parts.unshift({ type: 'reasoning', text: 'Checking' })
+    live.parts.push({ type: 'tool-call', toolCallId: 'tc-2', toolName: 'search', args: {} })
+    const result = mergeInFlightMessages([prompt, live], [prompt, user('steer', 'first'), saved], {
+      sameActiveTurn: true, keepPending: true
+    })
+    expect(result.messages.at(-1)?.parts).toEqual(live.parts)
+  })
+
+  it.each(['first', 'second'])('restores an earlier missing correction (%s) before a stored one', first => {
+    const prompt = { ...user('prompt', 'Look'), submissionId: 'first-send' }
+    const second = user('stored', 'second')
+    const result = mergeInFlightMessages(
+      [prompt, second, assistant('live', 'reply', { pending: true })],
+      [prompt, user('missing', first), user('local', 'second'), assistant('saved', 'reply')],
+      { sameActiveTurn: true, keepPending: true }
+    )
+    expect(result.messages.map(m => m.id)).toEqual(['prompt', 'missing', 'stored', 'live'])
+  })
+
   // A redirect inserts its correction as a second user row directly before the
   // live reply, so the turn opens with a RUN of user rows. Journaling only back
   // to the nearest one lost the prompt that actually started the turn — the

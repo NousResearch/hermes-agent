@@ -2,7 +2,16 @@
 
 from __future__ import annotations
 
+import argparse
+import re
 from typing import Callable
+
+
+def _desktop_link(value: str) -> str:
+    # Leave route parsing and confirmation to Electron. Never echo a private query in an error.
+    if not re.fullmatch(r"hermes://[A-Za-z0-9._-]+(?:[/?#][^\x00-\x20\x7f]*)?", value):
+        raise argparse.ArgumentTypeError("expected a hermes:// link")
+    return value
 
 
 def build_gui_parser(subparsers, *, cmd_gui: Callable) -> None:
@@ -64,4 +73,7 @@ def build_gui_parser(subparsers, *, cmd_gui: Callable) -> None:
         action="store_true",
         help="Close the preview pane and exit its fullscreen (out-of-band escape hatch when the pane captured all input)",
     )
+    gui_parser.add_argument(
+        "link", nargs="?", type=_desktop_link, metavar="URL",
+        help="Open a Hermes link in Desktop")
     gui_parser.set_defaults(func=cmd_gui)

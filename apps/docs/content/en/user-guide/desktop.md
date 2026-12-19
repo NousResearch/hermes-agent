@@ -701,7 +701,7 @@ Running `hermes uninstall --gui` from a **source checkout** (a `hermes desktop` 
 
 To launch via the CLI, simply run `hermes desktop`. By default it installs workspace Node dependencies, builds the current OS's unpacked Electron app, then launches that packaged artifact.
 
-On Linux, launches refresh `$XDG_DATA_HOME/applications/hermes.desktop` (by default `~/.local/share/applications/hermes.desktop`) so Hermes appears in the application menu. To preserve a hand-edited entry, disable refreshes:
+On Linux, `hermes desktop` refreshes `$XDG_DATA_HOME/applications/com.nousresearch.hermes.desktop` (under `~/.local/share/applications` by default). This adds Hermes to the application menu and lets browsers open `hermes://` links in Desktop. If you already chose another handler, that choice stays in place. To preserve a hand-edited entry, disable refreshes:
 
 ```bash
 hermes config set desktop.manage_launcher_entry false

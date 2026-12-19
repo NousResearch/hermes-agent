@@ -577,8 +577,8 @@ def _quote_exec_arg(arg: str) -> str:
     return f'"{escaped}"'
 
 
-def render_desktop_entry(exec_command: str, icon: str) -> str:
-    """The app-id entry: identity lives in the file name and ``StartupWMClass``."""
+def _render_menu_entry(exec_command: str, icon: str) -> str:
+    """The launch-only format, also recognized during migration from an older checkout."""
     return (
         "[Desktop Entry]\n"
         "Type=Application\n"
@@ -594,9 +594,15 @@ def render_desktop_entry(exec_command: str, icon: str) -> str:
     )
 
 
+def render_desktop_entry(exec_command: str, icon: str) -> str:
+    """Advertise the scheme only on the primary entry, never on old taskbar pins."""
+    # XDG drops %u on menu launches. Keep a supplied URL out of option parsing.
+    return _render_menu_entry(f"{exec_command} -- %u", icon) + "MimeType=x-scheme-handler/hermes;\n"
+
+
 def _render_legacy_alias_entry(exec_command: str, icon: str) -> str:
     """The app-id entry, hidden from the app grid; ``StartupWMClass`` still groups old pins."""
-    return render_desktop_entry(exec_command, icon) + "NoDisplay=true\n"
+    return _render_menu_entry(exec_command, icon) + "NoDisplay=true\n"
 
 
 def refresh_desktop_databases(applications_dir: Path) -> list[str]:

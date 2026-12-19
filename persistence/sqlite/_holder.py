@@ -1655,12 +1655,21 @@ class StoreHolder:
 
     def list_meta_prefix(self, prefix: str) -> list[tuple[str, str]]:
         """``[(key, value), ...]`` for state_meta keys starting with the literal
-        ``prefix`` (LIKE wildcards escaped) — e.g. ``loop:<session_id>`` rows."""
+        ``prefix`` — e.g. ``loop:<session_id>`` rows."""
         if not prefix:
             return []
-        rows = self._read_all(
-            "SELECT key, value FROM state_meta WHERE key LIKE ? ESCAPE '\\'", (_escape_like(prefix) + "%",),
-        )
+        last_ord = ord(prefix[-1])
+        if last_ord < 0x10FFFF:
+            upper = prefix[:-1] + chr(last_ord + 1)
+            rows = self._read_all(
+                "SELECT key, value FROM state_meta WHERE key >= ? AND key < ?",
+                (prefix, upper),
+            )
+        else:
+            rows = self._read_all(
+                "SELECT key, value FROM state_meta WHERE key >= ?",
+                (prefix,),
+            )
         return [(row[0], row[1]) for row in rows]
 
     def queue_token_counts(self, session_id: str, **kwargs) -> None:

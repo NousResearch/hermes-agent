@@ -99,6 +99,31 @@ def test_hybrid_verify_manual_refresh_does_not_false_green_on_5xx_or_timeout():
     assert health.reason is StaleReason.PROBE_UNREACHABLE
 
 
+def test_hermes_pkce_refresh_persists_rotated_snake_case_tokens(tmp_path):
+    import json
+    from hermes_cli.provider_auth_health import _refresh_hermes_anthropic_pkce
+
+    oauth_file = tmp_path / ".anthropic_oauth.json"
+    oauth_file.write_text(
+        json.dumps({"accessToken": "old-tok", "refreshToken": "old-ref", "expiresAt": 1}),
+        encoding="utf-8",
+    )
+    fake_oauth_response = {
+        "access_token": "new-access-tok",
+        "refresh_token": "new-refresh-tok",
+        "expires_in": 3600,
+    }
+    with patch("agent.credential_pool.load_pool", return_value=None), \
+         patch("agent.anthropic_credentials._post_oauth_token", return_value=fake_oauth_response), \
+         patch("agent.anthropic_credentials._get_hermes_oauth_file", return_value=oauth_file):
+        token = _refresh_hermes_anthropic_pkce({"accessToken": "old-tok", "refreshToken": "old-ref", "expiresAt": 1})
+    assert token == "new-access-tok"
+    saved = json.loads(oauth_file.read_text(encoding="utf-8"))
+    assert saved["accessToken"] == "new-access-tok"
+    assert saved["refreshToken"] == "new-refresh-tok"
+    assert saved["expiresAt"] > 1
+
+
 def test_monitor_emits_once_per_transition_and_clears_on_restore():
     seen = []
     unsub = register_health_listener(seen.append)

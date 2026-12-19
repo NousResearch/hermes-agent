@@ -50,6 +50,38 @@ def _session_matches_home(rec: Any, owner_home_key: Optional[str]) -> bool:
         return False
 
 
+def _collect_authority_agents(owner_home_key: Optional[str]) -> list[Any]:
+    """Snapshot resident agents from the canonical gateway authority runner cache."""
+    authority = globals().get("_authority")
+    runner = getattr(authority, "_runner", None) if authority is not None else None
+    cache = getattr(runner, "_agent_cache", None) if runner is not None else None
+    if not isinstance(cache, dict):
+        return []
+    cache_lock = getattr(runner, "_agent_cache_lock", None)
+    if cache_lock is not None:
+        with cache_lock:
+            entries = list(cache.values())
+    else:
+        entries = list(cache.values())
+    agents: list[Any] = []
+    for entry in entries:
+        agent = getattr(entry, "agent", None) if not isinstance(entry, dict) else entry.get("agent")
+        if agent is None:
+            continue
+        if owner_home_key:
+            agent_home = getattr(agent, "_hermes_home", None) or getattr(entry, "profile_home", None)
+            if agent_home:
+                try:
+                    from hermes_constants import hermes_home_key
+
+                    if hermes_home_key(Path(agent_home)) != owner_home_key:
+                        continue
+                except (OSError, TypeError, ValueError):
+                    continue
+        agents.append(agent)
+    return agents
+
+
 def _hot_swap_live_sessions(provider: str, *, owner_home: Optional[Path] = None) -> int:
     """Refresh cached auth clients on open sessions matching *(provider, owner_home)*."""
     slug = (provider or "").strip().lower()
@@ -64,6 +96,7 @@ def _hot_swap_live_sessions(provider: str, *, owner_home: Optional[Path] = None)
         owner_key = hermes_home_key(owner_home)
 
     swapped = 0
+    seen_ids: set[int] = set()
     sessions_lock = globals().get("_sessions_lock")
     if sessions_lock is not None:
         with sessions_lock:
@@ -71,12 +104,19 @@ def _hot_swap_live_sessions(provider: str, *, owner_home: Optional[Path] = None)
     else:
         sessions = list(globals().get("_sessions", {}).values())
 
+    candidates: list[Any] = []
     for rec in sessions:
         if not _session_matches_home(rec, owner_key):
             continue
         agent = rec.get("agent") if isinstance(rec, dict) else getattr(rec, "agent", None)
-        if agent is None:
+        if agent is not None:
+            candidates.append(agent)
+    candidates.extend(_collect_authority_agents(owner_key))
+
+    for agent in candidates:
+        if id(agent) in seen_ids:
             continue
+        seen_ids.add(id(agent))
         agent_provider = str(getattr(agent, "provider", "") or "").strip().lower()
         if agent_provider != slug:
             continue
@@ -92,7 +132,7 @@ def _hot_swap_live_sessions(provider: str, *, owner_home: Optional[Path] = None)
 
 
 def _deliver_provider_auth_event(health: Any, owner_home: Path) -> None:
-    """Route ``provider.auth.changed`` only to peers authorized for *owner_home*."""
+    """Route ``provider.auth.changed`` from one snapshot to peers authorized for *owner_home* (fail closed)."""
     payload = health.to_payload()
     try:
         from hermes_constants import get_process_hermes_home, hermes_home_key
@@ -105,29 +145,33 @@ def _deliver_provider_auth_event(health: Any, owner_home: Path) -> None:
         if transports_lock is not None and live_transports is not None and callable(event_frame):
             with transports_lock:
                 peers = list(live_transports)
-            by_home: list[Any] = []
-            host_scoped: list[Any] = []
-            skip: set[Any] = set()
+            if not peers:
+                # Stdio-only gateway (no live websocket transports): only launch home uses global stdout.
+                if owner_key == launch_key:
+                    _broadcast_global_event("provider.auth.changed", payload)
+                return
+            recipients: list[Any] = []
             for peer in peers:
                 if getattr(peer, "host_scoped", False):
-                    host_scoped.append(peer)
-                    skip.add(peer)
+                    recipients.append(peer)
                 elif bound := getattr(peer, "skin_home", None):
-                    skip.add(peer)
                     if hermes_home_key(Path(bound)) == owner_key:
-                        by_home.append(peer)
+                        recipients.append(peer)
+                elif owner_key == launch_key:
+                    recipients.append(peer)
+            if not recipients:
+                return
             frame = event_frame("provider.auth.changed", "", payload)
-            for peer in (*by_home, *host_scoped):
+            for peer in recipients:
                 try:
                     peer.write(frame)
                 except Exception:
                     logger.debug("Peer write failed for provider.auth.changed", exc_info=True)
-            if owner_key == launch_key:
-                _broadcast_global_event("provider.auth.changed", payload, skip=skip)
             return
+        if owner_key == launch_key:
+            _broadcast_global_event("provider.auth.changed", payload)
     except Exception:
-        logger.debug("Scoped provider.auth.changed routing fell back to global broadcast", exc_info=True)
-    _broadcast_global_event("provider.auth.changed", payload)
+        logger.warning("Scoped provider.auth.changed routing failed; failing closed", exc_info=True)
 
 
 def _ensure_monitor_started() -> None:

@@ -1449,16 +1449,34 @@ def _raise_for_credentialless_bare_custom(requested_provider: str, runtime: dict
     )
 
 
+def _require_selected_provider(provider, pconfig, explicit_api_key, explicit_base_url) -> None:
+    """No rung resolved the named provider. Only a separately specified endpoint can still serve it."""
+    from agent.auxiliary_unavailable import pool_billing_message, pool_cooldown_message
+    from hermes_cli.route_identity import normalize_route_base_url
+    from hermes_cli.runtime_readiness import missing_credentials_suffix
+
+    url = normalize_route_base_url(explicit_base_url)
+    # /model persists the provider's own endpoint; that alone is not a custom route.
+    if url and (str(explicit_api_key or "").strip() or url != normalize_route_base_url(pconfig.inference_base_url)):
+        return
+    if cooldown := pool_cooldown_message(provider, rate_limited_only=True):
+        raise AuthError(cooldown, provider=provider, code=MODEL_RATE_LIMITED_CODE)
+    message = pool_billing_message(provider) or (
+        f"No usable credentials for provider '{provider}'. Run `hermes auth add {provider}` to sign in."
+        f"{missing_credentials_suffix(provider)}")
+    raise AuthError(message, provider=provider, code="missing_credentials")
+
+
 def _ladder_rungs(requested_provider, explicit_api_key, explicit_base_url, target_model):
     """Ladder rungs 2-8, yielded lazily so each is evaluated only when the previous one returned
-    nothing; the last rung (OpenRouter / bare-custom fallback) always yields a runtime."""
+    nothing. Unresolved named providers raise before the OpenRouter / bare-custom default."""
     yield _resolve_requested_shortcuts(requested_provider, explicit_api_key, explicit_base_url, target_model)
     yield _named_custom_rung(requested_provider, explicit_api_key, explicit_base_url, target_model)
     # If provider is "auto" (or unset) but config.yaml has an explicit base_url pointing at a custom/local
     # endpoint (e.g. Ollama at localhost:11434), route through the OpenAI-compatible resolver instead of
     # letting resolve_provider() pick up an ANTHROPIC_API_KEY or OPENAI_API_KEY from the environment and
     # send the request to a cloud API. Fixes #3846.
-    if not explicit_base_url and not explicit_api_key:
+    if requested_provider == "auto" and not explicit_base_url and not explicit_api_key:
         yield _local_endpoint_bypass(requested_provider, explicit_api_key, explicit_base_url)
     provider = resolve_provider(requested_provider, explicit_api_key=explicit_api_key, explicit_base_url=explicit_base_url)
     model_cfg = _get_model_config()
@@ -1488,6 +1506,10 @@ def _ladder_rungs(requested_provider, explicit_api_key, explicit_base_url, targe
     pconfig = PROVIDER_REGISTRY.get(provider)
     if pconfig and pconfig.auth_type == "api_key":
         yield _api_key_provider_runtime(provider, pconfig, requested_provider, model_cfg, target_model)
+    # An auto lookup can itself have selected the explicit model.provider from config.
+    selected = requested_provider != "auto" or _cfg_provider(model_cfg) not in ("", "auto")
+    if pconfig and selected and provider not in ("openrouter", "custom"):
+        _require_selected_provider(provider, pconfig, explicit_api_key, explicit_base_url)
     fallback = _openrouter_fallback(requested_provider, explicit_api_key, explicit_base_url)
     if swallowed_auth_error is not None and not fallback.get("api_key"):
         fallback["auth_error"] = swallowed_auth_error

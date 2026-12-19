@@ -69,4 +69,28 @@ describe('closing plugin panes', () => {
     expect(setPluginEnabled).toHaveBeenCalledWith('single', false)
     expect(allPaneIds($layoutTree.get()!)).toContain('single:pane')
   })
+
+  it('dismisses the only pane of a plugin that also owns a theme', () => {
+    // The ALIEN console's shape: one pane (the crew log) plus the palette, the
+    // hero and the setup route it registered from the same source. Close used
+    // to disable the plugin and take the whole skin down with the pane.
+    registerPluginPane('skin', 'skin:log')
+    disposers.push(
+      registry.register({ area: 'themes', data: { name: 'alien' }, id: 'skin-theme', source: 'plugin:skin' })
+    )
+    $layoutTree.set(
+      split('row', [
+        group(['workspace'], { active: 'workspace', id: 'g-main' }),
+        group(['skin:log'], { active: 'skin:log', id: 'g-skin' })
+      ])
+    )
+
+    closeTreePane('skin:log')
+
+    expect(setPluginEnabled).not.toHaveBeenCalled()
+    expect(allPaneIds($layoutTree.get()!)).not.toContain('skin:log')
+    expect($dismissedPanes.get()).toContain('skin:log')
+    // The theme registration is untouched, so Appearance still lists it.
+    expect(registry.getArea('themes').map(c => c.id)).toContain('skin-theme')
+  })
 })

@@ -64,3 +64,30 @@ describe('registry session sources with the SSH primary reused', () => {
     expect(scopes.sort()).toEqual(['box/box-default-1', 'box/box-gamma-1', 'lan/lan-eps-1'])
   })
 })
+
+describe('registry session sources with a shared primary reused', () => {
+  it.each(['remote', 'cloud'])('merges the warm %s primary with a second gateway', async kind => {
+    const sharedPrimary = { ...primary, remoteKind: 'url' }
+    const sources = await collectRegistrySessionSources({
+      connections: [{ id: 'box', kind }, { id: 'lan', kind: 'remote' }],
+      pool: [['conn:lan::default', { connectionPromise: Promise.resolve(lan) }]],
+      scopePrefix: id => `conn:${id}::`,
+      reusedPrimary: async id => (id === 'box' ? sharedPrimary : null),
+      installId: async id => `install-${id}`,
+      sharedProfiles: () => undefined
+    })
+
+    expect(hasPinnedRegistrySessionSource('box', 'default', sources, false)).toBe(true)
+    expect(sources.find(source => source.connectionId === 'box')?.backends).toEqual([
+      { descriptor: sharedPrimary, profileLabel: null }
+    ])
+    const merged: unknown[] = []
+    await mergeRegistrySessionRows(sources, new URLSearchParams('limit=50'), getJson, merged, {})
+    expect(merged).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ connection_id: 'box', id: 'box-default-1' }),
+        expect.objectContaining({ connection_id: 'lan', id: 'lan-eps-1' })
+      ])
+    )
+  })
+})

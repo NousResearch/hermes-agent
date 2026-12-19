@@ -69,6 +69,7 @@ from hermes_cli.setup import (
     prompt_yes_no,
 )
 from hermes_cli.colors import Colors, color
+from hermes_cli.gateway_port_probe import wait_for_tcp_port_free as _wait_for_tcp_port_free
 from hermes_cli.gateway_profile_lifecycle import owned_gateway_pid as _owned_gateway_pid
 # Module level on purpose: the update's restart watcher runs after the checkout moved, when a lazy
 # import would load the REPLACEMENT tree (tests/hermes_cli/test_update_post_swap_imports.py).
@@ -3814,33 +3815,6 @@ def _wait_for_gateway_exit(timeout: float = 10.0, force_after: float | None = 5.
         print(f"⚠ Gateway PID {remaining_pid} still running after {timeout}s — restart may fail")
         return False
     return True
-
-
-def _wait_for_tcp_port_free(host: str, port: int, *, timeout: float = 10.0) -> bool:
-    """Wait until nothing accepts TCP connections on host:port.
-
-    PID exit is not enough on macOS: api_server disables SO_REUSEADDR, so a restart that wins
-    the race logs EADDRINUSE and keeps running with no API. Connection-refused means the
-    listener is gone; a timed-out connect is a live listener with a slow accept queue.
-    """
-    # Windows can take ~2 s to report WSAECONNREFUSED on a closed loopback
-    # port. Preserve the short probe elsewhere and never treat a timeout as free.
-    slow_refusal = sys.platform == "win32" and host in ("127.0.0.1", "::1")
-    deadline = time.monotonic() + timeout
-
-    def _port_free() -> bool:
-        wait = min(3.0, max(0.2, deadline - time.monotonic())) if slow_refusal else 0.2
-        try:
-            with socket.create_connection((host, port), timeout=wait):
-                return False
-        except ConnectionRefusedError:
-            return True
-        except TimeoutError:
-            return False  # a slow accept queue is still a live listener
-        except OSError:
-            return True  # unresolvable/unreachable address: nothing to wait for; the bind retry covers it
-
-    return poll_until(_port_free, timeout, 0.1)
 
 
 def _wait_for_api_server_port_free(*, timeout: float = 10.0) -> bool:

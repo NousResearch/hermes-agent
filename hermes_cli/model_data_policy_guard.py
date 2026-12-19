@@ -8,7 +8,8 @@ a ProviderProfile hook) because the guard runs inside core selection code (``aut
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
+from urllib.parse import urlparse
 
 
 @dataclass(frozen=True)
@@ -74,3 +75,105 @@ def data_training_warning(
         except Exception:
             continue  # a misbehaving predicate must never break model selection
     return None
+
+
+# ── What a configured route's vendor documents about your prompts ──────────────────────────────
+#
+# Separate from Hermes' own usage stats: those never change what an inference vendor does with a
+# chat. Each documented fact carries the vendor page it was read from; anything a vendor page does
+# not state (or any route Hermes cannot tie to that vendor's own host) is ``unknown``, never a
+# guess. Facts apply only when the route's base URL is the vendor's documented API host, so a
+# proxy, relay or custom endpoint serving the same model id gets no badge.
+
+_ANTHROPIC_TRAINING = "https://privacy.claude.com/en/articles/7996868-is-my-data-used-for-model-training"
+_ANTHROPIC_RETENTION = "https://privacy.claude.com/en/articles/7996866-how-long-do-you-store-my-organization-s-data"
+_OPENAI_DATA = "https://developers.openai.com/api/docs/guides/your-data"
+_META_PRICING = "https://dev.meta.ai/docs/pricing-rate-limits"
+_OPENROUTER_LOGGING = "https://openrouter.ai/docs/guides/privacy/provider-logging"
+
+
+def _fact(state: str, source: Optional[str] = None, days: Optional[int] = None) -> dict[str, Any]:
+    return {"state": state, "source": source, "days": days}
+
+
+_UNKNOWN = _fact("unknown")
+
+# provider id → (documented API hosts, training fact, retention fact, account-controls URL).
+# Training states: "not_by_default" | "trains" | "depends" | "unknown".
+# Retention states: "days" (with ``days``) | "depends" | "unknown".
+_ROUTE_POLICIES: dict[str, tuple[tuple[str, ...], dict, dict, Optional[str]]] = {
+    "anthropic": (
+        ("api.anthropic.com",),
+        _fact("not_by_default", _ANTHROPIC_TRAINING),
+        _fact("days", _ANTHROPIC_RETENTION, 30),
+        None,
+    ),
+    "openai-api": (
+        ("api.openai.com",),
+        _fact("not_by_default", _OPENAI_DATA),
+        _fact("days", _OPENAI_DATA, 30),
+        None,
+    ),
+    "meta-ai": (
+        ("api.meta.ai",),
+        _fact("not_by_default", _META_PRICING),
+        _UNKNOWN,
+        None,
+    ),
+    # An aggregator: what happens depends on the upstream it routes to and the account's own
+    # privacy settings, which Hermes cannot read.
+    "openrouter": (
+        ("openrouter.ai",),
+        _fact("depends", _OPENROUTER_LOGGING),
+        _fact("depends", _OPENROUTER_LOGGING),
+        "https://openrouter.ai/settings/privacy",
+    ),
+}
+
+
+def _host(base_url: Optional[str]) -> str:
+    try:
+        return (urlparse((base_url or "").strip()).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def route_data_use(provider: Optional[str], model: Optional[str], base_url: Optional[str] = None) -> dict[str, Any]:
+    """What the vendor behind one configured route documents about training on and retaining your
+    prompts. ``verified`` is true only when the route reaches the vendor's own documented host; a
+    data-training model id keeps its selection warning (``warning``) on every route."""
+    provider_id = (provider or "").strip().lower()
+    model_id = (model or "").strip()
+    policy = _ROUTE_POLICIES.get(provider_id)
+    host = _host(base_url)
+    verified = bool(policy) and (not host or host in policy[0])
+    training, retention, controls = (policy[1], policy[2], policy[3]) if verified else (_UNKNOWN, _UNKNOWN, None)
+    warning = data_training_warning(model_id, provider=provider_id, base_url=base_url)
+    if warning is not None and verified and provider_id == "meta-ai":
+        # Meta's documented contributor tier trains on your content, whatever the route's default.
+        # Elsewhere the warning still shows, but the route's own policy stays as documented/unknown.
+        training = _fact("trains", _META_PRICING)
+    return {
+        "provider": provider_id,
+        "model": model_id,
+        "verified": verified,
+        "training": training,
+        "retention": retention,
+        "controls_url": controls,
+        "warning": warning.message if warning is not None else None,
+    }
+
+
+def configured_routes_data_use(cfg: Any) -> list[dict[str, Any]]:
+    """``route_data_use`` for the profile's main model route (config.yaml ``model``)."""
+    model_cfg = cfg.get("model") if isinstance(cfg, dict) else None
+    if isinstance(model_cfg, str):
+        model_cfg = {"default": model_cfg}
+    if not isinstance(model_cfg, dict):
+        return []
+    model = model_cfg.get("default") or model_cfg.get("model") or ""
+    provider = model_cfg.get("provider") or ""
+    if not (isinstance(model, str) and model) and not (isinstance(provider, str) and provider):
+        return []
+    base_url = model_cfg.get("base_url")
+    return [route_data_use(str(provider), str(model), base_url if isinstance(base_url, str) else None)]

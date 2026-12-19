@@ -8,8 +8,21 @@ Bodies are rebound onto server.py's globals (method_ctx.bind_module) and referen
 """
 
 import logging
+from typing import TYPE_CHECKING
 
 from .method_ctx import HandlerRegistry, bind_module
+
+if TYPE_CHECKING:
+    # Installed by bind_module against the owning server namespace, not imported at runtime.
+    from collections.abc import Callable
+
+    _ok: Callable[..., dict]
+    _err: Callable[..., dict]
+    _load_cfg: Callable[[], dict]
+    _load_cfg_raw: Callable[[], dict]
+    _save_cfg: Callable[[dict], None]
+    _write_config_changes: Callable[..., None]
+    _resolve_session_platform: Callable[[], str]
 
 logger = logging.getLogger(__name__)
 _registry = HandlerRegistry()
@@ -92,6 +105,20 @@ def _(rid, params: dict) -> dict:
     if params.get("first_run") is True:
         _shared_metrics_record_setup_completed(cfg)
     return _ok(rid, _shared_metrics_consent(cfg))
+
+
+@method("privacy.data_use")
+@_profile_scoped
+def _(rid, params: dict) -> dict:
+    """``{routes}``: what each configured route's vendor documents about training on and retaining
+    prompts, beside (and independent of) the usage-stats answer above. A pure read of config.yaml."""
+    from hermes_cli.model_data_policy_guard import configured_routes_data_use
+
+    try:
+        return _ok(rid, {"routes": configured_routes_data_use(_load_cfg())})
+    except Exception as e:  # an unreadable config.yaml answers an error, never a guessed policy
+        logger.exception("privacy.data_use failed")
+        return _err(rid, 5099, str(e))
 
 
 @method("shared_metrics.slash_command")
@@ -223,7 +250,7 @@ def _(rid, params: dict) -> dict:
     recorded = record_desktop_connections(
         day=params.get("day"), inventory=params.get("inventory"), used_kinds=params.get("used_kinds"),
         used_count=params.get("used_count"), switches=params.get("switches"))
-    return _ok(rid, {"recorded": recorded})  # ty: ignore[unresolved-reference]
+    return _ok(rid, {"recorded": recorded})
 # ---- end v5 desktop ----
 
 

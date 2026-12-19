@@ -1,4 +1,4 @@
-import type { SharedMetricsConsentResult } from '@hermes/shared'
+import type { RouteDataUse, SharedMetricsConsentResult } from '@hermes/shared'
 import { atom } from 'nanostores'
 
 import { captureDesktopMetricsGate, recordOnboarding } from './desktop-metrics'
@@ -48,6 +48,34 @@ export async function readSharedMetricsConsent(request: SharedMetricsRequester):
     const consent = await request<SharedMetricsConsent>('shared_metrics.status')
 
     return isConsent(consent) ? consent : null
+  } catch {
+    return null
+  }
+}
+
+function isRouteDataUse(value: unknown): value is RouteDataUse {
+  const route = value as RouteDataUse
+
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof route.verified === 'boolean' &&
+    typeof route.training?.state === 'string' &&
+    typeof route.retention?.state === 'string'
+  )
+}
+
+/**
+ * What each configured route's vendor documents about training on and keeping
+ * prompts. A separate read from the usage-stats answer on purpose: that answer
+ * never changes a vendor's policy. `null` = an older backend or a flap.
+ */
+export async function readPrivacyDataUse(request: SharedMetricsRequester): Promise<RouteDataUse[] | null> {
+  try {
+    const result = await request<{ routes?: unknown }>('privacy.data_use')
+    const routes = result?.routes
+
+    return Array.isArray(routes) && routes.every(isRouteDataUse) ? routes : null
   } catch {
     return null
   }

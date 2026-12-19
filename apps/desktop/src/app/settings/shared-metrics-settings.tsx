@@ -17,6 +17,7 @@ import {
 } from '@/store/shared-metrics'
 
 import { ToggleRow } from './primitives'
+import { ProviderDataUse } from './provider-data-use'
 import { SettingsCard } from './settings-card'
 
 /**
@@ -99,7 +100,11 @@ function SharedMetricsSettingsForOwner({ connectionId, profile }: SharedMetricsO
         const applyCurrent = await captureDesktopMetricsGate(`${connectionId ?? ''}|${profile}`)
         const current = await readSharedMetricsConsent(request)
 
-        if (mounted.current && current?.decided && await applyCurrent(current.enabled ? 'on' : 'off', current.decided)) {
+        if (
+          mounted.current &&
+          current?.decided &&
+          (await applyCurrent(current.enabled ? 'on' : 'off', current.decided))
+        ) {
           setConsent(current)
         }
       }
@@ -116,16 +121,19 @@ function SharedMetricsSettingsForOwner({ connectionId, profile }: SharedMetricsO
   const sharing = consent?.send ?? false
 
   return (
-    <SettingsCard classicClassName="grid gap-1" id="setting-shared-metrics">
-      <ToggleRow
-        below={<DocsLink href={SHARED_METRICS_DOCS_URL}>{copy.whatIsCollected}</DocsLink>}
-        checked={sharing}
-        description={copy.sendDesc}
-        disabled={!consent || busy}
-        hint={unavailable ? copy.unavailable : undefined}
-        label={copy.sendLabel}
-        onChange={on => void save({ enabled: on, send: on })}
-      />
-    </SettingsCard>
+    <>
+      <SettingsCard classicClassName="grid gap-1" id="setting-shared-metrics">
+        <ToggleRow
+          below={<DocsLink href={SHARED_METRICS_DOCS_URL}>{copy.whatIsCollected}</DocsLink>}
+          checked={sharing}
+          description={copy.sendDesc}
+          disabled={!consent || busy}
+          hint={unavailable ? copy.unavailable : undefined}
+          label={copy.sendLabel}
+          onChange={on => void save({ enabled: on, send: on })}
+        />
+      </SettingsCard>
+      <ProviderDataUse request={request} />
+    </>
   )
 }

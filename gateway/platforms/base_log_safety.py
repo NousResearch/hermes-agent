@@ -43,6 +43,12 @@ def _fit(safe: str, max_len: int) -> str:
     return "." * max_len if max_len <= 3 else f"{safe[:max_len - 3]}..."
 
 
+def _platform_name(platform) -> str:
+    """Normalize a Platform enum / raw string into a lowercase name."""
+    value = getattr(platform, "value", platform)
+    return str(value or "").lower()
+
+
 def safe_url_for_log(url: str, max_len: int = 80) -> str:
     """Return a URL string safe for logs (no query/fragment/userinfo).
 

@@ -212,11 +212,30 @@ def _discover_launchd() -> list[dict]:
 
 
 def _home_of(pid: int) -> str | None:
-    """The Hermes home *pid* serves (its control socket lives there), or ``None``."""
-    from hermes_cli.update_fleet_scope import gateway_pid_home
+    """The Hermes home *pid* serves from launch identity or birth-verified witnesses, never sticky profile."""
+    from gateway.status import _GATEWAY_KIND, _pid_from_record, _read_pid_record, _same_hermes_home, get_process_start_time
+    from gateway.webapp_listener import has_isolated_owner_marker
+    from hermes_cli.dashboard_procs import _hermes_home_for_pid
+    from hermes_cli.update_fleet_scope import _ledger_gateway_home, update_scope_homes
+
     with suppress(Exception):
-        if home := gateway_pid_home(pid):
+        if home := _hermes_home_for_pid(pid, require_launch_identity=True):
             return str(home)
+    if home := _ledger_gateway_home(pid):
+        return str(home)
+    ct = get_process_start_time(pid)
+    if ct is None:
+        return None
+    for scoped in sorted(update_scope_homes(), key=str):
+        with suppress(Exception):
+            record = _read_pid_record(scoped / "gateway.pid") or {}
+            recorded_home = record.get("hermes_home")
+            if (record.get("kind") == _GATEWAY_KIND and _pid_from_record(record) == pid
+                    and record.get("start_time") == ct
+                    and isinstance(recorded_home, str) and _same_hermes_home(recorded_home, scoped)):
+                return str(scoped)
+        if has_isolated_owner_marker(scoped, pid):
+            return str(scoped)
     return None
 
 
@@ -268,20 +287,19 @@ def _discover_bare(service_pids: set[int]) -> tuple[list[dict], list[str]]:
     from gateway.status import get_process_start_time
     from hermes_cli.gateway import _capture_gateway_argv, _get_service_pids, find_gateway_pids
     from hermes_cli.update_cmd_fleet import _scoped_manual_gateway_pids
-    from hermes_cli.update_fleet_scope import gateway_pid_home
     known_services = {int(pid) for pid in service_pids}
     all_services = {int(pid) for pid in _get_service_pids(all_profiles=True)}
     exclude = known_services | all_services
     bare, notices = [], []
     if extra := sorted(all_services - known_services):
         for pid in _scoped_manual_gateway_pids(extra, quiet=True):
-            if home := gateway_pid_home(int(pid)):
+            if home := _home_of(int(pid)):
                 bare.append(_note_discovered({"pid": int(pid), "home": str(home), "unpausable": True}))
     pids = _scoped_manual_gateway_pids(find_gateway_pids(exclude_pids=exclude, all_profiles=True))
     for pid in pids:
         pid = int(pid)
         marker = _supervisor_markers(pid)
-        argv, home = _capture_gateway_argv(pid), gateway_pid_home(pid)
+        argv, home = _capture_gateway_argv(pid), _home_of(pid)
         if marker or not argv or not home:
             why = f"supervised by {marker}" if marker else "its command line could not be read" if not argv \
                 else "its Hermes home could not be proved"

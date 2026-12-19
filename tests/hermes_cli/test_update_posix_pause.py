@@ -1470,7 +1470,6 @@ def test_deferred_isolated_owner_does_not_suppress_failed_sibling_backoff(tmp_pa
 def test_unlisted_in_scope_service_pid_guards_isolated_owner_without_bare_stop(tmp_path, monkeypatch):
     from gateway import control_socket
     from hermes_cli import gateway as gw, update_cmd_fleet as fleet, update_cmd_posix_pause as pause
-    from hermes_cli import update_fleet_scope as scope
 
     iso_home, bare_home = tmp_path / "iso", tmp_path / "bare"
     iso_home.mkdir()
@@ -1500,7 +1499,7 @@ def test_unlisted_in_scope_service_pid_guards_isolated_owner_without_bare_stop(t
     monkeypatch.setattr(gw, "find_gateway_pids", _find)
     monkeypatch.setattr(gw, "_capture_gateway_argv", lambda p: ["hermes", "gateway", "run"] if p == bare_pid else None)
     monkeypatch.setattr(fleet, "_scoped_manual_gateway_pids", _scoped)
-    monkeypatch.setattr(scope, "gateway_pid_home", lambda p: (home_calls.append(p), homes.get(p))[1])
+    monkeypatch.setattr(pause, "_home_of", lambda p: (home_calls.append(p), homes.get(p))[1])
     monkeypatch.setattr(pause, "_supervisor_markers", lambda _p: None)
     monkeypatch.setattr(pause, "_discover_systemd", list)
     monkeypatch.setattr(pause, "_discover_launchd", list)
@@ -1619,3 +1618,93 @@ def test_isolated_owner_checks_marker_and_config_while_starting_without_listener
             assert pause._isolated_owner(entry) is True
     finally:
         clear_isolated_owner(marker)
+
+
+@pytest.mark.platforms("linux")
+def test_bare_isolated_owner_uses_verified_home_after_sticky_profile_switch(tmp_path, monkeypatch):
+    from gateway import control_socket, status
+    from gateway.webapp_listener import clear_isolated_owner, mark_isolated_owner
+    from hermes_cli import (
+        dashboard_procs, gateway as gw, main_dashboard, profiles, update_cmd_fleet as fleet,
+        update_cmd_posix_pause as pause, update_fleet_scope as scope,
+    )
+
+    user_home = tmp_path / "user"
+    root = user_home / ".hermes"
+    work = root / "profiles" / "work"
+    other = root / "profiles" / "other"
+    for folder, isolated in ((root, False), (work, True), (other, False)):
+        folder.mkdir(parents=True)
+        (folder / "config.yaml").write_text(
+            f"webapp:\n  enabled: true\n  isolate_listener: {str(isolated).lower()}\n", encoding="utf-8",
+        )
+    monkeypatch.setenv("HOME", str(user_home))
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    (root / "active_profile").write_text("other\n", encoding="utf-8")
+    assert profiles.get_active_profile(root) == "other"
+
+    pid = os.getpid()
+    ct = status.get_process_start_time(pid)
+    assert ct is not None
+    argv: list[str] = ["hermes", "gateway", "run"]
+    ledger_home: list[str | None] = [str(work)]
+    monkeypatch.setattr(dashboard_procs, "_pid_environ", lambda p: {"HOME": str(user_home)} if p == pid else None)
+    monkeypatch.setattr(main_dashboard, "_dashboard_cmdline_for_pid", lambda p: list(argv) if p == pid else None)
+    monkeypatch.setattr(scope, "_ledger_gateway_home", lambda p: ledger_home[0] if p == pid else None)
+    assert scope.gateway_pid_home(pid) == str(other)
+
+    monkeypatch.setattr(gw, "_get_service_pids", lambda all_profiles=False: set())
+    monkeypatch.setattr(gw, "find_gateway_pids", lambda **kw: [pid])
+    monkeypatch.setattr(gw, "_capture_gateway_argv", lambda p: list(argv) if p == pid else None)
+    monkeypatch.setattr(fleet, "_scoped_manual_gateway_pids", lambda pids, **kw: list(pids))
+    monkeypatch.setattr(pause, "_supervisor_markers", lambda _p: None)
+    monkeypatch.setattr(pause, "_discover_systemd", list)
+    monkeypatch.setattr(pause, "_discover_launchd", list)
+    monkeypatch.setattr(pause, "_drain_budget", lambda: 0.0)
+    monkeypatch.setattr(pause, "_wait_gone", lambda pids, *_: set(pids))
+    monkeypatch.setattr(pause, "_stop_at_once", lambda e: pytest.fail(f"isolated owner stopped: {e}"))
+    monkeypatch.setattr(control_socket, "identify_gateway", lambda _h: None)
+    monkeypatch.setattr(control_socket, "pause_gateway_for_update", lambda _h: None)
+
+    # 1. Birth-verified spawn ledger witness beats switched sticky active_profile.
+    assert pause._home_of(pid) == str(work)
+    monkeypatch.setattr(pause, "_RUN", pause._empty_token())
+    refused = pause.pause_at_commit_point()
+    assert refused and "retry" in refused.lower()
+
+    # 2. Launch-home gateway.pid witness (matching kind, pid, start_time, hermes_home) works without ledger.
+    ledger_home[0] = None
+    pid_file = work / "gateway.pid"
+    for bad in (
+        {"pid": pid, "kind": status._GATEWAY_KIND, "start_time": ct + 1, "hermes_home": str(work)},
+        {"pid": pid, "kind": status._GATEWAY_KIND, "start_time": ct, "hermes_home": str(other)},
+        {"pid": pid, "kind": "other", "start_time": ct, "hermes_home": str(work)},
+    ):
+        pid_file.write_text(json.dumps(bad), encoding="utf-8")
+        assert pause._home_of(pid) is None
+    pid_file.write_text(json.dumps({"pid": pid, "kind": status._GATEWAY_KIND, "start_time": ct,
+                                    "hermes_home": str(work)}), encoding="utf-8")
+    assert pause._home_of(pid) == str(work)
+    monkeypatch.setattr(pause, "_RUN", pause._empty_token())
+    assert pause.pause_at_commit_point()
+
+    # 3. Incarnation-bound isolated-owner marker works even when gateway.pid is absent.
+    pid_file.unlink()
+    marker = mark_isolated_owner(work)
+    try:
+        assert pause._home_of(pid) == str(work)
+        monkeypatch.setattr(pause, "_RUN", pause._empty_token())
+        assert pause.pause_at_commit_point()
+    finally:
+        clear_isolated_owner(marker)
+
+    # 4. With no witness, sticky active_profile is never guessed; the gateway is left alone, not SIGTERMed.
+    assert pause._home_of(pid) is None
+    manual, notices = pause._discover_bare(set())
+    assert manual == []
+    assert any("could not be proved" in line for line in notices)
+
+    # 5. Explicit launch identity (-p other) is returned directly without relying on sticky profile.
+    (root / "active_profile").write_text("work\n", encoding="utf-8")
+    argv[:] = ["hermes", "-p", "other", "gateway", "run"]
+    assert pause._home_of(pid) == str(other)

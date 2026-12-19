@@ -128,6 +128,7 @@ def start(spec: Any, hook_key: Optional[tuple], kwargs: dict[str, Any], stdin_js
         _terminate(previous.proc)
     _install_atexit()
     event = _wake_event(spec, session_id, session_key, get_session_env)
+    event["_hook_key"] = run.key[0]
     if path:
         event.update(edit_path=path, edit_revision=revision)
     spawn_context_thread(_run, name=f"shell-hook-rewake[{spec.event}]", args=(spec, run, stdin_json, event)).start()
@@ -137,9 +138,12 @@ def _edited_path(spec: Any, kwargs: dict[str, Any]) -> str:
     """The file a ``post_tool_call`` firing edited (``write_file``, ``patch`` on one path), else ``""``."""
     if spec.event != "post_tool_call":
         return ""
-    from tools.results import FILE_MUTATING_TOOL_NAMES  # ~95 ms a process with no post_tool_call hook never needs
+    from tools.results import FILE_MUTATING_TOOL_NAMES, file_mutation_result_landed  # ~95 ms lazy import
+    tool_name = kwargs.get("tool_name")
     args = kwargs.get("args")
-    if kwargs.get("tool_name") not in FILE_MUTATING_TOOL_NAMES:
+    if tool_name not in FILE_MUTATING_TOOL_NAMES:
+        return ""
+    if "result" in kwargs and not file_mutation_result_landed(str(tool_name), kwargs.get("result")):
         return ""
     return os.path.normpath(str(args["path"])) if isinstance(args, dict) and args.get("path") else ""
 
@@ -228,12 +232,12 @@ def _run(spec: Any, run: _Run, stdin_json: str, event: dict[str, Any]) -> None:
     """The only thread that waits on the hook (a second waiter can reap it first and leave this one
     an exit status of 0), so the stop path only signals."""
     result = spawn_hook(spec, stdin_json, on_spawn=lambda proc: _attach(run, proc), output_limit=WAKE_OUTPUT_LIMIT)
+    _kill_group_leftovers(run.proc)  # a helper the hook left behind would outlive its session
     with _lock:
         if _runs.get(run.key) is run:
             del _runs[run.key]
         stopped = run.stopped
         number = _count_wake(spec, run) if not stopped and result["returncode"] == WAKE_EXIT_CODE else 0
-    _kill_group_leftovers(run.proc)  # a helper the hook left behind would outlive its session
     if number:
         _deliver(spec, {**event, "wake_number": number, "wake_limit": spec.max_consecutive_wakes}, result)
     elif not stopped:
@@ -270,7 +274,7 @@ def _enqueue(events: list) -> None:
     for event in events:
         if newer := superseded_by(event):
             event["superseded_by"] = newer
-        process_registry.completion_queue.put(event)
+        process_registry.completion_queue.put({k: v for k, v in event.items() if k != "_hook_key"})
 
 
 def _log_quiet_end(spec: Any, result: dict[str, Any]) -> None:
@@ -363,9 +367,17 @@ def _stop_where(predicate, streak_ids: frozenset = frozenset()) -> int:
 
 
 def cancel_hooks(hook_keys: Iterable[tuple]) -> None:
-    """Stop the runs of hooks that were unregistered (removed from config or revoked)."""
+    """Stop the runs of hooks that were unregistered (removed from config or revoked), and drop any
+    held wakes they produced during an in-flight turn."""
     keys = set(hook_keys)
     if keys:
+        with _lock:
+            for route in list(_held):
+                kept = [e for e in _held[route] if e.get("_hook_key") not in keys]
+                if kept:
+                    _held[route] = kept
+                else:
+                    del _held[route]
         _stop_where(lambda run: run.key[0] in keys)
 
 
@@ -402,6 +414,9 @@ def stop_all(*, fence: bool = True) -> int:
     live = [proc for proc in procs if proc.returncode is None]
     for proc in live:
         _kill(proc)
+    for proc in procs:
+        if proc.returncode is not None:
+            _kill_group_leftovers(proc)
     return len(live)
 
 

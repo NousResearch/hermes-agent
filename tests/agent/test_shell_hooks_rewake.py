@@ -603,3 +603,55 @@ def test_an_edit_of_another_file_does_not_cancel_a_running_check(tmp_path):
     wakes = sorted(_settled(), key=lambda e: e["edit_path"])
     assert [(e["edit_path"], e["edit_revision"]) for e in wakes] == [("a.py", 1), ("b.py", 1)]
     assert all("STALE" not in format_process_notification(e) for e in wakes)
+
+
+def test_failed_patch_does_not_advance_revision_or_supersede_valid_check(tmp_path):
+    """A failed file mutation (result has error) must not advance the file's revision or mark
+    the earlier landed edit's failure stale."""
+    from agent.completion_notices.rendering import format_process_notification
+    _register("post_tool_call", _hook(tmp_path, 'echo "lint: E1" >&2; exit 2'))
+    _fire("pre_llm_call", user_message="edit app.py")
+    _fire("post_tool_call", tool_name="write_file", tool_call_id="call-1",
+          args={"path": "src/app.py"}, result='{"bytes_written": 12}')
+    assert _settled() == []
+    _fire("post_tool_call", tool_name="patch", tool_call_id="call-2",
+          args={"path": "src/app.py"}, result='{"error": "old_string not found"}')
+    non_edit_wakes = _settled()
+    assert all("edit_path" not in w for w in non_edit_wakes)
+    _fire("on_session_end")
+    wakes = _queued()
+    landed = [w for w in wakes if w.get("edit_path") == "src/app.py"]
+    assert len(landed) == 1 and landed[0]["edit_revision"] == 1
+    rendered = format_process_notification(landed[0]) or ""
+    assert "STALE" not in rendered
+
+
+def test_revoking_hook_drops_held_wake_before_turn_end(tmp_path):
+    """If a hook's failure is held during a running turn and the hook is unregistered/revoked
+    before the turn finishes, its held wake is dropped instead of waking the session."""
+    script = _hook(tmp_path, 'echo "lint failed" >&2; exit 2')
+    _register("post_tool_call", script)
+    _fire("pre_llm_call", user_message="edit app.py")
+    _edit("src/app.py", "call-1")
+    assert _settled() == []
+    # Unregister the hook while the turn is still running (empty config removes it).
+    shell_hooks.sync_from_config(lambda: {"hooks": {}})
+    _fire("on_session_end")
+    assert _queued() == []
+
+
+def test_stop_all_cleans_group_leftovers_when_leader_already_reaped(monkeypatch):
+    """Hard-exit stop_all must still call _kill_group_leftovers for tracked runs whose leader
+    already exited (returncode != None) while descendants may still hold output pipes."""
+    class _FakeProc:
+        pid = 424242
+        returncode = 0
+
+    cleaned = []
+    monkeypatch.setattr(rewake, "_kill_group_leftovers", lambda proc: cleaned.append(proc.pid))
+    proc = _FakeProc()
+    run = rewake._Run(key=(("h",), "s", ""), session_ids={"s"}, proc=proc)  # type: ignore[arg-type]
+    with rewake._lock:
+        rewake._runs[run.key] = run
+    rewake.stop_all(fence=False)
+    assert cleaned == [424242]

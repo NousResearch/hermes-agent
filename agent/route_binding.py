@@ -98,8 +98,13 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
     agent._explicit_route_api_key = resolve_entry_api_key(entry) or None
     agent._explicit_route_entry = entry  # its key_env is re-read on refresh, so a rotated key follows
     # Clear the per-config context_length override so the new model's own context window is
-    # resolved instead of the previous model's stale value (#22387).
-    agent._config_context_length = None
+    # resolved instead of the previous model's stale value (#22387). Both cached copies: the
+    # agent's (read by _update_fallback_context_compressor below) and the compressor's (its own
+    # re-resolution) — clearing only the agent's left the compressor pinning the OLD route's
+    # window, so a later re-resolution resurrected it (e.g. a 4M subq window under a 500K
+    # Codex fallback).
+    from agent.agent_init import set_config_context_length
+    set_config_context_length(agent, None)
     agent.model, agent.provider, agent.requested_provider = model, provider, provider
     agent.base_url, agent.api_mode = base_url, api_mode
     # reasoning_content echo opt-in travels with the active provider; restore_primary_runtime reverts it.
@@ -202,6 +207,16 @@ def reinstall_runtime_snapshot(agent: Any, rt: dict[str, Any]) -> None:
         base_url=rt["compressor_base_url"], api_key=rt["compressor_api_key"],
         provider=rt["compressor_provider"], api_mode=rt.get("compressor_api_mode", ""),
     )
+    # Restore the pin copies the snapshot recorded: the fallback swap cleared both, and
+    # leaving them cleared (or at the fallback route's value) makes the next re-resolution
+    # lose the primary's window. Snapshots predating the keys keep the current values.
+    if "config_context_length" in rt or "compressor_config_context_length" in rt:
+        from agent.agent_init import set_config_context_length
+        set_config_context_length(agent, rt.get("config_context_length"))
+        if "compressor_config_context_length" in rt:
+            cc = getattr(agent, "context_compressor", None)
+            if cc is not None:
+                cc._config_context_length = rt["compressor_config_context_length"]
     # Same rule as fallback activation: refresh an existing verdict only; never-probed sessions stay lazy.
     if getattr(agent, "_compression_feasibility_checked", False) is True:
         from agent.conversation_compression_feasibility import revalidate_compression_feasibility

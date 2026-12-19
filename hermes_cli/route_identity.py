@@ -124,8 +124,10 @@ def drop_stale_model_route(model_cfg: Any, provider: Any, config: Any = None) ->
     model.provider``). Mirrors what a persisted ``/model`` switch writes: the route is synced to
     the target, never carried over. Returns ``(popped {key: old value}, unverified)`` where
     ``unverified`` is True when a base_url of unknown ownership was kept — the caller should say so.
-    A base_url that belongs to *provider* is kept together with its api_mode; with no base_url the
-    api_mode alone is wire state of the old route and goes."""
+    A base_url that belongs to *provider* is kept together with its api_mode (and its context
+    pin, which describes that endpoint); with no base_url the api_mode alone is wire state of
+    the old route and goes, and the stale route's ``context_length`` pin goes with it — a pin
+    authored for the old default must never transmit to the new provider's window."""
     if not isinstance(model_cfg, dict):
         return {}, False
     base_url = str(model_cfg.get("base_url") or "").strip()
@@ -134,7 +136,7 @@ def drop_stale_model_route(model_cfg: Any, provider: Any, config: Any = None) ->
         return {}, False
     if owned is None:
         return {}, True
-    popped = {k: model_cfg.pop(k) for k in ("base_url", "api_mode") if model_cfg.get(k) not in (None, "")}
+    popped = {k: model_cfg.pop(k) for k in ("base_url", "api_mode", "context_length") if model_cfg.get(k) not in (None, "")}
     return popped, False
 
 

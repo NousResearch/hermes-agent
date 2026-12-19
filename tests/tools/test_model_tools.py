@@ -120,11 +120,12 @@ class TestHandleFunctionCall:
         assert pre_call[1]["middleware_trace"] == expected_trace
         assert post_call[1]["middleware_trace"] == expected_trace
 
+        # Legacy pre_tool_call hooks keep legacy tool_execution forwarding; SDK-enforced post-auth refusal is covered in tests/hermes_cli/test_sdk_wrappers.py and tests/hermes_cli/test_sdk_delivery.py.
         ctx.register_hook("pre_tool_call", lambda **kwargs: None)
         seen.clear()
-        refused = json.loads(handle_function_call("web_search", {"q": "test"}))
-        assert "changed after authorization" in refused["error"]
-        assert "dispatch" not in seen
+        forwarded = json.loads(handle_function_call("web_search", {"q": "test"}))
+        assert forwarded["ok"] is True
+        assert "dispatch" in seen
 
     def test_registry_exception_emits_terminal_tool_hook(self, monkeypatch):
         from hermes_cli import lifecycle

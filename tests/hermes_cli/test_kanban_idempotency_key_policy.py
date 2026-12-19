@@ -180,3 +180,30 @@ def test_migration_ignores_duplicates_outside_predicate(kanban_db_path):
         assert set(_rows(c, "half")) == {(a, "archived"), (b, "ready")}
     finally:
         c.close()
+
+
+def test_empty_and_blank_idempotency_keys_are_not_keys(conn):
+    """``""``/blank normalize to None: no key, so no UNIQUE collision.
+
+    Before the normalization, ``""`` was skipped by the lookups but still fell
+    inside the partial index's predicate, so a second create raised
+    IntegrityError where base succeeded.
+    """
+    first = kb.create_task(conn, title="t", idempotency_key="")
+    second = kb.create_task(conn, title="t2", idempotency_key="")
+    third = kb.create_task(conn, title="t3", idempotency_key="   ")
+    assert len({first, second, third}) == 3
+
+    rows = conn.execute(
+        "SELECT id, idempotency_key FROM tasks ORDER BY created_at, id"
+    ).fetchall()
+    assert len(rows) == 3
+    assert all(row["idempotency_key"] is None for row in rows)
+
+
+def test_empty_key_does_not_consume_a_real_key(conn):
+    real = kb.create_task(conn, title="real", idempotency_key="real-key")
+    blank = kb.create_task(conn, title="blank", idempotency_key="")
+    assert blank != real
+    # The real key is still the one a replay returns.
+    assert kb.create_task(conn, title="replay", idempotency_key="real-key") == real

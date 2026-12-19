@@ -593,3 +593,87 @@ def test_v4a_addition_only_hunk_with_context_hint_and_disambiguation(tmp_path):
     assert "def first():\n    x = 1" in text
     assert "def second():\n    x = 2" in text
 
+
+def test_v4a_addition_only_followed_by_dependent_modification(tmp_path):
+    """A hunk modifying content inserted by an earlier addition-only hunk validates and applies."""
+    target = tmp_path / "app.py"
+    target.write_text("import sys\n\ndef main():\n    pass\n", encoding="utf-8")
+    patch_text = (
+        "*** Begin Patch\n"
+        f"*** Update File: {target}\n"
+        "@@ import sys @@\n"
+        "+def helper():\n"
+        "+    return 42\n"
+        "@@ def helper @@\n"
+        " def helper():\n"
+        "-    return 42\n"
+        "+    return 100\n"
+        "*** End Patch\n"
+    )
+    ops, err = parse_v4a_patch(patch_text)
+    assert err is None
+    assert len(ops) == 1
+    assert len(ops[0].hunks) == 2
+
+    fops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    result = apply_v4a_operations(ops, fops)
+    assert result.success is True, f"Failed with: {result.error}"
+    written = target.read_text(encoding="utf-8")
+    assert "def helper():" in written
+    assert "return 100" in written
+    assert "return 42" not in written
+
+
+def test_v4a_addition_only_followed_by_second_addition_only_hunk(tmp_path):
+    """Sequential addition-only hunks chain their simulated content during validation."""
+    target = tmp_path / "app.py"
+    target.write_text("import sys\n\ndef main():\n    pass\n", encoding="utf-8")
+    patch_text = (
+        "*** Begin Patch\n"
+        f"*** Update File: {target}\n"
+        "@@ import sys @@\n"
+        "+def first():\n"
+        "+    pass\n"
+        "@@ def first @@\n"
+        "+def second():\n"
+        "+    pass\n"
+        "*** End Patch\n"
+    )
+    ops, err = parse_v4a_patch(patch_text)
+    assert err is None
+    assert len(ops) == 1
+    assert len(ops[0].hunks) == 2
+
+    fops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    result = apply_v4a_operations(ops, fops)
+    assert result.success is True, f"Failed with: {result.error}"
+    written = target.read_text(encoding="utf-8")
+    assert "def first():" in written
+    assert "def second():" in written
+    assert written.index("def first():") < written.index("def second():")
+
+
+def test_v4a_addition_only_creating_ambiguity_fails_validation_atomically(tmp_path):
+    """If an addition introduces an ambiguous hint for a later hunk, validation fails before disk write."""
+    target = tmp_path / "app.py"
+    original = "ANCHOR = 1\nEND = True\n"
+    target.write_text(original, encoding="utf-8")
+    patch_text = (
+        "*** Begin Patch\n"
+        f"*** Update File: {target}\n"
+        "@@ ANCHOR = 1 @@\n"
+        "+ANCHOR = 2\n"
+        "@@ ANCHOR @@\n"
+        "+NEW_SETTING = 3\n"
+        "*** End Patch\n"
+    )
+    ops, err = parse_v4a_patch(patch_text)
+    assert err is None
+
+    fops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    result = apply_v4a_operations(ops, fops)
+    assert result.success is False
+    assert target.read_text(encoding="utf-8") == original, "Validation failure must not touch disk"
+    assert "context hint 'ANCHOR' is ambiguous" in (result.error or "")
+    assert "Patch validation failed (no files were modified)" in (result.error or "")
+

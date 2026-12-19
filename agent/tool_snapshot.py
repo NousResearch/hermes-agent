@@ -9,6 +9,9 @@ from collections import OrderedDict
 from typing import Optional
 
 from agent import agent_init_session, delegation_backends
+from agent.subagents.placement import (
+    adopt_built_placement, capture_placement_pin, pinned_placement_pin, settle_placement_pin,
+)
 from tools.user_device.schema import apply_device_parameter
 
 logger = logging.getLogger("tools.mcp.client")
@@ -88,7 +91,7 @@ def _frozen_tool_names(registered: set) -> frozenset:
 def _publish_tool_snapshot(
     agent, new_defs: list, new_names: set, *, snapshot_generation: int, built_generation: int, selection: tuple,
     staged_engine_names: set, content_aware: bool, prefix_registered: Optional[set], built_backend: str,
-    undo: Optional[dict]) -> tuple[set, bool]:
+    built_placement: Optional[dict], undo: Optional[dict]) -> tuple[set, bool]:
     """Single atomic read-diff-publish under ``_agent_tools_lock`` so ``added`` matches what
     was published and a stale (older-generation) rebuild can't overwrite a newer one. Returns
     the added names and whether the pin must be written: neither when nothing was published
@@ -131,19 +134,27 @@ def _publish_tool_snapshot(
             if isinstance(engine_names, set):
                 engine_names.clear()
                 engine_names.update(staged_engine_names)
-        if prefix_registered is None:  # a rebuild: route on the backend its new delegate_task is from
+        # A rebuild, or the first delegate_task appended to a kept prefix: route on what it was built from.
+        if prefix_registered is None or "delegate_task" in new_names - current:
             delegation_backends.adopt_built_backend(agent, built_defs, built_backend)
+            adopt_built_placement(agent, built_defs, built_placement)
         after = _tool_snapshot_state(agent)
         if undo is not None:
             undo.update(owner=owner, before=before, after=after)
-        # Two backends can build one schema: then only the backend moved, and it is pinned too.
-        repin = changed or after.get("_delegation_backend") != before.get("_delegation_backend")
+        # Two backends (or placement rules) can build one schema: then only that moved, and it is pinned too.
+        repin = changed or _routing_moved(before, after)
         return (new_names - current if changed else set()), repin
 
 
 _TOOL_SNAPSHOT_FIELDS = (
     "tools", "valid_tool_names", "_tool_snapshot_generation", "_tool_snapshot_selection", "_delegation_backend",
+    "_placement_pin",
 )
+
+
+def _routing_moved(before: dict, after: dict) -> bool:
+    """Whether what ``delegate_task`` routes on differs between two snapshot states."""
+    return any(before.get(name) != after.get(name) for name in ("_delegation_backend", "_placement_pin"))
 
 
 def _tool_snapshot_state(agent) -> dict:
@@ -174,8 +185,7 @@ def undo_tool_refresh(agent, undo: dict) -> None:
         if before["engine_names"] is not None:
             agent._context_engine_tool_names.clear()
             agent._context_engine_tool_names.update(before["engine_names"])
-    if (before.get("tools") is not after.get("tools")
-            or before.get("_delegation_backend") != after.get("_delegation_backend")):
+    if before.get("tools") is not after.get("tools") or _routing_moved(before, after):
         persist_agent_tool_names(agent)
 
 
@@ -213,6 +223,7 @@ def refresh_agent_mcp_tools(
     # OLDER set must not clobber a newer one); definitions computed OUTSIDE the lock.
     snapshot_generation = registry._generation
     built_backend = delegation_backends.saved_backend()
+    built_placement = capture_placement_pin()
     new_defs = agent_tool_surface(agent, list(
         get_tool_definitions(enabled_toolsets=enabled, disabled_toolsets=disabled, quiet_mode=quiet_mode) or []))
     new_names = {_def_name(t) for t in new_defs}
@@ -236,7 +247,8 @@ def refresh_agent_mcp_tools(
     added, repin = _publish_tool_snapshot(
         agent, new_defs, new_names, snapshot_generation=snapshot_generation, built_generation=built_generation,
         selection=tool_selection_key(enabled, disabled), staged_engine_names=staged_engine_names,
-        content_aware=content_aware, prefix_registered=prefix_registered, built_backend=built_backend, undo=undo)
+        content_aware=content_aware, prefix_registered=prefix_registered, built_backend=built_backend,
+        built_placement=built_placement, undo=undo)
     if repin:
         persist_agent_tool_names(agent)  # so a rebuild after agent-cache eviction restores this order
     return added
@@ -293,14 +305,18 @@ def _write_tool_pin(agent) -> None:
         return
     try:
         version = tool_pin_version()
+        settle_placement_pin(agent)  # may call the placement plugin, so never under the lock
         with _agent_tools_lock:
             session_id = agent.session_id
             pin = {"version": version, "tools": _agent_tool_defs(agent)}
             backend = getattr(agent, "_delegation_backend", None)
+            placement = pinned_placement_pin(agent)
             built_against = (getattr(agent, "_tool_snapshot_generation", None),
                              getattr(agent, "_tool_snapshot_selection", None))
         if isinstance(backend, str) and backend:
             pin["delegation_backend"] = backend  # what its delegate_task was built from: the session routes on it
+        if placement is not None:
+            pin["placement"] = dict(placement)
         if (store := agent_init_session.agent_interface(agent)) is not None:
             store.sessions.update_tool_pin(session_id, pin)
         else:
@@ -468,6 +484,8 @@ def restore_agent_tool_prefix(agent, saved) -> bool:
             agent.valid_tool_names = merged_names
     if isinstance(saved, dict) and saved.get("delegation_backend"):
         delegation_backends.adopt_built_backend(agent, pinned, saved["delegation_backend"])
+    if isinstance(saved, dict) and isinstance(saved.get("placement"), dict):
+        adopt_built_placement(agent, pinned, saved["placement"])
     from tools.delegate_task_tool import adopt_session_delegation_mode
     adopt_session_delegation_mode(agent)  # the restored delegate_task decides joined vs background from here on
     if not same_code or merged != list(pinned):

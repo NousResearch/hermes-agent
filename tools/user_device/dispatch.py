@@ -198,11 +198,18 @@ def device_dispatch(name: str, args: Any, kwargs: dict, tool_call_id, call: Call
             return call(args, kwargs)
     args = dict(args)
     device = args.pop("device")
+    task_id = kwargs.get("task_id")
+    if device is not None and str(device).strip() != "":
+        from agent.subagents.placement import is_placed_task  # health: allow PLC0415 -- avoids pulling agent.subagents into tool-dispatch load
+        if is_placed_task(task_id):
+            return _failure(
+                f"Explicit device={device!r} switching is not allowed inside a remotely placed subagent. "
+                "Omit the device argument to run on the assigned remote worker."
+            )
     if device in (None, "", "agent"):
         return call(args, kwargs)
     if device != "user":
         return _dispatch_ssh_machine(name, str(device), args, kwargs, call)
-    task_id = kwargs.get("task_id")
     route = route_for_task(task_id)
     if route is None or name not in device_tool_names(route.descriptor):
         return tool_error(f"device=\"user\" is not available for {name} in this session: no computer of the user's "

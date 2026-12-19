@@ -17,6 +17,10 @@ import weakref
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from agent.subagents.placement import (
+    attach_child_placement, cap_placed_requested_toolsets, check_rebuild_not_placed,
+    configure_child_resume_for_placement, finalize_placed_child_toolsets, plan_task_placements, placed_build_kwargs,
+)
 from utils import is_truthy_value
 
 logger = logging.getLogger(__name__)
@@ -240,6 +244,7 @@ def _build_child_agent(
     subagent_id: Optional[str] = None,
     session_id: Optional[str] = None,
     expect_endpoint: Optional[tuple] = None,  # endpoint_identity it first ran on; a different one refuses
+    placement_plan: Any = None,
 ):
     """Build (don't run) a child AIAgent on the main thread. override_* (from delegation config) replace parent
     inheritance so children can run on a different provider:model pair. ``profile_home`` builds (and later runs,
@@ -257,7 +262,8 @@ def _build_child_agent(
     # the delegation toolset itself. A continued child's saved toolsets (the only other explicit list) carry
     # delegation exactly when it was an orchestrator, so the same rule keeps a capped leaf a leaf on continue.
     # route_cap_error judges a cap with the same rule (agent/subagents/toolsets.py::child_role).
-    effective_role = child_role(toolsets or route_toolsets, orchestrator_enabled=_get_orchestrator_enabled(),
+    requested_toolsets = cap_placed_requested_toolsets(toolsets or route_toolsets, placement_plan)
+    effective_role = child_role(requested_toolsets, orchestrator_enabled=_get_orchestrator_enabled(),
                                 child_depth=child_depth, max_spawn=max_spawn)
 
     # One subagent_id shared by the progress callback, spawn_requested event and
@@ -271,11 +277,12 @@ def _build_child_agent(
     delegation_cfg = delegate_tool_config._load_config()
     # A route's cap applies to a fresh spawn; a continued child keeps its own resolved toolsets. An empty cap was
     # already refused per task in resolve_task_routes (route_cap_error).
-    child_toolsets, child_disabled_toolsets = _resolve_child_toolsets(
-        parent_agent, toolsets or route_toolsets, effective_role)
+    child_toolsets, child_disabled_toolsets = finalize_placed_child_toolsets(
+        *_resolve_child_toolsets(parent_agent, requested_toolsets, effective_role), placement_plan,
+    )
     child_prompt = _build_child_system_prompt(
-        workspace_path=_resolve_workspace_hint(parent_agent), role=effective_role,
-        max_spawn_depth=max_spawn, child_depth=child_depth,
+        workspace_path=None if placement_plan is not None else _resolve_workspace_hint(parent_agent),
+        role=effective_role, max_spawn_depth=max_spawn, child_depth=child_depth,
     )
     if route_instructions:
         child_prompt += f"\n\nSTANDING INSTRUCTIONS FOR THIS SUBAGENT:\n{route_instructions}"
@@ -398,6 +405,7 @@ def _build_child_agent(
         "goal": goal, "context": context, "toolsets": list(child_toolsets),
         "endpoint": endpoint_identity(rt["provider"], rt["base_url"]),  # a digest: the URL may carry a key
     }
+    configure_child_resume_for_placement(child, placement_plan)
     if child_pool is not None:
         child._credential_pool = child_pool
 
@@ -533,6 +541,8 @@ def _build_children(
     top_role: str, max_iterations: int, parent_agent,
     live_deleg_id: Optional[str], live_writers: list, task_images: Optional[list[Optional[list[str]]]] = None,
     rebuild: Optional[list[dict[str, Any]]] = None,
+    placement_plans: Optional[list[Optional[Any]]] = None,
+    placement_provider: Any = None,
 ) -> tuple[list[tuple], Optional[str]]:
     """Build every child on the main thread (construction is not thread-safe), each on its task's route;
     ``(children, None)`` or ``([], error)`` on an explicit-pin preflight failure. ``rebuild`` (action='continue')
@@ -547,21 +557,22 @@ def _build_children(
         _task_schema = task_schemas[i] if i < len(task_schemas) else None
         _child_context = t.get("context")
         try:
+            check_rebuild_not_placed(rebuild, i, parent_agent)
             if _task_schema is not None:
                 _child_context = append_output_contract(_child_context, _task_schema)
+            _plan, _plan_kwargs = placed_build_kwargs(placement_plans, i, route)
             child = _build_child_preserving_parent_tools(
                 task_index=i, goal=t["goal"], context=_child_context, max_iterations=max_iterations,
                 task_count=len(task_list), parent_agent=parent_agent, role=_normalize_role(t.get("role") or top_role),
                 **_route_overrides(route),
                 # A spawn inherits the parent's toolsets (narrowed by a route cap); a continued child keeps its own.
-                **{"toolsets": None, "model": route.creds["model"], **(rebuild[i] if rebuild else {})},
+                **{"toolsets": None, "model": route.creds["model"], **(rebuild[i] if rebuild else {}), **_plan_kwargs},
             )
             # Registered before any post-build setup: a failure below (a route report, a progress
             # tee, a resumed child's route write) must release child ``i`` too, not only 0..i-1.
             children.append((i, t, child))
             pin_child_service_tier(child, route.creds)
-            if isinstance(getattr(child, "_delegate_resume", None), dict):
-                child._delegate_resume["route"] = route
+            attach_child_placement(child, _plan, placement_provider, parent_agent, route)
             if _task_schema is not None:
                 with _quiet("Could not attach output schema to child %d", i):
                     child._delegate_output_schema = _task_schema
@@ -719,6 +730,9 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
     if err:
         return tool_error(err)
     routes = refuse_waiting_duplicates(task_list, routes, parent_agent)
+    routes, placement_provider, placement_plans, err = plan_task_placements(task_list, routes, parent_agent)
+    if err:
+        return tool_error(err)
     # Fail closed per task: a task its backend cannot route is refused alone (its entry carries the error); the call
     # is a tool error only when no task can run.
     runnable = [r for r in routes if not r.error]
@@ -756,9 +770,13 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
     _announce_batch(parent_agent, len(task_list), live_deleg_id)
     origin = _capture_origin()
 
+    build_extra: dict[str, Any] = (
+        {"placement_plans": placement_plans, "placement_provider": placement_provider}
+        if placement_plans is not None else {}
+    )
     children, err = _build_children(
         task_list, task_schemas, routes, top_role=top_role, max_iterations=default_max_iter, parent_agent=parent_agent,
-        live_deleg_id=live_deleg_id, live_writers=live_writers, task_images=task_images,
+        live_deleg_id=live_deleg_id, live_writers=live_writers, task_images=task_images, **build_extra,
     )
     if err:
         return tool_error(err)

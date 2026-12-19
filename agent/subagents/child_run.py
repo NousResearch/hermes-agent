@@ -191,9 +191,15 @@ def _signal_child_stop(child: Any, *reason: str, tool_reason: str = "parent dele
     """Cooperative interrupt so the child's worker thread can exit cleanly. ``tool_reason`` is the
     fixed cause the child's tools see (a pending approval wait reports it instead of a user deny)."""
     with _quiet(None):
-        if (child is not None and not request_hard_interrupt(child, *reason, tool_reason=tool_reason)
-                and hasattr(child, "_interrupt_requested")):
-            child._interrupt_requested = True
+        try:
+            if (child is not None and not request_hard_interrupt(child, *reason, tool_reason=tool_reason)
+                    and hasattr(child, "_interrupt_requested")):
+                child._interrupt_requested = True
+        finally:
+            child_dict = getattr(child, "__dict__", None)
+            cancel_fn = child_dict.get("_placement_cancel_fn") if isinstance(child_dict, dict) else None
+            if callable(cancel_fn):
+                cancel_fn()
 
 # ── 0-API-call timeout diagnostic ────────────────────────────────────────────
 
@@ -1009,6 +1015,12 @@ class _ChildRun:
     deferred_future: Any = None
     turn_exit_reason: Optional[str] = None  # the child turn's own exit reason (who stopped it)
     final_entry: Optional[dict[str, Any]] = None
+    _placement_handle: Any = None
+    _placement_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    _placement_released: bool = False
+    _placement_cancelled: bool = False
+    _placement_overrides_set: bool = False
+    _placement_saved_hooks: dict[str, tuple[bool, Any]] = field(default_factory=dict, repr=False)
 
     def settle(self, entry: dict[str, Any]) -> dict[str, Any]:
         """The run's result entry, with how this stopped child may resume; kept for the durable record."""
@@ -1045,19 +1057,8 @@ class _ChildRun:
             entry_dict["worktree"] = subagent_worktree.unproven_worktree_payload(info, f"finalize raised: {e}")
         return redact_child_result(entry_dict, getattr(self.child, "_delegate_output_schema", None), force=False)
 
-    def seed_workspace(self) -> None:
-        """Seed cwd/container aliases and optional worktree isolation for the child;
-        ``goal`` is extended with the worktree contract note when isolation engaged."""
-        import uuid as _uuid
-        self.child_task_id = self.subagent_id or f"subagent-{self.task_index}-{_uuid.uuid4().hex[:8]}"
-        self.parent_task_id = getattr(self.parent_agent, "_current_task_id", None)
-        # Seed the child's cwd record from the parent's: same starting directory,
-        # but the child's later `cd`s stay in its own record. Per-session container
-        # isolation keys containers by task_id; the child must share the PARENT's.
-        # The parent's record is read in the parent's scope; the child's is written in the child's (cwd records
-        # are keyed by the active profile, and a profile-routed child looks its own up as that profile).
+    def _seed_local_workspace(self) -> None:
         from agent.subagents.routes import child_profile_scope
-        # action='continue': the child picks up where it stopped (its last cwd, its own worktree), not the parent's.
         resumed = getattr(self.child, "_delegate_continue_workspace", None)
         resumed = resumed if isinstance(resumed, dict) else None
         with _quiet("Child cwd seed failed: %s"):
@@ -1070,25 +1071,43 @@ class _ChildRun:
         if resumed is not None:
             self.worktree_info = resumed.get("worktree")
         else:
-            self.worktree_info = _create_isolated_worktree(self.parent_agent, self.parent_task_id, self.subagent_id)
+            with child_profile_scope(self.child):
+                self.worktree_info = _create_isolated_worktree(self.parent_agent, self.parent_task_id, self.subagent_id)
         if self.worktree_info is not None and resumed is None:
             with _quiet("worktree cwd seed failed: %s"), child_profile_scope(self.child):
                 from tools.terminal_tool import record_session_cwd as _rsc
                 _rsc(self.child_task_id, self.worktree_info["path"])
-            # The child's context is already built; carry the isolation contract on
-            # the goal message instead (same turn, no system-prompt mutation).
             from agent.subagents.worktree import build_worktree_context_note
             self.goal = self.goal + build_worktree_context_note(self.worktree_info)
-        self.wall_start = time.time()
-        self.parent_target_id = file_state.resolve_target_for_task(self.parent_task_id)[0] if self.parent_task_id else ""
-        self.child_target_id = file_state.resolve_target_for_task(self.child_task_id)[0] if self.child_task_id else ""
-        self.parent_reads_snapshot = _known_reads_for_target(self.parent_task_id, self.parent_target_id)
-        with _quiet("Durable subagent record failed: %s"):
-            from agent.subagents.resumable import checkpoint, record_start
-            record_start(self)
-            if self.heartbeat is not None:
-                self.heartbeat.checkpoint = lambda: checkpoint(self)
-            self.child.tool_progress_callback = _checkpointing(self.child.tool_progress_callback, lambda: checkpoint(self))
+
+    def seed_workspace(self) -> None:
+        """Seed cwd/container aliases and optional worktree isolation for the child;
+        ``goal`` is extended with the worktree or remote-workspace note when engaged."""
+        import uuid as _uuid
+        from agent.subagents.placement import release_placed_workspace, try_seed_placed_workspace
+        self.child_task_id = self.subagent_id or f"subagent-{self.task_index}-{_uuid.uuid4().hex[:8]}"
+        self.parent_task_id = getattr(self.parent_agent, "_current_task_id", None)
+        if not try_seed_placed_workspace(self):
+            self._seed_local_workspace()
+        try:
+            self.wall_start = time.time()
+            self.parent_target_id = file_state.resolve_target_for_task(self.parent_task_id)[0] if self.parent_task_id else ""
+            if not self.child_target_id:
+                self.child_target_id = file_state.resolve_target_for_task(self.child_task_id)[0] if self.child_task_id else ""
+            self.parent_reads_snapshot = _known_reads_for_target(self.parent_task_id, self.parent_target_id)
+            with _quiet("Durable subagent record failed: %s"):
+                from agent.subagents.resumable import checkpoint, record_start
+                record_start(self)
+                if self.heartbeat is not None:
+                    self.heartbeat.checkpoint = lambda: checkpoint(self)
+                self.child.tool_progress_callback = _checkpointing(self.child.tool_progress_callback, lambda: checkpoint(self))
+        except BaseException as exc:
+            release_placed_workspace(
+                self,
+                status="cancelled" if isinstance(exc, KeyboardInterrupt) else "failed",
+                error=str(exc) or type(exc).__name__,
+            )
+            raise
 
     def finish_failed(
         self, entry: dict[str, Any], late_steer: Optional[str], *, preview: str, summary: str = "", status: Optional[str] = None,
@@ -1183,7 +1202,13 @@ class _ChildRun:
             from agent.delegation_context import delegated_child_context
             from agent.subagents.routes import child_profile_scope
             # A profile-routed child converses as that profile (config, secrets, skills, terminal policy).
-            with child_profile_scope(child), delegated_child_context(
+            target_ctx = file_state.bind_target_id(self.child_target_id) if self.child_target_id else contextlib.nullcontext()
+            if self._placement_handle is not None:
+                from agent.subagents.placement import bind_placed_task
+                placed_ctx: Any = bind_placed_task(self.child_task_id)
+            else:
+                placed_ctx = contextlib.nullcontext()
+            with child_profile_scope(child), target_ctx, placed_ctx, delegated_child_context(
                 str(getattr(child, "session_id", "") or ""), delegation_id=_kernel_owner_session_id(child),
             ):
                 return child.run_conversation(
@@ -1232,7 +1257,11 @@ class _ChildRun:
                     # It unwound on the stale verdict's stop, not a parent or user one: the entry says so.
                     settled_result["_stale_stop_seconds"] = stale_after
                 return settled_result, None, False
-            return future.result(), None, False
+            child_result = future.result()
+            if isinstance(child_result, dict) and child_result.get("interrupted") and self._placement_handle is not None:
+                from agent.subagents.placement import cancel_placed_workspace
+                cancel_placed_workspace(self)
+            return child_result, None, False
         except Exception as wait_exc:
             exc: BaseException = wait_exc  # ``as`` targets are unbound after the except block
         finally:
@@ -1426,6 +1455,9 @@ class _ChildRun:
 
     def close_resources(self) -> None:
         """Close only after the worker exits; continuation stays blocked through the entire tail."""
+        if getattr(self, "_placement_handle", None) is not None:
+            from agent.subagents.placement import release_placed_workspace
+            release_placed_workspace(self)
         child = self.child
         _close_child(child, "Failed to close child agent after delegation")
         # The child's execute_code kernels live exactly as long as the child (pinned against the LRU

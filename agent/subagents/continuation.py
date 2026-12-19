@@ -265,6 +265,9 @@ def continue_subagent(subagent_id: Optional[str], message: Optional[str], parent
     session joins children inline, the joined result. ``auto``: the ``delegation.auto_resume`` scheduler's
     continue (``auto_resume``), the same claim and dispatch on a stand-in for the parent."""
     sid, text = (subagent_id or "").strip(), (message or "").strip()
+    from agent.subagents.placement import placed_subagent_refusal
+    if placed_err := placed_subagent_refusal(sid, parent_agent):
+        return tool_error(placed_err)
     if not sid or not text:
         return tool_error("action='continue' requires subagent_id (a finished child of yours) and a non-empty "
                           "'message' (its next instruction).")

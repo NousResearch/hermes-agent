@@ -97,6 +97,13 @@ _SCOPED_PROVIDER_REGISTRARS: tuple[tuple[str, str, str, str, str, str, dict[str,
      "``delegation.backend``. It decides each ``delegate_task`` task's route (model/provider or a Hermes "
      "profile) and may add per-task schema parameters; core keeps the subagent lifecycle.",
      {"normalize": "lower"}),
+    ("register_placement_provider", "placement_provider", "agent.placement_registry",
+     "agent.placement_provider:PlacementProvider", "placement provider",
+     "Register a trusted in-process :class:`agent.placement_provider.PlacementProvider`; ``provider.name`` "
+     "is matched by ``placement.provider`` (or selected when it is the sole registered provider). "
+     "It decides where each ``delegate_task`` child executes (local, remote worker device, or saved SSH "
+     "machine) and may add per-task schema parameters; core keeps the subagent lifecycle.",
+     {"normalize": "lower"}),
 )
 
 _NAME_NORMALIZERS: dict[Optional[str], Optional[Callable[[str], str]]] = {

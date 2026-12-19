@@ -1,0 +1,167 @@
+"""Placement Provider ABC and public contract for remote subagent execution.
+
+A placement provider decides WHERE a delegated ``delegate_task`` child executes: locally
+(the default), on a connected remote worker device supplying a ``DeviceRoute``, or on a
+saved SSH machine resolved inside Hermes core. It is orthogonal to
+:class:`agent.delegation_provider.DelegationProvider` (which decides which model/profile
+runs the child) so both can apply to the same task.
+
+Providers register in-process via :meth:`PluginContext.register_placement_provider`
+(placement handles carry live routes and teardown callbacks that cannot cross process IPC).
+"""
+
+from __future__ import annotations
+
+import abc
+from dataclasses import dataclass, field
+from typing import Any, Callable, Mapping, Optional
+
+from agent.provider_base import ProviderBase as _ProviderBase
+
+
+class PlacementError(Exception):
+    """Raised when a remote placement cannot be planned, validated, or acquired."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "PLACEMENT_FAILED",
+        details: Optional[Mapping[str, Any]] = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.details: dict[str, Any] = dict(details) if isinstance(details, Mapping) else {}
+
+
+@dataclass(frozen=True)
+class PlacementPlan:
+    """Pre-construction placement intent returned by :meth:`PlacementProvider.plan_task`.
+
+    ``kind`` is ``"local"`` (inherit default local execution), ``"device"`` (remote worker
+    providing a ``DeviceRoute``), or ``"ssh"`` (saved SSH machine resolved inside core).
+    """
+
+    kind: str = "device"
+    target_id: str = ""
+    ssh_machine_id: str = ""
+    profile_id: str = ""
+    allow_cua: bool = False
+    reason: str = ""
+    spec: Any = None
+    metadata: Mapping[str, Any] = field(default_factory=dict)
+
+    @property
+    def is_remote(self) -> bool:
+        """True when this plan targets a remote device or SSH machine."""
+        return self.kind in ("device", "ssh")
+
+
+@dataclass
+class PlacementHandle:
+    """Acquired remote execution lease bound to a single delegated child run.
+
+    ``enrolled_target_id`` must be a hub-assigned stable identity (``device:<id>`` or
+    ``ssh:<id>``) — never a ``task_id`` and never an untrusted worker-supplied descriptor.
+    """
+
+    enrolled_target_id: str
+    kind: str = "device"
+    lease_id: str = ""
+    worker_id: str = ""
+    ssh_machine_id: str = ""
+    route: Any = None
+    remote_cwd: str = ""
+    os_name: str = ""
+    arch: str = ""
+    shell: str = ""
+    label: str = ""
+    allow_cua: bool = False
+    allow_cua_check: Optional[Callable[[], bool]] = None
+    path_hints: Mapping[str, str] = field(default_factory=dict)
+    release_fn: Optional[Callable[..., Any]] = None
+    cancel_fn: Optional[Callable[[], Any]] = None
+    metadata: Mapping[str, Any] = field(default_factory=dict)
+
+
+class PlacementProvider(_ProviderBase):
+    """Abstract base class for a pluggable remote-placement provider."""
+
+    @property
+    @abc.abstractmethod
+    def name(self) -> str:
+        """Stable short identifier matched by ``placement.provider`` (or sole active provider)."""
+
+    @property
+    def rule_revision(self) -> int:
+        """Monotonic revision bumped when saved user rules or profiles change.
+
+        Included in tool-definition cache keys so new sessions pick up updated parameter
+        schemas without mutating them when workers go online/offline or telemetry shifts.
+        """
+        return 0
+
+    @property
+    def summary(self) -> str:
+        """One user-facing line describing this provider."""
+        return ""
+
+    def is_available(self) -> bool:
+        """Whether this provider can currently serve placement calls. Must not do network I/O."""
+        return True
+
+    def task_parameters(self, config: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+        """Extra per-task JSON-schema properties merged into ``delegate_task`` ``tasks.items.properties``.
+
+        Must be deterministic for a given ``(config, rule_revision)`` so the prompt prefix stays
+        cached. Collisions with core fields or active delegation provider parameters are rejected.
+        """
+        return {}
+
+    def description(self, config: Mapping[str, Any]) -> str:
+        """Optional guidance appended to ``delegate_task``'s description (same caching rule)."""
+        return ""
+
+    @abc.abstractmethod
+    def plan_task(self, task: Mapping[str, Any], config: Mapping[str, Any]) -> Optional[PlacementPlan]:
+        """Return a :class:`PlacementPlan` before child construction, or ``None`` for local execution.
+
+        Must not acquire a lease or start remote work. Raise :class:`PlacementError` to refuse
+        the task (fails closed; core never falls back to local execution). Implementations may
+        optionally accept a ``rule_revision`` keyword argument to honor a pinned session revision.
+        """
+
+    @abc.abstractmethod
+    def acquire(
+        self,
+        plan: PlacementPlan,
+        child_task_id: str,
+        session_id: Optional[str],
+    ) -> PlacementHandle:
+        """Atomically reserve and bind a remote target inside ``_ChildRun.seed_workspace()``."""
+
+
+def list_sanitized_ssh_machines() -> tuple[dict[str, str], ...]:
+    """Return saved SSH machines opted into ``agentExec`` with only ``id``, ``label``, ``kind``.
+
+    Never exposes hostnames, IP addresses, ports, usernames, key paths, tokens, or headers.
+    """
+    from tools.user_device.machines import list_agent_machines
+
+    return tuple(
+        {
+            "id": str(machine["id"]),
+            "label": str(machine.get("label") or machine["id"]),
+            "kind": "ssh",
+        }
+        for machine in list_agent_machines()
+    )
+
+
+__all__ = [
+    "PlacementError",
+    "PlacementHandle",
+    "PlacementPlan",
+    "PlacementProvider",
+    "list_sanitized_ssh_machines",
+]

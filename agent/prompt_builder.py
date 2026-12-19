@@ -23,6 +23,7 @@ from hermes_constants import (
 
 from agent.cache_bounds import publish_lru
 from agent.model_metadata import CHARS_PER_TOKEN
+from agent.placement_registry import is_placed_remote_task
 from agent.runtime_cwd import resolve_agent_cwd
 from agent.skill_utils import (
     can_read_skills,
@@ -1068,10 +1069,13 @@ def _embedder_environment_hint() -> str:
         (_config_readonly("agent.environment_hint").get("agent", {}) or {}).get("environment_hint", "")).strip()
 
 
-def build_environment_hints() -> str:
+def build_environment_hints(task_id: Optional[str] = None) -> str:
     """Execution-environment block: local backends get host OS/home/cwd; remote/sandbox
     backends get ONLY the backend's own state (the agent's tools cannot touch the host).
+    A placed remote task gets none, so the parent's CWD never leaks into the child's prompt.
     WSL and embedder hints are appended."""
+    if is_placed_remote_task(task_id):
+        return ""
     backend = (_tenv_read("TERMINAL_ENV") or "local").strip().lower()
     is_remote_backend = backend in _REMOTE_TERMINAL_BACKENDS or _plugin_backend_is_remote(backend)
     hints = [_remote_backend_hint(backend)] if is_remote_backend else _local_host_hints()

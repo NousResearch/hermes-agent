@@ -110,6 +110,14 @@ def _build_dynamic_schema_overrides() -> dict:
     if extra_params:
         tasks = overrides_params["properties"]["tasks"]
         tasks["items"] = {**tasks["items"], "properties": {**tasks["items"]["properties"], **extra_params}}
+    from agent.subagents.placement import placement_schema_extension  # health: allow PLC0415 -- matches adjacent lazy import of agent.subagents.routes
+    tasks = overrides_params["properties"]["tasks"]
+    existing_props = tasks["items"]["properties"]
+    place_params, place_addendum = placement_schema_extension(existing_props.keys() | {"group"})
+    if place_params:
+        tasks["items"] = {**tasks["items"], "properties": {**existing_props, **place_params}}
+    if place_addendum:
+        addendum = f"{addendum}\n{place_addendum}" if addendum else place_addendum
     description = _build_top_level_description(independent_completions=independent_completions)
     return {
         "description": f"{description}\n{addendum}" if addendum else description,

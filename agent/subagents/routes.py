@@ -373,11 +373,14 @@ def resolve_task_routes(task_list: list[dict[str, Any]], config: Mapping[str, An
         return [], str(exc)
     declared = _declared_parameters(provider, config)
     context = route_context() if _takes_context(provider) else None
+    from agent.subagents.placement import owned_placement_param_names, strip_placement_task_keys
+    placement_keys = owned_placement_param_names(parent_agent, reserved=declared.keys() | RESERVED_TASK_PARAMETERS)
     cache: dict[str, TaskRoute] = {}
     routes: list[TaskRoute] = []
     for i, task in enumerate(task_list):
         try:
-            route = _route_one(provider, declared, i, task, config, context)
+            route = _route_one(provider, declared, i, strip_placement_task_keys(task, owned=placement_keys),
+                               config, context)
             _check_backend_effort(i, route, config)
             request = {name: task[name] for name in declared if task.get(name) is not None}
             task_route = _route_to_task_route(route, parent_agent, cache, config, provider.name)

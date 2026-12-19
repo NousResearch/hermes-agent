@@ -74,6 +74,28 @@ def _http_prefix(error: Exception) -> str:
     return f"HTTP {status_code}: " if status_code else ""
 
 
+_HTML_START = re.compile(r"<!DOCTYPE|<html", re.IGNORECASE)
+# Wrappers that say nothing the status code does not: "API Error:", "Native API error:", and the
+# OpenAI SDK's "Error code: 403 - " in front of a non-JSON body.
+_LEAD_WRAPPERS = re.compile(r"^(?:(?:native\s+)?api\s+error\s*:\s*|error\s+code\s*:\s*\d+\s*-?\s*)+", re.IGNORECASE)
+
+
+def _prose_before_html(raw: str) -> str:
+    """Return the plain sentence a provider put in front of an HTML error page, or ``""``.
+
+    Conservative: wrapper-only leads (``Error code: 403 -``) and leads that stop inside a JSON
+    payload return ``""`` so those pages keep the ``<title>`` summary.
+    """
+    start = _HTML_START.search(raw)
+    if not start:
+        return ""
+    lead = _LEAD_WRAPPERS.sub("", raw[:start.start()].strip())
+    lead = re.sub(r"\s+", " ", lead).strip().rstrip(":- ").strip()
+    if not re.search(r"[A-Za-z]{3}", lead) or re.search(r"[{\[]", lead):
+        return ""
+    return lead[:240]
+
+
 class _BindsAgentProvider:
     """Static-style method that also receives ``provider=<agent.provider>`` when called on an agent.
 
@@ -202,11 +224,17 @@ class ApiErrorSummaryMixin:
             m = re.search(r"<title[^>]*>([^<]+)</title>", raw, re.IGNORECASE)
             title = m.group(1).strip() if m else "HTML error page (title not found)"
             ray = re.search(r"Cloudflare Ray ID:\s*<strong[^>]*>([^<]+)</strong>", raw)
+            # A provider that wraps the page in its own sentence ("User OAuth refresh failed (HTTP 404):
+            # <!DOCTYPE ...>") put the cause there; the page title is often a generic "Error response".
+            lead = _prose_before_html(raw)
             parts = [prefix[:-2]] if prefix else []
-            parts.append(title)
+            parts.append(lead or title)
             if ray:
                 parts.append(f"Ray {ray.group(1).strip()}")
-            return " — ".join(parts)
+            summary = " — ".join(parts)
+            if lead and "oauth refresh failed" in lead.lower():
+                summary += ". The saved login expired and could not be renewed: sign in to the provider again"
+            return redact_sensitive_text(summary) if lead else summary
 
         # GeminiAPIError already composes a clean one-liner with guidance; don't re-extract the raw body.
         if type(error).__name__ == "GeminiAPIError":

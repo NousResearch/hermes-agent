@@ -588,7 +588,8 @@ class SessionAuthority:
         return PendingAdmission(**vars(self._receipt(row)), input_id=row['request_id'], text=text,
                                 controls=queued_controls(self, row), steering=row['outcome'] == STEERING,
                                 client=(payload.get('surface_v1') or {}).get('client'), automation=automation,
-                                display_kind=(payload.get('display_v1') or {}).get('kind'))
+                                display_kind=(payload.get('display_v1') or {}).get('kind'),
+                                detached_hold=row.get('detached_hold'))
 
     def _publish_pending(self, ref):
         from gateway.session_retirement import restore_retired

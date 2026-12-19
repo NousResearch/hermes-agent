@@ -18,7 +18,7 @@ from gateway import session_detached_workers as detached, session_managed_worker
 from gateway import session_worker_reservation as reservation
 from gateway.config import GatewayConfig, Platform
 from gateway.session import SessionSource, SessionStore
-from gateway.session_authority import LiveSession, initialize_session_authority
+from gateway.session_authority import LiveSession, SessionAuthority, initialize_session_authority
 from gateway.session_contract import SessionRef, Submission
 from gateway.session_controls import AuthorityConnection
 from hermes_cli.process_identity import worker_birth
@@ -72,7 +72,11 @@ async def test_a_worker_found_gone_wakes_the_held_session():
 
 
 class _Peer:
-    def write(self, _frame):
+    def __init__(self):
+        self.frames = []
+
+    def write(self, frame):
+        self.frames.append(frame)
         return True
 
 
@@ -81,6 +85,101 @@ def held_worker():
     with subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.buffer.read()'],
                           stdin=subprocess.PIPE) as child:
         yield child
+
+
+@pytest.mark.platforms('linux')
+def test_attach_during_promotion_never_presents_an_unprotected_lost_turn(tmp_path, monkeypatch, held_worker):
+    store = open_persistence(profile_scope(home=tmp_path))
+    try:
+        seed_session(store, 's', 'test')
+        first = store.runtime.begin_epoch(instance_id='first')
+        head, _ = store.admissions.admit(epoch=first, principal_id='human', session_id='s',
+                                         request_id='one', payload={'text': 'one'})
+        store.admissions.claim(epoch=first, session_id='s', head=head.admission_id)
+        store.worker_executions.reserve_for_admission(
+            epoch=first, admission_id=head.admission_id, principal_id='human', profile_id='p',
+            pid=held_worker.pid, birth=worker_birth(psutil.Process(held_worker.pid)), secret='unused-by-this-test',
+            owner=None, detach_socket='/fixture/worker.sock')
+        epoch = store.runtime.begin_epoch(instance_id='second')
+        with monkeypatch.context() as inspection:
+            inspection.setattr('hermes_cli.process_identity._live_boot_id', lambda: None)
+            store.admissions.recover(epoch=epoch)
+        workers = store.worker_executions
+        read = workers.detached_holds
+        (hold,) = read(epoch=epoch)
+
+        def promote_before_read(*, epoch):
+            verdict = workers.recheck_detached_hold(epoch=epoch, execution_id=hold['execution_id'])
+            assert verdict.status == 'alive'
+            return read(epoch=epoch)
+
+        monkeypatch.setattr(workers, 'detached_holds', promote_before_read)
+        owner = SessionAuthority(SimpleNamespace(_draining=False), profile_id='p', instance_id='second',
+                                 epoch=epoch, persistence=store)
+        live = owner.sessions['s'] = LiveSession(None, 'route')
+        _, (receipt,), *_ = owner._read_attach(SessionRef('p', 's'), live, False, None)
+        assert receipt.status == 'started'
+    finally:
+        store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.platforms('linux')
+async def test_viewer_rechecks_one_held_batch_without_discarding_it(tmp_path, monkeypatch, held_worker):
+    store = open_persistence(profile_scope(home=tmp_path))
+    viewer = None
+    try:
+        seed_session(store, 's', 'test')
+        first = store.runtime.begin_epoch(instance_id='first')
+        head, sibling = [store.admissions.admit(epoch=first, principal_id='human', session_id='s',
+                                                request_id=r, payload={'text': r})[0] for r in ('one', 'two')]
+        claim = store.admissions.claim(epoch=first, session_id='s', head=head.admission_id,
+                                       batch=(sibling.admission_id,))
+        with monkeypatch.context() as inspection:
+            inspection.setattr('hermes_cli.process_identity._live_boot_id', lambda: None)
+            store.worker_executions.reserve_for_admission(
+                epoch=first, admission_id=head.admission_id, principal_id='human', profile_id='p',
+                pid=held_worker.pid, birth=worker_birth(psutil.Process(held_worker.pid)), secret='unused-by-this-test',
+                owner=None, detach_socket='/fixture/worker.sock')
+        epoch = store.runtime.begin_epoch(instance_id='second')
+        with monkeypatch.context() as clock:
+            clock.setattr('persistence.sqlite.workers._runtime_workers.time', SimpleNamespace(time=lambda: time.time() - 60))
+            store.admissions.recover(epoch=epoch)
+        (hold,) = store.worker_executions.detached_holds(epoch=epoch)
+        owner = SessionAuthority(SimpleNamespace(_draining=False), profile_id='p', instance_id='second',
+                                 epoch=epoch, persistence=store)
+        owner.sessions['s'] = LiveSession(None, 'route')
+        peer = _Peer()
+        viewer = AuthorityConnection(owner, peer, {'user_id': 'human'})
+
+        async def call(method, **params):
+            return await viewer.dispatch({'id': 1, 'method': method, 'params': {'session_id': 's', **params}})
+
+        pending = (await call('session.resume'))['result']['pending']
+        assert len(pending) == 2
+        for row in pending:
+            assert row['detached_hold'].keys() == {'first_detected_at', 'check_deadline_at', 'remaining_s'}
+            assert row['detached_hold']['check_deadline_at'] == hold['check_deadline_at']
+            assert row['detached_hold']['remaining_s'] == 0
+        params = dict(admission_id=sibling.admission_id, execution_generation=claim.generation)
+        method = 'prompt.recheck_detached_hold'
+        stale = await call(method, admission_id=head.admission_id, execution_generation=claim.generation + 1)
+        assert stale['error']['data']['reason'] == 'stale_generation'
+        assert (await call(method, **params))['result'] == {'status': 'unverified'}
+        refusal = (await call('prompt.resolve_unknown', **params))['error']['data']
+        assert refusal['reason'] == 'unknown_execution', refusal
+        assert store.worker_executions.detached_holds(epoch=epoch) == (hold,)
+        held_worker.stdin.close()
+        await asyncio.to_thread(held_worker.wait, 5)
+        peer.frames.clear()
+        assert (await call(method, **params))['result'] == {'status': 'dead'}
+        released = [f['params']['payload']['pending'] for f in peer.frames if f['params']['type'] == 'session.info'][-1]
+        assert len(released) == 2 and all(not row.get('detached_hold') for row in released)
+        assert (await call('prompt.resolve_unknown', **params))['result']['status'] == 'terminal'
+    finally:
+        if viewer:
+            await viewer.close()
+        store.close()
 
 
 @pytest.mark.asyncio

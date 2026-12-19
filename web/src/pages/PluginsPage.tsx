@@ -268,7 +268,7 @@ function MemoryProviderSetupHint({
   );
 }
 
-/** A user copy of a bundled plugin that failed to load, and what Hermes does about it (#125437). */
+/** A user copy of a bundled plugin that failed to load, and the command that brings back the built-in one. */
 function OverrideNotices({ notices }: { notices?: string[] }) {
   if (!notices?.length) return null;
   return (

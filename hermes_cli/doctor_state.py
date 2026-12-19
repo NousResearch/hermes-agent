@@ -680,32 +680,28 @@ def _check_plugins_in_both_lists(should_fix: bool, f: Finding) -> None:
 
 @doctor_check("")  # best-effort: an unreadable plugin tree is discovery's finding
 def _check_shadowed_bundled_plugins(should_fix: bool, f: Finding) -> None:
-    """A same-named copy under the user (or project) plugins dir overrides the bundled plugin by design; one left
-    behind by an older install can keep old code in charge after updates (#125437 R). Lists agent plugins
-    (plugin.yaml) and dashboard plugins (dashboard/manifest.json, e.g. Kanban) neutrally, plus every copy that
-    failed to load (plugins_effective: the built-in copy is used from the next start)."""
-    from hermes_cli import plugins_effective
-    from hermes_cli.plugins import get_bundled_plugins_dir
-    from hermes_constants import get_default_hermes_root
-    from hermes_cli.plugins_discovery import collect_directory_manifests, shadowed_bundled_manifests
+    """Each copy in the ACTIVE profile's plugins dir that overrides a bundled plugin (#125437 R), neutrally; one
+    that fails to load (it is then off, as always) says so and names the one remedy, `hermes plugins reset`."""
+    from hermes_cli import plugins_overrides
+    from hermes_cli.plugins import discover_plugins
 
-    lines = [(key, override.path) for key, (override, _b) in shadowed_bundled_manifests(collect_directory_manifests()).items()]
-    bundled = get_bundled_plugins_dir()
-    for root in {Path(get_default_hermes_root()) / "plugins"}:
-        for manifest in sorted(root.glob("*/dashboard/manifest.json")) if root.is_dir() else []:
-            if (bundled / manifest.parent.parent.name / "dashboard" / "manifest.json").is_file():
-                lines.append((f"{manifest.parent.parent.name} (dashboard)", str(manifest.parent.parent)))
-    failed = plugins_effective.notices()
-    if not lines and not failed:
+    overrides = plugins_overrides.active_overrides()
+    if not overrides:
         return
+    try:
+        discover_plugins()  # agent plugins load here, so a copy that fails, fails in this check too
+    except Exception as exc:  # health: allow BLE001 -- doctor reports; a plugin loader crash must not end the run
+        check_warn("Plugin discovery failed while checking overrides", f"({exc})")
+    failed = {(r["kind"], os.path.normcase(r["path"])): r for r in plugins_overrides.failures()}
     _section("Bundled Plugins With an Override")
-    for key, path in sorted(set(lines)):
-        check_warn(f"{key}: your copy at {path} overrides the bundled one")
-        f.manual_issues.append(f"Plugin '{key}' has your copy at {path}, which Hermes prefers over the copy that "
-                               f"ships with it. If you did not mean to override it, remove that folder.")
-    for line in failed:
-        check_warn(line)
-        f.manual_issues.append(line)
+    for name, kind, path in overrides:
+        record = failed.get((kind, os.path.normcase(str(path))))
+        if record is not None:
+            check_warn(f"{name}: your copy at {path} failed to load", f"({record['error']})")
+            f.manual_issues.append(plugins_overrides.message(record))
+            continue
+        check_ok(f"{name}: your copy at {path} overrides the bundled one",
+                 f"(to use the built-in copy: hermes plugins reset {name})")
 
 
 @doctor_check("")  # best-effort: profile enumeration must never break doctor

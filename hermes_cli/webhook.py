@@ -406,8 +406,9 @@ def _cmd_list(args):
         if route.get("script"):
             print(f"    Script:  {route['script']}")
         if isinstance(batch := route.get("batch"), dict):
-            print(f"    Batch:   one run per {batch.get('window_seconds', 30):g}s quiet window, "
-                  f"up to {batch.get('max_events', 20)} events")
+            win = 30 if batch.get("window_seconds") is None else batch["window_seconds"]
+            cap = 20 if batch.get("max_events") is None else batch["max_events"]
+            print(f"    Batch:   one run per {win:g}s quiet window, up to {cap} events")
         print()
 
 

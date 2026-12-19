@@ -3,16 +3,7 @@ title: OSSLedger
 repo: https://github.com/ForkinNomadz/ossledger
 sha: f17612e5d528395b3975945f09c163371ae0329e
 subdir: desktop
-description: >-
-  Read-only Hermes Desktop panel for OSSLedger, a self-hostable dashboard for a pod of
-  open-source contributors: the pull requests that need you, your pending alerts and your
-  pod's leaderboard for the week. Needs an OSSLedger account, your instance URL and a
-  read-only personal API token, which Hermes keeps as OSSLEDGER_API_TOKEN (config_schema
-  secret); an optional pod id picks the leaderboard. Disclosure — makes HTTPS GET requests
-  only to the OSSLedger instance you configure (three read routes: your PRs, alerts and
-  leaderboard); the token is used by the plugin's backend and never reaches the renderer;
-  no shell commands, background processes or telemetry; no agent tools or hooks. Ships
-  disabled.
+description: "Read-only Hermes Desktop panel for OSSLedger, a self-hostable dashboard for a pod of open-source contributors: the pull requests that need you, your pending alerts and your pod's leaderboard for the week. Needs an OSSLedger account, your instance URL and a read-only personal API token, which Hermes keeps as OSSLEDGER_API_TOKEN (config_schema secret); an optional pod id picks the leaderboard. Disclosure — The backend sends your read token to your configured OSSLedger instance for PR, alert and leaderboard lookups over HTTPS, or HTTP for a local server."
 maintainer: Sahil-SS9
 tier: community
 category: desktop

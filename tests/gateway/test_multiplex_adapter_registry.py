@@ -100,6 +100,25 @@ class TestCredentialFingerprint:
         assert fp(a) != fp(c)
         assert "app-1" not in fp(a)
 
+    def test_reads_signal_account(self):
+        """Signal has no bot token: the registered number (``SignalAdapter.account``) is the bot
+        identity. Without ``account`` in the attribute list every Signal adapter returned None here,
+        so two profiles carrying the same ``SIGNAL_ACCOUNT`` each started an adapter on one
+        signal-cli account and every DM was answered twice (#141392). The real adapter is built so
+        a renamed attribute fails here."""
+        from plugins.platforms.signal.adapter import SignalAdapter
+
+        def fp(account):
+            return GatewayRunner._adapter_credential_fingerprint(SignalAdapter(PlatformConfig(
+                enabled=True, extra={"http_url": "http://127.0.0.1:8080", "account": account})))
+
+        same = fp("+15550001111")
+        assert same is not None
+        assert same == fp(" +15550001111 ")  # same account -> same fingerprint -> conflict detected
+        assert same != fp("+15550002222")
+        assert "5550001111" not in same  # log-safe, never the raw number
+        assert fp("   ") is None  # a blank account is not a credential
+
     def test_reads_config_token(self):
         """Adapters like Discord store token on `config`, not on self.
 

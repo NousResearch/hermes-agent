@@ -110,6 +110,7 @@ description: "Hermes Agent 使用的所有环境变量完整参考"
 | `HERMES_NOUS_TIMEOUT_SECONDS` | Nous 凭证/token 流程的 HTTP 超时 |
 | `HERMES_DUMP_REQUESTS` | 将 API 请求载荷转储到日志文件（`true`/`false`） |
 | `HERMES_PREFILL_MESSAGES_FILE` | 包含在 API 调用时注入的临时预填消息的 JSON 文件路径 |
+| `HERMES_PRICING_LOCAL_FILE` | 用户本地定价覆盖与展示币种的文件路径（默认 `~/.hermes/pricing_local.json`）。见 [Local pricing overrides](../user-guide/features/local-pricing.md)。 |
 | `HERMES_TIMEZONE` | IANA 时区覆盖（例如 `America/New_York`）。在 Linux/macOS 上还会作为 `TZ` 导出给 `execute_code` 子进程；在 Windows 上这些子进程保留操作系统时区，因为 Windows C 运行时只支持 POSIX 形式的 `TZ` 字符串，IANA 名称会被解析成错误的偏移量 |
 
 ## 工具 API
@@ -561,6 +562,7 @@ Graph 事件（Teams 会议、日历、聊天等）的入站变更通知监听�
 | `HERMES_BACKGROUND_NOTIFICATIONS` | gateway 中后台进程通知模式：`concise`（默认）、`all`、`result`、`error`、`off` |
 | `HERMES_EPHEMERAL_SYSTEM_PROMPT` | 在 API 调用时注入的临时系统 prompt（永不持久化到会话） |
 | `HERMES_PREFILL_MESSAGES_FILE` | 包含在 API 调用时注入的临时预填消息的 JSON 文件路径。 |
+| `HERMES_PRICING_LOCAL_FILE` | 覆盖用户本地模型定价与展示币种文件路径（`pricing_local.json`；默认 `~/.hermes/pricing_local.json`）。见 [Local pricing overrides](../user-guide/features/local-pricing.md)。 |
 | `HERMES_PROXY_TOKEN` | 固定 [`hermes proxy`](../user-guide/features/subscription-proxy.md) 客户端必须作为 API key 发送的调用方令牌。未设置时复用已发布在 `proxy_token` 中的令牌，否则生成新令牌。属于密钥，请放在该 profile 的 `.env` 中。 |
 | `HERMES_ALLOW_PRIVATE_URLS` | `true`/`false`——允许工具获取 localhost/私有网络 URL。gateway 模式下默认关闭。 |
 | `HERMES_REDACT_SECRETS` | `true`/`false`——控制工具输出、日志和聊天响应中的密钥脱敏（默认：`true`）。 |

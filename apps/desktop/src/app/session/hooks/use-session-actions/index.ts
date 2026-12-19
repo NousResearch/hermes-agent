@@ -141,7 +141,7 @@ import type { SessionCreateOverrides } from './create-overrides'
 import { markSessionCreatedThisRun, sessionCreatedThisRun } from './created-this-run'
 import { clearNotificationsForDeletion, sessionDeletionPolicy } from './deletion-owner'
 import { captureDisplayHydration } from './display-hydration'
-import { paintFallbackRecovery, recoverFallbackInFlightTurn } from './fallback-journal-recovery'
+import { paintFallbackRecovery, recoverFallbackInFlightTurn, shouldPaintSnapshot } from './fallback-journal-recovery'
 import { type FreshSessionDraftOptions, normalizeNewChatWorkspaceTarget, revealWorkspaceOnFreshDraft } from './fresh-draft-options'
 import { applyNewSessionTitle } from './new-session-title'
 import type { BranchLoadedSessionOptions, BranchTarget, SessionActionsOptions } from './options'
@@ -232,10 +232,6 @@ import {
 // How long we keep creatingSessionRef after create/fork navigate before giving up
 // if the router never lands on the pending stored id (stuck navigate / lost race).
 const CREATE_GUARD_RELEASE_MS = 3_000
-
-function shouldPaintSnapshot(snapshot: ChatMessage[]) {
-  return snapshot.length > 0 && !chatMessageArraysEquivalent($messages.get(), snapshot)
-}
 
 export function useSessionActions({
   activeSessionId,
@@ -1949,7 +1945,7 @@ export function useSessionActions({
           prefetchedStoredSessionId = prefetchedResult.session_id || storedSessionId
 
           // The overlap reads await; skip painting if this resume went stale.
-          if (isCurrentResume() && shouldPaintSnapshot(localSnapshot)) {
+          if (isCurrentResume() && shouldPaintSnapshot($messages.get(), localSnapshot)) {
             setMessages(localSnapshot)
           }
         }

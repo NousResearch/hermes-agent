@@ -671,8 +671,7 @@ const ChatViewContent = memo(function ChatViewContent({
   const connection = useChatConnectionStatus({
     connectionId: composerScope.connectionId, hasPaintedTranscript: !messagesEmpty, isPrimary, onRetryResume,
     ownerConnectionId, ownerRoute: routeOwner, profile: composerScope.profile,
-    resumeError, resumeId: routedSessionId,
-    resumePending: awaitingBinding
+    resumeError, resumeId: routedSessionId, resumePending: awaitingBinding
   })
 
   const routedHasHistory = sessionHasHistory(sessions, routedSessionId)

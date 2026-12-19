@@ -1,4 +1,5 @@
 from decimal import Decimal
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -983,3 +984,50 @@ def test_anthropic_fast_response_without_a_fast_rate_is_unknown():
     result = estimate_usage_cost("claude-sonnet-4-6", _anthropic_usage("fast"), provider="anthropic")
     assert result.amount_usd is None
     assert result.status == "unknown"
+
+
+def test_every_shipped_dated_anthropic_id_prices_as_its_base():
+    """Every dated Anthropic id the model catalog offers resolves to pricing,
+    field-equal to its undated base when the table has no key of its own.
+
+    The picker ships dated aliases (claude-haiku-4-5-20251001); only the rolling
+    form is a table key, so a pinned session recorded cost_usd NULL every turn.
+    Original test shapes by @Kyzcreig (#71441) and @Parker-Fawcett (#92749).
+    """
+    from agent.usage_pricing import _OFFICIAL_DOCS_PRICING
+    from hermes_cli import models_catalog_static as catalog
+
+    def _walk(value):
+        if isinstance(value, str):
+            yield value
+        elif isinstance(value, dict):
+            for item in value.values():
+                yield from _walk(item)
+        elif isinstance(value, (list, tuple, set)):
+            for item in value:
+                yield from _walk(item)
+
+    shipped = {m for v in vars(catalog).values() for m in _walk(v)
+               if m.startswith("claude-") and re.search(r"-\d{8}$", m)}
+    assert {"claude-haiku-4-5-20251001", "claude-opus-4-5-20251101"} <= shipped
+    fields = ("input_cost_per_million", "output_cost_per_million",
+              "cache_read_cost_per_million", "cache_write_cost_per_million")
+    for model in shipped:
+        entry = get_pricing_entry(model, provider="anthropic")
+        assert entry is not None, model
+        if ("anthropic", model) in _OFFICIAL_DOCS_PRICING:
+            assert entry is _OFFICIAL_DOCS_PRICING[("anthropic", model)], model
+        else:
+            base = get_pricing_entry(model[:-9], provider="anthropic")
+            assert [getattr(entry, f) for f in fields] == [getattr(base, f) for f in fields], model
+    usage = CanonicalUsage(input_tokens=1000, output_tokens=500)
+    assert estimate_usage_cost("claude-haiku-4-5-20251001", usage, provider="anthropic").status == "estimated"
+
+
+def test_anthropic_old_scheme_dated_ids_keep_their_own_pricing():
+    """Old-scheme ids whose date is part of the name (claude-3-5-haiku-20241022)
+    are never rewritten onto another entry."""
+    haiku_35 = get_pricing_entry("claude-3-5-haiku-20241022", provider="anthropic")
+    sonnet_35 = get_pricing_entry("claude-3-5-sonnet-20241022", provider="anthropic")
+    assert haiku_35 is not None and sonnet_35 is not None
+    assert haiku_35.input_cost_per_million != sonnet_35.input_cost_per_million

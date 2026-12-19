@@ -28,37 +28,85 @@ def _carry_uid_timestamps(holder: StoreHolder, conn, parent_session_id: str, mes
                 f"SELECT id, message_uid, timestamp FROM messages WHERE session_id = ? AND active = 1 "
                 f"AND message_uid IN ({_placeholders(chunk)}) ORDER BY id", (parent_session_id, *chunk)):
             if row["id"] not in excluded:
-                donors.setdefault(row["message_uid"], row["timestamp"])
-    for msg in messages:
-        uid = message_uid_or_none(msg)
-        if uid in donors and coerce_epoch(msg.get("timestamp"), field="message timestamp") is None:
-            msg["timestamp"] = donors[uid]
+                donors.setdefault(row["message_uid"], {})[row["id"]] = row["timestamp"]
+    # Reserve named occurrences first, even if the caller supplied their timestamps.
+    # A stale row id cannot name a different donor. Anonymous carries consume the
+    # remaining same-UID donors in physical order, once each.
+    for msg in sorted(messages, key=lambda item: item.get("_row_id") is None):
+        available = donors.get(message_uid_or_none(msg))
+        if not available:
+            continue
+        rid = msg.get("_row_id")
+        stamp = available.pop(rid if rid is not None else next(iter(available)), None)
+        if stamp is not None and coerce_epoch(msg.get("timestamp"), field="message timestamp") is None:
+            msg["timestamp"] = stamp
 
 
-def recover_legacy_carry_uids(conn, session_id: str, messages: list[dict[str, Any]], watermark: Any) -> None:
-    """Upgrade pre-UID compaction input that only preserved exact durable epochs.
+def recover_legacy_carry_uids(holder, conn, session_id: str, messages: list[dict[str, Any]], watermark: Any) -> None:
+    """Only a durable row id can recover a missing UID. A timestamp is never a name."""
+    from persistence.sqlite.conversation._store.coverage import _same_payload, _same_version
 
-    An old caller can still name a unique original by its physical id or its exact
-    epoch. Only within the held window, before the writer mints new ids. Never
-    guess between same-tick turns, compare bodies, or change an explicit UID.
-    """
     seen = {uid for msg in messages if (uid := message_uid_or_none(msg))}
     for msg in messages:
-        if message_uid_or_none(msg) or msg.get("_compressed_summary"):
+        rid = msg.get("_row_id")
+        if type(rid) is not int or message_uid_or_none(msg) or msg.get("_compressed_summary"):
             continue
-        row_id, stamp = msg.get("_row_id"), msg.get("timestamp")
-        if row_id is None and stamp is None:
+        if watermark is not None and rid > watermark:
             continue
-        predicate, value = ("id", row_id) if row_id is not None else ("timestamp", stamp)
+        row = conn.execute("SELECT * FROM messages WHERE session_id = ? AND active = 1 AND id = ?",
+                           (session_id, rid)).fetchone()
+        if row and (uid := row["message_uid"]) and uid not in seen and _same_payload(row, msg):
+            if _same_version(holder, row, dict(msg, message_uid=uid)):
+                msg["message_uid"] = uid
+                seen.add(uid)
+
+
+def legacy_display_copies(holder, conn, sid, messages, watermark, covered):
+    """Pre-UID clients can replay a verbatim display copy, including an old user
+    handoff wrapped around an identical prompt. Preserve the display cursor only:
+    never give the new row the old UID, clock, or authority to claim a raced row.
+    """
+    from persistence.sqlite.conversation._store.messages import _serialized_message_row
+
+    links = []
+    claimed = set()
+    for msg in messages:
+        if message_uid_or_none(msg) or msg.get("_row_id") is not None or msg.get("_compressed_summary"):
+            continue
+        stamp = coerce_epoch(msg.get("timestamp"), field="message timestamp")
+        if stamp is None or msg.get("role") not in ("user", "assistant"):
+            continue
+        data = _serialized_message_row(holder, sid, msg, stamp)
         rows = conn.execute(
-            f"SELECT id, message_uid, role FROM messages WHERE session_id = ? AND active = 1 AND {predicate} = ? LIMIT 2",
-            (session_id, value)).fetchall()
-        if len(rows) != 1 or rows[0]["role"] != msg.get("role"):
+            "SELECT * FROM messages WHERE session_id = ? AND display_identity = ? AND timestamp = ? "
+            "AND active = 1 AND _compressed_summary = 0 LIMIT 2", (sid, data["display_identity"], stamp)).fetchall()
+        if len(rows) != 1:
             continue
-        rid, uid = rows[0]["id"], rows[0]["message_uid"]
-        if uid and uid not in seen and (watermark is None or rid <= watermark):
-            msg["message_uid"] = uid
-            seen.add(uid)
+        row = rows[0]
+        rid = row["id"]
+        if rid in claimed or (watermark is not None and rid > watermark) or (covered is not None and rid not in covered):
+            continue
+        # display_identity includes the exact stored prompt (minus a user handoff),
+        # role, tool fields and timestamp. Require equal replay sidecars as well.
+        if row["role"] != "user" and row["content"] != data["content"]:
+            continue
+        if any(row[k] != value for k, value in data.items() if k not in ("message_uid", "content")):
+            continue
+        claimed.add(rid)
+        links.append((rid, msg))
+    return links
+
+
+def link_legacy_display_copies(conn, links):
+    """Keep exact copies as separate audit rows, with a durable cursor back to
+    the superseded row. The live replay receives its own independently minted UID.
+    """
+    for rid, msg in links:
+        # Forward slots are reserved for legacy display copies. Keep the archive
+        # intact for raw audit; a rewound tail needs only the reverse cursor link.
+        new = msg["_row_id"]
+        archived = conn.execute("UPDATE messages SET display_order = ? WHERE id = ? AND compacted = 1", (new, rid))
+        conn.execute("UPDATE messages SET display_order = ? WHERE id = ?", (new if archived.rowcount else rid, new))
 
 
 def _new_occurrence_slot(conn, row_id: int) -> None:

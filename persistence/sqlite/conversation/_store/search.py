@@ -19,7 +19,7 @@ from persistence.sqlite._schema_ddl import (
     FTS_STALE_KEY, FTS_TOOL_CONTENT_PREFIX_CHARS, FTS_TRIGRAM_EXCLUDED_SOURCES, fts_trigram_session_sql,
 )
 from persistence.sqlite.conversation._store.messages import _decode_content, _row_to_message_dict, get_messages_around
-from persistence.sqlite.conversation._store.uid_projection import search_representative_sql
+from persistence.sqlite.conversation._store.uid_projection import search_representative_sql, search_timestamp_sql
 from persistence.sqlite.conversation._store.sessions import list_sessions_rich
 from persistence.sqlite.conversation._store.sql_common import MAX_FTS5_QUERY_CHARS, _in_one_read, escape_like as _escape_like
 
@@ -167,12 +167,18 @@ def _flatten_text(decoded: Any) -> str:
     return decoded if isinstance(decoded, str) else ""
 
 
-def _search_select_sql(snippet_sql: str, from_sql: str, where: list[str], order_by: str, limit_sql: str) -> str:
-    """Result-row SELECT shared by the FTS and LIKE routes (SQL text is pinned)."""
+def _search_select_sql(snippet_sql: str, from_sql: str, where: list[str], order_by: str, limit_sql: str, conn=None) -> str:
+    """Display search orders by the projected timestamp; audit keeps physical clocks."""
+    tail = _SEARCH_SELECT_TAIL
+    if _displayed(where):
+        stamp, join = search_timestamp_sql(conn)
+        from_sql += join
+        tail = tail.replace("m.timestamp", f"{stamp} AS timestamp")
+        order_by = order_by.replace("m.timestamp", "timestamp")
     return f"""
             SELECT m.id, m.session_id, m.role,
                    {snippet_sql},
-                   {_SEARCH_SELECT_TAIL}
+                   {tail}
             FROM {from_sql}
             JOIN sessions s ON s.id = m.session_id
             WHERE {' AND '.join(where)}
@@ -474,7 +480,7 @@ def _fts_match_sql(table: str, match_query: str, order_by_sql: str, *, limit: in
     params.extend([limit, offset])
     sql = _search_select_sql(
         f"snippet({table}, -1, '>>>', '<<<', '...', 40) AS snippet",
-        f"{table}\n            JOIN messages m ON m.id = {table}.rowid", where, order_by_sql, "LIMIT ? OFFSET ?",
+        f"{table}\n            JOIN messages m ON m.id = {table}.rowid", where, order_by_sql, "LIMIT ? OFFSET ?", conn,
     )
     return sql, params
 
@@ -587,7 +593,7 @@ def _like_rows(holder: StoreHolder, where: list[str], params: list, *, order_by:
 
     def read(conn):
         terms = [*where, search_representative_sql(conn)] if _displayed(where) else where
-        sql = _search_select_sql(_LIKE_SNIPPET_SQL, "messages m", terms, order_by, limit_sql)
+        sql = _search_select_sql(_LIKE_SNIPPET_SQL, "messages m", terms, order_by, limit_sql, conn)
         return conn.execute(sql, params).fetchall()
 
     return [dict(row) for row in holder._read_retrying_ioerr(read)]

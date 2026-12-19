@@ -85,6 +85,7 @@ def test_compaction_writes_each_message_once_by_uid(tmp_path):
         live = Counter(row["message_uid"] for row in _active(db, case) if row["message_uid"])
         assert {uid: count for uid, count in live.items() if count > 1} == {}, (case, live)
 
+    _assert_durable_identity(db, tmp_path)
     _assert_reasoning_carry(db, tmp_path)
     _assert_duplicate_replacements(db)
     for sid in ("compact", "replace"):
@@ -100,6 +101,74 @@ def test_compaction_writes_each_message_once_by_uid(tmp_path):
         assert len({row["display_order"] for row in _active(db, sid)}) == 6
         assert [m["content"] for m in get_messages(db, sid, include_compacted=True)] == [
             "0", "Hello", "1", "Hello", "2", "Hello"]
+
+
+def _assert_durable_identity(db, folder):
+    from agent.conversation_compression_archive import commit_compaction
+    from persistence_assembly import open_persistence, profile_scope
+
+    store = open_persistence(profile_scope(home=folder))
+    try:
+        for role in ("tool", "assistant"):
+            sid = "legacy-" + role
+            create_session(db, sid, source="desktop")
+            old = dict(role=role, content="original", timestamp=TS)
+            new = dict(role=role, content="replacement", timestamp=TS)
+            if role == "tool":
+                old.update(tool_call_id="call-a", tool_name="read_file")
+                new.update(tool_call_id="call-b", tool_name="read_file")
+            first = append_message(db, sid, **old)
+            commit_compaction(None, store, sid, [new], watermark=first, tail_count=0)
+            shown = get_messages(db, sid, include_compacted=True)
+            assert [r["content"] for r in shown] == ["original", "replacement"]
+            assert len({r["message_uid"] for r in shown}) == 2
+    finally:
+        store.close()
+
+    for named in (True, False):
+        sid = f"donors-{named}"
+        create_session(db, sid, source="desktop")
+        for i in range(2):
+            append_message(db, sid, "assistant", f"v{i}", message_uid="a" * 32, timestamp=TS + 10 * i)
+        held = get_messages_as_conversation(db, sid, include_row_ids=named)
+        for row in held:
+            row.pop("timestamp")
+        if named:
+            held.reverse()
+        archive_and_compact(db, sid, held, tail_count=2)
+        assert {r["content"]: r["timestamp"] for r in _active(db, sid)} == {"v0": TS, "v1": TS + 10}
+
+
+def _assert_lineage_and_search(db):
+    from persistence.sqlite.conversation._store.sessions import end_session
+    from persistence.sqlite.conversation._store.search import _search_messages_like_fallback
+
+    create_session(db, "parent", source="desktop")
+    parent = append_message(db, "parent", "user", "unrelated", timestamp=TS)
+    end_session(db, "parent", "compression")
+    create_session(db, "child", source="desktop", parent_session_id="parent")
+    ids = [parent] + [append_message(db, "child", "assistant", "equal", timestamp=TS) for _ in range(2)]
+    assert [r["_row_id"] for r in get_resume_conversations(db, "child")[1]] == ids
+    page = get_messages_page(db, "child", include_compacted=True, include_ancestors=True)[0]
+    assert [r["id"] for r in page] == ids
+
+    sid = "sort"
+    create_session(db, sid, source="desktop")
+    append_message(db, sid, "user", "sortword old", timestamp=TS, message_uid="a" * 32)
+    archive_and_compact(db, sid, [dict(role="assistant", content="sortword B", timestamp=TS + 50),
+                                  dict(role="user", content="sortword A", timestamp=TS + 100,
+                                       message_uid="a" * 32)], tail_count=0)
+    b, a = _active(db, sid)
+    from gateway.session_local_recovery import _merge_live_in_stored_order
+    live, display = get_resume_conversations(db, sid)
+    assert [r["_row_id"] for r in display] == [a["id"], b["id"]]
+    merged = _merge_live_in_stored_order(display, live)
+    assert [(r["_row_id"], r["timestamp"]) for r in merged] == [(b["id"], TS + 50), (a["id"], TS)]
+    for search in (search_messages, _search_messages_like_fallback):
+        for sort, expected in (("oldest", (a["id"], TS)), ("newest", (b["id"], TS + 50))):
+            hits = search(db, "sortword", limit=1, offset=0, sort=sort, session_ids=[sid], include_inactive=False,
+                          source_filter=None, exclude_sources=None, role_filter=None)
+            assert [(hit["id"], hit["timestamp"]) for hit in hits] == [expected]
 
 
 def _assert_reasoning_carry(db, folder):
@@ -178,6 +247,7 @@ def test_every_read_shows_each_uid_once_at_its_first_slot(tmp_path):
     from persistence_assembly import open_persistence, profile_scope
     folder = Path(tmp_path)
     db = StoreHolder(folder / "state.db")
+    _assert_lineage_and_search(db)
     uid, other = "a" * 32, "b" * 32
     # (archived?, timestamp offset, extra) per stored row; expected [(row index shown, timestamp offset)].
     cases = {
@@ -245,7 +315,9 @@ def test_every_read_shows_each_uid_once_at_its_first_slot(tmp_path):
             for sid, (_rows, expected) in cases.items():
                 want = [(ids[sid][index], TS + offset) for index, offset in expected]
                 for surface, shown in _surfaces(db, store, sid).items():
-                    assert [(row_id, ts) for row_id, ts, _text in shown] == want, (indexed, sid, surface, shown)
+                    # Undo follows physical live-row order, not the replacement’s archived slot.
+                    order = sorted(want) if surface == "local merge" and sid == "cursor" else want
+                    assert [(row_id, ts) for row_id, ts, _text in shown] == order, (indexed, sid, surface, shown)
                 assert display_message_count(db, sid) == len(want), (indexed, sid)
                 timeline = [(e["row_id"], e["timestamp"]) for e in get_session_timeline(db, sid)["entries"]]
                 assert timeline == (want if sid in ("prompt", "shared") else []), (indexed, sid, timeline)

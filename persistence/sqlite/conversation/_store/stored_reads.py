@@ -244,6 +244,11 @@ def _transcript_cursor_slot(conn, segment: str, durable: int) -> Optional[int]:
     row = conn.execute(_CURSOR_ROW_SQL, {"sid": segment, "durable": durable}).fetchone()
     if row is None:
         return None
+    if not row["active"] and not row["compacted"]:
+        copy = conn.execute("SELECT id FROM messages WHERE session_id = ? AND display_order = ? "
+                            "AND display_identity = ? AND active = 1 LIMIT 1", (segment, durable, row["display_identity"])).fetchone()
+        if copy is not None:
+            return copy[0]
     if row["message_uid"]:
         # A cursor names a durable row, not necessarily the row displayed. Resolve its
         # current first slot with the same admission rule as the page. For multiple
@@ -277,8 +282,13 @@ def _transcript_durable_firsts(conn, segment: str, raw) -> dict[int, int]:
     multiple = {r[0] for r in conn.execute(
         f"SELECT message_uid FROM messages WHERE session_id = ? AND active = 1 AND message_uid IN ({_placeholders(uids)})"
         " GROUP BY message_uid HAVING COUNT(*) > 1", (segment, *uids))} if by_uid else set()
+    legacy = dict(conn.execute(
+        "SELECT m.id, old.id FROM messages m JOIN messages old ON old.id = m.display_order "
+        "WHERE m.id IN (SELECT value FROM json_each(?)) AND m.session_id = old.session_id "
+        "AND old.active = 0 AND old.compacted = 0 AND old.display_identity = m.display_identity",
+        (json.dumps([row["id"] for row in carriers]),))) if carriers else {}
     return {row["id"]: row["display_order"] if row["message_uid"] in multiple else
-            min(row["display_order"], by_uid.get(row["message_uid"], row["id"]))
+            min(row["display_order"], by_uid.get(row["message_uid"], row["id"]), legacy.get(row["id"], row["id"]))
             for row in raw}
 
 

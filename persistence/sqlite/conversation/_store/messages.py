@@ -28,7 +28,8 @@ from persistence.sqlite.conversation._store.compaction_display import (
     carried_text, display_copy_order_sql, durable_copy, later_copy_ids, not_a_later_copy_sql,
 )
 from persistence.sqlite.conversation._store.uid_projection import UidGroups, resolve_uid_rows, slot_sql, uid_admit_sql
-from persistence.sqlite.conversation._store.uid_carry import _carry_uid_timestamps, _new_occurrence_slot, recover_legacy_carry_uids
+from persistence.sqlite.conversation._store.uid_carry import (
+    _carry_uid_timestamps, _new_occurrence_slot, recover_legacy_carry_uids, legacy_display_copies, link_legacy_display_copies)
 from persistence.sqlite.conversation._store.replayed_user import ReplayUserIndex
 from persistence.sqlite.conversation._store.core import REACTIONS_METADATA_KEY, _CONTENT_JSON_PREFIX, _CONVERSATION_ROW_COLUMNS
 from persistence.sqlite.conversation._store.identity import (
@@ -773,7 +774,7 @@ def _clone_message_rows(holder: StoreHolder, conn, tail_ids: list[int], *, sessi
 def _archive_named_rows(
     holder: StoreHolder, conn, session_id: str, compacted_messages: list[dict[str, Any]], covered: list[int], *,
     tail_count: int, carried_messages: Optional[list[dict[str, Any]]], patched_model_config: Any,
-    patch: bool, merged_away: set[int], originals: dict,
+    patch: bool, merged_away: set[int], originals: dict, legacy: list,
 ) -> int:
     """Archive *covered* as summarized and clone every other active row after the new set.
 
@@ -822,9 +823,8 @@ def _archive_named_rows(
         _clone_message_rows(holder, conn, clone_ids)
         inserted += len(clone_ids)
         tool_calls_total += unseen_tool_calls
-    # A carried copy whose stored identity was computed differently lands in its own
-    # display_order group and would project twice; re-fold before publishing (#122167).
     _reconcile_display_orders(holder, conn, session_id)
+    link_legacy_display_copies(conn, legacy)
     conn.execute(
         f"{_SET_COUNTERS_SQL}{', model_config = ?' if patch else ''} WHERE id = ?",
         (inserted, tool_calls_total, *((patched_model_config,) if patch else ()), session_id))
@@ -916,13 +916,14 @@ def _archive_and_compact_on_conn(
     refuse_stale_replacements(holder, conn, session_id,
                               [*compacted_messages, *(held_for_cas or ()), *(carried_messages or ())])
     proved = _proved_coverage(holder, conn, session_id, covered_ids, unresolved_held, watermark)
-    recover_legacy_carry_uids(conn, session_id, compacted_messages, watermark)
+    recover_legacy_carry_uids(holder, conn, session_id, compacted_messages, watermark)
+    legacy = legacy_display_copies(holder, conn, session_id, compacted_messages, watermark, set(proved[0]) if proved else None)
     originals = carried_text(conn, session_id, compacted_messages)
     if proved is not None:
         return _archive_named_rows(holder,
             conn, session_id, compacted_messages, proved[0], tail_count=tail_count,
             carried_messages=carried_messages, patched_model_config=patched_model_config, patch=patch,
-            merged_away=proved[1], originals=originals)
+            merged_away=proved[1], originals=originals, legacy=legacy)
     tail_ids: list[int] = [] if watermark is None else [int(row["id"]) for row in conn.execute(
         "SELECT id FROM messages WHERE session_id = ? AND active = 1 AND id > ? ORDER BY id",
         (session_id, int(watermark))).fetchall()]
@@ -966,9 +967,8 @@ def _archive_and_compact_on_conn(
         _clone_message_rows(holder, conn, clone_ids)
         inserted += len(clone_ids)
         tool_calls_total += tail_tool_calls
-    # A carried copy whose stored identity was computed differently lands in its own
-    # display_order group and would project twice; re-fold before publishing (#122167).
     _reconcile_display_orders(holder, conn, session_id)
+    link_legacy_display_copies(conn, legacy)
     conn.execute(f"{_SET_COUNTERS_SQL}{', model_config = ?' if patch else ''} WHERE id = ?",
         (inserted, tool_calls_total, *((patched_model_config,) if patch else ()), session_id))
     return inserted
@@ -1176,6 +1176,8 @@ def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool
         slot = uid_groups.slot(row, members)
         if slot is None:
             continue
+        if uid_groups.lineage and slot and slot[0] == "uid" and uid_groups.groups[uid_groups.key(row)].count == 1:
+            slot = uid_groups.handoff(row, slot, key or _display_dedupe_key(holder, row))
         key = slot or key or _display_dedupe_key(holder, row)
         # The summary carrier and a re-stated request fold onto their uid's first slot.
         key = _fold_summary_carrier(row, key, uid_key)
@@ -1185,9 +1187,9 @@ def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool
         if cur is None or (row["active"], row["id"]) > (cur["active"], cur["id"]):
             seen[key] = row
             identities[key] = copies
-        first_id[key] = min(first_id.get(key, row["id"]), row["id"])
-    # Order by the logical message's FIRST row, not the chosen representative's: a protected-tail
-    # copy in a newer generation has a higher id than messages emitted after the original.
+        prior = removed_first.get(hashed) if drop_removed and hashed and row["message_uid"] else None
+        position = prior if prior and prior == row["display_order"] else uid_groups.legacy_slots.get(row["id"], row["id"])
+        first_id[key] = min(first_id.get(key, position), position)
     keys = sorted(seen, key=first_id.__getitem__)
     if drop_removed:
         keys = [key for key in keys if not any(removed[copy] for copy in identities[key] or ())]
@@ -1233,8 +1235,8 @@ def _reconcile_display_orders(holder: StoreHolder, conn, session_id: str) -> Non
                 continue
             identity = _fold_summary_carrier(
                 row, _display_identity(_display_dedupe_key(holder, row)), uid_identity)
-            # A row already holding this identity keeps its stored slot (an in-place prune changes a
-            # row's content, not its place); otherwise the slot is the identity's first row.
+            if not row["active"] and (row["display_order"] or 0) > last_id:
+                continue  # explicitly linked legacy display copy
             kept = row["display_order"] if row["display_identity"] == identity else None
             order = first_id.setdefault(identity, last_id if kept is None else kept)
             # A payload hash can point at a different turn on the same clock tick. Preserve

@@ -103,6 +103,20 @@ class UidGroups:
                 group = self.groups[key] = Group(first_id=row["id"])
             group.add(row["id"], row["timestamp"], bool(row["active"]))
         self.lineage = len({sid for sid, _uid in self.groups}) > 1
+        self.legacy_slots: dict[int, int] = {}
+        self.handoffs: dict[tuple[Any, ...], list[tuple[Any, ...]]] = {}
+        self.consumed: dict[tuple[Any, ...], int] = {}
+
+    def handoff(self, row, slot, identity):
+        """A rotation can replay a prior segment's tail. Consume each such slot only
+        once per segment; equal occurrences within a segment never alias each other."""
+        sid = row["session_id"]
+        slots = self.handoffs.setdefault(identity, [])
+        index = self.consumed.get((sid, identity), 0)
+        self.consumed[sid, identity] = index + 1
+        if index == len(slots):
+            slots.append(slot)
+        return slots[index]
 
     @staticmethod
     def key(row: Any) -> tuple[Any, str]:
@@ -112,13 +126,14 @@ class UidGroups:
         """None skips an extra occurrence. An empty tuple delegates to the lineage/carrier fold."""
         if not row["message_uid"]:
             return ("row", row["id"])
+        if not row["active"] and "display_order" in row.keys() and (row["display_order"] or 0) > row["id"]:
+            self.legacy_slots[row["display_order"]] = row["id"]
+            return None
         if not is_occurrence(row):
             return ()
         group = self.groups[self.key(row)]
         if group.count == 1:
-            # Rotation has its own legacy handoff projection across segments. A single segment
-            # never needs to compare the contents of two unrelated messages.
-            return () if self.lineage else ("uid", *self.key(row))
+            return ("uid", *self.key(row))
         key = ("uid", *self.key(row))
         self.by_id[row["id"]] = row
         takes, _shown = choose(group, row["id"])
@@ -197,6 +212,7 @@ def slot_sql(alias: str) -> str:
     """
     return (f"CASE WHEN {alias}.display_order IS NULL OR COALESCE({alias}.message_uid, '') = '' THEN {alias}.id "
             f"WHEN {alias}.display_order = {alias}.id THEN {alias}.id "
+            f"WHEN {alias}.active = 0 AND {alias}.display_order > {alias}.id THEN {alias}.display_order "
             f"WHEN NOT EXISTS (SELECT 1 FROM messages owner WHERE owner.id = {alias}.display_order "
             f"AND owner.session_id = {alias}.session_id AND (owner.active = 1 OR owner.compacted = 1)) THEN {alias}.id "
             f"WHEN {alias}.message_uid IS NOT NULL "
@@ -229,6 +245,26 @@ def uid_admit_sql(conn, alias: str, *, sid: str = "?1") -> str:
     return f" AND (NOT ({_occurrence_sql(alias)}) OR {alias}.id IN ({grouped}))"
 
 
+def search_timestamp_sql(conn) -> tuple[str, str]:
+    """Projected timestamp and optional join, evaluated before sorting and LIMIT.
+
+    With the UID index only visit the hit's siblings. On an older store materialize
+    one aggregate per session/UID rather than re-scanning history for each hit.
+    """
+    if conn is not None and has_uid_index(conn):
+        stamp = ("(SELECT CASE WHEN SUM(f.active) <= 1 THEN MIN(f.timestamp) END FROM messages f "
+                 "WHERE f.session_id = m.session_id AND f.message_uid = m.message_uid "
+                 f"AND {_occurrence_sql('f')}{not_a_later_copy_sql('f')})")
+        join = ""
+    else:
+        stamp = "clocks.earliest"
+        join = (" LEFT JOIN (SELECT f.session_id, f.message_uid, MIN(f.timestamp) AS earliest FROM messages f "
+                f"WHERE {_occurrence_sql('f')}{not_a_later_copy_sql('f')} "
+                "GROUP BY f.session_id, f.message_uid HAVING SUM(f.active) <= 1) clocks "
+                "ON clocks.session_id = m.session_id AND clocks.message_uid = m.message_uid")
+    return f"CASE WHEN {_occurrence_sql('m')} THEN COALESCE({stamp}, m.timestamp) ELSE m.timestamp END", join
+
+
 def search_representative_sql(conn) -> str:
     """Apply the display choice *before* matching words. In particular, when an edit
     was archived again, only its first archived version is still on the page. Without
@@ -243,6 +279,7 @@ def search_representative_sql(conn) -> str:
     live = ("SELECT 1 FROM messages f WHERE f.session_id = m.session_id AND f.message_uid = m.message_uid "
             f"AND f.active = 1 AND {_occurrence_sql('f')}{not_a_later_copy_sql('f')}")
     return (f"COALESCE({_sql_json_extract('m.display_metadata', '$.' + MODEL_ONLY_DISPLAY_METADATA_KEY)}, 0) = 0 AND "
+            f"(m.active = 1 OR COALESCE(m.display_order, m.id) <= m.id) AND "
             f"(m.active = 1 OR NOT ({_occurrence_sql('m')}) OR ({first} AND NOT EXISTS ({live})))"
             f"{not_a_later_copy_sql('m')}")
 

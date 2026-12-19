@@ -932,22 +932,44 @@ def _stop_queue_listener() -> None:
             _quietly(listener.stop)
 
 
-def _start_queue_listener_locked() -> None:
-    """(Re)build + start a listener over the current handler set (``_queue_state_lock`` held).
-
-    A running listener is stopped first; this only happens while handlers are being
-    added (queue empty), so ``stop()`` returns immediately.
-    """
-    global _queue_listener, _log_queue
-    if _queue_listener is not None:
-        _queue_listener.stop()
+def _new_queue_listener(handlers: list) -> QueueListener:
+    """Build a listener over the shared bounded queue (``_queue_state_lock`` held)."""
+    global _log_queue
     log_queue = _log_queue
     if log_queue is None:
         # Only reachable if a caller starts a listener before registering a handler; binding it
         # keeps the queue global and the listener on one object rather than a ``None`` queue.
         log_queue = _log_queue = _BoundedLogQueue(maxsize=_LOG_QUEUE_MAXSIZE)
-    _queue_listener = QueueListener(log_queue, *_queued_file_handlers, respect_handler_level=True)
-    _queue_listener.start()
+    return QueueListener(log_queue, *handlers, respect_handler_level=True)
+
+
+def _start_queue_listener_locked() -> None:
+    """(Re)build + start a listener over the current handler set (``_queue_state_lock`` held).
+
+    Construct the replacement before stopping the proven listener, and publish it only after
+    ``start()`` succeeds. If replacement startup fails, try to restore a listener over the same
+    handler set before surfacing the error: a logging failure must not silently retire every file sink.
+    """
+    global _queue_listener
+    candidate = _new_queue_listener(_queued_file_handlers)
+    previous = _queue_listener
+    if previous is not None:
+        previous.stop()
+        _queue_listener = None
+    try:
+        candidate.start()
+    except Exception as start_error:
+        if previous is not None:
+            try:
+                rollback = _new_queue_listener(_queued_file_handlers)
+                rollback.start()
+            except Exception as rollback_error:
+                _queue_listener = None
+                raise start_error from rollback_error
+            _queue_listener = rollback
+            return
+        raise
+    _queue_listener = candidate
 
 
 def _register_queued_handler(handler: logging.Handler) -> None:
@@ -1064,20 +1086,50 @@ def enable_profile_log_routing(profile_homes: Sequence[str | Path]) -> bool:
                 with handler._profile_handlers_lock:
                     handler._profile_homes = handler._profile_homes.union(homes)
             return True
+        original_handlers = list(_queued_file_handlers)
+        replacement = []
+        staged_routers = []
+        retired_handlers = []
+        try:
+            # Stage every router while the proven static pipeline is still live. Constructing a
+            # router only copies metadata; per-home files open lazily on the listener thread.
+            for existing in original_handlers:
+                if isinstance(existing, RotatingFileHandler):
+                    router = _ProfileRoutingFileHandler(existing, homes)
+                    replacement.append(router)
+                    staged_routers.append(router)
+                    retired_handlers.append(existing)
+                else:
+                    replacement.append(existing)
+            candidate = _new_queue_listener(replacement)
+        except Exception:
+            for router in staged_routers:
+                _quietly(router.close)
+            raise
+
         listener = _queue_listener
         if listener is not None:
             listener.stop()
             _queue_listener = None
-        replacement = []
-        for existing in _queued_file_handlers:
-            if isinstance(existing, RotatingFileHandler):
-                replacement.append(_ProfileRoutingFileHandler(existing, homes))
-                _quietly(existing.close)
-            else:
-                replacement.append(existing)
         _queued_file_handlers[:] = replacement
-        if listener is not None:
-            _start_queue_listener_locked()
+        try:
+            candidate.start()
+        except Exception as start_error:
+            _queued_file_handlers[:] = original_handlers
+            for router in staged_routers:
+                _quietly(router.close)
+            if listener is not None:
+                try:
+                    rollback = _new_queue_listener(original_handlers)
+                    rollback.start()
+                except Exception as rollback_error:
+                    _queue_listener = None
+                    raise start_error from rollback_error
+                _queue_listener = rollback
+            raise
+        _queue_listener = candidate
+        for retired in retired_handlers:
+            _quietly(retired.close)
         return True
 
 

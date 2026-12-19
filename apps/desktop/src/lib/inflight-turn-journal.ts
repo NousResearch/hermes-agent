@@ -911,7 +911,7 @@ function missingProgress(row: ChatMessage, part: ChatMessagePart): boolean {
     return !part.toolCallId || !row.parts.some(p => p.type === 'tool-call' && p.toolCallId === part.toolCallId)
   }
   if (part.type === 'reasoning') {
-    return !row.parts.some(p => p.type === 'reasoning' && normalizedText(p.text) === normalizedText(part.text))
+    return !row.parts.some(p => p.type === 'reasoning' && p.parentId === part.parentId && normalizedText(p.text) === normalizedText(part.text))
   }
   return false
 }
@@ -1439,28 +1439,42 @@ function mergeUnmatchedTail(
   }
 }
 
-// The last stored correction anchors the reply, but earlier corrections
-// need not have persisted. Match backwards, consuming each stored occurrence
-// once, except for a batch whose submission ids cover several sends.
+// Align the bounded journal run with the stored rows before the reply
+// anchor. A greedy text match on A/B/A/C vs A/B/C would skip the stored B.
 function restoreEarlierCorrections(base: ChatMessage[], start: number, anchor: number, corrections: ChatMessage[]) {
-  const run = base.slice(start, anchor + 1)
-  let cursor = run.length - 1
-  for (const correction of corrections.reverse()) {
-    if (correction.role !== 'user') {
-      continue
-    }
-    const submission = promptSubmissionId(correction)
-    if (submission && promptHoldsSubmission(run[cursor], submission)) {
-      continue
-    }
-    const match = findPromptIndex(run.slice(0, cursor), correction, 0)
-    if (match >= 0) {
-      cursor = match
-    } else if (!base.some(row => row.id === correction.id)) {
-      run.splice(Math.max(1, cursor), 0, correction)
+  const stored = base.slice(start + 1, anchor)
+  const pending = corrections.filter(row => {
+    const id = promptSubmissionId(row)
+    return row.role === 'user' && !(id && base.slice(start, anchor + 1).some(m => promptHoldsSubmission(m, id)))
+  })
+  // Longest common subsequence: consume each occurrence once. The journal
+  // has at most MAX_JOURNALED_MESSAGES rows; no whole-history matrix.
+  const scores = Array.from({ length: stored.length + 1 }, () => new Uint8Array(pending.length + 1))
+  const matches = (i: number, j: number) => findPromptIndex([stored[i]], pending[j]) === 0
+  for (let i = 0; i < stored.length; i++) {
+    for (let j = 0; j < pending.length; j++) {
+      scores[i + 1][j + 1] = matches(i, j)
+        ? scores[i][j] + 1
+        : Math.max(scores[i][j + 1], scores[i + 1][j])
     }
   }
-  return [...base.slice(0, start), ...run, ...base.slice(anchor + 1)]
+  const run: ChatMessage[] = []
+  let i = stored.length
+  let j = pending.length
+  while (i || j) {
+    if (i && j && matches(i - 1, j - 1)) {
+      run.push(stored[--i])
+      j--
+    } else if (i && (!j || scores[i - 1][j] > scores[i][j - 1])) {
+      run.push(stored[--i])
+    } else {
+      const missing = pending[--j]
+      if (!base.some(row => row.id === missing.id)) {
+        run.push(missing)
+      }
+    }
+  }
+  return [...base.slice(0, start + 1), ...run.reverse(), ...base.slice(anchor)]
 }
 
 export function mergeInFlightMessages(
@@ -1544,11 +1558,15 @@ export function mergeInFlightMessages(
     ? restoreEarlierCorrections(baseMessages, turnStart, matchingUserIndex, tail.slice(firstUserIndex + 1, tailUserIndex))
     : baseMessages
   const inserted = restored.length - baseMessages.length
+  const hasCorrection = turnStart >= 0 && tail.slice(firstUserIndex + 1).some(row => {
+    const id = promptSubmissionId(row)
+    return row.role === 'user' && !(id && promptHoldsSubmission(baseMessages[turnStart], id))
+  })
 
   return mergeTailIntoSlice({
     baseMessages: restored,
     remainder,
-    correctionTurn: turnStart < 0 ? undefined : options.sameActiveTurn ? 'active' : 'unconfirmed',
+    correctionTurn: !hasCorrection ? undefined : options.sameActiveTurn ? 'active' : 'unconfirmed',
     start: matchingUserIndex + 1 + inserted,
     end: end + inserted,
     keepPending: Boolean(options.keepPending),

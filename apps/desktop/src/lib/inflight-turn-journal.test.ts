@@ -1094,6 +1094,38 @@ describe('mid-turn redirect corrections', () => {
     expect(result.messages.at(-1)?.parts).toEqual(live.parts)
   })
 
+  it('aligns repeated corrections inside a stored run without skipping the middle row', () => {
+    const prompt = { ...user('prompt', 'Look'), submissionId: 'first-send' }
+    const result = mergeInFlightMessages(
+      [prompt, user('dbA', 'A'), user('dbB', 'B'), user('dbC', 'C'), assistant('live', 'reply', { pending: true })],
+      [prompt, user('a1', 'A'), user('b', 'B'), user('a2', 'A'), user('c', 'C'), assistant('saved', 'reply')],
+      { sameActiveTurn: true, keepPending: true }
+    )
+    expect(result.messages.map(m => m.id)).toEqual(['prompt', 'dbA', 'dbB', 'a2', 'dbC', 'live'])
+  })
+
+  it('recovers a split batch exactly like its consolidated prompt', () => {
+    const first = { ...user('first', 'A'), submissionId: 'one' }
+    const second = { ...user('second', 'B'), submissionId: 'two' }
+    const batch = { ...user('batch', 'A B'), submissionId: 'one', submissionIds: ['one', 'two'] }
+    const resume = (users: ChatMessage[]) => mergeInFlightMessages(
+      [batch, assistant('live', 'Updated', { pending: true })], [...users, assistant('saved', 'Original analysis')]
+    )
+    expect(resume([first, second])).toEqual(resume([batch]))
+  })
+
+  it('keeps equal reasoning from different parents', () => {
+    const prompt = { ...user('prompt', 'Look'), submissionId: 'first-send' }
+    const saved = assistant('saved', 'Original')
+    const live = assistant('live', 'Updated', { pending: true })
+    saved.parts.unshift({ type: 'reasoning', text: 'Checking', parentId: 'A' })
+    live.parts.unshift({ type: 'reasoning', text: 'Checking', parentId: 'B' })
+    const result = mergeInFlightMessages([prompt, live], [prompt, user('steer', 'first'), saved], {
+      sameActiveTurn: true, keepPending: true
+    })
+    expect(result.messages.at(-1)?.parts).toEqual([saved.parts[0], ...live.parts])
+  })
+
   // A redirect inserts its correction as a second user row directly before the
   // live reply, so the turn opens with a RUN of user rows. Journaling only back
   // to the nearest one lost the prompt that actually started the turn — the

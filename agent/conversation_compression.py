@@ -56,7 +56,8 @@ from session_rules.session_ids import new_session_id as mint_session_id
 from agent.conversation_compression_watermark import held_archive_watermark, held_history_predates_commit
 from agent.conversation_compression_store import (
     _active_watermark, _capture_authoritative_cooldown_under_lease, _parent_deliberately_ended, _read_conversation,
-    _reopen_orphaned_parent, _rollback_durable_cooldown, _session_was_rotated_by_compression,
+    _record_split_failure_cooldown, _reopen_orphaned_parent, _rollback_durable_cooldown,
+    _session_was_rotated_by_compression,
 )
 
 logger = logging.getLogger(__name__)
@@ -76,12 +77,6 @@ def _swallow(message: str, *, exc_info: bool = False):
 _TERMINAL_COMPRESSION_PROVENANCES = frozenset(
     {ActivityProvenance.AGENT_COMPRESSION_TIMEOUT, ActivityProvenance.AGENT_COMPRESSION_COOLDOWN}
 )
-
-# Split failures are usually transient lease/DB conditions, so use the FIRST
-# timeout-ladder rung (60s), not the 600s summary-provider cooldown.
-# Cooldown armed when a compression SPLIT fails (session_split_failed / rotation rollback, #97948 symptom
-# B).
-_SPLIT_FAILURE_COOLDOWN_SECONDS = 60
 
 COMPACTION_STATUS_MARKER = "Compacting context"
 COMPACTION_STATUS = CompactionProgressText(
@@ -1440,7 +1435,8 @@ def _automatic_compression_gate_blocks(
 
 def compression_blocked_transiently(agent: Any) -> bool:
     """Type-pinned read of the transient-block signal.
-    Set when an automatic pass no-ops on a TRANSIENT guard (summary-failure cooldown or structural backoff).
+    Set for a TRANSIENT guard (summary-failure cooldown or structural backoff), or when a
+    rotation hits a storage write failure and rolls back to the still-indexed parent.
     Consumers must defer, not count it toward ``compression_exhausted``, or an overflow auto-reset wipes a
     session that was merely cooling down. The permanent ``ineffective`` breaker never sets it.
 
@@ -3613,13 +3609,7 @@ def _commit_compaction(
                 )
             else:
                 logger.warning("Session DB compression split failed — new session will NOT be indexed: %s", e)
-            # Arm the failure cooldown so the next turn can't rerun the doomed compression;
-            # try/except so a stub compressor can't mask the original error in this handler.
-            with _swallow('could not record split-failure cooldown', exc_info=True):
-                # See #97948.
-                agent.context_compressor._record_compression_failure_cooldown(
-                    _SPLIT_FAILURE_COOLDOWN_SECONDS, f"session_split_failed: {e}"
-                )
+            _record_split_failure_cooldown(agent, e, rolled_back_to_parent=bool(rotation_rollback))
     return _CommitOutcome(
         compressed=compressed, commit_started_at=commit_started_at, old_session_id=old_session_id,
         split_status=split_status, session_commit_succeeded=session_commit_succeeded,

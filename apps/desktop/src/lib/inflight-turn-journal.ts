@@ -698,7 +698,7 @@ function promptHoldsSubmission(message: ChatMessage, submissionId: string): bool
   return promptSubmissionId(message) === submissionId || Boolean(message.submissionIds?.includes(submissionId))
 }
 
-function findPromptIndex(messages: ChatMessage[], prompt: ChatMessage): number {
+function findPromptIndex(messages: ChatMessage[], prompt: ChatMessage, afterIndex = -1): number {
   const compatible = (message: ChatMessage) =>
     message.role === 'user' &&
     (prompt.rowId === undefined || message.rowId === undefined || message.rowId === prompt.rowId)
@@ -715,16 +715,30 @@ function findPromptIndex(messages: ChatMessage[], prompt: ChatMessage): number {
 
   // Only the newest content match can stand in for a missing ID. Skipping a different
   // submission to reach a legacy copy would let its old answer retire this turn.
+  // A correction can match by content only after the original prompt's stored row.
   const text = normalizedText(chatMessageText(prompt))
   const attachments = attachmentSignature(prompt)
   const fallback = messages.findLastIndex(
-    message =>
+    (message, index) =>
+      index > afterIndex &&
       compatible(message) &&
       normalizedText(chatMessageText(message)) === text &&
       attachmentSignature(message) === attachments
   )
 
   return fallback >= 0 && submissionId && promptSubmissionId(messages[fallback]) ? -1 : fallback
+}
+
+function findPersistedPromptIndex(messages: ChatMessage[], prompt?: ChatMessage): number {
+  const submissionId = prompt && promptSubmissionId(prompt)
+  if (!prompt || !submissionId) {
+    return -1
+  }
+
+  const index = findPromptIndex(messages, prompt)
+  const row = messages[index]
+
+  return row && promptHoldsSubmission(row, submissionId) ? index : -1
 }
 
 function partHasRecoverableContent(part: ChatMessagePart): boolean {
@@ -1397,6 +1411,8 @@ export function mergeInFlightMessages(
   // output, not a reason to append the prompt a second time.
   let tailUserIndex = tail.findLastIndex(message => message.role === 'user')
   let matchingUserIndex = -1
+  const firstUserIndex = tail.findIndex(message => message.role === 'user')
+  const turnStart = firstUserIndex < tailUserIndex ? findPersistedPromptIndex(baseMessages, tail[firstUserIndex]) : -1
 
   for (let index = tailUserIndex; index >= 0; index -= 1) {
     const tailUser = tail[index]
@@ -1405,7 +1421,7 @@ export function mergeInFlightMessages(
       continue
     }
 
-    matchingUserIndex = findPromptIndex(baseMessages, tailUser)
+    matchingUserIndex = findPromptIndex(baseMessages, tailUser, index > firstUserIndex ? turnStart : -1)
 
     if (matchingUserIndex >= 0) {
       tailUserIndex = index

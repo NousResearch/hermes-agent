@@ -46,6 +46,15 @@ def test_trashed_items_are_recoverable_and_links_move_without_their_targets(home
     capsys.readouterr()
 
 
+def test_an_agent_moving_files_to_the_trash_asks_first_but_listing_and_restoring_do_not():
+    from approval.detection.patterns import detect_dangerous_command
+
+    for command in ("hermes trash put build/old.log", "cd x && hermes -p work trash put a b", "hermes trash put --json c"):
+        assert detect_dangerous_command(command)[0], command
+    for command in ("hermes trash list", "hermes trash restore build/old.log", "hermes trash --help", "hermes trash"):
+        assert not detect_dangerous_command(command)[0], command
+
+
 @pytest.mark.platforms("linux")
 def test_a_volume_without_a_usable_trash_is_refused_and_nothing_is_removed(home, capsys):
     folder = home / "project" / "cleanup"

@@ -12,6 +12,7 @@ profile.
 
 import logging
 import os
+import sys
 import threading
 import time
 from typing import Any, Optional
@@ -227,11 +228,19 @@ def _rewrite_browser_exec_vision(td: dict[str, Any], available: set) -> Optional
 
 def _rewrite_terminal(td: dict[str, Any], available: set) -> Optional[dict[str, Any]]:
     """Steer file work to the file tools only when the session has all of them, and name
-    execute_code only when it is present (a terminal-only session keeps the shell as its file route)."""
-    from tools.terminal_tool import TERMINAL_EXECUTE_CODE_HINT, TERMINAL_FILE_TOOL_NAMES, TERMINAL_FILE_TOOLS_HINT
-    if not TERMINAL_FILE_TOOL_NAMES <= available:
+    execute_code only when it is present (a terminal-only session keeps the shell as its file route).
+    Cleanup goes through ``hermes trash`` only where it can work: a Linux host on the local backend."""
+    from terminal_backends.config import _tenv
+    from tools.terminal_tool import (
+        TERMINAL_EXECUTE_CODE_HINT, TERMINAL_FILE_TOOL_NAMES, TERMINAL_FILE_TOOLS_HINT, TERMINAL_TRASH_HINT,
+    )
+    hint = ""
+    if TERMINAL_FILE_TOOL_NAMES <= available:
+        hint = TERMINAL_FILE_TOOLS_HINT + (TERMINAL_EXECUTE_CODE_HINT if "execute_code" in available else "") + "."
+    if sys.platform.startswith("linux") and _tenv("TERMINAL_ENV", "local") == "local":
+        hint += TERMINAL_TRASH_HINT
+    if not hint:
         return td
-    hint = TERMINAL_FILE_TOOLS_HINT + (TERMINAL_EXECUTE_CODE_HINT if "execute_code" in available else "") + "."
     fn = td["function"]
     return _fn_def({**fn, "description": fn.get("description", "") + hint})
 

@@ -191,6 +191,11 @@ Foreground (default) returns when done; to wait a fixed time, sleep in the foreg
 TERMINAL_FILE_TOOLS_HINT = " Do not use it to read, search or edit text files (cat, head, tail, sed -n, grep, find, sed -i, echo >, heredocs): read_file, search_files, patch and write_file do that and are tracked"
 TERMINAL_FILE_TOOL_NAMES = frozenset({"read_file", "search_files", "patch", "write_file"})
 TERMINAL_EXECUTE_CODE_HINT = "; for several files or counts, call them in parallel or loop in execute_code"
+# Appended by tools.schemas._rewrite_terminal only where `hermes trash` works: a Linux host running the local
+# backend (a container/remote shell has no hermes, and macOS/Windows refuse). Cleanup only, not a global rule.
+TERMINAL_TRASH_HINT = (" To clean up files, prefer `hermes trash put PATH...` over rm: it asks the user, moves them to this"
+                       " machine's Trash and prints the host and a restore command. If it refuses, stop and ask; never"
+                       " fall back to rm unless the user asked to delete permanently.")
 
 # Environment lifecycle state.
 _active_environments: dict[str, Any] = {}

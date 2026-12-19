@@ -557,7 +557,7 @@ describe('reader hold only follows the reader (#171390)', () => {
     await settleScroll(3, 2)
 
     for (const [index, gesture] of [
-      () => document.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'PageUp' })),
+      () => vp.ownerDocument.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'PageUp' })),
       () => vp.dispatchEvent(new Event('pointerdown'))
     ].entries()) {
       const readingTop = viewportScrollHeight - CLIENT_H - 300

@@ -199,6 +199,7 @@ import {
   cloudMachineFields,
   connectionDialFieldsChanged,
   connectionIdForPendingLogin,
+  desktopMachineRegistry,
   LOCAL_CONNECTION_ID,
   mergeConnectionInput,
   normalizeConnectionInput,
@@ -223,7 +224,7 @@ import {
   updateEligibility,
   upsertConnection
 } from './connection-registry'
-import type { RegistryConnection } from './connection-registry'
+import type { ConnectionRegistry, RegistryConnection } from './connection-registry'
 import { profileMetadataFromApiProfiles } from './connection-registry-profile-metadata'
 import type { RosterProfileMetadata } from './connection-registry-profile-metadata'
 import { forgetRemovedGlobalRoute, registerGlobalRoute, removeSavedConnection } from './connection-registry-remove'
@@ -7942,12 +7943,11 @@ function writeDesktopConnectionConfig(config) {
 
 // ── v2 connection registry (multi-source) ──────────────────────────────────
 
-// The registry lives in the machine's gateway-connections.json (shared with the
-// Webapp; see gateway-connections-store.ts), imported once from userData.
-// Untyped as before: callers hand entries to looser route-source shapes.
+// Writes retain the shared registry, including the Webapp's managed local row.
 function readDesktopConnectionsRegistry(): any {
   return gatewayConnectionsStore.read()
 }
+const machineRegistry = (registry = readDesktopConnectionsRegistry()) => desktopMachineRegistry(registry, isLightVariant())
 
 // connection.json's app-global route outranks the list's primary at boot, so a
 // gateway removed from the list (by the Webapp, or by a build that left the route
@@ -7996,18 +7996,14 @@ function sanitizeRegistryConnection(entry) {
   }
 }
 
-function sanitizeConnectionsRegistry(registry = readDesktopConnectionsRegistry()) {
-  // Same keyring signal the v1 sanitize exposes: lets the Connections panel
-  // offer the plain-text opt-in on keyring-less Linux instead of failing.
-  // Policy-aware: never touches safeStorage while encryption is opted out.
-  const secureTokenStorage = probeSecureTokenStorage()
-
+function sanitizeConnectionsRegistry(stored = readDesktopConnectionsRegistry()) {
+  const registry = machineRegistry(stored)
   return {
     version: registry.version,
     primary: registry.primary,
     launchMode: registry.launchMode,
     lastUsed: registry.lastUsed,
-    secureTokenStorage,
+    secureTokenStorage: probeSecureTokenStorage(),
     connections: registry.connections.map(sanitizeRegistryConnection),
     // Surface quarantined-entry NOTICES only (reason + best-effort label) —
     // the raw entries can carry token envelopes and stay in the file (#94246).
@@ -9787,7 +9783,7 @@ async function ensureRegistryBackend(
   opts: { authHost?: boolean; passive?: boolean } = {}
 ) {
   const passive = Boolean(opts.passive)
-  const registry = readDesktopConnectionsRegistry()
+  const registry = opts.authHost ? readDesktopConnectionsRegistry() : machineRegistry()
   const id = registryDialConnectionId(connectionId, registry.primary)
   const source = registry.connections.find(c => c.id === id)
 
@@ -13625,7 +13621,7 @@ ipcMain.handle('hermes:plugin-profile-routes', async (_event, rawProfileNames, c
         .slice(0, 256)
     : []
 
-  const currentRegistry = readDesktopConnectionsRegistry()
+  const currentRegistry = machineRegistry()
 
   const registry = {
     ...currentRegistry,
@@ -13796,7 +13792,7 @@ ipcMain.handle('hermes:connections:set-last-used', async (_event, id) => {
   return { ok: true, registry: sanitizeConnectionsRegistry(registry) }
 })
 ipcMain.handle('hermes:connections:test', async (_event, id) => {
-  const registry = readDesktopConnectionsRegistry()
+  const registry = machineRegistry()
   const entry = registry.connections.find(c => c.id === String(id || ''))
 
   if (!entry) {
@@ -13981,7 +13977,7 @@ const rosterSourceDeferred = async connection =>
     cloud: () => hermesCloud.machines.shouldDeferRoster(connection)
   })[rosterSourceKind(connection)]?.() ?? false
 
-async function enumerateRegistryAgentSources(registry = readDesktopConnectionsRegistry()) {
+async function enumerateRegistryAgentSources(registry: ConnectionRegistry) {
   // One dead source must not wedge the whole roster: ensureRegistryBackend on
   // an unreachable remote can block up to the 45s readiness timeout, and the
   // Bot Mode poll runs every 5s — each poll queued behind the dead dial, so
@@ -14119,7 +14115,7 @@ async function enumerateRegistryAgentSources(registry = readDesktopConnectionsRe
 }
 
 ipcMain.handle('hermes:agents:roster', async () => {
-  const registry = readDesktopConnectionsRegistry()
+  const registry = machineRegistry()
   const enumerations = await enumerateRegistryAgentSources(registry)
 
   return {
@@ -14225,7 +14221,7 @@ ipcMain.handle('hermes:connections:update-managed', async (_event, rawId) => req
 // drain/update/restore lifecycle; URL remotes POST their backend updater.
 ipcMain.handle('hermes:connections:update-all', async (_event, payload) => {
   const results = await updateAllConnections(
-    readDesktopConnectionsRegistry().connections,
+    machineRegistry().connections,
     payload,
     async (connection: RegistryConnection) => {
       const base = { connectionId: connection.id, label: connection.label, kind: connection.kind }
@@ -14967,12 +14963,12 @@ async function mergeRemoteProfileSessions(searchParams, remoteProfiles, registry
   merged.sort((a, b) => recency(b) - recency(a))
   const archivedOnly = searchParams.get('archived') === 'only'
 
-  return { ...composeUnifiedSessionResponse(base, merged, offset, limit, total, profileTotals, remoteErrors, { archivedOnly, perConnectionWindow: !archivedOnly && offset === 0 }), uncovered_connections: uncoveredRegistryConnections(readDesktopConnectionsRegistry().connections, answered) }
+  return { ...composeUnifiedSessionResponse(base, merged, offset, limit, total, profileTotals, remoteErrors, { archivedOnly, perConnectionWindow: !archivedOnly && offset === 0 }), uncovered_connections: uncoveredRegistryConnections(machineRegistry().connections, answered) }
 }
 
 // Every CONNECTED registry gateway as a session source (see the module); never dials.
 async function pooledRegistrySessionSources(includeLocal = false): Promise<RegistrySessionSource[]> {
-  const registry = readDesktopConnectionsRegistry()
+  const registry = machineRegistry()
 
   return collectRegistrySessionSources(
     {
@@ -15104,7 +15100,7 @@ async function handleHermesApiRequest(request) {
           kind: () => registryConnectionKind(registryConnectionId)
         }
       : undefined,
-    async () => withUncoveredConnections(request, await forwardHermesApiRequest(request, registryConnectionId), isAllProfilesSessionListRequest(request?.method, request?.path) ? readDesktopConnectionsRegistry().connections : undefined, registryConnectionId)
+    async () => withUncoveredConnections(request, await forwardHermesApiRequest(request, registryConnectionId), isAllProfilesSessionListRequest(request?.method, request?.path) ? machineRegistry().connections : undefined, registryConnectionId)
   )
 }
 

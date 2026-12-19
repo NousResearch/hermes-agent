@@ -193,6 +193,21 @@ export interface ConnectionRegistry {
   disconnectedCloudMachines?: CloudMachineLink[]
 }
 
+/** Light has no local agent. Keep the managed row in the shared store, but
+ * don't advertise or poll it alongside a remote primary. Never pick a new
+ * primary on behalf of a user who hasn't configured one. */
+export function desktopMachineRegistry(registry: ConnectionRegistry, light: boolean): ConnectionRegistry {
+  if (!light || registry.primary === LOCAL_CONNECTION_ID) {
+    return registry
+  }
+
+  return {
+    ...registry,
+    connections: registry.connections.filter(connection => connection.kind !== 'local'),
+    lastUsed: registry.lastUsed === LOCAL_CONNECTION_ID ? registry.primary : registry.lastUsed
+  }
+}
+
 // ── Labels and ids ──────────────────────────────────────────────────────────
 
 const LABEL_MAX = 64

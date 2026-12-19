@@ -1,7 +1,15 @@
-"""Live ``hermes dashboard`` / ``hermes update`` processes of a source install (#125437 facet V).
+"""Live processes of a source install at the first bundled launch (#125437 facet V).
 
-A first bundled launch over a running source install left both in charge: the old dashboard kept
-serving the old layout, and the old update kept rewriting the checkout the switch reads.
+A first bundled launch over a running source install left the old install in charge: its dashboard kept
+serving the old layout, and its update kept rewriting the checkout the switch reads.
+
+Identity is never inferred from a command line. The switch stops only a process the old install's OWN
+records name: a dashboard (or headless serve) is its entry in the machine spawn ledger, which every
+`hermes dashboard` / `hermes serve` writes for itself after binding (``web_server`` →
+``process_identity.register_self``: pid, exact create time, install id of its checkout, home). That process
+must still have exactly that create time and run as this user. Gateways keep their own pid records
+(``service_handoff``). Every other live process that merely looks like the old install (its checkout's
+entry point in the executable position) is never signalled: the switch is refused until it is closed.
 """
 
 from __future__ import annotations
@@ -70,10 +78,14 @@ def _inline_root(source: str) -> str | None:
     return None
 
 
+_OPERAND_OPTIONS = frozenset({"-W", "-X", "-Q"})
+
+
 def _entry(argv: list[str]) -> tuple[str, str] | None:
     """Where *argv* names the Hermes it runs, from the executable position only: ``("path", entry)`` for a
     ``hermes(.exe)`` launcher or ``python <entry script>``, ``("root", checkout)`` for ``python [-flags]
-    -c <bootstrap>``. Any other shape (a path that merely appears as an argument) is not a Hermes launch."""
+    -c <bootstrap>``, ``("python", interpreter)`` for ``python -m hermes_cli...``. A program read from stdin
+    (``python -``) and any path that merely appears as an argument are not a Hermes launch."""
     if not argv:
         return None
     if _basename(argv[0]) in _ENTRY_NAMES:
@@ -81,13 +93,19 @@ def _entry(argv: list[str]) -> tuple[str, str] | None:
     if not _PYTHON_NAME.match(_basename(argv[0])):
         return None
     index = 1
-    while index < len(argv) and argv[index].startswith("-") and argv[index] != "-c":
-        index += 1
-    if index >= len(argv):
+    while index < len(argv):
+        arg = argv[index]
+        if arg == "-" or arg == "--" or not arg.startswith("-"):
+            break
+        if arg == "-c":
+            root = _inline_root(argv[index + 1]) if index + 1 < len(argv) else None
+            return ("root", root) if root else None
+        if arg == "-m":
+            module = argv[index + 1] if index + 1 < len(argv) else ""
+            return ("python", argv[0]) if module.split(".")[0] == "hermes_cli" else None
+        index += 2 if arg in _OPERAND_OPTIONS else 1
+    if index >= len(argv) or argv[index] in ("-", "--"):
         return None
-    if argv[index] == "-c":
-        root = _inline_root(argv[index + 1]) if index + 1 < len(argv) else None
-        return ("root", root) if root else None
     return ("path", argv[index]) if _basename(argv[index]) in _ENTRY_NAMES else None
 
 
@@ -101,14 +119,23 @@ def _owner(proc) -> str | None:
     return None
 
 
+def _mine(pid: int) -> bool:
+    if _psutil is None:
+        return False
+    with suppress(*_PID_LOOKUP_ERRORS):
+        mine = _owner(_psutil.Process())
+        return mine is not None and _owner(_psutil.Process(pid)) == mine
+    return False
+
+
 def source_cli_command(pid: int, argv: list[str], source_root: Path, hermes_home: Path, platform: str) -> str | None:
-    """``"dashboard"`` / ``"update"`` when *pid* (*argv*) is this user's Hermes, launched from *source_root*
-    at the executable position, running that subcommand (the canonical ``_hermes_holder_subcommand``);
-    else None. The one matcher discovery and the stop both use."""
+    """The subcommand (canonical ``_hermes_holder_subcommand``, ``""`` when none) when *argv* runs Hermes from
+    *source_root* at the executable position as this user; else None. Used only to REFUSE the switch while
+    such a process runs, never to choose a process to signal."""
     from hermes_cli.update_cmd_windows import _hermes_holder_subcommand
 
     entry = _entry(argv)
-    if entry is None or _psutil is None:
+    if entry is None:
         return None
     kind, where = entry
     if kind == "root":
@@ -116,33 +143,63 @@ def source_cli_command(pid: int, argv: list[str], source_root: Path, hermes_home
             return None
     elif not _argv_references_source([where], source_root, hermes_home, platform=platform):
         return None
-    with suppress(*_PID_LOOKUP_ERRORS):
-        mine = _owner(_psutil.Process())
-        if mine is None or _owner(_psutil.Process(pid)) != mine:
-            return None
-        command = _hermes_holder_subcommand(subprocess.list2cmdline(argv) if platform == "win32" else " ".join(argv))
-        return command if command in ("dashboard", "update") else None
-    return None
+    if not _mine(pid):
+        return None
+    joined = subprocess.list2cmdline(argv) if platform == "win32" else " ".join(argv)
+    return _hermes_holder_subcommand(joined) or ""
 
 
-def _dashboard_home(pid: int, argv: list[str], platform: str) -> Path | None:
-    home = _pid_hermes_home(pid, argv, platform)
-    if home is not None:
-        return home
-    # A dashboard a launcher started has no pinned launch identity, so its home is its environment's
-    # (HERMES_HOME, else the platform default of its own HOME / LOCALAPPDATA), as the dashboard resolved it.
-    with suppress(*_PID_LOOKUP_ERRORS):
-        resolved = _dashboard_procs._hermes_home_for_pid(pid)
-        if resolved and _is_absolute_target_path(resolved, platform):
-            return Path(resolved)
-    return None
+def _home_keys(hermes_home: Path) -> set[str]:
+    from hermes_constants import hermes_home_key
+
+    keys = set()
+    for home in (hermes_home, *(h for _, h in _profile_homes(hermes_home))):
+        with suppress(OSError, ValueError):
+            keys.add(hermes_home_key(home))
+    return keys
 
 
-def _serves_home(pid: int, argv: list[str], hermes_home: Path, platform: str) -> bool:
-    allowed = {key(h) for _, h in [("", hermes_home), *_profile_homes(hermes_home)]
-               for key in (_norm_path_key, _lexical_path_key)}
-    home = _dashboard_home(pid, argv, platform)
-    return home is not None and (_norm_path_key(home) in allowed or _lexical_path_key(home) in allowed)
+def recorded_source_backends(source_root: Path, hermes_home: Path) -> dict[int, float]:
+    """``pid -> create time`` of the old install's live dashboards / serves for *hermes_home* and its
+    profiles, as their own spawn-ledger entries name them (exact pid and create time, this user)."""
+    from hermes_cli.process_identity import install_id, ledger_entries
+
+    want, homes = install_id(source_root), _home_keys(hermes_home)
+    found: dict[int, float] = {}
+    with suppress(Exception):  # an unreadable ledger names nothing: whatever runs is then refused, not killed
+        for entry in ledger_entries(all_installs=True, verified_only=True):
+            pid, born = entry.get("pid"), entry.get("create_time")
+            if (entry.get("install") == want and entry.get("purpose") in ("dashboard", "serve")
+                    and entry.get("hermes_home") in homes and isinstance(pid, int) and isinstance(born, float)
+                    and pid != os.getpid() and _mine(pid)):
+                found[pid] = born
+    return found
+
+
+def find_running_source_cli(
+    source_root: Path,
+    hermes_home: Path,
+    *,
+    platform: str | None = None,
+    exclude: frozenset[int] = frozenset(),
+) -> tuple[dict[int, float], list[int], list[int]]:
+    """``(recorded backends pid -> create time, update pids, other look-alike pids)`` of the old install.
+
+    *exclude*: PIDs accounted for elsewhere (its gateways, stopped through their own pid records). An update
+    of this checkout counts for every home, since it rewrites the tree the switch reads."""
+    plat = platform or sys.platform
+    recorded = recorded_source_backends(source_root, hermes_home)
+    updates: list[int] = []
+    others: list[int] = []
+    for pid, argv in _process_table(plat):
+        if pid == os.getpid() or pid in recorded or pid in exclude:
+            continue
+        command = source_cli_command(pid, argv, source_root, hermes_home, plat)
+        if command == "update":
+            updates.append(pid)
+        elif command is not None and command != "gateway":
+            others.append(pid)
+    return recorded, sorted(updates), sorted(others)
 
 
 def find_running_source_cli_pids(
@@ -151,36 +208,9 @@ def find_running_source_cli_pids(
     *,
     platform: str | None = None,
 ) -> tuple[list[int], list[int]]:
-    """``(dashboard_pids, update_pids)`` of :func:`source_cli_command`. Dashboards count for *hermes_home*
-    and its profiles only, like gateways; an update of this checkout counts for every home, since it
-    rewrites the tree the switch reads."""
-    dashboards, updates, _started = find_running_source_cli(source_root, hermes_home, platform=platform)
-    return dashboards, updates
-
-
-def find_running_source_cli(
-    source_root: Path,
-    hermes_home: Path,
-    *,
-    platform: str | None = None,
-) -> tuple[list[int], list[int], dict[int, float]]:
-    """:func:`find_running_source_cli_pids` plus each dashboard's start time (``psutil`` create time), the
-    identity :func:`stop_source_dashboards` re-verifies."""
-    plat = platform or sys.platform
-    dashboards: list[int] = []
-    updates: list[int] = []
-    started: dict[int, float] = {}
-    for pid, argv in _process_table(plat):
-        if pid == os.getpid():
-            continue
-        command = source_cli_command(pid, argv, source_root, hermes_home, plat)
-        if command == "update":
-            updates.append(pid)
-        elif command == "dashboard" and _serves_home(pid, argv, hermes_home, plat):
-            with suppress(*_PID_LOOKUP_ERRORS):
-                started[pid] = _ps().Process(pid).create_time()
-                dashboards.append(pid)
-    return sorted(dashboards), sorted(updates), started
+    """``(recorded dashboard pids, update pids)``; see :func:`find_running_source_cli`."""
+    recorded, updates, _others = find_running_source_cli(source_root, hermes_home, platform=platform)
+    return sorted(recorded), updates
 
 
 _STOP_WAIT_S = 8.0
@@ -193,22 +223,28 @@ def _ps():
     return _psutil
 
 
-def _exited(proc, started: float) -> bool:
-    """The found process is gone: no such PID, a zombie awaiting its parent, or a newer process on the PID."""
+def _born(proc) -> float:
+    from hermes_cli.process_identity import process_birth
+
+    return process_birth(proc)
+
+
+def _exited(proc, born: float) -> bool:
+    """The recorded process is gone: no such PID, a zombie awaiting its parent, or another process on it."""
     ps = _ps()
     try:
-        return proc.status() == ps.STATUS_ZOMBIE or abs(proc.create_time() - started) > 1.0
+        return proc.status() == ps.STATUS_ZOMBIE or _born(proc) != born
     except ps.NoSuchProcess:
         return True
     except _PID_LOOKUP_ERRORS:
         return False
 
 
-def _wait_exited(proc, started: float, seconds: float) -> bool:
+def _wait_exited(proc, born: float, seconds: float) -> bool:
     import time
 
     deadline = time.monotonic() + seconds
-    while not _exited(proc, started):
+    while not _exited(proc, born):
         if time.monotonic() >= deadline:
             return False
         time.sleep(0.1)
@@ -221,36 +257,39 @@ def stop_source_dashboards(
     hermes_home: Path,
     warnings: list[str],
     *,
-    expected_start_times: dict[int, float | None],
+    expected_start_times: dict[int, float],
     platform: str | None = None,
 ) -> list[int]:
-    """Stop the source dashboards :func:`find_running_source_cli_pids` found; the PIDs confirmed gone.
+    """Stop the old install's recorded dashboards; the PIDs confirmed gone.
 
-    Each is re-verified right before the signal with the same matcher, owner, home and start time it was
-    found with, and signalled alone (never its process tree). A PID whose process changed is not touched;
-    a dashboard counts as stopped only once it is seen gone."""
+    Right before the signal each PID must still be named by the old install's own ledger entry with the exact
+    create time found at discovery, and run as this user; it is then signalled alone (never its tree). A PID
+    whose record or create time changed is not touched. One that will not exit is reported."""
     if _psutil is None:
         warnings.append("Cannot inspect processes (psutil missing); the previous install's dashboard was left running.")
         return []
-    plat = platform or sys.platform
+    current = recorded_source_backends(source_root, hermes_home)
     gone: list[int] = []
     for pid in pids:
-        started = expected_start_times.get(pid)
-        if started is None:
-            warnings.append(f"Source dashboard PID {pid} has no recorded start time; left running.")
+        born = expected_start_times.get(pid)
+        if born is None or current.get(pid) != born:
+            with suppress(*_PID_LOOKUP_ERRORS):
+                proc = _psutil.Process(pid)
+                if born is not None and _exited(proc, born):
+                    gone.append(pid)
+                    continue
+            if pid not in gone and born is not None and not _psutil.pid_exists(pid):
+                gone.append(pid)
+                continue
+            warnings.append(f"Source dashboard PID {pid} is no longer the one its record named; left running.")
             continue
         try:
             proc = _psutil.Process(pid)
-            if _exited(proc, started):
-                gone.append(pid)  # exited on its own; a newer process on the PID is not touched
-                continue
-            argv = list(proc.cmdline())
-            if (source_cli_command(pid, argv, source_root, hermes_home, plat) != "dashboard"
-                    or not _serves_home(pid, argv, hermes_home, plat)):
-                warnings.append(f"Source dashboard PID {pid} no longer matches the previous install; left running.")
+            if _born(proc) != born or not _mine(pid):
+                warnings.append(f"Source dashboard PID {pid} changed identity; left running.")
                 continue
             proc.terminate()
-            if not _wait_exited(proc, started, _STOP_WAIT_S):
+            if not _wait_exited(proc, born, _STOP_WAIT_S):
                 proc.kill()
         except _psutil.NoSuchProcess:
             gone.append(pid)
@@ -258,7 +297,7 @@ def stop_source_dashboards(
         except _PID_LOOKUP_ERRORS as exc:
             warnings.append(f"Could not stop source dashboard PID {pid}: {exc}")
             continue
-        if _wait_exited(proc, started, _STOP_WAIT_S):
+        if _wait_exited(proc, born, _STOP_WAIT_S):
             gone.append(pid)
         else:
             warnings.append(f"Source dashboard PID {pid} did not exit.")

@@ -630,6 +630,10 @@ class ComputerUseAppAccess(BaseModel):
     access: str  # "read" | "interact"; anything else is refused
     profile: Optional[str] = None
 
+class ComputerUseReadOnlySession(BaseModel):
+    enabled: bool
+    profile: Optional[str] = None
+
 class DelegationBackendSelect(BaseModel):
     backend: str
     profile: Optional[str] = None

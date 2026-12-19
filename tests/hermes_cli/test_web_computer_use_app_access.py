@@ -49,3 +49,24 @@ def test_app_access_is_written_per_profile_and_only_enforceable_modes_are_accept
     resp = client.put("/api/tools/computer-use/app-access?profile=work", json={"app": "notes", "access": "interact"})
     assert resp.status_code == 200 and resp.json()["app_access"]["read_only"] == []
     assert not _rules(work)
+
+
+def test_read_only_session_is_written_per_profile_and_off_removes_the_key(homes):
+    from hermes_cli.web_server import _SESSION_HEADER_NAME, _SESSION_TOKEN, app
+    root, work = homes
+    client = TestClient(app)
+    client.headers[_SESSION_HEADER_NAME] = _SESSION_TOKEN
+
+    def _cu(home):
+        return (yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8")) or {}).get("computer_use") or {}
+
+    resp = client.put("/api/tools/computer-use/read-only-session?profile=work", json={"enabled": True})
+    assert resp.status_code == 200, resp.text
+    status = resp.json()["app_access"]
+    assert status["read_only_session"] is True and status["bypass_toolsets"] == []
+    assert set(status["withheld_toolsets"]) == {"terminal", "code_execution", "browser"}
+    assert _cu(work).get("read_only_session") is True and "read_only_session" not in _cu(root)
+
+    resp = client.put("/api/tools/computer-use/read-only-session?profile=work", json={"enabled": False})
+    assert resp.status_code == 200 and resp.json()["app_access"]["read_only_session"] is False
+    assert "read_only_session" not in _cu(work)

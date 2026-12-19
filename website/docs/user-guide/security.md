@@ -198,16 +198,21 @@ Command globs cover the terminal, but the agent has many other tools: `send_mess
 ```yaml
 approvals:
   tools:
-    send_message: ask       # confirm before messages leave your account
-    "mcp_gmail_*": ask      # globs work: gate a whole MCP server at once
-    browser_navigate: deny  # never allow, even under yolo
+    send_message: ask                         # confirm before messages leave your account
+    "mcp_gmail_*send*": ask                   # globs work: every send tool of one MCP server
+    "mcp_gmail_*draft*": allow                # drafts stay on your account: no prompt
+    "send_message(target=discord:*)": deny    # one destination is never allowed
+    browser_navigate: deny                    # never allow, even under yolo
 ```
 
 Details:
 
-- Keys are tool names or [fnmatch](https://docs.python.org/3/library/fnmatch.html) globs, matched case-insensitively. An exact name beats a glob; globs are checked in the order they appear.
-- Values are exactly `allow`, `ask` or `deny`. An unknown value, a non-mapping `approvals.tools`, or a config read error **blocks** the call with a message naming the problem, so a policy you wrote is never silently skipped.
-- **`ask`** uses the same approval prompt as dangerous commands (CLI prompt, native buttons on messaging platforms). The prompt shows the tool's arguments (secrets redacted), and a `session` / `always` answer covers only that exact call: approving `send_message` to Alice does not approve a message to Bob.
+- A rule is a tool name or [fnmatch](https://docs.python.org/3/library/fnmatch.html) glob, matched case-insensitively. Add `(argument=glob)` to narrow it to calls whose argument matches: `send_message(target=telegram:*)`, `"mcp_gmail_*(to=*@example.com)"`. When the argument is a list (several recipients), the rule matches if any entry does; a missing argument reads as empty.
+- **The strictest matching rule decides: `deny`, then `ask`, then `allow`.** Order and specificity never loosen a rule, so `send_message: allow` next to `"send_*": ask` still asks, and a denied target stays blocked whatever else matches.
+- Values are exactly `allow`, `ask` or `deny`. An unknown value, a malformed rule, a non-mapping `approvals.tools`, or a config read error **blocks** the call with a message naming the problem, so a policy you wrote is never silently skipped.
+- **`ask`** uses the same approval prompt as dangerous commands (CLI prompt, native buttons on messaging platforms). The prompt names the rule that asked and shows the tool's arguments (secrets redacted), and a `session` / `always` answer covers only that exact call: approving `send_message` to Alice does not approve a message to Bob.
+- The decision is made by Hermes from your config, never by a model: the smart-approval reviewer is not consulted, and nothing the agent reads (a web page, an email) can change it.
+- Preview a rule set before you rely on it. `hermes approvals test --tool send_message --args '{"target": "discord:123"}'` prints the verdict, the rule that decided it and every rule that matched, without running, prompting or saving anything (exit 0 allow, 2 ask, 3 deny; `--json` for scripts).
 - An ask rule names the tool explicitly, so it fires **even under `--yolo` / `/yolo` / `approvals.mode: off`**, and it is never auto-approved: cron jobs, `-q` runs and other contexts with nobody to answer block the call (`cron_mode: approve` does not cover it). `deny` beats every bypass too.
 - Both tool dispatch paths enforce the policy on the final arguments (after plugin hooks): the agent loop, and direct calls from `execute_code` scripts, Tool Search `tool_call`, and connector batches. Built-in, MCP and plugin tools are all covered. The terminal tool keeps its own command-level pipeline; use `approvals.deny` for command granularity, and `terminal: ask` only if you want every shell command gated.
 

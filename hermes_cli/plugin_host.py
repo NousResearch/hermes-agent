@@ -35,7 +35,7 @@ import threading
 import time
 import weakref
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Optional
 
 from hermes_cli.middleware import SdkMiddleware
 from hermes_cli.plugin_host_wire import (
@@ -44,6 +44,9 @@ from hermes_cli.plugin_host_wire import (
 )
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli.plugins_loader import PluginHomeMoved
+
+if TYPE_CHECKING:
+    from hermes_cli.plugin_sdk.services import ModelHost
 
 logger = logging.getLogger("hermes_cli.plugins")
 
@@ -420,7 +423,7 @@ class PluginHost:
                      args: tuple, kwargs: dict) -> Any:
         """Run a model-provider profile's overridden method / callable field in the host."""
         from agent.secret_scope import get_secret
-        from hermes_cli.plugin_sdk.services import ModelSecrets, model_manifest
+        from hermes_cli.plugin_sdk.services import ModelSecrets, ProfileModelHost, model_manifest
 
         def read_secret(name: str) -> str | None:
             return ModelSecrets(model_manifest(Path(plugin_dir)), get_secret).get(name)
@@ -428,12 +431,18 @@ class PluginHost:
         channel = self.ensure_started()
         ref = -1 - secrets.randbits(128)
         self._host_callables[ref] = _ContinuationRef(read_secret, channel)
+        facts = _model_host_refs(lambda: ProfileModelHost(model_manifest(Path(plugin_dir))))
+        self._host_callables.update({fact_ref: _ContinuationRef(fn, channel) for fact_ref, fn in facts.values()})
         try:
             return self._call("profile_call", {"path": plugin_dir, "module_name": module_name, "profile": profile,
                                                "attr": attr, "args": encode(list(args)), "kwargs": encode(kwargs),
-                                               "secret_reader": ref}, generation=self._generation)
+                                               "secret_reader": ref,
+                                               "model_host": {name: fact_ref for name, (fact_ref, _) in facts.items()}},
+                              generation=self._generation)
         finally:
             self._host_callables.pop(ref, None)
+            for fact_ref, _ in facts.values():
+                self._host_callables.pop(fact_ref, None)
 
     def asgi_request(self, plugin_name: str, dashboard_dir: str, api_file: str, method: str, path: str,
                      query: str, headers: list, body: bytes, *, timeout: Optional[float] = None,
@@ -815,6 +824,16 @@ class _StrongRef:
 
     def __call__(self) -> Any:
         return self._obj
+
+
+def _model_host_refs(host: Callable[[], ModelHost]) -> dict[str, tuple[int, Callable[..., object]]]:
+    """A fresh ref for each fact a hosted model package reads from this process, resolved when asked."""
+    facts: dict[str, Callable[..., object]] = {
+        "login_dir": lambda: host().login_dir(),
+        "owner_setting": lambda key: host().owner_setting(key),
+        "process_env": lambda keep: host().process_env(tuple(keep)),
+    }
+    return {name: (-1 - secrets.randbits(128), fn) for name, fn in facts.items()}
 
 
 class _ContinuationRef(_StrongRef):

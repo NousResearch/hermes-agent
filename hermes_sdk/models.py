@@ -1,19 +1,25 @@
 """Model providers, the pooled logins of an external CLI, and what Hermes knows about models.
 
-Return a ModelProvider from plugin.model_provider. Read the profile's providers, models,
-account limits and main route through `services.models`.
+Return a ModelProvider from plugin.model_provider. Its hooks price a call (`CallUsage` to
+`UsageCost`), report the account's limits (`AccountUsage`) and add fields to a request
+(`RequestContext`). Read the profile's providers, models, account limits and main route through
+`services.models`.
 """
 
 import importlib
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal, Protocol, TypedDict
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Literal, NotRequired, Protocol, TypedDict
 
 if TYPE_CHECKING:
     from agent.credential_pool.logins import ExternalLogin, ExternalLogins, LoginState
     from providers.model import (
         ApiEndpoint,
+        AsyncCompletions,
         ClientFactory,
         ClientOptions,
+        Completions,
         ExternalProcess,
         ModelProvider,
         ProcessClient,
@@ -22,8 +28,11 @@ if TYPE_CHECKING:
 __all__ = [
     "AccountUsage",
     "ApiEndpoint",
+    "AsyncCompletions",
+    "CallUsage",
     "ClientFactory",
     "ClientOptions",
+    "Completions",
     "ExternalLogin",
     "ExternalLogins",
     "ExternalProcess",
@@ -33,6 +42,7 @@ __all__ = [
     "ModelRoute",
     "ProcessClient",
     "ProviderRow",
+    "RequestContext",
     "UsageCost",
     "UsageWindow",
 ]
@@ -86,15 +96,48 @@ class AccountUsage:
 
 
 class UsageCost(TypedDict):
-    """Hermes' price for one model call, from the same pricing as `/usage`.
+    """The price of one model call: Hermes' own, or the one a `ModelProvider.usage_cost` hook returns.
 
     `amount_usd` is None when the price is unknown; `included` is a subscription route with no
-    per-call invoice. `label` is the text Hermes shows (`~$0.0046`, `included`, `n/a`).
+    per-call invoice. `label` is the text Hermes shows (`~$0.0046`, `included`, `n/a`). `notes` say
+    what the amount is not (`not subscription invoice`).
     """
 
     amount_usd: float | None
     status: Literal["actual", "estimated", "included", "unknown"]
     label: str
+    notes: NotRequired[tuple[str, ...]]
+
+
+@dataclass(frozen=True, slots=True)
+class CallUsage:
+    """The tokens one model call used, as Hermes counted them for pricing.
+
+    `input_tokens` excludes cached reads and writes. `reported` is the usage object the provider's
+    reply carried, as plain data (a client may add its own fields there, such as a native cost).
+    """
+
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    reasoning_tokens: int = 0
+    reported: Mapping[str, object] = field(default_factory=lambda: MappingProxyType({}))
+
+
+@dataclass(frozen=True, slots=True)
+class RequestContext:
+    """The request a `ModelProvider.request_options` hook adds fields to.
+
+    `effort` is the reasoning level asked for (`none` when reasoning is off, None when unset), as
+    configured. `auxiliary` is a side task (titles, compression summaries) rather than the
+    conversation; `delegated_child` is a subagent's turn, sharing its parent's prompt cache.
+    """
+
+    model: str
+    effort: str | None = None
+    auxiliary: bool = False
+    delegated_child: bool = False
 
 
 class ModelFacts(Protocol):
@@ -135,8 +178,10 @@ def _exports() -> dict[str, str]:
     logins = "agent.credential_pool.logins"
     return {
         "ApiEndpoint": "providers.model",
+        "AsyncCompletions": "providers.model",
         "ClientFactory": "providers.model",
         "ClientOptions": "providers.model",
+        "Completions": "providers.model",
         "ExternalLogin": logins,
         "ExternalLogins": logins,
         "ExternalProcess": "providers.model",

@@ -155,6 +155,25 @@ def _drop_carried_route_state(existing: dict, merged: dict) -> None:
             drop_carried_route_state(old_aux.get(task), block, merged)
 
 
+def _drop_gateway_flag_under_new_pick(existing: dict, merged: dict) -> None:
+    """The form re-sends a legacy ``<section>.use_gateway: true`` with every save, and a true flag
+    overrides the section's provider pick (#171208), so a save that changes the pick drops it, as
+    the ``hermes tools`` picker does. Changed from what the form showed (the stored value, else the
+    default): a save that leaves the pick alone keeps the route the section had."""
+    from tools.tool_backend_helpers import drop_overriding_gateway_flag, selection_name_keys
+
+    def _name(value) -> str:
+        return str(value or "").strip().lower()
+
+    for section, block in merged.items():
+        stored, default = existing.get(section), DEFAULT_CONFIG.get(section)
+        stored, default = (v if isinstance(v, dict) else {} for v in (stored, default))
+        if isinstance(block, dict) and any(
+                _name(block.get(key)) and _name(block.get(key)) != _name(stored.get(key, default.get(key)))
+                for key in selection_name_keys(section)):
+            drop_overriding_gateway_flag(block)
+
+
 def _without_paths(config: dict, paths: list[list[str]]) -> dict:
     """*config* without each key path (``ConfigUpdate`` admits only ``UNSETTABLE_CONFIG_BLOCKS``
     entries), copying the dicts on the way so *config* keeps its own. Applied BEFORE the merge, so
@@ -210,6 +229,7 @@ async def update_config(
                 incoming = _denormalize_config_from_web(body.config)
                 merged = _deep_merge(_without_paths(existing, body.unset), incoming)
                 _drop_carried_route_state(existing, merged)
+                _drop_gateway_flag_under_new_pick(existing, merged)
                 # Compare normalized approvals.mode across the in-memory
                 # documents, not config blocks and not cache re-reads: the page
                 # PUTs the defaulted GET record while disk holds sparse YAML (a

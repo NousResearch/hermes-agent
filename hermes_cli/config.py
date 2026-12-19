@@ -2938,13 +2938,14 @@ def _print_unknown_key_notice(key: str, suggestion: Optional[str]) -> None:
 
 def _dropped_shadow_notes(user_config: dict, key: str, legacy_key, drop_legacy_disabled) -> list[str]:
     """Drop what would shadow the key ``config set`` just wrote, one note per drop: a legacy
-    gateway-platforms duplicate, and a legacy MCP ``disabled`` that would keep the server off."""
+    gateway-platforms duplicate, a legacy MCP ``disabled``, a tool's legacy ``use_gateway: true``."""
     notes = []
     if legacy_key and _unset_nested(user_config, legacy_key):
         notes.append(f"  (removed the shadowed {legacy_key} duplicate)")
     if drop_legacy_disabled(_locate_nested(user_config, _split_key_path(key))):
         notes.append("  (removed the legacy `disabled` key, which would keep the server off)")
-    return notes
+    from tools.tool_backend_helpers import drop_gateway_flag_for_set
+    return notes + drop_gateway_flag_for_set(user_config, _split_key_path(key))
 
 
 def set_config_value(key: str, value: str, force: bool = False):
@@ -3056,7 +3057,6 @@ def _set_user_key(config_path: Path, user_config: dict, key: str, value: str,
     from tools.mcp.models import drop_legacy_disabled_for_key
     for _note in _dropped_shadow_notes(user_config, key, legacy_key, drop_legacy_disabled_for_key):
         print(_note)
-    # api_base -> base_url alias at set-time too (mirrors _normalize_root_model_keys).
     if key.strip().lower() in ("model.api_base", "api_base"):
         # Normalize the api_base → base_url alias at set-time too (issue #8919), so a fresh `hermes config
         # set model.api_base ...` lands on the canonical key the runtime resolver actually reads, instead of

@@ -1474,3 +1474,32 @@ def test_ws_events_for_archived_board_does_not_recreate_it(tmp_path, monkeypatch
         "/api/plugins/kanban/events?token=secret-xyz&board=alive"
     ) as ws:
         assert ws is not None
+
+
+# ---------------------------------------------------------------------------
+# Restore from archive vs. a reused idempotency_key
+# ---------------------------------------------------------------------------
+
+def test_restore_archived_task_onto_held_idempotency_key_is_409(client):
+    conn = kbc.connect()
+    try:
+        first = kb.create_task(conn, title="original", idempotency_key="restore-k")
+        assert kb.archive_task(conn, first)
+        holder = kb.create_task(conn, title="replay", idempotency_key="restore-k")
+    finally:
+        conn.close()
+
+    r = client.patch(f"/api/plugins/kanban/tasks/{first}", json={"status": "todo"})
+    assert r.status_code == 409, r.text
+    assert holder in r.json()["detail"]
+    conn = kbc.connect()
+    try:
+        assert kb.get_task(conn, first).status == "archived"
+        assert kb.archive_task(conn, holder)
+    finally:
+        conn.close()
+
+    # Once the holder is archived the key is free and the restore goes through.
+    r = client.patch(f"/api/plugins/kanban/tasks/{first}", json={"status": "todo"})
+    assert r.status_code == 200, r.text
+    assert r.json()["task"]["status"] == "todo"

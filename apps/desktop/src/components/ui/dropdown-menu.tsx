@@ -1,3 +1,4 @@
+import { useStore } from '@nanostores/react'
 import { DropdownMenu as DropdownMenuPrimitive } from 'radix-ui'
 import * as React from 'react'
 
@@ -12,6 +13,7 @@ import {
 } from '@/components/ui/menu'
 import { useWindowChromeCollisionPadding } from '@/components/ui/window-chrome-collision'
 import { layoutRect, layoutViewport, onBrowserZoomSettled } from '@/lib/browser-zoom'
+import { $touchPointer } from '@/lib/touch-interaction'
 import { cn } from '@/lib/utils'
 
 // Shared class tokens for edge-to-edge menus (use with `p-0` content): rows go
@@ -189,9 +191,11 @@ function DropdownMenuTrigger({ ...props }: React.ComponentProps<typeof DropdownM
 }
 
 /**
- * Borderless filter input for a searchable dropdown. Autofocuses, keeps the
- * menu's typeahead from eating keystrokes, and still lets arrow/enter/escape
- * drive the list. Drop it in as the first child of a `DropdownMenuContent`.
+ * Borderless filter input for a searchable dropdown. Autofocuses on a fine
+ * pointer (touch leaves the field unfocused so the on-screen keyboard does not
+ * resize the page under the menu), keeps the menu's typeahead from eating
+ * keystrokes, and still lets arrow/enter/escape drive the list. Drop it in as
+ * the first child of a `DropdownMenuContent`.
  */
 function DropdownMenuSearch({
   className,
@@ -203,6 +207,7 @@ function DropdownMenuSearch({
   onValueChange?: (value: string) => void
 }) {
   const hoverSubmenus = React.useContext(HoverSubmenusContext)
+  const touchPointer = useStore($touchPointer)
 
   return (
     <div
@@ -210,7 +215,9 @@ function DropdownMenuSearch({
       data-slot="dropdown-menu-search"
     >
       <input
-        autoFocus
+        // Touch: no autofocus. Focusing raises the on-screen keyboard, which
+        // resizes the page under the menu; tap the field to search.
+        autoFocus={!touchPointer}
         className={cn(
           'h-4 w-full bg-transparent text-xs leading-none text-foreground placeholder:text-(--ui-text-tertiary) focus:outline-hidden',
           className

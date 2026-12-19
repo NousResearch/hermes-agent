@@ -79,6 +79,13 @@ class HostPolicy:
         with _plugin_home_scope(self._home()):
             return str(cache_dir(f"{GENERATED_SUBDIR}/{kind}"))
 
+    def profile_home(self) -> str:
+        from hermes_cli.plugins_loader import _plugin_home_scope
+        from hermes_constants import get_hermes_home
+
+        with _plugin_home_scope(self._home()):
+            return str(get_hermes_home())
+
     def check_navigation(self, url: str) -> "NavigationDecision":
         from agent.redact import contains_secret_prefix
         from hermes_cli.plugins_loader import _plugin_home_scope
@@ -328,6 +335,11 @@ def bind_services(
         check()
         return Path(ctx.state.data_dir)
 
+    def profile_home() -> Path:
+        check()
+        scoped = ctx.policy.profile_home()
+        return Path(ctx.state.profile_home if scoped is None else scoped)
+
     def media_dir(kind: str) -> Path:
         check()
         return Path(ctx.policy.media_dir(kind))
@@ -339,6 +351,6 @@ def bind_services(
     return Services(
         _Settings(ctx, check), _Secrets(ctx, check), _Llm(ctx, check),
         _Redaction(ctx, check), _Policy(ctx, check), _OAuth(ctx, check),
-        _State(ctx, check), data_dir, lambda: Path(ctx.state.profile_home),
+        _State(ctx, check), data_dir, profile_home,
         media_dir, has_provider,
     )

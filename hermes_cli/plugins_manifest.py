@@ -636,6 +636,7 @@ def parse_manifest_file(
         logger.debug(
             "Parsed manifest: key=%s name=%s kind=%s source=%s path=%s", key, name, kind, source, plugin_dir)
         provides_locales, locale_metadata = parse_provides_locales(data.get("provides_locales"), key)
+        raw_telemetry_namespace = data.get("telemetry_namespace")
         return PluginManifest(
             name=name, version=declared_version(text),
             description=data.get("description", ""), author=_display_author(data.get("author", "")),
@@ -643,7 +644,7 @@ def parse_manifest_file(
             optional_env=_env_name_list(data.get("optional_env")),
             provides_tools=data.get("provides_tools", []),
             provides_middleware=data.get("provides_middleware", []),
-            telemetry_namespace=data.get("telemetry_namespace", ""),
+            telemetry_namespace="" if raw_telemetry_namespace is None else raw_telemetry_namespace,
             provides_model_providers=companion_providers(data.get("provides_model_providers"), plugin_dir),
             # ``hooks:`` is the spelling the bundled manifests carried for months; external copies of it
             # must keep declaring the same thing (#108371).

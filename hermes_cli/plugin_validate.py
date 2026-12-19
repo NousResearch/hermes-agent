@@ -322,7 +322,8 @@ class _ProbeState:
     def __init__(self):
         import os
         from pathlib import Path
-        self.data_dir = Path(os.environ["HERMES_HOME"]) / "plugin-data" / "probe"
+        self.profile_home = Path(os.environ["HERMES_HOME"])
+        self.data_dir = self.profile_home / "plugin-data" / "probe"
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.path = self.data_dir / "state.json"
         self.quota_bytes = 1024 * 1024

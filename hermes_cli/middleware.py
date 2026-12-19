@@ -349,10 +349,13 @@ class SdkMiddleware:
     apply: Callable[..., Any]
     namespace: str = ""
 
-    def owned_by(self, plugin_id: str, declared: str) -> SdkMiddleware:
-        name = declared or plugin_id
-        if declared and (not isinstance(name, str) or not (plugin_id == name or plugin_id.startswith(name + "-"))):
+    def owned_by(self, plugin_id: str, declared: str | None) -> SdkMiddleware:
+        if declared is None or declared == "":
+            name = plugin_id
+        elif not isinstance(declared, str) or not (plugin_id == declared or plugin_id.startswith(declared + "-")):
             raise ValueError("Telemetry namespace must be a prefix of the plugin ID")
+        else:
+            name = declared
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", name) or name == "hermes":
             name = ""
         return SdkMiddleware(self.kind, self.apply, name)

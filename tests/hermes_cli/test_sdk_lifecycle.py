@@ -239,6 +239,7 @@ def test_activation_dispose_fences_retained_services_and_session(tmp_path, monke
     mod = manager._plugins["fenced"].module
     services = mod.retained[0]
     assert services.state.get("alive") is True
+    assert services.profile_home == home
     assert manager.unload("fenced")
     assert mod.cleanup_wrote == [True]
     for call in (
@@ -251,6 +252,7 @@ def test_activation_dispose_fences_retained_services_and_session(tmp_path, monke
         lambda: services.policy.version(),
         lambda: services.oauth.status("x"),
         lambda: services.data_dir,
+        lambda: services.profile_home,
         lambda: services.media_dir("audio"),
         lambda: services.has_provider("tts", "x"),
     ):

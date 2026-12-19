@@ -355,3 +355,22 @@ def test_sdk_execution_middleware_fails_closed_before_next_call_while_legacy_ski
     assert weak_cb() is None
     with pytest.raises(RuntimeError, match="Inactive or already used"):
         middleware._invoke_wrapper(lambda _c, _e, nxt: nxt(), None, mw.ToolExecution(tool_name="t", args={}, original_args={}), cont)
+
+
+def test_sdk_middleware_owned_by_telemetry_namespace_validation(tmp_path) -> None:
+    from hermes_cli.plugins_manifest import parse_manifest_file
+
+    mw_item = middleware.SdkMiddleware(middleware.LLM_REQUEST_MIDDLEWARE, lambda _e: None)
+    assert mw_item.owned_by("wrappers-metadata", None).namespace == "wrappers-metadata"
+    assert mw_item.owned_by("wrappers-metadata", "").namespace == "wrappers-metadata"
+    assert mw_item.owned_by("wrappers-metadata", "wrappers").namespace == "wrappers"
+    for bad in (123, 0, False, [], "other"):
+        with pytest.raises(ValueError, match="Telemetry namespace"):
+            mw_item.owned_by("wrappers-metadata", bad)  # type: ignore[arg-type]
+
+    plugin_dir = tmp_path / "null-ns"
+    plugin_dir.mkdir()
+    manifest_file = plugin_dir / "plugin.yaml"
+    manifest_file.write_text("name: null-ns\nversion: 1.0.0\ntelemetry_namespace: null\n", encoding="utf-8")
+    parsed = parse_manifest_file(manifest_file, plugin_dir, "user", "")
+    assert parsed is not None and parsed.telemetry_namespace == ""

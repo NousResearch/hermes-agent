@@ -430,10 +430,12 @@ class FakeServices:
         oauth: FakeOAuth | None = None,
         providers: set[tuple[str, str]] | frozenset[tuple[str, str]] = frozenset(),
         env: Mapping[str, str] | None = None,
+        profile_home: str | Path | None = None,
     ) -> None:
         self._disposed = False
         self._tempdir = TemporaryDirectory(prefix="hermes-sdk-test-")
         self._root = Path(self._tempdir.name)
+        self._profile_home = self._root if profile_home is None else Path(profile_home)
         self._data_dir = self._root / "data"
         self._data_dir.mkdir(parents=True, exist_ok=True)
         self._providers = set(providers)
@@ -479,6 +481,12 @@ class FakeServices:
         self._check()
         return self._data_dir
 
+    @property
+    def profile_home(self) -> Path:
+        """Profile home directory (defaults to the temporary root removed on ``dispose()``)."""
+        self._check()
+        return self._profile_home
+
     def media_dir(self, kind: MediaKind) -> Path:
         """Temporary generated-media directory created on demand and removed on exit."""
         self._check()
@@ -505,12 +513,16 @@ class FakeServices:
             oauth=self.oauth,
             state=self.state,
             _directory=self._read_data_dir,
+            _home=self._read_profile_home,
             _media=self.media_dir,
             _has_provider=self.has_provider,
         )
 
     def _read_data_dir(self) -> Path:
         return self.data_dir
+
+    def _read_profile_home(self) -> Path:
+        return self.profile_home
 
     def dispose(self) -> None:
         """Mark all fakes disposed and delete the backing temporary directory."""
@@ -605,6 +617,7 @@ class TestHost:
         surface: str = "test",
         env: Mapping[str, str] | None = None,
         plugin_id: str = "test-plugin",
+        profile_home: str | Path | None = None,
     ) -> None:
         self.plugin = plugin
         self.plugin_id = plugin_id
@@ -619,6 +632,7 @@ class TestHost:
             cwd=cwd,
             surface=surface,
             env=env,
+            profile_home=profile_home,
         )
         self._bound = self.services.to_services()
         self._cleanups: list[Callable[[], None]] = []

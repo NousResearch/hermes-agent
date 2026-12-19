@@ -192,7 +192,7 @@ Bundle of in-memory service fakes backed by a disposable temporary directory.
 `from hermes_sdk.testing import FakeServices`
 
 ```python
-FakeServices(*, settings: Mapping[str, object] | FakeSettings | None = None, secrets: Mapping[str, str] | FakeSecrets | None = None, state: Mapping[str, object] | FakeState | None = None, session_id: str = '', cwd: str | Path | None = None, surface: str = 'test', llm: FakeLlm | None = None, redaction: FakeRedaction | None = None, policy: FakePolicy | None = None, oauth: FakeOAuth | None = None, providers: set[tuple[str, str]] | frozenset[tuple[str, str]] = frozenset(), env: Mapping[str, str] | None = None)
+FakeServices(*, settings: Mapping[str, object] | FakeSettings | None = None, secrets: Mapping[str, str] | FakeSecrets | None = None, state: Mapping[str, object] | FakeState | None = None, session_id: str = '', cwd: str | Path | None = None, surface: str = 'test', llm: FakeLlm | None = None, redaction: FakeRedaction | None = None, policy: FakePolicy | None = None, oauth: FakeOAuth | None = None, providers: set[tuple[str, str]] | frozenset[tuple[str, str]] = frozenset(), env: Mapping[str, str] | None = None, profile_home: str | Path | None = None)
 ```
 
 See [`FakeSettings`](./testing.md#fake-settings), [`FakeSecrets`](./testing.md#fake-secrets), [`FakeState`](./testing.md#fake-state), [`FakeLlm`](./testing.md#fake-llm), [`FakeRedaction`](./testing.md#fake-redaction), [`FakePolicy`](./testing.md#fake-policy), [`FakeOAuth`](./testing.md#fake-oauth).
@@ -219,6 +219,14 @@ Temporary plugin-local data directory removed on `dispose()`.
 
 ```python
 FakeServices.data_dir: Path
+```
+
+### FakeServices.profile_home [#fake-services-profile-home]
+
+Profile home directory (defaults to the temporary root removed on `dispose()`).
+
+```python
+FakeServices.profile_home: Path
 ```
 
 ### FakeServices.media_dir [#fake-services-media-dir]
@@ -363,7 +371,7 @@ ordering or `plugin_host` subprocess RPC.
 `from hermes_sdk.testing import TestHost`
 
 ```python
-TestHost(plugin: Plugin, *, settings: Mapping[str, object] | FakeSettings | None = None, secrets: Mapping[str, str] | FakeSecrets | None = None, state: Mapping[str, object] | FakeState | None = None, session_id: str = '', cwd: str | Path | None = None, surface: str = 'test', env: Mapping[str, str] | None = None, plugin_id: str = 'test-plugin')
+TestHost(plugin: Plugin, *, settings: Mapping[str, object] | FakeSettings | None = None, secrets: Mapping[str, str] | FakeSecrets | None = None, state: Mapping[str, object] | FakeState | None = None, session_id: str = '', cwd: str | Path | None = None, surface: str = 'test', env: Mapping[str, str] | None = None, plugin_id: str = 'test-plugin', profile_home: str | Path | None = None)
 ```
 
 See [`Plugin`](./plugin.md#plugin), [`FakeSettings`](./testing.md#fake-settings), [`FakeSecrets`](./testing.md#fake-secrets), [`FakeState`](./testing.md#fake-state).
@@ -371,7 +379,7 @@ See [`Plugin`](./plugin.md#plugin), [`FakeSettings`](./testing.md#fake-settings)
 ### TestHost.services [#test-host-services]
 
 ```python
-TestHost.services = FakeServices(settings=settings, secrets=secrets, state=state, session_id=session_id, cwd=cwd, surface=surface, env=env)
+TestHost.services = FakeServices(settings=settings, secrets=secrets, state=state, session_id=session_id, cwd=cwd, surface=surface, env=env, profile_home=profile_home)
 ```
 
 See [`FakeServices`](./testing.md#fake-services).

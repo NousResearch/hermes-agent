@@ -157,7 +157,7 @@ def test_state_service_and_media_dir_follow_owning_profile(
                 "    st = ctx.services.state\n"
                 "    if op == 'set': st.set(key, value); return 'ok'\n"
                 "    if op == 'del': st.delete(key); return 'ok'\n"
-                "    return {'val': st.get(key, 'missing'), 'media': str(ctx.services.media_dir('audio'))}\n"
+                "    return {'val': st.get(key, 'missing'), 'media': str(ctx.services.media_dir('audio')), 'home': str(ctx.services.profile_home)}\n"
             ),
         },
         isolation=mode,
@@ -173,6 +173,7 @@ def test_state_service_and_media_dir_follow_owning_profile(
         assert json.loads(handle_function_call("state_probe", {"op": "get", "key": "k"})) == {
             "val": "v1",
             "media": str(home / "cache" / "generated" / "audio"),
+            "home": str(home),
         }
         token = set_hermes_home_override(other)
         try:
@@ -183,6 +184,7 @@ def test_state_service_and_media_dir_follow_owning_profile(
         finally:
             reset_hermes_home_override(token)
         assert res["media"] == str(home / "cache" / "generated" / "audio")
+        assert res["home"] == str(home)
         assert not (other / "cache").exists()
         assert handle_function_call("state_probe", {"op": "del", "key": "k"}) == "ok"
         assert json.loads(handle_function_call("state_probe", {"op": "get", "key": "k"}))["val"] == "missing"

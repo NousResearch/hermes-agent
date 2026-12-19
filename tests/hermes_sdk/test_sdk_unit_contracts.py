@@ -612,7 +612,7 @@ def test_platform_experimental_exports_and_providers_doc() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_test_host_lifecycle_tools_hooks_commands_and_disposal() -> None:
+def test_test_host_lifecycle_tools_hooks_commands_and_disposal(tmp_path: Path) -> None:
     events: list[str] = []
     plugin = Plugin()
 
@@ -708,15 +708,19 @@ def test_test_host_lifecycle_tools_hooks_commands_and_disposal() -> None:
 
         saved_data_dir = host.services.data_dir
         assert (saved_data_dir / "boot.txt").read_text(encoding="utf-8") == "ok"
+        saved_profile_home = host.services.profile_home
+        assert saved_profile_home.is_dir()
         audio_dir = host.services.media_dir("audio")
         assert audio_dir.is_dir()
         stashed_services = host.services
         stashed_bound = host.services.to_services()
+        assert stashed_bound.profile_home == saved_profile_home
 
     assert events == ["setup", "cleanup-2", "cleanup-1"]
     assert host.disposed is True
     assert stashed_services.disposed is True
     assert not saved_data_dir.exists()
+    assert not saved_profile_home.exists()
     assert not audio_dir.exists()
     host.dispose()  # idempotent
 
@@ -725,10 +729,12 @@ def test_test_host_lifecycle_tools_hooks_commands_and_disposal() -> None:
         lambda: stashed_services.secrets.get("TOKEN"),
         lambda: stashed_services.state.get("count"),
         lambda: stashed_services.data_dir,
+        lambda: stashed_services.profile_home,
         lambda: stashed_services.media_dir("images"),
         lambda: stashed_services.has_provider("tts", "x"),
         lambda: stashed_bound.settings.get("enabled"),
         lambda: stashed_bound.data_dir,
+        lambda: stashed_bound.profile_home,
         lambda: host.call_tool("fail_tool"),
         lambda: host.fire_hook(tool.before_call, {"tool_name": "x", "args": {}}),
         lambda: host.run_command("ping"),
@@ -736,6 +742,13 @@ def test_test_host_lifecycle_tools_hooks_commands_and_disposal() -> None:
     ):
         with pytest.raises(RuntimeError, match="disposed"):
             action()
+
+    custom_home = tmp_path / "custom-home"
+    custom_home.mkdir()
+    with TestHost(Plugin(), profile_home=custom_home) as custom_host:
+        assert custom_host.services.profile_home == custom_home
+        assert custom_host.services.to_services().profile_home == custom_home
+    assert custom_home.is_dir()
 
 
 def test_fake_services_helpers_and_exports() -> None:

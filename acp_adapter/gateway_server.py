@@ -18,6 +18,9 @@ from hermes_cli.gateway_client import GatewayClientError, connect_gateway
 from hermes_constants import get_hermes_home
 from acp_adapter.gateway_reply import GatewayReplyMixin, _text
 from acp_adapter.session import _translate_acp_cwd, _normalize_cwd_for_compare
+from acp_adapter.steering import (
+    INITIALIZE_META, idle_answer, is_steering_method, parse_steering, steering_injected,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -146,7 +149,21 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
                 prompt_capabilities=PromptCapabilities(image=True),
                 session_capabilities=SessionCapabilities(fork=SessionForkCapabilities(), list=SessionListCapabilities(),
                                                          resume=SessionResumeCapabilities())),
-            auth_methods=build_auth_methods())
+            auth_methods=build_auth_methods(), field_meta=INITIALIZE_META)
+
+    async def ext_method(self, method, params):
+        """``_session/steering``: the owner's ``session.steer`` for this editor's running turn, else
+        the answer that tells the client to send the text as an ordinary prompt."""
+        if not is_steering_method(method):
+            raise acp.RequestError.method_not_found(method)
+        request = parse_steering(params)
+        session_id = self._aliases.get(request.session_id, request.session_id)
+        if session_id not in self._snapshots:
+            raise acp.RequestError.resource_not_found(request.session_id)
+        from acp_adapter.gateway_commands import _steer
+        if await _steer(self, session_id, request.text) is not None:
+            return steering_injected()
+        return idle_answer(request)
 
     async def authenticate(self, method_id, **kwargs):
         from acp_adapter.server import HermesACPAgent

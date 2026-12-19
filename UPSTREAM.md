@@ -2,9 +2,35 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `6f415df206dd20882f5a15e69e6466a049460d7b`
+Pinned commit: `45b4acabd014fb2f57db0a4d14857d809522617e`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `45b4acabd014`
+
+The interval `6f415df206dd20882f5a15e69e6466a049460d7b..45b4acabd014fb2f57db0a4d14857d809522617e` contains **8 non-merge commits** (**8 total** including **0 merge commits**). The individual non-merge commit diffs touch **27 commit-file entries** across **15 distinct files** and sum to **`+1,001/-142`** (**net `+859`**); the net tree delta is **15 files** (**14 modified, 1 added, 0 deleted**), **`+985/-126`** (**net `+859`**), because successive revisions to `gateway/control_socket.py`, `hermes_cli/update_cmd_windows.py`, `hermes_cli/update_pause_record.py`, and `tests/hermes_cli/test_windows_update_pause_controls.py` replace lines written earlier in the same interval, accounting for the full `+16/-16` difference. Neither the individual non-merge diffs nor the final tree delta changes a `.rs`, `skills/`, `optional-skills/`, `locales/`, or `web/` path. No Rust source was changed.
+
+The eight commits form one Windows update-pause review series plus two supporting changes. The series checks fleet idle work and listener identity before dispatch, binds each pause request to a verified pipe peer and process birth, commits stop custody ahead of the first stop, orders rollback debt by incarnation, and gives every gateway its own socket exit budget. The supporting changes register the teardown watchdog in update CI routing and correct the pause stubs for the keyword-only `force` argument. The rows below are oldest first and account for every non-merge commit once.
+
+| Upstream commit | Subsystem | Files | `+/-` | Change |
+|---|---|---:|---:|---|
+| `1150a06a3c2` | Windows pause admission | 11 | `+681/-98` | Checks every mapped gateway for idle work and a matching identity before dispatch, records the restart obligation before the first stop, applies Force once, and keeps that obligation across partial failures and late replies. |
+| `e6cf04627c8` | update CI routing | 1 | `+1/-0` | Registers `gateway/shutdown_watchdog.py` in the update pipeline path list so routing accepts the teardown-watchdog import used by forced pauses. |
+| `ca1bb65bc62` | pause test stubs | 1 | `+8/-4` | Test-only: accepts the keyword-only `force` argument in the shared pause stubs and requires `force=True` in the real swap case. |
+| `e8073582bb0` | pipe peer verification | 5 | `+116/-25` | Verifies the named-pipe server PID and creation time inside the peer check before any request bytes are written, and treats post-write transport failures as delivery so custody is retained. |
+| `d686e262b3b` | rollback custody order | 3 | `+32/-7` | Merges the current rollback obligation ahead of older adopted debt and retires an adopted PID once readiness proves its profile restored, keeping unmapped obligations incarnation-specific. |
+| `8c2cac7f4bf` | legacy stop markers | 2 | `+30/-6` | Captures process start times before the fleet wait, filters legacy PIDs whose incarnation changed or cannot be verified, and writes the original birth into each planned-stop marker. |
+| `0e22a6b7eb6` | unmapped snapshot | 2 | `+46/-1` | Passes a copy of the discovered unmapped list into the pause token so merging adopted debt cannot reintroduce obsolete PIDs that the listener probe rejects on retry. |
+| `45b4acabd01` | socket exit budgets | 2 | `+87/-1` | Waits in ascending per-gateway budget order so an unanswered pause keeps its own deadline instead of inheriting a sibling's unbounded drain, rolling back exited siblings and retaining live debt on expiry. |
+
+### Rust counterpart review
+
+- **The update pause control plane is absent.** `UpdateChecker` evaluates a release manifest, enforces the downgrade guard, verifies a SHA-256 digest, and stages the verified artifact under a caller-supplied directory (`crates/hermes-ecosystem/src/updater.rs:195-215`, `:258-296`, `:298-341`); it never enumerates a running gateway, writes a planned-stop marker, or records restart debt. `crates/hermes-gateway/` serves HTTP, JSON-RPC, WebSocket, and ACP surfaces and accepts only an in-process `watch::Receiver<bool>` shutdown signal (`crates/hermes-gateway/src/server.rs:5061`, `:5070`, `:5082`); its `pause` route toggles cron job enablement (`crates/hermes-gateway/src/dashboard_api.rs:133`, `:1677-1681`), not a process pause. The identifiers `control_socket`, `pause-for-update`, `planned_stop`, `update_pause`, `update_wait`, `shutdown_watchdog`, `named_pipe`, and `stop_prepared` have zero matches under `crates/`, `src/`, and `web/`.
+- **Windows pipe and process-birth mechanics have no target.** The peer check binds a Win32 named-pipe handle to a PID and creation time before dispatch, the marker path writes a process birth into a profile home, and the wait ladder distinguishes mapped, unmapped, service, and launcher processes. Rust has no Win32 pipe client, no per-profile gateway home registry, and no persisted process-birth ledger, and the workspace contains no `cfg(target_os = "windows")` branch. The budget ordering in `_wait_for_socket_exits` also consumes a socket ACK list produced by the pause verb, so it has nothing to order locally.
+- **Custody ordering requires the pause ledger.** `record_pause`, `merge_into`, `retire_restored`, and `drop_never_stopped` maintain a persisted token carrying profiles, identities, stop markers, and adopted debt. Searches under `crates/` found no comparable pause token, adoption record, or rollback ledger; the storage layer's cron, session, and webhook tables describe other state.
+- **The CI routing entry and test-stub correction are Python-only.**
+
+No new Rust follow-up card is recommended from this range. Every behavior change depends on a Windows update pause control plane, a named-pipe peer check, and a persisted custody ledger that this workspace does not have. No Rust source was changed.
 
 ## Synchronization through `6f415df206dd`
 

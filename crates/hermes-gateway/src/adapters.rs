@@ -2470,6 +2470,18 @@ pub fn filter_safe_media_markers(markers: Vec<String>, home: Option<&Path>) -> V
         .collect()
 }
 
+/// Extracts `MEDIA:` markers from `text` and drops unsafe or credential targets.
+///
+/// This is the fail-closed counterpart to [`extract_media_markers`] and
+/// [`filter_safe_media_markers`], ensuring callers cannot accidentally forward
+/// home-directory credentials, disallowed URI schemes, or control-character
+/// markers when resolving outbound media replies.
+#[must_use]
+pub fn extract_safe_media_markers(text: &str, home: Option<&Path>) -> (String, Vec<String>) {
+    let (cleaned, markers) = extract_media_markers(text);
+    (cleaned, filter_safe_media_markers(markers, home))
+}
+
 fn is_blocked_media_marker(marker: &str, home: Option<&Path>) -> bool {
     if marker != marker.trim() || marker.chars().any(|ch| ch == '\0' || ch.is_control()) {
         return true;
@@ -4079,6 +4091,24 @@ mod tests {
                 "/tmp/chart.png".to_owned(),
                 "https://example.com/a.png".to_owned(),
                 "HTTP://example.com/b.png".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn extract_safe_media_markers_strips_tokens_and_filters_unsafe_targets() {
+        use super::extract_safe_media_markers;
+
+        let (cleaned, markers) = extract_safe_media_markers(
+            "before\nMEDIA:~/.aws/credentials\nMEDIA:/users/example/.ssh/id_rsa\nMEDIA:file:///etc/passwd\nMEDIA:data:text/plain;base64,QQ==\nMEDIA:/tmp/chart.png\nMEDIA:https://example.com/a.png\nafter",
+            Some(std::path::Path::new("/users/example")),
+        );
+        assert_eq!(cleaned, "before\nafter");
+        assert_eq!(
+            markers,
+            vec![
+                "/tmp/chart.png".to_owned(),
+                "https://example.com/a.png".to_owned(),
             ]
         );
     }

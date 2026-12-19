@@ -638,6 +638,9 @@ export const arChrome = {
     loadingTree: 'جار تحميل الشجرة...',
     loadingFiles: 'جار تحميل الملفات...',
     terminalHide: 'إخفاء الطرفية',
+    terminalClosed: 'تم إغلاق الطرفية',
+    terminalsClosed: count => `تم إغلاق ${count} من الطرفيات`,
+    terminalCloseUndo: 'تراجع',
     terminalNewOn: 'طرفية جديدة على…',
     terminalGatewayRemoved: 'بوابة محذوفة',
     terminalGatewayRemovedBody:

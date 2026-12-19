@@ -3,10 +3,11 @@ import type { WebglAddon } from '@xterm/addon-webgl'
 import type { Terminal } from '@xterm/xterm'
 import { atom, computed, type ReadableAtom } from 'nanostores'
 
+import { translateNow } from '@/i18n'
 import { readKey, writeKey } from '@/lib/storage'
 import { closeTarget, keepOpener, openedFrom, type TabOpener } from '@/lib/tab-opener'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
-import { notifyError } from '@/store/notifications'
+import { dismissNotification, notify, notifyError } from '@/store/notifications'
 import { $currentCwd } from '@/store/session'
 
 import { setTerminalTakeover } from '../store'
@@ -295,6 +296,15 @@ function frontNewTerminal(id: string): void {
   terminalOpener = openedFrom(id, opener)
 }
 
+/** Tabs closed in the last few seconds: off the rail and out of every lookup, but
+ *  still mounted so Undo brings the same shell back. See `closeTerminalsWithUndo`. */
+export const $closingTerminalIds = atom<ReadonlySet<string>>(new Set())
+
+/** The tabs a person sees: every tab except ones waiting out their Undo window. */
+export const $listedTerminals = computed([$terminals, $closingTerminalIds], (list, closing) =>
+  closing.size ? list.filter(term => !closing.has(term.id)) : list
+)
+
 export const $activeTerminal = computed(
   [$terminals, $activeTerminalId],
   (list, id) => list.find(term => term.id === id) ?? null
@@ -425,13 +435,13 @@ export function openAgentTerminal(procId: string, title: string): void {
  *  If a status-stack click already opened an agent tab, don't create a
  *  second, unrelated user shell just because the pane became visible. */
 export function ensureTerminal(): void {
-  if ($terminals.get().length === 0) {
+  if ($listedTerminals.get().length === 0) {
     createTerminal()
   }
 }
 
 export function selectTerminal(id: string): void {
-  if ($terminals.get().some(term => term.id === id)) {
+  if ($listedTerminals.get().some(term => term.id === id)) {
     $activeTerminalId.set(id)
   }
 }
@@ -487,7 +497,7 @@ function followSessionCwd(cwd: string) {
     !term.gatewayRemoved &&
     (!host || !term.connectionId || term.connectionId === host)
 
-  const list = $terminals.get()
+  const list = $listedTerminals.get()
 
   if (linked(list.find(term => term.id === $activeTerminalId.get()))) {
     return
@@ -504,7 +514,7 @@ $currentCwd.listen(followSessionCwd)
 
 /** Move the active tab by `direction` (+1 next / -1 prev), wrapping around. */
 export function cycleTerminal(direction: 1 | -1): void {
-  const list = $terminals.get()
+  const list = $listedTerminals.get()
 
   if (list.length < 2) {
     return
@@ -520,9 +530,120 @@ export function cycleTerminal(direction: 1 | -1): void {
 
 const closingTerminals = new Set<string>()
 
-/** Drop a terminal. Focus returns to the tab it was opened from when it is the
- *  tab just opened, else slides to the neighbor that fills its slot; closing
- *  the last one closes the whole pane. */
+/** How long a closed tab's shell keeps running so the close can be undone. */
+export const TERMINAL_CLOSE_UNDO_MS = 10_000
+
+interface PendingClose {
+  ids: string[]
+  notification: string
+  timer: ReturnType<typeof setTimeout>
+}
+
+const pendingCloses = new Set<PendingClose>()
+
+function setClosing(ids: readonly string[], closing: boolean): void {
+  const next = new Set($closingTerminalIds.get())
+  ids.forEach(id => (closing ? next.add(id) : next.delete(id)))
+  $closingTerminalIds.set(next)
+}
+
+/** Move the selection off tabs leaving the rail, the way removing them would. */
+function reselectAfterHiding(ids: readonly string[]): void {
+  const active = $activeTerminalId.get()
+  const listed = $listedTerminals.get()
+
+  if (active && ids.includes(active)) {
+    const all = $terminals.get().map(term => term.id)
+    const index = all.indexOf(active)
+    const after = all.slice(index + 1).find(id => listed.some(term => term.id === id))
+    const before = all.slice(0, index).reverse().find(id => listed.some(term => term.id === id))
+    const slot = after ?? before ?? null
+    $activeTerminalId.set(closeTarget(terminalOpener, active, listed.map(term => term.id), slot))
+  }
+
+  if (!listed.length) {
+    setTerminalTakeover(false)
+  }
+}
+
+/** A person closing tabs (rail, close chord, Close others/all): they leave the
+ *  rail at once, a toast offers Undo, and each shell is ended only when that
+ *  window passes. Until then the xterm stays mounted (hidden), so Undo returns
+ *  the same live shell and its scrollback. An agent mirror tab only drops a
+ *  view, so it closes at once. Programmatic closes use `closeTerminal`. */
+export function closeTerminalsWithUndo(ids: readonly string[]): void {
+  const list = $terminals.get()
+  const closing = $closingTerminalIds.get()
+  const undoable: string[] = []
+
+  for (const id of ids) {
+    const entry = list.find(term => term.id === id)
+
+    if (!entry || closing.has(id)) {
+      continue
+    }
+
+    if (entry.kind === 'user') {
+      undoable.push(id)
+    } else {
+      closeTerminal(id)
+    }
+  }
+
+  if (!undoable.length) {
+    return
+  }
+
+  setClosing(undoable, true)
+  reselectAfterHiding(undoable)
+
+  const pending: PendingClose = {
+    ids: undoable,
+    notification: '',
+    timer: setTimeout(() => finishClose(pending), TERMINAL_CLOSE_UNDO_MS)
+  }
+
+  pendingCloses.add(pending)
+  pending.notification = notify({
+    action: { label: translateNow('rightSidebar.terminalCloseUndo'), onClick: () => undoClose(pending) },
+    durationMs: TERMINAL_CLOSE_UNDO_MS,
+    kind: 'info',
+    message:
+      undoable.length === 1
+        ? translateNow('rightSidebar.terminalClosed')
+        : translateNow('rightSidebar.terminalsClosed', undoable.length)
+  })
+}
+
+function finishClose(pending: PendingClose): void {
+  if (!pendingCloses.delete(pending)) {
+    return
+  }
+
+  // Tabs stay hidden until their shell is gone (removeExitedTerminal clears the
+  // mark), so a slow remote close never flashes them back onto the rail.
+  pending.ids.filter(id => $closingTerminalIds.get().has(id)).forEach(closeTerminal)
+}
+
+function undoClose(pending: PendingClose): void {
+  if (!pendingCloses.delete(pending)) {
+    return
+  }
+
+  clearTimeout(pending.timer)
+  dismissNotification(pending.notification)
+  const back = pending.ids.filter(id => $terminals.get().some(term => term.id === id))
+  setClosing(pending.ids, false)
+
+  if (back.length) {
+    $activeTerminalId.set(back[0])
+    setTerminalTakeover(true)
+  }
+}
+
+/** Drop a terminal now, ending its shell. Focus returns to the tab it was opened
+ *  from when it is the tab just opened, else slides to the neighbor that fills
+ *  its slot; closing the last one closes the whole pane. */
 export function closeTerminal(id: string): void {
   const entry = $terminals.get().find(term => term.id === id)
   // The shell lives where the tab runs: a remote gateway's host terminal closes there.
@@ -542,7 +663,11 @@ export function closeTerminal(id: string): void {
   void closeSaved(id).then(closed => {
     if (!closed) {throw new Error('Terminal close was not confirmed; retry closing this tab')}
     removeExitedTerminal(id)
-  }).catch(error => notifyError(error, 'Could not close terminal')).finally(() => closingTerminals.delete(id))
+  }).catch(error => {
+    // The shell is still there: show its tab again rather than hide a live shell.
+    setClosing([id], false)
+    notifyError(error, 'Could not close terminal')
+  }).finally(() => closingTerminals.delete(id))
 }
 
 export function removeExitedTerminal(id: string): void {
@@ -553,15 +678,22 @@ export function removeExitedTerminal(id: string): void {
     return
   }
 
-  const next = list.filter(term => term.id !== id)
-  $terminals.set(next)
-
-  if ($activeTerminalId.get() === id) {
-    const slot = (next[index] ?? next[index - 1])?.id ?? null
-    $activeTerminalId.set(closeTarget(terminalOpener, id, next.map(term => term.id), slot))
+  if ($closingTerminalIds.get().has(id)) {
+    setClosing([id], false)
   }
 
-  if (!next.length) {
+  const next = list.filter(term => term.id !== id)
+  $terminals.set(next)
+  const listed = $listedTerminals.get()
+
+  if ($activeTerminalId.get() === id) {
+    const after = next.slice(index).find(term => listed.includes(term))
+    const before = next.slice(0, index).reverse().find(term => listed.includes(term))
+    const slot = (after ?? before)?.id ?? null
+    $activeTerminalId.set(closeTarget(terminalOpener, id, listed.map(term => term.id), slot))
+  }
+
+  if (!listed.length) {
     setTerminalTakeover(false)
   }
 }
@@ -587,20 +719,20 @@ export function closeActiveTerminal(): void {
   const id = $activeTerminalId.get()
 
   if (id) {
-    closeTerminal(id)
+    closeTerminalsWithUndo([id])
   }
 }
 
 export function closeAllTerminals(): void {
-  $terminals.get().forEach(term => closeTerminal(term.id))
+  closeTerminalsWithUndo($listedTerminals.get().map(term => term.id))
 }
 
 export function closeOtherTerminals(id: string): void {
   const keep = $terminals.get().find(term => term.id === id)
 
   if (keep) {
-    $terminals.get().filter(term => term.id !== id).forEach(term => closeTerminal(term.id))
     $activeTerminalId.set(keep.id)
+    closeTerminalsWithUndo($listedTerminals.get().filter(term => term.id !== id).map(term => term.id))
   }
 }
 

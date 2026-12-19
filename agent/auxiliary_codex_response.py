@@ -11,18 +11,37 @@ from typing import Any, List, Optional, Tuple
 
 def _parse_codex_final_response(
     final: Any, *, issuer_kind: Optional[str] = None, issuer_model: Optional[str] = None,
+    allow_empty_completed: bool = False,
 ) -> tuple[list[str], list[Any], Any, str]:
     """Normalize Responses output without losing phase or completion state for aux callers."""
     from agent.codex_responses_adapter import _lower_or_none, _normalize_codex_response
 
     # The shared normalizer reads SDK-style items. Keep support for compatible hosts
-    # returning dict items, and the aux adapter's legacy empty completed response.
+    # returning dict items. bddd22be synthesized a placeholder only via the shared
+    # normalizer (output_text present or incomplete content_filter); an unconditional
+    # placeholder here hides a truly empty completed final from that guard, breaking
+    # 0049 (test_rejects_final_without_output_after_consumer). Keep output empty so
+    # _normalize_codex_response raises "Responses API returned no output items".
+    # Exceptions: failed/cancelled with empty output must still reach the provider-error
+    # branch, and direct non-streamed completed responses with output=None preserve the
+    # legacy empty turn for compatible hosts.
     output = [
         SimpleNamespace(**item) if isinstance(item, dict) else item
         for item in (getattr(final, "output", None) or [])
     ]
+    _aux_status = str(getattr(final, "status", "") or "").strip().lower()
+    if not output and (
+        _aux_status in {"failed", "cancelled"}
+        or (
+            allow_empty_completed
+            and _aux_status == "completed"
+            and getattr(final, "output", None) is None
+            and not str(getattr(final, "output_text", "") or "").strip()
+        )
+    ):
+        output = [SimpleNamespace(type="message", role="assistant", status="completed", content=[])]
     normalized_final = SimpleNamespace(
-        output=output or [SimpleNamespace(type="message", content=[])],
+        output=output,
         output_text=getattr(final, "output_text", None),
         status=getattr(final, "status", None),
         incomplete_details=getattr(final, "incomplete_details", None),

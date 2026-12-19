@@ -1666,6 +1666,8 @@ def _normalize_codex_response(
     response_incomplete_content_filter = response_status == "incomplete" and incomplete_reason == "content_filter"
     deadline_exceeded = response_status == "incomplete" and incomplete_reason == REASONING_DEADLINE_EXCEEDED
     output = getattr(response, "output", None)
+    if response_status in {"failed", "cancelled"}:
+        raise RuntimeError(_format_responses_error(getattr(response, "error", None), response_status))
     if not isinstance(output, list) or not output:
         # Codex can deliver the whole answer via stream events with an empty output.
         out_text = getattr(response, "output_text", None)
@@ -1681,8 +1683,6 @@ def _normalize_codex_response(
         response.output = output = [
             SimpleNamespace(type="message", role="assistant", status="completed", content=content),
         ]
-    if response_status in {"failed", "cancelled"}:
-        raise RuntimeError(_format_responses_error(getattr(response, "error", None), response_status))
     scan = _OutputScan(response_status)
     scan.scan(output, issuer_kind, issuer_model)
     tool_calls, reasoning_parts = scan.tool_calls, scan.reasoning_parts

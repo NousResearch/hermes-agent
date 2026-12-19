@@ -58,6 +58,8 @@ class RefillWatch:
     def note_not_cleared(self) -> None:
         """A compaction that failed to clear is the ineffective breaker's verdict, not ours."""
         self._armed = False
+        if not self.tripped:
+            self.strikes = 0
 
     def note_reading(self, tokens: int, threshold: int = 0) -> None:
         """A later provider response: one more useful call since the last compaction."""

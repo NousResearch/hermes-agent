@@ -24,6 +24,7 @@ import {
 
 import { useComposerSurfaceId } from '@/app/chat/composer/scope'
 import { usePaneLifecycle, usePaneVisible } from '@/components/pane-shell/pane-visibility'
+import { ImageFramesContext } from '@/hooks/use-media-image'
 import { useI18n } from '@/i18n'
 import { messagePaintWeight } from '@/lib/render-weight'
 import { cn } from '@/lib/utils'
@@ -396,6 +397,16 @@ export function liveTailStart(
 /** A group's React key: its first message's row key, as the rows render it. */
 function groupRowKey(group: MessageGroup, rowKeys: readonly string[]): string {
   return rowKeys[group.kind === 'turn' ? group.indices[0] : group.index] ?? group.id
+}
+
+function TranscriptRows({ children, ledger }: { children: ReactNode; ledger: TranscriptRowKeys }) {
+  const [frames] = useState(() => new Map<string, CSSProperties>())
+
+  return (
+    <TranscriptRowKeysContext value={ledger}>
+      <ImageFramesContext value={frames}>{children}</ImageFramesContext>
+    </TranscriptRowKeysContext>
+  )
 }
 
 interface TurnRowProps {
@@ -1903,7 +1914,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
           {renderEmpty ? (
             <div className="grid flex-1 grid-rows-[minmax(0,1fr)_auto] gap-(--conversation-turn-gap)">{emptyPlaceholder}</div>
           ) : (
-            <TranscriptRowKeysContext value={rowKeyLedger}>{rows}</TranscriptRowKeysContext>
+            <TranscriptRows ledger={rowKeyLedger}>{rows}</TranscriptRows>
           )}
           <TranscriptEdgeButton
             label={t.assistant.thread.showNewer}

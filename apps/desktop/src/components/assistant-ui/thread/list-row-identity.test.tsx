@@ -129,7 +129,7 @@ const echoCall = (n: number, sourceRowId?: number) => ({
  * prompt row 30, steer row 34). Stored: each answer is one message over its own
  * rows, under page-position ids.
  */
-function steeredTurn(phase: 'settled' | 'stored', suffix: string): ThreadMessage[] {
+function steeredTurn(phase: 'settled' | 'stored', suffix: string, answer = `Both echoes ran ${suffix}`): ThreadMessage[] {
   const complete = { type: 'complete' as const, reason: 'stop' as const }
   const stored = phase === 'stored'
 
@@ -171,7 +171,7 @@ function steeredTurn(phase: 'settled' | 'stored', suffix: string): ThreadMessage
         [
           { type: 'text', text: 'Second echo.', sourceRowId: 35 },
           echoCall(2, 35),
-          { type: 'text', text: `Both echoes ran ${suffix}`, sourceRowId: 37 }
+          { type: 'text', text: answer, sourceRowId: 37 }
         ],
         { rowId: 35 }
       )
@@ -184,7 +184,7 @@ function steeredTurn(phase: 'settled' | 'stored', suffix: string): ThreadMessage
     assistant(`assistant-stream-${suffix}-2`, [{ type: 'text', text: `Cut by the steer ${suffix}` }]),
     user(34, `change course ${suffix}`, `user-steer-${suffix}`),
     assistant(`assistant-stream-${suffix}-3`, [{ type: 'text', text: 'Second echo.' }, echoCall(2)]),
-    assistant(`assistant-stream-${suffix}-4`, [{ type: 'text', text: `Both echoes ran ${suffix}` }], {
+    assistant(`assistant-stream-${suffix}-4`, [{ type: 'text', text: answer }], {
       rowId: 37,
       turnRowIds: [30, 31, 32, 33, 34, 35, 36, 37],
       turnUserRowIds: [30, 34]
@@ -295,6 +295,23 @@ describe('transcript row identity', () => {
     expect(
       within(container).getByAltText('chart').closest<HTMLElement>('[data-slot="aui_markdown-image"]')!.style.cssText
     ).not.toBe(size)
+  })
+
+  it('keeps the final image frame when stored history folds earlier narration into the tool reply', async () => {
+    const answer = 'Above\n\n![result](https://example.org/steered.png)\n\nBelow'
+    const messages = (phase: 'settled' | 'stored') => steeredTurn(phase, 'image', answer)
+    const { container, rerender } = render(<Harness messages={messages('settled')} />)
+    const image = await within(container).findByAltText('result')
+    const frame = (element: HTMLElement) => element.closest<HTMLElement>('[data-slot="aui_markdown-image"]')!
+    const size = frame(image).style.cssText
+    Object.defineProperties(image, { naturalWidth: { value: 526 }, naturalHeight: { value: 292 } })
+    fireEvent.load(image)
+
+    rerender(<Harness messages={messages('stored')} />)
+    await waitFor(() => expect(image.isConnected).toBe(false))
+    const stored = await within(container).findByAltText('result')
+    expect(stored.closest('[data-message-id]')?.getAttribute('data-message-id')).toBe('1796608100.35-assistant-image')
+    expect(frame(stored).style.cssText).toBe(size)
   })
 
   it('keeps a settling turn mounted and its live reasoning open while its ids change', async () => {

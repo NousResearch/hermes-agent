@@ -18,7 +18,10 @@ import { $connection } from '@/store/session'
 
 // Only committed reservations cross a renderer-id replacement. The incoming
 // image reads the outgoing frame during render, before layout cleanup removes it.
+// History may regroup the turn around a tool call, so the list owns the frames
+// and each bubble supplies its own ledger key, independent of its renderer id.
 export const ImageFramesContext = createContext<Map<string, CSSProperties> | null>(null)
+export const ImageBubbleContext = createContext<string | null>(null)
 
 /** Keep a frame for one source/owner for its mounted lifetime. Hints are not
  * intrinsic dimensions: a cold image is contained in that frame, not allowed
@@ -52,7 +55,9 @@ export function useMediaImage(
   const ownerKey = mediaImageKey('', connection, owner, sessionId)
 
   const frames = use(ImageFramesContext)
-  const reservations = preservePendingFrame || intrinsic ? null : frames
+  const bubble = use(ImageBubbleContext)
+  const reservations = preservePendingFrame || intrinsic || !bubble ? null : frames
+  const frameKey = reservations ? JSON.stringify([bubble, key]) : ''
   const initialState = () => {
     const dimensions = intrinsic ?? getMediaImageDimensions(key)
     const ratio = dimensions ? dimensions.width / dimensions.height : fallbackRatio
@@ -66,7 +71,7 @@ export function useMediaImage(
       frameStyle:
         !dimensions && !preservePendingFrame && isKnownBrokenMediaImage(key)
           ? undefined
-          : (reservations?.get(key) ??
+          : (reservations?.get(frameKey) ??
             ({
               aspectRatio: ratio,
               width: `min(calc(var(--image-preview-height) * ${ratio}), var(--image-preview-max-width), 100%${dimensions ? `, ${dimensions.width}px` : ''})`
@@ -86,13 +91,13 @@ export function useMediaImage(
       return
     }
 
-    reservations.set(key, frameStyle)
+    reservations.set(frameKey, frameStyle)
     return () => {
-      if (reservations.get(key) === frameStyle) {
-        reservations.delete(key)
+      if (reservations.get(frameKey) === frameStyle) {
+        reservations.delete(frameKey)
       }
     }
-  }, [reservations, key, state.frameStyle, state.failed])
+  }, [reservations, frameKey, state.frameStyle, state.failed])
 
   // Source changes must not paint the previous image/geometry even for one
   // commit. React retries this component before committing its children.

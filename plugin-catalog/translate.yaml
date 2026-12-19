@@ -1,0 +1,27 @@
+name: translate
+title: Select & Translate
+repo: https://github.com/pwwang/hermes-translate
+sha: cefb9de2c784a96a584c7f1718b7ab4069fc5ea4
+description: >-
+  Translate any selected passage inside Hermes Desktop: right-click → Translate, pick one of 13
+  common target languages or a custom one, and the popup shows the translation; the language is
+  remembered so later popups translate directly. Works alone or as a row in quote-comment's single
+  context menu. The translation is an llm.oneshot call through the focused session's configured
+  model — no key of its own. Desktop-only (desktop/plugin.js inside the plugin SDK surface); no
+  agent tools, hooks or env vars.
+maintainer: pwwang
+tier: community
+category: desktop
+requires_hermes: ">=1.0.0"
+version: "1.0.0"
+docs_url: https://github.com/pwwang/hermes-translate#readme
+readme: true
+platforms: []
+screenshots:
+  - https://raw.githubusercontent.com/pwwang/hermes-translate/cefb9de2c784a96a584c7f1718b7ab4069fc5ea4/images/1-menu.png
+  - https://raw.githubusercontent.com/pwwang/hermes-translate/cefb9de2c784a96a584c7f1718b7ab4069fc5ea4/images/2-popup.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

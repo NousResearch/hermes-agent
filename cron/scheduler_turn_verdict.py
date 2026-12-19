@@ -24,3 +24,16 @@ def refused_turn_error(result: dict, final_response: str) -> Optional[str]:
     logging.getLogger(__name__).info("Cron turn refused tools: %s", result.get("tool_calls_refused_names") or [])
     return ("Every tool call in this run was refused before it ran "
             "(by a plugin, guardrail, scope, terminal guard or approval policy); no work was done.")
+
+
+def guardrail_halt_error(result: dict) -> Optional[str]:
+    """A guardrail halt's reply explains the halt; it is not the report the job asked for.
+
+    ``result["guardrail"]`` is stamped only from a halting decision (``block`` or ``halt``).
+    """
+    guardrail = result.get("guardrail")
+    guardrail = guardrail if isinstance(guardrail, dict) else {}
+    if result.get("turn_exit_reason") != "guardrail_halt" and guardrail.get("action") not in ("block", "halt"):
+        return None
+    detail = ", ".join(f"{key}={guardrail[key]}" for key in ("code", "tool_name") if guardrail.get(key))
+    return "agent run halted by tool guardrail" + (f" ({detail})" if detail else "")

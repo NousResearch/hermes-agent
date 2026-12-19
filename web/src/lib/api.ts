@@ -2455,10 +2455,10 @@ export interface PluginsHubProviders {
   context_engine: string;
   context_options: Array<{ name: string; description: string }>;
 }
-
 export interface PluginsHubResponse {
   plugins: HubAgentPluginRow[];
   orphan_dashboard_plugins: PluginManifestResponse[];
+  override_notices?: string[]; // user copies of bundled plugins that failed to load
   providers: PluginsHubProviders;
 }
 

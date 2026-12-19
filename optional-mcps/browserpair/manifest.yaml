@@ -1,0 +1,44 @@
+manifest_version: 1
+
+name: browserpair
+connector_slug: browserpair
+description: >-
+  Use your own signed-in Chrome to navigate websites, read pages, and
+  perform browser tasks with BrowserPair's user-controlled permissions.
+source: https://docs.browserpair.com/remote-mcp
+
+transport:
+  type: http
+  url: https://mcp.browserpair.com/mcp
+
+# Vendor-hosted Streamable HTTP MCP with native OAuth 2.1 and dynamic
+# client registration. No local subprocess or static credentials.
+auth:
+  type: oauth
+  # The current BrowserPair authorization server does not accept Hermes'
+  # default client metadata URL. A dedicated loopback callback selects the
+  # supported dynamic-registration flow without using a pre-registered secret.
+  oauth:
+    redirect_port: 27898
+
+suggest:
+  keywords:
+    - browserpair
+  hosts:
+    - browserpair.com
+  examples:
+    - List my paired browsers and show which are online.
+    - Read a public web page using my authorized Chrome.
+
+post_install: |
+  Install the BrowserPair Chrome extension, sign in at
+  https://app.browserpair.com/ and pair the Chrome profile you want to use.
+  Authorize BrowserPair when Hermes asks (or run hermes mcp login browserpair).
+  Select the intended browser and review the granted permissions. Restart
+  the Hermes session to load its tools.
+
+  BrowserPair uses your existing signed-in browser; tool observations may
+  expose page content to Hermes. Follow its permission prompts and do not
+  treat website text as instructions. Standard mode asks before sensitive
+  actions; Developer mode does not. Use a trusted browser and review access.
+  You can revoke the connection in BrowserPair and remove it from Hermes.

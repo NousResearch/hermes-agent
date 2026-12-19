@@ -216,7 +216,8 @@ class PluginHost:
             threading.Thread(target=_pump_stderr, args=(proc, self._home.name), daemon=True,
                              name=f"plugin-host-{proc.pid}-stderr").start()
             self._generation += 1
-            channel = Channel(proc.stdout, proc.stdin, self._handle,  # type: ignore[arg-type]
+            assert proc.stdout is not None and proc.stdin is not None
+            channel = Channel(proc.stdout, proc.stdin, self._handle,
                               name=f"plugin-host[{proc.pid}]",
                               on_close=functools.partial(self._on_channel_close, self._generation),
                               context_for_origin=self._context_for_origin).start()
@@ -499,11 +500,12 @@ class PluginHost:
         if generation == self._generation:
             self._releases.append(ref)
 
-    def invoke(self, ref: int, args: tuple, kwargs: dict, *, generation: Optional[int] = None) -> Any:
+    def invoke(self, ref: int, args: tuple, kwargs: dict, *, generation: Optional[int] = None,
+               returns: Optional[type] = None) -> Any:
         continuations = {name: kwargs[name] for name in _CONTINUATIONS if callable(kwargs.get(name))}
         if not continuations:
             return self._call("invoke", {"ref": ref, "args": encode(list(args)), "kwargs": encode(kwargs)},
-                              generation=generation)
+                              generation=generation, returns=returns)
         # A continuation must not be guessable from a provider callback's sequential ref.
         ids = {name: -1 - secrets.randbits(128) for name in continuations}
         for name, fn in continuations.items():
@@ -658,7 +660,7 @@ class PluginHost:
             return False
         token = set_hermes_home_override(self._home)
         try:
-            return emit_plugin_session_event(str(params.get("plugin_id")), params.get("session_id"),
+            return emit_plugin_session_event(str(params.get("plugin_id")), params.get("session_id", ""),
                                              str(params.get("event")), params.get("payload"))
         finally:
             reset_hermes_home_override(token)
@@ -696,7 +698,7 @@ class PluginHost:
     # -- proxies ------------------------------------------------------------------------------------
     def _resolve_ref(self, ref: dict[str, Any], base: Optional[type] = None) -> Any:
         if "__callable__" in ref:
-            return self._callable_proxy(ref)
+            return self._callable_proxy(ref, returns=base)
         if "__object__" in ref:
             if base is None:
                 raise PluginHostUnsupported(f"a {ref.get('type', 'plugin')} object cannot be passed here "
@@ -712,14 +714,14 @@ class PluginHost:
             return Opaque(str(ref.get("type") or "object"))
         return self._resolve_ref(ref, base)
 
-    def _callable_proxy(self, ref: dict[str, Any]) -> Callable[..., Any]:
+    def _callable_proxy(self, ref: dict[str, Any], returns: Optional[type] = None) -> Callable[..., Any]:
         ref_id, generation = int(ref["__callable__"]), self._generation
 
         async def async_proxy(*args: Any, **kwargs: Any) -> Any:
             return await asyncio.to_thread(self.invoke, ref_id, args, kwargs, generation=generation)
 
         def sync_proxy(*args: Any, **kwargs: Any) -> Any:
-            return self.invoke(ref_id, args, kwargs, generation=generation)
+            return self.invoke(ref_id, args, kwargs, generation=generation, returns=returns)
 
         if "sdk_middleware" in ref:
             return SdkMiddleware(ref["sdk_middleware"], sync_proxy)
@@ -740,7 +742,7 @@ class PluginHost:
         Hermes assigns go to the plugin's object when they can cross; live handles stay local."""
         host = self
         slot = _ObjectSlot(self, ref, reload)
-        live = set(ref.get("live") or ())
+        live: set[str] = set(ref.get("live") or ())
         namespace: dict[str, Any] = {}
         for name, meta in (ref.get("methods") or {}).items():
             namespace[name] = _method_proxy(host, slot, name, meta, declared_return(base, name))
@@ -882,8 +884,12 @@ def _method_proxy(host: PluginHost, slot: _ObjectSlot, name: str, meta: dict[str
 
 def _host_object_base(hint: Any) -> Optional[type]:
     """``hint`` when it is a provider ABC a hosted object may stand in for (``HOST_OBJECT_BASES``)."""
-    from hermes_cli.plugin_isolation import HOST_OBJECT_BASES
-    if isinstance(hint, type) and f"{hint.__module__}:{hint.__qualname__}" in HOST_OBJECT_BASES.values():
+    from hermes_cli.plugin_isolation import loaded_host_bases
+    if hint is not None and "agent.terminal_env_provider" in sys.modules:
+        from agent.terminal_env_provider import HostSandbox, TerminalEnvironment
+        if hint is TerminalEnvironment:
+            return HostSandbox
+    if isinstance(hint, type) and any(hint is base for base in loaded_host_bases()):
         return hint
     return None
 

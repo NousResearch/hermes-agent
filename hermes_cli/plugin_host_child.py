@@ -575,7 +575,13 @@ class HostRuntime:
         base = _provider_base(obj)
         if base is not None:  # the ABC's annotations say what Hermes passed (``home_path: Path``)
             args, kwargs = restore_arguments(declared_member(base, method), args, kwargs)
-        return self._encode_result(self.owners.get(ref, ""), self._run(getattr(obj, method)(*args, **kwargs)))
+        value = self._run(getattr(obj, method)(*args, **kwargs))
+        if method == "create_environment":
+            from agent.terminal_env_provider import TerminalEnvironmentProvider
+            if base is TerminalEnvironmentProvider:
+                from terminal_backends.plugin import leave_plugin_host
+                value = leave_plugin_host(value)
+        return self._encode_result(self.owners.get(ref, ""), value)
 
     def op_obj_getattr(self, params: dict[str, Any]) -> Any:
         obj = self.refs.get(int(params["ref"]))
@@ -680,16 +686,8 @@ def _import_base(ref: str) -> type:
 def _provider_base(value: Any) -> Optional[type]:
     """The provider ABC (``HOST_OBJECT_BASES``) ``value`` implements. Only an already-imported base
     can match: a plugin object subclassing it imported it."""
-    from hermes_agent.compat.finder import current_name
-    from hermes_agent.compat.moves import MOVES
-    from hermes_cli.plugin_isolation import HOST_OBJECT_BASES
-    for ref in HOST_OBJECT_BASES.values():
-        module, attr = ref.split(":")
-        for name in (module, current_name(module, MOVES)):
-            base = getattr(sys.modules.get(name), attr, None)
-            if isinstance(base, type) and isinstance(value, base):
-                return base
-    return None
+    from hermes_cli.plugin_isolation import loaded_host_bases
+    return next((base for base in loaded_host_bases() if isinstance(value, base)), None)
 
 
 def _is_provider_object(value: Any) -> bool:

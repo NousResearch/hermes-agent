@@ -183,7 +183,7 @@ class MemoryProvider(ABC):
         ``initialize()`` itself does not reach the user — mid-session degradations after the wiring do.
         """
 
-    def bind_store(self, store: SessionMemory) -> None:
+    def bind_store(self, store: MemoryStore) -> None:
         """Receive the session reader before initialization. It follows session changes and expires at shutdown."""
 
     def unavailable_reason(self) -> str:

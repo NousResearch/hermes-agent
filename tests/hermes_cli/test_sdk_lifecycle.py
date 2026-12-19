@@ -2,9 +2,12 @@
 
 import os
 import shutil
+from argparse import Namespace
 
 import pytest
 
+import hermes_cli.auth
+import hermes_cli.auth_plugin_providers
 import providers
 from hermes_cli import plugins
 from tests._fixtures.provider_registry_isolation import isolated_provider_registry
@@ -199,6 +202,138 @@ def test_companion_provider_follows_its_plugin(tmp_path, monkeypatch, mode, sour
             assert served("kit-route") == {"window": 2, "pid": pid}
             assert held.build_extra_body() == {"window": 1, "pid": pid}
         finally:
+            manager.unload()
+            if host := manager._running_plugin_host():
+                host.shutdown()
+
+
+_CLI_MODEL = """
+import os
+from hermes_sdk import Plugin
+from hermes_sdk.models import ExternalProcess, ModelProvider
+
+plugin = Plugin()
+
+def build(services):
+    def handle(action, args):
+        services.data_dir.mkdir(parents=True, exist_ok=True)
+        (services.data_dir / "auth").write_text(f"{action} {os.getpid()}")
+        return True
+
+    return ModelProvider(
+        "sdk-cli", ExternalProcess("fixture-cli", args=("--stdio",), auth_handler=handle),
+        aliases=("sdk-cli-short",), models=("fixture-1",),
+    )
+
+plugin.model_provider(build)
+"""
+
+_POOLED_MODEL = """
+import os
+from hermes_sdk import Plugin
+from hermes_sdk.models import ExternalProcess, ModelProvider
+
+plugin = Plugin()
+
+class Client:
+    chat = None
+
+    def __init__(self, **options):
+        self.options = options
+        self.pid = os.getpid()
+
+    def close(self):
+        pass
+
+def build(services):
+    def handle(action, args):
+        provider.logins().add(args.token, label=args.label, kind="token")
+        return True
+
+    provider = ModelProvider("sdk-pool", ExternalProcess(
+        "fixture-cli", login_args=("login",), login_dir_env_var="FIXTURE_CONFIG",
+        auth_handler=handle, client=Client,
+    ))
+    return provider
+
+plugin.model_provider(build)
+"""
+
+
+def _model_package(tmp_path, monkeypatch, mode, source):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(empty))
+    monkeypatch.setattr(providers, "_BUNDLED_PLUGINS_DIR", empty)
+    package = tmp_path / "plugins" / "cli-model"
+    package.mkdir(parents=True)
+    (package / "plugin.yaml").write_text("name: cli-model\nkind: model-provider\n")
+    (package / "__init__.py").write_text(source)
+    (tmp_path / "config.yaml").write_text(
+        f"plugins:\n  isolation: {mode}\n  enabled: [cli-model]\n"
+    )
+
+
+def _forget_mirror(name):
+    hermes_cli.auth.PROVIDER_REGISTRY.pop(name, None)
+    hermes_cli.auth_plugin_providers.PLUGIN_MIRRORED_PROVIDERS.discard(name)
+
+
+@pytest.mark.parametrize("mode", ["in_process", "host"])
+def test_sdk_external_process_is_captured_where_the_package_runs(tmp_path, monkeypatch, mode):
+    from agent.acp_client import ACPClient
+    from hermes_cli.auth_plugin_providers import dispatch_plugin_auth, pool_is_per_profile
+
+    _model_package(tmp_path, monkeypatch, mode, _CLI_MODEL)
+    manager = plugins.get_plugin_manager()
+    with isolated_provider_registry():
+        try:
+            manager.discover_and_load(force=True)
+            profile = providers.get_provider_profile("sdk-cli-short")
+            assert profile is not None, providers.plugin_load_errors()
+            assert profile is providers.get_provider_profile("sdk-cli")
+            assert (profile.auth_type, profile.process_command) == ("external_process", "fixture-cli")
+            assert tuple(profile.process_args) == ("--stdio",)
+            assert tuple(profile.fallback_models) == ("fixture-1",)
+            assert pool_is_per_profile("sdk-cli")
+            assert dispatch_plugin_auth("status", Namespace(), "sdk-cli") is True
+            action, pid = (tmp_path / "plugin-data" / "cli-model" / "auth").read_text().split()
+            assert action == "status" and (int(pid) != os.getpid()) == (mode == "host")
+            client = profile.create_client()
+            assert isinstance(client, ACPClient)
+            client.close()
+        finally:
+            _forget_mirror("sdk-cli")
+            manager.unload()
+            if host := manager._running_plugin_host():
+                host.shutdown()
+
+
+@pytest.mark.parametrize("mode", ["in_process", "host"])
+def test_sdk_pooled_logins_run_only_in_process(tmp_path, monkeypatch, mode):
+    from hermes_sdk.models import ExternalLogins
+
+    _model_package(tmp_path, monkeypatch, mode, _POOLED_MODEL)
+    manager = plugins.get_plugin_manager()
+    with isolated_provider_registry():
+        try:
+            manager.discover_and_load(force=True)
+            profile = providers.get_provider_profile("sdk-pool")
+            if mode == "host":
+                assert profile is None
+                error = providers.plugin_load_error("cli-model")
+                assert "overrides create_client()" in error and "plugins.isolation: in_process" in error
+                return
+            assert profile is not None, providers.plugin_load_errors()
+            from hermes_cli.auth_plugin_providers import dispatch_plugin_auth
+
+            assert dispatch_plugin_auth("add", Namespace(token="tok-work", label="work"), "sdk-pool")
+            assert [(x.label, x.state) for x in ExternalLogins("sdk-pool").logins()] == [("work", "active")]
+            client = profile.create_client(api_key="tok-work")
+            assert client is not None and (client.options["api_key"], client.pid) == ("tok-work", os.getpid())
+        finally:
+            _forget_mirror("sdk-pool")
             manager.unload()
             if host := manager._running_plugin_host():
                 host.shutdown()

@@ -28,11 +28,12 @@ from .platform import DirectHandler, GraphHandler, Platform, PlatformHandler
 from .services import ModelServices, Services, SetupContext
 
 if TYPE_CHECKING:
+    from .models import ModelProvider
     from .providers import MemoryProvider, Provider, ProviderProfile, TranscriptionProvider, TTSProvider
 
 OutputHandler = Callable[[HookContext, ModelOutput], str | None]
 _F = TypeVar("_F", bound=Callable[..., object])
-ModelFactory = Callable[[ModelServices], "ProviderProfile"]
+ModelFactory = Callable[[ModelServices], "ProviderProfile | ModelProvider"]
 SpeechFactory = Callable[[Services], "TTSProvider | TranscriptionProvider"]
 Setup = Callable[[SetupContext], Callable[[], None] | None]
 _Setup = TypeVar("_Setup", bound=Setup)
@@ -120,7 +121,7 @@ class Plugin:
         return tuple(self._providers.values())
 
     def model_provider(self, factory: ModelFactory) -> None:
-        """Build a model profile with package storage in a model-provider plugin."""
+        """Build a ModelProvider or ProviderProfile with package storage in a model-provider plugin."""
         declaration(factory).bind(None)
         self._models.append(factory)
 
@@ -263,7 +264,7 @@ class Plugin:
         self._add(Skill(name, location, description))
 
     def platform(self, platform: Platform) -> None:
-        """Declare a gateway text transport without exposing its native client."""
+        """Declare a gateway transport. Hermes builds one with `create` for each gateway adapter."""
         if platform.name in self._platforms:
             raise ValueError(f"Duplicate platform: {platform.name}")
         self._platforms[platform.name] = platform

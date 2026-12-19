@@ -1,7 +1,9 @@
-"""Exercise text delivery through the gateway's profile-scoped platform registry."""
+"""Exercise SDK transports through the gateway's profile-scoped platform registry."""
 
 import asyncio
+import gc
 import os
+from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
 
 import pytest
@@ -9,12 +11,16 @@ import pytest
 from gateway.config import PlatformConfig
 from gateway.platform_registry import platform_registry
 from gateway.platforms.msgraph_webhook import MSGraphWebhookAdapter
+from gateway.platforms.base import BasePlatformAdapter, SendResult
+from gateway.platforms.event import MessageEvent
 from gateway.run_plugin_rewire import (
     snapshot_platform_factories,
     wire_platform_handlers,
 )
 from hermes_cli import plugins
 from hermes_cli.plugin_validate import validate_plugin_dir
+
+_MODES = ["in_process", "host"]
 
 
 @pytest.fixture
@@ -48,27 +54,59 @@ def install(tmp_path, monkeypatch):
 
 
 _PACKAGE = """
+import asyncio
 import os
+import weakref
 from hermes_sdk import Plugin
-from hermes_sdk.platform import ChatInfo, DirectMessage, GraphNotification, Outbound, Platform, SendResult
+from hermes_sdk.platform import (
+    ApprovalCard, ChatInfo, DirectMessage, GraphNotification, Inbound, Outbound, Platform, Receipt,
+)
 
 plugin, group = Plugin(), Plugin()
-connected = False
+live = weakref.WeakSet()
+log = []
 
-async def connect(reconnect):
-    global connected
-    connected = reconnect
-    return connected
 
-async def disconnect():
-    global connected
-    connected = False
+class Courier:
+    def __init__(self, services):
+        self.inbox = asyncio.Queue()
+        self.listener = None
+        live.add(self)
 
-async def register(message: Outbound):
-    assert isinstance(message, Outbound)
-    if not connected:
-        return SendResult(error='offline')
-    return SendResult(message_id=f'{os.getpid()}:{message.chat_id}:{message.thread_id}:{message.reply_to}:{message.content}')
+    async def connect(self, dispatch, *, report_failure, is_reconnect):
+        self.dispatch, self.report = dispatch, report_failure
+        self.listener = asyncio.get_running_loop().create_task(self.listen())
+        return True
+
+    async def listen(self):
+        while True:
+            text = await self.inbox.get()
+            if text == 'drop':
+                await self.report('socket lost', retryable=True)
+                continue
+            try:
+                await self.dispatch(Inbound('room', 'u1', text, message_id='m1', thread_id='t'))
+            except RuntimeError as exc:
+                log.append(f'refused:{exc}')
+
+    async def disconnect(self):
+        if self.listener is not None:
+            self.listener.cancel()
+
+    async def send(self, message: Outbound) -> Receipt:
+        card = message.payload
+        if isinstance(card, ApprovalCard):
+            actions = ','.join(action for _, action, _ in card.actions)
+            return Receipt(True, message_id=f'{os.getpid()}:card:{card.request_id}:{actions}')
+        if message.chat_id == 'inbox':
+            self.inbox.put_nowait(message.text)
+        return Receipt(True, message_id=f'{os.getpid()}:{id(self)}:{message.thread_id}:{message.text}')
+
+    async def get_chat_info(self, chat_id):
+        names = {'log': ','.join(log), 'live': str(len(live)), 'inbox': ','.join(observed),
+                 'changes': ','.join(changes)}
+        return ChatInfo(names.get(chat_id, 'Room ' + chat_id), 'group')
+
 
 observed = []
 
@@ -84,17 +122,105 @@ async def accept(event: GraphNotification):
     assert isinstance(event, GraphNotification)
     changes.append(f'{os.getpid()}:{event.notification_id}:{event.meeting_id}')
 
-async def info(chat_id):
-    if chat_id == 'changes':
-        return ChatInfo(name=','.join(changes), type='channel')
-    if chat_id == 'inbox':
-        return ChatInfo(name=','.join(observed), type='dm')
-    return ChatInfo(name='Room ' + chat_id, type='group')
+def register(services):
+    return Courier(services)
 
-group.platform(Platform(name='courier', label='Courier', available=lambda: True,
-    connect=connect, disconnect=disconnect, send=register, get_chat_info=info))
+group.platform(Platform(name='courier', label='Courier', available=lambda: True, create=register, cards=True))
 plugin.include(group)
 """
+
+
+def _loaded(install, mode: str) -> tuple[plugins.PluginManager, int]:
+    manager = install(mode, _PACKAGE)
+    assert not manager.failed_loads()
+    host = manager._running_plugin_host()
+    assert (host is not None) == (mode == "host")
+    pid = host.pid if host else os.getpid()
+    assert (pid != os.getpid()) == (mode == "host")
+    return manager, pid
+
+
+def _adapter() -> BasePlatformAdapter:
+    adapter = platform_registry.create_adapter("courier", PlatformConfig(enabled=True))
+    assert isinstance(adapter, BasePlatformAdapter)
+    return adapter
+
+
+def _receipt(result: SendResult) -> list[str]:
+    assert result.success and result.message_id is not None
+    return result.message_id.split(":")
+
+
+async def _until(probe: Callable[[], Awaitable[bool]]) -> None:
+    for _ in range(500):
+        if await probe():
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError("condition never held")
+
+
+def _on_gateway_loop(monkeypatch: pytest.MonkeyPatch, loop: asyncio.AbstractEventLoop) -> None:
+    monkeypatch.setattr("gateway.run._gateway_runner_ref", lambda: SimpleNamespace(_gateway_loop=loop))
+
+
+@pytest.mark.parametrize("mode", _MODES)
+def test_transport_dispatches_after_connect_and_loses_a_failed_connection(install, mode, monkeypatch):
+    _, pid = _loaded(install, mode)
+    adapter = _adapter()
+    received = asyncio.Queue[MessageEvent]()
+    failures: list[tuple[str | None, bool]] = []
+
+    async def handle(event: MessageEvent) -> None:
+        received.put_nowait(event)
+
+    async def recover(failed: BasePlatformAdapter) -> None:
+        failures.append((failed.fatal_error_message, failed.fatal_error_retryable))
+
+    async def exercise() -> None:
+        _on_gateway_loop(monkeypatch, asyncio.get_running_loop())
+        adapter.set_message_handler(handle)
+        adapter.set_fatal_error_handler(recover)
+        assert await adapter.connect() and adapter.is_connected
+        sent = await adapter.send("inbox", "hello", metadata={"thread_id": "5"})
+        sender, _, thread, text = _receipt(sent)
+        assert (sender, thread, text) == (str(pid), "5", "hello")
+        event = await asyncio.wait_for(received.get(), 10)
+        assert (event.text, event.message_id) == ("hello", "m1")
+        assert (event.source.chat_id, event.source.user_id, event.source.thread_id) == ("room", "u1", "t")
+
+        await adapter.send("inbox", "drop")
+        await _until(lambda: asyncio.sleep(0, bool(failures)))
+        assert failures == [("socket lost", True)] and not adapter.is_connected
+        await adapter.send("inbox", "late")
+
+        async def refused() -> bool:
+            return (await adapter.get_chat_info("log"))["name"] != ""
+
+        await _until(refused)
+        assert (await adapter.get_chat_info("log"))["name"] == "refused:This platform connection has closed"
+        assert received.empty()
+        await adapter.disconnect()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("mode", _MODES)
+def test_each_adapter_owns_a_card_transport_until_it_is_dropped(install, mode):
+    _, pid = _loaded(install, mode)
+    adapters = [_adapter(), _adapter()]
+
+    async def exercise() -> None:
+        first, second = adapters
+        card = await second.send_exec_approval("room", "echo ok", "sk", allow_session=False, request_id="r1")
+        assert card.success and card.message_id == f"{pid}:card:r1:once,deny"
+        one, two = await first.send("room", "a"), await second.send("room", "b")
+        assert _receipt(one)[1] != _receipt(two)[1]
+        assert (await second.get_chat_info("live"))["name"] == "2"
+
+    asyncio.run(exercise())
+    adapters.pop(0)
+    gc.collect()
+    assert asyncio.run(adapters[0].get_chat_info("live"))["name"] == "1"
 
 
 class _PrivateClient(dict):
@@ -109,21 +235,17 @@ class _PrivateClient(dict):
         raise AssertionError("native value reached the wire encoder")
 
 
-@pytest.mark.parametrize("mode", ["in_process", "host"])
-def test_gateway_text_delivery(install, mode):
-    manager = install(mode, _PACKAGE)
-    assert not manager.failed_loads()
+@pytest.mark.parametrize("mode", _MODES)
+def test_listeners_receive_only_authorized_events(install, mode):
+    manager, pid = _loaded(install, mode)
     entry = platform_registry.get("courier")
     assert entry is not None
     assert not entry.trusted_inbound and not entry.allowlist_suppresses_pairing
     client = _PrivateClient()
-    config = PlatformConfig(enabled=True, extra={"client": client})
-    adapter = platform_registry.create_adapter("courier", config)
-    assert adapter is not None and adapter.config is config
-    host = manager._running_plugin_host()
-    assert (host is not None) == (mode == "host")
-    pid = host.pid if host else os.getpid()
-    assert (pid != os.getpid()) == (mode == "host")
+    adapter = platform_registry.create_adapter(
+        "courier", PlatformConfig(enabled=True, extra={"client": client})
+    )
+    assert adapter is not None
 
     def rewire():
         wire_platform_handlers(
@@ -131,12 +253,6 @@ def test_gateway_text_delivery(install, mode):
         )
 
     async def exercise():
-        assert await adapter.connect(is_reconnect=True) and adapter.is_connected
-        assert await adapter.get_chat_info("42") == {"name": "Room 42", "type": "group"}
-        result = await adapter.send(
-            "42", "hello", reply_to="8", metadata={"thread_id": "5", "client": client}
-        )
-        assert result.success and result.message_id == f"{pid}:42:5:8:hello"
         adapter._plugin_handlers_wired = {}
         rewire()
         rewire()
@@ -161,8 +277,7 @@ def test_gateway_text_delivery(install, mode):
         await receive(dm)
         dm.channel.type.name = "private"
         await receive(dm)
-        inbox = await adapter.get_chat_info("inbox")
-        assert inbox == {"name": f"{pid}:42:7:13:hello", "type": "dm"}
+        assert (await adapter.get_chat_info("inbox"))["name"] == f"{pid}:42:7:13:hello"
         graph = MSGraphWebhookAdapter(
             PlatformConfig(enabled=True, extra={"client_state": "fixture"})
         )
@@ -178,10 +293,6 @@ def test_gateway_text_delivery(install, mode):
         assert await graph._ingest_notification(notice) == "accepted"
         assert await graph._ingest_notification(notice) == "duplicate"
         assert (await adapter.get_chat_info("changes"))["name"] == f"{pid}:n1:42"
-        await adapter.disconnect()
-        refused = await adapter.send("42", "again")
-        assert not adapter.is_connected
-        assert not refused.success and refused.error == "offline"
 
         assert manager.unload("courier")
         assert not manager.get_platform_handler_factories("discord")

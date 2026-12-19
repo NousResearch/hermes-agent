@@ -27,6 +27,7 @@ from hermes_cli.plugins_state import PluginState
 if TYPE_CHECKING:
     from collections.abc import Awaitable
     from cron.execution_identity import CronExecution
+    from gateway.platform_adapter import PlatformAdapter
     from hermes_cli.plugin_events import PluginInventory, SubagentEvent
     from hermes_cli.plugin_media import PluginMedia
     from hermes_cli.plugin_oauth import PluginOAuth
@@ -774,15 +775,12 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
 
     def register_sdk_platform(
         self, name: str, label: str, *, available: Callable[[], bool],
-        connect: Callable[[bool], Awaitable[bool]], disconnect: Callable[[], Awaitable[None]],
-        send: Callable[[Payload], Awaitable[Payload]], chat_info: Callable[[str], Awaitable[Payload]],
+        create: Callable[[], PlatformAdapter], cards: bool,
     ) -> PluginRegistration | None:
-        """Only text callbacks can cross the host boundary. Hermes supplies the native factory."""
-        from hermes_cli.plugin_sdk.platform import adapter_factory
+        """``create`` builds one transport per gateway adapter; in the host it returns a hosted proxy."""
+        from gateway.platform_adapter import AdapterFactory
 
-        return self.register_platform(
-            name, label, adapter_factory(name, connect, disconnect, send, chat_info), available,
-        )
+        return self.register_platform(name, label, AdapterFactory(name, lambda _config: create(), cards), available)
 
     @_serialized_replacement
     def register_platform(
@@ -1102,7 +1100,11 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         return register_scoped_provider(self, "register_browser_provider", provider)
 
     @scoped_provider_registrar
-    def register_terminal_environment_provider(self, provider):
+    def register_terminal_environment_provider(self, provider, *, host_sandbox: bool = False):
+        if host_sandbox:
+            from hermes_cli.plugin_host import is_hosted_object
+            if is_hosted_object(provider):
+                provider._hermes_host_sandbox = True
         return register_scoped_provider(self, "register_terminal_environment_provider", provider)
 
     @scoped_provider_registrar

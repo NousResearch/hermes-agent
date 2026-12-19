@@ -71,7 +71,8 @@ HOST_REMOTE_FACADES: frozenset[str] = frozenset({
 })
 
 # Object-taking ctx methods and the ABC the parent checks. The host sends the object's method table
-# and the parent builds a subclass of that ABC whose methods run in the host.
+# and the parent builds a subclass of that ABC whose methods run in the host. A factory passed to one
+# of these methods (``register_sdk_platform(create=...)``) returns an object of that ABC the same way.
 HOST_OBJECT_BASES: dict[str, str] = {
     "register_image_gen_provider": "agent.image_gen_provider:ImageGenProvider",
     "register_video_gen_provider": "agent.video_gen_provider:VideoGenProvider",
@@ -85,7 +86,28 @@ HOST_OBJECT_BASES: dict[str, str] = {
     "register_context_engine": "agent.context_engine.contract:ContextEngine",
     "register_context_reference": "agent.context_references:ContextReferenceProvider",
     "register_memory_provider": "agent.memory_provider:MemoryProvider",
+    "register_sdk_platform": "gateway.platform_adapter:PlatformAdapter",
 }
+
+HOST_RESULT_BASES = (
+    "agent.transcription_provider:TranscriptionStreamSession",
+    "agent.terminal_env_provider:HostSandbox",
+)
+
+
+def loaded_host_bases() -> Generator[type, None, None]:
+    """Resolve provider identities without importing unrelated plugins during a call."""
+    from hermes_agent.compat.finder import current_name
+    from hermes_agent.compat.moves import MOVES
+
+    for ref in (*HOST_OBJECT_BASES.values(), *HOST_RESULT_BASES):
+        module, attr = ref.split(":")
+        for name in (module, current_name(module, MOVES)):
+            base = getattr(sys.modules.get(name), attr, None)
+            if isinstance(base, type):
+                yield base
+                break
+
 
 # Hooks whose payload carries live handles (the gateway runner, the session store). In the host the
 # callback receives placeholders for those fields, so a plugin that uses them needs in-process.

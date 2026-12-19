@@ -1,10 +1,45 @@
 """Capabilities bound to one plugin activation. A service never selects a profile by name."""
 
+import importlib
 import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal, Protocol, TypedDict, get_args
+from typing import TYPE_CHECKING, Literal, Protocol, TypedDict, get_args
+
+if TYPE_CHECKING:
+    from cron.execution_identity import CronExecution
+    from hermes_cli.plugin_events import PluginInventory, RegisteredPlugin, RegisteredTool
+    from hermes_cli.plugin_media import NativeImage, SpeechAudio, SpeechSettings, Transcript
+
+__all__ = [
+    "CronExecution",
+    "LlmService",
+    "MediaKind",
+    "MediaService",
+    "ModelServices",
+    "NativeImage",
+    "NavigationDecision",
+    "OAuthError",
+    "OAuthFailure",
+    "OAuthResponse",
+    "OAuthService",
+    "OAuthState",
+    "OAuthStatus",
+    "PluginInventory",
+    "PolicyService",
+    "RedactionService",
+    "RegisteredPlugin",
+    "RegisteredTool",
+    "SecretsService",
+    "Services",
+    "SessionService",
+    "SettingsService",
+    "SetupContext",
+    "SpeechAudio",
+    "SpeechSettings",
+    "Transcript",
+]
 
 MediaKind = Literal["audio", "images", "videos"]
 
@@ -95,12 +130,48 @@ class PolicyService(Protocol):
         """
         ...
 
-    def download_image(self, url: str) -> str:
-        """Cache a generated image using the host's redirect checks and 25 MiB limit."""
-        ...
-
     def cache_path(self, path: str) -> str:
         """Translate an existing host cache path for the active terminal backend."""
+        ...
+
+
+class MediaService(Protocol):
+    """Speech and generated media through the profile's selected routes and native policy."""
+
+    def settings(self) -> "SpeechSettings":
+        """Effective speech choices, without provider credentials."""
+        ...
+
+    def transcribe(self, path: str, *, model: str | None = None) -> "Transcript":
+        """Transcribe with the profile's selected provider and the host's file and upload checks."""
+        ...
+
+    def transcribe_local(self, path: str, *, model: str | None = None) -> "Transcript":
+        """Use an installed local recognizer only. Never installs one or uploads the recording."""
+        ...
+
+    def synthesize(self, text: str) -> "SpeechAudio":
+        """Speak with the configured backend. A long reply can produce several files."""
+        ...
+
+    def stream_pcm(self, text: str, receive: Callable[[bytes, int], bool]) -> bool:
+        """Send mono signed PCM16 chunks and their sample rate to a synchronous receiver.
+
+        Return anything but `True` from the receiver to stop after that chunk. The result is
+        `False` when no audio was delivered.
+        """
+        ...
+
+    def cache(self, kind: Literal["image", "video"], url: str) -> str:
+        """Cache an expiring provider URL with the host's redirect checks and size limits."""
+        ...
+
+    def accepts_images(self) -> bool:
+        """Whether the current model route accepts images inline in tool results."""
+        ...
+
+    async def native_image(self, source: str, question: str) -> "NativeImage":
+        """Prepare an inline image for the current model without a separate vision call."""
         ...
 
 
@@ -193,6 +264,7 @@ class SessionService:
     session_id: str
     _cwd: Callable[[], str] = field(repr=False)
     _surface: Callable[[], str] = field(repr=False)
+    _cron: Callable[[], "CronExecution | None"] = field(repr=False)
 
     @property
     def cwd(self) -> str:
@@ -203,6 +275,14 @@ class SessionService:
     def surface(self) -> str:
         """The calling client or messaging platform, empty outside a session."""
         return self._surface()
+
+    @property
+    def cron(self) -> "CronExecution | None":
+        """The scheduled job run executing this call in this profile, else `None`.
+
+        Delegated child agents read `None`: they are not the scheduled run.
+        """
+        return self._cron()
 
 
 @dataclass(frozen=True, slots=True)
@@ -228,10 +308,21 @@ class Services:
     redaction: RedactionService
     policy: PolicyService
     oauth: OAuthService
+    _media_service: Callable[[], MediaService] = field(repr=False)
     _directory: Callable[[], Path] = field(repr=False)
     _home: Callable[[], Path] = field(repr=False)
     _media: Callable[[MediaKind], Path] = field(repr=False)
     _has_provider: Callable[[str, str], bool] = field(repr=False)
+    _inventory: Callable[[], "PluginInventory"] = field(repr=False)
+
+    @property
+    def media(self) -> MediaService:
+        """Speech, cached media and inline images for the serving profile."""
+        return self._media_service()
+
+    def inventory(self) -> "PluginInventory":
+        """Plugins and tools registered in this profile now. Listing a tool does not grant a call."""
+        return self._inventory()
 
     def has_provider(self, family: str, name: str) -> bool:
         """Check a plugin provider slot in this profile, not credentials or readiness.
@@ -272,3 +363,29 @@ class SetupContext:
     def on_cleanup(self, callback: Callable[[], None]) -> None:
         """Release an acquired resource even if a later setup step fails."""
         self._on_unload(callback)
+
+
+def _exports() -> dict[str, str]:
+    return {
+        "CronExecution": "cron.execution_identity",
+        "NativeImage": "hermes_cli.plugin_media",
+        "PluginInventory": "hermes_cli.plugin_events",
+        "RegisteredPlugin": "hermes_cli.plugin_events",
+        "RegisteredTool": "hermes_cli.plugin_events",
+        "SpeechAudio": "hermes_cli.plugin_media",
+        "SpeechSettings": "hermes_cli.plugin_media",
+        "Transcript": "hermes_cli.plugin_media",
+    }
+
+
+def __getattr__(name: str) -> object:
+    module = _exports().get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(importlib.import_module(module), name)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    return sorted({*globals(), *__all__})

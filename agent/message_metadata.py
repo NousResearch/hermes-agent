@@ -227,10 +227,14 @@ def typed_ask_fields(msg: Mapping[str, Any]) -> Optional[dict]:
 
 def replay_metadata_fields(msg: Mapping[str, Any]) -> dict:
     """``scaffolding_replay_fields`` plus the typed-ask stamp (``previous_message`` must not read a
-    multimodal turn's flattened injected context back)."""
+    multimodal turn's flattened injected context back) and ``display_kind`` (notification rows must
+    classify the same after a history rebuild as they did live; it is persistence-only, so the
+    wire/prefix is unaffected)."""
     fields = scaffolding_replay_fields(msg)
     if (typed := typed_ask_text(msg)) is not None:
         fields["display_metadata"] = {**fields.get("display_metadata", {}), TYPED_ASK: typed}
+    if isinstance(msg.get("display_kind"), str) and msg["display_kind"]:
+        fields["display_kind"] = msg["display_kind"]
     return fields
 
 

@@ -756,19 +756,18 @@ class PluginLoaderMixin:
                 from hermes_cli.plugins_ledger import _loaded_hook_source
 
                 self._drop_fallback_hooks(_loaded_hook_source(loaded))
+            else:
+                # No register(): what the attempt registered (declared locales, its tool-override policy) must
+                # not stay live beside whatever loads in its place (a bundled fallback, #125437 R).
+                self._unwind_failed_load(plugin_key)
         except (Exception, SystemExit) as exc:
             # SystemExit too: a plugin module with an unguarded ``main()``/``sys.exit()`` must not take the
             # whole process (and every other plugin's registry) down with it; KeyboardInterrupt still propagates.
             # PluginLoadTimeout lands here as well: the abandoned worker's later registrations are refused
             # by ``ctx``, and whatever it registered before hanging is disposed below.
-            owned = [r for r in self._registration_order if r.plugin_key == plugin_key]
-            self._dispose_registrations(owned)
-            self._forget_registrations(owned)
+            self._unwind_failed_load(plugin_key)
             loaded.error = _load_error_text(exc)
             loaded.load_failed = True
-            # register() may have subscribed before raising; a failed plugin must leave no callable reachable
-            # from later event dispatch.
-            self._remove_plugin_subscriptions(plugin_key)
             logger.warning("Failed to load plugin '%s': %s", manifest.name, _load_error_text(exc), exc_info=_PLUGINS_DEBUG)
         # The failure path swept this plugin's whole ledger (not just the registration_start slice), so
         # discovery-time pre-registrations are gone too.
@@ -778,6 +777,16 @@ class PluginLoaderMixin:
         if not loaded.enabled:
             self._predeclared_tools.pop(plugin_key, None)
         self._plugins[plugin_key] = loaded
+
+    def _unwind_failed_load(self, plugin_key: str) -> None:
+        """Dispose everything an unsuccessful load attempt of *plugin_key* registered, and its subscriptions:
+        register() may have subscribed before failing, and a failed plugin must leave no callable reachable
+        from later event dispatch."""
+        host: Any = self  # the PluginManager host owns the registration ledger
+        owned = [r for r in host._registration_order if r.plugin_key == plugin_key]
+        host._dispose_registrations(owned)
+        host._forget_registrations(owned)
+        host._remove_plugin_subscriptions(plugin_key)
 
     @staticmethod
     def _is_manifest_only_language_pack(manifest: PluginManifest) -> bool:

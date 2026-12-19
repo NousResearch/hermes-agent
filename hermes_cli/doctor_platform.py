@@ -1077,17 +1077,20 @@ def _check_windows_profile_home_leftovers(should_fix: bool, f: Finding) -> None:
 
     profiles = Path(get_default_hermes_root()) / "profiles"
     found = False
-    pinned = _user_env_hermes_home()
-    if pinned and Path(pinned).parent.exists() and os.path.normcase(str(Path(pinned).parent.resolve())) == \
+    pinned = _user_env_hermes_home()  # kept as written (%USERPROFILE%\...) for display
+    from hermes_constants import _expand_hermes_home
+
+    expanded = _expand_hermes_home(pinned) if pinned else None  # REG_EXPAND_SZ: expanded as Hermes does
+    if expanded is not None and expanded.parent.exists() and os.path.normcase(str(expanded.parent.resolve())) == \
             os.path.normcase(str(profiles.resolve())):
         found = True
         _section("Profile Leftovers")
         check_warn(f"Your Windows user environment sets HERMES_HOME to the profile folder {pinned}")
         f.manual_issues.append(
-            f"Every Hermes command runs as profile '{Path(pinned).name}', updates included, because the Windows "
+            f"Every Hermes command runs as profile '{expanded.name}', updates included, because the Windows "
             f"user environment sets HERMES_HOME={pinned}. Remove it (Settings > System > About > Advanced system "
             "settings > Environment Variables, or `reg delete HKCU\\Environment /v HERMES_HOME /f`), open a new "
-            f"terminal, and use `hermes -p {Path(pinned).name}` for that profile.")
+            f"terminal, and use `hermes -p {expanded.name}` for that profile.")
     first = shutil.which("hermes")
     if first and _under(Path(first), profiles):
         if not found:

@@ -681,17 +681,26 @@ def _check_plugins_in_both_lists(should_fix: bool, f: Finding) -> None:
 @doctor_check("")  # best-effort: an unreadable plugin tree is discovery's finding
 def _check_shadowed_bundled_plugins(should_fix: bool, f: Finding) -> None:
     """A same-named copy under the user (or project) plugins dir overrides the bundled plugin by design;
-    one left behind by an older install silently keeps old code running after updates (#125437 R)."""
+    one left behind by an older install can keep old code in charge after updates (#125437 R). Covers agent
+    plugins (plugin.yaml) and dashboard plugins (dashboard/manifest.json, e.g. Kanban). Reported neutrally:
+    discovery alone says which copy is preferred, not which one loaded."""
     from hermes_cli.plugins_discovery import collect_directory_manifests, shadowed_bundled_manifests
-    shadowed = shadowed_bundled_manifests(collect_directory_manifests())
-    if not shadowed:
+    lines = [(key, override.path, override.version, bundled.version)
+             for key, (override, bundled) in sorted(shadowed_bundled_manifests(collect_directory_manifests()).items())]
+    try:
+        from hermes_cli.web_server_dashboard import _discover_dashboard_plugins
+        lines += [(f"{p['name']} (dashboard)", str(Path(p["_dir"]).parent), p.get("version"), p["_bundled"].get("version"))
+                  for p in _discover_dashboard_plugins() if p.get("_bundled") and p.get("source") != "bundled"]
+    except ImportError:  # a minimal environment without the web stack has no dashboard plugins to override
+        pass
+    if not lines:
         return
-    _section("Bundled Plugins Overridden by Your Copies")
-    for key, (override, bundled) in sorted(shadowed.items()):
-        check_warn(f"{key}: your copy at {override.path} replaces the bundled one",
-                   f"(yours {override.version or 'unversioned'}, bundled {bundled.version or 'unversioned'})")
-        f.manual_issues.append(f"Plugin '{key}' loads from {override.path} instead of the copy that ships with "
-                               f"Hermes. If you did not mean to override it, remove that folder.")
+    _section("Bundled Plugins With an Override")
+    for key, path, yours, bundled in lines:
+        check_warn(f"{key}: your copy at {path} overrides the bundled one",
+                   f"(yours {yours or 'unversioned'}, bundled {bundled or 'unversioned'})")
+        f.manual_issues.append(f"Plugin '{key}' has your copy at {path}, which Hermes prefers over the copy that "
+                               f"ships with it. If you did not mean to override it, remove that folder.")
 
 
 @doctor_check("")  # best-effort: profile enumeration must never break doctor

@@ -95,22 +95,35 @@ def _corpus_turn(rng, agent):
 
 def test_generated_turns_select_the_current_row_by_identity_only(tmp_path, monkeypatch):
     """#140650 property: over generated turns (human or notice-opened, behind any unanswered notice / model-switch
-    marker / todo snapshot / steer / LSP row, with identical or quoted historical text, a folded todo snapshot,
-    in-turn notes), the anchor is the row holding this turn's uid (or -1), no historical row's text or platform id
-    is rewritten, the turn's text is stored once, and the stored result is exactly the rows after the anchor."""
+    marker / todo snapshot / steer / LSP row, live or restored from the store as one composite; identical or quoted
+    historical text; a folded todo snapshot; a tool round with a /steer; then no compaction, a context engine that
+    drops every uid, or a compaction that summarizes the turn's row away; in-turn notes; a compressed receipt):
+    the anchor is the row holding this turn's uid, or -1 once it is gone, and then nothing is overridden or
+    exported; no other row's text or platform id changes; the flushed row holds the turn's text once; the stored
+    result is the rows after the anchor (only the reply once the anchor is gone) and never the merge layout."""
     import copy
+    import json
     import random
 
     from agent.conversation_compression import _fold_todo_snapshot
+    from agent.prompt_builder import steer_user_row
+    from agent.session_persistence import _db_flush_row
     from agent.turn_context import (
         _bind_turn_identity, _reset_per_turn_agent_state, _stage_turn_user_message, export_current_turn_boundary,
     )
     from agent.turn_context_compaction import _reanchor
     from agent.turn_finalizer import _close_transcript_tail
     from agent.turn_iteration_prep import prepare_iteration
+    from gateway.platforms.api_server_turn_boundary import response_turn_start_index
     from session_rules.results import compact_result
+    from session_rules.turns import mint_uid, repair_message_sequence
     from tools.todo_tool import TodoStore
 
+    def holder(messages, uid):
+        return max((i for i, m in enumerate(messages)
+                    if uid in (m.get("message_uid"), *(m.get("_absorbed_message_uids") or ()))), default=-1)
+
+    plain = lambda rows: [{k: v for k, v in m.items() if k != "_merged_turn_spans"} for m in rows]
     agent = _agent(tmp_path, monkeypatch)
     rng = random.Random(140650)
     try:
@@ -119,6 +132,10 @@ def test_generated_turns_select_the_current_row_by_identity_only(tmp_path, monke
             if rng.random() < 0.6:
                 agent._todo_store.write([{"id": "1", "content": "step", "status": "pending"}])
             history, tail, wire, clean, kind, fold, gate, note = _corpus_turn(rng, agent)
+            mode, steer, compressed = rng.choice([None, None, "strip", "drop"]), rng.random() < 0.5, rng.random() < 0.3
+            if tail and rng.random() < 0.3:  # restored from the store: the read repair folds the tail into a composite
+                tail = [{**m, "message_uid": mint_uid()} for m in tail]
+                repair_message_sequence(None, tail)
             _reset_per_turn_agent_state(agent)
             agent._current_turn_id = f"turn-{case}"
             _bind_turn_identity(agent, None, None, clean, None, "pid-current")
@@ -131,27 +148,51 @@ def test_generated_turns_select_the_current_row_by_identity_only(tmp_path, monke
             stripped = sum(str(m["content"]).count(clean) for m in history) - sum(
                 str(m["content"]).count(clean) for m in messages[:len(history)])
             history = copy.deepcopy(messages[:len(history)])
-            idx = _reanchor(agent, messages, wire)
-            prep = prepare_iteration(agent, messages=messages, api_call_count=1, user_message=wire, current_turn_user_idx=idx)
+            prep = prepare_iteration(agent, messages=messages, api_call_count=1, user_message=wire,
+                                     current_turn_user_idx=_reanchor(agent, messages, wire))
             messages = prep.messages
+            label = f"case {case} {mode}: {[m.get('content', '')[:20] for m in messages]}"
+            anchor = holder(messages, uid)
+            assert anchor >= 0 and prep.current_turn_user_idx == agent._persist_user_message_idx == anchor, label
+            assert messages[:len(history)] == history, label  # history rows: text and platform ids untouched
+            assert "\n".join(str(m["content"]) for m in messages).count(clean) == before - stripped + 1, label
+            messages += [{"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}]},
+                {"role": "tool", "tool_call_id": "c1", "content": "file body"}]
+            if steer:
+                messages.append(steer_user_row("use the staging cluster"))
+            if mode == "strip":  # a context engine rebuilding rows from role/content only
+                messages = [{k: m[k] for k in ("role", "content", "display_kind", "tool_calls", "tool_call_id") if k in m}
+                            for m in messages]
+            elif mode == "drop":  # the turn's row summarized away; protected head and the tool tail survive
+                head = messages[:2] if anchor >= 2 and messages[1]["role"] == "assistant" else []
+                messages = head + [{"role": "user", "content": "[CONTEXT COMPACTION] summary"}] + messages[anchor + 1:]
+            idx = _reanchor(agent, messages, wire)
+            anchor, pre = holder(messages, uid), [m.get("content") for m in messages]
+            assert idx == anchor, label
             if gate:
                 messages += [{"role": "assistant", "content": "draft"}, {"role": "user", "content": note or "nudge"}]
-            prep = prepare_iteration(agent, messages=messages, api_call_count=2, user_message=wire,
-                                     current_turn_user_idx=prep.current_turn_user_idx)
+            prep = prepare_iteration(agent, messages=messages, api_call_count=2, user_message=wire, current_turn_user_idx=idx)
             messages = prep.messages
             _close_transcript_tail(agent, messages, "new reply", False, False)
             exported = export_current_turn_boundary(agent, {"messages": copy.deepcopy(messages)}, wire)
-            stored = compact_result({"result": exported}, user_message=wire)["result"]["messages"]
+            stored = compact_result({"result": {**exported, "_compressed": compressed}}, user_message=wire)["result"]
 
-            anchor = max(i for i, m in enumerate(messages)  # the row the repair kept this turn's uid on
-                         if uid in (m.get("message_uid"), *(m.get("_absorbed_message_uids") or ())))
-            label = f"case {case}: {[m.get('content', '')[:20] for m in messages]}"
-            assert anchor >= 0 and prep.current_turn_user_idx == agent._persist_user_message_idx == anchor, label
-            assert messages[:len(history)] == history, label  # history rows: text and platform ids untouched
-            assert [i for i, m in enumerate(messages) if m.get("platform_message_id") == "pid-current"] == [anchor], label
-            text = "\n".join(str(m["content"]) for m in messages)
-            assert text.count(clean) == before - stripped + 1, label  # the event/ask is stored once, not twice
-            assert stored == messages[anchor + 1:], label
+            assert prep.current_turn_user_idx == agent._persist_user_message_idx == anchor, label
+            assert all(messages[i].get("content") == pre[i] for i in range(len(pre)) if i != anchor), label
+            assert [i for i, m in enumerate(messages) if m.get("platform_message_id") == "pid-current"] == (
+                [anchor] if anchor >= 0 and mode != "strip" else []), label
+            if mode is None:  # closed and overridden: still once
+                assert "\n".join(str(m["content"]) for m in messages).count(clean) == before - stripped + 1, label
+            if anchor >= 0:  # the row the flush writes holds the turn's text as often as the live row
+                assert _db_flush_row(agent, messages[anchor], True)["content"].count(clean) == str(
+                    messages[anchor]["content"]).count(clean), label
+            else:
+                assert "current_turn_user_idx" not in exported, label
+            assert "_merged_turn_spans" not in json.dumps(stored), label
+            start = anchor + 1 if anchor >= 0 else len(messages) - 1
+            assert stored["messages"] == plain(messages if compressed else messages[start:]), label
+            assert response_turn_start_index(history, wire, stored) == (start if compressed else 0), label
             if gate and note:
                 assert messages[-2]["content"] == note, label  # an in-turn note is never overwritten
     finally:
@@ -159,42 +200,66 @@ def test_generated_turns_select_the_current_row_by_identity_only(tmp_path, monke
 
 
 def test_run_conversation_keeps_history_when_the_turn_merges_after_a_notice(tmp_path, monkeypatch):
-    """Production entry: a turn admitted after an unanswered completion notice and a model-switch marker, with the
-    same text asked earlier. The real loop merges the rows; the earlier ask and its platform id stay put, the
-    turn's clean text is written once onto the merged row, and the stored result holds only this turn's reply."""
+    """Production entry: a session restored from state.db whose two unanswered model-switch markers the read repair
+    folded into one composite, with a human ask earlier. A process completion opens the turn; turn-start compaction
+    (no summary model) folds the pending todo list, and the real loop merges the event onto the composite. The
+    earlier ask and its platform id stay put, the event is written once on its own id, and the compressed receipt
+    settled into state.db holds the event once, no merge layout, and starts at this turn's reply."""
+    import json
     from types import SimpleNamespace
     from unittest.mock import MagicMock, patch
 
-    from session_rules.results import compact_result
+    from gateway.platforms.api_server import APIServerAdapter
+    from gateway.platforms.api_server_turn_boundary import response_turn_start_index
+    from gateway.session_results import prepare_result
     from tests.agent.test_run_agent import _mock_assistant_msg
+    from tests.fixtures.storage_seed import seed_messages, seed_session, settle_claim
+    from tools.todo_tool import TodoStore
 
     agent = _agent(tmp_path, monkeypatch)
     agent.client = MagicMock()
     agent.client.chat.completions.create.side_effect = [SimpleNamespace(
         id="c", model="m", usage=None,
         choices=[SimpleNamespace(index=0, message=_mock_assistant_msg(content="new answer"), finish_reason="stop")])]
-    agent.compression_enabled = False
-    ask, wire = "please continue the deploy", '[Replying to: "make the change"]\n\nplease continue the deploy'
-    notice = "[IMPORTANT: Background process proc_a completed normally (exit code 0).]"
-    history = [{"role": "user", "content": ask, "platform_message_id": "pid-old"},
-               {"role": "assistant", "content": "old answer"},
-               {"role": "user", "content": notice, "display_kind": "internal_notification"},
-               {"role": "user", "content": "[System: The active model for this chat has changed.]",
-                "display_kind": "model_switch"}]
+    agent._todo_store = TodoStore()
+    agent._todo_store.write([{"id": "1", "content": "step", "status": "pending"}])
+    agent.compression_enabled = agent.compression_in_place = True
+    compressor = agent.context_compressor
+    compressor.tail_token_budget, compressor.threshold_tokens = 4000, 8000
+    compressor.should_defer_preflight_to_real_usage = lambda _tokens: False
+    ask, notice = "please continue the deploy", "[IMPORTANT: Background process proc_a completed normally (exit code 0).]"
+    marker = {"role": "user", "content": "[System: The active model for this chat has changed.]", "display_kind": "model_switch"}
+    db, sid = agent._session_db, agent.session_id
     try:
+        seed_session(db, sid, "telegram")
+        seed_messages(db, sid, *[{"role": ("user", "assistant")[i % 2], "content": f"line {i} " * 700} for i in range(20)],
+                      {"role": "user", "content": ask, "platform_message_id": "pid-old"},
+                      {"role": "assistant", "content": "old answer"}, dict(marker))
+        history = [m.as_openai_message() for m in db.messages.read_resume_conversations(sid).model]
+        assert history[-1]["display_kind"] == "model_switch"  # restored, unanswered
+        agent._session_db_created = True
         with patch.object(agent, "_save_trajectory"), patch.object(agent, "_cleanup_task_resources"):
-            result = agent.run_conversation(wire, conversation_history=[dict(m) for m in history],
-                                            persist_user_message=ask, persist_user_platform_id="pid-new")
+            result = agent.run_conversation(notice, conversation_history=history, persist_user_platform_id="pid-new",
+                                            persist_user_display_kind="internal_notification")
+        result, usage = APIServerAdapter._finish_turn_result(
+            None, agent, result, sid, route=None, requested_runtime=None, route_source=None, confirmed_runtime_lock=False)
         messages = result["messages"]
-        assert (messages[0]["content"], messages[0]["platform_message_id"]) == (ask, "pid-old")
-        idx = result["current_turn_user_idx"]
-        assert messages[idx]["content"].startswith(notice) and messages[idx]["content"].endswith(ask)
-        assert [m.get("platform_message_id") for m in messages] == ["pid-old", None, "pid-new", None]
-        assert sum(str(m["content"]).count(ask) for m in messages) == 2  # the earlier ask + this turn, once
-        rows = [row.as_wire_row() for row in agent._session_db.messages.read_transcript(agent.session_id)]
-        assert [(r["content"], r.get("platform_message_id")) for r in rows if r["role"] == "user"] == [
-            (ask, "pid-new")]  # state.db: this turn's clean text once, on its own id; history never re-written
-        assert [m["content"] for m in compact_result({"result": result}, user_message=wire)["result"]["messages"]] == [
+        assert result.get("_compressed") and messages[result["current_turn_user_idx"]]["content"].count(notice) == 1
+        assert sum(str(m["content"]).count(notice) for m in messages) == 1
+        rows = [(r.get("platform_message_id"), r["content"]) for r in
+                (row.as_wire_row() for row in db.messages.read_transcript(sid)) if r["role"] == "user"]
+        assert ("pid-old", ask) in rows and sum(text.count(ask) for _, text in rows) == 1
+        assert [(pid, text.count(notice)) for pid, text in rows if notice in text] == [("pid-new", 1)]
+        outcome, prepared = prepare_result({"payload": {"text": notice}}, "new answer", "completed",
+                                           {"result": result, "usage": usage})
+        epoch = db.runtime.begin_epoch(instance_id=sid)
+        db.admissions.admit(epoch=epoch, principal_id="t", session_id=sid, request_id="r", payload={"text": notice})
+        claim = db.admissions.claim(epoch=epoch, session_id=sid)
+        settle_claim(db, claim, outcome, prepared)
+        saved = db.admissions.settled_result(admission_id=claim.admission_id).result["result"]
+        assert "_merged_turn_spans" not in json.dumps(saved)
+        assert sum(str(m.get("content")).count(notice) for m in saved["messages"]) == 1
+        assert [m["content"] for m in saved["messages"][response_turn_start_index(history, notice, saved):]] == [
             "new answer"]
     finally:
         agent._session_db.close()

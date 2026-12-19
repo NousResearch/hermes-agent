@@ -81,3 +81,18 @@ def test_prepare_spoken_text_closes_colon_on_single_line():
     assert prepare_spoken_text("Here is the list:") == "Here is the list."
     # ...but a digit-preceded colon is a ratio and must stay intact.
     assert prepare_spoken_text("Final score 3:2") == "Final score 3:2"
+
+
+def test_prepare_spoken_text_keeps_underscores_inside_identifiers():
+    # #167860: the underscore-italic pattern used to pair any two lone
+    # underscores, so "_is_dense_identifier" came out as "isdense_identifier".
+    assert prepare_spoken_text("Call _is_dense_identifier to check.") == "Call _is_dense_identifier to check."
+    assert prepare_spoken_text("snake_case_name stays") == "snake_case_name stays"
+    assert prepare_spoken_text("__init__ and __main__") == "__init__ and __main__"
+
+
+def test_prepare_spoken_text_still_strips_underscore_emphasis():
+    assert prepare_spoken_text("this is _italic_ text") == "this is italic text"
+    assert prepare_spoken_text("(_aside_) and _end_.") == "(aside) and end."
+    assert prepare_spoken_text("an _emph phrase_ ok") == "an emph phrase ok"
+    assert prepare_spoken_text("__bold text__ here") == "bold text here"

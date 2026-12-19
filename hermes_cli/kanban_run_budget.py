@@ -94,3 +94,13 @@ def assert_budget_edit_allowed():
 
     if owned_kanban_task():
         raise ValueError("max_worker_runs is owner-managed; workers cannot edit run budgets")
+
+
+def budget_edit_value(value, clear: bool, unset) -> tuple[bool, int | None]:
+    """``edit_task``'s budget arguments -> (is a budget edit, validated cap or None)."""
+    if value is unset and not clear:
+        return False, None
+    assert_budget_edit_allowed()
+    if clear and value is not unset:
+        raise ValueError("pass max_worker_runs or clear_max_worker_runs, not both")
+    return True, validate_max_worker_runs(None if clear else value)

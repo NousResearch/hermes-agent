@@ -1364,11 +1364,12 @@ def _inherit_notify_subs(
     )
 
 
+_TASK_WITH_RUNS = ("SELECT tasks.*, (SELECT COUNT(*) FROM task_runs WHERE task_id = tasks.id) "
+                   "AS worker_runs_used FROM tasks")
+
+
 def get_task(conn: sqlite3.Connection, task_id: str) -> Optional[Task]:
-    row = conn.execute(
-        "SELECT tasks.*, (SELECT COUNT(*) FROM task_runs WHERE task_id = tasks.id) "
-        "AS worker_runs_used FROM tasks WHERE id = ?", (task_id,),
-    ).fetchone()
+    row = conn.execute(_TASK_WITH_RUNS + " WHERE id = ?", (task_id,)).fetchone()
     return Task.from_row(row) if row else None
 
 
@@ -1383,8 +1384,7 @@ def list_tasks(
 ) -> list[Task]:
     if status is not None and status not in VALID_STATUSES:
         raise ValueError(f"status must be one of {sorted(VALID_STATUSES)}")
-    query = ("SELECT tasks.*, (SELECT COUNT(*) FROM task_runs WHERE task_id = tasks.id) "
-             "AS worker_runs_used FROM tasks WHERE 1=1")
+    query = _TASK_WITH_RUNS + " WHERE 1=1"
     params: list[Any] = []
     for col, val in (
         ("assignee", _canonical_assignee(assignee)), ("status", status), ("tenant", tenant),
@@ -1934,37 +1934,6 @@ def _synthesize_ended_run(
 
 # --- Dependency resolution (todo -> ready) ---
 
-def _has_sticky_block(conn: sqlite3.Connection, task_id: str) -> bool:
-    """True when the newest ``blocked``/``unblocked``/``gave_up`` event says the
-    block must wait for an operator: an explicit ``kanban_block`` (#28712), or a
-    breaker trip ``_record_task_failure`` stamped ``sticky`` — the clean-exit
-    protocol-violation budget or a systemic same-error wave. Those trip on a
-    policy independent of ``consecutive_failures``, so ``recompute_ready``'s
-    counter check cannot see them — without this the trip is promoted back to
-    ``ready`` in the same tick and the card respawns forever. A plain
-    (unified-budget) ``gave_up`` carries no marker and is judged by the counter,
-    so raising ``failure_limit`` or ``assign_task`` to a fresh profile still
-    releases it unless a separate run-budget hold awaits explicit unblock;
-    a task with no such event at all (direct DB edit) auto-recovers.
-    """
-    row = conn.execute(
-        "SELECT kind FROM task_events "
-        "WHERE task_id = ? AND kind IN ('blocked', 'unblocked') "
-        "ORDER BY id DESC LIMIT 1", (task_id,),
-    ).fetchone()
-    if row and row["kind"] == "blocked":
-        return True
-    trip = conn.execute(
-        "SELECT payload FROM task_events "
-        "WHERE task_id = ? AND kind = 'gave_up' AND id > COALESCE("
-        "  (SELECT MAX(id) FROM task_events WHERE task_id = ? AND kind = 'unblocked'), 0) "
-        "ORDER BY id DESC LIMIT 1", (task_id, task_id),
-    ).fetchone()
-    from hermes_cli.kanban_run_budget import pending_budget_exhaustion
-    return ((bool(trip) and bool(_json_dict(trip["payload"]).get("sticky")))
-            or pending_budget_exhaustion(conn, task_id) is not None)
-
-
 def _latest_event(
     conn: sqlite3.Connection, task_id: str, kind: str, run_id: Optional[int] = None,
 ) -> Optional[sqlite3.Row]:
@@ -2018,10 +1987,11 @@ def recompute_ready(conn: sqlite3.Connection, failure_limit: int | None = None) 
             "SELECT id, status, consecutive_failures, max_retries "
             "FROM tasks WHERE status IN ('todo', 'blocked')"
         ).fetchall()
+        from hermes_cli.kanban_db_respawn_guard import has_sticky_block
         for row in todo_rows:
             task_id = row["id"]
             cur_status = row["status"]
-            if cur_status == "blocked" and _has_sticky_block(conn, task_id):
+            if cur_status == "blocked" and has_sticky_block(conn, task_id):
                 # Explicit human-intervention block; only ``unblock_task`` may exit it.
                 continue
             parents = conn.execute(
@@ -3022,13 +2992,8 @@ def edit_task(
     max_worker_runs: Any = _UNSET, clear_max_worker_runs: bool = False,
 ) -> bool:
     """Edit task fields, optionally backfilling a completed task's result."""
-    from hermes_cli.kanban_run_budget import assert_budget_edit_allowed, validate_max_worker_runs
-    budget_edit = max_worker_runs is not _UNSET or clear_max_worker_runs
-    if budget_edit:
-        assert_budget_edit_allowed()
-        if clear_max_worker_runs and max_worker_runs is not _UNSET:
-            raise ValueError("pass max_worker_runs or clear_max_worker_runs, not both")
-        max_worker_runs = validate_max_worker_runs(None if clear_max_worker_runs else max_worker_runs)
+    from hermes_cli.kanban_run_budget import budget_edit_value
+    budget_edit, max_worker_runs = budget_edit_value(max_worker_runs, clear_max_worker_runs, _UNSET)
     changed_fields = [
         field for field, value in (("title", title), ("body", body), ("priority", priority))
         if value is not None
@@ -3037,11 +3002,8 @@ def edit_task(
         status = _task_status(conn, task_id)
         if status is None or (result is not None and status != "done"):
             return False
-        assignments = []
-        params = []
+        assignments, params = (["max_worker_runs = ?"], [max_worker_runs]) if budget_edit else ([], [])
         if budget_edit:
-            assignments.append("max_worker_runs = ?")
-            params.append(max_worker_runs)
             changed_fields.append("max_worker_runs")
         for field, value in (("title", title), ("body", body), ("priority", priority)):
             if value is not None:

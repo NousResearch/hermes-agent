@@ -802,12 +802,13 @@ class TestDirFileCount:
         self, mgr, work_dir, monkeypatch
     ):
         monkeypatch.setattr("agent.checkpoints.manager._MAX_FILES", 5)
+        monkeypatch.setattr("agent.checkpoints.manager._MAX_WALK_ENTRIES", 1_000_000)
         source_dir = Path(work_dir) / "src"
         source_dir.mkdir()
         for idx in range(10):
             (source_dir / f"module-{idx}.py").write_text("pass\n")
 
-        assert _dir_file_count(work_dir) == 6
+        assert _dir_file_count(work_dir) == 12  # 2 root files + 10 source files
         assert mgr.ensure_checkpoint(work_dir, "before_edit") is False
 
 

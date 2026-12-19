@@ -452,10 +452,9 @@ def publish_local_policy(authority, session_id, *, evict=True):
 
 def _lazy_model(authority, policy):
     """The model a not-yet-built session will run: with no provider pinned, the free tier's agent
-    build pins ``nous/welcome`` (``pin_model_for_route``), so the configured default is not it."""
-    import json
+    build pins ``nous/welcome`` even for a bare launch model (``pin_model_for_route``)."""
     model = policy.current_model(authority) if policy else None
-    if (policy is None or json.loads(policy.request_json).get('model')
+    if (policy is None or json.loads(policy.request_json).get('base_url')
             or str(policy.provider or '').strip().lower() not in {'', 'auto'}):
         return model
     from gateway.session_authorities import owner_scope
@@ -659,7 +658,13 @@ def local_session_info(authority, ref):
             info['client'] = client
         from agent.session_client_env import NOT_LOCAL_WARNING
         # Session-start notices main's TUI already renders as ``config_warning``.
-        notices = (project_plugins_warning(policy), NOT_LOCAL_WARNING if policy.client_env_remote else None)
+        notices = [project_plugins_warning(policy), NOT_LOCAL_WARNING if policy.client_env_remote else None]
+        from hermes_cli.anon_auth import GUEST_MODEL
+        requested = info['launch_request'].get('model')
+        if info['lazy'] and info['model'] == GUEST_MODEL and requested and requested != GUEST_MODEL:
+            from agent.i18n import t
+            info['provider'] = 'nous'
+            notices.append(t('cli.startup.switching_to_fallback', reason=requested, provider='nous', model=GUEST_MODEL))
         if warning := ' '.join(filter(None, notices)):
             info['config_warning'] = warning
     info.update(_classic_cli_fields(authority, ref, live, agent, policy))

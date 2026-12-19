@@ -39,6 +39,22 @@ def _config():
     return _load_gateway_config()
 
 
+def test_trial_bare_pick_requires_one_exact_configured_provider(monkeypatch):
+    from gateway.session_local_route import resolve_launch_route
+    from hermes_cli import anon_auth, inventory
+
+    monkeypatch.setattr(anon_auth, "free_tier_route", lambda: True)
+    rows = [{"slug": "anthropic", "models": ["claude-opus-5-5"]}]
+    monkeypatch.setattr(inventory, "build_models_payload", lambda ctx, **kw: {"providers": rows})
+    config = {"model": {"provider": "auto"}}
+    pick = {"model": "claude-opus-5-5"}
+    assert resolve_launch_route(pick, config) == {**pick, "provider": "anthropic"}
+    rows.append({"slug": "other", "models": ["claude-opus-5-5"]})
+    assert resolve_launch_route(pick, config) is pick
+    explicit = {**pick, "provider": "chosen"}
+    assert resolve_launch_route(explicit, config) is explicit
+
+
 def test_alias_launch_carries_alias_endpoint_and_key(home):
     from gateway.session_local_route import resolve_launch_route
     literal = resolve_launch_route({"model": "alias-host", "source": "cli"}, _config())

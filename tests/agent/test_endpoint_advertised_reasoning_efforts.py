@@ -10,9 +10,10 @@ Contract under test:
   (c) absent, unlisted or malformed publication falls back to today's full set;
   (d) the user's declaration outranks the publication, and known provider hosts never consult it;
   (e) the hot-path read is cache-only: unresolved credentials and a cold cache both answer ``()``
-      and queue one background fetch, and the foreground never touches the config backend —
-      unresolved is not keyless, one account's catalog never answers another's lookup, and an
-      expired resolution never masks its own still-fresh catalog.
+      and queue one background fetch, and the foreground never loads the config backend —
+      unresolved is not keyless, one account's catalog never answers another's lookup, an
+      expired resolution never masks its own still-fresh catalog, and a rotated config retires
+      the prior credential slot.
 """
 
 from __future__ import annotations
@@ -267,7 +268,8 @@ def test_one_models_response_warms_the_publication_off_the_hot_path(monkeypatch)
 
 
 def test_a_cold_read_never_touches_the_config_backend(monkeypatch):
-    """Unresolved is not keyless, and the config backend (which raises on outage) is never read."""
+    """Unresolved is not keyless, and the blocking config reads (load_config, cache version) never
+    happen on the foreground: only the bounded published-version seam does."""
 
     def _boom(*args, **kwargs):
         raise RuntimeError("config backend outage")
@@ -313,6 +315,41 @@ def test_an_expired_catalog_never_answers():
     slot = endpoint_memo_key(mm._normalize_base_url(BASE_URL), "")
     mm._endpoint_model_metadata_cache_time[slot] = time.time() - mm._ENDPOINT_MODEL_CACHE_TTL - 1
     assert mer.peek_endpoint_reasoning_efforts(BASE_URL, MODEL) is None
+
+
+def test_rotation_retires_the_prior_slot_while_pure_age_keeps_answering(monkeypatch):
+    """A rotated config never answers from the prior credential slot — even inside the auth TTL —
+    while an ordinary age-out keeps the still-fresh same-account catalog answering until the
+    off-thread refresh re-resolves under the current config."""
+    normalized = mm._normalize_base_url(BASE_URL)
+    _seed({MODEL: ["high"]}, credential="acct-key")     # resolves acct-key under version None
+    monkeypatch.setattr(auth, "config_published_version_or_none", lambda path: ("v2",))
+    assert mer.peek_endpoint_reasoning_efforts(BASE_URL, MODEL) is None   # rotated before TTL
+    monkeypatch.setattr(auth, "config_published_version_or_none", lambda path: None)
+    _resolve_as(normalized, "acct-key", age=61.0)                          # aged out, unchanged
+    assert mer.peek_endpoint_reasoning_efforts(BASE_URL, MODEL) == ["high"]
+
+
+def test_a_cold_remote_version_never_boots_on_the_foreground(monkeypatch):
+    """The rotation seam reads the published version without initializing: a cold remote raises
+    instead of paying a synchronous GET, so the foreground retires the prior account's slot (the
+    queued warm boots and re-resolves off-thread) and never blocks on remote version I/O."""
+    import hermes_cli.config_backend as backend_mod
+
+    boots: list[object] = []
+
+    class _ColdRemote:
+        def published_version(self, home):
+            raise backend_mod.ConfigBackendUnavailable("remote config not booted")
+
+        def version(self, home):
+            boots.append(home)
+            return ("booted",)
+
+    monkeypatch.setattr(backend_mod, "get_config_backend", lambda: _ColdRemote())
+    _seed({MODEL: ["high"]}, credential="acct-key")   # fresh resolution + fresh catalog
+    assert mer.peek_endpoint_reasoning_efforts(BASE_URL, MODEL) is None  # unknown version: the prior slot does not answer
+    assert boots == []                                 # the foreground never booted or read the remote
 
 
 def test_a_later_turn_still_answers_while_only_the_auth_has_aged_out(monkeypatch):

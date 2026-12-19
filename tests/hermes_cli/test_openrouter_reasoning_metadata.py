@@ -73,10 +73,11 @@ class TestParseReasoningCapabilities:
     def test_effort_list_normalized_and_deduped(self):
         item = {
             "supported_parameters": ["reasoning"],
-            "reasoning": {"supported_efforts": [" High ", "high", "LOW", "", 3]},
+            "reasoning": {"supported_efforts": [" High ", "high", "LOW", "", 3, None]},
         }
         caps = parse_openrouter_reasoning_capabilities(item)
-        assert caps["supported_efforts"] == ["high", "low", "3"]
+        # Non-strings never normalize: JSON null must not become "none", a number is not a level.
+        assert caps["supported_efforts"] == ["high", "low"]
 
 
 class TestClampReasoningEffort:

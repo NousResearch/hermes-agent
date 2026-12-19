@@ -42,8 +42,14 @@ def get_disabled_skills(config: dict, platform: Optional[str] = None) -> set[str
 
 def save_disabled_skills(config: dict, disabled: set[str], platform: Optional[str] = None):
     """Persist disabled skill names to config; essential skills (e.g. ``hermes-agent``) are
-    silently dropped — they cannot be disabled from any surface."""
+    silently dropped — they cannot be disabled from any surface.
+
+    Also drops the banner's memoized skills list: every surface that writes this set (the CLI
+    toggle, ``PUT /api/skills/toggle``, ``profiles.configure``, profile provisioning) funnels
+    through here, and a long-lived process would otherwise answer ``skills.manage`` with the
+    pre-toggle list (#168849)."""
     from agent.skill_utils import ESSENTIAL_SKILLS
+    from hermes_cli.banner import invalidate_available_skills
     disabled = set(disabled) - ESSENTIAL_SKILLS
     config.setdefault("skills", {})
     if platform is None:
@@ -52,6 +58,7 @@ def save_disabled_skills(config: dict, disabled: set[str], platform: Optional[st
         config["skills"].setdefault("platform_disabled", {})
         config["skills"]["platform_disabled"][platform] = sorted(disabled)
     save_config(config)
+    invalidate_available_skills()
 
 
 def _list_all_skills() -> list[dict]:

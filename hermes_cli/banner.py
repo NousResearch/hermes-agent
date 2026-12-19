@@ -122,11 +122,24 @@ def _memo(cache_name: str, compute):
     return value
 
 
+def invalidate_available_skills() -> None:
+    """Drop the memoized skills list so the next reader re-walks the tree.
+
+    Every writer of ``skills.disabled`` calls this: ``save_disabled_skills`` covers the CLI
+    toggle, the dashboard's ``PUT /api/skills/toggle``, ``profiles.configure`` and profile
+    provisioning. Without it a long-lived process (the TUI gateway, the dashboard) keeps
+    serving the pre-toggle list to ``skills.manage``/session inventory until it restarts.
+    """
+    global _available_skills_cache
+    _available_skills_cache = None
+
+
 def get_available_skills() -> dict[str, list[str]]:
     """Return skills grouped by category, filtered by platform and disabled state.
 
     Cached per-process (the skills-tree walk costs ~100ms and feeds only the startup banner);
     ``prefetch_banner_data()`` pays it off-thread. A failed scan yields ``{}`` and is not cached.
+    ``skills.disabled`` writes go through ``invalidate_available_skills()``.
     """
     def _scan():
         from tools.skills_tool import find_all_skills

@@ -1,4 +1,6 @@
 import pytest
+
+from agent.error_classifier import FailoverReason, classify_api_error
 from agent.model_metadata import (
     is_output_cap_error,
     parse_available_output_tokens_from_error,
@@ -82,6 +84,58 @@ class TestParseMaximumOutputTokensCap:
         assert is_output_cap_error(
             "max_tokens (98304) exceeds model's maximum output tokens (65536)"
         ) is True
+
+
+class TestParseSymbolicOutputCap:
+    """OpenAI-compatible gateways may express only a parameter and symbolic ceiling."""
+
+    @pytest.mark.parametrize(("msg", "available"), [
+        ("参数错误:max_tokens参数应>0，<=64000", 64000),
+        ("参数错误:max_tokens参数应>=1，<=8000", 8000),
+        ("max_completion_tokens ≤ 32000", 32000),
+        ("max_output_tokens =< 4096", 4096),
+        ("assistant to=functions.x max_tokens <=64,000 参数错误", 64000),
+        (f"max_tokens {'x' * 95}<=4096", 4096),
+    ])
+    def test_symbolic_ceiling_is_parsed_and_classified(self, msg, available):
+        assert parse_available_output_tokens_from_error(msg) == available
+        assert is_output_cap_error(msg) is True
+
+    @pytest.mark.parametrize("msg", [
+        "参数错误:max_tokens参数应大于0",
+        "max_tokens >4096",
+        "max_tokens >=4096",
+        "max_tokens ≥4096",
+        "max_tokens must be <=0",
+        "prompt is too long: max_tokens <=4096",
+        f"max_tokens {'x' * 96}<=4096",
+        "max_tokens\n<=4096",
+        "max_tokens <=\n4096",
+    ])
+    def test_non_ceiling_or_input_overflow_is_not_symbolic_output_cap(self, msg):
+        assert parse_available_output_tokens_from_error(msg) is None
+        assert is_output_cap_error(msg) is False
+
+    def test_context_overflow_wording_stays_out_of_output_cap_path(self):
+        msg = (
+            "This model's maximum context length is 131072 tokens. However, "
+            "your messages resulted in 200000 tokens."
+        )
+        assert parse_available_output_tokens_from_error(msg) is None
+        assert is_output_cap_error(msg) is False
+
+    def test_unsupported_parameter_stays_a_non_retryable_format_error(self):
+        msg = "Unsupported parameter: 'max_tokens' is not supported with this model."
+
+        class ApiError(Exception):
+            status_code = 400
+            body = {}
+
+        assert parse_available_output_tokens_from_error(msg) is None
+        assert is_output_cap_error(msg) is False
+        classified = classify_api_error(ApiError(msg))
+        assert classified.reason is FailoverReason.format_error
+        assert classified.retryable is False
 
 
 class TestIsOutputCapError:

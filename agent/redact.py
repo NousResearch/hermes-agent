@@ -35,6 +35,7 @@ from agent.redact_headers import (
 from agent.redact_partial_keys import _redact_partial_private_keys
 from agent.redact_hermes_home import _is_under_hermes_home
 from agent.redact_pattern_shape import _pattern_structure
+from agent import redact_egress_cache as _egress_cache
 from agent.redact_secret_sources import redact_secret_source_values
 from agent.redact_spaced_cfg import redact_spaced_cfg_assignments
 from agent.redact_zhipu import _ZHIPU_API_KEY_RE
@@ -1792,6 +1793,8 @@ def redact_for_egress(text: str, *, urls: bool = False, keep_phone_numbers: bool
     (memory providers, telemetry) where no one follows the URL. Chat delivery leaves it off so a magic
     link or OAuth URL the agent hands the user still works."""
     text = str(text or "")
+    if (hit := _egress_cache.get(key := (text, urls, keep_phone_numbers, _PREFIX_RE))) is not None:
+        return hit
     try:
         text = redact_sensitive_text(text, force=True, redact_url_credentials=urls,
                                      keep_phone_numbers=keep_phone_numbers)
@@ -1799,7 +1802,7 @@ def redact_for_egress(text: str, *, urls: bool = False, keep_phone_numbers: bool
         return REDACTION_UNAVAILABLE
     if "earer" in text.lower():  # IGNORECASE regex; the gate must fold case too (#108807)
         text = _BEARER_RESIDUE_RE.sub("Bearer [redacted]", text)
-    return text
+    return _egress_cache.put(key, text)
 
 
 def redact_terminal_output(output: str, command: str | None = None, *, force: bool = False) -> str:

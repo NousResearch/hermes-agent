@@ -136,3 +136,36 @@ def test_provider_tool_url_argument_reaches_the_provider_unmasked():
     for url in urls:
         mgr.handle_tool_call("rec_tool", {"url": url})
     assert provider.seen == [{"url": url} for url in urls]
+
+
+@pytest.mark.parametrize("cached", [True, False], ids=["A-cached", "B-uncached"])
+def test_resync_cost_and_a_secret_registered_mid_session(monkeypatch, cached):
+    # A/B: a resync scans only new strings when cached; a secret registered mid-session is masked either way.
+    import time, uuid
+    from agent import redact, redact_egress_cache
+    tag, late = uuid.uuid4().hex, "Zq9mutualPlum42-" + uuid.uuid4().hex[:8]
+    calls, real = [], redact.redact_sensitive_text
+    monkeypatch.setattr(redact, "redact_sensitive_text", lambda t, **kw: (tag in t and calls.append(t)) or real(t, **kw))
+    if not cached:
+        monkeypatch.setattr(redact_egress_cache, "_CACHE", type("NoStore", (dict,), {"__setitem__": lambda *a: None})())
+    history = [{"role": "user", "content": f"turn {i} {tag} {late if i == 7 else ''}"} for i in range(400)]
+    mgr, provider = _manager()
+
+    def sync(n):
+        calls.clear()
+        started = time.perf_counter()
+        mgr.sync_all(f"u{n} {tag}", f"a{n} {tag}", messages=history)
+        mgr.flush_pending(timeout=5.0)
+        return len(calls), (time.perf_counter() - started) * 1000
+
+    sync(1)
+    assert late in repr(provider.seen[-1])
+    redact.register_vault_redaction_value(late)
+    try:
+        everything, _ = sync(2)  # the registry write empties the cache
+        assert late not in repr(provider.seen[-1])
+        scans, ms = sync(3)
+    finally:
+        redact.clear_vault_redaction_values()
+    print(f"{'A-cached' if cached else 'B-uncached'}: {scans} scans, {ms:.1f} ms")
+    assert scans == (2 if cached else everything)

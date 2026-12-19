@@ -145,6 +145,53 @@ def test_a_refresh_of_a_compacted_prefix_never_certifies_the_new_one(tmp_path, w
         db.close()
 
 
+@pytest.mark.parametrize("when", ["before_send", "after_send", "after_accounting"])
+def test_a_refresh_stops_when_session_persistence_closes(tmp_path, monkeypatch, when):
+    with _endpoint() as (client, srv):
+        agent, warmer, run, db = _armed(tmp_path, client)
+        original_clock = agent._prompt_cache_clock
+        if when == "before_send":
+            db.close()
+        elif when == "after_send":
+            assert warmer.start_in_flight(_next_request(agent)) is None
+            run = warmer._run
+            run.timer.cancel()
+            send = warmer._send
+
+            def send_then_close(run):
+                response = send(run)
+                warmer.fold_reply(lambda: None)
+                db.close()
+                return response
+
+            monkeypatch.setattr(warmer, "_send", send_then_close)
+        else:
+            agent.prompt_cache_callback = db.close
+
+        warmer._refresh(run)
+
+        assert len(srv.requests) == (0 if when == "before_send" else 1)
+        if when != "after_accounting":
+            assert agent._prompt_cache_clock is original_clock
+        assert warmer.last_sent_at is None
+        assert warmer.status["state"] == "inactive"
+        assert warmer.status["reason"] == "session persistence closed"
+        assert warmer._run is None and run.timer is None
+
+
+def test_a_refresh_propagates_an_unrelated_context_witness_error(tmp_path, monkeypatch):
+    def fail(_agent):
+        raise RuntimeError("context witness failed")
+
+    with _endpoint() as (client, srv):
+        _agent, warmer, run, db = _armed(tmp_path, client)
+        with db:
+            monkeypatch.setattr("agent.prompt_cache_clock.context_witness", fail)
+            with pytest.raises(RuntimeError, match="context witness failed"):
+                warmer._refresh(run)
+            assert srv.requests == []
+
+
 def test_a_cancel_that_returned_admits_no_later_request(tmp_path):
     """Pause the timer thread after it fired and before admission (inside pricing), cancel on the
     loop thread, resume: no HTTP request reaches the endpoint and nothing is billed."""

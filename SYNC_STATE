@@ -1,2 +1,2 @@
 # Neutral upstream sync state
-hermes  NousResearch/hermes-agent  a34e8e1836c34b071829b30b6948574e382d8a1a  base=NousResearch/hermes-agent:main  head=madronis:sync/upstream-0dd93a0c7c4c
+hermes  NousResearch/hermes-agent  2819be45678626c000b584c6755068c55085e5bd  base=NousResearch/hermes-agent:main  head=madronis:sync/upstream-0dd93a0c7c4c

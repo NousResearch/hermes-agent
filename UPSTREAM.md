@@ -2,9 +2,19 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `a34e8e1836c34b071829b30b6948574e382d8a1a`
+Pinned commit: `2819be45678626c000b584c6755068c55085e5bd`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `2819be456786`
+
+`mad-hermes` is synced through `2819be45678626c000b584c6755068c55085e5bd` (pinned at `2819be456786`). The table below accounts for **1 non-merge commit** (**1 total** including **0 merge commits**) in `a34e8e1836c34b071829b30b6948574e382d8a1a..2819be45678626c000b584c6755068c55085e5bd` (**37 unique files**, **`+463/-198`**), bringing the cumulative range `580460aaab995a8091689a1ef53f4fe0191d97eb..2819be45678626c000b584c6755068c55085e5bd` to **1995 non-merge commits** (**2151 total** including **156 merge commits**).
+
+All 37 modified files sit under `apps/desktop/` (PR #172792). No `skills/`, `optional-skills/`, `locales/`, or `.rs` file changed in this range, so zero Rust behavior was changed.
+
+| Upstream commit | Disposition | Exact upstream files | Rust accounting |
+|---|---|---|---|
+| `2819be456786` | N/A by construction — no Desktop app | `apps/desktop/` (37 files) | Moves primary buttons to the far right and cancel/secondary actions to the left across Redesign and onboarding dialogs, sheets, settings, and update flows (`justify-content: flex-end`/`me-auto`, keeping DOM tab order and test coverage). N/A by construction: this workspace has no `apps/` or `apps/desktop/` tree and no Electron Desktop app; the companion web dashboard is unaffected. No Rust behavior was changed. |
 
 ## Synchronization through `a34e8e1836c3`
 

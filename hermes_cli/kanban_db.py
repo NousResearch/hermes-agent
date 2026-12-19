@@ -3087,6 +3087,8 @@ def amend_completion_contract(
 
     if not isinstance(expected_contract_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_contract_hash):
         raise ValueError("expected_contract_hash must be a lowercase SHA-256 hex digest")
+    if not isinstance(new_contract, str):
+        raise ValueError("new_contract must be an explicit contract string")
     normalized = validate_contract(new_contract)
     actor = (actor or "user").strip() or "user"
     changed = False
@@ -3125,7 +3127,7 @@ def amend_completion_contract(
             (normalized, task_id, row["completion_contract"]),
         ).rowcount
         if updated != 1:
-            return False
+            raise RuntimeError("completion contract CAS update lost its write guard")
         verify = conn.execute(
             "SELECT completion_contract FROM tasks WHERE id = ?", (task_id,),
         ).fetchone()

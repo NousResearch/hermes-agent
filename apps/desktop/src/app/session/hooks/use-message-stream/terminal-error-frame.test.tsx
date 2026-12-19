@@ -65,6 +65,45 @@ describe('terminal error message.complete frames', () => {
     expect(bubble?.pending).toBe(false)
   })
 
+  it.each(['stream', 'sealed', 'empty', 'bare first', 'sealed bare first'])('shows one failure for a %s abort', async shape => {
+    mountStream()
+    await start()
+    const text = shape === 'empty' ? '' : 'Already visible'
+    const error = 'Stream closed before completion'
+    const bare = () => act(() => stream.handleEvent({ payload: { message: error }, session_id: SID, type: 'error' }))
+    if (text) {
+      await delta(text)
+    }
+    if (shape.startsWith('sealed')) {
+      await act(() => stream.handleEvent({ payload: { text, already_streamed: true }, session_id: SID, type: 'message.interim' }))
+    }
+    if (shape.endsWith('bare first')) {
+      await bare()
+    }
+    await completeWithError({ text: '', error })
+    expect(lastAssistant()?.error).toBe(error)
+    if (!shape.endsWith('bare first')) {
+      await bare()
+    }
+    const replies = getState().messages.filter(m => m.role === 'assistant' && !m.hidden)
+    expect(replies).toHaveLength(1)
+    expect(chatMessageText(replies[0]!)).toBe(text)
+    expect(replies[0]?.interim).not.toBe(true)
+    expect(replies[0]?.error).toBe(error)
+  })
+
+  it('does not adopt the previous reply when the next turn fails before its first delta', async () => {
+    mountStream()
+    await start()
+    await delta('Earlier')
+    await complete({ text: 'Earlier', status: 'complete' })
+    await start()
+    await completeWithError({ text: '', error: 'Disconnected' })
+    expect(getState().messages.map(m => [chatMessageText(m), m.error])).toEqual([
+      ['Earlier', undefined], ['', 'Disconnected']
+    ])
+  })
+
   it('keeps streamed partial text visible on a partial failure', async () => {
     mountStream()
     await start()

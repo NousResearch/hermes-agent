@@ -65,6 +65,23 @@ def test_no_platform_is_true():
     assert messaging_is_relay_only_or_absent([]) is True
 
 
+def test_send_only_push_is_not_messaging_ingress_across_profiles():
+    from types import SimpleNamespace
+
+    from gateway.config import Platform, PlatformConfig
+    from gateway.run_shutdown import GatewayShutdownMixin
+
+    push = _P("push")
+
+    class Runner(GatewayShutdownMixin):
+        config = SimpleNamespace(platforms={push: PlatformConfig(enabled=True)})
+        adapters = {Platform.RELAY: object(), push: object()}
+        _profile_adapters = {"live": {push: object()}}
+        _profile_failed_platforms = {"retrying": {push: object()}}
+
+    assert Runner()._scale_to_zero_active_messaging_platforms() == [Platform.RELAY]
+
+
 def test_scale_to_zero_gate_accounts_for_secondary_profile_direct_adapter(monkeypatch):
     # A direct adapter in a served profile owns an inbound socket too; the process
     # must stay awake even when the launch profile itself is relay-only.
@@ -206,6 +223,7 @@ from pathlib import Path
 from gateway.scale_to_zero import (
     FLY_APP_NAME_ENV,
     FLY_MACHINE_ID_ENV,
+    REFUSED,
     self_suspend_available,
     suspend_self,
 )
@@ -286,10 +304,10 @@ def test_suspend_self_posts_suspend_for_this_machine(short_sock_dir):
 
 
 @pytest.mark.platforms("linux")
-def test_suspend_self_non_2xx_is_false_not_raise(short_sock_dir):
+def test_suspend_self_refusal_is_refused_not_raise(short_sock_dir):
     captured: list[bytes] = []
     sock_path, t = _fake_flaps(short_sock_dir, "412 Precondition Failed", captured)
-    assert suspend_self(_FLY_ENV, socket_path=sock_path) is False
+    assert suspend_self(_FLY_ENV, socket_path=sock_path) is REFUSED
     t.join(timeout=5)
 
 
@@ -410,5 +428,6 @@ def test_request_brokered_suspend_fails_awake():
     def unreachable(request, timeout=None):
         raise urllib.error.URLError("connection refused")
 
-    for opener in (http_error, unreachable, lambda *a, **k: _FakeResponse(500)):
-        assert request_brokered_suspend(_SLEEP_URL, opener=opener) is False
+    answers = ((http_error, REFUSED), (unreachable, False), (lambda *a, **k: _FakeResponse(500), False))
+    for opener, answer in answers:
+        assert request_brokered_suspend(_SLEEP_URL, opener=opener) is answer

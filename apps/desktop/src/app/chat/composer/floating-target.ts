@@ -2,6 +2,7 @@ import { flushSync } from 'react-dom'
 
 import { $activeTreeGroup, $hoveredTreeGroup, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { isEditableTarget, OVERLAY_SURFACE } from '@/lib/keybinds/combo'
+import { isTouchInteraction } from '@/lib/touch-interaction'
 import { $composerPopout } from '@/store/composer-popout'
 
 import { $floatingComposerOwner, type FloatingComposerOwner } from './floating-state'
@@ -14,14 +15,27 @@ const carets = new WeakMap<HTMLElement, Range>()
 let pointer: { x: number; y: number } | null = null
 let pointerDownTarget: Element | null = null
 let keyboardNavigation = false
+let floatingLayerFocused = false
 let reconcileQueued = false
-
+// Guard against layout-shift ping-pong: if a hover focus switch causes a side panel to shift a
+// split divider back under a near-stationary pointer, ignore immediate bounce-back pointermoves
+// until the user either clicks or moves deliberately (>= 24px) into the other pane.
+const HOVER_BOUNCE_WINDOW_MS = 350
+const HOVER_BOUNCE_DISTANCE_PX = 24
+let lastHoverSwitch: { at: number; from: string; to: string; x: number; y: number } | null = null
 /** The inline message edit lives in the transcript, outside every composer
  * host, and takes focus programmatically when a bubble is clicked. That focus
  * is the user's choice, not a delayed callback to redirect: stealing it hands
  * the caret back to the pane composer, and the edit's blur guard then cancels
  * the edit ~80ms after it opened (#112935). */
 const inInlineEdit = (el: Element | null) => Boolean(el?.closest(EDIT_COMPOSER_ROOT))
+
+/** The native overflow menu (⋮ → Download, Playback speed) of an inline
+ * <audio controls>/<video controls> lives in the element's user-agent shadow
+ * root, so its focus is retargeted to the AUDIO/VIDEO host. Redirecting that
+ * focus to the pane composer — on focusin or on the next pointermove — made
+ * Chromium close the menu the instant it opened (#135225). */
+const inNativeMediaControls = (el: Element | null) => Boolean(el?.closest('audio[controls], video[controls]'))
 
 /** A caret the user placed in a live text-entry surface outside every composer
  * — the clarify answer box, the transcript find bar, a dialog field — is their
@@ -30,7 +44,9 @@ const inInlineEdit = (el: Element | null) => Boolean(el?.closest(EDIT_COMPOSER_R
  * element's focusin visible to React. Composer editors are excluded, so
  * hover-switching between panes keeps behaving as before (#114245). */
 const keepsOwnFocus = (el: Element | null) =>
-  inInlineEdit(el) || (isEditableTarget(el) && !el?.closest('[data-slot="composer-rich-input"]'))
+  inNativeMediaControls(el) ||
+  inInlineEdit(el) ||
+  (isEditableTarget(el) && !el?.closest('[data-slot="composer-rich-input"]'))
 
 /** Focus inside an open floating layer — a popover, menu, listbox or dialog
  * portaled over the transcript — is the user's own as well. Radix moves focus
@@ -78,7 +94,7 @@ function selectionOutsideComposer(): boolean {
 function focusSelectedComposer() {
   const owner = $floatingComposerOwner.get()
 
-  if (!owner || selectionOutsideComposer() || inFloatingLayer(document.activeElement)) {
+  if (!owner || isTouchInteraction() || selectionOutsideComposer() || inFloatingLayer(document.activeElement)) {
     return
   }
 
@@ -136,12 +152,51 @@ function surfaceAt(target: Element): string | undefined {
   return [...surfaces].find(([, surface]) => surface.groupId === groupId)?.[0]
 }
 
+function isLayoutShiftHoverBounce(targetId: string, event: PointerEvent): boolean {
+  if (!lastHoverSwitch || targetId !== lastHoverSwitch.from) {
+    return false
+  }
+
+  const elapsed = Date.now() - lastHoverSwitch.at
+
+  if (elapsed >= HOVER_BOUNCE_WINDOW_MS) {
+    lastHoverSwitch = null
+
+    return false
+  }
+
+  const moved = Math.hypot(event.clientX - lastHoverSwitch.x, event.clientY - lastHoverSwitch.y)
+
+  return moved < HOVER_BOUNCE_DISTANCE_PX
+}
+
+function commitPointerSurface(id: string, event: PointerEvent): boolean {
+  const prevId = $floatingComposerOwner.get()?.id
+
+  if (prevId === id) {
+    return true
+  }
+
+  if (event.type === 'pointermove' && isLayoutShiftHoverBounce(id, event)) {
+    return false
+  }
+
+  if (event.type === 'pointermove' && prevId) {
+    lastHoverSwitch = { at: Date.now(), from: prevId, to: id, x: event.clientX, y: event.clientY }
+  }
+
+  flushSync(() => selectSurface(id))
+
+  return true
+}
+
 function trackPointer(event: PointerEvent) {
   const target = event.target instanceof Element ? event.target : null
 
   if (event.type === 'pointerdown') {
     pointerDownTarget = target
     keyboardNavigation = false
+    lastHoverSwitch = null
   } else {
     if (pointer?.x === event.clientX && pointer.y === event.clientY) {
       return
@@ -158,17 +213,8 @@ function trackPointer(event: PointerEvent) {
 
   const id = surfaceAt(target)
 
-  if (!id) {
+  if (!id || !commitPointerSurface(id, event)) {
     return
-  }
-
-  // Commit the recipient and expose its existing editor before the very next
-  // key event. Pointerover can fire on layout changes with a stationary mouse;
-  // only actual movement or a click is user intent.
-  const changed = $floatingComposerOwner.get()?.id !== id
-
-  if (changed) {
-    flushSync(() => selectSurface(id))
   }
 
   const active = document.activeElement
@@ -178,11 +224,10 @@ function trackPointer(event: PointerEvent) {
     active.dataset.slot === 'composer-rich-input' &&
     active.closest<HTMLElement>('[data-composer-owner]')?.dataset.composerOwner === id
 
-  if (event.type === 'pointermove' && !alreadyTyping && !keepsOwnFocus(active)) {
+  if (event.type === 'pointermove' && !isTouchInteraction(event) && !alreadyTyping && !keepsOwnFocus(active)) {
     focusSelectedComposer()
   }
 }
-
 function trackKey(event: KeyboardEvent) {
   keyboardNavigation = event.type === 'keydown' && event.key === 'Tab' && !event.ctrlKey && !event.metaKey
 }
@@ -193,6 +238,13 @@ function trackFocus(event: FocusEvent) {
   if (!target) {
     return
   }
+
+  // A closing portal can detach its focused node before restoring its opener,
+  // leaving relatedTarget null. Keep the last focus origin across that teardown.
+  const fromFloatingLayer =
+    floatingLayerFocused || inFloatingLayer(event.relatedTarget instanceof Element ? event.relatedTarget : null)
+
+  floatingLayerFocused = inFloatingLayer(target)
 
   const hostId = target.closest<HTMLElement>('[data-composer-owner]')?.dataset.composerOwner
 
@@ -206,10 +258,16 @@ function trackFocus(event: FocusEvent) {
     return
   }
 
-  // A delayed focus/restore isn't a navigation gesture. A clicked control,
-  // keyboard Tab, or the inline edit opened by a bubble click still keeps its
-  // normal focus, without redirecting to the input.
-  if (keyboardNavigation || keepsOwnFocus(target) || (pointerDownTarget && target.contains(pointerDownTarget))) {
+  // Navigation selects the recipient without moving the caret. Tab headers
+  // must update the owning split too, while retaining their roving focus.
+  if (
+    target.closest('[role="tab"]') ||
+    isTouchInteraction() ||
+    keyboardNavigation ||
+    fromFloatingLayer ||
+    keepsOwnFocus(target) ||
+    (pointerDownTarget && target.contains(pointerDownTarget))
+  ) {
     flushSync(() => selectSurface(id))
   } else {
     // A refused redirect leaves focus where it landed: that element's focusin
@@ -248,6 +306,7 @@ export function registerFloatingComposer(id: string, surface: Omit<FloatingCompo
   surfaces.set(id, surface)
 
   if (surfaces.size === 1) {
+    floatingLayerFocused = inFloatingLayer(document.activeElement)
     window.addEventListener('pointermove', trackPointer, true)
     window.addEventListener('pointerdown', trackPointer, true)
     window.addEventListener('focusin', trackFocus, true)
@@ -283,6 +342,8 @@ export function registerFloatingComposer(id: string, surface: Omit<FloatingCompo
       pointer = null
       pointerDownTarget = null
       keyboardNavigation = false
+      floatingLayerFocused = false
+      lastHoverSwitch = null
     }
   }
 }

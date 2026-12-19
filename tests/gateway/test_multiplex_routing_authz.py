@@ -133,11 +133,12 @@ def test_completion_preflight_runs_in_target_profile_scope(mux):
     """An async-delegation completion for a secondary session must be classified against THAT
     profile's state.db (the watcher runs unscoped, where the row does not exist → ``terminal``)."""
     from gateway import run as run_module
-    from hermes_state import SessionDB
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_session
 
     db_home = mux.home / "profiles" / "team_b"
-    SessionDB(db_path=db_home / "state.db").create_session(
-        session_id="sess-b", source="telegram", session_key="agent:team_b:telegram:dm:1", profile_name="team_b")
+    with open_persistence(profile_scope(home=db_home)) as store:
+        seed_session(store, "sess-b", "telegram", session_key="agent:team_b:telegram:dm:1", profile_name="team_b")
     runner = mux.runner
     runner._session_db_pinned = run_module._SESSION_DB_UNPINNED
     runner._session_db_handles, runner._session_db_handles_lock = {}, threading.Lock()
@@ -163,7 +164,8 @@ def test_raw_api_server_child_notice_follows_the_served_profile_policy(
     from typing import cast
 
     from gateway import run as run_module
-    from hermes_state import SessionDB
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_session
 
     home = tmp_path / "home"
     served = home / "profiles" / "builder"
@@ -172,8 +174,8 @@ def test_raw_api_server_child_notice_follows_the_served_profile_policy(
     policy = "delegation:\n  surface_child_process_notifications: {}\ndisplay:\n  background_process_notifications: all\n"
     (home / "config.yaml").write_text(policy.format(str(launch_policy).lower()))
     (served / "config.yaml").write_text(policy.format(str(served_policy).lower()))
-    db = SessionDB(db_path=served / "state.db")
-    db.create_session(session_id="raw-session", source="api_server", profile_name="builder")
+    db = open_persistence(profile_scope(home=served))
+    seed_session(db, "raw-session", "api_server", profile_name="builder")
     turns = []
 
     async def api_turn(**kw):
@@ -205,3 +207,70 @@ def test_raw_api_server_child_notice_follows_the_served_profile_policy(
     finally:
         db.close()
     assert turns == ([("raw-session", "builder")] if served_policy else [])
+
+
+def _pair(store, user_id):
+    code = store.generate_code("telegram", user_id, "")
+    assert store.approve_code("telegram", code)
+
+
+def test_unregistered_secondary_ignores_launch_profile_pairing_grants(mux):
+    """A secondary adapter is live before its PairingStore is registered (and stays so when the store
+    cannot be created); a grant in the launch profile's store must not authorize its senders, while
+    the launch profile and unstamped sources keep using that store."""
+    _pair(mux.runner.pairing_store, "555")
+    via_team_b = mux.team_b.build_source(chat_id="555", chat_type="dm", user_id="555")
+    assert via_team_b.profile == "team_b"
+    assert mux.runner._pairing_store_for(via_team_b) is None
+    assert mux.runner._is_user_authorized(via_team_b) is False
+
+    unstamped = SessionSource(platform=Platform.TELEGRAM, chat_id="555", chat_type="dm", user_id="555")
+    launch = SessionSource(platform=Platform.TELEGRAM, chat_id="555", chat_type="dm", user_id="555",
+                           profile="default")
+    for source in (unstamped, launch):
+        assert mux.runner._pairing_store_for(source) is mux.runner.pairing_store
+        assert mux.runner._is_user_authorized(source) is True
+
+    own = PairingStore(profile="team_b")
+    mux.runner.pairing_stores["team_b"] = own
+    assert mux.runner._is_user_authorized(via_team_b) is False
+    _pair(own, "555")
+    assert mux.runner._is_user_authorized(via_team_b) is True
+
+
+def test_sender_authorization_never_waits_for_another_profiles_vault_pull(mux, tmp_path, monkeypatch):
+    """#152902: team_b's sender check enters team_b's scope on the event loop while another profile's
+    secret-source pull is in flight; it must finish without waiting for that pull."""
+    from agent.secret_sources import registry
+    from hermes_cli import env_loader
+
+    vault = tmp_path / "vault_home"
+    vault.mkdir()
+    (vault / "config.yaml").write_text("secrets:\n  command:\n    enabled: true\n    command: \"true\"\n")
+    entered, release = threading.Event(), threading.Event()
+
+    def _slow_pull(cfg, home, environ=None):
+        entered.set()
+        release.wait(timeout=20)
+        raise RuntimeError("vault unreachable")
+
+    monkeypatch.setattr(registry, "apply_all", _slow_pull)
+    env_loader.reset_secret_source_cache()
+    source = mux.team_b.build_source(chat_id="72719239", chat_type="dm", user_id="72719239")
+    puller = threading.Thread(target=env_loader.hydrate_profile_secret_sources, args=(vault,), daemon=True)
+    puller.start()
+    result, done = {}, threading.Event()
+
+    def _authorize():
+        result["allowed"] = mux.runner._is_user_authorized_for_source(source)
+        done.set()
+
+    try:
+        assert entered.wait(timeout=10)
+        threading.Thread(target=_authorize, daemon=True).start()
+        assert done.wait(timeout=5), "sender authorization waited for another profile's vault pull"
+    finally:
+        release.set()
+        puller.join(timeout=10)
+        env_loader.reset_secret_source_cache()
+    assert result["allowed"] is True

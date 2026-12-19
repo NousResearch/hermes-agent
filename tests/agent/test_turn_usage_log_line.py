@@ -1,6 +1,7 @@
 """The per-call log line carries what a cost or cache investigation needs: the cache write count, the
 provider's response id, and the serving upstream when the route reports one. Existing parsers read a
 prefix of the line, so the fields are appended and optional."""
+import json
 import logging
 from types import SimpleNamespace
 
@@ -52,6 +53,42 @@ def test_fields_are_omitted_when_absent(tmp_path, monkeypatch, caplog):
     assert "write=" not in line and "id=" not in line and "upstream=" not in line
 
 
+def test_usage_is_queued_through_the_writer_handle_with_every_keyword(tmp_path, monkeypatch, caplog):
+    """With a writer's handle beside the store, the per-call delta goes to the handle's usage queue and
+    carries every keyword the store's queue receives."""
+    from unittest.mock import MagicMock
+
+    from persistence.conversation.usage import BillingRoute, TokenCounts, UsageDelta
+    a = _agent(tmp_path, monkeypatch)
+    resp = SimpleNamespace(usage=_usage(34_283, 28_604, 62_889), id=None, model="anthropic/claude-fable-5.1")
+    try:
+        a._session_db, a._session_db_created = MagicMock(), True
+        _line(a, caplog, resp)
+        (store_sid,), kwargs = a._session_db.queue_token_counts.call_args
+        a._session_db.reset_mock()
+        a.persistence = SimpleNamespace(read_only=False, usage=MagicMock(), sessions=MagicMock())
+        _line(a, caplog, resp)
+        (sid, delta), _ = a.persistence.usage.queue_usage.call_args
+        a._session_db.queue_token_counts.assert_not_called()
+    finally:
+        a.persistence = a._session_db = None
+        a.close()
+    tokens = TokenCounts(**{key: kwargs.pop(key) for key in (
+        "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens")})
+    route = BillingRoute(**{key: kwargs.pop(key) for key in ("model", "billing_provider", "billing_base_url", "billing_mode")})
+    # The prompt-cache clock is stamped per call (its ``sent_at`` and the deadlines measured from it), so the
+    # two calls' clocks match on every other field.
+    store_clock, delta_clock = json.loads(kwargs.pop("prompt_cache_clock")), json.loads(delta.prompt_cache_clock)
+    for clock in (store_clock, delta_clock):
+        assert clock.pop("sent_at")
+        for timed in ("guaranteed_until", "estimated_until", "coverage"):
+            clock.pop(timed, None)
+    assert store_clock == delta_clock
+    assert sid == store_sid == "t"
+    assert delta == UsageDelta(tokens=tokens, route=route, prompt_cache_clock=delta.prompt_cache_clock, **kwargs)
+    assert delta.tokens.cache_write_tokens == 28_604
+
+
 def test_forensics_parser_reads_the_new_fields(tmp_path):
     from evals.postmortem.forensics.logcalls import parse_logs
     log = tmp_path / "agent.log"
@@ -80,3 +117,200 @@ def test_long_decode_context_buckets_use_the_first_hop(tmp_path, monkeypatch, ca
         a.close()
     assert " in=32968 " in line  # the log line keeps the billed sum
     assert (seen["prompt_tokens"], seen["input_tokens"], seen["cache_read_tokens"]) == (100, 60, 40)
+
+
+def test_streamed_call_line_carries_headers_and_first_token_time(fake_llm, caplog):
+    """Total latency cannot split provider queue/prefill from generation: a real stream through the
+    loopback provider puts ``hdr=`` (response headers) and ``ttft=`` (first streamed delta), both
+    measured from the request send, on the ``API call #N`` line, after every older field."""
+    import re
+    from run_agent import AIAgent
+    from tests.fakes.fake_llm_provider import Text
+    fake_llm.push(Text(text="hello there", chunk_chars=64, delay_per_chunk=0.3))
+    agent = AIAgent(base_url=fake_llm.base_url, api_key="sk-fake-test", provider="custom", model="fake-model",
+                    quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=["todo"])
+    agent.stream_delta_callback = lambda _text: None
+    try:
+        with caplog.at_level(logging.INFO, logger="agent.turn_usage"):
+            agent.run_conversation("hi")
+    finally:
+        agent.close()
+    line = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("API call #"))
+    m = re.search(r" hdr=(\d+\.\d+)s ttfb=(\d+\.\d+)s ttft=(\d+\.\d+)s first=text$", line)
+    assert m, line
+    hdr, ttfb, ttft = map(float, m.groups())
+    assert hdr <= ttfb <= ttft and ttft >= 0.25  # the provider held its first content chunk 0.3 s
+
+
+def test_a_tool_first_codex_call_still_times_its_first_output(fake_llm, caplog):
+    """A Responses stream whose first output is a function call (no text) must still report when that
+    output started, labelled as a tool, instead of leaving ``ttft`` to the next call's text."""
+    import re
+    from run_agent import AIAgent
+    from tests.fakes.providers.openai_responses import FakeResponsesServer, FunctionCall, Message, Turn
+    with FakeResponsesServer([Turn([FunctionCall("todo", {"todos": []})]), Turn([Message("done")])]) as srv:
+        agent = AIAgent(base_url=srv.base_url, api_key="sk-fake-test", provider="custom", model="fake-model",
+                        api_mode="codex_responses", quiet_mode=True, skip_context_files=True, skip_memory=True,
+                        enabled_toolsets=["todo"])
+        agent.stream_delta_callback = lambda _text: None
+        try:
+            with caplog.at_level(logging.INFO, logger="agent.turn_usage"):
+                agent.run_conversation("plan it")
+        finally:
+            agent.close()
+    first = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("API call #1:"))
+    assert re.search(r" ttft=\d+\.\d+s first=tool$", first), first
+
+
+def test_a_malformed_timing_record_never_breaks_usage_accounting(tmp_path, monkeypatch, caplog):
+    """Timing is diagnostics only: a broken attempt clock drops the suffix, never the usage line."""
+    a = _agent(tmp_path, monkeypatch)
+    try:
+        a._api_timing = {"send": 1.0, "headers": None}
+        line = _line(a, caplog, SimpleNamespace(usage=_usage(0, 0, 100), id="r1", model="m"))
+    finally:
+        a.close()
+    assert line.endswith(" id=r1")
+
+
+def test_a_retired_attempt_returning_late_stamps_only_its_own_clock():
+    """Attempt A's headers arrive after retry B was already sent: they land on A's clock, never on
+    B's, so B's own headers stamp is still the first one."""
+    from agent.stream_diag import api_timed_open, api_timing_start
+    agent = SimpleNamespace()
+    clocks = {}
+
+    def open_a():
+        clocks["b"] = api_timing_start(agent)  # retry B is sent while A still waits for headers
+        return "a-stream"
+
+    assert api_timed_open(agent, open_a) == "a-stream"
+    assert agent._api_timing is clocks["b"] and "headers" not in clocks["b"]
+
+
+def test_a_hidden_think_chunk_does_not_stop_the_first_token_clock(fake_llm, caplog):
+    """An inline ``<think>`` block shows nothing on a surface without a reasoning pane: ``ttft`` is the
+    first text the user actually receives (0.6 s here), not the hidden chunk before it (0.3 s)."""
+    import re
+    from run_agent import AIAgent
+    from tests.fakes.fake_llm_provider import Text
+    fake_llm.push(Text(text="<think>plan</think>Hi there", chunk_chars=19, delay_per_chunk=0.3))
+    agent = AIAgent(base_url=fake_llm.base_url, api_key="sk-fake-test", provider="custom", model="fake-model",
+                    quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=["todo"])
+    agent.stream_delta_callback = lambda _text: None
+    try:
+        with caplog.at_level(logging.INFO, logger="agent.turn_usage"):
+            agent.run_conversation("hi")
+    finally:
+        agent.close()
+    line = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("API call #"))
+    m = re.search(r" ttft=(\d+\.\d+)s first=text$", line)
+    assert m and float(m.group(1)) >= 0.5, line
+
+
+def test_a_child_conversation_never_consumes_the_parents_turn_line(caplog):
+    """A ``delegate_task`` child inherits the turn's context; the turn line still belongs to the agent
+    that called the model first, and is logged by its own first output with its own session id."""
+    from agent.stream_diag import TURN_TRACE, TurnTrace, bind_turn_trace, note_first_output
+    parent, child = SimpleNamespace(session_id="parent"), SimpleNamespace(session_id="child")
+    token = TURN_TRACE.set(TurnTrace(session_id="parent"))
+    try:
+        parent._api_turn_trace = bind_turn_trace(parent)
+        child._api_turn_trace = bind_turn_trace(child)
+        with caplog.at_level(logging.INFO, logger="agent.stream_diag"):
+            note_first_output(child, "text")
+            assert not [r for r in caplog.records if r.getMessage().startswith("Turn timing:")]
+            note_first_output(parent, "text")
+    finally:
+        TURN_TRACE.reset(token)
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Turn timing:")]
+    assert len(lines) == 1 and lines[0].startswith("Turn timing: session=parent ")
+
+
+def test_a_refusal_only_codex_call_still_times_its_first_output(caplog):
+    """A Responses stream that only declines (refusal deltas, no output_text) still reports when the
+    refusal started: it is the answer the user gets."""
+    import re
+    from run_agent import AIAgent
+    from tests.fakes.providers.openai_responses import FakeResponsesServer, Refusal, Turn
+    with FakeResponsesServer([Turn([Refusal("I can't help with that.")])]) as srv:
+        agent = AIAgent(base_url=srv.base_url, api_key="sk-fake-test", provider="custom", model="fake-model",
+                        api_mode="codex_responses", quiet_mode=True, skip_context_files=True, skip_memory=True,
+                        enabled_toolsets=["todo"])
+        agent.stream_delta_callback = lambda _text: None
+        try:
+            with caplog.at_level(logging.INFO, logger="agent.turn_usage"):
+                agent.run_conversation("do the bad thing")
+        finally:
+            agent.close()
+    first = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("API call #1:"))
+    assert re.search(r" ttft=\d+\.\d+s first=refusal$", first), first
+
+
+def test_a_refusal_only_chat_completions_call_still_times_its_first_output(fake_llm, caplog):
+    """A Chat Completions stream that only declines (``delta.refusal``, no content) ends the turn on the
+    refusal path; the turn's timing line still records when that answer started, as a refusal."""
+    from agent.stream_diag import TURN_TRACE, TurnTrace
+    from run_agent import AIAgent
+    from tests.fakes.fake_llm_provider import Text
+    fake_llm.push(Text(text=None, refusal="I can't help with that."))
+    agent = AIAgent(base_url=fake_llm.base_url, api_key="sk-fake-test", provider="custom", model="fake-model",
+                    quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=["todo"])
+    agent.stream_delta_callback = lambda _text: None
+    token = TURN_TRACE.set(TurnTrace(session_id="refusal"))
+    try:
+        with caplog.at_level(logging.INFO, logger="agent.stream_diag"):
+            agent.run_conversation("do the bad thing")
+    finally:
+        TURN_TRACE.reset(token)
+        agent.close()
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Turn timing:")]
+    assert len(lines) == 1 and " http_send=" in lines[0] and " first_output=refusal" in lines[0], lines
+
+
+class _Agent:
+    """A stand-in hashed by identity and weakly referenceable, like AIAgent (ownership uses weak keys)."""
+
+    def __init__(self, **attrs):
+        self.__dict__.update(attrs)
+
+
+def test_a_stale_attempts_late_output_never_stamps_the_retry(caplog):
+    """A worker left reading after its attempt was retired (stale kill, then retry) can still finish
+    with a refusal or text: it must not stamp the retry's clock or log the turn line."""
+    import threading
+    from agent.stream_diag import (TURN_TRACE, TurnTrace, api_timed_open, api_timing_start, bind_turn_trace,
+                                   note_first_output, note_refusal)
+    agent = _Agent(session_id="s")
+    token = TURN_TRACE.set(TurnTrace(session_id="s"))
+    try:
+        agent._api_turn_trace = bind_turn_trace(agent)
+        retired, sent = threading.Event(), threading.Event()
+
+        def stale_worker():
+            api_timed_open(agent, lambda: None)  # attempt A sends from its own worker thread
+            sent.set()
+            retired.wait(5)
+            note_refusal(agent, stop_reason="refusal")  # A finishes after the retry started
+            note_first_output(agent, "text")
+
+        worker = threading.Thread(target=stale_worker)
+        worker.start()
+        sent.wait(5)
+        retry = api_timing_start(agent)  # attempt B
+        with caplog.at_level(logging.INFO, logger="agent.stream_diag"):
+            retired.set()
+            worker.join(5)
+        assert "first_delta" not in retry and agent._api_turn_trace.logged is False
+        assert not [r for r in caplog.records if r.getMessage().startswith("Turn timing:")]
+    finally:
+        TURN_TRACE.reset(token)
+
+
+def test_a_finished_agent_leaves_no_attempt_clock_on_its_worker_thread():
+    """Pool workers outlive the agents they stream for: an agent's attempt ownership goes with it."""
+    import gc
+    from agent import stream_diag
+    stream_diag.api_timed_open(_Agent(session_id="gone"), lambda: None)
+    gc.collect()
+    assert len(stream_diag._attempt_owner.by_agent) == 0

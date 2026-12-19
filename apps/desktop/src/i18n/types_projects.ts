@@ -25,8 +25,11 @@ export interface SidebarProjectsTranslations {
   menuRename: string
   menuAppearance: string
   noColor: string
+  defaultIcon: string
   menuAddFolder: string
   menuSetActive: string
+  /** The active project's menu: clears the active pointer again. */
+  menuClearActive: string
   menuDelete: string
   moveToProject: string
   movedTo: (name: string) => string
@@ -52,6 +55,13 @@ export interface SidebarProjectsTranslations {
   baseBranchNone: string
   startWorkFailed: string
   worktreeStaleBackend: string
+  lowDiskTitle: string
+  lowDiskBody: (free: string, need: string) => string
+  lowDiskFree: string
+  lowDiskNeeded: string
+  lowDiskRepo: string
+  lowDiskCreateAnyway: string
+  lowDiskCreating: string
   worktreeProjectLabel: string
   worktreeProjectPlaceholder: string
   worktreeProjectNone: string

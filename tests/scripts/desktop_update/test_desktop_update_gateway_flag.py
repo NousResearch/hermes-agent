@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -35,7 +36,10 @@ requires_posix_handoff = pytest.mark.skipif(
 FAKE_HERMES = """#!/usr/bin/env bash
 case "$*" in *--help*) echo "--keep-stash"; exit 0 ;; esac
 printf '%s\\n' "$*" >> "$HERMES_TEST_ARGV"
-case " $* " in *" update "*) printf '%s\\n' "${HERMES_TEST_UPDATE_OUTPUT:-}" ;; esac
+if [ "$1" = update ]; then
+    printf '%s\\n' "${SDKROOT-<unset>}" >> "$HERMES_HOME/update-sdkroot"
+    printf '%s\\n' "${HERMES_TEST_UPDATE_OUTPUT:-}"
+fi
 exit 0
 """
 
@@ -65,6 +69,22 @@ def _run_handoff(tmp_path: Path, extra_args: list[str], update_output: str = "")
     assert result.exists(), "hand-off never wrote its result file"
 
     return argv_log.read_text().splitlines()
+
+
+@pytest.mark.platforms("posix")
+@requires_posix_handoff
+@pytest.mark.parametrize("sdkroot", [None, "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"])
+def test_detached_update_drops_sdkroot_only_on_macos(tmp_path, monkeypatch, sdkroot):
+    if sdkroot is None:
+        monkeypatch.delenv("SDKROOT", raising=False)
+    else:
+        monkeypatch.setenv("SDKROOT", sdkroot)
+
+    _run_handoff(tmp_path, ["--no-gateway"])
+
+    expected = "<unset>" if sys.platform == "darwin" or sdkroot is None else sdkroot
+    assert (tmp_path / "update-sdkroot").read_text(encoding="utf-8").splitlines() == [expected]
+
 
 @requires_posix_handoff
 def test_default_handoff_asks_for_the_local_gateway(tmp_path):
@@ -124,6 +144,19 @@ def test_every_owed_followup_reaches_the_desktop_result(tmp_path, step):
     assert result["manual"] is True
     assert step in result["message"]
     assert ("hermes gateway restart" in result["message"]) is (step == "gateway_restart")
+
+
+@requires_posix_handoff
+def test_dashboard_only_gateway_restart_followup_gets_no_gateway_hint(tmp_path):
+    """#141071: the step id stays gateway_restart, but a restart owed only for a serve/dashboard unit
+    must not tell the user to run `hermes gateway restart`, which never touches that unit."""
+    line = ("  ⚠ Update follow-up 'gateway_restart' did not finish: serve/dashboard unit(s) hermes-dashboard were not"
+            " restarted onto the new code; see the systemctl advice above (the next launch retries it)")
+    _run_handoff(tmp_path, [], f"{line}\n✓ Update complete!")
+
+    result = json.loads((tmp_path / ".hermes-update-result.json").read_text(encoding="utf-8-sig"))
+    assert result["manual"] is True and "gateway_restart" in result["message"]
+    assert "hermes gateway restart" not in result["message"]
 
 
 @requires_posix_handoff

@@ -1,7 +1,7 @@
 name: agent-analytics
 repo: https://github.com/Agent-Analytics/agent-analytics-hermes-plugin
-sha: 63f11d3669330e40dad977b7d32f9b69e69a9fb8
-description: Dashboard-only read plugin for Agent Analytics inside Hermes.
+sha: f139dd63f3755126a759b99f0f557074d1a4ec9f
+description: agentanalytics.sh dashboard for Hermes. See live traffic, pages, events and insights for your Agent Analytics projects, read-only.
 maintainer: Agent-Analytics
 tier: community
 category: desktop

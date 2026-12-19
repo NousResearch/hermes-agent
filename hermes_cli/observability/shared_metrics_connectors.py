@@ -27,7 +27,7 @@ def _call_entries(args: Any) -> list[dict[str, Any]]:
     """The ``calls[]`` entries of a ``tool_call`` invocation; [] when the arguments do not parse."""
     if not isinstance(args, dict):
         return []
-    from tools.tool_search_validation import normalize_tool_call_entries
+    from tools.deferral import normalize_tool_call_entries
 
     entries, err = normalize_tool_call_entries(args)
     return [] if err else entries

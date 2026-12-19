@@ -1,0 +1,358 @@
+/* GitHub pull-request links in chat and their hover / focus info card (WCAG 1.4.13).
+
+   The card wears the floating surface of the sidebar's subagent popover
+   (app/chat/sidebar/portal/portal-sidebar-indicators.css, `.portal-subagent-popover`): the same
+   elevated fill, floating stroke, popover radius, floating shadow, divider and type ladder. Every
+   value below is a local alias; the classic shell fills them from its `--ui-*` theme and the portal
+   shell from the redesign's tokens (the portal block at the end), so one rule set serves both. */
+
+.github-pr-link,
+.github-pr-card {
+  --gh-pr-merged: #8250df;
+  --gh-pr-open: #1a7f37;
+  --gh-pr-closed: #cf222e;
+  --gh-pr-draft: var(--ui-text-tertiary);
+}
+
+.dark .github-pr-link,
+.dark .github-pr-card {
+  --gh-pr-merged: #a78bfa;
+  --gh-pr-open: #3fb950;
+  --gh-pr-closed: #f87171;
+}
+
+.github-pr-card {
+  --gh-pr-surface: var(--ui-bg-elevated);
+  --gh-pr-stroke: var(--ui-stroke-tertiary);
+  --gh-pr-divider: var(--ui-stroke-quaternary);
+  --gh-pr-radius: 10px;
+  --gh-pr-shadow: 0 8px 24px rgb(0 0 0 / 0.28);
+  --gh-pr-text-primary: var(--ui-text-primary);
+  --gh-pr-text-secondary: var(--ui-text-secondary);
+  --gh-pr-text-tertiary: var(--ui-text-tertiary);
+  --gh-pr-text-brand: var(--ui-accent);
+  --gh-pr-font-body: inherit;
+  --gh-pr-font-mono: var(--dt-font-mono, ui-monospace, monospace);
+  --gh-pr-font-signal: var(--dt-font-mono, ui-monospace, monospace);
+  --gh-pr-meta-size: 0.75rem;
+  --gh-pr-caption-size: 0.75rem;
+  --gh-pr-ui-size: 0.875rem;
+  --gh-pr-weight-medium: 600;
+  --gh-pr-weight-regular: 500;
+  --gh-pr-layer: var(--z-over-modal, 200);
+  --gh-pr-motion: 120ms;
+  --gh-pr-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* ── Inline link ─────────────────────────────────────────────────────────────────────────────── */
+
+.github-pr-link {
+  display: inline;
+  white-space: normal;
+}
+
+/* Only the short `PR #N` label keeps its glyph and number together; an authored label wraps as prose. */
+.github-pr-link[data-shortened='true'] .github-pr-link-anchor {
+  white-space: nowrap;
+}
+
+/* Outranks the shared `.ref > svg` glyph rule: the PR glyph carries the state colour at full ink. */
+.github-pr-link .github-pr-link-icon {
+  display: inline-block;
+  width: 0.95em;
+  height: 0.95em;
+  margin-inline-end: 0.25em;
+  color: var(--gh-pr-draft);
+  opacity: 1;
+  vertical-align: -0.14em;
+}
+
+.github-pr-link[data-pr-state='merged'] {
+  --gh-pr-ink: var(--gh-pr-merged);
+}
+
+.github-pr-link[data-pr-state='open'] {
+  --gh-pr-ink: var(--gh-pr-open);
+}
+
+.github-pr-link[data-pr-state='closed'] {
+  --gh-pr-ink: var(--gh-pr-closed);
+}
+
+.github-pr-link[data-pr-state='draft'] {
+  --gh-pr-ink: var(--gh-pr-draft);
+}
+
+.github-pr-link[data-pr-state] .github-pr-link-icon {
+  color: var(--gh-pr-ink);
+}
+
+/* ── Hover / focus card ──────────────────────────────────────────────────────────────────────── */
+
+.github-pr-card {
+  position: fixed;
+  z-index: var(--gh-pr-layer);
+  display: flex;
+  width: 20rem;
+  max-width: calc(100vw / var(--browser-ui-scale, 1) - 1rem);
+  flex-direction: column;
+  border: 1px solid var(--gh-pr-stroke);
+  border-radius: var(--gh-pr-radius);
+  background: var(--gh-pr-surface);
+  box-shadow: var(--gh-pr-shadow);
+  color: var(--gh-pr-text-primary);
+  font-family: var(--gh-pr-font-body);
+  font-size: var(--gh-pr-meta-size);
+  line-height: 1.45;
+  opacity: 0;
+  pointer-events: auto;
+  text-align: start;
+  transform: translateY(4px);
+  transition:
+    opacity var(--gh-pr-motion) var(--gh-pr-ease),
+    transform var(--gh-pr-motion) var(--gh-pr-ease);
+}
+
+.github-pr-card[data-placement='above'] {
+  transform: translateY(-4px);
+}
+
+.github-pr-card[data-positioned='true'] {
+  opacity: 1;
+  transform: none;
+}
+
+.github-pr-card[data-pr-state='merged'] {
+  --gh-pr-ink: var(--gh-pr-merged);
+}
+
+.github-pr-card[data-pr-state='open'] {
+  --gh-pr-ink: var(--gh-pr-open);
+}
+
+.github-pr-card[data-pr-state='closed'] {
+  --gh-pr-ink: var(--gh-pr-closed);
+}
+
+.github-pr-card[data-pr-state='draft'] {
+  --gh-pr-ink: var(--gh-pr-draft);
+}
+
+/* Header band: leads with the state, like the subagent popover's status row. */
+.github-pr-card-band {
+  display: flex;
+  min-width: 0;
+  min-height: 2.75rem;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.625rem 0.875rem;
+  font-size: var(--gh-pr-ui-size);
+  font-weight: var(--gh-pr-weight-medium);
+}
+
+.github-pr-card-glyph {
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+  color: var(--gh-pr-ink);
+}
+
+.github-pr-card-state {
+  flex-shrink: 0;
+  padding: 0.0625rem 0.5rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--gh-pr-ink) 16%, transparent);
+  color: var(--gh-pr-ink);
+  font-family: var(--gh-pr-font-signal);
+  font-size: var(--gh-pr-caption-size);
+  font-weight: var(--gh-pr-weight-regular);
+  white-space: nowrap;
+}
+
+.github-pr-card-number {
+  flex-shrink: 0;
+  color: var(--gh-pr-text-primary);
+  font-family: var(--gh-pr-font-mono);
+  font-size: var(--gh-pr-caption-size);
+}
+
+.github-pr-card-repo {
+  display: inline-flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.25rem;
+  color: var(--gh-pr-text-tertiary);
+  font-size: var(--gh-pr-caption-size);
+  font-weight: var(--gh-pr-weight-regular);
+}
+
+.github-pr-card-repo-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.github-pr-card-lock {
+  width: 0.75rem;
+  height: 0.75rem;
+  flex-shrink: 0;
+}
+
+/* Body: what the PR is about, before any metadata. */
+.github-pr-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.625rem 0.875rem;
+  border-top: 1px solid var(--gh-pr-divider);
+}
+
+.github-pr-card-title,
+.github-pr-card-excerpt {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+}
+
+.github-pr-card-title {
+  color: var(--gh-pr-text-primary);
+  font-size: var(--gh-pr-ui-size);
+  font-weight: var(--gh-pr-weight-medium);
+}
+
+.github-pr-card-excerpt {
+  margin: 0;
+  color: var(--gh-pr-text-secondary);
+}
+
+/* Footer: dense icon-led rows, no label column. */
+.github-pr-card-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.5rem 0.875rem 0.625rem;
+  border-top: 1px solid var(--gh-pr-divider);
+  color: var(--gh-pr-text-tertiary);
+}
+
+.github-pr-card-row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.github-pr-card-row-icon {
+  width: 0.875rem;
+  height: 0.875rem;
+  flex-shrink: 0;
+}
+
+.github-pr-card-ref {
+  flex-shrink: 0;
+  color: var(--gh-pr-text-secondary);
+  font-family: var(--gh-pr-font-mono);
+  font-size: var(--gh-pr-caption-size);
+  white-space: nowrap;
+}
+
+/* The head branch is the long one: it gives way first, the base stays whole. */
+.github-pr-card-ref.github-pr-card-head {
+  min-width: 0;
+  flex-shrink: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.github-pr-card-arrow {
+  flex-shrink: 0;
+}
+
+.github-pr-card-who {
+  display: inline-flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 0.375rem;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.github-pr-card-author {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--gh-pr-text-secondary);
+  text-overflow: ellipsis;
+}
+
+.github-pr-card-dot,
+.github-pr-card-age {
+  flex-shrink: 0;
+}
+
+.github-pr-card-delta {
+  display: inline-flex;
+  flex-shrink: 0;
+  gap: 0.375rem;
+  font-family: var(--gh-pr-font-mono);
+  font-size: var(--gh-pr-caption-size);
+}
+
+.github-pr-card-add {
+  color: var(--gh-pr-open);
+}
+
+.github-pr-card-del {
+  color: var(--gh-pr-closed);
+}
+
+/* ── Portal shell: the subagent popover's own tokens ─────────────────────────────────────────── */
+
+:root[data-shell='portal'] :is(.github-pr-link, .github-pr-card) {
+  --gh-pr-merged: var(--portal-pr-merged-ink);
+  --gh-pr-open: var(--portal-pr-open-ink);
+  --gh-pr-closed: var(--portal-pr-closed-ink);
+  --gh-pr-draft: var(--portal-pr-draft-ink);
+}
+
+:root[data-shell='portal'] .github-pr-card {
+  --gh-pr-surface: var(--portal-surface-elevated);
+  --gh-pr-stroke: var(--portal-stroke-floating);
+  --gh-pr-divider: var(--portal-stroke-divider);
+  --gh-pr-radius: var(--portal-sidebar-popover-radius);
+  --gh-pr-shadow: var(--portal-shadow-floating);
+  --gh-pr-text-primary: var(--portal-text-primary);
+  --gh-pr-text-secondary: var(--portal-text-secondary);
+  --gh-pr-text-tertiary: var(--portal-text-tertiary);
+  --gh-pr-text-brand: var(--portal-text-brand);
+  --gh-pr-font-body: var(--portal-font-body);
+  --gh-pr-font-mono: var(--portal-font-mono);
+  --gh-pr-font-signal: var(--portal-font-signal);
+  --gh-pr-meta-size: var(--portal-type-meta-size);
+  --gh-pr-caption-size: var(--portal-type-caption-size);
+  --gh-pr-ui-size: var(--portal-type-ui-size);
+  --gh-pr-weight-medium: var(--portal-weight-medium);
+  --gh-pr-weight-regular: var(--portal-weight-regular);
+  --gh-pr-layer: var(--portal-layer-popover);
+  --gh-pr-motion: var(--portal-motion-fast);
+  --gh-pr-ease: var(--portal-ease);
+}
+
+/* ── Reduced motion & renderer-animations-paused (WCAG 2.2.2) ───────────────────────────────── */
+
+@media (prefers-reduced-motion: reduce) {
+  .github-pr-card {
+    transition: none;
+    transform: none;
+  }
+}
+
+:root[data-renderer-animations-paused] .github-pr-card {
+  transition: none !important;
+  transform: none;
+}

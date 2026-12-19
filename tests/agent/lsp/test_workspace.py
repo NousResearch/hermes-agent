@@ -34,11 +34,9 @@ def test_shared_scratch_is_not_a_project_but_its_checkouts_are(tmp_path, monkeyp
     target = task / "probe.py"
     target.touch()
     assert resolve_workspace_for_file(str(target), cwd=str(scratch)) == (None, False)
-    repo = task / "repo"
-    (repo / ".git").mkdir(parents=True)
-    source = repo / "main.py"
-    source.touch()
-    assert resolve_workspace_for_file(str(source), cwd=str(scratch)) == (str(repo), True)
+    # The same running session may initialize the project after editing the file.
+    (task / ".git").mkdir()
+    assert resolve_workspace_for_file(str(target), cwd=str(scratch)) == (str(task), True)
 
 
 def test_find_git_worktree_finds_dotgit(tmp_path: Path):

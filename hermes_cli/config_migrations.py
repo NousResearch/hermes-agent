@@ -1090,6 +1090,20 @@ def _migrate_to_59(config: dict[str, Any], results: dict[str, Any], quiet: bool)
             "which OpenAI deprecated). Set voice.gpt_live.model: gpt-live-1 to pin the old model.")
 
 
+_LSP_DEFAULTS = (
+    ("enabled", True, False, "disabled automatic language servers",
+     "  ✓ Background language servers are off. To opt back in: hermes config set lsp.enabled true"),
+    ("install_strategy", "auto", "manual", "changed lsp.install_strategy to manual",
+     "  ✓ Language server downloads are manual. To restore: hermes config set lsp.install_strategy auto"),
+)
+
+
+def pending_lsp_defaults(doc: dict[str, Any]) -> dict[str, Any]:
+    """The v60 resets owed by a never-stamped home, including on its first ordinary save."""
+    lsp = _dict_at(doc, "lsp")
+    return {key: new for key, old, new, *_ in _LSP_DEFAULTS if lsp.get(key) == old}
+
+
 MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], None]], ...] = (
     (12, _migrate_to_12),
     (13, _migrate_to_13),
@@ -1254,13 +1268,7 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], No
     (59, _migrate_to_59),
     # Older writers persisted both defaults. Reset once, including deliberate old opt-ins:
     # manual installation alone still launches binaries already on disk.
-    (60, functools.partial(
-        _rewrite_stale_defaults, section="lsp", rows=(
-            ("enabled", True, False, "disabled automatic language servers",
-             "  ✓ Background language servers are off. To opt back in: hermes config set lsp.enabled true"),
-            ("install_strategy", "auto", "manual", "changed lsp.install_strategy to manual",
-             "  ✓ Language server downloads are manual. To restore: hermes config set lsp.install_strategy auto"),
-        ))),
+    (60, functools.partial(_rewrite_stale_defaults, section="lsp", rows=_LSP_DEFAULTS)),
 )
 
 #: Steps triggered by a legacy key or identifier (a renamed or retired key, a removed plugin or

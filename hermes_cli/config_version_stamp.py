@@ -99,7 +99,15 @@ def note_first_stamp(
     if worker_config_snapshot() is not None:
         return []  # a frozen worker never reads the profile's files; its owner migrates the home
     from hermes_cli.config_migrations_browser import adopt_agent_browser_env
+    from hermes_cli.config_migrations import pending_lsp_defaults
     from hermes_cli.left_core_migration import LEFT_CORE, record_core_use
+    # An unrelated save can stamp an old config before post-update runs. Only reset
+    # values carried over from disk, not a new choice made by this write.
+    lsp = to_write.get("lsp")
+    if isinstance(lsp, dict) and _coerce_config_version(to_write["_config_version"]) >= 60:
+        for key, value in pending_lsp_defaults(on_disk).items():
+            if lsp.get(key) == on_disk["lsp"][key] and ("lsp", key) not in (preserve_keys or ()):
+                lsp[key] = value
     for version in sorted({feature.left_at for feature in LEFT_CORE if feature.left_at}):
         record_core_use(home, to_write, version, first_stamp=True)
     return adopt_agent_browser_env(home, to_write, pinned_out=pinned_out, preserve_keys=preserve_keys)

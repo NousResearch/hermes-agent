@@ -4032,3 +4032,32 @@ commands:
   platforms_messaging_only: "`/platforms {action}` agisce sull'adattatore di un gateway in esecuzione: invialo da una chat di messaggistica."
   backup_usage: "Uso: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — snapshot dello stato e della configurazione di Hermes\n/backup export [profile] [-o output.tar.gz] — esporta un profilo in un archivio condivisibile\n/backup import <archive.tar.gz> [--name <name>] — importa un archivio di profilo condiviso come nuovo profilo"
   reload_usage: "Uso: /reload <mcp|skills>\n/reload mcp — Ricarica i server MCP dalla configurazione\n/reload skills — Riesamina ~/.hermes/skills/ per trovare skill installate o rimosse di recente"
+
+approvals_history:
+  header: "Cronologia delle approvazioni, dalla più vecchia ({count} mostrate)"
+  empty: "Nessuna decisione di approvazione negli ultimi {days} giorni."
+  empty_all: "Nessuna decisione di approvazione registrata."
+  no_store: "Database delle sessioni non trovato: {path}"
+  col:
+    decision: "decisione"
+    ran: "esecuzione"
+    grant: "permesso attuale"
+  decision:
+    you_approved: "approvato da te"
+    smart_approved: "approvato automaticamente (approvazione intelligente)"
+    earlier_grant: "approvato automaticamente (permesso precedente)"
+    denied: "negato"
+    no_answer: "nessuna risposta (tempo scaduto)"
+    blocked: "bloccato dalla policy"
+  ran:
+    succeeded: "riuscito"
+    failed: "fallito (uscita {code})"
+    interrupted: "interrotto"
+    background: "avviato in background"
+    not_run: "non eseguito"
+  grant:
+    none: "nessuno (chiederà di nuovo)"
+  revoke_hint: "Per revocare un permesso permanente: hermes approvals revoke \"<voce>\""
+  retention: "Letto dal database delle sessioni; i comandi sono oscurati e le voci scadono con le loro sessioni."
+  revoked: "\"{entry}\" rimosso da command_allowlist. Le nuove sessioni chiederanno di nuovo; una sessione che l'ha già approvato mantiene l'approvazione fino alla sua fine. La cronologia resta invariata."
+  revoke_missing: "\"{entry}\" non è in command_allowlist."

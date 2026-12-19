@@ -4032,3 +4032,32 @@ commands:
   platforms_messaging_only: "`/platforms {action}` действует на адаптер запущенного шлюза: отправьте команду из чата мессенджера."
   backup_usage: "Использование: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — снимки состояния и конфигурации Hermes\n/backup export [profile] [-o output.tar.gz] — экспорт профиля в архив для обмена\n/backup import <archive.tar.gz> [--name <name>] — импорт общего архива профиля как нового профиля"
   reload_usage: "Использование: /reload <mcp|skills>\n/reload mcp — Перезагрузить MCP-серверы из конфигурации\n/reload skills — Пересканировать ~/.hermes/skills/ на предмет установленных или удалённых навыков"
+
+approvals_history:
+  header: "История подтверждений, сначала старые (показано: {count})"
+  empty: "За последние {days} дн. решений о подтверждении нет."
+  empty_all: "Решений о подтверждении не записано."
+  no_store: "База данных сеансов не найдена: {path}"
+  col:
+    decision: "решение"
+    ran: "выполнение"
+    grant: "разрешение сейчас"
+  decision:
+    you_approved: "одобрено вами"
+    smart_approved: "одобрено автоматически (умное подтверждение)"
+    earlier_grant: "одобрено автоматически (ранее выданное разрешение)"
+    denied: "отклонено"
+    no_answer: "нет ответа (истекло время)"
+    blocked: "заблокировано политикой"
+  ran:
+    succeeded: "успешно"
+    failed: "ошибка (код {code})"
+    interrupted: "прервано"
+    background: "запущено в фоне"
+    not_run: "не выполнялось"
+  grant:
+    none: "нет (спросит снова)"
+  revoke_hint: "Отозвать постоянное разрешение: hermes approvals revoke \"<запись>\""
+  retention: "Прочитано из базы данных сеансов; команды скрыты, записи удаляются вместе с сеансами."
+  revoked: "\"{entry}\" удалено из command_allowlist. Новые сеансы снова будут спрашивать; сеанс, где это уже одобрено, сохраняет одобрение до своего завершения. Прошлые записи не изменены."
+  revoke_missing: "\"{entry}\" нет в command_allowlist."

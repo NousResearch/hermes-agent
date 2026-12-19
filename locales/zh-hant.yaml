@@ -4032,3 +4032,32 @@ commands:
   platforms_messaging_only: "`/platforms {action}` 作用於執行中閘道的轉接器：請從訊息聊天中傳送。"
   backup_usage: "用法: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — Hermes 設定／狀態快照\n/backup export [profile] [-o output.tar.gz] — 將設定檔匯出為可分享的封存檔\n/backup import <archive.tar.gz> [--name <name>] — 將分享的設定檔封存匯入為新設定檔"
   reload_usage: "用法: /reload <mcp|skills>\n/reload mcp — 從設定重新載入 MCP 伺服器\n/reload skills — 重新掃描 ~/.hermes/skills/ 以偵測新安裝或已移除的技能"
+
+approvals_history:
+  header: "審批紀錄，依時間先後（顯示 {count} 筆）"
+  empty: "最近 {days} 天沒有審批決定。"
+  empty_all: "沒有記錄的審批決定。"
+  no_store: "找不到工作階段資料庫：{path}"
+  col:
+    decision: "決定"
+    ran: "執行"
+    grant: "目前授權"
+  decision:
+    you_approved: "由你核准"
+    smart_approved: "自動核准（智慧審批）"
+    earlier_grant: "自動核准（先前的授權）"
+    denied: "已拒絕"
+    no_answer: "無回應（逾時）"
+    blocked: "被政策封鎖"
+  ran:
+    succeeded: "成功"
+    failed: "失敗（結束代碼 {code}）"
+    interrupted: "已中斷"
+    background: "已在背景啟動"
+    not_run: "未執行"
+  grant:
+    none: "無（會再次詢問）"
+  revoke_hint: "撤銷永久授權：hermes approvals revoke \"<項目>\""
+  retention: "讀取自工作階段資料庫；指令已遮蔽，紀錄隨工作階段一同過期。"
+  revoked: "已從 command_allowlist 移除 \"{entry}\"。新的工作階段將再次詢問；已經核准過的工作階段在結束前保留該核准。過去的紀錄不變。"
+  revoke_missing: "\"{entry}\" 不在 command_allowlist 中。"

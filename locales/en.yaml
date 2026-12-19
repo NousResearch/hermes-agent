@@ -4144,3 +4144,32 @@ commands:
   platforms_messaging_only: "`/platforms {action}` acts on a running gateway's adapter: send it from a messaging chat."
   backup_usage: "Usage: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — state snapshots of Hermes config/state\n/backup export [profile] [-o output.tar.gz] — export a profile to a shareable archive\n/backup import <archive.tar.gz> [--name <name>] — import a shared profile archive as a new profile"
   reload_usage: "Usage: /reload <mcp|skills>\n/reload mcp — Reload MCP servers from config\n/reload skills — Re-scan ~/.hermes/skills/ for newly installed or removed skills"
+
+approvals_history:
+  header: "Approval history, oldest first ({count} shown)"
+  empty: "No approval decisions recorded in the last {days} days."
+  empty_all: "No approval decisions recorded."
+  no_store: "Session database not found: {path}"
+  col:
+    decision: "decision"
+    ran: "ran"
+    grant: "grant now"
+  decision:
+    you_approved: "approved by you"
+    smart_approved: "auto-approved by smart approval"
+    earlier_grant: "auto-approved by an earlier grant"
+    denied: "denied"
+    no_answer: "no answer (timed out)"
+    blocked: "blocked by policy"
+  ran:
+    succeeded: "succeeded"
+    failed: "failed (exit {code})"
+    interrupted: "interrupted"
+    background: "started in background"
+    not_run: "did not run"
+  grant:
+    none: "none (asks again)"
+  revoke_hint: "To revoke a standing grant: hermes approvals revoke \"<entry>\""
+  retention: "Read from the session database; commands are redacted and records age out with their sessions."
+  revoked: "Removed \"{entry}\" from command_allowlist. New sessions will ask again; a session that already approved it keeps that approval until it ends. Past records are unchanged."
+  revoke_missing: "\"{entry}\" is not in command_allowlist."

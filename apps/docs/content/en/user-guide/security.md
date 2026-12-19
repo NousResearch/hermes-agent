@@ -404,7 +404,7 @@ a warning; they never become per-character approvals. Loading does not rewrite
 your configuration file.
 
 :::tip
-Use `hermes config edit` to review or remove patterns from your permanent allowlist.
+Use `hermes config edit` to review or remove patterns from your permanent allowlist, or `hermes approvals revoke "<entry>"` to remove one (see [Approval History and Revoking a Grant](#approval-history)).
 :::
 
 :::caution
@@ -482,6 +482,49 @@ Safety rules:
 
 Useful flags: `--days N` (history window, default 90), `--min-count N`
 (minimum approvals to qualify, default 2), `--limit N`, and `--db PATH`.
+
+### Approval History and Revoking a Grant (`hermes approvals history`, `revoke`) [#approval-history]
+
+`hermes approvals history` lists the dangerous-command approvals in the
+session database, oldest first, and keeps three things apart: who decided,
+what the command then did, and whether a standing grant would let it run
+without asking today.
+
+```
+Approval history, oldest first (3 shown)
+
+  2026-12-14 17:49  rm -rf ./build && ls ./build
+    decision: approved by you · ran: failed (exit 2) · grant now: none (asks again)
+  2026-12-14 17:49  rm -rf ./build && ls ./build
+    decision: auto-approved by an earlier grant · ran: failed (exit 2) · grant now: none (asks again)
+  2026-12-14 17:50  rm -rf ./build && ls ./build
+    decision: denied · ran: did not run · grant now: none (asks again)
+```
+
+- **decision**: approved by you at the prompt, auto-approved by smart approval
+  or by an earlier grant (a `command_allowlist` entry, a saved `always`, or an
+  approval given earlier in that session), denied, no answer (timed out), or
+  blocked by policy.
+- **ran**: what the approved command did: succeeded, failed with its exit code,
+  interrupted, or started in the background. An approved command that failed
+  reads as failed, never as a success. A refused command did not run.
+- **grant now**: the `command_allowlist` entry that would let the same command
+  run without a prompt today, read from `config.yaml` when you run the command.
+
+Nothing new is logged: the rows are the terminal tool results already stored
+with each session, so they stay on this machine and age out when their
+sessions are deleted or pruned. Commands are shown through the secret
+redactor and shortened; `--json` carries the same redacted text. Only the
+terminal tool's dangerous-command approvals are listed. Flags: `--days N`
+(default 30, `0` = all), `--limit N` (newest N, default 50), `--json`,
+`--db PATH`.
+
+`hermes approvals revoke "<entry>"` removes one entry from `command_allowlist`.
+New sessions ask again for matching commands. A session where you already
+approved the command (with `always` or for the session) keeps that approval
+until it ends, so start a new session or restart if you revoked it for
+safety. Revoking never changes a past record: the history row still shows the
+original decision and outcome, with `grant now` reading `none (asks again)`.
 
 ## File Write Safety [#file-write-safety]
 

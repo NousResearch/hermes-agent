@@ -4032,3 +4032,32 @@ commands:
   platforms_messaging_only: "`/platforms {action}` werk op 'n lopende gateway se adapter: stuur dit vanuit 'n boodskapklets."
   backup_usage: "Gebruik: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — toestand-momentopnames van Hermes se konfigurasie/toestand\n/backup export [profile] [-o output.tar.gz] — voer 'n profiel uit na 'n deelbare argief\n/backup import <archive.tar.gz> [--name <name>] — voer 'n gedeelde profielargief in as 'n nuwe profiel"
   reload_usage: "Gebruik: /reload <mcp|skills>\n/reload mcp — Herlaai MCP-bedieners vanaf konfigurasie\n/reload skills — Skandeer ~/.hermes/skills/ weer vir nuut geïnstalleerde of verwyderde vaardighede"
+
+approvals_history:
+  header: "Goedkeuringsgeskiedenis, oudste eerste ({count} gewys)"
+  empty: "Geen goedkeuringsbesluite in die afgelope {days} dae nie."
+  empty_all: "Geen goedkeuringsbesluite aangeteken nie."
+  no_store: "Sessiedatabasis nie gevind nie: {path}"
+  col:
+    decision: "besluit"
+    ran: "uitvoering"
+    grant: "toestemming nou"
+  decision:
+    you_approved: "deur jou goedgekeur"
+    smart_approved: "outomaties goedgekeur (slim goedkeuring)"
+    earlier_grant: "outomaties goedgekeur (vroeëre toestemming)"
+    denied: "geweier"
+    no_answer: "geen antwoord (tyd verstreke)"
+    blocked: "deur beleid geblokkeer"
+  ran:
+    succeeded: "geslaag"
+    failed: "misluk (uitgang {code})"
+    interrupted: "onderbreek"
+    background: "in die agtergrond begin"
+    not_run: "nie uitgevoer nie"
+  grant:
+    none: "geen (vra weer)"
+  revoke_hint: "Om 'n permanente toestemming te herroep: hermes approvals revoke \"<inskrywing>\""
+  retention: "Gelees uit die sessiedatabasis; opdragte is geredigeer en rekords verval saam met hul sessies."
+  revoked: "\"{entry}\" uit command_allowlist verwyder. Nuwe sessies sal weer vra; 'n sessie wat dit reeds goedgekeur het, behou daardie goedkeuring tot dit eindig. Vorige rekords bly onveranderd."
+  revoke_missing: "\"{entry}\" is nie in command_allowlist nie."

@@ -4032,3 +4032,32 @@ commands:
   platforms_messaging_only: "`/platforms {action}` діє на адаптер запущеного шлюзу: надішліть команду з чату месенджера."
   backup_usage: "Використання: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — знімки стану й конфігурації Hermes\n/backup export [profile] [-o output.tar.gz] — експорт профілю в архів для обміну\n/backup import <archive.tar.gz> [--name <name>] — імпорт спільного архіву профілю як нового профілю"
   reload_usage: "Використання: /reload <mcp|skills>\n/reload mcp — Перезавантажити MCP-сервери з конфігурації\n/reload skills — Пересканувати ~/.hermes/skills/ на нові встановлені чи видалені навички"
+
+approvals_history:
+  header: "Історія підтверджень, спочатку старі (показано: {count})"
+  empty: "За останні {days} дн. рішень про підтвердження немає."
+  empty_all: "Рішень про підтвердження не записано."
+  no_store: "Базу даних сеансів не знайдено: {path}"
+  col:
+    decision: "рішення"
+    ran: "виконання"
+    grant: "дозвіл зараз"
+  decision:
+    you_approved: "схвалено вами"
+    smart_approved: "схвалено автоматично (розумне підтвердження)"
+    earlier_grant: "схвалено автоматично (раніше наданий дозвіл)"
+    denied: "відхилено"
+    no_answer: "немає відповіді (минув час)"
+    blocked: "заблоковано політикою"
+  ran:
+    succeeded: "успішно"
+    failed: "помилка (код {code})"
+    interrupted: "перервано"
+    background: "запущено у фоні"
+    not_run: "не виконувалося"
+  grant:
+    none: "немає (запитає знову)"
+  revoke_hint: "Відкликати постійний дозвіл: hermes approvals revoke \"<запис>\""
+  retention: "Прочитано з бази даних сеансів; команди приховано, записи зникають разом із сеансами."
+  revoked: "\"{entry}\" вилучено з command_allowlist. Нові сеанси знову запитуватимуть; сеанс, де це вже схвалено, зберігає схвалення до свого завершення. Минулі записи не змінено."
+  revoke_missing: "\"{entry}\" немає в command_allowlist."

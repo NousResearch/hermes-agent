@@ -105,6 +105,35 @@ describe('terminal error message.complete frames', () => {
     ])
   })
 
+  it.each(['heartbeat', 'queued', 'bare first', 'complete first'])('retains the detailed failure across %s', async shape => {
+    mountStream()
+    await start()
+    await delta('Visible')
+    const detail = 'Stream closed before completion'
+    const bareFirst = shape === 'heartbeat' || shape === 'bare first'
+    if (shape === 'heartbeat') {
+      await act(() => stream.handleEvent({ payload: { running: false }, session_id: SID, type: 'session.info' }))
+    }
+    const bare = () => act(() => stream.handleEvent({
+      payload: { message: bareFirst ? detail : 'Stream closed' }, session_id: SID, type: 'error'
+    }))
+    if (bareFirst) {
+      await bare()
+    }
+    await completeWithError({ text: '', error: bareFirst ? 'Stream closed' : detail })
+    if (shape === 'queued') {
+      const state = getState()
+      stream.states.set(SID, { ...state, messages: [...state.messages,
+        { role: 'user', id: `user-queued-${SID}`, parts: [{ type: 'text', text: 'Next' }] }
+      ] })
+    }
+    if (!bareFirst) {
+      await bare()
+    }
+    const expected = [['Visible', detail]]
+    expect(getState().messages.filter(m => m.role === 'assistant').map(m => [chatMessageText(m), m.error])).toEqual(expected)
+  })
+
   it('keeps an unrelated later compression error separate from the failed reply', async () => {
     mountStream()
     await start()

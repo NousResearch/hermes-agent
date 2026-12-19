@@ -114,6 +114,17 @@ function continuesInterim(finalText: string, existingText: string) {
   )
 }
 
+function lastTurnPrompt(state: ClientSessionState, sessionId: string) {
+  const responding = state.streamId || state.heartbeatSettledStreamId || state.sawAssistantPayload || state.interimBoundaryPending
+  return state.messages.findLastIndex(
+    message => message.role === 'user' && !(responding && message.id === `user-queued-${sessionId}`)
+  )
+}
+
+function fullerDetail(previous: string | undefined, incoming: string) {
+  return previous && previous.length > incoming.length ? previous : incoming
+}
+
 function repeatsFailure(messages: ChatMessage[], index: number, detail: string, anchorId?: string | null) {
   const previous = messages[index]?.error
   if (!previous || (anchorId && index <= messages.findLastIndex(row => row.id === anchorId))) {
@@ -1048,7 +1059,7 @@ export function useMessageStream({
           if (completionError && !keepFailedPartialText) {
             return withPersistedIdentity({
               ...settled,
-              error: completionError,
+              error: fullerDetail(message.error, completionError),
               // An empty failure frame has no replacement for the visible stream.
               parts: finalText ? settled.parts.filter(part => part.type !== 'text') : settled.parts
             })
@@ -1057,7 +1068,7 @@ export function useMessageStream({
           return withPersistedIdentity({
             ...settled,
             parts: completeOpenTimelineParts(replaceTextPart(settled.parts, Boolean(message.interim)), occurredAt),
-            ...(completionError ? { error: completionError } : {})
+            ...(completionError ? { error: fullerDetail(message.error, completionError) } : {})
           })
         }
 
@@ -1085,11 +1096,7 @@ export function useMessageStream({
         // A projected queued prompt is for the NEXT turn while this response
         // exists. message.start clears payload/interim ownership so a queued
         // turn completing without deltas still starts its own occurrence.
-        const hasCurrentResponse = Boolean(streamId || state.sawAssistantPayload || interimBoundaryPending)
-
-        const lastUserIndex = prev.findLastIndex(
-          message => message.role === 'user' && !(hasCurrentResponse && message.id === `user-queued-${sessionId}`)
-        )
+        const lastUserIndex = lastTurnPrompt(state, sessionId)
 
         // A redirect reserves its correction row below the live stream without
         // sealing it, so a still-pending stream row above the last user message
@@ -1346,7 +1353,8 @@ export function useMessageStream({
   const failAssistantMessage = useCallback(
     (sessionId: string, errorMessage: string, occurredAt = Date.now() / 1000, surface?: ErrorSurface | null) => {
       updateSessionState(sessionId, state => {
-        const streamId = state.streamId ?? nextStreamMessageId('assistant-error')
+        const activeId = state.streamId ?? state.heartbeatSettledStreamId
+        const streamId = activeId ?? nextStreamMessageId('assistant-error')
         const groupId = state.pendingBranchGroup ?? undefined
         const prev = state.messages
         const error = errorMessage.trim() || 'Hermes reported an error'
@@ -1361,9 +1369,10 @@ export function useMessageStream({
 
         // Only the trailing reply can belong to this failure. Never search
         // past a newer reply or the prompt that started another turn.
-        const index = prev.findLastIndex(message => message.role === 'user' || (message.role === 'assistant' && !message.hidden))
+        const boundary = lastTurnPrompt(state, sessionId)
+        const index = prev.findLastIndex((message, i) => i > boundary && message.role === 'assistant' && !message.hidden)
         const tail = prev[index]
-        const reuseTail = !state.streamId && tail?.role === 'assistant' && (
+        const reuseTail = !activeId && tail?.role === 'assistant' && (
           (tail.interim && state.interimBoundaryPending) || repeatsFailure(prev, index, error, state.turnAnchorId)
         )
         const targetId = reuseTail ? tail.id : streamId
@@ -1371,7 +1380,7 @@ export function useMessageStream({
         const failedCard = (message?: ChatMessage): ChatMessage => ({
           ...(message ?? { id: streamId, role: 'assistant' as const, timestamp: occurredAt, branchGroupId: groupId }),
           completedAt: occurredAt,
-          error,
+          error: fullerDetail(message?.error, error),
           interim: false,
           ...errorSurface,
           parts: message ? completeOpenTimelineParts(message.parts, occurredAt) : [],
@@ -1391,6 +1400,7 @@ export function useMessageStream({
           streamId: null,
           pendingBranchGroup: null,
           sawAssistantPayload: true,
+          heartbeatSettledStreamId: null,
           awaitingResponse: false,
           busy: false,
           needsInput: false,

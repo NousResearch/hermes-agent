@@ -39,6 +39,6 @@ def test_a_failed_git_fetch_is_retried_then_named_as_a_network_problem(tmp_path,
     with pytest.raises(InstallError) as caught:
         lock_env.lock(source, timeout=120)
 
-    assert len(waits) == GIT_FETCH_ATTEMPTS - 1
+    assert len([w for w in waits if w >= 1]) == GIT_FETCH_ATTEMPTS - 1  # the stream's own polls are shorter
     assert f"could not download {missing}" in caught.value.cause
     assert "network problem" in caught.value.remedy

@@ -38,29 +38,26 @@ function reset() {
 }
 
 describe('browserTabTitle', () => {
-  it('lets a blocking prompt speak over a running turn, behind the unread count', () => {
+  it('names the tab after the chat, letting a blocking prompt speak over a running turn', () => {
     const idle = tabTitle()
     const working = tabTitle({ working: true })
     const blocked = tabTitle({ needsInput: true, working: true })
 
-    expect(idle).toContain('Fix login')
+    // The chat names the tab; the app name is not appended to it.
+    expect(idle).toBe('Fix login')
     // Each status marks the front of the idle title; a blocking prompt replaces
     // the running mark rather than joining it.
-    expect(working).not.toBe(idle)
-    expect(working.endsWith(idle)).toBe(true)
-    expect(blocked).not.toBe(working)
-    expect(blocked.endsWith(idle)).toBe(true)
+    expect(working).toBe('● Fix login')
+    expect(blocked).toBe('⚠ Fix login')
     expect(blocked).toBe(tabTitle({ needsInput: true }))
 
-    const counted = tabTitle({ needsInput: true, unread: 2 })
-    expect(counted.endsWith(blocked)).toBe(true)
-    expect(counted.slice(0, -blocked.length)).toContain('2')
+    expect(tabTitle({ needsInput: true, unread: 2 })).toBe('(2) ⚠ Fix login')
 
     // Without a caption the title falls back to the app name alone.
     const bare = tabTitle({ caption: '' })
-    expect(bare).not.toBe('')
-    expect(idle.endsWith(bare)).toBe(true)
-    expect(tabTitle({ caption: '', unread: 1 }).endsWith(bare)).toBe(true)
+    expect(bare).toBe('Hermes')
+    expect(tabTitle({ caption: '', unread: 1 })).toBe('(1) Hermes')
+    expect(tabTitle({ caption: '', working: true })).toBe('● Hermes')
   })
 })
 

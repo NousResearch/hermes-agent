@@ -5,10 +5,11 @@
  * user is in another tab or app, so the title carries the same signals the
  * sidebar dots and titlebar badge do, ahead of the focused session's name:
  *
- *   (2) ⚠ Fix the flaky test · Hermes
+ *   (2) ⚠ Fix the flaky test
  *
  * a count of unread finished sessions, then one mark — `⚠` when anything is
- * blocked on the user, else `●` while a turn runs — then the session.
+ * blocked on the user, else `●` while a turn runs — then the session's name.
+ * The app name is only the fallback for a session that has no name yet.
  *
  * Browser-hosted only: Electron mirrors `document.title` into the native window
  * title, which is a separate decision. Unsent drafts never name the tab — their
@@ -45,7 +46,7 @@ export function browserTabTitle({ caption, needsInput, unread, working }: Browse
   // A blocking prompt is the only state that needs the user, so it speaks over
   // a running turn rather than beside it.
   const mark = needsInput ? '⚠' : working ? '●' : ''
-  const name = caption ? `${caption} · ${APP_NAME}` : APP_NAME
+  const name = caption || APP_NAME
 
   return [unread > 0 ? `(${unread})` : '', mark, name].filter(Boolean).join(' ')
 }

@@ -166,7 +166,7 @@ def test_repair_budget_grants_startup_paths_first_and_bounds_every_stage(monkeyp
             os.link(home / "state.db", tmp_path / "state.db.other-name")
         elif "unlistable" in case:
             monkeypatch.setattr(hermes_dir_acl.os, "scandir", lambda d, real=os.scandir: (
-                (_ for _ in ()).throw(PermissionError(13, "denied", str(d))) if os.path.basename(d) == "memories" else real(d)))
+                (_ for _ in ()).throw(PermissionError(13, "denied", str(d))) if os.path.basename(d) == "profiles" else real(d)))
         elif "budget" in case:
             monkeypatch.setattr(hermes_dir_acl, "time", SimpleNamespace(
                 monotonic=lambda: 0.0 if len(granted) < 2 else float("inf")))

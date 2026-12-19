@@ -392,14 +392,16 @@ NAMED_PATH_NOT_GRANTED = "a path Hermes needs to start did not get its grant"
 
 
 def _grant_named(root: Path, real_root: str, names: tuple[str, ...], deadline: float | None,
-                 ) -> tuple[list[Path], set[Path]]:
-    """Grant the named paths first; ``(left, done)``. *names* are paths under *root*: ``""`` is
+                 ) -> tuple[list[Path], set[Path], set[Path]]:
+    """Grant the named paths first; ``(left, done, unlisted)``. *names* are paths under *root*: ``""`` is
     *root*, ``"dir/*"`` every entry directly in ``dir``, ``"dir/*/leaf"`` ``leaf`` in each of them.
     Only a missing path is nothing to grant: one under or through a link, a hard link, a refused or
     failed grant, a dir that cannot be listed, and whatever the deadline cut off are *left* (the
-    step stays owed for them); *done* got their grant (the bulk walk skips both)."""
+    step stays owed for them); *done* got their grant (the bulk walk skips them). *unlisted* are the
+    left dirs whose entries could not be named: a later grant of the dir itself does not clear them."""
     left: list[Path] = []
     done: set[Path] = set()
+    unlisted: set[Path] = set()
 
     def grant(path: Path) -> None:
         if not os.path.lexists(path):
@@ -434,6 +436,7 @@ def _grant_named(root: Path, real_root: str, names: tuple[str, ...], deadline: f
                 listing = os.scandir(directory)
             except OSError:
                 left.append(directory)  # its entries cannot be named, so cannot be certified
+                unlisted.add(directory)
                 continue
             with listing:
                 for entry in listing:
@@ -443,8 +446,20 @@ def _grant_named(root: Path, real_root: str, names: tuple[str, ...], deadline: f
         except AclGrantDeferred:
             rest = [root / n.partition("/*")[0] if n.partition("/*")[0] else root for n in names[index:]]
             left += [p for p in rest if os.path.lexists(p)]
+            unlisted.update(p for p in rest if p.is_dir())
             break
-    return list(dict.fromkeys(left)), done
+    return list(dict.fromkeys(left)), done, unlisted
+
+
+def _bulk(walk, done: set[Path], retry: set[Path], walked: set[Path]):
+    """*walk* without what the named pass granted; the named paths it still owes and the walk reaches
+    are added to *walked*. A refused named path stays in, so the icacls fallback's link map sees it."""
+    for entry in walk:
+        if entry[0] in done:
+            continue
+        if entry[0] in retry:
+            walked.add(entry[0])
+        yield entry
 
 
 def grant_tree_user_access(root: str | Path, *, pin_root: bool = False,
@@ -488,13 +503,11 @@ def grant_tree_user_access(root: str | Path, *, pin_root: bool = False,
     token = _walk_deadline.set(deadline)
     essentials: list[Path] = []
     done: set[Path] = set()
-    seen: set[Path] = set()
+    walked: set[Path] = set()
     try:
         if first:
-            essentials, done = _grant_named(root, real_root, first, deadline)
-            # Only what got its grant leaves the walk: a refused named path (a hard link) must stay in
-            # it so the icacls fallback's link map sees it before granting its parents.
-            walk = (entry for entry in walk if entry[0] not in done and (seen.add(entry[0]) or True))
+            essentials, done, unlisted = _grant_named(root, real_root, first, deadline)
+            walk = _bulk(walk, done, set(essentials) - unlisted, walked)
         try:
             granted, skipped, failed = _grant_entries_streaming(
                 root, real_root, walk, skipped, deadline=deadline, progress=progress)
@@ -514,8 +527,8 @@ def grant_tree_user_access(root: str | Path, *, pin_root: bool = False,
     finally:
         _walk_deadline.reset(token)
     granted += len(done)
-    # A named path the bulk walk then granted (seen, neither failed nor skipped) is no longer owed.
-    retried = seen - {path for path, _ in failed} - set(skipped)
+    # A named path the bulk walk then granted (reached, neither failed nor skipped) is no longer owed.
+    retried = walked - {path for path, _ in failed} - set(skipped)
     failed = [*failed, *((path, NAMED_PATH_NOT_GRANTED) for path in essentials if path not in retried)]
     if skipped:
         log.warning("Elevated ACL repair skipped %d junction/symlink/hard-link entr%s under %s (never "

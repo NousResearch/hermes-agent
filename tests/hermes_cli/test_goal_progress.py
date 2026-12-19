@@ -28,3 +28,10 @@ def test_no_invented_scope_or_evidence_and_no_recreation_after_clear():
     state.subgoals.clear()
     reconcile(state, "Pending", {"criteria": ["Publish results", "report costs"]})
     assert not state.subgoals
+
+    fresh = GoalState(goal="Publish results and report costs")
+    reconcile(fresh, "Pending", {"criteria": []})
+    assert not fresh.criteria_initialized
+    reconcile(fresh, "Posted", {"criteria": ["publish results", "invented", "report costs"],
+                                "updates": [[1, "done", 1], [2, "done", 1]]})
+    assert fresh.display_subgoals() == ["✓ Publish results", "○ report costs"]

@@ -705,7 +705,8 @@ class PluginLoaderMixin:
         reason = hermes_fit_error(manifest)
         if reason:
             loaded.error = reason
-            logger.warning("Plugin '%s' skipped: %s", plugin_key, reason)
+            if not self._override_says_it(plugin_key):
+                logger.warning("Plugin '%s' skipped: %s", plugin_key, reason)
             self._plugins[plugin_key] = loaded
             return
         registration_start = len(self._registration_order)
@@ -743,7 +744,8 @@ class PluginLoaderMixin:
                 register_fn = getattr(module, "register", None)
             if register_fn is None:
                 loaded.error = "no register() function"
-                logger.warning("Plugin '%s' has no register() function", manifest.name)
+                if not self._override_says_it(plugin_key):
+                    logger.warning("Plugin '%s' has no register() function", manifest.name)
                 return False
             register_fn(ctx)
             return True
@@ -769,7 +771,8 @@ class PluginLoaderMixin:
             # register() may have subscribed before raising; a failed plugin must leave no callable reachable
             # from later event dispatch.
             self._remove_plugin_subscriptions(plugin_key)
-            logger.warning("Failed to load plugin '%s': %s", manifest.name, _load_error_text(exc), exc_info=_PLUGINS_DEBUG)
+            if not self._override_says_it(plugin_key):
+                logger.warning("Failed to load plugin '%s': %s", manifest.name, _load_error_text(exc), exc_info=_PLUGINS_DEBUG)
         # The failure path swept this plugin's whole ledger (not just the registration_start slice), so
         # discovery-time pre-registrations are gone too.
         # There is no live tool left to credit — attribution and the registry agree at zero. Only the
@@ -778,6 +781,11 @@ class PluginLoaderMixin:
         if not loaded.enabled:
             self._predeclared_tools.pop(plugin_key, None)
         self._plugins[plugin_key] = loaded
+
+    def _override_says_it(self, plugin_key: str) -> bool:
+        """A user copy overriding a bundled plugin gets ONE warning from discovery (its path and the remedy,
+        #125437 R) instead of the generic one here."""
+        return plugin_key in getattr(self, "_bundled_override_keys", ())
 
     @staticmethod
     def _is_manifest_only_language_pack(manifest: PluginManifest) -> bool:

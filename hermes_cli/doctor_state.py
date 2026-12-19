@@ -680,30 +680,37 @@ def _check_plugins_in_both_lists(should_fix: bool, f: Finding) -> None:
 
 @doctor_check("")  # best-effort: an unreadable plugin tree is discovery's finding
 def _check_shadowed_bundled_plugins(should_fix: bool, f: Finding) -> None:
-    """Each copy that discovery accepted as overriding a bundled plugin in the ACTIVE profile (#125437 R),
-    neutrally. One that failed to load (it is then off, exactly as before) says so, with its path and error."""
+    """Every copy that discovery accepts as overriding a bundled plugin in the ACTIVE profile (#125437 R),
+    matched by its path as discovered under the profile's plugin root (a linked checkout counts). Agent plugins
+    are loaded here, and one that fails says so with the remedy; dashboard overrides are listed neutrally."""
     from hermes_cli import plugins_overrides
-    from hermes_cli.plugins import discover_plugins
+    from hermes_cli.plugins import discover_plugins, get_plugin_manager
     from hermes_constants import get_hermes_home
 
     root = get_hermes_home() / "plugins"
-    overrides = [(key, "agent", path) for key, path in plugins_overrides.agent_overrides(root)]
-    overrides += [(name, "dashboard", path) for name, path in plugins_overrides.dashboard_overrides(root)]
-    if not overrides:
+    agents = plugins_overrides.agent_overrides(root)
+    dashboards = plugins_overrides.dashboard_overrides(root)
+    if not agents and not dashboards:
         return
-    try:
-        discover_plugins()  # agent plugins load here, so a copy that fails, fails in this check too
-    except Exception as exc:  # health: allow BLE001 -- doctor reports; a plugin loader crash must not end the run
-        check_warn("Plugin discovery failed while checking overrides", f"({exc})")
     _section("Bundled Plugins With an Override")
-    for name, kind, path in sorted(overrides):
-        record = plugins_overrides.failure_for(kind, path)
-        if record is not None:
-            check_warn(f"{name}: your copy at {path} failed to load", f"({record['error']})")
-            f.manual_issues.append(plugins_overrides.message(record))
-            continue
-        check_ok(f"{name}: your copy at {path} overrides the bundled one",
-                 "(delete or rename that folder to use the built-in copy)")
+    if agents:
+        try:
+            discover_plugins()  # the load is attempted here, as at a start
+        except Exception as exc:  # health: allow BLE001 -- doctor reports; a plugin loader crash must not end the run
+            check_warn("Plugin discovery failed while checking overrides", f"({exc})")
+    manager = get_plugin_manager()
+    attempted = getattr(manager, "_bundled_override_keys", frozenset())  # gated in, so a load was attempted
+    for key, path in agents:
+        plugin = manager._plugins.get(key)
+        if key in attempted and plugin is not None and not plugin.enabled and plugin.error \
+                and os.path.normcase(os.path.abspath(str(plugin.manifest.path or ""))) == os.path.normcase(os.path.abspath(path)):
+            check_warn(f"{key}: your copy at {path} failed to load", f"({plugin.error})")
+            f.manual_issues.append(plugins_overrides.message(key, path, plugin.error))
+        else:
+            check_ok(f"{key}: your copy at {path} overrides the built-in copy")
+    for name, path in dashboards:
+        check_ok(f"{name} (dashboard): your copy at {path} overrides the built-in copy",
+                 "(its load errors show in the dashboard log)")
 
 
 @doctor_check("")  # best-effort: profile enumeration must never break doctor

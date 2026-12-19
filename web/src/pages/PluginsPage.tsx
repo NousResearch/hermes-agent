@@ -268,20 +268,6 @@ function MemoryProviderSetupHint({
   );
 }
 
-/** A user copy of a bundled plugin that failed to load, and the command that brings back the built-in one. */
-function OverrideNotices({ notices }: { notices?: string[] }) {
-  if (!notices?.length) return null;
-  return (
-    <ul className="flex flex-col gap-2 rounded border border-warning/40 p-4" role="status">
-      {notices.map((line) => (
-        <li className="text-xs text-warning" key={line}>
-          {line}
-        </li>
-      ))}
-    </ul>
-  );
-}
-
 export default function PluginsPage() {
   const [hub, setHub] = useState<PluginsHubResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -979,8 +965,9 @@ export default function PluginsPage() {
           )}
         </div>
 
-        <OverrideNotices notices={hub?.override_notices} />
         {(hub?.orphan_dashboard_plugins?.length ?? 0) > 0 ? (
+
+
           <div className="flex flex-col gap-3 opacity-95">
 
             <h3 className="font-mondwest text-display text-xs tracking-[0.12em] text-text-secondary">

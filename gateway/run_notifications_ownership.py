@@ -43,9 +43,9 @@ _MAX_DELEGATE_PROVENANCE_HOPS = 16
 
 def _local_completion_card(evt: dict) -> dict[str, str]:
     """The card of a local process notice: the async-result card the in-process TUI wrote for a
-    completion or async delegation (a gateway-side ``/review`` reports as one), and a liveness tick's
-    one-line receipt. The claim's ``message.start`` carries it, and an idle classic CLI only opens a
-    turn that has one. ``{}`` for a watch match."""
+    completion or async delegation (a gateway-side ``/review`` reports as one), and a one-line receipt
+    for a liveness tick, watch match or watch disable. The claim's ``message.start`` carries it, and an idle classic
+    CLI only opens a turn that has one."""
     from agent.completion_notices.rendering import (
         PROCESS_COMPLETE_DISPLAY_KIND, async_delegation_display_text, process_completion_display_text)
     evt_type = evt.get("type", "completion")
@@ -60,6 +60,19 @@ def _local_completion_card(evt: dict) -> dict[str, str]:
         from gateway.response_filters import INTERNAL_NOTIFICATION_DISPLAY_KIND
         from agent.completion_notices.rendering import heartbeat_display_text
         return {"display_kind": INTERNAL_NOTIFICATION_DISPLAY_KIND, "display_text": heartbeat_display_text(evt)}
+    if evt_type == "watch_match":
+        # A watch wake takes the same receipt a heartbeat does: without it the claim's
+        # ``message.start`` never opens a turn, and an attached viewer drops the match and the
+        # agent's reply unread (#157309 — watch completions into silence).
+        from gateway.response_filters import INTERNAL_NOTIFICATION_DISPLAY_KIND
+        from agent.completion_notices.rendering import watch_match_display_text
+        return {"display_kind": INTERNAL_NOTIFICATION_DISPLAY_KIND,
+                "display_text": evt.get("_display_text") or watch_match_display_text(evt)}
+    if evt_type == "watch_disabled":
+        # Also a wake turn of its own. The event's command is not redacted, so name the process only.
+        from gateway.response_filters import INTERNAL_NOTIFICATION_DISPLAY_KIND
+        return {"display_kind": INTERNAL_NOTIFICATION_DISPLAY_KIND,
+                "display_text": f"Background Process Watch Disabled: {evt.get('session_id', 'unknown')}"}
     return {}
 
 

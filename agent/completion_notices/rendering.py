@@ -487,6 +487,15 @@ def heartbeat_display_text(evt: dict) -> str:
     return f"Background Process Output after {age}: {cmd}" if cmd else f"Background Process Output after {age}"
 
 
+def watch_match_display_text(evt: dict) -> str:
+    """One-line CLI receipt for a watch-pattern wake, shaped like the heartbeat receipt: the matched
+    wall belongs to the model's row, an attached viewer paints this one line."""
+    cmd = _short_command(evt.get("command"))
+    pattern = " ".join(str(evt.get("pattern") or "?").split())[:60]
+    head = f'Background Process Watch Match "{pattern}"'
+    return f"{head}: {cmd}" if cmd else head
+
+
 class TimelineNotification(str):
     """Queued model text that stays string-compatible, plus the display kind and compact human
     title the surface paints instead of the raw notification wall."""

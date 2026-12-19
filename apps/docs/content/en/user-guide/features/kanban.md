@@ -1105,11 +1105,48 @@ All of these are gated by the same dashboard plugin auth as the rest of the kanb
 
 ```bash
 hermes kanban swarm "Design a multi-region failover plan" \
-  --workers researcher,architect,sre \
+  --worker researcher:"Survey regional outages" \
+  --worker architect:"Draft the failover topology" \
+  --worker sre:"Write the runbook" \
   --verifier reviewer --synthesizer writer
 ```
 
-The resulting graph is committed atomically: dispatchers and dashboard readers see either no new swarm or the complete topology, never a partially linked root/worker/verifier graph. It then dispatches normally — workers run in parallel, the verifier wakes after they all finish, and the synthesizer wakes after the verifier marks the work clean.
+The resulting graph is committed atomically: dispatchers and dashboard readers see either no new swarm or the complete topology, never a partially linked root/worker/verifier graph. It then dispatches normally — workers run in parallel, the verifier wakes after they all finish, and the synthesizer wakes after the verifier passes the gate.
+
+#### The verifier gate is enforced by the board
+
+Each verifier card carries a contract recorded when the swarm is created (which workers it reviews, the synthesizer, the swarm owner). Completing a verifier — from the `kanban_complete` tool, `hermes kanban complete` or the dashboard — must carry a verdict in its metadata:
+
+| Verdict | What happens |
+|---|---|
+| none, or anything else | Refused; nothing changes. The error names the expected shape. |
+| `{"gate": "pass"}` | Completes and releases synthesis, unless a worker it reviews re-completed after the review run started. That stale pass is refused and the verifier is requeued so a fresh run checks the current outputs. The completed run records `reviewed_runs` (the worker runs the pass covered). |
+| `{"gate": "fail", "findings": [{"task_id": "<worker>", "finding": "<what is missing>"}]}` | Only the named workers reopen, each with the finding as a comment, through the same path the dashboard uses to reopen a done card. The verifier waits for them, then re-runs with a note listing which workers already passed. Synthesis stays locked. |
+
+After `--repair-rounds` failing verdicts (default 2) the next failing verdict moves the verifier to `review`, assigned to the swarm owner (`--created-by`), instead of routing more repairs. Ordinary cards are unaffected: only cards created as swarm verifiers have a contract.
+
+```bash
+hermes kanban complete <verifier-id> --summary "all evidence checked" --metadata '{"gate": "pass"}'
+```
+
+#### Reviewing groups as they finish
+
+Name a review group on every worker (`PROFILE@GROUP:TITLE` on the CLI, `review_group` on a `SwarmWorkerSpec`) to give each group its own verifier. A group's review starts as soon as that group's workers finish, while other groups are still running, and the synthesizer waits for every group's pass: a failed or unfinished group holds synthesis. Without groups the swarm keeps one verifier.
+
+```bash
+hermes kanban swarm "Compare two vendors" \
+  --worker analyst@pricing:"Price model" --worker analyst@pricing:"Hidden costs" \
+  --worker engineer@api:"API limits" \
+  --verifier reviewer --synthesizer writer
+```
+
+How many verifiers run at once is bounded by the verifier profile's existing `kanban.max_in_progress_per_profile` cap.
+
+#### Quiet swarms
+
+Every dispatcher tick checks unfinished swarms without calling a model. When no card in a swarm can move on its own (nothing ready, running or scheduled, and no waiting card whose parents are done), the board records one `swarm_stalled` event on the swarm root for that state of the graph. The event names each blocking card, its owner, its block kind and reason or the cards it waits on, and the swarm owner to contact. The gateway logs one warning line and `hermes kanban dispatch` prints a `Stalled:` line. The same state never alerts twice; any change to the graph re-arms it.
+
+A card in `review` is an expected approval pause, and a card parked behind a provider quota or rate limit heals on its own, so neither raises an alert.
 
 ## `/kanban` slash command [#kanban-slash-command]
 

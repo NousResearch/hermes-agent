@@ -805,6 +805,13 @@ def _handle_complete(args: dict, **kw) -> str:
                 f"in-flight (no state change). Retry kanban_complete with the same "
                 f"summary/metadata and either drop these ids from created_cards, or pass "
                 f"created_cards=[] to skip the card-claim check entirely.")
+        except kb.SwarmRepairRouted as routed:
+            # A failing swarm verdict is a successful handoff: the board routed
+            # the repairs (or escalated) and closed this review run.
+            return json.dumps({"ok": True, "task_id": tid, "repairs_routed": sorted(routed.routed),
+                               "escalated": routed.escalated, "message": str(routed)})
+        except kb.SwarmGateError as gate_err:
+            return tool_error(f"kanban_complete refused: {gate_err}")
         except kb.EmptyCompletionError as empty_err:
             # Same shape as the card gate: nothing was mutated, the audit event
             # already landed; the worker retries with evidence instead of stalling.

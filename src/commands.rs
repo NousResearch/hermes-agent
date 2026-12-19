@@ -1,10 +1,10 @@
 //! Command dispatch for interactive chat, headless turns, and management surfaces.
 
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -23,8 +23,9 @@ use hermes_gateway::{
     A2ARuntimeConfig, GatewayApprovalBroker, GatewayState, SessionTurnCoordinator, TelegramAdapter,
     TelegramPoller, TelegramPollerConfig, TurnControls,
 };
+use hermes_platforms::{SafeProfileExportFile, open_safe_profile_export_files};
 use hermes_providers::{ModelCatalog, ModelInfo};
-use hermes_security::{PairingGate, Redactor, SsrfPolicy};
+use hermes_security::{OutboundSafetyPolicy, PairingGate, Redactor, SsrfPolicy};
 use hermes_skills::SkillFrontmatter;
 use hermes_storage::{MemoryEntry, StateStore};
 use hermes_tui::Palette;
@@ -2391,6 +2392,135 @@ fn read_backup_bytes(path: &Path, label: &str, max_bytes: usize) -> HermesResult
     }
 }
 
+/// Build the outbound policy used by profile-export callers.
+///
+/// Profile roots are supplied as homes rather than Hermes credential roots:
+/// `backup create` intentionally exports the sanitized `config.yaml`, while
+/// still rejecting credential directories, credential-shaped filenames, and
+/// symlinked or otherwise unsafe candidates.
+fn backup_export_policy(cli: &Cli, profile_root: &Path) -> HermesResult<OutboundSafetyPolicy> {
+    let base_home = HermesHome::resolve(cli.home.as_deref(), Some(DEFAULT_PROFILE))
+        .map_err(|error| redact_cli_error(error, &SecretScope::in_memory()))?;
+    let mut homes = vec![base_home.root().to_path_buf(), profile_root.to_path_buf()];
+    if let Ok(user_home) = hermes_core::paths::user_home_dir() {
+        homes.push(user_home);
+    }
+    Ok(OutboundSafetyPolicy::new(
+        homes,
+        std::iter::empty::<PathBuf>(),
+    ))
+}
+
+/// Open verified profile-export handles and retain each allowlisted entry name.
+///
+/// Policy-denied candidates fail closed before existence is considered, so a
+/// credential-shaped or protected path is rejected even when absent. Existing
+/// symlinks and non-regular entries are rejected before the shared
+/// `open_safe_profile_export_files` helper performs descriptor-pinned opens,
+/// and every returned handle is read by the caller without reopening its path.
+/// The helper silently skips entries that fail its own re-validation, so every
+/// validated candidate must come back or the whole export fails closed.
+fn open_backup_profile_exports(
+    candidates: &[(&'static str, PathBuf)],
+    policy: &OutboundSafetyPolicy,
+) -> HermesResult<Vec<(&'static str, SafeProfileExportFile)>> {
+    let mut names_by_canonical = BTreeMap::new();
+    for &(name, ref path) in candidates {
+        policy
+            .check_outbound_path(path)
+            .map_err(|_| HermesError::Security(format!("refusing unsafe backup file '{name}'")))?;
+        let metadata = match fs::symlink_metadata(path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(HermesError::Io(std::io::Error::new(
+                    error.kind(),
+                    format!("inspect backup file '{name}': {}", error.kind()),
+                )));
+            }
+        };
+        if metadata.file_type().is_symlink() {
+            return Err(HermesError::Security(format!(
+                "refusing symlink backup file '{name}'"
+            )));
+        }
+        if !metadata.is_file() {
+            return Err(HermesError::Security(format!(
+                "refusing non-regular backup file '{name}'"
+            )));
+        }
+        let canonical = policy
+            .check_outbound_upload(path)
+            .map_err(|_| HermesError::Security(format!("refusing unsafe backup file '{name}'")))?;
+        names_by_canonical.insert(canonical, name);
+    }
+
+    let opened =
+        open_safe_profile_export_files(candidates.iter().map(|(_, path)| path.as_path()), policy);
+    let mut exports = Vec::with_capacity(opened.len());
+    for export in opened {
+        let Some(&name) = names_by_canonical.get(&export.canonical_path) else {
+            return Err(HermesError::Security(
+                "refusing unverified profile export file".to_owned(),
+            ));
+        };
+        exports.push((name, export));
+    }
+
+    // `open_safe_profile_export_files` skips candidates it cannot re-validate
+    // (I/O failures, file swaps, or non-Unix targets) without reporting why.
+    // Refuse a partial bundle when any candidate validated above is missing
+    // from the returned handles instead of reporting a successful backup.
+    let accounted: BTreeSet<&Path> = exports
+        .iter()
+        .map(|(_, export)| export.canonical_path.as_path())
+        .collect();
+    for (canonical, &name) in &names_by_canonical {
+        if !accounted.contains(canonical.as_path()) {
+            return Err(HermesError::Io(std::io::Error::other(format!(
+                "open backup file '{name}': validated export was not returned"
+            ))));
+        }
+    }
+    Ok(exports)
+}
+
+/// Read a verified profile-export handle with a hard byte limit.
+fn read_backup_export_bytes(
+    file: std::fs::File,
+    name: &str,
+    max_bytes: usize,
+) -> HermesResult<Vec<u8>> {
+    let limit = u64::try_from(max_bytes).unwrap_or(u64::MAX);
+    let metadata = file.metadata().map_err(|error| {
+        HermesError::Io(std::io::Error::new(
+            error.kind(),
+            format!("inspect backup file '{name}': {}", error.kind()),
+        ))
+    })?;
+    if metadata.len() > limit {
+        return Err(HermesError::Validation(format!(
+            "backup file '{name}' exceeds maximum size of {max_bytes} bytes"
+        )));
+    }
+    let capacity = usize::try_from(metadata.len().min(64 * 1024)).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(capacity);
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|error| {
+            HermesError::Io(std::io::Error::new(
+                error.kind(),
+                format!("read backup file '{name}': {}", error.kind()),
+            ))
+        })?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > limit {
+        return Err(HermesError::Validation(format!(
+            "backup file '{name}' exceeds maximum size of {max_bytes} bytes"
+        )));
+    }
+    Ok(bytes)
+}
+
 fn resolve_backup_root(cli: &Cli, active: &str) -> HermesResult<Option<PathBuf>> {
     if let Some(home) = cli.home.as_deref() {
         validate_backup_path(home, "home")?;
@@ -2600,11 +2730,13 @@ fn run_backup_create(cli: &Cli, output: &Path, printer: &mut Printer<'_>) -> Her
     let mut entries = Vec::new();
     let mut total_bytes: u64 = 0;
     if let Some(root) = resolve_backup_root(cli, &active)? {
-        for &name in BACKUP_ALLOWED_FILES {
-            let file_path = root.join(name);
-            let Some(bytes) = read_backup_bytes(&file_path, name, MAX_BACKUP_FILE_BYTES)? else {
-                continue;
-            };
+        let policy = backup_export_policy(cli, &root)?;
+        let candidates: Vec<(&'static str, PathBuf)> = BACKUP_ALLOWED_FILES
+            .iter()
+            .map(|&name| (name, root.join(name)))
+            .collect();
+        for (name, export) in open_backup_profile_exports(&candidates, &policy)? {
+            let bytes = read_backup_export_bytes(export.file, name, MAX_BACKUP_FILE_BYTES)?;
             let content = String::from_utf8(bytes).map_err(|_| {
                 HermesError::Validation(format!("backup file '{name}' is not valid UTF-8"))
             })?;
@@ -6650,6 +6782,80 @@ mod cli_parity_tests {
                 ));
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn backup_profile_exports_reject_symlinks_and_credentials() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let profile = dir.path().join("profile");
+        fs::create_dir_all(home.join(".ssh")).unwrap();
+        fs::create_dir_all(&profile).unwrap();
+
+        let safe = profile.join("config.yaml");
+        fs::write(&safe, b"model: gpt-5\n").unwrap();
+        let private_key = home.join(".ssh/config");
+        fs::write(&private_key, b"PRIVATE KEY\n").unwrap();
+
+        let policy = OutboundSafetyPolicy::new(
+            [home.clone(), profile.clone()],
+            std::iter::empty::<PathBuf>(),
+        );
+
+        let symlink_candidate = profile.join("symlinked-config.yaml");
+        symlink(&safe, &symlink_candidate).unwrap();
+        let err = open_backup_profile_exports(&[("config.yaml", symlink_candidate)], &policy)
+            .unwrap_err();
+        assert!(matches!(err, HermesError::Security(_)), "{err}");
+        assert!(!err.to_string().contains("PRIVATE KEY"));
+
+        for (name, path) in [
+            ("config.yaml", private_key),
+            ("kanban.json", profile.join(".env")),
+        ] {
+            let err = open_backup_profile_exports(&[(name, path)], &policy).unwrap_err();
+            assert!(matches!(err, HermesError::Security(_)), "{err}");
+            assert!(!err.to_string().contains("PRIVATE KEY"));
+        }
+
+        let mut exports =
+            open_backup_profile_exports(&[("config.yaml", safe.clone())], &policy).unwrap();
+        assert_eq!(exports.len(), 1);
+        assert_eq!(exports[0].0, "config.yaml");
+        assert_eq!(
+            exports[0].1.canonical_path,
+            fs::canonicalize(&safe).unwrap()
+        );
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut exports[0].1.file, &mut bytes).unwrap();
+        assert_eq!(bytes, b"model: gpt-5\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn backup_profile_exports_reject_silently_omitted_candidates() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        fs::create_dir_all(&profile).unwrap();
+
+        let config = profile.join("config.yaml");
+        fs::write(&config, b"model: gpt-5\n").unwrap();
+        // The shared helper deduplicates hard links by (dev, ino), so the
+        // second validated candidate is opened but never returned.
+        let kanban = profile.join("kanban.json");
+        fs::hard_link(&config, &kanban).unwrap();
+
+        let policy = OutboundSafetyPolicy::new([profile], std::iter::empty::<PathBuf>());
+
+        let err = open_backup_profile_exports(
+            &[("config.yaml", config), ("kanban.json", kanban)],
+            &policy,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("kanban.json"), "{err}");
     }
 
     #[test]

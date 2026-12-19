@@ -11,6 +11,7 @@ under the session's ``event_stream.lock`` (the lock the drain clears ``executing
 write ever waits under that lock, which loop-side receipts, attaches and publication take.
 """
 import asyncio
+import time
 from dataclasses import asdict
 from functools import partial
 
@@ -156,27 +157,32 @@ def _deliver(authority, session_id, generation, agent, admission_id, text):
     return True, False
 
 
-def _deliver_and_notify(authority, ref, generation, agent, admission_id, text, connection) -> bool:
+def _deliver_and_notify(authority, ref, generation, agent, admission_id, text, connection) -> tuple[bool, bool]:
     """Deliver under ``live.event_stream.lock`` and notify the running turn on first delivery only."""
     delivered, newly_delivered = _deliver(authority, ref.session_id, generation, agent, admission_id, text)
     if newly_delivered and authority.executing.get(ref.session_id) == generation:
         from gateway.session_busy_controls import notify_person_joined
         notify_person_joined(authority, ref, connection)
-    return delivered
+    return delivered, newly_delivered
 
 
 async def steer_queued(connection, ref, params):
+    from gateway.session_control_actions import pause_interrupted_goal
+    interrupted_at = time.time()
     authority, admission_id = connection.authority, params['admission_id']
     authority.authorize(connection.actor, ref, 'session:control')
     receipt, row = await _queued(connection, ref, admission_id)
     if steer_replayed(row):
         if row['outcome'] == STEERING:
             # A transfer committed under an uncertain failure is still fenced to its claim: deliver it.
+            fresh = False
             with authority.sessions[ref.session_id].event_stream.lock:
                 agent = _receiving_agent(authority, ref.session_id, row['generation'])
                 if agent is not None:
-                    _deliver_and_notify(authority, ref, row['generation'], agent, admission_id,
-                                        row['payload']['text'], connection)
+                    _, fresh = _deliver_and_notify(authority, ref, row['generation'], agent, admission_id,
+                                                   row['payload']['text'], connection)
+            if fresh:
+                await pause_interrupted_goal(authority, ref, interrupted_at)
         return asdict(receipt)  # an exact retry replays the committed transfer
     if receipt.status != 'queued':
         raise AuthorityRefusal('admission_started')
@@ -209,7 +215,7 @@ async def steer_queued(connection, ref, params):
         raise
     if fresh:
         with live.event_stream.lock:
-            delivered = _deliver_and_notify(authority, ref, generation, agent, admission_id, text, connection)
+            delivered, fresh = _deliver_and_notify(authority, ref, generation, agent, admission_id, text, connection)
         if not delivered:
             # The claim ended first: the text reached nobody, so the admission is queued again.
             await tracked_write(authority, partial(admissions.revert_steer, epoch=authority.epoch,
@@ -221,6 +227,8 @@ async def steer_queued(connection, ref, params):
             raise AuthorityRefusal('steer_unavailable', field='admission_id',
                                    detail='the running turn ended before the steer reached it')
         authority._publish_pending(ref)  # the card leaves the queue: its text is in the running turn
+        if fresh:
+            await pause_interrupted_goal(authority, ref, interrupted_at)
     return asdict(authority._receipt(admission_row(committed)))
 
 

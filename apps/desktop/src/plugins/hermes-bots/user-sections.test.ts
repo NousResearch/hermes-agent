@@ -50,6 +50,7 @@ import {
   loadBotSections,
   moveBotsToSection,
   renameBotSection,
+  reorderBotSection,
   resetBotSectionDeletes,
   UNASSIGNED_SECTION_KEY
 } from './user-sections'
@@ -272,5 +273,28 @@ describe('user sections', () => {
     await vi.waitFor(() => expect(saveBotMeta).toHaveBeenCalledTimes(1))
     expect(saveBotMeta).toHaveBeenCalledWith(bot('nanox'), { sectionId: section.id, sectionName: 'Customers' })
     expect($botSections.get()).toEqual([{ id: section.id, name: 'Customers' }])
+  })
+
+  it('reorders sections by target id and persists the new order', () => {
+    const a = createBotSection('Devices')!
+    const b = createBotSection('Default')!
+    const c = createBotSection('Studio')!
+    const d = createBotSection('Agency')!
+
+    expect(reorderBotSection(d.id, a.id)).toBe(true)
+    expect($botSections.get().map(s => s.name)).toEqual(['Agency', 'Devices', 'Default', 'Studio'])
+
+    expect(reorderBotSection(a.id, c.id)).toBe(true)
+    expect($botSections.get().map(s => s.name)).toEqual(['Agency', 'Default', 'Studio', 'Devices'])
+
+    // No-ops return false and leave the list untouched.
+    expect(reorderBotSection(a.id, a.id)).toBe(false)
+    expect(reorderBotSection('missing', a.id)).toBe(false)
+    expect(reorderBotSection(a.id, 'missing')).toBe(false)
+
+    // Persists through plugin storage.
+    $botSections.set([])
+    loadBotSections()
+    expect($botSections.get().map(s => s.name)).toEqual(['Agency', 'Default', 'Studio', 'Devices'])
   })
 })

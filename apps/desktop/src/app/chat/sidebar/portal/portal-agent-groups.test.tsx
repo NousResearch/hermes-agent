@@ -431,10 +431,7 @@ it('HADESK-625: registry aliases collapse when the roster carries no install id'
 it('HADESK-625: a roster source without an install id still matches its registry alias', () => {
   $fleetRoster.set({
     agents: [installed('studio', 'default')],
-    sources: [
-      source('studio'),
-      { connectionId: 'lab', kind: 'remote', label: 'Lab box', reachable: false }
-    ]
+    sources: [source('studio'), { connectionId: 'lab', kind: 'remote', label: 'Lab box', reachable: false }]
   } as never)
   $connectionsRegistry.set({
     connections: [
@@ -836,9 +833,7 @@ it('HADESK-334: keeps all-hidden machines out of the Move up / Move down order',
 
   const up = await screen.findByRole('button', { name: en.sidebar.gatewayGroups.moveUp })
   expect(up.hasAttribute('disabled')).toBe(true)
-  expect(
-    screen.getByRole('button', { name: en.sidebar.gatewayGroups.moveDown }).hasAttribute('disabled')
-  ).toBe(false)
+  expect(screen.getByRole('button', { name: en.sidebar.gatewayGroups.moveDown }).hasAttribute('disabled')).toBe(false)
 })
 
 describe('Bot Mode roster sections', () => {
@@ -1056,6 +1051,138 @@ describe('Bot Mode roster sections', () => {
     expect(
       screen.getByRole('menuitem', { name: en.sidebar.gatewayGroups.moveDown }).hasAttribute('data-disabled')
     ).toBe(false)
+  })
+
+  it('reorders custom sections within a machine by dragging their headers', () => {
+    $botSections.set([
+      { id: 'd', name: 'Devices' },
+      { id: 's', name: 'Studio' },
+      { id: 'a', name: 'Agency' }
+    ])
+    $botMeta.set({
+      ...filed('studio', 'dev', 'd'),
+      ...filed('studio', 'stu', 's'),
+      ...filed('studio', 'ag', 'a')
+    })
+    const onToggle = vi.fn()
+    mount(
+      [
+        agent('studio', 'dev', 'Studio'),
+        agent('studio', 'stu', 'Studio'),
+        agent('studio', 'ag', 'Studio'),
+        agent('studio', 'loose', 'Studio')
+      ],
+      {},
+      onToggle
+    )
+
+    const sectionOf = (name: string) => screen.getByRole('group', { name })
+    const headerOf = (name: string) => screen.getByRole('button', { name })
+    const dataTransfer = {
+      effectAllowed: '',
+      setData: vi.fn(),
+      types: ['application/x-hermes-portal-section']
+    }
+
+    fireEvent.pointerDown(headerOf('Agency'), { button: 0, clientX: 10, clientY: 10 })
+    fireEvent.pointerMove(sectionOf('Agency'), { clientX: 10, clientY: 50 })
+    fireEvent.dragStart(sectionOf('Agency'), { clientX: 10, clientY: 50, dataTransfer })
+    fireEvent.dragOver(sectionOf('Devices'), { dataTransfer })
+    fireEvent.drop(sectionOf('Devices'), { dataTransfer })
+    fireEvent.dragEnd(sectionOf('Agency'), { dataTransfer })
+
+    expect($botSections.get().map(s => s.name)).toEqual(['Agency', 'Devices', 'Studio'])
+    expect(sectionsShown()).toEqual([
+      ['Agency', 'ag · Studio'],
+      ['Devices', 'dev · Studio'],
+      ['Studio', 'stu · Studio'],
+      [expect.stringMatching(/unassigned/i), 'loose · Studio']
+    ])
+    expect(onToggle).not.toHaveBeenCalled()
+  })
+
+  it('folds a custom section when a dragstarted press never travels past click slop', () => {
+    $botSections.set([
+      { id: 'd', name: 'Devices' },
+      { id: 'a', name: 'Agency' }
+    ])
+    $botMeta.set({ ...filed('studio', 'dev', 'd'), ...filed('studio', 'ag', 'a') })
+    const onToggle = vi.fn()
+    mount([agent('studio', 'dev', 'Studio'), agent('studio', 'ag', 'Studio')], {}, onToggle)
+
+    const section = screen.getByRole('group', { name: 'Devices' })
+    const header = screen.getByRole('button', { name: 'Devices' })
+    const dataTransfer = { effectAllowed: '', setData: vi.fn(), types: ['application/x-hermes-portal-section'] }
+
+    fireEvent.pointerDown(header, { button: 0, clientX: 20, clientY: 20 })
+    fireEvent.pointerMove(section, { clientX: 21, clientY: 20 })
+    fireEvent.dragStart(section, { clientX: 21, clientY: 20, dataTransfer })
+    fireEvent.pointerUp(header)
+    fireEvent.dragEnd(section, { dataTransfer })
+
+    expect(onToggle).toHaveBeenCalledWith(JSON.stringify(['section', 'studio', 'd']), true)
+    expect($botSections.get().map(s => s.name)).toEqual(['Devices', 'Agency'])
+  })
+
+  it('ignores section drops onto Unassigned or onto another machine’s section', () => {
+    $botSections.set([
+      { id: 'd', name: 'Devices' },
+      { id: 'a', name: 'Agency' }
+    ])
+    $botMeta.set({
+      ...filed('studio', 'dev', 'd'),
+      ...filed('studio', 'ag', 'a'),
+      ...filed('lab', 'dev', 'd'),
+      ...filed('lab', 'ag', 'a')
+    })
+    mount([
+      agent('studio', 'dev', 'Studio'),
+      agent('studio', 'ag', 'Studio'),
+      agent('studio', 'loose', 'Studio'),
+      agent('lab', 'dev', 'Lab box'),
+      agent('lab', 'ag', 'Lab box')
+    ])
+
+    const studioSections = [
+      ...screen
+        .getByRole('group', { name: 'Studio' })
+        .closest('[data-slot="gateway-group"]')!
+        .querySelectorAll<HTMLElement>('.portal-agent-section')
+    ]
+    const labSections = [
+      ...screen
+        .getByRole('group', { name: 'Lab box' })
+        .closest('[data-slot="gateway-group"]')!
+        .querySelectorAll<HTMLElement>('.portal-agent-section')
+    ]
+    const studioAgency = studioSections[1]!
+    const studioUnassigned = studioSections[2]!
+    const labDevices = labSections[0]!
+    const dataTransfer = { effectAllowed: '', setData: vi.fn(), types: ['application/x-hermes-portal-section'] }
+
+    // Unassigned never arms for dragging.
+    fireEvent.pointerDown(studioUnassigned.querySelector('.portal-section-header')!, {
+      button: 0,
+      clientX: 10,
+      clientY: 10
+    })
+    expect(studioUnassigned.getAttribute('draggable')).toBe('false')
+
+    // Dropping Studio's Agency onto Studio's Unassigned or Lab box's Devices does nothing.
+    fireEvent.pointerDown(studioAgency.querySelector('.portal-section-header')!, {
+      button: 0,
+      clientX: 10,
+      clientY: 10
+    })
+    fireEvent.pointerMove(studioAgency, { clientX: 10, clientY: 50 })
+    fireEvent.dragStart(studioAgency, { clientX: 10, clientY: 50, dataTransfer })
+    fireEvent.dragOver(studioUnassigned, { dataTransfer })
+    fireEvent.drop(studioUnassigned, { dataTransfer })
+    fireEvent.dragOver(labDevices, { dataTransfer })
+    fireEvent.drop(labDevices, { dataTransfer })
+    fireEvent.dragEnd(studioAgency, { dataTransfer })
+
+    expect($botSections.get().map(s => s.name)).toEqual(['Devices', 'Agency'])
   })
 
   /** The whole rendered list, with generated ids normalised, and the open agent menu's entries. */

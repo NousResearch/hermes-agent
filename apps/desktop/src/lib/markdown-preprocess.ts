@@ -1,5 +1,21 @@
 import { normalizeMathDelimiters } from '@assistant-ui/react-streamdown'
 
+import {
+  citationMarkerIds,
+  citationMarkerMarkdown,
+  type CitationSource,
+  collectCitationSources,
+  LINK_LABEL,
+  LINK_LABEL_BODY,
+  markdownCodeLines,
+  replaceProseCitationMarkers,
+  splitInlineCode
+} from '@/lib/citation-sources'
+import {
+  referenceParser as markdownParser,
+  parseMarkdownIntoBlocksCached,
+  referenceBlocks
+} from '@/lib/markdown-blocks'
 import { isLikelyProseFence, sanitizeLanguageTag } from '@/lib/markdown-code'
 import { clampHtmlNestingDepth } from '@/lib/markdown-html-depth'
 import { isLocalFilesystemImageTarget, mediaImageMarkdownHref, mediaKind, mediaMarkdownHref } from '@/lib/media'
@@ -83,9 +99,6 @@ const URL_TRAILING_PUNCTUATION = '.,;:!?'
 // the rest of its line, so the tail repair sees the link it is building instead
 // of a wrapped fragment. Only the outer group captures, so split() leaves the
 // owned spans at odd indices.
-const LINK_LABEL_BODY = String.raw`(?:[^[\]\\\n]|\\.|\[(?:[^[\]\\\n]|\\.)*\])*`
-const LINK_LABEL = String.raw`\[${LINK_LABEL_BODY}\]`
-
 const MARKDOWN_LINK_SPLIT_RE = new RegExp(
   `(${[
     String.raw`!?${LINK_LABEL}\((?:[^()\n]|\([^()\n]*\))*(?:\)|$)`,
@@ -174,7 +187,7 @@ const SAFE_HTML_TAG_NAMES = new Set([
   'wbr'
 ])
 
-const CITATION_MARKER_RE = /(?<=[\p{L}\p{N})\].,!?:;"'”’])\[(?:\d+(?:\s*,\s*\d+)*)\](?!\()/gu
+type CitationSources = Map<string, CitationSource | null>
 
 // Web-citation transport markers (Gemini-style grounding): private-use
 // delimiters U+E200/U+E201 wrap a `citeturn<n>search<m>` id list, with U+E202
@@ -188,25 +201,6 @@ const CITATION_MARKER_RE = /(?<=[\p{L}\p{N})\].,!?:;"'”’])\[(?:\d+(?:\s*,\s*
 // (icon fonts, user content) are left alone.
 const CITATION_TRANSPORT_MARKER_RE =
   /\uE200(?:cite)?(?:\uE202?turn\d+search\d+)+\uE201?|citeturn\d+search\d+(?:turn\d+search\d+)*/gu
-
-// The `Sources` section header the bundled grounded-citations skill renders —
-// `## Sources` (ATX, 1-6 hashes) or plain `Sources:`, case-insensitive,
-// optionally bolded, colon optional. Mirrors the skill's own header pattern
-// (`_SOURCES_HEADER_RE` in scripts/sources.py) so only the section shape it
-// actually emits is recognized.
-const SOURCES_HEADER_RE = /^[ \t]*(?:#{1,6}[ \t]*)?(?:\*\*)?sources:?(?:\*\*)?[ \t]*\r?$/i
-// Numbered source-list entries inside a `Sources` section — a `[3] https://…`
-// line (optionally behind a list marker or a `-`/`–`/`:` separator), as the
-// bundled grounded-citations skill renders its entries. Such an entry anchors
-// the bare `[3]` marker in prose: the marker cites a listed source, so it
-// must survive the orphan-marker strip (#110370). Entries only count after
-// the LAST `Sources` header and never inside a fenced block, so ordinary
-// `[7] todo` lines or fenced examples can't anchor anything.
-const SOURCE_LIST_ENTRY_RE = /^[ \t]*(?:[-*+][ \t]+)?\[((?:\d+(?:\s*,\s*\d+)*))\][ \t]*(?:[-–:][ \t]*)?https?:\/\/\S/
-// Any fence line toggles code-block state while scanning for the `Sources`
-// section — the same toggle the bundled skill uses to drop fenced code from
-// a draft's prose.
-const FENCE_TOGGLE_RE = /^[ \t]*(?:```|~~~)/
 
 // Markdown links whose target is a filesystem path on the agent's machine:
 // `[report](/home/user/report.md)`, `[notes](file:///srv/notes.txt)`,
@@ -536,17 +530,40 @@ function scrubBacktickNoise(text: string): string {
 
   protectedRanges.sort((a, b) => a.start - b.start)
 
-  const fenceNoiseRe = /`{3,}/g
   let out = ''
   let cursor = 0
 
   for (const range of protectedRanges) {
-    out += text.slice(cursor, range.start).replace(fenceNoiseRe, '')
+    out += scrubProseBacktickNoise(text.slice(cursor, range.start))
     out += text.slice(range.start, range.end)
     cursor = range.end
   }
 
-  out += text.slice(cursor).replace(fenceNoiseRe, '')
+  return out + scrubProseBacktickNoise(text.slice(cursor))
+}
+
+// A double-backtick code span with content (`` ``a` b`` ``): how Markdown
+// quotes a backtick, never noise.
+const isDoubleBacktickSpan = (span: string) => /^``[^`]/.test(span) && Boolean(span.slice(2, -2).trim())
+
+function scrubProseBacktickNoise(text: string): string {
+  let out = ''
+  let prose = ''
+
+  splitInlineCode(text).forEach((part, index) => {
+    if (index % 2 === 1 && isDoubleBacktickSpan(part)) {
+      out += scrubBacktickRuns(prose) + part
+      prose = ''
+    } else {
+      prose += part
+    }
+  })
+
+  return out + scrubBacktickRuns(prose)
+}
+
+function scrubBacktickRuns(text: string): string {
+  let out = text.replace(/`{3,}/g, '')
 
   for (let pass = 0; pass < 2; pass += 1) {
     // Match EXACTLY 2 backticks (not part of a longer run) on each side.
@@ -758,83 +775,79 @@ function routeFileLinksToPreview(text: string): string {
   })
 }
 
-// Mirror of the bundled grounded-citations skill's `_split_draft()`: find the
-// LAST `Sources` header, then collect entry ids only from the section that
-// header opens (fenced code excluded). A marker survives only when this
-// response actually lists a corresponding `[n] url` entry.
-function collectSourceListIds(text: string): Set<string> {
-  const ids = new Set<string>()
-  const lines = text.split('\n')
-  let inFence = false
-  let headerIndex = -1
+// A marker survives only when this response's `Sources` section lists every id
+// it names (#110370), and then each id with a safe address becomes a citation
+// link carrying its listed title, host and quote (see lib/citation-sources).
+function rewriteProseSegment(segment: string, sources: CitationSources, linksParked: boolean): string {
+  const cited = replaceProseCitationMarkers(
+    segment.replace(/`{3,}/g, '').replace(CITATION_TRANSPORT_MARKER_RE, ''),
+    marker => {
+      const ids = citationMarkerIds(marker)
 
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index]
-
-    if (FENCE_TOGGLE_RE.test(line)) {
-      inFence = !inFence
-
-      continue
+      return ids.every(id => sources.has(id)) ? citationMarkerMarkdown(ids, sources) : ''
     }
+  )
 
-    if (!inFence && SOURCES_HEADER_RE.test(line)) {
-      headerIndex = index
-    }
-  }
-
-  if (headerIndex === -1) {
-    return ids
-  }
-
-  inFence = false
-
-  for (let index = headerIndex + 1; index < lines.length; index += 1) {
-    const line = lines[index]
-
-    if (FENCE_TOGGLE_RE.test(line)) {
-      inFence = !inFence
-
-      continue
-    }
-
-    if (inFence) {
-      continue
-    }
-
-    const match = line.match(SOURCE_LIST_ENTRY_RE)
-
-    if (match) {
-      for (const id of match[1].split(',')) {
-        ids.add(id.trim())
-      }
-    }
-  }
-
-  return ids
-}
-
-function rewriteProseSegment(segment: string, sourceListIds: Set<string>): string {
+  // Unparked only when parking ran: otherwise a U+E005 is the author's own.
   return linkifySessionRefs(
     escapeLoneTildes(
       autoLinkRawUrls(
-        routeFileLinksToPreview(
-          escapeUnknownHtmlLikeTags(
-            segment
-              .replace(/`{3,}/g, '')
-              .replace(CITATION_TRANSPORT_MARKER_RE, '')
-              .replace(CITATION_MARKER_RE, marker => {
-                const ids = marker
-                  .slice(1, -1)
-                  .split(',')
-                  .map(id => id.trim())
-
-                return ids.every(id => sourceListIds.has(id)) ? marker : ''
-              })
-          )
-        )
+        routeFileLinksToPreview(escapeUnknownHtmlLikeTags(linksParked ? unparkLinkMarkers(cited) : cited))
       )
     )
   )
+}
+
+// An escaped `[` is literal text, but the streaming repair (remend) counts
+// every `[` as a link opener: `[foo\[]: url` or `Use \[x` gained a
+// `](streamdown:incomplete-link)` tail. Outside code, math and URLs it becomes
+// the character reference `&#x5B;`, which every Markdown context that decodes
+// escapes (text, labels, destinations, titles) reads as the same `[`. A reply
+// already holding that reference keeps its escapes, so no reference label can
+// start matching a definition it did not match as written.
+const ESCAPED_OPEN_BRACKET_RE = /(?<!\\)((?:\\\\)*)\\\[/g
+const OPEN_BRACKET_REFERENCE = '&#x5B;'
+const OPEN_BRACKET_REFERENCE_RE = /&#x5B;/i
+
+function encodeEscapedOpenBrackets(text: string): string {
+  if (!text.includes('\\[')) {
+    return text
+  }
+  const lines = text.split('\n')
+  const code = markdownCodeLines(lines)
+  // Keep multiline inline code and math together between indented examples.
+  const out: string[] = []
+  let start = 0
+  for (let i = 1; i <= lines.length; i++) {
+    if (i === lines.length || code[i] !== code[start]) {
+      const block = lines.slice(start, i).join('\n')
+      out.push(code[start] ? block : encodeProseBrackets(block))
+      start = i
+    }
+  }
+  return out.join('\n')
+}
+
+function encodeProseBrackets(text: string): string {
+  return splitInlineCode(text)
+    .map((part, codeIndex) =>
+      codeIndex % 2 === 1 || !part.includes('\\[')
+        ? part
+        : part
+            .split(MATH_SPAN_SPLIT_RE)
+            .map((segment, mathIndex) =>
+              mathIndex % 2 === 1
+                ? segment
+                : segment
+                    .split(URL_LIKE_SPLIT_RE)
+                    .map((piece, urlIndex) =>
+                      urlIndex % 2 === 1 ? piece : piece.replace(ESCAPED_OPEN_BRACKET_RE, `$1${OPEN_BRACKET_REFERENCE}`)
+                    )
+                    .join('')
+            )
+            .join('')
+    )
+    .join('')
 }
 
 /**
@@ -842,7 +855,7 @@ function rewriteProseSegment(segment: string, sourceListIds: Set<string>): strin
  * prose rewrites cannot match. `restore` puts each back shielded: inline
  * markdown backslash-escaped so the parser yields it as plain text.
  */
-function liftDirectives(text: string): { text: string; restore: (rewritten: string) => string } {
+function liftDirectives(text: string, escapeMarkdown = true): { text: string; restore: (rewritten: string) => string } {
   const lifted: string[] = []
 
   if (text.includes('::') && !text.includes('\uE000')) {
@@ -860,9 +873,266 @@ function liftDirectives(text: string): { text: string; restore: (rewritten: stri
       lifted.length === 0
         ? rewritten
         : rewritten.replace(DIRECTIVE_SLOT_RE, (_slot, index: string) =>
-            lifted[Number(index)].replace(MARKDOWN_INLINE_META_RE, '\\$&')
+            escapeMarkdown ? lifted[Number(index)].replace(MARKDOWN_INLINE_META_RE, '\\$&') : lifted[Number(index)]
           )
   }
+}
+
+const BRACKETED_NUMBER_RE = /\[(?=[\d\s,]+\])/g
+// Inside an authored link a bracketed number keeps its brackets, so every pass
+// still reads the link's shape, and gains a private-use mark after `[` that no
+// marker pattern accepts. The mark comes off right after the citation pass,
+// before file routing could encode it into a destination. Text already holding
+// the mark is left as it is.
+const LINK_MARKER_PARK = '\uE005'
+type MarkdownRoot = ReturnType<typeof markdownParser.parse>
+type MarkdownNode = MarkdownRoot | MarkdownRoot['children'][number]
+
+// AUTHORED_LINK_TYPES nodes the author wrote with brackets or angle brackets
+// (a bare URL the GFM autolinker reads is not one).
+const AUTHORED_LINK_TYPES = new Set(['definition', 'image', 'imageReference', 'link', 'linkReference'])
+
+type Span = [number, number]
+
+// [start, end) of every link the author wrote in `doc` that ends by `limit`,
+// as the renderer's own Markdown parser reads it.
+function parsedLinkSpans(doc: string, limit: number): Span[] {
+  const spans: Span[] = []
+
+  const visit = (node: MarkdownNode) => {
+    const start = node.position?.start.offset
+    const end = node.position?.end.offset
+
+    if (AUTHORED_LINK_TYPES.has(node.type) && start !== undefined && end !== undefined && /[[!<]/.test(doc[start])) {
+      if (end <= limit) {
+        spans.push([start, end])
+      }
+    } else if ('children' in node) {
+      node.children.forEach(visit)
+    }
+  }
+
+  visit(markdownParser.parse(doc))
+
+  return spans
+}
+
+// Spans per block document (the block plus the definitions it uses), keyed by
+// that exact text so an unchanged block never parses again, and a block whose
+// definitions change (one arriving late) misses. The last block, the one still
+// streaming, is never stored. Bounded by total characters, least recent first.
+const BLOCK_SPAN_CACHE_MAX_CHARS = 1 << 20
+const blockSpanCache = new Map<string, Span[]>()
+let blockSpanCacheChars = 0
+
+function blockLinkSpans(doc: string, limit: number, remember: boolean): Span[] {
+  const hit = blockSpanCache.get(doc)
+
+  if (hit) {
+    blockSpanCache.delete(doc)
+    blockSpanCache.set(doc, hit)
+
+    return hit
+  }
+
+  const spans = parsedLinkSpans(doc, limit)
+
+  if (remember && doc.length <= BLOCK_SPAN_CACHE_MAX_CHARS) {
+    blockSpanCache.set(doc, spans)
+    blockSpanCacheChars += doc.length
+
+    for (const key of blockSpanCache.keys()) {
+      if (blockSpanCacheChars <= BLOCK_SPAN_CACHE_MAX_CHARS) {
+        break
+      }
+
+      blockSpanCache.delete(key)
+      blockSpanCacheChars -= key.length
+    }
+  }
+
+  return spans
+}
+
+// [start, end) of every link the author wrote, as the renderer reads the reply:
+// block by block (the library splitter's blocks), each with the definitions it
+// uses appended wherever in the reply they sit. That covers an inline link or
+// image (whose label may span lines or hold inline code), a reference link
+// whose label has a definition (`[manual][3]` with `[3]: url`, even one that
+// arrives later), and the definition itself. A bracketed number the parser
+// leaves as text (`[docs][ref][2]` with no `[2]:`) is still a citation. When
+// the blocks do not join back to the reply byte for byte (the splitter folds
+// `\r\n`), offsets are unknowable and the whole reply parses at once.
+function authoredLinkSpans(text: string): Span[] {
+  const raw = parseMarkdownIntoBlocksCached(text)
+  let offset = 0
+
+  for (const block of raw) {
+    if (!text.startsWith(block, offset)) {
+      return parsedLinkSpans(text, text.length)
+    }
+
+    offset += block.length
+  }
+
+  const docs = referenceBlocks(raw)
+
+  if (offset !== text.length || docs.length !== raw.length || docs.some((doc, i) => !doc.startsWith(raw[i]))) {
+    return parsedLinkSpans(text, text.length)
+  }
+
+  const spans: Span[] = []
+
+  offset = 0
+  raw.forEach((block, i) => {
+    for (const [start, end] of blockLinkSpans(docs[i], block.length, i < raw.length - 1)) {
+      spans.push([offset + start, offset + end])
+    }
+
+    offset += block.length
+  })
+
+  return spans
+}
+
+const BRACKETED_NUMBER_TEST_RE = /\[[\d\s,]+\]/
+// Inside a label, what the marker pass reads apart from the parser: a line
+// break, a code / math / HTML / autolink delimiter, an escape, a directive.
+// A code span or tag hiding the label's opening bracket closes in here too.
+const LABEL_SPLIT_RE = /[\n`$\\<>]|::/
+// A destination the shield's single-paren-level pattern may misread: a title
+// (which may hold `)`), an angle-bracket destination, a line break or a code,
+// math or escape delimiter.
+const DESTINATION_SPLIT_RE = /[\n`$\\<"']/
+// Inline content never crosses a blank (or bare `>`) line or a bullet item.
+const INLINE_BLOCK_BREAK_RE = /\n(?=[ \t>]*\n|[ \t>]*[-*+][ \t]+\S)/
+const SCHEME_AUTOLINK_RE = /<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*>/g
+const PLAIN_HTTP_AUTOLINK_RE = /^<https?:\/\/[^\s<>`$\\]*>$/
+
+/** True when an inline link or image whose label closes at `close` (the `]` of
+ *  `](`) may hold a bracketed number the marker pass's own shield cannot see:
+ *  its label spans lines, nests past one level, crosses code, math, HTML, an
+ *  escape or a directive, or opens on an escaped bracket; or its destination
+ *  spans lines or holds a title. Conservative: a window that may hold such a
+ *  link and holds any bracketed number counts. */
+function inlineLinkNeedsParser(paragraph: string, close: number): boolean {
+  let depth = 1
+  let maxDepth = 1
+  let open = close - 1
+
+  for (; open >= 0 && depth > 0; open -= 1) {
+    const char = paragraph[open]
+
+    if (char === ']') {
+      maxDepth = Math.max(maxDepth, (depth += 1))
+    } else if (char === '[') {
+      depth -= 1
+    }
+  }
+
+  open += 1
+
+  let end = close + 2
+  let parens = 1
+
+  for (; end < paragraph.length && parens > 0; end += 1) {
+    parens += paragraph[end] === '(' ? 1 : paragraph[end] === ')' ? -1 : 0
+  }
+
+  const destination = paragraph.slice(close + 1, end)
+
+  // Unclosed with no title or angle-bracket destination to hold a `)`: no link
+  // yet (the usual mid-stream cut), and the shield already covers to line end.
+  if (parens > 0 && !/["'<]/.test(destination)) {
+    return false
+  }
+
+  const labelSplit =
+    depth > 0 || maxDepth > 2 || paragraph[open - 1] === '\\' || LABEL_SPLIT_RE.test(paragraph.slice(open, close))
+
+  const destinationSplit = parens > 0 || DESTINATION_SPLIT_RE.test(destination) || /\(.*\(/s.test(destination.slice(1))
+
+  if (!labelSplit && !destinationSplit) {
+    return false
+  }
+
+  return BRACKETED_NUMBER_TEST_RE.test(
+    paragraph.slice(labelSplit ? 0 : open, destinationSplit ? paragraph.length : end)
+  )
+}
+
+function paragraphNeedsParser(paragraph: string): boolean {
+  if (!BRACKETED_NUMBER_TEST_RE.test(paragraph)) {
+    return false
+  }
+
+  for (let close = paragraph.indexOf(']('); close !== -1; close = paragraph.indexOf('](', close + 1)) {
+    if (inlineLinkNeedsParser(paragraph, close)) {
+      return true
+    }
+  }
+
+  return Array.from(paragraph.matchAll(SCHEME_AUTOLINK_RE), match => match[0]).some(
+    link => BRACKETED_NUMBER_TEST_RE.test(link) && !PLAIN_HTTP_AUTOLINK_RE.test(link)
+  )
+}
+
+/** Whether the renderer's parser could read a bracketed number as part of an
+ *  authored link where `replaceProseCitationMarkers`' own shield would not.
+ *  Ordinary citations and single-line links (the usual Sources list) answer
+ *  no without a parse. Any definition (`[3]: url`, arriving late or not) makes
+ *  reference links possible anywhere in the reply, so it always parses. */
+function authoredLinksNeedParser(text: string): boolean {
+  return (
+    text.includes(']:') ||
+    splitFencedCode(text).some(
+      ({ code, text: part }) => !code && part.split(INLINE_BLOCK_BREAK_RE).some(paragraphNeedsParser)
+    )
+  )
+}
+
+/** Park every bracketed number inside an authored link so the citation pass
+ *  cannot read it as a marker; `unparkLinkMarkers` restores it as written. */
+function parkAuthoredLinkMarkers(text: string, sources: CitationSources): string {
+  if (text.includes(LINK_MARKER_PARK) || !BRACKETED_NUMBER_TEST_RE.test(text) || !authoredLinksNeedParser(text)) {
+    return text
+  }
+
+  let out = ''
+  let cursor = 0
+
+  for (const [start, end] of authoredLinkSpans(text)) {
+    const link = text.slice(start, end)
+
+    // A colon-form source is also a Markdown definition. Only its bare numeric
+    // shortcut is a citation; leave explicit [title][n] and [n](url) links alone.
+    if (/^\[[\d\s,]+\]$/.test(link) && citationMarkerIds(link).every(id => sources.has(id))) {
+      continue
+    }
+
+    out += text.slice(cursor, start) + link.replace(BRACKETED_NUMBER_RE, `[${LINK_MARKER_PARK}`)
+    cursor = end
+  }
+
+  return out + text.slice(cursor)
+}
+
+const unparkLinkMarkers = (text: string) => text.replaceAll(LINK_MARKER_PARK, '')
+
+// Bracketed numbers on indented-code lines are code (`    items[1] = 2`): park
+// them in private-use slots the marker rewrite cannot match, then put them back.
+const PARKED_MARKER_RE = /\uE003([\d\s,]+)\uE004/g
+function parkIndentedCodeMarkers(text: string): string {
+  if (!text.includes('[') || text.includes('\uE003')) {
+    return text
+  }
+
+  const lines = text.split('\n')
+  const code = markdownCodeLines(lines)
+
+  return code.some(Boolean)
+    ? lines.map((line, index) => (code[index] ? line.replace(/\[([\d\s,]+)\]/g, '\uE003$1\uE004') : line)).join('\n')
+    : text
 }
 
 /**
@@ -878,18 +1148,24 @@ function liftDirectives(text: string): { text: string; restore: (rewritten: stri
  * `startsWith('$')` test, so a prose segment that merely opens with a stray
  * dollar can't be mistaken for math.
  */
-function normalizeVisibleProse(text: string, sourceListIds: Set<string>): string {
-  return text
-    .split(INLINE_CODE_SPLIT_RE)
-    .map(part =>
-      part.startsWith('`')
+function normalizeVisibleProseParts(text: string, sources: CitationSources, linksParked: boolean): string {
+  return splitInlineCode(text)
+    .map((part, codeIndex) =>
+      codeIndex % 2 === 1
         ? part
         : part
             .split(MATH_SPAN_SPLIT_RE)
-            .map((segment, index) => (index % 2 === 1 ? segment : rewriteProseSegment(segment, sourceListIds)))
+            .map((segment, index) => (index % 2 === 1 ? segment : rewriteProseSegment(segment, sources, linksParked)))
             .join('')
     )
     .join('')
+}
+
+function normalizeVisibleProse(text: string, sources: CitationSources, linksParked: boolean): string {
+  return normalizeVisibleProseParts(parkIndentedCodeMarkers(text), sources, linksParked).replace(
+    PARKED_MARKER_RE,
+    '[$1]'
+  )
 }
 
 function isEscapedAt(text: string, index: number): boolean {
@@ -1372,17 +1648,43 @@ function normalizeFenceBlocks(text: string): string {
   return out.join('\n')
 }
 
-export function preprocessMarkdown(text: string): string {
+/** The reply as the renderer reads it: reasoning and preview markers gone,
+ *  backtick noise scrubbed, fences repaired and empty ones dropped. */
+function normalizedReply(text: string): string {
   const cleaned = stripReasoningBlocks(text).replace(PREVIEW_MARKER_RE, '')
-  const scrubbed = scrubBacktickNoise(cleaned)
-  const normalizedFences = normalizeFenceBlocks(scrubbed)
-  const strippedEmptyFences = stripEmptyFenceBlocks(normalizedFences)
+
+  return stripEmptyFenceBlocks(normalizeFenceBlocks(scrubBacktickNoise(cleaned)))
+}
+
+/** The Sources a reply's citation links resolve against, read from the same
+ *  normalized text `preprocessMarkdown` links markers in, so a link it makes
+ *  always finds its source. */
+export function replyCitationSources(text: string): Map<string, CitationSource | null> {
+  return collectCitationSources(normalizedReply(text))
+}
+
+export function preprocessMarkdown(text: string): string {
+  const strippedEmptyFences = normalizedReply(text)
   // Anchors come from the response's `Sources` section only: a marker
   // survives the orphan strip exactly when this response lists a matching
-  // `[n] url` entry there (see collectSourceListIds).
-  const sourceListIds = collectSourceListIds(strippedEmptyFences)
+  // `[n] url` entry there (see collectCitationSources).
+  const sources = collectCitationSources(strippedEmptyFences)
+  // Parse links on the same math-normalized prose the renderer sees. Otherwise
+  // two prices can hide a whole link inside a spurious inline math span.
+  const segments = splitFencedCode(strippedEmptyFences).map(segment => {
+    if (segment.code) {
+      return segment
+    }
+    const { text: prose, restore } = liftDirectives(segment.text, false)
+    return { ...segment, text: restore(normalizeProseMath(prose)) }
+  })
+  const normalized = segments.map(segment => segment.text).join('')
+  const parked = parkAuthoredLinkMarkers(normalized, sources)
+  const linksParked = parked !== normalized
 
-  return splitFencedCode(strippedEmptyFences)
+  const encodeBrackets = strippedEmptyFences.includes('\\[') && !OPEN_BRACKET_REFERENCE_RE.test(strippedEmptyFences)
+
+  const rewritten = (linksParked ? splitFencedCode(parked) : segments)
     .map(({ code, text: part }) => {
       // Fence blocks pass through untouched.
       if (code) {
@@ -1396,11 +1698,14 @@ export function preprocessMarkdown(text: string): string {
       // Directives sit out the rewrites entirely (see liftDirectives).
       const { text: prose, restore } = liftDirectives(part)
 
-      return restore(
-        clampHtmlNestingDepth(normalizeVisibleProse(stripPreviewTargets(normalizeProseMath(prose)), sourceListIds))
-      )
+      const visible = clampHtmlNestingDepth(normalizeVisibleProse(stripPreviewTargets(prose), sources, linksParked))
+
+      return restore(encodeBrackets ? encodeEscapedOpenBrackets(visible) : visible)
     })
     .join('')
+
+  // A mark can also ride inline code or a lifted directive the prose pass skips.
+  return linksParked ? unparkLinkMarkers(rewritten) : rewritten
 }
 
 /**

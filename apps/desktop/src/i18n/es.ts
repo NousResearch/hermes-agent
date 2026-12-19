@@ -45,6 +45,26 @@ export const esOverrides = {
     showAllCategories: (count: number) => `Mostrar las ${count}`,
     relevance: 'Relevancia'
   },
+  citationLink: {
+    source: 'Fuente',
+    quoted: 'Cita de la lista de fuentes'
+  },
+  reportReader: {
+    outline: 'Esquema',
+    evidence: 'Fuentes citadas aquí',
+    noEvidence: 'Esta sección no cita ninguna fuente de la lista.',
+    citedIn: 'Citada en',
+    goToParagraph: 'Ir al párrafo',
+    fetched: 'Leído en este chat:',
+    notFetched: 'Los mensajes cargados de este chat no tienen ninguna lectura web_extract de esta dirección.',
+    partialNotFetched: 'Los mensajes anteriores de este chat no están cargados aquí; los cargados no tienen ninguna lectura web_extract de esta dirección.',
+    chatNotLoaded: 'Abre el chat de este informe para ver sus lecturas de esta dirección.',
+    read: 'Leído',
+    failed: 'falló',
+    pending: 'cargando',
+    unknown: 'resultado no disponible',
+    quoteFound: 'cita encontrada en la página'
+  },
   githubPrLink: {
     stateMerged: 'Fusionado',
     stateOpen: 'Abierto',

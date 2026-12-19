@@ -1,4 +1,8 @@
 import { parseMarkdownIntoBlocks } from '@assistant-ui/react-streamdown'
+import remarkGfm from 'remark-gfm'
+import remarkMath from 'remark-math'
+import remarkParse from 'remark-parse'
+import { unified } from 'unified'
 
 /**
  * Block splitting for the streaming markdown pipeline, without re-lexing the
@@ -26,9 +30,10 @@ import { parseMarkdownIntoBlocks } from '@assistant-ui/react-streamdown'
  *    block, because appended text can retroactively change how that last
  *    block parses (open fence, list/table continuation, setext underline, a
  *    lazy blockquote line). Blocks before it are separated by settled blank
- *    lines and cannot be affected. Cross-block reference links can't regress:
- *    Streamdown renders each block as an independent markdown document
- *    already. Verified property: `blocks.join('') === text`, and incremental
+ *    lines and cannot be affected. Cross-block reference links are not this
+ *    layer's concern: these raw blocks stay exact slices of the text, and
+ *    `referenceBlocks` below decorates a copy for rendering.
+ *    Verified property: `blocks.join('') === text`, and incremental
  *    output is asserted byte-identical to a full lex in tests across fences,
  *    lists, tables, setext headings, blockquotes, and HTML blocks.
  *
@@ -74,6 +79,24 @@ function rememberAppend(text: string, blocks: string[]): void {
   }
 }
 
+// Whitespace `\s` folds but CommonMark labels keep (NBSP, \f, \v, ...).
+const NON_COMMONMARK_SPACE_RE = /[^\S\t\n\r ]/
+
+// The splitter drops a definition `marked` deems a duplicate, but `marked`
+// folds labels with `\s`, so `[a b]` + `[a\u00a0b]` loses the second, distinct
+// definition's text. Only such whitespace makes the two foldings disagree, so
+// only then does a split that does not rebuild its input (CRLF aside: the
+// splitter normalizes it, as the renderer does) render whole instead.
+function splitFaithfully(text: string): string[] {
+  const blocks = parseMarkdownIntoBlocks(text)
+
+  if (!NON_COMMONMARK_SPACE_RE.test(text) || blocks.join('') === text.replace(/\r\n?/g, '\n')) {
+    return blocks
+  }
+
+  return [text]
+}
+
 function lexIncrementally(text: string): null | string[] {
   const entry = appendCache.find(cached => text.length > cached.text.length && text.startsWith(cached.text))
 
@@ -112,16 +135,15 @@ function lexIncrementally(text: string): null | string[] {
   let settledLength = 0
 
   for (const block of settled) {
+    // The splitter may normalize CRLF. Check each actual block against the
+    // input before reusing offsets, without joining the whole prefix per tick.
+    if (!text.startsWith(block, settledLength)) {
+      return null
+    }
     settledLength += block.length
   }
 
-  // Defensive reconstruction check — the splitter's join(blocks) === text
-  // property is what makes offsets exact. If it ever doesn't hold, full lex.
-  if (settledLength > entry.text.length || !text.startsWith(entry.text.slice(0, settledLength), 0)) {
-    return null
-  }
-
-  return [...settled, ...parseMarkdownIntoBlocks(text.slice(settledLength))]
+  return [...settled, ...splitFaithfully(text.slice(settledLength))]
 }
 
 export function parseMarkdownIntoBlocksCached(markdown: string, streaming = true): string[] {
@@ -152,7 +174,7 @@ function parseMarkdownIntoBlocksCachedUnsafe(markdown: string, streaming: boolea
     return hit.blocks
   }
 
-  const blocks = lexIncrementally(markdown) ?? parseMarkdownIntoBlocks(markdown)
+  const blocks = lexIncrementally(markdown) ?? splitFaithfully(markdown)
 
   rememberAppend(markdown, blocks)
   exactCache.set(markdown, { blocks, settled: !streaming })
@@ -160,6 +182,317 @@ function parseMarkdownIntoBlocksCachedUnsafe(markdown: string, streaming: boolea
   if (exactCache.size > EXACT_CACHE_MAX) {
     exactCache.delete(exactCache.keys().next().value as string)
   }
+
+  return blocks
+}
+
+/**
+ * Cross-block reference links. Streamdown renders every block as its own
+ * Markdown document, so `[manual][3]` in one paragraph and `[3]: url` in a
+ * later block would paint as literal brackets. `referenceBlocks` returns the
+ * blocks to RENDER: each block that uses a definition living in another block
+ * gets just those definitions appended (a definition paints nothing). The raw
+ * split above is untouched, so its cache and `join('') === text` hold.
+ *
+ * Definitions are read with the renderer's own parser (GFM + math), so a
+ * `[x]: url` line inside fenced code, an HTML block or display math is not a
+ * definition and never travels. Footnotes are GFM footnote nodes, not
+ * definitions, and the splitter already keeps a reply with footnotes whole.
+ * An appended definition is kept only when the decorated block parses it as a
+ * top-level definition (never swallowed by an open fence, HTML or math block)
+ * AND the block's parse actually resolves a reference with it; anything else
+ * leaves the block byte-identical. Hrefs still come out of the normal link
+ * pipeline (`linkSafety`, `MarkdownLink`), so no destination bypasses it.
+ */
+
+export const referenceParser = unified()
+  .use(remarkParse)
+  .use(remarkGfm)
+  .use(remarkMath, { singleDollarTextMath: true })
+  .freeze()
+type ReferenceRoot = ReturnType<typeof referenceParser.parse>
+type ReferenceNode = ReferenceRoot | ReferenceRoot['children'][number]
+
+// A definition needs `]:`; a block without one costs no parse.
+const DEFINITION_HINT_RE = /\]:/
+// Bracketed spans a reference could name; CommonMark caps labels at 999.
+const BRACKET_LABEL_RE = /\[((?:[^[\]\\]|\\.){1,999})\]/g
+
+// CommonMark label matching, the renderer's `normalizeIdentifier` exactly:
+// collapse and trim ASCII whitespace only, then case-fold. `\s` and `trim()`
+// also eat NBSP and other Unicode spaces, which CommonMark keeps significant,
+// so `[a\u00a0b]` and `[a b]` (or `[\u00a0a]` and `[a]`) are distinct labels.
+function normalizeLabel(label: string): string {
+  return label
+    .replace(/[\t\n\r ]+/g, ' ')
+    .replace(/^ | $/g, '')
+    .toLowerCase()
+    .toUpperCase()
+}
+
+function walk(node: ReferenceNode, onNode: (node: ReferenceNode) => void): void {
+  onNode(node)
+
+  if ('children' in node) {
+    for (const child of node.children) {
+      walk(child, onNode)
+    }
+  }
+}
+
+// Re-serialized from the parsed node (not sliced), so a definition nested in
+// a list or quote travels without its container markers. Escaping keeps the
+// parsed destination and title byte-for-byte on the re-parse. `label` is the
+// node's identifier, already whitespace-normalized by the renderer; it is
+// emitted as-is so non-ASCII spaces (NBSP) still match their references.
+function definitionSource(label: string, url: string, title: null | string | undefined): string {
+  const destination = `<${url.replace(/[\\<>&]/g, '\\$&')}>`
+  const suffix = title == null ? '' : ` "${title.replace(/[\\"&]/g, '\\$&')}"`
+
+  return `[${label}]: ${destination}${suffix}`
+}
+
+interface BlockReferenceInfo {
+  /** Normalized label → definition source, first definition wins. */
+  definitions: Map<string, string>
+  /** Normalized bracketed labels the block could reference. */
+  labels: Set<string>
+}
+
+/**
+ * LRU bounded by retained characters, not entry count. A streaming tick walks
+ * every block of the message in order, and a count-bounded LRU smaller than
+ * the block count evicts each entry just before it is read again: past ~256
+ * borrowing paragraphs every tick re-parsed every block (#170322). A char
+ * budget holds any realistic message whole while still capping memory; one
+ * entry over the whole budget is simply not cached.
+ */
+class CharBudgetCache<V> {
+  private readonly entries = new Map<string, { value: V; weight: number }>()
+  private used = 0
+
+  constructor(private readonly budget: number) {}
+
+  get(key: string): undefined | V {
+    const entry = this.entries.get(key)
+
+    if (!entry) {
+      return undefined
+    }
+
+    this.entries.delete(key)
+    this.entries.set(key, entry)
+
+    return entry.value
+  }
+
+  set(key: string, value: V, weight: number): void {
+    const previous = this.entries.get(key)
+
+    if (previous) {
+      this.entries.delete(key)
+      this.used -= previous.weight
+    }
+
+    if (weight > this.budget) {
+      return
+    }
+
+    this.entries.set(key, { value, weight })
+    this.used += weight
+
+    for (const [oldest, entry] of this.entries) {
+      if (this.used <= this.budget) {
+        break
+      }
+
+      this.entries.delete(oldest)
+      this.used -= entry.weight
+    }
+  }
+}
+
+// ~4 MB of UTF-16 each: thousands of long paragraphs, twice over (the
+// preprocess pass and the render pass split different texts).
+const REFERENCE_CACHE_CHAR_BUDGET = 2_000_000
+
+const blockInfoCache = new CharBudgetCache<BlockReferenceInfo>(REFERENCE_CACHE_CHAR_BUDGET)
+
+// Keyed by the block; the value remembers which definition sources it was
+// decorated with, so a changed or moved definition never serves a stale block.
+const decoratedCache = new CharBudgetCache<{ candidates: string; result: string }>(REFERENCE_CACHE_CHAR_BUDGET)
+const referenceBlocksCache = new WeakMap<readonly string[], string[]>()
+
+function blockReferenceInfo(block: string): BlockReferenceInfo {
+  const cached = blockInfoCache.get(block)
+
+  if (cached) {
+    return cached
+  }
+
+  const definitions = new Map<string, string>()
+
+  if (DEFINITION_HINT_RE.test(block)) {
+    walk(referenceParser.parse(block), node => {
+      if (node.type !== 'definition') {
+        return
+      }
+
+      // The display label decodes entities and escapes that distinguish reference IDs.
+      const key = normalizeLabel(node.identifier)
+
+      if (key && !definitions.has(key)) {
+        definitions.set(key, definitionSource(node.identifier, node.url, node.title))
+      }
+    })
+  }
+
+  const labels = new Set<string>()
+
+  for (const match of block.matchAll(BRACKET_LABEL_RE)) {
+    const key = normalizeLabel(match[1])
+
+    if (key) {
+      labels.add(key)
+    }
+  }
+
+  const info = { definitions, labels }
+  let weight = block.length
+
+  for (const source of definitions.values()) {
+    weight += source.length
+  }
+
+  blockInfoCache.set(block, info, weight)
+
+  return info
+}
+
+// The block plus only the candidate definitions its parse really uses, or the
+// block itself when none survive the structural check.
+function decorateBlock(block: string, candidates: string[]): string {
+  const joined = candidates.join('\n')
+  const cached = decoratedCache.get(block)
+
+  if (cached?.candidates === joined) {
+    return cached.result
+  }
+
+  const separator = block.endsWith('\n\n') ? '' : block.endsWith('\n') ? '\n' : '\n\n'
+  const trial = `${block}${separator}${joined}\n`
+
+  const root = referenceParser.parse(trial)
+  const tail = root.children.slice(-candidates.length)
+  let result = block
+
+  // Every appended line must read as a top-level definition; otherwise the
+  // block's end swallowed them (open fence, HTML, math) and they stay out.
+  if (tail.length === candidates.length && tail.every(node => node.type === 'definition')) {
+    const used = new Set<string>()
+
+    for (const node of root.children.slice(0, -candidates.length)) {
+      walk(node, child => {
+        if (child.type === 'linkReference' || child.type === 'imageReference') {
+          used.add(child.identifier)
+        }
+      })
+    }
+
+    const needed = candidates.filter((_, index) => used.has((tail[index] as { identifier: string }).identifier))
+
+    if (needed.length > 0) {
+      result = `${block}${separator}${needed.join('\n')}\n`
+    }
+  }
+
+  // The result shares the block's characters only when undecorated.
+  decoratedCache.set(
+    block,
+    { candidates: joined, result },
+    block.length + joined.length + (result === block ? 0 : result.length)
+  )
+
+  return result
+}
+
+function referenceBlocksUnsafe(raw: readonly string[]): string[] {
+  const infos = raw.map(blockReferenceInfo)
+  const owners = new Map<string, { index: number; source: string }>()
+
+  for (const [index, info] of infos.entries()) {
+    for (const [key, source] of info.definitions) {
+      // A local definition wins over an appended one. Let the whole-document
+      // parser enforce first-definition precedence when blocks disagree.
+      const prior = owners.get(key)
+      if (prior && prior.source !== source) {
+        return [raw.join('')]
+      }
+      if (!prior) {
+        owners.set(key, { index, source })
+      }
+    }
+  }
+
+  if (owners.size === 0) {
+    return raw as string[]
+  }
+
+  let decorated: null | string[] = null
+
+  infos.forEach((info, index) => {
+    const candidates: string[] = []
+
+    for (const key of info.labels) {
+      const owner = owners.get(key)
+
+      // A block's own definition already resolves inside it.
+      if (owner && owner.index !== index && !info.definitions.has(key)) {
+        candidates.push(owner.source)
+      }
+    }
+
+    if (candidates.length === 0) {
+      return
+    }
+
+    const block = decorateBlock(raw[index], candidates)
+
+    if (block !== raw[index]) {
+      decorated ??= [...raw]
+      decorated[index] = block
+    }
+  })
+
+  return decorated ?? (raw as string[])
+}
+
+/**
+ * Blocks to render for a raw split: the same array when no block borrows a
+ * definition, else a copy where borrowing blocks carry the definitions they
+ * use. Memoized on the raw array's identity, which the split caches keep
+ * stable, so an unchanged message keeps an unchanged block array.
+ */
+export function referenceBlocks(raw: string[]): string[] {
+  if (raw.length < 2) {
+    return raw
+  }
+
+  const hit = referenceBlocksCache.get(raw)
+
+  if (hit) {
+    return hit
+  }
+
+  let blocks: string[]
+
+  try {
+    blocks = referenceBlocksUnsafe(raw)
+  } catch {
+    blocks = raw
+  }
+
+  referenceBlocksCache.set(raw, blocks)
 
   return blocks
 }

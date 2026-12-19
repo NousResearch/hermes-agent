@@ -36,6 +36,26 @@ import { zhUpdateChannel } from './zh_update_channel'
 import { zhUpdateWait } from './zh_update_wait'
 
 export const zhOverrides = {
+  citationLink: {
+    source: '来源',
+    quoted: '来源列表中的引文'
+  },
+  reportReader: {
+    outline: '大纲',
+    evidence: '此处引用的来源',
+    noEvidence: '此部分未引用列表中的来源。',
+    citedIn: '引用于',
+    goToParagraph: '转到段落',
+    fetched: '本对话中读取:',
+    notFetched: '本对话已加载的消息中没有用 web_extract 读取此地址。',
+    partialNotFetched: '本对话较早的消息未在此加载；已加载的消息中没有用 web_extract 读取此地址。',
+    chatNotLoaded: '打开此报告的聊天以查看其对该地址的读取。',
+    read: '已读取',
+    failed: '失败',
+    pending: '加载中',
+    unknown: '结果未显示',
+    quoteFound: '已在页面中找到引文'
+  },
   githubPrLink: {
     stateMerged: '已合并',
     stateOpen: '开放',

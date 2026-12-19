@@ -37,6 +37,26 @@ import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const jaOverrides = {
+  citationLink: {
+    source: '出典',
+    quoted: '出典リストの引用'
+  },
+  reportReader: {
+    outline: 'アウトライン',
+    evidence: 'このセクションの出典',
+    noEvidence: 'このセクションはリストの出典を引用していません。',
+    citedIn: '引用箇所',
+    goToParagraph: '段落へ移動',
+    fetched: 'このチャットで読み込み:',
+    notFetched: 'このチャットの読み込み済みメッセージには、このアドレスの web_extract による読み込みはありません。',
+    partialNotFetched: 'このチャットの以前のメッセージはここに読み込まれていません。読み込み済みのメッセージには、このアドレスの web_extract による読み込みはありません。',
+    chatNotLoaded: 'このアドレスの読み込みを見るには、このレポートのチャットを開いてください。',
+    read: '読み取り',
+    failed: '失敗',
+    pending: '読み込み中',
+    unknown: '結果は表示できません',
+    quoteFound: 'ページ内で引用を確認'
+  },
   githubPrLink: {
     stateMerged: 'マージ済み',
     stateOpen: 'オープン',

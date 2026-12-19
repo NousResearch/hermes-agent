@@ -45,6 +45,26 @@ export const deOverrides = {
     showAllCategories: (count: number) => `Alle ${count} anzeigen`,
     relevance: 'Relevanz'
   },
+  citationLink: {
+    source: 'Quelle',
+    quoted: 'Zitat aus der Quellenliste'
+  },
+  reportReader: {
+    outline: 'Gliederung',
+    evidence: 'Hier zitierte Quellen',
+    noEvidence: 'Dieser Abschnitt zitiert keine gelistete Quelle.',
+    citedIn: 'Zitiert in',
+    goToParagraph: 'Zu Absatz',
+    fetched: 'Gelesen in diesem Chat:',
+    notFetched: 'Die geladenen Nachrichten dieses Chats enthalten keinen web_extract-Abruf dieser Adresse.',
+    partialNotFetched: 'Ältere Nachrichten dieses Chats sind hier nicht geladen; die geladenen enthalten keinen web_extract-Abruf dieser Adresse.',
+    chatNotLoaded: 'Öffne den Chat dieses Berichts, um seine Abrufe dieser Adresse zu sehen.',
+    read: 'Gelesen',
+    failed: 'fehlgeschlagen',
+    pending: 'lädt',
+    unknown: 'Ergebnis nicht verfügbar',
+    quoteFound: 'Zitat auf der Seite gefunden'
+  },
   githubPrLink: {
     stateMerged: 'Gemergt',
     stateOpen: 'Offen',

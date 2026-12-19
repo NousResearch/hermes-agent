@@ -20,6 +20,7 @@ import {
 } from 'react'
 import { defaultRemarkPlugins } from 'streamdown'
 
+import { CitationSourcesContext, ResolvedCitation } from '@/components/assistant-ui/citation-link'
 import { ExpandableBlock } from '@/components/chat/expandable-block'
 import {
   MediaPlaybackAttachment,
@@ -35,13 +36,14 @@ import { useContributions } from '@/contrib'
 import { useMediaImage } from '@/hooks/use-media-image'
 import { detectArtifact } from '@/lib/artifact-detect'
 import { renderMediaTags } from '@/lib/chat-messages/parts'
+import { citationIdFromMarkdownHref } from '@/lib/citation-sources'
 import { ExternalLink, normalizeExternalUrl, PrettyLink } from '@/lib/external-link'
 import { handleExternalAnchorAuxClick, handleExternalAnchorClick } from '@/lib/external-open'
 import { parseGithubPrUrl } from '@/lib/github-pr-links'
 import { createMemoizedMathPlugin } from '@/lib/katex-memo'
 import { parseLinearIssueUrl } from '@/lib/linear-issue-links'
-import { parseMarkdownIntoBlocksCached } from '@/lib/markdown-blocks'
-import { preprocessMarkdown } from '@/lib/markdown-preprocess'
+import { parseMarkdownIntoBlocksCached, referenceBlocks } from '@/lib/markdown-blocks'
+import { preprocessMarkdown, replyCitationSources } from '@/lib/markdown-preprocess'
 import {
   isBlockedRemoteFileMediaPath,
   isFileMediaPath,
@@ -241,6 +243,12 @@ function trackedLinkPreview({ children, className, props, target, text }: Tracke
 }
 
 function renderInternalMarkdownLink(href: string | undefined, children: ReactNode): ReactNode | null {
+  const citationId = citationIdFromMarkdownHref(href)
+
+  if (citationId) {
+    return <ResolvedCitation id={citationId}>{children}</ResolvedCitation>
+  }
+
   const mediaImagePath = mediaImagePathFromMarkdownHref(href)
 
   if (mediaImagePath) {
@@ -578,7 +586,12 @@ function HugeTextFallback({ containerClassName, text }: { containerClassName?: s
 // once and every code subtree remounts. Only the consumers below re-render.
 const MarkdownStreamingContext = createContext(false)
 
-const parseSettledMarkdownIntoBlocksCached = (markdown: string) => parseMarkdownIntoBlocksCached(markdown, false)
+// Streamdown renders each block alone; `referenceBlocks` hands a block the
+// definitions it borrows from another (`[manual][3]` … `[3]: url`). Both keep
+// array identity for unchanged text, so the per-block memos survive.
+const parseStreamingMarkdownBlocks = (markdown: string) => referenceBlocks(parseMarkdownIntoBlocksCached(markdown))
+
+const parseSettledMarkdownBlocks = (markdown: string) => referenceBlocks(parseMarkdownIntoBlocksCached(markdown, false))
 
 /**
  * Paragraph override. Almost always a plain `<p>` — but a paragraph that is
@@ -713,6 +726,7 @@ function MarkdownTextSurface({
   )
 
   const isStreaming = status.type === 'running'
+  const citationSources = useMemo(() => replyCitationSources(text), [text])
 
   const components = useMemo(
     () =>
@@ -845,27 +859,27 @@ function MarkdownTextSurface({
       label="markdown-render"
     >
       <MarkdownStreamingContext value={isStreaming}>
-        <TextMessagePartProvider isRunning={isStreaming} text={text}>
-          <StreamdownTextPrimitive
-            components={components}
-            containerClassName={cn(MARKDOWN_CONTAINER_CLASS_NAME, containerClassName)}
-            containerProps={surfaceContainerProps}
-            lineNumbers={false}
-            mode="streaming"
-            // Incomplete-markdown repair runs in preprocessWithTailRepair on the
-            // full accumulated text; the built-in tail-bounded remend is disabled
-            // because a custom parseMarkdownIntoBlocksFn is supplied, and
-            // parseIncompleteMarkdown stays false to avoid a second full-text
-            // remend pass.
-            parseIncompleteMarkdown={false}
-            parseMarkdownIntoBlocksFn={
-              isStreaming ? parseMarkdownIntoBlocksCached : parseSettledMarkdownIntoBlocksCached
-            }
-            plugins={PLUGINS}
-            preprocess={preprocessWithTailRepair}
-            remarkPlugins={REMARK_PLUGINS}
-          />
-        </TextMessagePartProvider>
+        <CitationSourcesContext value={citationSources}>
+          <TextMessagePartProvider isRunning={isStreaming} text={text}>
+            <StreamdownTextPrimitive
+              components={components}
+              containerClassName={cn(MARKDOWN_CONTAINER_CLASS_NAME, containerClassName)}
+              containerProps={surfaceContainerProps}
+              lineNumbers={false}
+              mode="streaming"
+              // Incomplete-markdown repair runs in preprocessWithTailRepair on the
+              // full accumulated text; the built-in tail-bounded remend is disabled
+              // because a custom parseMarkdownIntoBlocksFn is supplied, and
+              // parseIncompleteMarkdown stays false to avoid a second full-text
+              // remend pass.
+              parseIncompleteMarkdown={false}
+              parseMarkdownIntoBlocksFn={isStreaming ? parseStreamingMarkdownBlocks : parseSettledMarkdownBlocks}
+              plugins={PLUGINS}
+              preprocess={preprocessWithTailRepair}
+              remarkPlugins={REMARK_PLUGINS}
+            />
+          </TextMessagePartProvider>
+        </CitationSourcesContext>
       </MarkdownStreamingContext>
     </ErrorBoundary>
   )

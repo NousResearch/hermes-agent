@@ -1,0 +1,447 @@
+// Inline citation markers (`claim.[2]`) resolved against the response's own
+// `Sources` section, the shape the bundled grounded-citations skill renders:
+//
+//   ## Sources
+//
+//   [1] https://example.com/a — Title A
+//   [2] https://example.com/b — Title B
+//       > "a verbatim quote the skill checked against the fetched page"
+//
+// Everything a citation shows comes from that block, so hovering or focusing
+// a marker never asks the network for a title or an icon.
+
+/** One `Sources` entry a marker can point at. */
+export interface CitationSource {
+  /** First quote listed under the entry (`render --style evidence`), if any. */
+  excerpt?: string
+  host: string
+  id: string
+  title?: string
+  url: string
+}
+
+// `## Sources` (ATX, 1-6 hashes) or plain `Sources:`, case-insensitive,
+// optionally bolded, colon optional. Mirrors `_SOURCES_HEADER_RE` in the
+// skill's scripts/sources.py.
+const SOURCES_HEADER_RE = /^[ \t]*(?:#{1,6}[ \t]*)?(?:\*\*)?sources:?(?:\*\*)?[ \t]*\r?$/i
+// `[3] https://…` (optionally behind a list marker or a `-`/`–`/`:` separator).
+const SOURCE_LIST_ENTRY_RE =
+  /^[ \t]*(?:[-*+][ \t]+)?\[(\d+(?:\s*,\s*\d+)*)\][ \t]*(?:[-–:][ \t]*)?<?(https?:\/\/[^\s>]+)>?(.*)$/
+// A quote line under an entry: `    > "text"` (quotes optional).
+const SOURCE_QUOTE_RE = /^[ \t]*>[ \t]*["“]?(.*?)["”]?[ \t]*$/
+// Same fence rule as markdown-preprocess splitFencedCode: a fence opens on its
+// own line (after any blockquote / list prefix) and closes only on a line
+// holding the same character at least as long, with nothing after it.
+const FENCE_OPEN_RE = /^[ \t]*(?:>[ \t]*)*(?:(?:[-+*]|\d+[.)])[ \t]+)?[ \t]*(`{3,}|~{3,})([^\n]*)$/
+const FENCE_CLOSE_RE = /^[ \t]*(?:>[ \t]*)*(`{3,}|~{3,})[ \t]*\r?$/
+const TITLE_SEPARATOR_RE = /^[ \t]*(?:—|–|-{1,2}|:)[ \t]*/
+
+const MAX_TITLE_CHARS = 160
+const MAX_EXCERPT_CHARS = 320
+
+export const CITATION_HREF_PREFIX = '#cite/'
+
+/** An inline citation marker in RENDERED text (`fact[2]`, `fact[1, 3]`): it
+ *  follows a word, closing punctuation, a percent or an ellipsis, and is not
+ *  the label of a Markdown link. Rendered emphasis has no `*`/`_` left, so a
+ *  literal one (`b*[1]`, `values_[1]`) never qualifies. Markdown source goes
+ *  through `replaceProseCitationMarkers`, which reads the same markers. */
+export const CITATION_MARKER_RE = /(?<=[\p{L}\p{N})\].,!?:;"'”’%…])\[(?:\d+(?:\s*,\s*\d+)*)\](?!\()/gu
+
+// The source-side twin: a `*`/`_` run may precede the marker, kept only when
+// it really closes emphasis (`**fact**[2]`, `_fact_[2]`).
+const MARKDOWN_CITATION_MARKER_RE = /(?<=[\p{L}\p{N})\].,!?:;"'”’%…*_])\[(?:\d+(?:\s*,\s*\d+)*)\](?!\()/gu
+const WORD_CHAR_RE = /[\p{L}\p{N}]/u
+
+/** True when the `*`/`_` run ending at `end` closes an emphasis opened
+ *  earlier on the same line; any other character before a marker passes. */
+function closesEmphasis(text: string, end: number): boolean {
+  const char = text[end - 1]
+
+  if (char !== '*' && char !== '_') {
+    return true
+  }
+
+  let start = end - 1
+
+  while (start > 0 && text[start - 1] === char) {
+    start -= 1
+  }
+
+  const before = text[start - 1]
+
+  // A closer hugs its content: `b *[1]` and `\*[1]` close nothing.
+  if (!before || /\s/u.test(before) || before === '\\') {
+    return false
+  }
+
+  const lineStart = text.lastIndexOf('\n', start - 1) + 1
+
+  for (let index = lineStart; index < start; index += 1) {
+    if (text[index] !== char || text[index - 1] === char) {
+      continue
+    }
+
+    let runEnd = index
+
+    while (runEnd < start && text[runEnd] === char) {
+      runEnd += 1
+    }
+
+    const prev = text[index - 1]
+    const next = text[runEnd]
+
+    // An opener hugs what follows it; `_` never opens inside a word (`snake_case`).
+    if (
+      runEnd < start &&
+      next &&
+      !/\s/u.test(next) &&
+      prev !== '\\' &&
+      (char === '*' || !prev || !WORD_CHAR_RE.test(prev))
+    ) {
+      return true
+    }
+
+    index = runEnd - 1
+  }
+
+  return false
+}
+
+// A Markdown link label: one level of nested brackets (`[see [docs]]`).
+export const LINK_LABEL_BODY = String.raw`(?:[^[\]\\\n]|\\.|\[(?:[^[\]\\\n]|\\.)*\])*`
+export const LINK_LABEL = String.raw`\[${LINK_LABEL_BODY}\]`
+
+// Spans an author already wrote as a link, whose bracketed numbers are part of
+// the link and never citations: an inline link or image (label and destination,
+// even while the destination still streams in), an angle-bracket autolink, a
+// reference definition line, and the label of a reference link unless that
+// label is itself a marker (`fact[1][2]` stays two citations).
+const AUTHORED_LINK_RE = new RegExp(
+  [
+    String.raw`!?${LINK_LABEL}\((?:[^()\n]|\([^()\n]*\))*(?:\)|$)`,
+    String.raw`<https?:\/\/[^\s<>]*>`,
+    String.raw`^[ \t]{0,3}${LINK_LABEL}:[ \t]*\S*`,
+    String.raw`(?!\[\d+(?:\s*,\s*\d+)*\])${LINK_LABEL}(?=\[)`
+  ].join('|'),
+  'gm'
+)
+
+/** Rewrite every citation marker in Markdown prose (inline code, math and
+ *  code lines already set aside), the rule the chat reply and the tool
+ *  summaries share with the rendered report. Markers inside an authored
+ *  link stay as written. */
+export function replaceProseCitationMarkers(prose: string, replace: (marker: string) => string): string {
+  const shielded = Array.from(prose.matchAll(AUTHORED_LINK_RE), match => [match.index, match.index + match[0].length])
+
+  return prose.replace(MARKDOWN_CITATION_MARKER_RE, (marker: string, offset: number) =>
+    closesEmphasis(prose, offset) && !shielded.some(([start, end]) => offset >= start && offset < end)
+      ? replace(marker)
+      : marker
+  )
+}
+
+/** `text` split at its inline code spans, odd indexes being the spans: a
+ *  backtick run opens one and only a run of the same length on the same line
+ *  closes it (`` ``a` items[1]`` ``); an unmatched run is literal prose. */
+export function splitInlineCode(text: string): string[] {
+  const parts: string[] = []
+  const runs = /`+/g
+  let last = 0
+
+  for (let open = runs.exec(text); open; open = runs.exec(text)) {
+    const lineEnd = text.indexOf('\n', runs.lastIndex)
+    const closer = new RegExp(`(?<!\`)${open[0]}(?!\`)`, 'g')
+
+    closer.lastIndex = runs.lastIndex
+    const close = closer.exec(text)
+
+    if (!close || (lineEnd !== -1 && close.index > lineEnd)) {
+      continue
+    }
+
+    parts.push(text.slice(last, open.index), text.slice(open.index, closer.lastIndex))
+    last = closer.lastIndex
+    runs.lastIndex = last
+  }
+
+  parts.push(text.slice(last))
+
+  return parts
+}
+
+/** The ids one matched marker names, in order. */
+export function citationMarkerIds(marker: string): string[] {
+  return marker
+    .slice(1, -1)
+    .split(',')
+    .map(id => id.trim())
+}
+
+function clip(value: string, max: number): string {
+  const trimmed = value.replace(/\s+/g, ' ').trim()
+
+  return trimmed.length > max ? `${trimmed.slice(0, max - 1).trimEnd()}…` : trimmed
+}
+
+/** The address a citation may open: http(s) only, never credential-bearing.
+ *  `null` keeps the marker as plain text. */
+export function safeCitationUrl(raw: string): null | URL {
+  try {
+    const url = new URL(raw)
+
+    if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password || !url.hostname) {
+      return null
+    }
+
+    return url
+  } catch {
+    return null
+  }
+}
+
+// A blockquote prefix (`> `, nested `> > `) and a list item's marker.
+const QUOTE_PREFIX_RE = /^(?: {0,3}>[ ]?)*/
+const LIST_MARKER_RE = /^([-+*]|\d{1,9}[.)])([ \t]*)/
+
+/** Width of a line's leading whitespace, tabs to the next multiple of four. */
+function indentColumns(text: string): number {
+  let width = 0
+
+  for (const char of text) {
+    if (char === ' ') {
+      width += 1
+    } else if (char === '\t') {
+      width += 4 - (width % 4)
+    } else {
+      break
+    }
+  }
+
+  return width
+}
+
+/** The column a list item's content starts at (`- x` → 2, `1.  x` → 4). */
+function listContentColumn(indent: number, marker: RegExpMatchArray, rest: string): number {
+  const gap = marker[2].length
+
+  return indent + marker[1].length + (gap === 0 || gap > 4 || !rest.trim() ? 1 : gap)
+}
+
+function closesFence(line: string, fence: string) {
+  const close = line.match(FENCE_CLOSE_RE)?.[1]
+
+  return close && close[0] === fence[0] && close.length >= fence.length
+}
+
+function quotedLine(line: string) {
+  const quote = line.match(QUOTE_PREFIX_RE)?.[0] ?? ''
+
+  return { body: line.slice(quote.length), depth: (quote.match(/>/g) ?? []).length }
+}
+
+/** Which lines are code: fenced blocks (fence lines included) and indented
+ *  blocks. An indented block runs from a line four columns past its container
+ *  (the document, a blockquote, or a list item's content) after a blank line,
+ *  so `- Example:` + blank + six spaces is code inside the item while four
+ *  spaces under it only continue the item. */
+export function markdownCodeLines(lines: string[]): boolean[] {
+  let fence: null | string = null
+  let inIndented = false
+  let previousBlank = true
+  let quoteDepth = 0
+  // Content columns of the list items the current line may sit inside.
+  let lists: number[] = []
+
+  return lines.map(line => {
+    if (fence) {
+      if (closesFence(line, fence)) {
+        fence = null
+        previousBlank = false
+      }
+
+      return true
+    }
+
+    const { body, depth } = quotedLine(line)
+
+    if (depth !== quoteDepth) {
+      // A deeper quote opens fresh blocks; a shallower line may be a lazy continuation.
+      previousBlank ||= depth > quoteDepth
+      quoteDepth = depth
+      lists = []
+      inIndented = false
+    }
+
+    if (!body.trim()) {
+      previousBlank = true
+
+      return false
+    }
+
+    const indent = indentColumns(body)
+
+    // After a blank line, a line short of an item's content column leaves that item.
+    while (previousBlank && lists.length > 0 && indent < lists[lists.length - 1]) {
+      lists.pop()
+    }
+
+    const container = lists.at(-1) ?? 0
+
+    if (indent >= container + 4 && (inIndented || previousBlank)) {
+      inIndented = true
+      previousBlank = false
+
+      return true
+    }
+
+    inIndented = false
+    previousBlank = false
+
+    const open = line.match(FENCE_OPEN_RE)
+
+    // A backtick run with a backtick in its info string is inline code.
+    if (open && !(open[1][0] === '`' && open[2].includes('`'))) {
+      fence = open[1]
+
+      return true
+    }
+
+    const rest = body.trimStart()
+    const marker = rest.match(LIST_MARKER_RE)
+
+    if (marker && (marker[2] || rest.length === marker[0].length)) {
+      while (lists.length > 0 && indent < lists[lists.length - 1]) {
+        lists.pop()
+      }
+
+      lists.push(listContentColumn(indent, marker, rest.slice(marker[0].length)))
+    }
+
+    return false
+  })
+}
+
+function lastSourcesHeader(lines: string[], code: boolean[]): number {
+  let headerIndex = -1
+
+  lines.forEach((line, index) => {
+    if (!code[index] && SOURCES_HEADER_RE.test(line)) {
+      headerIndex = index
+    }
+  })
+
+  return headerIndex
+}
+
+function sourceFromEntry(id: string, rawUrl: string, rest: string): CitationSource | null {
+  const url = safeCitationUrl(rawUrl.replace(/[.,;]+$/, ''))
+
+  if (!url) {
+    return null
+  }
+
+  const title = clip(rest.replace(TITLE_SEPARATOR_RE, ''), MAX_TITLE_CHARS)
+
+  return { host: url.hostname.replace(/^www\./, ''), id, title: title || undefined, url: url.href }
+}
+
+// Where the Sources prose ends: the next ATX heading (`## Appendix`).
+const SECTION_END_RE = /^[ \t]{0,3}#{1,6}(?:[ \t]|$)/
+
+/**
+ * Every id the LAST `Sources` header outside code lists, mapped to
+ * the source it may link to. Only entries in the Sources prose itself link:
+ * an entry under a later heading or inside an indented code block still
+ * counts as listed (its marker stays visible as text) but maps to `null`,
+ * as does an entry whose address is unsafe.
+ */
+export function collectCitationSources(text: string): Map<string, CitationSource | null> {
+  const sources = new Map<string, CitationSource | null>()
+  const lines = text.split(/\r?\n/)
+  const code = markdownCodeLines(lines)
+  const headerIndex = lastSourcesHeader(lines, code)
+
+  if (headerIndex === -1) {
+    return sources
+  }
+
+  let inSection = true
+  let current: CitationSource[] = []
+
+  for (let index = headerIndex + 1; index < lines.length; index += 1) {
+    const line = lines[index]
+
+    if (code[index]) {
+      current = []
+    }
+
+    if (!code[index] && SECTION_END_RE.test(line)) {
+      inSection = false
+    }
+
+    const entry = line.match(SOURCE_LIST_ENTRY_RE)
+
+    if (entry) {
+      current = []
+      const linkable = inSection && !code[index]
+
+      for (const rawId of entry[1].split(',')) {
+        const id = rawId.trim()
+        const source = linkable ? sourceFromEntry(id, entry[2], entry[3]) : null
+
+        if (!sources.get(id)) {
+          sources.set(id, source)
+        }
+
+        if (source) {
+          current.push(source)
+        }
+      }
+
+      continue
+    }
+
+    const quote = !code[index] && line.match(SOURCE_QUOTE_RE)
+
+    if (quote && current.length > 0) {
+      const excerpt = clip(quote[1], MAX_EXCERPT_CHARS)
+
+      for (const source of current) {
+        source.excerpt ??= excerpt || undefined
+      }
+
+      continue
+    }
+
+    if (line.trim()) {
+      current = []
+    }
+  }
+
+  return sources
+}
+
+/** The hash href of a citation link. It names the id only: the renderer
+ *  resolves it against the same reply's own Sources list, so a link the
+ *  reply spells out by hand can't smuggle in another address or quote. */
+export function citationMarkdownHref(id: string): string {
+  return `${CITATION_HREF_PREFIX}${id}`
+}
+
+/** The id a citation href names, or `null` when `href` is not one. */
+export function citationIdFromMarkdownHref(href?: string): null | string {
+  return href?.match(/^#cite\/(\d+)$/)?.[1] ?? null
+}
+
+/** Markdown for one validated marker: each listed id with a safe address
+ *  becomes its own link, the rest stay as plain `[n]` text. */
+export function citationMarkerMarkdown(ids: string[], sources: Map<string, CitationSource | null>): string {
+  return ids
+    .map(id => {
+      const source = sources.get(id)
+
+      return source ? `[\\[${id}\\]](${citationMarkdownHref(id)})` : `[${id}]`
+    })
+    .join('')
+}

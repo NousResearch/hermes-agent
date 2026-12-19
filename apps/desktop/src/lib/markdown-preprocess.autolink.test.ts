@@ -103,6 +103,28 @@ describe('preprocessMarkdown / raw-URL autolinking inside markdown links', () =>
       }
     }
   })
+
+  it('keeps escaped brackets literal in indented code while repairing adjacent prose', () => {
+    const code = '    const pattern = /\\[/\n    const second = /\\[/'
+    const input = `Use \\[x here\n\n${code}\n\nUse \\[y here`
+    expect(preprocessMarkdown(input)).toBe(`Use &#x5B;x here\n\n${code}\n\nUse &#x5B;y here`)
+  })
+
+  it('reads an escaped opening bracket as text, not an unclosed link, under streaming repair', () => {
+    const streamed = (text: string) => tailBoundedRemend(preprocessMarkdown(text))
+
+    for (const label of ['foo\\[', 'foo\\[bar', 'foo\\[bar\\]', 'foo\\\\\\[']) {
+      const input = `Read [manual][${label}].\n\n[${label}]: https://example.org/one`
+
+      expect(hrefs(input, streamed)).toEqual(hrefs(input, text => text))
+      expect(hrefs(input, streamed)).toEqual(['https://example.org/one'])
+    }
+
+    expect(hrefs('See [a\\[b](https://example.org/c)', streamed)).toEqual(['https://example.org/c'])
+    expect(streamed('Use \\[x here')).not.toContain('streamdown:incomplete-link')
+    // Mid-stream links still get the incomplete-link marker.
+    expect(streamed('See [a\\[b')).toContain('streamdown:incomplete-link')
+  })
 })
 
 describe('preprocessMarkdown / bare loopback URLs in prose', () => {

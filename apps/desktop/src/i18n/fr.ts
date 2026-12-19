@@ -45,6 +45,26 @@ export const frOverrides = {
     showAllCategories: (count: number) => `Afficher les ${count}`,
     relevance: 'Pertinence'
   },
+  citationLink: {
+    source: 'Source',
+    quoted: 'Citation de la liste des sources'
+  },
+  reportReader: {
+    outline: 'Plan',
+    evidence: 'Sources citées ici',
+    noEvidence: 'Cette section ne cite aucune source de la liste.',
+    citedIn: 'Citée dans',
+    goToParagraph: 'Aller au paragraphe',
+    fetched: 'Lu dans cette discussion :',
+    notFetched: 'Les messages chargés de cette discussion ne contiennent aucune lecture web_extract de cette adresse.',
+    partialNotFetched: 'Les messages plus anciens de cette discussion ne sont pas chargés ici ; ceux qui le sont ne contiennent aucune lecture web_extract de cette adresse.',
+    chatNotLoaded: 'Ouvrez le chat de ce rapport pour voir ses lectures de cette adresse.',
+    read: 'Lu',
+    failed: 'échec',
+    pending: 'chargement',
+    unknown: 'résultat non affiché',
+    quoteFound: 'citation trouvée dans la page'
+  },
   githubPrLink: {
     stateMerged: 'Fusionnée',
     stateOpen: 'Ouverte',

@@ -279,7 +279,7 @@ describe('preprocessMarkdown', () => {
 
     const output = preprocessMarkdown(input)
 
-    expect(output).toContain('water.[1][2]')
+    expect(output).toContain('water.[\\[1\\]](#cite/1)[\\[2\\]](#cite/2)')
     expect(output).toMatch(/\[1\][^\n]*example\.com\/a/)
     expect(output).toMatch(/\[2\][^\n]*example\.com\/b/)
   })
@@ -289,7 +289,7 @@ describe('preprocessMarkdown', () => {
 
     const output = preprocessMarkdown(input)
 
-    expect(output).toContain('claim[1]')
+    expect(output).toContain('claim[\\[1\\]](#cite/1)')
     expect(output).not.toContain('another[7]')
   })
 
@@ -314,7 +314,7 @@ describe('preprocessMarkdown', () => {
 
     const output = preprocessMarkdown(input)
 
-    expect(output).toContain('Claim.[7]')
+    expect(output).toContain('Claim.[\\[7\\]](#cite/7)')
   })
 
   it('collects entries only after the last Sources header', () => {
@@ -333,7 +333,7 @@ describe('preprocessMarkdown', () => {
     const output = preprocessMarkdown(input)
 
     expect(output).not.toContain('one[1]')
-    expect(output).toContain('two[7]')
+    expect(output).toContain('two[\\[7\\]](#cite/7)')
   })
 
   it('demotes title/url blocks wrapped in malformed inline fences', () => {

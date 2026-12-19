@@ -1,7 +1,8 @@
 import { parseMarkdownIntoBlocks } from '@assistant-ui/react-streamdown'
+import { unified } from 'unified'
 import { describe, expect, it, vi } from 'vitest'
 
-import { parseMarkdownIntoBlocksCached } from './markdown-blocks'
+import { parseMarkdownIntoBlocksCached, referenceBlocks, referenceParser } from './markdown-blocks'
 
 // The contract: streaming through the cached splitter (one call per growing
 // prefix, exactly how Streamdown calls it per flush) must produce, at every
@@ -220,5 +221,144 @@ describe('parseMarkdownIntoBlocksCached', () => {
     } finally {
       splitSpy.mockRestore()
     }
+  })
+})
+
+describe('referenceBlocks', () => {
+  it('keeps encoded labels distinct and uses the first definition even inside a quote', () => {
+    const refs = '[manual][A&B] and [other][A&amp;B]'
+    const defs = '[A&amp;B]: https://example.org/one\n[A&B]: https://example.org/two'
+    const [block] = referenceBlocks([refs, defs])
+    expect(block.toLowerCase()).toContain('[a&b]: <https://example.org/two>')
+    expect(block.toLowerCase()).toContain('[a&amp;b]: <https://example.org/one>')
+    const duplicate = ['[3]: https://example.org/a\n\n', '> [manual][3]\n>\n> [3]: https://example.org/b']
+    expect(referenceBlocks(duplicate)).toEqual([duplicate.join('')])
+  })
+
+  it('never reuses normalized block offsets in a growing CRLF reply', () => {
+    const initial = 'Long CRLF block.\r\n\r\n'.repeat(140) + 'Tail\r\n\r\nBody.'
+    parseMarkdownIntoBlocksCached(initial)
+    expect(parseMarkdownIntoBlocksCached(`${initial}[1]`)).toEqual(parseMarkdownIntoBlocks(`${initial}[1]`))
+  })
+
+  it('appends only the definitions a block uses, keeping the raw split and identities intact', () => {
+    const text = [
+      'Read the [manual][3] and [Guide].',
+      '',
+      'Untouched `[3]` and [unknown].',
+      '',
+      '[3]: https://example.net/manual "The manual"',
+      '[guide]: <https://example.net/a b>',
+      '[spare]: https://example.net/spare',
+      ''
+    ].join('\n')
+
+    const raw = parseMarkdownIntoBlocksCached(text, false)
+    const rawCopy = [...raw]
+    const blocks = referenceBlocks(raw)
+
+    // The raw split is not mutated and still reconstructs the text.
+    expect(raw).toEqual(rawCopy)
+    expect(raw.join('')).toBe(text)
+    expect(blocks).toHaveLength(raw.length)
+    expect(blocks[0]).toBe(
+      `${raw[0].trimEnd()}\n\n[3]: <https://example.net/manual> "The manual"\n[guide]: <https://example.net/a b>\n`
+    )
+    expect(blocks.slice(1)).toEqual(raw.slice(1))
+    // Same raw array → same decorated array (Streamdown's block memos).
+    expect(referenceBlocks(parseMarkdownIntoBlocksCached(text, false))).toBe(blocks)
+
+    // No borrowing at all hands back the raw array itself.
+    const plain = parseMarkdownIntoBlocksCached('One [x].\n\n```\n[x]: https://example.net/code\n```\n', false)
+
+    expect(referenceBlocks(plain)).toBe(plain)
+  })
+
+  it('reuses settled borrowing blocks across streaming ticks at any message length (#170322)', () => {
+    const parse = vi.spyOn(Object.getPrototypeOf(unified()), 'parse')
+
+    try {
+      for (const count of [200, 600, 1200]) {
+        let prefix = ''
+
+        for (let index = 0; index < count; index += 1) {
+          prefix += `P${count}-${index} on [the manual][m] ${'lorem '.repeat(30)}\n\n`
+        }
+
+        prefix += '[m]: https://manual.test\n\n'
+        referenceBlocks(parseMarkdownIntoBlocksCached(prefix))
+        parse.mockClear()
+
+        for (let tick = 1; tick <= 5; tick += 1) {
+          const blocks = referenceBlocks(parseMarkdownIntoBlocksCached(`${prefix}Tail ${'word '.repeat(tick * 5)}`))
+
+          expect(blocks.find(block => block.startsWith(`P${count}-${count - 1} `))).toContain(
+            '[m]: <https://manual.test>'
+          )
+        }
+
+        // A tick re-checks only the blocks the append touched, never all N.
+        expect(parse.mock.calls.length).toBeLessThanOrEqual(5 * 3)
+      }
+    } finally {
+      parse.mockRestore()
+    }
+  })
+
+  it('matches labels like the renderer: only ASCII whitespace folds, so NBSP labels stay distinct (#170322)', () => {
+    // What each borrowing block's own parse resolves, via the renderer's parser.
+    const resolved = (block: string) => {
+      const urls = new Map<string, string>()
+      const refs: string[] = []
+      const visit = (node: { children?: unknown[]; identifier?: string; type: string; url?: string }) => {
+        if (node.type === 'definition' && !urls.has(node.identifier!)) {
+          urls.set(node.identifier!, node.url!)
+        }
+
+        if (node.type === 'linkReference') {
+          refs.push(node.identifier!)
+        }
+
+        node.children?.forEach(child => visit(child as typeof node))
+      }
+
+      visit(referenceParser.parse(block))
+
+      return refs.map(id => urls.get(id))
+    }
+
+    const cases: [string, string[]][] = [
+      ['[x][a\u00a0b]', ['[a\u00a0b]: https://nbsp.test']],
+      ['[x][a\u00a0b] [y][a b] [z][A \t B]', ['[a b]: https://space.test', '[a\u00a0b]: https://nbsp.test']],
+      ['[x][\u00a0a] [y][a] [z][ a ]', ['[a]: https://plain.test', '[\u00a0a]: https://nbsp.test']]
+    ]
+
+    const expected = [
+      ['https://nbsp.test'],
+      ['https://nbsp.test', 'https://space.test', 'https://space.test'],
+      ['https://nbsp.test', 'https://plain.test', 'https://plain.test']
+    ]
+
+    cases.forEach(([body, defs], index) => {
+      const text = `${body}\n\n${defs.join('\n')}\n`
+      const raw = parseMarkdownIntoBlocksCached(text, false)
+      const blocks = referenceBlocks(raw)
+
+      // The splitter's `\s` folding must not drop the distinct NBSP definition.
+      expect(raw.join('')).toBe(text)
+      expect(resolved(blocks[0])).toEqual(expected[index])
+      expect(referenceBlocks(raw)).toBe(blocks)
+    })
+  })
+
+  it('re-decorates cached blocks when the definition they borrow changes', () => {
+    const body = 'Cached block [on the manual][m] stays.\n\nAnother [on the manual][m].\n\n'
+    const first = referenceBlocks(parseMarkdownIntoBlocksCached(`${body}[m]: https://one.test\n`, false))
+    const second = referenceBlocks(parseMarkdownIntoBlocksCached(`${body}[m]: https://two.test\n`, false))
+
+    expect(first[0]).toContain('<https://one.test>')
+    expect(second[0]).toContain('<https://two.test>')
+    expect(second[0]).not.toContain('one.test')
+    expect(second.find(block => block.startsWith('Another'))).toContain('<https://two.test>')
   })
 })

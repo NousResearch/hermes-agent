@@ -1,0 +1,35 @@
+name: lobby-multiplayer
+repo: https://github.com/hunterlaidlawwork/lobby-multiplayer
+sha: 7189fbc4a498fad5b543907f186b1c96652f0651
+subdir: plugin
+title: Build Lobby
+description: >-
+  Turn one goal into a live multiplayer build room: open a lobby on a clean git checkout,
+  share one invite code, and everyone's own Hermes bot claims tasks and builds in parallel.
+  A master brain (the host's Hermes) judges the ideas people send, turns the worth-it ones
+  into tasks, and wires each merged piece in; nothing reaches main unless the verify command
+  exits 0. The Desktop page starts the lobby on this machine and shows the invite code and
+  bot command, brief, live board, ideas and room chat. Disclosure: runs python3 (the skill's
+  lobby.py, installed separately) and git against the checkout you pick; the opt-in Public
+  link tick runs cloudflared to expose the lobby on trycloudflare.com; state and the host
+  code are written to ~/.lobby/desktop-<ts>/; the master brain calls your configured model
+  provider through Hermes. No telemetry, no self-updater.
+maintainer: hunterlaidlawwork
+tier: community
+category: desktop
+requires_hermes: ">=0.23.6"
+docs_url: https://github.com/hunterlaidlawwork/lobby-multiplayer#readme
+version: "1.0.7"
+image: https://raw.githubusercontent.com/hunterlaidlawwork/lobby-multiplayer/7189fbc4a498fad5b543907f186b1c96652f0651/docs/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/hunterlaidlawwork/lobby-multiplayer/7189fbc4a498fad5b543907f186b1c96652f0651/docs/screenshot-lobby.png
+readme: true
+platforms: []
+known_issues:
+  - Needs the lobby-multiplayer skill installed (scripts/lobby.py is the engine; the plugin folder does not bundle it).
+  - One lobby at a time per Hermes home; the server binds 127.0.0.1 and the optional cloudflared Public link is what gives other machines a URL.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

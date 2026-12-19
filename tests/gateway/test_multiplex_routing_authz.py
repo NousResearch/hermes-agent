@@ -277,13 +277,17 @@ def test_sender_authorization_never_waits_for_another_profiles_vault_pull(mux, t
 
 
 def _vault_allowlist(mux, monkeypatch):
-    """team_b's allowlist for sender 99 comes only from its secret source; every pull records its thread."""
+    """team_b's allowlist comes only from its secret source, which prints ``allow.txt`` (an operator edits
+    it, then a reload re-pulls) after ``delay.txt`` seconds; every pull records its thread."""
     from agent.secret_sources import registry
     from hermes_cli import env_loader
 
     team_b = mux.home / "profiles" / "team_b"
+    (team_b / "allow.txt").write_text("TELEGRAM_ALLOWED_USERS=99\n")
+    (team_b / "delay.txt").write_text("0")
     (team_b / "config.yaml").write_text(
-        "secrets:\n  command:\n    enabled: true\n    command: \"printf TELEGRAM_ALLOWED_USERS=99\"\n")
+        "secrets:\n  command:\n    enabled: true\n"
+        f"    command: \"sleep $(cat {team_b / 'delay.txt'}); cat {team_b / 'allow.txt'}\"\n")
     (team_b / ".env").write_text("")
     pulls, real = [], registry.apply_all
 
@@ -320,28 +324,42 @@ def test_platform_event_on_a_cold_profile_waits_off_loop_and_is_delivered(mux, m
 
 
 @pytest.mark.platforms("posix")  # the real secrets.command provider resolves nothing on Windows
-def test_sync_check_during_a_reload_binds_the_prepared_policy_without_pulling_on_loop(mux, monkeypatch):
-    """#152902: once an async entry prepared team_b, a reload (``.env`` memo invalidated, then the source
-    reset) leaves synchronous on-loop checks (revived loops, the secondary bot's button callback) judging
-    on that policy while it re-pulls off the loop."""
-    from gateway import profile_scope_prefetch as prefetch
+def test_button_taps_wait_for_the_current_pull_and_see_each_reloaded_policy(mux, monkeypatch):
+    """#152902: a secondary bot's button tap (async entry, then the synchronous predicate) waits off the
+    loop for the transport profile's pull: the first tap on a cold profile, a sender added by a reload a
+    worker ran (``session_tui_ops``'s order: memo, reset, pull), and taps DURING a later unchanged reload
+    are all allowed, and no pull ever runs on the loop."""
+    from gateway.platforms.helpers import authorization_ready
     from hermes_cli import env_loader
     from hermes_cli.profile_env import invalidate_env_file_cache
-    from hermes_constants import hermes_home_key
 
-    team_b, source, pulls = _vault_allowlist(mux, monkeypatch)
-    callback = mux.runner._make_adapter_auth_check(Platform.TELEGRAM, profile_name="team_b")
+    team_b, _, pulls = _vault_allowlist(mux, monkeypatch)
+    adapter = mux.team_b
+    adapter.set_authorization_check(mux.runner._make_adapter_auth_check(Platform.TELEGRAM, profile_name="team_b"))
+
+    def reload_in_worker():
+        invalidate_env_file_cache()
+        env_loader.reset_secret_source_cache(team_b)
+        env_loader.hydrate_profile_secret_sources(team_b)
+
+    async def tap(user_id):
+        return await authorization_ready(adapter) and adapter._is_sender_authorized(user_id, "dm", user_id)
 
     async def _run():
         loop_thread = threading.current_thread()
-        async with prefetch.prefetched_profile_scopes([team_b]):  # an earlier event's off-loop preparation
-            pass
-        invalidate_env_file_cache()  # reload_env's order: the memo first, then the source pull
+        assert await tap("99") is True  # first tap, cold profile
+        (team_b / "allow.txt").write_text("TELEGRAM_ALLOWED_USERS=99,77\n")
+        await asyncio.to_thread(reload_in_worker)
+        assert await tap("77") is True  # the sender that reload added
+        (team_b / "delay.txt").write_text("1")
+        invalidate_env_file_cache()
         env_loader.reset_secret_source_cache(team_b)
-        assert mux.runner._revived_sender_authorized(source, "loop", "sid") is True
-        assert callback("99", "dm", "99") is True
+        reload = asyncio.ensure_future(asyncio.to_thread(env_loader.hydrate_profile_secret_sources, team_b))
+        # A caller with no async entry to wait at binds the newest loaded policy, the added sender included.
+        assert adapter._is_sender_authorized("77", "dm", "77") is True
+        assert [await tap("99"), await tap("77")] == [True, True]  # during the unchanged reload's pull
+        await reload
+        assert await tap("77") is True
         assert loop_thread not in pulls
-        await asyncio.wait_for(prefetch._REFRESHING[hermes_home_key(team_b)], timeout=20)  # refreshed off-loop
-        assert env_loader.secret_sources_ready(team_b)
 
     asyncio.run(_run())

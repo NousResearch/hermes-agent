@@ -30,10 +30,11 @@ from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_constants import hermes_home_key
 
 logger = logging.getLogger("gateway.run")
-# Per home key: (secrets, terminal policy) of the last scope a worker prepared, and the refreshes in
-# flight. The last usable policy, not a task-local freshness record: a reload bumps the scope generation
-# (``invalidate_env_file_cache``) before its pull, and a synchronous on-loop check made while that pull
-# runs binds this instead of waiting on it (#152902); the refresh it starts replaces it.
+# Per home key: (secrets, terminal policy) of the newest scope prepared or bound ready for it, and the
+# refreshes in flight. Updated by every worker preparation AND every ready synchronous bind, so a reload
+# a worker finished (``session_tui_ops`` re-pulls without this module) is the snapshot the next pull sees.
+# Only a synchronous check with no async entry to wait at binds it while a pull runs (#152902); async
+# entries await the pull itself (:func:`await_authorization_ready`) and never judge on a snapshot.
 _LAST_PREPARED: dict[str, tuple] = {}
 _REFRESHING: dict[str, asyncio.Task] = {}
 _LAST_LOCK = threading.Lock()
@@ -59,12 +60,12 @@ def _last_prepared(profile_home: Path) -> Optional[tuple]:
         return _LAST_PREPARED.get(hermes_home_key(profile_home))
 
 
-def _refresh_off_loop(profile_home: Path) -> None:
-    """Start one off-loop preparation of *profile_home* unless one is already running."""
+def _refresh_off_loop(profile_home: Path) -> asyncio.Task:
+    """The off-loop preparation of *profile_home* in flight, started if none is."""
     key = hermes_home_key(profile_home)
     with _LAST_LOCK:
-        if key in _REFRESHING:
-            return
+        if (running := _REFRESHING.get(key)) is not None:
+            return running
         task = asyncio.get_running_loop().create_task(prepare_profile_scope(Path(profile_home), fresh=True))
         _REFRESHING[key] = task
 
@@ -74,6 +75,27 @@ def _refresh_off_loop(profile_home: Path) -> None:
         if not done.cancelled() and done.exception() is not None:
             logger.debug("Off-loop refresh of %s failed", profile_home, exc_info=done.exception())
     task.add_done_callback(_done)
+    return task
+
+
+async def await_authorization_ready(profile_home: Any) -> None:
+    """For an async adapter entry about to call a synchronous authorization predicate (a button tap, an
+    inline query): wait, off the loop, for *profile_home*'s current secret-source pull (starting one if
+    it is cold), so the predicate then reads the loaded policy, never a snapshot or an empty record. A
+    failed pull leaves the predicate to answer as it would without this wait."""
+    if profile_home is None or authorization_scope_ready(profile_home):
+        return
+    with contextlib.suppress(Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- the predicate meets it
+        await asyncio.shield(_refresh_off_loop(Path(profile_home)))
+
+
+def with_authorization_prepare(check: Any, profile_home: Any) -> Any:
+    """Give an adapter authorization predicate its ``prepare()`` coroutine: the off-loop wait for
+    *profile_home*'s policy that async adapter entries await first (``helpers.authorization_ready``)."""
+    async def prepare() -> None:
+        await await_authorization_ready(profile_home)
+    check.prepare = prepare
+    return check
 
 
 @contextlib.contextmanager
@@ -83,12 +105,17 @@ def authorization_scope(profile_home: Path, *, hydrate_secrets: bool = True):
     last scope prepared for it and refresh it off the loop, instead of pulling on the loop or judging on
     the emptied record. With no earlier scope the bind is the caller's (*hydrate_secrets*), as before."""
     from gateway.run import _profile_runtime_scope
+    from hermes_scope import current_state
     home = Path(profile_home)
-    last = _last_prepared(home) if not authorization_scope_ready(home) else None
+    ready = authorization_scope_ready(home)
+    last = None if ready else _last_prepared(home)
     if last is not None:
         _refresh_off_loop(home)
     secrets, terminal = last if last is not None else (None, None)
     with _profile_runtime_scope(home, secrets, hydrate_secrets=hydrate_secrets, prepared_terminal_scope=terminal):
+        if ready and _on_loop() and (bound := current_state()).secrets is not None:
+            with _LAST_LOCK:  # the newest loaded policy, e.g. after a reload a worker finished
+                _LAST_PREPARED[hermes_home_key(home)] = (dict(bound.secrets.mapping), bound.terminal)
         yield
 
 

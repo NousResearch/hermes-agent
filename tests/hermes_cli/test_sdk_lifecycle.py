@@ -13,6 +13,44 @@ from hermes_cli import plugins
 from tests._fixtures.provider_registry_isolation import isolated_provider_registry
 
 
+@pytest.mark.parametrize("mode", ["in_process", "host"])
+def test_discovery_rebinds_an_unchanged_package_without_reimporting_it(tmp_path, monkeypatch, mode):
+    from tests.hermes_cli.plugin_host_support import _home_with_plugins
+    from tools.calls import handle_function_call
+
+    source = """
+from hermes_sdk import Plugin
+from uuid import uuid4
+plugin = Plugin()
+identity = uuid4().hex
+starts = []
+@plugin.setup
+def start(ctx): starts.append(ctx.plugin_id)
+@plugin.tool
+def identify(): return f'one:{identity}:{len(starts)}'
+"""
+    home = _home_with_plugins(tmp_path, monkeypatch, {"counter": source}, isolation=mode)
+    manager = plugins.get_plugin_manager()
+
+    def activate():
+        manager.discover_and_load(force=True)
+        assert not manager.failed_loads()
+        return handle_function_call("identify", {}).split(":")
+
+    try:
+        version, identity, starts = activate()
+        assert (version, starts) == ("one", "1")
+        assert activate() == ["one", identity, "2"]
+        entry = home / "plugins" / "counter" / "__init__.py"
+        entry.write_text(source.replace("one:", "two:"))
+        version, replacement, starts = activate()
+        assert (version, starts) == ("two", "1") and replacement != identity
+    finally:
+        manager.unload()
+        if host := manager._running_plugin_host():
+            host.shutdown()
+
+
 _PROFILE = """
 import os
 

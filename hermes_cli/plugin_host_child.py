@@ -17,7 +17,6 @@ import asyncio
 import contextvars
 import functools
 import importlib
-import importlib.machinery
 import importlib.metadata
 import importlib.util
 import inspect
@@ -632,7 +631,9 @@ class HostRuntime:
         self.loads.pop(plugin_key, None)
         module_name = self.modules.pop(plugin_key, "")
         if module_name:
-            _evict_module_tree(module_name)
+            from hermes_cli.plugins_loader import release_package
+
+            release_package(module_name)
         return {"errors": errors}
 
     def op_shutdown(self, _params: dict[str, Any]) -> None:
@@ -702,27 +703,6 @@ async def _on_behalf_of(awaitable: Any, origin: Optional[int]) -> Any:
     return await awaitable
 
 
-def _evict_module_tree(module_name: str) -> None:
-    """Drop ``module_name`` and its ``module_name.*`` submodules from ``sys.modules``.
-
-    Plugin async code (the ``plugin-host-loop`` thread) and plugin-started threads import while this
-    runs, so the ``list()`` snapshot is load-bearing: iterating the live mapping raises ``RuntimeError:
-    dictionary changed size during iteration`` (the race ``plugins_loader._evict_modules`` was fixed for).
-    """
-    prefix = f"{module_name}."
-    for name in list(sys.modules):  # snapshot first — never iterate the live mapping
-        if name == module_name or name.startswith(prefix):
-            sys.modules.pop(name, None)
-
-
-class _ProfileLoader(importlib.machinery.SourceFileLoader):
-    """Two provider revisions can have identical pyc timestamps and sizes."""
-
-    def get_code(self, fullname: str) -> types.CodeType:
-        path = self.get_filename(fullname)
-        return self.source_to_code(self.get_data(path), path)
-
-
 def _import_plugin(params: dict[str, Any]) -> Any:
     """Import a directory plugin under the module name Hermes assigned, or resolve an entry point."""
     if params.get("entrypoint"):
@@ -730,34 +710,9 @@ def _import_plugin(params: dict[str, Any]) -> Any:
             if ep.name == params.get("name"):
                 return ep.load()
         raise ImportError(f"Entry point '{params.get('name')}' not found in group '{_ENTRY_POINTS_GROUP}'")
-    plugin_dir = Path(str(params["path"]))
-    init_file = plugin_dir / "__init__.py"
-    if not init_file.exists():
-        raise FileNotFoundError(f"No __init__.py in {plugin_dir}")
-    module_name = str(params["module_name"])
-    parts = module_name.split(".")[:-1]
-    for i in range(1, len(parts) + 1):  # synthetic parent packages (hermes_plugins, _hermes_user_memory)
-        parent = ".".join(parts[:i])
-        if parent not in sys.modules:
-            ns_pkg = types.ModuleType(parent)
-            ns_pkg.__path__ = []  # type: ignore[attr-defined]
-            ns_pkg.__package__ = parent
-            sys.modules[parent] = ns_pkg
-    loader = _ProfileLoader(module_name, str(init_file)) if module_name.startswith("_hermes_user_provider_") else None
-    spec = importlib.util.spec_from_file_location(module_name, init_file, loader=loader,
-                                                  submodule_search_locations=[str(plugin_dir)])
-    if spec is None or spec.loader is None:
-        raise ImportError(f"Cannot create module spec for {init_file}")
-    module = importlib.util.module_from_spec(spec)
-    module.__package__ = module_name
-    module.__path__ = [str(plugin_dir)]  # type: ignore[attr-defined]
-    sys.modules[module_name] = module
-    try:
-        spec.loader.exec_module(module)
-    except BaseException:
-        _evict_module_tree(module_name)
-        raise
-    return module
+    from hermes_cli.plugins_loader import load_package
+
+    return load_package(Path(str(params["path"])), str(params["module_name"]))
 
 
 def _take_protocol_streams():

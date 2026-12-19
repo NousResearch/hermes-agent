@@ -25,6 +25,7 @@ class Routes(DelegationProvider):
     summary = "Pick a named route"
 
     def route_task(self, task, config, context: RouteContext | None = None):
+        assert isinstance(context, RouteContext)
         facts = (type(context).__name__, context.source, context.owner_chat, context.cron, os.getpid())
         return {"model": "m", "label": ":".join(map(str, facts))}
 

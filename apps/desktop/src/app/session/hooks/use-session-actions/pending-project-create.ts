@@ -3,6 +3,7 @@ import { randomUuid } from '@hermes/shared'
 import type { WorkspaceMode } from '@/contrib/types'
 import type { SessionCreateResponse } from '@/hermes'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
+import { noteDraftTabFolder } from '@/store/fresh-draft-cwd'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import { draftDetachedFor } from '@/store/portal-project-draft'
 import {
@@ -15,6 +16,7 @@ import {
 } from '@/store/portal-projects'
 import { moveSessionToPortalProjectSynced, patchLoadedSessionProjectId, syncPortalAgentProjects } from '@/store/portal-projects-sync'
 import type { AgentProfileRoute } from '@/store/profile'
+import { $currentCwdExplicit } from '@/store/session'
 
 import { createGatewaySession, desktopSessionCreateParams, type DroppableCreateField } from './session-create-request'
 
@@ -68,7 +70,7 @@ export async function buildNewSessionTileCreate(
   cwd: string,
   capturedRoute: AgentProfileRoute | null,
   capturedProfile: string | undefined,
-  options: { claimPendingProject?: boolean; route?: AgentProfileRoute | null } | undefined,
+  options: { claimPendingProject?: boolean; cwd?: string | null; route?: AgentProfileRoute | null } | undefined,
   defaultTarget: { route: AgentProfileRoute | null } | null,
   workspaceMode: WorkspaceMode
 ): Promise<{ params: Record<string, unknown>; pendingProject: PreparedPendingProjectCreate | null }> {
@@ -84,7 +86,7 @@ export async function buildNewSessionTileCreate(
           capturedRoute,
           capturedProfile,
           options?.route === null || defaultTarget?.route === null,
-          workspaceMode !== 'bots'
+          { cwdExplicit: typeof options?.cwd === 'string', includeComposerSelection: workspaceMode !== 'bots' }
         )),
         ...(pendingProject?.requestedProjectId ? { project_id: pendingProject.requestedProjectId } : {}),
         request_id: randomUuid()
@@ -115,12 +117,23 @@ export async function createNewSessionTile(
   pendingProject: PreparedPendingProjectCreate | null
 ): Promise<SessionCreateResponse> {
   try {
-    const created = pendingProject
-      ? await createGatewaySessionForSend(capturedRoute, params, requestGateway, pendingProject)
-      : await createGatewaySession(capturedRoute, params, requestGateway)
+    let folder = typeof params.cwd === 'string' ? params.cwd : ''
+    let refusedDefault = ''
+    const created = await createGatewaySession(capturedRoute, params, requestGateway, {
+      onFieldDropped(field) {
+        if (field === 'cwd') {
+          refusedDefault = folder
+          folder = ''
+        } else if (pendingProject) {
+          handlePendingProjectCreateFieldDropped(pendingProject, field)
+        }
+      }
+    })
 
     if (!created.stored_session_id) {
       discardPendingProjectCreate(pendingProject)
+    } else {
+      noteDraftTabFolder(created.session_id, folder, refusedDefault)
     }
 
     return created
@@ -139,7 +152,10 @@ export async function buildSendSessionCreate(
 ): Promise<{ params: Record<string, unknown>; pendingProject: PreparedPendingProjectCreate }> {
   const pendingProject = preparePendingProjectForCreate(capturedRoute, capturedProfile)
   pendingProject.detach = !pendingProject.pending && draftDetachedFor(pendingProject.sendOwner)
-  const base = await desktopSessionCreateParams(cwd, capturedRoute, capturedProfile, legacyProfileIntent)
+
+  const base = await desktopSessionCreateParams(cwd, capturedRoute, capturedProfile, legacyProfileIntent, {
+    cwdExplicit: $currentCwdExplicit.get()
+  })
 
   const params: Record<string, unknown> = {
     ...base,

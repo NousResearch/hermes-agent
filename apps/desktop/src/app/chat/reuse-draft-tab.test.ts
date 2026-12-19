@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
+import { JsonRpcGatewayError } from '@hermes/shared'
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { paneMirror } from '@/app/chat/pane-mirror'
 import { useCwdActions } from '@/app/session/hooks/use-cwd-actions'
+import { createNewSessionTile } from '@/app/session/hooks/use-session-actions/pending-project-create'
 import type { ClientSessionState } from '@/app/types'
 import * as model from '@/components/pane-shell/tree/model'
 import * as tree from '@/components/pane-shell/tree/store'
@@ -80,6 +82,8 @@ function reset() {
   session.setSessions([])
   session.setNewChatWorkspaceTarget(undefined)
   session.setCurrentCwd('')
+  session.$connection.set(null)
+  session.applyConfiguredDefaultProjectDir(null)
   $projectTree.set([])
   clearSessionDraft(freshDraftScope())
   $workspaceIsPage.set(false)
@@ -200,6 +204,45 @@ describe('the tab-strip "+" starts in Home, not in a blank project draft', () =>
     openTile('bot-c', 'rt-c', 1)
     expect(frontUntouchedDraftTab()).toBe(true)
     expect(activePane()).toBe('session-tile:home-d')
+  })
+
+  it('goes back to the blank tab whose older gateway refused the default folder', async () => {
+    const refusal = new JsonRpcGatewayError('invalid_params', {
+      code: 4001,
+      data: { reason: 'invalid_params', field: 'cwd', detail: 'must be an absolute path to an existing directory' }
+    })
+    const send = vi
+      .fn()
+      .mockRejectedValueOnce(refusal)
+      .mockResolvedValueOnce({ session_id: 'rt-d', stored_session_id: 'home-d' })
+
+    session.$connection.set({ baseUrl: 'http://gateway', mode: 'remote' } as never)
+    session.applyConfiguredDefaultProjectDir(ATLAS)
+    session.$selectedStoredSessionId.set('loaded-chat')
+    await createNewSessionTile(null, { cwd: ATLAS, cwd_explicit: false }, send, null)
+    openTile('home-d', 'rt-d', 0, 'sessions', '/srv/gateway')
+
+    // The tab strip's "+" and an agent's both ask for the default folder again.
+    expect(frontUntouchedDraftTab()).toBe(true)
+    expect(frontUntouchedDraftTab({ profile: 'default' })).toBe(true)
+    // The tab is in Home, so it is not the one a "+" naming that folder opens.
+    expect(frontUntouchedDraftTab({ cwd: ATLAS, profile: 'default' })).toBe(false)
+
+    // A corrected default gets its own tab, in the same project or in none: this one would still run in Home.
+    for (const corrected of [`${ATLAS}/checkout`, '/srv/new']) {
+      session.applyConfiguredDefaultProjectDir(corrected)
+      expect(frontUntouchedDraftTab()).toBe(false)
+      expect(frontUntouchedDraftTab({ profile: 'default' })).toBe(false)
+    }
+
+    // With no default, a new chat starts in Home, where the tab is.
+    session.applyConfiguredDefaultProjectDir(null)
+    expect(frontUntouchedDraftTab()).toBe(true)
+    expect(frontUntouchedDraftTab({ profile: 'default' })).toBe(true)
+
+    session.applyConfiguredDefaultProjectDir(ATLAS)
+    noteDraftTabFolder('rt-d', '/srv/other')
+    expect(frontUntouchedDraftTab({ profile: 'default' })).toBe(false)
   })
 
   it('stops fronting a blank Home tab once the user moves it into a project', async () => {

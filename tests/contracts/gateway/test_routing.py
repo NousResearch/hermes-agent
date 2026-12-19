@@ -339,6 +339,39 @@ def test_session_for_origin_folds_ascii_only_and_strips_users_for_ambiguity(back
     assert store_a.routing.session_for_origin(platform=SRC, chat_id="600") == "gr-o-ws2"
 
 
+def test_discord_mirror_requires_one_matching_live_session(backend, scope_a):
+    store = backend.open(scope_a)
+    message = NewMessage(role='user', content='brief')
+    assert not store.messages.append_unique_discord_thread(chat_id='111', thread_id='222', message=message)
+    key1 = 'agent:main:discord:thread:222:222'
+    _keyed(backend, scope_a, 'discord-one', key1, source='discord', chat_id='222', thread_id='222', chat_type='thread', user_id='alice')
+    from pathlib import Path
+    routing_scope = str((Path(scope_a.hermes_home_key) / 'sessions').resolve())
+    store.routing.upsert_routing_entry(key1, json.dumps({'session_id': 'discord-one'}), routing_scope=routing_scope)
+    assert store.messages.append_unique_discord_thread(chat_id='111', thread_id='222', message=message)
+    assert store.messages.append_unique_discord_thread(chat_id='222', thread_id=None, message=message)
+    key2 = 'agent:main:discord:thread:111:222:bob'
+    _keyed(backend, scope_a, 'discord-two', key2, source='discord', chat_id='111', thread_id='222', chat_type='thread', user_id='bob')
+    store.routing.upsert_routing_entry(key2, json.dumps({'session_id': 'discord-two'}), routing_scope=routing_scope)
+    assert not store.messages.append_unique_discord_thread(chat_id='111', thread_id='222', message=message)
+    assert store.messages.append_unique_discord_thread(chat_id='111', thread_id='222', message=message, user_id='alice')
+    assert store.messages.append_unique_discord_thread(chat_id='111', thread_id='222', message=message, user_id='nobody')
+    assert not store.messages.append_unique_discord_thread(chat_id='111', thread_id='222', message=message, user_id='bob')
+
+
+def test_discord_mirror_unique_isolated_session_without_user(backend, scope_a):
+    from pathlib import Path
+    store = backend.open(scope_a)
+    key = 'agent:main:discord:thread:222:222:alice'
+    _keyed(backend, scope_a, 'isolated-alice', key, source='discord', chat_id='222',
+           thread_id='222', chat_type='thread', user_id='alice')
+    routing_scope = str((Path(scope_a.hermes_home_key) / 'sessions').resolve())
+    store.routing.upsert_routing_entry(key, json.dumps({'session_id': 'isolated-alice'}), routing_scope=routing_scope)
+    message = NewMessage(role='user', content='brief')
+    assert store.messages.append_unique_discord_thread(chat_id='111', thread_id='222', message=message)
+    assert not store.messages.append_unique_discord_thread(chat_id='111', thread_id='222', message=message, user_id='bob')
+
+
 def test_session_for_origin_is_scope_isolated(backend, scope_a, scope_b):
     _keyed(backend, scope_a, "gr-o-iso", "telegram:iso2", chat_id="400")
     assert backend.open(scope_b).routing.session_for_origin(platform=SRC, chat_id="400") is None

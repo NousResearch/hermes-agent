@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import time
 from dataclasses import replace
+from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 from persistence import CooldownRestoreRefused, ProfileScope, RowVisibility
@@ -144,6 +145,47 @@ def _prestamped(messages: Sequence[NewMessage]) -> list[NewMessage]:
 
 class MessageWritesMixin(MessageBase):
     """Appends, detached results, replace, row edits, reactions and the cooldown."""
+
+    def append_unique_discord_thread(self, *, chat_id: str, thread_id: Optional[str], message: NewMessage,
+                                     user_id: Optional[str] = None, expected_session_id: Optional[str] = None) -> bool:
+        if not chat_id:
+            return False
+        scope = self._backend.scope
+        with self._write_transaction(scope):
+            rows = [row for row in self._sessions(scope).values()
+                    if str(row.get('source') or '').lower() == 'discord'
+                    and row.get('session_key') is not None and row.get('ended_at') is None
+                    and ((thread_id and row.get('chat_id') in (str(chat_id), str(thread_id))
+                          and (row.get('thread_id') == str(thread_id)
+                               or (not row.get('thread_id') and (row.get('origin') or {}).get('prospective_thread_id') == str(thread_id))))
+                         or (not thread_id and ((row.get('chat_id') == str(chat_id)
+                             and (row.get('thread_id') == str(chat_id) or
+                                  (not row.get('thread_id') and not (row.get('origin') or {}).get('prospective_thread_id'))))
+                             or (not row.get('thread_id') and (row.get('origin') or {}).get('prospective_thread_id') == str(chat_id)))))]
+            eligible = []
+            index = self._backend.scope_store(scope).get('routing', {})
+            for row in rows:
+                key, sid = str(row['session_key']), str(row['session_id'])
+                if expected_session_id and sid != str(expected_session_id):
+                    continue
+                routing_scope = str((Path(scope.hermes_home_key) / 'sessions').resolve())
+                entries = index.get(routing_scope, {})
+                routes = [entries[key]] if key in entries else []
+                if not routes or {route.session_id for route in routes} != {sid}:
+                    continue
+                shared = row.get('chat_type') == 'dm' or key.endswith(':' + str(thread_id or chat_id))
+                if not shared and user_id and str(row.get('user_id') or '') != str(user_id):
+                    continue
+                eligible.append(row)
+            rows = eligible
+            if len(rows) != 1:
+                return False
+            sid = str(rows[0]['session_id'])
+            if expected_session_id and sid != str(expected_session_id):
+                return False
+            self._write_guards(scope, sid)
+            insert_rows(self._ns(scope), self._created(scope, sid), [message], keep_reasoning=True)
+            return True
 
     def append(self, session_id: SessionId, message: NewMessage, *,
                turn_lease_holder: Optional[str] = None, turn_lease_ttl_seconds: float = 300.0) -> MessageId:

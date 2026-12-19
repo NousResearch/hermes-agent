@@ -369,6 +369,10 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
     def _clear_active_target(self) -> None:
         """Forget a capture/focus target so a failed lookup cannot misroute input."""
         self._active_pid = self._active_window_id = self._last_app = self._last_target = None
+        # Native rect of the captured window + the geometry of the last capture (image dims, origin, scale).
+        # Pixel input is validated against it so a native-space coordinate can't be delivered as image pixels.
+        self._active_window_bounds: Optional[tuple[int, int, int, int]] = None
+        self._capture_space: Optional[dict[str, Any]] = None
         # Surface 6 of NousResearch/hermes-agent#47072: per-snapshot `element_index -> element_token` map
         # populated on capture(). Action tools (click/scroll/set_value/...) attach the matching token
         # alongside `element_index` so cua-driver detects "stale" explicitly instead of silently
@@ -381,6 +385,21 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         self._active_window_id = target["window_id"]
         self._snapshot_tokens = {}  # prior snapshot's tokens: disarm before any capture so an exception can't pair them
         self._last_target = {"pid": self._active_pid, "window_id": self._active_window_id}
+        self._active_window_bounds = target.get("bounds")
+        self._capture_space = None
+
+    def _record_capture_space(self, width: int, height: int,
+                              bounds: Optional[tuple[int, int, int, int]]) -> None:
+        """Remember the geometry of the just-returned screenshot: image size, window origin, and the driver's
+        ``screen = origin + pixel * scale`` factor. Input validates ``x, y`` against it (see ``_InputMixin``)."""
+        if not width or not height or not bounds or bounds[2] <= 0 or bounds[3] <= 0:
+            self._capture_space = None
+            return
+        self._capture_space = {
+            "width": int(width), "height": int(height),
+            "origin": (int(bounds[0]), int(bounds[1])),
+            "scale": max(int(bounds[2]) / int(width), int(bounds[3]) / int(height)),
+        }
 
     def bring_to_front(self, *, pid: int, window_id: Optional[int] = None) -> ActionResult:
         """Activate a window so subsequent foreground-dispatched input lands on it."""

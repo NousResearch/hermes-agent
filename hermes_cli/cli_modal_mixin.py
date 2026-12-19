@@ -1155,6 +1155,9 @@ class CLIModalMixin:
         result = self._poll_modal_queue(response_queue, "_clarify_deadline")
         if result is not _TIMED_OUT:
             self._clarify_deadline = None
+            # The answer closes the panel from a key binding, which repaints without a status sync:
+            # report the turn running again, or the tab stays "blocked" until the turn ends.
+            self._sync_program_status()  # ty: ignore[missing-attribute]
             outcome = "cancelled" if result is None else "submitted"
             return {"answers": dict(state["answers"]), "outcome": outcome}
         partial = dict(state["answers"])

@@ -54,8 +54,8 @@ def _spread_grace_seconds(job, schedule, grace_minutes, raw_instant, instant_iso
             gap = (next_slot.astimezone(UTC) - anchor.astimezone(UTC)).total_seconds()
             if gap > 0:
                 return max(_jobs._MIN_GRACE_SECONDS, min(int(gap / 2), _jobs._MAX_GRACE_SECONDS))
-        except Exception:
-            pass
+        except (ValueError, TypeError, KeyError, OverflowError):
+            logger.debug("Falling back to cached cadence for expr %r", expr, exc_info=True)
     return _jobs._compute_grace_seconds(schedule, grace_minutes)
 
 

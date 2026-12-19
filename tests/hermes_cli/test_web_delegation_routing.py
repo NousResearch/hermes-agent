@@ -200,6 +200,33 @@ def test_a_requires_route_saves_only_where_the_backend_forwards_it(client, homes
     assert resp.status_code == 200, resp.text
     assert _delegation(work)["backends"]["model_map"]["options"][0]["requires"] == ["vision"]
 
+    # Each worker key is judged on its own: this backend forwards `requires` only, so a usage label is refused.
+    before = _delegation(work)
+    resp = client.put("/api/delegation/backends/model_map?profile=work",
+                      json={"options": [{**route, "usage_label": "browser"}]})
+    assert resp.status_code == 400 and "`usage_label`" in resp.text and "`requires`" not in resp.text, resp.text
+    assert _delegation(work) == before
+
+
+def test_worker_terms_save_where_forwarded_and_bad_values_refuse(client, homes):
+    from hermes_cli import plugins as plugins_mod
+    _root, work = homes
+    plugin = work / "plugins" / "routes" / "__init__.py"
+    plugin.write_text(plugin.read_text(encoding="utf-8").replace(
+        "    def route_task(",
+        "    forwarded_route_keys = ('requires', 'result_chars', 'usage_label')\n\n    def route_task("), encoding="utf-8")
+    plugins_mod._reset_plugin_managers_for_tests()
+    route = {"name": "browser", "description": "Browser worker", "provider": "openrouter", "model": "see-model",
+             "requires": ["vision"], "result_chars": 1200, "usage_label": "browser"}
+    for bad, needle in (({"result_chars": 50}, "at least 200"), ({"requires": ["sight"]}, "vision"),
+                        ({"fallback_providers": [{"provider": "x", "model": "y"}]}, "fallback")):
+        resp = client.put("/api/delegation/backends/model_map?profile=work", json={"options": [{**route, **bad}]})
+        assert resp.status_code == 400 and needle in resp.text, resp.text
+    resp = client.put("/api/delegation/backends/model_map?profile=work", json={"options": [route]})
+    assert resp.status_code == 200, resp.text
+    stored = _delegation(work)["backends"]["model_map"]["options"][0]
+    assert (stored["requires"], stored["result_chars"], stored["usage_label"]) == (["vision"], 1200, "browser")
+
 
 def test_a_declared_route_key_round_trips_and_removing_it_turns_it_off(client, homes):
     _root, work = homes

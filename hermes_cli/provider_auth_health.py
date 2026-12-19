@@ -109,7 +109,7 @@ def make_health(
 
 
 def _clear_dead_pool_rows(provider: str) -> int:
-    """Clear dead/cooldown flags on pool entries after a verified refresh or fresh login."""
+    """Clear terminal dead-auth flags on OAuth pool entries after a verified manual refresh."""
     try:
         from agent.credential_pool import load_pool
 
@@ -118,7 +118,7 @@ def _clear_dead_pool_rows(provider: str) -> int:
             return 0
         cleared = 0
         for entry in pool.entries():
-            if getattr(entry, "last_status", None) in ("dead", "exhausted", "error"):
+            if getattr(entry, "auth_type", None) == "oauth" and getattr(entry, "last_status", None) == "dead":
                 if pool.reset_status(entry.id) is not None:
                     cleared += 1
         return cleared
@@ -358,7 +358,6 @@ def verify_and_restore_provider_auth(
     """
     slug = (provider or "").strip().lower()
     if newly_minted:
-        _clear_dead_pool_rows(slug)
         return make_health(slug, AuthHealthStatus.HEALTHY, profile=profile)
 
     if slug == "openai-codex":

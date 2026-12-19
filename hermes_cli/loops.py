@@ -204,9 +204,30 @@ class LoopState(_StoredLoopState):
 
 _META_PREFIX = "loop:"
 
+#: Revision row bumped by every ``loop:*`` write. The idle wakeup watcher scans for due loops on a
+#: tick; with nothing saved the scan still walked and parsed every matching row (18.7 ms on a
+#: 46k-row ``state_meta`` here). Reading this one row instead costs 0.005 ms (#168783).
+_REVISION_KEY = "loops_revision:v1"
+
+#: ``(revision read, rows scanned at that revision)``. Only a revision move rescans.
+_active_loops_memo: Optional[tuple[str, list[tuple[str, "LoopState"]]]] = None
+
+#: Default for a revision read: a store that raised has NOT read the row, so it must scan.
+_REVISION_UNSET = object()
+
+#: ``(id(db), revision, any_active)`` for :func:`store_has_active_loop`, keyed by the store: one
+#: gateway process serves several profiles, each with its own ``state_meta``.
+_has_active_loop_memo: Optional[tuple[int, str, bool]] = None
+
 
 def _meta_key(session_id: str) -> str:
     return f"{_META_PREFIX}{session_id}"
+
+
+def _bump_revision(db: Any) -> None:
+    """Publish a fresh revision after a ``loop:*`` write. Best-effort: a failed bump costs one
+    more full scan, never a missed loop."""
+    _db_op("bump_revision", lambda: db.state_meta.set(_REVISION_KEY, str(time.time_ns())))
 
 
 def _get_session_db() -> Optional[Any]:
@@ -268,6 +289,7 @@ def save_loop(session_id: str, state: LoopState) -> None:
         _warn_dropped_write("LoopManager", "loop", session_id)
         return
     _db_op("set_meta", lambda: db.state_meta.set(_meta_key(session_id), state.to_json()))
+    _bump_revision(db)
 
 
 def clear_loop(session_id: str) -> None:
@@ -286,24 +308,55 @@ def list_active_loops() -> list[tuple[str, LoopState]]:
     db = _get_session_db()
     if db is None:
         return []
+    global _active_loops_memo
+    # A store that cannot answer (unset sentinel) always scans; a store with no revision row yet
+    # answers "" and caches, so the first bump invalidates it like any other.
+    raw = _db_op("get_revision", lambda: db.state_meta.get(_REVISION_KEY), _REVISION_UNSET)
+    revision = None if raw is _REVISION_UNSET else ("" if raw is None else str(raw))
+    memo = _active_loops_memo
+    if revision is not None and memo is not None and memo[0] == revision:
+        return list(memo[1])
     out: list[tuple[str, LoopState]] = []
     for entry in _db_op("list_meta_prefix", lambda: db.state_meta.list_prefix(_META_PREFIX), ()):
         session_id = entry.key[len(_META_PREFIX):]
         state = _parse_state(entry.value) if session_id and entry.value else None
         if state is not None and state.status == "active":
             out.append((session_id, state))
+    # Only a revision move invalidates this; a store that cannot answer keeps the scan path.
+    if revision is not None:
+        _active_loops_memo = (revision, list(out))
     return out
 
 
 def store_has_active_loop(db: Any) -> bool:
     """True when *db* holds an ACTIVE ``loop:*`` row — or a row that cannot be parsed (unknown, so the
     caller keeps its full scan). Unlike :func:`list_active_loops` this takes the store explicitly and
-    propagates read errors, so an idle gate can tell "empty" from "unavailable"."""
+    propagates read errors, so an idle gate can tell "empty" from "unavailable".
+
+    The gateway calls this once per served profile per wakeup tick (``profile_has_active_loop`` in
+    ``gateway/run_idle_gates.py``) before it reaches :func:`list_active_loops`, so it walked the same
+    prefix twice a tick. It now reuses an id set while the ``loops_revision`` row holds, keyed by the
+    store because one gateway process serves several profiles (#168783)."""
+    global _has_active_loop_memo
+    try:
+        raw = db.state_meta.get(_REVISION_KEY)
+        revision: Optional[str] = "" if raw is None else str(raw)
+    except Exception:  # health: allow BLE001 -- an unreadable revision must never hide a loop
+        revision = None
+    memo = _has_active_loop_memo
+    if revision is not None and memo is not None and memo[0] == id(db) and memo[1] == revision:
+        return memo[2]
+    active = False
     for entry in db.state_meta.list_prefix(_META_PREFIX):
         state = _parse_state(entry.value, entry.key[len(_META_PREFIX):]) if entry.value else None
-        if state is None or state.status == "active":
-            return True
-    return False
+        if state is None:
+            return True  # unknown: keep the caller's full scan, and cache nothing
+        if state.status == "active":
+            active = True
+            break
+    if revision is not None:
+        _has_active_loop_memo = (id(db), revision, active)
+    return active
 
 
 def migrate_loop_to_session(old_session_id: str, new_session_id: str, *, reason: str = "") -> bool:
@@ -401,6 +454,7 @@ class LoopManager:
             return False
         if _db_op("replace_meta", lambda: db.state_meta.replace(_meta_key(self.session_id), self._raw, new), False):
             self._raw = new
+            _bump_revision(db)
             return True
         self.refresh()
         return False

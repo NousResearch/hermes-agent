@@ -46,8 +46,15 @@ export function createUiTestProjects(
       environment: 'jsdom',
       isolate: false,
       sequence: { shuffle: true },
-      // Keep padding and wrapping regressions observable instead of mocking the stylesheets away.
-      css: { include: [/status-stack\.css$/, /github-pr-link\.css$/, /linear-issue-link\.css$/] },
+      // Keep layout and typography regressions observable instead of mocking the stylesheets away.
+      css: {
+        include: [
+          /status-stack\.css$/,
+          /github-pr-link\.css$/,
+          /linear-issue-link\.css$/,
+          /redesign\/tokens\/index\.css\?inline$/
+        ]
+      },
       setupFiles: ['./vitest.setup.ts'],
       include: ['src/**/*.test.tsx', ...jsdomTsFiles],
       globals: true,

@@ -60,7 +60,7 @@ def parked_outcome(execution_id: str) -> tuple[str, str | None] | None:
         if (record.get("job") or {}).get("execution_id") == execution_id:
             if record["status"] == "queued":
                 return "queued", None
-            failure = ("failed", record["error"])
+            failure = ("failed", str(record.get("error") or "Bot Chat delivery failed"))
     return failure
 
 
@@ -74,7 +74,8 @@ def _retry(record: dict, exc: Exception) -> None:
         # confirm the target row is gone or the pinned session was reset.
         if reason in ("admission_conflict", "not_found") and exc.data.get("field") == "session_id":
             reason = exc.data.get("detail")
-        if reason in ("permission_denied", "invalid_params", "session_missing", "session_reset", "session_ended"):
+        if reason in ("permission_denied", "invalid_params", "profile_mismatch",
+                      "session_missing", "session_reset", "session_ended"):
             record["refusals"] = record.get("refusals", 0) + 1
             if record["refusals"] >= 3:
                 record.update(status="failed", error=f"Bot Chat delivery refused: {reason}")
@@ -171,6 +172,23 @@ def _dispose(path: Path, record: dict) -> bool:
     return True
 
 
+def _settle_parked(record: dict, job: dict) -> None:
+    from cron.delivery_outcome import record_delivery_result, settle_quietly
+    from cron.jobs import get_job
+
+    execution_id = job["execution_id"]
+    settle_quietly(job.get("id"), execution_id)
+    if record.get("for_failure") or record["status"] == "suppressed" or not job.get("id"):
+        return
+    # The parked record only keeps identity, not notification routing.
+    try:
+        full_job = get_job(job["id"])
+        if full_job is not None:
+            record_delivery_result(full_job, execution_id, record.get("error"))
+    except Exception:
+        logger.warning("Cron delivery %s: incident update failed", execution_id, exc_info=True)
+
+
 def drain_legacy_pending() -> None:
     """Admit queued legacy records to their live owner; an absent owner leaves them for a later tick.
 
@@ -196,5 +214,4 @@ def drain_legacy_pending() -> None:
         job = record.get("job") or {}
         if record["status"] in ("transferred", "suppressed", "failed") and job.get("execution_id"):
             # The run was held at ``delivery_queued`` while parked; the hand-off is its outcome.
-            from cron.delivery_outcome import settle_quietly
-            settle_quietly(job.get("id"), job["execution_id"])
+            _settle_parked(record, job)

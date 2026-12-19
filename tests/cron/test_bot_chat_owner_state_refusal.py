@@ -137,9 +137,15 @@ async def test_a_final_refusal_is_still_a_failed_delivery(wired, monkeypatch):
     assert _pending(bot) == []
     assert _admissions(bot) == []
 
+@pytest.mark.parametrize('permanent', [
+    ['invalid_params', 'session_missing', 'permission_denied'],
+    ['profile_mismatch'] * 3,
+    ['session_reset'] * 3,
+])
 @pytest.mark.asyncio
-async def test_only_definite_refusals_spend_the_parked_delivery_budget(wired, monkeypatch):
-    from cron import bot_chat_legacy, delivery_queue
+async def test_only_definite_refusals_spend_the_parked_delivery_budget(wired, monkeypatch, permanent):
+    from bots import live_delivery
+    from cron import bot_chat_legacy, delivery_queue, incidents, jobs
     from cron.delivery_outcome import settled_outcome
     from cron.scheduler_delivery import _deliver_result
     from gateway import session_bot
@@ -150,17 +156,28 @@ async def test_only_definite_refusals_spend_the_parked_delivery_budget(wired, mo
     delivery_queue.enqueue('parked', job, 'Tea is ready')
     await asyncio.to_thread(delivery_queue.drain, _deliver_result, execution_id='parked')
     busy.clear()
+
+    monkeypatch.setattr(jobs, 'get_job', lambda key: dict(job, failure_deliver='telegram:123'))
+    target = session_bot._target
+    if 'session_reset' in permanent:
+        store = wired.authority.persistence
+        pin = wired.chat
+        store.bindings.reset_target(epoch=wired.authority.epoch, parent_session_id=pin,
+                                    entry=dict(store.bindings.receipt(pin).entry, session_id='next'))
+        owner = live_delivery.find_canonical_live_owner(wired.home)
+        monkeypatch.setattr(live_delivery, 'find_canonical_live_owner', lambda home: dict(owner, session_id=pin))
     calls = []
 
     async def refuse(*args, **kwargs):
         calls.append(reason)
+        if reason == 'session_reset':
+            return await target(*args, **kwargs)
         if reason == 'session_missing':
             raise AuthorityRefusal('not_found', field='session_id', detail=reason)
         raise AuthorityRefusal(reason)
 
     monkeypatch.setattr(session_bot, '_target', refuse)
     transient = ['admission_conflict', 'session_busy', 'not_found'] * 3
-    permanent = ['invalid_params', 'session_missing', 'permission_denied']
     for refusal in permanent:
         for reason in [*transient, refusal]:
             # Each drain reads the file afresh. Advance past any scheduled backoff.
@@ -174,6 +191,8 @@ async def test_only_definite_refusals_spend_the_parked_delivery_budget(wired, mo
     assert calls == [reason for refusal in permanent for reason in [*transient, refusal]]
     assert record['status'] == 'failed', record
     assert settled_outcome('parked') == 'failed'
+    assert any(row['job_id'] == job['id'] for row in incidents.list_incidents())
+    assert delivery_queue.get_status('parked:delivery-failure')['status'] == 'pending'
     before = calls.copy()
     await asyncio.to_thread(bot_chat_legacy.drain_legacy_pending)
     assert calls == before and _admissions(wired) == []

@@ -188,8 +188,11 @@ def record_delivery_result(
         return
     try:
         if not delivery_error:
+            from cron.bot_chat_legacy import parked_outcome
             from cron.incidents import resolve_delivery_incidents
 
+            if job.get("_bot_chat_delivery_receipts") and parked_outcome(execution_id):
+                return  # A queue hand-off is not a recovery while parked or refused.
             resolve_delivery_incidents(job["id"])
             return
         lane, built = _notice_lane(job)

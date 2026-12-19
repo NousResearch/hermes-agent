@@ -863,6 +863,24 @@ async def _receipt_answer(authority, actor, home, record, identity, retry_path=N
     return await _publish_result(authority, home, record)
 
 
+def _pin_conflict(authority, ref, live, entry, pinned):
+    """A stale pin is inconclusive outside the authorized local Bot Chat's own binding."""
+    conflict = AuthorityRefusal('admission_conflict')
+    if not isinstance(pinned, str) or live.source.platform != Platform.LOCAL:
+        return conflict
+    store = authority_persistence(authority)
+    binding = store.bindings.receipt(ref.session_id)
+    if binding.session_id != ref.session_id or pinned not in binding.lineage:
+        return conflict
+    if store.bindings.validate_lineage(binding) != entry.session_id:
+        return conflict
+    previous = store.sessions.get(pinned)
+    if previous is None or previous.ended_at is None:
+        return conflict
+    detail = 'session_reset' if previous.end_reason == 'session_reset' else 'session_ended'
+    return AuthorityRefusal('admission_conflict', field='session_id', detail=detail)
+
+
 async def _deliver(connection, params):
     authority, actor = connection.authority, connection.actor
     home, key, message, author, category = _delivery_params(authority, actor, params)
@@ -886,13 +904,7 @@ async def _deliver(connection, params):
             ref, live, entry = await _target(authority, actor)
             pinned = params.get('session_id', entry.session_id)
             if pinned != entry.session_id and not _moved_aside_by_this_door(authority, holder, pinned):
-                # A mismatched pin alone may just be a race. Only the stored
-                # session can prove the pinned transcript was reset by /new.
-                previous = authority_persistence(authority).sessions.get(pinned) if isinstance(pinned, str) else None
-                if previous is not None and previous.ended_at is not None:
-                    detail = 'session_reset' if previous.end_reason == 'session_reset' else 'session_ended'
-                    raise AuthorityRefusal('admission_conflict', field='session_id', detail=detail)
-                raise AuthorityRefusal('admission_conflict')
+                raise _pin_conflict(authority, ref, live, entry, pinned)
             return await _admit(authority, actor, home, root, key, message, ref, live, entry, author=author,
                                 notification_category=category)
         except AuthorityRefusal as exc:

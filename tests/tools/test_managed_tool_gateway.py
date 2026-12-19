@@ -1,22 +1,13 @@
 import os
 import json
 from datetime import datetime, timedelta, timezone, UTC
-from importlib.util import module_from_spec, spec_from_file_location
-from pathlib import Path
-import sys
 from unittest.mock import patch
 
-from tools import managed_gateway_auth
+import pytest
 
-
-MODULE_PATH = Path(__file__).resolve().parents[2] / "tools" / "managed_tool_gateway.py"
-MODULE_SPEC = spec_from_file_location("managed_tool_gateway_test_module", MODULE_PATH)
-assert MODULE_SPEC and MODULE_SPEC.loader
-managed_tool_gateway = module_from_spec(MODULE_SPEC)
-sys.modules[MODULE_SPEC.name] = managed_tool_gateway
-MODULE_SPEC.loader.exec_module(managed_tool_gateway)
-is_managed_tool_gateway_ready = managed_tool_gateway.is_managed_tool_gateway_ready
-resolve_managed_tool_gateway = managed_tool_gateway.resolve_managed_tool_gateway
+from hermes_cli.anon_auth import AnonCredentialDead
+from tools import managed_gateway_auth, managed_tool_gateway
+from tools.managed_tool_gateway import is_managed_tool_gateway_ready, resolve_managed_tool_gateway
 
 
 def test_resolve_managed_tool_gateway_derives_vendor_origin_from_shared_domain():
@@ -236,3 +227,114 @@ def test_read_nous_provider_state_falls_back_to_global_root_for_share_auth_profi
 
     assert state is not None
     assert state["auth_method"] == "anonymous"
+
+
+@pytest.fixture
+def refresh(tmp_path, monkeypatch):
+    """A signed-out Hermes home with the portal token refresh replaced by a double."""
+    monkeypatch.delenv("TOOL_GATEWAY_USER_TOKEN", raising=False)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    with patch("hermes_cli.auth.resolve_nous_access_token") as double:
+        yield double
+
+
+@pytest.fixture
+def signed_in(tmp_path, refresh):
+    """Store a Nous sign-in whose token expires in the given number of seconds."""
+
+    def _store(expires_in, **state):
+        expires_at = (datetime.now(UTC) + timedelta(seconds=expires_in)).isoformat()
+        nous = {"access_token": " cached-token ", "expires_at": expires_at, **state}
+        (tmp_path / "auth.json").write_text(json.dumps({"providers": {"nous": nous}}))
+
+    return _store
+
+
+def test_a_valid_cached_token_is_used_without_a_refresh(signed_in, refresh):
+    signed_in(expires_in=3600)
+    assert managed_tool_gateway.read_nous_access_token() == "cached-token"
+    refresh.assert_not_called()
+
+
+@pytest.mark.parametrize("outcome", [None, "   ", 42, RuntimeError("portal unreachable")])
+def test_a_failed_refresh_keeps_the_cached_token(signed_in, refresh, outcome):
+    signed_in(expires_in=30)
+    refresh.side_effect = [outcome]
+    assert managed_tool_gateway.read_nous_access_token() == "cached-token"
+    refresh.assert_called_once_with(refresh_skew_seconds=120)
+
+
+def test_without_a_nous_identity_nothing_is_refreshed(refresh):
+    assert managed_tool_gateway.read_nous_access_token() is None
+    assert managed_tool_gateway.peek_nous_access_token() is None
+    refresh.assert_not_called()
+
+
+@pytest.mark.parametrize("identity,exchanged", [
+    ([None], None),
+    ([RuntimeError("mint failed")], None),
+    ([{"auth_method": "anonymous"}], RuntimeError("exchange failed")),
+    ([{"auth_method": "anonymous"}], "   "),
+])
+def test_a_dead_guest_token_is_not_handed_out_when_replacing_it_fails(signed_in, refresh, identity, exchanged):
+    signed_in(expires_in=-30, auth_method="anonymous", anon_token="anon_dead")
+    refresh.side_effect = [AnonCredentialDead("retired", code="anon_credential_dead"), exchanged]
+    with patch("hermes_cli.anon_auth.guest_allowed", return_value=True), \
+         patch("hermes_cli.anon_auth.clear_dead_guest") as retire, \
+         patch("hermes_cli.anon_auth.ensure_portal_identity", side_effect=identity) as mint:
+        assert managed_tool_gateway.read_nous_access_token() is None
+    retire.assert_called_once_with("anon_credential_dead", dead_token="anon_dead")
+    mint.assert_called_once_with(explicit=True)
+
+
+@pytest.mark.parametrize("env,origin", [
+    ({}, "https://firecrawl-gateway.nousresearch.com"),
+    ({"FIRECRAWL_GATEWAY_URL": "  ", "TOOL_GATEWAY_DOMAIN": " ", "TOOL_GATEWAY_SCHEME": " "},
+     "https://firecrawl-gateway.nousresearch.com"),
+    ({"TOOL_GATEWAY_DOMAIN": " /internal.test/ ", "TOOL_GATEWAY_SCHEME": " HTTP "},
+     "http://firecrawl-gateway.internal.test"),
+])
+def test_gateway_url_tolerates_blank_and_padded_overrides(monkeypatch, env, origin):
+    for name in ("FIRECRAWL_GATEWAY_URL", "TOOL_GATEWAY_DOMAIN", "TOOL_GATEWAY_SCHEME"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert managed_tool_gateway.build_vendor_gateway_url("firecrawl") == origin
+
+
+def test_gateway_url_refuses_an_unsupported_scheme(monkeypatch):
+    monkeypatch.delenv("FIRECRAWL_GATEWAY_URL", raising=False)
+    monkeypatch.setenv("TOOL_GATEWAY_SCHEME", "ftp")
+    with pytest.raises(ValueError, match="TOOL_GATEWAY_SCHEME"):
+        managed_tool_gateway.build_vendor_gateway_url("firecrawl")
+
+
+def _origin(vendor):
+    return f"https://{vendor}-gateway.example.test"
+
+
+def test_bearer_is_read_fresh_for_every_request():
+    tokens = iter(["first-token", " second-token "])
+    for expected in ("Bearer first-token", "Bearer second-token"):
+        headers = managed_gateway_auth.managed_gateway_auth_headers(
+            "https://tool-gateway.example.test/api/vendorx", _origin, lambda: next(tokens))
+        assert headers["Authorization"] == expected
+
+
+@pytest.mark.parametrize("url,gateway_builder", [
+    ("https://attacker.test/api/vendorx", _origin),
+    ("https://tool-gateway.example.test/api/vendorx", lambda _vendor: "https://[broken"),
+    ("   ", _origin),
+    (None, _origin),
+])
+def test_no_bearer_leaves_for_an_address_off_the_gateway(url, gateway_builder):
+    read_token = patch.object(managed_gateway_auth, "read_nous_access_token", return_value="nous-token")
+    with read_token as reader:
+        assert managed_gateway_auth.managed_gateway_auth_headers(url, gateway_builder) == {}
+    reader.assert_not_called()
+
+
+@pytest.mark.parametrize("token", [None, "   ", 42])
+def test_no_auth_header_without_a_usable_token(token):
+    assert managed_gateway_auth.managed_gateway_auth_headers(
+        "https://tool-gateway.example.test/api/vendorx", _origin, lambda: token) == {}

@@ -205,8 +205,8 @@ def notify_steer_drained(agent: Any, steer_text: str, stage: Literal["before_req
         if not lifecycle.has_hook("on_steer_drained"):
             return
         lifecycle.invoke_hook(
-            "on_steer_drained", session_id=getattr(agent, "session_id", None) or "",
-            turn_id=getattr(agent, "_current_turn_id", "") or "", platform=getattr(agent, "platform", None) or "",
+            "on_steer_drained", session_id=agent.session_id or "",
+            turn_id=agent._current_turn_id or "", platform=agent.platform or "",
             text=steer_text, stage=stage,
         )
     except Exception:

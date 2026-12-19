@@ -10,7 +10,6 @@ never touches the lifecycle; this module is the whole contract between the two.
 from __future__ import annotations
 
 import contextlib
-import inspect
 import json
 import logging
 import re
@@ -327,10 +326,9 @@ def route_context() -> RouteContext:
 
 
 def _takes_context(provider: DelegationProvider) -> bool:
-    try:
-        return "context" in inspect.signature(provider.route_task).parameters
-    except (TypeError, ValueError):
-        return False
+    from agent.context_compressor_summary import accepts_keyword_argument
+
+    return accepts_keyword_argument(provider.route_task, "context", explicit=True)
 
 
 def _route_one(provider: DelegationProvider, declared: dict[str, dict[str, Any]], index: int,

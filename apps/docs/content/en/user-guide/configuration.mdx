@@ -1563,6 +1563,20 @@ The cycles are one budget per outage, saved in the profile's state store for eac
 
 **Checking a network wait on Telegram.** While a foreground turn is waiting for the network, send `/status` in the same chat to see when it recorded the wait and its original time limit. If a restart left the turn unresolved, `/status` still shows when it recorded the wait. It shows recorded history, not live connectivity, and a failed cleanup can leave it after the route is back. It does not say why the turn stopped. The gateway stores the reason and times alongside the turn in the profile's `state.db`. The wait record contains no prompt, endpoint or credentials and does not authorize a retry.
 
+To hide only the temporary automatic-recovery progress on WhatsApp, set:
+
+```yaml
+display:
+  platforms:
+    whatsapp:
+      auto_recovery_progress: false
+```
+
+This setting affects presentation only. Recovery still runs, `/stop` still
+interrupts it, and the final exhausted-recovery notice remains visible. Other
+platforms retain visible progress. The default is `true`; it is read from the
+owning turn's notification configuration, without changing prompts or toolsets.
+
 ## Wall-Clock Run Budget
 
 Separate from the iteration budget, you can give each conversation run an optional **wall-clock** budget. This is designed for one-shot and eval-harness invocations that run under a hard external ceiling (e.g. a 900-second per-task limit): without it, a run can time out with the work essentially done — one generation short of emitting the final answer, or stuck in a single hung provider call.

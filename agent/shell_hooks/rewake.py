@@ -357,10 +357,13 @@ def _kill(proc: subprocess.Popen) -> None:
     _subprocess_compat.kill_process_tree(proc)
 
 
-def _stop_where(predicate, streak_ids: frozenset = frozenset()) -> int:
-    """Stop the runs ``predicate`` picks and forget their wake streaks (and those counted for
-    ``streak_ids``, sessions that ended with no run waiting)."""
+def _stop_where(predicate, streak_ids: frozenset = frozenset(), *, drop_held=None) -> int:
+    """Stop the runs ``predicate`` picks, optionally drop matching ``_held`` entries under the SAME
+    lock (so cancellation cannot miss a run transitioning from ``_runs`` to ``_held``), and forget
+    their wake streaks."""
     with _lock:
+        if drop_held is not None:
+            drop_held()
         doomed = [run for run in _runs.values() if predicate(run)]
         for run in doomed:
             del _runs[run.key]
@@ -375,28 +378,33 @@ def _stop_where(predicate, streak_ids: frozenset = frozenset()) -> int:
 
 def cancel_hooks(hook_keys: Iterable[tuple]) -> None:
     """Stop the runs of hooks that were unregistered (removed from config or revoked), and drop any
-    held wakes they produced during an in-flight turn."""
+    held wakes they produced during an in-flight turn atomically under ``_lock``."""
     keys = set(hook_keys)
-    if keys:
-        with _lock:
-            for route in list(_held):
-                kept = [e for e in _held[route] if e.get("_hook_key") not in keys]
-                if kept:
-                    _held[route] = kept
-                else:
-                    del _held[route]
-        _stop_where(lambda run: run.key[0] in keys)
+    if not keys:
+        return
+
+    def _drop_held() -> None:
+        for route in list(_held):
+            kept = [e for e in _held[route] if e.get("_hook_key") not in keys]
+            if kept:
+                _held[route] = kept
+            else:
+                del _held[route]
+
+    _stop_where(lambda run: run.key[0] in keys, drop_held=_drop_held)
 
 
 def cancel_session(session_ids: Iterable[Any]) -> int:
     """Stop every run fired for one of ``session_ids``. Ids only: a teardown can run under another
     session's bound key (a gateway sweep), so the key would name the wrong conversation."""
     ids = frozenset(str(s) for s in session_ids if s)
-    with _lock:  # a held failure of a session that ended is never delivered either
+
+    def _drop_held() -> None:
         for route in [r for r, held in _held.items() if any(e["parent_session_id"] in ids for e in held) or r in ids]:
             del _held[route]
             _turns_running.discard(route)
-    return _stop_where(lambda run: bool(run.session_ids & ids), ids)
+
+    return _stop_where(lambda run: bool(run.session_ids & ids), ids, drop_held=_drop_held)
 
 
 def stop_all(*, fence: bool = True) -> int:

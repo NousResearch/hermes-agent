@@ -2,11 +2,94 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
+from unittest.mock import Mock
 
 from scripts.ci import lint_baseline
 from tests.ci.lint_baseline.helpers import _git, _init_repo, _make_fake_tools
+
+
+def _isolate_ty_config(tmp_path, monkeypatch):
+    for name in ("TY_CONFIG_FILE", "TY_UV"):
+        monkeypatch.delenv(name, raising=False)
+    for name in ("XDG_CONFIG_HOME", "APPDATA"):
+        monkeypatch.setenv(name, str(tmp_path))
+
+
+def test_local_gate_reuses_only_the_matching_base_and_rechecks_uncommitted_edits(tmp_path, monkeypatch):
+    _isolate_ty_config(tmp_path, monkeypatch)
+    repo, base = _init_repo(tmp_path)
+    _, ty_bin = _make_fake_tools(tmp_path)
+    monkeypatch.setattr(lint_baseline, "resolve_ty", lambda repo: [ty_bin])
+    scans = []
+    run_ty = lint_baseline._run_ty
+
+    def record_scan(cwd, *args, **kwargs):
+        scans.append("head" if cwd.samefile(repo) else "base")
+        return run_ty(cwd, *args, **kwargs)
+
+    monkeypatch.setattr(lint_baseline, "_run_ty", record_scan)
+    gate = ["--repo", str(repo), "ty-gate", "--base"]
+    mod = repo / "pkg/mod.py"
+    mod.write_text("OK = 1\n", encoding="utf-8")
+    assert lint_baseline.main([*gate, base]) == 0
+    mod.write_text("BAD = 1  # PLANTED_TY\n", encoding="utf-8")
+    assert lint_baseline.main([*gate, base]) == 1
+    assert scans.count("base") == 1
+    assert scans.count("head") == 2
+
+    _git(repo, "commit", "-qam", "new baseline includes the error")
+    mod.write_text("# shifted\nBAD = 1  # PLANTED_TY\n", encoding="utf-8")
+    assert lint_baseline.main([*gate, "HEAD"]) == 0
+    assert scans.count("base") == 2
+
+
+def test_local_gate_bypasses_warm_cache_with_external_ty_settings(tmp_path, monkeypatch):
+    _isolate_ty_config(tmp_path, monkeypatch)
+    repo, base = _init_repo(tmp_path)
+    _, ty_bin = _make_fake_tools(tmp_path)
+    monkeypatch.setattr(lint_baseline, "resolve_ty", lambda repo: [ty_bin])
+    scan = Mock(wraps=lint_baseline._run_ty)
+    monkeypatch.setattr(lint_baseline, "_run_ty", scan)
+    (repo / "pkg/mod.py").write_text("OK = 1\n", encoding="utf-8")
+    gate = ["--repo", str(repo), "ty-gate", "--base", base]
+    assert lint_baseline.main(gate) == 0
+
+    config = tmp_path / "ty/ty.toml"
+    config.parent.mkdir(exist_ok=True)
+    config.write_text("[rules]\ninvalid-assignment = 'ignore'\n", encoding="utf-8")
+    scan.reset_mock()
+    assert lint_baseline.main(gate) == 0
+    assert scan.call_count == 2
+    explicit = config.rename(tmp_path / "explicit.toml")
+    for name, value in (("TY_CONFIG_FILE", str(explicit)), ("TY_UV", "1")):
+        scan.reset_mock()
+        monkeypatch.setenv(name, value)
+        assert lint_baseline.main(gate) == 0
+        assert scan.call_count == 2
+        monkeypatch.delenv(name)
+
+
+def test_local_gate_includes_advisory_test_diagnostics_on_both_sides(tmp_path, monkeypatch):
+    _isolate_ty_config(tmp_path, monkeypatch)
+    monkeypatch.setenv("UV_OFFLINE", "1")
+    repo, _ = _init_repo(tmp_path)
+    (repo / "tests").mkdir()
+    (repo / "tests/helper.py").write_text("BAD: int = 'bad'\n", encoding="utf-8")
+    _git(repo, "add", "tests")
+    _git(repo, "commit", "-qm", "advisory error")
+    (repo / "tests/helper.py").unlink()
+    (repo / "tests/new.py").write_text("NEW: str = 42\n", encoding="utf-8")
+    _git(repo, "add", "tests")
+    run_diff = Mock(wraps=lint_baseline._write_and_run_diff)
+    monkeypatch.setattr(lint_baseline, "_write_and_run_diff", run_diff)
+    assert lint_baseline.main(["--repo", str(repo), "ty-gate", "--base", "HEAD"]) == 0
+    run_diff.assert_called_once()
+    for side, path in (("base_ty", "tests/helper.py"), ("head_ty", "tests/new.py")):
+        report = json.loads(run_diff.call_args.kwargs[side])
+        assert path in {Path(d["location"]["path"]).as_posix() for d in report}
 
 
 def test_fail_on_new_ty_blocks_regressions_and_grandfathers_existing_renames_warnings_and_excluded(tmp_path):

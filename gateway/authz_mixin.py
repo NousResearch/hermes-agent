@@ -515,18 +515,20 @@ class GatewayAuthorizationMixin:
         from gateway.profile_scope_prefetch import authorize_prepared
         return await authorize_prepared(self, source, check, **kwargs)
 
-    def _authorization_scope_ready(self, source: SessionSource) -> bool:
-        """Whether a synchronous check of *source* on the loop binds its transport scope without a pull."""
+    def _unready_authorization_homes(self, sources) -> list:
+        """The transport homes of *sources* a synchronous check on the loop would pull a source for."""
         from gateway.profile_scope_prefetch import authorization_scope_ready
-        return authorization_scope_ready(self._authorization_home_for_source(source))
+        homes = dict.fromkeys(self._authorization_home_for_source(s) for s in sources)
+        return [home for home in homes if not authorization_scope_ready(home)]
 
-    def _defer_until_authorization_ready(self, source: SessionSource, then) -> None:
-        """For a synchronous path that cannot await: prepare *source*'s transport scope off the loop, then
-        call *then()* inside that prepared body, so it re-enters its check ready (#152902)."""
+    async def _resume_candidates_when_prepared(self, homes, candidates) -> None:
+        """Startup auto-resume for owners whose allowlist was cold: prepare *homes* off the loop, then
+        run the usual synchronous pass over the same *candidates* and wait for the turns it started."""
         import asyncio
-        from gateway.profile_scope_prefetch import deferred_rerun
-        self._retain_background_task(asyncio.create_task(self._authorize_source_prepared(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-            source, lambda: deferred_rerun(then))))
+        from gateway.profile_scope_prefetch import prefetched_profile_scopes
+        async with prefetched_profile_scopes(homes):
+            tasks = self._schedule_resume_candidates(candidates)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     def _authorization_home_for_source(self, source: SessionSource):
         """HERMES_HOME whose allowlist admits *source*: the identity's transport home (or the

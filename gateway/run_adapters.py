@@ -1988,9 +1988,9 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
                 # Sync, on the adapter's event loop (per tap, per inline-query keystroke): never
                 # hydrate external secret sources here — that takes the process-global source lock
                 # (#99519). Startup and the message path hydrate off-loop; this reads their cache.
-                from gateway.run import _profile_runtime_scope
+                from gateway.profile_scope_prefetch import authorization_scope  # a reload's pull: last policy (#152902)
                 with self._scope_or_null(
-                        functools.partial(_profile_runtime_scope, hydrate_secrets=False), profile_home):
+                        functools.partial(authorization_scope, hydrate_secrets=False), profile_home):
                     return self._is_user_authorized(source)
             # Canonicalize FIRST (callback sources never went through ``build_source``): the routed
             # profile's pairing store is consulted, allowlists read under the transport home.

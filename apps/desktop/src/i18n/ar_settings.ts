@@ -15,6 +15,16 @@ export const arSettings = {
     noResults: 'لا توجد لغة مطابقة'
   },
   settings: {
+    localModels: {
+      pillVisionTip: 'يأتي مع محوّل صور، فيقرأ لقطات الشاشة والصور بنفسه',
+      pillTextOnly: 'نص فقط',
+      pillTextOnlyTip: 'لا يوجد محوّل صور: لا يستطيع هذا النموذج قراءة لقطات الشاشة أو الصور بنفسه. مهام النص مثل التلخيص والاستخراج تعمل كالمعتاد.',
+      pillTested: 'اختبره Hermes',
+      pillTestedTip: 'شُغّل هذا الإصدار نفسه من البداية إلى النهاية على عتاد حقيقي قبل إدراجه',
+      pillNotYetTested: 'لم يُختبر بعد',
+      pillNotYetTestedTip: 'مناسب لحجم جهازك، لكن Hermes لم يشغّل هذا الإصدار من البداية إلى النهاية بعد',
+      notTestedByHermes: 'لم يختبره Hermes'
+    },
     connections: {
       updateAllConfirmTitle: 'تحديث Hermes في كل مكان؟',
       updateAllConfirmDesc: 'يُحدَّث Hermes ويُعاد تشغيله على كل واحد من هذه. تتوقف الأدوار الجارية حتى يعود.',

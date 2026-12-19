@@ -346,6 +346,34 @@ describe('LocalModelsSettings', () => {
     )
   })
 
+  it('says before download what each build can do with images and whether Hermes tested it', async () => {
+    // A text-only build stays listed and downloadable; an older backend that omits the fields
+    // gets no evidence pills at all rather than a guessed "untested" or "text only".
+    mocked.getLocalCatalog.mockResolvedValue({
+      models: [
+        { ...FITTING_MODEL, vision: true, quant_validated: true },
+        { ...SPILLED_MODEL, vision: false, quant_validated: false },
+        { ...REFUSED_MODEL, vision: undefined, quant_validated: undefined }
+      ]
+    })
+    await renderFullPane()
+    await screen.findByText('Qwen3.6 27B')
+
+    const evidence = (name: string): string[] => {
+      const row = screen.getByText(name).closest('[data-slot="settings-row"]') as HTMLElement
+
+      return [...row.querySelectorAll('[data-slot="local-model-evidence"]')].map(el => el.textContent ?? '')
+    }
+
+    expect(evidence('Qwen3.6 27B')).toEqual(['Sees images', 'Tested by Hermes'])
+    expect(evidence('Spilled Model')).toEqual(['Text only', 'Not yet tested'])
+    expect(evidence('Huge Model')).toEqual([])
+
+    fireEvent.pointerMove(screen.getByText('Text only'))
+    fireEvent.pointerEnter(screen.getByText('Text only'))
+    await waitFor(() => expect(screen.getAllByText(/can’t read screenshots or photos itself/).length).toBeGreaterThan(0))
+  })
+
   it('enables downloads only once the runtime is installed', async () => {
     mocked.getLocalModelsStatus.mockResolvedValue({
       ...BASE_STATUS,
@@ -665,7 +693,7 @@ describe('added-by-you rows', () => {
     await screen.findByText('Hermes-4.3-36B-Q5_K_M')
 
     // Full management surface: Use, eject, delete, live placement pill.
-    expect(screen.getByText(/added by you/i)).toBeTruthy()
+    expect(screen.getByText(/added by you · not tested by hermes/i)).toBeTruthy()
     expect(screen.getByRole('button', { name: /use/i })).toBeTruthy()
     expect(screen.getByText(/96K/)).toBeTruthy()
     const buttons = screen.getAllByRole('button')

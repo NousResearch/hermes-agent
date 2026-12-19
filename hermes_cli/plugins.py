@@ -42,6 +42,7 @@ from hermes_cli.plugins_manifest import (
     _CONFIG_SCHEMA_TYPES, SUPPORTED_MANIFEST_VERSION, PluginManifest, _portable_data_namespace,
     manifest_key, parse_manifest_file, resolve_module_origin, resolve_plugin_load_order, validate_config_schema,
 )
+from hermes_cli import plugins_effective
 from hermes_cli.plugins_discovery import (
     ENTRY_POINTS_GROUP, _get_disabled_plugins, _get_enabled_plugins, collect_directory_manifests,
     discover_entrypoint_manifests, gate_manifest, plugin_discovery_suppressed, plugin_tree_signature,
@@ -643,45 +644,33 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         # load survivors in requires_plugins order (see resolve_plugin_load_order).
         winners = resolve_manifest_winners(manifests)
         shadowed = shadowed_bundled_manifests(manifests, winners)
+        for key, (override, bundled) in shadowed.items():  # the one selector (plugins_effective, #125437 R)
+            if override.path and plugins_effective.use_bundled("agent", override.path):
+                winners[key] = bundled
+                logger.warning("Plugin '%s': your copy at %s failed to load last time and is unchanged; using the "
+                               "built-in copy. Remove or fix your copy to stop this.", key, override.path)
         to_load = {k: m for k, m in winners.items() if self._gate_manifest(m, disabled, enabled, frozenset(winners))}
-        self._warn_unreadable_overrides(manifests, to_load)
         for lookup_key in resolve_plugin_load_order(to_load):
             manifest = to_load[lookup_key]
             self._warn_python_dependencies(manifest)
             self._validate_plugin_config_schema(manifest)
             self._load_plugin(manifest)
-            self._fall_back_to_bundled(lookup_key, shadowed.get(lookup_key))
+        self._note_override_outcomes({k: v for k, v in shadowed.items() if k in to_load})
         if manifests:
             logger.info("Plugin discovery complete: %d found, %d enabled", len(self._plugins),
                         sum(1 for p in self._plugins.values() if p.enabled))
 
-    def _warn_unreadable_overrides(self, manifests: list[PluginManifest], to_load: dict) -> None:
-        """A same-named user copy whose manifest does not parse is skipped, so the bundled plugin that is about
-        to load takes its place; say so next to the parse warning, which alone reads as if the plugin were gone.
-        Only for a bundled copy actually selected to load (a disabled plugin loads neither)."""
-        parsed = {os.path.normcase(str(m.path)) for m in manifests if m.source == "user" and m.path}
-        for key, winner in to_load.items():
-            if winner.source != "bundled" or not winner.path:
+    def _note_override_outcomes(self, shadowed: dict) -> None:
+        """Persist how each attempted user copy that overrides a bundled plugin fared: a failed load stays off here and
+        selects the bundled copy from the next start; a successful one clears its record."""
+        for key, (override, _bundled) in shadowed.items():
+            loaded = self._plugins.get(key)
+            if loaded is None or loaded.manifest is not override or not override.path:
                 continue
-            for candidate in {self.home_path / "plugins" / key, self.home_path / "plugins" / Path(winner.path).name}:
-                has_manifest = any((candidate / name).is_file() for name in ("plugin.yaml", "plugin.yml"))
-                if not has_manifest or os.path.normcase(str(candidate)) in parsed:
-                    continue
-                logger.warning("Plugin '%s' at %s has an unreadable manifest; using the bundled copy at %s "
-                               "instead. Remove or fix %s to stop this.", key, candidate, winner.path, candidate)
-                break
-
-    def _fall_back_to_bundled(self, lookup_key: str, pair) -> None:
-        """A same-named user copy overrides the bundled plugin by design, but one that fails to load (a copy
-        left behind by an older install, #125437 R) must not take the plugin away: load the bundled copy."""
-        failed = self._plugins.get(lookup_key)
-        if pair is None or failed is None or failed.enabled:
-            return
-        override, bundled = pair
-        logger.warning("Plugin '%s' at %s (%s) failed to load (%s); using the bundled copy at %s instead. "
-                       "Remove or fix %s to stop this.", lookup_key, override.path, override.source,
-                       failed.error or "unknown error", bundled.path, override.path)
-        self._load_plugin(bundled)
+            if loaded.enabled:
+                plugins_effective.record_success("agent", override.path)
+            elif loaded.error:  # an import error, no register(), a version gate: the copy cannot run
+                plugins_effective.record_failure("agent", key, override.path, loaded.error)
 
     def _gate_manifest(
         self, manifest: PluginManifest, disabled: set[str], enabled: Optional[set[str]], keys=frozenset(),

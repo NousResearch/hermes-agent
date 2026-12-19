@@ -680,27 +680,32 @@ def _check_plugins_in_both_lists(should_fix: bool, f: Finding) -> None:
 
 @doctor_check("")  # best-effort: an unreadable plugin tree is discovery's finding
 def _check_shadowed_bundled_plugins(should_fix: bool, f: Finding) -> None:
-    """A same-named copy under the user (or project) plugins dir overrides the bundled plugin by design;
-    one left behind by an older install can keep old code in charge after updates (#125437 R). Covers agent
-    plugins (plugin.yaml) and dashboard plugins (dashboard/manifest.json, e.g. Kanban). Reported neutrally:
-    discovery alone says which copy is preferred, not which one loaded."""
+    """A same-named copy under the user (or project) plugins dir overrides the bundled plugin by design; one left
+    behind by an older install can keep old code in charge after updates (#125437 R). Lists agent plugins
+    (plugin.yaml) and dashboard plugins (dashboard/manifest.json, e.g. Kanban) neutrally, plus every copy that
+    failed to load (plugins_effective: the built-in copy is used from the next start)."""
+    from hermes_cli import plugins_effective
+    from hermes_cli.plugins import get_bundled_plugins_dir
+    from hermes_constants import get_default_hermes_root
     from hermes_cli.plugins_discovery import collect_directory_manifests, shadowed_bundled_manifests
-    lines = [(key, override.path, override.version, bundled.version)
-             for key, (override, bundled) in sorted(shadowed_bundled_manifests(collect_directory_manifests()).items())]
-    try:
-        from hermes_cli.web_server_dashboard import _discover_dashboard_plugins
-        lines += [(f"{p['name']} (dashboard)", str(Path(p["_dir"]).parent), p.get("version"), p["_bundled"].get("version"))
-                  for p in _discover_dashboard_plugins() if p.get("_bundled") and p.get("source") != "bundled"]
-    except ImportError:  # a minimal environment without the web stack has no dashboard plugins to override
-        pass
-    if not lines:
+
+    lines = [(key, override.path) for key, (override, _b) in shadowed_bundled_manifests(collect_directory_manifests()).items()]
+    bundled = get_bundled_plugins_dir()
+    for root in {Path(get_default_hermes_root()) / "plugins"}:
+        for manifest in sorted(root.glob("*/dashboard/manifest.json")) if root.is_dir() else []:
+            if (bundled / manifest.parent.parent.name / "dashboard" / "manifest.json").is_file():
+                lines.append((f"{manifest.parent.parent.name} (dashboard)", str(manifest.parent.parent)))
+    failed = plugins_effective.notices()
+    if not lines and not failed:
         return
     _section("Bundled Plugins With an Override")
-    for key, path, yours, bundled in lines:
-        check_warn(f"{key}: your copy at {path} overrides the bundled one",
-                   f"(yours {yours or 'unversioned'}, bundled {bundled or 'unversioned'})")
+    for key, path in sorted(set(lines)):
+        check_warn(f"{key}: your copy at {path} overrides the bundled one")
         f.manual_issues.append(f"Plugin '{key}' has your copy at {path}, which Hermes prefers over the copy that "
                                f"ships with it. If you did not mean to override it, remove that folder.")
+    for line in failed:
+        check_warn(line)
+        f.manual_issues.append(line)
 
 
 @doctor_check("")  # best-effort: profile enumeration must never break doctor

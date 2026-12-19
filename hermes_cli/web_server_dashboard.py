@@ -5,10 +5,9 @@ import asyncio
 import logging
 import json
 import os
-import sys
 import threading
 import time
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 import hermes_yaml as yaml
 from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketException
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
@@ -19,6 +18,7 @@ from starlette.requests import HTTPConnection
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from hermes_cli import plugins_effective
 from hermes_cli.config import cfg_get, get_process_hermes_home
 from utils import env_var_enabled
 
@@ -797,11 +797,16 @@ def _discover_dashboard_plugins(search_dirs: Optional[list] = None) -> list:
                 data = json.loads(manifest_file.read_text(encoding="utf-8-sig"))
                 name = data.get("name", child.name)
                 if name in seen_names:
-                    _keep_bundled_candidate(plugins, name, data, child, source)
                     continue
                 spellings = frozenset(plugin_spellings(child, child.name))
                 owned = _own_spellings(child, source, spellings, owners)
                 if _dashboard_name_taken(name, child, source, spellings, owned, owners):
+                    continue
+                if source != "bundled" and name in bundled_names(roots) and plugins_effective.use_bundled(
+                        "dashboard", child):
+                    # The one selector (#125437 R): this copy failed to load last time and is unchanged.
+                    _log.warning("Dashboard plugin %s: your copy at %s failed to load last time and is unchanged; "
+                                 "using the built-in copy. Remove or fix your copy to stop this.", name, child)
                     continue
                 seen_names.add(name)
                 entry = _dashboard_plugin_entry(data, name, child / "dashboard", source)
@@ -816,16 +821,28 @@ def _discover_dashboard_plugins(search_dirs: Optional[list] = None) -> list:
     return plugins
 
 
-def _keep_bundled_candidate(plugins: list, name: str, data: dict, child: Path, source: str) -> None:
-    """A user copy of a bundled dashboard plugin wins by design (Kanban, #125437 R), but its same-name bundled
-    candidate is kept on it (``_bundled``) so a user API that fails to load can fall back to it."""
-    if source != "bundled":
+def bundled_names(roots) -> frozenset:
+    """Dashboard names the bundled plugins ship (the names a user copy can override)."""
+    names = set()
+    for root, source in roots:
+        if source != "bundled" or not Path(root).is_dir():
+            continue
+        for manifest in Path(root).glob("*/dashboard/manifest.json"):
+            with suppress(OSError, ValueError):
+                names.add(json.loads(manifest.read_text(encoding="utf-8-sig")).get("name", manifest.parent.parent.name))
+    return frozenset(names)
+
+
+def _note_override_outcome(plugin: dict[str, Any], error: Optional[str]) -> None:
+    """A user copy of a bundled dashboard plugin: a failed API load stays off in this process and selects the
+    bundled copy from the next start (plugins_effective); a successful one clears its record."""
+    if plugin.get("source") == "bundled" or plugin.get("name") not in bundled_names(_dashboard_plugin_search_dirs()):
         return
-    winner = next((p for p in plugins if p.get("name") == name), None)
-    if winner is not None and winner.get("source") in ("user", "project") and "_bundled" not in winner:
-        winner["_bundled"] = {**_dashboard_plugin_entry(data, name, child / "dashboard", source),
-                              "_spellings": winner.get("_spellings"), "_owned": winner.get("_owned"),
-                              "_stamp": _dashboard_stamp(child)}
+    copy = Path(plugin["_dir"]).parent
+    if error is None:
+        plugins_effective.record_success("dashboard", copy)
+    else:
+        plugins_effective.record_failure("dashboard", str(plugin["name"]), copy, error)
 
 
 def _strip_dashboard_manifest(p: dict[str, Any]) -> dict[str, Any]:
@@ -1011,6 +1028,8 @@ def _merged_plugins_hub(force_refresh: bool = False) -> dict[str, Any]:
     payload = {
         "plugins": rows,
         "orphan_dashboard_plugins": orphan_dashboard,
+        # A user copy of a bundled plugin that failed to load (#125437 R): what Hermes does about it.
+        "override_notices": plugins_effective.notices(),
         "providers": {
             "memory_provider": _normalize_memory_provider_name(_get_current_memory_provider()),
             "memory_options": memory_providers,
@@ -1522,6 +1541,7 @@ def _mount_one_plugin_api(app, plugin: dict[str, Any], enabled_set: set, disable
         return False
     if not api_path.exists():
         _log.warning("Plugin %s declares api=%s but file not found", plugin["name"], api_file_name)
+        _note_override_outcome(plugin, f"its api file {api_file_name} is missing")
         return False
     try:
         from hermes_cli.plugin_isolation import import_user_code
@@ -1531,8 +1551,8 @@ def _mount_one_plugin_api(app, plugin: dict[str, Any], enabled_set: set, disable
         # string annotations (``from __future__ import annotations``) by module name.
         mod = import_user_code(api_path, f"hermes_dashboard_plugin_{plugin['name']}")
         if mod is None:
-            return _fall_back_to_bundled_dashboard(app, plugin, "its api module did not load", enabled_set,
-                                                   disabled_set)
+            _note_override_outcome(plugin, "its api module did not load")
+            return False
         from hermes_cli.plugin_events import dashboard_router
         router = dashboard_router(mod, plugin["name"])
         app.include_router(
@@ -1541,25 +1561,9 @@ def _mount_one_plugin_api(app, plugin: dict[str, Any], enabled_set: set, disable
             dependencies=[Depends(_plugin_route_secret_scope)],
         )
         _log.info("Mounted plugin API routes: /api/plugins/%s/", plugin["name"])
+        _note_override_outcome(plugin, None)
         return True
     except Exception as exc:  # health: allow BLE001 -- executes third-party plugin code; any failure must skip that plugin, not crash the server
         _log.warning("Failed to load plugin %s API routes: %s", plugin["name"], exc, exc_info=True)
-        return _fall_back_to_bundled_dashboard(app, plugin, str(exc), enabled_set, disabled_set)
-
-
-def _fall_back_to_bundled_dashboard(app, plugin: dict[str, Any], reason: str, enabled_set: set,
-                                    disabled_set: set) -> bool:
-    """A user copy of a bundled dashboard plugin whose API failed to load (an old copy calling code core no
-    longer ships, #125437 R): the bundled copy serves the plugin instead, its routes AND its assets (the
-    cached entry is swapped in place, so every reader of the plugin list sees the bundled one)."""
-    bundled = plugin.get("_bundled")
-    if not bundled or plugin.get("source") == "bundled":
+        _note_override_outcome(plugin, str(exc))
         return False
-    user_dir = Path(plugin["_dir"]).parent
-    _log.warning("Dashboard plugin %s at %s failed to load (%s); using the bundled copy at %s instead. "
-                 "Remove or fix %s to stop this.", plugin["name"], user_dir, reason, Path(bundled["_dir"]).parent,
-                 user_dir)
-    sys.modules.pop(f"hermes_dashboard_plugin_{plugin['name']}", None)
-    plugin.clear()
-    plugin.update(bundled)
-    return _mount_one_plugin_api(app, plugin, enabled_set, disabled_set)

@@ -112,7 +112,10 @@ def step() -> dict:
     from hermes_cli.default_plugins import _popen_detached
     from pm.paths import install_root
 
-    _popen_detached(runtime_command(install_root(), ("--scope", "plugin-deps"), module="hermes_cli.post_update"))
+    try:
+        _popen_detached(runtime_command(install_root(), ("--scope", "plugin-deps"), module="hermes_cli.post_update"))
+    except OSError as exc:  # not started: owed, and retried after the same backoff as a failed rebuild
+        return {**_failed(f"could not start the rebuild: {exc}"), "owed": True}
     return {"ok": True, "owed": True, "started": True}
 
 
@@ -124,6 +127,10 @@ def rebuild() -> dict:
     if fd is None:
         return {"ok": True, "skipped": "in-flight"}
     try:
+        # Rechecked under the claim: a child launched before another one's failure was recorded must wait
+        # out that backoff like a boot would, not retry at once.
+        if in_backoff(record := read_record()):
+            return {"ok": True, "skipped": "backoff", "error": record.get("error")}
         if not pm.venv_is_current():
             try:
                 # Not explicit: a deliberate `hermes pm install` holding PM's lock is waited for a bounded time,

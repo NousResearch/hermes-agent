@@ -406,7 +406,7 @@ def _turn_outcome(result: Any, error_surface: dict | None = None) -> tuple[Any, 
 
 
 def _goal_followup_after_turn(
-    sid: str, session: dict, result: Any, status: str, raw: Any, *, user_message: str = "") -> str | None:
+    sid: str, session: dict, result: Any, status: str, raw: Any, *, user_message: Any = "") -> str | None:
     """/goal continuation (mirrors gateway/run._post_turn_goal_continuation): the prompt to
     chain once ``running`` is released, or None.  Compression failures are never judge
     input: the error text is not work toward the goal, and judging it spends a turn."""
@@ -428,6 +428,12 @@ def _goal_followup_after_turn(
     try:
         if session.get("session_key") and (goal_mgr := _active_goal_manager(session, judging=True)) is not None:
             from hermes_cli.goals import count_active_delegations
+            # The internal queue projection also travels through the isolated compute host.
+            if isinstance(user_message, tuple):
+                parts = [text for stamp, text in user_message
+                         if not goal_mgr.awaiting_user() or goal_mgr.state.accepts_reply_at(stamp)]
+                user_message = _ac_batch_text(parts)  # ty: ignore[unresolved-reference]  # server globals
+            user_message = _coerce_message_text(user_message, image_urls=False)  # ty: ignore[unresolved-reference]
             # Live subagents hold the goal; background processes are never a goal input (CLI/gateway rule).
             with goal_mgr.unless_replaced():
                 decision = goal_mgr.evaluate_after_turn(
@@ -1314,9 +1320,6 @@ def _run_prompt_submit(
     if admitted is None:
         return False
     images, agent = admitted
-    # Only prompt.submit and its queue drain carry user input; internal submits default to no reply.
-    if queued_prompt_generation is not None and goal_reply is None and not (display_kind or turn_author):
-        goal_reply = text
     from gateway.warning_notifications import diagnostic_turn_muted
     from agent.notification_presentation import notification_config_snapshot
     with _session_profile_runtime_scope(session):
@@ -1379,7 +1382,7 @@ def _run_prompt_submit(
             _emit("message.complete", sid, payload)
             goal_followup = _goal_followup_after_turn(
                 sid, session, st.result, status, raw,
-                user_message=_coerce_message_text(goal_reply, image_urls=False))  # ty: ignore[unresolved-reference]  # server globals
+                user_message=goal_reply)
             if status == "complete":
                 _after_complete_turn(sid, session, st, raw)
             # Goal judge + loop tick evaluation mutate persisted state AFTER message.complete: publish the

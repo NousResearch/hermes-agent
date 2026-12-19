@@ -180,7 +180,9 @@ beforeEach(() => {
   window.history.replaceState(null, '', '/')
   window.hermesDesktop = {
     getConnection: vi.fn(async (profile: string) => connection(profile)),
-    getConnectionFor: vi.fn(async ({ connectionId, profile }: { connectionId: string; profile: string }) => connection(profile, connectionId)),
+    getConnectionFor: vi.fn(async ({ connectionId, profile }: { connectionId: string; profile: string }) =>
+      connection(profile, connectionId)
+    ),
     getConnectionConfig: vi.fn(async () => ({ mode: 'remote' }))
   } as never
 })
@@ -254,10 +256,17 @@ describe('switch assurances follow the send owner', () => {
     expect(view.container.querySelector('[data-slot="chat-switch-indicator"]')?.textContent).toContain('writer')
     vi.useRealTimers()
     const ambient = vi.fn(async () => created as never)
-    await act(async () => { await sendDraft(ambient) })
+    await act(async () => {
+      await sendDraft(ambient)
+    })
     expect(fixture.requestAgent).toHaveBeenCalledWith(
-      'homelab', 'gateway', 'session.create', expect.objectContaining({ profile: 'writer' }),
-      undefined, undefined, { spawnPriority: 'foreground' }
+      'homelab',
+      'gateway',
+      'session.create',
+      expect.objectContaining({ profile: 'writer' }),
+      undefined,
+      undefined,
+      { spawnPriority: 'foreground' }
     )
     expect(ambient).not.toHaveBeenCalled()
 
@@ -272,9 +281,15 @@ describe('switch assurances follow the send owner', () => {
     act(() => vi.advanceTimersByTime(SWITCH_STALLED_MS))
     expect(view.container.querySelector('[data-slot="chat-switch-indicator"]')?.textContent).toContain('ops')
     vi.useRealTimers()
-    await requestForSessionProfile(knownOwnerForSession('stored-existing'), ambient, 'prompt.submit', { session_id: 'runtime', profile: 'shared' })
+    await requestForSessionProfile(knownOwnerForSession('stored-existing'), ambient, 'prompt.submit', {
+      session_id: 'runtime',
+      profile: 'shared'
+    })
     expect(fixture.requestAgent).toHaveBeenLastCalledWith(
-      'other-host', 'shared', 'prompt.submit', expect.objectContaining({ profile: 'ops' })
+      'other-host',
+      'shared',
+      'prompt.submit',
+      expect.objectContaining({ profile: 'ops' })
     )
   })
 
@@ -316,7 +331,9 @@ describe('retry belongs to its fresh-draft intent', () => {
     act(() => actions.result.current.selectSidebarItem({ action: 'new-session' } as never))
     expect($newChatProfile.get()).toBe('ops')
     const request = vi.fn(async () => created as never)
-    await act(async () => { await sendDraft(request) })
+    await act(async () => {
+      await sendDraft(request)
+    })
     expect(request).toHaveBeenCalledWith('session.create', expect.objectContaining({ profile: 'ops' }))
   })
 
@@ -328,85 +345,101 @@ describe('retry belongs to its fresh-draft intent', () => {
     "agent's New chat": () => newSessionInAgent({ connectionId: 'lab', profile: 'ops' })
   } as const
 
-  it.each(Object.keys(pickDoors) as (keyof typeof pickDoors)[])('generic New Session after a %s pick follows the default on failure, the pick on success', async door => {
-    fixture.activeProfile = 'personal'
-    $activeGatewayProfile.set('personal')
-    setConnection(connection('personal') as never)
-    $defaultProfileRoute.set({ connectionId: null, profile: 'personal' })
-    window.hermesDesktop = { ...window.hermesDesktop, getConnectionConfig: vi.fn(async () => ({ mode: 'local' })) } as never
-    const actions = mountActions()
-    const fail = door === 'per-profile +' ? fixture.ensureProfile : fixture.ensureAgent
-    fail.mockRejectedValueOnce(new Error('ops unavailable'))
+  it.each(Object.keys(pickDoors) as (keyof typeof pickDoors)[])(
+    'generic New Session after a %s pick follows the default on failure, the pick on success',
+    async door => {
+      fixture.activeProfile = 'personal'
+      $activeGatewayProfile.set('personal')
+      setConnection(connection('personal') as never)
+      $defaultProfileRoute.set({ connectionId: null, profile: 'personal' })
+      window.hermesDesktop = {
+        ...window.hermesDesktop,
+        getConnectionConfig: vi.fn(async () => ({ mode: 'local' }))
+      } as never
+      const actions = mountActions()
+      const fail = door === 'per-profile +' ? fixture.ensureProfile : fixture.ensureAgent
+      fail.mockRejectedValueOnce(new Error('ops unavailable'))
 
-    await act(async () => pickDoors[door]())
-    await vi.waitFor(() => expect(fixture.notifyError).toHaveBeenCalled())
-    act(() => actions.result.current.selectSidebarItem({ action: 'new-session' } as never))
-    expect($newChatProfile.get()).toBe('personal')
-    const request = vi.fn(async () => created as never)
-    await act(async () => { await sendDraft(request) })
-    expect(request).toHaveBeenCalledWith('session.create', expect.objectContaining({ profile: 'personal' }))
+      await act(async () => pickDoors[door]())
+      await vi.waitFor(() => expect(fixture.notifyError).toHaveBeenCalled())
+      act(() => actions.result.current.selectSidebarItem({ action: 'new-session' } as never))
+      expect($newChatProfile.get()).toBe('personal')
+      const request = vi.fn(async () => created as never)
+      await act(async () => {
+        await sendDraft(request)
+      })
+      expect(request).toHaveBeenCalledWith('session.create', expect.objectContaining({ profile: 'personal' }))
 
-    await act(async () => pickDoors[door]())
-    await act(async () => {})
-    act(() => actions.result.current.selectSidebarItem({ action: 'new-session' } as never))
-    expect($newChatProfile.get()).toBe('ops')
-  })
-
-  it.each([false, true])('invalidates a failed ops retry when generic New Session selects legacy personal (landed pick first: %s)', async landedPickFirst => {
-    fixture.activeProfile = 'personal'
-    $activeGatewayProfile.set('personal')
-    setConnection(connection('personal') as never)
-    $defaultProfileRoute.set({ connectionId: null, profile: 'personal' })
-    const actions = mountActions()
-    render(<SwitchChrome />)
-
-    if (landedPickFirst) {
-      await act(async () => selectProfile('personal'))
+      await act(async () => pickDoors[door]())
       await act(async () => {})
+      act(() => actions.result.current.selectSidebarItem({ action: 'new-session' } as never))
+      expect($newChatProfile.get()).toBe('ops')
     }
+  )
 
-    fixture.ensureProfile.mockRejectedValueOnce(new Error('ops unavailable'))
-    act(() => selectProfile('ops'))
-    await screen.findByRole('button', { name: 'Retry' })
-    const staleRetry = $profileSwitchFailure.get()!.retry
-    const calls = fixture.ensureProfile.mock.calls.length
+  it.each([false, true])(
+    'invalidates a failed ops retry when generic New Session selects legacy personal (landed pick first: %s)',
+    async landedPickFirst => {
+      fixture.activeProfile = 'personal'
+      $activeGatewayProfile.set('personal')
+      setConnection(connection('personal') as never)
+      $defaultProfileRoute.set({ connectionId: null, profile: 'personal' })
+      const actions = mountActions()
+      render(<SwitchChrome />)
 
-    act(() => actions.result.current.selectSidebarItem({ action: 'new-session' } as never))
-    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
-    expect($newChatProfile.get()).toBe('personal')
-    expect(isLegacyNewChatProfile('personal')).toBe(true)
-    act(staleRetry)
-    expect(fixture.ensureProfile).toHaveBeenCalledTimes(calls)
-    expect($profileSwitchFailure.get()).toBeNull()
-    const request = vi.fn(async () => created as never)
-    await act(async () => { await sendDraft(request) })
-    expect(request).toHaveBeenCalledWith('session.create', expect.objectContaining({ profile: 'personal' }))
-    expect($activeGatewayProfile.get()).toBe('personal')
-  })
-
-  it.each(['same-profile draft', 'source change', 'stored conversation'] as const)('revokes a saved retry after a %s', async replacement => {
-    const actions = mountActions()
-    fixture.ensureProfile.mockRejectedValueOnce(new Error('ops unavailable'))
-    act(() => selectProfile('ops'))
-    await vi.waitFor(() => expect($profileSwitchFailure.get()).not.toBeNull())
-    const retry = $profileSwitchFailure.get()!.retry
-    const calls = fixture.ensureProfile.mock.calls.length
-
-    act(() => {
-      if (replacement === 'same-profile draft') {
-        actions.result.current.startFreshSessionDraft()
-      } else if (replacement === 'source change') {
-        pinNewChatRoute({ connectionId: 'new-host', profile: 'ops' })
-      } else {
-        setSelectedStoredSessionId('stored-existing')
+      if (landedPickFirst) {
+        await act(async () => selectProfile('personal'))
+        await act(async () => {})
       }
 
-      retry()
-    })
-    expect($profileSwitchFailure.get()).toBeNull()
-    expect(fixture.ensureProfile).toHaveBeenCalledTimes(calls)
-    expect(fixture.ensureAgent).not.toHaveBeenCalled()
-  })
+      fixture.ensureProfile.mockRejectedValueOnce(new Error('ops unavailable'))
+      act(() => selectProfile('ops'))
+      await screen.findByRole('button', { name: 'Retry' })
+      const staleRetry = $profileSwitchFailure.get()!.retry
+      const calls = fixture.ensureProfile.mock.calls.length
+
+      act(() => actions.result.current.selectSidebarItem({ action: 'new-session' } as never))
+      expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+      expect($newChatProfile.get()).toBe('personal')
+      expect(isLegacyNewChatProfile('personal')).toBe(true)
+      act(staleRetry)
+      expect(fixture.ensureProfile).toHaveBeenCalledTimes(calls)
+      expect($profileSwitchFailure.get()).toBeNull()
+      const request = vi.fn(async () => created as never)
+      await act(async () => {
+        await sendDraft(request)
+      })
+      expect(request).toHaveBeenCalledWith('session.create', expect.objectContaining({ profile: 'personal' }))
+      expect($activeGatewayProfile.get()).toBe('personal')
+    }
+  )
+
+  it.each(['same-profile draft', 'source change', 'stored conversation'] as const)(
+    'revokes a saved retry after a %s',
+    async replacement => {
+      const actions = mountActions()
+      fixture.ensureProfile.mockRejectedValueOnce(new Error('ops unavailable'))
+      act(() => selectProfile('ops'))
+      await vi.waitFor(() => expect($profileSwitchFailure.get()).not.toBeNull())
+      const retry = $profileSwitchFailure.get()!.retry
+      const calls = fixture.ensureProfile.mock.calls.length
+
+      act(() => {
+        if (replacement === 'same-profile draft') {
+          actions.result.current.startFreshSessionDraft()
+        } else if (replacement === 'source change') {
+          pinNewChatRoute({ connectionId: 'new-host', profile: 'ops' })
+        } else {
+          setSelectedStoredSessionId('stored-existing')
+        }
+
+        retry()
+      })
+      expect($profileSwitchFailure.get()).toBeNull()
+      expect(fixture.ensureProfile).toHaveBeenCalledTimes(calls)
+      expect(fixture.ensureAgent).not.toHaveBeenCalled()
+    }
+  )
 
   it('keeps a legitimate retry on the captured registry source after passive gateway activation', async () => {
     fixture.activeConnection = 'homelab'
@@ -420,35 +453,38 @@ describe('retry belongs to its fresh-draft intent', () => {
     expect(fixture.activeConnection).toBe('homelab')
   })
 
-  it.each(['same-profile draft', 'source change', 'direct fresh draft'] as const)('does not resurrect a late failure after a %s', async replacement => {
-    const blocked = Promise.withResolvers<void>()
-    fixture.ensureProfile.mockReturnValueOnce(blocked.promise)
-    const actions = mountActions()
-    render(<SwitchChrome />)
+  it.each(['same-profile draft', 'source change', 'direct fresh draft'] as const)(
+    'does not resurrect a late failure after a %s',
+    async replacement => {
+      const blocked = Promise.withResolvers<void>()
+      fixture.ensureProfile.mockReturnValueOnce(blocked.promise)
+      const actions = mountActions()
+      render(<SwitchChrome />)
 
-    try {
-      act(() => selectProfile('ops'))
-      await vi.waitFor(() => expect(fixture.ensureProfile).toHaveBeenCalledWith('ops'))
-      act(() => {
-        if (replacement === 'same-profile draft') {
-          actions.result.current.selectSidebarItem({ action: 'new-session' } as never)
-        } else if (replacement === 'direct fresh draft') {
-          actions.result.current.startFreshSessionDraft()
-        } else {
-          pinNewChatRoute({ connectionId: 'new-host', profile: 'ops' })
-        }
-      })
-    } finally {
-      await act(async () => {
-        blocked.reject(new Error('late ops failure'))
-        await ensureGatewayProfile(null)
-      })
+      try {
+        act(() => selectProfile('ops'))
+        await vi.waitFor(() => expect(fixture.ensureProfile).toHaveBeenCalledWith('ops'))
+        act(() => {
+          if (replacement === 'same-profile draft') {
+            actions.result.current.selectSidebarItem({ action: 'new-session' } as never)
+          } else if (replacement === 'direct fresh draft') {
+            actions.result.current.startFreshSessionDraft()
+          } else {
+            pinNewChatRoute({ connectionId: 'new-host', profile: 'ops' })
+          }
+        })
+      } finally {
+        await act(async () => {
+          blocked.reject(new Error('late ops failure'))
+          await ensureGatewayProfile(null)
+        })
+      }
+
+      expect($profileSwitchFailure.get()).toBeNull()
+      expect($profileSwitchPending.get()).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
     }
-
-    expect($profileSwitchFailure.get()).toBeNull()
-    expect($profileSwitchPending.get()).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
-  })
+  )
 
   it('retries the same intent with a fresh grace period, without losing words or requesting another draft', async () => {
     fixture.ensureProfile.mockRejectedValueOnce(new Error('temporarily unavailable'))

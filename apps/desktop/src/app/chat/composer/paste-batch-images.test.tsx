@@ -29,7 +29,8 @@ const state: ChatBarState = {
   voice: { enabled: false, active: false }
 }
 
-const image = (name: string, bytes: string) => new File([new Uint8Array([...new TextEncoder().encode(bytes)])], name, { type: 'image/png' })
+const image = (name: string, bytes: string) =>
+  new File([new Uint8Array([...new TextEncoder().encode(bytes)])], name, { type: 'image/png' })
 
 function Harness({
   busy = false,
@@ -110,7 +111,9 @@ describe('clipboard file paste', () => {
     const first = Promise.withResolvers<boolean>()
     const second = Promise.withResolvers<boolean>()
     const attach = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
-    const { container } = render(<Harness busy onAttachDroppedItems={attach} onAttachImageBlob={vi.fn()} sessionId="a" />)
+    const { container } = render(
+      <Harness busy onAttachDroppedItems={attach} onAttachImageBlob={vi.fn()} sessionId="a" />
+    )
     const editor = container.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
     editor.textContent = 'Compare the clips'
     fireEvent.input(editor)
@@ -135,7 +138,9 @@ describe('clipboard file paste', () => {
       await staged.promise
       stillCurrent.push(isCurrent?.() ?? true)
     }
-    const { container } = render(<Harness busy onAttachDroppedItems={attach} onAttachImageBlob={vi.fn()} sessionId="a" />)
+    const { container } = render(
+      <Harness busy onAttachDroppedItems={attach} onAttachImageBlob={vi.fn()} sessionId="a" />
+    )
     const editor = container.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
     const files = [new File(['clip'], 'movie.mp4')]
     expect(pasteFiles(editor, files).defaultPrevented).toBe(true)
@@ -157,7 +162,9 @@ describe('clipboard file paste', () => {
 
     expect(event.defaultPrevented).toBe(true)
     expect(attach).not.toHaveBeenCalled()
-    expect($notifications.get()).toContainEqual(expect.objectContaining({ kind: 'warning', message: expect.stringContaining('Files') }))
+    expect($notifications.get()).toContainEqual(
+      expect.objectContaining({ kind: 'warning', message: expect.stringContaining('Files') })
+    )
   })
 
   it.each(['editor', 'transcript'])('attaches one ordered image and clip batch from the %s', async target => {

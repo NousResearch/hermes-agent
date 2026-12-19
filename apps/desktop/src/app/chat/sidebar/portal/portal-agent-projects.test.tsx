@@ -357,9 +357,30 @@ describe('PortalAgentProjects (HADESK-230)', () => {
 
   it('draws the default folder for a stored icon it cannot render (HADESK-811)', () => {
     mergeBackendPortalProjects(remoteOwner, [
-      { created_at: 1, folders: [{ path: '/srv/t' }], icon: '🎯', id: 'p_emoji', name: 'Target', primary_path: '/srv/t' },
-      { created_at: 2, folders: [{ path: '/srv/u' }], icon: 'not-a-codicon', id: 'p_unknown', name: 'Unknown', primary_path: '/srv/u' },
-      { created_at: 3, folders: [{ path: '/srv/s' }], icon: 'squirrel', id: 'p_cli', name: 'Squirrel', primary_path: '/srv/s' }
+      {
+        created_at: 1,
+        folders: [{ path: '/srv/t' }],
+        icon: '🎯',
+        id: 'p_emoji',
+        name: 'Target',
+        primary_path: '/srv/t'
+      },
+      {
+        created_at: 2,
+        folders: [{ path: '/srv/u' }],
+        icon: 'not-a-codicon',
+        id: 'p_unknown',
+        name: 'Unknown',
+        primary_path: '/srv/u'
+      },
+      {
+        created_at: 3,
+        folders: [{ path: '/srv/s' }],
+        icon: 'squirrel',
+        id: 'p_cli',
+        name: 'Squirrel',
+        primary_path: '/srv/s'
+      }
     ])
 
     renderProjectList({})

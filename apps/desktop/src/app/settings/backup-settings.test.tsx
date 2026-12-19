@@ -123,7 +123,9 @@ describe('Transfer to Hermes Cloud', () => {
     const original = window.hermesDesktop
     window.hermesDesktop = {
       api: async () => ({ ok: true }),
-      connections: { list: async () => ({ connections: [{ id: 'cloud-conn', kind: 'cloud', url: AGENT.dashboardUrl }] }) }
+      connections: {
+        list: async () => ({ connections: [{ id: 'cloud-conn', kind: 'cloud', url: AGENT.dashboardUrl }] })
+      }
     } as unknown as Window['hermesDesktop']
     try {
       mocks.transferAgent.mockRejectedValueOnce(new RestoreUnknown('import', 0, '/before.zip', undefined))
@@ -140,8 +142,13 @@ describe('Transfer to Hermes Cloud', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
       await waitFor(() => expect($agentTransfers.get()).toEqual({}), { timeout: 3000 })
       expect(transferRequest).toHaveBeenCalledTimes(1)
-      expect(transferRequest).toHaveBeenCalledWith({ connectionId: 'cloud-conn', profile: 'default' },
-        expect.objectContaining({ expectedTransferUrl: `${AGENT.dashboardUrl}/`, path: '/api/actions/import/status?lines=40' }))
+      expect(transferRequest).toHaveBeenCalledWith(
+        { connectionId: 'cloud-conn', profile: 'default' },
+        expect.objectContaining({
+          expectedTransferUrl: `${AGENT.dashboardUrl}/`,
+          path: '/api/actions/import/status?lines=40'
+        })
+      )
       recreated.unmount()
       renderPage()
       await screen.findByRole('button', { name: /Agent One/ })
@@ -156,8 +163,9 @@ describe('Transfer to Hermes Cloud', () => {
     mocks.transferAgent.mockImplementationOnce((_request, _source, _target, progress, options) => {
       progress({ phase: 'restore' })
       options.onRestoreAccepted()
-      return new Promise((_, reject) => options.polling.addEventListener('abort', () =>
-        reject(new RestoreUnknown('import', 0, null, undefined))))
+      return new Promise((_, reject) =>
+        options.polling.addEventListener('abort', () => reject(new RestoreUnknown('import', 0, null, undefined)))
+      )
     })
     const page = renderPage()
     await startTransfer()
@@ -174,7 +182,9 @@ describe('Transfer to Hermes Cloud', () => {
     const original = window.hermesDesktop
     window.hermesDesktop = {
       api: async () => ({ ok: true }),
-      connections: { list: async () => ({ connections: [{ id: 'cloud-conn', kind: 'cloud', url: AGENT.dashboardUrl }] }) }
+      connections: {
+        list: async () => ({ connections: [{ id: 'cloud-conn', kind: 'cloud', url: AGENT.dashboardUrl }] })
+      }
     } as unknown as Window['hermesDesktop']
     try {
       const actual = await vi.importActual<typeof AgentTransfer>('@/lib/agent-transfer')
@@ -192,7 +202,12 @@ describe('Transfer to Hermes Cloud', () => {
       await waitFor(() => expect(mocks.transferAgent).toHaveBeenCalled())
       await act(async () => page.unmount())
       await act(async () => backupDone.resolve())
-      vi.mocked(transferRequest).mockResolvedValueOnce({ exit_code: 0, lines: [], running: false, undo_archive: '/before.zip' })
+      vi.mocked(transferRequest).mockResolvedValueOnce({
+        exit_code: 0,
+        lines: [],
+        running: false,
+        undo_archive: '/before.zip'
+      })
       renderPage()
       expect(await screen.findByRole('button', { name: 'Undo' }, { timeout: 3000 })).toBeTruthy()
       expect(unmountedRead).not.toHaveBeenCalled()
@@ -604,7 +619,9 @@ describe('Transfer to Hermes Cloud', () => {
     const original = window.hermesDesktop
     window.hermesDesktop = {
       api: async () => ({ ok: true }),
-      connections: { list: async () => ({ connections: [{ id: 'cloud-conn', kind: 'cloud', url: AGENT.dashboardUrl }] }) }
+      connections: {
+        list: async () => ({ connections: [{ id: 'cloud-conn', kind: 'cloud', url: AGENT.dashboardUrl }] })
+      }
     } as unknown as Window['hermesDesktop']
     try {
       mocks.transferAgent.mockRejectedValueOnce(new RestoreUnknown('import', 0, '/before.zip', undefined))
@@ -615,7 +632,12 @@ describe('Transfer to Hermes Cloud', () => {
       $settingsScopeOverride.set('work')
       renderPage()
       fireEvent.click(await screen.findByRole('button', { name: /Agent One/ }))
-      vi.mocked(transferRequest).mockResolvedValueOnce({ exit_code: 0, lines: [], running: false, undo_archive: '/before.zip' })
+      vi.mocked(transferRequest).mockResolvedValueOnce({
+        exit_code: 0,
+        lines: [],
+        running: false,
+        undo_archive: '/before.zip'
+      })
       fireEvent.click(await screen.findByRole('button', { name: 'Check again' }))
       await waitFor(() => expect($agentTransfers.get()[transferKey(source)]?.status.kind).toBe('done'))
       expect(transferRequest).toHaveBeenCalledTimes(1)

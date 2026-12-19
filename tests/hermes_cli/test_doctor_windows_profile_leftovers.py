@@ -27,4 +27,4 @@ def test_doctor_names_a_pinned_profile_home_and_a_profile_local_hermes_first_on_
     issues = [issue for check in checks for issue in check(False).manual_issues if str(profile) in issue]
 
     assert any(f"HERMES_HOME={profile}" in issue and "hermes -p work" in issue for issue in issues), issues
-    assert any(str(stale) in issue and "PATH" in issue for issue in issues), issues
+    assert any(str(stale).lower() in issue.lower() and "PATH" in issue for issue in issues), issues  # which: .EXE

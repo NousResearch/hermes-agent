@@ -101,6 +101,7 @@ class TestBuildSourceWebPropagatesLimits:
         captured: dict = {}
 
         def fake_run_source_script(project_root, script, *args, env, label):
+            captured["args"] = args
             captured["env"] = env
             captured["label"] = label
 
@@ -110,6 +111,7 @@ class TestBuildSourceWebPropagatesLimits:
 
         env = {"PATH": "/bin"}
         source_build.build_source_web(tmp_path, env=env)
+        assert "--no-typecheck" in captured["args"]
         assert "--max-old-space-size=" in captured["env"]["NODE_OPTIONS"]
         assert captured["env"]["RAYON_NUM_THREADS"].isdigit()
         # original env keys untouched

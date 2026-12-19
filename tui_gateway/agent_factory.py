@@ -312,9 +312,17 @@ def _load_provider_routing() -> dict:
     return {}
 
 
-def _load_show_reasoning() -> bool:
+def _load_show_reasoning(profile_home: str | None = None) -> bool:
+    """``display.show_reasoning`` of the SESSION's profile (HX002: an unbound config read is the
+    launch profile's). A launcher that runs with ``show_reasoning: false`` must not silence the
+    reasoning of sessions it hosts for another profile: the session dict's flag is what
+    ``_emit_reasoning_delta`` re-checks per delta, so reading the launcher's key here dropped every
+    reasoning event of that profile's chats for the whole session."""
     # Fallback True — keep in sync with DEFAULT_CONFIG display.show_reasoning (no DEFAULT_CONFIG merge here).
-    return bool(_display_cfg().get("show_reasoning", True))
+    if not profile_home:
+        return bool(_display_cfg().get("show_reasoning", True))
+    with _session_profile_runtime_scope({"profile_home": str(profile_home)}):
+        return bool(_display_cfg().get("show_reasoning", True))
 
 
 def _load_memory_notifications() -> str:
@@ -329,11 +337,20 @@ def _load_memory_notifications() -> str:
 _TOOL_PROGRESS_MODES = frozenset({"off", "new", "all", "verbose"})
 
 
-def _load_tool_progress_mode() -> str:
+def _load_tool_progress_mode(profile_home: str | None = None) -> str:
+    """``display.tool_progress`` for the SESSION's profile (HX002 again: unbound, it is the
+    launcher's). ``HERMES_TUI_TOOL_PROGRESS`` keeps precedence over either read."""
     env = os.environ.get("HERMES_TUI_TOOL_PROGRESS", "").strip().lower()
     if env in _TOOL_PROGRESS_MODES:
         return env
-    raw = _display_cfg().get("tool_progress", "all")
+    if profile_home:
+        with _session_profile_runtime_scope({"profile_home": str(profile_home)}):
+            return _tool_progress_mode_of(_display_cfg())
+    return _tool_progress_mode_of(_display_cfg())
+
+
+def _tool_progress_mode_of(display: dict) -> str:
+    raw = display.get("tool_progress", "all")
     if isinstance(raw, bool):
         return "all" if raw else "off"
     mode = str(raw or "all").strip().lower()

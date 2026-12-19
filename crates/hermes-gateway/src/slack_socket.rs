@@ -10,9 +10,12 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 
+use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use hermes_core::{HermesError, HermesResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use tokio::sync::watch;
+use tokio_tungstenite::tungstenite::Message;
 
 use crate::telegram_media::sanitize_telegram_inline_text;
 
@@ -83,6 +86,17 @@ impl SlackEnvelopeKind {
             _ => Self::Unknown,
         }
     }
+}
+
+/// Why a Slack Socket Mode WebSocket session ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlackSocketStopReason {
+    /// Slack sent a `disconnect` envelope.
+    Disconnect,
+    /// The peer closed the WebSocket, or the stream reached EOF.
+    Closed,
+    /// The caller requested shutdown through the watch signal.
+    Shutdown,
 }
 
 /// Typed Slack Socket Mode envelope with its untrusted payload retained as JSON.
@@ -873,6 +887,96 @@ impl SlackSocketDispatcher {
         }
     }
 
+    /// Run a Slack Socket Mode session over a connected WebSocket.
+    ///
+    /// The loop reads frames until Slack sends a `disconnect` envelope, the
+    /// peer closes the connection, the stream reaches EOF, or `shutdown`
+    /// becomes `true`. Oversized text frames are skipped without invoking
+    /// handlers; every other valid text frame is dispatched through
+    /// [`Self::handle_envelope_json`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when an envelope is invalid or a WebSocket send or
+    /// receive operation fails.
+    pub async fn run_slack_socket_session<S>(
+        &self,
+        mut socket: S,
+        mut shutdown: watch::Receiver<bool>,
+    ) -> HermesResult<SlackSocketStopReason>
+    where
+        S: Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>>
+            + Sink<Message, Error = tokio_tungstenite::tungstenite::Error>
+            + Unpin,
+    {
+        let mut shutdown_wait = std::pin::pin!(wait_for_slack_socket_shutdown(&mut shutdown));
+        loop {
+            let message = tokio::select! {
+                biased;
+                () = &mut shutdown_wait => return Ok(SlackSocketStopReason::Shutdown),
+                message = socket.next() => message,
+            };
+            let Some(message) = message else {
+                return Ok(SlackSocketStopReason::Closed);
+            };
+            let message = message.map_err(|error| slack_socket_transport_error(&error))?;
+            match message {
+                Message::Text(text) => {
+                    if text.len() > MAX_SLACK_ENVELOPE_BYTES {
+                        tracing::warn!(
+                            bytes = text.len(),
+                            limit = MAX_SLACK_ENVELOPE_BYTES,
+                            "skipping oversized Slack Socket Mode text frame"
+                        );
+                        continue;
+                    }
+                    let is_disconnect = matches!(
+                        parse_slack_socket_envelope(text.as_str(), MAX_SLACK_ENVELOPE_BYTES)?
+                            .envelope_type,
+                        SlackEnvelopeKind::Disconnect
+                    );
+                    let acknowledgement = tokio::select! {
+                        biased;
+                        () = &mut shutdown_wait => return Ok(SlackSocketStopReason::Shutdown),
+                        acknowledgement = self.handle_envelope_json(text.as_str()) => acknowledgement,
+                    }?;
+                    if let Some(acknowledgement) = acknowledgement {
+                        tokio::select! {
+                            biased;
+                            () = &mut shutdown_wait => return Ok(SlackSocketStopReason::Shutdown),
+                            result = socket
+                                .send(Message::Text(acknowledgement.to_json()?.into())) => result,
+                        }
+                        .map_err(|error| slack_socket_transport_error(&error))?;
+                    }
+                    if is_disconnect {
+                        return Ok(SlackSocketStopReason::Disconnect);
+                    }
+                }
+                Message::Ping(payload) => {
+                    tokio::select! {
+                        biased;
+                        () = &mut shutdown_wait => return Ok(SlackSocketStopReason::Shutdown),
+                        result = socket.send(Message::Pong(payload)) => result,
+                    }
+                    .map_err(|error| slack_socket_transport_error(&error))?;
+                }
+                Message::Close(_) => {
+                    tokio::select! {
+                        biased;
+                        () = &mut shutdown_wait => return Ok(SlackSocketStopReason::Shutdown),
+                        _ = tokio::time::timeout(
+                            std::time::Duration::from_secs(2),
+                            socket.flush(),
+                        ) => {}
+                    }
+                    return Ok(SlackSocketStopReason::Closed);
+                }
+                _ => {}
+            }
+        }
+    }
+
     async fn dispatch_envelope(
         &self,
         envelope: &SlackSocketEnvelope,
@@ -947,13 +1051,34 @@ fn neutral_acknowledgement(envelope_id: &str, notice: &str) -> HermesResult<Slac
     )
 }
 
+async fn wait_for_slack_socket_shutdown(shutdown: &mut watch::Receiver<bool>) {
+    loop {
+        let requested = *shutdown.borrow();
+        if requested {
+            return;
+        }
+        if shutdown.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+fn slack_socket_transport_error(_error: &tokio_tungstenite::tungstenite::Error) -> HermesError {
+    tracing::debug!("Slack Socket Mode WebSocket transport failure");
+    HermesError::Protocol("Slack Socket Mode WebSocket transport failure".to_owned())
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
     use serde_json::{Value, json};
+    use tokio::net::TcpListener;
+    use tokio::time::timeout;
+    use tokio_tungstenite::{accept_async, connect_async};
 
     use super::*;
 
@@ -1030,6 +1155,30 @@ mod tests {
             self.started.wait().await;
             self.release.wait().await;
             Ok(Some(json!({"handled": true})))
+        }
+    }
+
+    struct PendingHandler {
+        calls: Arc<AtomicUsize>,
+        started: Arc<tokio::sync::Barrier>,
+    }
+
+    impl PendingHandler {
+        fn new(calls: Arc<AtomicUsize>, started: Arc<tokio::sync::Barrier>) -> Self {
+            Self { calls, started }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl SlackActionHandler for PendingHandler {
+        async fn handle_action(
+            &self,
+            _event: &SlackInteractiveEvent,
+            _action: &SlackInteractiveAction,
+        ) -> HermesResult<Option<Value>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.started.wait().await;
+            std::future::pending::<HermesResult<Option<Value>>>().await
         }
     }
 
@@ -1567,6 +1716,306 @@ mod tests {
         assert_eq!(dispatcher.max_seen_envelopes(), 1);
         let oversized = json!({"text": "x".repeat(MAX_SLACK_ACK_PAYLOAD_BYTES)});
         assert!(build_slack_socket_ack("event-1", Some(oversized)).is_err());
+    }
+
+    #[tokio::test]
+    async fn ws_session_acks_interactive_envelope_and_exits_on_disconnect() {
+        let listener = timeout(Duration::from_secs(5), TcpListener::bind("127.0.0.1:0"))
+            .await
+            .unwrap()
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = timeout(Duration::from_secs(5), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut socket = timeout(Duration::from_secs(5), accept_async(stream))
+                .await
+                .unwrap()
+                .unwrap();
+            timeout(
+                Duration::from_secs(5),
+                socket.send(Message::text(interactive_raw(
+                    "event-1", "U1", "T1", "C1", "approve",
+                ))),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            let request = timeout(Duration::from_secs(5), socket.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert!(request.is_text());
+            let acknowledgement: Value = serde_json::from_str(request.to_text().unwrap()).unwrap();
+            assert_eq!(acknowledgement["envelope_id"], "event-1");
+            assert_eq!(acknowledgement["payload"]["handled"], true);
+            timeout(
+                Duration::from_secs(5),
+                socket.send(Message::text(
+                    r#"{"type":"disconnect","envelope_id":"disconnect-1"}"#,
+                )),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        });
+        let (client, _) = timeout(
+            Duration::from_secs(5),
+            connect_async(format!("ws://{address}/")),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let handler = Arc::new(TestHandler::new(
+            Arc::clone(&calls),
+            Some(json!({"handled": true})),
+        ));
+        let dispatcher = SlackSocketDispatcher::new(
+            SlackClickerAllowlist::new(["U1"]),
+            handler_map("approve", handler),
+            DEFAULT_MAX_SLACK_SEEN_ENVELOPES,
+        );
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        let reason = timeout(
+            Duration::from_secs(5),
+            dispatcher.run_slack_socket_session(client, shutdown_rx),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(reason, SlackSocketStopReason::Disconnect);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        timeout(Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn ws_session_stops_cleanly_on_shutdown_signal() {
+        let listener = timeout(Duration::from_secs(5), TcpListener::bind("127.0.0.1:0"))
+            .await
+            .unwrap()
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = timeout(Duration::from_secs(5), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut socket = timeout(Duration::from_secs(5), accept_async(stream))
+                .await
+                .unwrap()
+                .unwrap();
+            loop {
+                let message = timeout(Duration::from_secs(5), socket.next())
+                    .await
+                    .unwrap();
+                match message {
+                    Some(Ok(_)) => {}
+                    Some(Err(_)) | None => break,
+                }
+            }
+        });
+        let (client, _) = timeout(
+            Duration::from_secs(5),
+            connect_async(format!("ws://{address}/")),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let dispatcher =
+            SlackSocketDispatcher::new(SlackClickerAllowlist::default(), BTreeMap::new(), 0);
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let session = tokio::spawn(async move {
+            dispatcher
+                .run_slack_socket_session(client, shutdown_rx)
+                .await
+        });
+        tokio::task::yield_now().await;
+        shutdown_tx.send(true).unwrap();
+        let reason = timeout(Duration::from_secs(5), session)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(reason, SlackSocketStopReason::Shutdown);
+        timeout(Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn ws_session_skips_oversized_text_frame_and_continues() {
+        let listener = timeout(Duration::from_secs(5), TcpListener::bind("127.0.0.1:0"))
+            .await
+            .unwrap()
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = timeout(Duration::from_secs(5), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut socket = timeout(Duration::from_secs(5), accept_async(stream))
+                .await
+                .unwrap()
+                .unwrap();
+            timeout(
+                Duration::from_secs(5),
+                socket.send(Message::text("x".repeat(MAX_SLACK_ENVELOPE_BYTES + 1))),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            timeout(
+                Duration::from_secs(5),
+                socket.send(Message::text(interactive_raw(
+                    "event-oversized",
+                    "U1",
+                    "T1",
+                    "C1",
+                    "approve",
+                ))),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            let request = timeout(Duration::from_secs(5), socket.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let acknowledgement: Value = serde_json::from_str(request.to_text().unwrap()).unwrap();
+            assert_eq!(acknowledgement["envelope_id"], "event-oversized");
+            timeout(
+                Duration::from_secs(5),
+                socket.send(Message::text(
+                    r#"{"type":"disconnect","envelope_id":"disconnect-1"}"#,
+                )),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        });
+        let (client, _) = timeout(
+            Duration::from_secs(5),
+            connect_async(format!("ws://{address}/")),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let handler = Arc::new(TestHandler::new(
+            Arc::clone(&calls),
+            Some(json!({"handled": true})),
+        ));
+        let dispatcher = SlackSocketDispatcher::new(
+            SlackClickerAllowlist::new(["U1"]),
+            handler_map("approve", handler),
+            DEFAULT_MAX_SLACK_SEEN_ENVELOPES,
+        );
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        let reason = timeout(
+            Duration::from_secs(5),
+            dispatcher.run_slack_socket_session(client, shutdown_rx),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(reason, SlackSocketStopReason::Disconnect);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        timeout(Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn ws_session_shutdown_interrupts_stalled_handler() {
+        let listener = timeout(Duration::from_secs(5), TcpListener::bind("127.0.0.1:0"))
+            .await
+            .unwrap()
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = timeout(Duration::from_secs(5), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut socket = timeout(Duration::from_secs(5), accept_async(stream))
+                .await
+                .unwrap()
+                .unwrap();
+            timeout(
+                Duration::from_secs(5),
+                socket.send(Message::text(interactive_raw(
+                    "event-stalled",
+                    "U1",
+                    "T1",
+                    "C1",
+                    "blocked",
+                ))),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            loop {
+                let message = timeout(Duration::from_secs(5), socket.next())
+                    .await
+                    .unwrap();
+                match message {
+                    Some(Ok(_)) => {}
+                    Some(Err(_)) | None => break,
+                }
+            }
+        });
+        let (client, _) = timeout(
+            Duration::from_secs(5),
+            connect_async(format!("ws://{address}/")),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let started = Arc::new(tokio::sync::Barrier::new(2));
+        let handler = Arc::new(PendingHandler::new(
+            Arc::clone(&calls),
+            Arc::clone(&started),
+        ));
+        let handlers =
+            BTreeMap::from([("blocked".to_owned(), handler as Arc<dyn SlackActionHandler>)]);
+        let dispatcher = SlackSocketDispatcher::new(
+            SlackClickerAllowlist::new(["U1"]),
+            handlers,
+            DEFAULT_MAX_SLACK_SEEN_ENVELOPES,
+        );
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let session = tokio::spawn(async move {
+            dispatcher
+                .run_slack_socket_session(client, shutdown_rx)
+                .await
+        });
+        timeout(Duration::from_secs(5), started.wait())
+            .await
+            .unwrap();
+        shutdown_tx.send(true).unwrap();
+        let reason = timeout(Duration::from_secs(5), session)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(reason, SlackSocketStopReason::Shutdown);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        timeout(Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap();
     }
 
     #[test]

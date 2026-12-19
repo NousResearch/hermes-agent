@@ -34,8 +34,8 @@ pub use slack_socket::{
     DEFAULT_MAX_SLACK_SEEN_ENVELOPES, MAX_SLACK_ACK_PAYLOAD_BYTES, MAX_SLACK_ACTIONS,
     MAX_SLACK_ENVELOPE_BYTES, MAX_SLACK_ENVELOPE_ID_BYTES, SlackActionHandler,
     SlackClickerAllowlist, SlackEnvelopeKind, SlackInteractiveAction, SlackInteractiveEvent,
-    SlackSocketAck, SlackSocketDispatcher, SlackSocketEnvelope, build_slack_socket_ack,
-    parse_slack_interactive_event, parse_slack_socket_envelope,
+    SlackSocketAck, SlackSocketDispatcher, SlackSocketEnvelope, SlackSocketStopReason,
+    build_slack_socket_ack, parse_slack_interactive_event, parse_slack_socket_envelope,
 };
 pub use stream::*;
 pub use telegram_media::{

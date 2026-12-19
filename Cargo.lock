@@ -944,6 +944,7 @@ dependencies = [
  "thiserror 2.0.21",
  "time",
  "tokio",
+ "tokio-tungstenite",
  "tower-http",
  "tracing",
  "uuid",

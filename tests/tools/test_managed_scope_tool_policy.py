@@ -77,6 +77,21 @@ def test_managed_env_passthrough_is_honored(managed_profile):
     assert env_passthrough.is_env_passthrough("MANAGED_ONLY_VAR") is True
 
 
+def test_managed_env_passthrough_revocation_needs_no_restart(managed_profile):
+    """The memo is keyed on the managed file too: an administrator revoking a var reaches the
+    next spawn even though the user's config.yaml never changed."""
+    assert env_passthrough.is_env_passthrough("MANAGED_ONLY_VAR") is True
+    managed_dir = managed_scope.get_managed_dir()
+    assert managed_dir is not None
+    (managed_dir / "config.yaml").write_text(
+        _MANAGED_CONFIG.replace("    - MANAGED_ONLY_VAR\n", "    - OTHER_MANAGED_VAR\n"),
+        encoding="utf-8",
+    )
+
+    assert env_passthrough.is_env_passthrough("MANAGED_ONLY_VAR") is False
+    assert env_passthrough.is_env_passthrough("OTHER_MANAGED_VAR") is True
+
+
 def test_managed_credential_files_are_mounted(managed_profile):
     mounts = credential_files.get_credential_file_mounts()
     assert [m["container_path"] for m in mounts] == ["/root/.hermes/managed-creds.json"]

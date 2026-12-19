@@ -683,7 +683,7 @@ _OWN_DURING_CALL_S = 0.5
 _driven_daemons: dict[tuple[str, ...], str] = {}  # daemon identity -> home
 _driven_daemons_lock = threading.Lock()
 # Per driven daemon: calls driving it now, and when the last one started or ended (monotonic), for the
-# idle expiry of named daemons (``stop_idle_named_daemons``). Guarded by ``_driven_daemons_lock``.
+# idle expiry of named daemons (``expire_idle_daemon`` / ``session_lifecycle._stop_idle_named_daemons``). Guarded by ``_driven_daemons_lock``.
 _daemon_calls_in_flight: dict[tuple[str, ...], int] = {}
 _daemon_last_use: dict[tuple[str, ...], float] = {}
 _live_generation = functools.partial(_lazy_call, "browser.session_cdp", "live_cdp_generation", 0,
@@ -790,10 +790,19 @@ def expire_idle_daemon(daemon: tuple[str, ...], idle_s: float) -> bool:
         with harness_lease.expiry_window(pid_file, idle_s) as idle:
             if not idle:
                 return False
+            # Keep tracking until --reload confirms the stop (or pid_file.stat() confirms ENOENT),
+            # so a transient CLI or stat failure retries on the next janitor sweep instead of leaking.
+            if _reload_daemons([daemon]) is False:
+                try:
+                    pid_file.stat()
+                    return False
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    return False
             with _driven_daemons_lock:
                 _driven_daemons.pop(daemon, None)
                 _daemon_last_use.pop(daemon, None)
-            _reload_daemons([daemon])
             return True
 
 
@@ -831,20 +840,31 @@ def _own_harness_daemon_until_owned(env: dict) -> Optional[bool]:
     return None if _own_harness_daemon(env) is None else False
 
 
-def _reload_daemons(daemons) -> None:  # each ``daemon_identity`` daemon, with its own dirs
+def _reload_daemons(daemons) -> bool:  # each ``daemon_identity`` daemon, with its own dirs
     cmd = _find_cli() if daemons else None
     if not cmd:
-        return
+        return not daemons
     env = _base_subprocess_env()
+    all_ok = True
     for daemon in daemons:
         # The CLI imports the helpers, which load a workspace's agent_helpers.py and .env: --reload runs no approved
         # code, so it gets an empty workspace instead of the harness's default one (#157913).
-        with contextlib.suppress(OSError, subprocess.SubprocessError), tempfile.TemporaryDirectory() as empty:
-            _run_cli_killing_process_group([*cmd, "--reload"], "", {**daemon_env(env, daemon), "BH_AGENT_WORKSPACE": empty}, 15)
+        stopped = False
+        try:
+            with tempfile.TemporaryDirectory() as empty:
+                proc = _run_cli_killing_process_group(
+                    [*cmd, "--reload"], "", {**daemon_env(env, daemon), "BH_AGENT_WORKSPACE": empty}, 15,
+                )
+                stopped = proc.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            stopped = False
+        if not stopped:
+            all_ok = False
         with _owned_daemon_groups_lock:
             pgid = _owned_daemon_groups.pop(daemon, None)
         if pgid is not None:
             release_process_group_once_empty(pgid)  # a daemon --reload failed to stop stays covered
+    return all_ok
 
 
 # Daemon identity (``daemon_identity``: its dirs + BU_NAME) -> process group of the harness daemon this

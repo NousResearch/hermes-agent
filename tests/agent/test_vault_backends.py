@@ -172,15 +172,13 @@ def test_lock_during_unlock_wins_and_only_the_owning_session_release_drops_a_tok
 
 
 @pytest.mark.parametrize("sealed", [True, False])
-def test_npm_installed_bw_runs_on_the_users_node_not_the_one_hermes_puts_first(tmp_path, monkeypatch, sealed):
-    """An npm-installed ``bw`` is a wrapper that looks ``node`` up on PATH. Hermes's own PATH leads with its
-    store tools, and on a packaged Windows build nothing outside the package may start that ``node``: unlock
-    failed with "Access is denied." although the same ``bw`` worked in the user's terminal. Elsewhere
-    Hermes's node runs it, unchanged (the stand-in refusal marks which node ran)."""
-    store, user, npm = (tmp_path / name for name in ("store", "user", "npm"))
+def test_npm_installed_bw_uses_hermes_node_in_place(tmp_path, monkeypatch, sealed):
+    """Only the writable Hermes node can successfully run the npm wrapper in this fixture."""
+    store, writable, user, npm = (tmp_path / name for name in ("WindowsApps", "writable", "user", "npm"))
     for directory, name, script in (
         (store, "node", "#!/bin/sh\necho 'Access is denied.' >&2\nexit 1\n"),
-        (user, "node", "#!/bin/sh\nprintf SESSION-TOKEN-123\n"),
+        (writable, "node", "#!/bin/sh\nprintf SESSION-TOKEN-123\n"),
+        (user, "node", "#!/bin/sh\nexit 2\n"),
         (npm, "bw", "#!/usr/bin/env node\n"),
     ):
         directory.mkdir()
@@ -189,10 +187,14 @@ def test_npm_installed_bw_runs_on_the_users_node_not_the_one_hermes_puts_first(t
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
     monkeypatch.setattr("pm.install._store_path_dirs", lambda: [str(store)])
     monkeypatch.setattr("pm.user_facing.applies", lambda: sealed)
-    monkeypatch.setenv("PATH", os.pathsep.join([str(store), str(npm), str(user), "/usr/bin", "/bin"]))
+    monkeypatch.setattr("pm.user_facing._sealed_dirs", lambda name: [str(store)] if name == "node" else [])
+    monkeypatch.setattr("pm.user_facing._copy_dirs", lambda name: [str(writable)])
+    rest = [str(npm), str(user), "/usr/bin", "/bin"]
+    monkeypatch.setenv("PATH", os.pathsep.join([str(store), *rest]))
     unlock_mod.lock()
     backend = BitwardenLoginBackend()
     try:
+        assert backend._env(None)["PATH"].split(os.pathsep) == [str(writable if sealed else store), *rest]
         if sealed:
             backend.unlock("correct horse")
             assert backend.is_unlocked()

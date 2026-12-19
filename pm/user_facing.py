@@ -141,13 +141,20 @@ def copies(dirs: list[str]) -> list[str]:
     may not copy it (lazy installs off)."""
     if not applies():
         return list(dirs)
+    swap = _copy_map(dirs, COPIED + (("git",) if in_package() else ()))
+    return list(dict.fromkeys(c for d in dirs for c in swap.get(os.path.normcase(d), [d])))
+
+
+def _copy_map(dirs: list[str], names: tuple[str, ...]) -> dict[str, list[str]]:
+    """Map only inherited package dirs to available copies, without adding new tools."""
+    inherited = set(map(os.path.normcase, dirs))
     swap: dict[str, list[str]] = {}
-    for name in COPIED + (("git",) if in_package() else ()):
-        sealed = _sealed_dirs(name)
+    for name in names:
+        sealed = inherited.intersection(map(os.path.normcase, _sealed_dirs(name)))
         copied = _copy_dirs(name) if sealed else []
         if copied:
-            swap.update((os.path.normcase(d), copied) for d in sealed)
-    return list(dict.fromkeys(c for d in dirs for c in swap.get(os.path.normcase(d), [d])))
+            swap.update((d, copied) for d in sealed)
+    return swap
 
 
 def node_env(base_env: dict[str, str] | None = None, *,
@@ -236,11 +243,14 @@ def _python_dirs() -> list[str]:
 def user_cli_path(path: str) -> str:
     """*path* for a CLI the user installed that Hermes's own code runs (``bw``, a plugin's manager CLI).
 
-    Only a sealed Windows payload changes it, to :func:`user_facing_path`: there npm's ``bw.cmd``
-    runs ``node`` from PATH, and cmd.exe cannot start the packaged one ("Access is denied").
-    Elsewhere Hermes's pinned tools stay first, as for the rest of Hermes's process.
+    Keep Hermes's tools first. On sealed Windows, cmd.exe running npm's ``bw.cmd``
+    cannot start the packaged Node, so substitute writable npm/Node copies in place.
     """
-    return user_facing_path(path) if applies() else path
+    if not applies():
+        return path
+    dirs = path.split(os.pathsep)
+    swap = _copy_map(dirs, ("npm", "node"))
+    return os.pathsep.join(c for d in dirs for c in swap.get(os.path.normcase(d), [d]))
 
 
 def user_facing_path(path: str) -> str:

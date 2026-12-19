@@ -6,6 +6,7 @@ import type { ProjectInfo, SessionInfo } from '@/types/hermes'
 
 import {
   baseName,
+  enteredProjectLiveSessions,
   excludeProjectSessions,
   kanbanWorktreeDir,
   laneSwitchTarget,
@@ -14,6 +15,7 @@ import {
   NO_PROJECT_ID,
   overlayLiveLanes,
   overlayLivePreviews,
+  overlayRepoLanes,
   projectOwnerBySessionId,
   reconcileEnteredProjectSessions,
   sessionBucketId,
@@ -660,6 +662,114 @@ describe('sessionProjectColor', () => {
 })
 
 describe('overlayLiveLanes', () => {
+  // Displayed membership of an ENTERED project, composed exactly as the sidebar
+  // does: index.tsx builds `enteredProjectOverlaySessions` and passes it as
+  // `liveSessions`; entered-content.tsx runs overlayRepoLanes on it per repo.
+  // A project anchored inside a larger repo (a vault subfolder) has the whole
+  // repo as its lane root, so its own chats must be the only ones displayed.
+  const nestedFixture = () => {
+    const projects = [makeProject('p_vault', ['/vault']), makeProject('p_customers', ['/vault/Delfoi/Customers'])]
+    const owned = makeCwdSession('/vault/Delfoi/Customers', { id: 'owned', git_repo_root: '/vault' })
+    const vaultChat = makeCwdSession('/vault', { id: 'vault-chat', git_repo_root: '/vault' })
+    const siblingProjectChat = makeCwdSession('/vault/Action Review', { id: 'other', git_repo_root: '/vault' })
+    const freshInside = makeCwdSession('/vault/Delfoi/Customers/Acme', { id: 'fresh-in', git_repo_root: '/vault' })
+    const freshOutside = makeCwdSession('/vault', { id: 'fresh-out', git_repo_root: '/vault' })
+    const vaultRepo = { id: '/vault', label: 'vault', path: '/vault', groups: [], sessionCount: 0 }
+
+    const customers = projectNode({
+      id: 'p_customers',
+      path: '/vault/Delfoi/Customers',
+      repos: [vaultRepo],
+      sessionIds: ['owned']
+    })
+
+    const vault = projectNode({
+      id: 'p_vault',
+      path: '/vault',
+      repos: [vaultRepo],
+      sessionIds: ['vault-chat', 'other']
+    })
+
+    const owners = projectOwnerBySessionId([customers, vault])
+    const live = [owned, vaultChat, siblingProjectChat, freshInside, freshOutside]
+
+    return { customers, live, owners, projects, vault }
+  }
+
+  // Mirrors index.tsx's enteredProjectOverlaySessions for the entered project.
+  const displayedLiveSessions = (
+    project: SidebarProjectTree,
+    live: SessionInfo[],
+    projects: ProjectInfo[],
+    owners: ReadonlyMap<string, string>
+  ) => enteredProjectLiveSessions(project, reconcileEnteredProjectSessions(live, undefined), projects, owners)
+
+  const displayedIds = (project: SidebarProjectTree, liveSessions: SessionInfo[]) =>
+    overlayRepoLanes(project.repos[0], liveSessions)
+      .groups.flatMap(g => g.sessions.map(s => s.id))
+      .sort()
+
+  it('entered nested project displays only its own chats, not the enclosing repo', () => {
+    const { customers, live, owners, projects } = nestedFixture()
+
+    expect(displayedIds(customers, displayedLiveSessions(customers, live, projects, owners))).toEqual([
+      'fresh-in',
+      'owned'
+    ])
+  })
+
+  it('entered enclosing project still displays its own chats', () => {
+    const { live, owners, projects, vault } = nestedFixture()
+    const ids = displayedIds(vault, displayedLiveSessions(vault, live, projects, owners))
+
+    expect(ids).toEqual(expect.arrayContaining(['other', 'vault-chat']))
+    expect(ids).not.toContain('owned')
+  })
+
+  // A project anchored INSIDE a larger git repo (e.g. a vault subfolder) has the
+  // whole repo as its lane root, so the per-repo overlay in the entered view
+  // places any live row under that root. Its live list must be narrowed to the
+  // project's own rows first, or every chat in the repo leaks in.
+  it('entered nested project only overlays its own live rows, not the enclosing repo', () => {
+    const projects = [makeProject('p_vault', ['/vault']), makeProject('p_customers', ['/vault/Delfoi/Customers'])]
+    const owned = makeCwdSession('/vault/Delfoi/Customers', { id: 'owned', git_repo_root: '/vault' })
+    const vaultChat = makeCwdSession('/vault', { id: 'vault-chat', git_repo_root: '/vault' })
+    const siblingProjectChat = makeCwdSession('/vault/Action Review', { id: 'other', git_repo_root: '/vault' })
+    const freshInside = makeCwdSession('/vault/Delfoi/Customers/Acme', { id: 'fresh-in', git_repo_root: '/vault' })
+    const freshOutside = makeCwdSession('/vault', { id: 'fresh-out', git_repo_root: '/vault' })
+
+    const customers = projectNode({
+      id: 'p_customers',
+      path: '/vault/Delfoi/Customers',
+      repos: [{ id: '/vault', label: 'vault', path: '/vault', groups: [], sessionCount: 0 }],
+      sessionIds: ['owned']
+    })
+
+    const owners = projectOwnerBySessionId([
+      customers,
+      projectNode({ id: 'p_vault', path: '/vault', sessionIds: ['vault-chat', 'other'] })
+    ])
+
+    const live = [owned, vaultChat, siblingProjectChat, freshInside, freshOutside]
+    const scoped = enteredProjectLiveSessions(customers, live, projects, owners)
+
+    expect(scoped.map(s => s.id)).toEqual(['owned', 'fresh-in'])
+
+    const { groups } = overlayRepoLanes(customers.repos[0], scoped)
+
+    expect(groups.flatMap(g => g.sessions.map(s => s.id)).sort()).toEqual(['fresh-in', 'owned'])
+  })
+
+  it('leaves Home and auto projects on their existing live-row rules', () => {
+    const fresh = makeCwdSession('/www/app', { id: 'fresh', git_repo_root: '/www/app' })
+    const claimed = makeCwdSession('/www/app', { id: 'claimed', git_repo_root: '/www/app' })
+    const owners = projectOwnerBySessionId([projectNode({ id: 'p_elsewhere', sessionIds: ['claimed'] })])
+    const auto = projectNode({ id: '/www/app', isAuto: true })
+
+    expect(enteredProjectLiveSessions(auto, [fresh, claimed], [], owners).map(s => s.id)).toEqual(['fresh'])
+    expect(enteredProjectLiveSessions(homeNode([]), [fresh, claimed], [], owners)).toEqual([fresh, claimed])
+  })
+
   // Issue layout: explicit "work" (/work) + explicit "app" (/work/repos/app);
   // the session's cwd is the SIBLING linked worktree /work/repos/app-2, which
   // the backend's git common-root probe assigns to "app" while the renderer's

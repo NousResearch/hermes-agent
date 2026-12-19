@@ -1170,6 +1170,37 @@ export function excludeProjectSessions(
   }
 }
 
+/**
+ * The live rows an ENTERED project may overlay into its lanes. The per-repo
+ * overlay places any row whose cwd sits under the lane root, and a project
+ * anchored inside a larger git repo (e.g. a vault subfolder) has that whole
+ * repo as its root — so without this narrowing every chat in the repo leaks
+ * into the project. A row the backend tree already claims stays with its owner;
+ * a brand-new unclaimed row joins an explicit project only when its own path
+ * resolves to that project. Home and auto (repo-root) projects keep the
+ * existing rules: Home places nothing by path, auto projects own their root.
+ */
+export function enteredProjectLiveSessions(
+  project: SidebarProjectTree,
+  live: SessionInfo[],
+  explicitProjects: ProjectInfo[],
+  owners: ReadonlyMap<string, string> = NO_OWNERS
+): SessionInfo[] {
+  if (project.isNoProject) {
+    return live
+  }
+
+  return live.filter(session => {
+    const owner = ownerOf(owners, session)
+
+    if (owner) {
+      return owner === project.id
+    }
+
+    return project.isAuto || liveSessionProjectId(session, explicitProjects, owners) === project.id
+  })
+}
+
 /** Project-level overlay: {@link overlayRepoLanes} across every repo subtree. */
 export function overlayLiveLanes(
   project: SidebarProjectTree,

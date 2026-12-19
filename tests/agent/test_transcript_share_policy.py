@@ -109,3 +109,53 @@ def test_restricted_inference_keeps_local_only_sessions_off_disallowed_routes(st
         invalidate_managed_cache()
         assert "could not be read" in refused("root", lan)
         assert refused("root", local) is refused("unrelated", lan) is None
+
+
+def test_auxiliary_and_recall_paths_keep_local_only_text_on_allowed_routes(store):
+    """Auxiliary attempts (titles, compression, vision) under a local-only session's accounting context are refused
+    off allowed routes, and session_search from an unrestricted session omits local-only sessions."""
+    import json
+    from types import SimpleNamespace
+
+    from agent.aux_accounting import reset_accounting_context, set_accounting_context
+    from agent.auxiliary_wire import prepare_chat_messages
+    from agent.errors import RestrictedDestinationError
+    from persistence_assembly import open_persistence, profile_scope
+    from tools.session_search_tool import session_search
+
+    home, managed, _uploads = store
+    (managed / "config.yaml").write_text("privacy:\n  restricted_inference: local\n", encoding="utf-8")
+    invalidate_managed_cache()
+    remote = SimpleNamespace(base_url="https://api.example.com/v1")
+    with open_persistence(profile_scope(home=home)) as db:
+        db.sessions.patch_model_config("root", {LOCAL_ONLY_KEY: True})
+
+        def aux(sid, client):
+            token = set_accounting_context(db, sid, persistence=db)
+            try:
+                prepare_chat_messages(client, {"model": "m"})
+            except RestrictedDestinationError as exc:
+                return str(exc)
+            finally:
+                reset_accounting_context(token)
+
+        assert "continues local-only session 'root'" in aux("branch", remote)
+        assert "is local-only" in aux("root", SimpleNamespace())  # no readable destination
+        assert aux("root", SimpleNamespace(base_url="http://127.0.0.1:9/v1")) is aux("unrelated", remote) is None
+
+        from agent.codex_runtime import run_codex_app_server_turn
+
+        def codex(sid):  # refused before any subprocess exists; an unmarked session goes on to the handoff
+            agent = SimpleNamespace(session_id=sid, _session_db=db)
+            try:
+                return run_codex_app_server_turn(agent, user_message="x", original_user_message="x", messages=[],
+                                                 effective_task_id="t")["error"]
+            except Exception as exc:
+                return type(exc).__name__
+
+        assert "is local-only" in codex("branch") and "is local-only" not in codex("unrelated")
+
+        listed = json.loads(session_search(query="q", current_session_id="unrelated", persistence=db))
+        assert listed.get("restricted_omitted") and "root" not in json.dumps(listed.get("results"))
+        assert "local-only" in session_search(session_id="root", current_session_id="unrelated", persistence=db)
+        assert "restricted_omitted" not in session_search(query="q", current_session_id="branch", persistence=db)

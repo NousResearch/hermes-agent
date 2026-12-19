@@ -190,3 +190,103 @@ def restricted_destination_refusal(base_url: str, session_id: str, sessions: Any
     return (f"Model request refused: session '{session_id}' is local-only{via} and privacy.restricted_inference "
             f"keeps it on this machine ({owner}); {host_port or base_url or 'this route'} is not an allowed "
             f"destination. Nothing was sent.")
+
+
+def _ambient_session() -> tuple[str, Any]:
+    """``(session_id, sessions store or None)`` of the turn an auxiliary request runs under: the accounting context
+    (published per turn and republished by the title thread), else the main-runtime record."""
+    from agent.aux_accounting import _accounting
+
+    acct = _accounting.get()
+    if acct:
+        return str(acct[2] or ""), getattr(acct[1], "sessions", None) or getattr(acct[0], "sessions", None)
+    from agent.auxiliary_client import _runtime_main_value
+
+    return str(_runtime_main_value("session_id") or ""), None
+
+
+def refuse_protected_auxiliary(client: Any) -> None:
+    """Raise ``RestrictedDestinationError`` before an auxiliary attempt (title, compression summary, vision, ...)
+    sends a local-only session's text to a destination ``privacy.restricted_inference`` does not allow. A client
+    without a readable URL counts as a destination that cannot be established."""
+    from agent.errors import RestrictedDestinationError
+
+    base_url = str(getattr(client, "base_url", "") or "")
+    if is_loopback_url(base_url):
+        return
+    session_id, sessions = _ambient_session()
+    if not session_id:
+        return
+    refusal = restricted_destination_refusal(base_url, session_id, _SessionsProbe(sessions))
+    if refusal:
+        raise RestrictedDestinationError(refusal)
+
+
+class _SessionsProbe:
+    """``sessions.get`` over the ambient store, opening the profile's store only when the rule needs a lookup."""
+
+    def __init__(self, sessions: Any):
+        self._sessions = sessions
+
+    def get(self, session_id: str):
+        if self._sessions is not None:
+            return self._sessions.get(session_id)
+        from persistence_assembly import open_persistence, profile_scope
+
+        with open_persistence(profile_scope()) as persistence:
+            return persistence.sessions.get(session_id)
+
+
+def recall_guard(persistence: Any, current_session_id: Optional[str]):
+    """For ``session_search`` under ``privacy.restricted_inference: local`` (or an unreadable managed policy): a
+    predicate naming the local-only sessions whose text must stay out of the result, else ``None``. A caller that is
+    itself covered by a local-only mark sees everything (its own requests are already restricted)."""
+    try:
+        mode, _allowed, _owner = restricted_inference_rule()
+    except Exception:  # health: allow BLE001 -- an unreadable managed policy keeps protected text out of recall
+        mode = "local"
+    sessions = getattr(persistence, "sessions", None)
+    if mode == "allow" or sessions is None:
+        return None
+    if current_session_id and local_only_source(sessions, current_session_id):
+        return None
+    cache: dict[str, bool] = {}
+
+    def hidden(session_id: str) -> bool:
+        if session_id not in cache:
+            cache[session_id] = bool(local_only_source(sessions, session_id))
+        return cache[session_id]
+    return hidden
+
+
+def filter_recall_payload(payload: str, hidden) -> str:
+    """Drop every listed entry naming a hidden session (any ``session_id`` in a list item) from a ``session_search``
+    JSON payload and count them in ``restricted_omitted``; an unparseable payload passes unchanged."""
+    import json
+
+    try:
+        doc = json.loads(payload)
+    except (TypeError, ValueError):
+        return payload
+    dropped = 0
+
+    def walk(node: Any) -> Any:
+        nonlocal dropped
+        if isinstance(node, dict):
+            return {k: walk(v) for k, v in node.items()}
+        if isinstance(node, list):
+            kept = []
+            for item in node:
+                sid = item.get("session_id") if isinstance(item, dict) else None
+                if isinstance(sid, str) and hidden(sid):
+                    dropped += 1
+                    continue
+                kept.append(walk(item))
+            return kept
+        return node
+    doc = walk(doc)
+    if not dropped:
+        return payload
+    if isinstance(doc, dict):
+        doc["restricted_omitted"] = dropped
+    return json.dumps(doc, ensure_ascii=False)

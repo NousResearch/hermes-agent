@@ -56,13 +56,25 @@ def package_gateways(processes: Iterable, own_package: str, exe_of: Callable[[in
     return selected
 
 
-def _process_exe(pid: int) -> str | None:
+def _process_exe(pid: int, *, strict: bool = False) -> str | None:
     import psutil
 
     try:
         return psutil.Process(pid).exe()
-    except (psutil.Error, OSError):
+    except psutil.NoSuchProcess:
         return None
+    except (psutil.Error, OSError):
+        if strict:
+            raise
+        return None
+
+
+def _scan_package_gateways(own_package: str, *, strict: bool) -> list[PackageGateway]:
+    from hermes_cli.gateway import find_profile_gateway_processes
+
+    processes = find_profile_gateway_processes(strict=True) if strict else find_profile_gateway_processes()
+    exe_of: Callable[[int], str | None] = (lambda pid: _process_exe(pid, strict=True)) if strict else _process_exe
+    return package_gateways(processes, own_package, exe_of, os.environ)
 
 
 def _process_started(pid: int) -> float | None:
@@ -107,21 +119,44 @@ def pause(owner_pid: int, record: Path, *, wait_seconds: float = 0.0) -> dict:
     """Pause every gateway of this package and record the ones that accepted for the waiter.
 
     When ``wait_seconds > 0`` (used by Microsoft Store updates, which run installation before the
-    app quits and therefore before the relaunch waiter enters ``Wait-PackageRelease``), wait up to
-    ``wait_seconds`` for every package gateway to actually exit and report ``all_exited``.
+    app quits and therefore before the relaunch waiter enters ``Wait-PackageRelease``), require a
+    known package, wait up to ``wait_seconds`` for every initially found package gateway to exit,
+    and verify via a fresh strict same-package scan that no gateway still holds the package.
     """
     from gateway.control_socket import pause_gateway_for_update
-    from hermes_cli.gateway import find_profile_gateway_processes
     from utils import atomic_json_write
 
     record.unlink(missing_ok=True)  # an earlier attempt's record names gateways this one never paused
     own_package = package_full_name(sys.executable, os.environ)
     if own_package is None:
-        return {"package": None, "gateways": [], **({"all_exited": True} if wait_seconds > 0 else {})}
+        if wait_seconds > 0:
+            return {
+                "owner_pid": owner_pid,
+                "package": None,
+                "gateways": [],
+                "all_exited": False,
+                "verified": False,
+                "error": "Current process is not running from an MSIX package.",
+            }
+        return {"package": None, "gateways": []}
+    if wait_seconds > 0:
+        try:
+            discovered = _scan_package_gateways(own_package, strict=True)
+        except Exception as exc:
+            return {
+                "owner_pid": owner_pid,
+                "package": own_package,
+                "gateways": [],
+                "all_exited": False,
+                "verified": False,
+                "error": str(exc),
+            }
+    else:
+        discovered = _scan_package_gateways(own_package, strict=False)
     entries = []
     targets: list[tuple[int, float | None]] = []
     result = {"owner_pid": owner_pid, "package": own_package, "gateways": entries}
-    for gateway in package_gateways(find_profile_gateway_processes(), own_package, _process_exe, os.environ):
+    for gateway in discovered:
         # Read before the pause: a gateway that then exits takes its PID record with it.
         sessions_only, idle_exit = _gateway_mode(gateway.home, gateway.pid)
         ack = pause_gateway_for_update(gateway.home)
@@ -144,11 +179,36 @@ def pause(owner_pid: int, record: Path, *, wait_seconds: float = 0.0) -> dict:
             {**entry, "exited": _wait_for_exit(pid, started, deadline)}
             for entry, (pid, started) in zip(entries, targets)
         ]
+        if not all(entry["exited"] for entry in reported):
+            return {
+                "owner_pid": owner_pid,
+                "package": own_package,
+                "gateways": reported,
+                "all_exited": False,
+                "verified": True,
+            }
+        try:
+            remaining = _scan_package_gateways(own_package, strict=True)
+        except Exception as exc:
+            return {
+                "owner_pid": owner_pid,
+                "package": own_package,
+                "gateways": reported,
+                "all_exited": False,
+                "verified": False,
+                "error": str(exc),
+            }
+        remaining_entries = [
+            {"pid": gateway.pid, "profile": gateway.profile, "home": str(gateway.home)}
+            for gateway in remaining
+        ]
         return {
             "owner_pid": owner_pid,
             "package": own_package,
             "gateways": reported,
-            "all_exited": all(entry["exited"] for entry in reported),
+            **({"remaining_gateways": remaining_entries} if remaining_entries else {}),
+            "all_exited": not remaining_entries,
+            "verified": True,
         }
     return result
 

@@ -46,6 +46,8 @@ export interface PackageUpdateHandoff {
 
 interface PauseHelperResult {
   all_exited?: unknown
+  verified?: unknown
+  error?: unknown
 }
 
 function parsePauseHelperResult(stdout: string): PauseHelperResult | null {
@@ -62,11 +64,17 @@ export function packageUpdateGateways(deps: PackageUpdateGatewaysDeps): PackageU
   const run = deps.run ?? runAppInstallerChecker
   const record = deps.record ?? packageGatewayPauseRecord(deps.ownerPid)
   const waitForExitSeconds =
-    typeof deps.waitForExitSeconds === 'number' && Number.isFinite(deps.waitForExitSeconds) && deps.waitForExitSeconds > 0
+    typeof deps.waitForExitSeconds === 'number' &&
+    Number.isFinite(deps.waitForExitSeconds) &&
+    deps.waitForExitSeconds > 0
       ? deps.waitForExitSeconds
       : undefined
 
-  const call = async (verb: 'pause' | 'cancel', args: string[], timeoutMs?: number): Promise<{ code: number; stdout: string }> => {
+  const call = async (
+    verb: 'pause' | 'cancel',
+    args: string[],
+    timeoutMs?: number
+  ): Promise<{ code: number; stdout: string }> => {
     const result = await run(deps.python, PACKAGE_UPDATE_GATEWAYS_MODULE, {
       args: [verb, ...args, '--record', record],
       env: { ...deps.env, PYTHONPATH: deps.pythonPath, HERMES_HOME: deps.hermesHome },
@@ -75,7 +83,9 @@ export function packageUpdateGateways(deps: PackageUpdateGatewaysDeps): PackageU
       onStderr: stderr => deps.log(`[updates] gateway ${verb} stderr: ${stderr.slice(0, 400)}`)
     })
 
-    deps.log(`[updates] gateway ${verb} for the package update: exit ${result.code} ${result.stdout.trim().slice(0, 2000)}`)
+    deps.log(
+      `[updates] gateway ${verb} for the package update: exit ${result.code} ${result.stdout.trim().slice(0, 2000)}`
+    )
 
     return result
   }
@@ -96,11 +106,19 @@ export function packageUpdateGateways(deps: PackageUpdateGatewaysDeps): PackageU
       if (waitForExitSeconds !== undefined) {
         const parsed = parsePauseHelperResult(result.stdout)
 
-        if (result.code !== 0 || parsed?.all_exited !== true) {
+        if (result.code === 0 && parsed?.all_exited === true) {
+          return
+        }
+
+        if (result.code === 0 && parsed?.all_exited === false && parsed.verified !== false) {
           throw new Error(
             "A background Hermes gateway is still running from this package. Wait for active work to finish or run 'hermes gateway stop', then retry the update."
           )
         }
+
+        throw new Error(
+          'Hermes could not verify that background gateways for this package stopped before installing the update. Check the Hermes logs and retry the update.'
+        )
       }
     },
     restore: async () => {

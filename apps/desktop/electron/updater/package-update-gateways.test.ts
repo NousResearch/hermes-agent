@@ -10,17 +10,33 @@ import { packageGatewayPauseRecord } from './relaunch-waiter'
 test('the package update pauses its gateways after the app backends stop, and a failed update cancels the pause first', async (): Promise<void> => {
   const events: string[] = []
 
-  const run = (async (python: string, module: string, options: { args?: readonly string[]; env?: NodeJS.ProcessEnv; waitForExit?: boolean }) => {
-    events.push(`${module} ${(options.args ?? []).join(' ')} home=${options.env?.HERMES_HOME} wait=${options.waitForExit}`)
+  const run = (async (
+    python: string,
+    module: string,
+    options: { args?: readonly string[]; env?: NodeJS.ProcessEnv; waitForExit?: boolean }
+  ) => {
+    events.push(
+      `${module} ${(options.args ?? []).join(' ')} home=${options.env?.HERMES_HOME} wait=${options.waitForExit}`
+    )
 
     return { code: 0, stdout: '{"gateways": []}' }
   }) as unknown as typeof runAppInstallerChecker
 
   const handoff = packageUpdateGateways({
-    python: 'python.exe', pythonPath: 'payload', env: {}, hermesHome: 'C:\\Users\\me\\.hermes', ownerPid: 77,
-    log: () => {}, run, record: 'C:\\Temp\\pause.json',
-    teardown: () => { events.push('teardown') },
-    restore: async () => { events.push('restore') }
+    python: 'python.exe',
+    pythonPath: 'payload',
+    env: {},
+    hermesHome: 'C:\\Users\\me\\.hermes',
+    ownerPid: 77,
+    log: () => {},
+    run,
+    record: 'C:\\Temp\\pause.json',
+    teardown: () => {
+      events.push('teardown')
+    },
+    restore: async () => {
+      events.push('restore')
+    }
   })
 
   await handoff.teardown()
@@ -46,8 +62,15 @@ test('each quitting app names its own pause record, so concurrent installs never
 
   for (const ownerPid of [77, 78]) {
     await packageUpdateGateways({
-      python: 'python.exe', pythonPath: 'payload', env: {}, hermesHome: 'home', ownerPid,
-      log: () => {}, run, teardown: () => {}, restore: async () => {}
+      python: 'python.exe',
+      pythonPath: 'payload',
+      env: {},
+      hermesHome: 'home',
+      ownerPid,
+      log: () => {},
+      run,
+      teardown: () => {},
+      restore: async () => {}
     }).teardown()
   }
 
@@ -65,31 +88,85 @@ test('waitForExitSeconds passes --wait-seconds, raises timeout, and succeeds onc
   }) as unknown as typeof runAppInstallerChecker
 
   await packageUpdateGateways({
-    python: 'python.exe', pythonPath: 'payload', env: {}, hermesHome: 'home', ownerPid: 91,
-    log: () => {}, run, record: 'C:\\Temp\\pause.json', waitForExitSeconds: 60,
-    teardown: () => {}, restore: async () => {}
+    python: 'python.exe',
+    pythonPath: 'payload',
+    env: {},
+    hermesHome: 'home',
+    ownerPid: 91,
+    log: () => {},
+    run,
+    record: 'C:\\Temp\\pause.json',
+    waitForExitSeconds: 60,
+    teardown: () => {},
+    restore: async () => {}
   }).teardown()
 
-  assert.deepEqual(seen, [{
-    args: ['pause', '--owner-pid', '91', '--wait-seconds', '60', '--record', 'C:\\Temp\\pause.json'],
-    timeoutMs: 80_000
-  }])
+  assert.deepEqual(seen, [
+    {
+      args: ['pause', '--owner-pid', '91', '--wait-seconds', '60', '--record', 'C:\\Temp\\pause.json'],
+      timeoutMs: 80_000
+    }
+  ])
 })
 
-test('waitForExitSeconds fails closed when a package gateway stays alive or the helper fails', async (): Promise<void> => {
+test('waitForExitSeconds reports a busy gateway only when the helper confirms all_exited is false', async (): Promise<void> => {
+  const run = (async () => ({
+    code: 0,
+    stdout: '{"gateways": [{"pid": 41, "exited": false}], "all_exited": false, "verified": true}'
+  })) as unknown as typeof runAppInstallerChecker
+
+  await assert.rejects(
+    () =>
+      packageUpdateGateways({
+        python: 'python.exe',
+        pythonPath: 'payload',
+        env: {},
+        hermesHome: 'home',
+        ownerPid: 92,
+        log: () => {},
+        run,
+        record: 'C:\\Temp\\pause.json',
+        waitForExitSeconds: 60,
+        teardown: () => {},
+        restore: async () => {}
+      }).teardown(),
+    /background Hermes gateway is still running.*hermes gateway stop/
+  )
+})
+
+test('waitForExitSeconds reports a verification failure instead of hermes gateway stop when the helper fails or cannot verify', async (): Promise<void> => {
   for (const response of [
-    { code: 0, stdout: '{"gateways": [{"pid": 41, "exited": false}], "all_exited": false}' },
-    { code: 1, stdout: '' }
+    { code: 1, stdout: '' },
+    { code: 0, stdout: 'not-json' },
+    { code: 0, stdout: '{"gateways": [], "all_exited": false, "verified": false, "error": "permission denied"}' }
   ]) {
     const run = (async () => response) as unknown as typeof runAppInstallerChecker
 
     await assert.rejects(
-      () => packageUpdateGateways({
-        python: 'python.exe', pythonPath: 'payload', env: {}, hermesHome: 'home', ownerPid: 92,
-        log: () => {}, run, record: 'C:\\Temp\\pause.json', waitForExitSeconds: 60,
-        teardown: () => {}, restore: async () => {}
-      }).teardown(),
-      /background Hermes gateway is still running/
+      () =>
+        packageUpdateGateways({
+          python: 'python.exe',
+          pythonPath: 'payload',
+          env: {},
+          hermesHome: 'home',
+          ownerPid: 93,
+          log: () => {},
+          run,
+          record: 'C:\\Temp\\pause.json',
+          waitForExitSeconds: 60,
+          teardown: () => {},
+          restore: async () => {}
+        }).teardown(),
+      (err: unknown) => {
+        if (!(err instanceof Error)) {
+          return false
+        }
+
+        assert.match(err.message, /could not verify that background gateways/i)
+        assert.doesNotMatch(err.message, /hermes gateway stop/i)
+
+        return true
+      }
     )
   }
 })

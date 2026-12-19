@@ -983,20 +983,33 @@ export class HermesGateway extends JsonRpcGatewayClient {
       })()
     }
 
-    // A question's owner is immutable even when a second profile attaches an
-    // equal stored session ID while the first card remains open.
-    const promptOwner =
-      method === 'clarify.lock' ? this.deliveredPrompts.get(String(params.request_id ?? '')) : undefined
+    if (method !== 'clarify.lock') {
+      return null
+    }
+
+    const id = String(params.request_id ?? '')
+
+    // A batch clarify server request (`srq-…`) locks on the generic wire.
+    if (id.startsWith('srq-')) {
+      return null
+    }
+
+    // A redial wipes the delivered-prompt record while the card stays up; the protocol's prompt cache
+    // outlives it (only a `.settled` frame drops an entry). Answer through it: `clarify.respond`'s attach
+    // re-resumes the session on this socket, so the authority's snapshot re-fences the prompt. The generic
+    // `clarify.lock` would only answer `expired`, clearing the card as if the answer had landed. A
+    // question's owner is immutable even when a second profile attaches an equal stored session ID.
+    const promptOwner = this.deliveredPrompts.get(id) ?? this.protocol.promptOwner(id, params.profile)
 
     if (!promptOwner) {
-      return null
+      throw new Error('Clarify prompt owner unavailable; reopen the session before answering')
     }
 
     const answer = typeof params.answer === 'string' ? params.answer : ''
 
     return this.request<T>(
       'clarify.respond',
-      { session_id: promptOwner.sessionId, profile: promptOwner.profile, request_id: params.request_id, answer },
+      { session_id: promptOwner.sessionId, profile: promptOwner.profile, request_id: id, answer },
       timeoutMs,
       signal
     )

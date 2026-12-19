@@ -574,7 +574,8 @@ class HostRuntime:
         args, kwargs = self._decode_args(params)
         base = _provider_base(obj)
         if base is not None:  # the ABC's annotations say what Hermes passed (``home_path: Path``)
-            args, kwargs = restore_arguments(declared_member(base, method), args, kwargs)
+            args, kwargs = restore_arguments(declared_member(base, method), args, kwargs,
+                                             declared_member(type(obj), method))
         value = self._run(getattr(obj, method)(*args, **kwargs))
         if method == "create_environment":
             from agent.terminal_env_provider import TerminalEnvironmentProvider

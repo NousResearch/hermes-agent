@@ -714,6 +714,10 @@ class PluginOAuth:
     def __init__(self, plugin_dir: Optional[Path], home: Callable[[], Path]) -> None:
         self._plugin_dir, self._home = plugin_dir, home
 
+    def declares(self, client: str) -> bool:
+        """Whether this plugin's ``oauth:`` block names *client*; a malformed block raises ``ValueError``."""
+        return self._plugin_dir is not None and any(c.id == client for c in _declared_clients(self._plugin_dir))
+
     def status(self, client: str) -> OAuthStatus:
         return self._run(client, _status)
 

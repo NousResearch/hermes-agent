@@ -30,7 +30,11 @@ if TYPE_CHECKING:
     from hermes_cli.plugin_events import PluginInventory, SubagentEvent
     from hermes_cli.plugin_media import PluginMedia
     from hermes_cli.plugin_oauth import PluginOAuth
+    from hermes_cli.plugin_sdk.backends import HostBackends
+    from hermes_cli.plugin_sdk.http import PluginHttp
+    from hermes_cli.plugin_sdk.facts import HostModels
     from hermes_cli.plugin_sdk.services import HostPolicy
+    from hermes_cli.plugin_sdk.sessions import HostSessions
     from hermes_cli.plugins import PluginManager
     from hermes_sdk.services import ProcessRole
 
@@ -69,6 +73,18 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         """Bind policy checks to the profile owning this plugin."""
         from hermes_cli.plugin_sdk.services import HostPolicy
         return HostPolicy(lambda: self._manager.owner_home)
+
+    @cached_property
+    def sessions(self) -> HostSessions:
+        """Stored sessions of the profile owning this plugin, and the calling session's chat."""
+        from hermes_cli.plugin_sdk.sessions import HostSessions
+        return HostSessions(self, lambda: self._manager.owner_home)
+
+    @cached_property
+    def models(self) -> HostModels:
+        """Model providers, models, account limits and call prices in the profile owning this plugin."""
+        from hermes_cli.plugin_sdk.facts import HostModels
+        return HostModels(lambda: self._manager.owner_home)
 
     def has_provider(self, family: str, name: str) -> bool:
         """Check a profile-scoped provider registration without loading or calling it."""
@@ -109,6 +125,20 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         require_declared_env(self.manifest, name)
         return get_secret(name)
 
+    def set_declared_secret(self, name: str, value: str) -> None:
+        """Save a ``requires_env`` value to this plugin's profile ``.env``. Refuses any other name and
+        a name the administrator pins (``ValueError``)."""
+        from hermes_cli.config import require_env_writable, save_env_value
+        from hermes_cli.plugins_loader import _plugin_home_scope
+
+        if not isinstance(value, str):
+            raise TypeError("A secret value must be a string")
+        if not any(name == (v.get("name") if isinstance(v, dict) else v) for v in self.manifest.requires_env):
+            raise ValueError(f"{self.plugin_id}: only names in requires_env can be saved; {name!r} is not one")
+        with _plugin_home_scope(self._manager.owner_home):
+            require_env_writable(name, "set")
+            save_env_value(name, value)
+
     def get_config(self, key: str, default: Any = None) -> Any:
         """Prefer per-entry settings, then entry config, then the plugin's original section."""
         from hermes_cli.config_defaults import DEFAULT_CONFIG
@@ -127,15 +157,19 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
             raise ValueError(f"Expected a mapping at plugins.{self.plugin_id}")
         return _facade()._nested_plugin_value(legacy, segments, default)
 
+    def _owns_provider(self, kind: str, key: str) -> bool:
+        """Whether this plugin holds the current active ``kind`` registration of ``key``."""
+        owner = next((r for r in reversed(self._manager._registration_order)
+                      if r.active and r.kind == kind and r.key == key), None)
+        return owner is not None and owner.plugin_key == self.plugin_id
+
     def provider_setting(self, family: str, name: str, key: str, default: object = None) -> object:
         """Read the current registration owner's public media settings, not credentials or config trees."""
         from hermes_cli.plugins_loader import _plugin_home_scope
 
         if family not in ("image_gen", "video_gen", "tts", "transcription") or key not in ("api", "key_env", "model"):
             raise ValueError("Expected a public media setting: api, key_env or model")
-        owner = next((r for r in reversed(self._manager._registration_order)
-                      if r.active and r.kind == f"{family}_provider" and r.key == name), None)
-        if owner is None or owner.plugin_key != self.plugin_id:
+        if not self._owns_provider(f"{family}_provider", name):
             raise ValueError("This plugin does not own the provider")
         with _plugin_home_scope(self._manager.owner_home):
             value = _facade()._nested_plugin_value(_facade().load_config_readonly(), (family, name, key), None)
@@ -158,6 +192,16 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
 
         manifest_dir = self.manifest.path if self.manifest.source != "entrypoint" else None
         return PluginOAuth(Path(manifest_dir) if manifest_dir else None, lambda: self._manager.owner_home)
+
+    @cached_property
+    def http(self) -> PluginHttp:
+        """Requests Hermes sends for this plugin in this manager's profile
+        (:class:`hermes_cli.plugin_sdk.http.PluginHttp`); a host remote facade on the owner process."""
+        from hermes_cli.plugin_sdk.http import PluginHttp
+
+        manifest_dir = self.manifest.path if self.manifest.source != "entrypoint" else None
+        return PluginHttp(Path(manifest_dir) if manifest_dir else None, lambda: self._manager.owner_home,
+                          self.policy, self.oauth)
 
     @cached_property
     def platform_actions(self):
@@ -279,6 +323,13 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         rebuilding the calling session's tools now (``/delegation``); a host remote facade on the owner process."""
         from agent.delegation_backends import DelegationBackends
         return DelegationBackends()
+
+    @cached_property
+    def backends(self) -> HostBackends:
+        """Backend selection and the settings of this plugin's own backends, in this manager's profile
+        (:class:`hermes_cli.plugin_sdk.backends.HostBackends`); a host remote facade on the owner process."""
+        from hermes_cli.plugin_sdk.backends import HostBackends
+        return HostBackends(lambda: self._manager.owner_home, self._owns_provider)
 
     @property
     def profile_name(self) -> str:
@@ -1143,4 +1194,3 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
 
 # Every mutating entry point plugins reach through ``ctx`` during register(), mixins included.
 ignore_registrars_after_abandoned_load(PluginContext)
-

@@ -7,14 +7,26 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol, TypedDict, get_args
 
+from .models import ModelFacts, UsageCost
+from .projection import Json
+
 if TYPE_CHECKING:
     from cron.execution_identity import CronExecution
+    from .invocation import CommandContext
     from hermes_cli.plugin_events import PluginInventory, RegisteredPlugin, RegisteredTool
     from hermes_cli.plugin_media import NativeImage, SpeechAudio, SpeechSettings, Transcript
 
 __all__ = [
+    "BackendInfo",
+    "Backends",
     "Choice",
+    "Completion",
     "CronExecution",
+    "HttpError",
+    "HttpFailure",
+    "HttpResponse",
+    "HttpService",
+    "Image",
     "LlmService",
     "MediaKind",
     "MediaService",
@@ -29,14 +41,22 @@ __all__ = [
     "OAuthStatus",
     "PluginInventory",
     "PolicyService",
+    "PostedMessage",
     "ProcessRole",
     "Profiles",
     "RedactionService",
     "RegisteredPlugin",
     "RegisteredTool",
+    "SecretsReader",
     "SecretsService",
     "Services",
+    "SessionHit",
+    "SessionInfo",
+    "SessionMessage",
+    "SessionOrigin",
+    "SessionReader",
     "SessionService",
+    "SessionUsage",
     "SettingsService",
     "SetupContext",
     "SpeechAudio",
@@ -46,15 +66,6 @@ __all__ = [
 ]
 
 MediaKind = Literal["audio", "images", "videos"]
-
-
-@dataclass(frozen=True, slots=True)
-class Choice:
-    """An answer displayed by label and returned by value."""
-
-    value: str
-    label: str
-    description: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,7 +98,7 @@ class SettingsService(Protocol):
         ...
 
 
-class SecretsService(Protocol):
+class SecretsReader(Protocol):
     """Only names in requires_env or optional_env are available."""
 
     def get(self, name: str) -> str | None: ...
@@ -97,23 +108,106 @@ class SecretsService(Protocol):
         ...
 
 
+class SecretsService(SecretsReader, Protocol):
+    """Declared secrets of the active profile, readable and, for `requires_env` names, writable."""
+
+    def set(self, name: str, value: str) -> None:
+        """Save a `requires_env` value to the active profile's environment file.
+
+        Raises `ValueError` for any other name and for a name the administrator pins.
+        """
+        ...
+
+
+Image = tuple[str, bytes]
+"""A picture for the model: `(mime type, bytes)`, such as `("image/png", data)`."""
+
+
+@dataclass(frozen=True, slots=True)
+class Completion:
+    """One structured answer. `data` is the parsed JSON value when the answer is one, else None.
+
+    `provider` and `model` name the route that answered. `cost` is Hermes' price for the call.
+    """
+
+    text: str
+    model: str
+    data: Json = None
+    provider: str = ""
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cost: UsageCost | None = None
+
+
 class LlmService(Protocol):
     """Complete a chat with the active profile's host-managed model.
 
     `task` selects an auxiliary task registered by this plugin. The host enforces
-    routing policy. `purpose` labels the call for usage reporting.
+    routing policy. `purpose` labels the call for usage reporting. `images` are sent
+    after the last user message; the model must read pictures.
     """
 
     def complete(
         self,
         messages: Sequence[Mapping[str, object]],
         *,
+        images: Sequence[Image] = (),
         max_tokens: int | None = None,
         task: str | None = None,
         purpose: str | None = None,
         temperature: float | None = None,
         timeout: float | None = None,
     ) -> str: ...
+
+    async def acomplete(
+        self,
+        messages: Sequence[Mapping[str, object]],
+        *,
+        images: Sequence[Image] = (),
+        max_tokens: int | None = None,
+        task: str | None = None,
+        purpose: str | None = None,
+        temperature: float | None = None,
+        timeout: float | None = None,
+    ) -> str:
+        """`complete` without blocking the event loop."""
+        ...
+
+    def structured(
+        self,
+        instructions: str,
+        inputs: Sequence[str | Image],
+        *,
+        schema: Mapping[str, object] | None = None,
+        system: str | None = None,
+        max_tokens: int | None = None,
+        task: str | None = None,
+        purpose: str | None = None,
+        temperature: float | None = None,
+        timeout: float | None = None,
+    ) -> Completion:
+        """Ask for one JSON value about *inputs* (text and pictures, at least one).
+
+        With a JSON *schema* the answer is validated against it and a mismatch raises
+        `ValueError`. An answer that is not JSON leaves `data` None.
+        """
+        ...
+
+    async def astructured(
+        self,
+        instructions: str,
+        inputs: Sequence[str | Image],
+        *,
+        schema: Mapping[str, object] | None = None,
+        system: str | None = None,
+        max_tokens: int | None = None,
+        task: str | None = None,
+        purpose: str | None = None,
+        temperature: float | None = None,
+        timeout: float | None = None,
+    ) -> Completion:
+        """`structured` without blocking the event loop."""
+        ...
 
 
 class RedactionService(Protocol):
@@ -153,6 +247,14 @@ class PolicyService(Protocol):
 
     def check_write(self, path: str | Path) -> str | None:
         """Return a write denial or None. This check does not grant approval."""
+        ...
+
+    def check_fetch(self, url: str) -> str | None:
+        """Return why Hermes would not fetch this URL server-side, or None.
+
+        Applies the secret-in-URL, site blocklist and private-address checks that `Services.http`
+        applies before it sends. Redirect targets need their own check.
+        """
         ...
 
     def check_navigation(self, url: str) -> NavigationDecision:
@@ -210,16 +312,23 @@ class MediaService(Protocol):
 OAuthState = Literal["signed_in", "signed_out", "sign_in_needed", "revoked"]
 """`sign_in_needed`: the plugin changed its `oauth:` entry since the user signed in."""
 
-OAuthFailure = Literal["sign_in_required", "refused", "failed"]
+HttpFailure = Literal["sign_in_required", "refused", "failed"]
+"""`refused`: Hermes policy forbids the URL, host or credential. `failed`: retry later."""
+
+OAuthFailure = HttpFailure
 """`refused`: an undeclared client or host, or a sign-in nobody can answer. `failed`: retry later."""
 
 
-class OAuthError(RuntimeError):
-    """A sign-in operation Hermes could not complete. The message is safe to show the user."""
+class HttpError(RuntimeError):
+    """A request Hermes did not send or could not complete. The message is safe to show the user."""
 
-    def __init__(self, message: str, reason: OAuthFailure = "failed") -> None:
+    def __init__(self, message: str, reason: HttpFailure = "failed") -> None:
         super().__init__(message)
-        self.reason: OAuthFailure = reason
+        self.reason: HttpFailure = reason
+
+
+class OAuthError(HttpError):
+    """A sign-in operation Hermes could not complete. The message is safe to show the user."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -237,8 +346,8 @@ class OAuthStatus:
 
 
 @dataclass(frozen=True, slots=True)
-class OAuthResponse:
-    """The API's answer. Hermes replaces the token it attached with `[REDACTED]`."""
+class HttpResponse:
+    """The server's answer. Hermes replaces a credential it attached with `[REDACTED]`."""
 
     status: int
     headers: Mapping[str, str]
@@ -250,6 +359,33 @@ class OAuthResponse:
 
     def json(self) -> object:
         return json.loads(self.body)
+
+
+OAuthResponse = HttpResponse
+
+
+class HttpService(Protocol):
+    """Requests Hermes sends for this plugin under the active profile's network policy."""
+
+    def request(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: Mapping[str, str] | None = None,
+        json: object = None,
+        content: bytes | None = None,
+        auth: str | None = None,
+        timeout: float = 30.0,
+    ) -> HttpResponse:
+        """Send one request and return the answer; a redirect is returned, never followed.
+
+        Without `auth`, the URL must pass `PolicyService.check_fetch` and every address the host
+        resolves at connect time must be public. `auth` names an `oauth:` client of this plugin or a
+        Hermes sign-in listed under `requires_auth`; Hermes attaches that credential only for the
+        client's or sign-in's own hosts. Raises `HttpError`, or `OAuthError` for an `oauth:` client.
+        """
+        ...
 
 
 class OAuthService(Protocol):
@@ -290,13 +426,234 @@ class OAuthService(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
+class SessionInfo:
+    """One stored conversation as a listing shows it. Times are epoch seconds."""
+
+    session_id: str
+    source: str
+    title: str | None
+    model: str | None
+    started_at: float
+    last_active: float | None
+    message_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class SessionMessage:
+    """One transcript row: its role and text, with the tool that produced a tool row."""
+
+    role: str
+    text: str
+    timestamp: float
+    tool_name: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SessionUsage:
+    """Token counts and spend recorded for one session."""
+
+    session_id: str
+    model: str | None
+    api_calls: int
+    input_tokens: int
+    output_tokens: int
+    cache_read_tokens: int
+    cache_write_tokens: int
+    reasoning_tokens: int
+    cost_usd: float | None
+    """The billed cost when the provider reported one, else Hermes' estimate; `None` without pricing."""
+
+
+@dataclass(frozen=True, slots=True)
+class SessionHit:
+    """One message matching a search, with a short excerpt around the match."""
+
+    session_id: str
+    role: str
+    snippet: str
+    timestamp: float | None
+
+
+class SessionReader(Protocol):
+    """The serving profile's stored conversations.
+
+    Reads skip background sources (`tool`, `oneshot`, `kanban`) in listings and search. A session
+    that is unknown or belongs to another profile reads as empty; reads never raise for it.
+    """
+
+    def list(self, *, limit: int = 20, offset: int = 0) -> tuple[SessionInfo, ...]:
+        """Sessions by last activity, newest first, skipping `offset` of them. `limit` is 1 to 100."""
+        ...
+
+    def transcript(self, session_id: str, *, limit: int | None = None) -> tuple[SessionMessage, ...]:
+        """The rows people see, oldest first. With `limit`, only the newest that many."""
+        ...
+
+    def usage(self, session_id: str) -> SessionUsage | None: ...
+
+    def search(self, query: str, *, limit: int = 20) -> tuple[SessionHit, ...]:
+        """Full-text search over message text, best matches first. `limit` is 1 to 100."""
+        ...
+
+    def delete(self, session_id: str) -> tuple[str, ...]:
+        """Delete a session with its compression lineage and delegated children; return the removed IDs.
+
+        Hermes refuses with `PermissionError` while a turn or compression holds the session, and
+        runs the usual cleanup and `hooks.session.deleted` subscribers after the delete.
+        """
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class Choice:
+    """One answer a picker offers: `value` is what the call returns."""
+
+    value: str
+    label: str
+    description: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class SessionOrigin:
+    """The messaging chat a session runs in, with the platform's own IDs."""
+
+    platform: str
+    chat_id: str
+    chat_type: str = ""
+    """`dm`, `group`, `channel` or `thread`, as the platform reported it."""
+    thread_id: str = ""
+    user_id: str = ""
+    user_name: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class PostedMessage:
+    """A message this plugin posted in the session's chat. A refused post has `ok` False and an `error` code."""
+
+    ok: bool
+    message_id: str | None
+    error: str | None
+    _edit: Callable[[str, str], "PostedMessage"] = field(repr=False, compare=False)
+
+    def edit(self, text: str) -> "PostedMessage":
+        """Replace the text in place, or post it again where the chat cannot edit.
+
+        Hermes edits only in the chat of the session the current call serves.
+        """
+        if not self.ok or self.message_id is None:
+            return self
+        return self._edit(self.message_id, text)
+
+
+@dataclass(frozen=True, slots=True)
+class BackendInfo:
+    """One selectable backend of a family: Hermes' own or an enabled plugin's.
+
+    `available` False carries the `reason` it cannot run (the user-facing fix). `route_keys` are a
+    delegation backend's own route-entry keys an editor may write.
+    """
+
+    name: str
+    label: str
+    summary: str = ""
+    available: bool = True
+    reason: str = ""
+    route_keys: tuple[str, ...] = ()
+
+
+class Backends(Protocol):
+    """The backend families' selection, and the settings of the plugin's own backends.
+
+    The family is `delegation` (`delegation.backend`); another family raises `ValueError`. Every
+    write goes to the active profile's config.yaml in one locked transaction and raises
+    `PermissionError` on a package-manager-managed install.
+    """
+
+    def list(self, family: str) -> tuple[BackendInfo, ...]:
+        """Hermes' own backends first (`default` for delegation), then every enabled plugin's,
+        unavailable ones included with their reason."""
+        ...
+
+    def selected(self, family: str) -> str:
+        """The family's saved choice (Hermes' default when unset)."""
+        ...
+
+    def select(self, family: str, name: str, *, now: "CommandContext | None" = None) -> None:
+        """Save *name* as the family's choice.
+
+        Running sessions keep what they were built with and pick it up from their next session.
+        `now` (the command being run) rebuilds that conversation's tools at its next turn instead
+        (one prompt-cache break; never a fork's or a subagent's). Raises `ValueError` for a backend
+        that cannot run, before anything is written, and when `now` names no conversation.
+        """
+        ...
+
+    def section(self, family: str) -> Mapping[str, Json]:
+        """Public routing defaults and only the settings of backends this plugin owns."""
+        ...
+
+    def config(self, name: str) -> Mapping[str, Json]:
+        """The settings block of backend *name*, one this plugin registered (a delegation backend's
+        is `delegation.backends.<name>`), as config.yaml has it now; empty when unset."""
+        ...
+
+    def update_config(self, name: str, change: Callable[[dict[str, Json]], None]) -> None:
+        """Read-modify-write that block: *change* edits a copy in place and the result is saved in
+        one transaction. When config.yaml changes in between, *change* runs again on the new
+        block. A backend this plugin did not register raises `ValueError`."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
 class SessionService:
-    """Session identity and access to the current turn's working directory and client."""
+    """The session a call serves: its identity, workspace and chat.
+
+    Every chat operation reaches only this session, as Hermes bound it for the current call.
+    """
 
     session_id: str
     _cwd: Callable[[], str] = field(repr=False)
     _surface: Callable[[], str] = field(repr=False)
     _cron: Callable[[], "CronExecution | None"] = field(repr=False)
+    _identity: Callable[[], tuple[str, SessionOrigin | None]] = field(repr=False)
+    _post: Callable[[str], PostedMessage] = field(repr=False)
+    _ask: Callable[[str, Sequence[Choice]], str | None] = field(repr=False)
+    _inject: Callable[[str], bool] = field(repr=False)
+
+    @property
+    def key(self) -> str:
+        """The gateway's route key for this conversation, empty outside a gateway session."""
+        return self._identity()[0]
+
+    @property
+    def origin(self) -> SessionOrigin | None:
+        """The messaging chat, or `None` for a local client, cron, or a call outside a session."""
+        return self._identity()[1]
+
+    @property
+    def chat_type(self) -> str:
+        """The origin's chat type, empty without a messaging chat."""
+        origin = self.origin
+        return origin.chat_type if origin is not None else ""
+
+    def post(self, text: str) -> PostedMessage:
+        """Show *text* in this session's chat now, outside the reply. Refusals come back as a result."""
+        return self._post(text)
+
+    def ask(self, question: str, choices: Sequence[Choice]) -> str | None:
+        """Ask the person to pick one choice and return its value.
+
+        Returns `None` when they cancel or nothing here can ask: only a synchronous slash
+        command can ask, on a surface with a picker.
+        """
+        return self._ask(question, tuple(choices))
+
+    def inject(self, text: str) -> bool:
+        """Queue *text* as the next user message of this session. `True` when a host accepted it.
+
+        A messaging chat requires `allow_gateway_injection: true` in this plugin's entry.
+        """
+        return self._inject(text)
 
     @property
     def cwd(self) -> str:
@@ -322,7 +679,7 @@ class ModelServices:
     """Read storage and declared secrets inside provider methods, not discovery."""
 
     _directory: Callable[[], Path] = field(repr=False)
-    secrets: SecretsService = field(repr=False)
+    secrets: SecretsReader = field(repr=False)
     version: str
 
     @property
@@ -341,6 +698,10 @@ class Services:
     redaction: RedactionService
     policy: PolicyService
     oauth: OAuthService
+    sessions: SessionReader
+    backends: Backends
+    http: HttpService
+    models: ModelFacts
     _media_service: Callable[[], MediaService] = field(repr=False)
     _directory: Callable[[], Path] = field(repr=False)
     _home: Callable[[], Path] = field(repr=False)

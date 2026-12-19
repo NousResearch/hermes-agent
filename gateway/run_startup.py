@@ -638,39 +638,19 @@ class GatewayStartupMixin:
         deferred pass over an already-selected list, collecting the resume tasks it starts."""
         if candidates is None and (candidates := self._resume_pending_candidates(platform)) is None:
             return 0
-        # Cold/reloading owner allowlists: prepared off the loop, then this same list is judged (#152902).
-        if started is None and (homes := self._unready_authorization_homes(self._restored_source(e) for e in candidates)):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-            task = self._retain_background_task(asyncio.create_task(self._resume_candidates_when_prepared(homes, candidates)))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        from gateway.run import _AGENT_PENDING_SENTINEL, _auto_continue_freshness_window
+        from gateway.run_restored_delivery import resumable
+        window = _auto_continue_freshness_window()
+        ready = [(e, r) for e in candidates if (r := resumable(self, e, window, recheck=started is not None))]
+        # Cold/reloading owner allowlists of resumable entries: those wait off the loop, the rest go now (#152902).
+        if started is None and (homes := self._unready_authorization_homes(r[0] for _, r in ready)):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            cold = [e for e, r in ready if self._authorization_home_for_source(r[0]) in homes]  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            ready = [(e, r) for e, r in ready if self._authorization_home_for_source(r[0]) not in homes]  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            task = self._retain_background_task(asyncio.create_task(self._resume_candidates_when_prepared(homes, cold)))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             if getattr(self, "_startup_restore_in_progress", False):  # the restore gate waits for it and its turns
                 self._startup_restore_tasks = [*(getattr(self, "_startup_restore_tasks", None) or []), task]
-            return 0
-        from gateway.run import (
-            _AGENT_PENDING_SENTINEL, _auto_continue_freshness_window, _is_fresh_gateway_interruption,
-        )
-        window = _auto_continue_freshness_window()
         scheduled = 0
-        for entry in candidates:
-            # Canonical admissions own restart decisions, including unknown pauses.
-            # Legacy synthetic resume must not race their restored FIFO.
-            from gateway.session_authorities import all_authorities, holds_admission
-            if any(holds_admission(authority, entry.session_id) for authority in all_authorities(self)):
-                continue
-            # Epoch math: the marker was stamped naive-local by the previous process, possibly
-            # on the other side of a DST change; wall-clock subtraction is off by the shift.
-            marker = entry.last_resume_marked_at or entry.updated_at
-            if not _is_fresh_gateway_interruption(marker, window_secs=window):
-                continue
-            # Already being resumed (e.g. scheduled at startup, still in-flight) — no second turn.
-            if self._is_session_running(entry.session_key):
-                continue
-            source = self._restored_source(entry)
-            adapter = self._delivery_adapter_for(source)
-            if adapter is None:
-                logger.debug(
-                    "Skipping auto-resume for %s: adapter not ready for %s", entry.session_key,
-                    getattr(source.platform, "value", source.platform),
-                )
-                continue
+        for entry, (source, adapter) in ready:
             if not self._resume_owner_authorized(entry.session_key, source):
                 continue
             # Claim the slot *before* spawning so an inbound message arriving before the task's first

@@ -38,6 +38,7 @@ from agent.auxiliary_custom_credentials import (
     _normalize_api_key, declared_custom_credential_identity, declared_custom_key_for_base_url, entry_pool_key,
     fast_catalog_provider)
 from agent.errors import InvalidProviderResponseError
+from agent.opencode_affinity import layer_caller_headers
 from agent.auxiliary_fallback_recovery import reapply_repairs
 from agent.auxiliary_managed_local import _is_managed_local_endpoint
 from agent.auxiliary_reasoning_floor import remember_reasoning_floor, with_reasoning_floor
@@ -3527,21 +3528,10 @@ def _prepare_same_provider_retry(
     )
     # Preserve per-request attribution headers (a profile's ``request_headers``) across the rebuilt-client
     # retry: dropping them would let a recovery retry silently lose capability gating (#60293).
-    _layer_caller_headers(retry_kwargs, extra_headers)
+    layer_caller_headers(retry_kwargs, extra_headers)
     retry_kwargs = reapply_repairs(retry_kwargs, repairs)  # a stripped field stays stripped
     _prepare_aux_media(retry_kwargs, request_provider, retry_base)
     return retry_client, retry_kwargs, request_provider
-
-
-def _layer_caller_headers(kwargs: dict, extra_headers: Optional[dict]) -> None:
-    """Lay a caller's ``extra_headers`` over the ones ``_build_call_kwargs`` added. The caller wins per
-    header name (any casing), but the session-affinity headers the build added stay: CommandCode refuses
-    a request without its session id (#172231), OpenCode Go without ``x-opencode-session``."""
-    if not extra_headers:
-        return
-    caller = {str(k).lower() for k in extra_headers}
-    built = {k: v for k, v in (kwargs.get("extra_headers") or {}).items() if str(k).lower() not in caller}
-    kwargs["extra_headers"] = {**built, **extra_headers}
 
 
 class _ClassifiedAttempt(Exception):
@@ -7246,7 +7236,7 @@ def _prepare_aux_request(
         tools=tools, timeout=effective_timeout, extra_body=effective_extra_body,
         reasoning_config=reasoning_config, base_url=base_info or resolved_base_url, task=task,
         no_progress_timeout=no_progress_timeout)
-    _layer_caller_headers(kwargs, extra_headers)
+    layer_caller_headers(kwargs, extra_headers)
     # Convert image blocks for Anthropic-compatible endpoints (e.g. MiniMax)
     client_base = str(getattr(client, "base_url", "") or "")
     _prepare_aux_media(kwargs, request_provider, client_base)

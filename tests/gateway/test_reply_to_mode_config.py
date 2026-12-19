@@ -56,3 +56,41 @@ def test_config_set_off_disables_reply_threading_for_a_secondary_profile(seconda
 def test_reply_to_mode_is_always_a_known_mode(raw, expected):
     data = {"enabled": True} if raw is None else {"enabled": True, "reply_to_mode": raw}
     assert PlatformConfig.from_dict(data).reply_to_mode == expected
+
+
+@pytest.mark.parametrize("platform", [Platform.TELEGRAM, Platform.DISCORD])
+@pytest.mark.parametrize("block", [
+    "  reply_to_mode: 'off'\n",
+    "  reply_to_mode: off\n",  # YAML 1.1 reads a bare off as False
+    "  extra:\n    reply_to_mode: 'off'\n",
+])
+def test_root_level_block_reply_to_mode_reaches_a_secondary_profile(secondary, platform, block):
+    """#172731: a root-level ``<platform>:`` block only reached ``reply_to_mode`` through the env
+    bridge, which a multiplexed secondary skips, so the secondary kept quoting every reply."""
+    (secondary / "config.yaml").write_text(
+        f"{platform.value}:\n  enabled: true\n{block}", encoding="utf-8")
+
+    cfg = _load_in_scope(secondary)
+
+    assert cfg.platforms[platform].reply_to_mode == "off"
+
+
+def test_root_level_block_reply_to_mode_beats_the_nested_one(secondary):
+    """Same precedence as the launch profile, where the root block's env bridge overrides the nested value."""
+    (secondary / "config.yaml").write_text(
+        "platforms:\n  telegram:\n    reply_to_mode: all\n"
+        "telegram:\n  enabled: true\n  reply_to_mode: 'off'\n", encoding="utf-8")
+
+    cfg = _load_in_scope(secondary)
+
+    assert cfg.platforms[Platform.TELEGRAM].reply_to_mode == "off"
+
+
+def test_authored_nested_extra_still_beats_the_root_block(secondary):
+    (secondary / "config.yaml").write_text(
+        "platforms:\n  telegram:\n    extra:\n      reply_to_mode: all\n"
+        "telegram:\n  enabled: true\n  reply_to_mode: 'off'\n", encoding="utf-8")
+
+    cfg = _load_in_scope(secondary)
+
+    assert cfg.platforms[Platform.TELEGRAM].reply_to_mode == "all"

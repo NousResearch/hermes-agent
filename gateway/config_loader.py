@@ -429,8 +429,15 @@ def apply_plugin_yaml_hooks(
             logger.debug("apply_yaml_config_fn for %s raised: %s", entry.name, e)
             continue
         if isinstance(seeded, dict) and seeded:
+            plat_data = _dict_slot(platforms_data, entry.name)
+            # ``reply_to_mode`` is a typed field: adapters read ``PlatformConfig.reply_to_mode``, never
+            # ``extra``. A hook seeds it so a multiplexed secondary, whose env bridge is skipped, still
+            # gets its own value (#172731); on the launch profile it equals what the hook bridged to env.
+            seeded = dict(seeded)
+            if "reply_to_mode" in seeded:
+                plat_data["reply_to_mode"] = seeded.pop("reply_to_mode")
             # Safe: seeded values already equal the authored ones for keys present in both.
-            _dict_slot(_dict_slot(platforms_data, entry.name), "extra").update(seeded)
+            _dict_slot(plat_data, "extra").update(seeded)
 
 
 def bridge_core_env_settings(yaml_cfg: dict, platforms_data: dict) -> None:

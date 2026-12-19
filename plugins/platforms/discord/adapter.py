@@ -6538,6 +6538,7 @@ def _apply_yaml_config(yaml_cfg: dict, discord_cfg: dict) -> dict | None:
     _discord_extra = discord_cfg.get("extra") if isinstance(discord_cfg.get("extra"), dict) else {}
     _discord_rtm = discord_cfg["reply_to_mode"] if "reply_to_mode" in discord_cfg else _discord_extra.get("reply_to_mode")
     if _discord_rtm is not None:
+        seeded_extra["reply_to_mode"] = _discord_rtm  # the loader moves it to the typed field (#172731)
         _env_default("DISCORD_REPLY_TO_MODE", "off" if _discord_rtm is False else str(_discord_rtm).lower())
     # Public config keys win over the generic ``extra`` form.
     _websocket_liveness_cfg = {**_discord_extra, **discord_cfg}

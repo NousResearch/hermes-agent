@@ -2078,7 +2078,7 @@ export function useSessionActions({
         // Neither a journal tail nor the live projection alone proves history
         // loaded. A painted thread is stronger evidence than stale list counts.
         if (needsHistoryRetry({
-          painted: keepsPaintedTranscript && currentMessages.length > 0,
+          painted: keepsPaintedTranscript ? currentMessages : null,
           resumed, page: prefetchMatchesResumedSession ? prefetchedResult?.messages : undefined,
           listed: sessionShouldHaveTranscript(stored), preferred: preferredMessages
         })) {

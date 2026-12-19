@@ -10,12 +10,13 @@ import { tailStateFromPage, type TranscriptTailState } from '@/store/transcript-
 import type { SessionMessagesResponse } from '@/types/hermes'
 
 import { chatMessageArraysEquivalent } from './message-equivalence'
+import { losesDurableHistory } from './pending-turn-identity'
 
 const FALLBACK_OLDER_PAGE_LIMIT = 4
 
 /** A history read without rows cannot replace a conversation already on screen. */
 export function shouldPaintSnapshot(current: ChatMessage[], snapshot: ChatMessage[]) {
-  return snapshot.length > 0 && !chatMessageArraysEquivalent(current, snapshot)
+  return snapshot.length > 0 && !losesDurableHistory(current, snapshot) && !chatMessageArraysEquivalent(current, snapshot)
 }
 
 function olderPageMatchesJournalAnchors(older: ChatMessage[], anchors: JournalFallbackAnchors): boolean {

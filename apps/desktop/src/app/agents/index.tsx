@@ -9,6 +9,7 @@ import { Codicon } from '@/components/ui/codicon'
 import { FadeText } from '@/components/ui/fade-text'
 import { GlyphSpinner } from '@/components/ui/glyph-spinner'
 import { type Translations, useI18n } from '@/i18n'
+import { fmtAge } from '@/lib/activity-age'
 import { AlertCircle, CheckCircle2 } from '@/lib/icons'
 import { useEnterAnimation } from '@/lib/use-enter-animation'
 import { cn } from '@/lib/utils'
@@ -127,24 +128,6 @@ const fmtDuration = (seconds: number | undefined, a: Translations['agents']) => 
 
 const fmtTokens = (value: number | undefined, a: Translations['agents']) =>
   value ? a.tokens(compactNumber(value)) : ''
-
-// Distinct contract from coarseElapsed: rounds to the second (this ticks live),
-// and hours are unbounded ("25h", never "1d"). Kept local on purpose.
-const fmtAge = (updatedAt: number, nowMs: number, a: Translations['agents']) => {
-  const s = Math.max(0, Math.round((nowMs - updatedAt) / 1000))
-
-  if (s < 2) {
-    return a.ageNow
-  }
-
-  if (s < 60) {
-    return a.ageSeconds(s)
-  }
-
-  const m = Math.floor(s / 60)
-
-  return m < 60 ? a.ageMinutes(m) : a.ageHours(Math.floor(m / 60))
-}
 
 const flatten = (nodes: readonly SubagentNode[]): SubagentNode[] =>
   nodes.flatMap(node => [node, ...flatten(node.children)])

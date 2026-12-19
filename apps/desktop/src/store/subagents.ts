@@ -53,17 +53,20 @@ const TOOL_PREVIEW_MAX = 96
 
 export const $subagentsBySession = atom<Record<string, SubagentProgress[]>>({})
 
-// A turn prunes display rows, not child identities. Keep retired IDs with the
-// session's current list so late starts/rosters cannot recreate completed work.
-// Clearing the session (or resetting the store) releases this history too.
-const retiredSubagents = new WeakMap<SubagentProgress[], Set<string>>()
+// Resume reuses the child ID but assigns a new delegation. Keep retired runs
+// across turn pruning, but release them when the owning session is cleared.
+const retiredSubagents = new WeakMap<SubagentProgress[], Map<string, Set<string>>>()
 
 function setSessionSubagents(sid: string, previous: SubagentProgress[], next: SubagentProgress[]) {
-  const retired = retiredSubagents.get(previous) ?? new Set<string>()
+  const retired = retiredSubagents.get(previous) ?? new Map<string, Set<string>>()
+  const current = new Map(next.map(item => [item.id, item.delegationId]))
 
   for (const item of previous) {
-    if (TERMINAL.has(item.status)) {
-      retired.add(item.id)
+    const replaced = item.delegationId && current.has(item.id) && current.get(item.id) !== item.delegationId
+    if (TERMINAL.has(item.status) || replaced) {
+      const runs = retired.get(item.id) ?? new Set<string>()
+      runs.add(item.delegationId ?? '')
+      retired.set(item.id, runs)
     }
   }
 
@@ -121,7 +124,10 @@ const compact = (text: string, max = PREVIEW_MAX) => {
   return line.length > max ? `${line.slice(0, max - 1)}…` : line
 }
 
-const toolLabel = (name: string) => name.split('_').filter(Boolean).map(capitalize).join(' ') || name
+export const liveToolName = (value: unknown): string | undefined =>
+  isStr(value) && /^[\w.:-]{1,128}$/.test(value) ? value : undefined
+
+export const toolLabel = (name: string) => name.split('_').filter(Boolean).map(capitalize).join(' ') || name
 
 const formatTool = (name: string, preview = '') => {
   const snippet = compact(preview, TOOL_PREVIEW_MAX)
@@ -208,10 +214,27 @@ function streamFromPayload(
   return out
 }
 
-function toProgress(payload: SubagentPayload, prev: SubagentProgress | undefined, eventType = ''): SubagentProgress {
-  const at = Date.now()
+function currentToolFor(eventType: string, payload: SubagentPayload, prev?: SubagentProgress) {
+  if (eventType === 'subagent.tool') {
+    return liveToolName(payload.tool_name)
+  }
+
+  // The relay batches names at tool START. Unlike a roster, a summary
+  // omitting current_tool says nothing about whether the call finished.
+  if (eventType === 'subagent.progress' && !Object.hasOwn(payload, 'current_tool')) {
+    return prev?.currentTool
+  }
+
+  return liveToolName(payload.current_tool)
+}
+
+function toProgress(
+  payload: SubagentPayload,
+  prev: SubagentProgress | undefined,
+  eventType = '',
+  at = Date.now()
+): SubagentProgress {
   const status = asStatus(payload.status, eventType === 'subagent.complete')
-  const tool = str(payload.tool_name)
   const stream = streamFromPayload(payload, status, eventType, at).reduce(appendStream, prev?.stream ?? [])
   const filesRead = strList(payload.files_read)
   const filesWritten = strList(payload.files_written)
@@ -237,11 +260,42 @@ function toProgress(payload: SubagentPayload, prev: SubagentProgress | undefined
     filesWritten: filesWritten.length ? filesWritten : (prev?.filesWritten ?? []),
     stream,
     summary: str(payload.summary) || timeoutSummary(payload) || prev?.summary || undefined,
-    currentTool: TERMINAL.has(status) ? undefined : tool || prev?.currentTool
+    currentTool: status === 'running' ? currentToolFor(eventType, payload, prev) : undefined
   }
 }
 
+function rosterProgress(payload: SubagentPayload, prev?: SubagentProgress) {
+  const projected = toProgress(payload, prev)
+  projected.startedAt = (num(payload.started_at) ?? 0) * 1000 || prev?.startedAt || projected.startedAt
+  projected.updatedAt = (num(payload.last_activity_at) ?? 0) * 1000 || prev?.updatedAt || projected.startedAt
+
+  // last_tool is historical even when current_tool is null. Seed cold
+  // history only; a repeated snapshot must not append over newer live text.
+  if (!projected.stream.length && str(payload.last_tool)) {
+    projected.stream = [{ at: projected.updatedAt, kind: 'tool', text: formatTool(str(payload.last_tool)) }]
+  }
+
+  return projected
+}
+
 const failedDelegationId = (p: SubagentPayload) => `delegation:${str(p.delegation_id)}:${num(p.task_index) ?? 0}`
+
+function runTransition(
+  list: SubagentProgress[],
+  id: string,
+  prev: SubagentProgress | undefined,
+  run: string,
+  canStart: boolean
+) {
+  const retired = retiredSubagents.get(list)?.get(id)
+  if (retired && (!run || retired.has('') || retired.has(run))) {
+    return 'ignore'
+  }
+  if (!prev || (run && prev.delegationId && run !== prev.delegationId)) {
+    return canStart ? 'start' : 'ignore'
+  }
+  return TERMINAL.has(prev.status) ? 'ignore' : 'update'
+}
 
 /** Reconcile a scoped, race-checked snapshot without replacing stream history.
  *  `failedDelegations` are durable failed tasks the live roster no longer holds
@@ -260,26 +314,19 @@ export function reconcileSubagentSnapshot(
   for (const payload of children) {
     const id = str(payload.subagent_id)
 
-    if (!id || retiredSubagents.get(previous)?.has(id)) {
+    if (!id) {
       continue
     }
 
     const index = next.findIndex(item => item.id === id)
     const prev = next[index]
 
-    if (prev && TERMINAL.has(prev.status)) {
+    const transition = runTransition(previous, id, prev, str(payload.delegation_id), true)
+    if (transition === 'ignore') {
       continue
     }
 
-    const projected = toProgress(payload, prev)
-    projected.startedAt = (num(payload.started_at) ?? 0) * 1000 || prev?.startedAt || projected.startedAt
-    projected.updatedAt = prev?.updatedAt ?? projected.startedAt
-
-    // A roster records the last tool, not a currently executing call. Seed cold
-    // activity only; a repeated snapshot must not append over newer live text.
-    if (!projected.stream.length && str(payload.last_tool)) {
-      projected.stream = [{ at: projected.updatedAt, kind: 'tool', text: formatTool(str(payload.last_tool)) }]
-    }
+    const projected = rosterProgress(payload, transition === 'start' ? undefined : prev)
 
     if (index < 0) {
       next.push(projected)
@@ -375,23 +422,25 @@ export function pruneDelegateFallbackSubagents(sid: string) {
   setSessionSubagents(sid, list, next)
 }
 
-export function upsertSubagent(sid: string, payload: SubagentPayload, createIfMissing = true, eventType?: string) {
+export function upsertSubagent(
+  sid: string,
+  payload: SubagentPayload,
+  createIfMissing = true,
+  eventType?: string,
+  occurredAt?: number
+) {
   const map = $subagentsBySession.get()
   const list = getSubagentsForSession(map, sid) ?? []
   const id = idOf(payload)
   const idx = list.findIndex(item => item.id === id)
 
-  if (retiredSubagents.get(list)?.has(id) || (idx < 0 && !createIfMissing)) {
+  const transition = runTransition(list, id, list[idx], str(payload.delegation_id), createIfMissing)
+  if (transition === 'ignore') {
     return
   }
 
-  const prev = idx >= 0 ? list[idx] : undefined
-
-  if (prev && TERMINAL.has(prev.status)) {
-    return
-  }
-
-  const next = toProgress(payload, prev, eventType)
+  const prev = transition === 'start' ? undefined : list[idx]
+  const next = toProgress(payload, prev, eventType, occurredAt ? occurredAt * 1000 : undefined)
   const nextList = idx >= 0 ? list.map(item => (item.id === id ? next : item)) : [...list, next]
 
   setSessionSubagents(sid, list, nextList)

@@ -10,8 +10,11 @@ import { numberValue, parseMaybeObject } from './fallback-model'
  * all three of those views of the same child.
  */
 export interface DelegateRow {
-  /** Latest relayed activity, oldest → newest. The card tickers the tail. */
+  /** Public summary only: the raw stream includes previews and reasoning. */
   activity: string[]
+  currentTool?: string
+  startedAt?: number
+  updatedAt?: number
   durationSeconds?: number
   goal: string
   id: string
@@ -110,7 +113,10 @@ export function delegateRowsFromCall(args: unknown, result: unknown, toolCallId 
 
 function fromSubagent(live: SubagentProgress, fallbackId: string, fallbackGoal: string): DelegateRow {
   return {
-    activity: live.stream.map(entry => entry.text).filter(Boolean),
+    activity: live.summary ? [live.summary] : [],
+    currentTool: live.currentTool,
+    startedAt: live.startedAt,
+    updatedAt: live.updatedAt,
     durationSeconds: live.durationSeconds,
     goal: live.goal || fallbackGoal,
     id: live.id || fallbackId,

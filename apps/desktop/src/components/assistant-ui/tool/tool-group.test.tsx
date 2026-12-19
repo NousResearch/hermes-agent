@@ -1,10 +1,12 @@
 import { type ThreadMessage } from '@assistant-ui/react'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { atom } from 'nanostores'
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { TurnActivityContext } from '@/app/chat/turn-activity'
 import { $displayTimestamps } from '@/store/display-timestamps'
 import { clearAllPrompts, setApprovalRequest } from '@/store/prompts'
-import { $activeSessionId } from '@/store/session'
+import { $activeSessionId, $busy, $turnStartedAt } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 import { clearDismissedToolRows } from '@/store/tool-dismiss'
 import { $toolDisclosureStates } from '@/store/tool-view'
@@ -92,6 +94,7 @@ function pendingOnlyMessage(): ThreadMessage {
       {
         type: 'tool-call',
         toolCallId: 'term-only',
+        timestamp: Date.now() / 1000 - 37,
         toolName: 'terminal',
         args: { command: 'sleep 10' },
         argsText: JSON.stringify({ command: 'sleep 10' })
@@ -533,6 +536,64 @@ describe('flat tool list approval surfacing', () => {
     await waitFor(() => {
       expect(screen.queryByLabelText('Dismiss')).toBeNull()
     })
+  })
+
+  it('resumes the running tool clock without echoing the command into the live label', async ({ onTestFinished }) => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(createdAt.getTime())
+    onTestFinished(() => {
+      clock.mockRestore()
+    })
+
+    const { container } = render(<GroupHarness message={pendingOnlyMessage()} />)
+    const title = await waitFor(() => {
+      const label = container.querySelector('[data-slot="tool-title"]')
+      expect(label?.textContent).toContain('Terminal')
+      return label
+    })
+
+    expect(title?.textContent).not.toContain('sleep 10')
+    const row = title?.closest('[data-slot="tool-block"]')
+    expect(row?.querySelector('[data-slot="activity-timer"]')?.textContent).toBe('37s')
+    expect(row?.textContent).toContain('updated 37s ago')
+  })
+
+  it.for(['search_files', 'read_file'])('isolates read activity from %s', async (sibling, { onTestFinished }) => {
+    const now = createdAt.getTime()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    const turn = now - 48000
+    $busy.set(true)
+    $turnStartedAt.set(turn)
+    onTestFinished(() => {
+      clock.mockRestore()
+      $busy.set(false)
+      $turnStartedAt.set(null)
+    })
+
+    const snapshot = { sessionId: 'sess-1', turn, currentTool: 'read_file', updatedAt: now - 12000 }
+    const activity = atom(snapshot)
+    const message = {
+      ...pendingOnlyMessage(),
+      content: ['read_file', sibling].map((toolName, i) => ({
+        type: 'tool-call',
+        toolName,
+        toolCallId: `call-${i}`,
+        timestamp: now / 1000 - 37 + i,
+        args: {},
+        argsText: '{}'
+      }))
+    } as ThreadMessage
+    const { container } = render(
+      <TurnActivityContext.Provider value={activity}>
+        <GroupHarness message={message} />
+      </TurnActivityContext.Provider>
+    )
+
+    const titles = () => container.querySelectorAll('[data-slot="tool-title"]')
+    await waitFor(() => expect(titles()).toHaveLength(2))
+    const row = (index: number) => titles()[index].closest('[data-slot="tool-block"]')?.textContent
+    act(() => activity.set({ ...snapshot, updatedAt: now }))
+    expect(row(1)).toContain('updated 36s ago')
+    expect(row(0)).toContain(sibling === 'read_file' ? 'updated 37s ago' : 'updated now')
   })
 
   it('does not show dismiss for pending tool rows', async () => {

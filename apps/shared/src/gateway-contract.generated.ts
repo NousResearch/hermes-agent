@@ -2689,6 +2689,7 @@ export interface SessionForeignImportResult {
 export interface SubagentListResult {
   subagents?: SubagentSnapshot[]
   delegations?: FailedDelegation[]
+  turn_activity?: TurnActivity | null
 }
 /** ``methods_subagents._SUBAGENT_SNAPSHOT_FIELDS`` projection of one live child record. */
 export interface SubagentSnapshot {
@@ -2702,6 +2703,8 @@ export interface SubagentSnapshot {
   status?: SubagentStatus | null
   tool_count?: number | null
   last_tool?: string | null
+  current_tool?: string | null
+  last_activity_at?: number | null
   accepting_steer?: boolean | null
   child_session_id?: string | null
 }
@@ -2716,6 +2719,11 @@ export interface FailedDelegation {
   error?: string | null
   dispatched_at?: number | null
   completed_at?: number | null
+}
+export interface TurnActivity {
+  started_at: number
+  current_tool: string | null
+  last_activity_at: number | null
 }
 export interface SubagentRosterResult {
   sessions?: SubagentRosterEntry[]

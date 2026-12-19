@@ -93,6 +93,7 @@ import {
   transcriptBackfillAvailable
 } from './transcript-backfill'
 import { advanceSessionTranscriptWindow, type SessionWindowMemo } from './transcript-window'
+import { TurnActivityProvider } from './turn-activity'
 import { useChatAgentScope } from './use-chat-agent-scope'
 import { useChatBarState } from './use-chat-bar-state'
 import { chatOwnerRoute } from './use-chat-owner'
@@ -494,7 +495,9 @@ export const ChatView = memo(function ChatView(props: ChatViewProps) {
 
   return (
     <ComposerSurfaceProvider value={composerSurfaceId}>
-      <ChatViewContent {...props} />
+      <TurnActivityProvider>
+        <ChatViewContent {...props} />
+      </TurnActivityProvider>
     </ComposerSurfaceProvider>
   )
 })

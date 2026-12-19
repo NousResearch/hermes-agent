@@ -712,6 +712,8 @@ class SubagentSnapshot(Result):
     status: SubagentStatus | None = None
     tool_count: int | None = None
     last_tool: str | None = None
+    current_tool: str | None = None
+    last_activity_at: float | None = None
     accepting_steer: bool | None = None
     #: The child's own stored session (``session.transcript`` reads it by ``subagent_id``); None until it has one.
     child_session_id: str | None = None
@@ -729,11 +731,18 @@ class FailedDelegation(Result):
     completed_at: float | None = None
 
 
+class TurnActivity(Result):
+    started_at: float
+    current_tool: str | None
+    last_activity_at: float | None
+
+
 class SubagentListResult(Result):
     """``delegations``: recently failed async delegation tasks for the session (durable store), newest first."""
 
     subagents: list[SubagentSnapshot] = Field(default_factory=list)
     delegations: list[FailedDelegation] = Field(default_factory=list)
+    turn_activity: TurnActivity | None = None
 
 
 method("subagent.list", params=SessionParams, result=SubagentListResult,

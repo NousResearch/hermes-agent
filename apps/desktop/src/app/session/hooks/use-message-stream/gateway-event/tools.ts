@@ -270,7 +270,8 @@ export function handleToolEvent(ctx: GatewayEventContext): boolean {
         sessionId,
         payload as Record<string, unknown>,
         event.type === 'subagent.spawn_requested' || event.type === 'subagent.start',
-        event.type
+        event.type,
+        occurredAt
       )
 
       // A finished subagent may have handed off a running background process

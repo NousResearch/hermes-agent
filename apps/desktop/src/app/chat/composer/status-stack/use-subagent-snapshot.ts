@@ -1,21 +1,53 @@
+import type { SubagentListResult } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useContext, useEffect, useRef } from 'react'
 
+import { useSessionView } from '@/app/chat/session-view'
+import { TurnActivityContext } from '@/app/chat/turn-activity'
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
+import { pendingSessionReplay } from '@/store/gateway'
 import { $liveWorkRoster, latestRosterKindAt } from '@/store/live-work-roster'
 import { $gatewayState, $sessions, lineageAliases } from '@/store/session'
 import { knownOwnerForSession, requestForOwnedSession } from '@/store/session-states'
-import { $subagentsBySession, reconcileSubagentSnapshot, type SubagentPayload } from '@/store/subagents'
+import { $subagentsBySession, liveToolName, reconcileSubagentSnapshot } from '@/store/subagents'
 
 export const rejectUnownedSubagentRequest = async <T>(): Promise<T> => {
   throw new Error('Subagent owner unavailable')
 }
 
+// A replayed start can refer to the same child as a newer resumed run. Drain
+// replay before reading the roster. If reconnect interrupts the read, take
+// one fresh snapshot; further reconnects use the normal gateway-state effect.
+async function readAfterReplay(sessionId: string, stillOwned: () => boolean) {
+  let replay = pendingSessionReplay(sessionId)
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (replay && (!(await replay) || !stillOwned())) {
+      return
+    }
+
+    const before = $subagentsBySession.get()[sessionId]
+    const snapshot = await requestForOwnedSession<SubagentListResult>(
+      sessionId,
+      rejectUnownedSubagentRequest,
+      'subagent.list',
+      { session_id: sessionId }
+    )
+    replay = pendingSessionReplay(sessionId)
+    if (!replay) {
+      return { before, snapshot }
+    }
+  }
+}
+
 /** Hydrate even an empty composer; live events remain authoritative over reads.
- *  `poll` keeps the 5s safety-net refresh — armed only while live subagents
+ *  `poll` keeps the 5s safety-net refresh — armed only while the turn or its workers
  *  exist; one-shot hydrate, focus refresh, and `$liveWorkRoster` backstop
  *  cover idle panes without periodic RPCs. */
 export function useSubagentSnapshot(sessionId: string | null, poll = true, storedSessionId: string | null = null) {
+  const view = useSessionView()
+  const busy = useStore(view.$busy)
+  const turn = useStore(view.$turnStartedAt)
+  const activity = useContext(TurnActivityContext)
   const gatewayState = useStore($gatewayState)
   const paneVisible = usePaneVisible()
   const stateRef = useRef({ failures: 0, gen: 0, pending: false })
@@ -33,22 +65,37 @@ export function useSubagentSnapshot(sessionId: string | null, poll = true, store
 
     const gen = state.gen
     state.pending = true
-    const before = $subagentsBySession.get()[sessionId]
     const owner = JSON.stringify(knownOwnerForSession(sessionId))
+    const stillOwned = () => state.gen === gen && owner === JSON.stringify(knownOwnerForSession(sessionId))
 
     try {
-      const snapshot = await requestForOwnedSession<{
-        delegations?: SubagentPayload[]
-        subagents: SubagentPayload[]
-      }>(sessionId, rejectUnownedSubagentRequest, 'subagent.list', { session_id: sessionId })
+      const result = await readAfterReplay(sessionId, stillOwned)
+      if (result && state.gen === gen) {
+        if (!stillOwned()) {
+          activity?.set(null)
+          return
+        }
 
-      if (state.gen === gen) {
-        if (
-          owner === JSON.stringify(knownOwnerForSession(sessionId)) &&
-          before === $subagentsBySession.get()[sessionId] &&
-          Array.isArray(snapshot.subagents)
-        ) {
-          reconcileSubagentSnapshot(sessionId, snapshot.subagents, snapshot.delegations ?? [])
+        const { before, snapshot } = result
+        const live = snapshot.turn_activity
+        activity?.set(
+          busy && live
+            ? {
+                sessionId,
+                turn,
+                startedAt: live.started_at ? live.started_at * 1000 : undefined,
+                updatedAt: live.last_activity_at ? live.last_activity_at * 1000 : undefined,
+                currentTool: liveToolName(live.current_tool)
+              }
+            : null
+        )
+
+        if (before === $subagentsBySession.get()[sessionId] && Array.isArray(snapshot.subagents)) {
+          reconcileSubagentSnapshot(
+            sessionId,
+            snapshot.subagents.map(row => ({ ...row })),
+            snapshot.delegations?.map(row => ({ ...row }))
+          )
         }
 
         state.failures = 0
@@ -56,6 +103,7 @@ export function useSubagentSnapshot(sessionId: string | null, poll = true, store
     } catch {
       // Older backends retain their event-fed frame; don't hot-loop a missing RPC.
       if (state.gen === gen) {
+        activity?.set(null)
         state.failures++
       }
     } finally {
@@ -63,7 +111,7 @@ export function useSubagentSnapshot(sessionId: string | null, poll = true, store
         state.pending = false
       }
     }
-  }, [sessionId])
+  }, [activity, busy, sessionId, turn])
 
   useEffect(() => {
     const state = stateRef.current
@@ -87,16 +135,17 @@ export function useSubagentSnapshot(sessionId: string | null, poll = true, store
 
     return () => {
       state.gen += 1
+      activity?.set(null)
       window.removeEventListener('focus', retry)
     }
-  }, [sessionId, gatewayState, paneVisible, refresh])
+  }, [activity, sessionId, gatewayState, paneVisible, refresh])
 
   useEffect(() => {
     if (!sessionId || !paneVisible) {
       return
     }
 
-    if (poll) {
+    if (poll || busy) {
       const timer = window.setInterval(() => {
         if (document.visibilityState === 'visible') {
           void refresh()
@@ -124,5 +173,5 @@ export function useSubagentSnapshot(sessionId: string | null, poll = true, store
     syncFromRoster()
 
     return $liveWorkRoster.listen(syncFromRoster)
-  }, [paneVisible, poll, refresh, sessionId, storedSessionId])
+  }, [busy, paneVisible, poll, refresh, sessionId, storedSessionId])
 }

@@ -3,6 +3,7 @@ import { useStore } from '@nanostores/react'
 import { type FC, type ReactNode, useEffect, useMemo, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
+import { ActivityAge, useTurnActivity } from '@/app/chat/turn-activity'
 import {
   activitySignature,
   lastPartIsSettledTool,
@@ -31,6 +32,7 @@ import { parseModelLoadWait, sessionProviderWait } from '@/store/provider-wait'
 import { $showReasoning } from '@/store/reasoning-disclosure'
 import { $currentModel, $currentProvider } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
+import { toolLabel } from '@/store/subagents'
 import { type DraftingTool, sessionDraftingTool } from '@/store/tool-drafting'
 import type { LocalModelLoadProgress } from '@/types/hermes'
 
@@ -281,7 +283,8 @@ export const ResponseLoadingIndicator: FC<{ thinking?: boolean }> = ({ thinking 
   const portal = usePortalShell()
   const modelName = useSessionModelName()
   const { compacting, drafting, providerWait, turnStartedAt } = useThreadSessionStatus()
-  const elapsed = useElapsedSeconds(true, undefined, turnStartedAt)
+  const activity = useTurnActivity()
+  const elapsed = useElapsedSeconds(true, undefined, activity?.startedAt ?? turnStartedAt)
   // Track when hidden reasoning started separately from turnStartedAt so a long
   // pre-first-token wait does not immediately label fresh reasoning "Still thinking".
   const [thinkingState, setThinkingState] = useState<{ active: boolean; since: number | undefined }>(() => ({
@@ -294,7 +297,8 @@ export const ResponseLoadingIndicator: FC<{ thinking?: boolean }> = ({ thinking 
   }
 
   const thinkingElapsed = useElapsedSeconds(thinking, undefined, thinkingState.since)
-  const hint = useStatusHint(compacting, drafting, providerWait)
+  const hint = useStatusHint(compacting, drafting, providerWait) ||
+    (!thinking && activity?.currentTool ? toolLabel(activity.currentTool) : '')
   // Renderer-synthesized load bar: covers loads the backend's wait loop
   // can't narrate (gateway still initializing, or an auxiliary call — not
   // the main request — triggered the autoload). A real wait frame wins.
@@ -326,6 +330,7 @@ export const ResponseLoadingIndicator: FC<{ thinking?: boolean }> = ({ thinking 
           {waitStatus.label}
         </span>
       )}
+      <ActivityAge updatedAt={activity?.updatedAt} />
       <ActivityTimerText aria-hidden={true} seconds={elapsed} />
     </StatusRow>
   )
@@ -385,6 +390,7 @@ interface TurnActivityRowProps {
 const TurnActivityRow: FC<TurnActivityRowProps> = ({ active, elapsed, hint, localLoad, modelName, waitKind }) => {
   const { t } = useI18n()
   const portal = usePortalShell()
+  const activity = useTurnActivity()
   const waitStatus = resolveWaitStatus({
     copy: t.assistant.thread,
     elapsed,
@@ -416,6 +422,7 @@ const TurnActivityRow: FC<TurnActivityRowProps> = ({ active, elapsed, hint, loca
               {waitStatus.label}
             </span>
           )}
+          <ActivityAge updatedAt={activity?.updatedAt} />
           <ActivityTimerText aria-hidden={true} seconds={elapsed} />
         </>
       )}

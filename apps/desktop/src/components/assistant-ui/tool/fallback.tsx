@@ -19,6 +19,7 @@ import {
 } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
+import { ActivityAge, useTurnActivity } from '@/app/chat/turn-activity'
 import { AnsiText } from '@/components/assistant-ui/ansi-text'
 import { MarkdownImage } from '@/components/assistant-ui/markdown-text'
 import { SET_THEME_TOOL, setThemeCall } from '@/components/assistant-ui/theme-picker/args'
@@ -54,6 +55,7 @@ import { cn } from '@/lib/utils'
 import { recordPreviewArtifact } from '@/store/preview-status'
 import { sessionCommandApprovalPending } from '@/store/prompts'
 import { usePortalShell } from '@/store/shell-variant'
+import { liveToolName, toolLabel } from '@/store/subagents'
 import { $showToolActivity } from '@/store/tool-activity'
 import { $toolRowDismissed, dismissToolRow } from '@/store/tool-dismiss'
 import { $toolProgressFor, formatToolProgress } from '@/store/tool-progress'
@@ -86,7 +88,6 @@ import {
   toolEntryDisclosureId,
   type ToolPart,
   type ToolStatus,
-  type ToolTitleAction,
   type ToolView
 } from './fallback-model'
 import { isToolCallPart, summarizeToolRun } from './run-summary'
@@ -340,14 +341,17 @@ function ToolTitle({
   legendary,
   status,
   title,
-  titleAction
+  toolName
 }: {
   isPending: boolean
   legendary?: boolean
   status: ToolStatus
   title: string
-  titleAction?: ToolTitleAction
+  toolName: string
 }) {
+  const { t } = useI18n()
+  const name = liveToolName(toolName)
+
   return (
     <span className="min-w-0 truncate" data-slot="tool-title">
       <FadeText
@@ -359,15 +363,7 @@ function ToolTitle({
           legendary && !isPending && 'tool-memory-legendary-title text-transparent'
         )}
       >
-        {isPending && titleAction ? (
-          <>
-            {titleAction.prefix}
-            {titleAction.text}
-            {titleAction.suffix}
-          </>
-        ) : (
-          title
-        )}
+        {isPending ? (name ? toolLabel(name) : t.agents.running) : title}
       </FadeText>
     </span>
   )
@@ -384,7 +380,26 @@ function useDisclosureOpen(disclosureId: string, fallbackOpen = false): boolean 
 }
 
 /** A running row's trailing meta: live MCP progress (`42% · message`, when the server sends it) + the timer. */
-function ToolRunningMeta({ seconds, toolCallId = '' }: { seconds: number; toolCallId?: string }) {
+function ToolRunningMeta({ disclosureId, part }: { disclosureId: string; part: ToolPart }) {
+  const { timestamp, toolCallId = '' } = part
+  const startedAt = timestamp ? timestamp * 1000 : undefined
+  const seconds = useElapsedSeconds(true, `tool:${disclosureId}`, startedAt)
+  const activity = useTurnActivity()
+  // Results wait for the whole batch. The snapshot names a tool, not a call,
+  // so a sibling with the same name makes the heartbeat ambiguous.
+  const ownsActivity = useAuiState(
+    state =>
+      Boolean(activity?.currentTool) &&
+      activity?.currentTool === part.toolName &&
+      !state.message.parts.some(
+        other =>
+          other.type === 'tool-call' &&
+          other.toolCallId !== toolCallId &&
+          other.toolName === part.toolName &&
+          other.result === undefined &&
+          !('completedAt' in other && other.completedAt !== undefined)
+      )
+  )
   const sessionId = useStore(useSessionView().$runtimeId) ?? ''
   const progress = useMemo(() => $toolProgressFor(sessionId, toolCallId), [sessionId, toolCallId])
   const progressText = formatToolProgress(useStore(progress))
@@ -396,6 +411,7 @@ function ToolRunningMeta({ seconds, toolCallId = '' }: { seconds: number; toolCa
           {progressText}
         </span>
       )}
+      <ActivityAge updatedAt={ownsActivity ? Math.max(activity?.updatedAt ?? 0, startedAt ?? 0) : startedAt} />
       <ActivityTimerText className={SCAFFOLD_META_CLASS} seconds={seconds} />
     </>
   )
@@ -570,7 +586,6 @@ function ToolEntry({ part }: ToolEntryProps) {
   // so they paint statically without a settle cascade. The wrapping group
   // handles its own enter animation, so embedded children skip it.
   const enterRef = useEnterAnimation(messageRunning && !embedded, `tool-entry:${disclosureId}`)
-  const elapsed = useElapsedSeconds(isPending, `tool:${disclosureId}`)
 
   // A stopped turn is not evidence that an unobserved tool succeeded. Use a
   // presentation-only completion marker, never manufacture a result.
@@ -685,6 +700,7 @@ function ToolEntry({ part }: ToolEntryProps) {
 
   // Landed memory write gets gold→purple chrome instead of the plain scaffold grey.
   const memoryLegendary = !isPending && part.toolName === 'memory' && view.status === 'success'
+  const filePath = !isPending && isFileEdit ? view.subtitle : undefined
   const memoryMetaClass = memoryLegendary ? 'tool-memory-legendary-meta' : undefined
 
   // The header trailing slot only carries the live duration timer while the
@@ -695,7 +711,7 @@ function ToolEntry({ part }: ToolEntryProps) {
   const trailing = !embedded ? (
     <span className="flex shrink-0 items-center gap-1.5">
       <TimelineTimestamp className={SCAFFOLD_META_CLASS} completedAt={completedAt} timestamp={timestamp} />
-      {isPending && <ToolRunningMeta seconds={elapsed} toolCallId={toolCallId} />}
+      {isPending && <ToolRunningMeta disclosureId={disclosureId} part={stablePart} />}
     </span>
   ) : undefined
 
@@ -766,11 +782,11 @@ function ToolEntry({ part }: ToolEntryProps) {
         >
           <span
             className="flex min-w-0 items-center gap-1.5"
-            title={isFileEdit && view.subtitle ? view.subtitle : undefined}
+            title={filePath}
           >
             <ToolGlyph
               copy={copy}
-              filePath={isFileEdit ? view.subtitle : undefined}
+              filePath={filePath}
               icon={view.icon}
               legendary={memoryLegendary}
               status={leadingStatus(isPending, view.status)}
@@ -780,7 +796,7 @@ function ToolEntry({ part }: ToolEntryProps) {
               legendary={memoryLegendary}
               status={view.status}
               title={view.title}
-              titleAction={view.titleAction}
+              toolName={toolName}
             />
             {!isPending && view.countLabel && <span className={cn(SCAFFOLD_META_CLASS, memoryMetaClass)} data-slot="tool-meta">{view.countLabel}</span>}
             {/* Diff line counts keep the diff palette; they are not success / danger statuses. */}

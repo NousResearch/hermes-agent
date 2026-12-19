@@ -1456,6 +1456,24 @@ def _children_activity_from_token(token: Any, now: float) -> Optional[list]:
     return out
 
 
+def live_gateway_delegations(*, home_key: str, session_keys: frozenset[str], owners: frozenset[str]) -> list[dict[str, Any]]:
+    """Only live unit metadata. A chat key survives /new; the durable owner and profile must also match.
+
+    Read worker activity from the live registry instead of invoking progress callbacks: the stale monitor's
+    batch token includes children which already finished, and a sampler can itself be blocked.
+    """
+    if not session_keys or not owners:
+        return []
+    with _records_lock:
+        return [
+            {"delegation_id": r["delegation_id"], "status": r["status"], "dispatched_at": r["dispatched_at"],
+             "stalled_after_quiet_seconds": r.get("_stall_quiet_seconds"), "progress_at": r.get("_progress_ts")}
+            for r in _records.values()
+            if r.get("status") in _LIVE_STATES and r.get("_home") == home_key
+            and r.get("session_key") in session_keys and r.get("parent_session_id") in owners
+        ]
+
+
 def list_async_delegations() -> list[dict[str, Any]]:
     """Snapshot of async delegations (running + recently completed) without callables or private
     monitor bookkeeping; adds computed live fields for UIs (``seconds_since_progress``,

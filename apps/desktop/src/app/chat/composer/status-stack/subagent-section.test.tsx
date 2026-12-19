@@ -41,7 +41,8 @@ it('shows live work only from the composer session and keeps it hidden after col
   const header = screen.getByRole('button', { name: /5 Subagents/ })
   fireEvent.click(header)
   expect(screen.getByText('Task 0')).toBeTruthy()
-  expect(screen.getByText('Reading actual source')).toBeTruthy()
+  expect(screen.queryByText('Reading actual source')).toBeNull()
+  expect(screen.getByText(/updated now/)).toBeTruthy()
   fireEvent.click(header)
   expect(screen.queryByText('Task 0')).toBeNull()
   expect(screen.queryByText('Task 4')).toBeNull()
@@ -51,7 +52,8 @@ it('shows live work only from the composer session and keeps it hidden after col
   fireEvent.click(header)
   expect(screen.getByText('Task 0')).toBeTruthy()
   expect(screen.getByText('Task 4')).toBeTruthy()
-  expect(screen.getByText('More progress')).toBeTruthy()
+  expect(screen.queryByText('More progress')).toBeNull()
+  expect(screen.getByText('Running')).toBeTruthy()
   view.rerender(
     <MemoryRouter initialEntries={['/settings']}>
       <ComposerStatusStack queue={null} sessionId="empty" />
@@ -62,6 +64,8 @@ it('shows live work only from the composer session and keeps it hidden after col
 
 it('collapses a single worker and its selected detail using the caret, preserving the steering draft', () => {
   upsertSubagent('owner', { subagent_id: 'child', goal: 'Single task' })
+  upsertSubagent('owner', { subagent_id: 'child', text: 'private plan' }, false, 'subagent.thinking')
+  upsertSubagent('owner', { subagent_id: 'child', tool_name: 'terminal', tool_preview: 'private args' }, false, 'subagent.tool')
 
   const view = render(
     <MemoryRouter initialEntries={['/settings']}>
@@ -72,6 +76,9 @@ it('collapses a single worker and its selected detail using the caret, preservin
   fireEvent.click(screen.getByRole('button', { name: /1 Subagent/ }))
   fireEvent.click(screen.getByRole('button', { name: /Single task/ }))
   expect(view.container.querySelector('[data-slot="composer-subagent-detail"]')).toBeTruthy()
+  const detail = view.container.querySelector('[data-slot="composer-subagent-detail"]')
+  expect(detail?.textContent).toContain('Terminal')
+  expect(detail?.textContent).not.toContain('private')
   const draft = screen.getByRole('textbox')
   fireEvent.change(draft, { target: { value: 'Keep this draft' } })
   const header = screen.getByRole('button', { name: /1 Subagent/ })

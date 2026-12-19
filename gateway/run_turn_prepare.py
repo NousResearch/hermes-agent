@@ -90,7 +90,7 @@ def _default_model_if_unset(model, runtime_kwargs: dict):
     return model
 
 
-def _recover_or_remember_model(runner, skey, model):
+def _recover_or_remember_model(runner, skey, model, *, remember=True):
     """Last step of ``_resolve_session_agent_runtime``: remember a good model, recover an empty one."""
     # Final safety net: an empty model (transient config-cache miss) makes every API call 400 and
     # the session goes silent — reuse the last model resolved for this session, else process-wide.
@@ -108,7 +108,7 @@ def _recover_or_remember_model(runner, skey, model):
                 "empty; see #35314)", skey or "", _recovered,
             )
             model = _recovered
-    else:
+    elif remember:
         # Cache the good resolution for future recovery turns.
         if skey:
             runner._session_state(skey).conversation.last_resolved_model = model
@@ -309,7 +309,8 @@ class GatewayTurnPrepareMixin:
             return _resolve_policy_agent_runtime(self, policy, fallback=fallback, record_notice=record_notice)
         skey = self._resolve_session_key_or_none(source, session_key)
         model = _resolve_gateway_model(user_config)
-        if skey:
+        # Status reads persisted overrides separately and must not install one into a live session.
+        if skey and record_notice:
             self._rehydrate_session_model_override(skey)
         _override_state = self._peek_session_state(skey) if skey else None
         override = _override_state.conversation.model_override if _override_state else None
@@ -346,7 +347,7 @@ class GatewayTurnPrepareMixin:
                                    "session's last-known credential", override["provider"], exc)
                     if override_runtime.get("credential_pool") is None:
                         override_runtime["credential_pool"] = _credential_pool_for_provider(override.get("provider"), override_model, override.get("base_url"))
-                    return _recover_or_remember_model(self, skey, override_model), override_runtime
+                    return _recover_or_remember_model(self, skey, override_model, remember=record_notice), override_runtime
                 # Layering the override on the default runtime sent its model to the default provider's
                 # endpoint (openai-codex on the Nous URL). Run this turn on the whole default route and say
                 # so; the persisted override is kept, so the next turn retries it.
@@ -359,7 +360,7 @@ class GatewayTurnPrepareMixin:
                     # retain the user's selected transport/options and clear an absent pool.
                     override_runtime.update(
                         api_key=override["api_key"], credential_pool=override["credential_pool"])
-                    return _recover_or_remember_model(self, skey, override_model), override_runtime
+                    return _recover_or_remember_model(self, skey, override_model, remember=record_notice), override_runtime
         if runtime_kwargs is None:
             # The default provider serves a provider-less /model or channel model: resolve (and fall back) for it.
             ch = _channel_override(self, source)
@@ -390,7 +391,7 @@ class GatewayTurnPrepareMixin:
             set_pending_fallback(*(() if replaced else (notice, primary_route)))
 
         model = _default_model_if_unset(model, runtime_kwargs)
-        return _recover_or_remember_model(self, skey, model), runtime_kwargs
+        return _recover_or_remember_model(self, skey, model, remember=record_notice), runtime_kwargs
 
     def _resolve_turn_agent_config(self, user_message: str, model: str, runtime_kwargs: dict, *,
                                    tier: Any = _TIER_FROM_RUNNER) -> dict:

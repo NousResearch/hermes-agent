@@ -6,15 +6,19 @@ from __future__ import annotations
 import logging
 import asyncio
 import hashlib
-import os
 import re
 import time
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from agent.account_usage import fetch_account_usage, render_account_usage_lines
 from agent.i18n import t
+from agent.secret_scope import get_secret_str
 from gateway.config import Platform
 from gateway.platforms.event import MessageEvent
+from gateway.session_identity import identity_of
+from gateway.session_policy import profile_target
+from gateway.session_stall import resolve_session_idle_seconds_from_activity
 from gateway.session_transcript import TranscriptReadError
 from hermes_cli.status_report import STATUS_STAMP, build_status_fields
 from persistence.core.errors import FenceStale
@@ -22,7 +26,8 @@ from persistence.core.errors import FenceStale
 if TYPE_CHECKING:
     from contextlib import AbstractContextManager
 
-    from gateway.session import SessionSource
+    from gateway.run import GatewayRunner
+    from gateway.session import SessionEntry, SessionSource
 
 # Log-record parity with gateway/run.py and the origin module.
 logger = logging.getLogger("gateway.run")
@@ -206,6 +211,14 @@ def _fallback_suffix(agent, shown_model: str) -> str:
     return t("gateway.shared.fallback_model_suffix", primary=primary) if primary else ""
 
 
+def _status_model_lines(model: str, provider: str, agent=None) -> list[str]:
+    if not model:
+        return []
+    label = (t("gateway.status.model_provider", model=model, provider=provider) if provider
+             else t("gateway.status.model", model=model))
+    return [label + _fallback_suffix(agent, model)]
+
+
 def _context_compressor_lines(agent, ctx, used: int) -> list[str]:
     """/context full view: auto-compression threshold/headroom, compression count + last savings,
     and cumulative throughput (labelled as throughput, NOT context size)."""
@@ -239,29 +252,55 @@ def _context_compressor_lines(agent, ctx, used: int) -> list[str]:
     return lines
 
 
-def _agents_delegation_lines(d: dict) -> list[str]:
-    """/agents rows for one background delegation. Live per-child activity comes from the
-    registry's progress sampler: api calls, current tool, seconds since last activity."""
-    goal = _clip(" ".join(str(d.get("goal") or "").split()), 70)
-    status = d.get("status", "?")
-    row = f"- `{d.get('delegation_id', '?')}` · {status}"
-    quiet = d.get("stalled_after_quiet_seconds")
+@dataclass(frozen=True)
+class _ChatActivity:
+    route: str
+    work_routes: frozenset[str]
+    entry: SessionEntry | None
+    agent: Any
+    owners: frozenset[str]
+    worker_sessions: dict[str, str]
+    lines: list[str]
+
+
+def _elapsed(started: float | None) -> str:
+    from terminal_backends.process_registry import format_uptime_short
+    if not started or started <= 0:
+        return ""
+    return " · " + format_uptime_short(int(time.time() - started))
+
+
+def _worker_line(agent, started, *, index=None) -> str:
+    """Only structured telemetry. Descriptions can contain tool arguments or private model text."""
+    from gateway.run import _AGENT_PENDING_SENTINEL
+    if agent is _AGENT_PENDING_SENTINEL:
+        return t("gateway.agents.state_starting") + _elapsed(started)
+    summary = _quiet_sync(lambda: agent.get_activity_summary())
+    if not isinstance(summary, dict):
+        summary = {}
+    tool = _clean_str(summary.get("current_tool"))
+    doing = t("gateway.agents.state_running")
+    if re.fullmatch(r"[A-Za-z0-9_.:-]+(?:, [A-Za-z0-9_.:-]+)*", tool):
+        doing = t("gateway.busy.running_tool", tool=f"`{_clip(tool, 100)}`")
+    if index is not None:
+        calls = summary.get("api_call_count")
+        doing = t("gateway.agents.child_row", index=index, calls=calls if isinstance(calls, int) else "?", doing=doing)
+    idle = resolve_session_idle_seconds_from_activity(summary)
+    line = doing + _elapsed(started)
+    if idle is not None:
+        line += t("gateway.agents.active_ago", seconds=f"{idle:.0f}")
+    return line
+
+
+def _delegation_line(unit: dict) -> str:
+    status = unit["status"]
+    row = f"- `{unit['delegation_id']}` · {status}" + _elapsed(unit["dispatched_at"])
+    quiet = unit["stalled_after_quiet_seconds"]
     if status == "stalling" and quiet is not None:
         row += t("gateway.agents.no_progress", seconds=f"{quiet:.0f}")
-    elif status != "stalling" and d.get("seconds_since_progress", 0) >= 60:
-        row += t("gateway.agents.quiet_for", seconds=f"{d['seconds_since_progress']:.0f}")
-    if goal:
-        row += f" · {goal}"
-    lines = [row]
-    for i, child in enumerate(d.get("children_activity") or []):
-        if not isinstance(child, dict):
-            continue
-        tool = child.get("current_tool")
-        doing = f"`{tool}`" if tool else t("gateway.agents.between_turns")
-        part = t("gateway.agents.child_row", index=i + 1, calls=child.get("api_calls", "?"), doing=doing)
-        idle = child.get("seconds_since_activity")
-        lines.append(part + (t("gateway.agents.active_ago", seconds=f"{idle:.0f}") if idle is not None else ""))
-    return lines
+    elif status == "running" and unit["progress_at"] and (age := time.time() - unit["progress_at"]) >= 60:
+        row += t("gateway.agents.quiet_for", seconds=f"{age:.0f}")
+    return row
 
 
 def _usage_agent_stats_lines(agent) -> list[str]:
@@ -313,32 +352,55 @@ class GatewayStatusCommandsMixin:
     if TYPE_CHECKING:
         def _profile_scope_for_source(self, source: SessionSource) -> AbstractContextManager: ...
 
-    async def _handle_status_command(self, event: MessageEvent) -> str:
+    async def _handle_status_command(self: GatewayRunner, event: MessageEvent) -> str:
         """Handle /status command. A caller granted ``status-egress`` without ``status`` gets only the
         egress proxy status (what /egress showed), never the session's status."""
-        from gateway.run import _AGENT_PENDING_SENTINEL
         source = event.source
         if self._check_slash_access(source, "status") and not self._check_slash_access(source, "status-egress"):
             return await asyncio.to_thread(self._egress_status_text, source)
-        session_entry = await self.async_session_store.get_or_create_session(source)
-        session_key = session_entry.session_key
-        # Keep the sentinel distinct: a starting/pending run is not a usable agent for
-        # model/context display, but it still occupies the session slot.
-        agent = self._running_agents.get(session_key)
+        # Authorization is the receiving bot's; persistence and live workers belong to the routed profile.
+        async with await asyncio.to_thread(self._async_profile_scope_for_source, source):
+            return await self._session_status(source, await self._chat_activity(source))
+
+    def _first_contact_route(self: GatewayRunner, source: SessionSource) -> tuple[str, str]:
+        """Show the bound profile's configured route without requiring a provider runtime."""
+        from gateway.run import _load_gateway_config, _resolve_gateway_model
+        from hermes_cli.model_switch import resolve_effective_model
+
+        config = _load_gateway_config()
+        channel = self._channel_override_for(source)
+        model = resolve_effective_model(None, channel, _resolve_gateway_model(config))
+        _, provider = profile_target(config)
+        return model, (channel and channel.provider) or provider
+
+    async def _status_details(
+        self: GatewayRunner, source: SessionSource, snapshot: _ChatActivity,
+    ) -> tuple[list[str], str]:
+        from gateway.run import _AGENT_PENDING_SENTINEL
+        session_key, session_entry = snapshot.route, snapshot.entry
+        agent, activity = snapshot.agent, snapshot.lines
+        lines = [t("gateway.status.header"), ""]
+        if session_entry is None:
+            model, provider = await asyncio.to_thread(self._first_contact_route, source)
+            lines += _status_model_lines(model, provider)
+            lines.append(t("gateway.status.agent_running", state=t("gateway.status.state_no")))
+            return lines, provider
         is_running = agent is not None and agent is not _AGENT_PENDING_SENTINEL
-        # Pending /queue follow-ups (slot + overflow).
-        adapter = self.adapters.get(source.platform) if source else None
-        queue_depth = self._queue_depth(session_key, adapter=adapter)
         title, session_row, db_total_tokens, persisted_route = await self._status_session_db_facts(
             session_entry.session_id
         )
         # Prefer the live or cached agent (actual runtime route + context compressor); fall back
         # to an active /model override, then SessionDB metadata + last_prompt_tokens so /status
-        # stays useful between turns. Rehydrate first so this precedence survives gateway restarts.
+        # stays useful between turns. Never install a persisted pin just to display it.
         status_agent = agent if is_running else self._cached_agent_for(session_key)
-        self._rehydrate_session_model_override(session_key)
-        active_override = self._session_model_override(session_key) or {}
-        if (status_agent is None or status_agent is _AGENT_PENDING_SENTINEL) and not active_override.get("model"):
+        sid = _clean_str(getattr(status_agent, "session_id", None))
+        if sid and sid not in snapshot.owners:
+            status_agent = None
+        active_override = self._session_model_override(session_key)
+        if not activity and active_override is None:
+            active_override = await asyncio.to_thread(self._load_session_model_override, session_key)
+        active_override = active_override or {}
+        if not activity and status_agent is None and not active_override.get("model"):
             # Nothing resident and no /model pin: the next turn runs the channel/config default, so a
             # SessionDB route recorded under an older default is history, not the current model.
             default_route = await asyncio.to_thread(self._status_next_turn_route, source, session_key)
@@ -346,7 +408,7 @@ class GatewayStatusCommandsMixin:
         model_name, provider_name, context_used, context_total, route = _status_model_route(
             status_agent, active_override, persisted_route, session_row, session_entry
         )
-        if not context_total and model_name:
+        if not activity and not context_total and model_name:
             # Same resolver /context uses (off-loop: it can probe /models). A window the resolver only
             # invented (unknown model → DEFAULT_FALLBACK_CONTEXT) stays hidden rather than being shown
             # as a real limit; the occupancy-only line below is honest for that case.
@@ -357,19 +419,14 @@ class GatewayStatusCommandsMixin:
         fields = build_status_fields(
             session_entry.session_id, None, session_row, title=title, model=model_name, provider=provider_name,
             created=session_entry.created_at, last_activity=session_entry.updated_at,
-            tokens=db_total_tokens, agent_running=is_running,
+            tokens=db_total_tokens, agent_running=is_running or bool(snapshot.worker_sessions),
         )
-        lines = [t("gateway.status.header"), "",
-                 t("gateway.status.session_id", session_id=fields["session_id"])]
+        lines.append(t("gateway.status.session_id", session_id=fields["session_id"]))
         if fields["title"]:
             lines.append(t("gateway.status.title", title=fields["title"]))
         lines += [t("gateway.status.created", timestamp=fields["created"]),
                   t("gateway.status.last_activity", timestamp=fields["last_activity"])]
-        fallback = _fallback_suffix(status_agent, fields["model"])
-        if fields["model"] and fields["provider"]:
-            lines.append(t("gateway.status.model_provider", model=fields["model"], provider=fields["provider"]) + fallback)
-        elif fields["model"]:
-            lines.append(t("gateway.status.model", model=fields["model"]) + fallback)
+        lines += _status_model_lines(fields["model"], fields["provider"], status_agent)
         from agent.context_breakdown import context_display_source
         mark = "~" if context_display_source(getattr(status_agent, "context_compressor", None)) != "provider_usage" else ""
         if context_total:
@@ -382,15 +439,26 @@ class GatewayStatusCommandsMixin:
         elif context_used:
             lines.append(t("gateway.status.context_used", used=mark + _fmt(context_used)))
         state = t("gateway.status.state_yes") if fields["agent_running"] else t("gateway.status.state_no")
+        if agent is _AGENT_PENDING_SENTINEL:
+            state = t("gateway.agents.state_starting")
         lines += [t("gateway.status.tokens", tokens=fields["tokens"]),
                   t("gateway.status.agent_running", state=state)]
+        lines += activity
+        return lines, fields["provider"]
+
+    async def _session_status(self: GatewayRunner, source: SessionSource, snapshot: _ChatActivity) -> str:
+        if snapshot.entry is None and snapshot.lines:
+            # The turn can already be starting before its session row exists.
+            return "\n".join([t("gateway.status.header"), *snapshot.lines])
+        adapter = self._delivery_adapter_for(source)
+        queue_depth = self._queue_depth(snapshot.route, adapter=adapter)
+        lines, provider = await self._status_details(source, snapshot)
         if queue_depth:
             lines.append(t("gateway.status.queued", count=queue_depth))
         if source.platform == Platform.TELEGRAM:  # the only platform whose turns record a network wait
             lines += await asyncio.to_thread(self._status_wait_lines, session_entry.session_id)
         if source.platform == Platform.MATRIX:
-            scope = getattr(self.adapters.get(Platform.MATRIX), "_matrix_session_scope",
-                            os.getenv("MATRIX_SESSION_SCOPE", "auto"))
+            scope = getattr(adapter, "_matrix_session_scope", get_secret_str("MATRIX_SESSION_SCOPE", "auto"))
             lines += [
                 "",
                 t("gateway.status.matrix_scope_header"),
@@ -399,11 +467,16 @@ class GatewayStatusCommandsMixin:
                 t("gateway.status.matrix_scope_thread", thread_id=source.thread_id or t("gateway.shared.none_value")),
                 t("gateway.status.matrix_scope_mode", scope=scope),
                 t("gateway.status.matrix_scope_key",
-                  session_key=self._redact_matrix_session_key(session_key)),
+                  session_key=self._redact_matrix_session_key(snapshot.route)),
             ]
-        lines += ["", t("gateway.status.platforms", platforms=', '.join(p.value for p in self.adapters))]
-        lines += await asyncio.to_thread(self._status_account_usage_lines, source, fields["provider"])
-        lines += await asyncio.to_thread(self._status_egress_lines, source)
+        identity = identity_of(source)
+        profile = identity.runtime_profile if identity else source.profile
+        adapters = await asyncio.to_thread(self._adapters_for_profile, profile)
+        lines += ["", t("gateway.status.platforms", platforms=", ".join(str(p.value) for p in adapters))]
+        # Do not wait on optional network or Docker probes while reporting a live turn.
+        if not snapshot.lines:
+            lines += await asyncio.to_thread(self._status_account_usage_lines, source, provider)
+            lines += await asyncio.to_thread(self._status_egress_lines, source)
         return "\n".join(lines)
 
     def _status_wait_lines(self, session_id) -> list[str]:
@@ -609,58 +682,84 @@ class GatewayStatusCommandsMixin:
             return _resolve_gateway_model_context(model_name or None, route)
         return await _quiet(lambda: asyncio.to_thread(_resolve))
 
-    async def _handle_agents_command(self, event: MessageEvent) -> str:
-        """Handle /agents command - list active agents and running tasks."""
+    async def _chat_activity(self: GatewayRunner, source: SessionSource) -> _ChatActivity:
+        """Snapshot the routed conversation. A chat key survives /new; only compression keeps ownership."""
+        from agent.subagents.background import live_gateway_delegations
+        from agent.subagents.registry import live_workers
         from gateway.run import _AGENT_PENDING_SENTINEL
-        from terminal_backends.process_registry import format_uptime_short, process_registry
-        now = time.time()
-        current_session_key = self._session_key_for_source(event.source)
-        agent_rows: list[dict] = []
-        for session_key, agent in (getattr(self, "_running_agents", {}) or {}).items():
-            pending = agent is _AGENT_PENDING_SENTINEL
-            _started_state = self._peek_session_state(session_key)
-            agent_rows.append({
-                "session_key": session_key,
-                "elapsed": max(0, int(now - float((_started_state.turn.started_ts if _started_state else 0.0) or now))),
-                "state": t("gateway.agents.state_starting") if pending else t("gateway.agents.state_running"),
-                "session_id": "" if pending else str(getattr(agent, "session_id", "") or ""),
-                "model": "" if pending else str(getattr(agent, "model", "") or ""),
-            })
-        agent_rows.sort(key=lambda row: row["elapsed"], reverse=True)
-        procs = _quiet_sync(process_registry.list_sessions, [])
-        running_processes = [p for p in procs if p.get("status") == "running"]
-        background_tasks = [task for task in (getattr(self, "_background_tasks", set()) or set())
-                            if hasattr(task, "done") and not task.done()]
+        from gateway.session_ancillary import turn_lineage
+        from gateway.session_detached import chat_running_key, detached_key
+        from hermes_constants import hermes_home_key
+        from persistence_assembly import Persistence
 
-        # Background (async) delegations — delegate_task(background=true).
-        # Live per-child activity comes from the registry's progress sampler (#51690): api calls, current
-        # tool, seconds since last activity.
-        from agent.subagents.background import list_async_delegations
-        delegations = [d for d in _quiet_sync(list_async_delegations, [])
-                       if d.get("status") in ("running", "stalling", "finalizing")]
+        route = self._session_key_for_source(source)
+        entry = await self.async_session_store.lookup_by_session_key(route)
+        target = entry.session_id if entry else None
+        key = route
+        if target and not self._is_session_running(route):
+            key = await asyncio.to_thread(chat_running_key, self, route, entry)
+        owners = frozenset({target}) if target else frozenset()
+        if target and isinstance(store := self.persistence, Persistence):
+            running = self._peek_session_state(key)
+            live_id = getattr(running.turn.agent, "session_id", None) if running else None
+            owners = await asyncio.to_thread(turn_lineage, store, target, live_id)
+        # The slot can change while reading the lineage. Only show the current occupant.
+        state = self._peek_session_state(key)
+        agent = state.turn.agent if state else None
+        sid = _clean_str(getattr(agent, "session_id", None))
+        if sid and sid not in owners:
+            agent = None
+        parent = None if agent is _AGENT_PENDING_SENTINEL else agent
+        home_key = hermes_home_key()
+        # Work started while detached keeps that key even after /resume and parent completion.
+        work_routes = frozenset({route, *(detached_key(route, owner) for owner in owners)})
+        units = live_gateway_delegations(home_key=home_key, session_keys=work_routes, owners=owners)
+        workers = live_workers(parent, home_key=home_key, unit_ids={u["delegation_id"] for u in units})
+        lines = []
+        if agent is not None and state is not None:
+            lines.append(_worker_line(agent, state.turn.started_ts) + t("gateway.agents.this_chat"))
+        children = {}
+        for index, worker in enumerate(workers, 1):
+            line = _worker_line(worker.agent, worker.started_at, index=index)
+            children.setdefault(worker.unit_id, []).append(line)
+        lines += children.get(None, [])
+        if units:
+            lines.append(t("gateway.agents.background_delegations", count=len(units)))
+            for unit in units:
+                lines.append(_delegation_line(unit))
+                lines += children.get(unit["delegation_id"], [])
+        worker_sessions = {w.subagent_id: _clean_str(getattr(w.agent, "session_id", None)) for w in workers}
+        return _ChatActivity(route, work_routes, entry, agent, owners, worker_sessions,
+                             _capped_rows(lines, lambda line: [line]))
 
-        def _agent_row(idx_row):
-            idx, row = idx_row
-            current = t("gateway.agents.this_chat") if row["session_key"] == current_session_key else ""
-            sid = f" · `{row['session_id']}`" if row["session_id"] else ""
-            model = f" · `{row['model']}`" if row["model"] else ""
-            return [f"{idx}. `{row['session_key']}` · {row['state']} · "
-                    f"{format_uptime_short(row['elapsed'])}{sid}{model}{current}"]
+    async def _handle_agents_command(self: GatewayRunner, event: MessageEvent) -> str:
+        """Show only this conversation's active agents and processes, never commands or goals."""
+        from gateway.session_ancillary import _compression_lineage
+        from persistence_assembly import Persistence
+        from terminal_backends.hosted_scope import sandbox_visible
+        from terminal_backends.process_registry import process_registry
 
-        def _proc_row(proc):
-            cmd = _clip(" ".join(str(proc.get("command", "")).split()), 90)
-            return [f"- `{proc.get('session_id', '?')}` · "
-                    f"{format_uptime_short(int(proc.get('uptime_seconds', 0)))} · `{cmd}`"]
-
-        lines = [t("gateway.agents.header"), "", t("gateway.agents.active_agents", count=len(agent_rows))]
-        lines += _capped_rows(list(enumerate(agent_rows, 1)), _agent_row)
-        lines += ["", t("gateway.agents.running_processes", count=len(running_processes))]
-        lines += _capped_rows(running_processes, _proc_row)
-        lines += ["", t("gateway.agents.async_jobs", count=len(background_tasks))]
-        if delegations:
-            lines += ["", t("gateway.agents.background_delegations", count=len(delegations))]
-            lines += _capped_rows(delegations, _agents_delegation_lines)
-        if not (agent_rows or running_processes or background_tasks or delegations):
+        async with await asyncio.to_thread(self._async_profile_scope_for_source, event.source):
+            snapshot = await self._chat_activity(event.source)
+            # list_sessions also refreshes detached processes and writes checkpoints. Read live owners only.
+            owners = snapshot.worker_sessions.keys() | snapshot.owners
+            process_keys = snapshot.work_routes | snapshot.owners
+            processes = []
+            for owner in owners:
+                owned = process_registry.running_owned_by(owner)
+                # A nested handoff keeps the recipient's stored ID even when that worker compresses.
+                sid = snapshot.worker_sessions.get(owner)
+                keys = process_keys | {sid} if sid else process_keys
+                if sid and any(p.session_key not in keys for p in owned):
+                    store = self.persistence
+                    if isinstance(store, Persistence):
+                        keys |= await asyncio.to_thread(_compression_lineage, store, sid)
+                processes.extend(p for p in owned if p.session_key in keys and sandbox_visible(p.sandbox_key))
+        count = int(snapshot.agent is not None) + len(snapshot.worker_sessions)
+        lines = [t("gateway.agents.header"), "", t("gateway.agents.active_agents", count=count), *snapshot.lines]
+        lines += ["", t("gateway.agents.running_processes", count=len(processes))]
+        lines += _capped_rows(processes, lambda p: [f"- `{p.id}`" + _elapsed(p.started_at)])
+        if not (snapshot.lines or processes):
             lines += ["", t("gateway.agents.none")]
         return "\n".join(lines)
 

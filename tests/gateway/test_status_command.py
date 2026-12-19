@@ -18,6 +18,7 @@ from gateway.session import (
     SessionStore,
     build_session_key,
 )
+from gateway.session_detached import detached_key
 from persistence.conversation.usage import BillingRoute, TokenCounts, UsageDelta
 from tests.fixtures.storage_seed import seed_session
 
@@ -71,6 +72,7 @@ def _make_runner(session_entry: SessionEntry, *, platform: Platform = Platform.T
     runner.hooks = SimpleNamespace(emit=AsyncMock(), loaded_hooks=False)
     runner.session_store = MagicMock()
     runner.session_store.get_or_create_session.return_value = session_entry
+    runner.session_store.lookup_by_session_key.return_value = session_entry
     runner.session_store.load_transcript.return_value = []
     runner.session_store.has_any_sessions.return_value = True
     runner.session_store.append_to_transcript = MagicMock()
@@ -255,6 +257,7 @@ async def test_status_command_prefers_rehydrated_session_model_override(tmp_path
 
         assert "**Model:** `model-b` (provider-b)" in status
         assert "**Model:** `model-a` (provider-a)" not in status
+        assert runner._session_model_override(session_entry.session_key) is None
     finally:
         db.close()
 
@@ -286,6 +289,7 @@ async def test_status_reads_policy_usage_under_the_source_profile_off_the_loop(m
         {"model": "pooled-test", "provider": "acme-pooled"}, last_prompt_tokens=0,
     )
     runner.config.multiplex_profiles = True
+    runner.session_store._generate_session_key.return_value = build_session_key(_make_source())
     runner._resolve_route_context = AsyncMock(return_value=None)
     runner._status_egress_lines = lambda source: []
     event = _make_event("/status")
@@ -424,38 +428,130 @@ async def test_agents_command_reports_active_agents_and_processes(monkeypatch):
     )
     runner = _make_runner(session_entry)
     running_agent = SimpleNamespace(
-        session_id="sess-running",
+        session_id="sess-1",
         model="openrouter/test-model",
+        provider="openrouter",
         interrupt=MagicMock(),
-        get_activity_summary=lambda: {"seconds_since_activity": 0},
+        get_activity_summary=lambda: {"seconds_since_activity": 0, "current_tool": "run(private)",
+                                      "description": "private thoughts", "last_activity_desc": "private goal"},
     )
     runner._running_agents[session_key] = running_agent
     runner._session_state(session_key).turn.started_ts = time.time() - 8
     runner._background_tasks = set()
 
-    class _FakeRegistry:
-        def list_sessions(self):
-            return [
-                {
-                    "session_id": "proc-1",
-                    "status": "running",
-                    "uptime_seconds": 17,
-                    "command": "sleep 30",
-                }
-            ]
-
-    monkeypatch.setattr("terminal_backends.process_registry.process_registry", _FakeRegistry())
+    from terminal_backends.process_registry import ProcessRegistry, ProcessSession
+    registry = ProcessRegistry()
+    for pid, key, owner in (("proc-1", session_key, "sess-1"), ("proc-2", session_key, "previous"),
+                            ("proc-3", "foreign", "sess-1"),
+                            ("proc-4", detached_key(session_key, "sess-1"), "sess-1"),
+                            ("proc-5", detached_key(session_key, "other"), "sess-1")):
+        registry._running[pid] = ProcessSession(id=pid, session_key=key, owner_task_id=owner,
+                                                started_at=time.time() - 17, command="sleep 30")
+    monkeypatch.setattr("terminal_backends.process_registry.process_registry", registry)
 
     result = await runner._handle_message(_make_event("/agents"))
 
     assert "**Active agents:** 1" in result
-    assert "**Running background processes:** 1" in result
-    assert "proc-1" in result
+    assert "**Running background processes:** 2" in result
+    assert "proc-4" in result and "proc-5" not in result
+    assert "proc-1" in result and "sleep 30" not in result
+    assert "proc-2" not in result and "proc-3" not in result
+    assert "private" not in result
+    runner._agent_cache[session_key] = (running_agent, "sig")
+    session_entry.session_id = "new-session"
+    refreshed = await runner._handle_message(_make_event("/agents"))
+    assert "**Active agents:** 0" in refreshed and "proc-1" not in refreshed
+    assert "proc-4" not in refreshed
+    runner._status_next_turn_route = lambda *_: ("next", "provider")
+    runner._resolve_route_context = AsyncMock(return_value=None)
+    assert running_agent.model not in await runner._handle_message(_make_event("/status"))
     running_agent.interrupt.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_tasks_alias_routes_to_agents_command(monkeypatch):
+async def test_live_turn_can_compress_before_the_route_catches_up_but_not_cross_new(tmp_path):
+    from gateway.session_ancillary import read
+    from gateway.session_authority import SessionAuthority
+
+    event = _make_event("/agents")
+    entry = SessionEntry(build_session_key(event.source), "original", datetime.now(), datetime.now())
+    runner = _make_runner(entry)
+    runner.session_store._entries = {entry.session_key: entry}
+    runner._running_agents[entry.session_key] = SimpleNamespace(
+        session_id="tip", get_activity_summary=lambda: {"current_tool": "read_file"},
+    )
+    with open_persistence(profile_scope(home=tmp_path)) as db:
+        runner.persistence = db
+        seed_session(db, "original", "telegram", end_reason="compression")
+        seed_session(db, "tip", "telegram", parent_session_id="original")
+        seed_session(db, "new", "telegram")
+        authority = SessionAuthority(runner, profile_id=str(tmp_path), instance_id="test", epoch=1, persistence=db)
+        actor = SimpleNamespace(profile_id=str(tmp_path), capabilities={"session:read"})
+        connection = SimpleNamespace(authority=authority, actor=actor)
+        for sid, visible in (("original", True), ("new", False)):
+            entry.session_id = sid
+            ref = authority._publish_route(event.source, sid, entry.session_key)
+            roster = await read(connection, ref, {"session_id": sid}, kind="subagents")
+            reply = await runner._handle_agents_command(event)
+            assert ("`read_file`" in reply) is visible
+            assert (roster.get("turn_activity", {}).get("current_tool") == "read_file") is visible
+
+
+@pytest.mark.asyncio
+async def test_agents_keeps_a_handed_off_process_through_compression_but_not_a_new_session(monkeypatch, tmp_path):
+    from agent.subagents.registry import _active_subagents
+    from terminal_backends.process_registry import ProcessRegistry, ProcessSession
+    from tools.process_registry_handoff import handoff_process
+
+    event = _make_event("/agents")
+    entry = SessionEntry(build_session_key(event.source), "original", datetime.now(), datetime.now())
+    runner = _make_runner(entry)
+    registry = ProcessRegistry()
+    monkeypatch.setattr("terminal_backends.process_registry.process_registry", registry)
+    registry._running["proc-child"] = ProcessSession(
+        id="proc-child", session_key=entry.session_key, owner_task_id="sa-leaf",
+        started_at=time.time(), command="sleep 30",
+    )
+    parent = SimpleNamespace(session_id=entry.session_id)
+    runner._running_agents[entry.session_key] = parent
+    child = SimpleNamespace(session_id="orchestrator", _current_task_id="sa-child", _delegate_parent_ref=lambda: parent)
+    leaf = SimpleNamespace(_delegate_parent_ref=lambda: child)
+
+    registry._running["proc-other"] = ProcessSession(
+        id="proc-other", session_key="orchestrator", owner_task_id=entry.session_id,
+        started_at=time.time(), command="sleep 30",
+    )
+    with open_persistence(profile_scope(home=tmp_path)) as db, monkeypatch.context() as active:
+        runner.persistence = db
+        seed_session(db, "original", "telegram")
+        seed_session(db, "orchestrator", "subagent", parent_session_id="original", end_reason="compression")
+        seed_session(db, "worker-tip", "subagent", parent_session_id="orchestrator")
+        active.setitem(_active_subagents, "sa-child", {"agent": child})
+        with monkeypatch.context() as nested:
+            nested.setitem(_active_subagents, "sa-leaf", {"agent": leaf})
+            assert handoff_process("proc-child", {"data": "Watch the job"}, "sa-leaf")["status"] == "handed_off"
+        result = await runner._handle_agents_command(event)
+        assert "proc-child" in result and "proc-other" not in result
+        child.session_id = "worker-tip"
+        result = await runner._handle_agents_command(event)
+        assert "proc-child" in result and "proc-other" not in result
+        assert handoff_process("proc-child", {"data": "Watch the job"}, "sa-child")["status"] == "handed_off"
+    runner._running_agents.pop(entry.session_key)
+
+    with open_persistence(profile_scope(home=tmp_path)) as db:
+        runner.persistence = db
+        db.sessions.end("original", "compression")
+        seed_session(db, "tip", "telegram", parent_session_id="original")
+        for session_id in ("original", "tip"):
+            entry.session_id = session_id
+            result = await runner._handle_agents_command(event)
+            assert "proc-child" in result and "sleep 30" not in result
+        entry.session_id = "new-session"
+        assert "proc-child" not in await runner._handle_agents_command(event)
+
+
+@pytest.mark.asyncio
+async def test_tasks_alias_routes_to_agents_command():
     session_entry = SessionEntry(
         session_key=build_session_key(_make_source()),
         session_id="sess-1",
@@ -467,12 +563,6 @@ async def test_tasks_alias_routes_to_agents_command(monkeypatch):
     )
     runner = _make_runner(session_entry)
     runner._background_tasks = set()
-
-    class _FakeRegistry:
-        def list_sessions(self):
-            return []
-
-    monkeypatch.setattr("terminal_backends.process_registry.process_registry", _FakeRegistry())
 
     result = await runner._handle_message(_make_event("/tasks"))
 

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 
 import { SubagentRow } from '@/app/agents'
+import { ActivityAge } from '@/app/chat/turn-activity'
 import { ActivityTimerText } from '@/components/chat/activity-timer-text'
 import { StatusRow } from '@/components/chat/status-row'
 import { StatusSection } from '@/components/chat/status-section'
@@ -8,10 +9,10 @@ import { Codicon } from '@/components/ui/codicon'
 import { GlyphSpinner } from '@/components/ui/glyph-spinner'
 import { OverflowTip } from '@/components/ui/tooltip'
 import { useViewedInterval } from '@/hooks/use-viewed-interval'
-import { useI18n } from '@/i18n'
+import { type Translations, useI18n } from '@/i18n'
 import { useSessionSlice } from '@/lib/use-session-slice'
 import type { SubagentPopoverTask } from '@/store/session-subagent-summary'
-import { $subagentsBySession, type SubagentProgress } from '@/store/subagents'
+import { $subagentsBySession, type SubagentProgress, toolLabel } from '@/store/subagents'
 
 import { SubagentControls } from './subagent-controls'
 import { SubagentTranscript } from './subagent-transcript'
@@ -88,23 +89,39 @@ export function SeededSubagentSection({
   )
 }
 
-function ElapsedSince({ startedAt }: { startedAt: number }) {
+function ElapsedSince({ startedAt, updatedAt }: { startedAt: number; updatedAt?: number }) {
   const [nowMs, setNowMs] = useState(Date.now)
   useViewedInterval(() => setNowMs(Date.now()), 1000, true)
 
   return (
-    <ActivityTimerText
-      className="shrink-0 text-[0.65rem]"
-      seconds={Math.max(0, Math.floor((nowMs - startedAt) / 1000))}
-    />
+    <>
+      <ActivityAge updatedAt={updatedAt} />
+      <ActivityTimerText
+        className="shrink-0 text-[0.65rem]"
+        seconds={Math.max(0, Math.floor((nowMs - startedAt) / 1000))}
+      />
+    </>
   )
+}
+
+function workerLabel(item: SubagentProgress, copy: Translations['agents']) {
+  return item.currentTool ? toolLabel(item.currentTool) : item.status === 'queued' ? copy.queued : copy.running
 }
 
 function LiveSubagentDetailRow({ detail }: { detail: SubagentProgress }) {
   const [nowMs, setNowMs] = useState(Date.now)
   useViewedInterval(() => setNowMs(Date.now()), 1000, true)
 
-  return <SubagentRow node={{ ...detail, children: [] }} nowMs={nowMs} />
+  const { t } = useI18n()
+  // The shared inspector's stream includes argument previews and reasoning.
+  // Its live line here must describe the same safe phase as the shelf.
+  const node = {
+    ...detail,
+    children: [],
+    stream: [{ at: detail.updatedAt, kind: 'progress' as const, text: workerLabel(detail, t.agents) }]
+  }
+
+  return <SubagentRow node={node} nowMs={nowMs} />
 }
 
 /** A composer-local roster: never borrow the global Agents panel's scope. */
@@ -135,6 +152,7 @@ export function SubagentSection({ defaultCollapsed, seedCount = 0, seedTasks = [
     line: string
     onActivate?: () => void
     startedAt?: number
+    updatedAt?: number
     status: 'queued' | 'running'
   }) => (
     <StatusRow
@@ -159,7 +177,7 @@ export function SubagentSection({ defaultCollapsed, seedCount = 0, seedTasks = [
                 {model.branch}
               </span>
             )}
-            {model.startedAt !== undefined && <ElapsedSince startedAt={model.startedAt} />}
+            {model.startedAt !== undefined && <ElapsedSince startedAt={model.startedAt} updatedAt={model.updatedAt} />}
           </>
         )
       }
@@ -180,7 +198,8 @@ export function SubagentSection({ defaultCollapsed, seedCount = 0, seedTasks = [
       expanded: selected === item.id,
       goal: item.goal,
       id: item.id,
-      line: item.stream.at(-1)?.text || (item.status === 'queued' ? t.agents.queued : t.agents.waitingActivity),
+      line: workerLabel(item, t.agents),
+      updatedAt: item.status === 'running' ? item.updatedAt : undefined,
       onActivate: () => setSelected(selected === item.id ? null : item.id),
       startedAt: item.startedAt,
       status: item.status === 'queued' ? 'queued' : 'running'

@@ -13,6 +13,7 @@ import sys
 import pytest
 
 from tests.gateway.fixtures.local_recovery_probe import child_env
+from tui_gateway.contracts.registry import METHODS, check_result
 
 
 @pytest.fixture(scope='module')
@@ -43,6 +44,19 @@ def test_a_running_child_shows_its_rows_so_far(receipt):
         assert _shown(reply)[0] == ('user', goal) and not any(m['role'] == 'tool' for m in reply['rows']), reply
 
 
+def test_roster_reports_only_owned_live_activity_while_a_nested_tool_is_blocked(receipt):
+    roster = receipt['roster']
+    assert roster['turn_activity']['current_tool'] == 'delegate_task'
+    check_result(METHODS['subagent.list'], roster)
+    child, leaf = sorted(roster['subagents'], key=lambda row: row['depth'])
+    assert child['current_tool'] == 'delegate_task'
+    assert leaf['current_tool'] == 'terminal'
+    for row in (child, leaf):
+        assert row['last_activity_at'] >= row['started_at']
+        assert 'last_activity_description' not in row and 'leaf-started' not in json.dumps(row)
+    assert receipt['foreign_list'] == {'subagents': [], 'delegations': []}
+
+
 def test_the_cursor_then_brings_the_result_and_the_answer(receipt):
     after = receipt['leaf_after']
     assert not after['running'] and _shown(after) == [('tool', 'terminal'), ('assistant', 'LEAF_FINAL')], after
@@ -54,7 +68,7 @@ def test_the_cursor_then_brings_the_result_and_the_answer(receipt):
 
 
 def test_parent_viewers_get_subagent_frames_and_another_session_gets_none(receipt):
-    child, leaf = receipt['list']
+    child, leaf = receipt['roster']['subagents']
     seen = {(f['subagent_id'], f['type']) for f in receipt['frames']}
     for row in (child, leaf):
         assert {(row['subagent_id'], t) for t in ('subagent.spawn_requested', 'subagent.start',

@@ -194,8 +194,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
     [allGroups, isStructuredSupported, seededSubagents, subagentSummary, tasks.showGroup]
   )
 
-  // Hydrate always (delegate cards and session dots read the same store after
-  // a reload); keep POLLING only while live subagents exist for this session.
+  // Delegate cards and session dots need a cold read too; only active work keeps the poll armed.
   useSubagentSnapshot(sessionId, tasks.pollSubagents, storedSessionId)
 
   useBackgroundProcessSync(sessionId, hasRunningBackground, storedSessionId)

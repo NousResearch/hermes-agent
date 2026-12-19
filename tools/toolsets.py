@@ -87,6 +87,9 @@ _CODING_TOOLS = _core_without("image_generate", "text_to_speech", "cronjob_manag
 # config: another surface lacking them made no configuration choice.
 CLIENT_SURFACE_TOOLSETS = frozenset({"project", "desktop_ui", "catalog"})
 
+# Named presets a profile saves in platform_toolsets to choose a whole constrained surface.
+PRESET_TOOLSETS = frozenset({"browse"})
+
 # Core toolset definitions: individual tools or references to other toolsets.
 TOOLSETS = {
     # Basic toolsets - individual tool categories
@@ -1037,6 +1040,8 @@ def _get_platform_tools(config: dict, platform: str, *, include_default_mcp_serv
     else:
         enabled_toolsets = _composite_toolsets(toolset_names, platform, explicitly_configured)
 
+    # A saved preset (``browse``) is not a `hermes tools` checkbox, so the configurable filter would drop it.
+    enabled_toolsets |= {ts for ts in toolset_names if ts in PRESET_TOOLSETS}
     _recover_platform_native_toolsets(enabled_toolsets, platform, skip=configurable_keys | plugin_ts_keys | platform_default_keys)
     if plugin_ts_keys:
         enabled_toolsets |= _enabled_plugin_toolsets(config, platform, toolset_names, plugin_ts_keys, scoped)

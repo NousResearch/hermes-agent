@@ -102,6 +102,9 @@ class TestResolverPlumbing:
         no_desktop_env.setattr(config_mod, "load_config",
                                lambda: {"platform_toolsets": {"cli": ["browse", "delegation"]}})
         assert server._load_enabled_toolsets("desktop") == ["browse", "delegation"]
+        from tools.toolsets import _get_platform_tools
+        assert _get_platform_tools({"platform_toolsets": {"cli": ["browse", "delegation"]}}, "cli") == {
+            "browse", "delegation"}  # the saved preset survives the configurable-toolset filter
 
         no_desktop_env.setattr(config_mod, "load_config",
                                lambda: {"platform_toolsets": {"cli": ["web", "terminal", "delegation"]}})

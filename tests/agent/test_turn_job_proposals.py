@@ -1,0 +1,155 @@
+"""One schedule card per TURN for the jobs the model proposed (tools/cronjob_turn_proposals.py).
+
+A model that proposes its jobs one per tool round (Sonnet did, on a trip plus a deadline) used to get
+a card per round. Driven through the real ``AIAgent.run_conversation`` against an in-process provider:
+the proposed creates are collected, ONE card lists them all when the turn ends, the ticked ones are
+saved, and the model hears the answer at its next turn boundary, on the user-message channel.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from http.server import HTTPServer
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from tests.agent.test_api_content_sidecar import _MockHandler, _tc_resp, _text_resp
+
+
+class _Provider(_MockHandler):  # the sidecar suite's provider: JSON or SSE, one queued reply per POST
+    requests: list = []
+    replies: list = []
+
+    def do_POST(self):
+        type(self).captured_requests, type(self).response_queue = type(self).requests, type(self).replies
+        super().do_POST()
+
+
+def _create(call_id: str, name: str, schedule: str) -> dict:
+    args = {"action": "create", "name": name, "schedule": schedule, "prompt": f"Remind the user: {name}."}
+    reply = _tc_resp("cronjob_manage", json.dumps(args))
+    reply["choices"][0]["message"]["tool_calls"][0]["id"] = call_id
+    return reply
+
+
+class _Kept(str):
+    def __new__(cls, value, include):
+        obj = super().__new__(cls, value)
+        obj.include = include
+        return obj
+
+
+@pytest.fixture()
+def chat(tmp_path, monkeypatch):
+    from approval import smart
+    from cron import jobs
+    from tools import terminal_tool
+    for name in ("HERMES_GATEWAY_SESSION", "HERMES_EXEC_ASK", "HERMES_CRON_SESSION", "HERMES_SESSION_PLATFORM",
+                 "HERMES_SINGLE_QUERY_SESSION", "HERMES_YOLO_MODE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    monkeypatch.setattr(smart, "smart_job_review", lambda request, job: "escalate")  # proposed, not asked-for
+    _Provider.requests, _Provider.replies = [], []
+    srv = HTTPServer(("127.0.0.1", 0), _Provider)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    cards = []
+
+    def callback(command, description, *, kind="command", jobs=None, **_):
+        cards.append([job["name"] for job in jobs or []] or [description.split('"')[1]])
+        return _Kept("once", [1])  # keep the first job only
+    terminal_tool.set_approval_callback(callback)
+    from run_agent import AIAgent
+    agent = AIAgent(api_key="k", base_url=f"http://127.0.0.1:{srv.server_address[1]}/v1", provider="openai-compat",
+                    model="test-model", max_iterations=10, enabled_toolsets=["cronjob"], quiet_mode=True,
+                    skip_context_files=True, skip_memory=True, save_trajectories=False, platform="cli",
+                    session_id="sess-proposals")
+    agent.valid_tool_names = {"cronjob_manage"}
+    try:
+        with jobs.use_cron_store(tmp_path), patch("hermes_cli.plugins.invoke_hook", return_value=[]):
+            yield agent, cards, jobs
+    finally:
+        terminal_tool.set_approval_callback(None)
+        srv.shutdown()
+
+
+def test_jobs_proposed_across_rounds_share_one_card_at_turn_end_and_the_answer_reaches_the_next_turn(chat):
+    agent, cards, jobs = chat
+    _Provider.replies += [_create("c1", "Online check-in", "in 20h"), _create("c2", "Tax return due", "in 50h"),
+                          _text_resp("I suggested two reminders.")]
+    result = agent.run_conversation("I fly to Lisbon Thursday and my tax return is due Friday.",
+                                    conversation_history=[], task_id="t")
+    assert cards == [["Online check-in", "Tax return due"]]  # one card, at turn end, listing both
+    tool_results = [json.loads(m["content"]) for m in result["messages"] if m.get("role") == "tool"]
+    assert [r.get("proposed") for r in tool_results] == [True, True]  # neither was scheduled mid-turn
+    assert [job["name"] for job in jobs.load_jobs()] == ["Online check-in"]  # only the ticked one saved
+
+    _Provider.replies += [_text_resp("noted")]
+    agent.run_conversation("thanks", conversation_history=result["messages"], task_id="t")
+    sent = [m for m in _Provider.requests[-1]["messages"] if m["role"] == "user"][-1]["content"]
+    assert 'saved "Online check-in"' in sent and 'left out "Tax return due"' in sent
+    assert all("[Schedule]" not in str(m.get("content")) for m in result["messages"])
+
+
+def test_an_interrupted_turn_shows_no_card_drops_its_proposals_and_says_so(chat):
+    from tools import cronjob_turn_proposals as turn
+    from cron.session_notes import pop_session_notes
+    agent, cards, jobs = chat
+    with turn.turn_job_proposals(agent) as proposals:
+        assert turn.defer({"action": "create"}, {"name": "Pack for Lisbon"})
+        proposals.result = {"interrupted": True, "completed": False}
+    assert cards == [] and jobs.load_jobs() == []
+    note = pop_session_notes("sess-proposals")
+    assert "interrupted" in note and '"Pack for Lisbon"' in note and "nothing was saved" in note
+
+
+def test_undo_tells_the_chat_that_saved_the_job_at_its_next_turn(tmp_path, monkeypatch):
+    """Desktop's Undo removes through the dashboard API with the chat's session id; that chat's next
+    turn learns the job is gone instead of claiming it is still scheduled."""
+    from cron import jobs
+    from cron.session_notes import pop_session_notes
+    from hermes_cli.web_routers import cron as router
+    with jobs.use_cron_store(tmp_path):
+        job = jobs.create_job(prompt="Call the bank.", schedule="in 3h", name="Call the bank")
+    monkeypatch.setattr(router, "_job_profile", lambda job_id, profile: "default")
+    monkeypatch.setattr(router, "_cron_profile_home", lambda profile: ("default", tmp_path))
+    monkeypatch.setattr(router, "_call_cron_for_profile",
+                        lambda profile, name, *a: getattr(jobs, name)(*a) if name == "get_job" else None)
+
+    def remove(profile, name, job_id):
+        with jobs.use_cron_store(tmp_path):
+            return jobs.remove_job(job_id)
+    monkeypatch.setattr(router, "_mutate_cron_for_profile", remove)
+    monkeypatch.setattr("hermes_cli.web_server_cron._cron_store_scope", lambda home: jobs.use_cron_store(Path(home)))
+    with jobs.use_cron_store(tmp_path):
+        assert router._delete_cron_job_sync(job["id"], None, "sess-desktop") == {"ok": True}
+        assert pop_session_notes("sess-desktop") == (
+            '[Schedule] The user removed "Call the bank" with Undo; it is no longer scheduled.')
+        assert jobs.load_jobs() == []
+
+
+def test_a_kept_job_its_scheduler_refused_still_counts_as_saved(chat, monkeypatch):
+    """Greptile: an external scheduler can refuse a job create already stored (``job_saved``); the note
+    must not call it unsaved, or the model re-creates a duplicate."""
+    from tools import cronjob_tools, cronjob_turn_proposals as turn
+    from cron.session_notes import pop_session_notes
+    agent, _cards, _jobs = chat
+    monkeypatch.setattr(cronjob_tools, "_cronjob_handler", lambda args: json.dumps(
+        {"success": False, "job_saved": True, "job_id": "abc123abc123", "error": "provider refused"}))
+    with turn.turn_job_proposals(agent) as proposals:
+        turn.defer({"action": "create"}, {"name": "Check-in", "next_run_at": None})
+        proposals.result = {"completed": True}
+    note = pop_session_notes("sess-proposals")
+    assert 'saved "Check-in"' in note and "not saved" not in note
+
+
+def test_notes_queued_before_a_session_rotation_still_reach_the_next_turn(chat):
+    """Greptile: turn-start compression can rotate the session id before the notes are read."""
+    from agent.turn_context import consume_cron_session_notes
+    from cron.session_notes import add_session_note
+    agent, _cards, _jobs = chat
+    add_session_note("sess-before-rotation", "[Schedule] The user removed \"Call the bank\" with Undo.")
+    assert "Call the bank" in consume_cron_session_notes(agent, "sess-before-rotation")
+    assert consume_cron_session_notes(agent, "sess-before-rotation") == ""

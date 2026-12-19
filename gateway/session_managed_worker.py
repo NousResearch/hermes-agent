@@ -347,11 +347,12 @@ class ManagedWorker:
             raise AuthorityRefusal('runtime_draining')
         self.control({'type': 'stop'})
 
-    def respond(self, kind, prompt_id, value):
+    def respond(self, kind, prompt_id, value, include=None):
         # A handed-off worker reads its next owner's controls: the prompt stays pending for that owner.
         if self.handed_off:
             raise AuthorityRefusal('runtime_draining')
-        self.control({'type': kind, 'prompt_id': prompt_id, 'value': value})
+        self.control({'type': kind, 'prompt_id': prompt_id, 'value': value,
+                      **({'include': include} if include is not None else {})})
 
     def send(self, frame):
         with self.write_lock:
@@ -485,7 +486,8 @@ def _prompt_frame(authority, ref, row, worker, frame):
     if len(controls.remote_responders) >= 16:
         raise AuthorityRefusal('worker_control_backpressure')
     if kind == 'approval':
-        fields = {'request_id', 'command', 'description', 'allow_session', 'allow_permanent', 'smart_denied', 'edit'}
+        fields = {'request_id', 'command', 'description', 'allow_session', 'allow_permanent', 'smart_denied', 'edit',
+                  'kind', 'jobs'}
         data = frame.get('data')
         if set(frame) != {'type', 'data'} or not isinstance(data, dict) or set(data) - fields:
             raise AuthorityRefusal('invalid_worker_frame')

@@ -1,6 +1,7 @@
 import type { ServerRequest } from '@hermes/shared/json-rpc-channel'
 
 import { t } from '../i18n/runtime.js'
+import { approvalJobs } from '../lib/approvalJobs.js'
 import type { ClarifyQuestion } from '../types.js'
 
 import { patchOverlayState } from './overlayStore.js'
@@ -112,6 +113,8 @@ export function createServerRequestHandler(ctx: ServerRequestHandlerContext): (r
             choices: strList(p.choices) ?? undefined,
             command: str(p.command),
             description: str(p.description) || t('session.request.dangerousCommand'),
+            jobs: approvalJobs(p.jobs),
+            kind: str(p.kind) || undefined,
             requestId: request.id,
             smartDenied: p.smart_denied === true
           }

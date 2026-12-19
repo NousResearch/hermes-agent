@@ -51,5 +51,25 @@ export const esApproval: Partial<ApprovalCopy> = {
     allow: 'Permitir',
     deny: 'No permitir',
     askFailed: 'No se pudo guardar tu respuesta'
+  },
+  schedule: {
+    title: '¿Programar esta tarea?',
+    allowSession: 'Permitir en este chat',
+    alwaysAllowMenu: 'Permitir siempre tareas nuevas…',
+    alwaysTitle: '¿Permitir siempre nuevas tareas programadas?',
+    alwaysDescription:
+      'Hermes creará tareas programadas sin preguntar antes. Puedes volver a activar la pregunta quitando cron_create de command_allowlist en config.yaml.',
+    timedOutSystemLine:
+      'La aprobación caducó: no se creó la tarea. Pide a Hermes que lo intente de nuevo o sube el límite en Ajustes → Seguridad → Tiempo de aprobación.',
+    editTitle: '¿Cambiar esta tarea?',
+    editTimedOutSystemLine:
+      'La aprobación caducó: no se cambió la tarea. Pide a Hermes que lo intente de nuevo o sube el límite en Ajustes → Seguridad → Tiempo de aprobación.',
+    batchTitle: '¿Programar estas tareas?',
+    batchSelected: (kept: number, total: number) => `${kept} de ${total} seleccionadas`,
+    batchNone: 'Selecciona al menos una tarea para permitir',
+    savedJob: (name: string) => `Guardada «${name}»`,
+    undo: 'Deshacer',
+    undone: 'Eliminada',
+    undoFailed: 'No se pudo eliminar'
   }
 }

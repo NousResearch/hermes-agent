@@ -23,7 +23,7 @@ from typing import Optional, Union
 from agent.i18n import t
 from gateway.chat_mute import any_mutes, clear_chat_mute, event_muted, format_remaining, parse_mute_duration, set_chat_mute
 from gateway.config import HomeChannel, Platform, PlatformConfig, persist_home_channel
-from gateway.platforms.base import BasePlatformAdapter, EphemeralReply
+from gateway.platforms.base import BasePlatformAdapter, EphemeralReply, is_schedule_kind
 from gateway.platforms.event import MessageEvent
 from gateway.session import AsyncSessionStore, is_single_principal_session
 from gateway.session_detached import chat_running_key
@@ -192,6 +192,21 @@ def _local_audio_status_lines(source) -> list[str]:
     from speech.voice.mode import _describe_audio_devices
     devices = _describe_audio_devices()
     return ["", *devices] if devices else []
+
+
+def _all_job_cards(cards: list) -> bool:
+    """Every approval answered is a "Schedule this job?" / "Change this job?" card."""
+    return bool(cards) and all(is_schedule_kind(str(card.get("kind") or "command")) for card in cards)
+
+
+def _approved_text(choice: str, count: int, cards: list) -> str:
+    """A typed ``/approve``'s reply. A job card is no command, and /approve has no ticks: a batched card
+    keeps every job, so the reply names them (a Desktop viewer may have unticked some)."""
+    if not _all_job_cards(cards):
+        return t(f"gateway.approve.{choice}_{'plural' if count > 1 else 'singular'}", count=count)
+    kept = [str(job.get("name") or "") for card in cards for job in card.get("jobs") or () if isinstance(job, dict)]
+    return t("gateway.approve.job_allowed") + (
+        "\n" + t("gateway.approve.kept_jobs", count=len(kept), names=", ".join(f'"{n}"' for n in kept)) if kept else "")
 
 class GatewaySlashCommandsMixin(
     GatewayLoginCommandsMixin,
@@ -1446,7 +1461,7 @@ class GatewaySlashCommandsMixin(
     async def _handle_approve_command(self, event: MessageEvent) -> Optional[str]:
         """Handle /approve — unblock waiting agent thread(s). They block inside approval/gate.py;
         signalling the event resumes them so the command executes inline (same flow as the CLI)."""
-        from approval.gate import approve_gateway_text_requests
+        from approval.gate import approve_gateway_text_requests, pending_gateway_approvals
         # Args: "all", "all session", "all always", "session", "always" ("always" beats "session").
         args = event.get_command_args().strip().lower().split()
         session_key, stale, request_ids = self._blocking_approval_or_stale(
@@ -1455,6 +1470,9 @@ class GatewaySlashCommandsMixin(
             return stale
         choices = {_APPROVE_CHOICE_BY_ARG[a] for a in args if a in _APPROVE_CHOICE_BY_ARG}
         choice = "always" if "always" in choices else "session" if "session" in choices else "once"
+        # A typed /approve has no ticks: a batched schedule card keeps every job, and the reply names them
+        # (a Desktop viewer may have unticked some; /approve still answers for the whole card).
+        cards = pending_gateway_approvals(session_key, request_ids)
         # Exactly the approvals the sender was checked against, never "the oldest" again.
         count = approve_gateway_text_requests(session_key, choice, request_ids)
         if count is None:
@@ -1462,7 +1480,7 @@ class GatewaySlashCommandsMixin(
             return f"⛔ (0/{len(request_ids)}) — {notice}" if len(request_ids) > 1 else notice
         if not count:
             return t("gateway.approve.no_pending")
-        confirmation_text = t(f"gateway.approve.{choice}_{'plural' if count > 1 else 'singular'}", count=count)
+        confirmation_text = _approved_text(choice, count, cards)
         logger.info("User approved %d dangerous command(s) via /approve (%s)", count, choice)
         return await self._deliver_approval_confirmation(event, confirmation_text, "approve")
 
@@ -1473,7 +1491,7 @@ class GatewaySlashCommandsMixin(
         ``/deny <reason>`` (or ``/deny all <reason>``) attaches a one-line reason that is relayed back to
         the agent so it can adapt instead of only hearing "denied". Ported from qwibitai/nanoclaw#2832.
         """
-        from approval.gate import resolve_gateway_approval
+        from approval.gate import pending_gateway_approvals, resolve_gateway_approval
         # A leading "all" denies every pending command; the rest (or the whole arg string without
         # "all") is the optional deny reason relayed to the agent, capped to a sane one-liner.
         raw_args = event.get_command_args().strip()
@@ -1484,6 +1502,7 @@ class GatewaySlashCommandsMixin(
         if stale:
             return stale
         reason = (raw_args[len(tokens[0]):].strip() if resolve_all else raw_args)[:280].strip()
+        jobs_only = _all_job_cards(pending_gateway_approvals(session_key, request_ids))
         count = sum(resolve_gateway_approval(session_key, "deny", reason=reason or None, request_id=rid)
                     for rid in request_ids)
         if not count:
@@ -1491,6 +1510,8 @@ class GatewaySlashCommandsMixin(
         logger.info("User denied %d dangerous command(s) via /deny%s", count,
                     " (with reason)" if reason else "")
         key = "gateway.deny.denied" + ("_reason" if reason else "") + ("_plural" if count > 1 else "_singular")
+        if jobs_only:  # a job card ran no command: "nothing was saved" is what the user needs to hear
+            key = "gateway.deny.job_declined" + ("_reason" if reason else "")
         confirmation_text = t(key, count=count, reason=reason)
         return await self._deliver_approval_confirmation(event, confirmation_text, "deny")
 

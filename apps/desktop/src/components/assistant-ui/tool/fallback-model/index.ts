@@ -17,6 +17,7 @@ import {
   compactPreview,
   contextValue,
   formatDurationSeconds,
+  isLeftOut,
   isNeutralFailure,
   isRecord,
   numberValue,
@@ -225,6 +226,16 @@ const TOOL_META: Record<ToolTitleKey, ToolMetaSpec> = {
 function isToolTitleKey(name: string): name is ToolTitleKey {
   return name in TOOL_META
 }
+
+/** The tool a row is about: the call the `tool_call` bridge ran (`innerToolName`), else the row's own. */
+export function rowToolName(part: Pick<ToolPart, 'innerToolName' | 'toolName'>): string {
+  return part.innerToolName || part.toolName
+}
+
+// `cronjob_manage` is the current name of `cronjob`: one icon, subtitle and detail for both.
+const TOOL_ALIASES: Readonly<Record<string, string>> = { cronjob_manage: 'cronjob' }
+
+const canonicalTool = (name: string) => TOOL_ALIASES[name] ?? name
 
 const INLINE_CODE_SPLIT_RE = /(`[^`\n]+`)/g
 const CITATION_MARKER_RE = /(?<=[\p{L}\p{N})\].,!?:;"'”’])\[(?:\d+(?:\s*,\s*\d+)*)\](?!\()/gu
@@ -737,7 +748,7 @@ function toolStatus(part: ToolPart, resultRecord: Record<string, unknown>): Tool
     return 'notice'
   }
 
-  if (isNeutralFailure(part.toolName, part.result)) {
+  if (isNeutralFailure(part.toolName, part.result) || isLeftOut(part.result)) {
     return 'notice'
   }
 
@@ -1102,7 +1113,7 @@ function toolSubtitle(
     return firstStringField(resultRecord, ['message', 'error'])
   }
 
-  if (toolName === 'cronjob') {
+  if (canonicalTool(toolName) === 'cronjob') {
     return cronjobSubtitle(argsRecord, resultRecord)
   }
 
@@ -1229,7 +1240,7 @@ function toolDetailText(
       .replace(/\bDuration\s+S\s*:/gi, 'Duration:')
   }
 
-  if (part.toolName === 'cronjob') {
+  if (canonicalTool(part.toolName) === 'cronjob') {
     return cronjobDetail(argsRecord, resultRecord)
   }
 
@@ -1373,16 +1384,75 @@ function withoutLeadingAction(value: string, action: string): string {
   return text.slice(0, boundary).toLowerCase() === verb.toLowerCase() ? text.slice(boundary + 1).trimStart() : value
 }
 
+/** A title the tool alone decides, ahead of the per-tool heuristics in `dynamicTitle`. */
+function presetTitle(part: ToolPart, args: Record<string, unknown>): ToolTitleParts | undefined {
+  const skillTitle = skillActivityTitle(part)
+
+  if (skillTitle) {
+    return { title: skillTitle }
+  }
+
+  return canonicalTool(rowToolName(part)) === 'cronjob' ? cronRowTitle(part, args) : undefined
+}
+
+const CRON_ROW_ACTIONS: ReadonlySet<string> = new Set(['create', 'pause', 'remove', 'resume', 'update'])
+
+/** The one label a cron row gets, direct or through the tool_call bridge (whose gateway label would
+ *  otherwise read "Scheduling  create"): never the raw action verb. Other actions (list, run, ...)
+ *  keep the tool's own title. */
+function cronRowTitle(part: ToolPart, args: Record<string, unknown>): ToolTitleParts | undefined {
+  const action = firstStringField(args, ['action'])
+
+  if (!CRON_ROW_ACTIONS.has(action)) {
+    return undefined
+  }
+
+  if (part.result === undefined) {
+    return { title: translateNow('assistant.tool.cronRow.running') }
+  }
+
+  const result = toolResultRecord(part)
+
+  const name =
+    firstStringField(result, ['name']) ||
+    firstStringField(parseMaybeObject(result.job), ['name']) ||
+    firstStringField(parseMaybeObject(result.removed_job), ['name']) ||
+    firstStringField(args, ['name'])
+
+  if (isLeftOut(part.result)) {
+    return {
+      title: name
+        ? translateNow('assistant.tool.cronRow.leftOut', name)
+        : translateNow('assistant.tool.cronRow.leftOutUnnamed')
+    }
+  }
+
+  // Kept for the turn-end card, not saved: never "Scheduled" before (or after a Deny of) the card.
+  if (result.proposed === true) {
+    return {
+      title: name
+        ? translateNow('assistant.tool.cronRow.proposed', name)
+        : translateNow('assistant.tool.cronRow.proposedUnnamed')
+    }
+  }
+
+  return {
+    title: name
+      ? translateNow(`assistant.tool.cronRow.done.${action}`, name)
+      : translateNow(`assistant.tool.cronRow.unnamed.${action}`)
+  }
+}
+
 function dynamicTitle(
   part: ToolPart,
   args: Record<string, unknown>,
   result: Record<string, unknown>,
   fallback: ToolTitleParts
 ): ToolTitleParts {
-  const skillTitle = skillActivityTitle(part)
+  const preset = presetTitle(part, args)
 
-  if (skillTitle) {
-    return { title: skillTitle }
+  if (preset) {
+    return preset
   }
 
   const verb = (gerund: string, past: string) => (part.result === undefined ? gerund : past)
@@ -1506,7 +1576,7 @@ export function toolPreviewOutcome(part: ToolPart): { previewTarget: string; sta
 export function buildToolView(part: ToolPart, inlineDiff: string): ToolView {
   const argsRecord = parseMaybeObject(part.args)
   const resultRecord = toolResultRecord(part)
-  const meta = toolMeta(part.toolName)
+  const meta = toolMeta(canonicalTool(part.toolName))
   const status = toolStatus(part, resultRecord)
   // Skip residual error-heuristic text once status is success (stale isError
   // envelope over a landed memory write would otherwise foul the subtitle).
@@ -1584,7 +1654,7 @@ export function buildToolView(part: ToolPart, inlineDiff: string): ToolView {
     icon: meta.icon,
     imageUrl: toolImageUrl(argsRecord, resultRecord),
     inlineDiff,
-    previewTarget: toolPreviewTarget(part.innerToolName || part.toolName, argsRecord, resultRecord),
+    previewTarget: toolPreviewTarget(rowToolName(part), argsRecord, resultRecord),
     rendersAnsi: rendersAnsi || undefined,
     searchQuery: searchQuery || undefined,
     searchHits: searchHits?.length ? searchHits : undefined,

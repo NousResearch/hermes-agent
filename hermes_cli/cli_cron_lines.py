@@ -30,7 +30,8 @@ def cron_overview_lines() -> list[str]:
     from hermes_cli.cron import _next_run_row
     out += [f"  {_t('cron.current_jobs')}", "  " + "-" * 63]
     for job in jobs:
-        out.append(f"    {job['job_id'][:12]:<12} | {job['schedule']:<15} | {job.get('repeat', '?'):<8}")
+        paused = f" | {_t('cron.paused_tag')}" if job.get("state") == "paused" else ""
+        out.append(f"    {job['job_id'][:12]:<12} | {job['schedule']:<15} | {job.get('repeat', '?'):<8}{paused}")
         if job.get("skills"):
             out.append(f"      {_t('cron.skills', skills=', '.join(job['skills']))}")
         out.append(f"      {job.get('prompt_preview', '')}")

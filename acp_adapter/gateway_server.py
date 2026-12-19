@@ -1219,9 +1219,13 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
                 return False
             if response.outcome.option_id not in {option.option_id for option in options}:
                 return False
+            choice = _OPTION_ID_TO_HERMES[response.outcome.option_id]
+            # A batched schedule card has no per-job ticks here: allowing it keeps every job it listed,
+            # said explicitly (the gateway refuses an allow of a job list without ``include``).
+            jobs = [job["index"] for job in prompt.get("jobs") or ()] if choice != "deny" else []
             await self._gateway.rpc("approval.respond", session_id=session_id,
                 prompt_id=prompt["prompt_id"], execution_generation=prompt["execution_generation"],
-                choice=_OPTION_ID_TO_HERMES[response.outcome.option_id])
+                choice=choice, **({"include": jobs} if jobs else {}))
             return True
         except Exception:
             # Boundary: a detached viewer or expired control is not a denial; the canonical

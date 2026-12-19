@@ -1155,6 +1155,30 @@ describe('clarify and approvals (#90694)', () => {
     expect(Object.keys(room.chat.$groupClarify.get())).toHaveLength(0)
   })
 
+  it("keeps a member's batched schedule card's jobs and allows it with every job it shows", async () => {
+    const room = await loadRoom()
+    const member: GroupMember = { name: 'research', title: '' }
+
+    const jobs = [
+      { index: 1, name: 'Online check-in', summary: '"Online check-in" (once): check in' },
+      { index: 2, name: 'Pack', summary: '"Pack" (once): pack' }
+    ]
+
+    room.turns.syncGroupClarify('Core', member, 't1', {
+      pending_approval: { choices: ['once', 'deny'], description: 'Schedule these 2 jobs:', jobs, request_id: 'req-b' },
+      session_id: 'rt-research-1'
+    })
+    const entry = Object.values(room.chat.$groupClarify.get())[0]
+
+    expect(entry).toMatchObject({ jobs })
+    expect(entry.kind === 'approval' && entry.question).toContain('2. "Pack" (once): pack')
+    await room.turns.answerGroupClarify(entry, member, 'once')
+
+    expect(room.gateway.rpcFor('approval.respond').map(call => call.params)).toEqual([
+      { choice: 'once', include: [1, 2], request_id: 'req-b', session_id: 'rt-research-1' }
+    ])
+  })
+
   it('lets clarify outrank approval when a snapshot carries both', async () => {
     const { chat, turns } = await loadRoom()
 

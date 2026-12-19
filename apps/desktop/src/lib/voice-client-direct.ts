@@ -200,6 +200,28 @@ function transcriptFromSttJson(payload: unknown): string {
   return result.text.trim()
 }
 
+// Prefer literal JSON when a field is unfamiliar. A text-only object is
+// indistinguishable from a minimal provider response, so we unwrap it.
+const transcriptFields = new Set([
+  'text',
+  'usage',
+  'logprobs',
+  'language',
+  'languages',
+  'duration',
+  'segments',
+  'words',
+  'task',
+  'model',
+  'finish_reason',
+  'extra_fields',
+  'x_groq'
+])
+
+function hasOnlyTranscriptFields(payload: object): boolean {
+  return Object.keys(payload).every(key => transcriptFields.has(key))
+}
+
 /**
  * Normalize an OpenAI-compatible transcription HTTP body to spoken text.
  *
@@ -211,8 +233,7 @@ function transcriptFromSttJson(payload: unknown): string {
  * unwrapped instead of dumped into the Desktop composer as raw JSON.
  * Some gateways (observed on Bifrost) double-encode: the outer `{ text }`
  * holds a *string* that is itself a JSON `{ text, usage }` envelope.
- * Unwrap `{ text: <string> }` layers repeatedly (bounded) until the value
- * is no longer a JSON object with a string `text`.
+ * Both the HTTP body and an inner string can be literal dictated JSON.
  */
 export function transcriptFromOpenAiMultipartBody(body: string): string {
   const trimmed = String(body || '').trim()
@@ -232,14 +253,15 @@ export function transcriptFromOpenAiMultipartBody(body: string): string {
     }
 
     if (parsed && typeof parsed === 'object' && ('text' in parsed || 'error' in parsed || 'detail' in parsed)) {
-      return unwrapNestedTranscript(transcriptFromSttJson(parsed))
+      const text = transcriptFromSttJson(parsed) // Validate provider errors before considering literal speech.
+
+      return hasOnlyTranscriptFields(parsed) ? unwrapNestedTranscript(text) : trimmed
     }
   }
 
   return trimmed
 }
 
-/** Inner layers of a double-encoded envelope: only a whole-string `{ text: <string> }` unwraps. */
 function unwrapNestedTranscript(text: string): string {
   let transcript = text
 
@@ -252,13 +274,15 @@ function unwrapNestedTranscript(text: string): string {
       break
     }
 
-    const inner = parsed && typeof parsed === 'object' ? (parsed as { text?: unknown }).text : undefined
-
-    if (typeof inner !== 'string') {
+    if (!parsed || typeof parsed !== 'object' || !('text' in parsed) || typeof parsed.text !== 'string') {
       break
     }
 
-    transcript = inner.trim() // an empty inner layer is silence, not JSON
+    if (!hasOnlyTranscriptFields(parsed)) {
+      break
+    }
+
+    transcript = parsed.text.trim() // an empty inner layer is silence, not JSON
   }
 
   return transcript

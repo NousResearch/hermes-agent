@@ -23,7 +23,7 @@ import sqlite_support
 def test_registered_sections_match_default_config_exactly():
     """Every Wave-1 SectionSchema is the single owner of its DEFAULT_CONFIG block."""
     expected = {
-        ("fallback", FallbackSection): {"min_switch_reset_seconds": 0},
+        ("fallback", FallbackSection): {"min_switch_reset_seconds": 0, "on_usage_window": False},
         ("database", DatabaseSection): {
             "journal_mode": "wal",
             "wal_autocheckpoint": None,

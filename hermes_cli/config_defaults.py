@@ -259,6 +259,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Voice notes keep going through STT; vision_analyze stays a tool regardless.
         "image_input_mode": "auto", "audio_input_mode": "auto", "video_input_mode": "auto",
         "disabled_toolsets": [],
+        # Default reasoning effort for the main model. Empty delegates to the provider default.
+        "reasoning_effort": "",
         # Model name (any reasonable spelling) -> effort level; overrides agent.reasoning_effort
         # when the current model matches. Edit in config.yaml (no CLI support: dots in keys).
         "reasoning_overrides": {},

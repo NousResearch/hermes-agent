@@ -1075,6 +1075,8 @@ def _release_change_watcher_stop() -> None:
     global _change_watcher_thread, _skin_watcher_started
     with _change_watcher_lock:
         if _change_watcher_thread is not None and _change_watcher_thread.is_alive():
+            # A timed-out reader still owns its stores. Keep startup sealed
+            # until a subsequent teardown can verify that the reader exited.
             return
         _change_watcher_thread = None
         _skin_watcher_started = False
@@ -1085,6 +1087,11 @@ def _ensure_skin_watcher() -> None:
     """Start the process's one change watcher (named for its original skin-only duty): cheap
     on-disk signatures → broadcast events, so changes go live without client polling. Idempotent."""
     global _skin_watcher_started, _change_watcher_thread
+    # bind_module copies scalars. Even a direct import must start and track
+    # the worker in the same namespace that shutdown consults.
+    from tui_gateway import server
+    if vars(server) is not globals():
+        return vars(server)["_ensure_skin_watcher"]()
     if _skin_watcher_started or _change_watcher_stop.is_set():
         return
     # Startup can warm the catalog before the first tick, which otherwise seeds silently.
@@ -1105,8 +1112,10 @@ def _ensure_skin_watcher() -> None:
     with _change_watcher_lock:
         if _skin_watcher_started or _change_watcher_stop.is_set():
             return
-        _change_watcher_thread = threading.Thread(target=_loop, name="hermes-change-watcher", daemon=True)
-        _change_watcher_thread.start()
+        from agent.memory_provider import spawn_context_thread
+        worker = spawn_context_thread(_loop, name="hermes-change-watcher")
+        worker.start()
+        _change_watcher_thread = worker
         _skin_watcher_started = True
 
 

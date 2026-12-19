@@ -427,8 +427,10 @@ def test_launchd_domain_absence_preserves_installed_service(tmp_path, monkeypatc
     else:
         found = service._launchd(home, time.monotonic() + 5)
         if installed:
+            # A headless account (gui/<uid> answers 125) loads the plist into user/<uid>.
+            domain = "user" if gui_code == 125 else "gui"
             assert found == service.ExistingService("launchd", (
-                "launchctl", "bootstrap", f"gui/{os.getuid()}", str(plist)))
+                "launchctl", "bootstrap", f"{domain}/{os.getuid()}", str(plist)))
         else:
             assert found is None
         assert [argv[2] for argv in calls] == [f"{domain}/{os.getuid()}/{label}" for domain in ("gui", "user")]

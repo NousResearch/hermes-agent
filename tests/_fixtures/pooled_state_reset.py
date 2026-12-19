@@ -17,9 +17,10 @@ import os
 import queue
 import ssl
 import sys
+import threading
 import time
 import types
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, NonCallableMock
 
 import pytest
 
@@ -43,13 +44,15 @@ _UVICORN_NAMES = ("uvicorn", "uvicorn.error", "uvicorn.access", "uvicorn.asgi")
 _uvicorn_before_file: dict[str, tuple[list[logging.Handler], int, bool, bool]] = {}
 _INITIAL_CWD = os.getcwd()
 _SESSION_SSL_CONTEXT = ssl.SSLContext
-# Production modules that bind a ``hermes_cli.config`` function at import and that the setup
-# wizard tests patch at the source: (importer, name, source). A file that first imports the
-# importer under the patch leaves it holding the double after undo.
+# Functions tests patch at their SOURCE module, (source, name). ``from <source> import <name>``
+# in any production module binds whatever the source holds at that module's FIRST import, so a
+# module first imported while a test had the source patched keeps the double after undo.
 _SOURCE_BOUND_REEXPORTS = (
-    ("hermes_cli.setup", "get_env_value", "hermes_cli.config"),
-    ("hermes_cli.gateway", "get_env_value", "hermes_cli.config"),
+    ("hermes_cli.config", "get_env_value"),
+    ("hermes_constants", "get_hermes_home"),
+    ("hermes_constants", "get_default_hermes_root"),
 )
+_TESTS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + os.sep
 # agent.model_metadata's in-process per-endpoint verdicts (probe path, TCP blackhole, local
 # context probe, Bedrock probe failure, endpoint catalog memo): each answers the next file.
 _MODEL_METADATA_VERDICT_CACHES = (
@@ -531,6 +534,9 @@ def _reset_contextvars() -> None:
         ("gateway.hosted_room_execution_policy", (("_CURRENT_POLICY", None), ("_PROFILE_ROUTED", False))),
         ("agent.relay_runtime", (("_CURRENT_TURN", None), ("_MANAGED_CALLBACK_DEPTH", 0))),
         ("hermes_cli.update_receipt", (("_current", None), ("_scope_terminal", None))),
+        # turn_trace_begin() sets the trace without a reset (production runs it in the turn's own
+        # task); a test driving the turn runner in the main context leaves it for later files.
+        ("agent.stream_diag", (("TURN_TRACE", None),)),
         (
             "approval.context",
             (
@@ -572,17 +578,36 @@ def _reset_speech_interrupt_latch() -> None:
         streaming._interrupted_at = None
 
 
-def _restore_source_bound_reexports() -> None:
-    """Re-bind each ``_SOURCE_BOUND_REEXPORTS`` importer to its source's function.
+def _is_test_double(value: object) -> bool:
+    if isinstance(value, NonCallableMock):
+        return True
+    code = getattr(value, "__code__", None)
+    return code is not None and os.path.abspath(code.co_filename).startswith(_TESTS_DIR)
 
-    ``from hermes_cli.config import get_env_value`` binds whatever the source holds at the
-    importer's FIRST import. By the file boundary every monkeypatch is undone, so the source holds
-    the real function again; an importer first imported under the patch still holds the double.
+
+def _restore_source_bound_reexports() -> None:
+    """Re-bind every loaded module's copy of a ``_SOURCE_BOUND_REEXPORTS`` function that is a
+    test double back to its source's function.
+
+    By the file boundary every monkeypatch is undone, so the source holds the real function again;
+    a module first imported under the patch still holds the double (e.g. ``cron.jobs`` keeps a
+    dead ``tmp_path`` as its ambient home and the next file's jobs are not found). Only doubles
+    defined under ``tests/`` (or mocks) are replaced: a production module's own same-named
+    function stays.
     """
-    for importer_name, name, source_name in _SOURCE_BOUND_REEXPORTS:
-        importer, source = sys.modules.get(importer_name), sys.modules.get(source_name)
-        if importer is not None and source is not None:
-            setattr(importer, name, getattr(source, name))
+    sources = [(sys.modules.get(src), name) for src, name in _SOURCE_BOUND_REEXPORTS]
+    sources = [(src, name) for src, name in sources if src is not None]
+    for mod in list(sys.modules.values()):
+        if not isinstance(mod, types.ModuleType):
+            continue
+        namespace = mod.__dict__
+        origin = namespace.get("__file__")
+        if isinstance(origin, str) and os.path.abspath(origin).startswith(_TESTS_DIR):
+            continue
+        for source, name in sources:
+            value = namespace.get(name)
+            if value is not None and mod is not source and _is_test_double(value):
+                namespace[name] = getattr(source, name)
 
 
 def reset_test_state_after_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> None:
@@ -604,6 +629,24 @@ def reset_test_state_after_teardown(item: pytest.Item, nextitem: pytest.Item | N
             # A failed localhost probe in one file must not answer the next file's HTTP probe.
             for cache in _MODEL_METADATA_VERDICT_CACHES:
                 getattr(metadata, cache).clear()
+        extras = sys.modules.get("pm.extras")
+        if extras is not None:
+            # Platform gates are read once per process from repo_root()'s pyproject: a file that
+            # patched repo_root to a bare tmp dir cached "no gates" for every later file.
+            extras._PLATFORM_GATES = None
+        tool_context = sys.modules.get("tools.context")
+        if tool_context is not None:
+            # A Stop a test left pending (by design: "a Stop during turn-end settlement stays
+            # pending") marks the MAIN thread interrupted, so the next file's tool-activity
+            # heartbeat, which exits on its worker's interrupt bit, never stamps. Dead threads'
+            # bits go too (a new thread can reuse the ident); a live leaked worker keeps its Stop.
+            alive = {t.ident for t in threading.enumerate()} - {threading.main_thread().ident}
+            with tool_context._lock:
+                for bits in (tool_context._interrupted_threads, tool_context._yield_threads):
+                    bits.intersection_update(alive)
+                for tid in list(tool_context._interrupt_reasons):
+                    if tid not in alive:
+                        del tool_context._interrupt_reasons[tid]
         _restore_source_bound_reexports()
         _restore_uvicorn_logging()
         _reset_web_server()

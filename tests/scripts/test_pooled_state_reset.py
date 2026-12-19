@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 import types
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -273,6 +274,65 @@ def test_cross_file_teardown_repoints_a_reexport_bound_to_a_test_double(monkeypa
         assert setup.get_env_value is real and gateway.get_env_value is real
     finally:
         setup.get_env_value = gateway.get_env_value = real
+
+
+def test_cross_file_teardown_repoints_any_module_first_imported_under_a_patched_home(tmp_path):
+    """``cron.jobs`` first imported while a test patched ``hermes_constants.get_hermes_home``
+    keeps that test's dead home as its ambient cron store, so the next file's jobs are not found.
+    The reset finds such a binding in ANY loaded module, not a hand-kept list."""
+    import hermes_constants
+    from cron import jobs
+
+    real = hermes_constants.get_hermes_home
+    jobs.get_hermes_home = lambda: tmp_path  # what a first import under the patch binds
+    try:
+        reset_test_state_after_teardown(types.SimpleNamespace(path=Path("tests/cron/test_a.py")),
+                                        types.SimpleNamespace(path=Path("tests/cron/test_b.py")))
+        assert jobs.get_hermes_home is real
+    finally:
+        jobs.get_hermes_home = real
+
+
+def test_cross_file_teardown_rereads_platform_gates_a_fake_repo_root_cached(monkeypatch, tmp_path):
+    """A file that patched ``pm.paths.repo_root`` to a bare dir cached "no platform gates" for the
+    process; the next file then saw gated-off extras (an Intel-Mac wake engine) as installable."""
+    from pm import extras, paths
+
+    monkeypatch.setattr(extras, "_PLATFORM_GATES", None)
+    with monkeypatch.context() as patched:
+        patched.setattr(paths, "repo_root", lambda: tmp_path)
+        assert extras._platform_gates() == {}
+    reset_test_state_after_teardown(types.SimpleNamespace(path=Path("tests/speech/test_a.py")),
+                                    types.SimpleNamespace(path=Path("tests/speech/test_b.py")))
+    assert "wake-openwakeword" in extras._platform_gates()
+
+
+def test_cross_file_teardown_drops_a_stop_left_on_the_main_thread():
+    """A file that left a Stop pending on the main thread (a by-design pending Stop) made the next
+    file's tool-activity heartbeat exit at once: it stops on its worker's interrupt bit."""
+    from tools import context
+
+    context.set_interrupt(True, threading.main_thread().ident, reason="left by an earlier file")
+    try:
+        reset_test_state_after_teardown(types.SimpleNamespace(path=Path("tests/agent/test_a.py")),
+                                        types.SimpleNamespace(path=Path("tests/agent/test_b.py")))
+        assert not context.is_thread_interrupted(threading.main_thread().ident)
+    finally:
+        context.set_interrupt(False, threading.main_thread().ident)
+
+
+def test_cross_file_teardown_drops_a_turn_trace_left_in_the_main_context():
+    """A file driving the gateway turn runner in the main context left its turn trace there, and a
+    later file's admission task inherited it (test_turn_timing_line: ``TURN_TRACE.get() is None``)."""
+    from agent.stream_diag import TURN_TRACE, turn_trace_begin
+
+    turn_trace_begin("inbound", session_id="left-by-an-earlier-file")
+    try:
+        reset_test_state_after_teardown(types.SimpleNamespace(path=Path("tests/gateway/test_a.py")),
+                                        types.SimpleNamespace(path=Path("tests/gateway/test_b.py")))
+        assert TURN_TRACE.get() is None
+    finally:
+        TURN_TRACE.set(None)
 
 
 def test_cross_file_teardown_forgets_a_previous_files_process_sessions():

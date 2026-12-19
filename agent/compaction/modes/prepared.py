@@ -19,10 +19,10 @@ messages it would replace never splices either (the window it was planned on was
 compaction now sees): the commit would refuse the grown transcript and strike the anti-thrash breaker,
 so the compaction summarises its fresh window inline instead. On a hit the summary replaces
 ``messages[start:candidate_end]`` and every message after the candidate
-boundary, however many arrived since the pass started, stays verbatim in the
-tail. Where the fresh plan would cut does not matter, earlier or later: the
-summary is never redone over a moved cut, and the candidate boundary is the
-tail's start. On a miss compaction runs inline exactly as without the flag.
+boundary stays verbatim in the tail. A fresh cut that moved earlier or later
+does not redo the summary, and the candidate boundary is the tail's start,
+unless the candidate would reclaim under half of what the fresh window would
+(``undersized``): then the compaction summarises its fresh window inline. On a miss compaction runs inline exactly as without the flag.
 
 When no completed summary exists but a running pass fits, compaction waits for
 that pass instead of starting the same summary over: the pass's streamed

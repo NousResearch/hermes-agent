@@ -1640,8 +1640,7 @@ def _merge_consecutive_users(messages: list[dict]) -> tuple[list[dict], int]:
             # Which constituent text is whose, by uid (read before the merge rewrites either dict).
             ours = _constituents(prev, prev_content) if prev_content else []
             theirs = _constituents(msg, new_content) if new_content else []
-            layout = None if ours is None or theirs is None else ours + theirs
-            if layout and any(uid for uid, _ in layout):
+            if (layout := None if ours is None or theirs is None else ours + theirs) and any(u for u, _ in layout):
                 prev[MERGED_TURN_SPANS] = layout
             else:
                 prev.pop(MERGED_TURN_SPANS, None)
@@ -1736,10 +1735,9 @@ def repair_message_sequence(agent, messages: list[dict]) -> int:
     if repairs > 0:
         # Rewrite in place so persistence/return value/DB flush see the repaired sequence.
         messages[:] = current
-        if agent is None:  # a store read or replay: the constituent layout is live-turn bookkeeping only
-            for msg in messages:
-                if isinstance(msg, dict):
-                    msg.pop(MERGED_TURN_SPANS, None)
+        for msg in messages if agent is None else ():  # a store read or replay: the layout is live-turn only
+            if isinstance(msg, dict):
+                msg.pop(MERGED_TURN_SPANS, None)
     return repairs
 
 

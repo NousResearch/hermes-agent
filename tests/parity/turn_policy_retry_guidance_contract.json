@@ -99,14 +99,14 @@
       "messages": [
         {"role": "system", "content": "summary"},
         {"role": "assistant", "content": "", "tool_call_id": "retained"},
+        {"role": "user", "content": "earlier"},
         {"role": "user", "content": "current"},
-        {"role": "assistant", "content": "", "tool_call_id": "current"},
-        {"role": "tool", "content": "completed", "tool_call_id": "current"}
+        {"role": "assistant", "content": "", "tool_call_id": "current"}
       ],
       "current_turn_user_idx": null,
       "storage_offset": 6,
       "expected": {
-        "slice_len": 3,
+        "slice_len": 2,
         "notice": "This turn did not complete. Some actions may already have run; verify their effects before resending."
       }
     },

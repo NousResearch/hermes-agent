@@ -62,6 +62,20 @@ def switch_deferred_by_reset(agent, reason: FailoverReason | None, reset_at) -> 
     return True
 
 
+def capped_retry_after(agent, api_error, retry_after: float, *, is_rate_limited: bool) -> float | None:
+    """The provider ``Retry-After`` the retry loop sleeps, capped at ``RETRY_AFTER_CAP_S``. A rate
+    limit that reopens past the cap is a spent quota window (hours to days), not a request bucket:
+    no in-turn wait reaches it, and sleeping the cap only delays the fallback / terminal error by
+    10 minutes per attempt. It gets None (the caller's short backoff) unless
+    ``fallback.min_switch_reset_seconds`` asked the primary to wait this reset out."""
+    from agent.agent_runtime_helpers import extract_api_error_context
+    from agent.retry_utils import RETRY_AFTER_CAP_S
+    if is_rate_limited and retry_after > RETRY_AFTER_CAP_S and not switch_deferred_by_reset(
+            agent, FailoverReason.rate_limit, extract_api_error_context(api_error).get("reset_at")):
+        return None
+    return min(retry_after, RETRY_AFTER_CAP_S)
+
+
 def _on_primary_route(agent) -> bool:
     """True when the agent's live route IS the ``_primary_runtime`` snapshot: provider, model and
     endpoint, the triple that keys a fallback entry (``_fallback_entry_key``). A provider name

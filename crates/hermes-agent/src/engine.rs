@@ -184,6 +184,34 @@ struct TurnAnchor {
     resolved_notice: Option<&'static str>,
 }
 
+struct TurnAnchorSnapshot {
+    created_at: OffsetDateTime,
+    content: String,
+    display_kind: Option<String>,
+}
+
+fn capture_turn_anchor_snapshot(
+    messages: &[Message],
+    anchor: Option<&TurnAnchor>,
+) -> Option<TurnAnchorSnapshot> {
+    let message = messages.get(anchor?.current_turn_user_idx?)?;
+    Some(TurnAnchorSnapshot {
+        created_at: message.created_at,
+        content: message.content.clone(),
+        display_kind: message.display_kind.clone(),
+    })
+}
+
+fn resolve_turn_anchor_index(messages: &[Message], snapshot: &TurnAnchorSnapshot) -> Option<usize> {
+    messages.iter().rposition(|message| {
+        message.role == Role::User
+            && message.display_kind.as_deref() != Some(STEER_DISPLAY_KIND)
+            && message.display_kind == snapshot.display_kind
+            && message.created_at == snapshot.created_at
+            && message.content == snapshot.content
+    })
+}
+
 fn capture_failed_turn_notice(messages: &[Message], anchor: &mut TurnAnchor) {
     anchor.resolved_notice = Some(
         if anchor.current_turn_user_idx.is_none() && anchor.had_tool_activity {
@@ -1899,20 +1927,14 @@ impl AIAgent {
         while iterations < max_iterations {
             Self::ensure_not_cancelled(&cancel)?;
             iterations = iterations.saturating_add(1);
-            let current_turn_user_created_at = turn_anchor
-                .as_ref()
-                .and_then(|anchor| anchor.current_turn_user_idx)
-                .and_then(|index| messages.get(index))
-                .map(|message| message.created_at);
+            let turn_anchor_snapshot =
+                capture_turn_anchor_snapshot(&messages, turn_anchor.as_ref());
             self.maybe_compress(session_id, &mut messages, &mut compressed, &mut cancel)
                 .await?;
             if let Some(anchor) = turn_anchor.as_mut() {
-                anchor.current_turn_user_idx =
-                    current_turn_user_created_at.and_then(|created_at| {
-                        messages.iter().position(|message| {
-                            message.role == Role::User && message.created_at == created_at
-                        })
-                    });
+                anchor.current_turn_user_idx = turn_anchor_snapshot
+                    .as_ref()
+                    .and_then(|snapshot| resolve_turn_anchor_index(&messages, snapshot));
             }
 
             let completion_cancel = cancel.clone();
@@ -2038,20 +2060,14 @@ impl AIAgent {
 
         if !completed {
             Self::ensure_not_cancelled(&cancel)?;
-            let current_turn_user_created_at = turn_anchor
-                .as_ref()
-                .and_then(|anchor| anchor.current_turn_user_idx)
-                .and_then(|index| messages.get(index))
-                .map(|message| message.created_at);
+            let turn_anchor_snapshot =
+                capture_turn_anchor_snapshot(&messages, turn_anchor.as_ref());
             self.maybe_compress(session_id, &mut messages, &mut compressed, &mut cancel)
                 .await?;
             if let Some(anchor) = turn_anchor.as_mut() {
-                anchor.current_turn_user_idx =
-                    current_turn_user_created_at.and_then(|created_at| {
-                        messages.iter().position(|message| {
-                            message.role == Role::User && message.created_at == created_at
-                        })
-                    });
+                anchor.current_turn_user_idx = turn_anchor_snapshot
+                    .as_ref()
+                    .and_then(|snapshot| resolve_turn_anchor_index(&messages, snapshot));
             }
             let completion_cancel = cancel.clone();
             let response = Self::await_with_cancel(
@@ -3490,6 +3506,7 @@ mod tests {
     use hermes_tools::state_tools::DelegateTaskTool;
     use hermes_tools::trait_def::{Tool, ToolContext, ToolResult};
     use tempfile::tempdir;
+    use time::OffsetDateTime;
     use tokio::sync::watch;
 
     use super::{
@@ -3497,8 +3514,85 @@ mod tests {
         BoundedSessionMap, MAX_APPROVED_TOOLS_PER_SESSION, MAX_STEERING_BYTES,
         MAX_STEERING_PER_SESSION, MAX_STEERING_SESSIONS, MAX_TOOL_CALLS_PER_RESPONSE,
         MAX_TRACKED_APPROVAL_SESSIONS, NullTerminal, SteerOrigin, ToolCall, TurnAnchor,
-        approval_pattern_for_call, capture_failed_turn_notice, format_turn_failed_error,
+        TurnAnchorSnapshot, approval_pattern_for_call, capture_failed_turn_notice,
+        capture_turn_anchor_snapshot, format_turn_failed_error, resolve_turn_anchor_index,
     };
+
+    fn user_at(created_at: OffsetDateTime, content: &str, display_kind: Option<&str>) -> Message {
+        let mut message = Message::user(content);
+        message.created_at = created_at;
+        message.display_kind = display_kind.map(str::to_owned);
+        message
+    }
+
+    fn anchor_snapshot(message: &Message) -> TurnAnchorSnapshot {
+        capture_turn_anchor_snapshot(
+            std::slice::from_ref(message),
+            Some(&TurnAnchor {
+                current_turn_user_idx: Some(0),
+                storage_offset: 0,
+                had_tool_activity: false,
+                resolved_notice: None,
+            }),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn turn_anchor_ignores_earlier_timestamp_collision_with_different_content() {
+        let created_at = OffsetDateTime::UNIX_EPOCH;
+        let opening = user_at(created_at, "opening", None);
+        let snapshot = anchor_snapshot(&opening);
+        let messages = vec![user_at(created_at, "earlier", None), opening];
+
+        assert_eq!(resolve_turn_anchor_index(&messages, &snapshot), Some(1));
+    }
+
+    #[test]
+    fn turn_anchor_ignores_steer_timestamp_and_content_collision() {
+        let created_at = OffsetDateTime::UNIX_EPOCH;
+        let opening = user_at(created_at, "opening", None);
+        let snapshot = anchor_snapshot(&opening);
+        let steer = user_at(created_at, "opening", Some(STEER_DISPLAY_KIND));
+        let messages = vec![opening, steer];
+
+        assert_eq!(resolve_turn_anchor_index(&messages, &snapshot), Some(0));
+    }
+
+    #[test]
+    fn dropped_turn_anchor_preserves_verify_effects_notice() {
+        let created_at = OffsetDateTime::UNIX_EPOCH;
+        let opening = user_at(created_at, "opening", None);
+        let snapshot = anchor_snapshot(&opening);
+        let messages = vec![
+            Message::system("summary"),
+            user_at(created_at, "earlier", None),
+        ];
+        let current_turn_user_idx = resolve_turn_anchor_index(&messages, &snapshot);
+        assert_eq!(current_turn_user_idx, None);
+
+        let mut anchor = TurnAnchor {
+            current_turn_user_idx,
+            storage_offset: 0,
+            had_tool_activity: true,
+            resolved_notice: None,
+        };
+        capture_failed_turn_notice(&messages, &mut anchor);
+        assert_eq!(
+            anchor.resolved_notice,
+            Some(crate::turn_policy::VERIFY_EFFECTS_NOTICE)
+        );
+    }
+
+    #[test]
+    fn identical_turn_anchor_rows_resolve_to_latest_index() {
+        let created_at = OffsetDateTime::UNIX_EPOCH;
+        let opening = user_at(created_at, "opening", Some("current-turn"));
+        let snapshot = anchor_snapshot(&opening);
+        let messages = vec![opening.clone(), opening];
+
+        assert_eq!(resolve_turn_anchor_index(&messages, &snapshot), Some(1));
+    }
 
     #[test]
     fn lost_compaction_anchor_with_tool_activity_captures_verify_notice() {

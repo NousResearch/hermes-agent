@@ -3290,6 +3290,88 @@ fn tighten_existing_file_mode(path: &Path, must_exist: bool) -> HermesResult<()>
 }
 
 #[cfg(test)]
+mod tests {
+    use hermes_core::STEER_DISPLAY_KIND;
+
+    use super::*;
+
+    #[test]
+    fn compression_cas_ignores_transient_display_kind() -> HermesResult<()> {
+        let store = StateStore::open_in_memory()?;
+        let session_id = SessionId("compression-cas-display-kind".to_owned());
+        let timestamp = OffsetDateTime::UNIX_EPOCH;
+        let session = SessionMetadata {
+            id: session_id.clone(),
+            title: "Compression CAS".to_owned(),
+            platform: "cli".to_owned(),
+            provider: "test".to_owned(),
+            model: "test-model".to_owned(),
+            cwd: "/".to_owned(),
+            parent_session_id: None,
+            usage: TokenUsage::default(),
+            message_count: 0,
+            created_at: timestamp,
+            updated_at: timestamp,
+        };
+        store.create_session(&session)?;
+        store.append_message(&session_id, &Message::user("prompt"))?;
+        store.append_message(&session_id, &Message::assistant("reply", None, Vec::new()))?;
+        let stored = store.load_messages(&session_id)?;
+        assert_eq!(stored.len(), 2);
+
+        let mut tagged = stored.clone();
+        tagged[0].display_kind = Some(STEER_DISPLAY_KIND.to_owned());
+        let replacement = vec![Message::user("summary")];
+
+        let mut content_mismatch = tagged.clone();
+        content_mismatch[0].content.push_str(" changed");
+        assert!(!store.replace_messages_compressed_if_unchanged(
+            &session_id,
+            &content_mismatch,
+            &replacement,
+            "summary",
+        )?);
+        assert_eq!(store.load_messages(&session_id)?, stored);
+
+        let mut role_mismatch = tagged.clone();
+        role_mismatch[0].role = Role::Assistant;
+        assert!(!store.replace_messages_compressed_if_unchanged(
+            &session_id,
+            &role_mismatch,
+            &replacement,
+            "summary",
+        )?);
+        assert_eq!(store.load_messages(&session_id)?, stored);
+
+        let mut timestamp_mismatch = tagged.clone();
+        timestamp_mismatch[0].created_at += TimeDuration::NANOSECOND;
+        assert!(!store.replace_messages_compressed_if_unchanged(
+            &session_id,
+            &timestamp_mismatch,
+            &replacement,
+            "summary",
+        )?);
+        assert_eq!(store.load_messages(&session_id)?, stored);
+
+        assert!(!store.replace_messages_compressed_if_unchanged(
+            &session_id,
+            &tagged[..1],
+            &replacement,
+            "summary",
+        )?);
+        assert_eq!(store.load_messages(&session_id)?, stored);
+
+        assert!(store.replace_messages_compressed_if_unchanged(
+            &session_id,
+            &tagged,
+            &replacement,
+            "summary",
+        )?);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod webhook_ledger_tests {
     use super::*;

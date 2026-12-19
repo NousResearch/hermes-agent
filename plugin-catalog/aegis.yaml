@@ -1,0 +1,19 @@
+name: aegis
+title: Aegis Security Agent
+repo: https://github.com/RohiRIK/aegis-security-agent
+sha: 1a752ab6de69d14293cdbcb15cf58dd76d9a8ff7
+subdir: hermes-plugin
+version: "1.1.0"
+description: Run local Aegis security checks and read saved reports. Report-only; requires the separate Aegis CLI and Bun.
+maintainer: RohiRIK
+tier: community
+category: tools
+docs_url: https://github.com/RohiRIK/aegis-security-agent/blob/1a752ab6de69d14293cdbcb15cf58dd76d9a8ff7/docs/HERMES.md
+readme: false
+known_issues:
+  - Requires Bun 1.4.5 or newer and the aegis-security-agent CLI. Missing external scanners reduce coverage.
+capabilities:
+  provides_tools: [aegis_scan, aegis_report]
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

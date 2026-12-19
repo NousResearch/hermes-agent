@@ -246,9 +246,33 @@ def extract_tar(archive: Path | IO[bytes], dest: Path) -> None:
 
     dest.mkdir(parents=True, exist_ok=True)
     real_dest = os.path.realpath(dest)
+    links: list = []
+
+    def keep(member, _path):
+        kept = _tar_filter(member, real_dest)
+        if kept is not None and kept.issym():
+            links.append(kept)
+        return kept
+
     opened = tarfile.open(archive) if isinstance(archive, (str, os.PathLike)) else tarfile.open(fileobj=archive)
     with opened as tf:
-        tf.extractall(dest, filter=lambda member, path: _tar_filter(member, real_dest))  # noqa: S202 -- callable filter: _tar_filter enforces containment (data_filter plus in-tree links)
+        tf.extractall(dest, filter=keep)  # noqa: S202 -- callable filter: _tar_filter enforces containment (data_filter plus in-tree links)
+    escaping = [(member, os.path.join(real_dest, member.name)) for member in links]
+    escaping = [(member, placed) for member, placed in escaping if _escapes(placed, real_dest)]
+    if escaping:
+        member, placed = escaping[0]
+        error = tarfile.LinkOutsideDestinationError(member, os.path.realpath(placed))
+        for _member, link in escaping:  # leave no escaping link behind for a caller that keeps dest
+            os.unlink(link)
+        raise error
+
+
+def _escapes(link: str | Path, root: str) -> bool:
+    """Whether ``link`` exists and its real path leaves ``root``. A link's target is judged when
+    it is created, but a later link can change what it resolves through: ``a -> q/..`` passes
+    while ``q`` is absent, then ``q -> .`` passes too and leaves ``a`` at ``root``'s parent. So
+    extractors judge every link again once all of them exist."""
+    return os.path.lexists(link) and os.path.commonpath([os.path.realpath(link), root]) != root
 
 
 def extract(archive: Path, dest: Path) -> None:
@@ -276,25 +300,38 @@ def _extract_zip(archive: Path, dest: Path) -> None:
             written = Path(zf.extract(info, dest))
             if mode & 0o111 and written.is_file():
                 written.chmod(mode & 0o777)
-        for info, target in symlinks:
-            _zip_symlink(info.filename, target, dest)
+        made = [link for info, target in symlinks if (link := _zip_symlink(info.filename, target, dest))]
+    _drop_escaping_links(made, os.path.realpath(dest))
 
 
-def _zip_symlink(member: str, target: str, dest: Path) -> None:
+def _zip_symlink(member: str, target: str, dest: Path) -> Path | None:
+    """Create one in-tree link; return its path, or None when it was skipped or written as text."""
     root = dest.resolve()
     link = (root / member).resolve()
     if not link.is_relative_to(root):
-        return
+        return None
     if Path(target).is_absolute():
-        return
+        return None
     resolved = (link.parent / target).resolve()
     if not resolved.is_relative_to(root):
-        return
+        return None
     link.parent.mkdir(parents=True, exist_ok=True)
     try:
         link.symlink_to(target)
     except OSError:
         link.write_text(target, encoding="utf-8")
+        return None
+    return link
+
+
+def _drop_escaping_links(links: list[Path], root: str) -> None:
+    """Remove links that leave ``root`` once every link exists (see :func:`_escapes`), the same
+    skip a single out-of-tree zip link already gets. Repeat until none is left, since removing
+    one link can only shorten what the others resolve through."""
+    while escaping := [link for link in links if _escapes(link, root)]:
+        for link in escaping:
+            link.unlink()
+        links = [link for link in links if link not in escaping]
 
 
 def _is_os_metadata(path: Path) -> bool:

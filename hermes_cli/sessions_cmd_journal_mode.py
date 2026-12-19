@@ -38,7 +38,10 @@ def cmd_set_journal_mode(args) -> int:
         return 0
     print(f"✓ {db_path}: journal_mode {current} → {after} (header verified).")
     configured = resolve_journal_mode()
-    if configured != target:
-        print(f"  Note: config.yaml has database.journal_mode: {configured} — the next open would switch the file "
-              f"back. Set `database.journal_mode: {target}` in config.yaml to keep it.")
+    if configured == "delete" and after == "wal":
+        print("  Note: config.yaml requests DELETE, but normal opens keep an existing WAL database in WAL. "
+              "Set `database.journal_mode: wal` in config.yaml if WAL is your intended default.")
+    elif configured == "wal" and after == "delete":
+        print("  Note: config.yaml requests WAL — the next open may enable WAL again if supported. "
+              "Set `database.journal_mode: delete` in config.yaml to keep DELETE.")
     return 0

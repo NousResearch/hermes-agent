@@ -88,7 +88,9 @@ function mountResizePin(isRunning: boolean) {
   const viewport = makeViewport()
   const hold: ReaderHold = {
     active: false,
+    epoch: 0,
     set(value: boolean) {
+      hold.epoch += 1
       hold.active = value
     }
   }

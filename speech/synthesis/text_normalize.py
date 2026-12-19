@@ -51,8 +51,15 @@ _CURRENCY_WORDS = (
 _EMOJI_RE = re.compile(
     "[\U0001F1E6-\U0001F1FF\U0001F300-\U0001F5FF\U0001F600-\U0001F64F\U0001F680-\U0001F6FF"
     "\U0001F700-\U0001F77F\U0001F780-\U0001F7FF\U0001F800-\U0001F8FF\U0001F900-\U0001F9FF"
-    "\U0001FA00-\U0001FAFF☀-➿]+",
+    "\U0001FA00-\U0001FAFF☀-➿"
+    # Emoji outside those blocks (Unicode emoji-data, BMP): voices name them ("stopwatch", "star"). Only these
+    # code points, so math in the same blocks ("\u2308x\u2309") stays.
+    "\u2122\u2139\u2194-\u2199\u21a9\u21aa\u231a\u231b\u2328\u23cf\u23e9-\u23f3\u23f8-\u23fa\u24c2"
+    "\u25aa\u25ab\u25b6\u25c0\u25fb-\u25fe\u2934\u2935\u2b05-\u2b07\u2b1b\u2b1c\u2b50\u2b55\u3030\u303d"
+    "\u3297\u3299]+",
     flags=re.UNICODE)
+# Emoji punctuation keeps its sentence end ("Done\u203c Next" must not run on).
+_EMOJI_PUNCTUATION = str.maketrans({"\u203c": "!", "\u2049": "?"})
 _VARIATION_SELECTOR_RE = re.compile("[︎️]")
 
 
@@ -100,6 +107,7 @@ def normalize_symbols_for_tts(text: str) -> str:
         return ""
     text = re.sub("[   ]", " ", str(text))  # non-breaking / thin spaces
     text = text.replace("\u2212", "-").replace("…", "...")  # minus sign, ellipsis
+    text = text.translate(_EMOJI_PUNCTUATION)  # "\u203c" / "\u2049" keep their sentence end
     text = _normalize_temperature_ranges(text)
     # Temperatures with a number first, then bare units ("measured in degrees C"),
     # then any remaining degree symbol (angles, stray cases).

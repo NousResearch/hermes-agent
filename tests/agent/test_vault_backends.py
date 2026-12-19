@@ -187,7 +187,7 @@ def test_bitwarden_multi_uri_item_binds_every_saved_web_origin():
         ]},
     }])
     with patch.object(BitwardenLoginBackend, "is_unlocked", return_value=True), \
-         patch.object(backend, "_run", return_value=items_json):
+         patch.object(backend, "_run", side_effect=[items_json, "[]"]):
         metas = backend.list_items()
     assert len(metas) == 1
     assert metas[0].origin == "https://amazon.co.uk"
@@ -212,7 +212,7 @@ def test_onepassword_multi_url_item_binds_every_saved_web_origin():
         "urls": [{"href": "https://shop.example.com"}],
     }])
     with patch.object(OnePasswordLoginBackend, "is_unlocked", return_value=True), \
-         patch.object(backend, "_run", return_value=items_json):
+         patch.object(backend, "_run", side_effect=[items_json, "[]"]):
         metas = {m.id: m for m in backend.list_items()}
     assert metas["op:multi"].origin == "https://amazon.co.uk"
     assert list(metas["op:multi"].allowed_origins) == ["https://amazon.co.uk", "https://www.amazon.co.uk",
@@ -224,14 +224,15 @@ def test_onepassword_multi_url_item_binds_every_saved_web_origin():
     assert _web_origins(["androidapp://com.x"]) == ("androidapp://com.x",)
 
 
-def test_onepassword_backend_env_forwards_config_directory(monkeypatch):
+def test_onepassword_backend_env_forwards_config_directory(monkeypatch, tmp_path):
     """Vault reads use the same explicit 1Password CLI config location."""
     from agent.vault_backends.onepassword import OnePasswordLoginBackend
 
-    monkeypatch.setenv("OP_CONFIG_DIR", "/tmp/op-config")
+    config_dir = str(tmp_path / "op-config")
+    monkeypatch.setenv("OP_CONFIG_DIR", config_dir)
     backend = OnePasswordLoginBackend({"enabled": True})
 
-    assert backend._env(None)["OP_CONFIG_DIR"] == "/tmp/op-config"
+    assert backend._env(None)["OP_CONFIG_DIR"] == config_dir
 
 
 # A stand-in `op` holding the real CLI's service-account rule: `item get` without a vault query exits 1
@@ -242,11 +243,23 @@ argv = sys.argv[1:]
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "op.log"), "a") as log:
     log.write(json.dumps(argv) + "\n")
 if argv[:2] == ["item", "list"]:
+    if "Credit Card" in argv:
+        print(json.dumps([{"id": "card", "title": "Test card", "category": "CREDIT_CARD",
+                           "vault": {"id": "vault-card"}, "additional_information": "4111111111111111"},
+                          {"id": "unscoped-card", "title": "No vault reported"}])); sys.exit(0)
     print(json.dumps([{"id": i, "title": i, "vault": {"id": "vault-" + i[-1]},
                        "urls": [{"href": "https://example.com/login"}]} for i in ("item-a", "item-b", "item-c")])); sys.exit(0)
 if argv[:2] == ["item", "get"]:
     if os.environ.get("OP_SERVICE_ACCOUNT_TOKEN") and "--vault" not in argv:
         sys.stderr.write("a vault query must be provided when this command is called by a service account\n"); sys.exit(1)
+    if "card" in argv:
+        if "--cache=false" not in argv or "vault-card" not in argv or os.environ.get("OP_CONNECT_TOKEN"):
+            sys.exit(1)
+        print(json.dumps({"category": "CREDIT_CARD", "fields": [
+            {"id": "cardholder", "value": "Test Name"}, {"id": "ccnum", "label": "number", "value": "4111111111111111"},
+            {"id": "expiry", "type": "MONTH_YEAR", "value": "202907"}, {"id": "cvv", "value": "098"},
+            {"id": "pin", "value": "0000"},
+        ]})); sys.exit(0)
     if "item-c" in argv:  # a revoked/garbled token: op's own wording mentions a session
         sys.stderr.write("error initializing client: Validation: (failed to session.DecodeSACredentials)\n"); sys.exit(1)
     print("123456" if "--otp" in argv else "dummy-password"); sys.exit(0)
@@ -261,7 +274,8 @@ def fake_op_service_account(tmp_path):
     exe = tmp_path / "op"
     exe.write_text(_FAKE_OP, encoding="utf-8")
     exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
-    token = lambda name, default="": "dummy-sa-token" if name == "OP_SERVICE_ACCOUNT_TOKEN" else default
+    credentials = {"OP_SERVICE_ACCOUNT_TOKEN": "dummy-sa-token", "OP_CONNECT_TOKEN": "other-token"}
+    token = lambda name, default="": credentials.get(name, default)
     with patch("agent.secret_scope.get_secret", side_effect=token):
         # a fresh backend per tool call, exactly as backend_for_handle builds one: nothing listed yet
         yield (lambda: OnePasswordLoginBackend({"binary_path": str(exe)})), tmp_path / "op.log"
@@ -276,8 +290,9 @@ def test_onepassword_service_account_reads_name_the_items_own_vault(fake_op_serv
     assert fill.resolve_password("op:item-b") == "dummy-password"
     assert new_backend().resolve_otp("op:item-a") == "123456"  # a code read on a fresh backend lists once
     calls = [a[:2] if a[:2] == ["item", "list"] else a for a in map(json.loads, log.read_text(encoding="utf-8-sig").splitlines())]
-    assert calls == [["item", "list"], ["item", "get", "item-b", "--vault", "vault-b", "--fields", "label=password", "--reveal"],
-                     ["item", "list"], ["item", "get", "item-a", "--vault", "vault-a", "--otp"]]
+    assert calls == [["item", "list"], ["item", "list"],
+                     ["item", "get", "item-b", "--vault", "vault-b", "--fields", "label=password", "--reveal"],
+                     ["item", "list"], ["item", "list"], ["item", "get", "item-a", "--vault", "vault-a", "--otp"]]
 
 
 def test_onepassword_service_account_refusals_name_the_real_cause(fake_op_service_account):
@@ -290,3 +305,25 @@ def test_onepassword_service_account_refusals_name_the_real_cause(fake_op_servic
     assert all(json.loads(a)[:2] != ["item", "get"] for a in log.read_text(encoding="utf-8-sig").splitlines())
     with pytest.raises(RuntimeError, match="DecodeSACredentials"):
         new_backend().resolve_password("op:item-c")
+
+
+def test_onepassword_card_metadata_and_resolution_use_the_scoped_vault(fake_op_service_account):
+    new_backend, log = fake_op_service_account
+    backend = new_backend()
+    meta = backend.get_meta("op:card")
+    assert meta is not None and meta.kind == "payment" and meta.origin is None
+    assert meta.label == "Test card" and meta.identifier is None
+    assert "4111111111111111" not in repr(meta)
+    with pytest.raises(RuntimeError, match="not found"):
+        backend.resolve_secret("op:unscoped-card")
+    with pytest.raises(RuntimeError, match="not found"):
+        backend.resolve_secret("op:item-a")
+    assert backend.resolve_secret("op:card") == {
+        "cardholder_name": "Test Name", "card_number": "4111111111111111",
+        "exp_month": "07", "exp_year": "2029", "cvc": "098",
+    }
+    calls = [json.loads(row) for row in log.read_text(encoding="utf-8-sig").splitlines()]
+    assert [a for a in calls if a[:2] == ["item", "get"]] == [
+        ["item", "get", "card", "--vault", "vault-card", "--format", "json", "--reveal", "--cache=false"],
+    ]
+    assert ["item", "list", "--categories", "Credit Card", "--format", "json", "--cache=false"] in calls

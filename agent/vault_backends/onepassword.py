@@ -1,21 +1,21 @@
-"""1Password Login items as a vault backend (``op`` CLI).
+"""1Password Login and Credit Card items as a vault backend (``op`` CLI).
 
 Unlock: ``op signin --raw`` with the master password on stdin (desktop-app
 integration or account-level auth) mints an ``OP_SESSION_<account>`` token.
 A configured service-account token skips the prompt entirely (headless).
-List: ``op item list --categories Login --format json`` → title, urls,
-username, vault. Resolve: ``op item get <id> --vault <vault-id> ...`` (service
-accounts reject an item read without a vault query).
+List: ``op item list --categories <category> --format json`` returns metadata and vault IDs.
+Resolve: ``op item get <id> --vault <vault-id> ...`` names the authorized vault.
+Card listing and resolution disable the CLI cache.
 """
 
 from __future__ import annotations
 
 import json
-import logging
 import os
+import re
 import subprocess
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Optional
 
 from agent.secret_sources.base import run_cli
 from agent.secret_sources.onepassword import _OP_ENV_ALLOWLIST, _scrub, find_op
@@ -23,9 +23,8 @@ from agent.vault_backends.base import LoginBackend, UnlockRequired, run_with_std
 from agent.vault_backends import unlock as _unlock
 from agent.vault_store import VaultItemMeta, normalize_origin
 
-logger = logging.getLogger(__name__)
-
 _TIMEOUT = 30.0
+_CATEGORIES = {"login": "Login", "payment": "Credit Card"}
 
 
 class OnePasswordLoginBackend(LoginBackend):
@@ -39,7 +38,7 @@ class OnePasswordLoginBackend(LoginBackend):
         from agent.secret_scope import get_secret
         env_name = str(self.cfg.get("service_account_token_env") or "OP_SERVICE_ACCOUNT_TOKEN")
         self._service_token = get_secret(env_name, "") or ""
-        self._item_vaults: dict[str, str] = {}  # item id -> vault id from the latest ``item list``
+        self._item_vaults: dict[str, tuple[str, str]] = {}  # item id -> (kind, vault id)
 
     # ── auth ────────────────────────────────────────────────────────────────
 
@@ -55,11 +54,12 @@ class OnePasswordLoginBackend(LoginBackend):
     def _env(self, session_token: Optional[str]) -> dict[str, str]:
         from agent.secret_scope import get_secret
         env = {k: os.environ[k] for k in _OP_ENV_ALLOWLIST if k in os.environ and not k.startswith("OP_CONNECT_")}
-        # Connect credentials outrank OP_SERVICE_ACCOUNT_TOKEN inside op, so they must come from the
-        # profile's own secret scope like the service token does — never from the launch environment.
-        for k in ("OP_CONNECT_HOST", "OP_CONNECT_TOKEN"):
-            if v := get_secret(k, ""):
-                env[k] = v
+        # op gives Connect precedence over a service account. Preserve the configured
+        # service account’s vault scope even if the profile also has Connect credentials.
+        if not self._service_token:
+            for k in ("OP_CONNECT_HOST", "OP_CONNECT_TOKEN"):
+                if v := get_secret(k, ""):
+                    env[k] = v
         env["NO_COLOR"] = "1"
         account = str(self.cfg.get("account") or "")
         if account:
@@ -108,38 +108,39 @@ class OnePasswordLoginBackend(LoginBackend):
     def list_items(self) -> list[VaultItemMeta]:
         if not self.is_unlocked():
             return []
-        raw = json.loads(self._run("item", "list", "--categories", "Login", "--format", "json") or "[]")
         out: list[VaultItemMeta] = []
-        self._item_vaults = {}
-        for item in raw if isinstance(raw, list) else []:
-            vault = item.get("vault") or {}
-            if item.get("id"):
-                self._item_vaults[str(item["id"])] = str(vault.get("id") or "") if isinstance(vault, dict) else ""
-            urls = [str(u["href"]) for u in item.get("urls") or [] if isinstance(u, dict) and u.get("href")]
-            origins = _all_origins(urls)
-            if not origins:
-                continue
-            username = str(item.get("additional_information") or "").strip() or None
-            out.append(VaultItemMeta(
-                id=f"{self.prefix}{item.get('id')}", kind="login", label=str(item.get("title") or origins[0]),
-                origin=origins[0], created_at=str(item.get("created_at") or ""),
-                identifier_type="username" if username else None, identifier=username,
-                allowed_origins=_web_origins(origins)))
+        selectors: dict[str, tuple[str, str]] = {}
+        for kind, category in _CATEGORIES.items():
+            args = ("item", "list", "--categories", category, "--format", "json")
+            if kind == "payment":
+                args += ("--cache=false",)
+            raw = json.loads(self._run(*args) or "[]")
+            for item in raw if isinstance(raw, list) else []:
+                item_id = str(item.get("id") or "")
+                if not item_id or item_id.startswith("-") or item_id in selectors:
+                    continue
+                vault = item.get("vault") or {}
+                vault_id = str(vault.get("id") or "") if isinstance(vault, dict) else ""
+                if self._service_token and not vault_id:
+                    continue
+                meta = _item_meta(self.prefix + item_id, kind, item)
+                if meta is not None:
+                    selectors[item_id] = (kind, vault_id)
+                    out.append(meta)
+        self._item_vaults = selectors
         return out
 
     def get_meta(self, handle: str) -> Optional[VaultItemMeta]:
         return next((m for m in self.list_items() if m.id == handle), None)
 
-    def _item_selector(self, handle: str) -> list[str]:
-        """``op item get`` target for a listed login. A service account must name the item's vault
-        (``--vault``) and ``item list`` reports it, so the vault comes from the same listing that
-        proved the handle is a Login item; a handle nothing listed is refused before any secret read."""
+    def _item_selector(self, handle: str, kind: str = "login") -> list[str]:
+        """Only read a listed item of the requested kind, naming the vault that listed it."""
         item_id = handle[len(self.prefix):]
         if item_id not in self._item_vaults:
             self.list_items()
-        if item_id not in self._item_vaults:
-            raise RuntimeError("1Password login not found; list logins again")
-        vault_id = self._item_vaults[item_id]
+        listed_kind, vault_id = self._item_vaults.get(item_id, ("", ""))
+        if listed_kind != kind:
+            raise RuntimeError(f"1Password {kind} item not found; list vault items again")
         return [item_id, "--vault", vault_id] if vault_id else [item_id]
 
     def resolve_password(self, handle: str) -> str:
@@ -153,6 +154,54 @@ class OnePasswordLoginBackend(LoginBackend):
         except Exception:
             return None
         return code if code.isdigit() else None
+
+    def resolve_secret(self, handle: str) -> dict[str, str]:
+        selector = self._item_selector(handle, "payment")
+        try:
+            item = json.loads(self._run("item", "get", *selector, "--format", "json", "--reveal", "--cache=false"))
+        except (RuntimeError, ValueError):
+            raise RuntimeError("Could not read the 1Password Credit Card item.") from None
+        if not isinstance(item, dict) or str(item.get("category") or "").replace("_", " ").lower() != "credit card":
+            raise RuntimeError("The 1Password item is no longer a Credit Card.")
+        return _card_fields(item.get("fields") or [])
+
+
+def _item_meta(handle: str, kind: str, item: dict) -> Optional[VaultItemMeta]:
+    created = str(item.get("created_at") or "")
+    title = str(item.get("title") or "")
+    if kind == "payment":
+        # A card's contact website is not a merchant binding. Its list summary can contain card digits.
+        return VaultItemMeta(id=handle, kind=kind, label=title or "Credit Card", origin=None, created_at=created)
+    urls = [str(u["href"]) for u in item.get("urls") or [] if isinstance(u, dict) and u.get("href")]
+    origins = _all_origins(urls)
+    if not origins:
+        return None
+    username = str(item.get("additional_information") or "").strip() or None
+    return VaultItemMeta(id=handle, kind=kind, label=title or origins[0], origin=origins[0], created_at=created,
+                         identifier_type="username" if username else None, identifier=username,
+                         allowed_origins=_web_origins(origins))
+
+
+_CARD_FIELDS = {
+    "cardholder_name": ("cardholder", "cardholder name"),
+    "card_number": ("ccnum", "number", "card number"),
+    "exp_month": ("expiry_month", "expiry month"),
+    "exp_year": ("expiry_year", "expiry year"),
+    "cvc": ("cvv", "cvc", "verification number"),
+}
+
+
+def _card_fields(fields: list[dict]) -> dict[str, str]:
+    populated = [f for f in fields if isinstance(f, dict) and f.get("value")]
+    values = {str(f["label"]).lower(): str(f["value"]).strip() for f in populated if f.get("label")}
+    values.update({str(f["id"]).lower(): str(f["value"]).strip() for f in populated if f.get("id")})
+    card = {key: next((values[a] for a in aliases if values.get(a)), "") for key, aliases in _CARD_FIELDS.items()}
+    # 1Password's built-in MONTH_YEAR field is serialized as YYYYMM (some CLI versions use YYYY-MM).
+    expiry = values.get("expiry") or values.get("expiry_date") or values.get("expiry date") or ""
+    if match := re.fullmatch(r"([0-9]{4})-?(0[1-9]|1[0-2])", expiry):
+        card["exp_month"] = card["exp_month"] or match[2]
+        card["exp_year"] = card["exp_year"] or match[1]
+    return {key: value for key, value in card.items() if value}
 
 
 def _web_origins(origins: list[str]) -> tuple:

@@ -122,11 +122,13 @@ export class ChannelStrategy implements UpdaterStrategy {
     }
 
     this.selection = { kind: 'native', strategy, available: status.updateAvailable }
+    const { releaseTag } = target.manifest.request
 
     return {
       ...status,
       ...base,
       latestTag: `v${target.manifest.request.version}`,
+      ...(releaseTag ? { releaseTag } : {}),
       targetSha: target.manifest.request.commit
     }
   }

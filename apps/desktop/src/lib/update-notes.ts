@@ -1,17 +1,22 @@
 /**
  * "What's in this update" for the updates overlay, read from public GitHub.
  *
- * Stable channel: the release's own notes (Highlights headlines, else its first
- * bullet list). Main: the newest merged PR titles. Both are best-effort; the
- * caller keeps the commit changelog when nothing comes back.
+ * Stable channel: the release's own notes (Highlights headlines, else bullets
+ * across non-skipped sections, else prose paragraphs or blockquotes). Canary:
+ * its matching canary release when available, else the newest merged PR titles.
+ * Main: the newest merged PR titles. All paths are best-effort; the caller
+ * keeps the commit changelog when nothing comes back.
  */
 
 const REPOSITORY = 'NousResearch/hermes-agent'
 const API = `https://api.github.com/repos/${REPOSITORY}`
 const SITE = `https://github.com/${REPOSITORY}`
 const MAX_ITEMS = 5
-// Recent merges move constantly; re-read them, but not on every dialog open.
+// Recent merges and release pointers move over time; re-read them, but not on every dialog open.
 const PULLS_TTL_MS = 10 * 60_000
+const WINDOWS_QUAD_RE = /^\d+\.\d+\.\d+\.\d+$/
+const SEMVER_CANARY_TAG_RE = /^v(\d+\.\d+\.\d+)\+(canary\.\d{8}T\d{6}Z)$/
+const CANARY_RELEASE_TAG_RE = /^canary\.\d{8}T\d{6}Z-v\d+\.\d+\.\d+$/
 
 export type UpdateNotesSource = { kind: 'release'; tag: null | string } | { kind: 'prs' }
 
@@ -22,6 +27,7 @@ interface NotesStatus {
   behind?: null | number
   currentSha?: string
   latestTag?: null | string
+  releaseTag?: null | string
   rollback?: boolean
   sourceVersion?: string
   targetSha?: string
@@ -33,19 +39,39 @@ interface PullRow {
   merge_commit_sha?: null | string
 }
 
-/** The release a stable update installs: packaged feeds name a tag, source checks a version. */
-export function updateReleaseTag(status: NotesStatus): null | string {
-  return status.latestTag || (status.channel === 'stable' && status.sourceVersion ? `v${status.sourceVersion}` : null)
+function githubReleaseTag(tag: null | string | undefined): null | string {
+  if (!tag || WINDOWS_QUAD_RE.test(tag)) {
+    return null
+  }
+
+  const canary = SEMVER_CANARY_TAG_RE.exec(tag)
+
+  return canary ? `${canary[2]}-v${canary[1]}` : tag
 }
 
-/** Which notes describe this update; null when neither fits (custom branch, canary, rollback). */
+/** The release a stable update installs: packaged feeds name a tag, source checks a version. */
+export function updateReleaseTag(status: NotesStatus): null | string {
+  return (
+    status.releaseTag ||
+    status.latestTag ||
+    (status.channel === 'stable' && status.sourceVersion ? `v${status.sourceVersion}` : null)
+  )
+}
+
+/** Which notes describe this update; null when neither fits (custom branch, rollback). */
 export function updateNotesSource(status: NotesStatus): null | UpdateNotesSource {
   if (status.rollback) {
     return null
   }
 
   if (status.channel === 'stable') {
-    return { kind: 'release', tag: updateReleaseTag(status) }
+    return { kind: 'release', tag: githubReleaseTag(updateReleaseTag(status)) }
+  }
+
+  if (status.channel === 'canary') {
+    const tag = githubReleaseTag(status.releaseTag ?? status.latestTag)
+
+    return tag && CANARY_RELEASE_TAG_RE.test(tag) ? { kind: 'release', tag } : { kind: 'prs' }
   }
 
   // A named branch decides on its own; only a branch-less status (packaged feed) goes by channel.
@@ -72,48 +98,218 @@ function plain(markdown: string): string {
     .trim()
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\*\*|__|`/g, '')
-    .replace(/\s*\([^()]*#\d+[^()]*\)\s*$/, '')
+    .replace(/\s*[—–-]\s*@[A-Za-z0-9-]+[.\s]*$/, '')
+    .replace(/\s*\([0-9a-f]{7,40}\)[.\s]*$/i, '')
+    .replace(/\s*\([^()]*#\d+[^()]*\)[.\s]*$/, '')
     .replace(/[\s.:;,]+$/, '')
 }
 
 // How-to-install and credits sections are not "what changed".
-const SKIPPED_SECTION = /updating|upgrad|install|contributor|changelog/i
+const SKIPPED_SECTION = /updating|upgrad|install|download|contributor|changelog|smoke/i
+const HIGHLIGHTS_RE = /highlights/i
+const HEADING_RE = /^#{1,6}\s+(.*)$/
+const BULLET_RE = /^[-*]\s+(.+)$/
+const FENCE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/
+const ALERT_RE = /^>\s*\[![A-Z]+\]/
+const BOUNDARY_RE =
+  /^(?:\s*$|\s*<!--|\s*\||[-*_]{3,}\s*$|!\[|(?:[-*]|\d+\.)\s+|\*\*(?:release date|full changelog)(?::\*\*|\*\*:))/i
 
-/** Up to five headlines: the Highlights section's bullets, else the body's first change list. */
+interface Fence {
+  char: string
+  len: number
+}
+
+type HighlightsState = 'none' | 'active' | 'done'
+
+interface ReleaseScanState {
+  fence: Fence | null
+  highlightsState: HighlightsState
+  skipped: boolean
+  inAlert: boolean
+  highlights: string[]
+  bullets: string[]
+  paragraphs: string[]
+  quotes: string[]
+  proseBuf: string[]
+  quoteBuf: string[]
+}
+
+function createScanState(): ReleaseScanState {
+  return {
+    fence: null,
+    highlightsState: 'none',
+    skipped: false,
+    inAlert: false,
+    highlights: [],
+    bullets: [],
+    paragraphs: [],
+    quotes: [],
+    proseBuf: [],
+    quoteBuf: []
+  }
+}
+
+function bulletHeadline(raw: string): string {
+  const bold = /^\*\*(.+?)\*\*(.*)$/.exec(raw)
+
+  if (bold) {
+    const lead = bold[1].trim()
+    const rest = bold[2].trim()
+
+    if (rest && !lead.endsWith(':') && !rest.startsWith(':')) {
+      return plain(lead)
+    }
+  }
+
+  return plain(raw)
+}
+
+function flushLines(buf: string[], out: string[]): void {
+  if (buf.length === 0) {
+    return
+  }
+
+  const text = plain(buf.join(' '))
+  buf.length = 0
+
+  if (text) {
+    out.push(text)
+  }
+}
+
+function flushScanBuffers(state: ReleaseScanState): void {
+  flushLines(state.proseBuf, state.paragraphs)
+  flushLines(state.quoteBuf, state.quotes)
+}
+
+function pushOrFlush(text: string, buf: string[], out: string[]): void {
+  if (text) {
+    buf.push(text)
+  } else {
+    flushLines(buf, out)
+  }
+}
+
+function nextFence(line: string, fence: Fence | null): Fence | null {
+  const match = FENCE_RE.exec(line)
+
+  if (!match) {
+    return fence
+  }
+
+  const marker = match[1]
+
+  if (!fence) {
+    return { char: marker[0], len: marker.length }
+  }
+
+  return marker[0] === fence.char && marker.length >= fence.len && match[2].trim() === '' ? null : fence
+}
+
+function recordHeading(title: string, state: ReleaseScanState): void {
+  flushScanBuffers(state)
+  state.inAlert = false
+  state.skipped = SKIPPED_SECTION.test(title)
+
+  if (state.highlightsState === 'active') {
+    state.highlightsState = 'done'
+  } else if (state.highlightsState === 'none' && HIGHLIGHTS_RE.test(title)) {
+    state.highlightsState = 'active'
+  }
+}
+
+function recordBullet(raw: string, state: ReleaseScanState, max: number): void {
+  flushScanBuffers(state)
+  state.inAlert = false
+  const text = bulletHeadline(raw)
+
+  if (!text) {
+    return
+  }
+
+  if (state.highlightsState === 'active') {
+    if (state.highlights.length < max) {
+      state.highlights.push(text)
+    }
+  } else if (state.highlightsState === 'none' && !state.skipped && state.bullets.length < max) {
+    state.bullets.push(text)
+  }
+}
+
+function recordQuote(line: string, state: ReleaseScanState): void {
+  flushLines(state.proseBuf, state.paragraphs)
+  state.inAlert = state.inAlert || ALERT_RE.test(line)
+  pushOrFlush(!state.inAlert && !state.skipped ? line.replace(/^>\s*/, '') : '', state.quoteBuf, state.quotes)
+}
+
+function scanReleaseLine(line: string, state: ReleaseScanState, max: number): void {
+  const fence = nextFence(line, state.fence)
+
+  if (fence !== state.fence || state.fence) {
+    if (fence && !state.fence) {
+      flushScanBuffers(state)
+      state.inAlert = false
+    }
+
+    state.fence = fence
+
+    return
+  }
+
+  const heading = HEADING_RE.exec(line)
+
+  if (heading) {
+    recordHeading(heading[1], state)
+
+    return
+  }
+
+  const bullet = BULLET_RE.exec(line)
+
+  if (bullet) {
+    recordBullet(bullet[1], state, max)
+
+    return
+  }
+
+  if (line.startsWith('>')) {
+    recordQuote(line, state)
+
+    return
+  }
+
+  state.inAlert = false
+  flushLines(state.quoteBuf, state.quotes)
+  pushOrFlush(state.skipped || BOUNDARY_RE.test(line) ? '' : line, state.proseBuf, state.paragraphs)
+}
+
+/** Up to five headlines: Highlights bullets, else bullets across change sections, else prose. */
 export function extractReleaseHighlights(body: string, max = MAX_ITEMS): string[] {
-  const lines = body.split(/\r?\n/)
-  const start = lines.findIndex(line => /^#{1,6}\s.*highlights/i.test(line))
-  const items: string[] = []
-  let skipped = false
+  if (max <= 0) {
+    return []
+  }
 
-  for (const line of start >= 0 ? lines.slice(start + 1) : lines) {
-    const heading = /^#{1,6}\s+(.*)$/.exec(line)
+  const state = createScanState()
 
-    if (heading) {
-      if (start >= 0 || items.length > 0) {
-        break
-      }
+  for (const line of body.split(/\r?\n/)) {
+    scanReleaseLine(line, state, max)
 
-      skipped = SKIPPED_SECTION.test(heading[1])
-
-      continue
-    }
-
-    const bullet = skipped ? null : /^[-*]\s+(.+)$/.exec(line)
-
-    if (!bullet) {
-      continue
-    }
-
-    // A bold lead-in is the item's own headline; the prose after it is detail.
-    const text = plain(/^\*\*(.+?)\*\*/.exec(bullet[1])?.[1] ?? bullet[1])
-
-    if (text && items.push(text) >= max) {
+    if (state.highlights.length >= max) {
       break
     }
   }
 
-  return items
+  flushScanBuffers(state)
+
+  if (state.highlightsState !== 'none' && state.highlights.length > 0) {
+    return state.highlights.slice(0, max)
+  }
+
+  if (state.highlightsState === 'none' && state.bullets.length > 0) {
+    return state.bullets.slice(0, max)
+  }
+
+  return (state.paragraphs.length > 0 ? state.paragraphs : state.quotes).slice(0, max)
 }
 
 /**
@@ -138,6 +334,15 @@ export function latestMergedPrTitles(
     .map(pull => (pull.title ?? '').replace(/\s+/g, ' ').trim())
 }
 
+class HttpStatusError extends Error {
+  readonly status: number
+
+  constructor(status: number, url: string) {
+    super(`GitHub answered ${status} for ${url}`)
+    this.status = status
+  }
+}
+
 async function getJson(url: string): Promise<unknown> {
   const response = await fetch(url, {
     headers: { Accept: 'application/vnd.github+json' },
@@ -145,13 +350,13 @@ async function getJson(url: string): Promise<unknown> {
   })
 
   if (!response.ok) {
-    throw new Error(`GitHub answered ${response.status} for ${url}`)
+    throw new HttpStatusError(response.status, url)
   }
 
   return response.json()
 }
 
-const releases = new Map<string, Promise<string[]>>()
+const releases = new Map<string, { at: number; items: Promise<string[]> }>()
 let pulls: null | { at: number; rows: Promise<readonly PullRow[]> } = null
 
 function recentPulls(): Promise<readonly PullRow[]> {
@@ -173,27 +378,45 @@ function recentPulls(): Promise<readonly PullRow[]> {
 function releaseHighlights(tag: null | string): Promise<string[]> {
   const key = tag ?? 'latest'
   const cached = releases.get(key)
+  const now = Date.now()
 
-  if (cached) {
-    return cached
+  if (cached && now - cached.at <= PULLS_TTL_MS) {
+    return cached.items
   }
 
-  const pending = getJson(tag ? `${API}/releases/tags/${encodeURIComponent(tag)}` : `${API}/releases/latest`).then(
+  const items = getJson(tag ? `${API}/releases/tags/${encodeURIComponent(tag)}` : `${API}/releases/latest`).then(
     release => extractReleaseHighlights(String((release as { body?: unknown })?.body ?? ''))
   )
 
-  releases.set(key, pending)
-  pending.catch(() => releases.delete(key))
+  const entry = { at: now, items }
+  releases.set(key, entry)
+  items.catch(() => {
+    if (releases.get(key) === entry) {
+      releases.delete(key)
+    }
+  })
 
-  return pending
+  return items
+}
+
+function fetchPrItems(status: NotesStatus): Promise<string[]> {
+  return recentPulls()
+    .then(rows => latestMergedPrTitles(rows, status.commits ?? [], status.behind))
+    .catch(() => [])
 }
 
 /** The notes' items; [] when GitHub is unreachable or has none. Merged PRs are filtered per status. */
 export function fetchUpdateNoteItems(source: UpdateNotesSource, status: NotesStatus): Promise<string[]> {
-  const items =
-    source.kind === 'release'
-      ? releaseHighlights(source.tag)
-      : recentPulls().then(rows => latestMergedPrTitles(rows, status.commits ?? [], status.behind))
+  if (source.kind !== 'release') {
+    return fetchPrItems(status)
+  }
 
-  return items.catch(() => [])
+  const canary = status.channel === 'canary'
+
+  return releaseHighlights(source.tag).then(
+    items => (canary && items.length === 0 ? fetchPrItems(status) : items),
+    (error: unknown) => {
+      return canary && error instanceof HttpStatusError && error.status === 404 ? fetchPrItems(status) : []
+    }
+  )
 }

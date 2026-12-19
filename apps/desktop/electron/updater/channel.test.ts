@@ -777,3 +777,44 @@ test('resolves an arbitrary R2 name through a real HTTP channel and digest-bound
     `/releases/channel-builds/${'c'.repeat(32)}/build.json`
   ])
 })
+
+test('ChannelStrategy.check forwards releaseTag alongside latestTag when present', async (): Promise<void> => {
+  const makeStrategy = (f: Awaited<ReturnType<typeof fixture>>): ChannelStrategy =>
+    new ChannelStrategy({
+      resolver: new ChannelResolver({ build: f.build, platform: 'darwin', arch: 'arm64', signer: 'ABCDE12345' }),
+      build: f.build,
+      mechanism: 'electron-updater',
+      nativeFactory: () => ({
+        mechanism: 'electron-updater',
+        check: async () => ({ supported: true, updateAvailable: true }),
+        apply: async () => ({ ok: true })
+      })
+    })
+
+  const preview = await fixture()
+  const previewStatus = await makeStrategy(preview).check()
+  expect(previewStatus.latestTag).toBe('v0.0.2')
+  expect(previewStatus.releaseTag).toBeUndefined()
+
+  const canary = await fixture()
+  canary.record.policy = 'canary-release'
+  canary.manifest.request.version = '1.0.6+canary.20261218T064609Z'
+  canary.manifest.request.windowsVersion = '1.0.6.42'
+  canary.manifest.request.releaseTag = 'canary.20261218T064609Z-v1.0.6'
+  canary.manifest.packages[0].version = '1.0.6+canary.20261218T064609Z'
+  canary.publish()
+  const canaryStatus = await makeStrategy(canary).check()
+  expect(canaryStatus.latestTag).toBe('v1.0.6+canary.20261218T064609Z')
+  expect(canaryStatus.releaseTag).toBe('canary.20261218T064609Z-v1.0.6')
+
+  const stable = await fixture()
+  stable.record.policy = 'stable-release'
+  stable.manifest.request.version = '1.0.7'
+  stable.manifest.request.windowsVersion = '1.0.7.0'
+  stable.manifest.request.releaseTag = 'v1.0.7'
+  stable.manifest.packages[0].version = '1.0.7'
+  stable.publish()
+  const stableStatus = await makeStrategy(stable).check()
+  expect(stableStatus.latestTag).toBe('v1.0.7')
+  expect(stableStatus.releaseTag).toBe('v1.0.7')
+})

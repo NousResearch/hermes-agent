@@ -1,6 +1,13 @@
-import { describe, expect, it } from 'vitest'
+import { createHash } from 'node:crypto'
 
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { DEFAULT_CHANNEL_PUBLIC_BASE } from './channel-release-tag'
 import { createStoreStrategy } from './store-client'
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
 
 it('the production runner passes modes, full HWND and isolated payload imports', async () => {
   const calls: {
@@ -89,4 +96,115 @@ describe('Store runner refuses unusable replies', () => {
     expect(status.updateAvailable).toBe(false)
     await expect(strategy.apply()).rejects.toThrow()
   })
+})
+
+it('does not resolve releaseTag or fetch channel manifests from installed Store package entries', async () => {
+  const buildId = 'c'.repeat(32)
+  const manifestKey = `releases/channel-builds/${buildId}/build.json`
+  const identity = {
+    token: '1234567890abcdef',
+    displayName: 'Hermes',
+    appId: 'chat.nous.hermes',
+    appNamePascal: 'Hermes',
+    artifactNamePascal: 'Hermes',
+    cliName: 'hermes',
+    windowsExecutableName: 'Hermes.exe',
+    msixAppIdWithOrg: 'NousResearchInc.HermesAgent'
+  }
+  const manifestBody = JSON.stringify({
+    schema: 1,
+    request: {
+      schema: 1,
+      buildId,
+      channel: 'stable',
+      sequence: 2,
+      repository: 'NousResearch/hermes-agent',
+      commit: 'b'.repeat(40),
+      sourceVersion: '1.0.7',
+      version: '1.0.7',
+      windowsVersion: '2026.8429.1051.0',
+      releaseTag: 'v1.0.7',
+      publicBase: DEFAULT_CHANNEL_PUBLIC_BASE,
+      bundleEnv: {},
+      identity
+    },
+    packages: [
+      {
+        platform: 'win32',
+        arch: 'x64',
+        variant: 'bundled',
+        version: '2026.8429.1051.0',
+        identity: identity.msixAppIdWithOrg,
+        publisher: 'CN=Nous Research',
+        artifact: {
+          key: `releases/channel-builds/${buildId}/win32/Hermes.msixbundle`,
+          sha256: 'd'.repeat(64),
+          size: 100
+        },
+        feed: { key: `releases/channel-builds/${buildId}/win32/stable.appinstaller`, channel: 'stable' }
+      }
+    ]
+  })
+  const recordBody = JSON.stringify({
+    schema: 1,
+    name: 'stable',
+    repository: 'NousResearch/hermes-agent',
+    policy: 'stable-release',
+    state: 'active',
+    revision: 2,
+    nextSequence: 3,
+    identity,
+    head: {
+      buildId,
+      sequence: 2,
+      manifestKey,
+      sha256: createHash('sha256').update(manifestBody).digest('hex')
+    }
+  })
+  const responses = new Map<string, string>([
+    [`${DEFAULT_CHANNEL_PUBLIC_BASE}/releases/channels/stable.json`, recordBody],
+    [`${DEFAULT_CHANNEL_PUBLIC_BASE}/${manifestKey}`, manifestBody]
+  ])
+  const fetchMock = vi.fn<typeof fetch>(async input => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    const body = responses.get(url)
+    const response = new Response(body ?? 'missing', {
+      status: body ? 200 : 404,
+      headers: { 'Content-Type': 'application/json' }
+    })
+    Object.defineProperty(response, 'url', { value: url })
+
+    return response
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  const strategy = createStoreStrategy({
+    python: 'packaged-python.exe',
+    module: 'hermes_cli.windows_store_update',
+    pythonPath: 'payload-core;payload-deps',
+    env: {},
+    channel: 'stable',
+    windowHandle: () => Buffer.alloc(8, 1),
+    appVersion: '1.0.7',
+    teardown: async () => {},
+    restore: async () => {},
+    quit: () => {},
+    emitProgress: () => {},
+    registerPendingRelaunch: async () => ({ automatic: true, cancel: async () => {} }),
+    run: async () => ({
+      code: 2,
+      stdout: JSON.stringify({
+        ok: true,
+        available: true,
+        packages: ['NousResearchInc.HermesAgent_2026.8429.1051.3_x64__e60prshbsznhj']
+      })
+    })
+  })
+
+  const status = await strategy.check()
+  expect(status.updateAvailable).toBe(true)
+  expect(status.channel).toBe('stable')
+  expect(status.releaseTag).toBeUndefined()
+  expect(status.latestTag).toBeUndefined()
+  expect(fetchMock).toHaveBeenCalledTimes(0)
 })

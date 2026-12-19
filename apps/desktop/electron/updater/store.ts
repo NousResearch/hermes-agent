@@ -15,6 +15,7 @@ export interface StoreResult {
 export interface StoreStrategyDeps {
   run: (mode: StoreMode) => Promise<StoreResult>
   appVersion: string
+  channel?: string
   registerPendingRelaunch: (fromVersion: string) => Promise<RelaunchRegistration>
   teardown: () => Promise<void>
   restore: () => Promise<void>
@@ -30,9 +31,12 @@ export class StoreStrategy implements UpdaterStrategy {
   async check(): Promise<UpdaterStatusWire> {
     const result = await this.deps.run('check')
 
+    // StorePackageUpdate.Package identifies the installed package with an update, not its
+    // incoming version, so omit releaseTag instead of matching the running build as the target.
     return {
       supported: true,
       mechanism: this.mechanism,
+      ...(this.deps.channel ? { channel: this.deps.channel } : {}),
       currentVersion: this.deps.appVersion,
       updateAvailable: result.ok && result.available === true,
       error: result.ok && result.available !== null ? undefined : result.error || 'Microsoft Store check unavailable',

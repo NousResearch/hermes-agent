@@ -853,13 +853,14 @@ class GatewayPlatformReconcileMixin:
                     # Held from the check (no await between) through publication: a secondary profile's
                     # reconnect checking the same bot meanwhile sees it owned, so one bot never gets two
                     # consumers (a deferred secondary install landing beside this start, #147606).
-                    self._hold_secondary_claims(primary, platform, holder, self._adapter_claims(platform, adapter))
+                    self._hold_secondary_claims(  # ty: ignore[missing-attribute]
+                        primary, platform, holder, self._adapter_claims(platform, adapter))  # ty: ignore[missing-attribute]
                     pending.append((platform, platform_config, adapter))
                 raw = await self._start_connect_pending(pending)
                 await self._start_aggregate_connect_results(raw or [], [], [])
             finally:
                 for platform, _config, _adapter in pending:
-                    self._release_secondary_claims(primary, platform, holder)
+                    self._release_secondary_claims(primary, platform, holder)  # ty: ignore[missing-attribute]
         self.delivery_router.adapters = self.adapters
         if getattr(self, "_failed_platforms", None):
             self._ensure_reconnect_watcher_running()

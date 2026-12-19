@@ -183,13 +183,9 @@ async def _await_to_completion(work: asyncio.Future):
     cancelled = False
     while not work.done():
         try:
-            await asyncio.shield(work)
+            await asyncio.wait({work})  # never raises *work*'s own error; only this waiter's cancel
         except asyncio.CancelledError:
-            if work.cancelled():
-                raise
             cancelled = True
-        except Exception:
-            break
     if cancelled:
         raise asyncio.CancelledError
     return work.result()

@@ -62,19 +62,7 @@ export function updatePinIntent(
   intent: null | PinIntent,
   { onlyRev, scope = activeGatewayScopeSuffix() }: { onlyRev?: number; scope?: string } = {}
 ): void {
-  const key = PIN_INTENTS_STORAGE_KEY + scope
-  const current = scope === activeGatewayScopeSuffix()
-  const raw = readKey(key)
-  let stored = current ? $pinIntents.get() : {}
-
-  if (raw !== null) {
-    try {
-      stored = intentCodec.decode(raw)
-    } catch {
-      // A malformed copy: keep this window's.
-    }
-  }
-
+  const stored = readPinIntents(scope)
   const next = { ...stored }
 
   if (onlyRev === undefined || stored[id]?.rev === onlyRev) {
@@ -85,11 +73,28 @@ export function updatePinIntent(
     }
   }
 
-  if (current) {
+  // Written through at once: the atom persists on its own listener, which a batch defers, and
+  // a second edit in that batch would read storage without the first.
+  writeKey(PIN_INTENTS_STORAGE_KEY + scope, intentCodec.encode(next))
+
+  if (scope === activeGatewayScopeSuffix()) {
     $pinIntents.set(next)
-  } else {
-    writeKey(key, intentCodec.encode(next))
   }
+}
+
+/** The intents storage holds for a gateway (default: the current one), other windows' included. */
+export function readPinIntents(scope = activeGatewayScopeSuffix()): PinIntents {
+  const raw = readKey(PIN_INTENTS_STORAGE_KEY + scope)
+
+  if (raw !== null) {
+    try {
+      return intentCodec.decode(raw)
+    } catch {
+      // A malformed copy: keep this window's.
+    }
+  }
+
+  return scope === activeGatewayScopeSuffix() ? $pinIntents.get() : {}
 }
 
 // Pins are CONNECTION-scoped, not global: they are lists of session ids owned by

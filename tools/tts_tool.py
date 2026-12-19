@@ -349,6 +349,10 @@ def _session_platform() -> tuple:
     """``(platform, wants_opus)`` — platforms delivering voice bubbles only as Ogg/Opus want Opus."""
     from gateway.session_context import get_session_env
     platform = get_session_env("HERMES_SESSION_PLATFORM", "").lower()
+    if not platform:
+        # Cron runs bind no session platform, yet the audio still ships to the job's primary
+        # delivery target: without it Telegram gets an MP3 file instead of a voice bubble.
+        platform = get_session_env("HERMES_CRON_AUTO_DELIVER_PLATFORM", "").lower()
     return platform, wants_opus_voice(platform)
 
 

@@ -116,7 +116,22 @@ and filled by the agent on that site only. **Every card fill asks you first**,
 with the same approval prompt as a dangerous command; declining writes nothing.
 Headless sessions (cron, webhooks, the API server) cannot confirm and are
 refused, so a prompt injection that reaches a checkout page can ask, but it
-cannot spend. Address fills need no confirmation. Card and address values are
+cannot spend.
+
+When the agent states what it is buying, the prompt names the purchase:
+"Pay USD 18.50 at https://shop.example with 'Visa'?", with the items, the most
+the order may cost, and the time the permission lapses (15 minutes). Approving
+covers one fill of that cart only:
+
+| The agent then… | What happens |
+|---|---|
+| fills the same cart again | you are asked again, with "Filling it again can place a duplicate order" |
+| changes the shop, the items, the currency or raises the total | you are asked again; the prompt names the change and the earlier approval no longer applies |
+| fills after you cancelled the purchase (ask the agent to cancel it) | refused without asking until a different cart is stated |
+| gets your approval after the 15 minutes passed | nothing is filled |
+
+The total is what the agent states, not a figure Hermes reads off the page:
+check it against the checkout before approving. Address fills need no confirmation. Card and address values are
 written straight into their fields like the password; only a login's identifier
 is ever typed as browser input.
 

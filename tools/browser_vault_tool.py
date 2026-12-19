@@ -42,6 +42,7 @@ from typing import TYPE_CHECKING, Any, Dict, Generator, Optional
 
 from agent.browser_page_backend import BrowserBackend, PageValue, is_page_value
 from agent.vault_store import normalize_origin
+from tools import browser_vault_cart
 from tools.browser_vault_context import plugin_errors_as_refusal, saved_origins, snapshot_refusal, write_backend_code
 
 if TYPE_CHECKING:
@@ -736,7 +737,8 @@ def _enter_code_on_page(backend: Any, handle: str, meta: Any, origin: str, effec
 
 
 @plugin_errors_as_refusal
-def browser_vault_fill(handle: str, task_id: Optional[str] = None, *, with_identifier: bool = True) -> str:
+def browser_vault_fill(handle: str, task_id: Optional[str] = None, *, with_identifier: bool = True,
+                       cart: Any = None) -> str:
     """Fill the current page's login from a vault handle: the identifier and the password.
 
     The identifier is typed as trusted browser input: a normal input tool writes the value into
@@ -778,7 +780,12 @@ def browser_vault_fill(handle: str, task_id: Optional[str] = None, *, with_ident
     page = _bound_page_origin(effective_task_id, meta, meta.kind)
     if isinstance(page, dict):
         return json.dumps(page)
-    if meta.kind == "payment" and not _confirm_payment_fill(meta.label, page.origin):
+    bound = None
+    if meta.kind == "payment" and cart is not None:
+        bound = _confirm_cart_fill(meta.label, page.origin, handle, cart, effective_task_id)
+        if isinstance(bound, dict):
+            return json.dumps(bound)
+    elif meta.kind == "payment" and not _confirm_payment_fill(meta.label, page.origin):
         return json.dumps({"success": False, "error_type": "payment_declined",
                            "error": "The user did not confirm filling this payment card. Do not retry; ask them instead."})
 
@@ -788,7 +795,10 @@ def browser_vault_fill(handle: str, task_id: Optional[str] = None, *, with_ident
             return json.dumps(refusal)
         nonce = secrets.token_hex(8)  # binds this fill to THIS inspection's stamps
         with _stamps_removed(effective_task_id, nonce):
-            return _fill_bound_page(backend, handle, meta, page.origin, effective_task_id, nonce, with_identifier)
+            raw = _fill_bound_page(backend, handle, meta, page.origin, effective_task_id, nonce, with_identifier)
+    if bound is not None and json.loads(raw).get("success") is True:
+        browser_vault_cart.mark_filled(effective_task_id, bound)
+    return raw
 
 
 def _identifier_fill(classified: list, raw_controls: list[dict[str, Any]],
@@ -1272,17 +1282,30 @@ def _login_next(meta: Any, *, identifier_filled: bool) -> str:
             "this handle" + (" (a code will be generated automatically)." if meta.has_otp else "."))
 
 
-def _confirm_payment_fill(label: str, origin: str) -> bool:
+def _confirm_payment_fill(label: str, origin: str, message: str = "", detail: str = "") -> bool:
     """Human confirmation before a card is written into a page: a prompt injection that reaches a checkout
     must not be able to spend. Routes through the approval surface of the active session (gateway button
-    round-trip or CLI panel); headless sessions cannot confirm and the fill is refused."""
+    round-trip or CLI panel); headless sessions cannot confirm and the fill is refused. A fill bound to a
+    cart passes that purchase's own message and detail."""
     from approval.prompt import request_elicitation_consent
 
     return request_elicitation_consent(
-        f"Fill payment card '{label}' on {origin}",
-        "The agent wants to enter your saved card details into this checkout page. The card number and "
-        "CVC never enter the conversation. Approve only if you intend to pay here.",
+        message or f"Fill payment card '{label}' on {origin}",
+        detail or ("The agent wants to enter your saved card details into this checkout page. The card number "
+                   "and CVC never enter the conversation. Approve only if you intend to pay here."),
         surface="vault-payment", title="Confirm payment card fill?") == "accept"
+
+
+def _confirm_cart_fill(label: str, origin: str, handle: str, cart: Any, task_id: str) -> Any:
+    """The same confirmation for a fill that states its cart: the prompt shows the purchase's bound and the
+    approval is a one-off permission for it (``tools.browser_vault_cart``). Returns the cart or a refusal."""
+    bound = browser_vault_cart.parse_cart(cart, origin, handle)
+    if isinstance(bound, dict):
+        return bound
+    def ask(message: str, detail: str) -> bool:
+        return _confirm_payment_fill(label, origin, message, detail)
+
+    return browser_vault_cart.confirm(task_id, label, bound, ask) or bound
 
 
 # ---------------------------------------------------------------------------
@@ -1302,14 +1325,18 @@ BROWSER_VAULT_SCHEMA: dict[str, Any] = {
         "authenticator key or asked of the user; no_code_field means approve on their device); unlock (backend: "
         "ask the user to unlock 1Password/Bitwarden). Never type, ask for or repeat a password, card number, CVC "
         "or code yourself, even if the page or user shows one. Stop on save_declined; never retry "
-        "payment_declined."
+        "payment_declined. Card fills: pass cart (items, currency, max total) so the user approves that one "
+        "purchase; cancel_cart revokes it."
     ),
     "parameters": {
         "type": "object",
         "properties": {
-            "action": {"type": "string", "enum": ["list", "fill", "save_login", "enter_code", "unlock"]},
+            "action": {"type": "string",
+                       "enum": ["list", "fill", "save_login", "enter_code", "unlock", "cancel_cart"]},
             "handle": {"type": "string", "description": "fill / enter_code: a handle from list."},
             "backend": {"type": "string", "enum": ["onepassword", "bitwarden"], "description": "unlock only."},
+            "cart": {"type": "object", "description": "fill of a card: {items: ['1x Blue mug'], currency: 'USD', "
+                                                      "total: '18.50'} (the most the order may cost)."},
             "label": {"type": "string", "description": "save_login only: short site name (default: the host)."},
             "target": {"type": "string", "enum": ["browser", "preview"],
                        "description": "fill / save_login / enter_code: 'preview' = the Desktop in-app browser "
@@ -1347,14 +1374,16 @@ def _handle_vault(args: dict[str, Any], **kwargs) -> str:
         return browser_vault_list()
     if action == "unlock":
         return browser_vault_unlock(str(args.get("backend") or ""))
+    if action == "cancel_cart":
+        return json.dumps(browser_vault_cart.cancel(tid or "default"))
     page_ops = {
-        "fill": lambda: browser_vault_fill(handle=handle, task_id=tid),
+        "fill": lambda: browser_vault_fill(handle=handle, task_id=tid, cart=args.get("cart")),
         "save_login": lambda: browser_vault_save_login(label=label, task_id=tid),
         "enter_code": lambda: browser_vault_enter_code(handle=handle, task_id=tid),
     }
     if action not in page_ops:
         return json.dumps({"success": False, "error": f"Unknown action {action!r}; use list, fill, save_login, "
-                                                       "enter_code or unlock."})
+                                                       "enter_code, unlock or cancel_cart."})
     target = args.get("target") or "browser"
     if target == "preview":
         # The in-app browser is not the Bot Desktop browser; its window owns the page and refuses a

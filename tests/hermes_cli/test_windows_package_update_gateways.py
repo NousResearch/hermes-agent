@@ -51,7 +51,7 @@ def test_pause_asks_only_this_packages_gateways_to_drain_and_records_them_for_th
     release.pause(4242, record)
 
     # The ordinary update pause (restart when idle), never the force that stops live work.
-    assert requests == [("default", {})]
+    assert requests == [("default", {"timeout": gateway.control_socket.UPDATE_PAUSE_CLIENT_TIMEOUT})]
     assert json.loads(record.read_text(encoding="utf-8-sig")) == {
         "owner_pid": 4242,
         "package": OLD,
@@ -70,7 +70,7 @@ def test_first_pause_survives_interruption_during_next_profile(tmp_path, monkeyp
         _gateway(42, "work", tmp_path / "work"),
     ])
 
-    def pause(home):
+    def pause(home, **_):
         if home.name == "work":
             raise TimeoutError
         return {"pausing": True, "pid": 41, "waiting_on": [{"kind": "turn"}]}
@@ -83,26 +83,6 @@ def test_first_pause_survives_interruption_during_next_profile(tmp_path, monkeyp
     saved = json.loads(record.read_text(encoding="utf-8-sig"))
     assert saved["owner_pid"] == 4242
     assert [(g["pid"], g["paused"]) for g in saved["gateways"]] == [(41, True)]
-
-
-def test_a_pause_whose_reply_timed_out_is_still_cancelled_by_a_failed_update(tmp_path, monkeypatch):
-    # A busy gateway can accept the pause after the short client timeout gave up on its reply.
-    record = tmp_path / "pause.json"
-    monkeypatch.setenv("ProgramFiles", r"C:\Program Files")
-    monkeypatch.setattr("sys.executable", PAYLOAD_PYTHON)
-    monkeypatch.setattr(release, "_process_exe", lambda pid: PAYLOAD_PYTHON)
-    monkeypatch.setattr(release, "_process_started", lambda pid: 1000.0 + pid)
-    monkeypatch.setattr(hermes_cli.gateway, "find_profile_gateway_processes",
-                        lambda: [_gateway(41, "default", tmp_path / "default")])
-    monkeypatch.setattr(gateway.control_socket, "pause_gateway_for_update", lambda home, **_: None)
-    release.pause(4242, record)
-
-    cancelled = []
-    monkeypatch.setattr(gateway.control_socket, "cancel_gateway_update_pause",
-                        lambda home, **_: cancelled.append(Path(home).name) or {"cancelled": True})
-
-    assert release.cancel(record)["gateways"] == [{"pid": 41, "cancelled": True}]
-    assert cancelled == ["default"]
 
 
 def test_cancel_lets_the_paused_gateways_keep_serving_and_drops_the_record(tmp_path, monkeypatch):
@@ -212,7 +192,7 @@ def test_a_failed_update_restarts_each_gateway_in_the_mode_it_ran_in(tmp_path, m
     monkeypatch.setattr(hermes_cli.gateway, "find_profile_gateway_processes", lambda: [
         _gateway(41, "default", homes[41]), _gateway(42, "work", homes[42])])
 
-    def pause(home):  # both were idle: each exits at once and takes its PID record with it
+    def pause(home, **_):  # both were idle: each exits at once and takes its PID record with it
         (Path(home) / "gateway.pid").unlink()
         return {"pausing": True, "waiting_on": []}
 

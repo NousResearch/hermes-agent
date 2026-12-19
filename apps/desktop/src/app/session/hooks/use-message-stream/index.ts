@@ -126,7 +126,7 @@ function fullerDetail(previous: string | undefined, incoming: string) {
 }
 
 // A start owns one failure slot, even when a redirect or next-turn prompt
-// is painted below it. The slot survives settlement until the next start.
+// is painted below it. A fresh foreground submit can precede the next start.
 function failureTarget(state: ClientSessionState) {
   const active = state.streamId ?? state.heartbeatSettledStreamId ?? state.failedTurnMessageId
   if (active && state.messages.some(m => m.id === active)) {

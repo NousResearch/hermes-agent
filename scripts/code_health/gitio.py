@@ -122,15 +122,19 @@ def module_moves(repo: Path, tree: str | None, changes: list[Change]) -> dict[st
     return renames | tree_moves(repo, tree)
 
 
-def _pair_moves(changes: list[Change], original, base_files: set[str]) -> list[Change]:
+def _pair_moves(changes: list[Change], original, base_files_fn) -> list[Change]:
     """Pair each new file with the base file the head's ``MOVES`` says it was.
 
     A move leaves a generated file at the old path, so git sees an add plus a modify and never pairs
     them. A file that existed on the base keeps its own path; the file left behind reads as new.
     """
-    pairs = {c.new: original(c.new) for c in changes
-             if c.new is not None and c.status != "M" and original(c.new) != c.new
-             and original(c.new) in base_files and c.old != original(c.new)}
+    candidates = {c.new: orig for c in changes
+                  if c.new is not None and c.status != "M"
+                  and (orig := original(c.new)) != c.new and c.old != orig}
+    if not candidates:
+        return changes
+    base_files = base_files_fn()
+    pairs = {new: orig for new, orig in candidates.items() if orig in base_files}
     if not pairs:
         return changes
     claimed = set(pairs.values())
@@ -156,11 +160,12 @@ def changed_files(repo: Path, base: str, head: str | None, *diff_args: str) -> l
     if head is None:
         untracked = git(repo, "ls-files", "--others", "--exclude-standard", "-z")
         changes.extend(Change("A", None, p) for p in untracked.split("\0") if p)
+    was_generated = generated_files(repo, base)
     moves = tree_moves(repo, head)
     if moves:
         changes = _pair_moves(changes, PathMoves(moves).original,
-                              set(tracked_files(repo, base)) - generated_files(repo, base))
-    generated, was_generated = generated_files(repo, head), generated_files(repo, base)
+                              lambda: set(tracked_files(repo, base)) - was_generated)
+    generated = generated_files(repo, head)
     # A generated file is not judged. Where it replaced a real file, that file's code left the path:
     # it reads as deleted, so the units that moved out of it keep their caps and violations.
     return [Change("D", c.old, None) if c.new in generated else c for c in changes
@@ -185,6 +190,65 @@ def read_file(repo: Path, tree: str | None, path: str) -> str | None:
         return None
     # Same decoding as the working-tree read: a BOM must not make the two sides disagree.
     return proc.stdout.decode("utf-8-sig", errors="replace")
+
+
+def read_files(repo: Path, tree: str | None, paths: list[str]) -> dict[str, str]:
+    """Read many files from ``tree`` (or the working tree), batching git reads in one subprocess."""
+    if not paths:
+        return {}
+    if tree is None:
+        out: dict[str, str] = {}
+        for path in paths:
+            try:
+                out[path] = (repo / path).read_text(encoding="utf-8-sig", errors="replace")
+            except (FileNotFoundError, IsADirectoryError):
+                continue
+        return out
+    unique = list(dict.fromkeys(paths))
+    batchable = [p for p in unique if "\n" not in p and "\r" not in p]
+    out = {}
+    for p in unique:
+        if "\n" in p or "\r" in p:
+            text = read_file(repo, tree, p)
+            if text is not None:
+                out[p] = text
+    if not batchable:
+        return out
+    query = "".join(f"{tree}:{p}\n" for p in batchable).encode("utf-8")
+    proc = subprocess.run(
+        ["git", "cat-file", "--batch"],
+        cwd=repo,
+        input=query,
+        capture_output=True,
+        timeout=120,
+        check=False,
+    )
+    if proc.returncode != 0:
+        for p in batchable:
+            text = read_file(repo, tree, p)
+            if text is not None:
+                out[p] = text
+        return out
+    raw = proc.stdout
+    pos = 0
+    for path in batchable:
+        nl = raw.find(b"\n", pos)
+        if nl == -1:
+            break
+        header = raw[pos:nl]
+        pos = nl + 1
+        if header.endswith(b" missing") or header.endswith(b" ambiguous"):
+            continue
+        parts = header.rsplit(b" ", 2)
+        if len(parts) != 3:
+            continue
+        _, obj_type, size_b = parts
+        size = int(size_b)
+        payload = raw[pos : pos + size]
+        pos += size + 1  # trailing LF after each object payload
+        if obj_type == b"blob":
+            out[path] = payload.decode("utf-8-sig", errors="replace")
+    return out
 
 
 def tracked_files(repo: Path, tree: str | None) -> list[str]:

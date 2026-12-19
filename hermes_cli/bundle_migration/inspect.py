@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import os
 from pathlib import Path
 import sys
 
@@ -85,14 +86,22 @@ def detect_source_root(
 
 def _checkout_update_holders(source_root: Path) -> list[int]:
     """The running update of the old install: whoever holds its checkout's updater lock (its own record),
-    as ``[pid]``, ``[0]`` when held by a process the record cannot name, ``[]`` when free."""
+    as ``[pid]``, ``[0]`` when held by a process the record cannot name, ``[]`` when free or unopenable."""
     if not (source_root / ".git").exists():
         return []
     try:
         from hermes_cli.update_lock import _lock_holder, checkout_lock_held, checkout_lock_path, holds_checkout_lock
 
-        if holds_checkout_lock(source_root) or not checkout_lock_held(source_root):
-            return []  # free, or this very process holds it (the switch's own custody)
+        if holds_checkout_lock(source_root):
+            return []  # this very process holds it (the switch's own custody)
+        try:  # a lock file that cannot even be opened is a permission problem, not a running update:
+            os.close(os.open(checkout_lock_path(source_root), os.O_RDONLY | getattr(os, "O_BINARY", 0)))
+        except FileNotFoundError:
+            return []
+        except OSError:
+            return []  # the switch's custody step reports the real reason and its remedy
+        if not checkout_lock_held(source_root):
+            return []
         return [_lock_holder(checkout_lock_path(source_root)).pid]
     except (OSError, ValueError):
         return []

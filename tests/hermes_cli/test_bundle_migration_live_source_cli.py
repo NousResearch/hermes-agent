@@ -162,16 +162,30 @@ def test_the_switch_waits_for_the_old_update_and_stops_only_the_recorded_old_das
 
 
 @pytest.mark.platforms("posix")
-def test_a_lock_that_cannot_be_opened_is_reported_as_such_not_as_an_update(tmp_path, monkeypatch):
+@pytest.mark.parametrize("unopenable", ["git-dir-read-only", "lock-file-unreadable"])
+def test_a_lock_that_cannot_be_opened_is_reported_as_such_not_as_an_update(tmp_path, monkeypatch, unopenable):
+    from hermes_cli.bundle_migration import inspect_source_install
+    from hermes_cli.update_lock import UpdateLock, checkout_lock_path
+
+    if os.geteuid() == 0:
+        pytest.skip("root opens any file")
     _, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
     source_root = hermes_home / "hermes-agent"
     _init_source_repo(source_root)
-    git_dir = source_root / ".git"
-    git_dir.chmod(0o555)  # no update runs; the lock file simply cannot be created
+    bundle = _fake_bundle_root(tmp_path)
+    if unopenable == "lock-file-unreadable":  # an earlier update left the lock file; now nobody can read it
+        lock = UpdateLock(install_root=source_root)
+        assert lock.acquire_checkout(source_root)
+        lock.release()
+        blocked, mode = checkout_lock_path(source_root), 0o000
+    else:  # no update ever ran; the lock file simply cannot be created
+        blocked, mode = source_root / ".git", 0o555
+    blocked.chmod(mode)
     try:
-        refused = migrate_from_source(hermes_home=hermes_home, running_bundle_root=_fake_bundle_root(tmp_path),
-                                      delete_checkout=False)
+        report = inspect_source_install(hermes_home, running_bundle_root=bundle)
+        refused = migrate_from_source(hermes_home=hermes_home, running_bundle_root=bundle, delete_checkout=False)
     finally:
-        git_dir.chmod(0o755)
+        blocked.chmod(0o755 if blocked.is_dir() else 0o644)
+    assert report.running_update_pids == (), "an unopenable lock is not a running update (Desktop would wait forever)"
     assert (refused.ok, refused.status) == (False, "refused"), refused
     assert "could not lock your previous install" in (refused.error or "") and "updating" not in (refused.error or "")

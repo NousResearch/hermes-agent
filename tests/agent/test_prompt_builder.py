@@ -429,6 +429,23 @@ class TestBuildSkillsSystemPrompt:
         assert "acme:beta" in build_skills_system_prompt(bound_skills=None)
         assert "acme:alpha" not in build_skills_system_prompt(bound_skills=[])
 
+    def test_bound_skills_scopes_gateway_guides(self, monkeypatch, tmp_path):
+        """Managed gateway guides share the plugin rows' loop, so a bound job lists only the
+        ``gateway:`` guides it loaded."""
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        self._make_skills(tmp_path, "web-crawler")
+        monkeypatch.setattr(
+            "tools.gateway_skills.cached_gateway_skill_rows",
+            lambda *a, **k: [("gateway:github", "github guide"), ("gateway:slack", "slack guide")],
+        )
+
+        bound = build_skills_system_prompt(include_gateway_guides=True, bound_skills=["gateway:github"])
+        assert "gateway:github" in bound
+        assert "gateway:slack" not in bound
+        assert "web-crawler" not in bound
+
+        assert "gateway:slack" in build_skills_system_prompt(include_gateway_guides=True, bound_skills=None)
+
 # =========================================================================
 # Context files prompt builder
 # =========================================================================

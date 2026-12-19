@@ -737,6 +737,33 @@ function useThreadScrollStorageKey(sessionKey: string | null | undefined, scroll
   return scrollOwner.storageKey
 }
 
+function useThreadScrollFlush(
+  sessionKey: string | null | undefined,
+  scrollStorageKey: string,
+  loadSettledRef: RefObject<boolean>,
+  restoredContentKeyRef: RefObject<string | null | undefined>,
+  liveScrollStateRef: RefObject<ThreadScrollState>
+): void {
+  // Persist the live position on app close, so a reading position survives a
+  // quit without a session switch (the switch cleanup only runs on
+  // committed switches). Guarded by the same restored-content gate AND the
+  // settled gate — a close mid-settle must not persist transient clamped
+  // metrics.
+  useEffect(() => {
+    const storageKey = scrollStorageKey
+
+    const flush = () => {
+      if (sessionKey && loadSettledRef.current && restoredContentKeyRef.current === sessionKey) {
+        saveThreadScrollPosition(sessionKey, liveScrollStateRef.current, storageKey)
+      }
+    }
+
+    window.addEventListener('beforeunload', flush)
+
+    return () => window.removeEventListener('beforeunload', flush)
+  }, [liveScrollStateRef, loadSettledRef, restoredContentKeyRef, scrollStorageKey, sessionKey])
+}
+
 // Reading intent lasts until restore is cancelled by input or replaced by a jump.
 // Both a live runStart event and the initial isRunning snapshot may arrive
 // before history backfill, when the clamped viewport looks near the bottom.
@@ -1115,27 +1142,11 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     liveScrollStateRef,
     loadSettledRef,
     paneVisible,
+    restoringReply,
     stick
   })
 
-  // Persist the live position on app close, so a reading position survives a
-  // quit without a session switch (the switch cleanup below only runs on
-  // committed switches). Guarded by the same restored-content gate AND the
-  // settled gate — a close mid-settle must not persist transient clamped
-  // metrics.
-  useEffect(() => {
-    const storageKey = scrollStorageKey
-
-    const flush = () => {
-      if (sessionKey && loadSettledRef.current && restoredContentKeyRef.current === sessionKey) {
-        saveThreadScrollPosition(sessionKey, liveScrollStateRef.current, storageKey)
-      }
-    }
-
-    window.addEventListener('beforeunload', flush)
-
-    return () => window.removeEventListener('beforeunload', flush)
-  }, [scrollStorageKey, sessionKey])
+  useThreadScrollFlush(sessionKey, scrollStorageKey, loadSettledRef, restoredContentKeyRef, liveScrollStateRef)
 
   // Reset the cap and restore the remembered scroll state on mount + every
   // session switch (messages swap in place on a long-lived runtime, so

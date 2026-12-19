@@ -773,6 +773,51 @@ describe('list session-scroll restore', () => {
     expect(viewportEl(container).scrollTop).toBe(SCROLL_H - CLIENT_H - 5)
   })
 
+  it.each([false, true])('updates the departing anchor after reflow without a scroll (replacement: %s)', async replacement => {
+    const observer = installRecordingResizeObserver()
+    const messages = sessionMessages('a', 2)
+    Object.assign(messages[1]!.metadata.custom, { rowId: 41 })
+    Object.assign(messages[3]!.metadata.custom, { rowId: 42 })
+    const chat = () => <ScrollHarness messages={messages} sessionKey="a" />
+    const { container, rerender } = render(chat())
+    const vp = viewportEl(container)
+    let growth = 0
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.dataset.replyRowId) {
+        const top = this.dataset.replyRowId === '42' ? 3700 : replacement ? 3000 : 2200
+
+        return new DOMRect(0, top + growth - vp.scrollTop, 500, 400)
+      }
+
+      return new DOMRect(0, 0, 500, CLIENT_H)
+    })
+    try {
+      await settleScroll(10)
+      act(() => {
+        vp.dispatchEvent(new WheelEvent('wheel', { deltaY: -800 }))
+        vp.scrollTop = 3600
+        vp.dispatchEvent(new Event('scroll'))
+      })
+      growth = 700
+      scrollHeightValue += growth
+      act(() => observer.deliverContentResize())
+      expect(vp.scrollTop).toBe(3600)
+      rerender(<ScrollHarness messages={sessionMessages('b')} sessionKey="b" />)
+      await settleScroll()
+      expect(getThreadScrollPosition('a')).toEqual({
+        anchor: replacement ? { rowId: 41, y: 100 } : undefined,
+        fromBottom: 1500,
+        kind: 'offset'
+      })
+      rerender(chat())
+      await settleScroll(10)
+      expect(vp.scrollTop).toBe(3600)
+    } finally {
+      rect.mockRestore()
+      observer.restore()
+    }
+  })
+
   it('keeps the saved reply across a programmatic scroll before settle', async () => {
     const saved = { anchor: { rowId: 42, y: 100 }, fromBottom: 800, kind: 'offset' } as const
     saveThreadScrollPosition('a', saved)

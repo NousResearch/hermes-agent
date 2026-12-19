@@ -118,3 +118,44 @@ def test_provider_serving_the_claude_code_login_keeps_builtin_anthropic_off_it(t
 
     monkeypatch.setattr(providers, "list_providers", list)
     assert ac.resolve_anthropic_token() == "sk-ant-oat01-cc"
+
+
+def test_missing_credentials_refusal_names_the_plugin_serving_the_claude_code_login(tmp_path, monkeypatch):
+    """A profile left on the built-in ``anthropic`` provider after a plugin took over the Claude Code
+    login is told which plugin serves it and the profile-pinned config key that switches to it (#170616)."""
+    import pytest
+    import providers
+    from providers.base import ProviderProfile
+    from hermes_cli.auth import AuthError
+    from hermes_cli.runtime_provider import _anthropic_token_or_raise
+
+    root = tmp_path / ".hermes"
+    hermes_home = root / "profiles" / "engineer"
+    hermes_home.mkdir(parents=True)
+    claude_dir = tmp_path / "claude"
+    claude_dir.mkdir()
+    (hermes_home / ".env").write_text("")
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude_dir))
+    for var in ("ANTHROPIC_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
+    _write_config(hermes_home, adopt=None)
+
+    # No plugin serves the login: the refusal keeps the API-key remedies only.
+    with pytest.raises(AuthError) as excinfo:
+        _anthropic_token_or_raise()
+    assert str(excinfo.value).startswith("No Anthropic credentials found")
+    assert "model.provider" not in str(excinfo.value)
+
+    # A plugin serves the Claude Code login: the built-in provider stops borrowing it, and the
+    # refusal names the plugin and the switch instead of only offering API-key remedies.
+    plugin = ProviderProfile(name="cc-sub", display_name="Claude Code (subscription)",
+                             serves_cli_logins=("claude_code",))
+    monkeypatch.setattr(providers, "list_providers", lambda: [plugin])
+    monkeypatch.setattr(providers, "provider_source", lambda name: "user")
+    with pytest.raises(AuthError) as excinfo:
+        _anthropic_token_or_raise()
+    message = str(excinfo.value)
+    assert "No Anthropic credentials found" in message
+    assert "'Claude Code (subscription)' serves it" in message
+    assert "hermes -p engineer config set model.provider cc-sub" in message

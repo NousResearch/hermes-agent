@@ -9,6 +9,8 @@ import re
 import shlex
 from typing import Iterable
 
+_COMMAND_SCOPE_MARKERS = ("HERMES_DELEGATED_CHILD_CONTEXT", "HERMES_CRON_SESSION")
+
 # Bridged per-session vars (gateway.session_context._VAR_MAP) are injected fresh onto every
 # command's process env and must NEVER persist in the shared bash snapshot: one long-lived
 # backend serves many sessions, so a snapshot carrying the FIRST session's HERMES_SESSION_ID
@@ -28,7 +30,7 @@ from typing import Iterable
 # name/prefix instead of grepping declare lines (see below / issue #71296).
 _SNAPSHOT_EXCLUDED_ENV_REGEX = (
     "^declare -x (HERMES_SESSION_|HERMES_UI_SESSION_ID|HERMES_CRON_AUTO_DELIVER_|"
-    "HERMES_CRON_SESSION|HERMES_DELEGATED_CHILD_CONTEXT|"
+    f"{'|'.join(_COMMAND_SCOPE_MARKERS)}|"
     "HERMES_RPC_|HERMES_KERNEL_DIR)")
 _SHELL_ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -227,7 +229,7 @@ def _export_dump_excluding_session_vars(
         # Scope markers stamped onto a delegate_task child's / cron run's subprocess
         # env; a snapshot taken inside that window would re-assert them on every
         # later ``source`` and fence the PARENT session's kanban CLI (#90782).
-        "HERMES_DELEGATED_CHILD_CONTEXT HERMES_CRON_SESSION "
+        f"{' '.join(_COMMAND_SCOPE_MARKERS)} "
         # Remote code-execution channel vars (RPC token, kernel/rpc dirs): a
         # leaked token in the snapshot would re-export into every later command
         # on the backend and outlive the private dir it protects.
@@ -312,7 +314,10 @@ def _wrap_command_script(
     """
     escaped = command.replace("'", "'\\''")
     capture = bool(pipe_marker) and _can_capture_pipestatus(command)
-    save, restore = _passthrough_save_restore(passthrough_names)
+    # An older snapshot can still override this command's scope on its first
+    # read, before the next dump removes the stale markers (#90782).
+    scoped = dict.fromkeys((*_COMMAND_SCOPE_MARKERS, *passthrough_names))
+    save, restore = _passthrough_save_restore(scoped)
     parts = list(save)
     seeds = list(seed_snaps)
     if snapshot_ready and secret_src:

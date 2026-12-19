@@ -991,7 +991,7 @@ class SessionAuthority:
         self._schedule(ref)
 
     async def recover_native_sessions(self, bindings):
-        """Bind only server-observed native routes; unknown work stays paused."""
+        """Bind only server-observed native routes; unknown work that does not settle itself stays paused."""
         from collections import Counter
         from gateway.session_envelope import check_native_route
         bindings = list(bindings)
@@ -1025,7 +1025,11 @@ class SessionAuthority:
                 self._require_admission_open()
                 self.sessions.setdefault(sid, LiveSession(source, route))
                 if any(row['status'] == 'unknown' for row in rows):
-                    raise AuthorityRefusal('unknown_execution')
+                    # A chat message lost across the restart settles now and its chat is told, so the
+                    # queued messages run without the person writing first (#164405).
+                    from gateway.session_unattended_unknown import settle_unattended_unknown
+                    if not await settle_unattended_unknown(self, SessionRef(self.profile_id, sid)):
+                        raise AuthorityRefusal('unknown_execution')
                 self._schedule(SessionRef(self.profile_id, sid))
                 results[sid] = 'ready'
             except AuthorityRefusal as exc:

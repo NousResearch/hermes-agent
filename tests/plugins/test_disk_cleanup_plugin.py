@@ -661,6 +661,24 @@ class TestOnSessionEndHook:
 # ---------------------------------------------------------------------------
 
 class TestBundledDiscovery:
+    def test_slash_arguments_reach_disk_cleanup(self, _isolate_env, monkeypatch):
+        """Regression for #161455: option-based adapters need the plugin's argument hint."""
+        from hermes_cli import plugins as pmod
+        from hermes_cli.commands import _iter_plugin_command_entries
+
+        self._write_enabled_config(_isolate_env, ["disk-cleanup"])
+        mgr = pmod.PluginManager()
+        mgr.discover_and_load()
+        monkeypatch.setattr(pmod, "get_plugin_manager", lambda: mgr)
+
+        entry = next(row for row in _iter_plugin_command_entries() if row[0] == "disk-cleanup")
+        assert entry[2], "Discord cannot expose an args option without an argument hint"
+        command = pmod.get_plugin_commands()["disk-cleanup"]
+        reply = command["handler"]("status")
+        assert isinstance(reply, str)
+        assert "Subcommands:" not in reply
+        assert not reply.startswith("Unknown subcommand:")
+
     def _write_enabled_config(self, hermes_home, names):
         """Write plugins.enabled allow-list to config.yaml."""
         import hermes_yaml as yaml

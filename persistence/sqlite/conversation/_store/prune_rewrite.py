@@ -10,7 +10,7 @@ from persistence.sqlite.conversation._store.coverage import _matching_active_ids
 from persistence.sqlite.conversation._store.messages import _check_transcript_write_guards, _decode_content, _display_dedupe_key, _display_identity, _ensure_display_order, _execute_transcript_write, _message_column_names, _message_row_params, _row_identity
 from persistence.sqlite.conversation._store.messages_sql import _INSERT_MESSAGE_SQL, _parse_tool_calls
 from persistence.sqlite.conversation._store.rules import DB_ROW_SNAPSHOT
-from persistence.sqlite.conversation._store.sessions import _merge_model_config_json
+from persistence.sqlite.conversation._store.sessions import _MODEL_CONFIG_ROW_MISSING, _merge_model_config_json
 
 
 _MESSAGE_ROW_COLUMNS = tuple(
@@ -212,6 +212,10 @@ def rewrite_pruned_rows(holder: StoreHolder, session_id: str, changes: list[tupl
         patch = model_config_patch is not None
         patched_model_config = _merge_model_config_json(holder,
             conn, session_id, model_config_patch, on_missing="raise") if patch else None
+        # A corrupt config refuses only the metadata write, not the prune rewrite itself.
+        if patched_model_config is _MODEL_CONFIG_ROW_MISSING:
+            patch = False
+            patched_model_config = None
         updates: list[tuple[int, list[str], list[Any], Any, int, dict[str, Any]]] = []
         for original, replacement in changes:
             row = _resolve(conn, original)

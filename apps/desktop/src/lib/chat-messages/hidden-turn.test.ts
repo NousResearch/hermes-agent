@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
+import { coalesceToolOnlyAssistants, createToolMergeCache } from '@/lib/chat-runtime'
+
 import { opensHiddenTurn } from './hidden-turn'
 import type { ChatMessage } from './types'
 
@@ -16,5 +18,16 @@ describe('a live turn with no row before it', () => {
     expect(opensHiddenTurn([user, { ...answer, continued: true }], 'a')).toBe(false)
     // Something drawn since the turn started (its own first bubble) owns the boundary already.
     expect(opensHiddenTurn([user, answer, { ...answer, id: 'b' }], 'a')).toBe(false)
+  })
+
+  it("keeps the woken turn's calls in their own bubble, not merged into the reply before it", () => {
+    const call = { args: {}, toolCallId: 't1', toolName: 'terminal', type: 'tool-call' }
+    const woken = { afterHiddenPrompt: true, id: 'w', interim: true, parts: [call], role: 'assistant' } as ChatMessage
+
+    expect(coalesceToolOnlyAssistants([user, answer, woken], createToolMergeCache()).map(m => m.id)).toEqual([
+      'u',
+      'a',
+      'w'
+    ])
   })
 })

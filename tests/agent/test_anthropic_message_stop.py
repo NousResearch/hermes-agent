@@ -130,7 +130,7 @@ def test_reply_completes_at_message_stop_while_server_holds_the_body_open():
     ]
 
     class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *args):
+        def log_message(self, format, *args):
             pass
 
         def do_POST(self):
@@ -144,20 +144,82 @@ def test_reply_completes_at_message_stop_while_server_holds_the_body_open():
             release.wait(30)  # never closes on its own within the test's budget
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    thread.start()
     try:
-        client = anthropic.Anthropic(
-            api_key="dummy-key", base_url=f"http://127.0.0.1:{server.server_port}", max_retries=0,
-            http_client=httpx.Client(trust_env=False, timeout=60),
-        )
-        started = time.monotonic()
-        message = create_anthropic_message(
-            client, {"model": "m", "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}]})
-        elapsed = time.monotonic() - started
+        with httpx.Client(trust_env=False, timeout=60) as http_client:
+            client = anthropic.Anthropic(
+                api_key="dummy-key", base_url=f"http://127.0.0.1:{server.server_port}", max_retries=0,
+                http_client=http_client,
+            )
+            started = time.monotonic()
+            message = create_anthropic_message(
+                client, {"model": "m", "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}]})
+            elapsed = time.monotonic() - started
     finally:
         release.set()
         server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
 
     assert [block.text for block in message.content] == ["DONE"]
     assert message.stop_reason == "end_turn"
     assert elapsed < 10, f"finished reply waited {elapsed:.1f}s for the server to close the body"
+
+
+def test_compliant_server_reuses_pooled_connection_after_message_stop():
+    """Ending at message_stop must still drain immediate EOF so compliant servers keep HTTP/1.1 keep-alive."""
+    import anthropic
+    import httpx
+
+    from agent.anthropic_adapter import create_anthropic_message
+
+    frames = [
+        {"type": "message_start", "message": {
+            "id": "msg_1", "type": "message", "role": "assistant", "model": "m", "content": [],
+            "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}}},
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "OK"}},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+         "usage": {"output_tokens": 2}},
+        {"type": "message_stop"},
+    ]
+    payload = "".join(f"event: {f['type']}\ndata: {json.dumps(f)}\n\n" for f in frames).encode()
+    peers: set[tuple[str, int]] = set()
+
+    class KeepAliveHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format, *args):
+            pass
+
+        def do_POST(self):
+            peers.add(self.client_address)
+            self.rfile.read(int(self.headers.get("content-length", 0)))
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.send_header("transfer-encoding", "chunked")
+            self.end_headers()
+            self.wfile.write(f"{len(payload):x}\r\n".encode() + payload + b"\r\n0\r\n\r\n")
+            self.wfile.flush()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), KeepAliveHandler)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    thread.start()
+    try:
+        with httpx.Client(trust_env=False, timeout=15) as http_client:
+            client = anthropic.Anthropic(
+                api_key="dummy-key", base_url=f"http://127.0.0.1:{server.server_port}", max_retries=0,
+                http_client=http_client,
+            )
+            for _ in range(3):
+                msg = create_anthropic_message(
+                    client, {"model": "m", "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}]})
+                assert [block.text for block in msg.content] == ["OK"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+    assert len(peers) == 1, f"expected 1 reused TCP connection, opened {len(peers)}"

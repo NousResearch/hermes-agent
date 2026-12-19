@@ -198,8 +198,17 @@ def test_compaction_eviction_keeps_live_sibling_owned_entries():
     with bind_subagent_parent(compacting):
         mine = shared.encode().decode() + " extra"
         estimate_messages_tokens_rough([{"role": "user", "content": mine}])
-        forget_message_token_memo([{"role": "user", "content": shared}, {"role": "user", "content": mine}])
+    # Compaction outside a bound turn (e.g. manual /compress) still evicts compacting's own entries
+    # without retiring it, while sparing sibling's owned entries.
+    forget_message_token_memo(
+        [{"role": "user", "content": shared}, {"role": "user", "content": mine}],
+        owner=compacting, retire=False,
+    )
     assert id(shared) in _pinned_ids()
     assert id(mine) not in _pinned_ids()
+    with bind_subagent_parent(compacting):
+        fresh = "after non-retiring compaction " * 40
+        estimate_messages_tokens_rough([{"role": "user", "content": fresh}])
+    assert id(fresh) in _pinned_ids()
     sibling.close()
     compacting.close()

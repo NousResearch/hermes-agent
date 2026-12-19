@@ -29,7 +29,7 @@ use hermes_core::HermesError;
 #[cfg(feature = "media-stt")]
 use hermes_core::HermesResult;
 #[cfg(feature = "media-stt")]
-use hermes_media::{AudioFormat, MAX_TRANSCRIPT_BYTES, SttProvider, SttRequest};
+use hermes_media::{AudioFormat, MAX_TRANSCRIPT_BYTES, SttProvider, SttRequest, ensure_audio_size};
 use hermes_security::PathPolicy;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -1191,11 +1191,7 @@ impl<P: SttProvider> TelegramVoiceTranscriber for HermesMediaVoiceTranscriber<P>
         _cached: &CachedTelegramMedia,
         bytes: &[u8],
     ) -> HermesResult<String> {
-        if bytes.is_empty() {
-            return Err(HermesError::Validation(
-                "Telegram audio payload must not be empty".to_owned(),
-            ));
-        }
+        ensure_audio_size(bytes.len())?;
         let format = resolve_audio_format(media, bytes).ok_or_else(|| {
             HermesError::Validation("Telegram audio format could not be determined".to_owned())
         })?;
@@ -2283,17 +2279,18 @@ mod stt_tests {
 
     use async_trait::async_trait;
     use hermes_core::{HermesError, HermesResult};
-    use hermes_media::{AudioFormat, SttProvider, SttRequest, SttResponse};
+    use hermes_media::{
+        AudioFormat, MAX_AUDIO_BYTES, MAX_TRANSCRIPT_BYTES, SttProvider, SttRequest, SttResponse,
+    };
 
     use super::{
         CachedTelegramMedia, HermesMediaVoiceTranscriber, TelegramInboundMediaKind,
         TelegramInboundMediaRef, TelegramVoiceTranscriber,
     };
 
-    #[derive(Clone, Copy)]
     enum FakeReply {
-        Text(&'static str),
-        Error(&'static str),
+        Text(String),
+        Error(String),
     }
 
     struct FakeSttProvider {
@@ -2302,16 +2299,16 @@ mod stt_tests {
     }
 
     impl FakeSttProvider {
-        fn text(text: &'static str, log: Arc<Mutex<Option<SttRequest>>>) -> Self {
+        fn text(text: impl Into<String>, log: Arc<Mutex<Option<SttRequest>>>) -> Self {
             Self {
-                reply: FakeReply::Text(text),
+                reply: FakeReply::Text(text.into()),
                 log,
             }
         }
 
-        fn error(message: &'static str, log: Arc<Mutex<Option<SttRequest>>>) -> Self {
+        fn error(message: impl Into<String>, log: Arc<Mutex<Option<SttRequest>>>) -> Self {
             Self {
-                reply: FakeReply::Error(message),
+                reply: FakeReply::Error(message.into()),
                 log,
             }
         }
@@ -2327,14 +2324,14 @@ mod stt_tests {
             if let Ok(mut recorded) = self.log.lock() {
                 *recorded = Some(request.clone());
             }
-            match self.reply {
+            match &self.reply {
                 FakeReply::Text(text) => Ok(SttResponse {
-                    text: text.to_owned(),
+                    text: text.clone(),
                     language: None,
                     duration_secs: None,
                     provider: self.name().to_owned(),
                 }),
-                FakeReply::Error(message) => Err(HermesError::Provider(message.to_owned())),
+                FakeReply::Error(message) => Err(HermesError::Provider(message.clone())),
             }
         }
     }
@@ -2450,6 +2447,144 @@ mod stt_tests {
 
         assert!(matches!(error, HermesError::Validation(_)));
         assert!(recorded(&log).is_none());
+    }
+
+    #[tokio::test]
+    async fn normalizes_prefixed_audio_mime_subtypes() {
+        for (mime_type, expected) in [
+            ("audio/x-wav", AudioFormat::Wav),
+            ("audio/vnd.wave", AudioFormat::Wav),
+        ] {
+            let log = request_log();
+            let provider = FakeSttProvider::text("prefixed mime", Arc::clone(&log));
+            let transcriber = HermesMediaVoiceTranscriber::new(provider);
+            let media = media_ref(TelegramInboundMediaKind::Audio, Some(mime_type), None);
+
+            transcriber
+                .transcribe(&media, &cached_media(), b"unrecognized magic")
+                .await
+                .expect("prefixed MIME should be accepted");
+            let request = recorded(&log).expect("provider should receive a request");
+
+            assert_eq!(request.format, expected, "MIME {mime_type}");
+        }
+    }
+
+    #[tokio::test]
+    async fn maps_l16_mime_to_pcm16() {
+        let log = request_log();
+        let provider = FakeSttProvider::text("l16", Arc::clone(&log));
+        let transcriber = HermesMediaVoiceTranscriber::new(provider);
+        let media = media_ref(TelegramInboundMediaKind::Audio, Some("audio/L16"), None);
+
+        transcriber
+            .transcribe(&media, &cached_media(), b"unrecognized magic")
+            .await
+            .expect("L16 MIME should be accepted");
+        let request = recorded(&log).expect("provider should receive a request");
+
+        assert_eq!(request.format, AudioFormat::Pcm16);
+    }
+
+    #[tokio::test]
+    async fn detects_format_from_magic_bytes_without_metadata() {
+        for (payload, expected) in [
+            (&b"OggS payload"[..], AudioFormat::Ogg),
+            (&b"RIFF\x00\x00\x00\x00WAVEfmt "[..], AudioFormat::Wav),
+        ] {
+            let log = request_log();
+            let provider = FakeSttProvider::text("magic", Arc::clone(&log));
+            let transcriber = HermesMediaVoiceTranscriber::new(provider);
+            let media = media_ref(TelegramInboundMediaKind::Audio, None, None);
+
+            transcriber
+                .transcribe(&media, &cached_media(), payload)
+                .await
+                .expect("magic-byte format should be accepted");
+            let request = recorded(&log).expect("provider should receive a request");
+
+            assert_eq!(request.format, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn voice_notes_fall_back_to_ogg_without_any_hint() {
+        let log = request_log();
+        let provider = FakeSttProvider::text("fallback", Arc::clone(&log));
+        let transcriber = HermesMediaVoiceTranscriber::new(provider);
+        let media = media_ref(TelegramInboundMediaKind::Voice, None, None);
+
+        transcriber
+            .transcribe(&media, &cached_media(), b"unrecognized magic")
+            .await
+            .expect("voice-note fallback should succeed");
+        let request = recorded(&log).expect("provider should receive a request");
+
+        assert_eq!(request.format, AudioFormat::Ogg);
+    }
+
+    #[tokio::test]
+    async fn rejects_invalid_language_before_calling_provider() {
+        for language in ["en us", "en\tus"] {
+            let log = request_log();
+            let provider = FakeSttProvider::text("unused", Arc::clone(&log));
+            let transcriber = HermesMediaVoiceTranscriber::new(provider).with_language(language);
+            let media = media_ref(
+                TelegramInboundMediaKind::Voice,
+                Some("audio/ogg"),
+                Some("voice.ogg"),
+            );
+
+            let error = transcriber
+                .transcribe(&media, &cached_media(), b"OggS payload")
+                .await
+                .expect_err("invalid language must fail");
+
+            assert!(matches!(error, HermesError::Validation(_)));
+            assert!(recorded(&log).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_oversized_audio_before_calling_provider() {
+        let log = request_log();
+        let provider = FakeSttProvider::text("unused", Arc::clone(&log));
+        let transcriber = HermesMediaVoiceTranscriber::new(provider);
+        let media = media_ref(
+            TelegramInboundMediaKind::Voice,
+            Some("audio/ogg"),
+            Some("voice.ogg"),
+        );
+        let oversized = vec![0_u8; MAX_AUDIO_BYTES + 1];
+
+        let error = transcriber
+            .transcribe(&media, &cached_media(), &oversized)
+            .await
+            .expect_err("oversized audio must fail");
+
+        assert!(matches!(error, HermesError::Validation(_)));
+        assert!(recorded(&log).is_none());
+    }
+
+    #[tokio::test]
+    async fn rejects_oversized_transcript() {
+        let log = request_log();
+        let oversized_text = "x".repeat(MAX_TRANSCRIPT_BYTES + 1);
+        let provider = FakeSttProvider::text(oversized_text, Arc::clone(&log));
+        let transcriber = HermesMediaVoiceTranscriber::new(provider);
+        let media = media_ref(
+            TelegramInboundMediaKind::Voice,
+            Some("audio/ogg"),
+            Some("voice.ogg"),
+        );
+
+        let error = transcriber
+            .transcribe(&media, &cached_media(), b"OggS payload")
+            .await
+            .expect_err("oversized transcript must fail");
+
+        assert!(matches!(error, HermesError::Validation(_)));
+        assert!(recorded(&log).is_some());
     }
 
     #[tokio::test]

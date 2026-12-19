@@ -41,7 +41,7 @@ from agent.errors import InvalidProviderResponseError
 from agent.opencode_affinity import layer_caller_headers
 from agent.auxiliary_fallback_recovery import reapply_repairs
 from agent.auxiliary_managed_local import _is_managed_local_endpoint
-from agent.auxiliary_reasoning_floor import remember_reasoning_floor, with_reasoning_floor
+from agent.auxiliary_reasoning_floor import codex_responses_reasoning, remember_reasoning_floor, with_reasoning_floor
 from agent.auxiliary_profile_gates import (
     PROFILE_REASONING_KEYS, contains_profile_reasoning_fields, profile_forwards_max_tokens, resolve_aux_extra_body_reasoning,
 )
@@ -1323,20 +1323,8 @@ def _responses_fields_from_extra_body(extra_body: Any, model: str, host: str, ro
         fields["service_tier"] = service_tier.strip()
     if isinstance(extra_body.get("provider"), dict):
         fields["extra_body"] = {"provider": dict(extra_body["provider"])}
-    reasoning_cfg = extra_body.get("reasoning")
-    if isinstance(reasoning_cfg, dict):
-        # Shared per-model vocabulary with the main transport ("minimal"/"ultra" clamp to a listed level; ``()`` = no
-        # ``reasoning`` field at all, #76255); ``enabled: False`` is ``effort: none`` where listed (#75227).
-        from agent.reasoning_effort import clamp_effort
-        from agent.transports.codex import _codex_efforts_for_route
-        supported = _codex_efforts_for_route(model, host, is_codex_backend=route.is_codex_backend)
-        if supported and reasoning_cfg.get("enabled") is not False:
-            # Truthy-only: Codex 400s on e.g. {"effort": null}, so falsy → default.
-            effort = clamp_effort(reasoning_cfg.get("effort") or "medium", supported)
-            fields["reasoning"] = {"effort": effort, "summary": "auto"}
-            fields["include"] = ["reasoning.encrypted_content"]
-        elif "none" in supported and not is_xai:
-            fields["reasoning"] = {"effort": "none"}
+    fields.update(codex_responses_reasoning(
+        extra_body.get("reasoning"), model, host, is_codex_backend=route.is_codex_backend, is_xai=is_xai))
     return fields
 
 

@@ -183,6 +183,20 @@ def _cmd_rm(args) -> None:
         c.print(f"[red]No vault item with handle {args.handle!r}[/]")
 
 
+def _cmd_import(args) -> None:
+    """Bulk-import logins; prints counters only (never labels, identifiers or passwords)."""
+    from agent.vault_import import import_from_bitwarden, import_from_json
+    from agent.vault_store import VaultError
+
+    if args.source == "bitwarden":
+        counters = import_from_bitwarden()
+    else:
+        if not args.path:
+            raise VaultError("source 'json' needs a JSON export path (use '-' to read stdin)")
+        counters = import_from_json(args.path)
+    _console().print(counters.format(), markup=False, highlight=False)
+
+
 def _cmd_key(args) -> None:
     """Show where the local vault's key lives, or move it between vault.key and the OS keychain."""
     from agent import vault_keychain
@@ -266,6 +280,17 @@ def register_cli(subparser) -> None:
     p_rm = subs.add_parser("rm", help="Remove a vault item by handle")
     p_rm.add_argument("handle", help="Item handle (see `hermes vault list`)")
     p_rm.set_defaults(_vault_handler=_cmd_rm)
+
+    p_import = subs.add_parser(
+        "import",
+        help="Bulk-import deduplicated logins from Bitwarden (unlocked `bw`) or a JSON export (counters only)",
+    )
+    p_import.add_argument("source", choices=["bitwarden", "json"], help="Where the logins come from")
+    p_import.add_argument(
+        "path", nargs="?", default=None,
+        help="JSON export path for source=json ('-' reads stdin); passwords stay in memory",
+    )
+    p_import.set_defaults(_vault_handler=_cmd_import)
 
     p_src = subs.add_parser("sources", help="Show detected password managers (1Password, Bitwarden); they are on automatically")
     group = p_src.add_mutually_exclusive_group()

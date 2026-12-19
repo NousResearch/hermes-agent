@@ -621,6 +621,50 @@ class VaultStore:
             self._write_all(items)
         return self._meta(record)
 
+    def add_items_batch(
+        self, entries: list[dict[str, Any]]
+    ) -> tuple[list[VaultItemMeta], list[str]]:
+        """Add many items in ONE locked read-modify-write.
+
+        Each entry has the same shape ``add_item`` takes: ``kind``, ``label``,
+        ``secret`` and optional ``origin``. Entries are validated up front; an
+        invalid entry is skipped and its error returned rather than aborting
+        the whole batch (import counters stay accurate). Returns
+        ``(added_metas, validation_errors)``.
+        """
+        prepared: list[tuple[str, dict[str, Any]]] = []
+        errors: list[str] = []
+        for entry in entries:
+            kind = str(entry.get("kind") or "")
+            try:
+                fields = self._validated(
+                    kind,
+                    str(entry.get("label") or ""),
+                    dict(entry.get("secret") or {}),
+                    entry.get("origin"),
+                )
+            except VaultError as exc:
+                errors.append(str(exc))
+                continue
+            prepared.append((kind, fields))
+        if not prepared:
+            return [], errors
+        now = datetime.now(UTC).isoformat()
+        records = [
+            {
+                "id": f"vault_{uuid.uuid4().hex[:12]}",
+                "kind": kind,
+                **fields,
+                "created_at": now,
+            }
+            for kind, fields in prepared
+        ]
+        with self._locked():
+            items = self._read_all()
+            items.extend(records)
+            self._write_all(items)
+        return [self._meta(record) for record in records], errors
+
     def update_item(
         self,
         item_id: str,

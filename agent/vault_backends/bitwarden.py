@@ -88,6 +88,15 @@ class BitwardenLoginBackend(LoginBackend):
             raise RuntimeError(f"bw failed: {err[:200]}")
         return proc.stdout or ""
 
+    def export_items(self) -> list[dict]:
+        """Raw items (including secret fields) for server-side bulk import ONLY.
+
+        Callers must never print, log or return these objects. ``list_items``
+        remains the metadata-only view surfaces use.
+        """
+        raw = json.loads(self._run("list", "items") or "[]")
+        return raw if isinstance(raw, list) else []
+
     def list_items(self) -> list[VaultItemMeta]:
         if not self.is_unlocked():
             return []

@@ -86,7 +86,7 @@ The install also ships `hermes-agent`, a minimal runner that sends one query and
 | `hermes backup` | Back up Hermes home directory to a zip file. |
 | `hermes checkpoints` | Inspect / prune / clear `~/.hermes/checkpoints/` (the shadow store used by `/rollback`). Run with no args for a status overview. |
 | `hermes import` | Restore a Hermes backup from a zip file. |
-| `hermes cloud` | List your Hermes Cloud agents and move this Hermes into one (replace it or create a new one). |
+| `hermes cloud` | List your Hermes Cloud agents and copy this computer's agents into one, beside the agents already there (`--replace` replaces the whole cloud agent instead). |
 | `hermes logs` | View, tail, and filter agent/gateway/error log files. |
 | `hermes config` | Show, edit, migrate, and query configuration files. |
 | `hermes skin` | List, switch, and tweak display skins. |
@@ -186,8 +186,8 @@ Every event carries `timestamp` (Unix epoch milliseconds).
 |---|---|
 | `system` | `subtype: "init"`, `model`, `session_id` |
 | `text` | `text` — a streamed assistant text delta |
-| `tool_use` | `name`; `input` when the tool arguments are available |
-| `tool_result` | `name`, `output` (capped at 5000 chars), `duration_ms`, `is_error` |
+| `tool_use` | `name`; `input` when the tool arguments are available; `tool_call_id` when the runtime supplies one |
+| `tool_result` | `name`, `output` (capped at 5000 chars), `duration_ms`, `is_error`; `tool_call_id` when the runtime supplies one (pair it with its `tool_use` by that id: parallel calls of one tool finish in any order) |
 | `result` | `session_id`, `exit_code`, `text`, `tokens` (`input`, `output`, `total`, `cache_read`, `cache_write`), `duration_ms`; `error` when the turn failed; `replay_gap: true` when the run fell behind the gateway's stream and re-attached, so its `text` events stopped early (`text` here is still the whole reply) |
 
 Once a conversation starts, its terminal record is always `result` — including
@@ -1038,6 +1038,10 @@ hermes webhook subscribe <name> [options]
 | `--mirror-to-session` | Also write each delivered message into the target chat's session, so replying to it in that chat has context. Off by default; only enable it for sources whose content you trust in your conversation. |
 | `--script` | Filter/transform script under `~/.hermes/scripts/`. The webhook payload is passed as JSON on stdin; JSON stdout replaces the payload, and empty stdout, `[SILENT]`, or a nonzero exit code ignores the webhook. See [Script Filters and Transforms](../user-guide/messaging/webhooks.mdx#script-filters-and-transforms). |
 | `--route-profile` | Bind the route to a multiplexed agent: it is then reachable only at `/p/<profile>/webhooks/<name>` and the turn runs as that agent. Validated against existing agents; kept on update when omitted. Not the same as the global `-p/--profile`, which selects the gateway whose subscriptions file is written. See [Multi-agent gateways](../user-guide/multi-profile-gateways.md). |
+| `--batch-window` | With `--cron-job`: queue distinct events and fire the job once for all of them after this many quiet seconds. See [Queueing several events for one run](../user-guide/messaging/webhooks.mdx#queueing-several-events-for-one-run). |
+| `--batch-max` | With `--cron-job`: start the queued run as soon as this many events are waiting (default 20). |
+
+`hermes webhook pending <name>` shows how many events a batched cron route is holding (with their delivery ids); `hermes webhook flush <name>` starts that run now.
 
 Subscriptions persist to `~/.hermes/webhook_subscriptions.json` and are hot-reloaded by the webhook adapter without a gateway restart. Re-running `subscribe` for an existing name keeps its secret, signature pin and agent binding unless you pass `--secret` / `--signature` / `--route-profile`. `hermes webhook test` signs the way the route's pin expects (V2 for `generic` and unpinned routes).
 
@@ -1339,26 +1343,30 @@ hermes import ~/hermes-backup-20260423.zip --keep-host --messaging-off --routine
 hermes cloud [list|transfer|undo]
 ```
 
-Moves this Hermes into a Hermes Cloud agent from the command line, the way Settings ▸ [Backup & Transfer](../user-guide/backup-and-transfer.md) does in Desktop. It uses this install's Nous Portal sign-in. That sign-in must carry the Cloud permission: run `hermes auth add nous` and keep **Open, create and start your Hermes Cloud machines** ticked (a sign-in from before that permission existed needs this once).
+Copies this computer's agents (profiles) into a Hermes Cloud machine from the command line, beside the agents already there, the way Settings ▸ [Backup & Transfer](../user-guide/backup-and-transfer.md) does in Desktop. It uses this install's Nous Portal sign-in. That sign-in must carry the Cloud permission: run `hermes auth add nous` and keep **Open, create and start your Hermes Cloud machines** ticked (a sign-in from before that permission existed needs this once).
 
 | Subcommand | What it does |
 |---|---|
 | `list` (default) | Your team's Hermes Cloud agents: name, status, id. |
-| `transfer` | Backs up this Hermes, copies it to a cloud agent and restores it there with `hermes import --keep-host --messaging-off --routines-paused`. With no flag it asks which agent to replace, or whether to create a new one. |
-| `undo` | Restores a cloud agent from the undo point a transfer printed. |
+| `transfer` | Packs the chosen agents (files, chats, API keys; never sign-ins), copies them to a cloud machine and adds each as a new agent there. Bots arrive switched off and scheduled jobs paused. With no `--agent`/`--new` it asks which cloud machine. |
+| `undo` | Removes the agents a transfer added (`--transfer`), or restores a cloud agent a `--replace` transfer replaced (`--archive`). |
 
 | Option | Description |
 |--------|-------------|
-| `transfer --agent <name or id>` | Replace this cloud agent. A stopped or sleeping one is started first. |
-| `transfer --new [name]` | Create a new cloud agent (named after this machine by default) and move into it. Nous Portal checks your team can create one first, and the command waits for it to be running. |
-| `undo --agent <name or id> --archive <path>` | The cloud agent and the undo point to restore it from. |
+| `transfer --agent <name or id>` | The cloud machine to copy into. A stopped or sleeping one is started first. |
+| `transfer --new [name]` | Create a new cloud agent (named after this machine by default) and copy into it. Nous Portal checks your team can create one first, and the command waits for it to be running. |
+| `transfer --only NAME[=NEWNAME]` | Copy only this agent (repeatable; default: every agent), named `NEWNAME` on the cloud machine. |
+| `transfer --replace` | Replace the whole cloud agent with this Hermes instead (`hermes import --keep-host --messaging-off --routines-paused`; it backs itself up first and the command prints the undo point). Cannot be combined with `--only`. |
+| `undo --agent <name or id> --transfer <id>` | Remove exactly the agents that transfer added; an agent made again under one of those names since is kept. `transfer` prints this line when it finishes, and also when the cloud machine stopped answering after the copy was sent (`The transfer stopped: ...`): the run's id is chosen before sending, so the undo finds that copy, or does nothing if it never arrived. |
+| `undo --agent <name or id> --archive <path>` | Restore a cloud agent from the undo point a `--replace` transfer printed. |
 | `--yes`, `-y` | Do not ask for confirmation (`transfer`, `undo`). Required when not in a terminal. |
 
-The cloud agent backs itself up before it changes anything; the command prints that undo point, and on a restore that fails part-way it prints the `hermes cloud undo` line. The local backup it sends is deleted once copied. Messaging bots arrive switched off and scheduled jobs paused on the cloud agent, as in Desktop.
+A name the cloud machine already uses (your `default` agent always collides with the cloud's own) is asked for again in a terminal, with a free suggestion (`<name>-<this computer>`; for `default`, its display name) as the default. With `--yes`, or without a terminal, the command refuses until every colliding agent is named with `--only NAME=NEWNAME`. The cloud machine checks each name again as it adds it; one taken meanwhile is reported and nothing of it is written. When it finishes the command lists the agents added, the bots switched off, the jobs paused, the sign-ins (provider names) to redo on the cloud machine, and the `hermes cloud undo --transfer` line. The local pack is deleted once copied. An older cloud agent is refused with "needs a Hermes update to receive agents side by side".
 
 ```bash
-hermes cloud transfer --new my-agent --yes
-hermes cloud undo --agent my-agent --archive <the undo point the transfer printed>
+hermes cloud transfer --agent my-cloud --only default=laptop --only work --yes
+hermes cloud undo --agent my-cloud --transfer <the id the transfer printed>
+hermes cloud transfer --replace --new my-agent --yes
 ```
 
 ## `hermes logs`
@@ -1596,6 +1604,7 @@ hermes skills opt-in --sync            # undo: remove marker and re-seed now
 ```
 
 Notes:
+- If the destination contains a skill the Hub does not manage, installation fails even with `--yes`. Move the directory first, or use `--force` to replace it and all its files.
 - `--force` can override non-dangerous policy blocks for third-party/community skills.
 - `--force` does not override a `dangerous` scan verdict.
 - `--source skills-sh` searches the public `skills.sh` directory.

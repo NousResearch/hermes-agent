@@ -36,6 +36,7 @@ __all__ = [
     "MAX_TITLE_LENGTH",
     "ONBOARDING_RUN_KEY",
     "PREVIEW_MAX_CHARS",
+    "PROVIDER_OUTAGE_PREFIX",
     "RECENT_BROWSE_CANDIDATE_CAP",
     "RECENT_BROWSE_LINEAGE_CAP",
     "RECOVERABLE_END_REASONS",
@@ -143,6 +144,10 @@ LOCAL_CHAT_PREFIX = "local-"
 
 #: State-meta key prefix of the once-per-root gate ``retag_worker_sessions`` records (prefix plus the normalized root).
 RETAG_GATE_PREFIX = "kanban_worker_source_retagged:"
+
+#: State-meta key prefix of a chat's provider-outage records (``agent/provider_outage_budget.py``): prefix, session id,
+#: ``:``, then a colon-free route digest. A session delete drops the chat's records.
+PROVIDER_OUTAGE_PREFIX = "provider_outage:"
 RETAG_SOURCE_FROM = "cli"
 RETAG_SOURCE_TO = "kanban"
 

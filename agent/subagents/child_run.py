@@ -689,8 +689,12 @@ def _validate_child_output_schema(
     return _SchemaOutcome(_output_schema, _schema_valid, _schema_errors, 1)
 
 def _build_tool_trace(messages: Any) -> list[dict[str, Any]]:
-    """Tool trace from the child's conversation messages, pairing parallel
-    tool calls with their results by tool_call_id."""
+    """Count a retained call once, even if a compacted retry repeats its row."""
+    from agent.message_metadata import TOOL_CALL_UID
+    from session_rules.turns import TOOL_CALL_UIDS, ordered_tool_call_uids
+
+    by_uid: dict[str, list[dict[str, Any]]] = {}
+    answered: dict[str, int] = {}
     tool_trace: list[dict[str, Any]] = []
     trace_by_id: dict[str, dict[str, Any]] = {}
     if not isinstance(messages, list):
@@ -699,21 +703,42 @@ def _build_tool_trace(messages: Any) -> list[dict[str, Any]]:
         if not isinstance(msg, dict):
             continue
         if msg.get("role") == "assistant":
-            for tc in msg.get("tool_calls") or []:
-                fn = tc.get("function", {})
-                arguments = fn.get("arguments", "")
-                entry_t = {
-                    "tool": fn.get("name", "unknown"), "args_bytes": len(arguments),
-                    "input_summary": _summarize_tool_arguments(arguments),
-                }
-                tool_trace.append(entry_t)
+            calls = msg.get("tool_calls") or []
+            slots: dict[str, int] = {}
+            for tc, uid in zip(calls, ordered_tool_call_uids(calls, msg.get(TOOL_CALL_UIDS))):
+                # Repeated ids in one response can share a uid. Match the same slot on replay.
+                entries = by_uid.setdefault(uid, []) if uid else []
+                slot = slots.get(uid, 0) if uid else 0
+                if uid:
+                    slots[uid] = slot + 1
+                if slot < len(entries):
+                    entry_t = entries[slot]
+                else:
+                    fn = tc.get("function", {})
+                    arguments = fn.get("arguments", "")
+                    entry_t = {
+                        "tool": fn.get("name", "unknown"), "args_bytes": len(arguments),
+                        "input_summary": _summarize_tool_arguments(arguments),
+                    }
+                    tool_trace.append(entry_t)
+                    entries.append(entry_t)
                 if tc.get("id"):
                     trace_by_id[tc["id"]] = entry_t
         elif msg.get("role") == "tool":
             content = _stringify_tool_content(msg.get("content", ""))
             result_meta = {"result_bytes": len(content), "status": "error" if _looks_like_error_output(content) else "ok"}
             tc_id = msg.get("tool_call_id")
-            target = trace_by_id.get(tc_id) if tc_id else None
+            uid = msg.get(TOOL_CALL_UID)
+            if isinstance(uid, str) and uid:
+                # Shared uids cannot disambiguate parallel completions. Preserve their
+                # observed order; a repeated result must not overwrite an earlier failure.
+                slot = answered.get(uid, 0)
+                if uid not in by_uid or slot >= len(by_uid[uid]):
+                    continue
+                target = by_uid[uid][slot]
+                answered[uid] = slot + 1
+            else:
+                target = trace_by_id.get(tc_id) if tc_id else None
             if target is not None:
                 target.update(result_meta)
             elif tool_trace:
@@ -738,7 +763,14 @@ def _build_result_entry(
         # text — and keep the placeholder as the error.
         from session_rules.turns import flatten_message_text
         placeholders = {"", summary.strip(), "Operation interrupted."}
-        partial = next((t for m in reversed(result.get("messages") or []) if m.get("role") == "assistant"
+        # Compaction can rewrite a continue's saved prefix. Never borrow the earlier run's answer.
+        messages, prior = result.get("messages") or [], getattr(child, "_delegate_continue_history", None)
+        if prior:
+            start = result.get("current_turn_user_idx")
+            if type(start) is not int or not 0 <= start < len(messages) or messages[start].get("role") != "user":
+                start = len(prior) if messages[:len(prior)] == prior else len(messages)
+            messages = messages[start:]
+        partial = next((t for m in reversed(messages) if m.get("role") == "assistant"
                         and (t := flatten_message_text(m.get("content")).strip()) not in placeholders), "")
         if partial:
             interrupt_note, summary = summary.strip(), partial

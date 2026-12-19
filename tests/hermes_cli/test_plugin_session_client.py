@@ -298,10 +298,11 @@ async def test_a_hosted_plugin_reads_the_turn_through_ctx_and_nothing_at_module_
             clear_session_vars(tokens)
     try:
         assert manager._plugins['hostedturn'].error is None
+        viewer = _desktop_viewer(client)
         assert await asyncio.to_thread(turn) == [
-            {'module': [None, [], []], 'ctx': [DESKTOP, [_DESKTOP_VIEWER], [_DESKTOP_VIEWER]]}]
+            {'module': [None, [], []], 'ctx': [DESKTOP, [viewer], [viewer]]}]
         unbound = await asyncio.to_thread(contextvars.Context().run, manager.invoke_hook, 'post_llm_call')
-        assert unbound == [{'module': [None, [], []], 'ctx': [None, [], [_DESKTOP_VIEWER]]}]
+        assert unbound == [{'module': [None, [], []], 'ctx': [None, [], [viewer]]}]
         await client.connection.close()
         closed = await asyncio.to_thread(contextvars.Context().run, manager.invoke_hook, 'post_llm_call')
         assert closed == [{'module': [None, [], []], 'ctx': [None, [], []]}]
@@ -333,6 +334,10 @@ _ROUTE = 's'  # ``LiveSession(source, 's')``: the live session's route
 _DESKTOP_VIEWER = {'name': 'hermes-desktop', 'kind': 'desktop', 'idle_seconds': None, 'basis': None, 'can_alert': None}
 
 
+def _desktop_viewer(client):
+    return {**_DESKTOP_VIEWER, 'connection_id': client.transport.client_presence.connection_id}
+
+
 @pytest.mark.asyncio
 async def test_a_delegated_child_reads_no_client_or_viewers_of_its_parent_s_turn(tmp_path, monkeypatch):
     """A child runs in a copy of its parent turn's context: that turn's admission is not the child's."""
@@ -360,7 +365,8 @@ async def test_a_delegated_child_reads_no_client_or_viewers_of_its_parent_s_turn
             clear_session_vars(tokens)
     try:
         await asyncio.to_thread(parent_turn)
-        assert seen == [(DESKTOP, [_DESKTOP_VIEWER], [_DESKTOP_VIEWER]), (None, [], [])], seen
+        viewer = _desktop_viewer(client)
+        assert seen == [(DESKTOP, [viewer], [viewer]), (None, [], [])], seen
     finally:
         await client.connection.close()
 
@@ -390,7 +396,7 @@ async def test_outside_a_turn_nothing_is_read_from_the_process_environment(tmp_p
             clear_session_vars(tokens)
     try:
         assert await asyncio.to_thread(contextvars.Context().run, route_only) == (None, [])
-        assert await asyncio.to_thread(contextvars.Context().run, unannounced_turn) == (None, [_DESKTOP_VIEWER])
+        assert await asyncio.to_thread(contextvars.Context().run, unannounced_turn) == (None, [_desktop_viewer(client)])
     finally:
         await client.connection.close()
 
@@ -421,7 +427,7 @@ async def test_a_plugin_s_slash_command_reads_its_session_s_viewers_and_no_turn_
     try:
         assert await typed_in('s', _ROUTE) == 'ok'
         assert await typed_in('other', 'other') == 'ok'
-        assert seen == [(None, [_DESKTOP_VIEWER]), (None, [])], seen
+        assert seen == [(None, [_desktop_viewer(client)]), (None, [])], seen
     finally:
         await client.connection.close()
 

@@ -36,7 +36,10 @@ def local_adapter(authority):
     """The LOCAL adapter *authority*'s local sessions, and the conversations its chats moved past
     (gateway/session_detached.py), deliver through: created on first use."""
     adapters = local_adapter_map(authority)
-    if (adapter := adapters.get(Platform.LOCAL)) is None:
+    adapter = adapters.get(Platform.LOCAL)
+    previous = getattr(adapter, 'authority', None)
+    # Recovery can run before hot-serve has replaced the retired adapter.
+    if adapter is None or (previous is not authority and getattr(previous, 'retired', False)):
         from gateway.session_local import LocalSessionAdapter
         adapter = adapters[Platform.LOCAL] = LocalSessionAdapter(authority)
     return adapter
@@ -538,9 +541,9 @@ def restore_completion_route(runner, session_key):
     """Background work that outlived its local session reports after a restart: boot left that ended
     session unrestored, so restore it first, as ``authorize`` does on a viewer's first touch, and its
     completion is noted on it as before. Anything else is left to the delivery's own checks."""
-    from gateway.run import _parse_session_key
+    from gateway.session import parse_session_key
     from gateway.session_authorities import active_authority
-    authority, parsed = active_authority(runner), _parse_session_key(session_key) or {}
+    authority, parsed = active_authority(runner), parse_session_key(session_key) or {}
     if authority is None or parsed.get('platform') != Platform.LOCAL.value or parsed['chat_id'] in authority.sessions:
         return
     with contextlib.suppress(AuthorityRefusal):

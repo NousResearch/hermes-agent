@@ -25,6 +25,7 @@ import uuid
 from collections.abc import Set as AbstractSet
 from typing import Any, Dict, List, Optional, Tuple
 
+from terminal_backends.credential_files import to_agent_visible_cache_path
 from tools.context import propagate_context_to_thread
 from tools.registry import registry, tool_error
 
@@ -103,7 +104,7 @@ def _spill_full_stdout(stdout_text: str, env: Any = None) -> Optional[str]:
         cache_dir = ensure_spill_dir(get_hermes_dir("cache/exec", "exec_spill"), keep_group=True)
         path = cache_dir / f"stdout-{digest}.txt"
         write_text_exclusive(path, stdout_text, overwrite=True)
-        return str(path)
+        return to_agent_visible_cache_path(str(path), host_spill=True)
     except Exception as exc:
         logger.debug("Failed to spill execute_code stdout: %s", exc)
         return None
@@ -865,6 +866,18 @@ _TOOL_DOC_LINES = [
 ]
 
 
+def _schema_limits() -> str:
+    # Match the execution defaults without interpolating arbitrary config text into prompts.
+    cfg = _load_config()
+    timeout = cfg.get("timeout", DEFAULT_TIMEOUT)
+    calls = cfg.get("max_tool_calls", DEFAULT_MAX_TOOL_CALLS)
+    duration = f"{timeout}-second" if type(timeout) is int and timeout > 0 else "configured"
+    if type(timeout) is int and timeout == DEFAULT_TIMEOUT:
+        duration = "5-minute"
+    maximum = f"max {calls} tool calls" if type(calls) is int and calls > 0 else "configured tool limit"
+    return f"Limits: {duration} timeout, {maximum} per call. "
+
+
 def build_execute_code_schema(enabled_sandbox_tools: AbstractSet[str] | None = None,
                               mode: str | None = None) -> dict:
     """execute_code schema listing only *enabled_sandbox_tools* — a disabled tool (e.g. web off)
@@ -903,7 +916,7 @@ def build_execute_code_schema(enabled_sandbox_tools: AbstractSet[str] | None = N
         "work instead of re-loading it. A timed-out or interrupted call loses that state.\n\n"
         "Available via `from hermes_tools import ...` (each returns a dict):\n\n"
         f"{tool_lines}\n\n"
-        "Limits: 5-minute timeout, max 50 tool calls per call. Stdout over "
+        f"{_schema_limits()}Stdout over "
         "50KB shows head/tail inline; the FULL text is auto-saved to a file whose path rides in the result.\n\n"
         f"{cwd_note}\n\n"
         "Helpers require imports: `from hermes_tools import json_parse, shell_quote, retry`. "

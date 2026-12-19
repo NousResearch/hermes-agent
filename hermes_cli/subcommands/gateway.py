@@ -144,6 +144,7 @@ def build_gateway_parser(
                "4 authorization/profile mismatch; 5 deadline; 6 draining/update-paused; "
                "7 inaccessible/conflicting supervisor. Pending startup is not readiness.")
     _flag(gateway_ensure, "--json", help="Emit one credential-free JSON result (default)")
+    _flag(gateway_ensure, "--no-replace", help="Start a missing gateway but never replace a running owner")
     gateway_ensure.add_argument("--timeout", default="60",
                                 help="Total startup deadline in seconds (default: 60)")
     gateway_ensure.set_defaults(func=cmd_gateway_ensure)
@@ -208,6 +209,14 @@ def build_gateway_parser(
     _add_system_flag(gateway_stop)
     _flag(gateway_stop, "--all", help="Stop ALL gateway processes across all profiles")
     _flag(gateway_stop, "-y", "--yes", "--interrupt", dest="interrupt", help=_INTERRUPT_HELP.format(verb="stop"))
+
+    from hermes_cli.gateway_windows_startup import cmd_relaunch_decision
+    relaunch_decision = gateway_subparsers.add_parser(
+        "relaunch-decision", help="(internal) the Windows login item asks whether to launch the gateway")
+    relaunch_decision.add_argument("script", help="the gateway launcher the login item chains")
+    relaunch_decision.add_argument("generation", help="g + the stop generation the login item started with")
+    relaunch_decision.add_argument("phase", help="logon, wait:<lowest generation read> or relaunch")
+    relaunch_decision.set_defaults(func=cmd_relaunch_decision)
 
     gateway_restart = gateway_subparsers.add_parser("restart", help="Restart gateway service")
     _add_system_flag(gateway_restart)

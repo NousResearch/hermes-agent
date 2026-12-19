@@ -180,7 +180,7 @@ setting is no longer a separate switch.
 | **Stderr** | 10 KB | Included in output on non-zero exit for debugging |
 | **Tool calls** | 50 per execution | Error returned when limit reached |
 
-All limits are configurable via `config.yaml`:
+The table shows defaults. The tool description shows the limits in effect when Hermes builds it. After editing the limits, start a new session to refresh that description. Execution uses the current configuration. Use a positive integer for the timeout because local and remote kernels handle zero differently. Set both limits in `config.yaml`:
 
 ```yaml
 # In ~/.hermes/config.yaml

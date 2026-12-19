@@ -189,7 +189,9 @@ def _split_tool_diagnostics(output: str, *, row_mark: str = "") -> tuple[str, st
     return '\n'.join(diagnostics), '\n'.join(payload)
 
 
-# One unreadable-path diagnostic, in every shape the search lanes produce:
+# One unreadable-path diagnostic, in every shape the search lanes produce. Linux reports
+# EACCES ("Permission denied"); macOS reports folders under TCC protection (~/Library/Messages,
+# the Photos library, ...) as EPERM ("Operation not permitted"):
 #   rg:   ``rg: <path>: Permission denied (os error 13)``
 #   rg modified-sort walk: ``rg: <path>: IO error for operation on <path>: Permission denied (os error 13)``
 #   grep: ``grep: <path>: Permission denied`` (no ``(os error N)`` suffix)
@@ -200,7 +202,8 @@ def _split_tool_diagnostics(output: str, *, row_mark: str = "") -> tuple[str, st
 # (the engine binary itself is not executable) is a failed invocation, not a skip.
 _PERMISSION_DENIED_RE = re.compile(
     r"^(?P<tool>rg|grep|find): (?P<path>.+?): "
-    r"(?:IO error for operation on .+?: )?Permission denied(?: \(os error \d+\))?$")
+    r"(?:IO error for operation on .+?: )?(?:Permission denied|Operation not permitted)"
+    r"(?: \(os error \d+\))?$")
 
 
 _SHELL_EXEC_FAILURE_CODES = frozenset({126, 127})

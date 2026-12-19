@@ -232,7 +232,8 @@ _STATIC_CONTEXT_REFS = (
     ("@file:", "Attach a file"),
     ("@folder:", "Attach a folder"),
     ("@git:", "Git log with diffs (e.g. @git:5)"),
-    ("@url:", "Fetch web content"))
+    ("@url:", "Fetch web content"),
+    ("@source:", "Attach a project source"))
 
 
 def _score_path(filepath: str, query: str) -> int:
@@ -356,6 +357,11 @@ class SlashCommandCompleter(Completer):
         for candidate, meta in _STATIC_CONTEXT_REFS:
             if candidate.startswith(lowered) and candidate != lowered:
                 yield _completion(candidate, word, candidate, meta)
+        if word.startswith("@source:"):
+            from hermes_cli.projects_db import source_completions
+            for value, meta in source_completions(os.getcwd(), word[len("@source:"):])[:limit]:
+                yield _completion(f"@source:{value}", word, value, meta)
+            return
         # Bare `@file` / `@folder` (no colon yet) already opens the picker.
         for prefix in ("@file:", "@folder:"):
             bare = prefix[:-1]

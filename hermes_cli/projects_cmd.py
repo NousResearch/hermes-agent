@@ -54,6 +54,16 @@ def build_parser(parent_subparsers: argparse._SubParsersAction) -> argparse.Argu
     project_sub("bind-board", "Bind a kanban board to a project").add_argument(
         "board", nargs="?", default="", help="Board slug (omit to unbind)"
     )
+    p_src = project_sub("add-source", "Approve files as project sources (chats attach them with @source:<label>)")
+    p_src.add_argument("paths", nargs="+", help="File paths")
+    p_src.add_argument("--label", default=None, help="Label for a single file (default: its file name)")
+    project_sub("sources", "List a project's sources with origin, last change and availability")
+    project_sub("detach-source", "Remove a source from a project (the file itself is kept)").add_argument(
+        "source", help="Source label or id"
+    )
+    p_reply = project_sub("save-reply", "Save a session's final assistant reply as an editable project source")
+    p_reply.add_argument("session", help="Session id or unique prefix")
+    p_reply.add_argument("--label", default=None, help="Source label (default: reply-<session>)")
     parser.set_defaults(_project_parser=parser)
     return parser
 
@@ -225,6 +235,76 @@ def _cmd_bind_board(args, conn, proj) -> str:
     return f"Bound {proj.slug} -> board {args.board}"
 
 
+def _when(ts) -> str:
+    import datetime as _dt
+    return _dt.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M") if ts else "-"
+
+
+@_with_project
+def _cmd_add_source(args, conn, proj):
+    if args.label and len(args.paths) > 1:
+        return _err("--label names one file; pass a single path with it")
+    for path in args.paths:
+        src = pdb.add_file_source(conn, proj.id, path, label=args.label)
+        print(f"Added source @source:{src.label} -> {src.path}")
+    return 0
+
+
+@_with_project
+def _cmd_sources(args, conn, proj):
+    sources = pdb.list_sources(conn, proj.id)
+    if not sources:
+        return f"{proj.slug} has no sources. Add one with `hermes project add-source {proj.slug} <file>`."
+    print(f"Sources of {proj.slug} (attach in a chat with @source:<label>):")
+    for src in sources:
+        info = src.to_dict()
+        if src.kind == pdb.SOURCE_KIND_REPLY:
+            origin = f"reply from session {src.origin_session_id or '?'}"
+            state = f"edited {_when(src.updated_at)}"
+        else:
+            origin = src.path if not src.origin_folder else f"{src.origin_folder} (project folder)"
+            state = f"changed {_when(info['modified_at'])}" if info["available"] else "MISSING (moved or deleted)"
+        print(f"  {src.label:<24} {src.kind:<5}  {state:<26} {origin}  [{src.id}]")
+    return 0
+
+
+@_with_project
+def _cmd_detach_source(args, conn, proj):
+    src = pdb.get_source(conn, proj.id, args.source)
+    if src is None or not pdb.detach_source(conn, proj.id, src.id):
+        return _err(f"no source '{args.source}' in {proj.slug}")
+    kept = f"; {src.path} was not touched" if src.path else ""
+    return f"Detached {src.label} from {proj.slug}{kept}"
+
+
+def _final_assistant_reply(session_ref: str) -> tuple[str, str, str]:
+    """``(session_id, message_id, text)`` of the session's last assistant reply with text. Only that
+    reply's own text is kept: tool calls, tool results and reasoning around it are never copied."""
+    from persistence_assembly import open_persistence_reader
+    from hermes_constants import get_hermes_home
+    path = get_hermes_home() / "state.db"
+    if not path.exists():
+        raise ValueError("no session history in this profile")
+    with open_persistence_reader(path) as store:
+        sid = store.sessions.resolve_id(session_ref)
+        if not sid:
+            raise ValueError(f"no session matching '{session_ref}'")
+        rows = store.messages.read_transcript(sid)
+    for row in reversed([r.as_wire_row() for r in rows]):
+        content = row.get("content")
+        if row.get("role") == "assistant" and isinstance(content, str) and content.strip():
+            return sid, str(row.get("id") or ""), content.strip()
+    raise ValueError(f"session {sid} has no assistant reply with text")
+
+
+@_with_project
+def _cmd_save_reply(args, conn, proj):
+    sid, mid, text = _final_assistant_reply(args.session)
+    src = pdb.add_reply_source(conn, proj.id, body=text, label=args.label or f"reply-{sid[:12]}",
+                               session_id=sid, message_id=mid or None)
+    return f"Saved reply from session {sid} (message {mid or '?'}) as @source:{src.label} in {proj.slug}"
+
+
 _HANDLERS = {
     "create": _cmd_create,
     "list": _cmd_list,
@@ -238,4 +318,8 @@ _HANDLERS = {
     "archive": _flag_command("archive_project", "Archived"),
     "restore": _flag_command("restore_project", "Restored"),
     "bind-board": _cmd_bind_board,
+    "add-source": _cmd_add_source,
+    "sources": _cmd_sources,
+    "detach-source": _cmd_detach_source,
+    "save-reply": _cmd_save_reply,
 }

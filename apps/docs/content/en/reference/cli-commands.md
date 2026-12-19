@@ -982,7 +982,7 @@ Common failure modes + recovery are covered in [Egress proxy → Troubleshooting
 ## `hermes project`
 
 ```bash
-hermes project <create|list|show|add-folder|remove-folder|rename|set-primary|use|archive|restore|bind-board>
+hermes project <create|list|show|add-folder|remove-folder|rename|set-primary|use|archive|restore|bind-board|add-source|sources|detach-source|save-reply>
 ```
 
 Projects are human-named workspaces that can span multiple folders / repos. They anchor desktop session grouping, and a kanban task linked to a project (`hermes kanban create --project <slug>`, or a board bound to the project in the kanban dashboard) gets a deterministic worktree + branch under the project's primary folder by default (when the project has one). State is per-agent.
@@ -1002,6 +1002,10 @@ A chat belongs to the project whose folder contains its working directory. A lin
 | `archive` | Archive a project (recoverable). |
 | `restore` | Restore an archived project. |
 | `bind-board` | Record a kanban board on the project and, when the board exists and the project has a primary folder, point the board's default workdir at it. Does not link the board's tasks to the project. |
+| `add-source <project> <file>... [--label L]` | Approve files as project sources. A chat in any of the project's folders attaches one with `@source:<label>` (label defaults to the file name). The file is read when it is attached, never copied. |
+| `sources <project>` | List the project's sources with their origin folder, last change, and whether the file is still there. |
+| `detach-source <project> <source>` | Remove a source from the project by label or id. The file itself is left untouched. |
+| `save-reply <project> <session> [--label L]` | Save the session's final assistant reply as a source: only the reply's own text, with the session and message it came from (no tool calls, tool output or reasoning). |
 
 ## `hermes webhook`
 

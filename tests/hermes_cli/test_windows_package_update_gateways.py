@@ -266,12 +266,19 @@ def test_pause_wait_seconds_waits_for_exits_and_ignores_reused_pids(tmp_path, mo
 
     monkeypatch.setenv("ProgramFiles", r"C:\Program Files")
     monkeypatch.setattr("sys.executable", PAYLOAD_PYTHON)
-    monkeypatch.setattr(release, "_process_exe", lambda pid: PAYLOAD_PYTHON)
+    monkeypatch.setattr(release, "_process_exe", lambda pid, *, strict=False: PAYLOAD_PYTHON)
     monkeypatch.setattr(release, "_process_started", lambda pid: 1000.0 + pid)
-    monkeypatch.setattr(hermes_cli.gateway, "find_profile_gateway_processes", lambda: [
-        _gateway(41, "default", tmp_path / "default"),
-        _gateway(42, "work", tmp_path / "work"),
-    ])
+    scans = [
+        [_gateway(41, "default", tmp_path / "default"), _gateway(42, "work", tmp_path / "work")],
+        [],
+    ]
+    strict_flags = []
+
+    def fake_find(*, strict=False):
+        strict_flags.append(strict)
+        return scans.pop(0)
+
+    monkeypatch.setattr(hermes_cli.gateway, "find_profile_gateway_processes", fake_find)
     monkeypatch.setattr(gateway.control_socket, "pause_gateway_for_update",
                         lambda home: {"pausing": True, "waiting_on": []})
 
@@ -294,6 +301,8 @@ def test_pause_wait_seconds_waits_for_exits_and_ignores_reused_pids(tmp_path, mo
     out = release.pause(4242, record, wait_seconds=15.0)
 
     assert out["all_exited"] is True
+    assert out["verified"] is True
+    assert strict_flags == [True, True]
     assert [(g["pid"], g["exited"]) for g in out["gateways"]] == [(41, True), (42, True)]
     assert [pid for pid, _ in waited] == [41]
     assert waited[0][1] > 0
@@ -307,9 +316,9 @@ def test_pause_wait_seconds_reports_all_exited_false_when_a_gateway_stays_alive(
 
     monkeypatch.setenv("ProgramFiles", r"C:\Program Files")
     monkeypatch.setattr("sys.executable", PAYLOAD_PYTHON)
-    monkeypatch.setattr(release, "_process_exe", lambda pid: PAYLOAD_PYTHON)
+    monkeypatch.setattr(release, "_process_exe", lambda pid, *, strict=False: PAYLOAD_PYTHON)
     monkeypatch.setattr(release, "_process_started", lambda pid: 1000.0 + pid)
-    monkeypatch.setattr(hermes_cli.gateway, "find_profile_gateway_processes", lambda: [
+    monkeypatch.setattr(hermes_cli.gateway, "find_profile_gateway_processes", lambda *, strict=False: [
         _gateway(41, "default", tmp_path / "default"),
     ])
     monkeypatch.setattr(gateway.control_socket, "pause_gateway_for_update",
@@ -331,7 +340,152 @@ def test_pause_wait_seconds_reports_all_exited_false_when_a_gateway_stays_alive(
     out = release.pause(4242, record, wait_seconds=2.0)
 
     assert out["all_exited"] is False
+    assert out["verified"] is True
     assert [(g["pid"], g["exited"]) for g in out["gateways"]] == [(41, False)]
+
+
+def test_pause_wait_seconds_blocks_when_a_replacement_gateway_starts_during_drain(tmp_path, monkeypatch):
+    import psutil
+
+    monkeypatch.setenv("ProgramFiles", r"C:\Program Files")
+    monkeypatch.setattr("sys.executable", PAYLOAD_PYTHON)
+    monkeypatch.setattr(release, "_process_exe", lambda pid, *, strict=False: PAYLOAD_PYTHON)
+    monkeypatch.setattr(release, "_process_started", lambda pid: 1000.0 + pid)
+    scans = [
+        [_gateway(41, "default", tmp_path / "default"), _gateway(42, "work", tmp_path / "work")],
+        [_gateway(99, "default", tmp_path / "default")],
+    ]
+    monkeypatch.setattr(hermes_cli.gateway, "find_profile_gateway_processes", lambda *, strict=False: scans.pop(0))
+    paused_homes = []
+    monkeypatch.setattr(gateway.control_socket, "pause_gateway_for_update",
+                        lambda home: paused_homes.append(Path(home).name) or {"pausing": True, "waiting_on": []})
+
+    class ExitingProc:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def create_time(self):
+            return 1000.0 + self.pid
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(psutil, "Process", ExitingProc)
+    record = tmp_path / "pause.json"
+
+    out = release.pause(4242, record, wait_seconds=10.0)
+
+    assert out["all_exited"] is False
+    assert out["verified"] is True
+    assert [(g["pid"], g["exited"]) for g in out["gateways"]] == [(41, True), (42, True)]
+    assert out["remaining_gateways"] == [
+        {"pid": 99, "profile": "default", "home": str(tmp_path / "default")}
+    ]
+    # Replacement is reported to block install without being paused or killed again.
+    assert paused_homes == ["default", "work"]
+
+
+def test_pause_wait_seconds_treats_discovery_or_exe_inspection_errors_as_unverified(tmp_path, monkeypatch):
+    import psutil
+
+    monkeypatch.setenv("ProgramFiles", r"C:\Program Files")
+    monkeypatch.setattr("sys.executable", PAYLOAD_PYTHON)
+    record = tmp_path / "pause.json"
+
+    # Initial strict scan fails (e.g. unreadable profiles dir).
+    def deny_discovery(*, strict=False):
+        assert strict is True
+        raise PermissionError("profiles directory unreadable")
+
+    monkeypatch.setattr(hermes_cli.gateway, "find_profile_gateway_processes", deny_discovery)
+    out = release.pause(4242, record, wait_seconds=5.0)
+    assert out["all_exited"] is False
+    assert out["verified"] is False
+    assert "profiles directory unreadable" in out["error"]
+
+    # Post-wait strict scan fails after initial gateway exits.
+    calls = {"n": 0}
+
+    def fail_second_scan(*, strict=False):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return [_gateway(41, "default", tmp_path / "default")]
+        raise RuntimeError("Could not inspect gateway PID for profile default")
+
+    monkeypatch.setattr(hermes_cli.gateway, "find_profile_gateway_processes", fail_second_scan)
+    monkeypatch.setattr(release, "_process_exe", lambda pid, *, strict=False: PAYLOAD_PYTHON)
+    monkeypatch.setattr(release, "_process_started", lambda pid: 1041.0)
+    monkeypatch.setattr(gateway.control_socket, "pause_gateway_for_update",
+                        lambda home: {"pausing": True, "waiting_on": []})
+
+    class ExitingProc:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def create_time(self):
+            return 1041.0
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(psutil, "Process", ExitingProc)
+    out = release.pause(4242, record, wait_seconds=5.0)
+    assert out["all_exited"] is False
+    assert out["verified"] is False
+    assert "Could not inspect gateway PID" in out["error"]
+    assert record.exists()
+
+    # Live process exe inspection raises AccessDenied -> unverified (not treated as empty).
+    monkeypatch.undo()
+    monkeypatch.setenv("ProgramFiles", r"C:\Program Files")
+    monkeypatch.setattr("sys.executable", PAYLOAD_PYTHON)
+    monkeypatch.setattr(hermes_cli.gateway, "find_profile_gateway_processes", lambda *, strict=False: [
+        _gateway(41, "default", tmp_path / "default"),
+    ])
+
+    class DeniedProc:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def exe(self):
+            raise psutil.AccessDenied(self.pid)
+
+    monkeypatch.setattr(psutil, "Process", DeniedProc)
+    out = release.pause(4242, record, wait_seconds=5.0)
+    assert out["all_exited"] is False
+    assert out["verified"] is False
+
+
+def test_pause_wait_seconds_requires_known_package_and_passes_on_empty_or_unrelated_cli_gateway(tmp_path, monkeypatch):
+    monkeypatch.setenv("ProgramFiles", r"C:\Program Files")
+    record = tmp_path / "pause.json"
+
+    # Non-MSIX executable cannot prove MSIX package release when wait_seconds > 0.
+    monkeypatch.setattr("sys.executable", r"C:\Users\me\AppData\Local\hermes\venv\Scripts\python.exe")
+    out = release.pause(4242, record, wait_seconds=5.0)
+    assert out["package"] is None
+    assert out["all_exited"] is False
+    assert out["verified"] is False
+
+    # Passing controls: genuinely empty scan and unrelated CLI gateway only.
+    monkeypatch.setattr("sys.executable", PAYLOAD_PYTHON)
+    monkeypatch.setattr(hermes_cli.gateway, "find_profile_gateway_processes", lambda *, strict=False: [])
+    out = release.pause(4242, record, wait_seconds=5.0)
+    assert out["all_exited"] is True
+    assert out["verified"] is True
+
+    monkeypatch.setattr(hermes_cli.gateway, "find_profile_gateway_processes", lambda *, strict=False: [
+        _gateway(55, "cli", tmp_path / "cli"),
+    ])
+    monkeypatch.setattr(
+        release,
+        "_process_exe",
+        lambda pid, *, strict=False: r"C:\Users\me\AppData\Local\hermes\venv\Scripts\python.exe",
+    )
+    out = release.pause(4242, record, wait_seconds=5.0)
+    assert out["all_exited"] is True
+    assert out["verified"] is True
+    assert out["gateways"] == []
 
 
 def test_cli_pause_forwards_wait_seconds(tmp_path, monkeypatch, capsys):

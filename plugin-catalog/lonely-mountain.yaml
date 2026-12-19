@@ -1,0 +1,25 @@
+name: lonely-mountain
+title: The Lonely Mountain
+repo: https://github.com/noamliav/the-lonely-mountain
+sha: b0bfc7ecbbcbddb4c98c05bbe384f6a3db71c2ef
+version: "1.0.0"
+description: "An animated mountain-at-dusk theme for Hermes Desktop, with a bundled animated pet. The desktop half registers one theme (THEMES_AREA) and five command-palette entries: a full-bleed painting of a snow-capped peak over a lake at twilight, embedded as a WebP data URI so the theme makes zero network requests, with slow parallax drift, a breathing sunset glow and alpenglow on the peak, twinkling stars, drifting valley mist, flickering lights in a lakeside town, fireflies and embers that part around the cursor, flocks of ravens, and a great dragon that wakes on demand (click the peak, or use a palette entry) or on its own, crosses the open sky and breathes fire; typing releases rising embers from the composer and Enter bursts them. Two palettes ship: Dusk over the Mountain (dark) and Old Map (light), accent-retint-safe so `/skin lonely-mountain-accent-<hex>` keeps working. Disclosure — the desktop half runs only inside the plugin SDK surface: it registers contributions and reads `ctx.storage`, adds one source-swapped CSS layer scoped to its own theme selector, makes no outbound network requests of its own, needs no credentials and no environment variables, installs no Python or npm packages, and patches no Hermes core file. The agent half registers a single tool, `lonely_mountain_pet`, which does nothing until called: `action=\"install\"` copies the package's bundled pet spritesheet (an 8x9 WebP atlas, ~750 KB) into this agent's own `<HERMES_HOME>/pets/lonely_whelp/` directory, `action=\"select\"` only prints the `hermes pets select lonely_whelp` command for the user to run, and `action=\"status\"` reports whether the pet is present; an existing pet of that name is never overwritten unless `force=true` is passed. No pet is written at import or at register time, and a user who never calls the tool is unaffected. Honors prefers-reduced-motion (ambient animation stops, the painting stays) and pauses its 30 fps canvas loop while the window is hidden, unfocused, or idle for a minute."
+maintainer: noamliav
+tier: community
+category: desktop
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/noamliav/the-lonely-mountain#readme
+image: https://raw.githubusercontent.com/noamliav/the-lonely-mountain/b0bfc7ecbbcbddb4c98c05bbe384f6a3db71c2ef/assets/banner.jpg
+screenshots:
+  - https://raw.githubusercontent.com/noamliav/the-lonely-mountain/b0bfc7ecbbcbddb4c98c05bbe384f6a3db71c2ef/assets/screenshot-chat.jpg
+readme: true
+platforms: []
+known_issues:
+  - "Only Linux was exercised end to end; macOS and Windows are untested."
+  - "The pet is installed only when the user asks for it, because a pet lives in the agent's own pets directory and adoption is a Hermes setting rather than a plugin one."
+capabilities:
+  provides_tools:
+    - lonely_mountain_pet
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -14,6 +14,7 @@ import { AlertCircle, CheckCircle2, RefreshCw } from '@/lib/icons'
 import { displayModelName } from '@/lib/model-status-label'
 import { useSessionSlice } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
+import { $fullModelNames } from '@/store/model-name-display'
 import { $subagentsBySession } from '@/store/subagents'
 import { openSessionInNewWindow } from '@/store/windows'
 
@@ -67,6 +68,7 @@ function statusGlyph(status: DelegateRowStatus, label: string): ReactNode {
  */
 function DelegateRowView({ row }: { row: DelegateRow }) {
   const parentSessionId = useStore(useSessionView().$storedId)
+  const fullModelNames = useStore($fullModelNames)
   const { t } = useI18n()
   const copy = t.assistant.tool
   const { sessionId } = row
@@ -81,7 +83,7 @@ function DelegateRowView({ row }: { row: DelegateRow }) {
       : copy.statusDone
 
   const meta = [
-    row.model ? displayModelName(row.model) : '',
+    row.model ? displayModelName(row.model, { full: fullModelNames }) : '',
     !live && row.durationSeconds ? formatDurationSeconds(row.durationSeconds) : ''
   ].filter(Boolean)
 

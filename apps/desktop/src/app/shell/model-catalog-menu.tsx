@@ -72,6 +72,7 @@ import {
   useLocalModelsStatus,
   useLocalRuntimeJobs
 } from '@/store/local-runtime-jobs'
+import { $fullModelNames } from '@/store/model-name-display'
 import { $showModelPricing } from '@/store/model-pricing'
 import {
   $visibleModels,
@@ -1069,6 +1070,7 @@ function ModelFamilyRow({
   const copyPicker = t.modelPicker
   const closeMenu = useContext(ModelMenuCloseContext)
   const showPricing = useStore($showModelPricing)
+  const fullModelNames = useStore($fullModelNames)
 
   const rowKey = `${provider.slug}:${family.id}`
 
@@ -1080,7 +1082,7 @@ function ModelFamilyRow({
       : null
 
   const isCurrent = activeId !== null
-  const { name, tag } = modelDisplayParts(family.id)
+  const { name, tag } = modelDisplayParts(family.id, { full: fullModelNames })
   const decoration = useModelMenuRowDecoration({ label: name, model: family.id, provider: provider.slug })
   const caps = provider.capabilities?.[family.id]
   const limit = familyLimit(provider, family, isCurrent)

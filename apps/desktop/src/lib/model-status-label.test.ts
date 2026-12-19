@@ -15,6 +15,30 @@ describe('model-status-label', () => {
     expect(displayModelName('claude-fable-5-1')).toBe('Fable 5.1')
   })
 
+  it('shows exact IDs in full mode without changing the default friendly names', () => {
+    expect(modelDisplayParts('group/claude-max')).toEqual({ name: 'Max', tag: '' })
+    expect(displayModelName('group/auto-gpt-5', { full: false })).toBe('Auto Gpt 5')
+
+    // These IDs previously collided after punctuation, case or date normalization.
+    const ids = [
+      'lab-east/claude-max',
+      'lab/east/claude-max',
+      'group/claude-max-20251101',
+      'group/claude-max-20251201',
+      'ZHIPU/GLM-5.2',
+      'glm-5.2',
+      'group/claude-max-fast',
+      'local/Qwen3.6-27B-Q4_K_XL',
+      'group/claude-sonnet-5[1m]'
+    ]
+
+    for (const id of ids) {
+      expect(modelDisplayParts(id, { full: true })).toEqual({ name: id, tag: '' })
+      expect(displayModelName(id, { full: true })).toBe(id)
+      expect(formatModelPillLabel(id, { full: true })).toBe(id)
+    }
+  })
+
   it('renders the Anthropic 1M-context route suffix as a tag, never raw brackets', () => {
     expect(modelDisplayParts('claude-sonnet-5[1m]')).toEqual({ name: 'Sonnet 5', tag: '1M' })
     expect(modelDisplayParts('claude-fable-5-1[1m]')).toEqual({ name: 'Fable 5.1', tag: '1M' })

@@ -27,6 +27,7 @@ import { coarseElapsed } from '@/lib/time'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { $sidebarRowMeta } from '@/store/layout'
+import { $fullModelNames } from '@/store/model-name-display'
 import { normalizeProfileKey } from '@/store/profile'
 import { $projects } from '@/store/projects'
 import { $pullRequestsByBranch, sessionPrKey } from '@/store/pull-requests'
@@ -154,6 +155,7 @@ function SidebarSessionRowImpl({
   const { cancelPrewarm, notePointerMove, startPrewarm } = useProfilePrewarm(session.profile)
   const title = sessionTitle(session)
   const density = useStore($sessionListDensity)
+  const fullModelNames = useStore($fullModelNames)
 
   const details = sessionRowDetails(session, {
     messageCount: t.sidebar.messageCount,
@@ -279,7 +281,7 @@ function SidebarSessionRowImpl({
   // Card footer line: which model worked on it and how big it got. Rendered
   // as separate spans with a flex gap — a joined string can't put real space
   // between them (HTML collapses runs of whitespace to one).
-  const model = card && session.model ? displayModelName(session.model) : ''
+  const model = card && session.model ? displayModelName(session.model, { full: fullModelNames }) : ''
   const size = card && session.message_count > 0 ? r.messageCount(session.message_count) : ''
   // Live plan progress ("3/7"), far right of the footer. A selector keyed to
   // this row: only rows whose own fraction changes repaint on todo events.

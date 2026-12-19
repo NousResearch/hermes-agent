@@ -172,6 +172,9 @@ export interface ConfigDisplayConfig {
   /** Show [HH:MM] timestamps on transcript rows — same key the classic CLI
    *  honors on its user/assistant labels (#41531). */
   timestamps?: boolean
+  /** Desktop: name a model by its whole id, route prefix included
+   *  (`group/claude-max` → "Group Claude Max"). False keeps the short name. */
+  full_model_names?: boolean | string
   /**
    * Nudge the user toward the /agents spawn-tree dashboard the first time a
    * turn starts delegating, via a one-time transient activity hint.  Opens

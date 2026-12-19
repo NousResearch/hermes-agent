@@ -1,0 +1,22 @@
+[project]
+name = "consultora-cardapio"
+version = "0.1.0"
+description = "Tools de conta e de estado da Consultora de Cardápio da Dona Maria (servidor MCP)"
+requires-python = ">=3.11,<3.15"
+dependencies = [
+    "mcp==2.3.0",
+    "openpyxl==3.1.5",
+    "pydantic==2.14.4",
+]
+
+[dependency-groups]
+dev = [
+    "pytest==9.1.1",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

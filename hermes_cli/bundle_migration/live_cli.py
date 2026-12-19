@@ -6,18 +6,15 @@ serving the old layout, and the old update kept rewriting the checkout the switc
 
 from __future__ import annotations
 
+import ast
 from contextlib import suppress
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
-from hermes_cli.bundle_migration._paths import (
-    _argv_references_source,
-    _norm_path_key,
-    _profile_homes,
-    _text_references_source,
-)
+from hermes_cli.bundle_migration._paths import _argv_references_source, _norm_path_key, _profile_homes
 from hermes_cli.bundle_migration.launchers import (
     _PID_LOOKUP_ERRORS,
     _dashboard_procs,
@@ -42,11 +39,28 @@ def _process_table(platform: str) -> list[tuple[int, list[str]]]:
     return []
 
 
+_INLINE_ROOT = re.compile(r"""sys\.path\.insert\(\s*0\s*,\s*('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")\s*\)""")
+
+
+def _inline_roots(argv: list[str]) -> list[str]:
+    """Checkouts an inline bootstrap (``python -I -c "...sys.path.insert(0, '<checkout>')..."``, the published
+    launcher's ``hermes_cli._launchers.runtime_command``) puts first on ``sys.path``. Its literal is ``repr``
+    on POSIX and unicode-escaped on Windows, so it is decoded, never matched as text."""
+    roots: list[str] = []
+    for arg in argv:
+        for literal in _INLINE_ROOT.findall(arg):
+            with suppress(ValueError, SyntaxError):
+                value = ast.literal_eval(literal)
+                if isinstance(value, str):
+                    roots.append(value)
+    return roots
+
+
 def _runs_from(argv: list[str], source_root: Path, hermes_home: Path, platform: str) -> bool:
-    """*argv* runs the checkout: a path argument under it (``python <checkout>\\venv\\...\\hermes``), or the
-    published launcher's inline bootstrap (``python -I -c "...sys.path.insert(0, '<checkout>')..."``)."""
-    return _argv_references_source(argv, source_root, hermes_home, platform=platform) or any(
-        _text_references_source(arg, source_root, hermes_home, platform=platform) for arg in argv if " " in arg)
+    """*argv* runs the checkout: a path argument under it (``python <checkout>\\venv\\...\\hermes``), or
+    the published launcher's inline bootstrap naming it (:func:`_inline_roots`)."""
+    return _argv_references_source(argv, source_root, hermes_home, platform=platform) or (
+        bool(roots := _inline_roots(argv)) and _argv_references_source(roots, source_root, hermes_home, platform=platform))
 
 
 def _dashboard_home(pid: int, argv: list[str], platform: str) -> Path | None:
@@ -83,7 +97,7 @@ def find_running_source_cli_pids(
     for pid, argv in _process_table(plat):
         if pid == os.getpid() or not argv:
             continue
-        command = _hermes_holder_subcommand(" ".join(argv))
+        command = _hermes_holder_subcommand(subprocess.list2cmdline(argv) if plat == "win32" else " ".join(argv))
         if command not in ("dashboard", "update") or not _runs_from(argv, source_root, hermes_home, plat):
             continue
         if command == "update":

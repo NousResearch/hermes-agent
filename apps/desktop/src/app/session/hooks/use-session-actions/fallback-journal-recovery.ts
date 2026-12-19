@@ -13,6 +13,11 @@ import { chatMessageArraysEquivalent } from './message-equivalence'
 
 const FALLBACK_OLDER_PAGE_LIMIT = 4
 
+/** A history read without rows cannot replace a conversation already on screen. */
+export function shouldPaintSnapshot(current: ChatMessage[], snapshot: ChatMessage[]) {
+  return snapshot.length > 0 && !chatMessageArraysEquivalent(current, snapshot)
+}
+
 function olderPageMatchesJournalAnchors(older: ChatMessage[], anchors: JournalFallbackAnchors): boolean {
   if (anchors.submissionIds.size > 0) {
     return older.some(
@@ -119,7 +124,7 @@ export function paintFallbackRecovery(
     return false
   }
 
-  if (recovered.messages.length && !chatMessageArraysEquivalent(currentMessages(), recovered.messages)) {
+  if (shouldPaintSnapshot(currentMessages(), recovered.messages)) {
     setMessages(recovered.messages)
   }
 

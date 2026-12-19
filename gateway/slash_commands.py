@@ -1473,7 +1473,7 @@ class GatewaySlashCommandsMixin(
     async def _handle_approve_command(self, event: MessageEvent) -> Optional[str]:
         """Handle /approve — unblock waiting agent thread(s). They block inside approval/gate.py;
         signalling the event resumes them so the command executes inline (same flow as the CLI)."""
-        from approval.gate import approve_gateway_text_requests
+        from approval.gate import approve_gateway_text_requests, gateway_requests_allow_permanent
         # Args: "all", "all session", "all always", "session", "always" ("always" beats "session").
         args = event.get_command_args().strip().lower().split()
         session_key, stale, request_ids = self._blocking_approval_or_stale(
@@ -1482,6 +1482,8 @@ class GatewaySlashCommandsMixin(
             return stale
         choices = {_APPROVE_CHOICE_BY_ARG[a] for a in args if a in _APPROVE_CHOICE_BY_ARG}
         choice = "always" if "always" in choices else "session" if "session" in choices else "once"
+        if choice == "always" and not gateway_requests_allow_permanent(session_key, request_ids):
+            choice = "session"  # no Always offered (shared_chat_always: false): the gate grants the session tier
         # Exactly the approvals the sender was checked against, never "the oldest" again.
         count = approve_gateway_text_requests(session_key, choice, request_ids)
         if count is None:

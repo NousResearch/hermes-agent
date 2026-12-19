@@ -176,3 +176,50 @@ class TestNonempty400EnvelopeOverflowReply:
         text = "Context compression timed out without reducing this conversation. No messages were dropped."
         result = {**self._failed(text), "compression_exhausted": True}
         assert _normalize_empty_agent_response(result, text, history_len=138) == text
+
+
+class TestInterruptedTurnReason:
+    """System stops surface a reasoned line; user steers stay silent (#84207)."""
+
+    _SENTINEL = "Operation interrupted: waiting for model response (1.2s elapsed)."
+    _SYSTEM_LINE = "Operation interrupted: system stop (gateway shutdown)."
+
+    def _system(self, **overrides):
+        return {
+            "interrupted": True, "final_response": "", "api_calls": 2,
+            "turn_exit_reason": "interrupted_by_system(gateway_shutdown)",
+            "tool_interrupt_reason": "gateway shutdown",
+            **overrides,
+        }
+
+    def test_system_interrupted_empty_response_gets_reason(self):
+        response = _normalize_empty_agent_response(self._system(), "", history_len=5)
+        assert response == self._SYSTEM_LINE
+
+    def test_system_interrupted_sentinel_response_gets_reason(self):
+        result = self._system(final_response=self._SENTINEL, error=self._SENTINEL)
+        response = _normalize_empty_agent_response(result, self._SENTINEL, history_len=5)
+        assert response == self._SYSTEM_LINE
+        assert "waiting for model response" not in response
+
+    def test_user_steer_interrupted_empty_response_stays_silent(self):
+        result = {
+            "interrupted": True, "final_response": "", "api_calls": 3,
+            "turn_exit_reason": "interrupted_by_user",
+            "tool_interrupt_reason": "explicit stop requested",
+        }
+        assert _normalize_empty_agent_response(result, "", history_len=5) == ""
+
+    def test_user_stop_sentinel_response_is_silent_not_reasoned_prose(self):
+        result = {
+            "interrupted": True, "final_response": self._SENTINEL, "error": self._SENTINEL,
+            "api_calls": 3, "turn_exit_reason": "interrupted_by_user",
+            "tool_interrupt_reason": "explicit stop requested",
+        }
+        assert _normalize_empty_agent_response(result, self._SENTINEL, history_len=5) == ""
+
+    def test_unknown_interrupted_empty_response_uses_canonical_line(self):
+        result = {"interrupted": True, "final_response": "", "api_calls": 2}
+        assert _normalize_empty_agent_response(result, "", history_len=5) == (
+            "Operation interrupted: the turn stopped before a reason was recorded."
+        )

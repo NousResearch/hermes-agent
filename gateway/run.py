@@ -40,7 +40,7 @@ from agent.conversation_compression import (
 from gateway.run_status_filter import EMPTY_LADDER_STATUS_PATTERN, _status_template_to_regex, hidden_outside_dm, is_terminal_failure_status
 import gateway.profile_scope_prefetch as _prefetch
 from agent.conversation_compression_archive import MERGED_DURABLE_ROWS, RETIRED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS
-from agent.conversation_loop import INTERRUPT_WAITING_FOR_MODEL_PREFIX
+from agent.interrupt_control import INTERRUPT_WAITING_FOR_MODEL_PREFIX, ensure_interrupt_result_text, is_bare_interrupt_text, is_user_interrupt_result
 from agent.interrupt_compat import request_hard_interrupt
 from agent.message_metadata import ABSORBED_MESSAGE_UIDS, MERGED_TURN_PREFIX, MESSAGE_UID, copy_identity_fields, is_compaction_scaffolding, replay_metadata_fields
 from agent.turn_context import compression_made_progress
@@ -2831,9 +2831,13 @@ def _normalize_empty_agent_response(
     A failed context-overflow turn whose ``final_response`` is only the raw provider envelope
     (``HTTP 400: {...}``) is rewritten too: returned unchanged, chat sanitizers turn it into a
     generic provider-failed reply and the user never sees /compact. Curated agent text survives.
+
+    Interrupted turns: user stops/steers stay silent (queued follow-ups are delivered by the
+    recursive drain, #84207), while system stops surface the shared reasoned stop line and never
+    leak the bare placeholder or wait-for-model sentinel.
     """
     is_overflow = is_context_overflow_failure_result(agent_result, history_len)
-    if response and not (is_overflow and _looks_like_gateway_provider_error(response)):
+    if response and not (is_overflow and _looks_like_gateway_provider_error(response)) and not (agent_result.get("interrupted") and is_bare_interrupt_text(response)):
         return response
     if agent_result.get("failed"):
         # ``error`` can be an EXPLICIT None (bypasses dict.get default) -> would render "failed: None".
@@ -2851,21 +2855,14 @@ def _normalize_empty_agent_response(
 
     api_calls = int(agent_result.get("api_calls", 0) or 0)
     if agent_result.get("interrupted"):
-        # Interrupted with api_calls > 0 = deliberately stopped/steered; silence is intentional (queued
-        # messages arrive via the recursive drain). ZERO api_calls = never processed (stale /stop flag).
-        # An interrupted run that did work (api_calls > 0) is the drain of a run the user deliberately
-        # stopped or steered — its silence is intentional, and any queued/interrupting message is delivered
-        # by the recursive drain inside _run_agent before this result is seen. An interrupted run with ZERO
-        # api_calls never processed the user's message at all: it was killed at the top of the tool loop by
-        # an interrupt flag left over from a recent /stop (#44212). Pure silence there swallows a real user
-        # message, so surface it.
-        # api_calls == 0, not failed, not interrupted: the agent never ran for this turn. This is the
-        # post-/stop generation-race pattern where the gateway would otherwise silently drop the turn
-        # (response=0 chars) and the user sees no reply at all. Surface a short retry hint so the message
-        # isn't lost in silence. (#31884)
+        # Interrupted with api_calls > 0: a user stop/steer stays silent (its queued follow-up is
+        # delivered by the recursive drain, #84207); a system stop surfaces its reasoned line.
+        # ZERO api_calls = never processed (stale /stop flag): surface the retry hint (#44212).
         if api_calls == 0:
             return t("gateway.errors.interrupted_before_start")
-        return response
+        if is_user_interrupt_result(agent_result):
+            return "" if is_bare_interrupt_text(response) else response
+        return ensure_interrupt_result_text(agent_result, final_response=response)
     if api_calls > 0:
         # Hidden-reasoning-only retry exhaustion: the loop's sentinel text ("Codex response remained
         # incomplete after 3 continuation attempts") doubles as final_response, so it would be delivered

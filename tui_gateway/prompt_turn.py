@@ -393,13 +393,33 @@ def _turn_outcome(result: Any, error_surface: dict | None = None) -> tuple[Any, 
     if (not raw) and result.get("error") and (result.get("failed") or result.get("partial")):
         raw = turn_error_text(result.get("error"), error_surface)
     # "Operation interrupted: waiting for model response (…)" is cancellation
-    # metadata, not assistant prose (gateway/run.py and ACP suppress it too).
-    # "Operation interrupted: waiting for model response (…)" is cancellation metadata, not assistant prose.
-    # gateway/run.py and the ACP adapter already suppress this sentinel; without this the desktop paints it
-    # as the agent's reply whenever a stop/steer lands mid-request (#7921).
-    if status == "interrupted" and isinstance(raw, str) and raw.strip().startswith(
-            INTERRUPT_WAITING_FOR_MODEL_PREFIX):
-        raw = ""
+    # metadata, not assistant prose. gateway/run.py and the ACP adapter already suppress
+    # this sentinel; without this the desktop paints it as the agent's reply whenever a
+    # stop/steer lands mid-request (#7921).
+    if status == "interrupted":
+        from agent.interrupt_control import (
+            ensure_interrupt_result_text,
+            interrupted_result_text,
+            is_bare_interrupt_text,
+            is_interrupt_waiting_sentinel,
+            is_user_interrupt_result,
+        )
+
+        if is_user_interrupt_result(result):
+            # User stops stay silent (no synthetic assistant prose bubble); a real
+            # partial reply already streamed is kept.
+            raw = interrupted_result_text(
+                raw if isinstance(raw, str) else "",
+                result.get("turn_exit_reason"),
+                result.get("tool_interrupt_reason") or result.get("interrupt_reason"),
+            )
+        else:
+            if is_interrupt_waiting_sentinel(raw):
+                raw = ""
+            # System/unknown interrupted turns keep a reasoned final line; never feed
+            # result["error"] back as the reply — it may be the sentinel itself.
+            if is_bare_interrupt_text(raw if isinstance(raw, str) else None):
+                raw = ensure_interrupt_result_text(result, final_response=raw)
     lr = result.get("last_reasoning")
     last_reasoning = lr.strip() if isinstance(lr, str) and lr.strip() else None
     return raw, status, last_reasoning
@@ -1098,6 +1118,49 @@ def _pause_mark(session: dict, status: str) -> dict:
     return {"paused": True} if status == "interrupted" and pause is True else {}
 
 
+def _interrupted_complete_reason(result: Any, raw: Any, error_value: Any) -> str:
+    """Reasoned line for an interrupted ``message.complete``; never the wait sentinel."""
+    from agent.interrupt_control import ensure_interrupt_result_text, is_bare_interrupt_text
+
+    candidate = None
+    for value in (raw, error_value):
+        if isinstance(value, str) and value.strip() and not is_bare_interrupt_text(value):
+            candidate = value
+            break
+    return ensure_interrupt_result_text(result, final_response=candidate)
+
+
+def _apply_complete_status_fields(
+    payload: dict, raw: Any, status: str, error_value: Any,
+    has_partial_text: bool, _error_surface: Any, result: Any = None,
+) -> Any:
+    """Attach error/interrupted metadata to ``payload`` and return the finalized ``raw`` text."""
+    if status == "error":
+        payload["error"] = str(error_value or raw)
+        payload["recoverable"] = True
+        # Desktop distinguishes retained answer text from error copy using this flag.
+        if has_partial_text:
+            payload["partial"] = True
+        if _error_surface:
+            payload["error_surface"] = _error_surface
+    elif status == "interrupted":
+        from agent.interrupt_control import is_user_interrupt_result
+
+        if isinstance(raw, str) and raw.strip():
+            # A reasoned stop line or a real partial answer is already the payload text;
+            # do not duplicate it into ``error`` (ADR-003: no error on every interrupted success).
+            return raw
+        if is_user_interrupt_result(result):
+            return ""
+        # No visible text on a system/unknown interrupted turn: clients that only read
+        # error/text still get the reasoned line.
+        reason = _interrupted_complete_reason(result, raw, error_value)
+        payload["error"] = reason
+        payload["text"] = reason
+        return reason
+    return raw
+
+
 def _complete_turn_payload(session: dict, st: _TurnRun, status_note: str | None, cols: int):
     """``(payload, raw, status)`` for message.complete; retains/clears the inflight turn and
     settles the hosted-room terminal receipt."""
@@ -1171,14 +1234,9 @@ def _complete_turn_payload(session: dict, st: _TurnRun, status_note: str | None,
                 error_value, result.get("failure_reason"), st.prompt_text)
         else:
             _clear_inflight_turn(session)
-    if status == "error":
-        payload["error"] = str(error_value or raw)
-        payload["recoverable"] = True
-        # Desktop distinguishes retained answer text from error copy using this flag.
-        if has_partial_text:
-            payload["partial"] = True
-        if _error_surface:
-            payload["error_surface"] = _error_surface
+    raw = _apply_complete_status_fields(
+        payload, raw, status, error_value, has_partial_text, _error_surface, result,
+    )
     if st.terminal_callback is not None:
         st.receipt_attempted = True
         st.terminal_callback({

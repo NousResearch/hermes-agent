@@ -29,6 +29,8 @@ device id but each keeps its own per-agent settings. Every request names the ses
 from __future__ import annotations
 
 import threading
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, Callable, Mapping, Optional
 
 from gateway.config import Platform
@@ -97,10 +99,35 @@ def _key(authority, session_id) -> tuple[str, str]:
     return str(authority.profile_id), str(session_id)
 
 
+#: True while the owner serving this request is in a restart's after-turn wait (set by the WS dispatch).
+_owner_draining: ContextVar[bool] = ContextVar("owner_draining", default=False)
+
+
+@contextmanager
+def owner_draining(draining: bool):
+    """Mark the requests dispatched inside as served by a draining owner (gateway/session_controls.py,
+    tui_gateway/ws.py)."""
+    token = _owner_draining.set(bool(draining))
+    try:
+        yield
+    finally:
+        _owner_draining.reset(token)
+
+
+def _draining(authority=None) -> bool:
+    """While the owner drains, this bridge only takes devices away. It never declares, installs, re-homes
+    or reactivates, whatever the path (``client.hello``, ``client.capabilities``, a subscribe/resume, a
+    redeclare): the owner is about to exit and the next one gets the full declaration."""
+    return _owner_draining.get() or bool(getattr(getattr(authority, "runner", None), "_draining", False))
+
+
 def declare(transport, device: Optional[Mapping[str, Any]]) -> None:
     """``client.capabilities {device}``: record it on *transport* and move every session whose
     sticky device is this connection to the new declaration (``None``: the setting went Off, the
-    route is withdrawn)."""
+    route is withdrawn). On a draining owner only its withdrawals apply (:func:`withdraw_only`)."""
+    if _draining():
+        withdraw_only(transport, device)
+        return
     transport.user_device = dict(device) if device else None
     device_id = device.get("device_id") if device else None
     connection_id = device.get("connection_id", "") if device else None
@@ -151,6 +178,16 @@ def withdraw_only(transport, device: Optional[Mapping[str, Any]]) -> None:
     device_off = not device or device.get("mode") == "off"
     device_id = device.get("device_id") if device else None
     connection_id = device.get("connection_id", "") if device else None
+    own = getattr(transport, "user_device", None)
+    if isinstance(own, Mapping):
+        # The socket's own declaration only loses access too, so nothing stale is left to re-declare.
+        if device_off:
+            transport.user_device = dict(device) if device else None
+        elif own.get("device_id") == device_id and own.get("mode") != "off":
+            before = list(own.get("off_profiles") or ())
+            added = [name for name in device.get("off_profiles") or () if name not in before]
+            if added:
+                transport.user_device = {**own, "off_profiles": before + added}
     with _lock:
         for route in _routes.values():
             mine = route.transport is transport
@@ -177,6 +214,15 @@ def note_connection(authority, session_id, transport, *, route_type: type[Sessio
     if not isinstance(device, Mapping) or _messaging_conversation(authority, session_id):
         return
     key = _key(authority, session_id)
+    if _draining(authority):
+        # Draining: an attach never installs, re-homes or reactivates; a socket whose setting is Off for
+        # this chat still withdraws it.
+        with _lock:
+            route = _routes.get(key)
+            if (route is not None and not route.withdrawn and _is_off(device, authority)
+                    and route.descriptor.get("device_id") == device.get("device_id")):
+                route.withdraw(device_off=device.get("mode") == "off")
+        return
     with _lock:
         route = _routes.get(key)
         if route is not None and route.descriptor.get("device_id") == device.get("device_id"):

@@ -2267,6 +2267,11 @@ class CLITuiMixin:
                 return Transformation(fragments=ti.fragments)
 
         input_area.control.input_processors.append(_PlaceholderProcessor(self._tui_placeholder_text))
+        # The key-binding filter and placeholder read the live draft through cli._input_area.buffer
+        # (prompt_suggestion.painted_suggestion). Without this assignment they see no buffer, treat
+        # every draft as empty, and the 'right' next-prompt binding swallows Right-arrow while a
+        # suggestion is pending instead of falling through to forward-char.
+        self._input_area = input_area
         return input_area
 
     def _tui_set_base_style(self):

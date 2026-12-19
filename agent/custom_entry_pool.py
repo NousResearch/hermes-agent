@@ -276,11 +276,14 @@ def pool_matches_runtime(pool: Any, provider: Optional[str], requested_provider:
                          base_url: Optional[str]) -> bool:
     """``credential_pool_matches_provider`` for a live runtime: a named entry's runtime carries
     ``provider: custom`` and its entry in ``requested_provider``, whose own pool is not the bare
-    route's owner when entries share the URL."""
-    from agent.credential_pool import credential_pool_matches_provider
+    route's owner when entries share the URL. A built-in runtime takes only the pool its spelling
+    owns (``runtime_pool_owner``), so ``opencode`` binds the OpenCode Zen pool."""
+    from agent.credential_pool import credential_pool_matches_provider, runtime_pool_owner
     prov = str(provider or "").strip().lower()
     if prov == "custom" and (name := custom_runtime_name(provider, requested_provider, base_url)):
         return credential_pool_matches_provider(pool, name, base_url=base_url)
+    if not is_custom_runtime(provider, requested_provider, base_url):
+        return credential_pool_matches_provider(pool, runtime_pool_owner(provider, requested_provider), base_url=base_url)
     requested = requested_provider.strip().lower() if isinstance(requested_provider, str) else ""
     return credential_pool_matches_provider(pool, provider, base_url=base_url) or bool(
         requested and requested != prov
@@ -464,10 +467,10 @@ def load_runtime_pool(
     ``snapshot`` is the ``_primary_runtime`` being restored: the owner it recorded wins over live
     config, so an edit can't reassign the endpoint or drop the entry's declared credential. A named
     identity whose snapshot recorded no owner gets None and keeps the snapshot's own credential."""
-    from agent.credential_pool import _pool_keys_for_custom_entry, load_pool, resolve_runtime_pool_key
+    from agent.credential_pool import _pool_keys_for_custom_entry, load_pool, resolve_runtime_pool_key, runtime_pool_owner
     custom, name = _custom_identity(provider, requested_provider, base_url)
     if not custom:
-        key = resolve_runtime_pool_key(provider, base_url)
+        key = runtime_pool_owner(provider, requested_provider, base_url)
         return load_pool(key) if key else None
     owner = (snapshot or {}).get(SNAPSHOT_OWNER_KEY)
     if snapshot is not None and name and not owner:
@@ -481,8 +484,9 @@ def load_runtime_pool(
 
 def load_route_pool(provider: Optional[str], base_url: Optional[str], requested_provider: Optional[str] = None) -> Any:
     """The pool to attach when a live agent moves onto a route (fallback activation, ``/model``): a
-    custom identity gets its entry's origin-bound view (``load_runtime_pool``), a built-in its own pool."""
-    from agent.credential_pool import load_pool
+    custom identity gets its entry's origin-bound view (``load_runtime_pool``), a built-in the pool
+    its spelling owns (``runtime_pool_owner``)."""
+    from agent.credential_pool import load_pool, runtime_pool_owner
     if _custom_identity(provider, requested_provider, base_url)[0]:
         return load_runtime_pool(provider, base_url, requested_provider)
-    return load_pool(str(provider or "").strip().lower())
+    return load_pool(runtime_pool_owner(provider, requested_provider))

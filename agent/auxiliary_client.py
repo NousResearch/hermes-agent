@@ -124,7 +124,7 @@ def aux_probe_mode():
         _aux_probe_state.active = prev
 
 
-from agent.credential_pool import load_pool
+from agent.credential_pool import _declared_alias_owner, _runtime_owner, load_pool, runtime_pool_owner
 from agent.credential_pool_model_cooldowns import pool_failure_reason
 from agent.credential_pool_plugin import external_process_client_credentials, main_pool_row
 from agent.custom_entry_pool import builtin_pool_address, custom_header_name, entry_scoped_pool, pool_for_aux_provider, runtime_header_name
@@ -3357,7 +3357,8 @@ def _pool_cache_hint(provider: str, *, main_runtime: Optional[dict[str, Any]] = 
         normalized = _normalize_aux_provider(runtime.get("provider") or _read_main_provider())
     if normalized in {"", "auto", "custom"}:
         return ""
-    pool = _load_pool_with_credentials(normalized, " (cache hint)")
+    owner, separate = _runtime_owner(normalized, provider)  # a separate account's client keys on its route's key
+    pool = None if separate else _load_pool_with_credentials(owner, " (cache hint)")
     if pool is None:
         return ""
     entry = main_pool_row(normalized, _normalize_main_runtime(main_runtime), pool) or _peek_pool_entry(normalized, pool)
@@ -3456,7 +3457,7 @@ def _recover_provider_pool(provider: str, exc: Exception, *, failed_api_key: str
     """
     normalized = _normalize_aux_provider(provider)
     try:
-        pool = pool_for_aux_provider(provider, normalized, load_pool, base_url)
+        pool = pool_for_aux_provider(provider, runtime_pool_owner(normalized, provider), load_pool, base_url)
     except Exception as load_exc:
         logger.debug("Auxiliary client: could not load pool for %s recovery: %s", normalized, load_exc)
         return False
@@ -5012,17 +5013,12 @@ def _resolve_api_key_branch(req: _ResolveRequest, pconfig: Any, resolve_creds: C
                                                explicit_base_url=req.explicit_base_url, requested_model=req.model)
         return _route_or_warn(req, client, default_model,
                               "resolve_provider_client: anthropic requested but no Anthropic credentials found")
-    creds = resolve_creds(provider)
-    api_key = str(creds.get("api_key", "")).strip()
+    from hermes_cli.runtime_provider import registry_route_key  # the primary resolver's route for this spelling
     # Explicit api_key override (fallback_model / custom_providers entry) lets callers
     # authenticate where no built-in credential is registered for this alias.
-    api_key = _normalize_api_key(req.explicit_api_key) or api_key
-    raw_base_url = str(creds.get("base_url", "")).strip().rstrip("/") or pconfig.inference_base_url
-    if req.explicit_base_url:
-        raw_base_url = req.explicit_base_url.strip().rstrip("/")
-    if req.pool_choice is not None and not req.explicit_api_key:
-        picked = req.pool_choice.choose(req.original_provider, provider, req.model, raw_base_url)
-        api_key = picked.api_key if picked is not None else api_key
+    api_key, raw_base_url = registry_route_key(
+        provider, req.original_provider, pconfig, resolve_creds, None if req.explicit_api_key else req.pool_choice,
+        model=req.model, base_url=req.explicit_base_url, api_key=_normalize_api_key(req.explicit_api_key))
     if provider == "actual":
         with contextlib.suppress(Exception):
             from hermes_cli.auth import (
@@ -5035,10 +5031,7 @@ def _resolve_api_key_branch(req: _ResolveRequest, pconfig: Any, resolve_creds: C
         logger.debug("resolve_provider_client: provider %s has no API key configured (tried: %s)",
                      provider, ", ".join(pconfig.api_key_env_vars))
         return None, None
-    base_url = _to_openai_base_url(raw_base_url)
-    # Explicit base_url override: a fallback_model/custom_providers entry pointing a built-in name elsewhere.
-    if req.explicit_base_url and provider != "actual":
-        base_url = _to_openai_base_url(req.explicit_base_url.strip().rstrip("/"))
+    base_url = _to_openai_base_url(raw_base_url)  # an explicit base_url (fallback_model / providers entry) arrives here
     final_model = _normalize_resolved_model(req.model or _get_aux_model_for_provider(provider), provider)
     # Consulted before the built-in OpenAI ladder so a registered native transport wins (#112384).
     profile_client = _api_key_profile_supplied_client(provider, api_key=api_key, base_url=base_url)
@@ -5756,9 +5749,16 @@ def _get_cached_client(
         base_url, api_key = local
     current_loop = _current_event_loop() if async_mode else None
     runtime = _normalize_main_runtime(main_runtime)
+    owner, separate = ("", False) if api_key else _runtime_owner(_normalize_aux_provider(provider), provider)
+    build_model = model  # a separate account's resolved model picks, keys and builds; the caller's is returned
+    if separate:  # its route's one key, URL and model decision keys and builds the client
+        from hermes_cli.runtime_provider import separate_account_request
+        api_key, base_url, build_model = separate_account_request(_declared_alias_owner(owner), requested=provider, model=model, base_url=base_url, main_runtime=runtime)
+        if not api_key:  # no key for that URL: nothing is built or cached, and the resolver never looks again
+            return None, model
     cache_key = _client_cache_key(
         provider, async_mode=async_mode, base_url=base_url, api_key=api_key, api_mode=api_mode,
-        main_runtime=main_runtime, is_vision=is_vision, task=task, model=model,
+        main_runtime=main_runtime, is_vision=is_vision, task=task, model=build_model,
     )
     with _client_cache_lock:
         if cache_key in _client_cache:
@@ -5776,16 +5776,16 @@ def _get_cached_client(
     # resolve_api_key_provider_credentials prefers env vars, which would bypass pool rotation
     # and retry an exhausted key. A custom entry peeks only its rows bound to the address called.
     effective_api_key = api_key
-    if not effective_api_key and _normalize_aux_provider(provider) != "anthropic":  # it picks its own (#154242)
+    if not separate and not effective_api_key and _normalize_aux_provider(provider) != "anthropic":  # it picks its own (#154242)
         from hermes_cli.runtime_provider import choose_pool_key
-        _pool = pool_for_aux_provider(provider, _normalize_aux_provider(provider), lambda k: _load_pool_with_credentials(k, " (peek)"), base_url)
+        _pool = pool_for_aux_provider(provider, owner, lambda k: _load_pool_with_credentials(k, " (peek)"), base_url)
         with contextlib.suppress(Exception):  # an unreadable pool leaves the resolver's own key, as before
             if (_row := main_pool_row(provider, runtime, _pool)) is not None:  # the main turn's row, as the cache key
                 effective_api_key = _pool_runtime_api_key(_row) or api_key
             elif (_pk := choose_pool_key(_pool, provider, model=_normalize_resolved_model(model, provider) if model else None, mode="peek")):
                 effective_api_key = _pk.api_key.strip() or api_key
     client, default_model = resolve_provider_client(
-        provider, model, async_mode, explicit_base_url=base_url, explicit_api_key=effective_api_key,
+        provider, build_model, async_mode, explicit_base_url=base_url, explicit_api_key=effective_api_key,
         api_mode=api_mode, main_runtime=runtime, is_vision=is_vision, task=task,
     )
     if client is not None and _aux_probe_active():

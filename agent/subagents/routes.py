@@ -207,6 +207,7 @@ def _profile_route(home: Path) -> TaskRoute:
     from hermes_cli.config import load_config_readonly
     from hermes_cli.runtime_provider import resolve_runtime_provider
     from hermes_constants import resolve_reasoning_config
+    from agent.credential_pool import account_spelling
     from agent.subagents.config import ResolvedReasoning, _credential_bundle, _require_pinned_command
     _refuse_under_worker_snapshot(home)
     with delegated_profile_scope(home):
@@ -218,6 +219,9 @@ def _profile_route(home: Path) -> TaskRoute:
             raise DelegationRouteError(f"Profile at {home} has no usable model provider: {exc}") from exc
         model = request["target_model"] or rt.get("model") or None
         fallback = cfg.get("fallback_providers")
+        # As for delegation.provider, a separate account's alias rides beside the canonical id; whether the alias is
+        # one is read from this profile's own store, so inside its scope.
+        spelling = account_spelling(rt.get("provider"), rt.get("requested_provider"))
     # A named custom provider resolves to provider "custom": keep its name as the identity (as delegation.provider
     # does) so two named providers sharing one URL never lease each other's pool.
     requested = str(rt.get("requested_provider") or "").strip()
@@ -229,7 +233,7 @@ def _profile_route(home: Path) -> TaskRoute:
     creds = _credential_bundle(
         model, provider, rt.get("base_url"),
         rt.get("api_key") or "no-key-required", rt.get("api_mode"), dict(rt.get("request_overrides") or {}),
-        command=rt.get("command"), args=list(rt.get("args") or []),
+        command=rt.get("command"), args=list(rt.get("args") or []), requested_provider=spelling,
     )
     return TaskRoute(creds, {"fallback_providers": fallback if isinstance(fallback, list) else []},
                      ResolvedReasoning(resolve_reasoning_config(cfg, model or "")), home)

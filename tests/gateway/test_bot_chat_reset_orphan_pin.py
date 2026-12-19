@@ -94,6 +94,33 @@ async def test_a_beat_after_a_reset_pins_the_routed_successor_and_lands_once(hea
 
 
 @pytest.mark.asyncio
+async def test_standalone_peer_forwards_reset_root_once_to_current_owner(headless, monkeypatch):
+    from types import SimpleNamespace
+    from gateway.config import PlatformConfig
+    from gateway.platforms.api_server import APIServerAdapter
+
+    root, child = await _reset_bot_chat(headless)
+    adapter = APIServerAdapter(PlatformConfig(enabled=True))
+    adapter._session_db = headless.authority.persistence
+    ready = SimpleNamespace(state='ready', endpoint=SimpleNamespace(instance_id='fixture'))
+    monkeypatch.setattr('hermes_cli.gateway_runtime.discover_gateway_endpoint', lambda home, timeout: ready)
+    sent = []
+
+    def deliver(home, params):
+        sent.append((params['session_id'], params['message']))
+        return {'delivery_id': params['id']}
+
+    monkeypatch.setattr('bots.live_delivery.authority_delivery', deliver)
+    try:
+        result = await adapter._admit_to_live_bot_chat(root, 'peer turn', _headless_gateway.AUTHOR)
+        assert sent == [(child, 'peer turn')]
+        assert result is not None
+    finally:
+        adapter._response_store.close()
+        adapter._run_idempotency_store.close()
+
+
+@pytest.mark.asyncio
 async def test_a_title_holder_copying_a_bound_chat_id_never_borrows_that_route(headless):
     from bots.live_delivery import _bot_chat_tip
     db = headless.authority.persistence

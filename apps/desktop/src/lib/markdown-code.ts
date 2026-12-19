@@ -35,6 +35,17 @@ const COMMON_CODE_LANGUAGES = new Set([
   'yml'
 ])
 
+const EXPLICIT_FENCE_LANGUAGES = new Set([
+  'text',
+  'txt',
+  'plain',
+  'plaintext',
+  'md',
+  'markdown',
+  'ini',
+  'log'
+])
+
 interface CodeSignals {
   bulletLines: number
   codeSignals: number
@@ -354,6 +365,10 @@ export function isLikelyProseFence(info: string, body: string): boolean {
     return false
   }
 
+  if (EXPLICIT_FENCE_LANGUAGES.has(language)) {
+    return false
+  }
+
   if (
     hasInfoTail &&
     signals.codeSignals <= 2 &&
@@ -384,6 +399,10 @@ export function isLikelyProseCodeBlock(language: string | undefined, code: strin
   const signals = codeSignals(code || '')
 
   if (!signals.trimmed || signals.codeSignals >= 3) {
+    return false
+  }
+
+  if (EXPLICIT_FENCE_LANGUAGES.has(cleanLanguage)) {
     return false
   }
 

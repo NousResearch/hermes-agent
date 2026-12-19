@@ -149,10 +149,40 @@ def _clean_slot(slot: Any, *, include_enabled: bool = False) -> dict[str, Any] |
     effort = _clean_reasoning_effort(slot.get("reasoning_effort"))
     if effort:
         clean["reasoning_effort"] = effort
+    # Optional one-line strength note the triage layer reads when it picks advisors for a turn.
+    description = str(slot.get("description") or "").strip()
+    if description:
+        clean["description"] = description
 
     if include_enabled:
         clean["enabled"] = _coerce_bool(slot.get("enabled"), True)
     return clean
+
+
+# Triage (layer 0 of the MoA pyramid): a fast model that decides, once per user turn, which
+# advisors (if any) the turn deserves. Unset = no triage, every enabled advisor runs (the
+# pre-triage behavior). The triage call is short and bounded by its own timeout; on any failure
+# the turn fails OPEN to the full advisor set, so a broken triage never silently lowers quality.
+DEFAULT_MOA_TRIAGE_TIMEOUT = 20.0
+
+
+def _clean_triage(raw: Any) -> dict[str, Any] | None:
+    """Normalized ``triage`` block, or None when unset, disabled or incomplete."""
+    if not isinstance(raw, dict) or not _coerce_bool(raw.get("enabled"), True):
+        return None
+    slot = _clean_slot(raw)
+    if slot is None:
+        return None
+    slot.pop("description", None)
+    slot["timeout"] = _coerce_number(raw.get("timeout"), float, DEFAULT_MOA_TRIAGE_TIMEOUT, positive=True)
+    return slot
+
+
+def _coerce_reference_deadline(value: Any) -> float | None:
+    """Finite positive fan-out deadline in seconds, or None to wait for every advisor."""
+    if isinstance(value, bool):
+        return None
+    return _coerce_number(value, float, None, positive=True)
 
 
 def _reference_slots(raw_refs: Any) -> list:
@@ -203,6 +233,12 @@ def validate_moa_payload(raw: Any) -> list[str]:
         agg_issue = _slot_problem(preset.get("aggregator"))
         if agg_issue:
             problems.append(f"preset '{label}' aggregator: {agg_issue}")
+
+        triage = preset.get("triage")
+        if triage is not None and not (isinstance(triage, dict) and not _coerce_bool(triage.get("enabled"), True)):
+            triage_issue = _slot_problem(triage)
+            if triage_issue:
+                problems.append(f"preset '{label}' triage: {triage_issue}")
     return problems
 
 
@@ -221,6 +257,11 @@ def _normalize_preset(raw: Any) -> dict[str, Any]:
         "reference_temperature": _coerce_number(raw.get("reference_temperature"), float),
         "aggregator_temperature": _coerce_number(raw.get("aggregator_temperature"), float),
         "reference_timeout": _coerce_reference_timeout(raw.get("reference_timeout")),
+        # Layer 1 deadline: after this many seconds the fan-out proceeds with the advisors that
+        # already answered (still-running ones are abandoned but billed). None = wait for all.
+        "reference_deadline": _coerce_reference_deadline(raw.get("reference_deadline")),
+        # Layer 0: per-turn advisor selection by a fast model. None = every enabled advisor runs.
+        "triage": _clean_triage(raw.get("triage")),
         # Failed-advisor disclosure policy; unknown values fail loud.
         "degraded_reference_policy": policy if policy in {"loud", "silent"} else "loud",
 
@@ -231,7 +272,7 @@ def _normalize_preset(raw: Any) -> dict[str, Any]:
 
 _FLAT_PRESET_KEYS = (
     "reference_models", "aggregator", "reference_temperature", "aggregator_temperature",
-    "reference_timeout", "degraded_reference_policy",
+    "reference_timeout", "reference_deadline", "triage", "degraded_reference_policy",
     "fanout", "enabled")
 
 
@@ -241,11 +282,13 @@ _FLAT_PRESET_KEYS = (
 # notice: ``n`` only takes effect beside ``mode: every_n`` (either one alone normalizes to ``user_turn``),
 # and ``fanout every_n:N`` sets the cadence in one write.
 _AGGREGATOR_SLOT_FIELDS = frozenset({"provider", "model", "reasoning_effort"})
+_TRIAGE_SLOT_FIELDS = frozenset({"provider", "model", "reasoning_effort", "timeout", "enabled"})
+_SLOT_SUBFIELDS = {"aggregator": _AGGREGATOR_SLOT_FIELDS, "triage": _TRIAGE_SLOT_FIELDS}
 
 
 def is_preset_field_path(parts: list[str]) -> bool:
     """True for a split ``moa.presets.<name>.<field>`` path whose field ``_normalize_preset`` reads, or
-    ``moa.presets.<name>.aggregator.<slot field>``.
+    ``moa.presets.<name>.aggregator.<slot field>`` / ``moa.presets.<name>.triage.<slot field>``.
 
     ``<name>`` may be anything except blank or whitespace-padded: :func:`normalize_moa_config` strips
     names, so a ``" review "`` entry would silently replace the ``review`` preset. Such a path is
@@ -255,7 +298,7 @@ def is_preset_field_path(parts: list[str]) -> bool:
         return False
     if not parts[2] or parts[2] != parts[2].strip():
         return False
-    return len(parts) == 4 or (parts[3] == "aggregator" and parts[4] in _AGGREGATOR_SLOT_FIELDS)
+    return len(parts) == 4 or parts[4] in _SLOT_SUBFIELDS.get(parts[3], frozenset())
 
 
 # When the reference fan-out runs. "user_turn" (default) runs the advisors ONCE per user turn (the original

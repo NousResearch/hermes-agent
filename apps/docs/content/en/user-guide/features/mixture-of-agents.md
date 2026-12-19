@@ -158,6 +158,60 @@ benchmarks justify a costlier default. Presets that want per-step advising
 back set `fanout: per_iteration` explicitly.
 :::
 
+### Triage and deadline: keeping MoA fast enough to leave on
+
+Two optional preset settings turn a preset into a three-layer pyramid, so it can stay selected as your everyday model instead of being reserved for hard prompts:
+
+1. **Triage** (`triage`): a fast, cheap model reads the latest turn and picks which advisors, if any, it deserves.
+   Greetings, acknowledgements and simple follow-ups get none, so the aggregator answers alone at normal speed.
+   Moderate work gets one advisor, and only hard or high-stakes work gets several.
+2. **Deadline** (`reference_deadline`): once this many seconds have passed and at least one advisor has answered, the fan-out stops waiting.
+   Advisors still running are dropped from the guidance and named in the degraded notice.
+3. **Aggregator**: unchanged. It is the acting model and sees whatever advice arrived.
+
+```yaml
+moa:
+  presets:
+    everyday:
+      triage:
+        provider: openrouter
+        model: anthropic/claude-haiku-5.5
+        reasoning_effort: low
+        timeout: 20            # seconds; optional, default 20
+      reference_deadline: 30   # seconds; optional, default: wait for every advisor
+      reference_models:
+        - provider: anthropic
+          model: claude-sonnet-5-5
+          reasoning_effort: low
+          description: careful reasoning and code review
+        - provider: openrouter
+          model: z-ai/glm-5.4
+          reasoning_effort: low
+          description: fast generalist second opinion
+        - provider: openrouter
+          model: moonshotai/kimi-k3.1-pro
+          reasoning_effort: low
+          description: long-context code and debugging
+      aggregator:
+        provider: anthropic
+        model: claude-opus-5-5
+```
+
+How each layer behaves:
+
+- Triage runs **once per user turn**; tool iterations in the same turn reuse its decision.
+  The optional `description` on each reference slot is shown to the triage model, so it can match advisors to the task.
+- Triage **fails open**: a timeout, an error or a reply that is not a valid advisor list runs every enabled advisor, as if triage were not configured.
+  A broken triage model can cost latency, but never silently removes advice.
+- The deadline never produces an advice-less turn by itself: before the first advisor succeeds, the wait continues up to `reference_timeout`.
+  Advisors cut by the deadline cannot be cancelled mid-request, so they still finish in the background and their usage is still counted.
+- A deadline-cut fan-out is cached for the turn like a complete one, so later tool iterations do not re-run the advisors.
+- The triage call is an auxiliary `moa_reference` call: it shows up in `pre_auxiliary_call` / `post_auxiliary_call` hooks and its cost is added to the turn's MoA spend.
+
+Advisor latency is dominated by reasoning tokens.
+Reasoning models with no `reasoning_effort` set can spend minutes thinking before they advise, so set a low effort on advisor slots when speed matters.
+Check that each advisor actually honours it, because some providers ignore `low` and only respond to `none`.
+
 ### Privacy filter for advisor outputs
 
 Advisor outputs can echo sensitive data from the conversation — emails,

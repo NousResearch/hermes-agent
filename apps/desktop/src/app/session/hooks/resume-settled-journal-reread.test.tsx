@@ -725,6 +725,7 @@ it.each([
   ['owner resume', false, false, false],
   ['reconnect with newer output', false, false, false],
   ['reconnect after a rewrite', false, false, false],
+  ['reconnect after a rewrite with a stored correction', false, true, false],
   ['REST fallback', true, false, false],
   ['owner resume with a stored correction', false, true, false],
   ['REST fallback with a stored correction', true, true, false],
@@ -741,7 +742,7 @@ it.each([
     const correction = 'hurry up'
     const partial = 'New image analysis'
     const projected =
-      _route === 'reconnect after a rewrite'
+      _route.startsWith('reconnect after a rewrite')
         ? 'Updated'
         : _route === 'reconnect with newer output'
           ? `${partial} continued`

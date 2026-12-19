@@ -10,12 +10,12 @@
 // (`useMessagePartText`, read by every rendered text part).
 import type * as assistantUiModule from '@assistant-ui/react'
 import { AssistantRuntimeProvider, type ThreadMessage } from '@assistant-ui/react'
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, render, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useRuntimeMessageRepository } from '@/app/chat/runtime-repository'
 import type * as messageReactionsModule from '@/components/assistant-ui/thread/use-message-reactions'
-import type { ChatMessage } from '@/lib/chat-messages'
+import { type ChatMessage, toChatMessages } from '@/lib/chat-messages'
 import { useIncrementalExternalStoreRuntime } from '@/lib/incremental-external-store-runtime'
 
 import { stubThreadEnvironment, stubThreadViewportSize } from '../test-utils'
@@ -90,6 +90,33 @@ function Harness({ messages, busy }: { busy: boolean; messages: ChatMessage[] })
     </AssistantRuntimeProvider>
   )
 }
+
+it('keeps the same reply mounted across a REST page prepend and a gateway resume', async () => {
+  const prompt = { role: 'user', content: 'question', timestamp: 10 } as const
+  const reply = { role: 'assistant', content: 'first paragraph', timestamp: 10.25 } as const
+  const tail = toChatMessages([{ ...prompt, id: 3 }, { ...reply, id: 4 }])
+  const { container, rerender } = render(<Harness busy={false} messages={tail} />)
+  const original = container.querySelector('[data-role="assistant"]')
+  expect(original?.textContent).toContain('first paragraph')
+
+  const full = toChatMessages([
+    { ...prompt, id: 1, content: 'older question' },
+    { ...reply, id: 2, content: 'older answer' },
+    { ...prompt, id: 3 },
+    { ...reply, id: 4 }
+  ])
+  rerender(<Harness busy={false} messages={full} />)
+  await waitFor(() => expect(container.textContent).toContain('older answer'))
+  expect(container.querySelectorAll('[data-role="assistant"]')[1]).toBe(original)
+
+  const resumed = toChatMessages([
+    { ...prompt, row_id: 3 },
+    { ...reply, row_id: 4, content: 'first paragraph\n\nfinal paragraph' }
+  ])
+  rerender(<Harness busy={false} messages={resumed} />)
+  await waitFor(() => expect(original?.textContent).toContain('final paragraph'))
+  expect(container.querySelector('[data-role="assistant"]')).toBe(original)
+})
 
 // PROBE_TURNS=400 turns this into the long-transcript measurement from #126486
 // (per-chunk wall time is printed); the default keeps the contract test cheap.

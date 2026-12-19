@@ -234,7 +234,8 @@ class CLIVoiceMixin:
                     return
                 self._attached_images.clear()
                 self._voice_invalidate()
-                self._pending_input.put(_VoiceInputMessage(transcript))
+                from hermes_cli.cli_loops_mixin import SubmittedPrompt
+                self._pending_input.put(_VoiceInputMessage(SubmittedPrompt(transcript)))
                 submitted = True
             elif result.get("success"):
                 _cprint(f"{_DIM}{t('cli.voice.no_speech')}{_RST}")
@@ -472,7 +473,8 @@ class CLIVoiceMixin:
                             "Dropping playback-phase barge transcript as TTS echo: %r", transcript)
                         _cprint(f"\n{_DIM}{t('cli.voice.echo_ignored')}{_RST}")
                         return
-                self._pending_input.put(_VoiceInputMessage(transcript))
+                from hermes_cli.cli_loops_mixin import SubmittedPrompt
+                self._pending_input.put(_VoiceInputMessage(SubmittedPrompt(transcript)))
                 submitted = True
             elif not result.get("success"):
                 _cprint(f"\n{_DIM}{t('cli.voice.transcription_failed', error=result.get('error') or t('cli.shared.unknown_error'))}{_RST}")
@@ -864,7 +866,7 @@ class CLIVoiceMixin:
         from cli import _BOLD, _RST, _cprint
         from speech.voice.mode import check_voice_requirements
 
-        reqs = check_voice_requirements()
+        reqs = check_voice_requirements(list_devices=True)
         _on, _off = t("cli.voice.state_on"), t("cli.voice.state_off")
         _cprint(f"\n{_BOLD}{t('cli.voice.status_title')}{_RST}")
         _cprint(t("cli.voice.label_mode", value=_on if self._voice_mode else _off))

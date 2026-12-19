@@ -265,9 +265,8 @@ def release_superseded_bot_chat(persistence, store, route, session_id):
     if (row is None or row.title != 'Bot Chat' or row.created_source not in LEGACY_LOCAL_SOURCES
             or _messaging_platform(row.source) is None):
         return
-    with store._lock:
-        entry = store._entry_locked(route)
-    if entry is None or (persistence.lineage.lineage(entry.session_id) or [entry.session_id])[0] == root:
+    current = store.peek_session_id(route)
+    if current is None or (persistence.lineage.lineage(current) or [current])[0] == root:
         return  # the lane still holds it
     if _displace_bot_chat(persistence, root):
         logger.info("Bot Chat %s was handed off to %s and that lane moved on: moved it aside", root, route)
@@ -688,14 +687,17 @@ def relay_operation(connection, operation, params):
     _home(authority, actor, name)
     if 'session:control' not in actor.capabilities:
         raise AuthorityRefusal('permission_denied')
-    fields = {'roster': {'agents'}, 'outbox': set(), 'reply': {'id', 'reply', 'error', 'reason'}}
+    fields = {'roster': {'agents', 'desktop'}, 'outbox': {'desktop'}, 'reply': {'id', 'reply', 'error', 'reason'}}
     if set(params) - fields[operation]:
         raise AuthorityRefusal('invalid_params')
-    from bots.relay import write_remote_roster, claim_pending_envelopes, write_reply
-    if operation == 'roster':
-        return {'count': write_remote_roster(home, params.get('agents'))}
-    if operation == 'outbox':
-        return {'envelopes': claim_pending_envelopes(home)}
+    from bots.relay import MailboxBusyError, write_remote_roster, claim_pending_envelopes, write_reply
+    try:
+        if operation == 'roster':
+            return {'count': write_remote_roster(home, params.get('agents'), params.get('desktop'))}
+        if operation == 'outbox':
+            return {'envelopes': claim_pending_envelopes(home, params.get('desktop'))}
+    except MailboxBusyError as exc:  # the Desktop repeats both calls; the detail puts it in the log
+        raise AuthorityRefusal('relay_busy', detail=str(exc)) from exc
     try:
         write_reply(home, params.get('id'), reply=params.get('reply', ''),
                     error=params.get('error', ''), reason=params.get('reason', ''))

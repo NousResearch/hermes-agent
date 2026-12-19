@@ -59,6 +59,7 @@ class TestAudioContext {
     getChannelData: () => new Float32Array(length)
   }))
   decodeAudioData = vi.fn(async () => ({ duration: 1 }))
+  createGain = vi.fn(() => ({ connect: vi.fn(), gain: { value: 1 } }))
   createBufferSource = vi.fn(() => ({
     buffer: null as unknown,
     connect: vi.fn(),

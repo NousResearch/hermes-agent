@@ -59,7 +59,9 @@ class VoiceReceiver:
         self._last_packet_time: dict[int, float] = {}
         # Opus decoder per SSRC (each user needs own decoder state)
         self._decoders: dict[int, object] = {}
-        # Pause flag: don't capture while bot is playing TTS
+        # Don't capture while the bot speaks. A depth, not a flag: an ack and a reply can overlap,
+        # and the first to finish must not re-open capture under the other.
+        self._pause_depth = 0
         self._paused = False
         # Debug logging counter (instance-level to avoid cross-instance races)
         self._packet_debug_count = 0
@@ -192,10 +194,12 @@ class VoiceReceiver:
         )
 
     def pause(self):
+        self._pause_depth += 1
         self._paused = True
 
     def resume(self):
-        self._paused = False
+        self._pause_depth = max(0, self._pause_depth - 1)
+        self._paused = self._pause_depth > 0
 
     # --- SSRC -> user_id mapping via SPEAKING opcode hook ---
 

@@ -61,8 +61,15 @@ interface RelayConfig {
 export interface VoiceClientConfig {
   /** `streaming`: the host serves live dictation over /api/audio/transcribe-stream (stt.streaming).
    *  `streaming_conversation`: the same wire serves Voice Chat turns (voice.streaming_stt). */
-  stt: (DirectSttConfig | RelayConfig) & { streaming?: boolean; streaming_conversation?: boolean }
-  tts: DirectTtsConfig | RelayConfig
+  stt: (DirectSttConfig | RelayConfig) & {
+    /** No live wire, but the host re-transcribes the take for display-only live words (preview.py). */
+    preview?: boolean
+    preview_conversation?: boolean
+    streaming?: boolean
+    streaming_conversation?: boolean
+  }
+  /** `available`: the agent can speak at all (its text_to_speech check); absent on older backends. */
+  tts: (DirectTtsConfig | RelayConfig) & { available?: boolean }
 }
 
 // ---------------------------------------------------------------------------
@@ -196,10 +203,16 @@ function transcriptFromSttJson(payload: unknown): string {
 /**
  * Normalize an OpenAI-compatible transcription HTTP body to spoken text.
  *
- * Groq and OpenAI honor `response_format=text` and return a bare string.
- * Mistral Voxtral ignores that flag and returns JSON
- * `{ text, model, usage, ... }` — dumping that object into the Desktop
- * composer is the dictation regression (plain speech becomes raw JSON).
+ * The direct request asks for `response_format=json` — OpenRouter rejects
+ * `text` (HTTP 400, "Only json and verbose_json are supported") and every
+ * OpenAI-compatible endpoint accepts `json`. OpenAI/Groq answer
+ * `{ text }`; an endpoint that ignores the flag and returns a bare string is
+ * kept as-is; Mistral Voxtral's JSON `{ text, model, usage, ... }` is
+ * unwrapped instead of dumped into the Desktop composer as raw JSON.
+ * Some gateways (observed on Bifrost) double-encode: the outer `{ text }`
+ * holds a *string* that is itself a JSON `{ text, usage }` envelope.
+ * Unwrap `{ text: <string> }` layers repeatedly (bounded) until the value
+ * is no longer a JSON object with a string `text`.
  */
 export function transcriptFromOpenAiMultipartBody(body: string): string {
   const trimmed = String(body || '').trim()
@@ -219,11 +232,36 @@ export function transcriptFromOpenAiMultipartBody(body: string): string {
     }
 
     if (parsed && typeof parsed === 'object' && ('text' in parsed || 'error' in parsed || 'detail' in parsed)) {
-      return transcriptFromSttJson(parsed)
+      return unwrapNestedTranscript(transcriptFromSttJson(parsed))
     }
   }
 
   return trimmed
+}
+
+/** Inner layers of a double-encoded envelope: only a whole-string `{ text: <string> }` unwraps. */
+function unwrapNestedTranscript(text: string): string {
+  let transcript = text
+
+  for (let depth = 0; depth < 8 && transcript.startsWith('{'); depth += 1) {
+    let parsed: unknown
+
+    try {
+      parsed = JSON.parse(transcript)
+    } catch {
+      break
+    }
+
+    const inner = parsed && typeof parsed === 'object' ? (parsed as { text?: unknown }).text : undefined
+
+    if (typeof inner !== 'string') {
+      break
+    }
+
+    transcript = inner.trim() // an empty inner layer is silence, not JSON
+  }
+
+  return transcript
 }
 
 const DEFAULT_STT_TIMEOUT_S = 60
@@ -345,7 +383,10 @@ export async function transcribeAudioClientDirect(audio: Blob, owner?: ResolvedO
       form.set('model', stt.model)
     }
 
-    form.set('response_format', 'text')
+    // `json`, never `text`: OpenRouter 400s on "text" and every OpenAI-compatible
+    // endpoint accepts json (the parser unwraps `{ text }` and still tolerates a
+    // bare-string body). A hardcoded format is a 400 on every dictation elsewhere.
+    form.set('response_format', 'json')
 
     if (stt.language) {
       form.set('language', stt.language)
@@ -498,6 +539,10 @@ export function directTtsStreamsPcm(tts: DirectTtsConfig): boolean {
   return tts.wire === 'elevenlabs-tts' || (tts.wire === 'openai-speech' && tts.provider === 'openai')
 }
 
+// How long a provider may take to start answering a synthesis request: the gateway's own TTS
+// clients use a fixed 60 s too. Without it a wedged endpoint leaves the reply "speaking" forever.
+const TTS_RESPONSE_TIMEOUT_MS = 60_000
+
 async function ttsFetch(tts: DirectTtsConfig, text: string, format: TtsFormat, signal?: AbortSignal) {
   const build = TTS_REQUESTS[tts.wire]
 
@@ -506,13 +551,27 @@ async function ttsFetch(tts: DirectTtsConfig, text: string, format: TtsFormat, s
   }
 
   const request = build(tts, text, format)
+  // The deadline covers the wait for the answer only: a streamed PCM body keeps flowing past it.
+  const deadline = new AbortController()
+  const timer = setTimeout(() => deadline.abort(), TTS_RESPONSE_TIMEOUT_MS)
+  let response: Response
 
-  const response = await fetch(request.url, {
-    method: 'POST',
-    headers: request.headers,
-    body: JSON.stringify(request.body),
-    signal
-  })
+  try {
+    response = await fetch(request.url, {
+      method: 'POST',
+      headers: request.headers,
+      body: JSON.stringify(request.body),
+      signal: signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal
+    })
+  } catch (error) {
+    if (deadline.signal.aborted && !signal?.aborted) {
+      throw new Error(`Speech synthesis timed out after ${TTS_RESPONSE_TIMEOUT_MS / 1000}s (${tts.provider} did not answer)`)
+    }
+
+    throw error
+  } finally {
+    clearTimeout(timer)
+  }
 
   if (!response.ok) {
     const provider = tts.wire === 'elevenlabs-tts' ? 'ElevenLabs' : tts.provider

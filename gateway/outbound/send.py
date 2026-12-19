@@ -617,7 +617,7 @@ async def _send_plugin_standalone(platform_name, pconfig, chat_id, message, chun
                                 caption=caption, **extra, **first_only)
 
     if policy.reply_file_over and not media_files and len(chunks) > policy.reply_file_over:
-        as_file = await _send_reply_file_standalone(sender, pconfig, chat_id, message, thread_id, extra)
+        as_file, thread_id = await _send_reply_file_standalone(sender, pconfig, chat_id, message, thread_id, extra)
         if as_file is not None:
             return as_file
 
@@ -631,7 +631,7 @@ async def _send_plugin_standalone(platform_name, pconfig, chat_id, message, chun
 
 async def _send_reply_file_standalone(sender, pconfig, chat_id, message, thread_id, extra):
     """The whole ``message`` as one ``reply-<id>.md`` upload with the localized caption, before any
-    split (#152012): the sender's result, or ``None`` when the upload failed (sent as messages)."""
+    split (#152012). Return the result (None on failure) and the thread for any text fallback."""
     import secrets
     import shutil
     import tempfile
@@ -649,8 +649,11 @@ async def _send_reply_file_standalone(sender, pconfig, chat_id, message, thread_
         await asyncio.to_thread(shutil.rmtree, folder, True)
     if not isinstance(result, dict) or result.get("error") or result.get("warnings"):
         logger.warning("Long message could not be sent as a file; sending it as messages")
-        return None
-    return {**result, "warnings": ["Message was longer than the split cap; sent it as a file"]}
+        # A forum starter may have posted just the caption. Keep the fallback in that thread.
+        if isinstance(result, dict) and result.get("success"):
+            thread_id = thread_id or result.get("thread_id")
+        return None, thread_id
+    return {**result, "warnings": ["Message was longer than the split cap; sent it as a file"]}, thread_id
 
 
 def _via_adapter_route(p, pc, cid, chunk, media, tid, fd):

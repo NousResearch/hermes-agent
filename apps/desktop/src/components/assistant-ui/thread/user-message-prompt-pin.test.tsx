@@ -132,13 +132,13 @@ describe('the prompt pin', () => {
 
     fireEvent.click(pinButton()!)
 
-    // Unpinned, the prompt stays in flow and shows whole, so there is nothing to expand.
+    // Unpinning returns the prompt to flow without removing its compact clamp.
     expect($promptPinned.get()).toBe(false)
     expect(root().classList.contains('sticky')).toBe(false)
     expect(root().hasAttribute('data-prompt-unpinned')).toBe(true)
-    expect(body.classList.contains('sticky-human-clamp')).toBe(false)
-    expect(body.dataset.clamped).toBeUndefined()
-    expect(expandButton()).toBeNull()
+    expect(body.classList.contains('sticky-human-clamp')).toBe(true)
+    expect(body.dataset.clamped).toBe('true')
+    expect(expandButton()).not.toBeNull()
     expect(pinButton()?.getAttribute('aria-pressed')).toBe('false')
 
     fireEvent.click(pinButton()!)

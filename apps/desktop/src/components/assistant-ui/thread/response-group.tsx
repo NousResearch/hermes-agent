@@ -1,10 +1,10 @@
 import { ThreadPrimitive, useAuiState } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
 import { computed } from 'nanostores'
-import { type ComponentProps, createContext, type CSSProperties, Fragment, memo, type ReactNode, use, useMemo, useState } from 'react'
+import { type ComponentProps, createContext, Fragment, memo, type ReactNode, use, useMemo } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
-import { ImageFramesContext } from '@/hooks/use-media-image'
+import { ImageBubbleContext } from '@/hooks/use-media-image'
 import { $showToolActivity } from '@/store/tool-activity'
 import { $toolDisclosureStates, setToolDisclosureOpen } from '@/store/tool-view'
 import { voiceTurnId, voiceTurnKey } from '@/store/voice-spoken-lines'
@@ -129,18 +129,6 @@ function voiceSlot(messages: ThreadMessages, message: ThreadMessages[number]) {
   return {}
 }
 
-// The lookup must remount when the renderer id retires (#167358). Only the
-// image reservations belong to the longer-lived transcript row, not the runtime.
-function ResponseBubble({ components, id }: Pick<ResponseMessagesProps, 'components'> & { id: string }) {
-  const [frames] = useState(() => new Map<string, CSSProperties>())
-
-  return (
-    <ImageFramesContext value={frames}>
-      <ThreadPrimitive.Unstable_MessageById components={components} key={id} messageId={id} />
-    </ImageFramesContext>
-  )
-}
-
 const sameIds = (a: readonly string[], b: readonly string[]) =>
   a === b || (a.length === b.length && a.every((id, index) => id === b[index]))
 
@@ -240,10 +228,12 @@ export const ResponseMessages = memo(
     return [
       ...sections.map(section =>
         section.response ? (
-          <ResponseMessageIds.Provider key={`response:${rowKeys.keyFor(section.key)}`} value={section.assistantIds}>
+          <ResponseMessageIds.Provider key={section.key} value={section.assistantIds}>
             <TurnWorkSection ids={section.ids} promptId={section.promptId} rows={section.rows}>
               {section.ids.map(id => (
-                <ResponseBubble components={components} id={id} key={rowKeys.keyFor(id)} />
+                <ImageBubbleContext key={id} value={rowKeys.keyFor(id)}>
+                  <ThreadPrimitive.Unstable_MessageById components={components} messageId={id} />
+                </ImageBubbleContext>
               ))}
             </TurnWorkSection>
           </ResponseMessageIds.Provider>

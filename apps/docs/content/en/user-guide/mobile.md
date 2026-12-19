@@ -128,11 +128,11 @@ Authenticate with **Nous Portal OAuth** (strongly recommended over basic usernam
 - **Over Tailscale Serve:**
   1. Open the **Tailscale** app on your phone and confirm it is **Connected** and shows your host peer.
   2. Open **Hermes Mobile** and tap **Connect to a Self-Hosted Server**.
-  3. Under **Direct**, enter your full address: `https://<machine>.<tailnet>.ts.net` (**no port number**). Hermes detects Nous Portal sign-in automatically and switches **Method** to **Browser**.
+  3. On the **Gateway address** tab, enter your full address: `https://<machine>.<tailnet>.ts.net` (**no port number**, even though the field's example shows one). Hermes is meant to detect Nous Portal sign-in and switch **Sign In** to **Browser**; if it still shows **Password**, select **Browser** yourself.
   4. Tap **Connect**, sign in with your **Nous account**, and choose which agents you want available on your phone.
 - **Over Cloudflare Tunnel:**
   1. Open **Hermes Mobile** and tap **Connect to a Self-Hosted Server**.
-  2. Under **Direct**, enter your full address: `https://<your-hostname>` (**no port number**).
+  2. On the **Gateway address** tab, enter your full address: `https://<your-hostname>` (**no port number**), and select **Browser** under **Sign In** if it isn't already selected.
   3. Tap **Connect**, sign in with your **Nous account**, and choose your agents.
 
 ## 6. Set up push notifications
@@ -158,6 +158,7 @@ If your phone can't connect later, check these first:
 - **Tailscale is connected on your phone:** Open the Tailscale app, confirm the VPN toggle is on, and verify your host peer appears online.
 - **Your host computer is awake and logged in:** Keep **Run Hermes in the background at login** enabled in **Settings → System → Startup** (macOS LaunchAgents and Windows Task Scheduler tasks start at login; on Linux check `hermes gateway status` to confirm systemd linger is active).
 - **Web access still shows Running / Serving:** Confirm **Settings → Machines → Web access** shows **Running** in Hermes Desktop, or run `hermes webapp --status` on the host and verify it prints `Serving at http://127.0.0.1:9120`. If it prints `Unavailable` or `The gateway is not running`, address the printed reason and run `hermes gateway restart`.
+- **`HTTP 302` or "Dashboard discovery failed" while the address opens in your phone's browser:** the server is reachable and is asking you to sign in. Select **Browser** under **Sign In** and tap **Connect** again.
 - **URL rejected or won't connect:** Make sure you entered `https://<your-hostname>` with **no `:9120` port** — Tailscale Serve and Cloudflare Tunnel both terminate HTTPS on standard port 443.
 - **Notification pairing fails or connector plugin is missing:** Run `hermes plugins list` on your host to confirm `hermes-mobile-app-connector` is installed and enabled. If it was skipped (`security.allow_lazy_installs: false`, previously disabled/removed, or an earlier download failure), run `hermes plugins install hermes-mobile-app-connector && hermes plugins enable hermes-mobile-app-connector && hermes gateway restart --detach`, then retry **Set up notifications** in the mobile app.
 

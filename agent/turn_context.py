@@ -1028,6 +1028,7 @@ def _withhold_blocked_prompt(agent: Any, turn_user_msg: dict[str, Any], typed: A
 def _collect_pre_llm_call_context(
     agent: Any, *, effective_task_id: str, turn_id: str, original_user_message: Any,
     messages: list[Any], conversation_history: Optional[list[Any]], blocks: Optional[list[str]] = None,
+    client_origin: Optional[dict[str, str]] = None,
 ) -> str:
     """Run ``pre_llm_call`` plugins; their context is injected into the user message
     (never the system prompt). Oversized per-hook context is spilled to disk so a
@@ -1056,6 +1057,8 @@ def _collect_pre_llm_call_context(
             platform=platform,
             parent_session_id=getattr(agent, "_parent_session_id", None) or "",
             sender_id=getattr(agent, "_user_id", None) or "",
+            client_origin=client_origin,
+            origin=(client_origin or {}).get("client_id", ""),
         )
         try:
             # Spill oversized per-hook context to disk so a runaway plugin can't inflate every subsequent
@@ -1228,10 +1231,16 @@ def _stamp_api_content_sidecar(
     _turn_user_msg = messages[current_turn_user_idx]
     live_content = _turn_user_msg.get("content")
     from agent.session_persistence import _persist_lock, durable_user_row_content
+    from agent.client_origin import client_origin_marker_at
     # Match the row the flush wrote (persist override = clean transcript), not the live bytes.
+    composed = compose_user_api_content(live_content or "", ext_prefetch_cache, plugin_user_context)
+    if isinstance(live_content, str):
+        marker = client_origin_marker_at(messages, current_turn_user_idx)
+        if marker:
+            base = composed if composed is not None else live_content
+            composed = f"{marker}\n{base}" if base else marker
     durable_content, _api_content = durable_user_row_content(
-        agent, _turn_user_msg, live_content,
-        compose_user_api_content(live_content or "", ext_prefetch_cache, plugin_user_context),
+        agent, _turn_user_msg, live_content, composed,
     )
     if _api_content is None or _api_content == durable_content:
         return
@@ -1494,11 +1503,15 @@ def build_turn_context(
 
     # Before turn-start compaction: its summary request quotes recent user turns, this one included,
     # so a vetoed prompt skips it (the turn makes no model call at all).
+    from agent.client_origin import resolve_current_turn_origin
+
+    turn_origin = resolve_current_turn_origin(messages, current_turn_user_idx)
     _blocks: list[str] = []
     plugin_user_context = _collect_pre_llm_call_context(
         agent, effective_task_id=effective_task_id, turn_id=turn_id,
         original_user_message=original_user_message, messages=messages,
         conversation_history=conversation_history, blocks=_blocks,
+        client_origin=turn_origin,
     )
     plugin_block_message = _blocks[0] if _blocks else ""  # first veto wins
     compaction = CompactionOutcome(
@@ -1658,6 +1671,9 @@ def build_api_messages(
     split = current_turn_user_idx if has_current else 0
     canonical_messages = canonicalize_replay_history(messages[:split], now=turn_now) + messages[split:]
 
+    from agent.client_origin import apply_client_origin_markers, compute_client_origin_markers
+    origin_markers = compute_client_origin_markers(canonical_messages)
+
     api_messages = []
     # Only the Responses converter needs the root boundary. Mark its wire copy, not durable
     # history or unrelated transports: later user-role nudges must not renew a task deadline.
@@ -1690,6 +1706,8 @@ def build_api_messages(
                 _composed = compose_user_api_content(
                     api_msg.get("content", ""), ext_prefetch_cache, plugin_user_context
                 )
+                if _composed is not None and idx < len(origin_markers) and origin_markers[idx]:
+                    _composed = f"{origin_markers[idx]}\n{_composed}" if _composed else origin_markers[idx]
                 if _composed is not None and _backfill_committed_api_content(agent, msg, _composed):
                     api_msg["content"] = _composed
         elif msg is overlay:
@@ -1724,6 +1742,8 @@ def build_api_messages(
         # reject unknown fields. New dicts keep the internal list intact for Codex.
         project_tool_calls(agent, api_msg)
         api_messages.append(api_msg)
+
+    apply_client_origin_markers(canonical_messages, api_messages)
 
     # Rows rebuilt from the session DB carry ``[screenshot]`` lines: re-attach the newest retained
     # images on this wire copy (vision.replay_recent_images; native image input only).

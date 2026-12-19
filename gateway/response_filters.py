@@ -341,12 +341,17 @@ def _producer_card(event: Any) -> dict:
 
 def display_metadata_for_event(event: Any) -> dict:
     """``{"display_text": ...}`` for an internal event whose producer named an async-result card, plus the
-    ``title_preview`` (titler-only) a canonical admission committed for this exact event."""
+    ``title_preview`` / ``client_origin`` a canonical admission committed for this exact event."""
     from gateway.session_display import admission_display
-    display = admission_display(event)
-    preview = display.get("title_preview")
-    return {**_producer_card(event), **({"title_preview": preview} if preview else {}),
-            **({"reply_to": display["reply_to"]} if display.get("reply_to") else {})}
+    admitted = admission_display(event)
+    preview = admitted.get("title_preview")
+    origin = admitted.get("client_origin")
+    return {
+        **_producer_card(event),
+        **({"title_preview": preview} if preview else {}),
+        **({"reply_to": admitted["reply_to"]} if admitted.get("reply_to") else {}),
+        **({"client_origin": origin} if origin else {}),
+    }
 
 
 def persisted_user_metadata_for_event(event: Any) -> dict:

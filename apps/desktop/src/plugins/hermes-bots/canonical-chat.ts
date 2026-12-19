@@ -832,14 +832,16 @@ function ensureCanonicalChat(
       await mountFreshCanonical(sid, runtime, submitIntro, {
         canNavigate,
         open: openFreshCanonical,
-        submit: text => requestForBot(bot, 'prompt.submit', { session_id: runtime, text })
+        submit: text => requestForBot(bot, 'prompt.submit', { session_id: runtime, text, client_origin: null })
       })
 
       return fresh(sid)
     }
 
     if (runtime && submitIntro) {
-      await submitKickoff(text => requestForBot(bot, 'prompt.submit', { session_id: runtime, text }))
+      await submitKickoff(text =>
+        requestForBot(bot, 'prompt.submit', { session_id: runtime, text, client_origin: null })
+      )
     }
 
     // No stored id in the reply: the row the create just titled (or the

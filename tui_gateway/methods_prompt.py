@@ -4,7 +4,7 @@ Bodies are rebound onto server.py's globals at install time (see
 method_ctx.bind_module), so they reference server.py globals bare.
 """
 
-from typing import Any
+from typing import Any, Optional
 import contextlib
 
 from tui_gateway import user_device_sidecar
@@ -858,9 +858,10 @@ def _claim_submit_turn(
 from gateway.session_surface import SURFACES as _CLIENT_SURFACES
 
 
-@method("prompt.submit")
-def _(rid, params: dict) -> dict:
+def _submit_precheck(rid, params: dict) -> tuple[Any, Optional[str], Optional[dict[str, Any]], Optional[dict]]:
+    from agent.client_origin import CLIENT_ORIGIN_KEY, normalize_wire_origin
     from hermes_cli.input_sanitize import sanitize_user_prompt_text
+
     sid = params.get("session_id", "")
     raw_text = params.get("text", "")
     text = sanitize_user_prompt_text(raw_text) if isinstance(raw_text, str) else raw_text
@@ -870,17 +871,35 @@ def _(rid, params: dict) -> dict:
     title_preview = params.get("title_preview")
     from agent.reply_quote import REPLY_METADATA_KEY, normalize_reply_to
     reply_to = normalize_reply_to(params.get("reply_to"))
-    display_metadata = {
-        **({"title_preview": title_preview[:1000]}
-           if isinstance(title_preview, str) and title_preview.strip() else {}),
-        **({REPLY_METADATA_KEY: reply_to} if reply_to else {}),
-    } or None
+    try:
+        client_origin = normalize_wire_origin(
+            params.get("client_origin"),
+            voice_hint=bool(params.get("voice_turn") is True or params.get("surface") == "voice-live"),
+        )
+    except ValueError as exc:
+        return text, display_kind, None, _err(rid, 4000, f"invalid params for prompt.submit: client_origin: {exc}")  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    meta: dict[str, Any] = {}
+    if isinstance(title_preview, str) and title_preview.strip():
+        meta["title_preview"] = title_preview[:1000]
+    if reply_to:
+        meta[REPLY_METADATA_KEY] = reply_to
+    if client_origin is not None:
+        meta[CLIENT_ORIGIN_KEY] = client_origin
     if (stopped := _typed_stop_phrase_response(rid, text, sid)) is not None:
-        return stopped
+        return text, display_kind, None, stopped
     if params.get("interrupted"):
         # Client-side barge-in: latch so this turn's model message carries the note.
         from speech.synthesis.streaming import mark_speech_interrupted
         mark_speech_interrupted()
+    return text, display_kind, (meta or None), None
+
+
+@method("prompt.submit")
+def _(rid, params: dict) -> dict:
+    sid = params.get("session_id", "")
+    text, display_kind, display_metadata, early = _submit_precheck(rid, params)
+    if early is not None:
+        return early
     session, err = _sess_nowait(params, rid)
     if err:
         return err

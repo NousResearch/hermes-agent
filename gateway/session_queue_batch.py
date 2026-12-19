@@ -14,6 +14,20 @@ from persistence.core.errors import AuthorityRefusal
 from session_rules.automation import automation_descriptor
 
 
+def _display_origin_key(display):
+    raw = display.get('client_origin') if isinstance(display, dict) else None
+    if raw is None:
+        return None
+    from agent.client_origin import normalize_wire_origin
+    try:
+        origin = normalize_wire_origin(raw)
+    except ValueError:
+        return ('invalid', repr(raw))
+    if origin is None:
+        return None
+    return (origin['client_id'], origin['input_kind'], origin.get('device_label', ''))
+
+
 def _viewer_key(row):
     payload = row['payload']
     display = payload.get('display_v1') or {}
@@ -28,7 +42,7 @@ def _viewer_key(row):
     if 'model_override' in cli:
         return None
     return (row['principal_id'], payload.get('local_operator_v1'), payload.get('surface_v1'),
-            cli.get('turn_author'), cli.get('clarify_batch'))
+            cli.get('turn_author'), cli.get('clarify_batch'), _display_origin_key(display))
 
 
 def _native_key(live, row):

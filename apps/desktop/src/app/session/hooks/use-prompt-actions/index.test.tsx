@@ -1606,7 +1606,7 @@ describe('usePromptActions slash.exec dispatch payloads', () => {
     expect(calls[1]?.params).toEqual({
       session_id: RUNTIME_SESSION_ID,
       submission_id: expect.any(String),
-      text: 'write the implementation plan'
+      text: 'write the implementation plan', client_origin: { client_id: 'desktop', input_kind: 'text' }
     })
 
     const renderedText = states
@@ -2305,7 +2305,7 @@ describe('usePromptActions submit / queue drain semantics', () => {
     expect(await handle!.submitText('continue remotely')).toBe(true)
     expect(ambientRequest).toHaveBeenCalledWith(
       'prompt.submit',
-      { submission_id: expect.any(String), session_id: 'runtime-remote', text: 'continue remotely' },
+      { submission_id: expect.any(String), session_id: 'runtime-remote', text: 'continue remotely', client_origin: { client_id: 'desktop', input_kind: 'text' } },
       1_800_000
     )
     expect(requestGatewayForAgent).not.toHaveBeenCalled()
@@ -2337,7 +2337,7 @@ describe('usePromptActions submit / queue drain semantics', () => {
       {
         session_id: RUNTIME_SESSION_ID,
         submission_id: expect.any(String),
-        text: 'hello after a stop'
+        text: 'hello after a stop', client_origin: { client_id: 'desktop', input_kind: 'text' }
       },
       1_800_000
     )
@@ -2415,7 +2415,7 @@ describe('usePromptActions submit / queue drain semantics', () => {
         session_id: RUNTIME_SESSION_ID,
         submission_id: expect.any(String),
         text: 'stop! rude interruption',
-        interrupted: true
+        interrupted: true, client_origin: { client_id: 'desktop', input_kind: 'text' }
       },
       1_800_000
     )
@@ -2426,7 +2426,7 @@ describe('usePromptActions submit / queue drain semantics', () => {
       {
         session_id: RUNTIME_SESSION_ID,
         submission_id: expect.any(String),
-        text: 'follow-up without a barge'
+        text: 'follow-up without a barge', client_origin: { client_id: 'desktop', input_kind: 'text' }
       },
       1_800_000
     )
@@ -2457,7 +2457,7 @@ describe('usePromptActions submit / queue drain semantics', () => {
         queued: true,
         session_id: RUNTIME_SESSION_ID,
         submission_id: expect.any(String),
-        text: 'queued message'
+        text: 'queued message', client_origin: { client_id: 'desktop', input_kind: 'text' }
       },
       1_800_000
     )
@@ -2495,7 +2495,7 @@ describe('usePromptActions submit / queue drain semantics', () => {
         queued: true,
         session_id: 'rt-session-a',
         submission_id: expect.any(String),
-        text: 'queued for background session'
+        text: 'queued for background session', client_origin: { client_id: 'desktop', input_kind: 'text' }
       },
       1_800_000
     )
@@ -2551,7 +2551,7 @@ describe('usePromptActions submit / queue drain semantics', () => {
         queued: true,
         session_id: 'rt-session-b',
         submission_id: expect.any(String),
-        text: 'queued for B mid-switch'
+        text: 'queued for B mid-switch', client_origin: { client_id: 'desktop', input_kind: 'text' }
       },
       1_800_000
     )
@@ -2687,7 +2687,7 @@ describe('usePromptActions submit / queue drain semantics', () => {
         queued: true,
         session_id: 'rt-session-b-live',
         submission_id: expect.any(String),
-        text: 'queued for B, B already re-bound'
+        text: 'queued for B, B already re-bound', client_origin: { client_id: 'desktop', input_kind: 'text' }
       },
       1_800_000
     )
@@ -2730,7 +2730,7 @@ describe('usePromptActions submit / queue drain semantics', () => {
       {
         session_id: 'rt-tab',
         submission_id: expect.any(String),
-        text: 'kickoff for the tab'
+        text: 'kickoff for the tab', client_origin: { client_id: 'desktop', input_kind: 'text' }
       },
       1_800_000
     )
@@ -2783,7 +2783,7 @@ describe('usePromptActions submit / queue drain semantics', () => {
         queued: true,
         session_id: 'rt-session-a-rebound',
         submission_id: expect.any(String),
-        text: 'queued for background session'
+        text: 'queued for background session', client_origin: { client_id: 'desktop', input_kind: 'text' }
       },
       1_800_000
     )
@@ -2835,7 +2835,7 @@ describe('usePromptActions submit / queue drain semantics', () => {
         queued: true,
         session_id: RUNTIME_SESSION_ID,
         submission_id: expect.any(String),
-        text: 'please send me'
+        text: 'please send me', client_origin: { client_id: 'desktop', input_kind: 'text' }
       },
       1_800_000
     )
@@ -3213,7 +3213,7 @@ describe('usePromptActions restoreToMessage', () => {
         confirm_truncate: true,
         truncate_before_message_id: 'u1',
         confirm_empty_truncate: true,
-        confirm_deep_truncate: true
+        confirm_deep_truncate: true, client_origin: { client_id: 'desktop', input_kind: 'text' }
       },
       1_800_000
     )
@@ -3283,7 +3283,7 @@ describe('usePromptActions restoreToMessage', () => {
         confirm_truncate: true,
         truncate_before_message_id: 'u1',
         confirm_empty_truncate: true,
-        confirm_deep_truncate: true
+        confirm_deep_truncate: true, client_origin: { client_id: 'desktop', input_kind: 'text' }
       },
       1_800_000
     )
@@ -3331,7 +3331,7 @@ describe('usePromptActions restoreToMessage', () => {
         confirm_truncate: true,
         truncate_before_message_id: 'u1',
         confirm_empty_truncate: true,
-        confirm_deep_truncate: true
+        confirm_deep_truncate: true, client_origin: { client_id: 'desktop', input_kind: 'text' }
       },
       1_800_000
     )
@@ -3466,7 +3466,7 @@ describe('usePromptActions file attachment sync', () => {
     expect(calls[1]?.params).toEqual({
       session_id: RUNTIME_SESSION_ID,
       submission_id: expect.any(String),
-      text: '@file:.hermes/desktop-attachments/report.txt\n\nconvert this to epub'
+      text: '@file:.hermes/desktop-attachments/report.txt\n\nconvert this to epub', client_origin: { client_id: 'desktop', input_kind: 'text' }
     })
   })
 
@@ -3523,7 +3523,7 @@ describe('usePromptActions file attachment sync', () => {
       params: {
         submission_id: expect.any(String),
         session_id: RUNTIME_SESSION_ID,
-        text: '@file:.hermes/desktop-attachments/report.txt\n\nsummarize'
+        text: '@file:.hermes/desktop-attachments/report.txt\n\nsummarize', client_origin: { client_id: 'desktop', input_kind: 'text' }
       }
     })
   })
@@ -3865,7 +3865,7 @@ describe('usePromptActions file attachment sync', () => {
       params: {
         submission_id: expect.any(String),
         session_id: RUNTIME_SESSION_ID,
-        text: '@file:data/report.txt\n\nsummarize'
+        text: '@file:data/report.txt\n\nsummarize', client_origin: { client_id: 'desktop', input_kind: 'text' }
       }
     })
   })
@@ -4363,7 +4363,7 @@ describe('usePromptActions new-chat first-send delivery (#63078)', () => {
     expect(calls).toEqual([
       {
         method: 'prompt.submit',
-        params: { submission_id: expect.any(String), session_id: NEW_RUNTIME_ID, text: 'first message of a new chat' }
+        params: { submission_id: expect.any(String), session_id: NEW_RUNTIME_ID, text: 'first message of a new chat', client_origin: { client_id: 'desktop', input_kind: 'text' } }
       }
     ])
   })
@@ -4422,7 +4422,7 @@ describe('usePromptActions new-chat first-send delivery (#63078)', () => {
       {
         session_id: NEW_RUNTIME_ID,
         submission_id: expect.any(String),
-        text: 'hello'
+        text: 'hello', client_origin: { client_id: 'desktop', input_kind: 'text' }
       },
       1_800_000
     )
@@ -4720,7 +4720,7 @@ describe('usePromptActions busy-gateway churn tolerance (#64327)', () => {
         params: {
           submission_id: expect.any(String),
           session_id: RESUMED_RUNTIME_ID,
-          text: 'deliver despite lagging local publication'
+          text: 'deliver despite lagging local publication', client_origin: { client_id: 'desktop', input_kind: 'text' }
         }
       }
     ])
@@ -4804,7 +4804,7 @@ describe('usePromptActions busy-gateway churn tolerance (#64327)', () => {
           submission_id: expect.any(String),
           session_id: QUEUED_RUNTIME_ID,
           text: 'queued prompt for C',
-          queued: true
+          queued: true, client_origin: { client_id: 'desktop', input_kind: 'text' }
         }
       }
     ])

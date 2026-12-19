@@ -1,6 +1,6 @@
 """Stored-result codecs and the discarded-turn closer the admission reference runs inside settle and resolve.
 
-Private pure helpers: ``compact_result``, ``encode_result`` and ``load_result``, the current-turn user re-anchor (its turn view through the conversation reference's policy shim) and ``close_discarded_turn`` over the reference's transcript tables, with the failed-turn copy of ``session_rules.turns``.
+Private pure helpers: ``compact_result``, ``encode_result`` and ``load_result``, the current-turn user re-anchor (its turn view through the conversation reference's policy shim) and ``close_discarded_turn`` over the reference's transcript tables, with the failed-turn copy owner (``agent/turn_failure_copy.py``).
 """
 
 from __future__ import annotations
@@ -9,8 +9,9 @@ import json
 import time
 from typing import Any, Mapping
 
+from agent.turn_failure_copy import FAILED_TURN_DISPLAY_KIND, failed_turn_boundary_copy
 from persistence.conversation.messages import NewMessage
-from session_rules.turns import FAILED_TURN_DISPLAY_KIND, PARTIAL_FAILED_TURN_NOTICE, STEER_DISPLAY_KIND
+from session_rules.turns import STEER_DISPLAY_KIND
 
 from ..conversation import _turn_policy as policy
 from ..conversation.transcript_store import _Transcript, insert_rows
@@ -117,7 +118,7 @@ def close_discarded_turn(tables: dict[str, Any], target: str, notice: str | None
         return False
     if transcript is None:
         transcript = namespace["transcripts"][target] = _Transcript()
-    boundary = NewMessage(role="assistant", content=notice or PARTIAL_FAILED_TURN_NOTICE, timestamp=time.time(), display_kind=FAILED_TURN_DISPLAY_KIND,
+    boundary = NewMessage(role="assistant", content=notice or failed_turn_boundary_copy(force_partial=True), timestamp=time.time(), display_kind=FAILED_TURN_DISPLAY_KIND,
                           display_metadata=dict(display_metadata) if display_metadata else None)
     insert_rows(namespace, transcript, [boundary])
     return True

@@ -401,7 +401,7 @@ def _core_closed_turn(tmp_path, monkeypatch, *, principal='person', earlier_fail
     ``earlier_failed``: a previous turn already ended on a failed-turn boundary before this claim."""
     monkeypatch.setenv('HERMES_HOME', str(tmp_path))
     from agent.conversation_loop import _close_durable_failed_turn
-    from agent.turn_failure_copy import FAILED_TURN_DISPLAY_KIND, FAILED_TURN_NOTICE
+    from agent.turn_failure_copy import FAILED_TURN_DISPLAY_KIND, LEGACY_FAILED_TURN_NOTICE
     from gateway.session_authority import LiveSession, SessionAuthority, admission_row
     from gateway.session_contract import SessionRef
     from run_agent import AIAgent
@@ -411,7 +411,7 @@ def _core_closed_turn(tmp_path, monkeypatch, *, principal='person', earlier_fail
     seed_session(db, 's', 'test')
     if earlier_failed:
         seed_messages(db, 's', {'role': 'user', 'content': 'earlier request'})
-        seed_messages(db, 's', {'role': 'assistant', 'content': FAILED_TURN_NOTICE, 'display_kind': FAILED_TURN_DISPLAY_KIND})
+        seed_messages(db, 's', {'role': 'assistant', 'content': LEGACY_FAILED_TURN_NOTICE, 'display_kind': FAILED_TURN_DISPLAY_KIND})
     epoch = db.runtime.begin_epoch(instance_id='owner')
     authority = SessionAuthority(runner, profile_id='owned', instance_id='owner', epoch=epoch,
                                  persistence=storage_handle(tmp_path))
@@ -435,13 +435,15 @@ def _core_closed_turn(tmp_path, monkeypatch, *, principal='person', earlier_fail
 @pytest.mark.parametrize('principal', ['person', 'cron-owner'])
 def test_restart_notice_replaces_the_core_failed_turn_boundary_of_the_same_turn(tmp_path, monkeypatch, principal):
     """#134889 GW-21 review (GW-A): the agent's own closer already ended this turn with
-    "Send it again"; settlement replaces that boundary with the restart notice in its own write,
+    its failed-turn boundary; settlement replaces that boundary with the restart notice in its
+    own write,
     so the transcript holds one Hermes boundary, and an automation row never keeps resend advice."""
-    from agent.turn_failure_copy import AUTOMATION_INTERRUPTED_NOTICE, FAILED_TURN_NOTICE
+    from agent.turn_failure_copy import AUTOMATION_INTERRUPTED_NOTICE
     from gateway.session_settlement_recovery import commit_and_publish
     db, authority, live, ref, row, result = _core_closed_turn(tmp_path, monkeypatch, principal=principal)
     with db:
-        assert _notices(db) == [FAILED_TURN_NOTICE]  # the real core closer wrote it
+        notices = _notices(db)
+        assert len(notices) == 1 and notices[0].startswith("This request failed before any action ran.")  # the real core closer wrote it
         commit_and_publish(authority, live, ref, row, '', 'interrupted', {'result': result}, {})
         expected = RESTART_INTERRUPT_NOTICE if principal == 'person' else AUTOMATION_INTERRUPTED_NOTICE
         assert _notices(db) == [expected]
@@ -450,12 +452,14 @@ def test_restart_notice_replaces_the_core_failed_turn_boundary_of_the_same_turn(
 
 def test_an_earlier_turns_failed_boundary_is_kept_and_the_restart_notice_appended(tmp_path, monkeypatch):
     """A failed-turn boundary written before this claim belongs to an earlier turn: it stays."""
-    from agent.turn_failure_copy import FAILED_TURN_NOTICE
+    from agent.turn_failure_copy import LEGACY_FAILED_TURN_NOTICE
     from gateway.session_settlement_recovery import commit_and_publish
     db, authority, live, ref, row, result = _core_closed_turn(tmp_path, monkeypatch, earlier_failed=True)
     with db:
         commit_and_publish(authority, live, ref, row, '', 'interrupted', {'result': result}, {})
-        assert _notices(db) == [FAILED_TURN_NOTICE, RESTART_INTERRUPT_NOTICE]
+        # The fixture seeds a PRE-FIX boundary row (LEGACY literal) — the point of the test is
+        # that it survives the restart settlement untouched, so match the legacy constant.
+        assert _notices(db) == [LEGACY_FAILED_TURN_NOTICE, RESTART_INTERRUPT_NOTICE]
 
 
 @pytest.mark.platforms("linux")

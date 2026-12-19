@@ -49,7 +49,9 @@ def test_message_pages_identify_the_serving_profile(tmp_path, monkeypatch, servi
 def test_message_pages_type_untyped_failed_turn_rows(tmp_path, monkeypatch):
     """Desktop cold-loads and pages through REST, not ``session.resume``: a failed-turn boundary
     written before the closers typed it must reach it as ``failed_turn``, not model text."""
-    from agent.turn_failure_copy import FAILED_TURN_DISPLAY_KIND, FAILED_TURN_NOTICE, PARTIAL_FAILED_TURN_NOTICE
+    from agent.turn_failure_copy import (
+        FAILED_TURN_DISPLAY_KIND, LEGACY_FAILED_TURN_NOTICE, LEGACY_PARTIAL_FAILED_TURN_NOTICE,
+    )
     from persistence.conversation.messages import NewMessage
     from persistence_assembly import open_persistence, profile_scope
     from tests.fixtures.storage_seed import seed_session
@@ -62,11 +64,11 @@ def test_message_pages_type_untyped_failed_turn_rows(tmp_path, monkeypatch):
         seed_session(store, "s", "desktop")
         store.messages.append_batch("s", [NewMessage.from_live(message) for message in (
             {"role": "user", "content": "a"},
-            {"role": "assistant", "content": FAILED_TURN_NOTICE},
+            {"role": "assistant", "content": LEGACY_FAILED_TURN_NOTICE},
             {"role": "user", "content": "b"},
-            {"role": "assistant", "content": PARTIAL_FAILED_TURN_NOTICE},
+            {"role": "assistant", "content": LEGACY_PARTIAL_FAILED_TURN_NOTICE},
             {"role": "user", "content": "c"},
-            {"role": "assistant", "content": f"Quoting Hermes: {FAILED_TURN_NOTICE}"},
+            {"role": "assistant", "content": f"Quoting Hermes: {LEGACY_FAILED_TURN_NOTICE}"},
         )])
 
     from hermes_cli.web_routers.sessions import manage_router

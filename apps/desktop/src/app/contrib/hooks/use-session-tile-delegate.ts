@@ -167,6 +167,34 @@ function isWarmTileState(
   return cached?.storedSessionId === storedSessionId && (cached.busy || cached.messages.length > 0)
 }
 
+function mergeUnanchoredTileStream(
+  merged: ChatMessage[],
+  persisted: ChatMessage[],
+  stream: ChatMessage
+): ChatMessage[] {
+  if (persisted.some(message => message.role === 'user')) {
+    return [...merged, stream]
+  }
+
+  const matches = persisted.flatMap(message => {
+    const row = mergeToolOnlyTurn(stream, message)
+
+    return row ? [{ id: message.id, row }] : []
+  })
+
+  if (matches.length !== 1) {
+    return [...merged, stream]
+  }
+
+  // Locate the matched fold by id rather than its `persisted` index so rows
+  // spliced ahead by `spliceOlderPreservedRows` cannot shift the target.
+  const target = merged.findIndex(message => message.id === matches[0].id)
+
+  return target < 0
+    ? [...merged, stream]
+    : merged.map((message, index) => (index === target ? matches[0].row : message))
+}
+
 function mergeTileTranscript(
   previous: ChatMessage[],
   prefetched: ChatMessage[],
@@ -181,11 +209,13 @@ function mergeTileTranscript(
   // The known stream belongs to this turn even when its text repeats an older
   // answer; the generic reconnect reconciler only has text/ordinal heuristics.
   const stream = previous.find(message => message.id === streamId)
+  const withoutStream = stream ? previous.filter(message => message !== stream) : previous
 
-  // Keep `stream` in `previous` so truncated-page coverage can match the turn's
-  // tool calls when retiring the optimistic user row, while excluding it from
-  // generic assistant preservation below.
-  const merged = preserveLocalPendingTurnMessages(reconcileResumeMessages(persisted, previous), previous, {
+  // Exclude `stream` from `reconcileResumeMessages` so ordinal heuristics cannot
+  // promote a fold (or an unrelated compacted reply) to `stream.id`, while
+  // keeping `stream` in `previous` for truncated-page prompt coverage and
+  // excluding it from generic assistant preservation below.
+  const merged = preserveLocalPendingTurnMessages(reconcileResumeMessages(persisted, withoutStream), previous, {
     committedMessages: persisted,
     excludedMessage: stream
   })
@@ -228,15 +258,18 @@ function mergeTileTranscript(
       message => message.id === stream.id || (stream.rowId !== undefined && message.rowId === stream.rowId)
     ) ?? (nextUser < 0 ? turn : turn.slice(0, nextUser)).filter(message => message.role === 'assistant')[ordinal]
 
+  if (!counterpart) {
+    return mergeUnanchoredTileStream(merged, persisted, stream)
+  }
+
   const localText = chatMessageText(stream)
-  const storedText = counterpart ? chatMessageText(counterpart) : ''
-  const toolMerged = counterpart ? mergeToolOnlyTurn(stream, counterpart) : null
+  const storedText = chatMessageText(counterpart)
+  const toolMerged = mergeToolOnlyTurn(stream, counterpart)
 
   if (
-    !counterpart ||
-    (!toolMerged &&
-      (!(storedText.startsWith(localText) || localText.startsWith(storedText)) ||
-        conflictingToolOnlyTurn(stream, counterpart)))
+    !toolMerged &&
+    (!(storedText.startsWith(localText) || localText.startsWith(storedText)) ||
+      conflictingToolOnlyTurn(stream, counterpart))
   ) {
     return [...merged, stream]
   }

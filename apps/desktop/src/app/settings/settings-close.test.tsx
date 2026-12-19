@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { MemoryRouter, useLocation } from 'react-router'
+import { MemoryRouter, useLocation, useNavigationType } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { RootTooltipProvider } from '@/components/ui/tooltip'
@@ -16,8 +16,13 @@ afterEach(() => {
 
 function Location() {
   const { pathname, search } = useLocation()
+  const navigation = useNavigationType()
 
-  return <output data-testid="location">{pathname + search}</output>
+  return (
+    <output data-navigation={navigation} data-testid="location">
+      {pathname + search}
+    </output>
+  )
 }
 
 function renderSettings(onClose: () => void, entry = '/settings?tab=about') {
@@ -63,6 +68,8 @@ it('steps back from a detail page to the Settings home', () => {
   fireEvent.click(screen.getByRole('button', { name: 'Back' }))
   expect(close).not.toHaveBeenCalled()
   expect(screen.getByTestId('location').textContent).toBe('/settings')
+  // Replaced, so browser Back does not reopen the detail page the arrow just left.
+  expect(screen.getByTestId('location').dataset.navigation).toBe('REPLACE')
 
   fireEvent.keyDown(window, { key: 'Escape' })
   expect(close).toHaveBeenCalledOnce()

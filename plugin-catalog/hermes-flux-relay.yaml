@@ -1,0 +1,20 @@
+name: hermes-flux-relay
+repo: https://github.com/heyhongbro/hermes-flux-relay-plugin
+sha: "da75313dd59270d86ee7510d6e64c042e55f07d6"
+title: Hermes Flux Relay
+description: "Connect a self-hosted Hermes Agent Gateway to remote Hermes Flux desktop and mobile clients (https://www.hermesflux.com, https://github.com/heyhongbro/hermes-flux) over a zero-trust Noise IK end-to-end encrypted tunnel with no inbound firewall ports, registering the flux_relay platform adapter and `hermes relay` CLI commands. Disclosure — spawns a persistent local Rust background daemon (hermes-flux-relay-sidecar) bound to gateway lifecycle with stdin-EOF parent guard and single-instance PID handover; proxies strictly to loopback Hermes Gateway addresses (127.0.0.1 / ::1) verified via /api/status; makes outbound HTTPS/WSS calls to the Hermes Flux Control Plane (https://cloud.hermesflux.com, overrideable via HERMES_RELAY_CONTROL_PLANE_URL) and TUF-verified Relay POP nodes; on first run downloads the version-pinned sidecar binary from https://www.hermesflux.com/releases/relay/v<version> (falling back to GitHub Releases) and verifies an embedded Ed25519 signature over SHA256SUMS.sig plus SHA-256 checksum (with GitHub SLSA build provenance workflow for tagged releases), never modifying plugin Python files; stores gateway identity keys, enrollment config, and sidecar.pid under $HERMES_HOME/relay/ (0700/0600); `hermes relay login` opens a browser and temporary loopback callback server (127.0.0.1:0/cb) with timeout while headless runs use `up --auth-key-stdin`; diagnostic telemetry is opt-in (disabled by default, respects DO_NOT_TRACK=1 and HERMES_TELEMETRY=0)."
+maintainer: heyhongbro
+tier: community
+category: platform
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/heyhongbro/hermes-flux-relay-plugin#readme
+version: "0.1.9"
+platforms:
+  - linux
+  - macos
+  - windows
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

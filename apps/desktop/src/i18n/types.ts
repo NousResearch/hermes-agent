@@ -4361,6 +4361,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       moreActions: string
       branchNewChat: string
       react: string
+      /** Reply / quote-reply to an earlier message (HADESK-838). */
+      reply: string
+      replyingTo: (author: string) => string
+      replyTargetUser: string
+      replyTargetAgent: string
+      cancelReply: string
       dismissError: string
       /** A reply paused for an automatic continuation (store/paused-replies.ts). */
       responseContinuing: string
@@ -4684,6 +4690,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     readOnlyTranscriptTitle: string
     readOnlyTranscriptBody: string
     readOnlyTranscriptSendBlocked: string
+    machineUnreachable: (machine: string) => string
+    sessionReconnectFailed: string
     resumeStrandedTitle: string
     resumeStrandedBody: string
     poolSlotTimeoutBody: string

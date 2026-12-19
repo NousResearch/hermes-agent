@@ -38,6 +38,10 @@ _MAX_UNIX_PATH = 100  # sun_path limit is 104 on macOS/BSD, 108 on Linux; margin
 _MAX_REQUEST_BYTES = 64 * 1024
 _MAX_RESPONSE_BYTES = 512 * 1024
 _DEFAULT_CLIENT_TIMEOUT = 2.0
+# Store allows the handler's loop wait plus a round trip. Other updaters have shorter
+# whole-helper deadlines for their sequential calls and retain the usual client timeout.
+UPDATE_PAUSE_HANDLER_WAIT_SECONDS = 5.0
+UPDATE_PAUSE_CLIENT_TIMEOUT = UPDATE_PAUSE_HANDLER_WAIT_SECONDS + _DEFAULT_CLIENT_TIMEOUT
 # What a filesystem that cannot host a private AF_UNIX node answers: a Docker Desktop (virtiofs) bind mount
 # refuses the socket, and an inode a previous container left there can be neither stat'ed nor
 # removed from inside (#123761). ``_bind_posix`` also raises EOPNOTSUPP itself when the bound socket

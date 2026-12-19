@@ -20,7 +20,6 @@ import { usePaneGroup, usePaneVisible } from '@/components/pane-shell/pane-visib
 import { $hoveredTreeGroup } from '@/components/pane-shell/tree/store'
 import { PromptOverlays } from '@/components/prompt-overlays'
 import { type HermesGateway, type ResolvedOwner } from '@/hermes'
-import { useI18n } from '@/i18n'
 import { type ChatMessage, retireSupersededErrorCards, transcriptTipSession } from '@/lib/chat-messages'
 import { useIncrementalExternalStoreRuntime } from '@/lib/incremental-external-store-runtime'
 import { useStoreSelector } from '@/lib/use-session-slice'
@@ -38,7 +37,6 @@ import {
   $gatewayState,
   $introPersonality,
   $introSeed,
-  $resumeExhaustedSessionId,
   $sessions,
   getSessionOwnerHint,
   resolveComposerSessionKey,
@@ -73,6 +71,7 @@ import {
   useComposerSurfaceId
 } from './composer/scope'
 import { useSwitchSendTarget } from './composer/send-target-hint'
+import { useChatConnectionStatus } from './connection-status'
 import { whenWritable, writableActions } from './free-tier-composer'
 import { useFreeTierChatSurface } from './free-tier-surface'
 import { useHistoryWindow } from './history-window'
@@ -133,6 +132,9 @@ interface ChatViewProps extends Omit<React.ComponentProps<'div'>, 'onSubmit'> {
   onRetryResume: (sessionId: string) => void
   onTranscribeAudio?: (audio: Blob, owner?: ResolvedOwner) => Promise<string>
   onDismissError?: (messageId: string) => void
+  /** A painted tile's latched resume failure: the transcript stays mounted and the
+   *  composer shows it inline instead of the pane collapsing into an error wall. */
+  resumeError?: string
 }
 
 interface ChatRuntimeBoundaryProps {
@@ -149,9 +151,17 @@ interface ChatRuntimeBoundaryProps {
   /** Route points at an unloaded session — render empty until resume swaps in
    *  the new transcript, so the previous session's messages don't linger. */
   suppressMessages: boolean
+  /** The durable chat key the composer/thread render under (queue scope). */
+  sessionKey?: null | string
 }
 
 const NO_MESSAGES: ChatMessage[] = []
+/** The chat key a composer and its transcript file presentation state under: the
+ *  durable queue scope when the route has one, else the live runtime id. */
+function composerSessionKey(queueKey: null | string | undefined, runtimeId: null | string): null | string {
+  return queueKey ?? runtimeId
+}
+
 
 /**
  * The view's $messages, live only while this surface is the VISIBLE tab.
@@ -221,6 +231,7 @@ export function ChatRuntimeBoundary({
   onThreadMessagesChange,
   routeOwner,
   readOnly = false,
+  sessionKey,
   suppressMessages
 }: ChatRuntimeBoundaryProps) {
   const view = useSessionView()
@@ -250,10 +261,14 @@ export function ChatRuntimeBoundary({
   // agent. Publish that chat's owner as a matched pair for naming and voice
   // playback; a tile's scope already names its owner and is kept as is.
   const parentScope = useComposerScope()
-  const composerScope = useChatAgentScope(storedId, parentScope, {
+  const chatScope = useChatAgentScope(storedId, parentScope, {
     connectionId: ownerConnection,
     profile: ownerProfile
   })
+  const composerScope = useMemo(
+    () => (sessionKey ? { ...chatScope, sessionKey } : chatScope),
+    [chatScope, sessionKey]
+  )
 
   const history = useHistoryWindow({
     scopeKey: JSON.stringify([runtimeId, storedId, tailProfile, connectionId, activeProfile, suppressMessages]),
@@ -511,10 +526,10 @@ const ChatViewContent = memo(function ChatViewContent({
   onRestoreToMessage,
   onRetryResume,
   onTranscribeAudio,
-  onDismissError
+  onDismissError,
+  resumeError
 }: ChatViewProps) {
   const location = useLocation()
-  const { t } = useI18n()
   // The view this surface renders: the primary route-driven session (global
   // atoms) or a tile's session slice — same component either way.
   const view = useSessionView()
@@ -523,7 +538,6 @@ const ChatViewContent = memo(function ChatViewContent({
   const isPrimary = view.kind === 'primary'
   const { classicPrimary, guideStarted, introHoldsThread } = useClassicIntro(isPrimary)
   const activeSessionId = useStore(view.$runtimeId)
-
   const transcriptStoredSessionId = useStoreSelector($sessionStates, states =>
     activeSessionId ? (states[activeSessionId]?.storedSessionId ?? null) : null
   )
@@ -571,7 +585,6 @@ const ChatViewContent = memo(function ChatViewContent({
   const messagesEmpty = useStore(view.$messagesEmpty)
   const lastVisibleIsUser = useStore(view.$lastVisibleIsUser)
   const sessions = useStore($sessions)
-  const resumeExhaustedSessionId = useStore($resumeExhaustedSessionId)
 
   // Durable composer/queue scope (lineage root) so auto-compression tip rotation
   // does not wipe an in-progress draft or orphan /queue entries. For the
@@ -589,7 +602,7 @@ const ChatViewContent = memo(function ChatViewContent({
 
   // When the tip row arrives after compression, migrate any tip-keyed stash onto
   // the durable lineage key before the composer remounts onto that key.
-  useComposerScopeMigration(selectedSessionId, queueSessionKey, sessions)
+  useComposerScopeMigration(selectedSessionId, queueSessionKey, sessions, activeSessionId)
 
   // Transcript-side stops (the streaming message's hover Stop, the runtime's
   // cancel) are explicit halts, same as the composer's Stop button: park any
@@ -638,40 +651,38 @@ const ChatViewContent = memo(function ChatViewContent({
   const landing = useChatLanding(introShown, introHoldsThread, setupChat, introPersonality, introSeed)
   const composerLanding = useComposerLanding(landing.centered, isPrimary, composerScope.target, gatewayOpen)
 
-  // Session is still loading if the route references a session we haven't
-  // resumed yet. Brand-new routed drafts are empty on purpose once a runtime
-  // is bound. A session the list already knows has history must keep the
-  // loader up until a display-authoritative transcript arrives — including
-  // the unproven warm-cache hold, where the runtime is bound but messages
-  // are still suppressed.
-  //
-  // resumeExhausted: the bounded auto-retry in use-route-resume gave up on this
-  // routed session (gateway RPC + REST fallback failed through every attempt).
-  // Suppress the loader and show an explicit error + manual Retry instead of
-  // spinning forever. Gated on the route matching so a stale latch from another
-  // session can't blank the current one.
-  const resumeExhausted = isPrimary && isRoutedSessionView && resumeExhaustedSessionId === routedSessionId
+  const chatOwner = useFreeTierChatSurface(isPrimary, selectedSessionId, composerScope.connectionId)
+  const { ownerConnectionId, readOnly: readOnlyByFreeTier, routeOwner, writable } = chatOwner
+  const connection = useChatConnectionStatus({
+    connectionId: composerScope.connectionId, hasPaintedTranscript: !messagesEmpty, isPrimary, onRetryResume,
+    ownerConnectionId, ownerRoute: routeOwner, profile: composerScope.profile,
+    resumeError, resumeId: routedSessionId
+  })
 
   const routedHasHistory = Boolean(
     routedSessionId &&
     sessions.some(session => sessionMatchesStoredId(session, routedSessionId) && sessionShouldHaveTranscript(session))
   )
 
+  // Session is still loading if the route references a session we haven't
+  // resumed yet. Brand-new routed drafts are empty on purpose once a runtime
+  // is bound. A session the list already knows has history must keep the
+  // loader up until a display-authoritative transcript arrives — including
+  // the unproven warm-cache hold, where the runtime is bound but messages
+  // are still suppressed.
   const loadingSession = routedSessionIsLoading({
     activeSessionId,
     knownHistory: routedHasHistory,
     messagesEmpty,
-    resumeExhausted,
+    resumeExhausted: connection.blocksFullPane,
     routeSessionMismatch,
     routedSessionView: isRoutedSessionView
   })
 
-  const chatOwner = useFreeTierChatSurface(isPrimary, selectedSessionId, composerScope.connectionId)
-  const { ownerConnectionId, readOnly: readOnlyByFreeTier, routeOwner, writable } = chatOwner
   const composerEmpty = composerShowsEmpty(messagesEmpty, routedHasHistory, loadingSession)
   const threadLoading = threadLoadingState(loadingSession, busy, awaitingResponse, lastVisibleIsUser)
 
-  const showChatBar = useShowChatBar({ resumeExhausted })
+  const showChatBar = useShowChatBar({ resumeExhausted: connection.blocksFullPane })
   const awaitingInput = useStore(composerScope.$awaitingInput)
 
   const threadKey = selectedSessionId || activeSessionId || (isRoutedSessionView ? location.pathname : 'new')
@@ -748,8 +759,9 @@ const ChatViewContent = memo(function ChatViewContent({
         onEdit={onEdit}
         onReload={onReload}
         onThreadMessagesChange={onThreadMessagesChange}
-        readOnly={readOnlyByFreeTier}
+        readOnly={readOnlyByFreeTier || Boolean(connection.notice)}
         routeOwner={routeOwner}
+        sessionKey={composerSessionKey(queueSessionKey, activeSessionId)}
         suppressMessages={routeSessionMismatch}
       >
         <div
@@ -773,7 +785,7 @@ const ChatViewContent = memo(function ChatViewContent({
           />
           {classicPrimary && <IntroCopy />}
           <ChatDiscovery primary={isPrimary} routedSessionId={routedSessionId} />
-          {resumeExhausted && routedSessionId && (
+          {connection.blocksFullPane && routedSessionId && (
             <ResumeExhaustedOverlay onRetryResume={onRetryResume} sessionId={routedSessionId} />
           )}
           {showChatBar && <ScrollToBottomButton sessionId={activeSessionId} />}
@@ -791,6 +803,7 @@ const ChatViewContent = memo(function ChatViewContent({
             >
               <ChatBar
                 busy={busy}
+                connection={connection}
                 cwd={currentCwd}
                 disabled={composerLanding.disabled}
                 focusKey={activeSessionId}

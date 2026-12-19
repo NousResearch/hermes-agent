@@ -690,6 +690,20 @@ The `_previous_summary` field on the compressor instance stores the last summary
 text for this purpose. A deterministic fallback summary is stored there too, since
 it is the handoff the transcript now carries.
 
+### Rapid-refill pause
+
+A compaction can clear the threshold by only a sliver, when the system prompt,
+tool schemas and verbatim tail already sit near it, and then refill within a
+call or two. After three consecutive compactions that leave less than 10% of the
+threshold free (judged by the provider's real prompt count) and are back over it
+within three calls, automatic compaction pauses and Hermes warns once, naming the
+floor and suggesting `/compress <topic>` for a narrower summary or `/new`. The
+pause covers only elective passes: provider-proven overflow recovery and manual
+`/compress` still run. A refill caused by one large new input (a single step of at
+least 25% of the threshold, such as an attachment) neither counts toward the pause
+nor resets it, and any compaction that frees real headroom lifts it. The state is
+in memory, so a rebuilt agent starts unpaused (`agent/context_compressor_refill.py`).
+
 ### Prepared compaction
 
 With `compression.prepare_ahead` on (the default; read at agent construction, so it takes effect on the next

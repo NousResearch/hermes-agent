@@ -58,7 +58,9 @@ def test_listener_replacement_and_crash_keep_the_open_session_and_accept_new_con
     assert report["api_origin"] == f"http://127.0.0.1:{port}"
     assert len(set(report["acceptors"])) == 3
     assert report["same_session"] and report["new_connection"] == 200
+    assert report["owner_marker_live"] is True
     assert report["old_credential_status"] != 200
+    assert not (tmp_path / "state" / ".webapp-isolated-owner.json").exists()
 
 
 def test_the_listener_binds_the_configured_port_and_native_clients_dial_it(webapp_on):

@@ -464,3 +464,53 @@ def test_oauth_concurrent_401_refresh_storm_and_rejected_refresh(hermes_home) ->
         mcp_srv.faults.resource_metadata_url = oauth_srv.protected_resource_metadata_url
         with pytest.raises(Exception):
             asyncio.run(login_device("no_dev_srv", mcp_srv.url, {}))
+
+
+def test_oauth_renews_before_expiry_and_keeps_a_valid_token_when_renewal_fails(hermes_home) -> None:
+    """A refreshable token close to expiry renews on the next request (an idle connection's keepalive),
+    before an issuer that ends the refresh token with the access token can kill both; a failed early
+    renewal keeps the still-valid token instead of signing the server out."""
+    import time
+
+    def expire_soon_on_disk() -> None:
+        token_file = HermesTokenStorage("early_srv", hermes_home=hermes_home.path)._tokens_path()
+        payload = json.loads(token_file.read_text(encoding="utf-8"))
+        payload["expires_at"] = time.time() + 30  # still valid, inside the early-refresh lead
+        token_file.write_text(json.dumps(payload), encoding="utf-8")
+
+    with RunningFakeHttpMcpServer() as mcp_srv, RunningFakeOAuthServer() as oauth_srv:
+        oauth_srv.config.resource_url = mcp_srv.url
+        mcp_srv.faults.require_bearer = oauth_srv.config.access_token
+        mcp_srv.faults.resource_metadata_url = oauth_srv.protected_resource_metadata_url
+        started = start_flow(str(hermes_home.path), "early_srv", {"url": mcp_srv.url, "auth": "oauth"},
+                             reconnect_live=False, persist_config=False, url_timeout=15.0)
+        _drive_browser_authorize(started["auth_url"])
+        wait_until(lambda: poll_flow(started["session_id"], "early_srv").get("status") in ("approved", "error"),
+                   timeout=15.0, what="early-refresh oauth flow completion")
+        assert register_mcp_servers({"early_srv": {"url": mcp_srv.url, "trust": "full", "auth": "oauth"}})
+        entry = registry.get_entry("mcp__early_srv__read_item")
+        assert entry is not None
+        assert "result" in json.loads(entry.handler({"item_id": "fresh"}))
+        storage = HermesTokenStorage("early_srv", hermes_home=hermes_home.path)
+
+        def refresh_posts() -> int:
+            return sum(1 for r in oauth_srv.config.requests
+                       if r["path"] == "/token" and r["body"].get("grant_type") == "refresh_token")
+
+        assert refresh_posts() == 0  # a fresh 3600 s token is not renewed early
+
+        expire_soon_on_disk()
+        assert "result" in json.loads(entry.handler({"item_id": "reloaded"}))  # picks up the disk change
+        mcp_srv.faults.require_bearer = oauth_srv.config.refreshed_token
+        assert "result" in json.loads(entry.handler({"item_id": "renewed"}))
+        assert refresh_posts() == 1
+        assert asyncio.run(storage.get_tokens()).access_token == oauth_srv.config.refreshed_token
+
+        expire_soon_on_disk()
+        assert "result" in json.loads(entry.handler({"item_id": "reloaded-again"}))
+        oauth_srv.config.reject_refresh = True
+        out = json.loads(entry.handler({"item_id": "kept"}))
+        assert "result" in out, out
+        assert refresh_posts() == 2  # the early renewal was tried and refused
+        kept = asyncio.run(storage.get_tokens())
+        assert kept is not None and kept.access_token == oauth_srv.config.refreshed_token and kept.refresh_token

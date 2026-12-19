@@ -73,6 +73,9 @@ class SessionDeviceRoute:
 
     def request(self, method: str, params: dict, *, timeout: float,
                 cancelled: Callable[[], bool] = lambda: False) -> dict:
+        if not _allows_user_device(self.authority, self.session_id):
+            release_session_devices(self.authority, [self.session_id])
+            raise DeviceRequestError(0, "Execution on this computer is only available in local chats")
         live = self.authority.sessions.get(self.session_id)
         if self.withdrawn:
             raise DeviceRequestError(0, "the user turned off Execution on this computer")
@@ -163,12 +166,16 @@ def declare(transport, device: Optional[Mapping[str, Any]]) -> None:
                 _routes[key] = type(route)(route.authority, route.session_id, device, transport)
 
 
-def _messaging_conversation(authority, session_id) -> bool:
-    """*session_id* is a messaging platform's conversation (a channel, a group, someone's DM): a Desktop
-    opening it only reads it. Its turns come from that platform's senders, never from the person at
-    that computer, so it never becomes the conversation's device (nor reaches a child it delegates)."""
+def _allows_user_device(authority, session_id) -> bool:
+    """True only when *session_id* is an explicitly local conversation (``Platform.LOCAL``), or belongs
+    to the legacy local-only sidecar (which has no live-session table). Every messaging-platform
+    conversation (channels, groups, DMs — including the operator's own messaging DMs) and any
+    unregistered or source-less authority session fails closed so neither its turns nor delegated
+    children can reach the user's computer."""
+    if getattr(authority, "allows_unregistered_local_device", False):
+        return True
     source = getattr(authority.sessions.get(session_id), "source", None)
-    return source is not None and source.platform != Platform.LOCAL
+    return source is not None and source.platform == Platform.LOCAL
 
 
 def withdraw_only(transport, device: Optional[Mapping[str, Any]]) -> None:
@@ -211,7 +218,7 @@ def note_connection(authority, session_id, transport, *, route_type: type[Sessio
     session's sticky device; any other changes nothing. *route_type* is how its requests travel
     (the legacy sidecar's: ``tui_gateway/user_device_sidecar.py``)."""
     device = getattr(transport, "user_device", None)
-    if not isinstance(device, Mapping) or _messaging_conversation(authority, session_id):
+    if not isinstance(device, Mapping) or not _allows_user_device(authority, session_id):
         return
     key = _key(authority, session_id)
     if _draining(authority):
@@ -243,15 +250,14 @@ def note_connection(authority, session_id, transport, *, route_type: type[Sessio
 def session_route(authority, session_id) -> Optional[SessionDeviceRoute]:
     """The session's sticky device route; a session with none adopts a device-declaring viewer that
     is attached right now (it declared after it attached)."""
+    if not _allows_user_device(authority, session_id):
+        # Release any stale route if the session's source ceased to be local (e.g. after /handoff).
+        release_session_devices(authority, [session_id])
+        return None
     with _lock:
         route = _routes.get(_key(authority, session_id))
     if route is not None:
-        if not _messaging_conversation(authority, session_id):
-            return route
-        # ``/handoff`` moved this Desktop chat onto a messaging platform since it took the device: its
-        # turns now come from that platform's senders, so the computer lets go of it (and its children).
-        release_session_devices(authority, [session_id])
-        return None
+        return route
     stream = getattr(authority.sessions.get(session_id), "event_stream", None)
     transports = stream.fanout.transports() if stream is not None else []
     for transport in reversed(transports):

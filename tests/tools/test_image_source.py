@@ -714,3 +714,73 @@ class TestHeicDetection:
         path, _mime, err = vt._normalize_to_supported_image(broken, "image/avif")
         assert path is None
         assert "AV1" in err or "Pillow" in err
+
+
+class TestTiffDetection:
+    """TIFF pastes (e.g. from macOS clipboard managers) are sniffed from both little-
+    and big-endian TIFF headers and normalized to PNG without blowing out 16-bit grayscale."""
+
+    @pytest.mark.parametrize("header", [b"II*\x00\x08\x00\x00\x00", b"MM\x00*\x00\x00\x00\x08"])
+    def test_tiff_magic_detected(self, header):
+        from tools.vision_tools_image_prep import _detect_image_mime_type_from_bytes
+        assert _detect_image_mime_type_from_bytes(header) == "image/tiff"
+
+    @pytest.mark.asyncio
+    async def test_tiff_resolves_and_normalizes_to_png(self, tmp_path, monkeypatch):
+        pytest.importorskip("PIL")
+        from PIL import Image
+        from tools import vision_tools_image_prep as vt
+        isrc = _reload(monkeypatch, tmp_path / "hermes")
+        monkeypatch.setenv("TERMINAL_ENV", "local")
+
+        tiff = tmp_path / "clip.tiff"
+        Image.new("RGBA", (12, 8), (20, 140, 220, 255)).save(str(tiff), format="TIFF")
+
+        res = await isrc.resolve_image_source(str(tiff), isrc.ResolveContext())
+        assert res.mime == "image/tiff"
+
+        path, mime, err = vt._normalize_to_supported_image(tiff, "image/tiff")
+        assert err is None
+        assert mime == "image/png"
+        try:
+            assert path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+        finally:
+            path.unlink()
+
+    def test_16bit_grayscale_tiff_normalizes_both_endiannesses_without_clipping(self, tmp_path, monkeypatch):
+        pytest.importorskip("PIL")
+        import struct
+        from PIL import Image
+        from tools import vision_tools_image_prep as vt
+        _reload(monkeypatch, tmp_path / "hermes")
+
+        # Little-endian I;16 via Pillow
+        le_tiff = tmp_path / "gray16_le.tiff"
+        Image.new("I;16", (8, 8), 32768).save(str(le_tiff), format="TIFF")
+        path, mime, err = vt._normalize_to_supported_image(le_tiff, "image/tiff")
+        assert err is None and mime == "image/png"
+        try:
+            with Image.open(path) as converted:
+                assert converted.mode == "L"
+                assert converted.getpixel((0, 0)) == 128
+        finally:
+            path.unlink()
+
+        # Big-endian I;16B (MM\x00*) with 0, 32768, 65535 -> 0, 128, 255
+        pixels = struct.pack(">3H", 0, 32768, 65535)
+        entries = [
+            (256, 4, 1, 3), (257, 4, 1, 1), (258, 3, 1, 16 << 16), (259, 3, 1, 1 << 16),
+            (262, 3, 1, 1 << 16), (273, 4, 1, 8), (277, 3, 1, 1 << 16), (278, 4, 1, 1), (279, 4, 1, 6),
+        ]
+        ifd = struct.pack(">H", len(entries)) + b"".join(struct.pack(">HHII", *e) for e in entries) + struct.pack(">I", 0)
+        be_tiff = tmp_path / "gray16_be.tiff"
+        be_tiff.write_bytes(b"MM\x00*" + struct.pack(">I", 8 + len(pixels)) + pixels + ifd)
+
+        path, mime, err = vt._normalize_to_supported_image(be_tiff, "image/tiff")
+        assert err is None and mime == "image/png"
+        try:
+            with Image.open(path) as converted:
+                assert converted.mode == "L"
+                assert [converted.getpixel((x, 0)) for x in range(3)] == [0, 128, 255]
+        finally:
+            path.unlink()

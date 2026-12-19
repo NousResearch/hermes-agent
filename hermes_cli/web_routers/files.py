@@ -257,7 +257,8 @@ _FS_MIME_TYPES = {
     ".jpeg": "image/jpeg", ".jpg": "image/jpeg", ".m4a": "audio/mp4", ".mkv": "video/x-matroska",
     ".mov": "video/quicktime", ".mp3": "audio/mpeg", ".mp4": "video/mp4", ".ogg": "audio/ogg",
     ".opus": "audio/ogg; codecs=opus", ".png": "image/png", ".svg": "image/svg+xml",
-    ".wav": "audio/wav", ".webm": "video/webm", ".webp": "image/webp",
+    ".tif": "image/tiff", ".tiff": "image/tiff", ".wav": "audio/wav", ".webm": "video/webm",
+    ".webp": "image/webp",
 }
 
 
@@ -743,12 +744,14 @@ def _chat_image_extension(data: bytes) -> str | None:
     return None
 
 
-# HEIC/AVIF pastes (iPhone photos on macOS arrive as HEIC behind an image/png data URL) are
-# re-encoded to PNG. Dimensions are checked before decoding so a small file cannot claim a huge
-# canvas, and camera-sized photos shrink to a 2048 px long edge; screenshots keep every pixel.
+# Non-web raster pastes (iPhone HEIC/AVIF photos, or TIFF images from macOS clipboard managers
+# like Raycast) are re-encoded to PNG. Dimensions are checked before decoding so a small file
+# cannot claim a huge canvas, and camera-sized photos shrink to a 2048 px long edge; screenshots
+# keep every pixel.
 _HEIF_MAX_DECODE_PIXELS = 100_000_000
 _HEIF_DOWNSCALE_PIXELS = 4_000_000
 _HEIF_MAX_EDGE = 2048
+_TRANSCODABLE_CHAT_IMAGE_MIMES = frozenset({"image/heic", "image/avif", "image/tiff"})
 
 
 def _transcode_heif_to_png(data: bytes) -> bytes | None:
@@ -756,27 +759,27 @@ def _transcode_heif_to_png(data: bytes) -> bytes | None:
 
     try:
         from PIL import Image
+        from tools.vision_tools_image_prep import _convert_image_for_png
     except ImportError:
         return None
     try:
         import pillow_heif
 
         pillow_heif.register_heif_opener()
-    except ImportError:  # Pillow still decodes AVIF natively
+    except ImportError:  # Pillow still decodes AVIF and TIFF natively
         pass
     try:
         with Image.open(BytesIO(data)) as image:
             if image.width * image.height > _HEIF_MAX_DECODE_PIXELS:
                 return None
-            if image.width * image.height > _HEIF_DOWNSCALE_PIXELS:
-                image.thumbnail((_HEIF_MAX_EDGE, _HEIF_MAX_EDGE), Image.Resampling.LANCZOS)
-            if image.mode not in {"RGB", "RGBA", "L"}:
-                image = image.convert("RGBA")
+            converted = _convert_image_for_png(image)
+            if converted.width * converted.height > _HEIF_DOWNSCALE_PIXELS:
+                converted.thumbnail((_HEIF_MAX_EDGE, _HEIF_MAX_EDGE), Image.Resampling.LANCZOS)
             out = BytesIO()
-            image.save(out, format="PNG")
+            converted.save(out, format="PNG")
             return out.getvalue()
     except (OSError, ValueError, Image.DecompressionBombError) as exc:
-        logger.info("chat image upload: could not transcode HEIF to PNG: %s", exc)
+        logger.info("chat image upload: could not transcode image to PNG: %s", exc)
         return None
 
 
@@ -791,13 +794,16 @@ def _decode_chat_image_upload(payload: ChatImageUpload) -> tuple[bytes, str, str
     if ext not in _CHAT_IMAGE_ALLOWED_EXTENSIONS:
         from tools.vision_tools_image_prep import _detect_image_mime_type_from_bytes
 
-        heif_mime = _detect_image_mime_type_from_bytes(data[:64])
-        if heif_mime in {"image/heic", "image/avif"}:
+        sniffed_mime = _detect_image_mime_type_from_bytes(data[:64])
+        if sniffed_mime in _TRANSCODABLE_CHAT_IMAGE_MIMES:
             png = _transcode_heif_to_png(data)
             if png is None:
                 raise HTTPException(
-                    status_code=400, detail=f"Could not convert {heif_mime} image; save it as PNG or JPEG first",
+                    status_code=400, detail=f"Could not convert {sniffed_mime} image; save it as PNG or JPEG first",
                 )
+            if len(png) > _CHAT_IMAGE_UPLOAD_MAX_BYTES:
+                mb = _CHAT_IMAGE_UPLOAD_MAX_BYTES // (1024 * 1024)
+                raise HTTPException(status_code=413, detail=f"Image is too large; cap is {mb} MB")
             return png, "image/png", ".png"
         raise HTTPException(status_code=400, detail="Unsupported image type")
     return data, mime_type, ext

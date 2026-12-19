@@ -31,10 +31,13 @@ import type { ImageDetachResponse } from '../../types'
 import { type DropFailure, dropWarning } from './drop-warning'
 
 const IMAGE_EXTENSION_PATTERN = /\.(png|jpe?g|gif|webp|bmp|tiff?|svg|ico)$/i
-// Formats accepted by POST /api/chat/image-upload (_CHAT_IMAGE_ALLOWED_EXTENSIONS in
-// hermes_cli/web_routers/files.py). Promoting SVG/ICO/TIFF from a mixed file picker would
-// fail on Send instead of attaching them as @file: references.
+// Formats promoted from a mixed file picker into image chips. SVG/ICO are rejected by
+// POST /api/chat/image-upload, and TIFF stays a @file: reference from mixed picks so multi-page
+// TIFF documents aren't flattened to page 1 (explicit image picks, drops, and pastes still
+// attach TIFF as an image chip and transcode to PNG on upload).
 const SENDABLE_IMAGE_EXTENSION_PATTERN = /\.(png|jpe?g|gif|webp|bmp)$/i
+// Raster formats Chromium cannot decode inside <img>; skip creating broken blob:/data: previews.
+const UNRENDERABLE_PREVIEW_EXTENSION_PATTERN = /\.tiff?$/i
 
 const BLOB_MIME_EXTENSION: Record<string, string> = {
   'image/bmp': '.bmp',
@@ -51,6 +54,14 @@ function blobExtension(blob: Blob): string {
   const mime = normalize(blob.type.split(';')[0])
 
   return BLOB_MIME_EXTENSION[mime] || '.png'
+}
+
+function isRenderablePreviewBlob(blob: Blob): boolean {
+  if (normalize(blob.type.split(';')[0]) === 'image/tiff') {
+    return false
+  }
+
+  return !(blob instanceof File && UNRENDERABLE_PREVIEW_EXTENSION_PATTERN.test(blob.name))
 }
 
 export function isImagePath(filePath: string): boolean {
@@ -645,7 +656,11 @@ export function useComposerActions({
         // base64-loads the full image over IPC (Windows freeze on Explorer
         // drag-drop — #63682). Path-only picks keep the queued IPC thumbnail
         // path; blob previews skip the read entirely.
-        if (previewSource && previewSource.size > 0) {
+        if (UNRENDERABLE_PREVIEW_EXTENSION_PATTERN.test(filePath)) {
+          return true
+        }
+
+        if (previewSource && previewSource.size > 0 && isRenderablePreviewBlob(previewSource)) {
           const previewUrl = URL.createObjectURL(previewSource)
 
           scope.updateIfCurrent(baseAttachment, { previewUrl })
@@ -725,9 +740,10 @@ export function useComposerActions({
         }
 
         // Reuse the in-hand blob for the chip preview — do not re-read the
-        // just-written temp file as a data URL. A late component unmount must
-        // not leak the attach: attach only while still current.
-        return isCurrent() ? attachImagePath(savedPath, blob) : false
+        // just-written temp file as a data URL. Skip blobs Chromium cannot render
+        // (e.g. image/tiff) so browser-staged PNGs load their transcoded thumbnail
+        // and native TIFF saves fall back cleanly to the image icon.
+        return isCurrent() ? attachImagePath(savedPath, isRenderablePreviewBlob(blob) ? blob : undefined) : false
       } catch (err) {
         notifyError(err, copy.imageAttachFailed)
 
@@ -750,7 +766,7 @@ export function useComposerActions({
         filters: [
           {
             name: t.composer.images,
-            extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'tiff']
+            extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'tif', 'tiff']
           }
         ]
       })

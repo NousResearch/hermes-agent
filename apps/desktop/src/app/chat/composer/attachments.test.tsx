@@ -283,4 +283,59 @@ describe('AttachmentList', () => {
 
     expect(onRemove).toHaveBeenCalledWith('image-0')
   })
+
+  it('falls back from a broken image thumbnail to the kind icon and recovers when src changes', async () => {
+    const broken: ComposerAttachment = {
+      id: 'img-tiff',
+      kind: 'image',
+      label: 'clip.tiff',
+      path: '/tmp/clip.tiff',
+      previewUrl: 'data:image/tiff;base64,TU0AKg=='
+    }
+
+    const { container, rerender } = await renderWithI18n(<AttachmentList attachments={[broken]} />)
+    const img = screen.getByAltText<HTMLImageElement>('clip.tiff')
+
+    await act(async () => {
+      fireEvent.error(img)
+    })
+
+    expect(screen.queryByAltText('clip.tiff')).toBeNull()
+    expect(container.querySelector('[data-slot="composer-attachment"] svg')).not.toBeNull()
+
+    await act(async () => {
+      rerender(
+        <I18nProvider configClient={{ getConfig: async () => ({}), saveConfig: async () => ({ ok: true }) }}>
+          <AttachmentList attachments={[{ ...broken, previewUrl: DATA_URL }]} />
+        </I18nProvider>
+      )
+    })
+
+    expect(screen.getByAltText<HTMLImageElement>('clip.tiff').getAttribute('src')).toBe(DATA_URL)
+  })
+
+  it('does not open a broken lightbox when clicking an unrenderable local .tiff chip', async () => {
+    const readFileDataUrl = vi.fn(async () => 'data:image/tiff;base64,TU0AKg==')
+
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { readFileDataUrl }
+    })
+
+    const tiffChip: ComposerAttachment = {
+      id: 'img-native-tiff',
+      kind: 'image',
+      label: 'clip.tiff',
+      path: '/tmp/clip.tiff'
+    }
+
+    await renderWithI18n(<AttachmentList attachments={[tiffChip]} />)
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /clip\.tiff/ }))
+    })
+
+    expect(readFileDataUrl).not.toHaveBeenCalled()
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
 })

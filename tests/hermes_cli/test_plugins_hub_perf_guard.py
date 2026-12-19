@@ -190,3 +190,34 @@ def test_plugin_install_endpoint_invalidates_hub_cache(monkeypatch):
 
     _web_server_dashboard._merged_plugins_hub()
     assert calls["discover"] == 2
+
+
+def test_plugins_hub_reuses_the_manifest_across_polling_clients(monkeypatch, tmp_path):
+    """The dashboard re-polls this payload on a timer; a 5 s TTL meant a client polling every 20 s
+    missed the cache every single time and paid a full hub rebuild on each poll."""
+    tools_registry.invalidate_check_fn_cache()
+    _web_server_dashboard._invalidate_plugins_hub_cache()
+
+    builds = {"n": 0}
+
+    def _discover():
+        builds["n"] += 1
+        return list(_PLUGIN_ROW)
+
+    _patch_minimal_hub_dependencies(monkeypatch, check_fn=lambda: False, discover_all_plugins=_discover)
+    monkeypatch.setattr(_cfg_mod, "get_hermes_home", lambda: tmp_path)
+
+    first = _web_server_dashboard._merged_plugins_hub()
+    second = _web_server_dashboard._merged_plugins_hub()
+    assert builds["n"] == 1, "a cache hit must not rebuild the manifest"
+    assert second["plugins"] == first["plugins"]
+
+    # force_refresh stays the escape hatch — the TTL must not turn into "never rebuild".
+    _web_server_dashboard._merged_plugins_hub(force_refresh=True)
+    assert builds["n"] == 2
+
+
+def test_plugins_hub_cache_ttl_outlives_a_poll_interval():
+    """Guard the constant itself: the dashboard polls on a tens-of-seconds timer, so a TTL shorter
+    than a minute is a cache that never hits."""
+    assert _web_server_dashboard._PLUGINS_HUB_CACHE_TTL_SECONDS >= 60.0

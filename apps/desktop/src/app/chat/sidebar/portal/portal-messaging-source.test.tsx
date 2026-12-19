@@ -10,11 +10,7 @@ import { RootTooltipProvider } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { en } from '@/i18n/en'
 import { MESSAGING_SESSION_SOURCE_IDS, messagingSessionSource, sessionSourceLabel } from '@/lib/session-source'
-import {
-  bindDesktopMetrics,
-  captureDesktopMetricsGate,
-  resetDesktopMetricsForTests
-} from '@/store/desktop-metrics'
+import { bindDesktopMetrics, captureDesktopMetricsGate, resetDesktopMetricsForTests } from '@/store/desktop-metrics'
 import {
   immediateMetricsLocks,
   setMetricsGate,
@@ -288,7 +284,9 @@ describe('HADESK-611: conditional Source -> Hide messaging chats filter', () => 
     // Checking Hide messaging chats shows "Messaging chats hidden" summary and keeps the menu item visible.
     fireEvent.click(checkbox)
     expect($sidebarHideMessaging.get()).toBe(true)
-    expect(screen.getByRole('menuitemcheckbox', { name: en.sidebar.filter.hideMessagingChats }).getAttribute('aria-checked')).toBe('true')
+    expect(
+      screen.getByRole('menuitemcheckbox', { name: en.sidebar.filter.hideMessagingChats }).getAttribute('aria-checked')
+    ).toBe('true')
     fireEvent.keyDown(window.document.activeElement ?? window.document.body, { key: 'Escape' })
 
     const bar = screen.getByRole('status')
@@ -304,7 +302,13 @@ describe('HADESK-611: conditional Source -> Hide messaging chats filter', () => 
   it('hides all messaging chats while keeping local chats, composing with status/archived without mutating rows', () => {
     const tg = makeSessionInfo({ archived: false, id: 'tg-1', source: 'telegram', title: 'Telegram', unread: true })
     const sl = makeSessionInfo({ archived: false, id: 'sl-1', source: 'slack', title: 'Slack', unread: false })
-    const locUnread = makeSessionInfo({ archived: false, id: 'loc-1', source: 'desktop', title: 'Local unread', unread: true })
+    const locUnread = makeSessionInfo({
+      archived: false,
+      id: 'loc-1',
+      source: 'desktop',
+      title: 'Local unread',
+      unread: true
+    })
     const locIdle = makeSessionInfo({ archived: false, id: 'loc-2', source: 'cli', title: 'Local idle', unread: false })
     const dots: Record<string, SessionDotState> = {
       'loc-1': 'unread',
@@ -381,9 +385,7 @@ describe('HADESK-611: consent-gated product analytics', () => {
     await settleMetrics()
 
     const featureCalls = () =>
-      calls
-        .filter(([method]) => method === 'shared_metrics.desktop_feature_use')
-        .map(([, params]) => params.area)
+      calls.filter(([method]) => method === 'shared_metrics.desktop_feature_use').map(([, params]) => params.area)
 
     expect(featureCalls()).toEqual(['sidebar_messaging_eligible', 'sidebar_messaging_hidden'])
     expect(storedMetricsAggregate()).not.toContain('ia.messaging_filter.hidden')
@@ -540,9 +542,7 @@ describe('HADESK-611: consent-gated product analytics', () => {
       await settleMetrics()
 
       const areas = () =>
-        calls
-          .filter(([method]) => method === 'shared_metrics.desktop_feature_use')
-          .map(([, params]) => params.area)
+        calls.filter(([method]) => method === 'shared_metrics.desktop_feature_use').map(([, params]) => params.area)
 
       expect(areas()).toEqual(['sidebar_messaging_eligible', 'sidebar_messaging_hidden'])
 
@@ -687,10 +687,7 @@ describe('HADESK-611: consent-gated product analytics', () => {
     expect(messagingSessionSource('otherplugin')).toBe('otherplugin')
 
     const filtered = filterPortalSessions(
-      [
-        makeSessionInfo({ id: 'op-1', source: 'otherplugin' }),
-        makeSessionInfo({ id: 'loc-1', source: 'desktop' })
-      ],
+      [makeSessionInfo({ id: 'op-1', source: 'otherplugin' }), makeSessionInfo({ id: 'loc-1', source: 'desktop' })],
       [],
       {},
       true

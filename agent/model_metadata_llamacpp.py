@@ -1,4 +1,4 @@
-"""llama.cpp context-window probes (sibling of ``model_metadata``)."""
+"""llama.cpp context-window and vision probes (sibling of ``model_metadata``)."""
 
 from __future__ import annotations
 
@@ -118,3 +118,96 @@ def _apply_llamacpp_props(cache: dict[str, dict[str, Any]], request_candidate: s
         child_ctx = child_ctx or launch_ctx_from_args(status.get("args"), cache[child_id].get("context_length"))
         if child_ctx:
             cache[child_id]["context_length"] = child_ctx
+
+
+def _vision_from_models(get, server_url: str, model: str) -> Optional[bool]:
+    """Read the router's model-scoped metadata without loading a worker."""
+    resp = get(f"{server_url}/v1/models")
+    if resp.status_code != 200:
+        return None
+    entries = _json_object(resp).get("data")
+    if not isinstance(entries, list):
+        return None
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("owned_by") != "llamacpp":
+            continue
+        aliases = entry.get("aliases")
+        if entry.get("id") != model and not (isinstance(aliases, list) and model in aliases):
+            continue
+        architecture = entry.get("architecture")
+        inputs = architecture.get("input_modalities") if isinstance(architecture, dict) else None
+        if not (isinstance(inputs, list) and inputs and all(isinstance(value, str) for value in inputs)):
+            return None
+        if "image" in inputs:
+            return True
+        # Offline metadata may default to ["text"] if model files are unavailable.
+        # Only a loaded model's negative verdict is authoritative.
+        status = entry.get("status")
+        return False if isinstance(status, dict) and status.get("value") == "loaded" else None
+    return None
+
+
+def _vision_from_props(get, server_url: str, model: str) -> Optional[bool]:
+    """Older servers may only expose modalities through /props."""
+    for path in ("/props", "/v1/props"):
+        resp = get(
+            f"{server_url}{path}",
+            params={"model": model, "autoload": "false"},
+        )
+        if resp.status_code != 200:
+            continue
+        modalities = _json_object(resp).get("modalities")
+        if isinstance(modalities, dict):
+            vision = modalities.get("vision")
+            if isinstance(vision, bool):
+                return vision
+        if isinstance(modalities, list) and modalities and all(isinstance(value, str) for value in modalities):
+            return "vision" in modalities
+    return None
+
+
+@model_metadata_http.offline_skip()
+def query_llamacpp_supports_vision(
+    model: str, base_url: str, api_key: str = ""
+) -> Optional[bool]:
+    """Resolve vision per model without loading a worker; cache only positive verdicts."""
+    from agent.model_metadata import _memo_local_probe, _server_root, is_local_endpoint
+    from agent.model_metadata_auth import probe_api_key, probe_memo_key
+
+    if not model or not is_local_endpoint(base_url):
+        return None
+    server_url = _server_root(base_url.strip())
+    credential = probe_api_key(api_key, base_url)
+    key = ("llamacpp_vision", model, *probe_memo_key(base_url.rstrip("/"), credential))
+    verdict = _memo_local_probe(key, lambda: _query_vision(model, server_url, base_url, credential))
+    return None if verdict is None else bool(verdict)
+
+
+def _query_vision(model: str, server_url: str, base_url: str, api_key: object) -> Optional[bool]:
+    import httpx
+
+    from agent.deadline import DeadlineExpired
+    from agent.model_metadata import (
+        _auth_headers,
+        _endpoint_blackholed,
+        _note_if_connect_timeout,
+        detect_local_server_type,
+    )
+
+    if _endpoint_blackholed(server_url):
+        return None
+    try:
+        headers = _auth_headers(api_key, base_url)
+        verify = model_metadata_http.resolve_verify(base_url)
+
+        def get(url, **kwargs):
+            return model_metadata_http.get(url, headers=headers, verify=verify, timeout=2.0, **kwargs)
+
+        verdict = _vision_from_models(get, server_url, model)
+        if verdict is not None:
+            return verdict
+        if detect_local_server_type(base_url, api_key=api_key) == "llamacpp":
+            return _vision_from_props(get, server_url, model)
+    except (httpx.HTTPError, OSError, DeadlineExpired) as exc:
+        _note_if_connect_timeout(exc, server_url)
+    return None

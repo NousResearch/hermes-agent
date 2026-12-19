@@ -1007,6 +1007,31 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         bind_issuer_from_context(self.context)
         await self.context.storage.set_tokens(token_response)
 
+    @staticmethod
+    async def _hermes_error_excerpt(response, limit: int = 200) -> str:
+        """Readable text from a non-2xx body, the RFC 6749 error pair first.
+
+        The auth flow hands this handler a STREAMING response whose body is still unread, so
+        touching ``response.text`` first raised ResponseNotRead and buried the provider's real
+        error behind a transport bug. Read the body explicitly; when it cannot be read at all,
+        the status line is the whole message and that is still better than a crash. httpx and
+        httpx2 carry separate exception trees, so the guard names neither."""
+        try:
+            await response.aread()
+            text = response.text
+        except Exception:
+            return ""
+        try:
+            payload = json.loads(text)
+        except ValueError:
+            payload = None
+        if isinstance(payload, dict):
+            code = payload.get("error")
+            description = payload.get("error_description") or payload.get("error_message")
+            if isinstance(code, str) and code:
+                text = f"{code}: {description}" if isinstance(description, str) and description else code
+        return " ".join(re.sub(r"<[^>]+>", " ", text).split())[:limit]
+
     async def _handle_token_response(self, response):
         """Accept any 2xx token response; a 2xx body (it carries the tokens) never reaches an error.
 
@@ -1015,8 +1040,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         tag-stripped, redacted excerpt rides along with the status."""
         from mcp.client.auth.oauth2 import OAuthTokenError
         if not (200 <= response.status_code < 300):
-            excerpt = " ".join(re.sub(r"<[^>]+>", " ", response.text).split())[:200]
-            raise OAuthTokenError(f"Token exchange failed ({response.status_code}): {_sanitize_error(excerpt)}".rstrip(": "))
+            excerpt = _sanitize_error(await self._hermes_error_excerpt(response))
+            raise OAuthTokenError(f"Token exchange failed ({response.status_code}): {excerpt}".rstrip(": "))
         from httpx import HTTPError
         from mcp.client.auth.utils import handle_token_response_scopes
         try:

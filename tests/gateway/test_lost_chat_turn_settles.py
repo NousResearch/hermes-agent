@@ -109,15 +109,16 @@ def _accept(booted, chat, captured):
     """The gateway's acceptance point (``commit_and_publish``): the result's settled outcome, and a
     ``completed`` one records the turn's completion. Then the process dies before the settle."""
     from gateway.session_results import prepare_result
-    try:  # the agent fixes the canonical final uid as its result leaves run_conversation
+    try:  # 7f56781c and before: the canonical uid was inferred from the result's tail row
         from agent.conversation_loop import _export_final_message_uid
-    except ImportError:  # before the canonical uid
+    except ImportError:  # now: only finalization's selection sets it (_select below)
         def _export_final_message_uid(_):
             return None
     row = {'admission_id': chat.lost.admission_id, 'generation': chat.lost.generation,
            'target_session_id': chat.lost.target_session_id, 'payload': {'text': 'book the flight 42'}}
     value = captured['result']
-    _export_final_message_uid(value)
+    if 'final_message_uid' not in value:
+        _export_final_message_uid(value)
     present = captured.pop('present', None)
     if present is not None:
         value['final_response'] = present(value['final_response'])  # presentation after the uid is fixed
@@ -149,6 +150,13 @@ def _finalizing_agent(persistence, sid):
     agent._tool_guardrail_halt_decision = None
     agent.context_compressor = SimpleNamespace(last_prompt_tokens=0)
     return agent
+
+
+def _select(agent, messages, final, recovered=False):
+    """Finalization's reply selection (the tail close): the selected row's uid as a value, or None."""
+    from agent.turn_finalizer import _close_transcript_tail
+    uid = _close_transcript_tail(agent, messages, final, False, recovered)
+    return {'final_message_uid': uid} if isinstance(uid, str) else {}
 
 
 def _turn_copied(runner, booted, chat, monkeypatch):
@@ -187,7 +195,8 @@ def _turn_text(runner, booted, chat, monkeypatch):
     agent = _flushing_agent(booted.persistence, chat.lost.target_session_id)
     messages = [{'role': 'user', 'content': 'book the flight 42'}, {'role': 'assistant', 'content': 'Flight booked.'}]
     agent._flush_messages_to_session_db(messages, [])
-    _accept(booted, chat, {'result': {'final_response': 'Flight booked.', 'completed': True, 'messages': messages}})
+    _accept(booted, chat, {'result': {'final_response': 'Flight booked.', 'completed': True, 'messages': messages,
+                                      **_select(agent, messages, 'Flight booked.')}})
 
 
 def _turn_microcompact(runner, booted, chat, monkeypatch):
@@ -202,7 +211,7 @@ def _turn_microcompact(runner, booted, chat, monkeypatch):
     agent._current_streamed_assistant_text = 'Flight booked.'
     agent._flush_messages_to_session_db(messages, [])
     final, recovered = _recover_final_from_stream(agent, None, False, False)
-    _close_transcript_tail(agent, messages, final, False, recovered)
+    selected = _select(agent, messages, final, recovered)
     compressor = object.__new__(ContextCompressor)
     compressor._session_db = compressor._persistence = booted.persistence
     compressor._session_id, compressor._micro_compact_rolling_summary = sid, 'old exchange'
@@ -211,7 +220,7 @@ def _turn_microcompact(runner, booted, chat, monkeypatch):
     messages = compressor._splice_micro_compact_result(held, *compressor._find_one_exchange(held, 0, len(held)))
     compressor._sync_micro_compact_to_db(messages, held=held, start_watermark=watermark)
     agent._persist_session(messages, [])
-    _accept(booted, chat, {'result': {'final_response': final, 'completed': True, 'messages': messages}})
+    _accept(booted, chat, {'result': {'final_response': final, 'completed': True, 'messages': messages, **selected}})
 
 
 def _turn_codex(runner, booted, chat, monkeypatch):
@@ -276,7 +285,9 @@ async def _turn_fallback(runner, booted, chat, monkeypatch):
     from types import SimpleNamespace
     from gateway.platforms.event import MessageEvent
     messages = [{'role': 'user', 'content': 'book the flight 42'}, {'role': 'assistant', 'content': 'Flight booked.'}]
-    result = {'agent_persisted': False, 'completed': False, 'final_response': 'Flight booked.', 'messages': messages}
+    # The agent (no writable handle) finalized: its selection is the value the fallback writer carries.
+    result = {'agent_persisted': False, 'completed': False, 'final_response': 'Flight booked.', 'messages': messages,
+              **_select(SimpleNamespace(), messages, 'Flight booked.')}
     prepared = SimpleNamespace(history=[], persist_user_message=None, message_text='book the flight 42',
                                persist_user_timestamp=None, persist_user_display_kind=None, persistence_owner=None)
     await runner._hmwa_persist_turn_transcript(
@@ -311,12 +322,14 @@ def _turn_exact(runner, booted, chat, monkeypatch):
                 raise sqlite3.OperationalError('database or disk is full')
     agent.persistence = agent._session_db = FailingInsert()
     messages.append({'role': 'assistant', 'content': 'Flight booked.'})
+    selected = _select(agent, messages, 'Flight booked.')  # finalization selects it, then its write fails
     try:
         agent._flush_messages_to_session_db(messages, [])
     except sqlite3.DatabaseError:  # the writer's failure, held for retry
         pass
     agent.persistence = agent._session_db = real
-    _accept(booted, chat, {'result': {'final_response': 'Flight booked.', 'completed': True, 'messages': messages}})
+    _accept(booted, chat, {'result': {'final_response': 'Flight booked.', 'completed': True, 'messages': messages,
+                                      **selected}})
 
 
 def _turn_media(runner, booted, chat, monkeypatch):
@@ -327,13 +340,45 @@ def _turn_media(runner, booted, chat, monkeypatch):
                 {'role': 'user', 'content': '[verify before finishing]'},
                 {'role': 'assistant', 'content': 'Flight booked.'}]
     agent._flush_messages_to_session_db(messages, [])
-    _accept(booted, chat, {'result': {'final_response': 'Flight booked.', 'completed': True, 'messages': messages},
+    _accept(booted, chat, {'result': {'final_response': 'Flight booked.', 'completed': True, 'messages': messages,
+                                      **_select(agent, messages, 'Flight booked.')},
                            'present': lambda text: text + '\nMEDIA:/a.png'})
+
+
+def _turn_empty(runner, booted, chat, monkeypatch):
+    """A verify-on-stop draft is durable, then every retry comes back empty (empty_response_exhausted):
+    finalization selects no reply row, so the draft is never this turn's answer."""
+    from types import SimpleNamespace
+    from agent.turn_finalizer import finalize_turn
+    agent = _finalizing_agent(booted.persistence, chat.lost.target_session_id)
+    messages = [{'role': 'user', 'content': 'book the flight 42'},
+                {'role': 'assistant', 'content': 'Draft: all tests passed.'}]  # the gate's nudge is scaffolding
+    agent._flush_messages_to_session_db(messages, [])
+    agent.max_iterations = 10
+    agent.iteration_budget = SimpleNamespace(remaining=5, used=5, max_total=10)
+    agent.quiet_mode = agent.suppress_status_output = True
+    result = finalize_turn(agent, final_response=None, api_call_count=5, interrupted=False, failed=False,
+                           messages=messages, conversation_history=[], effective_task_id='t', turn_id='1',
+                           user_message='book the flight 42', original_user_message='book the flight 42',
+                           _should_review_memory=False, _turn_exit_reason='empty_response_exhausted')
+    assert not result.get('final_message_uid'), result
+    _accept(booted, chat, {'result': result, 'usage': {}})
+
+
+def _turn_prev(runner, booted, chat, monkeypatch):
+    """A history-only early return (no model call this turn) whose messages end on the PREVIOUS turn's
+    durable reply: selection only happens inside the current turn, so it names nothing."""
+    agent = _flushing_agent(booted.persistence, chat.lost.target_session_id)
+    history = [{'role': 'user', 'content': 'previous question'}, {'role': 'assistant', 'content': 'Previous reply.'}]
+    agent._flush_messages_to_session_db(history, [])
+    _accept(booted, chat, {'result': {'final_response': None, 'completed': False, 'failed': False,
+                                      'messages': list(history)}, 'usage': {}})
 
 
 _TURNS = {'copied': _turn_copied, 'interrupted': _turn_interrupted, 'interim': _turn_interim, 'text': _turn_text,
           'microcompact': _turn_microcompact, 'codex': _turn_codex, 'summary': _turn_summary,
-          'fallback': _turn_fallback, 'exact': _turn_exact, 'media': _turn_media}
+          'fallback': _turn_fallback, 'exact': _turn_exact, 'media': _turn_media,
+          'empty': _turn_empty, 'prev': _turn_prev}
 _COMPLETED = ('text', 'microcompact', 'codex', 'summary', 'fallback', 'media')
 
 

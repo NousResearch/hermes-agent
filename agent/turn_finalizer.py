@@ -251,9 +251,14 @@ def _recover_final_from_stream(agent, final_response, interrupted, failed) -> tu
     return final_response, False
 
 
-def _close_transcript_tail(agent, messages, final_response, interrupted, _recovered_from_stream) -> None:
+def _close_transcript_tail(agent, messages, final_response, interrupted, _recovered_from_stream) -> Optional[str]:
     """Shape the transcript tail before the durable snapshot (scaffolding already dropped
-    and ``final_response`` already stream-recovered by the caller)."""
+    and ``final_response`` already stream-recovered by the caller). Returns the uid of the row this
+    decision SELECTS as the turn's reply (the row it appends, fills, or keeps because it already
+    is the reply, a budget-exhaustion draft reused as the summary included), minted on that row
+    now if it has none, so the writer persists it under that identity; None when no row is
+    selected (no reply, an interrupt, a tail that is some other answer)."""
+    selected = None
     # An interrupt can leave a tool result as the tail; close the sequence so strict
     # providers don't see ``tool → user`` (placeholder: final_response is usually empty).
     if interrupted:
@@ -276,7 +281,10 @@ def _close_transcript_tail(agent, messages, final_response, interrupted, _recove
         # (#65919 §7)
         _tail = messages[-1] if messages else None
         if not isinstance(_tail, dict) or _tail.get("role") != "assistant":
-            append_message(messages, {"role": "assistant", "content": final_response})
+            selected = {"role": "assistant", "content": final_response}
+            append_message(messages, selected)
+        elif _tail.get("content") == final_response:
+            selected = _tail  # the reply itself (a text exit, the budget summary or a draft it reuses)
         elif (
             _tail.get("content") != final_response
             and _assistant_row_missing_visible_text(_tail)
@@ -288,6 +296,7 @@ def _close_transcript_tail(agent, messages, final_response, interrupted, _recove
             stamp_message_timestamp(_tail)
             _tail.pop(_DB_PERSISTED_MARKER, None)
             agent._db_flush_scan_prefix = None
+            selected = _tail
 
     # Request is complete, so replace API-local voice/model/skill guidance with the
     # clean user input before the durable snapshot (earlier flushes still needed them).
@@ -296,6 +305,19 @@ def _close_transcript_tail(agent, messages, final_response, interrupted, _recove
     _apply_override = getattr(agent, "_apply_persist_user_message_override", None)
     if callable(_apply_override):
         _apply_override(messages)
+    return _selected_uid(selected)
+
+
+def _selected_uid(selected) -> Optional[str]:
+    """The selected reply row's uid, minted on it now when it has none (its writer then persists that
+    identity, the gateway's fallback writer included)."""
+    if not isinstance(selected, dict):
+        return None
+    from session_rules.turns import message_uid_or_none, mint_uid
+    uid = message_uid_or_none(selected)
+    if uid is None:
+        uid = selected["message_uid"] = mint_uid()
+    return uid
 
 
 def _store_rewrite_on_tail(agent, messages, raw, final) -> None:
@@ -797,9 +819,10 @@ def finalize_turn(
     # the fallible tail-shaping / override / micro-compaction / persist calls — so a
     # raise in any of them can't drop text the user already saw (#95514, #8049).
     saved = False  # stays False when the step raises: those rows are not proven written either
+    final_message_uid = None  # the row finalization SELECTED as this turn's reply (None: no reply row)
 
     def _persist_step():
-        nonlocal final_response, saved
+        nonlocal final_response, saved, final_message_uid
         _drop_transcript_scaffolding(agent, messages)
         final_response, _recovered_from_stream = _recover_final_from_stream(
             agent, final_response, interrupted, failed
@@ -812,7 +835,7 @@ def finalize_turn(
             _raw = final_response
             final_response, _, _ = apply_llm_output_transform(agent, final_response, turn_id=turn_id, logger=logger)
             _store_rewrite_on_tail(agent, messages, _raw, final_response)
-        _close_transcript_tail(agent, messages, final_response, interrupted, _recovered_from_stream)
+        final_message_uid = _close_transcript_tail(agent, messages, final_response, interrupted, _recovered_from_stream)
         if not interrupted and not failed and not vetoed:
             _micro_compact_after_turn(agent, messages, final_response, logger, effective_task_id)
         # A closing save that fails for another reason (a full disk after a lock) must show that cause's steps.
@@ -883,6 +906,9 @@ def finalize_turn(
 
     result = {
         "final_response": final_response,
+        # The selected reply row's identity, carried from the tail close's decision (never inferred
+        # from the transcript's shape); None when finalization selected no row.
+        **({"final_message_uid": final_message_uid} if final_message_uid else {}),
         "last_reasoning": _last_turn_reasoning(messages),
         "messages": messages,
         "api_calls": api_call_count,

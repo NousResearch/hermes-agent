@@ -57,23 +57,6 @@ def _acp_launch(runner, source) -> bool:
 
 
 
-def _mint_final_uid(agent_result, message):
-    """The gateway's fallback writer writes the turn's final reply itself: it mints that reply's uid at
-    write time and exports it as the result's canonical ``final_message_uid`` (agent result and the
-    execution's captured result), unless the agent already fixed one."""
-    from persistence.conversation.turn_completion import is_final_reply
-    from session_rules.turns import message_uid_or_none, mint_uid
-    if not is_final_reply(message):
-        return
-    uid = message_uid_or_none(message) or message.setdefault("message_uid", mint_uid())
-    message["message_uid"] = uid
-    from gateway.session_results import execution_result
-    captured = execution_result.get()
-    for result in (agent_result, captured.get("result") if isinstance(captured, dict) else None):
-        if isinstance(result, dict):
-            result.setdefault("final_message_uid", uid)
-
-
 class GatewayTurnPersistenceMixin:
     @staticmethod
     def _is_intentional_silence(agent_result, response) -> bool:
@@ -697,19 +680,17 @@ class GatewayTurnPersistenceMixin:
                     await store.append_to_transcript(sid, _user_row, skip_db=agent_persisted)
                     if response:
                         reply = {"role": "assistant", "content": response, "timestamp": ts}
-                        if not agent_persisted:
-                            _mint_final_uid(agent_result, reply)
+                        if not agent_persisted and isinstance(agent_result.get("final_message_uid"), str):
+                            # This writer persists the reply finalization selected: under that same uid.
+                            reply["message_uid"] = agent_result["final_message_uid"]
                         await store.append_to_transcript(sid, reply, skip_db=agent_persisted)
                 else:
                     # Attach the inbound platform message_id to the first user entry so platform-level
                     # quote-resolution (e.g. Yuanbao) can find earlier @bot messages by original id.
                     _user_msg_id_attached = False
-                    tail = next((m for m in reversed(new_messages) if m.get("role") != "system"), None)
                     for msg in new_messages:
                         if msg.get("role") == "system":
                             continue  # rebuilt each run
-                        if msg is tail and not agent_persisted:
-                            _mint_final_uid(agent_result, msg)  # this writer is the final's writer
                         entry = {**msg, "timestamp": ts}
                         if (
                             not _user_msg_id_attached

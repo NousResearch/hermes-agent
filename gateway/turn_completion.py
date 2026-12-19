@@ -7,13 +7,17 @@ outcome the admission settles with. When that outcome is ``completed`` (exactly 
 gateway delivers), the turn's final reply is recorded as its completion, just before the settle
 commits. Interim drafts, interrupted and failed turns never get there as ``completed``.
 
-Identity is the uid only, never text. Every writer of the final reply mints its uid at write time
-(the agent's flush, ``agent/session_persistence._mint_final_reply_uids``; the gateway's fallback
-writer, ``gateway/run_turn_persistence._mint_final_uid``), and the result carries it as
-``final_message_uid``, fixed before any presentation change (auto-media, formatting). The record is
-written only when that exact uid is durable, active and in the admission's lineage; otherwise
-nothing is recorded and the turn gets the "may have partly run" note. A crash after the reply is
-durable but before this point gives that note too, never a false completion.
+Identity is the uid only, never text and never position. The final reply uid is the identity of
+the row finalization SELECTED as this turn's accepted reply (``agent/turn_finalizer._close_transcript_tail``:
+the row it appends, fills, or keeps because it already is the reply, the budget-exhaustion draft
+reused as the summary included; the codex app-server turn's own reply row), minted on that row at
+selection so its writer (the agent's flush, or the gateway's fallback writer) persists it under that
+identity. It is carried as a value to the result's ``final_message_uid``, before any presentation
+change. A turn whose finalization selected no row (empty_response_exhausted, "No reply", a refusal,
+an error, a history-only early return) has none. The record is written only when that exact uid is
+durable, active and in the admission's lineage; otherwise nothing is recorded and the turn gets the
+"may have partly run" note. A crash after the reply is durable but before this point gives that
+note too, never a false completion.
 """
 from __future__ import annotations
 

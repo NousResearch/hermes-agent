@@ -106,9 +106,10 @@ bounded at 60 s so a slow send never holds up another chat's recovery (a retirin
 sends 5 s before its adapters go, and logs any it cancels). A turn counts as finished only through its
 own completion record, written at the gateway's acceptance point: where the native settle path
 (`commit_and_publish`) turns the turn's result into a `completed` outcome, just before the settle
-commits (`gateway/turn_completion.py`). Identity is the reply's uid, never its text: every writer of
-the final reply mints the uid at write time, and the result carries it as `final_message_uid`, fixed
-before any presentation change (auto-media, formatting). The record is written only when that exact
+commits (`gateway/turn_completion.py`). Identity is the reply's uid, never its text or position: it is
+the row finalization selected as the turn's reply (minted on that row at selection, so its writer
+persists it under that identity), carried as a value to the result's `final_message_uid` before any
+presentation change (auto-media, formatting). A turn whose finalization selected no row has none. The record is written only when that exact
 uid is durable, active and in the admission's lineage. Interim drafts, interrupted and failed turns
 never settle `completed`. A crash after the reply is durable but before that point gets the "may
 have partly run" notice, never a false completion. With that record the turn

@@ -65,7 +65,7 @@ Model:      Hermes-4-70B    # 或 Hermes-4.3-36B、Hermes-4-405B
 hermes proxy providers
 ```
 
-当前已内置：`nous`（Nous Portal）。更多 OAuth 提供商可通过在 `hermes_cli/proxy/adapters/` 中实现 `UpstreamAdapter` 接口来添加。
+当前已内置：`nous`（Nous Portal）、`xai`（xAI / Grok）和 `opencode-go`（OpenCode Go，API 密钥提供商，从配置文件的 `.env` 读取 `OPENCODE_GO_API_KEY`，可选 `OPENCODE_GO_BASE_URL`）。更多提供商可通过在 `hermes_cli/proxy/adapters/` 中实现 `UpstreamAdapter` 接口来添加。
 
 ## 检查状态
 

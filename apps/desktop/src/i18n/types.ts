@@ -1538,6 +1538,21 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       pillNotYetTested: string
       pillNotYetTestedTip: string
       notTestedByHermes: string
+      jobFitLabel: string
+      jobAny: string
+      jobExtraction: string
+      jobScreenshots: string
+      jobTools: string
+      jobPlanning: string
+      jobFitTested: string
+      jobFitTestedTip: string
+      jobFitSupported: string
+      jobFitSupportedTip: string
+      jobFitUnsupported: string
+      jobFitUnsupportedScreenshotsTip: string
+      jobFitUntested: string
+      jobFitUntestedTip: string
+      jobFitImportedTip: string
       deleteAction: string
       deleteConfirm: (model: string) => string
       deleted: (model: string) => string

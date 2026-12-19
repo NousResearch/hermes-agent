@@ -81,8 +81,27 @@ download anything. Each row shows:
   entries that are sized for your machine but haven't had that run yet.
 
 These labels come from what the catalog actually knows about each build.
-Hermes does not yet grade models on tool calling or multi-step planning, so
-the catalog makes no claim about those.
+
+### Check fit for a job
+
+Above the list, **Check fit for** lets you pick the job you have in mind —
+*Extraction*, *Screenshots*, *Tool calls* or *Planning* — and every row then
+shows one verdict for that job before you download anything:
+
+- **Tested** — the build has what the job needs and Hermes ran this exact
+  build end to end.
+- **Supported, not yet tested** — the build has what the job needs, but
+  that build hasn't had the end-to-end run yet.
+- **Not supported** — the build is missing a part the job needs. Today the
+  only case is a screenshot job on a text-only build (no image adapter).
+- **Untested** — Hermes has no evidence either way. Tool calling and
+  multi-step planning are not graded yet, so every model reads *Untested*
+  for those jobs. This is not a "no".
+
+The verdict never hides or disables a model: a text-only build that fits
+your machine stays downloadable for extraction and other text work, and the
+memory-fit pill is unchanged. Models you added yourself carry no catalog
+evidence, so they read *Untested* for every job.
 
 Models ship in several quality grades (quantizations). Hermes picks the
 highest-quality build that runs fully on your GPU; machines with less

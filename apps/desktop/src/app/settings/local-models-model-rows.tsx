@@ -17,6 +17,12 @@ import {
   type LocalModelsActionScope,
   useLocalModelsActionScope
 } from './local-models-actions'
+import {
+  catalogJobVerdict,
+  importedJobVerdict,
+  type LocalModelJob,
+  type LocalModelJobVerdict
+} from './local-models-job-fit'
 import { ListRow, Pill } from './primitives'
 
 type SideloadedModel = LocalModelsStatus['models'][number]
@@ -165,13 +171,67 @@ function CatalogEvidencePills({ model }: { model: LocalCatalogModel }): ReactEle
   )
 }
 
+type PillTone = 'destructive' | 'muted' | 'success' | 'warn'
+
+const VERDICT_PILL: Record<LocalModelJobVerdict, readonly [label: keyof LocalModelsCopy, tone: PillTone]> = {
+  tested: ['jobFitTested', 'success'],
+  supported: ['jobFitSupported', 'muted'],
+  unsupported: ['jobFitUnsupported', 'destructive'],
+  untested: ['jobFitUntested', 'warn']
+}
+
+const JOB_NAME: Record<LocalModelJob, keyof LocalModelsCopy> = {
+  extraction: 'jobExtraction',
+  screenshots: 'jobScreenshots',
+  tools: 'jobTools',
+  planning: 'jobPlanning'
+}
+
+function verdictTip(copy: LocalModelsCopy, verdict: LocalModelJobVerdict, imported: boolean): string {
+  if (imported) {
+    return copy.jobFitImportedTip
+  }
+
+  const tips: Record<LocalModelJobVerdict, string> = {
+    tested: copy.jobFitTestedTip,
+    supported: copy.jobFitSupportedTip,
+    unsupported: copy.jobFitUnsupportedScreenshotsTip,
+    untested: copy.jobFitUntestedTip
+  }
+
+  return tips[verdict]
+}
+
+interface JobFitPillProps {
+  job: LocalModelJob
+  verdict: LocalModelJobVerdict
+  imported?: boolean
+}
+
+// The chosen job's verdict for this row, shown before any download. It never disables the row:
+// a text-only build stays downloadable for text jobs, and an "untested" verdict is not a "no".
+function JobFitPill({ job, verdict, imported = false }: JobFitPillProps): ReactElement {
+  const { copy } = useLocalModelsActionScope()
+  const [label, tone] = VERDICT_PILL[verdict]
+
+  return (
+    <Tip label={verdictTip(copy, verdict, imported)}>
+      <Pill data-job={job} data-slot="local-model-job-fit" data-verdict={verdict} tone={tone}>
+        {`${copy[JOB_NAME[job]] as string}: ${copy[label] as string}`}
+      </Pill>
+    </Tip>
+  )
+}
+
 export interface CatalogModelRowProps {
   model: LocalCatalogModel
   status: LocalModelsStatus
   jobs: readonly LocalRuntimeJob[]
+  /** The job the user is checking fit for; null shows no job verdict. */
+  fitJob?: LocalModelJob | null
 }
 
-export function CatalogModelRow({ model, status, jobs }: CatalogModelRowProps): ReactElement {
+export function CatalogModelRow({ model, status, jobs, fitJob = null }: CatalogModelRowProps): ReactElement {
   const scope: LocalModelsActionScope = useLocalModelsActionScope()
   const { copy, owner } = scope
   const dJob: LocalRuntimeJob | null = runningDownloadFor(jobs, model.id)
@@ -293,6 +353,8 @@ export function CatalogModelRow({ model, status, jobs }: CatalogModelRowProps): 
             {!model.fits && <Pill>{copy.pillUpTo(model.native_context_label)}</Pill>}
 
             <CatalogEvidencePills model={model} />
+
+            {fitJob && <JobFitPill job={fitJob} verdict={catalogJobVerdict(model, fitJob)} />}
           </span>
 
           {isActive && !isLoaded && !isLoadingNow && status.server_running && (
@@ -325,9 +387,10 @@ export interface SideloadedModelRowProps {
   model: SideloadedModel
   status: LocalModelsStatus
   jobs: readonly LocalRuntimeJob[]
+  fitJob?: LocalModelJob | null
 }
 
-export function SideloadedModelRow({ model: m, status, jobs }: SideloadedModelRowProps): ReactElement {
+export function SideloadedModelRow({ model: m, status, jobs, fitJob = null }: SideloadedModelRowProps): ReactElement {
   const scope: LocalModelsActionScope = useLocalModelsActionScope()
   const { copy } = scope
   const isActive = status.active_model_id === m.id
@@ -362,7 +425,17 @@ export function SideloadedModelRow({ model: m, status, jobs }: SideloadedModelRo
           <DeleteModelButton modelId={m.id} />
         </div>
       }
-      description={<span>{`${copy.addedByYou} · ${copy.notTestedByHermes}`}</span>}
+      description={
+        <>
+          <span>{`${copy.addedByYou} · ${copy.notTestedByHermes}`}</span>
+
+          {fitJob && (
+            <span className="mt-1.5 flex flex-wrap items-center gap-1.5">
+              <JobFitPill imported job={fitJob} verdict={importedJobVerdict()} />
+            </span>
+          )}
+        </>
+      }
       title={
         <span className="inline-flex items-center gap-2">
           <span className="truncate font-mono text-[0.8rem]">{m.id}</span>

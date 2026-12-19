@@ -18,19 +18,29 @@ every reply by <s> seconds.
 The first step without a command ends the turn, e.g. ``[[steps: Checking. > sleep 1 | All green.]]``.
 
 Usage: fake_provider.py <port> <requests.jsonl>. Streams when asked to; logs each request's
-path, message count and last role so a scenario can assert a turn reached the model. The last user
-message can script the reply with marks (the first match wins, so a turn's own marks go before a
-``[delegate:…]`` goal carrying the subagent's):
+path, message count and last role so a scenario can assert a turn reached the model.
+
+A scenario can make the model call a tool: each ``rig-tool-call: {"name": "terminal",
+"arguments": {...}}`` in the user's message becomes one tool call of the reply; the turn's next
+request, which carries the tool results, gets "done" as usual.
+
+The last user message can also script the default reply with marks (the first match wins, so a turn's
+own marks go before a ``[delegate:…]`` goal carrying the subagent's):
 
 - ``[cache:<read>/<write>]`` makes the usage report those prompt-cache reads and writes (the OpenAI
   ``prompt_tokens_details`` shape). ``[cache:<r1>/<w1>|<r2>/<w2>]`` scripts each request of the turn in
-  order (the Nth request after the user message uses the Nth pair, the last pair repeats).
+  order (the Nth request after the user message uses the Nth pair, the last pair repeats). A ``-`` write
+  (``[cache:900/-]``) leaves the write counter out, as providers that report only reads do.
+- ``[usage:none]`` answers with no usage object at all.
 - ``[upstream:<name>]`` names the upstream that served the reply (OpenRouter's ``provider`` field).
 - ``[tool]`` in a conversation's first user message (a subagent's goal) answers its first request with a
   harmless ``read_file`` call, so it makes a second request; ``[delegate:<goal>]]`` answers the turn's first
   request with a ``delegate_task`` call for ``<goal>]`` (the goal ends with its own mark, whose closing
   bracket doubles the delimiter). The chat's completion notice quotes the goal, so its first cache pair is
   also what that notice's turn reads, and its ``[tool]`` stays inert there.
+
+A request that offers no tools is an auxiliary call (the compaction summarizer, a title): it answers a short
+synthetic summary, so a rig home can compact for real.
 """
 
 import json
@@ -43,9 +53,71 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 PORT = int(sys.argv[1])
 LOG = sys.argv[2]
 MODEL = "fake-model"
-CACHE_MARK = re.compile(r"\[cache:([\d/|]+)\]")
+SLOW = re.compile(r"\[\[slow: (\d+)\]\]")
+TOOL_LOOP = re.compile(r"\[\[tool-loop: (\d+)\]\]")
+BG_TOOL_LOOP = re.compile(r"\[\[bg-tool-loop: (\d+)\]\]")
+BG_NOTICE = "[IMPORTANT: Background process"
+USER_TERMINAL = re.compile(r"\[\[user-terminal: (.+?)\]\]\s*$", re.DOTALL)
+STREAM = re.compile(r"\[\[stream: (\d+)\]\]")
+TOOL_CALL_MARK = "rig-tool-call:"
+CACHE_MARK = re.compile(r"\[cache:([\d/|-]+)\]")
 UPSTREAM_MARK = re.compile(r"\[upstream:([\w .-]+)\]")
 DELEGATE_MARK = re.compile(r"\[delegate:(.+?)\]\]")
+SUMMARY = "## Synthetic summary\nThe earlier turns asked the rig model for scripted replies; nothing else happened."
+
+
+def _text(message: dict) -> str:
+    content = message.get("content")
+    if isinstance(content, list):
+        return "".join(part.get("text", "") for part in content if isinstance(part, dict))
+    return content if isinstance(content, str) else ""
+
+
+def scripted_tool_calls(msgs: list) -> list[dict]:
+    """The tool calls the last message asks for, when it is the user's and carries the mark."""
+    last = msgs[-1] if msgs else {}
+    if last.get("role") != "user":
+        return []
+    calls = []
+    # Anywhere in the text: a composer may send the message's lines joined.
+    for chunk in _text(last).split(TOOL_CALL_MARK)[1:]:
+        spec, _ = json.JSONDecoder().raw_decode(chunk.lstrip())
+        calls.append({"id": f"call_rig_{len(calls)}", "type": "function",
+                      "function": {"name": spec["name"], "arguments": json.dumps(spec.get("arguments", {}))}})
+    return calls
+
+
+def _call(args: dict) -> dict:
+    return {"id": f"call_{int(time.time() * 1000)}", "type": "function",
+            "function": {"name": "terminal", "arguments": json.dumps(args)}}
+
+
+def _tool_call(msgs: list) -> tuple[dict, str | None] | None:
+    """The scripted ``terminal`` call (and the text before it) the conversation asks for, if any."""
+    match = USER_TERMINAL.search(_text(msgs[-1])) if msgs[-1].get("role") == "user" else None
+    if match:
+        return _call({"command": match.group(1).strip(), "device": "user"}), None
+    last_user = max((i for i, m in enumerate(msgs) if m.get("role") == "user"), default=None)
+    if last_user is None:
+        return None
+    text = _text(msgs[last_user])
+    after = msgs[last_user + 1:]
+    if BG_TOOL_LOOP.search(text):
+        if any(m.get("role") == "tool" for m in after):
+            return None
+        return (_call({"command": "sleep 1 && echo started", "background": True, "notify_on_complete": True}),
+                "Starting it in the background.")
+    loop = TOOL_LOOP.search(text)
+    if not loop and BG_NOTICE in text:
+        loop = next((found for m in reversed(msgs[:last_user]) if m.get("role") == "user"
+                     for found in [BG_TOOL_LOOP.search(_text(m))] if found), None)
+    if not loop:
+        return None
+    step = sum(1 for m in after if m.get("role") == "tool") + 1
+    if step > int(loop.group(1)):
+        return None
+    time.sleep(3)
+    return _call({"command": f"sleep 1 && echo step {step}"}), f"Working on step {step}."
 
 
 def _last_user(msgs: list) -> tuple[str, int, bool]:
@@ -60,19 +132,23 @@ def _last_user(msgs: list) -> tuple[str, int, bool]:
     return "", 0, False
 
 
-def _usage(text: str, step: int) -> dict:
+def _usage(text: str, step: int) -> dict | None:
     """10 prompt tokens, or the cache reads/writes the last user message scripts for this request."""
+    if "[usage:none]" in text:
+        return None
     mark = CACHE_MARK.search(text)
     if mark is None:
         return {"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11}
     pairs = mark.group(1).split("|")
-    read, write = (int(n) for n in pairs[min(step, len(pairs) - 1)].split("/"))
-    prompt = read + write + 10
+    read_text, write_text = pairs[min(step, len(pairs) - 1)].split("/")
+    read, write = int(read_text), None if write_text == "-" else int(write_text)
+    prompt = read + (write or 0) + 10
+    details = {"cached_tokens": read} if write is None else {"cached_tokens": read, "cache_write_tokens": write}
     return {"prompt_tokens": prompt, "completion_tokens": 1, "total_tokens": prompt + 1,
-            "prompt_tokens_details": {"cached_tokens": read, "cache_write_tokens": write}}
+            "prompt_tokens_details": details}
 
 
-def _tool_call(text: str, step: int, first: bool, tools: set) -> dict | None:
+def _mark_tool_call(text: str, step: int, first: bool, tools: set) -> dict | None:
     """The tool call a ``[tool]`` / ``[delegate:…]]`` mark asks the turn's first request for."""
     if step:
         return None
@@ -120,13 +196,31 @@ class Handler(BaseHTTPRequestHandler):
         calls = scripted_tool_calls(msgs)
         with open(LOG, "a", encoding="utf-8") as log:
             log.write(json.dumps({"t": time.time(), "path": self.path, "messages": len(msgs),
-                                  "last_role": msgs[-1].get("role")}) + "\n")
+                                  "last_role": msgs[-1].get("role"), "tools": bool(req.get("tools")),
+                                  "tool_calls": len(calls)}) + "\n")
+        last_user = next((m for m in reversed(msgs) if m.get("role") == "user"), {})
+        slow = SLOW.search(_text(last_user))
+        if slow:
+            time.sleep(int(slow.group(1)))
+        usage = {"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11}
+        if calls:
+            return self._tool_reply(req, calls, None, usage)
+        scripted = _tool_call(msgs)
+        if scripted is not None:
+            call, text = scripted
+            return self._tool_reply(req, [call], text, usage)
+        lines = STREAM.search(_text(msgs[-1])) if msgs[-1].get("role") == "user" else None
+        if lines and req.get("stream"):
+            return self._slow_stream(int(lines.group(1)), usage)
         text, step, first = _last_user(msgs)
         usage = _usage(text, step)
         tools = {(t.get("function") or {}).get("name") for t in req.get("tools") or [] if isinstance(t, dict)}
-        call = _tool_call(text, step, first, tools)
+        call = _mark_tool_call(text, step, first, tools) if tools else None
         upstream = UPSTREAM_MARK.search(text)
-        extra = {"provider": upstream.group(1)} if upstream else {}
+        extra = {"provider": upstream.group(1)} if upstream and tools else {}
+        if not tools:
+            usage = {"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30}
+        usage_field = {} if usage is None else {"usage": usage}
         rid = f"x{time.time_ns()}"
         if call:
             calls = [{"index": 0, "id": f"call_{rid}", "type": "function", "function": call}]
@@ -135,15 +229,15 @@ class Handler(BaseHTTPRequestHandler):
                        "tool_calls": [{k: v for k, v in calls[0].items() if k != "index"}]}
             finish = "tool_calls"
         else:
-            delta = message = {"role": "assistant", "content": "done"}
+            delta = message = {"role": "assistant", "content": "done" if tools else SUMMARY}
             finish = "stop"
         if req.get("stream"):
             base = {"id": rid, "object": "chat.completion.chunk", "created": 0, "model": MODEL, **extra}
             chunks = [dict(base, choices=[{"index": 0, "delta": delta, "finish_reason": None}]),
-                      dict(base, choices=[{"index": 0, "delta": {}, "finish_reason": finish}], usage=usage)]
+                      dict(base, choices=[{"index": 0, "delta": {}, "finish_reason": finish}], **usage_field)]
             body = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
             return self._send("text/event-stream", body.encode())
-        reply = {"id": rid, "object": "chat.completion", "created": 0, "model": MODEL, "usage": usage, **extra,
+        reply = {"id": rid, "object": "chat.completion", "created": 0, "model": MODEL, **usage_field, **extra,
                  "choices": [{"index": 0, "message": message, "finish_reason": finish}]}
         return self._send("application/json", json.dumps(reply).encode())
 

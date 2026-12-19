@@ -995,8 +995,39 @@ def _targets_every_element(selector: str) -> bool:
     return bool(compounds) and re.sub(r"::?(?:before|after)$", "", compounds[-1].strip()) == "*"
 
 
+_TRANSITION_TIMING_KEYWORDS = frozenset({
+    "ease", "ease-in", "ease-out", "ease-in-out", "linear", "step-start", "step-end",
+    "normal", "allow-discrete", "none",
+})
+
+
+def _transition_item_targets_all(item: str) -> bool:
+    """True when one comma-separated ``transition`` shorthand item transitions ``all`` (explicitly or by omission)."""
+    tokens = re.findall(r"[a-zA-Z_-][\w-]*\([^)]*\)|[a-zA-Z0-9._%-]+", item)
+    for tok in tokens:
+        low = tok.lower()
+        if low == "all":
+            return True
+        if low == "none":
+            return False
+        if _TIME.fullmatch(low) or low in _TRANSITION_TIMING_KEYWORDS or low.startswith(("var(", "calc(", "cubic-bezier(", "steps(", "linear(")):
+            continue
+        return False  # an explicit property name (e.g. `opacity`, `transform`)
+    return True
+
+
+def _has_nonzero_or_unresolved_duration(prop: str, value: str) -> bool:
+    """True when a universal transition declaration enables ``all`` with a non-zero literal or dynamic token."""
+    bare = _bare(value)
+    if prop == "transition" and not any(_transition_item_targets_all(item) for item in bare.split(",")):
+        return False
+    if any(float(num) != 0 for num, _ in _TIME.findall(bare)):
+        return True
+    return bool(re.search(r"\b(?:var|calc)\s*\(", bare, re.IGNORECASE))
+
+
 def universal_transition_findings(rel: str, text: str) -> list[Finding]:
-    """A non-zero ``transition``/``transition-duration`` on a rule whose subject is ``*``."""
+    """A non-zero or token-driven ``transition``/``transition-duration`` targeting ``all`` on ``*``."""
     if "*" not in text or "transition" not in text:
         return []
     found: list[Finding] = []
@@ -1004,9 +1035,8 @@ def universal_transition_findings(rel: str, text: str) -> list[Finding]:
         if not block.is_rule or not any(_targets_every_element(sel) for sel in _effective_selectors(block)):
             continue
         for decl in block.decls:
-            if decl.prop.lower() in ("transition", "transition-duration") and any(
-                float(num) != 0 for num, _ in _TIME.findall(_bare(decl.value))
-            ):
+            prop = decl.prop.lower()
+            if prop in ("transition", "transition-duration") and _has_nonzero_or_unresolved_duration(prop, decl.value):
                 found.append(Finding(rel, decl.line, "universal-transition", f"{block.prelude[:80]} {{ {decl.prop}: {decl.value} }}"))
     return found
 

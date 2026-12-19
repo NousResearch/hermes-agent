@@ -431,9 +431,13 @@ def test_tailwind_has_variants_are_flagged_outside_comments():
         # #168688: the reduced-motion blanket rule turned on `transition: all` for every element.
         ("@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration: 0.01ms !important; } }", True),
         (":root * { transition: 120ms ease; }", True),
+        (":root * { transition-duration: var(--portal-motion-fast); }", True),
+        ("* { transition: all var(--portal-motion-fast); }", True),
         ("@media (prefers-reduced-motion: reduce) { *, *::after { transition-duration: 0s !important; } "
          "[class*='transition'] { transition-duration: 0.01ms !important; } }", False),
         (".row * { transition-duration: 0ms; }", False),
+        (".row * { transition: none; }", False),
+        (".routines-runs-action > * { transition: opacity var(--portal-motion-fast) var(--portal-ease); }", False),
         (".row *.x { transition: opacity 120ms; }", False),
     ],
 )

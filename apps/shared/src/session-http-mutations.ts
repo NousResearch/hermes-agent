@@ -25,11 +25,24 @@ export function isDefinitiveSessionMutationRejection(error: unknown): boolean {
   return /revision_conflict|stale_generation|permission_denied|profile_mismatch|invalid_params|invalid_project|admission_conflict|session_busy|retained_receipts|runtime_coordination_required|unknown_execution|not_found|mutation_identity_required/.test(String(error))
 }
 
+/** A precondition refusal: nothing was written, only the row's fence moved between the
+ *  snapshot and the write (a message landed, activity or a title touched the row). Safe to
+ *  re-read the snapshot and re-send the same intent — exactly what a person does by hand. */
+export function isStalePreconditionRejection(error: unknown): boolean {
+  return /revision_conflict|stale_generation/.test(String(error))
+}
+
+/** Extra attempts a caller may ask for after a stale-precondition refusal. Each attempt
+ *  re-reads the snapshot, so consecutive attempts are fenced on successively fresher
+ *  revisions; a burst of racing writes simply spends the budget and the refusal surfaces. */
+export const STALE_PRECONDITION_RETRIES = 2
+
 export function createSessionMutationClient() {
   const pending = new Map<string, Promise<SessionMutationIdentity>>()
 
   return async function mutate<T>(key: string, read: () => Promise<SessionMutationSnapshot>,
-    send: (identity: SessionMutationIdentity) => Promise<T>, importing = false): Promise<T> {
+    send: (identity: SessionMutationIdentity) => Promise<T>, importing = false,
+    stalePreconditionRetries = 0): Promise<T> {
     let prepared = pending.get(key)
     if (!prepared) {
       prepared = read().then(snapshot => {
@@ -51,10 +64,18 @@ export function createSessionMutationClient() {
       for (const other of [...pending.keys()]) { if (other === key || (owner && sessionOwner(other) === owner)) { pending.delete(other) } }
       return result
     } catch (error) {
-      // These responses definitively rejected the write. Show the conflict;
-      // only a later explicit user action may read a new precondition.
+      // These responses definitively rejected the write, so the retained identity's
+      // precondition is stale at best: drop it, and only a later explicit user action
+      // may read a new one — unless the caller asked for stale-precondition retries,
+      // in which case the recursion below re-reads the snapshot right away. A caller
+      // asks for those when its own failure path cannot surface to the user (the
+      // sidebar's pin write), so a moved fence would otherwise revert the click
+      // silently. Ambiguous failures never retry: the write may have committed.
       if (isDefinitiveSessionMutationRejection(error)) {
         pending.delete(key)
+        if (stalePreconditionRetries > 0 && isStalePreconditionRejection(error)) {
+          return mutate(key, read, send, importing, stalePreconditionRetries - 1)
+        }
       }
       throw error
     }

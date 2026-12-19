@@ -1065,7 +1065,10 @@ async def _register(client, provider, cfg):
     from tools.mcp.auth.coordinator import configured_client_owner_elsewhere  # health: allow PLC0415 -- coordinator imports flows
     context = provider.context
     metadata = context.client_metadata.model_dump(mode="json", exclude_none=True)
-    metadata.update(grant_types=[DEVICE_GRANT, "refresh_token"], response_types=[])
+    # Keep the authorization_code capability advertised: the same client also drives the browser
+    # flow, and Dynamic Client Registration requires a non-empty response_types (e.g. Semgrep
+    # answers HTTP 400 to ``response_types: []``).
+    metadata.update(grant_types=["authorization_code", "refresh_token", DEVICE_GRANT])
     # A configured client bound to another authorization server keeps its secret: register here instead.
     client_id, storage, advertised = cfg.get("client_id"), context.storage, provider._hermes_discovered_issuer()
     if client_id:
@@ -1107,8 +1110,11 @@ async def _authorize(client, provider, cfg):
     from tools.mcp.auth.coordinator import google_offline_access_params  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from tools.mcp.connection import sdk_httpx  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     context = provider.context
-    resource = context.get_resource_url()
-    data = {"client_id": context.client_info.client_id, "resource": resource}
+    data = {"client_id": context.client_info.client_id}
+    # RFC 8707 resource indicators are optional; drop them when the server advertises PRM
+    # metadata yet rejects every ``resource`` value (``oauth.resource_param: false``).
+    if provider.should_include_resource_param():
+        data["resource"] = context.get_resource_url()
     if context.client_metadata.scope:
         data["scope"] = context.client_metadata.scope
     data.update(google_offline_access_params(context))
@@ -1134,8 +1140,9 @@ async def _authorize(client, provider, cfg):
         "client_id": context.client_info.client_id,
         "device_code": authorization["device_code"],
         "grant_type": DEVICE_GRANT,
-        "resource": resource,
     }
+    if provider.should_include_resource_param():
+        token_data["resource"] = context.get_resource_url()
     token_data, headers = context.prepare_token_auth(token_data, {})
     httpx = sdk_httpx()
     while True:
@@ -1182,6 +1189,7 @@ async def login_device(name, server_url, oauth_config):
         storage=storage,
         client_metadata=_build_client_metadata(cfg),
         token_user_agent=cfg.get("user_agent"),
+        resource_param=cfg.get("resource_param", True),
     )
     httpx = sdk_httpx()
     try:

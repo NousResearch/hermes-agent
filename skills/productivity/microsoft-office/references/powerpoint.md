@@ -125,7 +125,62 @@ so they inherit the master's fonts and colors. Tip: to start from a
 template with zero slides, delete existing ones afterward with
 `pptx_edit.py --remove-slide`.
 
-### 5. Visual verification
+### 5. Turn an example into a reusable template
+
+`office_template_extract.py` turns one approved example (`.pptx`, `.docx` or
+`.xlsx`) into a profile-local template at
+`$HERMES_HOME/office-templates/<slug>/` (`manifest.json` with `version`,
+`title`, `format`, `template`, `fields`, `instructions`, optional
+`preview`, plus the sanitized copy). It never writes the original.
+
+1. Ask which values change per use, then propose. Map each to a field;
+   repeat `--field` for other spellings of the same value:
+
+   ```bash
+   "$PY" scripts/office_template_extract.py propose qbr.pptx \
+     --field customer="Acme Corp" --field revenue='$4.2M' --field quarter="Q3 2026" \
+     --title "Quarterly business review" --instructions "One per customer." --out proposal.json
+   ```
+
+2. Show the user the proposal: fields and every location, `candidates`
+   (other money, percentages, quarters, dates you may want as fields), the
+   `locked_layout` (master, per-slide layouts, sheets, sections), `tone`
+   rules and every finding. Exit 1 means a finding blocks:
+   - `stale_in_notes`: speaker notes mention the old customer (also a bare
+     word such as `ACME`). Reread the note with the user, then propose again
+     with `--notes replace` (swap examples, keep the rest) or `--notes strip`.
+   - `residue_after_sanitize`: a dry run of the sanitizer still finds an
+     example, e.g. a chart series name, its embedded workbook, or a word
+     split across differently formatted runs (`AC` + `ME`). Add the
+     spelling as a field or fix a working copy (`pptx_edit.py --output`),
+     never the original, and propose on that copy.
+   - `example_in_manifest`: the title (the file name by default) or the
+     instructions name the customer. Propose again with a neutral `--title`
+     or `--instructions`.
+   - `instructions_too_long`: the Desktop gallery shows 2,000 characters;
+     shorten `--instructions`. It lists at most 32 fields and a 120-character
+     title, so propose refuses more.
+3. Save only after the user approves this exact proposal; pass its token:
+
+   ```bash
+   "$PY" scripts/office_template_extract.py save proposal.json --slug qbr \
+     --approve <approval_token> --preview
+   ```
+
+   It refuses without the token, after any edit to the proposal or the
+   source, on an existing slug, and when the sanitized copy still carries
+   an example anywhere in the package (case-insensitive, nested parts too)
+   or in the manifest or slug. The token only shows the proposal is unedited,
+   so save reruns every blocking check against the source itself. Document
+   properties and the first-page thumbnail image are removed. A symlinked
+   `office-templates` folder is refused, and packages over the size limits
+   (256 MB file or unpacked, 32 MB per XML part, 3 nested levels) are
+   refused before they are parsed.
+4. To reuse: fill the bundle's template with the fill command its
+   `instructions` name, then `office_template_extract.py check BUNDLE OUT`
+   fails on a changed slide/layout sequence or any unfilled `{{token}}`.
+
+### 6. Visual verification
 
 `pptx_render.py deck.pptx --outdir ./render` converts the deck to PDF
 with `soffice --headless` and splits it into one PNG per slide with

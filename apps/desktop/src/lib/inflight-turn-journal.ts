@@ -698,7 +698,7 @@ function promptHoldsSubmission(message: ChatMessage, submissionId: string): bool
   return promptSubmissionId(message) === submissionId || Boolean(message.submissionIds?.includes(submissionId))
 }
 
-function findPromptIndex(messages: ChatMessage[], prompt: ChatMessage): number {
+function findPromptIndex(messages: ChatMessage[], prompt: ChatMessage, afterIndex = -1): number {
   const compatible = (message: ChatMessage) =>
     message.role === 'user' &&
     (prompt.rowId === undefined || message.rowId === undefined || message.rowId === prompt.rowId)
@@ -715,16 +715,30 @@ function findPromptIndex(messages: ChatMessage[], prompt: ChatMessage): number {
 
   // Only the newest content match can stand in for a missing ID. Skipping a different
   // submission to reach a legacy copy would let its old answer retire this turn.
+  // A correction can match by content only after the original prompt's stored row.
   const text = normalizedText(chatMessageText(prompt))
   const attachments = attachmentSignature(prompt)
   const fallback = messages.findLastIndex(
-    message =>
+    (message, index) =>
+      index > afterIndex &&
       compatible(message) &&
       normalizedText(chatMessageText(message)) === text &&
       attachmentSignature(message) === attachments
   )
 
   return fallback >= 0 && submissionId && promptSubmissionId(messages[fallback]) ? -1 : fallback
+}
+
+function findPersistedPromptIndex(messages: ChatMessage[], prompt?: ChatMessage): number {
+  const submissionId = prompt && promptSubmissionId(prompt)
+  if (!prompt || !submissionId) {
+    return -1
+  }
+
+  const index = findPromptIndex(messages, prompt)
+  const row = messages[index]
+
+  return row && promptHoldsSubmission(row, submissionId) ? index : -1
 }
 
 function partHasRecoverableContent(part: ChatMessagePart): boolean {
@@ -968,6 +982,15 @@ function hasCompletedCommittedReply(messages: ChatMessage[]): boolean {
   )
 }
 
+// A redirect may replace an answer within the same admission. Overlay only
+// snapshots of the same stream: either side can have received more deltas.
+function sameReplySnapshot(projection: ChatMessage, journalRow: ChatMessage): boolean {
+  const current = normalizedText(chatMessageText(projection))
+  const saved = normalizedText(chatMessageText(journalRow))
+
+  return saved.startsWith(current) || (saved.length > 0 && current.startsWith(saved))
+}
+
 interface TailSliceMergeInput {
   baseMessages: ChatMessage[]
   remainder: ChatMessage[]
@@ -975,6 +998,7 @@ interface TailSliceMergeInput {
   end: number
   keepPending: boolean
   emptyResult: InFlightRecoveryResult
+  correctionTurn?: 'active' | 'unconfirmed'
 }
 
 function mergeTailIntoSlice(input: TailSliceMergeInput): InFlightRecoveryResult {
@@ -1014,8 +1038,16 @@ function mergeTailIntoSlice(input: TailSliceMergeInput): InFlightRecoveryResult 
   // structure onto it instead of treating it as "caught up" — that is how
   // locally recorded tool progress used to get dropped.
   const projection = baseMessages[projectionIndex]
-  const merged = lastJournalRow ? overlayProjectionRow(projection, lastJournalRow) : projection
-  const sealedRows = remainder.filter(message => message !== lastJournalRow && assistantHasRecoverableContent(message))
+  const sealedRows = remainder.filter(
+    message =>
+      message !== lastJournalRow &&
+      (assistantHasRecoverableContent(message) || (input.correctionTurn === 'active' && message.role === 'user'))
+  )
+  const merged =
+    lastJournalRow &&
+    (!input.correctionTurn || (input.correctionTurn === 'active' && sameReplySnapshot(projection, lastJournalRow)))
+      ? overlayProjectionRow(projection, lastJournalRow)
+      : projection
 
   return {
     applied: true,
@@ -1397,6 +1429,8 @@ export function mergeInFlightMessages(
   // output, not a reason to append the prompt a second time.
   let tailUserIndex = tail.findLastIndex(message => message.role === 'user')
   let matchingUserIndex = -1
+  const firstUserIndex = tail.findIndex(message => message.role === 'user')
+  const turnStart = firstUserIndex < tailUserIndex ? findPersistedPromptIndex(baseMessages, tail[firstUserIndex]) : -1
 
   for (let index = tailUserIndex; index >= 0; index -= 1) {
     const tailUser = tail[index]
@@ -1405,7 +1439,7 @@ export function mergeInFlightMessages(
       continue
     }
 
-    matchingUserIndex = findPromptIndex(baseMessages, tailUser)
+    matchingUserIndex = findPromptIndex(baseMessages, tailUser, index > firstUserIndex ? turnStart : -1)
 
     if (matchingUserIndex >= 0) {
       tailUserIndex = index
@@ -1447,6 +1481,7 @@ export function mergeInFlightMessages(
   return mergeTailIntoSlice({
     baseMessages,
     remainder,
+    correctionTurn: turnStart < 0 ? undefined : options.sameActiveTurn ? 'active' : 'unconfirmed',
     start: matchingUserIndex + 1,
     end,
     keepPending: Boolean(options.keepPending),

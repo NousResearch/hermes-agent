@@ -973,6 +973,21 @@ describe('recoverInFlightTurnJournal', () => {
 })
 
 describe('mergeInFlightMessages', () => {
+  it('does not recover a submitted prompt twice when its ID belongs to the same durable batch', () => {
+    const first = { ...user('first', 'Read this'), submissionId: 'first-send' }
+    const second = { ...user('second', 'Summarize it'), submissionId: 'second-send' }
+    const batch = {
+      ...user('batch', 'Read this\n\nSummarize it'),
+      submissionId: 'first-send',
+      submissionIds: ['first-send', 'second-send']
+    }
+    const partial = assistant('assistant-stream', 'Reading', { pending: true })
+
+    const result = mergeInFlightMessages([batch], [first, second, partial])
+
+    expect(result.messages.map(chatMessageText)).toEqual(['Read this\n\nSummarize it', 'Reading'])
+  })
+
   it('treats an error-bearing assistant row as recoverable content', () => {
     const tail = [user('u1', 'do the thing'), assistant('a-err', '', { error: 'provider exploded' })]
     const result = mergeInFlightMessages([user('db-u1', 'do the thing')], tail)

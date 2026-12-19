@@ -1,6 +1,7 @@
 {
   "title": "email",
   "pages": [
-    "email-agentmail"
+    "email-agentmail",
+    "email-subscription-mail-triage"
   ]
 }

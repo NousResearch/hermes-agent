@@ -775,7 +775,10 @@ class GatewayTurnPrepareMixin:
         # LOCAL sessions (one-shot, chat -q, ACP, TUI attach) are the classic in-process CLI's
         # surfaces: it never appended this note, and mark_seen would rewrite config.yaml under
         # an ordinary launch that promises to leave the profile's files untouched.
-        human_platform = bool(source.platform) and source.platform not in (Platform.LOCAL, Platform.WEBHOOK)
+        # Bare Relay is a brokered service conversation, not an operator setup surface.
+        # An unanchored /sethome notice can also violate its per-request billing contract.
+        # Relays fronting a native platform retain that platform on the source.
+        human_platform = bool(source.platform) and source.platform not in (Platform.LOCAL, Platform.WEBHOOK, Platform.RELAY)
         if human_platform and source.chat_type == "dm" and not await self.async_session_store.has_any_sessions():
             # Same branch logic as the TUI (profile-build offer once when "ask", else plain intro);
             # first_contact_turn_note already falls back to the plain intro on error.

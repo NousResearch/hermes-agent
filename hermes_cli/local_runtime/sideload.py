@@ -73,12 +73,15 @@ def is_companion_file(name: str, siblings: list[Path]) -> bool:
 def name_base(name: str) -> str:
     """What a model and its companions' file names share: the name without its extension,
     split-part suffix, quant, precision and companion tokens, folded to lowercase alphanumerics.
-    Empty for a generic companion name such as ``mmproj-F16.gguf``."""
+    Empty for a generic companion name such as ``mmproj-F16.gguf`` or ``mmproj-model-f16.gguf``."""
     stem = re.sub(r"\.gguf$", "", name, flags=re.IGNORECASE)
     stem = _SPLIT_RE.sub("", stem)
     stem = _QUANT_TOKEN_RE.sub("", stem)
     stem = _COMPANION_TOKEN_RE.sub("", stem)
-    return re.sub(r"[^a-z0-9]", "", stem.lower())
+    folded = re.sub(r"[^a-z0-9]", "", stem.lower())
+    # llama.cpp's converter names a projector ``mmproj-model-f16.gguf`` by default (ggml-org's
+    # repos ship it so): "model" names no model, so it is generic.
+    return "" if folded == "model" and companion_kind(name) else folded
 
 
 def _rank(path: Path) -> tuple[int, str]:
@@ -252,8 +255,9 @@ def declare(model_id: str, kind: str, value: str | Path) -> None:
 
 
 def forget(model_id: str) -> list[Path]:
-    """Drop ``model_id``'s declarations. Returns the files under assets/ that no other model
-    declares, which the caller removes with the model; files elsewhere are the user's own."""
+    """Drop ``model_id``'s declarations. Returns the files Hermes fetched for it (named
+    ``<model_id>.<file>`` in assets/) that no other model declares, which the caller removes with
+    the model. Anything else is the user's own or a catalog model's, and stays."""
     from hermes_cli.local_runtime.bootstrap import assets_dir
 
     data = load_declared()
@@ -265,7 +269,8 @@ def forget(model_id: str) -> list[Path]:
     owned = []
     for value in mine.values():
         path = _declared_path(value)
-        if path.parent == assets_dir() and path not in still_used:
+        if (path.parent == assets_dir() and path.name.startswith(f"{model_id}.")
+                and path not in still_used):
             owned.append(path)
     return owned
 

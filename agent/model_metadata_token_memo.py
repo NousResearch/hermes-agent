@@ -23,6 +23,7 @@ from __future__ import annotations
 import sys
 import threading
 import time
+import weakref
 from collections import OrderedDict
 from typing import Any
 
@@ -38,6 +39,14 @@ _ACTIVE_WINDOW_S = 60.0
 _clock = time.monotonic
 _lock = threading.Lock()
 _retained_bytes = 0
+_retired_owners: weakref.WeakSet[Any] = weakref.WeakSet()
+
+
+def _current_owner() -> Any:
+    """Return the bound turn's agent if ``agent.subagent_lifecycle`` is loaded, else None."""
+    lifecycle = sys.modules.get("agent.subagent_lifecycle")
+    current = getattr(lifecycle, "get_active_subagent_parent", None)
+    return current() if current else None
 
 
 class MemoPins(list):
@@ -94,19 +103,17 @@ def remember_message_tokens(key: Any, entry: tuple[MemoPins, int, int]) -> None:
     size = _entry_bytes(entry)
     if size > _MSG_TOKENS_CACHE_MAX_BYTES:
         return  # one message larger than the whole budget is recomputed, never allowed to flush the memo
-    # Request-only strings (e.g. an ephemeral prompt) never enter session history.
-    # Don't keep the agent alive. ID reuse could only cause an extra cache miss.
-    # A bound turn always has lifecycle loaded. Avoid starting its machinery
-    # just to estimate a transcript in a fresh process.
-    lifecycle = sys.modules.get("agent.subagent_lifecycle")
-    current = getattr(lifecycle, "get_active_subagent_parent", None)
-    owner = current() if current else None
+    # Tag with the bound turn's agent by id() (no strong ref; WeakSet tracks retirement without keeping
+    # the agent alive). A bound turn always has subagent_lifecycle loaded; skip cold-importing it.
+    owner = _current_owner()
     entry[0].owner_id = id(owner) if owner is not None else None
     cache = _MSG_TOKENS_CACHE
     now = _clock()
     entry[0].touched = now
     idle_before = now - _ACTIVE_WINDOW_S
     with _lock:
+        if owner is not None and owner in _retired_owners:
+            return  # agent retired while this estimate was in flight; never pin stale strings
         if not cache:  # an emptied memo (tests clear it) restarts the count
             _retained_bytes = 0
         previous = cache.pop(key, None)
@@ -140,8 +147,10 @@ def _long_strings(messages: Any) -> set[str]:
 
 
 def forget_message_token_memo(messages: Any, *, keep: Any = None, owner: Any = None) -> int:
-    """Evict memo entries pinning any long string value of ``messages`` that ``keep`` does not also hold;
-    also drop entries inserted by ``owner`` during its turns. Return the count.
+    """Evict memo entries holding any long string value of ``messages`` that ``keep`` does not also hold,
+    sparing entries owned by other live agents. When ``owner`` is given, also drop every entry inserted
+    during ``owner``'s turns and mark ``owner`` retired under the lock so in-flight estimates cannot
+    re-pin strings after retirement. Return the evicted entry count.
 
     Eviction never changes an estimate: a later lookup recomputes the same value.
     """
@@ -150,12 +159,20 @@ def forget_message_token_memo(messages: Any, *, keep: Any = None, owner: Any = N
     if owned and keep is not None:
         owned -= _long_strings(keep)
     owner_id = id(owner) if owner is not None else None
+    active_owner = _current_owner() if owner is None else None
+    active_id = id(active_owner) if active_owner is not None else None
     if not owned and owner_id is None:
         return 0
     with _lock:
+        if owner is not None:
+            try:
+                _retired_owners.add(owner)
+            except TypeError:
+                pass
         stale = [key for key, (pins, _text, _images) in list(_MSG_TOKENS_CACHE.items())
                  if (owner_id is not None and pins.owner_id == owner_id)
-                 or (owned and (owner_id is None or pins.owner_id is None) and any(pin in owned for pin in pins))]
+                 or (owned and (pins.owner_id is None or (owner_id is None and active_id is not None and pins.owner_id == active_id))
+                     and any(pin in owned for pin in pins))]
         for key in stale:
             _retained_bytes -= _entry_bytes(_MSG_TOKENS_CACHE.pop(key))
     return len(stale)

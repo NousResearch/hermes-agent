@@ -152,3 +152,18 @@ class TestRegionalCatalogFiltering:
         ):
             ids = models_mod.provider_model_ids("openai-api", force_refresh=True)
         assert ids == self._RAW_DUMP
+
+
+@pytest.mark.parametrize("advertised", [False, True])
+def test_official_openai_picker_requires_live_discovery_for_astra63(monkeypatch, advertised):
+    model = "gpt-6.3-astra"
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
+    curated = models_mod.static_catalog("openai-api")
+    assert model not in curated
+    live = [curated[0], "text-embedding-ada-002", "gpt-6.3-astra-900k", *([model] if advertised else [])]
+    with mock_patch.object(models_mod, "fetch_api_models", return_value=live):
+        ids = models_mod.provider_model_ids("openai-api", force_refresh=True)
+    assert (model in ids) is advertised
+    assert "gpt-6.3-astra-900k" not in ids
+    assert "text-embedding-ada-002" not in ids

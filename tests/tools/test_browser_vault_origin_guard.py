@@ -50,8 +50,8 @@ class _FakePage:
     def __init__(self, href: str, controls: list[dict]):
         self.href, self.controls, self.writes = href, controls, []
 
-    def focus_page(self, origin: str, accept=None) -> dict:
-        return {"ok": bool(origin) and normalize_origin(self.href) == origin, "url": self.href, "session_id": "S1"}
+    def focus_page(self, origin: str, *, accept=None, unique=False) -> dict:
+        return {"ok": not origin or normalize_origin(self.href) == origin, "url": self.href, "session_id": "S1"}
 
     def current_page_session(self) -> str:
         return "S1"
@@ -221,7 +221,7 @@ class _UnboundSupervisor(_FakePage):
     def __init__(self):
         super().__init__("", [])
 
-    def focus_page(self, origin, accept=None) -> dict:
+    def focus_page(self, origin, *, accept=None, unique=False) -> dict:
         return {"ok": False, "error": "no open page"}
 
     def evaluate_runtime(self, expression: str, *, session_id=None, **kwargs) -> dict:
@@ -244,8 +244,10 @@ def test_a_browser_the_vault_cannot_read_is_named_instead_of_asking_for_the_open
             patch.object(browser_vault_tool, "_ensure_supervisor", return_value=supervisor):
         filled = json.loads(browser_vault_tool.browser_vault_fill(meta.id, task_id="t"))
         saved = json.loads(browser_vault_tool.browser_vault_save_login(task_id="t"))
+        code = json.loads(browser_vault_tool.browser_vault_enter_code(meta.id, task_id="t"))
     assert (filled["success"], filled["error_type"]) == (False, error_type)
     assert (saved["success"], saved["error_type"]) == (False, error_type)
+    assert (code["success"], code["error_type"]) == (False, error_type)
     assert backend.resolved == []
 
 

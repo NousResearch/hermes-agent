@@ -5,6 +5,7 @@ helpers are pure (no I/O).
 """
 
 import base64
+import ntpath
 import os
 import posixpath
 import re
@@ -14,13 +15,15 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, List, Optional
+from typing import TYPE_CHECKING, Any, BinaryIO, List, Optional
 
 from agent.search_policy import SEARCH_PRUNE_DIR_NAMES
 from gateway.status import get_process_start_time
+from hermes_cli._subprocess_compat import windows_hide_flags
 import pm
-from terminal_backends.environment import env_uses_host_filesystem
+from terminal_backends.environment import _shell_state_chain, env_uses_host_filesystem
 from terminal_backends.local import (
+    LocalEnvironment,
     _IS_WINDOWS,
     _kill_process_group_posix,
     _make_run_env,
@@ -128,7 +131,7 @@ def _search_stdout_and_limit(result: ExecuteResult) -> tuple[str, Optional[str]]
     """Return stdout cleaned for parsing and a limit reason for search timeouts."""
     if result.exit_code == 124:
         return _SEARCH_TIMEOUT_MARKER_RE.sub("", result.stdout), "search_timeout"
-    return result.stdout, None
+    return result.stdout, result.limit_reason
 
 
 def _missing_session_cwd_error(cwd: str, path: str) -> str:
@@ -396,6 +399,74 @@ def _drain_stderr_capped(pipe, chunks: list[bytes], omitted: list[int]) -> None:
         kept += len(raw)
 
 
+_WINDOWS_RG_STDOUT_BYTES = 8 * 1024 * 1024
+
+
+def _windows_root(path: str, cwd: str) -> str | None:
+    """Translate MSYS drive names, never shell roots, devices, or drive-relative paths."""
+    path = _msys_to_windows_path(path)
+    if not path or path.startswith(("/", "\\", "~")) or "\x00" in path:
+        return None
+    drive, tail = os.path.splitdrive(path)
+    if ":" in tail or (drive and not os.path.isabs(path)):
+        return None
+    full = os.path.join(cwd, path)
+    if not re.match(r"^[a-zA-Z]:[\\/]", full):
+        return None
+    reserved = ntpath.isreserved(full) if sys.version_info >= (3, 13) else Path(full).is_reserved()
+    return None if reserved else full
+
+
+def _windows_search_cwd(shell: "Shell") -> str | None:
+    if not _IS_WINDOWS or not shell.host_fs or not isinstance(shell.env, LocalEnvironment):
+        return None
+    if os.environ.get("HERMES_NATIVE_FILE_READ", "1").strip().lower() in {"0", "false", "no", "off"}:
+        return None
+    cwd = _windows_root(shell.cwd, "")
+    return cwd if cwd and os.path.isdir(cwd) else None
+
+
+def _windows_rg_env(env: LocalEnvironment, cwd: str) -> dict[str, str] | None:
+    """A shell snapshot can set ripgrep options the Python process cannot see."""
+    if not env._snapshot_ready or _shell_state_chain.get():
+        return None
+    snapshot = _windows_root(env._snapshot_path, cwd)
+    if not snapshot:
+        return None
+    try:
+        with open(snapshot, "rb") as stream:
+            state = stream.read(1024 * 1024 + 1)
+    except OSError:
+        return None
+    if len(state) > 1024 * 1024 or b"ripgrep_config_path" in state.lower():
+        return None
+    run_env = _make_run_env(env.env)
+    return None if any(k.upper() == "RIPGREP_CONFIG_PATH" for k in run_env) else run_env
+
+
+def _drain_rg_matches(pipe: BinaryIO, lines: list[bytes], fetch_limit: int, bounded: threading.Event,
+                      exhausted: threading.Event) -> None:
+    remaining = _WINDOWS_RG_STDOUT_BYTES
+    while len(lines) < fetch_limit:
+        raw = pipe.readline(remaining + 1 if _IS_WINDOWS else -1)
+        if not raw:
+            return
+        if _IS_WINDOWS:
+            remaining -= len(raw)
+            if remaining < 0:
+                exhausted.set()
+                break
+        lines.append(raw)
+    bounded.set()
+
+
+def _stop_rg(proc: subprocess.Popen) -> None:
+    if _IS_WINDOWS:
+        proc.kill()  # Only the pinned rg binary, with no shell or external config.
+    else:
+        _kill_process_group_posix(proc)
+
+
 def _parse_search_context_line(line: str) -> tuple[str, int, str] | None:
     """Parse a ``path-line-content`` context line using the RIGHTMOST numeric
     separator (filenames may contain ``-<digits>-`` segments):
@@ -647,7 +718,7 @@ class Searcher:
         self._rg_modified_capability[executable] = error
         return error
 
-    # --- native rg transport (local POSIX) --------------------------------------
+    # --- native rg transport (local POSIX and Windows) --------------------------------------
 
     def _rg_spawn_cwd(self, args: list[str]) -> tuple[str, Optional[str]]:
         """Where a native rg starts, and the refusal when there is no right place: the session
@@ -664,8 +735,30 @@ class Searcher:
         relative = [root for root in roots if not os.path.isabs(root)] if roots else ["."]
         return "/", (_missing_session_cwd_error(cwd, relative[0]) if relative else None)
 
+    def _windows_rg_command(self, words: list[str]) -> tuple[list[str], str, dict] | None:
+        """Only the managed binary, with concrete local roots, can skip Git Bash."""
+        cwd = _windows_search_cwd(self.shell)
+        if not cwd:
+            return None
+        args = shlex.split(" ".join(words))
+        if not args or args[0] != _bundled_rg() or "--" not in args:
+            return None
+        sep = len(args) - 1 - args[::-1].index("--")
+        roots = args[sep + 1:]
+        if not roots or any(_windows_root(path, cwd) is None for path in roots):
+            return None
+        run_env = _windows_rg_env(self.shell.env, cwd)
+        if run_env is None:
+            return None
+        # Shell.quote doubles regex backslashes for Git Bash. Only undo that on the
+        # builder's pattern argument, never on paths, globs or literal option names.
+        if sep >= 3 and args[sep - 2] == "-e":
+            args[sep - 1] = args[sep - 1].replace("\\\\", "\\")
+        return args, cwd, run_env
+
     def _run_rg_native(self, argv: list[str], fetch_limit: int, timeout: int,
-                       merge_stderr: bool = False, row_mark: str = "") -> ExecuteResult:
+                       merge_stderr: bool = False, row_mark: str = "", *,
+                       windows: tuple[list[str], str, dict] | None = None) -> ExecuteResult:
         """Run ``argv`` (shell-quoted rg words) natively and stop reading after
         ``fetch_limit`` lines — the ``| head -n`` of the shell pipeline without the
         two bash spawns. ``shlex.split`` undoes the escaping the builders apply for
@@ -679,42 +772,36 @@ class Searcher:
         stderr is drained on its own pipe so diagnostics never use up the
         ``fetch_limit`` lines meant for results; it is prepended to stdout. ``row_mark``
         prefixes each stdout line, like the shell path's ``| sed``."""
-        args = shlex.split(" ".join(argv))
-        cwd, refusal = self._rg_spawn_cwd(args)
-        if refusal:
-            return ExecuteResult(stdout=f"rg: {refusal}", exit_code=2)
+        if windows is not None:
+            args, cwd, run_env = windows
+        else:
+            args = shlex.split(" ".join(argv))
+            cwd, refusal = self._rg_spawn_cwd(args)
+            if refusal:
+                return ExecuteResult(stdout=f"rg: {refusal}", exit_code=2)
+            run_env = _make_run_env(self.shell.env.env)
         try:
             proc = subprocess.Popen(
-                args, cwd=cwd, env=_make_run_env(self.shell.env.env), stdin=subprocess.DEVNULL,
+                args, cwd=cwd, env=run_env, stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE if merge_stderr else subprocess.DEVNULL,
-                # detached-spawn: ok — awaited rg under a deadline; the group is killed on timeout or interrupt
-                start_new_session=True)
+                # detached-spawn: ok — awaited rg under a deadline, terminated on timeout or interrupt
+                start_new_session=not _IS_WINDOWS, creationflags=windows_hide_flags())
         except OSError as exc:
             return ExecuteResult(stdout=f"rg: {exc}", exit_code=2)
-        # Record the group at spawn, as LocalEnvironment._run_bash does: rg can exit between the
-        # poll and the kill below, and on macOS a not-yet-reaped child has no pgid any more. It is
-        # rg's pid by construction (start_new_session), never a getpgid read-back that same race loses.
-        proc._hermes_pgid = proc.pid  # ty: ignore[missing-attribute]  # dynamic pgid metadata read by _kill_process_group_posix
-        proc._hermes_pgid_start = get_process_start_time(proc.pid)  # ty: ignore[missing-attribute]  # dynamic pgid start time read by _kill_process_group_posix
+        if not _IS_WINDOWS:
+            # Record the group at spawn, before a fast exit can race the kill on macOS.
+            proc._hermes_pgid = proc.pid  # ty: ignore[missing-attribute]  # dynamic pgid metadata read by _kill_process_group_posix
+            proc._hermes_pgid_start = get_process_start_time(proc.pid)  # ty: ignore[missing-attribute]  # dynamic pgid start time read by _kill_process_group_posix
 
         # Drain on a thread so a silent rg (huge tree, no hits yet) cannot pin the
         # caller past the deadline or past a /stop; the waiter below owns both.
         stdout_pipe = proc.stdout
-        if stdout_pipe is None:
-            _kill_process_group_posix(proc)
-            proc.wait(timeout=5)
-            return ExecuteResult(stdout="rg: stdout pipe unavailable", exit_code=2)
+        assert stdout_pipe is not None
         lines: list[bytes] = []
         bounded = threading.Event()
-
-        def _drain() -> None:
-            for raw in stdout_pipe:
-                lines.append(raw)
-                if len(lines) >= fetch_limit:
-                    bounded.set()
-                    break
-
-        drainer = threading.Thread(target=_drain, daemon=True)  # health: allow HX012 -- pipe drainer, reads no profile-scoped state
+        exhausted = threading.Event()
+        drainer = threading.Thread(  # health: allow HX012 -- pipe drainer, reads no profile-scoped state
+            target=_drain_rg_matches, args=(stdout_pipe, lines, fetch_limit, bounded, exhausted), daemon=True)
         drainer.start()
         err_chunks: list[bytes] = []
         err_omitted = [0]
@@ -737,7 +824,7 @@ class Searcher:
                 exit_code = 124
                 break
         if proc.poll() is None:
-            _kill_process_group_posix(proc)  # native lane is POSIX-only (gate above)
+            _stop_rg(proc)
         try:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
@@ -759,17 +846,20 @@ class Searcher:
             return ExecuteResult(stdout=stdout + "\n[Command interrupted]", exit_code=130)
         # A killed-at-bound rg reports a signal (negative returncode); head would have
         # left the pipeline at 0 unless rg itself already failed.
-        return ExecuteResult(stdout=stdout, exit_code=0 if bounded.is_set() else proc.returncode)
+        return ExecuteResult(stdout=stdout, exit_code=0 if bounded.is_set() else proc.returncode,
+                             limit_reason="output_limit" if exhausted.is_set() else None)
 
     def _run_rg_bounded(self, words: list[str], fetch_limit: int, timeout: int, *,
                         merge_stderr: bool = False, native_ok: bool = True,
                         shell_prefix: str = "", row_mark: str = "") -> ExecuteResult:
         """Run an rg command (shell-quoted words) and keep the first ``fetch_limit``
-        lines: natively on a local POSIX host, else through the backend shell as
+        lines: natively on eligible local hosts, else through the backend shell as
         ``<prefix><words> | head -n N``. ``native_ok=False`` keeps a form the native
  lane cannot express (the multi-root ``cd`` prefix); ``shell_prefix`` is shell-only."""
-        if native_ok and self.shell.native_read_enabled():
+        if native_ok and not _IS_WINDOWS and self.shell.native_read_enabled():
             return self._run_rg_native(words, fetch_limit, timeout, merge_stderr=merge_stderr, row_mark=row_mark)
+        if native_ok and _IS_WINDOWS and (windows := self._windows_rg_command(words)):
+            return self._run_rg_native(words, fetch_limit, timeout, merge_stderr, row_mark, windows=windows)
         stderr = "" if merge_stderr else " 2>/dev/null"
         return self.shell.run(f"{shell_prefix}{' '.join(words)}{stderr} | head -n {fetch_limit}{_mark_rows(row_mark)}",
                           timeout=timeout)
@@ -861,7 +951,9 @@ class Searcher:
     def _path_exists_probe(self, path: str) -> ExecuteResult:
         """Existence probe; stdout contains "exists" or "not_found" (or the probe's
         ``cwd_error`` when the exec wrapper itself failed)."""
-        if self.shell.native_read_enabled():
+        if (cwd := _windows_search_cwd(self.shell)) and (full := _windows_root(path, cwd)):
+            return ExecuteResult(stdout="exists" if os.path.exists(full) else "not_found")
+        if not _IS_WINDOWS and self.shell.native_read_enabled():
             if os.path.isabs(path):
                 return ExecuteResult(stdout="exists" if os.path.exists(path) else "not_found")
             cwd, usable = self.shell.session_cwd_usable()
@@ -1001,6 +1093,8 @@ class Searcher:
             probe_words = [rg, flags, "--count-matches", glob_expr_probe,
                            "-e", self.shell.quote(pattern, translate_path=False), "--", self.shell.quote_native(path)]
             probe = self._run_rg_bounded(probe_words, 50, timeout=30)
+            if probe.limit_reason:
+                continue
             total, per_file = 0, []
             for line in (probe.stdout or "").strip().splitlines():
                 p, _sep, n = line.rpartition(":")
@@ -1029,7 +1123,7 @@ class Searcher:
         bound = 1000
         probe = self._run_rg_bounded(words, bound, timeout=30, shell_prefix="set -o pipefail; ")
         lines = (probe.stdout or "").splitlines()  # no strip: a name may begin with a space
-        if probe.exit_code not in (0, 1) or len(lines) >= bound:
+        if probe.exit_code not in (0, 1) or probe.limit_reason or len(lines) >= bound:
             return None
         counts = {}
         for line in lines:
@@ -1419,7 +1513,7 @@ class Searcher:
             return SearchResult(
                 error="Content search requires ripgrep (rg) or grep. "
                       "Install ripgrep: https://github.com/BurntSushi/ripgrep#installation")
-        if (not result.error and result.total_count == 0
+        if (not result.error and not result.truncated and result.total_count == 0
                 and not result.matches and not result.files and not result.counts):
             try:
                 hint = self._zero_match_probe(pattern, path, file_glob)

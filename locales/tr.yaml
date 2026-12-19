@@ -639,6 +639,20 @@ gateway:
   gate:
     notice_head: "**Karar modeli {score} ({band}, {prompt} değerinde sorar): size sormadan çalıştırdı**"
     notice_head_unscored: "**Karar modeli (puansız): size sormadan çalıştırdı**"
+    usage: "Kullanım: `/gate ok <id>` (geçiş doğruydu) | `/gate wrong <id>` (doğru değildi) | `/gate status`"
+    admin_only: "Karar geçidi bildirimini yalnızca gateway yöneticileri yanıtlayabilir."
+    unknown_id: "`{verdict_id}` kimliğine sahip karar geçidi kaydı yok."
+    other_session: "`{verdict_id}` kaydı başka bir sohbetin oturumuna ait."
+    ok_done: "`{verdict_id}` kaydı doğru geçiş olarak işaretlendi. Bu sohbette hiçbir sınıf tutulmuyor."
+    wrong_done: "`{verdict_id}` kaydı yanlış geçiş olarak işaretlendi. {classes} artık bu sohbette insan istemine gidiyor."
+    wrong_no_class: "`{verdict_id}` kaydı yanlış geçiş olarak işaretlendi, ancak hiçbir sınıf işaretlemediği için hiçbir şey tutulmuyor."
+    status: "Karar geçidi ({tail} günlük satırı okundu): {records} kayıt, {passes} model geçişi, {prompts} model istemi, {feedback} geri bildirim olayı."
+    status_failed: "Karar geçidi durumu kullanılamıyor: {error}"
+    notice_pass_head: "**Karar modeli {score} ({band}, {prompt} değerinde sorar): işaretli bir komutun sormadan çalışmasına izin verdi**"
+    notice_pass_head_unscored: "**Karar modeli (puansız): işaretli bir komutun sormadan çalışmasına izin verdi**"
+    notice_rule: "ilke kuralı \"{policy}\""
+    notice_no_rule: "hiçbir kural puan almadı"
+    notice_pass_hint: "**Bu doğru muydu?** Bu sınıfı bundan sonra isteme göndermek için `/gate wrong {verdict_id}` yanıtlayın, geçiş doğruysa `/gate ok {verdict_id}` yanıtlayın."
     notice_band_low: "düşük"
     notice_band_mid: "orta"
     notice_band_high: "yüksek"
@@ -1642,6 +1656,8 @@ slash:
     description: "YOLO modunu aç/kapat (tüm tehlikeli komut onaylarını atla)"
   approvals:
     description: "Kalıcı tehlikeli komut onay modunu göster veya ayarla"
+  gate:
+    description: "Karar modeli geçişini yanıtla: /gate ok|wrong <id>, /gate status"
   reasoning:
     description: "Akıl yürütme düzeyini ve gösterimini yönet"
   fast:

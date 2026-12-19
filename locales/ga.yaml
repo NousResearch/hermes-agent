@@ -639,6 +639,20 @@ gateway:
   gate:
     notice_head: "**Múnla cinntí {score} ({band}, fiafraíonn ag {prompt}): ritheadh gan fiafraí díot**"
     notice_head_unscored: "**Múnla cinntí (gan scór): ritheadh gan fiafraí díot**"
+    usage: "Úsáid: `/gate ok <id>` (bhí an pas ceart) | `/gate wrong <id>` (ní raibh) | `/gate status`"
+    admin_only: "Ní féidir ach le riarthóirí an gheata freagra a thabhairt ar fhógra geata cinntí."
+    unknown_id: "Níl aon taifead geata cinntí leis an id `{verdict_id}`."
+    other_session: "Baineann taifead `{verdict_id}` le seisiún comhrá eile."
+    ok_done: "Taifead `{verdict_id}` marcáilte mar phas ceart. Níl aon rang coinnithe sa chomhrá seo."
+    wrong_done: "Taifead `{verdict_id}` marcáilte mar phas mícheart. Téann {classes} anois chuig an leid dhaonna sa chomhrá seo."
+    wrong_no_class: "Taifead `{verdict_id}` marcáilte mar phas mícheart, ach níor chuir sé aon rang in iúl, mar sin ní choinnítear aon rud."
+    status: "Geata cinntí ({tail} líne logála léite): {records} taifead, {passes} pas múnla, {prompts} leid mhúnla, {feedback} imeacht aiseolais."
+    status_failed: "Níl stádas gheata cinntí ar fáil: {error}"
+    notice_pass_head: "**Múnla cinntí {score} ({band}, fiafraíonn ag {prompt}): lig ordú marcáilte rith gan fiafraí díot**"
+    notice_pass_head_unscored: "**Múnla cinntí (gan scór): lig ordú marcáilte rith gan fiafraí díot**"
+    notice_rule: "riail bheartais \"{policy}\""
+    notice_no_rule: "ní bhfuair aon riail scór"
+    notice_pass_hint: "**An raibh sé seo ceart?** Freagair `/gate wrong {verdict_id}` chun an rang seo a sheoladh chuig an leid ó seo amach, nó `/gate ok {verdict_id}` má bhí an pas ceart."
     notice_band_low: "íseal"
     notice_band_mid: "meánach"
     notice_band_high: "ard"
@@ -1642,6 +1656,8 @@ slash:
     description: "Scoránaigh mód YOLO (scipeáil gach ceadú ordaithe chontúirtigh)"
   approvals:
     description: "Taispeáin nó socraigh an mód buan ceadaithe d'orduithe contúirteacha"
+  gate:
+    description: "Freagair pas múnla cinntí: /gate ok|wrong <id>, /gate status"
   reasoning:
     description: "Bainistigh iarracht agus taispeáint na réasúnaíochta"
   fast:

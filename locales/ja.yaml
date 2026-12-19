@@ -639,6 +639,20 @@ gateway:
   gate:
     notice_head: "**判定モデル {score}（{band}、{prompt} で確認）: あなたに確認せず実行しました**"
     notice_head_unscored: "**判定モデル（未採点）: あなたに確認せず実行しました**"
+    usage: "使い方: `/gate ok <id>`（その通過は正しかった） | `/gate wrong <id>`（正しくなかった） | `/gate status`"
+    admin_only: "判定ゲートの通知に回答できるのはゲートウェイ管理者だけです。"
+    unknown_id: "ID `{verdict_id}` の判定ゲート記録はありません。"
+    other_session: "記録 `{verdict_id}` は別のチャットのセッションに属しています。"
+    ok_done: "記録 `{verdict_id}` を正しい通過として記録しました。このチャットではクラスは保留されません。"
+    wrong_done: "記録 `{verdict_id}` を誤った通過として記録しました。{classes} は今後このチャットで人の確認に回されます。"
+    wrong_no_class: "記録 `{verdict_id}` を誤った通過として記録しましたが、クラスが指定されていないため、何も保留されません。"
+    status: "判定ゲート（ログ {tail} 行を読み込み）: 記録 {records} 件、モデル通過 {passes} 件、モデル確認 {prompts} 件、フィードバック {feedback} 件。"
+    status_failed: "判定ゲートの状態を取得できません: {error}"
+    notice_pass_head: "**判定モデル {score}（{band}、{prompt} で確認）: フラグ付きのコマンドを確認せず実行させました**"
+    notice_pass_head_unscored: "**判定モデル（未採点）: フラグ付きのコマンドを確認せず実行させました**"
+    notice_rule: "ポリシールール \"{policy}\""
+    notice_no_rule: "スコアを付けたルールはありません"
+    notice_pass_hint: "**これは正しかったですか？** このクラスを今後確認に回すには `/gate wrong {verdict_id}` と返信し、通過が正しかった場合は `/gate ok {verdict_id}` と返信してください。"
     notice_band_low: "低"
     notice_band_mid: "中"
     notice_band_high: "高"
@@ -1642,6 +1656,8 @@ slash:
     description: "YOLO モードを切り替え（危険なコマンドの承認をすべてスキップ）"
   approvals:
     description: "危険なコマンドの永続的な承認モードを表示または設定"
+  gate:
+    description: "判定モデルの通過に回答: /gate ok|wrong <id>、/gate status"
   reasoning:
     description: "推論の強度と表示を管理"
   fast:

@@ -140,6 +140,8 @@ class MessageEvent:
     # ``reply_expected`` for positional compat (see the field-order rule above).
     inherit_channel_pin: bool = False
     _goal_round: Optional[str] = field(default=None, kw_only=True, repr=False, compare=False)
+    # None for direct adapter events; admitted batches carry only the human part (empty for automation).
+    _goal_reply: tuple[tuple[int, str], ...] | None = field(default=None, init=False, repr=False, compare=False)
     # Identity of one edit of a message (Telegram: its ``update_id``). An edit re-sends its message's own
     # ``message_id`` with new text, so native admission keys it apart from the original send.
     # Appended for positional compat (see the field-order rule above).

@@ -62,7 +62,7 @@ class AdmissionWritesMixin:
             state.failpoints.hit(CLAIM_FAILPOINT)
             mark = rows.max_message_id(staged.scope)
             for row in (first, *siblings):
-                row.update(status="started", owner_epoch=epoch, generation=entry["generation"])
+                row.update(status="started", owner_epoch=epoch, generation=entry["generation"], transcript_mark=mark)
             rows.drop_wait(authority, *(row["admission_id"] for row in (first, *siblings)))
             claimed_siblings = tuple(rows.claimed(row, mark, queued_epoch) for row, queued_epoch in zip(siblings, queued_epochs[1:]))
             return rows.claimed(first, mark, queued_epochs[0], claimed_siblings)
@@ -89,8 +89,8 @@ class AdmissionWritesMixin:
                 raise rows.stale("admission", admission_id)
             check_return_batch((member["admission_id"] for member in others), batch)
             for member in others:
-                member.update(status="queued", owner_epoch=batch[member["admission_id"]], generation=None)  # type: ignore[index]
-            row.update(status="queued", owner_epoch=queued_owner_epoch, generation=None)
+                member.update(status="queued", owner_epoch=batch[member["admission_id"]], generation=None, transcript_mark=None)  # type: ignore[index]
+            row.update(status="queued", owner_epoch=queued_owner_epoch, generation=None, transcript_mark=None)
             session_runtime(authority, target)["generation"] = generation - 1
             rows.drop_wait(authority, row["admission_id"], *(member["admission_id"] for member in others))
             return rows.record(row)
@@ -322,7 +322,8 @@ class AdmissionWritesMixin:
             turn_target = self._turn_target(authority, staged.scope, target)
             if not committed and owner_settle and _completion_recorded(staged.scope, members):
                 outcome, notice = "completed", None  # the turn's final reply is durable: it finished
-            close_discarded_turn(staged.scope, turn_target, None if committed else notice)
+            close_discarded_turn(staged.scope, turn_target, None if committed else notice,
+                                 transcript_mark=row.get("transcript_mark"))
             rows.retire_workers(authority, row, row["owner_epoch"])
             state.failpoints.hit(SETTLE_FAILPOINT)
             for member in members:

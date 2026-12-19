@@ -10,7 +10,7 @@ import time
 from typing import Any, Mapping
 
 from persistence.conversation.messages import NewMessage
-from session_rules.turns import FAILED_TURN_DISPLAY_KIND, PARTIAL_FAILED_TURN_NOTICE, STEER_DISPLAY_KIND
+from session_rules.turns import FAILED_TURN_DISPLAY_KIND, PARTIAL_FAILED_TURN_NOTICE, STEER_DISPLAY_KIND, needs_discard_boundary
 
 from ..conversation import _turn_policy as policy
 from ..conversation.transcript_store import _Transcript, insert_rows
@@ -96,11 +96,6 @@ def load_result(text: str) -> Any:
     return result
 
 
-def _open_tail(tail: Any) -> bool:
-    message = tail.message
-    return message.role == "user" or (message.role == "assistant" and bool(message.tool_calls))
-
-
 def _completion_recorded(tables: dict[str, Any], members: list[dict[str, Any]]) -> bool:
     """Whether the execution's own completion record exists and names a reply still stored and final (the store's ``_completion_recorded``)."""
     from persistence.conversation.turn_completion import is_final_reply
@@ -121,7 +116,8 @@ def _completion_recorded(tables: dict[str, Any], members: list[dict[str, Any]]) 
     return False
 
 
-def close_discarded_turn(tables: dict[str, Any], target: str, notice: str | None = None, *, replace_after: Any = None, display_metadata: Mapping[str, Any] | None = None) -> bool:
+def close_discarded_turn(tables: dict[str, Any], target: str, notice: str | None = None, *, transcript_mark: int | None = None,
+                         replace_after: Any = None, display_metadata: Mapping[str, Any] | None = None) -> bool:
     """Close a discarded turn on the physical transcript ``target`` like a failed turn."""
     from dataclasses import replace
 
@@ -133,7 +129,8 @@ def close_discarded_turn(tables: dict[str, Any], target: str, notice: str | None
             and tail.message.display_kind == FAILED_TURN_DISPLAY_KIND and tail.id > replace_after):
         tail.message = replace(tail.message, content=notice, display_metadata=dict(display_metadata) if display_metadata else None)
         return True
-    if notice is None and (tail is None or not _open_tail(tail)):
+    if notice is None and (tail is None or not needs_discard_boundary(
+            tail.message.role, tail.id, transcript_mark, has_tool_calls=bool(tail.message.tool_calls))):
         return False
     if transcript is None:
         transcript = namespace["transcripts"][target] = _Transcript()

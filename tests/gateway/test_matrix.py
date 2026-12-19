@@ -1831,6 +1831,135 @@ class TestMatrixReactions:
         )
 
 
+    def test_reaction_rotation_is_off_by_default(self):
+        assert self.adapter._reaction_rotation_seconds == 0.0
+
+
+    def test_reaction_rotation_seconds_from_config(self):
+        from plugins.platforms.matrix.adapter import MatrixAdapter
+
+        cfg = PlatformConfig(
+            enabled=True,
+            token="syt_test_token",
+            extra={
+                "homeserver": "https://matrix.example.org",
+                "user_id": "@bot:example.org",
+                "reaction_rotation_seconds": 30,
+            },
+        )
+        assert MatrixAdapter(cfg)._reaction_rotation_seconds == 30.0
+
+
+    @pytest.mark.asyncio
+    async def test_processing_reaction_rotates_until_complete(self):
+        from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
+
+        self.adapter._reactions_enabled = True
+        self.adapter._reaction_rotation_seconds = 0.02
+        self.adapter._reaction_redaction_delay_seconds = 0.01
+        self.adapter._redact_reaction = AsyncMock(return_value=True)
+        ids = iter(["$r1", "$r2", "$r3", "$r4", "$done"])
+        self.adapter._send_reaction = AsyncMock(side_effect=lambda *a: next(ids))
+
+        source = MagicMock()
+        source.chat_id = "!room:ex"
+        event = MessageEvent(
+            text="hello",
+            message_type=MessageType.TEXT,
+            source=source,
+            raw_message={},
+            message_id="$msg1",
+        )
+        await self.adapter.on_processing_start(event)
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline and self.adapter._pending_reactions.get(("!room:ex", "$msg1")) != "$r3":
+            await asyncio.sleep(0.005)
+        assert self.adapter._pending_reactions[("!room:ex", "$msg1")] == "$r3"
+        emojis = [c.args[2] for c in self.adapter._send_reaction.call_args_list]
+        assert emojis[:3] == ["\U0001f440", "\u23f3", "\U0001f504"]
+
+        await self.adapter.on_processing_complete(event, ProcessingOutcome.SUCCESS)
+        assert self.adapter._reaction_rotation_tasks == {}
+        assert self.adapter._send_reaction.call_args_list[-1].args[2] == "\u2705"
+        sent_after_complete = self.adapter._send_reaction.await_count
+        await asyncio.sleep(0.08)
+        assert self.adapter._send_reaction.await_count == sent_after_complete
+        await asyncio.wait_for(asyncio.gather(*self.adapter._reaction_redaction_tasks), 5)
+        redacted = [c.args[1] for c in self.adapter._redact_reaction.call_args_list]
+        assert "$r1" in redacted and "$r2" in redacted and "$r3" in redacted
+
+
+    def test_reaction_rotation_seconds_has_floor(self):
+        from plugins.platforms.matrix.adapter import MatrixAdapter
+
+        cfg = PlatformConfig(
+            enabled=True,
+            token="syt_test_token",
+            extra={
+                "homeserver": "https://matrix.example.org",
+                "user_id": "@bot:example.org",
+                "reaction_rotation_seconds": 0.5,
+            },
+        )
+        assert MatrixAdapter(cfg)._reaction_rotation_seconds == 5.0
+
+
+    @pytest.mark.asyncio
+    async def test_completion_during_inflight_rotation_redacts_late_frame(self):
+        """A swap the server already accepted must be redacted even if completion cancels the task."""
+        from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
+
+        self.adapter._reactions_enabled = True
+        self.adapter._reaction_rotation_seconds = 0.01
+        self.adapter._reaction_redaction_delay_seconds = 0.01
+        self.adapter._redact_reaction = AsyncMock(return_value=True)
+        in_flight = asyncio.Event()
+        release = asyncio.Event()
+        calls = []
+
+        async def fake_send(room_id, msg_id, emoji):
+            calls.append(emoji)
+            if emoji == "\u2705":
+                return "$done"
+            if emoji == "\u23f3":
+                in_flight.set()
+                await release.wait()
+                return "$r2"
+            return "$r1"
+
+        self.adapter._send_reaction = fake_send
+        source = MagicMock()
+        source.chat_id = "!room:ex"
+        event = MessageEvent(
+            text="hello",
+            message_type=MessageType.TEXT,
+            source=source,
+            raw_message={},
+            message_id="$msg1",
+        )
+        await self.adapter.on_processing_start(event)
+        await asyncio.wait_for(in_flight.wait(), 2)
+        await self.adapter.on_processing_complete(event, ProcessingOutcome.SUCCESS)
+        release.set()
+        await asyncio.sleep(0.02)
+        await asyncio.wait_for(asyncio.gather(*self.adapter._reaction_redaction_tasks), 5)
+        redacted = [c.args[1] for c in self.adapter._redact_reaction.call_args_list]
+        assert "$r2" in redacted
+        assert "$done" not in redacted
+        assert self.adapter._reaction_rotation_tasks == {}
+
+
+    @pytest.mark.asyncio
+    async def test_rotation_redaction_retries_after_a_failed_attempt(self):
+        self.adapter._reaction_redaction_delay_seconds = 0.01
+        self.adapter._redact_reaction = AsyncMock(side_effect=[False, True])
+        self.adapter._schedule_reaction_redaction(
+            "!room:ex", "$frame", "reaction rotation", delay_seconds=0.0, retries=1
+        )
+        await asyncio.wait_for(asyncio.gather(*self.adapter._reaction_redaction_tasks), 5)
+        assert self.adapter._redact_reaction.await_count == 2
+
+
     @pytest.mark.asyncio
     async def test_approval_reaction_cleanup_is_delayed(self):
         """Bot approval reaction redactions should not run inline."""

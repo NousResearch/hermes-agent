@@ -101,6 +101,26 @@ def test_the_setting_defaults_on_and_reads_the_real_file():
     assert _coerce_config_set_value("display.prompt_suggestions", "always") == "always"
 
 
+def test_web_config_schema_and_round_trip_for_prompt_suggestions():
+    from hermes_cli.web_server_config import (
+        CONFIG_SCHEMA, _denormalize_config_from_web, _normalize_config_for_web,
+    )
+
+    field = CONFIG_SCHEMA["display.prompt_suggestions"]
+    assert field["type"] == "select"
+    assert field["options"] == ["true", "false", "always"]
+
+    assert _normalize_config_for_web({"display": {"prompt_suggestions": True}})["display"]["prompt_suggestions"] == "true"
+    assert _normalize_config_for_web({"display": {"prompt_suggestions": False}})["display"]["prompt_suggestions"] == "false"
+    assert _normalize_config_for_web({"display": {"prompt_suggestions": " ALWAYS "}})["display"]["prompt_suggestions"] == "always"
+    assert _normalize_config_for_web({"display": {"prompt_suggestions": None}})["display"]["prompt_suggestions"] == "true"
+
+    assert _denormalize_config_from_web({"display": {"prompt_suggestions": "true"}})["display"]["prompt_suggestions"] is True
+    assert _denormalize_config_from_web({"display": {"prompt_suggestions": "false"}})["display"]["prompt_suggestions"] is False
+    assert _denormalize_config_from_web({"display": {"prompt_suggestions": "always"}})["display"]["prompt_suggestions"] == "always"
+    assert _denormalize_config_from_web({"display": {"compact": True}}) == {"display": {"compact": True}}
+
+
 def test_a_first_turn_without_tool_rounds_is_not_worth_a_request(provider):
     parent = _local_parent()
     _run_parent_turn(parent, provider, tool_round=False)

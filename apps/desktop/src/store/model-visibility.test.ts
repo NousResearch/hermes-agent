@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import type { ModelOptionProvider } from '@hermes/shared'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -86,15 +87,21 @@ describe('model visibility', () => {
   })
 
   it('folds a date-pinned snapshot into its rolling alias when present', () => {
-    const families = collapseModelFamilies(['claude-opus-4-5', 'claude-opus-4-5-20251101'])
+    const families = collapseModelFamilies({ models: ['claude-opus-4-5', 'claude-opus-4-5-20251101'], slug: 'anthropic' })
 
     expect(families.map(f => f.id)).toEqual(['claude-opus-4-5'])
   })
 
   it('keeps a date-pinned snapshot standing alone when it has no alias', () => {
-    const families = collapseModelFamilies(['claude-opus-4-5-20251101', 'claude-haiku-4-5-20251001'])
+    const families = collapseModelFamilies({ models: ['claude-opus-4-5-20251101', 'claude-haiku-4-5-20251001'], slug: 'anthropic' })
 
     expect(families.map(f => f.id)).toEqual(['claude-opus-4-5-20251101', 'claude-haiku-4-5-20251001'])
+  })
+
+  it('never merges MoA presets: their names are labels, not model ids', () => {
+    const families = collapseModelFamilies({ models: ['review', 'review-20261213', 'quick', 'quick-fast'], slug: 'moa' })
+
+    expect(families.map(family => family.id)).toEqual(['review', 'review-20261213', 'quick', 'quick-fast'])
   })
 
   it('sentinel key helper produces correct format', () => {
@@ -482,5 +489,16 @@ describe('resetModelVisibility', () => {
 
     expect(visible.has(modelVisibilityKey('openai-codex', 'gpt-6-mini'))).toBe(true)
     expect(visible.has(modelVisibilityKey('openai-codex', 'gpt-5.5'))).toBe(false)
+  })
+})
+
+describe('a -900k row kept visible before it folded into its base', () => {
+  it('counts as the base row, so the picker and Edit Models share one editable choice', () => {
+    const codex = provider('openai-codex', ['gpt-6-sol', 'gpt-6-sol-900k', 'gpt-6-luna'])
+    const stored = new Set([modelVisibilityKey('openai-codex', 'gpt-6-sol-900k')])
+    const visible = effectiveVisibleKeys(stored, [codex], new Set(stored))
+
+    expect(visible.has(modelVisibilityKey('openai-codex', 'gpt-6-sol'))).toBe(true)
+    expect(visible.has(modelVisibilityKey('openai-codex', 'gpt-6-sol-900k'))).toBe(false)
   })
 })

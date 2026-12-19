@@ -14,7 +14,7 @@ def test_subprocess_removal_preserves_delivery_or_external_cancellation(
     tmp_path, monkeypatch, own_run,
 ):
     from cron import delivery_queue, executions, jobs, scheduler
-    from tools.environments.local import build_subprocess_env
+    from terminal_backends.local import build_subprocess_env
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr(executions, "EXECUTIONS_FILE", None)
@@ -64,28 +64,74 @@ def test_subprocess_removal_preserves_delivery_or_external_cancellation(
         assert len(children) == 1
         child = children[0]
         execution = executions.get_execution(job["execution_id"])
+        assert execution is not None
         if own_run:
             assert child.returncode != 0, "worker child silently deleted its live delivery claim"
             assert "Pause" in child.stderr
             assert execution["status"] == "completed"
             assert execution["delivery_outcome"] == "queued"
-            assert delivery_queue.get_status(job["execution_id"])["content"] == final
+            queued = delivery_queue.get_status(job["execution_id"])
+            assert queued is not None and queued["content"] == final
             assert delivery_queue.drain(deliver) == 1
             assert delivery_queue.drain(deliver) == 0
             assert delivered == [final]
-            assert executions.get_execution(job["execution_id"])["delivery_outcome"] == "delivered"
+            settled = executions.get_execution(job["execution_id"])
+            assert settled is not None and settled["delivery_outcome"] == "delivered"
             stored = jobs.get_job(job["id"])
+            assert stored is not None
             assert stored["state"] == "paused"
             assert stored["last_status"] == "ok"
             assert stored["fire_claim"] is None
         else:
             assert child.returncode == 0, child.stderr
             assert jobs.get_job(job["id"]) is None
-            assert execution["status"] == "failed"
-            assert "ownership lost" in execution["error"]
+            assert execution["status"] == "cancelled"
+            assert execution["error"] == "job removed while running"
             assert delivery_queue.get_status(job["execution_id"]) is None
             assert delivery_queue.drain(deliver) == 0
             assert delivered == []
+
+
+def test_script_only_job_can_pause_after_cli_removal_refusal(tmp_path, monkeypatch):
+    """The no-agent script runs the real CLI and handles refusal before returning its report."""
+    from cron import delivery_queue, executions, jobs, scheduler
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(executions, "EXECUTIONS_FILE", None)
+    monkeypatch.setattr(delivery_queue, "DELIVERY_DB", tmp_path / "cron" / "deliveries.db")
+    # No live gateway in the fixture: leave the delivery pending for the next drain.
+    monkeypatch.setattr(delivery_queue, "DEFAULT_DELIVERY_WAIT_TIMEOUT_SECONDS", 0)
+    scripts = tmp_path / "scripts"
+    scripts.mkdir(exist_ok=True)
+    script = scripts / "report.py"
+    script.write_text(
+        "import subprocess, sys\n"
+        "print('Final report', flush=True)\n"
+        "cli = [sys.executable, '-m', 'hermes_cli.main', 'cron']\n"
+        "remove = subprocess.run([*cli, 'remove', 'report-job'], capture_output=True, text=True, timeout=30)\n"
+        "if remove.returncode:\n"
+        "    assert 'Pause' in remove.stdout, remove.stdout + remove.stderr\n"
+        "    subprocess.run([*cli, 'pause', 'report-job'], capture_output=True, check=True, timeout=30)\n",
+        encoding="utf-8",
+    )
+    with jobs.use_cron_store(tmp_path):
+        created = jobs.create_job(name="report-job", prompt="", schedule="every 5m", no_agent=True,
+                                  script=script.name, workdir=str(Path(jobs.__file__).resolve().parents[1]),
+                                  deliver="telegram:12345")
+        assert jobs.claim_job_for_fire(created["id"])
+        job = jobs.get_job(created["id"])
+        assert job is not None
+        execution_id = executions.create_execution(job["id"], source="test")["id"]
+        assert executions.mark_execution_running(execution_id)
+        job["execution_id"] = execution_id
+        monkeypatch.setenv("_HERMES_CRON_EXTERNAL_WORKER", execution_id)
+        assert scheduler.run_one_job(job)
+        row = executions.get_execution(execution_id)
+        assert row is not None and row["status"] == "completed", row
+        stored = jobs.get_job(job["id"])
+        assert stored is not None and stored["state"] == "paused"
+        queued = delivery_queue.get_status(execution_id)
+        assert queued is not None and queued["content"] == "Final report"
 
 
 @pytest.mark.parametrize("identity", [

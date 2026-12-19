@@ -1,0 +1,19 @@
+name: atlara-provider
+repo: https://github.com/Atlara/hermes-atlara-provider
+sha: a15e76b40a47bd8a12bd9c66bdcada6e794c4708
+subdir: model-providers/atlara
+title: "Atlara"
+description: "Atlara as a Hermes model provider: a local-first, OpenAI-compatible API for open models (DeepSeek V4.1 Flash and V4 Pro, Nemotron 3 Ultra, GLM 5.3, Kimi K3.1 Pro, Qwen3.5, Gemma 4, Llama 4 Maverick), with the picker and each model's context window taken from Atlara's public model catalogue. Pick Atlara in `hermes model` or use `--provider atlara`. Disclosure — model provider; registers one provider profile at import and nothing else (no tools, hooks, middleware, commands or background work); prompts, tool schemas and results and attached images go to https://api.atlara.ai/v1 (or ATLARA_BASE_URL) through Hermes's own client with ATLARA_API_KEY, which Hermes reads; usage is billed to your Atlara account; the plugin's only own network call is an unauthenticated GET of https://api.atlara.ai/v1/model-catalogue, cached for ten minutes."
+maintainer: Atlara
+tier: community
+category: models
+requires_hermes: ">=0.23.4"
+docs_url: https://github.com/Atlara/hermes-atlara-provider#readme
+version: "1.0.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - ATLARA_API_KEY

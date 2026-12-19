@@ -89,7 +89,7 @@ def test_output_path_is_mp3_for_non_opus_platforms(platform):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_base_auto_tts_skips_playback_when_tool_reports_failure():
+async def test_base_auto_tts_logs_and_skips_playback_when_tool_reports_failure(caplog):
     """A success=False tool result must not deliver a stale/partial file."""
     adapter = _DummyAdapter(Platform.TELEGRAM)
     adapter._keep_typing = _hold_typing()
@@ -112,5 +112,37 @@ async def test_base_auto_tts_skips_playback_when_tool_reports_failure():
         )
 
     adapter.play_tts.assert_not_awaited()
+    assert "[Telegram] Auto-TTS failed: backend exploded" in caplog.text
     # Text reply still goes out.
-    assert adapter.sent and adapter.sent[0]["content"] == "reply text"
+    assert "reply text" in [sent["content"] for sent in adapter.sent]
+
+
+@pytest.mark.asyncio
+async def test_failed_voice_reply_is_explained_once_per_failure_streak():
+    """A rejected TTS key fails every voice reply the same way: the chat is told why ONCE (the text
+    reply still goes out each time), and a voice reply that works re-arms the notice."""
+    adapter = _DummyAdapter(Platform.TELEGRAM)
+    adapter._keep_typing = _hold_typing()
+    adapter._should_auto_tts_for_chat = lambda _chat_id: True
+    adapter.play_tts = AsyncMock(return_value=SendResult(success=True, message_id="tts-1"))
+    adapter.set_message_handler(lambda _event: asyncio.sleep(0, result="reply text"))
+    event = _make_voice_event(Platform.TELEGRAM)
+    outcomes = iter(["401", "401", "ok", "401"])
+
+    def fake_tts(*, text, output_path=None):
+        from pathlib import Path
+        if next(outcomes) == "ok":
+            Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+            Path(output_path).write_bytes(b"OggS")
+            return json.dumps({"success": True, "file_path": output_path})
+        return json.dumps({"success": False, "error": "ElevenLabs TTS error (HTTP 401): Invalid API key"})
+
+    with patch("tools.tts_tool.check_tts_requirements", return_value=True), patch(
+        "tools.tts_tool.text_to_speech_tool", side_effect=fake_tts
+    ):
+        for _ in range(4):
+            await adapter._process_message_background(event, build_session_key(event.source))
+
+    notices = [sent["content"] for sent in adapter.sent if sent["content"] != "reply text"]
+    assert notices == ["Voice reply failed: ElevenLabs TTS error (HTTP 401): Invalid API key"] * 2
+    assert adapter.play_tts.await_count == 1

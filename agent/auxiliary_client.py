@@ -39,6 +39,7 @@ from agent.auxiliary_custom_credentials import (
     fast_catalog_provider)
 from agent.errors import InvalidProviderResponseError
 from agent.auxiliary_fallback_recovery import reapply_repairs
+from agent.auxiliary_key_rotation import _pool_runtime_api_key, pool_retry_key, swap_retry_key
 from agent.auxiliary_managed_local import _is_managed_local_endpoint
 from agent.auxiliary_reasoning_floor import remember_reasoning_floor, with_reasoning_floor
 from agent.auxiliary_profile_gates import (
@@ -1009,12 +1010,6 @@ def _peek_pool_entry(provider: str, pool: Any = None, model: Optional[str] = Non
     except Exception as exc:
         logger.debug("Auxiliary client: could not peek pool entry for %s: %s", provider, exc)
     return None
-
-
-def _pool_runtime_api_key(entry: Any) -> str:
-    # runtime_api_key handles provider-specific fallback (e.g. agent_key for nous); None entry → "".
-    key = getattr(entry, "runtime_api_key", None) or getattr(entry, "access_token", "")
-    return str(key or "").strip()
 
 
 def _pool_runtime_base_url(entry: Any, fallback: str = "") -> str:
@@ -7264,7 +7259,8 @@ async def _aoutcome(awaitable: Any) -> tuple[Any, Optional[Exception]]:
 
 class _LadderStep(NamedTuple):
     """A provider request the ladder asks its driver to perform. kind: "call" (client, kwargs) |
-    "retry_same_provider" (provider, model, repairs) | "fallback" (fb_client, fb_model, fb_label)."""
+    "retry_same_provider" (provider, model, repairs[, failed_key, retry_key]) |
+    "fallback" (fb_client, fb_model, fb_label)."""
     kind: str
     args: tuple
 
@@ -7544,10 +7540,14 @@ def _ladder_credential_rungs(
             resp, first_err = yield from rate_limit_retry_rungs(first_err, route, kwargs, accept)
             if first_err is None:
                 return resp, None
+        failed_key = _failure_pool(route, first_err)[1]
         if _recover_failure_pool(route, first_err):
             logger.info("Auxiliary %s%s: recovered %s via credential-pool rotation after %s",
                         task or "call", tag, pool_provider, type(first_err.error).__name__)
-            step = _LadderStep("retry_same_provider", (resolved_provider, route.resolved_model, repairs))
+            retry_key = pool_retry_key(pool_provider, failed_key, model=first_err.verdict.model or route.final_model,
+                                       base_url=str(getattr(_failure_sender(route, first_err), "base_url", "") or ""))
+            step = _LadderStep("retry_same_provider",
+                               (resolved_provider, route.resolved_model, repairs, failed_key, retry_key))
             resp, first_err = yield from _rung(step, accept, route)
             if first_err is None:
                 return resp, None
@@ -7879,9 +7879,9 @@ def _ladder_step_call(
     if step.kind == "call":
         return "call", step.args, dict(provider=req.resolved_provider, api_mode=req.resolved_api_mode)
     if step.kind == "retry_same_provider":
-        retry_provider, retry_model, repairs = step.args
-        return "retry", (), dict(retry_kwargs, resolved_provider=retry_provider, resolved_model=retry_model,
-                                 repairs=repairs)
+        retry_provider, retry_model, repairs, *rotation = step.args
+        retry = dict(retry_kwargs, resolved_provider=retry_provider, resolved_model=retry_model, repairs=repairs)
+        return "retry", (), swap_retry_key(retry, *rotation) if rotation else retry
     return "fallback", step.args, candidate_kwargs
 
 

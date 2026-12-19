@@ -38,12 +38,24 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
     except Exception:  # pragma: no cover — never break dispatch
         pass
 
+    entry = registry.get_entry(tool_name)
+    strict = entry is not None and entry.strict_args
+
     for key, value in list(args.items()):
         prop_schema = properties.get(key)
         if not prop_schema:
             continue
         prop_schema = resolve_local_schema_ref(prop_schema, parameters)
         expected = prop_schema.get("type") or _union_branch_types(prop_schema, parameters)
+        if strict and isinstance(expected, list) and "null" in expected:
+            non_null = [kind for kind in expected if kind != "null"]
+            if len(non_null) == 1:
+                expected = non_null[0]
+        if strict and isinstance(value, (list, dict)):
+            args[key] = _normalize_json_strings_for_schema(value, prop_schema, parameters)
+            continue
+        if strict and (not isinstance(value, str) or expected not in ("integer", "array")):
+            continue
         is_container = isinstance(value, (list, tuple))
 
         # Bare non-list value for an array schema. Strings go through
@@ -54,7 +66,7 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
             if isinstance(value, str):
                 coerced = _coerce_value(value, expected, schema=prop_schema)
                 if coerced is not value:
-                    args[key] = coerced
+                    args[key] = _normalize_json_strings_for_schema(coerced, prop_schema, parameters)
                     continue
                 if value.strip().startswith("["):
                     logger.warning("coerce_tool_args: %s.%s looks like a JSON array string "
@@ -157,6 +169,8 @@ def _normalize_json_strings_for_schema(
     schema = resolve_local_schema_ref(schema, root_schema)
 
     if isinstance(value, str):
+        if _schema_accepts_kind(schema, "string", root_schema):
+            return value
         trimmed = value.strip()
         expects_array = _schema_accepts_kind(schema, "array", root_schema)
         expects_object = _schema_accepts_kind(schema, "object", root_schema)

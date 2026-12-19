@@ -36,6 +36,7 @@ from hermes_cli.config import load_config_readonly
 from hermes_cli.config_env_routing import note_loaded_plugin_env
 from hermes_cli.middleware import VALID_MIDDLEWARE
 from hermes_cli.plugin_capabilities import plugin_capability_granted
+from hermes_cli.plugin_sdk import LegacyNotices
 from hermes_cli.relay_plugin_cutover import RELAY_PLUGINS_CONFIG_ENV, legacy_relay_plugin_keys
 # Sibling modules' names are re-exported here (origin) so plugins and tests keep one import path.
 from hermes_cli.plugins_manifest import (
@@ -298,6 +299,7 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         # Whether the directory has existed while this manager served it (``_leads_here``): one removed before the
         # first lookup (background discovery) is removed, not never created.
         self._saw_home = os.path.isdir(self.home_path)
+        self.legacy_notices = _plugin_process.legacy_notices
         self._discovery_lock = threading.RLock()
         self._discovered: bool = False
         # The plugin tree the last sweep ran against (``plugin_tree_signature`` under ``owner_home``); None
@@ -832,7 +834,17 @@ _plugin_manager: Optional[PluginManager] = None
 # ``set_hermes_home_override()``; a single slot would leak one profile's plugin/context-engine state
 # into another, and keying by the home's key lets a re-entered profile reuse its imported modules.
 _plugin_managers_by_home: dict[str, PluginManager] = {}
-_plugin_managers_lock = threading.RLock()
+
+
+class _PluginProcess:
+    """Shared across managers, profile changes and plugin worker restarts."""
+
+    def __init__(self) -> None:
+        self.manager_lock = threading.RLock()
+        self.legacy_notices = LegacyNotices()
+
+
+_plugin_process = _PluginProcess()
 
 # Process-wide messaging-gateway host. A multiplexed gateway owns one scheduler while plugins are
 # isolated in per-profile managers, so every manager in this process must see the same live host.
@@ -874,7 +886,7 @@ def _clear_plugin_submodules(manager: Optional[PluginManager]) -> None:
 
 
 def _known_plugin_managers() -> list[PluginManager]:
-    with _plugin_managers_lock:
+    with _plugin_process.manager_lock:
         managers = list(dict.fromkeys(_plugin_managers_by_home.values()))
         if _plugin_manager is not None and _plugin_manager not in managers:
             managers.append(_plugin_manager)
@@ -947,7 +959,7 @@ def get_plugin_manager() -> PluginManager:
     profile switch gets its own manager and plugin submodules)."""
     global _plugin_manager
     current_home = _plugin_home_key()
-    with _plugin_managers_lock:
+    with _plugin_process.manager_lock:
         # Tests/embedders monkeypatch ``_plugin_manager`` directly: adopt a single-slot manager the
         # keyed cache doesn't know about at all.
         if _plugin_manager is not None and _plugin_manager not in _plugin_managers_by_home.values():
@@ -967,7 +979,7 @@ def get_plugin_manager() -> PluginManager:
 def _reset_plugin_managers_for_tests() -> None:
     """Test-only: drop every cached manager and its submodules for a fully clean slate."""
     global _plugin_manager, _published_gateway_message_injector, _published_tui_message_injector
-    with _plugin_managers_lock:
+    with _plugin_process.manager_lock:
         managers = list(dict.fromkeys(_plugin_managers_by_home.values()))
         if _plugin_manager is not None and _plugin_manager not in managers:
             managers.append(_plugin_manager)

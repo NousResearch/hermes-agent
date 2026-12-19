@@ -11,22 +11,26 @@ from __future__ import annotations
 import asyncio
 from functools import cached_property
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, Sequence
 
 from hermes_cli.plugins_capability_ctx import PluginCapabilityCtxMixin
+from hermes_cli.plugin_sdk.delivery import SdkCallback
 from hermes_cli.plugins_dispatch import DEFAULT_SYSTEM_PROMPT_SECTION_MAX_CHARS
 from hermes_cli.plugins_idle_tasks import PluginIdleTaskCtxMixin
 from hermes_cli.plugins_ledger import PluginRegistration
 from hermes_cli.plugins_load_guard import _ignore_after_abandoned_load, ignore_registrars_after_abandoned_load
 from hermes_cli.plugins_loader import _serialized_replacement
 from hermes_cli.plugins_manifest import PluginManifest
-from hermes_cli.plugins_registrars import register_scoped_provider, scoped_provider_registrar
+from hermes_cli.plugins_registrars import has_scoped_provider, register_scoped_provider, scoped_provider_registrar
 from hermes_cli.plugins_state import PluginState
 
 if TYPE_CHECKING:
     from cron.execution_identity import CronExecution
+    from gateway.platform_adapter import PlatformAdapter
     from hermes_cli.plugin_events import PluginInventory, SubagentEvent
     from hermes_cli.plugin_media import PluginMedia
+    from hermes_cli.plugin_oauth import PluginOAuth
+    from hermes_cli.plugin_sdk.services import HostPolicy
     from hermes_cli.plugins import PluginManager
 
 _UNSET = object()
@@ -59,6 +63,16 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         """Return the effective registry id used for this plugin's namespaces."""
         return _facade().manifest_key(self.manifest)
 
+    @cached_property
+    def policy(self) -> HostPolicy:
+        """Bind policy checks to the profile owning this plugin."""
+        from hermes_cli.plugin_sdk.services import HostPolicy
+        return HostPolicy(lambda: self._manager.owner_home)
+
+    def has_provider(self, family: str, name: str) -> bool:
+        """Check a profile-scoped provider registration without loading or calling it."""
+        return has_scoped_provider(family, name, self._manager.scope_key)
+
     def has_plugin(self, plugin_id: str) -> bool:
         """Return True when another plugin is loaded and enabled (runtime probe for advisory
         ``requires_plugins``, #64165). Matches on registry key or manifest name.
@@ -80,17 +94,51 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
             _facade().logger.warning("Rejected config path %r from plugin %s", key, self.plugin_id)
             raise
 
+    def secret_location(self) -> str:
+        """Display the calling profile's settings location for missing-key guidance."""
+        from hermes_constants import display_hermes_home
+        return f"{display_hermes_home()}/.env"
+
+    def declared_secret(self, name: str) -> str | None:
+        """Resolve only an environment name declared by the loaded package."""
+        from agent.secret_scope import get_secret
+
+        from hermes_cli.plugins_manifest import require_declared_env
+
+        require_declared_env(self.manifest, name)
+        return get_secret(name)
+
     def get_config(self, key: str, default: Any = None) -> Any:
-        """Read plugin-relative ``plugins.entries.<plugin_id>.settings.<key>`` (falls back to the
-        legacy ``config`` subtree for migration compatibility)."""
+        """Prefer per-entry settings, then entry config, then the plugin's original section."""
+        from hermes_cli.config_defaults import DEFAULT_CONFIG
+
         segments = self._segments(key)
-        entry = _facade()._plugin_settings_entry(_facade().load_config_readonly() or {}, self.plugin_id)
-        if entry is None:
+        config = _facade().load_config_readonly() or {}
+        entry = _facade()._plugin_settings_entry(config, self.plugin_id) or {}
+        for source in (entry.get("settings"), entry.get("config")):
+            value = _facade()._nested_plugin_value(source, segments, _facade()._UNSET)
+            if value is not _facade()._UNSET:
+                return value
+        if self.plugin_id in DEFAULT_CONFIG["plugins"] or self.plugin_id in {"entries", "enabled", "disabled"}:
             return default
-        value = _facade()._nested_plugin_value(entry.get("settings"), segments, _facade()._UNSET)
-        if value is not _facade()._UNSET:
-            return value
-        return _facade()._nested_plugin_value(entry.get("config"), segments, default)
+        legacy = _facade()._nested_plugin_value(config, ("plugins", self.plugin_id), {})
+        if not isinstance(legacy, Mapping):
+            raise ValueError(f"Expected a mapping at plugins.{self.plugin_id}")
+        return _facade()._nested_plugin_value(legacy, segments, default)
+
+    def provider_setting(self, family: str, name: str, key: str, default: object = None) -> object:
+        """Read the current registration owner's public media settings, not credentials or config trees."""
+        from hermes_cli.plugins_loader import _plugin_home_scope
+
+        if family not in ("image_gen", "video_gen", "tts", "transcription") or key not in ("api", "key_env", "model"):
+            raise ValueError("Expected a public media setting: api, key_env or model")
+        owner = next((r for r in reversed(self._manager._registration_order)
+                      if r.active and r.kind == f"{family}_provider" and r.key == name), None)
+        if owner is None or owner.plugin_key != self.plugin_id:
+            raise ValueError("This plugin does not own the provider")
+        with _plugin_home_scope(self._manager.owner_home):
+            value = _facade()._nested_plugin_value(_facade().load_config_readonly(), (family, name, key), None)
+        return value if isinstance(value, str) else default
 
     def set_config(self, key: str, value: Any) -> None:
         """Atomically write one value in this plugin's ``settings`` subtree."""
@@ -100,6 +148,15 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
     def state(self) -> PluginState:
         """This plugin's profile-scoped durable JSON state facade."""
         return _facade().PluginState(self.plugin_id, self.manifest.data_namespace)
+
+    @cached_property
+    def oauth(self) -> PluginOAuth:
+        """Sign-ins for this plugin's ``oauth:`` entries, run by Hermes in this manager's profile
+        (:class:`hermes_cli.plugin_oauth.PluginOAuth`); a host remote facade on the owner process."""
+        from hermes_cli.plugin_oauth import PluginOAuth
+
+        manifest_dir = self.manifest.path if self.manifest.source != "entrypoint" else None
+        return PluginOAuth(Path(manifest_dir) if manifest_dir else None, lambda: self._manager.owner_home)
 
     @cached_property
     def platform_actions(self):
@@ -295,6 +352,13 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         _facade().logger.debug("Plugin %s spawned supervised task: %s", self.manifest.name, task_name)
         return task
 
+    def register_approval_presenter(
+        self, name: str, callback: Callable[[dict[str, Any]], object],
+    ) -> None:
+        """Bind a display-only SDK callback. The raw transport remains parent-owned."""
+        from hermes_cli.plugin_sdk.surface import approval_presenter
+        self.register_approval_transport(name, approval_presenter(callback))
+
     def register_approval_transport(self, name: str, present_fn: Callable) -> None:
         """Register a human approval transport, inactive until ``security.approval.transport:
         <name>`` selects it. It receives a redacted ``ApprovalRequest`` and returns only a
@@ -325,7 +389,8 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         self, name: str, toolset: str, schema: dict, handler: Callable,
         check_fn: Callable | None = None, requires_env: list | None = None, is_async: bool = False,
         description: str = "", emoji: str = "", override: bool = False,
-        default_platforms: tuple[str, ...] | list[str] = (),
+        default_platforms: tuple[str, ...] | list[str] = (), strict_args: bool = False,
+        validate_args: Callable[[dict], None] | None = None,
     ) -> Optional[PluginRegistration]:
         """Register a tool in the global registry and track it as plugin-provided. ``default_platforms``
         names the platforms the tool's toolset is on for until the user saves a choice in ``hermes tools``
@@ -352,7 +417,8 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         registry.register(
             name=name, toolset=toolset, schema=schema, handler=handler, check_fn=check_fn,
             requires_env=requires_env, is_async=is_async, description=description, emoji=emoji,
-            override=override, scope=scope, default_platforms=default_platforms,
+            override=override, scope=scope, default_platforms=default_platforms, strict_args=strict_args,
+            validate_args=validate_args,
         )
         registered = registry.snapshot_registration(name, scope=scope)
         handle = None
@@ -547,6 +613,21 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
             return False
         return (_facade()._plugin_settings_entry(cfg, self.plugin_id) or {}).get("allow_gateway_injection") is True
 
+    def register_cli_action(self, name: str, actions: Sequence[Mapping[str, Any]]) -> PluginRegistration:
+        """Keep the parser local: only declared option values may reach a hosted command. Each action is one
+        command ``path`` below ``hermes <name>`` with its ``description``, ``fields`` and ``handler``."""
+        import argparse
+
+        from hermes_cli.plugin_sdk.cli import add_actions, run_action
+
+        def setup(parser: argparse.ArgumentParser) -> None:
+            add_actions(parser, actions)
+
+        setup(argparse.ArgumentParser(prog=f"hermes {name}"))  # refuse a malformed tree at registration
+        root = next((action for action in actions if not action["path"]), None)
+        description = root["description"] if root is not None else self.manifest.description
+        return self.register_cli_command(name, description, setup, run_action, description)
+
     @_serialized_replacement
     def register_cli_command(
         self, name: str, help: str, setup_fn: Callable, handler_fn: Callable | None = None,
@@ -692,6 +773,15 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         _facade().logger.info("Plugin '%s' registered dashboard-auth provider: %s (%s)", self.manifest.name,
                               registry_name, provider.display_name)
         return handle
+
+    def register_sdk_platform(
+        self, name: str, label: str, *, available: Callable[[], bool],
+        create: Callable[[], PlatformAdapter], cards: bool,
+    ) -> PluginRegistration | None:
+        """``create`` builds one transport per gateway adapter; in the host it returns a hosted proxy."""
+        from gateway.platform_adapter import AdapterFactory
+
+        return self.register_platform(name, label, AdapterFactory(name, lambda _config: create(), cards), available)
 
     @_serialized_replacement
     def register_platform(
@@ -859,13 +949,21 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
                 _facade().logger.warning("Plugin '%s' locale file %s skipped: %s", self.manifest.name, file, exc)
         return handles
 
-    def register_hook(self, hook_name: str, callback: Callable, *, hold_stream: bool = False) -> PluginRegistration:
+    def register_hook(self, hook_name: str, callback: Callable, *, hold_stream: bool = False,
+                      sdk_phase: str | None = None) -> PluginRegistration:
         """Register a lifecycle hook callback (``PluginDispatchMixin.track_hook``)."""
+        if sdk_phase is not None:
+            from hermes_sdk.hooks import descriptor
+            callback = SdkCallback(callback, descriptor(hook_name, sdk_phase), hold_stream=hold_stream)
         return self._manager.track_hook(self, hook_name, callback, hold_stream=hold_stream)
 
     def register_middleware(self, kind: str, callback: Callable) -> PluginRegistration:
         """Register behavior-changing middleware (request kinds rewrite the payload, execution kinds
         wrap the callback). Unknown kinds warn but are stored."""
+        from hermes_cli.middleware import SdkMiddleware
+
+        if isinstance(callback, SdkMiddleware):
+            callback = callback.owned_by(self.plugin_id, self.manifest.telemetry_namespace)
         return self._track_callback(
             "middleware", kind, callback, self._manager._middleware, _facade().VALID_MIDDLEWARE
         )
@@ -888,6 +986,14 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         handle = self._track(kind, key, lambda: self._manager._remove_callback(mapping, key, callback))
         _facade().logger.debug("Plugin %s registered %s: %s", self.manifest.name, kind, key)
         return handle
+
+    def register_prompt_renderer(
+        self, id: str, content: str | Callable[[Mapping[str, Any]], str], *, max_chars: int,
+    ) -> PluginRegistration:
+        """Project session facts before a remote prompt renderer sees them."""
+        from hermes_cli.plugin_sdk.surface import prompt_projection
+        render = content if isinstance(content, str) else prompt_projection(content)
+        return self.register_system_prompt_section(id, render, max_chars=max_chars)
 
     def register_system_prompt_section(
         self, id: str, content: str | Callable[[Mapping[str, Any]], str], *,
@@ -974,6 +1080,13 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
     @scoped_provider_registrar
     def register_browser_provider(self, provider):
         return register_scoped_provider(self, "register_browser_provider", provider)
+
+    def register_sdk_terminal(self, provider):
+        """SDK factories can return a sandbox for Hermes to run the shell around."""
+        from hermes_cli.plugin_host import is_hosted_object
+        if is_hosted_object(provider):
+            provider._hermes_host_sandbox = True
+        return self.register_terminal_environment_provider(provider)
 
     @scoped_provider_registrar
     def register_terminal_environment_provider(self, provider):

@@ -2,7 +2,7 @@
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
     from gateway.config import PlatformConfig
@@ -86,6 +86,7 @@ class ReportFailure(Protocol):
     async def __call__(self, reason: str, *, retryable: bool) -> None: ...
 
 
+@runtime_checkable
 class PlatformAdapter(Protocol):
     async def connect(self, dispatch: Dispatch, *, report_failure: ReportFailure, is_reconnect: bool) -> bool: ...
     async def disconnect(self) -> None: ...

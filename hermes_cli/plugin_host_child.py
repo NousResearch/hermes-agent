@@ -17,12 +17,14 @@ import asyncio
 import contextvars
 import functools
 import importlib
+import importlib.machinery
 import importlib.metadata
 import importlib.util
 import inspect
 import itertools
 import logging
 import os
+import signal
 import sys
 import threading
 import types
@@ -34,6 +36,8 @@ if TYPE_CHECKING:
     from cron.execution_identity import CronExecution
     from hermes_cli.plugin_events import PluginInventory, SubagentEvent
 
+from hermes_cli.middleware import SdkMiddleware
+from hermes_cli.plugin_sdk import declared_engine, legacy_entry, memory_registration, publish_profiles, registration
 from hermes_cli.plugin_host_wire import (
     Channel, HostCallableReleased, Opaque, PROTOCOL_VERSION, PluginHostUnsupported, bind_serving_request,
     declared_member, declared_return, decode, describe_signature, encode, is_async_callable, restore, restore_arguments,
@@ -203,7 +207,9 @@ class HostRuntime:
         self.modules: dict[str, str] = {}
         self.loads: dict[str, Optional[int]] = {}  # plugin_key -> its current load, as Hermes numbered it
         self.asgi_apps: dict[str, _ApiCache] = {}
-        self.profiles: dict[str, dict[str, Any]] = {}
+        self.profiles: dict[tuple[str, str], dict[str, Any]] = {}
+        self._profile_lock = threading.Lock()
+        self._profile_readers: dict[int, Callable[[str], str | None]] = {}
         self.instance_modules: dict[str, Any] = {}
         self.stopped = threading.Event()
         self.loop = asyncio.new_event_loop()
@@ -222,6 +228,8 @@ class HostRuntime:
     def ref_for(self, plugin_key: str, value: Any, *, allow_objects: bool) -> Optional[dict]:
         if isinstance(value, type):
             return None
+        if isinstance(value, SdkMiddleware):
+            return {"__callable__": self._remember(plugin_key, value.apply), "sdk_middleware": value.kind}
         if callable(value) and not (allow_objects and _is_provider_object(value)):
             return {"__callable__": self._remember(plugin_key, value), "async": is_async_callable(value),
                     "sig": describe_signature(value), "name": getattr(value, "__name__", "callback"),
@@ -386,7 +394,7 @@ class HostRuntime:
             self.loads[plugin_key] = load
         target = _import_plugin(params)
         register = target if callable(target) and not isinstance(target, types.ModuleType) \
-            else getattr(target, "register", None)
+            else registration(target)
         if not callable(register):
             raise AttributeError(f"Plugin '{params.get('name')}' has no register() function")
         module_name = getattr(target, "__name__", None) or getattr(register, "__module__", None)
@@ -395,7 +403,7 @@ class HostRuntime:
                 return {}
             self.modules[plugin_key] = str(module_name or "")
         self._run(register(RemotePluginContext(self, plugin_key, params)))
-        return {"module": module_name}
+        return {"module": module_name, "legacy_entry": legacy_entry(target)}
 
     def op_load_instance(self, params: dict[str, Any]) -> Any:
         """Category plugins (memory provider, context engine, cron scheduler): import the directory,
@@ -411,11 +419,16 @@ class HostRuntime:
         self.loads[plugin_key] = params.get("load")
         base = _import_base(str(params["base"]))
         capture = str(params["capture"])
+        if capture == "register_context_engine" and (engine := declared_engine(module)) is not None:
+            return self._describe_object(plugin_key, engine)
         captured: list[Any] = []
-        register = getattr(module, "register", None)
+        ctx = _CapturingContext(self, plugin_key, params, capture, base, captured,
+                                forward=bool(params.get("forward")))
+        if capture == "register_memory_provider" and (collect := memory_registration(module)) is not None:
+            collect(ctx)
+            return self._describe_object(plugin_key, captured[0])
+        register = registration(module)
         if callable(register):
-            ctx = _CapturingContext(self, plugin_key, params, capture, base, captured,
-                                    forward=bool(params.get("forward")))
             try:
                 self._run(register(ctx))
             except Exception as exc:
@@ -436,14 +449,28 @@ class HostRuntime:
 
     def op_profile_call(self, params: dict[str, Any]) -> Any:
         """Run one overridden method (or callable field) of a model-provider profile, loading the
-        plugin on first use in this host process. Addressed by name, so it survives host restarts."""
-        profiles = self.profiles.get(str(params["path"]))
-        if profiles is None:
-            profiles = self.profiles[str(params["path"])] = {
-                p.name: p for p in capture_profiles(str(params["path"]), str(params["module_name"]))}
-        target = getattr(profiles[str(params["profile"])], str(params["attr"]))
-        args, kwargs = self._decode_args(params)
-        return encode(self._run(target(*args, **kwargs)))
+        plugin on first use. A held proxy and its replacement share a path, not a module version."""
+        key = str(params["path"]), str(params["module_name"])
+        request = serving_request()
+        if request is None:
+            raise RuntimeError("Missing provider request")
+        self._profile_readers[request] = self._host_callable_proxy({"__callable__": params["secret_reader"]})
+        try:
+            with self._profile_lock:
+                profiles = self.profiles.get(key)
+                if profiles is None:
+                    captured = capture_profiles(*key, read_secret=self._profile_secret)
+                    profiles = self.profiles[key] = {p.name: p for p in captured}
+            target = getattr(profiles[str(params["profile"])], str(params["attr"]))
+            args, kwargs = self._decode_args(params)
+            return encode(self._run(target(*args, **kwargs)))
+        finally:
+            self._profile_readers.pop(request, None)
+
+    def _profile_secret(self, name: str) -> str | None:
+        request = serving_request()
+        read = self._profile_readers.get(request) if request is not None else None
+        return read(name) if read is not None else None
 
     def _asgi_app(self, params: dict[str, Any], *, strict: bool = False) -> Any:
         """Stage validated updates separately until a request carries the new revision.
@@ -548,7 +575,13 @@ class HostRuntime:
         base = _provider_base(obj)
         if base is not None:  # the ABC's annotations say what Hermes passed (``home_path: Path``)
             args, kwargs = restore_arguments(declared_member(base, method), args, kwargs)
-        return self._encode_result(self.owners.get(ref, ""), self._run(getattr(obj, method)(*args, **kwargs)))
+        value = self._run(getattr(obj, method)(*args, **kwargs))
+        if method == "create_environment":
+            from agent.terminal_env_provider import TerminalEnvironmentProvider
+            if base is TerminalEnvironmentProvider:
+                from terminal_backends.plugin import leave_plugin_host
+                value = leave_plugin_host(value)
+        return self._encode_result(self.owners.get(ref, ""), value)
 
     def op_obj_getattr(self, params: dict[str, Any]) -> Any:
         obj = self.refs.get(int(params["ref"]))
@@ -627,12 +660,19 @@ class _CapturingContext(RemotePluginContext):
         super().__init__(runtime, plugin_key, info)
         self._capture, self._base, self._captured, self._forward = capture, base, captured, forward
 
+    def _receive(self, obj: object, *_args: object, **_kwargs: object) -> None:
+        if isinstance(obj, self._base) and not self._captured:
+            self._captured.append(obj)
+
+    def register_memory_provider(self, provider: object) -> None:
+        if self._capture == "register_memory_provider":
+            self._receive(provider)
+        elif self._forward:
+            super().__getattr__("register_memory_provider")(provider)
+
     def __getattr__(self, name: str) -> Any:
         if name == self._capture:
-            def capture(obj: Any, *_args: Any, **_kwargs: Any) -> None:
-                if isinstance(obj, self._base) and not self._captured:
-                    self._captured.append(obj)
-            return capture
+            return self._receive
         if not self._forward and (name.startswith("register_") or name in {"subscribe"}):
             return lambda *_args, **_kwargs: None
         return super().__getattr__(name)
@@ -646,16 +686,8 @@ def _import_base(ref: str) -> type:
 def _provider_base(value: Any) -> Optional[type]:
     """The provider ABC (``HOST_OBJECT_BASES``) ``value`` implements. Only an already-imported base
     can match: a plugin object subclassing it imported it."""
-    from hermes_agent.compat.finder import current_name
-    from hermes_agent.compat.moves import MOVES
-    from hermes_cli.plugin_isolation import HOST_OBJECT_BASES
-    for ref in HOST_OBJECT_BASES.values():
-        module, attr = ref.split(":")
-        for name in (module, current_name(module, MOVES)):
-            base = getattr(sys.modules.get(name), attr, None)
-            if isinstance(base, type) and isinstance(value, base):
-                return base
-    return None
+    from hermes_cli.plugin_isolation import loaded_host_bases
+    return next((base for base in loaded_host_bases() if isinstance(value, base)), None)
 
 
 def _is_provider_object(value: Any) -> bool:
@@ -682,6 +714,14 @@ def _evict_module_tree(module_name: str) -> None:
             sys.modules.pop(name, None)
 
 
+class _ProfileLoader(importlib.machinery.SourceFileLoader):
+    """Two provider revisions can have identical pyc timestamps and sizes."""
+
+    def get_code(self, fullname: str) -> types.CodeType:
+        path = self.get_filename(fullname)
+        return self.source_to_code(self.get_data(path), path)
+
+
 def _import_plugin(params: dict[str, Any]) -> Any:
     """Import a directory plugin under the module name Hermes assigned, or resolve an entry point."""
     if params.get("entrypoint"):
@@ -702,7 +742,8 @@ def _import_plugin(params: dict[str, Any]) -> Any:
             ns_pkg.__path__ = []  # type: ignore[attr-defined]
             ns_pkg.__package__ = parent
             sys.modules[parent] = ns_pkg
-    spec = importlib.util.spec_from_file_location(module_name, init_file,
+    loader = _ProfileLoader(module_name, str(init_file)) if module_name.startswith("_hermes_user_provider_") else None
+    spec = importlib.util.spec_from_file_location(module_name, init_file, loader=loader,
                                                   submodule_search_locations=[str(plugin_dir)])
     if spec is None or spec.loader is None:
         raise ImportError(f"Cannot create module spec for {init_file}")
@@ -731,7 +772,7 @@ def _take_protocol_streams():
     return reader, writer
 
 
-def capture_profiles(path: str, module_name: str) -> list[Any]:
+def capture_profiles(path: str, module_name: str, *, read_secret: Callable[[str], str | None] = lambda name: None) -> list[Any]:
     """Import a model-provider plugin and return the profiles it passes to ``register_provider``."""
     import providers
     providers.list_providers()  # bundled + known profiles register before the capture window
@@ -740,7 +781,8 @@ def capture_profiles(path: str, module_name: str) -> list[Any]:
     original = providers_mod.register_provider
     providers_mod.register_provider = captured.append
     try:
-        _import_plugin({"path": path, "module_name": module_name, "name": Path(path).name})
+        module = _import_plugin({"path": path, "module_name": module_name, "name": Path(path).name})
+        publish_profiles(module, captured.append, read_secret=read_secret)
     finally:
         providers_mod.register_provider = original  # type: ignore[assignment]
     return captured
@@ -802,9 +844,18 @@ def extract_profiles_main(path: str, module_name: str) -> int:
     return 0
 
 
+def _leave_interrupt_to_hermes(_signum: int, _frame: Optional[types.FrameType]) -> None:
+    """A terminal's Ctrl-C reaches this process too. Hermes decides what stops (a CLI action's
+    ``CliContext.wait``); the host ends when its channel closes. A handler, unlike SIG_IGN, is not
+    inherited by processes a plugin starts."""
+
+
 def main() -> int:
+    signal.signal(signal.SIGINT, _leave_interrupt_to_hermes)
     reader, writer = _take_protocol_streams()
     import hermes_bootstrap
+    from agent.ssl_verify import install_truststore
+    install_truststore()
     from hermes_logging import DisplayNameFormatter
     stderr_handler = logging.StreamHandler(sys.stderr)
     stderr_handler.setFormatter(DisplayNameFormatter("%(levelname)s %(name)s: %(message)s"))

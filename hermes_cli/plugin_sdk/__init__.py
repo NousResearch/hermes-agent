@@ -1,0 +1,190 @@
+"""Select native or SDK entry points for activation, inspection and provider discovery."""
+
+import logging
+import threading
+from collections.abc import Callable
+from types import ModuleType
+from typing import TYPE_CHECKING, Protocol
+
+from .activation import Activation
+
+if TYPE_CHECKING:
+    from hermes_cli.plugins_context import PluginContext
+    from hermes_sdk import Plugin
+    from hermes_sdk.providers import ContextEngine, MemoryProvider, ProviderProfile
+    from .activation import Registrar
+
+
+class _MemoryRegistry(Protocol):
+    def register_memory_provider(self, provider: "MemoryProvider") -> object: ...
+
+
+def _declaration(module: object) -> "Plugin | None":
+    declaration = vars(module).get("plugin") if isinstance(module, ModuleType) else None
+    if declaration is None:
+        return None
+    from hermes_sdk import Plugin
+
+    if not isinstance(declaration, Plugin):
+        return None
+    legacy = vars(module).get("register")
+    return None if callable(legacy) and not declaration.owns(legacy) else declaration
+
+
+def legacy_entry(module: object) -> bool:
+    """Only a module with an active register function needs the author migration note."""
+    return (
+        isinstance(module, ModuleType)
+        and callable(vars(module).get("register"))
+        and _declaration(module) is None
+    )
+
+
+class LegacyNotices:
+    """Shared by the parent process's profile managers, never by a plugin worker."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._seen: set[str] = set()
+
+    def report(self, name: str, source: str) -> None:
+        if source not in {"user", "project"}:
+            return
+        with self._lock:
+            if name in self._seen:
+                return
+            self._seen.add(name)
+        logging.getLogger("hermes_cli.plugins").warning(
+            "Plugin %s uses register(ctx). New Python catalog entries use hermes_sdk.Plugin. "
+            "No removal is scheduled; support continues for at least one full calendar month "
+            "and through two subsequent minor releases after notice.",
+            name,
+        )
+
+
+def declared_capabilities(module: object) -> dict[str, list[str]] | None:
+    """Read only the exported Plugin that the native loader would select."""
+    declaration = _declaration(module)
+    if declaration is None:
+        return None
+    return declaration.declarations()
+
+
+def publish_profiles(
+    module: object, publish: Callable[["ProviderProfile"], None], *,
+    read_secret: Callable[[str], str | None] | None = None,
+) -> None:
+    """Replay a model package into its caller's existing staging or capture layer."""
+    declaration = _declaration(module)
+    if declaration is None:
+        return
+    from hermes_sdk.models import ModelProvider
+    from hermes_sdk.providers import ProviderProfile
+
+    if (
+        declaration.tools
+        or declaration.subscriptions
+        or declaration.wrappers
+        or declaration.platforms
+        or declaration.surfaces
+        or declaration.extensions
+        or declaration.initializer
+        or declaration.memory_factory
+        or declaration.speech_factories
+    ):
+        raise ValueError("A model-provider package may declare only model profiles")
+    profiles: list[object] = [*declaration.providers]
+    if declaration.model_factories:
+        from pathlib import Path
+        from agent.secret_scope import get_secret
+        from hermes_cli.plugins_state import PluginState
+        from hermes_cli.version_info import get_version_info
+        from hermes_sdk import ModelServices
+        from .services import ModelSecrets, model_manifest
+
+        if not isinstance(module, ModuleType) or not module.__file__:
+            raise ValueError("Model providers require a package directory")
+        directory = Path(module.__file__).parent
+        manifest = model_manifest(directory)
+        state = PluginState(manifest.name)
+        services = ModelServices(
+            lambda: state.data_dir, ModelSecrets(manifest, read_secret or get_secret), get_version_info().base_version,
+        )
+        profiles.extend(factory(services) for factory in declaration.model_factories)
+    seen: set[str] = set()
+    for declared in profiles:
+        profile = declared.profile() if isinstance(declared, ModelProvider) else declared
+        if not isinstance(profile, ProviderProfile):
+            raise TypeError("Expected a ModelProvider or ProviderProfile in a model-provider package")
+        if profile.name in seen:
+            raise ValueError(f"Duplicate provider: {profile.name}")
+        seen.add(profile.name)
+        publish(profile)
+
+
+def declared_engine(module: object) -> "ContextEngine | None":
+    """A category lookup needs only a fresh engine, never unrelated tools or profile setup."""
+    declaration = _declaration(module)
+    if declaration is None:
+        return None
+    from hermes_sdk.providers import ContextEngine
+
+    engines = [p for p in declaration.providers if isinstance(p, ContextEngine)]
+    if len(engines) != 1:
+        raise ValueError("Expected one declared context engine")
+    return engines[0].clone_for_agent()
+
+
+def memory_registration(module: object) -> Callable[[_MemoryRegistry], None] | None:
+    """Memory managers request fresh instances without repeating profile setup or tool registration."""
+    declaration = _declaration(module)
+    if declaration is None:
+        return None
+    factory = declaration.memory_factory
+
+    if factory is None:
+        raise ValueError("A memory package must declare plugin.memory(factory)")
+
+    def collect(ctx: _MemoryRegistry) -> None:
+        from hermes_sdk.providers import MemoryProvider
+
+        provider = factory()
+        if not isinstance(provider, MemoryProvider):
+            raise TypeError("A memory factory must return a MemoryProvider")
+        ctx.register_memory_provider(provider)
+
+    return collect
+
+
+def _resolve(
+    module: object, bind: Callable[[Activation, "Plugin"], None]
+) -> Callable[["Registrar"], object] | None:
+    """A native entry point wins unless it is itself one of the exported declarations."""
+    legacy = getattr(module, "register", None)
+    declaration = _declaration(module)
+    if declaration is None:
+        return legacy if callable(legacy) else None
+
+    def register(ctx: "Registrar") -> None:
+        bind(Activation(ctx), declaration)
+
+    return register
+
+
+def registration(module: object) -> Callable[["Registrar"], object] | None:
+    return _resolve(module, Activation.start)
+
+
+def inspection(module: object) -> Callable[["PluginContext"], object] | None:
+    bind = _resolve(module, Activation.bind)
+    declaration = _declaration(module)
+    if bind is None or declaration is None or declaration.memory_factory is None:
+        return bind
+    collect = memory_registration(module)
+
+    def inspect(ctx: "PluginContext") -> None:
+        bind(ctx)
+        if collect is not None:
+            collect(ctx)
+
+    return inspect

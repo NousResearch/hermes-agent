@@ -897,6 +897,11 @@ _PREFIX_SUB_RE = _compile_prefix_sub_matcher(_PREFIX_PATTERNS)
 _LONG_ALNUM_RUN_RE = re.compile(r"[A-Za-z0-9]{16,}+")
 
 
+def contains_secret_prefix(text: str) -> bool:
+    """Match built-in and registered token patterns without returning matched values."""
+    return _PREFIX_RE.search(text) is not None
+
+
 def _is_opaque_prefixed_token(token: str) -> bool:
     for run in _LONG_ALNUM_RUN_RE.finditer(token):
         run = run.group(0)
@@ -1877,12 +1882,8 @@ def _has_known_prefix_substring(text: str) -> bool:
     return any(p in text for p in _PREFIX_SUBSTRINGS)
 
 
-# --- Plugin-registered redaction patterns -----------------------------------
-# ADDITIVE-ONLY: a plugin can extend what gets masked but cannot weaken a
-# built-in, so it can only over-redact. Keyed by registration source so plugin
-# unload has a clean seam to drop ONE plugin's patterns.
-# There is deliberately no public removal API — additive-only stands; unload is a host-owned lifecycle
-# concern. See #64229.
+# Plugins can add masks but cannot weaken built-ins. Only the host removes a
+# source's patterns on unload (#64229).
 _PLUGIN_PREFIX_PATTERNS: dict = {}
 _registry_lock = threading.Lock()
 

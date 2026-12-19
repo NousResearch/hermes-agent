@@ -6,6 +6,7 @@ import { enApproval } from './en_approval'
 import { enBackupTransfer } from './en_backup_transfer'
 import { enBilling } from './en_billing'
 import { enBoot } from './en_boot'
+import { enBundleSetup } from './en_bundle_setup'
 import { enCatalog } from './en_catalog'
 import { enCatalogInstall } from './en_catalog_install'
 import { enClarify } from './en_clarify'
@@ -2325,6 +2326,7 @@ export const en: Translations = {
       pinnedBadge: (sha: string) => `pinned @ ${sha}`,
       ...enPluginUpdate,
       ...enPluginUpdateAll,
+      ...enBundleSetup,
       ...enDesktopHalf,
       ...enPluginPreviewAccess,
       uninstall: 'Uninstall',

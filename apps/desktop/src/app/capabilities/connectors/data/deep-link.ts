@@ -25,6 +25,27 @@ export function accountRenameRoute(
   return `${connectorRoute(slug)}&${params.toString()}`
 }
 
+/** The Connectors tab with one app's dialog open, for the agent *scope* names (its profile, and its
+ *  connection when pinned), so a sign-in started from another page lands on that agent's account. */
+export function connectorSetupRoute(slug: string, scope: ProfileScope): string {
+  const pinned = scope && typeof scope === 'object' ? scope : { profile: scope }
+  const profile = pinned.profile?.trim()
+  const connectionId = 'connectionId' in pinned ? pinned.connectionId?.trim() : undefined
+  const params = new URLSearchParams()
+
+  if (profile) {
+    params.set('profile', profile)
+  }
+
+  if (connectionId) {
+    params.set('connection', connectionId)
+  }
+
+  const query = params.toString()
+
+  return query ? `${connectorRoute(slug)}&${query}` : connectorRoute(slug)
+}
+
 export async function resumeAccountConnect(opId: string, navigate: (to: string) => void): Promise<boolean> {
   const operation = $accountOperations.get()[opId]
 

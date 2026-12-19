@@ -740,6 +740,16 @@ class PluginServerRow(Result):
     sentence: str
 
 
+class PluginConnectorRefBasis(WireEnum):
+    declared = "declared"
+    mentioned = "mentioned"
+
+
+class PluginConnectorRef(Result):
+    slug: str
+    basis: PluginConnectorRefBasis
+
+
 class AgentPluginRow(Result):
     """``methods_tools._plugin_rows`` + ``plugins_cmd_catalog.catalog_row_fields`` provenance."""
 
@@ -767,6 +777,9 @@ class AgentPluginRow(Result):
     # Exact tool names this package's own code registered (native + its MCP servers' tools):
     # Desktop renders a plugin's tool-media renderer only for these.
     tools: list[str] = Field(default_factory=list)
+    # Connected apps the package refers to (``tools/connectors/package_refs.py``): ``declared`` by a
+    # skill's ``requires_tools``/``fallback_for_tools``, else only ``mentioned`` (uncertain).
+    connectors: list[PluginConnectorRef] = Field(default_factory=list)
 
 
 class PluginLiveServer(Result):

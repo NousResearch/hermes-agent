@@ -75,6 +75,38 @@ def test_plugins_manage_list_reports_desktop_half(tmp_path):
     assert by_name["snap"]["has_desktop_half"] is False
     assert by_name["snap"]["servers"] == []
 
+def test_plugins_manage_list_reports_connected_apps_each_package_refers_to(tmp_path):
+    """Two packages refer to one app: a skill that lists the app's tool under ``requires_tools``
+    DECLARES it; a package that only names the tool in its code MAY use it. The uninstall and
+    disconnect confirmations read these rows, so each package reports its own basis."""
+    mail = tmp_path / "mail-digest"
+    (mail / "skills" / "digest").mkdir(parents=True)
+    (mail / "skills" / "digest" / "SKILL.md").write_text(
+        "---\nname: digest\ndescription: d\nmetadata:\n  hermes:\n"
+        "    requires_tools: [connectors__gmail__search]\n---\nSummarise mail.\n")
+    triage = tmp_path / "triage"
+    triage.mkdir()
+    (triage / "__init__.py").write_text('TOOL = "connectors__gmail__send"\n')
+    unrelated = tmp_path / "snap"
+    unrelated.mkdir()
+    rows = [
+        ("mail-digest", "1.0", "", "user", mail, "mail-digest"),
+        ("triage", "1.0", "", "git", triage, "triage"),
+        ("snap", "1.0", "", "user", unrelated, "snap"),
+    ]
+    with patch("hermes_cli.plugins_cmd._discover_all_plugins", return_value=rows), \
+         patch("hermes_cli.plugins_cmd._get_enabled_set", return_value=set()), \
+         patch("hermes_cli.plugins_cmd._get_disabled_set", return_value=set()), \
+         patch("hermes_cli.plugins_cmd_catalog.catalog_rows_maps", return_value=({}, {}, {})):
+        resp = server.handle_request({"id": "1", "method": "plugins.manage", "params": {"action": "list"}})
+
+    by_name = {r["name"]: r["connectors"] for r in resp["result"]["plugins"]}
+    assert by_name == {
+        "mail-digest": [{"slug": "gmail", "basis": "declared"}],
+        "triage": [{"slug": "gmail", "basis": "mentioned"}],
+        "snap": [],
+    }
+
 def test_plugins_manage_list_reports_a_root_layout_desktop_half(tmp_path):
     """A ROOT plugin.js beside plugin.yaml is a desktop half too (the install probe and the host's
     reconcile both read it), so the row pairs with its app-level copy like a ``desktop/`` one."""

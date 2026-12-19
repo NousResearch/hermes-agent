@@ -1761,7 +1761,7 @@ fn command_body(words: &[ShellWord]) -> &[ShellWord] {
 
 const SENSITIVE_LINK_DESCRIPTION: &str =
     "link a file into a sensitive credential/SSH/shell-rc path";
-const SENSITIVE_SHELL_RC_FILES: &[&str] = &[
+pub(crate) const SENSITIVE_SHELL_RC_FILES: &[&str] = &[
     ".bashrc",
     ".zshrc",
     ".profile",
@@ -1770,7 +1770,7 @@ const SENSITIVE_SHELL_RC_FILES: &[&str] = &[
 ];
 /// Home-relative directories holding credentials or private keys. Entries may
 /// span multiple components (for example `.config/gh`).
-const SENSITIVE_HOME_DIRS: &[&str] = &[
+pub(crate) const SENSITIVE_HOME_DIRS: &[&str] = &[
     ".ssh",
     ".aws",
     ".azure",
@@ -1782,7 +1782,7 @@ const SENSITIVE_HOME_DIRS: &[&str] = &[
     ".config/gcloud",
 ];
 /// Credential files that are sensitive when they live directly in home.
-const SENSITIVE_CREDENTIAL_FILES: &[&str] = &[
+pub(crate) const SENSITIVE_CREDENTIAL_FILES: &[&str] = &[
     ".netrc",
     "_netrc",
     ".pgpass",
@@ -1799,7 +1799,7 @@ const SENSITIVE_DIR_CREDENTIAL_FILES: &[&str] = &[
     "id_rsa",
     "id_ed25519",
 ];
-const SENSITIVE_HERMES_HOME_FILES: &[&str] = &[".env", ".op.env", "config.yaml"];
+pub(crate) const SENSITIVE_HERMES_HOME_FILES: &[&str] = &[".env", ".op.env", "config.yaml"];
 
 fn contains_sensitive_ln_destination(command: &str) -> bool {
     let analyzed = crate::shell::analysis_text(command);

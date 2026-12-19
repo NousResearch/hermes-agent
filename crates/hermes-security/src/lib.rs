@@ -1,10 +1,11 @@
 //! `hermes-security`: the hardened, fail-closed security engine for the Hermes agent
 //! runtime.
 //!
-//! The crate is organized around five concerns:
+//! The crate is organized around these concerns:
 //!
 //! - [`approval`]: mode-driven command and tool gating with a built-in threat table
 //!   and explicit user allow/deny patterns;
+//! - [`outbound_safety`]: fail-closed path validation for outbound media and uploads;
 //! - [`path`]: workspace path confinement for reads and writes, refusing symlink
 //!   escapes and `..` traversal;
 //! - [`ssrf`]: URL and IP validation that blocks private, link-local, cloud
@@ -17,6 +18,7 @@
 
 pub mod approval;
 pub mod environment;
+pub mod outbound_safety;
 pub mod pairing;
 pub mod path;
 pub mod redact;
@@ -31,6 +33,7 @@ pub use approval::{
     ApprovalDecision, ApprovalEngine, ApprovalMode, RiskLevel, is_sensitive_home_credential_path,
 };
 pub use environment::{is_dangerous_env_key, validate_env_entry, validate_env_key};
+pub use outbound_safety::{OutboundPathDenial, OutboundSafetyPolicy};
 pub use pairing::{
     DEFAULT_LOCKOUT_BASE_SECS, DEFAULT_LOCKOUT_MAX_SECS, DEFAULT_MAX_ATTEMPTS, DEFAULT_TTL_SECS,
     MAX_TRACKED_SENDERS, PairingGate,

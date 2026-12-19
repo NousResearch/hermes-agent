@@ -9,6 +9,7 @@ from unittest.mock import patch
 import pytest
 
 import tools.skills_tool as skills_tool_module
+from tools.registry import registry
 from tools.skills_tool import (
     _get_required_environment_variables,
     _parse_frontmatter,
@@ -244,7 +245,7 @@ class TestFindAllSkills:
         assert [s["category"] for s in skills if s["name"] == "axolotl"] == ["mlops"]
 
 
-    def test_description_falls_back_to_body_and_is_truncated(self, tmp_path):
+    def test_description_falls_back_to_body_and_is_truncated(self, tmp_path, caplog):
         no_desc = tmp_path / "no-desc"
         no_desc.mkdir()
         (no_desc / "SKILL.md").write_text(
@@ -262,6 +263,20 @@ class TestFindAllSkills:
         # If no description in frontmatter, the first non-header line is used.
         assert skills["no-desc"]["description"] == "First paragraph."
         assert len(skills["long"]["description"]) <= MAX_DESCRIPTION_LENGTH
+        assert str(no_desc / "SKILL.md") not in caplog.text
+
+    @pytest.mark.parametrize("content", ["---\nname: demo\n---\n# Heading\n", "---\nname: demo\n"])
+    def test_warns_when_no_description_can_be_extracted(self, tmp_path, caplog, content):
+        skill = tmp_path / "demo"
+        skill.mkdir()
+        skill_md = skill / "SKILL.md"
+        skill_md.write_text(content)
+
+        with patch("tools.skills_tool.SKILLS_DIR", tmp_path):
+            skills = find_all_skills()
+
+        assert skills[0]["description"] == ""
+        assert any(r.levelname == "WARNING" and str(skill_md) in r.getMessage() for r in caplog.records)
 
     def test_finds_skills_in_symlinked_category_dir(self, tmp_path):
         external_root = tmp_path / "repo"
@@ -284,6 +299,18 @@ class TestFindAllSkills:
 
 
 class TestSkillsList:
+    def test_long_frontmatter_preserves_name_and_description(self, tmp_path):
+        skill = _make_skill(tmp_path, "demo", frontmatter_extra="# Revision history\n" * 300)
+        skill.rename(tmp_path / "different-directory")
+
+        with patch("tools.skills_tool.SKILLS_DIR", tmp_path):
+            raw = registry.dispatch("skills_list", {})
+
+        assert isinstance(raw, str)
+        assert [(s["name"], s["description"]) for s in json.loads(raw)["skills"]] == [
+            ("demo", "Description for demo.")
+        ]
+
     def test_empty_creates_directory(self, tmp_path):
         skills_dir = tmp_path / "skills"
         with patch("tools.skills_tool.SKILLS_DIR", skills_dir):

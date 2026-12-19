@@ -5,7 +5,6 @@ scripts/. `skills_list` returns name/description only; `skill_view` returns full
 linked files. Sibling modules (skills_tool_setup / _plugin / _dedup) re-export here."""
 
 import contextvars
-import copy
 import hashlib
 import json
 import logging
@@ -337,14 +336,10 @@ def _declared_skill_name(skill_md: Path):
     return _memo_parse("name", skill_md, text, lambda t: _safe_frontmatter(content=t).get("name"))
 
 
-def _catalog_row_fields(text: str) -> tuple:
-    """``(frontmatter, description)`` of a catalog row's (truncated) SKILL.md text."""
+def _catalog_row_fields(text: str) -> tuple[dict[str, Any], str]:
+    """Parse the full SKILL.md without retaining the body in the memo."""
     frontmatter, body = _parse_frontmatter(text)
-    description = frontmatter.get("description", "")
-    if not description:  # first non-heading body line (a null value stays null)
-        description = next((ln for ln in map(str.strip, body.strip().split("\n"))
-                            if ln and not ln.startswith("#")), description)
-    return frontmatter, description
+    return frontmatter, _catalog_description(frontmatter, body)
 
 
 def _parse_tags(tags_value) -> list[str]:
@@ -390,6 +385,21 @@ def skill_search_dirs() -> tuple[list[tuple[int, Path]], Path]:
     return roots, active_skills_dir
 
 
+def _catalog_description(frontmatter: dict[str, Any], body: str) -> str:
+    description = frontmatter.get("description")
+    if isinstance(description, str) and description.strip():
+        return _truncate_description(description)
+
+    # The parser returns the entire file as the body for an unterminated header.
+    if not frontmatter and body.startswith("---\n"):
+        body = ""
+    for line in body.splitlines():
+        text = line.strip()
+        if text and not text.startswith("#"):
+            return _truncate_description(text)
+    return ""
+
+
 def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False) -> list[dict[str, Any]]:
     """Every scanned skill resolved by ``agent.skill_utils.resolve_skill_catalog`` (status /
     load_name / tier / path), visible ones only unless *include_hidden*; cached per session.
@@ -428,13 +438,13 @@ def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False)
                     continue
                 try:
                     frontmatter, description = _memo_parse(
-                        "row", skill_md, _read_skill_text(skill_md)[:4000], _catalog_row_fields)
-                    if not isinstance(description, str):  # memo-shared value: detach it
-                        description = copy.deepcopy(description)
+                        "row", skill_md, _read_skill_text(skill_md), _catalog_row_fields)
+                    if not description:
+                        logger.warning("No description or usable body text in %s", skill_md)
                     rows.append((
                         skill_md, frontmatter,
                         frontmatter.get("name", skill_md.parent.name)[:MAX_NAME_LENGTH],
-                        _truncate_description(description),
+                        description,
                     ))
                 except (UnicodeDecodeError, PermissionError) as e:
                     logger.debug("Failed to read skill file %s: %s", skill_md, e)

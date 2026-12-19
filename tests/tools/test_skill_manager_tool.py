@@ -343,7 +343,8 @@ class TestEditSkill:
         assert found is not None
         assert found["path"] == tmp_path / "mlops" / "my-skill"
 
-    def test_find_skill_accepts_frontmatter_name(self, tmp_path):
+    @pytest.mark.parametrize("history", ["", "# Revision history\n" * 300], ids=["short", "long"])
+    def test_find_skill_accepts_frontmatter_name(self, tmp_path, history):
         """The name ``skills list`` displays must resolve in skill_manage.
 
         skills_list shows the frontmatter ``name:`` when it diverges from
@@ -352,10 +353,9 @@ class TestEditSkill:
         failed with a misleading "not found in active profile" error while
         the skill sat visibly enabled in the correct profile (#99609).
         """
+        content = MISMATCHED_NAME_CONTENT.replace("name:", history + "name:")
         with _skill_dir(tmp_path):
-            _create_skill(
-                "eng-conduct", MISMATCHED_NAME_CONTENT, category="example-category"
-            )
+            _create_skill("eng-conduct", content, category="example-category")
             found = _find_skill("keeta-eng-conduct")
         assert found is not None
         assert found["path"] == tmp_path / "example-category" / "eng-conduct"

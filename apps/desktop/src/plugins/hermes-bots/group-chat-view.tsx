@@ -697,7 +697,7 @@ function GateEarlierMessages({ room, labels }: { room: GroupChatRoom | undefined
     <p className="text-xs text-(--ui-text-tertiary)">{labels.earlierMessages}</p>
     {room.log.map((entry, index) => <div className="grid gap-0.5 text-xs" data-selectable-text="true" key={entry.id ?? `${entry.at}:${index}`}>
       <strong className="text-[0.7rem] font-semibold">{entry.from.kind === 'user' ? labels.you : entry.from.name}</strong>
-      {MessageTextContent ? <MessageTextContent media={false} previewOnly text={entry.text} /> : entry.text}
+      {MessageTextContent ? <MessageTextContent media={false} previewOnly allowLocalFile text={entry.text} /> : entry.text}
     </div>)}
   </section>
 }

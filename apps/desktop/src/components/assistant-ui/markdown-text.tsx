@@ -178,7 +178,9 @@ function isPrivateNetworkHost(hostname: string): boolean {
 
 /** In foreign history only an explicit web URL to a public host navigates, and only on a click: no
  *  preview card, title fetch, session reference or foreground file resolution, no credential-bearing
- *  URL, and nothing on this machine or its network. The anchor carries only the sanitized address. */
+ *  URL, and nothing on this machine or its network. The anchor carries only the sanitized address.
+ *  A room on THIS gateway (`allowLocalFile`) may also preview an absolute local path, which is what
+ *  bot messages in a hosted group room point at. */
 function PreviewOnlyMarkdownLink({ children, className, href }: ComponentProps<'a'>) {
   let target: URL | null = null
 
@@ -203,6 +205,20 @@ function PreviewOnlyMarkdownLink({ children, className, href }: ComponentProps<'
       {children}
     </ExternalLink>
   )
+}
+
+/** Absolute local filesystem path (POSIX `/…`, not `//`; `~/…`), the shape a bot writes inside
+ *  backticks in a group room message. */
+const ROOM_LOCAL_PATH_RE = /^(?:\/(?!\/)|~\/)[^\s`]+$/
+
+function RoomLocalFileCode({ children }: ComponentProps<'code'>) {
+  const text = flattenChildrenToText(children).trim()
+
+  if (!ROOM_LOCAL_PATH_RE.test(text)) {
+    return <code dir="ltr">{children}</code>
+  }
+
+  return <PreviewAttachment target={text} />
 }
 
 interface TrackedLinkInput {
@@ -509,6 +525,9 @@ interface MarkdownTextSurfaceProps {
   disableArtifacts?: boolean
   /** Foreign history must not load images or mount live transcript directives. */
   previewOnly?: boolean
+  /** In a hosted group room on THIS gateway, allow an absolute local path in a message
+   *  (a bot writes its evidence in backticks) to open through the preview pipeline. */
+  allowLocalFile?: boolean
   /** Re-render the direct text nodes of paragraph-level containers (p / li /
    *  td) — a transcript surface styles its own inline tokens (a Bot Mode room's
    *  routed @mentions) without owning the Markdown pipeline. Nested inline
@@ -693,6 +712,7 @@ function MarkdownTextSurface({
   decorateText,
   disableArtifacts,
   previewOnly,
+  allowLocalFile,
   scratchpad,
   textDirection
 }: MarkdownTextSurfaceProps) {
@@ -743,9 +763,12 @@ function MarkdownTextSurface({
         // mirroring the CSS isolate that already keeps it out of the
         // plaintext scan. Fenced code never reaches this override; it goes
         // through the code plugin's CodeCard path.
-        inlineCode: ({ className, ...props }: ComponentProps<'code'>) => (
-          <code className={className} dir="ltr" {...props} />
-        ),
+        inlineCode: (codeProps: ComponentProps<'code'>) =>
+          previewOnly && allowLocalFile ? (
+            <RoomLocalFileCode {...codeProps} />
+          ) : (
+            <code className={codeProps.className} dir="ltr" {...codeProps} />
+          ),
         // `---` as quiet spacing, not a heavy full-width rule.
         hr: (_props: ComponentProps<'hr'>) => <div aria-hidden className="my-3" />,
         // Lists and blockquotes have chrome that sits *beside* the text
@@ -815,7 +838,7 @@ function MarkdownTextSurface({
           />
         )
       }) as StreamdownTextComponents,
-    [boxDir, decorateText, disableArtifacts, previewOnly, scratchpad]
+    [boxDir, decorateText, disableArtifacts, previewOnly, allowLocalFile, scratchpad]
   )
 
   if (text.length > MAX_MARKDOWN_CHARS) {
@@ -890,13 +913,15 @@ interface MarkdownTextContentProps extends MarkdownTextSurfaceProps {
  * their source) stay inert, and only an explicit web link to a public host
  * opens, on a click. */
 export function MessageTextContent({
+  allowLocalFile = false,
   decorateText,
   media = true,
   previewOnly = false,
   text
-}: Pick<MarkdownTextSurfaceProps, 'decorateText' | 'previewOnly'> & { media?: boolean; text: string }) {
+}: Pick<MarkdownTextSurfaceProps, 'allowLocalFile' | 'decorateText' | 'previewOnly'> & { media?: boolean; text: string }) {
   return (
     <MarkdownTextContent
+      allowLocalFile={allowLocalFile}
       decorateText={decorateText}
       disableArtifacts
       isRunning={false}

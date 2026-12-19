@@ -229,11 +229,12 @@ def build_memory_guidance(
         "session regardless of task (who the user is, environment facts, "
         "standing conventions with no task home); it has a hard character "
         "budget, so when it fills, replace or consolidate stale entries "
-        "rather than skipping the save. Write entries as declarative facts, "
-        "not instructions to yourself: 'User prefers concise responses' ✓ — "
-        "'Always respond concisely' ✗ (imperative phrasing gets re-read as "
-        "a directive in later sessions and can override the user's current "
-        "request). A fact stale within a week belongs in session history; "
+        "rather than skipping the save. In both the user and memory stores, "
+        "write entries as declarative facts, not instructions to yourself. "
+        "Prefer the smallest lossless form: semicolon-separated key=value pairs. "
+        "Omit subjects, connectors, and parenthetical explanations. "
+        "Example: response_style=concise;timezone=UTC. "
+        "A fact stale within a week belongs in session history; "
         "procedures and workflows belong in skills."
     )
 

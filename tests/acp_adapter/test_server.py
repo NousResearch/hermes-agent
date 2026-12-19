@@ -620,7 +620,8 @@ class TestSlashCommands:
         state.agent.compression_enabled = True
         state.agent._cached_system_prompt = "system"
         state.agent.tools = None
-        original_session_db, original_persistence = object(), object()
+        # The handles are still published for usage accounting, which reads the interface's ``read_only``.
+        original_session_db, original_persistence = object(), SimpleNamespace(read_only=True)
         state.agent._session_db, state.agent.persistence = original_session_db, original_persistence
 
         def _compress_context(messages, system_prompt, *, approx_tokens, task_id, force, **kwargs):
@@ -663,6 +664,44 @@ class TestSlashCommands:
             task_id=state.session_id,
         )
         mock_save.assert_called_once_with(state.session_id)
+
+
+    def test_compress_bills_its_session_while_the_store_is_blanked(self, agent, mock_manager, tmp_path):
+        """ACP blanks the agent's store to keep a stable session id; the summary call is still billed, and
+        recorded against the session it compresses."""
+        from persistence_assembly import open_persistence, profile_scope
+        from tests.fixtures.storage_seed import seed_session
+
+        from agent.aux_accounting import record_aux_usage
+
+        state = self._make_state(mock_manager)
+        state.history = [
+            {"role": "user", "content": "one"},
+            {"role": "assistant", "content": "two"},
+            {"role": "user", "content": "three"},
+            {"role": "assistant", "content": "four"},
+        ]
+        state.agent._cached_system_prompt = "system"
+        state.agent.tools = None
+        summary_reply = SimpleNamespace(
+            model="test-model", usage=SimpleNamespace(prompt_tokens=700, completion_tokens=40, total_tokens=740))
+
+        def _compress_context(messages, system_prompt, **_kw):
+            assert state.agent._session_db is None and state.agent.persistence is None  # split suppressed
+            record_aux_usage(summary_reply, "compression", provider="openrouter")  # the summarizer's billed call
+            return [{"role": "user", "content": "summary"}], "new-system"
+
+        with open_persistence(profile_scope(home=tmp_path)) as store:
+            seed_session(store, state.session_id, "acp", model="test-model")
+            state.agent.session_id = state.session_id
+            state.agent._session_db = state.agent.persistence = store
+            state.agent._compress_context = _compress_context
+            with patch.object(agent.session_manager, "save_session"):
+                result = agent._handle_slash_command("/compress", state)
+            row = store.usage.auxiliary_usage_by_task(state.session_id).get("compression")
+
+        assert "Context compressed: 4 -> 1 messages" in result
+        assert row is not None and (row.tokens.input_tokens, row.tokens.output_tokens) == (700, 40)
 
 
     def test_unknown_command_returns_none(self, agent, mock_manager):

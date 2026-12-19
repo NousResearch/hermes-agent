@@ -64,6 +64,28 @@ def set_accounting_context(session_db: Any, session_id: Optional[str], *, persis
     return _accounting.set((session_db, writer_interface(persistence, session_db), session_id))
 
 
+@dataclass(frozen=True)
+class SessionAccounting:
+    """The handles that bill auxiliary usage to one session (what :func:`set_accounting_context` publishes).
+
+    Captured as a value so a caller that blanks the agent's store for another reason (ACP's ``/compress``
+    suppresses the session split that way) still bills the session it compresses.
+    """
+    session_db: Any = field(repr=False)
+    session_id: Optional[str]
+    persistence: Any = field(default=None, repr=False)
+
+    @classmethod
+    def of(cls, agent: Any) -> SessionAccounting:
+        """*agent*'s current handles; stand-in agents may carry none of them."""
+        return cls(getattr(agent, "_session_db", None), getattr(agent, "session_id", None),
+                   getattr(agent, "persistence", None))
+
+    def publish(self):
+        """Publish these handles; returns the token for ``reset_accounting_context``."""
+        return set_accounting_context(self.session_db, self.session_id, persistence=self.persistence)
+
+
 def reset_accounting_context(token) -> None:
     """Restore the previous accounting context (pair with ``set_...``)."""
     try:
@@ -108,7 +130,7 @@ def main_endpoint_pricing_key(base_url: Optional[str]) -> Optional[str]:
 
 def record_aux_usage(
     response: Any, task: Optional[str], *, provider: Optional[str] = None,
-    base_url: Optional[str] = None, serving: Optional[ServingCredential] = None,
+    base_url: Optional[str] = None, serving: Optional[ServingCredential] = None, api_mode: Optional[str] = None,
 ) -> None:
     """Record an auxiliary response's token usage against the ambient session.
 
@@ -116,7 +138,8 @@ def record_aux_usage(
     agent turn, for main-loop-accounted tasks (``_EXCLUDED_TASKS``), or without usage.
     The model is read from ``response.model`` (accurate after aux provider fallback);
     *provider*/*base_url* reflect the originally-resolved route. *serving* is the credential
-    that served the call, for the pricing lookup only.
+    that served the call, for the pricing lookup only. *api_mode* names the usage shape of a response
+    that is not chat.completions-shaped (a native Responses reply).
     """
     try:
         if not task or task in _EXCLUDED_TASKS:
@@ -131,7 +154,7 @@ def record_aux_usage(
 
         from agent.usage_pricing import estimate_usage_cost, normalize_usage, with_served_service_tier
 
-        usage = with_served_service_tier(normalize_usage(raw_usage, provider=provider), response)
+        usage = with_served_service_tier(normalize_usage(raw_usage, provider=provider, api_mode=api_mode), response)
         if not (
             usage.input_tokens or usage.output_tokens
             or usage.cache_read_tokens or usage.cache_write_tokens

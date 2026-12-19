@@ -164,8 +164,11 @@ class _AuxCallHooks:
         )
         # A streamed response is handed back unconsumed (the MoA facade owns reassembly), so
         # there is no usage/finish_reason to report yet; ``streaming`` tells the observer why.
+        # A failed attempt has no usage unless the provider ended it with a terminal response that
+        # reported some (``normalized`` given with the error): that usage was billed, so it is reported.
         if error is not None or self.streaming:
-            payload.update(finish_reason=None, response_model=None, usage=None, response=None,
+            billed = normalized[2] if error is not None and normalized is not None else None
+            payload.update(finish_reason=None, response_model=None, usage=billed, response=None,
                            assistant_content_chars=0, assistant_tool_call_count=0)
         else:
             message, finish_reason, usage = normalized or (*_first_choice_message(response), _usage_summary(response))

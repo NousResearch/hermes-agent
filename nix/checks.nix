@@ -1449,6 +1449,29 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
           # A wheel without the separately shipped pins would offer only English.
           (cd "$HOME" && HERMES_INSTALL_ROOT=${hermes-agent}/share/hermes-agent \
             ${hermesVenv}/bin/python3 -c "from agent.i18n import language_options; ids = {row['id'] for row in language_options()}; assert {'en', 'de', 'ca'} <= ids, ids")
+
+          # The reviewed official pack ships as data (nix/languagePacks.nix): the
+          # catalog's version and languages, no pack tooling, and German renders
+          # with no download inside this network-less sandbox.
+          PACK=${hermes-agent}/share/hermes-agent/locales/language-packs
+          test -s "$PACK/plugin.yaml" || (echo "FAIL: language pack snapshot missing"; exit 1)
+          test ! -e "$PACK/tools" || (echo "FAIL: pack tooling shipped"; exit 1)
+          mkdir -p "$HOME/home"
+          (cd "$HOME" && HERMES_HOME="$HOME/home" HERMES_INSTALL_ROOT=${hermes-agent}/share/hermes-agent \
+            HERMES_BUNDLED_LOCALES=${hermes-agent}/share/hermes-agent/locales ${hermesVenv}/bin/python3 -c "
+          import hermes_yaml
+          from agent import i18n
+          from hermes_cli.language_packs import ensure_language_pack
+          pin = hermes_yaml.safe_load(open('${hermes-agent}/share/hermes-agent/plugin-catalog/hermes-language-packs.yaml').read())
+          snap = i18n.pack_snapshot()
+          assert snap and snap.version == str(pin['version']), (snap, pin['version'])
+          assert snap.languages == set(pin['provides_locales']) - {'en'}, snap.languages
+          de = i18n.t('gateway.reset.header_default', lang='de')
+          assert de != i18n.t('gateway.reset.header_default', lang='en'), de
+          ensure_language_pack('de')
+          print('de:', de)
+          ")
+          echo "PASS: the pinned language pack renders offline"
           echo "=== All bundled locales checks passed ==="
           mkdir -p $out
           echo "ok" > $out/result

@@ -2,8 +2,10 @@
 
 The pin is the payload snapshot's own ``plugin-catalog/hermes-language-packs.yaml``,
 so a build ships exactly the revision its source revision reviewed. Git object ids
-authenticate the fetched tree; only translation catalogs, the manifest and the
-license are copied, under ``locales/language-packs/``. Pack tooling, workflows and
+authenticate the fetched tree (in the Nix build, ``builtins.fetchGit`` fetches and
+asserts that revision before :func:`stage_fetched_checkout` sees it); only
+translation catalogs, the manifest and the license are copied, under
+``locales/language-packs/``. Pack tooling, workflows and
 any other file in that revision never enter the payload. Every mismatch fails the
 build: there is no fallback to another revision or to a partial set.
 """
@@ -192,6 +194,19 @@ def _validate_data(pin: PackPin, path: str, blob: bytes) -> None:
             raise LanguagePackError(f"{path} must be a non-empty mapping")
 
 
+def _checkout_tree(root: Path) -> dict[str, tuple[str, str, str]]:
+    """:func:`_tree`'s shape for a checkout, keyed by path: a checkout keeps Git's modes, so a symlink
+    or an executable stays visible to :func:`select_data` and is refused exactly as in a tree."""
+    entries = {}
+    for path in root.rglob("*"):
+        rel = path.relative_to(root).as_posix()
+        if path.is_symlink():
+            entries[rel] = ("120000", "blob", rel)
+        elif path.is_file():
+            entries[rel] = ("100755" if path.stat().st_mode & 0o111 else _DATA_MODE, "blob", rel)
+    return entries
+
+
 def stage_language_packs(code: Path, *, remote: str | None = None) -> PackPin:
     """Write the pinned pack data under ``<code>/locales/language-packs`` or fail closed.
 
@@ -199,6 +214,30 @@ def stage_language_packs(code: Path, *, remote: str | None = None) -> PackPin:
     own catalog decides the pin, and an existing destination is refused rather
     than merged or replaced.
     """
+    def fetched(pin: PackPin, work: Path):
+        git_dir = work / "git"
+        fetch_pinned(pin, git_dir, remote=remote)
+        return select_data(pin, _tree(git_dir, pin.sha)), lambda oid: _git(git_dir, "cat-file", "blob", oid)
+    return _stage(code, fetched)
+
+
+def stage_fetched_checkout(code: Path, checkout: Path, *, revision: str) -> PackPin:
+    """:func:`stage_language_packs` from a checkout of ``revision`` that its fetcher authenticated.
+
+    Only the Nix build calls this: ``builtins.fetchGit`` fetched exactly the catalog's ``rev`` from
+    the official repo and asserted it, and the sandbox has no network for :func:`fetch_pinned`.
+    ``revision`` must still be this payload's pin, and the checkout passes the same data checks.
+    The CLI never takes a checkout, so a native build always fetches and verifies the commit itself.
+    """
+    def checked_out(pin: PackPin, _work: Path):
+        if revision != pin.sha:
+            raise LanguagePackError(f"checkout revision {revision} is not the pinned {pin.sha}")
+        return select_data(pin, _checkout_tree(checkout)), lambda rel: (checkout / rel).read_bytes()
+    return _stage(code, checked_out)
+
+
+def _stage(code: Path, source) -> PackPin:
+    """Validate the payload, take ``{path: id}`` and a reader from ``source(pin, work)``, then stage."""
     code = code.resolve()
     if (code / ".git").exists():
         raise LanguagePackError(f"refusing to stage into a git checkout: {code}")
@@ -211,12 +250,10 @@ def stage_language_packs(code: Path, *, remote: str | None = None) -> PackPin:
         raise LanguagePackError(f"payload already carries {DESTINATION}; the source tree must not")
     with tempfile.TemporaryDirectory(prefix=".language-packs-", dir=locales_dir) as temp:
         work = Path(temp)
-        git_dir = work / "git"
-        fetch_pinned(pin, git_dir, remote=remote)
-        selected = select_data(pin, _tree(git_dir, pin.sha))
+        selected, read = source(pin, work)
         staged, total = work / "staged", 0
         for path, oid in selected.items():
-            blob = _git(git_dir, "cat-file", "blob", oid)
+            blob = read(oid)
             total += len(blob)
             if total > MAX_TOTAL_BYTES:
                 raise LanguagePackError(f"pinned pack data exceeds {MAX_TOTAL_BYTES} bytes")

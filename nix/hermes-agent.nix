@@ -162,7 +162,15 @@ let
   # i18n locale catalogs (locales/*.yaml). Shipped into the store and pointed
   # at by HERMES_BUNDLED_LOCALES so the wrapped binary always resolves human
   # strings instead of raw i18n keys (#23943 / #27632 / #35374).
-  bundledLocales = lib.cleanSource ../locales;
+  # The official pack's reviewed data rides along under locales/language-packs/
+  # (nix/languagePacks.nix), so its languages work offline, as in native builds.
+  bundledLocales = callPackage ./languagePacks.nix {
+    python = (mkHermesVenv [ ] [ ]).venv;
+    builderSrc = lib.fileset.toSource {
+      root = ./..;
+      fileset = ../scripts/bundles/language_packs.py;
+    };
+  };
 
   # Tools come from pm/lock.json, the same builds `hermes pm install`
   # provisions elsewhere. git and openssh are nixpkgs': the lock pins them for

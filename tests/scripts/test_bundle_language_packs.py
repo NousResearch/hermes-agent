@@ -6,7 +6,12 @@ from pathlib import Path
 
 import pytest
 
-from scripts.bundles.language_packs import DESTINATION, LanguagePackError, stage_language_packs
+from scripts.bundles.language_packs import (
+    DESTINATION,
+    LanguagePackError,
+    stage_fetched_checkout,
+    stage_language_packs,
+)
 from scripts.bundles.payload import INERT_SNAPSHOT_DIRS
 
 GIT = ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test"]
@@ -129,3 +134,52 @@ def test_a_checkout_or_an_already_staged_payload_is_never_written(tmp_path):
     with pytest.raises(LanguagePackError, match="git checkout"):
         stage_language_packs(checkout, remote=str(tmp_path / "pack"))
     assert not (checkout / DESTINATION).exists()
+
+
+def _checkout(root: Path, files: dict[str, str]) -> Path:
+    """What ``builtins.fetchGit`` hands the Nix build: the commit's files, no ``.git``."""
+    for path, text in files.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text, encoding="utf-8")
+    return root
+
+
+def _staged(code: Path) -> dict[str, bytes]:
+    staged = code / DESTINATION
+    return {p.relative_to(staged).as_posix(): p.read_bytes() for p in staged.rglob("*") if p.is_file()}
+
+
+def test_a_fetched_checkout_of_the_pin_stages_what_the_native_fetch_stages(tmp_path):
+    files = _pack_files()
+    sha = _commit(tmp_path / "pack", files)
+    native = _payload(tmp_path / "native", sha)
+    stage_language_packs(native, remote=str(tmp_path / "pack"))
+    nix = _payload(tmp_path / "nix", sha)
+
+    pin = stage_fetched_checkout(nix, _checkout(tmp_path / "checkout", files), revision=sha)
+
+    assert pin.sha == sha and _staged(nix) == _staged(native)
+
+
+def test_a_checkout_of_another_revision_is_never_staged_as_the_pin(tmp_path):
+    code = _payload(tmp_path, "ab" * 20)
+    with pytest.raises(LanguagePackError, match="not the pinned"):
+        stage_fetched_checkout(code, _checkout(tmp_path / "checkout", _pack_files()), revision="cd" * 20)
+    assert sorted(p.name for p in (code / "locales").iterdir()) == ["en.yaml"]
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("tamper", [
+    lambda root: (root / "locales/de.yaml").chmod(0o755),
+    lambda root: ((root / "web/zh-hant.json").unlink(), (root / "web/zh-hant.json").symlink_to("de.json")),
+    lambda root: (root / "locales/de.py").write_text("import os\n", encoding="utf-8"),
+    lambda root: (root / "plugin.yaml").write_text(MANIFEST.replace("0.1.1", "0.1.0"), encoding="utf-8"),
+], ids=["executable", "symlink", "foreign-file", "other-version"])
+def test_a_checkout_is_held_to_the_native_data_checks(tmp_path, tamper):
+    sha = "ab" * 20
+    code = _payload(tmp_path, sha)
+    checkout = _checkout(tmp_path / "checkout", _pack_files())
+    tamper(checkout)
+    with pytest.raises(LanguagePackError):
+        stage_fetched_checkout(code, checkout, revision=sha)
+    assert not (code / DESTINATION).exists()

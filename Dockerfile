@@ -310,12 +310,9 @@ RUN node scripts/build/node-deps.mjs --source /opt/hermes --workspace ui-tui --w
     mkdir -p /opt/products && \
     cp -RL node_modules/typescript /opt/products/typescript
 
-COPY pyproject.toml uv.lock ./
 COPY web/ web/
 COPY ui-tui/ ui-tui/
 COPY scripts/build/*.mjs scripts/build/
-COPY scripts/generate-icons.mjs scripts/generate_icons.py scripts/
-COPY assets/ assets/
 COPY --from=icons /tmp/hermes-icons /tmp/hermes-icons
 RUN node scripts/build/tui.mjs --source /opt/hermes --out /opt/products/tui && \
     node scripts/build/web.mjs --source /opt/hermes --icons /tmp/hermes-icons --out /opt/products/web

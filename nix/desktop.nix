@@ -82,6 +82,7 @@ let
     dirs = [
       "apps/desktop"
       "apps/shared"
+      "apps/docs/public/img/catalog"
       "scripts/build/desktop.mjs"
       "scripts/build/freshness.mjs"
       "scripts/build/frontend-common.mjs"

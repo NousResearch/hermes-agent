@@ -1,0 +1,28 @@
+name: gemini-studio
+title: "Hermes Gemini Studio"
+repo: https://github.com/AndrewMason7/hermes-gemini-studio
+sha: 082e6bfe902e65178372c3e5a15a6ea9c6cd868c
+description: >-
+  Unified zero-dependency Google Gemini Creative Suite for Hermes Agent — native Nano Banana
+  image generation & editing (3, 2.1, Pro, 2, 2 Lite; 512–8K), Gemini Omni 1.2 Flash video
+  generation, keyframe transitions, R2V, editing & extension (3–15s, 360p–4k, native audio,
+  async background polling), and Lyria 4 / 3.5 / 3 Clip music generation (48 kHz stereo MP3/WAV,
+  multi-turn stem edits, image-to-music) via a single GEMINI_API_KEY on the Interactions REST API.
+maintainer: AndrewMason7
+tier: community
+category: tools
+requires_hermes: ">=0.21.5"
+docs_url: https://github.com/AndrewMason7/hermes-gemini-studio#readme
+version: "1.0.0"
+image: https://raw.githubusercontent.com/AndrewMason7/hermes-gemini-studio/082e6bfe902e65178372c3e5a15a6ea9c6cd868c/docs/banner.jpg
+readme: true
+known_issues:
+  - Uploading source videos for Gemini Omni 1.2 Flash editing or extension is restricted by Google in the EEA, Switzerland, the UK, and some US states.
+  - Flagship models (gemini-nano-banana-3 and lyria-4) require a paid Google AI Studio / Cloud billing tier.
+capabilities:
+  provides_tools:
+    - gemini_music_generate
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - GEMINI_API_KEY

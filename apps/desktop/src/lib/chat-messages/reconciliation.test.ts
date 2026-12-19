@@ -442,6 +442,46 @@ it('preserveLocalSystemNotices re-grafts trailing client-local system notices', 
   expect(preserved.at(-1)?.id).toBe('fallback-switch-1234')
 })
 
+// #167345: the notice was the newest row when the command ran. A refresh that
+// brings a turn sent after it must draw that turn below the notice, not above.
+it('preserveLocalSystemNotices keeps a trailing notice above turns a later page added', () => {
+  const notice: ChatMessage = {
+    id: 'slash-status-1234',
+    parts: [textPart('Status\nSession: abc')],
+    role: 'system',
+    timestamp: 1234
+  }
+
+  const current = [row('s1', 'user', 'prompt', { rowId: 1 }), row('s2', 'assistant', 'reply', { rowId: 2 }), notice]
+  const refreshed = [
+    row('s1', 'user', 'prompt', { rowId: 1 }),
+    row('s2', 'assistant', 'reply', { rowId: 2 }),
+    row('s3', 'user', 'later prompt', { rowId: 3 }),
+    row('s4', 'assistant', 'later reply', { rowId: 4 })
+  ]
+
+  const preserved = preserveLocalSystemNotices(refreshed, current)
+
+  expect(preserved.map(message => message.id)).toEqual(['s1', 's2', 'slash-status-1234', 's3', 's4'])
+})
+
+it('preserveLocalSystemNotices still ends a notice whose every neighbour the page dropped', () => {
+  const notice: ChatMessage = {
+    id: 'slash-status-1234',
+    parts: [textPart('Status\nSession: abc')],
+    role: 'system',
+    timestamp: 1234
+  }
+
+  // Compaction rewrote every stored row: none of the old rows are held.
+  const current = [row('s1', 'user', 'prompt', { rowId: 1 }), row('s2', 'assistant', 'reply', { rowId: 2 }), notice]
+  const refreshed = [row('t1', 'user', 'summary', { rowId: 9 })]
+
+  const preserved = preserveLocalSystemNotices(refreshed, current)
+
+  expect(preserved.map(message => message.id)).toEqual(['t1', 'slash-status-1234'])
+})
+
 it('preserveLocalSystemNotices does not duplicate a notice the page already carries', () => {
   const notice: ChatMessage = {
     id: 'fallback-switch-1234',

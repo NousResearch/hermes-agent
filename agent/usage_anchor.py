@@ -29,37 +29,44 @@ logger = logging.getLogger(__name__)
 # byte-for-byte. Display/persistence metadata (timestamps, row ids, display kinds) is rewritten
 # on reload and would only ever fail the match closed.
 _FINGERPRINT_KEYS = ("role", "content", "api_content", "tool_call_id", "tool_calls")
+# Reuse the encoding options across rows. No transcript data survives an encode call.
+_MESSAGE_ENCODER = json.JSONEncoder(sort_keys=True, default=str, ensure_ascii=True, separators=(",", ":"))
 
 
 def message_fingerprint(msg: Any) -> Optional[str]:
     """Stable digest of one transcript message over its provider-visible, persisted fields."""
     if not isinstance(msg, dict):
         return None
-    payload = {k: msg.get(k) for k in _FINGERPRINT_KEYS if msg.get(k) is not None}
+    payload = {k: value for k in _FINGERPRINT_KEYS if (value := msg.get(k)) is not None}
     try:
-        raw = json.dumps(payload, sort_keys=True, default=str, ensure_ascii=True, separators=(",", ":"))
+        raw = _MESSAGE_ENCODER.encode(payload)
     except (TypeError, ValueError):
         raw = repr(sorted(payload.items()))
     return hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()
 
 
-def _priced_prefix_fingerprint(messages: list[dict[str, Any]], base_count: int) -> Optional[str]:
+def _priced_prefix_fingerprint(
+    messages: list[dict[str, Any]], base_count: int, last: dict[str, Any], last_fp: Optional[str],
+) -> Optional[str]:
     """Stable digest of the whole provider-priced prefix.
 
     The last priced message fingerprint proves only that one row survived at
     ``base_count - 1``. A compaction can preserve that row while rewriting the
     earlier prefix, so the anchor must also bind to the full priced prefix it
-    represents.
+    represents. Reuse only the last digest just computed by the caller for this operation.
     """
-    if base_count <= 0 or len(messages) < base_count:
+    # Snapshot the row references as before. Never reuse a digest for a replaced final row.
+    prefix = messages[:base_count]
+    if not last_fp or not prefix or len(prefix) != base_count or prefix[-1] is not last:
         return None
     fps = []
-    for msg in messages[:base_count]:
+    for i in range(base_count - 1):
+        msg = prefix[i]
         fp = message_fingerprint(msg)
         if not fp:
             return None
-        role = msg.get("role") if isinstance(msg, dict) else None
-        fps.append((role, fp))
+        fps.append((msg.get("role"), fp))
+    fps.append((last.get("role"), last_fp))
     raw = json.dumps(fps, separators=(",", ":"), ensure_ascii=True)
     return hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()
 
@@ -73,14 +80,16 @@ def capture_usage_anchor(prompt_tokens: Any, completion_tokens: Any, messages: l
         return None
     if pt <= 0 or not isinstance(messages, list) or not messages:
         return None  # some endpoints omit usage — caller keeps its anchor
+    base_count = len(messages)
     last = messages[-1]
+    last_fp = message_fingerprint(last)
     return {
         "prompt_tokens": pt,
         "completion_tokens": max(0, ct),
-        "base_count": len(messages),
+        "base_count": base_count,
         "base_last_role": last.get("role") if isinstance(last, dict) else None,
-        "base_last_fp": message_fingerprint(last),
-        "base_prefix_fp": _priced_prefix_fingerprint(messages, len(messages)),
+        "base_last_fp": last_fp,
+        "base_prefix_fp": _priced_prefix_fingerprint(messages, base_count, last, last_fp),
     }
 
 
@@ -95,13 +104,16 @@ def _anchor_matches(messages: list[dict[str, Any]], anchor: dict[str, Any]) -> b
     if not isinstance(base_msg, dict) or base_msg.get("role") != anchor.get("base_last_role"):
         return False
     fp = anchor.get("base_last_fp")
-    if not isinstance(fp, str) or not fp or message_fingerprint(base_msg) != fp:
+    if not isinstance(fp, str) or not fp:
+        return False
+    last_fp = message_fingerprint(base_msg)
+    if last_fp != fp:
         return False
     prefix_fp = anchor.get("base_prefix_fp")
     return (
         isinstance(prefix_fp, str)
         and bool(prefix_fp)
-        and _priced_prefix_fingerprint(messages, base_count) == prefix_fp
+        and _priced_prefix_fingerprint(messages, base_count, base_msg, last_fp) == prefix_fp
     )
 
 

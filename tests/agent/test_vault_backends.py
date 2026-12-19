@@ -195,6 +195,34 @@ def test_bitwarden_multi_uri_item_binds_every_saved_web_origin():
                                               "https://eu.account.amazon.com"]
 
 
+def test_bitwarden_schemeless_uri_binds_its_https_origin():
+    """Bitwarden keeps a URI as typed, so ``mail.example.com`` (no scheme) is common. Such an
+    item used to bind no origin and silently disappear from the listing. A bare host now binds
+    its https origin only (never http), mixed with full URIs it dedupes, and values that are not
+    host-shaped stay excluded."""
+    backend = BitwardenLoginBackend({"enabled": True})
+    items_json = json.dumps([
+        {"id": "bare", "type": 1, "name": "Mail", "login": {"username": "jane", "uris": [
+            {"uri": "mail.example.com", "match": None}]}},
+        {"id": "path", "type": 1, "name": "Account", "login": {"uris": [
+            {"uri": "  account.example.org/login?next=/  "},
+            {"uri": "https://account.example.org"},
+            {"uri": "id.example.org:8443"}]}},
+        {"id": "junk", "type": 1, "name": "Junk", "login": {"uris": [
+            {"uri": "intranet"}, {"uri": "not a url.com"}, {"uri": ""}]}},
+        {"id": "never", "type": 1, "name": "Never", "login": {"uris": [
+            {"uri": "bank.example.com", "match": 5}]}},
+    ])
+    with patch.object(BitwardenLoginBackend, "is_unlocked", return_value=True), \
+         patch.object(backend, "_run", return_value=items_json):
+        metas = {m.id: m for m in backend.list_items()}
+    assert set(metas) == {"bw:bare", "bw:path"}
+    assert metas["bw:bare"].origin == "https://mail.example.com"
+    assert list(metas["bw:bare"].allowed_origins) == ["https://mail.example.com"]
+    assert list(metas["bw:path"].allowed_origins) == ["https://account.example.org",
+                                                      "https://id.example.org:8443"]
+
+
 def test_onepassword_multi_url_item_binds_every_saved_web_origin():
     """A 1Password login with several websites binds all of them; the app URI is kept
     out of the fill set and a single-URL item is unchanged."""

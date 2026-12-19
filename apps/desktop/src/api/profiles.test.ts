@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type * as AgentTransfer from '@/lib/agent-transfer'
-import { transferAgent, undoTransfer } from '@/lib/agent-transfer'
+import type * as AgentTransferProfiles from '@/lib/agent-transfer-profiles'
+import { transferAgents as transferAgent, undoAgentsTransfer as undoTransfer } from '@/lib/agent-transfer-profiles'
 import { $agentTransfers, startTransfer, transferKey, undoAgentTransfer } from '@/store/agent-transfer'
 
 import { setApiRequestConnection, setApiRequestLocalMode } from './client'
@@ -10,11 +10,14 @@ import { createProfile, deleteProfile, PROFILE_CREATE_TIMEOUT_MS, renameProfile 
 
 vi.mock('@/store/user-device', () => ({ forgetUserDeviceAgent: vi.fn() }))
 vi.mock('@/lib/hermes-cloud-agents', () => ({ connectCloudAgent: async () => 'saved', transferRequest: vi.fn() }))
-vi.mock('@/lib/agent-transfer', async importOriginal => ({
-  ...(await importOriginal<typeof AgentTransfer>()),
-  transferAgent: vi.fn(),
-  undoTransfer: vi.fn()
+vi.mock('@/lib/agent-transfer-profiles', async importOriginal => ({
+  ...(await importOriginal<typeof AgentTransferProfiles>()),
+  transferAgents: vi.fn(),
+  undoAgentsTransfer: vi.fn()
 }))
+
+/** Transfer copies agents: one local agent under its own name; its run id is the undo point. */
+const CHOICES = [{ agent: { displayName: '', name: 'work' }, name: 'work' }]
 
 describe('profile transfer ownership', () => {
   const original = window.hermesDesktop
@@ -30,7 +33,7 @@ describe('profile transfer ownership', () => {
     dashboardUrl: 'https://one.example',
     status: 'running'
   }
-  const result = { gatewayDown: false, messagingOff: [], routinesPaused: 0, undoArchive: '/one.zip' }
+  const result = { actionId: '/one.zip', created: ['work'], failed: [], messagingOff: {}, routinesPaused: {}, signIns: {} }
   afterEach(() => {
     window.hermesDesktop = original
     setApiRequestConnection(null)
@@ -44,7 +47,7 @@ describe('profile transfer ownership', () => {
     const ambient = { connectionId: null, profile: 'work' }
     setApiRequestLocalMode(action !== 'unqualified remote')
     vi.mocked(transferAgent).mockResolvedValueOnce(result)
-    startTransfer(ambient, agent)
+    startTransfer(ambient, agent, CHOICES)
     const [oldKey] = Object.keys($agentTransfers.get())
     await vi.waitFor(() => expect($agentTransfers.get()[oldKey]?.status.kind).toBe('done'))
     if (action === 'rename') {
@@ -66,7 +69,7 @@ describe('profile transfer ownership', () => {
   it.each(['rename', 'delete'])('keeps the target reserved during Undo across %s', async action => {
     window.hermesDesktop = { connections, api: async () => ({ ok: true, name: 'renamed' }) } as unknown as Window['hermesDesktop']
     vi.mocked(transferAgent).mockResolvedValueOnce(result)
-    startTransfer(source, agent)
+    startTransfer(source, agent, CHOICES)
     await vi.waitFor(() => expect($agentTransfers.get()[transferKey(source)].status.kind).toBe('done'))
     const pending = Promise.withResolvers<void>()
     vi.mocked(undoTransfer).mockReturnValueOnce(pending.promise)
@@ -76,7 +79,7 @@ describe('profile transfer ownership', () => {
     } else {
       await deleteProfile('work', source)
     }
-    startTransfer(source, agent)
+    startTransfer(source, agent, CHOICES)
     expect($agentTransfers.get()[transferKey(source)]).toBeUndefined()
     pending.resolve()
     await finished
@@ -86,7 +89,7 @@ describe('profile transfer ownership', () => {
   it.each(['rename', 'delete', 'other connection', 'pending rename'])('tracks Undo after %s', async action => {
     const pending = Promise.withResolvers<typeof result>()
     vi.mocked(transferAgent).mockReturnValueOnce(pending.promise)
-    startTransfer(source, agent)
+    startTransfer(source, agent, CHOICES)
     if (action !== 'pending rename') {
       pending.resolve(result)
     }

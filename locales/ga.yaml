@@ -479,6 +479,8 @@ gateway:
     state_yes: "Tá ⚡"
     state_no: "Níl"
     queued: "**Tascanna i scuaine:** {count}"
+    network_wait: "**Feitheamh líonra taifeadta:** {since}; teorainn bhunaidh {deadline}."
+    network_wait_interrupted: "**Babhta gan réiteach:** taifeadadh feitheamh líonra ag {since}."
     platforms: "**Ardáin Cheangailte:** {platforms}"
   discard:
     nothing: "Níl aon rud le caitheamh amach: níl aon seal caillte ag an gcomhrá seo i n-atosú."

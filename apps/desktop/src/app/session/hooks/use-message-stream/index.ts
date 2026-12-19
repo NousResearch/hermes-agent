@@ -1028,7 +1028,8 @@ export function useMessageStream({
             return withPersistedIdentity({
               ...settled,
               error: completionError,
-              parts: settled.parts.filter(part => part.type !== 'text')
+              // An empty failure frame has no replacement for the visible stream.
+              parts: finalText ? settled.parts.filter(part => part.type !== 'text') : settled.parts
             })
           }
 

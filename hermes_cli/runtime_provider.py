@@ -838,6 +838,8 @@ def choose_pool_key(pool: Optional[CredentialPool], provider: str, *, model: Opt
     model = model or None
     where = {"endpoint_url": endpoint_url} if endpoint_url else {}  # a direct pick calls the pool exactly as before
     if mode == "select":
+        if as_called is not None:  # only the explicit official Anthropic route passes it
+            where["as_called"] = as_called
         entry = pool.select(model=model, **where)
     elif mode == "choose":
         entry = pool.choose(model=model, as_called=as_called, **where)
@@ -937,8 +939,48 @@ def _explicit_anthropic(requested_provider, model_cfg, api_key, base_url, target
     if base_url_host_matches(base_url, "azure.com"):  # every alias (claude, claude-code) lands here: never OAuth on Foundry
         if not (api_key := api_key or anthropic_foundry_key(model_cfg, base_url, target_model)):
             raise AuthError(_NO_AZURE_KEY)
+    if not api_key and (pooled := _explicit_official_anthropic_pool_runtime(requested_provider, base_url, target_model)):
+        return pooled
     api_key = api_key or _anthropic_token_or_raise(model=target_model)
     return _runtime("anthropic", "anthropic_messages", base_url, api_key, source="explicit", requested_provider=requested_provider)
+
+
+# A launch that pins the official Anthropic URL pins the endpoint,
+# not a different credential. Without it the ordinary route takes the pool's choice (e.g. a Console key
+# billed per token) while a Desktop/gateway launch carrying ``base_url`` fell to the legacy resolver
+# (the Claude Code login). Exact official URLs only; an explicit key, any other endpoint and Azure keep
+# their existing path. Selection is scoped inside the owning pool (``select(endpoint_url=...)``, the
+# same scoping recovery's endpoint veto and primary restore use), so a row recorded for another host is
+# never picked and store ownership, peer reconciliation and count persistence stay the pool's own.
+_ANTHROPIC_NATIVE_URLS = (_ANTHROPIC_DEFAULT_BASE_URL, _ANTHROPIC_DEFAULT_BASE_URL + "/v1")
+
+
+def _official_anthropic_as_called(base_url: str) -> str:
+    """Endpoint equivalence for this selection only: both exact official forms are the bare origin; any
+    other recorded URL (even one the shared normalizer would fold in: ``:443``, ``#fragment``) never matches."""
+    text = str(base_url or "").strip().rstrip("/")
+    return _ANTHROPIC_DEFAULT_BASE_URL if text in _ANTHROPIC_NATIVE_URLS else "x-hermes-not-official:" + text
+
+
+def _explicit_official_anthropic_pool_runtime(requested_provider, base_url, target_model) -> Optional[dict[str, Any]]:
+    url = str(base_url or "").strip().rstrip("/")
+    if url not in _ANTHROPIC_NATIVE_URLS:
+        return None
+    try:
+        pool = load_pool("anthropic")
+    except Exception as exc:  # health: allow BLE001 -- an unreadable pool leaves the legacy resolver
+        logger.debug("Could not read the anthropic pool for an explicit official URL: %s", exc)
+        return None
+    # Both official forms are one API, and a row may record either (``hermes auth add`` stores the configured
+    # URL) or none (serves any URL). One counted pick (with select's reconciliation, token refresh, strategy
+    # and rotation) ranks every eligible official row under that equivalence.
+    picked = choose_pool_key(pool, "anthropic", model=target_model, endpoint_url=url,
+                             as_called=_official_anthropic_as_called)
+    if picked is None:
+        return None
+    return _runtime("anthropic", "anthropic_messages", url, picked.api_key,
+                    source=getattr(picked.entry, "source", None) or "pool",
+                    credential_pool=picked.pool, requested_provider=requested_provider)
 
 
 def _creds_fallback(api_key, explicit_base_url, base_url, expiry, expiry_key, resolve):

@@ -4,6 +4,7 @@ import logging
 
 import pytest
 
+from hermes_cli.config import validate_config_structure
 from hermes_cli.plugin_isolation import (
     HOST_PROCESS_ENV,
     ISOLATION_HOST,
@@ -60,3 +61,13 @@ def test_the_plugin_host_itself_imports_directly_whatever_the_value(monkeypatch)
     """Inside the host, plugin code is already out of Hermes; a host never starts a host of its own."""
     monkeypatch.setenv(HOST_PROCESS_ENV, "1")
     assert isolation_mode(_config("hos")) == ISOLATION_IN_PROCESS
+
+
+@pytest.mark.parametrize("section", ["host", "[host]", "false"])
+def test_malformed_plugins_section_uses_the_host_and_reports_the_shape(section, tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text(f"plugins: {section}\n", encoding="utf-8")
+
+    assert isolation_mode() == ISOLATION_HOST
+    assert any(issue.severity == "error" and "plugins must be a mapping" in issue.message
+               for issue in validate_config_structure())

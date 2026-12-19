@@ -935,7 +935,8 @@ plugins:
 The value is `in_process` or `host` (case and `-`/`_` don't matter). Any other value, such as a typo
 like `hos`, counts as `host`, so a mistake never moves plugin code back into the Hermes process. Hermes
 logs an error naming the value, and `hermes doctor` and the startup config check report it until it is
-fixed.
+fixed. The `plugins` section must be a mapping. Writing `plugins: host` instead of
+`plugins: {isolation: host}` also triggers an error and runs third-party plugins in the host.
 
 Plugins do not change. They receive the same `ctx` and register tools, hooks, slash commands, skills and
 provider objects (image/video generation, web search, browser, TTS/STT, memory, context engines,

@@ -94,12 +94,12 @@ HOST_DEGRADED_HOOKS: dict[str, str] = {
 }
 
 
-def _plugins_config(config: Optional[Mapping[str, Any]] = None) -> Mapping[str, Any]:
+def _plugins_config(config: Optional[Mapping[str, Any]] = None) -> Optional[Mapping[str, Any]]:
     if config is None:
         from hermes_cli.config import load_config_readonly
         config = load_config_readonly() or {}
-    section = config.get("plugins") if isinstance(config, Mapping) else None
-    return section if isinstance(section, Mapping) else {}
+    section = config.get("plugins", {}) if isinstance(config, Mapping) else {}
+    return section if isinstance(section, Mapping) else None
 
 
 # Set in the plugin host's environment: inside the host, plugin code is already out of Hermes, so
@@ -124,7 +124,11 @@ def isolation_mode(config: Optional[Mapping[str, Any]] = None) -> str:
     """
     if os.environ.get(HOST_PROCESS_ENV) == "1":
         return ISOLATION_IN_PROCESS
-    raw = _plugins_config(config).get("isolation")
+    plugins = _plugins_config(config)
+    if plugins is None:
+        logger.error("plugins must be a mapping. Running third-party plugins in the plugin host.")
+        return ISOLATION_HOST
+    raw = plugins.get("isolation")
     mode = parse_isolation(raw)
     if mode is None:
         logger.error("plugins.isolation=%r is not one of %s; running third-party plugins in the plugin "
@@ -144,14 +148,14 @@ def host_launcher(config: Optional[Mapping[str, Any]] = None, *, home: Any = Non
     if config is None:
         from hermes_cli.managed_scope import apply_managed_overlay
         managed = contextvars.Context().run(apply_managed_overlay, {})  # no scope bound
-        host = _plugins_config(managed).get("host")
+        host = (_plugins_config(managed) or {}).get("host")
         if (isinstance(host, Mapping) and "launcher" in host) or run_elsewhere_refusal(home) is not None:
             return _launcher_in(managed)
     return _launcher_in(config)
 
 
 def _launcher_in(config: Optional[Mapping[str, Any]]) -> list[str]:
-    host = _plugins_config(config).get("host")
+    host = (_plugins_config(config) or {}).get("host")
     launcher = host.get("launcher") if isinstance(host, Mapping) else None
     if not launcher:
         return []

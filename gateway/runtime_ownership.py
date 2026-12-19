@@ -32,6 +32,48 @@ def canonical_home(home: Path) -> Path:
     return Path(os.path.normcase(str(Path(home).expanduser().resolve())))
 
 
+_UNOWNABLE_FS_BY_DEV: dict[int, bool] = {}
+
+
+def fs_reported_owner_is_unownable(home: Path) -> bool:
+    """True when *home*'s filesystem cannot represent this process's file ownership.
+
+    fuseblk-family mounts (NTFS/exFAT drivers) report every inode — including one the current user
+    has just created — as owned by the mount's user_id (uid=0 when the desktop automounter mounted
+    it), and silently ignore fchmod. Detection: the mount containing *home* names type ``fuseblk``
+    in /proc/self/mountinfo. Memoized per device so the boot pays at most one probe."""
+    try:
+        dev = os.stat(home).st_dev
+    except OSError:
+        return False
+    cached = _UNOWNABLE_FS_BY_DEV.get(dev)
+    if cached is not None:
+        return cached
+    result = False
+    try:
+        with open("/proc/self/mountinfo", encoding="utf-8") as handle:
+            for line in handle:
+                fields = line.split()
+                if len(fields) > 8 and fields[2] == f"{os.major(dev)}:{os.minor(dev)}":
+                    result = "fuseblk" in fields[8]
+                    break
+    except OSError:
+        pass
+    _UNOWNABLE_FS_BY_DEV[dev] = result
+    return result
+
+
+def fs_mode_bits_are_unownable(path: Path) -> bool:
+    """True when *path*'s filesystem cannot represent POSIX permission bits.
+
+    The same fuseblk-family mounts (NTFS/exFAT drivers) as :func:`fs_reported_owner_is_unownable`:
+    every inode reports the mount's fixed mode (0755 on a desktop automount) and chmod/fchmod is
+    silently ignored, so a 0600 contract can never be satisfied there. Callers may fall back to the
+    bits that still gate access on such a mount — group/other *write* (a unix-socket connect and a
+    directory-entry replacement both require it) — while keeping uid/type/peer checks strict."""
+    return fs_reported_owner_is_unownable(path)
+
+
 def tighten_lock_mode(fd: int) -> None:
     """Validate an open ``gateway.lock`` descriptor and narrow an upgraded lock to 0600.
 

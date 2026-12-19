@@ -235,7 +235,13 @@ def specify_task(
 
 
 def list_triage_ids(*, tenant: Optional[str] = None) -> list[str]:
-    """Task ids in the triage column; ``tenant`` narrows the sweep."""
+    """Task ids in the triage column; ``tenant`` narrows the sweep. A card parked
+    in triage by the block-loop breaker (``block_loop_detected``) is waiting on a
+    human, not on the specifier — a sweep must not re-specify and re-dispatch it."""
+    from hermes_cli import kanban_decompose_state as decomp_state
     with kbc.connect_closing() as conn:
         tasks = kb.list_tasks(conn, status="triage", tenant=tenant, include_archived=False)
-    return [t.id for t in tasks]
+        return [
+            t.id for t in tasks
+            if decomp_state.last_state_event_kind(kb.list_events(conn, t.id)) != "block_loop_detected"
+        ]

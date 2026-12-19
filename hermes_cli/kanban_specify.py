@@ -26,6 +26,13 @@ from utils import env_int
 
 HERMES_KANBAN_SPECIFY_MAX_TOKENS = max(1500, env_int("HERMES_KANBAN_SPECIFY_MAX_TOKENS", 6000))
 
+# The decomposer asks for a task graph, not a tightened spec, so its reply is
+# longer. A reasoning model also spends part of this budget on reasoning tokens
+# before any content is emitted — too small a cap yields an empty reply with
+# finish_reason='length'. Keep the same default as specify (measured need:
+# 3379-3633 completion tokens for a 5.3k-char prompt) but allow an override.
+HERMES_KANBAN_DECOMPOSE_MAX_TOKENS = max(2000, env_int("HERMES_KANBAN_DECOMPOSE_MAX_TOKENS", 6000))
+
 logger = logging.getLogger(__name__)
 
 
@@ -182,9 +189,20 @@ def _call_aux(verb: str, task_id: str, *, aux_task: str, system: str, user: str,
         if affinity_token is not None:
             reset_affinity_scope(affinity_token)
     try:
-        return resp.choices[0].message.content or "", ""
+        choice = resp.choices[0]
     except Exception:
-        return "", ""
+        return None, "LLM reply carried no choices"
+    content = choice.message.content or ""
+    if not content.strip():
+        # An empty reply is a failure, not an answer. A reasoning model can spend
+        # the whole max_tokens budget on reasoning tokens and stop with
+        # finish_reason='length' before emitting any content — reporting "" made
+        # the caller see "malformed JSON" and the real reason was lost.
+        finish = getattr(choice, "finish_reason", None)
+        return None, (
+            f"LLM returned an empty reply (finish_reason={finish!r}, max_tokens={max_tokens})"
+        )
+    return content, ""
 
 
 def specify_task(

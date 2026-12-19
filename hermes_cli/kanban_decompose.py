@@ -28,6 +28,7 @@ from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import profiles as profiles_mod
 from hermes_cli.kanban_specify import (
     _call_aux, _extract_json_blob, _load_triage_task, _task_prompt_fields, _title_body,
+    HERMES_KANBAN_DECOMPOSE_MAX_TOKENS,
 )
 from hermes_cli.kanban_specify import _profile_author as _specify_author
 
@@ -321,7 +322,7 @@ def decompose_task(
             roster=_format_roster(routing.roster),
             default_assignee=routing.default_assignee,
         ),
-        max_tokens=4000, timeout=timeout or 180, log=logger,
+        max_tokens=HERMES_KANBAN_DECOMPOSE_MAX_TOKENS, timeout=timeout or 180, log=logger,
     )
     if raw is None:
         return DecomposeOutcome(task_id, False, reason)

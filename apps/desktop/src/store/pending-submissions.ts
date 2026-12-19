@@ -127,6 +127,17 @@ function persist(write: () => void): boolean {
   }
 }
 
+function persistEntries(session: string, before: Record<string, PendingSubmission>, after: Record<string, PendingSubmission>): boolean {
+  const saved = persist(() => writeEntries(session, before, after))
+  if (saved) {
+    unwritten.delete(session)
+  } else {
+    unwritten.set(session, Object.fromEntries(Object.entries(after).filter(([id, entry]) => entry !== before[id])))
+  }
+
+  return saved
+}
+
 function writeEntries(session: string, before: Record<string, PendingSubmission>, after: Record<string, PendingSubmission>): void {
   for (const id of Object.keys(before)) {
     if (!(id in after)) { window.localStorage.removeItem(entryKey(session, id)) }
@@ -204,12 +215,8 @@ function adoptJournal(from: string, to: string): boolean {
     merged[id] = mergeReceipt(merged[id], entry)
   }
 
-  return persist(() => {
-    writeEntries(to, before, merged)
-    writeEntries(from, stray, {})
-    unwritten.delete(from)
-    unwritten.delete(to)
-  })
+  // A failed copy still guards the root in memory. Only drain the source after a durable copy.
+  return persistEntries(to, before, merged) && persistEntries(from, stray, {})
 }
 
 // Tip->root lineages whose tip journal tracking already folded. Adoption enumerates the journal,
@@ -428,11 +435,7 @@ export function reconcilePendingSubmissions(
   const next = projectQueue(current, receipts, admissionByInput, stillPending)
 
   updateKnownReceipts(known, value, fence)
-  if (persist(() => writeEntries(key, before, known))) {
-    unwritten.delete(key)
-  } else {
-    unwritten.set(key, Object.fromEntries(Object.entries(known).filter(([id, entry]) => entry !== before[id])))
-  }
+  persistEntries(key, before, known)
 
   if (JSON.stringify(current) !== JSON.stringify(next)) {
     writeSessionQueue(key, next)

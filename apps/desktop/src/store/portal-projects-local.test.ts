@@ -404,7 +404,11 @@ describe('a local-only project after a reload', () => {
     // Simulate reload: in-memory carried rows & hydration state are cleared, persisted detached IDs survive.
     $portalCarriedSessions.set({})
     resetDetachedPortalSessionHydration()
-    getSession.mockResolvedValueOnce({ ...row('old-det-deep', 5), project_id: '', title: 'Deep detached' } as SessionInfo)
+    getSession.mockResolvedValueOnce({
+      ...row('old-det-deep', 5),
+      project_id: '',
+      title: 'Deep detached'
+    } as SessionInfo)
 
     await fetchDetachedPortalSessions(owner)
 
@@ -515,28 +519,28 @@ describe('a local-only project after a reload', () => {
     // Live rename delta updates only the matching owner's carried row.
     const renamed = patchPortalProjectSessionRow(owner, { ...carriedRow, title: 'Renamed title' })
     expect(renamed.matched).toBe(true)
-    expect(
-      visiblePortalCarriedRows($portalCarriedSessions.get()).find(item => item.profile === 'default')?.title
-    ).toBe('Renamed title')
-    expect(
-      visiblePortalCarriedRows($portalCarriedSessions.get()).find(item => item.profile === 'other')?.title
-    ).toBe('Other profile copy')
+    expect(visiblePortalCarriedRows($portalCarriedSessions.get()).find(item => item.profile === 'default')?.title).toBe(
+      'Renamed title'
+    )
+    expect(visiblePortalCarriedRows($portalCarriedSessions.get()).find(item => item.profile === 'other')?.title).toBe(
+      'Other profile copy'
+    )
 
     // Live archive delta removes the carried row and forgets its persisted detached ID.
     const archived = patchPortalProjectSessionRow(owner, { ...carriedRow, archived: true })
     expect(archived.matched).toBe(true)
-    expect(
-      visiblePortalCarriedRows($portalCarriedSessions.get()).filter(item => item.profile === 'default')
-    ).toEqual([])
+    expect(visiblePortalCarriedRows($portalCarriedSessions.get()).filter(item => item.profile === 'default')).toEqual(
+      []
+    )
     expect(persistedPortalDetachedIdsFor($portalDetachedSessionIds.get(), owner)).toEqual([])
 
     // Live deletion delta removes a carried row created via carryPortalSession (and forgets detached ID).
     const deleteTarget = { ...row('old-deleted', 8), project_id: '', title: 'Soon deleted' } as SessionInfo
     carryPortalSession(owner, 'old-deleted', '', { hydrated: deleteTarget, loaded: false })
     expect(removePortalProjectSessionRow(owner, 'old-deleted')).toBe(true)
-    expect(
-      visiblePortalCarriedRows($portalCarriedSessions.get()).filter(item => item.profile === 'default')
-    ).toEqual([])
+    expect(visiblePortalCarriedRows($portalCarriedSessions.get()).filter(item => item.profile === 'default')).toEqual(
+      []
+    )
     expect(persistedPortalDetachedIdsFor($portalDetachedSessionIds.get(), owner)).toEqual([])
   })
 
@@ -552,8 +556,18 @@ describe('a local-only project after a reload', () => {
 
   it('revalidates a persisted detached chat when a live tree refresh pushes it out of __no_project__ preview', async () => {
     vi.useFakeTimers()
-    const detached = { ...row('det-evicted', 10), project_id: '', source: 'desktop', title: 'Evicted detach' } as SessionInfo
-    const newerLoose = { ...row('loose-new', 200), project_id: '', source: 'desktop', title: 'Newer loose' } as SessionInfo
+    const detached = {
+      ...row('det-evicted', 10),
+      project_id: '',
+      source: 'desktop',
+      title: 'Evicted detach'
+    } as SessionInfo
+    const newerLoose = {
+      ...row('loose-new', 200),
+      project_id: '',
+      source: 'desktop',
+      title: 'Newer loose'
+    } as SessionInfo
     $portalDetachedSessionIds.set({ '[null,"default"]': ['det-evicted'] })
 
     let treeCall = 0
@@ -588,9 +602,7 @@ describe('a local-only project after a reload', () => {
       profile: 'default'
     } as Parameters<typeof useSyncPortalBackendProjects>[1][number]
 
-    const { unmount } = renderHook(() =>
-      useSyncPortalBackendProjects('open', [agent], new Map(), null, 'default')
-    )
+    const { unmount } = renderHook(() => useSyncPortalBackendProjects('open', [agent], new Map(), null, 'default'))
 
     // Initial boot sync: det-evicted is in __no_project__.previewSessions, so no by-id lookup yet.
     await act(async () => {
@@ -666,8 +678,18 @@ describe('a local-only project after a reload', () => {
   })
 
   it('revalidates evicted persisted detached chats on direct syncPortalAgentProjects calls', async () => {
-    const detached = { ...row('det-direct-evict', 10), project_id: '', source: 'desktop', title: 'Direct evicted' } as SessionInfo
-    const newerLoose = { ...row('loose-newer', 200), project_id: '', source: 'desktop', title: 'Newer loose' } as SessionInfo
+    const detached = {
+      ...row('det-direct-evict', 10),
+      project_id: '',
+      source: 'desktop',
+      title: 'Direct evicted'
+    } as SessionInfo
+    const newerLoose = {
+      ...row('loose-newer', 200),
+      project_id: '',
+      source: 'desktop',
+      title: 'Newer loose'
+    } as SessionInfo
     $portalDetachedSessionIds.set({ '[null,"default"]': ['det-direct-evict'] })
 
     let treeCall = 0
@@ -738,9 +760,7 @@ describe('a local-only project after a reload', () => {
       profile: 'default'
     } as Parameters<typeof useSyncPortalBackendProjects>[1][number]
 
-    const { unmount } = renderHook(() =>
-      useSyncPortalBackendProjects('open', [agent], new Map(), null, 'default')
-    )
+    const { unmount } = renderHook(() => useSyncPortalBackendProjects('open', [agent], new Map(), null, 'default'))
 
     await act(async () => {
       await new Promise(resolve => setTimeout(resolve, 10))

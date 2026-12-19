@@ -117,7 +117,13 @@ function useAgentProjects(): KanbanAgentProject[] {
  *  agent; each agent keeps its own projects). Its primary repo becomes the board's default
  *  workspace root; new tasks inherit it as a worktree with a deterministic branch, resolved in
  *  the owning agent whichever agent adds them. "No project" falls back to scratch sandboxes. */
-function ProjectPicker({ onChange, value }: { onChange: (choice: BoardProjectChoice) => void; value: BoardProjectChoice }) {
+function ProjectPicker({
+  onChange,
+  value
+}: {
+  onChange: (choice: BoardProjectChoice) => void
+  value: BoardProjectChoice
+}) {
   const k = useKanban()
   const projects = useAgentProjects()
 
@@ -273,7 +279,12 @@ function NewBoardDialog({ onClose, open }: { onClose: () => void; open: boolean 
     >
       {/* Enter submits only while the scope is untouched — once a project is
           picked the choice is worth a deliberate click. */}
-      <BoardNameField onChange={setName} onEnter={() => slug && !project.id && create.mutate()} slug={slug} value={name} />
+      <BoardNameField
+        onChange={setName}
+        onEnter={() => slug && !project.id && create.mutate()}
+        slug={slug}
+        value={name}
+      />
       <ProjectPicker onChange={setProject} value={project} />
     </BoardDialog>
   )
@@ -336,10 +347,7 @@ function BoardSettingsDialog({ board, onClose }: { board: BoardMeta | null; onCl
 
   // The name lives in the rename dialog; '' clears the scope, which also
   // drops the mirrored default_workdir on the backend.
-  const save = useBoardWrite(
-    () => updateBoard(slug, projectFields(project)),
-    onClose
-  )
+  const save = useBoardWrite(() => updateBoard(slug, projectFields(project)), onClose)
 
   return (
     <BoardDialog

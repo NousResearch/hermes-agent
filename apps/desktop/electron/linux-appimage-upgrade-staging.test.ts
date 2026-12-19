@@ -350,7 +350,13 @@ describe('guardLinuxAppImageLaunch staged upgrades', () => {
     fs.rmSync(oldDir, { recursive: true, force: true })
     fs.writeFileSync(
       path.join(bundlesRoot, '0.25.0-new', 'complete.json'),
-      JSON.stringify({ key: '0.25.0-new', version: '0.25.0', appImagePath: downloadedAppImage, channel: 'stable', staged: true })
+      JSON.stringify({
+        key: '0.25.0-new',
+        version: '0.25.0',
+        appImagePath: downloadedAppImage,
+        channel: 'stable',
+        staged: true
+      })
     )
     const logs: string[] = []
     const adoptFail = await guardLinuxAppImageLaunch({
@@ -389,7 +395,9 @@ describe('guardLinuxAppImageLaunch staged upgrades', () => {
       log: () => undefined
     })
     expect(adoptOk).toEqual({ action: 'continue', reason: 'no-existing-bundle' })
-    const adoptedMarker = JSON.parse(fs.readFileSync(path.join(bundlesRoot, '0.25.0-new', 'complete.json'), 'utf8')) as {
+    const adoptedMarker = JSON.parse(
+      fs.readFileSync(path.join(bundlesRoot, '0.25.0-new', 'complete.json'), 'utf8')
+    ) as {
       appImagePath?: string
       staged?: boolean
     }
@@ -560,7 +568,10 @@ describe('guardLinuxAppImageLaunch staged upgrades', () => {
       expect(prune3).toHaveBeenCalledWith(bundlesRoot, newDir, '0.24.0-installed')
       expect(reloadCalls).toEqual([1])
       expect(fs.readFileSync(namedUnit, 'utf8')).toContain(`${newPayloadDir}/tools/python/bin/python3`)
-      const finalized = JSON.parse(fs.readFileSync(path.join(newDir, 'complete.json'), 'utf8')) as Record<string, unknown>
+      const finalized = JSON.parse(fs.readFileSync(path.join(newDir, 'complete.json'), 'utf8')) as Record<
+        string,
+        unknown
+      >
       expect(finalized.appImagePath).toBe(newVersioned)
       expect('staged' in finalized).toBe(false)
       expect('stagedUpgrade' in finalized).toBe(false)

@@ -46,10 +46,7 @@ export function jobTitle(job: CronJob): string {
   )
 }
 
-type OutcomeFields = Pick<
-  CronJob,
-  'last_delivery_error' | 'last_error' | 'last_status' | 'latest_execution'
->
+type OutcomeFields = Pick<CronJob, 'last_delivery_error' | 'last_error' | 'last_status' | 'latest_execution'>
 
 /** The newest attempt failed: the ledger's verdict when it has one, else the legacy last_status. */
 export function jobLastRunFailed(job: OutcomeFields): boolean {

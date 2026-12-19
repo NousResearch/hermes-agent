@@ -1060,6 +1060,27 @@ def _stream_final_message(stream_fn, api_kwargs, log_prefix, on_stream_event, on
         return message
 
 
+# Anthropic's own ``service_tier`` words. OpenAI ones (``priority``, ``flex``, Codex ``ultrafast``) are a 400 here.
+_ANTHROPIC_SERVICE_TIERS = frozenset({"auto", "standard_only"})
+
+
+def messages_extra_body_passthrough(extra_body: dict[str, Any]) -> dict[str, Any]:
+    """Caller ``extra_body`` keys a Messages request carries verbatim.
+
+    ``reasoning``/``response_format`` are translated to native fields (raw, they 400 on strict gateways) and
+    ``_`` keys are Hermes plumbing. A task-level ``extra_body`` reaches every route the task uses, fallbacks
+    included, so a ``service_tier`` outside Anthropic's words was written for another provider: it is dropped,
+    never mapped, because Anthropic fast mode is the separately billed ``speed`` opt-in.
+    """
+    passthrough = {
+        k: v for k, v in extra_body.items() if k not in {"reasoning", "response_format"} and not str(k).startswith("_")
+    }
+    if passthrough.get("service_tier", "auto") not in _ANTHROPIC_SERVICE_TIERS:
+        logger.info("Anthropic Messages: not sending service_tier %r, which only another provider accepts",
+                    passthrough.pop("service_tier"))
+    return passthrough
+
+
 def create_anthropic_message(
     client: Any, api_kwargs: dict, *, log_prefix: str = "", prefer_stream: bool = True,
     on_stream_event=None, on_response=None,

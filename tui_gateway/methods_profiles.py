@@ -84,7 +84,7 @@ def _read_profile_yaml(profile_dir) -> dict:
     def load():
         import hermes_yaml as yaml
         meta_path = profile_dir / "profile.yaml"
-        return (yaml.safe_load(meta_path.read_text(encoding="utf-8")) or {}) if meta_path.is_file() else {}
+        return (yaml.safe_load(meta_path.read_text(encoding="utf-8-sig")) or {}) if meta_path.is_file() else {}
     loaded = _try(load, {})
     return loaded if isinstance(loaded, dict) else {}
 
@@ -149,7 +149,7 @@ def _display_count_field(persistence, session_id) -> dict:
 
 def _canonical_session_row(persistence, profile_path):
     """Summary of the profile's canonical "Bot Chat" row (identity is the NAME), or None.
-    Lineages via ``get_compression_tip`` (NOT the resume walker's unmarked-child fallback);
+    Follow the local receipt across resets and otherwise only compression edges;
     worker sources count as absent. ``id`` is the registry row, ``resolved_id`` the live tip.
 
     The canonical chat's identity is the NAME: the session titled exactly "Bot Chat" on this profile (core
@@ -171,7 +171,8 @@ def _canonical_session_row(persistence, profile_path):
         # real predicate through unarchive_recoverable_session on a short-lived writable handle.
         if row.archived and not _resurrect_recoverable_canonical(persistence, profile_path, session_id):
             return None
-        tip = _try(lambda: persistence.lineage.tip(session_id), None) or session_id
+        from bots.live_delivery import bot_chat_target
+        tip = _try(lambda: bot_chat_target(persistence, session_id), None) or session_id
         tip_row = persistence.sessions.get(tip) or row
         started = row.started_at or 0
         return {
@@ -372,7 +373,7 @@ def _(rid, params: dict) -> dict:
             for md in (iter_skill_index_files(skills_root, "SKILL.md") if skills_root.is_dir() else ())]
         toolsets_out, pinned_set = _describe_toolsets(cfg)
         soul_path = profile_dir / "SOUL.md"
-        soul = _try(lambda: soul_path.read_text(encoding="utf-8", errors="replace") if soul_path.is_file() else "", "")
+        soul = _try(lambda: soul_path.read_text(encoding="utf-8-sig", errors="replace") if soul_path.is_file() else "", "")
         mcp_cfg = cfg.get("mcp_servers")
         mcp_out = _try(lambda m=mcp_cfg: [
             {"name": str(srv_name), "enabled": _mcp_entry_enabled(entry),

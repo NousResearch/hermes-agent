@@ -353,16 +353,21 @@ def session_current_segments(holder: StoreHolder, session_ids: Iterable[str]) ->
     """``{logical id: current physical segment}`` in one store checkout: a local receipt's entry (extracted in
     SQL), else the compression tip of a row compression ended. Ids with no session row are absent."""
     with holder._read_ctx() as conn:
-        target_expr = local_policy_target_expr('m.value')
-        rows = conn.execute(
-            f"SELECT s.id, s.end_reason, (SELECT {target_expr} FROM state_meta m "
-            f"WHERE m.key GLOB {LOCAL_POLICY_GLOB_LITERAL} "
-            "AND m.key >= ? || s.id AND m.key <= ? || s.id) AS entry FROM sessions s "
-            "WHERE s.id IN (SELECT value FROM json_each(?))",
-            (POLICY_PREFIX, POLICY_PREFIX, _ids(session_ids))).fetchall()
-        # Only a row compression ended has a tip past itself: walked on this one connection.
-        return {row["id"]: row["entry"] or (_compression_tip_on(holder, conn, row["id"])
-                                            if row["end_reason"] == "compression" else row["id"]) for row in rows}
+        return current_segments_on(holder, conn, session_ids)
+
+
+def current_segments_on(holder: StoreHolder, conn, session_ids: Iterable[str]) -> dict[str, str]:
+    """The same lookup inside a roster read, without reopening a retired store."""
+    target_expr = local_policy_target_expr('m.value')
+    rows = conn.execute(
+        f"SELECT s.id, s.end_reason, (SELECT {target_expr} FROM state_meta m "
+        f"WHERE m.key GLOB {LOCAL_POLICY_GLOB_LITERAL} "
+        "AND m.key >= ? || s.id AND m.key <= ? || s.id) AS entry FROM sessions s "
+        "WHERE s.id IN (SELECT value FROM json_each(?))",
+        (POLICY_PREFIX, POLICY_PREFIX, _ids(session_ids))).fetchall()
+    # Only a row compression ended has a tip past itself: walked on this one connection.
+    return {row["id"]: row["entry"] or (_compression_tip_on(holder, conn, row["id"])
+                                        if row["end_reason"] == "compression" else row["id"]) for row in rows}
 
 
 # -- delegated children ------------------------------------------------------------------------------

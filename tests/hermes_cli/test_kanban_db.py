@@ -355,11 +355,11 @@ def test_rate_limit_exit_requeues_without_counting_failure(
                 pid, _exited_status(_kb.KANBAN_RATE_LIMIT_EXIT_CODE)
             )
 
-            crashed = kbd.detect_crashed_workers(conn)
+            result = kbd.DispatchResult()
+            crashed = kbd.detect_crashed_workers(conn, result=result)
             # Rate-limited requeues are NOT crashes.
             assert tid not in crashed
-            rl = getattr(_kbd.detect_crashed_workers, "_last_rate_limited", [])
-            assert tid in rl
+            assert tid in result.rate_limited
 
             task = kb.get_task(conn, tid)
             assert task.status == "ready", (
@@ -409,9 +409,10 @@ def test_terminal_provider_exit_blocks_after_one_attempt_in_either_lane(kanban_h
         conn.commit()
         _kbd._record_worker_exit(pid, _exited_status(_kb.KANBAN_TERMINAL_PROVIDER_EXIT_CODE))
 
-        crashed = kbd.detect_crashed_workers(conn)
+        result = kbd.DispatchResult()
+        crashed = kbd.detect_crashed_workers(conn, result=result)
         assert tid in crashed
-        assert tid in getattr(_kbd.detect_crashed_workers, "_last_auto_blocked", [])
+        assert tid in result.auto_blocked
 
         task = kb.get_task(conn, tid)
         assert task.status == "blocked"

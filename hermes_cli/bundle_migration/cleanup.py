@@ -635,6 +635,49 @@ def _desktop_handoff_blocker(
     return None
 
 
+def _source_update_refusal(inspection: SourceInstallInspection, warnings: list[str]) -> MigrationResult | None:
+    """The old install is updating itself: switching now would race its checkout rewrite (#125437 V).
+    Checked before every deferral: the update's autostash makes the checkout read as modified."""
+    if not inspection.running_update_pids:
+        return None
+    return MigrationResult(
+        ok=False,
+        status="refused",
+        source_root=inspection.source_root,
+        deleted_checkout=False,
+        warnings=tuple(warnings),
+        error=(
+            "Your previous Hermes install is still running `hermes update` (process "
+            + ", ".join(str(p) for p in inspection.running_update_pids)
+            + "). Let it finish or close its window, then reopen Hermes to switch to this app. "
+            "Nothing was changed."
+        ),
+    )
+
+
+def _stop_source_dashboards(
+    inspection: SourceInstallInspection,
+    home: Path,
+    warnings: list[str],
+    *,
+    source_root: Path,
+    platform: str,
+    stop_pids_fn: Callable[[tuple[int, ...], Path, list[str]], list[int]] | None,
+) -> list[int]:
+    """The old dashboard serves the old layout to whatever opens it (the Start-menu entry, #125437 V). It
+    stops after the gateways, identity-checked the same way, without their planned-stop marker."""
+    pids = inspection.running_dashboard_pids
+    if not pids:
+        return []
+    if stop_pids_fn is not None:
+        return stop_pids_fn(pids, home, warnings)
+    return _stop_source_gateway_pids(
+        pids, home, warnings, source_root=source_root,
+        expected_start_times=dict(inspection.running_gateway_start_times), platform=platform,
+        planned_stop_markers=False,
+    )
+
+
 def _migrate_from_source_locked(
     *,
     source_root: Path | None,
@@ -671,22 +714,8 @@ def _migrate_from_source_locked(
     home = Path(inspection.hermes_home)
     warnings: list[str] = list(inspection.warnings)
 
-    if inspection.running_update_pids:
-        # The old install is updating itself: switching now would race its checkout rewrite (#125437 V).
-        # Checked before the deferrals below: the update's autostash makes the checkout read as modified.
-        return MigrationResult(
-            ok=False,
-            status="refused",
-            source_root=inspection.source_root,
-            deleted_checkout=False,
-            warnings=tuple(warnings),
-            error=(
-                "Your previous Hermes install is still running `hermes update` (process "
-                + ", ".join(str(p) for p in inspection.running_update_pids)
-                + "). Let it finish or close its window, then reopen Hermes to switch to this app. "
-                "Nothing was changed."
-            ),
-        )
+    if (refusal := _source_update_refusal(inspection, warnings)) is not None:
+        return refusal
 
     # Desktop inspected outside the lock. Recheck before stopping anything, even after a warning.
     risk = inspection.downgrade_risk
@@ -811,22 +840,8 @@ def _migrate_from_source_locked(
             platform=plat,
         )
     )
-    # The old dashboard serves the old layout to whatever opens it (the Start-menu entry, #125437 V). It
-    # stops after the gateways, identity-checked the same way, without their planned-stop marker.
-    if inspection.running_dashboard_pids:
-        stopped_pids = [*stopped_pids, *(
-            stop_pids_fn(inspection.running_dashboard_pids, home, warnings)
-            if stop_pids_fn is not None
-            else _stop_source_gateway_pids(
-                inspection.running_dashboard_pids,
-                home,
-                warnings,
-                source_root=target_root,
-                expected_start_times=dict(inspection.running_gateway_start_times),
-                platform=plat,
-                planned_stop_markers=False,
-            )
-        )]
+    stopped_pids = [*stopped_pids, *_stop_source_dashboards(
+        inspection, home, warnings, source_root=target_root, platform=plat, stop_pids_fn=stop_pids_fn)]
 
     # 2. Re-register gateway service against the bundled runtime BEFORE removing the source checkout.
     reregistered, clear_failures = _reregister_bundled_services(

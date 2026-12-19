@@ -7,7 +7,7 @@ import { forgetArchivedSession, rememberArchivedSession, undoArchiveEntry } from
 import { currentGatewaySwitchToken, isCurrentGatewaySwitch } from '@/store/gateway-switch'
 import { $pinnedSessionIds } from '@/store/layout'
 import { clearNotifications, notify, notifyError } from '@/store/notifications'
-import { withoutPinIntent } from '@/store/pinned-sessions'
+import { readPinIntents, withoutPinIntent } from '@/store/pinned-sessions'
 import { $profiles } from '@/store/profile'
 import { sessionPinId } from '@/store/session'
 import { forgetPinSyncState } from '@/store/session-pin-sync'
@@ -223,8 +223,14 @@ export function useArchiveActions({
         }
 
         reloadOpenArchivedView()
-        // The archive carried pinned=false: an older pin still journaled for it is settled.
-        archivedIds.filter((id): id is string => Boolean(id)).forEach(forgetPinSyncState)
+        // The archive carried pinned=false: an older pin still journaled for this chat is settled.
+        // A same-id chat of another profile keeps its own.
+        const archivedOwner = archived?.profile ?? profile
+        const journaled = readPinIntents()
+        archivedIds
+          .filter((id): id is string => Boolean(id))
+          .filter(id => !journaled[id] || (journaled[id].profile ?? '') === (archivedOwner ?? ''))
+          .forEach(forgetPinSyncState)
         // Archived rows never reach the sidebar, so their persisted unread can
         // only rot. Dropped after the RPC so a failed archive keeps it.
         forgetSessionUnread(archivedIds, profile)

@@ -47,6 +47,28 @@ async function bootWithCachedPins(pins: string[]) {
   return { ...layout, ...session }
 }
 
+async function archiveActions() {
+  const { useArchiveActions } = await import('@/app/session/hooks/use-session-actions/archive-actions')
+  const { createElement } = await import('react')
+  const { renderToString } = await import('react-dom/server')
+  let actions!: ReturnType<typeof useArchiveActions>
+
+  const Harness = () => {
+    actions = useArchiveActions({
+      runtimeIdByStoredSessionIdRef: { current: new Map() },
+      selectedStoredSessionIdRef: { current: null },
+      sessionStateByRuntimeIdRef: { current: new Map() },
+      startFreshSessionDraft: () => {}
+    } as never)
+
+    return null
+  }
+
+  renderToString(createElement(Harness))
+
+  return actions
+}
+
 // The first import transforms the whole store graph; keep that cost out of
 // the per-case timeout.
 beforeAll(async () => {
@@ -313,23 +335,8 @@ describe('pin and unpin intent survives a restart', () => {
     await flush()
     patch.mockClear()
 
-    const { useArchiveActions } = await import('@/app/session/hooks/use-session-actions/archive-actions')
-    const { createElement } = await import('react')
-    const { renderToString } = await import('react-dom/server')
-    let actions!: ReturnType<typeof useArchiveActions>
+    const actions = await archiveActions()
 
-    const Harness = () => {
-      actions = useArchiveActions({
-        runtimeIdByStoredSessionIdRef: { current: new Map() },
-        selectedStoredSessionIdRef: { current: null },
-        sessionStateByRuntimeIdRef: { current: new Map() },
-        startFreshSessionDraft: () => {}
-      } as never)
-
-      return null
-    }
-
-    renderToString(createElement(Harness))
     // The archive carries pinned=false; restoring the chat must not write the older pin.
     await actions.archiveSession('a')
     await actions.unarchiveSession('a', { ...chat, archived: true } as never)
@@ -337,5 +344,19 @@ describe('pin and unpin intent survives a restart', () => {
     await flush()
 
     expect(patch.mock.calls.map(call => call[1])).not.toContain(true)
+  })
+
+  it("archiving another profile's same-id chat keeps this chat's unsent pin", async () => {
+    const { $sessions, pinSession } = await bootWithCachedPins([])
+    const chat = row('a', { pinned: false, profile: 'default' })
+    $sessions.set([chat])
+    patch.mockImplementation(() => Promise.reject(new Error('offline')))
+    pinSession('a')
+    await flush()
+    await flush()
+
+    await (await archiveActions()).archiveSession('a', { ...chat, profile: 'research' })
+
+    expect(JSON.parse(window.localStorage.getItem('hermes.desktop.pinIntents') ?? '{}').a?.profile).toBe('default')
   })
 })

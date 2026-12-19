@@ -5,6 +5,13 @@ transcript by that index (WebUI) write the current turn to the FRONT of the cont
 iteration prep must hand back a re-anchored index and mirror it into the persist override."""
 
 
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import pytest
+from hypothesis import given, settings, strategies as st
+
+
 def _agent(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     from run_agent import AIAgent
@@ -45,7 +52,7 @@ def test_prepare_iteration_reanchors_after_the_repair_merges_rows(tmp_path, monk
         agent._session_db.close()
 
 
-def _corpus_turn(rng, agent):
+def _corpus_turn(data: st.DataObject):
     """One generated turn: history, an unanswered tail, this turn's (wire, clean, kind) and what happens after."""
     from datetime import datetime
 
@@ -69,41 +76,45 @@ def _corpus_turn(rng, agent):
     snapshot = close_todo_snapshot(pending.format_for_injection())
     lsp = ("[System note: the language server reported problems in files you edited this turn, after those tool "
            "results had returned. Fix them if they are real, then give your final answer.]\n\napp.py:1: error")
-    user = lambda text, **kw: {"role": "user", "content": text, **kw}
-    tails = [lambda: user(rng.choice(events), display_kind="internal_notification"),
-             lambda: user("[System: The active model for this chat has changed to another model.]",
-                          display_kind="model_switch"),
-             lambda: user(snapshot, _todo_snapshot_synthetic=True), lambda: user(lsp),
-             lambda: steer_user_row("use the staging cluster")]
+    def user(text, **kw):
+        return {"role": "user", "content": text, **kw}
+
+    tail_row = st.one_of(
+        st.builds(user, st.sampled_from(events), display_kind=st.just("internal_notification")),
+        st.builds(user, st.just("[System: The active model for this chat has changed to another model.]"),
+                  display_kind=st.just("model_switch")),
+        st.builds(user, st.just(snapshot), _todo_snapshot_synthetic=st.just(True)),
+        st.builds(user, st.just(lsp)),
+        st.builds(steer_user_row, st.just("use the staging cluster")),
+    )
     asks = [human, notice, f"{human}\n\n{TODO_INJECTION_HEADER}\nquoted old list\n{TODO_INJECTION_FOOTER}", "earlier ask"]
     history = []
-    for n in range(rng.randrange(3)):
-        history += [user(rng.choice(asks), platform_message_id=f"pid-{n}"), {"role": "assistant", "content": f"old {n}"}]
-    tail = [rng.choice(tails)() for _ in range(rng.randrange(4))]
+    for n, ask in enumerate(data.draw(st.lists(st.sampled_from(asks), max_size=2), label="history")):
+        history += [user(ask, platform_message_id=f"pid-{n}"), {"role": "assistant", "content": f"old {n}"}]
+    tail = data.draw(st.lists(tail_row, max_size=3), label="unanswered")
     kind = None
-    if rng.random() < 0.4:
-        wire = clean = rng.choice(events)
+    if data.draw(st.booleans(), label="notice opener"):
+        wire = clean = data.draw(st.sampled_from(events), label="notice")
         kind = "internal_notification"
     else:
         source = SessionSource(platform=Platform.TELEGRAM, chat_id="42", user_id="11", chat_type="dm")
-        event = MessageEvent(text=human, source=source, message_id="10", timestamp=datetime.now(),
-                             **({"reply_to_message_id": "9", "reply_to_text": "make the change"} if rng.random() < 0.5 else {}))
+        event = MessageEvent(text=human, source=source, message_id="10", timestamp=datetime(2026, 1, 1))
+        if data.draw(st.booleans(), label="reply"):
+            event.reply_to_message_id = "9"
+            event.reply_to_text = "make the change"
         wire = GatewayInboundMixin._prepend_inbound_reply_context(event, source, event.text)
         wire, clean, _ = GatewayTurnPrepareMixin._hmwa_apply_message_timestamp(None, event, wire)
-    return history, tail, wire, clean, kind, rng.random() < 0.5, rng.random() < 0.5, (rng.random() < 0.3 and lsp)
+    note = data.draw(st.sampled_from([None, "nudge", lsp]), label="stop gate")
+    return history, tail, wire, clean, kind, note
 
 
-def test_generated_turns_select_the_current_row_by_identity_only(tmp_path, monkeypatch):
-    """#140650 property: over generated turns (human or notice-opened, behind any unanswered notice / model-switch
-    marker / todo snapshot / steer / LSP row, live or restored from the store as one composite; identical or quoted
-    historical text; a folded todo snapshot; a tool round with a /steer; then no compaction, a context engine that
-    drops every uid, or a compaction that summarizes the turn's row away; in-turn notes; a compressed receipt):
-    the anchor is the row holding this turn's uid, or -1 once it is gone, and then nothing is overridden or
-    exported; no other row's text or platform id changes; the flushed row holds the turn's text once; the stored
-    result is the rows after the anchor (only the reply once the anchor is gone) and never the merge layout."""
+@settings(max_examples=50, derandomize=False)
+@given(data=st.data())
+def test_generated_turns_select_the_current_row_by_identity_only(data: st.DataObject):
+    """#140650: Only the current opening uid may receive the persist override. If compaction
+    loses it, project this turn's surviving output without pulling in older messages."""
     import copy
     import json
-    import random
 
     from agent.conversation_compression import _fold_todo_snapshot
     from agent.prompt_builder import steer_user_row
@@ -115,6 +126,7 @@ def test_generated_turns_select_the_current_row_by_identity_only(tmp_path, monke
     from agent.turn_finalizer import _close_transcript_tail
     from agent.turn_iteration_prep import prepare_iteration
     from gateway.platforms.api_server_turn_boundary import response_turn_start_index
+    from persistence_assembly import close_stores_under
     from session_rules.results import compact_result
     from session_rules.turns import mint_uid, repair_message_sequence
     from tools.todo_tool import TodoStore
@@ -123,27 +135,31 @@ def test_generated_turns_select_the_current_row_by_identity_only(tmp_path, monke
         return max((i for i, m in enumerate(messages)
                     if uid in (m.get("message_uid"), *(m.get("_absorbed_message_uids") or ()))), default=-1)
 
-    plain = lambda rows: [{k: v for k, v in m.items() if k != "_merged_turn_spans"} for m in rows]
-    agent = _agent(tmp_path, monkeypatch)
-    rng = random.Random(140650)
-    try:
-        for case in range(400):
+    def plain(rows):
+        return [{k: v for k, v in m.items() if k != "_merged_turn_spans"} for m in rows]
+
+    with TemporaryDirectory() as home, pytest.MonkeyPatch.context() as monkeypatch:
+        agent = _agent(Path(home), monkeypatch)
+        try:
             agent._todo_store = TodoStore()
-            if rng.random() < 0.6:
+            if data.draw(st.booleans(), label="pending todo"):
                 agent._todo_store.write([{"id": "1", "content": "step", "status": "pending"}])
-            history, tail, wire, clean, kind, fold, gate, note = _corpus_turn(rng, agent)
-            mode, steer, compressed = rng.choice([None, None, "strip", "drop"]), rng.random() < 0.5, rng.random() < 0.3
-            if tail and rng.random() < 0.3:  # restored from the store: the read repair folds the tail into a composite
+            history, tail, wire, clean, kind, note = _corpus_turn(data)
+            fold = data.draw(st.booleans(), label="fold todo")
+            mode = data.draw(st.sampled_from([None, "strip", "drop"]), label="compaction")
+            steer = data.draw(st.booleans(), label="steer")
+            compressed = data.draw(st.booleans(), label="compressed receipt")
+            if tail and data.draw(st.booleans(), label="restored tail"):
                 tail = [{**m, "message_uid": mint_uid()} for m in tail]
                 repair_message_sequence(None, tail)
             _reset_per_turn_agent_state(agent)
-            agent._current_turn_id = f"turn-{case}"
+            agent._current_turn_id = "turn-current"
             _bind_turn_identity(agent, None, None, clean, None, "pid-current")
             row, _ = _stage_turn_user_message(agent, wire, clean, None, "pid-current", kind, None)
             uid = row["message_uid"]
             messages = copy.deepcopy(history) + copy.deepcopy(tail) + [row]
             earlier = [m.get("content") for m in messages[:len(history)]]
-            agent.session_id, agent._session_db_created = f"corpus-{case}", False
+            agent.session_id, agent._session_db_created = "corpus", False
             agent._persist_session(messages, messages[:-1])  # the turn-start flush: history stays as it was
             before = sum(str(m["content"]).count(clean) for m in messages[:-1])
             if fold:  # compaction's own todo refresh (it may strip a stale folded block): the baseline
@@ -154,7 +170,7 @@ def test_generated_turns_select_the_current_row_by_identity_only(tmp_path, monke
             prep = prepare_iteration(agent, messages=messages, api_call_count=1, user_message=wire,
                                      current_turn_user_idx=_reanchor(agent, messages, wire))
             messages = prep.messages
-            label = f"case {case} {mode}: {[m.get('content', '')[:20] for m in messages]}"
+            label = f"{mode}: {[m.get('content', '')[:20] for m in messages]}"
             anchor = holder(messages, uid)
             assert anchor >= 0 and prep.current_turn_user_idx == agent._persist_user_message_idx == anchor, label
             assert messages[:len(history)] == history, label  # history rows: text and platform ids untouched
@@ -182,8 +198,8 @@ def test_generated_turns_select_the_current_row_by_identity_only(tmp_path, monke
                 {"role": "tool", "tool_call_id": "c2", "content": "filesize 243"}]
             agent._persist_session(messages, None)
             pre = [m.get("content") for m in messages]
-            if gate:
-                messages += [{"role": "assistant", "content": "draft"}, {"role": "user", "content": note or "nudge"}]
+            if note:
+                messages += [{"role": "assistant", "content": "draft"}, {"role": "user", "content": note}]
             prep = prepare_iteration(agent, messages=messages, api_call_count=2, user_message=wire, current_turn_user_idx=idx)
             messages = prep.messages
             _close_transcript_tail(agent, messages, "new reply", False, False)
@@ -211,10 +227,12 @@ def test_generated_turns_select_the_current_row_by_identity_only(tmp_path, monke
                 assert texts[-1] == "new reply" and {"checking after compaction", "filesize 243"} <= set(texts), label
                 assert mode != "drop" or "file body" in texts, label
                 assert not set(filter(None, texts)) & set(filter(None, earlier)), label
-            if gate and note:
+            if note:
                 assert messages[-2]["content"] == note, label  # an in-turn note is never overwritten
-    finally:
-        agent._session_db.close()
+        finally:
+            agent.close()
+            agent._session_db.close()
+            close_stores_under(home)
 
 
 def test_run_conversation_keeps_history_when_the_turn_merges_after_a_notice(tmp_path, monkeypatch):

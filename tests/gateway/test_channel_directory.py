@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import os
 import threading
 from types import SimpleNamespace
@@ -346,6 +347,45 @@ class TestBuildSlack:
 
         assert "C002" in {e["id"] for e in entries}
         assert client.users_conversations.await_count == 2
+
+    def test_successful_public_retry_does_not_log_session_history_fallback(self, tmp_path, caplog):
+        """The retry found channels, so the "lacks channels:read; using session history only"
+        line would be false; log the groups:read retry instead."""
+        client = _make_slack_client([
+            {"ok": False, "error": "missing_scope"},
+            {"ok": True, "channels": [{"id": "C001", "name": "general"}], "response_metadata": {}},
+        ])
+        with caplog.at_level(logging.DEBUG, logger="gateway.channel_directory"), \
+                patch.dict(os.environ, {"HERMES_HOME": str(tmp_path)}):
+            asyncio.run(_build_slack(_make_slack_adapter({"T1": client})))
+
+        messages = [r.getMessage() for r in caplog.records]
+        assert not any("session history only" in m for m in messages), messages
+        assert any("lacks groups:read; retrying with public channels only" in m for m in messages), messages
+
+    def test_public_retry_missing_scope_still_logs_session_history_fallback(self, tmp_path, caplog):
+        """Neither scope: the public-only retry fails too, so the fallback line is accurate."""
+        client = _make_slack_client([
+            {"ok": False, "error": "missing_scope"},
+            {"ok": False, "error": "missing_scope"},
+        ])
+        with caplog.at_level(logging.DEBUG, logger="gateway.channel_directory"), \
+                patch.dict(os.environ, {"HERMES_HOME": str(tmp_path)}):
+            asyncio.run(_build_slack(_make_slack_adapter({"T1": client})))
+
+        messages = [r.getMessage() for r in caplog.records]
+        assert sum("using session history only" in m for m in messages) == 1, messages
+
+    def test_exception_without_slack_error_code_still_warns(self, tmp_path, caplog):
+        """A plain exception (no Slack error code, e.g. a network failure) is still reported."""
+        client = _make_slack_client([ConnectionError("connection reset")])
+        with caplog.at_level(logging.DEBUG, logger="gateway.channel_directory"), \
+                patch.dict(os.environ, {"HERMES_HOME": str(tmp_path)}):
+            asyncio.run(_build_slack(_make_slack_adapter({"T9": client})))
+
+        warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert any("failed to list Slack channels for team T9" in m and "connection reset" in m for m in warnings), warnings
+        client.users_conversations.assert_awaited_once()
 
     def test_other_errors_do_not_retry(self, tmp_path):
         client = _make_slack_client([{"ok": False, "error": "ratelimited"}])

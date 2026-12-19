@@ -283,6 +283,7 @@ async def _slack_team_channels(team_id: str, client, seen_ids: set) -> list[dict
         channels: list[dict[str, Any]] = []
         found: set = set()
         error_code: Optional[str] = None
+        error_detail: Optional[str] = None  # set on any failure, even one with no Slack error code
         try:
             cursor: Optional[str] = None
             for _page in range(20):  # safety cap on pagination
@@ -291,7 +292,7 @@ async def _slack_team_channels(team_id: str, client, seen_ids: set) -> list[dict
                 )
                 if not response.get("ok"):
                     error_code = response.get("error", "unknown")
-                    _report_slack_failure(team_id, error_code, f"users.conversations not ok: {error_code}")
+                    error_detail = f"users.conversations not ok: {error_code}"
                     break
                 for ch in response.get("channels", []):
                     cid, name = ch.get("id"), ch.get("name")
@@ -304,9 +305,14 @@ async def _slack_team_channels(team_id: str, client, seen_ids: set) -> list[dict
                     break
         except Exception as e:
             error_code = _slack_api_error_code(e)
-            _report_slack_failure(team_id, error_code, str(e))
+            error_detail = str(e)
         if error_code == "missing_scope" and not channels and "private_channel" in types:
-            continue  # no groups:read: list public channels only
+            # No groups:read: list public channels only. Report the outcome of that retry
+            # instead, so a successful retry doesn't log "using session history only".
+            logger.debug("Channel directory: Slack team %s lacks groups:read; retrying with public channels only", team_id)
+            continue
+        if error_detail is not None:
+            _report_slack_failure(team_id, error_code, error_detail)
         seen_ids.update(found)
         return channels
     return []

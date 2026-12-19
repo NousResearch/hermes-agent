@@ -232,11 +232,11 @@ Say **"stop"** — and nothing else — to end the voice conversation hands-free
 
 ### Live transcription (streaming STT)
 
-Set `stt.streaming: true` to transcribe while you speak instead of after you stop. Partial text appears as you talk (in the classic CLI and TUI input placeholder, and in the Desktop dictation pill), and the transcript is ready when you stop speaking instead of after a full upload.
+Set `stt.streaming: true` to transcribe while you speak instead of after you stop. Partial text appears as you talk (in the classic CLI and TUI input placeholder, and in the Desktop dictation pill), and the transcript is ready when you stop speaking instead of after a full upload. Local Whisper does not need the flag: it decodes while you speak by default unless `voice.streaming_stt` is `off`.
 
 ```yaml
 stt:
-  provider: openai        # or xai, elevenlabs
+  provider: openai        # or xai, elevenlabs, local
   streaming: true
   openai:
     streaming_model: gpt-live-transcribe   # the default; the one OpenAI model that streams text mid-utterance
@@ -247,13 +247,16 @@ stt:
 | `openai` | Realtime transcription session | Needs your own `OPENAI_API_KEY`; the Nous-managed audio gateway serves file transcription only |
 | `xai` | `wss://api.x.ai/v1/stt` | Needs `XAI_API_KEY` (the Grok OAuth login is not used for live STT) |
 | `elevenlabs` | Scribe v2 realtime | `ELEVENLABS_API_KEY` |
+| `local` | faster-whisper, decoded chunk by chunk on this host | No key, no network. Pauses in the speech close a chunk; live words come from the open chunk and the wait when you stop is the last pause's tail, not the whole take |
 | plugin | `TranscriptionProvider.streaming_capable` | Plugins opt in with `open_stream_session()` |
 
-Live transcription covers CLI and TUI voice mode and Desktop dictation. Local whisper, Groq, Mistral, DeepInfra and Gemini keep using the file path. If a live session can't open, or fails mid-recording, Hermes transcribes the recording as usual, so turning this on never loses a take.
+Live transcription covers CLI and TUI voice mode and Desktop dictation. Groq, Mistral, DeepInfra and Gemini keep using the file path. If a live session can't open, or fails mid-recording, Hermes transcribes the recording as usual, so turning this on never loses a take.
+
+For `local`, the audio is decoded chunk by chunk on this host while you talk, so no key and no network are involved. A pause closes a chunk, and the committed chunk text is the final transcript. The open chunk is re-transcribed for live words about every 0.7 s, so the preview never grows past one chunk and a long dictation is not cut off after 30 s. Total decode work is about 4 to 8 times a single final transcription, because the open chunk is re-decoded for live words and committed chunks are never decoded again. The difference shows up at stop: on an M-series laptop a two-minute dictation goes from about 15 seconds of waiting to about 2.5.
 
 **Desktop Voice Chat** streams on its own, without `stt.streaming`: `voice.streaming_stt` (default `auto`) streams each spoken turn whenever the STT provider above has a live wire and credentials, so the transcript is ready about when you stop talking. `on` also streams dictation; `off` sends Voice Chat back to the recorded-clip path. While streaming, the end-of-turn hold follows the live transcript: `voice.endpoint_ms` (default `600`) once what you said reads as finished (sentence punctuation, a question or a command), up to `voice.endpoint_max_ms` (default `1400`) while it trails off ("and", "um", "the", or a bare "stop"). A `voice.silence_duration` you changed still sets a fixed hold. A spoken stop phrase ends the chat only when nothing follows it: "Stop. Actually, what time is it in Tokyo?" interrupts the reply and asks the new question.
 
-**Live words while you speak (Desktop).** Voice Chat, live calls and dictation show what you are saying as you say it, in muted italics above the voice controls, next to a small waveform of your microphone. The words are display only: the transcript that reaches the agent is the same one as without them, and they disappear the moment your message (or the call's "You said" line) appears in the chat. Where they come from: a live engine's own transcription (GPT-Live and Grok while you speak; Gemini Live sends its transcript only once you stop, so it shows the waveform while you talk), the STT wire above for Voice Chat and streamed dictation, and, for a provider with no live wire, the host re-transcribing what you have said so far about every 0.7 s. That re-transcription is on for local Whisper (`local`, `local_command`; it costs CPU only, roughly 4–8× the final transcription's CPU for a 7–13 s sentence) unless `voice.streaming_stt` is `off`. A paid batch API re-bills the audio on every pass (about 2–4× the final transcription's minutes), so it only runs there after you opt into streaming (`voice.streaming_stt: on`, or `stt.streaming: true` for dictation).
+**Live words while you speak (Desktop).** Voice Chat, live calls and dictation show what you are saying as you say it, in muted italics above the voice controls, next to a small waveform of your microphone. The words are provisional, and they disappear the moment your message (or the call's "You said" line) appears in the chat. Where they come from: a live engine's own transcription (GPT-Live and Grok while you speak; Gemini Live sends its transcript only once you stop, so it shows the waveform while you talk), the STT wire above for Voice Chat and streamed dictation, and, for a provider with no live wire, the host re-transcribing what you have said so far about every 0.7 s. That re-transcription is display only: the recorded clip stays the text. It is on for `local_command` (costs CPU only, roughly 4 to 8 times the final transcription's CPU for a 7 to 13 s sentence) unless `voice.streaming_stt` is `off`. A paid batch API re-bills the audio on every pass (about 2 to 4 times the final transcription's minutes), so it only runs there after you opt into streaming (`voice.streaming_stt: on`, or `stt.streaming: true` for dictation).
 
 ### Streaming TTS
 

@@ -105,6 +105,7 @@ The install also ships `hermes-agent`, a minimal runner that sends one query and
 | `hermes tools` | Configure enabled tools per platform. |
 | `hermes computer-use` | Install or check the Computer Use (cua-driver) backend (macOS/Windows/Linux). |
 | `hermes pets` | Browse, install, and select [petdex](../user-guide/features/pets.md) animated pets shown across the CLI, TUI, and desktop app. Subcommands: `list`, `install`, `select`, `show`, `off`, `scale`, `remove`, `doctor`. |
+| `hermes evidence` | Capture one handoff for a piece of software work (plan revision, code state, test receipts, screenshots, videos) in this profile and re-check it later. See [`hermes evidence`](#hermes-evidence). |
 | `hermes clipboard image` | Write this machine's clipboard image to a file (`--json` for scripts). Device-local: no gateway, no session store. |
 | `hermes sessions` | Browse, export, prune, rename, and delete sessions. |
 | `hermes insights` | Show token/cost/activity analytics. |
@@ -1913,7 +1914,35 @@ of the update if cua-driver is on PATH, so most users will not need to
 call `--upgrade` manually. Use it when upstream ships a fix you want
 right now without waiting for the next Hermes update.
 
-## `hermes clipboard`
+## `hermes evidence`
+
+```bash
+hermes evidence capture [--name NAME] [--project DIR] [--plan FILE] [--junit XML]... [--screenshot FILE]... [--video FILE]... [--expect screenshot|video]... [--json]
+hermes evidence show NAME [--json]
+hermes evidence list [--json]
+```
+
+Collects the evidence for one piece of work into a single manifest so a reviewer can open it later, after the test output was cleaned up or the machine restarted.
+
+`capture` records:
+
+- **Plan revision**: the path and content hash of `--plan`.
+- **Code state**: `HEAD`, the branch, the changed and untracked files, and one fingerprint of every uncommitted byte.
+- **Test receipts**: every test case in each `--junit` report, with its outcome, failure message and `file:line`. Reports without `file`/`line` attributes (pytest's default) take the location from the failure trace.
+- **Browser evidence**: `--screenshot` and `--video` files, plus every attachment a report names as `[[ATTACHMENT|path]]` (Playwright's JUnit reporter writes these). An attachment is tied to the test that named it.
+
+Evidence files are copied into the active profile, under `<HERMES_HOME>/evidence/NAME/`, and the manifest is `<HERMES_HOME>/evidence/NAME.json`. Another profile does not see them. Capturing the same name again replaces it. The default name is `<project folder>-<branch>`.
+
+`show` checks the manifest against the disk before printing it. Failing tests come first, each with its `file:line` and the screenshots and videos attached to it. Each pointer has a status:
+
+| Status | Meaning |
+|--------|---------|
+| `ok` | The stored file, plan or code state matches the capture. |
+| `changed since capture` | The plan file or the checkout changed after the capture. |
+| `unavailable` | The file was missing at capture or has since been deleted. It never counts as passing. |
+
+**Omissions** lists evidence that was promised but not captured: an attachment a report names but never wrote, a `--expect` kind with no file, a missing plan, or a capture without any test report.
+
 
 ```bash
 hermes clipboard image --out PATH [--json]

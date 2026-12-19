@@ -11,15 +11,35 @@ Public imports from `hermes_sdk` and its submodules.
 
 ## [Plugin and profile services](./plugin.md)
 
-[`HookContext`](./plugin.md#hook-context), [`LlmService`](./plugin.md#llm-service), [`ModelServices`](./plugin.md#model-services), [`NavigationDecision`](./plugin.md#navigation-decision), [`OAuthError`](./plugin.md#oauth-error), [`OAuthResponse`](./plugin.md#oauth-response), [`OAuthService`](./plugin.md#oauth-service), [`OAuthStatus`](./plugin.md#oauth-status), [`Plugin`](./plugin.md#plugin), [`PolicyService`](./plugin.md#policy-service), [`RedactionService`](./plugin.md#redaction-service), [`SecretsService`](./plugin.md#secrets-service), [`Services`](./plugin.md#services), [`SessionService`](./plugin.md#session-service), [`SettingsService`](./plugin.md#settings-service), [`SetupContext`](./plugin.md#setup-context), [`ToolCall`](./plugin.md#tool-call), [`ToolError`](./plugin.md#tool-error), [`ToolParams`](./plugin.md#tool-params)
+[`HookContext`](./plugin.md#hook-context), [`Plugin`](./plugin.md#plugin), [`ToolCall`](./plugin.md#tool-call), [`ToolError`](./plugin.md#tool-error), [`ToolParams`](./plugin.md#tool-params)
 
 ## [Commands and RPC](./commands.md)
 
 [`CliArgument`](./commands.md#cli-argument), [`CliContext`](./commands.md#cli-context), [`CliResult`](./commands.md#cli-result), [`CommandContext`](./commands.md#command-context), [`CliValue`](./commands.md#cli-value), [`RpcContext`](./commands.md#rpc-context)
 
+## [Profile services and media](./services.md)
+
+[`LlmService`](./services.md#llm-service), [`ModelServices`](./services.md#model-services), [`NavigationDecision`](./services.md#navigation-decision), [`OAuthError`](./services.md#oauth-error), [`OAuthResponse`](./services.md#oauth-response), [`OAuthService`](./services.md#oauth-service), [`OAuthStatus`](./services.md#oauth-status), [`PolicyService`](./services.md#policy-service), [`RedactionService`](./services.md#redaction-service), [`SecretsService`](./services.md#secrets-service), [`Services`](./services.md#services), [`SessionService`](./services.md#session-service), [`SettingsService`](./services.md#settings-service), [`SetupContext`](./services.md#setup-context), [`CronExecution`](./services.md#cron-execution), [`MediaKind`](./services.md#media-kind), [`MediaService`](./services.md#media-service), [`NativeImage`](./services.md#native-image), [`OAuthFailure`](./services.md#oauth-failure), [`OAuthState`](./services.md#oauth-state), [`PluginInventory`](./services.md#plugin-inventory), [`RegisteredPlugin`](./services.md#registered-plugin), [`RegisteredTool`](./services.md#registered-tool), [`SpeechAudio`](./services.md#speech-audio), [`SpeechSettings`](./services.md#speech-settings), [`Transcript`](./services.md#transcript)
+
+## [Model providers and CLI logins](./models.md)
+
+[`ApiEndpoint`](./models.md#api-endpoint), [`ClientFactory`](./models.md#client-factory), [`ClientOptions`](./models.md#client-options), [`ExternalLogin`](./models.md#external-login), [`ExternalLogins`](./models.md#external-logins), [`ExternalProcess`](./models.md#external-process), [`LoginState`](./models.md#login-state), [`ProcessClient`](./models.md#process-client)
+
+## [Context engines](./context.md)
+
+[`MEMORY_CONTEXT_MAX_CHARS`](./context.md#memory-context-max-chars), [`CompactionEnded`](./context.md#compaction-ended), [`CompactionProgressText`](./context.md#compaction-progress-text), [`CompactionStarted`](./context.md#compaction-started), [`ContextOwner`](./context.md#context-owner), [`EngineHost`](./context.md#engine-host), [`MessageView`](./context.md#message-view), [`OwnerRole`](./context.md#owner-role), [`SnapshotValue`](./context.md#snapshot-value), [`TurnSnapshot`](./context.md#turn-snapshot), [`sanitize_memory_context`](./context.md#sanitize_memory_context)
+
+## [Memory providers](./memory.md)
+
+[`MemoryMessage`](./memory.md#memory-message), [`MemoryStore`](./memory.md#memory-store), [`RecallStatus`](./memory.md#recall-status), [`is_trivial_prompt`](./memory.md#is_trivial_prompt), [`spawn_context_thread`](./memory.md#spawn_context_thread)
+
+## [Terminal environments](./terminal.md)
+
+[`TerminalEnvironmentProvider`](./terminal.md#terminal-environment-provider), [`HostLaunch`](./terminal.md#host-launch), [`HostSandbox`](./terminal.md#host-sandbox), [`ProcessHandle`](./terminal.md#process-handle), [`ScriptBackend`](./terminal.md#script-backend), [`ShellPolicy`](./terminal.md#shell-policy), [`ShellScript`](./terminal.md#shell-script), [`TerminalEnvironment`](./terminal.md#terminal-environment), [`transform_output`](./terminal.md#transform_output)
+
 ## [Hook targets](./hooks.md)
 
-[`approval`](./hooks.md#approval), [`command`](./hooks.md#command), [`curator`](./hooks.md#curator), [`gateway`](./hooks.md#gateway), [`input`](./hooks.md#input), [`kanban`](./hooks.md#kanban), [`model`](./hooks.md#model), [`review`](./hooks.md#review), [`session`](./hooks.md#session), [`skill`](./hooks.md#skill), [`stream`](./hooks.md#stream), [`subagent`](./hooks.md#subagent), [`terminal`](./hooks.md#terminal), [`tool`](./hooks.md#tool), [`transcription`](./hooks.md#transcription), [`turn`](./hooks.md#turn)
+[`approval`](./hooks.md#approval), [`command`](./hooks.md#command), [`curator`](./hooks.md#curator), [`gateway`](./hooks.md#gateway), [`input`](./hooks.md#input), [`kanban`](./hooks.md#kanban), [`model`](./hooks.md#model), [`review`](./hooks.md#review), [`session`](./hooks.md#session), [`skill`](./hooks.md#skill), [`stream`](./hooks.md#stream), [`subagent`](./hooks.md#subagent), [`tool`](./hooks.md#tool), [`transcription`](./hooks.md#transcription), [`turn`](./hooks.md#turn), [`terminal`](./hooks.md#terminal)
 
 ## [Hook events and results](./hook-types.md)
 
@@ -31,11 +51,11 @@ Public imports from `hermes_sdk` and its submodules.
 
 ## [Gateway platforms](./platform.md)
 
-[`ChatInfo`](./platform.md#chat-info), [`DirectMessage`](./platform.md#direct-message), [`GraphNotification`](./platform.md#graph-notification), [`Outbound`](./platform.md#outbound), [`Platform`](./platform.md#platform), [`PlatformHandler`](./platform.md#platform-handler), [`SendResult`](./platform.md#send-result)
+[`ApprovalCard`](./platform.md#approval-card), [`Attachment`](./platform.md#attachment), [`CardAdapter`](./platform.md#card-adapter), [`ChatInfo`](./platform.md#chat-info), [`ClarifyCard`](./platform.md#clarify-card), [`DirectMessage`](./platform.md#direct-message), [`Dispatch`](./platform.md#dispatch), [`GraphNotification`](./platform.md#graph-notification), [`Inbound`](./platform.md#inbound), [`Media`](./platform.md#media), [`Outbound`](./platform.md#outbound), [`Platform`](./platform.md#platform), [`PlatformAdapter`](./platform.md#platform-adapter), [`PlatformHandler`](./platform.md#platform-handler), [`PluginAdapter`](./platform.md#plugin-adapter), [`Receipt`](./platform.md#receipt), [`ReportFailure`](./platform.md#report-failure)
 
 ## [Provider interfaces](./providers.md)
 
-[`BrowserProvider`](./providers.md#browser-provider), [`ContextCompletionItem`](./providers.md#context-completion-item), [`ContextEngine`](./providers.md#context-engine), [`ContextReferenceProvider`](./providers.md#context-reference-provider), [`DelegationProvider`](./providers.md#delegation-provider), [`DelegationRouteError`](./providers.md#delegation-route-error), [`ErrorKind`](./providers.md#error-kind), [`FetchResult`](./providers.md#fetch-result), [`ImageGenProvider`](./providers.md#image-gen-provider), [`MemoryProvider`](./providers.md#memory-provider), [`SecretSource`](./providers.md#secret-source), [`TTSProvider`](./providers.md#ttsprovider), [`TerminalEnvironmentProvider`](./providers.md#terminal-environment-provider), [`TranscriptionProvider`](./providers.md#transcription-provider), [`TranscriptionStreamSession`](./providers.md#transcription-stream-session), [`VideoGenProvider`](./providers.md#video-gen-provider), [`WebSearchProvider`](./providers.md#web-search-provider), [`image_result`](./providers.md#image_result), [`resolve_output_format`](./providers.md#resolve_output_format), [`video_result`](./providers.md#video_result)
+[`ContextEngine`](./providers.md#context-engine), [`MemoryProvider`](./providers.md#memory-provider), [`ModelProvider`](./providers.md#model-provider), [`DEFAULT_ASPECT_RATIO`](./providers.md#default-aspect-ratio), [`BrowserBackend`](./providers.md#browser-backend), [`BrowserPageBackend`](./providers.md#browser-page-backend), [`BrowserProvider`](./providers.md#browser-provider), [`ContextCompletionItem`](./providers.md#context-completion-item), [`ContextReferenceProvider`](./providers.md#context-reference-provider), [`DelegationProvider`](./providers.md#delegation-provider), [`DelegationRouteError`](./providers.md#delegation-route-error), [`ErrorKind`](./providers.md#error-kind), [`FetchResult`](./providers.md#fetch-result), [`ImageGenProvider`](./providers.md#image-gen-provider), [`PageValue`](./providers.md#page-value), [`SecretSource`](./providers.md#secret-source), [`TTSProvider`](./providers.md#ttsprovider), [`TranscriptionProvider`](./providers.md#transcription-provider), [`TranscriptionStreamSession`](./providers.md#transcription-stream-session), [`VideoGenProvider`](./providers.md#video-gen-provider), [`WebSearchProvider`](./providers.md#web-search-provider), [`error_response`](./providers.md#error_response), [`image_result`](./providers.md#image_result), [`is_page_value`](./providers.md#is_page_value), [`normalize_reference_images`](./providers.md#normalize_reference_images), [`resolve_aspect_ratio`](./providers.md#resolve_aspect_ratio), [`resolve_output_format`](./providers.md#resolve_output_format), [`save_b64_image`](./providers.md#save_b64_image), [`save_url_image`](./providers.md#save_url_image), [`save_url_video`](./providers.md#save_url_video), [`video_error`](./providers.md#video_error), [`video_result`](./providers.md#video_result)
 
 ## [Model provider profile](./provider-profile.md)
 

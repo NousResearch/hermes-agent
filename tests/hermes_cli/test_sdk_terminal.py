@@ -42,6 +42,11 @@ class Remote(ScriptBackend):
         raise RuntimeError("never reached in the plugin host")
 
 
+class PrivateEnvironment:
+    def open(self, **options): return self
+    def cleanup(self): (HERE / "cleaned").touch()
+
+
 class Provider(TerminalEnvironmentProvider):
     def __init__(self, name, opener):
         self._name, self._opener = name, opener
@@ -59,6 +64,7 @@ class Provider(TerminalEnvironmentProvider):
 
 plugin.provider(Provider("sdkbox", Box))
 plugin.provider(Provider("sdkremote", Remote))
+plugin.provider(Provider("sdkprivate", PrivateEnvironment))
 
 
 @plugin.on(transform_output)
@@ -81,7 +87,7 @@ def mode(tmp_path, monkeypatch, request):
                                      "provides_hooks: [transform_terminal_output]\n")
     (folder / "__init__.py").write_text(_BOX)
     report = validate_plugin_dir(folder)
-    assert report.ok, report.to_dict()
+    assert report.ok and not report.warnings, report.to_dict()
     plugins.discover_plugins(force=True)
     manager = plugins.get_plugin_manager()
     assert not manager.failed_loads()
@@ -114,3 +120,11 @@ def test_script_backend_is_refused_in_the_plugin_host_before_it_starts(mode, tmp
     with pytest.raises(ValueError, match=r"ScriptBackend Remote.*plugins\.isolation: in_process"):
         _create_environment("sdkremote", "", str(tmp_path), 15)
     assert not (folder / "started").exists()
+
+
+@pytest.mark.parametrize("mode", ["host"], indirect=True)
+def test_custom_environment_is_cleaned_up_on_refusal(mode, tmp_path):
+    _, folder, _ = mode
+    with pytest.raises(ValueError, match=r"PrivateEnvironment.*plugins\.isolation: in_process"):
+        _create_environment("sdkprivate", "", str(tmp_path), 15)
+    assert (folder / "cleaned").exists()

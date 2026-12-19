@@ -499,21 +499,6 @@ handler(ctx: HookContext, event: ChildFinished) -> None
 
 See [`Hook`](./hook-types.md#hook), [`ChildFinished`](./hook-types.md#child-finished), [`HookContext`](./plugin.md#hook-context).
 
-## terminal [#terminal]
-
-`from hermes_sdk import terminal` or `from hermes_sdk.hooks import terminal`
-
-### terminal.transform_output [#terminal-transform_output]
-
-Subscribe with `@plugin.on(terminal.transform_output)`.
-
-```python
-terminal.transform_output: Hook[TerminalOutput, ReplaceOutput | None] = Hook('transform_terminal_output', TerminalOutput, (ReplaceOutput,), 'transform')
-handler(ctx: HookContext, event: TerminalOutput) -> ReplaceOutput | None
-```
-
-See [`Hook`](./hook-types.md#hook), [`TerminalOutput`](./hook-types.md#terminal-output), [`ReplaceOutput`](./hook-types.md#replace-output), [`HookContext`](./plugin.md#hook-context).
-
 ## tool [#tool]
 
 `from hermes_sdk import tool` or `from hermes_sdk.hooks import tool`
@@ -657,3 +642,18 @@ handler(ctx: HookContext, event: TurnReply) -> None
 ```
 
 See [`Hook`](./hook-types.md#hook), [`TurnReply`](./hook-types.md#turn-reply), [`HookContext`](./plugin.md#hook-context).
+
+## terminal [#terminal]
+
+`from hermes_sdk.hooks import terminal`
+
+### terminal.transform_output [#terminal-transform_output]
+
+Subscribe with `@plugin.on(terminal.transform_output)`.
+
+```python
+terminal.transform_output: Hook[TerminalOutput, ReplaceOutput | None] = Hook('transform_terminal_output', TerminalOutput, (ReplaceOutput,), 'transform')
+handler(ctx: HookContext, event: TerminalOutput) -> ReplaceOutput | None
+```
+
+See [`Hook`](./hook-types.md#hook), [`TerminalOutput`](./hook-types.md#terminal-output), [`ReplaceOutput`](./hook-types.md#replace-output), [`HookContext`](./plugin.md#hook-context).

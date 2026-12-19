@@ -27,7 +27,7 @@ class HookContext:
 HookContext.services: Services
 ```
 
-See [`Services`](./plugin.md#services).
+See [`Services`](./services.md#services).
 
 ### HookContext.session [#hook-context-session]
 
@@ -35,164 +35,7 @@ See [`Services`](./plugin.md#services).
 HookContext.session: SessionService
 ```
 
-See [`SessionService`](./plugin.md#session-service).
-
-## LlmService [#llm-service]
-
-Complete a chat with the active profile's host-managed model.
-
-`task` selects an auxiliary task registered by this plugin. The host enforces
-routing policy. `purpose` labels the call for usage reporting.
-
-`from hermes_sdk import LlmService`
-
-```python
-class LlmService(Protocol): ...
-```
-
-### LlmService.complete [#llm-service-complete]
-
-```python
-LlmService.complete(messages: Sequence[Mapping[str, object]], *, max_tokens: int | None = None, task: str | None = None, purpose: str | None = None, temperature: float | None = None, timeout: float | None = None) -> str
-```
-
-## ModelServices [#model-services]
-
-Read storage and declared secrets inside provider methods, not discovery.
-
-`from hermes_sdk import ModelServices`
-
-```python
-@dataclass(frozen=True, slots=True)
-class ModelServices:
-    secrets: SecretsService = field(repr=False)
-```
-
-See [`SecretsService`](./plugin.md#secrets-service).
-
-### ModelServices.data_dir [#model-services-data-dir]
-
-The package's data directory under the active profile.
-
-```python
-ModelServices.data_dir: Path
-```
-
-## NavigationDecision [#navigation-decision]
-
-A normalized navigation target or a refusal. Rule details accompany blocklist hits.
-
-`from hermes_sdk import NavigationDecision`
-
-```python
-class NavigationDecision(TypedDict):
-    url: str | None
-    error: str | None
-    host: str | None
-    rule: str | None
-    source: str | None
-```
-
-## OAuthError [#oauth-error]
-
-A sign-in operation Hermes could not complete. The message is safe to show the user.
-
-`from hermes_sdk import OAuthError`
-
-```python
-OAuthError(message: str, reason: OAuthFailure = 'failed')
-```
-
-## OAuthResponse [#oauth-response]
-
-The API's answer. Hermes replaces the token it attached with `[REDACTED]`.
-
-`from hermes_sdk import OAuthResponse`
-
-```python
-OAuthResponse(status: int, headers: Mapping[str, str], body: bytes)
-```
-
-### OAuthResponse.text [#oauth-response-text]
-
-```python
-OAuthResponse.text: str
-```
-
-### OAuthResponse.json [#oauth-response-json]
-
-```python
-OAuthResponse.json() -> object
-```
-
-## OAuthService [#oauth-service]
-
-Sign-ins for the OAuth clients this plugin declares under `oauth:` in `plugin.yaml`.
-
-Hermes runs the browser sign-in, stores the grant in the active profile, refreshes it under a
-lock and attaches the token to requests for the declared hosts. The plugin never receives a
-token. Each call raises `OAuthError` when it cannot complete.
-
-`from hermes_sdk import OAuthService`
-
-```python
-class OAuthService(Protocol): ...
-```
-
-### OAuthService.status [#oauth-service-status]
-
-```python
-OAuthService.status(client: str) -> OAuthStatus
-```
-
-See [`OAuthStatus`](./plugin.md#oauth-status).
-
-### OAuthService.request [#oauth-service-request]
-
-Send to a declared host with the token attached; redirects are returned, not followed.
-
-A `401` answer makes Hermes refresh the grant once and send the same request again, unless
-another request already replaced the rejected token.
-
-```python
-OAuthService.request(client: str, method: str, url: str, *, json: object = None, content: bytes | None = None, headers: Mapping[str, str] | None = None, timeout: float = 30.0) -> OAuthResponse
-```
-
-See [`OAuthResponse`](./plugin.md#oauth-response).
-
-### OAuthService.sign_in [#oauth-service-sign-in]
-
-Run the browser sign-in in the user's terminal. Refused where nobody can answer it.
-
-```python
-OAuthService.sign_in(client: str, *, open_browser: bool = True, timeout: float | None = None) -> OAuthStatus
-```
-
-See [`OAuthStatus`](./plugin.md#oauth-status).
-
-### OAuthService.sign_out [#oauth-service-sign-out]
-
-Remove the stored grant from this profile. `False` when there was none.
-
-```python
-OAuthService.sign_out(client: str) -> bool
-```
-
-## OAuthStatus [#oauth-status]
-
-The stored sign-in for one declared client, without any token.
-
-`from hermes_sdk import OAuthStatus`
-
-```python
-OAuthStatus(client: str, state: OAuthState, expires_at: float | None = None)
-```
-
-### OAuthStatus.signed_in [#oauth-status-signed-in]
-
-```python
-OAuthStatus.signed_in: bool
-```
+See [`SessionService`](./services.md#session-service).
 
 ## Plugin [#plugin]
 
@@ -228,7 +71,7 @@ Plugin.providers: tuple[Provider, ...]
 
 ### Plugin.model_provider [#plugin-model-provider]
 
-Build a model profile with package storage in a model-provider plugin.
+Build a ModelProvider or ProviderProfile with package storage in a model-provider plugin.
 
 ```python
 Plugin.model_provider(factory: ModelFactory) -> None
@@ -326,7 +169,7 @@ Plugin.skill(name: str, path: str | Path, description: str = '') -> None
 
 ### Plugin.platform [#plugin-platform]
 
-Declare a gateway text transport without exposing its native client.
+Declare a gateway transport. Hermes builds one with `create` for each gateway adapter.
 
 ```python
 Plugin.platform(platform: Platform) -> None
@@ -448,7 +291,7 @@ Plugin.tool(fn: _F, *, available: Callable[[], bool] | Callable[[Services], bool
 Plugin.tool(*, available: Callable[[], bool] | Callable[[Services], bool] | None = None, toolset: str | None = None, summary: str = '', emoji: str = '', requires_env: tuple[str, ...] = ()) -> Callable[[_F], _F]
 ```
 
-See [`Services`](./plugin.md#services).
+See [`Services`](./services.md#services).
 
 ### Plugin.on [#plugin-on]
 
@@ -495,261 +338,6 @@ Names to publish with the package, independent of current availability.
 Plugin.declarations() -> dict[str, list[str]]
 ```
 
-## PolicyService [#policy-service]
-
-Ask the owning host about policy without reading its configuration.
-
-`from hermes_sdk import PolicyService`
-
-```python
-class PolicyService(Protocol): ...
-```
-
-### PolicyService.version [#policy-service-version]
-
-The host release used for plugin compatibility checks.
-
-```python
-PolicyService.version() -> str
-```
-
-### PolicyService.is_managed [#policy-service-is-managed]
-
-Would replacing this dotted setting affect an operator pin?
-
-```python
-PolicyService.is_managed(key: str) -> bool
-```
-
-### PolicyService.check_read [#policy-service-check-read]
-
-Return the host's refusal or None. Pass an absolute path for a non-host workspace.
-
-```python
-PolicyService.check_read(path: str | Path) -> str | None
-```
-
-### PolicyService.check_write [#policy-service-check-write]
-
-Return a write denial or None. This check does not grant approval.
-
-```python
-PolicyService.check_write(path: str | Path) -> str | None
-```
-
-### PolicyService.check_navigation [#policy-service-check-navigation]
-
-Check token patterns, metadata endpoints and site rules for local browsing.
-
-This does not authorize server-side fetching or check redirect targets.
-
-```python
-PolicyService.check_navigation(url: str) -> NavigationDecision
-```
-
-See [`NavigationDecision`](./plugin.md#navigation-decision).
-
-### PolicyService.download_image [#policy-service-download-image]
-
-Cache a generated image using the host's redirect checks and 25 MiB limit.
-
-```python
-PolicyService.download_image(url: str) -> str
-```
-
-### PolicyService.cache_path [#policy-service-cache-path]
-
-Translate an existing host cache path for the active terminal backend.
-
-```python
-PolicyService.cache_path(path: str) -> str
-```
-
-## RedactionService [#redaction-service]
-
-Mask sensitive values before displaying or exporting text.
-
-`from hermes_sdk import RedactionService`
-
-```python
-class RedactionService(Protocol): ...
-```
-
-### RedactionService.redact [#redaction-service-redact]
-
-```python
-RedactionService.redact(text: str) -> str
-```
-
-### RedactionService.redact_registered [#redaction-service-redact-registered]
-
-Mask only exact values registered for redaction in this profile.
-
-```python
-RedactionService.redact_registered(text: str) -> str
-```
-
-## SecretsService [#secrets-service]
-
-Only names in requires_env or optional_env are available.
-
-`from hermes_sdk import SecretsService`
-
-```python
-class SecretsService(Protocol): ...
-```
-
-### SecretsService.get [#secrets-service-get]
-
-```python
-SecretsService.get(name: str) -> str | None
-```
-
-### SecretsService.location [#secrets-service-location]
-
-Display label for the active profile's environment file, for setup messages only.
-
-```python
-SecretsService.location() -> str
-```
-
-## Services [#services]
-
-Plugin-owned storage and host operations, independent of any one conversation.
-
-`from hermes_sdk import Services`
-
-```python
-@dataclass(frozen=True, slots=True)
-class Services:
-    settings: SettingsService
-    secrets: SecretsService
-    llm: LlmService
-    redaction: RedactionService
-    policy: PolicyService
-    oauth: OAuthService
-```
-
-See [`SettingsService`](./plugin.md#settings-service), [`SecretsService`](./plugin.md#secrets-service), [`LlmService`](./plugin.md#llm-service), [`RedactionService`](./plugin.md#redaction-service), [`PolicyService`](./plugin.md#policy-service), [`OAuthService`](./plugin.md#oauth-service).
-
-### Services.has_provider [#services-has-provider]
-
-Check a plugin provider slot in this profile, not credentials or readiness.
-
-Use the family from `register_<family>_provider`, such as `tts` or
-`transcription`. Unknown families raise `ValueError`.
-
-```python
-Services.has_provider(family: str, name: str) -> bool
-```
-
-### Services.data_dir [#services-data-dir]
-
-The plugin's existing profile-local data path. Create it before writing.
-
-```python
-Services.data_dir: Path
-```
-
-### Services.profile_home [#services-profile-home]
-
-Resolve the serving profile for existing plugin files outside data_dir.
-
-```python
-Services.profile_home: Path
-```
-
-### Services.media_dir [#services-media-dir]
-
-The profile's directory for generated files of this kind, created if needed.
-
-Put `MEDIA:<path>` on its own line in a reply to deliver a file from it.
-
-```python
-Services.media_dir(kind: MediaKind) -> Path
-```
-
-## SessionService [#session-service]
-
-Session identity and access to the current turn's working directory and client.
-
-`from hermes_sdk import SessionService`
-
-```python
-@dataclass(frozen=True, slots=True)
-class SessionService:
-    session_id: str
-```
-
-### SessionService.cwd [#session-service-cwd]
-
-The turn's workspace, or the profile terminal directory outside a local turn.
-
-```python
-SessionService.cwd: str
-```
-
-### SessionService.surface [#session-service-surface]
-
-The calling client or messaging platform, empty outside a session.
-
-```python
-SessionService.surface: str
-```
-
-## SettingsService [#settings-service]
-
-Read and write keys relative to this plugin's settings.
-
-`from hermes_sdk import SettingsService`
-
-```python
-class SettingsService(Protocol): ...
-```
-
-### SettingsService.get [#settings-service-get]
-
-```python
-SettingsService.get(key: str, default: object = None) -> object
-```
-
-### SettingsService.set [#settings-service-set]
-
-```python
-SettingsService.set(key: str, value: object) -> None
-```
-
-### SettingsService.provider [#settings-service-provider]
-
-Read one public setting of a media provider registered by this plugin.
-
-```python
-SettingsService.provider(family: str, name: str, key: str, default: object = None) -> object
-```
-
-## SetupContext [#setup-context]
-
-Profile services available before this plugin receives calls.
-
-`from hermes_sdk import SetupContext`
-
-```python
-@dataclass(frozen=True, slots=True)
-class SetupContext:
-    plugin_id: str
-    services: Services
-```
-
-See [`Services`](./plugin.md#services).
-
-### SetupContext.on_cleanup [#setup-context-on-cleanup]
-
-Release an acquired resource even if a later setup step fails.
-
-```python
-SetupContext.on_cleanup(callback: Callable[[], None]) -> None
-```
-
 ## ToolCall [#tool-call]
 
 The calling chat and its optional task. A task can change within one chat.
@@ -771,7 +359,7 @@ class ToolCall:
 ToolCall.services: Services
 ```
 
-See [`Services`](./plugin.md#services).
+See [`Services`](./services.md#services).
 
 ### ToolCall.session [#tool-call-session]
 
@@ -779,7 +367,7 @@ See [`Services`](./plugin.md#services).
 ToolCall.session: SessionService
 ```
 
-See [`SessionService`](./plugin.md#session-service).
+See [`SessionService`](./services.md#session-service).
 
 ## ToolError [#tool-error]
 
@@ -809,7 +397,7 @@ These local type names describe callbacks and declarations. They are not imports
 ```python
 OutputHandler = Callable[[HookContext, ModelOutput], str | None]
 _F = TypeVar('_F', bound=Callable[..., object])
-ModelFactory = Callable[[ModelServices], 'ProviderProfile']
+ModelFactory = Callable[[ModelServices], 'ProviderProfile | ModelProvider']
 SpeechFactory = Callable[[Services], 'TTSProvider | TranscriptionProvider']
 Setup = Callable[[SetupContext], Callable[[], None] | None]
 _Setup = TypeVar('_Setup', bound=Setup)
@@ -825,5 +413,5 @@ CliHandler = Callable[[CliContext, Mapping[str, CliValue]], str | CliResult | No
 Extension = SlashCommand | CliCommand | Skill | AuxiliaryTask | Rpc
 DirectHandler = Callable[[DirectMessage], Awaitable[None]]
 GraphHandler = Callable[[GraphNotification], Awaitable[None]]
-Provider = BrowserProvider | ImageGenProvider | TTSProvider | TerminalEnvironmentProvider | TranscriptionProvider | VideoGenProvider | ProviderProfile | ContextEngine | ContextReferenceProvider | DelegationProvider | WebSearchProvider | SecretSource
+Provider = BrowserProvider | BrowserPageBackend | ModelProvider | ImageGenProvider | TTSProvider | TerminalEnvironmentProvider | TranscriptionProvider | VideoGenProvider | ProviderProfile | ContextEngine | ContextReferenceProvider | DelegationProvider | WebSearchProvider | SecretSource
 ```

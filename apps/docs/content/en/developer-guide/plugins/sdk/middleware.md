@@ -98,7 +98,7 @@ The plugin receiving this call and the session making it.
 MiddlewareContext(plugin_id: str, session: SessionService)
 ```
 
-See [`SessionService`](./plugin.md#session-service).
+See [`SessionService`](./services.md#session-service).
 
 ## ModelExecution [#model-execution]
 

@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import threading
+import uuid
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -116,14 +117,16 @@ def _history_tool_call_name_args(tool_call: dict[str, Any]) -> tuple[str, dict[s
     return name, coerce_tool_args(raw_args)
 
 
-def _history_message_chunk(role: str, message: dict[str, Any]) -> UserMessageChunk | AgentMessageChunk | None:
+def _history_message_chunk(
+    role: str, message: dict[str, Any], message_id: str,
+) -> UserMessageChunk | AgentMessageChunk | None:
     text = _flatten_history_text(message.get("content"))
     if not text:
         return None
     cls, session_update = _HISTORY_CHUNK_TYPES[role]
     return cls(
         session_update=session_update, content=TextContentBlock(type="text", text=text),
-        field_meta=_history_summary_meta(message, text),
+        field_meta=_history_summary_meta(message, text), message_id=message_id,
     )
 
 
@@ -156,28 +159,37 @@ def _user_history_updates(message: dict[str, Any]):
             yield UserMessageChunk(
                 session_update="user_message_chunk",
                 content=TextContentBlock(type="text", text=text),
-                field_meta={"hermes": {"contentRefused": True}},
+                field_meta={"hermes": {"contentRefused": True}}, message_id=str(uuid.uuid4()),
             )
-        yield acp.update_agent_message_text(notice)
+        update = acp.update_agent_message_text(notice)
+        update.message_id = str(uuid.uuid4())
+        yield update
         return
-    if (chunk := _history_message_chunk("user", message)) is not None:
+    if (chunk := _history_message_chunk("user", message, str(uuid.uuid4()))) is not None:
         yield chunk
 
 
 def _history_replay_updates(history: list[dict[str, Any]]):
     """Yield ACP session updates that reconstruct a persisted transcript, in order: user/assistant
     text (with compaction ``_meta``), assistant thoughts, and tool-call start/complete pairs
-    (``todo`` results also re-emit the plan)."""
+    (``todo`` results also re-emit the plan).
+
+    Every replayed user/assistant row carries its own ``messageId`` (thought and text of one
+    assistant row share it, as the live ``AssistantMessageIdAllocator`` does), so a client never
+    merges two adjacent stored messages into one bubble on reload."""
     active_tool_calls: dict[str, tuple[str, dict[str, Any]]] = {}
     for message in history:
         role = str(message.get("role") or "")
         if role == "user":
             yield from _user_history_updates(message)
         elif role == "assistant":
+            message_id = str(uuid.uuid4())
             thought = _history_reasoning_text(message)
             if thought:
-                yield acp.update_agent_thought_text(thought)
-            if (chunk := _history_message_chunk(role, message)) is not None:
+                update = acp.update_agent_thought_text(thought)
+                update.message_id = message_id
+                yield update
+            if (chunk := _history_message_chunk(role, message, message_id)) is not None:
                 yield chunk
             tool_calls = message.get("tool_calls")
             for tool_call in tool_calls if isinstance(tool_calls, list) else ():

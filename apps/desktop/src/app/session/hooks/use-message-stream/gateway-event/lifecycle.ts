@@ -190,6 +190,14 @@ const CHANGE_NOTICES: Partial<Record<GatewayEventName, (ctx: GatewayEventContext
 }
 
 /** gateway.ready / setup.ready / skin.changed / change-watcher broadcasts / session.reclaimed. */
+function dropReclaimedStateUnlessHeldByTile(runtimeId: string): void {
+  if ($sessionTiles.get().some(tile => tile.runtimeId === runtimeId)) {
+    return
+  }
+
+  dropSessionState(runtimeId)
+}
+
 export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
   const { deps, event, payload, fromActiveSource } = ctx
 
@@ -283,7 +291,10 @@ export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
       // Heal while the cached stored-id mapping is still intact, then drop.
       markRuntimeGone(reclaimedRuntimeId)
       invalidateContextBreakdown(reclaimedStoredId || reclaimedRuntimeId)
-      dropSessionState(reclaimedRuntimeId)
+      // A tile that holds this runtime keeps its slice readable until a
+      // replacement binds; SessionTilePane retires it then. Dropping it here
+      // blanked the open chat for the whole re-resume.
+      dropReclaimedStateUnlessHeldByTile(reclaimedRuntimeId)
       // A prompt keyed to the dead runtime must not outlive it. The runtime id
       // rotates on every resume (cold/lazy/eager all mint a fresh sid), so the
       // new runtime's turn-end clears can never remove an entry keyed to THIS

@@ -133,6 +133,7 @@ import { createPrimaryReauthState } from './primary-reauth-notice'
 import { fetchPrimaryRouteConnection, syncMovedPrimaryConnection } from './primary-reconnect-route'
 import { createReconnectGate } from './reconnect-gate'
 import { redialMovedProfile } from './redial-moved-profile'
+import { restoreSameBackendTranscript, snapshotOpenChat } from './same-backend-transcript'
 import { useConnectionsRegistry } from './use-connections-registry'
 import { useDefaultProfilePreference } from './use-default-profile-preference'
 import { useLauncherTransitions } from './use-launcher-transitions'
@@ -960,6 +961,8 @@ export function useGatewayBoot({
 
       let switchToken: null | ReturnType<typeof beginGatewaySwitch> = null
 
+      const openChat = snapshotOpenChat()
+
       try {
         // Barrier up + machine-context reset + session wipe, in one synchronous
         // step — the shared commit point of every connection switch. Keep this
@@ -1000,6 +1003,8 @@ export function useGatewayBoot({
         if (!ownsSwitch()) {
           return
         }
+
+        restoreSameBackendTranscript(primaryConnection, conn, normalizeProfileKey(primaryProfileOverride(conn)) === normalizeProfileKey($activeGatewayProfile.get()), openChat)
 
         // A connection apply re-homes the primary: resolve the profile it
         // serves there first so connection and profile publish as one pair.

@@ -1297,11 +1297,13 @@ class GatewayBusySessionMixin:
     # Slash name → handler method is ``_handle_<name>_command`` (``-`` → ``_``) except these.
     _COMMAND_HANDLER_ALIASES = {"bg": "_handle_background_command", "sethome": "_handle_set_home_command",
                                 "platforms": "_handle_platform_command"}
-    # Ordinary slash handlers shared by idle and busy dispatch.
+    # Ordinary slash handlers shared by idle and busy dispatch. A command whose busy route is a
+    # ``_BUSY_REJECT_TEXT`` refusal (/refresh) still dispatches through here on the idle path; it
+    # never reaches the plain branch mid-run (``_busy_slash_route`` answers its reject key first).
     _PLAIN_COMMANDS = (
         "status", "context", "restart", "approve", "deny", "pause", "discard", "agents", "bg", "btw",
         "kanban", "busy", "yolo", "verbose", "footer", "mute", "help",
-        "profile", "login", "update", "version", "autoprune",
+        "profile", "login", "update", "version", "autoprune", "refresh",
     )
     # Dispatched only on the idle path (busy dispatch has its own allowlist).
     _IDLE_COMMANDS = (

@@ -51,6 +51,13 @@ gateway:
   no_active_goal: "No active goal."
   config_read_failed: "⚠️ Could not read config.yaml: {error}"
   config_save_failed: "⚠️ Could not save config: {error}"
+  refresh:
+    done: "✓ Context refreshed."
+    done_all: "✓ Context refreshed — {count} session(s)."
+    no_match: "No session matches {arg!r}."
+    scope_profile: "every session in this profile"
+    all_detail: "Refresh every session in this profile with a stored prompt ({count} session(s)). Each pays one prompt-cache break on its next turn."
+    all_refused: "Confirm `/refresh all` from a messaging chat. Here: `/refresh <session-prefix>` per session, or `hermes sessions refresh-prompts` in a terminal."
   model:
     error_prefix: "Error: {error}"
     switched: "Model switched to `{model}`"

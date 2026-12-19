@@ -42,6 +42,13 @@ approval:
     second_one: "{count} 秒"
     second_other: "{count} 秒"
 gateway:
+  refresh:
+    done: "✓ Context refreshed."
+    done_all: "✓ Context refreshed — {count} session(s)."
+    no_match: "No session matches {arg!r}."
+    scope_profile: "every session in this profile"
+    all_detail: "Refresh every session in this profile with a stored prompt ({count} session(s)). Each pays one prompt-cache break on its next turn."
+    all_refused: "Confirm `/refresh all` from a messaging chat. Here: `/refresh <session-prefix>` per session, or `hermes sessions refresh-prompts` in a terminal."
   approval_expired: "⚠️ 批准已过期（代理不再等待）。请让代理重试。"
   draining: "⏳ 正在等待 {count} 个活跃代理结束后重启..."
   goal_cleared: "✓ 目标已清除。"

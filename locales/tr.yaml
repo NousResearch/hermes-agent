@@ -42,6 +42,13 @@ approval:
     second_one: "{count} saniye"
     second_other: "{count} saniye"
 gateway:
+  refresh:
+    done: "✓ Context refreshed."
+    done_all: "✓ Context refreshed — {count} session(s)."
+    no_match: "No session matches {arg!r}."
+    scope_profile: "every session in this profile"
+    all_detail: "Refresh every session in this profile with a stored prompt ({count} session(s)). Each pays one prompt-cache break on its next turn."
+    all_refused: "Confirm `/refresh all` from a messaging chat. Here: `/refresh <session-prefix>` per session, or `hermes sessions refresh-prompts` in a terminal."
   approval_expired: "⚠️ Onay süresi doldu (ajan artık beklemiyor). Ajanın tekrar denemesini isteyin."
   draining: "⏳ Yeniden başlatmadan önce {count} aktif ajan bekleniyor..."
   goal_cleared: "✓ Hedef temizlendi."

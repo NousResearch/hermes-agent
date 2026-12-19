@@ -15,7 +15,7 @@ import shutil
 import sys
 import uuid
 
-from pm.filesystem import long_root
+from pm.filesystem import copy_file, long_root
 from pm.package import InstallError
 
 
@@ -207,7 +207,7 @@ def ensure_environment(
         if previous:
             seed = root / previous["generation"] / "uv.lock"
             if seed.is_file():
-                shutil.copyfile(seed, generation / "uv.lock")
+                copy_file(seed, generation / "uv.lock")
         return build_environment(source=generation, out=generation / "venv", python=base_python,
                                  frozen=False, explicit=explicit, timeout=timeout)
 

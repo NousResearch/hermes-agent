@@ -54,6 +54,36 @@ class TestPluginDispatch:
         assert seen["intensity"] == 80
         assert "creativity" not in seen
 
+    def test_codex_provider_advertises_and_receives_background(self, monkeypatch, tmp_path):
+        """openai-codex declares ``background``: the tool schema offers it and the handler forwards it."""
+        import importlib
+
+        from hermes_cli import plugins as plugins_module
+        from tools import image_generation_tool
+
+        codex_plugin = importlib.import_module("plugins.image_gen.openai-codex")
+        seen = {}
+
+        class _Codex(codex_plugin.OpenAICodexImageGenProvider):
+            def generate(self, prompt, aspect_ratio="landscape", **kwargs):
+                seen.update(kwargs)
+                return {"success": True, "image": "/tmp/codex.png", "model": "m", "prompt": prompt,
+                        "aspect_ratio": aspect_ratio, "provider": "openai-codex"}
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        image_gen_registry.register_provider(_Codex())
+        monkeypatch.setattr(image_generation_tool, "_read_configured_image_provider", lambda: "openai-codex")
+        monkeypatch.setattr(plugins_module, "_ensure_plugins_discovered", lambda **kwargs: None)
+
+        props = image_generation_tool._build_dynamic_image_schema()["parameters"]["properties"]
+        assert props["background"]["enum"] == ["opaque", "transparent"]
+
+        result = json.loads(image_generation_tool._handle_image_generate(
+            {"prompt": "a logo", "aspect_ratio": "square", "background": "transparent"}))
+
+        assert result["success"] is True
+        assert seen["background"] == "transparent"
+
     @pytest.mark.parametrize("eligible, image_url, enabled, fal_ok, falls_back", [
         (True, None, True, True, True),
         (False, None, True, True, False),

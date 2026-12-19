@@ -1,15 +1,34 @@
+# Submit this file as `plugin-catalog/hermes-mesh.yaml` in a PR to NousResearch/hermes-agent
+# after pushing the generated `hermes-mesh-plugin/` directory to your public GitHub repository
+# and replacing REPO_URL, MAINTAINER, and PINNED_40_CHAR_COMMIT_SHA below.
 name: hermes-mesh
 title: Hermes Mesh
 repo: https://github.com/MeshChiefOfficial/hermes-mesh
-sha: "eca72a231dbf94414b9210a28b654d6fbb7b3371"
-version: "2.0.0"
-description: "Mobile and web companion host for Hermes Agent with per-project chats, stylized\ncharacter bot avatars (plus custom image upload) & subtle thread backgrounds,\nthread-level cron scheduling with an automatic System bucket, an automatic\nPlan -> Execute -> Review -> Auto-Replan Kanban board, Command Palette (Ctrl+K),\nlive SSE updates, and optional MeshChief 1-tap live browser tab takeover.\n\n- Native CLI: `hermes mesh open`, `hermes mesh setup`, `hermes mesh pair`, `hermes mesh serve`, `hermes mesh status`, `hermes mesh doctor`, `hermes mesh ext`\n- In-session slash command: `/mesh [open | status | <project>]` (auto-starts host and returns a 1-tap Magic Link)\n- Read-only & workspace Hermes tools: `mesh_project_status`, `mesh_host_info`, `mesh_create_decision`, `mesh_list_decisions`, `mesh_create_bot`, `mesh_link_routine`\n- App Studio (System Bot + Plugin Bot) and in-app extensions with Safe Mode, snapshots, and rollback\n- Human 4-step & autonomous MCP-style onboarding (`AGENT_SETUP.md`)\n- Optional MeshChief integration via your own configured `meshchief` MCP server\n\nDisclosures\n- Local companion server runs on the host you configure (127.0.0.1 by default, or private Tailscale Serve when enabled during `hermes mesh setup`).\n- Stores project chats, custom bot avatars, generated files, and paired device sessions locally under `~/.local/share/bot-desk/state`.\n- No self-updater or third-party cloud relay; updates follow normal `hermes plugins update hermes-mesh`. Disclosure — Runs a local companion web server (127.0.0.1 by default, or private Tailscale Serve when enabled during hermes mesh setup) that paired phones and browsers use to chat with Hermes; stores chats, bot avatars, generated files and paired-device sessions under ~/.local/share/bot-desk/state. With MeshChief configured, it reads MeshChief's local owner capability file to show and decide MeshChief browser approvals from paired devices, creates a MeshChief browser profile for each bot with agent act access by default, and passes per-bot browser settings to the agent's prompt. The optional Remote Desktops extension checks owner-entered desktop URLs from the host. No self-updater or third-party cloud relay."
+sha: c850ea28c282b47bea2b3bc11d9e296c3b02f261
+version: "2.1.1"
+description: |
+  Mobile and web companion host for Hermes Agent with per-project chats, custom
+  bot avatars & subtle thread backgrounds, thread-level cron scheduling with an
+  automatic System bucket, an automatic Plan -> Execute -> Review -> Auto-Replan
+  Kanban board, Dark/Light themes, Command Palette (Ctrl+K), live SSE updates,
+  and optional MeshChief 1-tap live browser tab takeover.
+
+  - Native CLI: `hermes mesh open`, `hermes mesh setup`, `hermes mesh pair`, `hermes mesh serve`, `hermes mesh status`, `hermes mesh doctor`, `hermes mesh ext`
+  - In-session slash command: `/mesh [open | status | <project>]` (auto-starts host and returns a 1-tap Magic Link)
+  - Read-only Hermes tools: `mesh_project_status` and `mesh_host_info`
+  - App Studio (System Bot + Plugin Bot) and in-app extensions with Safe Mode, snapshots, and rollback
+  - Optional MeshChief integration via your own configured `meshchief` MCP server
+
+  Disclosures
+  - Local companion server runs on the host you configure (127.0.0.1 by default, or private Tailscale Serve when enabled during `hermes mesh setup`).
+  - Stores project chats, generated files, and paired device sessions locally under `~/.local/share/bot-desk/state`.
+  - No self-updater or third-party cloud relay; updates follow normal `hermes plugins update hermes-mesh`.
 maintainer: MeshChiefOfficial
 tier: community
 category: platform
 docs_url: https://meshchief.com/hermes/
 requires_hermes: ">=0.23.0"
-image: https://raw.githubusercontent.com/MeshChiefOfficial/hermes-mesh/eca72a231dbf94414b9210a28b654d6fbb7b3371/assets/icon.png
+image: https://raw.githubusercontent.com/MeshChiefOfficial/hermes-mesh/main/assets/icon.png
 readme: true
 platforms:
   - linux

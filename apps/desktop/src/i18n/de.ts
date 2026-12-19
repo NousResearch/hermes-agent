@@ -5294,6 +5294,7 @@ export const deOverrides = {
     newTab: 'Neuer Tab',
     pluginDisabled: pluginId => `Plugin "${pluginId}" deaktiviert`,
     pluginDisabledBody: 'Aktivieren Sie es wieder unter Einstellungen → Plugins, um das Panel zurückzuholen.',
+    pluginDisabledUndo: 'Wieder aktivieren',
     missingPane: paneId => `fehlendes Panel: ${paneId}`,
     editTitle: 'Layouts',
     editHint: 'Wählen Sie ein Layout oder ziehen Sie Panels zwischen den Zonen.',

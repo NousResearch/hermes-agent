@@ -4815,6 +4815,7 @@ export const en: Translations = {
     newTab: 'New tab',
     pluginDisabled: pluginId => `Plugin "${pluginId}" disabled`,
     pluginDisabledBody: 'Re-enable it in Capabilities → Plugins to bring the pane back.',
+    pluginDisabledUndo: 'Re-enable',
     missingPane: paneId => `missing pane: ${paneId}`,
     editTitle: 'Layouts',
     editHint: 'Pick a layout, or drag panes between zones.',

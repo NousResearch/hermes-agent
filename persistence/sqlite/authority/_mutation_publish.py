@@ -38,14 +38,16 @@ def compress_in_transaction(holder, conn, session_id, payload, prepared):
     from ..workers._compression import archive_on_connection, publish_on_connection
     # No worker/turn/compactor can be active: validate_prepared checks those
     # obligations on this exact connection. No separate transaction runs.
+    from session_rules.durable import durable_row
+    messages = [durable_row(message) for message in prepared['messages']]
     if prepared['in_place']:
         child = target
-        archive_on_connection(holder, conn, target, prepared['messages'])
+        archive_on_connection(holder, conn, target, messages)
         affected = {session_id, target}
     else:
         child = uuid.uuid4().hex
         publish_on_connection(holder, conn, parent_session_id=target, child_session_id=child,
-            source=policy['source'], model=policy['model'], messages=prepared['messages'],
+            source=policy['source'], model=policy['model'], messages=messages,
             model_config={'_compressed_from': target}, cwd=policy['cwd'], require_compression_lease=False)
         # The conversation's name moves to the live segment, as an automatic rotation's does.
         from ..gateway._local_lineage import _title_follows_head
@@ -138,6 +140,18 @@ def _branch_boundary(conn, target, through, *, rollback_active_turn=False, water
     return through
 
 
+def _project_branch_rows(conn, child):
+    """A canonical branch is a generation writer; SQL clones elsewhere keep raw bytes."""
+    from session_rules.turns import _durable_content
+    from ..conversation._store.messages import _decode_content, _encode_content
+
+    for row in conn.execute('SELECT id, content FROM messages WHERE session_id=?', (child,)).fetchall():
+        content = _decode_content(row['content'])
+        durable = _durable_content(content)
+        if durable is not content:
+            conn.execute('UPDATE messages SET content=? WHERE id=?', (_encode_content(durable), row['id']))
+
+
 def _child_policy(policy, child, prepared):
     """The parent's frozen policy, except editor MCP servers: the gateway prepared the child's own
     selection under the child's own scope (gateway/session_local_mcp.py ``prepare_branch_editor``).
@@ -193,6 +207,7 @@ def branch_in_transaction(holder, conn, session_id, payload, prepared=None):
         [target, _branch_boundary(conn, target, payload.get('through_message_id'),
                                   rollback_active_turn=rollback_active_turn, watermark=watermark)])
     _clone_message_rows(holder, conn, ids, session_id=child)
+    _project_branch_rows(conn, child)
     max_copied = conn.execute('SELECT MAX(id) FROM messages WHERE session_id=?', (child,)).fetchone()
     fork_after_row_id = int(max_copied[0]) if (max_copied and max_copied[0] is not None) else 0
     conn.execute('UPDATE sessions SET message_count=?,tool_call_count=?,model_config=? WHERE id=?',

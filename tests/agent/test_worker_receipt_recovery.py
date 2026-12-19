@@ -84,16 +84,16 @@ def _receipt_timeout():
 # ``_worker_rpc_patience_s`` gives on main (a real attempt adds its dial). After the first, no attempt
 # starts unless the window still has room for one as slow as the slowest so far.
 @pytest.mark.parametrize('after_timeout, wait, cost, sends, elapsed', [
-    # Silent for the whole window: the ninth 20 s attempt reaches it; with 75 s attempts a third would
-    # end at 225 s, so the failure stands after the second, at 150 s.
-    (_receipt_timeout, 20.0, 20.0, 9, 180.0),
-    (_receipt_timeout, 75.0, 75.0, 2, 150.0),
+    # Silent for the whole window: the thirtieth 20 s attempt reaches it; with 75 s attempts the
+    # eighth would end at 600 s, so the failure stands there.
+    (_receipt_timeout, 20.0, 20.0, 30, 600.0),
+    (_receipt_timeout, 75.0, 75.0, 8, 600.0),
     # Redials refused or failing once the owner went silent: each pauses 1 s and the same entry is resent,
     # until the window has less room left than the slowest attempt took; then the last failure stands.
-    (ConnectionRefusedError, 20.0, 0.0, 142, 161.0),
-    (_owner_unavailable, 20.0, 0.0, 142, 161.0),
-    (ConnectionRefusedError, 75.0, 0.0, 32, 106.0),
-    (FileNotFoundError, 20.0, 0.0, 142, 161.0),
+    (ConnectionRefusedError, 20.0, 0.0, 562, 581.0),
+    (_owner_unavailable, 20.0, 0.0, 562, 581.0),
+    (ConnectionRefusedError, 75.0, 0.0, 452, 526.0),
+    (FileNotFoundError, 20.0, 0.0, 562, 581.0),
     # An owner answer (here the same text discovery uses) and a local failure end the resends at once.
     (lambda: WorkerPersistenceError('owner_unavailable'), 20.0, 0.0, 2, 20.0),
     (PermissionError, 20.0, 0.0, 2, 20.0),

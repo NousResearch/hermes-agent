@@ -123,6 +123,10 @@ export class MessageRenderBoundary extends Component<Props, { error: Error | nul
   }
 
   private scheduleRetry(delayMs = 0) {
+    if (this.retryTimer !== null) {
+      window.clearTimeout(this.retryTimer)
+    }
+
     this.retryTimer = window.setTimeout(() => {
       this.retryTimer = null
       this.setState({ error: null })

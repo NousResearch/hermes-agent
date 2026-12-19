@@ -736,6 +736,36 @@ function useThreadScrollStorageKey(sessionKey: string | null | undefined, scroll
   return scrollOwner.storageKey
 }
 
+// The row-key ledger belongs to one session: a switch starts a fresh ledger
+// whose fallback keys are scoped, so neither remembered row identity nor a
+// bare `row:<n>` key carries into another session's rows.
+function useSessionRowKeyLedger(sessionKey: string | null | undefined): TranscriptRowKeys {
+  const [owner, setOwner] = useState(() => ({ sessionKey, ledger: new TranscriptRowKeys(sessionKey ?? '') }))
+
+  if (owner.sessionKey !== sessionKey) {
+    setOwner({ sessionKey, ledger: new TranscriptRowKeys(sessionKey ?? '') })
+  }
+
+  return owner.ledger
+}
+
+// The two signatures the transcript splits on (see ThreadMessageListInner) plus
+// the identity signature the row keys resolve from — one hook so the capped
+// component does not carry their three subscriptions.
+function useTranscriptSignatures() {
+  const structuralSignature = useAuiState(s =>
+    s.thread.messages.map((message, index) => `${index}:${message.id}:${responseMessageRole(message)}`).join('\n')
+  )
+
+  const weightSignature = useAuiState(s =>
+    s.thread.messages.map(message => messagePaintWeight(message.content)).join(',')
+  )
+
+  const identitySignature = useAuiState(s => transcriptIdentitySignature(s.thread.messages))
+
+  return { structuralSignature, weightSignature, identitySignature }
+}
+
 // New run → snap to the latest turn only when already near the bottom.
 function useThreadRunStartSnap(
   cancelRestoreRef: RefObject<(() => void) | null>,
@@ -801,31 +831,14 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   // new resetKey per appended part, which reconciled every turn's subtree on
   // every tick (measured: 540 wasted Block renders per explain() sample with
   // two threads streaming).
-  const structuralSignature = useAuiState(s =>
-    s.thread.messages.map((message, index) => `${index}:${message.id}:${responseMessageRole(message)}`).join('\n')
-  )
-
-  const weightSignature = useAuiState(s =>
-    s.thread.messages.map(message => messagePaintWeight(message.content)).join(',')
-  )
+  const { structuralSignature, weightSignature, identitySignature } = useTranscriptSignatures()
 
   const { t } = useI18n()
   // Row structure is memoized on the STRUCTURAL signature only, so streaming
   // part-appends can't churn group identity (that would defeat the rows memo
   // below on every tick). Weights are folded in separately for the budget.
   const groups = useMemo(() => buildGroups(structuralSignature), [structuralSignature])
-  const identitySignature = useAuiState(s => transcriptIdentitySignature(s.thread.messages))
-  // Durable rows are per session: a fresh ledger per session keeps one session's
-  // row keys from ever carrying into another's.
-  const [rowKeyOwner, setRowKeyOwner] = useState(() => ({ sessionKey, ledger: new TranscriptRowKeys() }))
-
-  if (rowKeyOwner.sessionKey !== sessionKey) {
-    setRowKeyOwner({ sessionKey, ledger: new TranscriptRowKeys() })
-  }
-
-  // The setState above re-renders at once; this pass uses the old ledger, which
-  // is discarded with it, so nothing carries into the new session.
-  const rowKeyLedger = rowKeyOwner.ledger
+  const rowKeyLedger = useSessionRowKeyLedger(sessionKey)
   const renderEmpty = groups.length === 0 && Boolean(emptyPlaceholder)
 
   const { olderAvailable, expandWindow, expandNewerWindow, isHistorical, newerAvailable, returnToLatest } =

@@ -1062,7 +1062,7 @@ class ToolRegistry:
             try:
                 # health: allow PLC0415 -- keep error handling lazy as results imports the registry singleton
                 from tools.results import _sanitize_tool_error, execution_unknown
-                return execution_unknown(_sanitize_tool_error(raw), started=started)
+                return execution_unknown(_sanitize_tool_error(raw), name, started=started)
             except Exception:
                 return tool_error(raw)  # defensive: never let the sanitizer block error propagation
 

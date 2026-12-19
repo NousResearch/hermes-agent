@@ -97,8 +97,9 @@ def test_handler_defined_results_remain_opaque(probe):
 
 @pytest.mark.parametrize("sequential", [False, True])
 @pytest.mark.parametrize("dispatched", [False, True])
-def test_timeout_respects_dispatch_fence_and_retry_policy(sequential, dispatched):
-    ref = SimpleNamespace(name=NAME, args={}, trace=[], emit_post=Mock())
+@pytest.mark.parametrize("name", [NAME, "web_search", "read_file"])
+def test_timeout_respects_dispatch_fence_and_retry_policy(sequential, dispatched, name):
+    ref = SimpleNamespace(name=name, args={}, trace=[], emit_post=Mock())
     agent = SimpleNamespace(_interrupt_requested=False)
     if sequential:
         result = tool_executor._abandoned_sequential_result(
@@ -110,6 +111,7 @@ def test_timeout_respects_dispatch_fence_and_retry_policy(sequential, dispatched
         assert disposition == ("unknown" if dispatched else "none")
     if dispatched:
         assert "timed out" in failure(result, "EXECUTION_UNKNOWN", None)
+        assert ("Do not automatically repeat" in json.loads(result)["hint"]) == (name == NAME)
     else:
         assert "timed out" in failure(result, "TOOL_NOT_STARTED", False)
     ref.emit_post.assert_called_once()

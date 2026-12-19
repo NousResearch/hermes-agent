@@ -516,5 +516,5 @@ def handle_function_call(
         from storage_user_copy import error_type_name
         error_msg = f"Error executing {function_name}: {e!s}"
         logger.exception(error_msg)
-        return _emit(execution_unknown(_sanitize_tool_error(error_msg)), duration_ms=_elapsed_ms(start),
+        return _emit(execution_unknown(_sanitize_tool_error(error_msg), function_name), duration_ms=_elapsed_ms(start),
                      status="error", error_type=error_type_name(e), error_message=str(e))

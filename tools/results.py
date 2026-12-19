@@ -1314,10 +1314,11 @@ def _sanitize_tool_error(error_msg: str) -> str:
     return f"[TOOL_ERROR] {sanitized}"
 
 
-def execution_unknown(message: str, *, started: bool | None = None) -> str:
+def execution_unknown(message: str, tool_name: str, *, started: bool | None = None) -> str:
     """Lost outcome. Unknown start (null) must never be interpreted as safe to replay."""
-    return tool_error(message, code="EXECUTION_UNKNOWN", execution_started=started,
-                      hint="Check the actual state before proceeding. Do not automatically repeat this action.")
+    hint = ("Check the actual state before proceeding. Do not automatically repeat this action."
+            if tool_may_have_side_effect(tool_name) else "This read-only request can be retried.")
+    return tool_error(message, code="EXECUTION_UNKNOWN", execution_started=started, hint=hint)
 
 
 def worker_failure(message: str, tool_name: str, *, dispatched: bool) -> str:
@@ -1325,4 +1326,4 @@ def worker_failure(message: str, tool_name: str, *, dispatched: bool) -> str:
     if not dispatched:
         return tool_error(message, code="TOOL_NOT_STARTED", execution_started=False,
                           hint="Check why dispatch stopped before requesting a new call.")
-    return execution_unknown(message)
+    return execution_unknown(message, tool_name)

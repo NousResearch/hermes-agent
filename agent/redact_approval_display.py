@@ -5,8 +5,10 @@ Re-exported by ``agent.redact``; moved out of it unchanged.
 
 from __future__ import annotations
 
+import contextvars
 import re
 import unicodedata
+from typing import Callable
 
 # Approval-prompt display integrity: the copy a human approves must show everything that will run.
 # Code points that render as nothing or as a line break become visible escapes: every control,
@@ -57,3 +59,80 @@ def sanitize_command_for_display(text: str | None, *, prose: bool = False) -> st
     out = _APPROVAL_NON_ASCII_RE.sub(lambda m: _escape_approval_run(m.group(), prose), text)
     out = _APPROVAL_BLANK_RE.sub(lambda m: f"\n⟨+{m.group().count(chr(10)) - 1} blank lines⟩\n", out)
     return _APPROVAL_PAD_RE.sub(lambda m: f" ⟨+{len(m.group())} whitespace chars⟩ ", out)
+
+
+# Approval surfaces show a shell command, where an unquoted ``;``/``|``/``&``/``)`` ends the value
+# and starts the next command: masking must keep it, or ``PW=x; rm -rf build`` reads as one
+# command (#162644). Other text keeps whole-token masking, so a ``.env`` value holding a literal
+# ``;`` never shows its tail.
+SHELL_COMMAND_DISPLAY = contextvars.ContextVar("redact_shell_command_display", default=False)
+
+
+def split_shell_value(value: str) -> tuple[str, str]:
+    """``(head, tail)`` of an unquoted value on an approval surface; ``tail`` starts at its first
+    shell separator outside quotes and ``$(…)``/``${…}`` (a URL too: unquoted, the shell ends it
+    there). Inside a quote or expansion that never closes nothing ends the value: an unclosed one
+    is a syntax error, so a ``;`` in it is no boundary. Elsewhere ``(value, "")``."""
+    if not SHELL_COMMAND_DISPLAY.get():
+        return value, ""
+    quote, stack, i = "", [], 0
+    while i < len(value):
+        c = value[i]
+        if c == "\\" and quote != "'":
+            i += 2
+            continue
+        if quote:
+            quote = "" if c == quote else quote
+        elif c in "'\"`":
+            quote = c
+        elif c == "$" and value[i + 1:i + 2] == "(":
+            stack.append(")")
+            i += 1
+        elif c == "$" and value[i + 1:i + 2] == "{":
+            stack.append("}")
+            i += 1
+        elif stack and stack[-1] == ")" and c == "(":
+            # A bare ``(`` nests inside a paren frame (arithmetic, a subshell); a bare
+            # ``{`` opens nothing in shell, so it never pushes a frame.
+            stack.append(")")
+        elif stack and c == stack[-1]:
+            stack.pop()
+        elif c in ";|&)" and not stack:
+            return value[:i], value[i:]
+        i += 1
+    return value, ""
+
+
+# A partial mask (``$(cat{...rd!x``) would cut an expansion or quote open and a later pass would
+# read the next command as part of it, so on an approval surface such a value masks whole.
+SHELL_SYNTAX_CHARS = frozenset("$`'\"(){}\\")
+
+
+# A value that only NAMES a variable (``$DB_PASS``, ``${TOKEN}``, ``$HOME/.ssh/agent.sock``)
+# is a reference, not a credential. Any other ``$`` value (``${UNSET:-abc}``) carries a
+# literal that becomes the value, so the reference rule does not cover it.
+PURE_REFERENCE_RE = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*(?:\[(?:[0-9]+|[A-Za-z_][A-Za-z0-9_]*|\$[A-Za-z_][A-Za-z0-9_]*)\])?\}|[0-9@*#?$!-])(?:/[A-Za-z0-9._~+,\-@]*)*")
+
+
+def redact_shell_tail(tail: str, redact_segment: Callable[[str], str]) -> str:
+    """Redact the command a shell separator introduces; ``tail`` starts with the separator.
+
+    The tail can glue further commands the same way, so walk it segment by segment and
+    run ``redact_segment`` (the assignment passes) on each segment once. Recursing into the full pass set
+    for every segment instead re-ran each pass on every shorter remainder, and a chain
+    of glued assignments blew up exponentially."""
+    parts, rest = [], tail
+    while rest:
+        # Keep the whole separator run (``&&``, ``||``, a lone ``;``/``|``/``&``/``)``):
+        # a remainder starting with a separator is one unsplittable segment to
+        # split_shell_value, which would put the recursion back on the table.
+        i = 0
+        while i < len(rest) and rest[i] in ";|&)":
+            i += 1
+        parts.append(rest[:i])
+        rest = rest[i:]
+        if not rest:
+            break
+        segment, rest = split_shell_value(rest)
+        parts.append(redact_segment(segment))
+    return "".join(parts)

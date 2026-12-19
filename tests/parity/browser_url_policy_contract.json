@@ -1,0 +1,254 @@
+{
+  "family": "browser_url_policy_contract",
+  "upstream_sha": "45b4acabd014fb2f57db0a4d14857d809522617e",
+  "description": "Fail-closed browser navigation admission rejects non-HTTP(S) schemes, embedded credentials, and private literal hosts, while domain allowlists and denylists match exact and subdomain hosts.",
+  "cases": [
+    {
+      "name": "default_policy_allows_http_and_https_public_hosts",
+      "input": {
+        "urls": [
+          "https://docs.example.invalid/page",
+          "http://docs.example.invalid/page"
+        ],
+        "allowlist": [],
+        "denylist": []
+      },
+      "expected": [
+        {
+          "allowed": true,
+          "normalized_url": "https://docs.example.invalid/page"
+        },
+        {
+          "allowed": true,
+          "normalized_url": "http://docs.example.invalid/page"
+        }
+      ]
+    },
+    {
+      "name": "default_policy_rejects_file_scheme",
+      "input": {
+        "urls": [
+          "file:///synthetic/example.invalid/page"
+        ],
+        "allowlist": [],
+        "denylist": []
+      },
+      "expected": [
+        {
+          "allowed": false,
+          "normalized_url": null
+        }
+      ]
+    },
+    {
+      "name": "default_policy_rejects_javascript_scheme",
+      "input": {
+        "urls": [
+          "javascript:alert(1)"
+        ],
+        "allowlist": [],
+        "denylist": []
+      },
+      "expected": [
+        {
+          "allowed": false,
+          "normalized_url": null
+        }
+      ]
+    },
+    {
+      "name": "default_policy_rejects_chrome_scheme",
+      "input": {
+        "urls": [
+          "chrome://synthetic-settings"
+        ],
+        "allowlist": [],
+        "denylist": []
+      },
+      "expected": [
+        {
+          "allowed": false,
+          "normalized_url": null
+        }
+      ]
+    },
+    {
+      "name": "default_policy_rejects_embedded_credentials",
+      "input": {
+        "urls": [
+          "https://synthetic-user:synthetic-pass@docs.example.invalid/page"
+        ],
+        "allowlist": [],
+        "denylist": []
+      },
+      "expected": [
+        {
+          "allowed": false,
+          "normalized_url": null
+        }
+      ]
+    },
+    {
+      "name": "default_policy_rejects_loopback_literal",
+      "input": {
+        "urls": [
+          "http://127.0.0.1/synthetic"
+        ],
+        "allowlist": [],
+        "denylist": []
+      },
+      "expected": [
+        {
+          "allowed": false,
+          "normalized_url": null
+        }
+      ]
+    },
+    {
+      "name": "default_policy_rejects_private_literal",
+      "input": {
+        "urls": [
+          "http://10.0.0.1/synthetic"
+        ],
+        "allowlist": [],
+        "denylist": []
+      },
+      "expected": [
+        {
+          "allowed": false,
+          "normalized_url": null
+        }
+      ]
+    },
+    {
+      "name": "default_policy_rejects_imds_literal",
+      "input": {
+        "urls": [
+          "http://169.254.169.254/synthetic-imds"
+        ],
+        "allowlist": [],
+        "denylist": []
+      },
+      "expected": [
+        {
+          "allowed": false,
+          "normalized_url": null
+        }
+      ]
+    },
+    {
+      "name": "allowlist_permits_exact_and_subdomain_hosts",
+      "input": {
+        "urls": [
+          "https://allowed.example.invalid/page",
+          "https://docs.allowed.example.invalid/page"
+        ],
+        "allowlist": [
+          "allowed.example.invalid"
+        ],
+        "denylist": []
+      },
+      "expected": [
+        {
+          "allowed": true,
+          "normalized_url": "https://allowed.example.invalid/page"
+        },
+        {
+          "allowed": true,
+          "normalized_url": "https://docs.allowed.example.invalid/page"
+        }
+      ]
+    },
+    {
+      "name": "allowlist_rejects_unlisted_host",
+      "input": {
+        "urls": [
+          "https://unlisted.example.invalid/page"
+        ],
+        "allowlist": [
+          "allowed.example.invalid"
+        ],
+        "denylist": []
+      },
+      "expected": [
+        {
+          "allowed": false,
+          "normalized_url": null
+        }
+      ]
+    },
+    {
+      "name": "denylist_blocks_exact_and_subdomain_hosts",
+      "input": {
+        "urls": [
+          "https://denied.example.invalid/page",
+          "https://docs.denied.example.invalid/page"
+        ],
+        "allowlist": [],
+        "denylist": [
+          "denied.example.invalid"
+        ]
+      },
+      "expected": [
+        {
+          "allowed": false,
+          "normalized_url": null
+        },
+        {
+          "allowed": false,
+          "normalized_url": null
+        }
+      ]
+    },
+    {
+      "name": "denylist_permits_other_reserved_domain",
+      "input": {
+        "urls": [
+          "https://permitted.example.invalid/page"
+        ],
+        "allowlist": [],
+        "denylist": [
+          "denied.example.invalid"
+        ]
+      },
+      "expected": [
+        {
+          "allowed": true,
+          "normalized_url": "https://permitted.example.invalid/page"
+        }
+      ]
+    },
+    {
+      "name": "rejects_empty_url",
+      "input": {
+        "urls": [
+          ""
+        ],
+        "allowlist": [],
+        "denylist": []
+      },
+      "expected": [
+        {
+          "allowed": false,
+          "normalized_url": null
+        }
+      ]
+    },
+    {
+      "name": "rejects_whitespace_url",
+      "input": {
+        "urls": [
+          "   "
+        ],
+        "allowlist": [],
+        "denylist": []
+      },
+      "expected": [
+        {
+          "allowed": false,
+          "normalized_url": null
+        }
+      ]
+    }
+  ]
+}

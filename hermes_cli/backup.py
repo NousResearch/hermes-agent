@@ -389,11 +389,28 @@ def _discard_failed_zip_members(zf: zipfile.ZipFile, filelist_len: int) -> None:
     zf.NameToInfo.update((info.filename, info) for info in zf.filelist)
 
 
+def _zip_arcname(arcname: str) -> str:
+    """Return an ``arcname`` that ``zipfile`` can UTF-8 encode.
+
+    WHY: ``os.walk`` hands back a filename whose bytes are not valid UTF-8 as lone surrogates
+    (``surrogateescape``), and ``zipfile`` then raises ``UnicodeEncodeError`` on it. That error
+    counted as a per-entry failure, so a single such file turned the whole pre-update backup into
+    an ``.incomplete.zip`` and the update continued without a backup. Escaping the undecodable code
+    points keeps the file's bytes in the archive under a ``\\xNN`` name; the content survives even
+    though the restored name differs from the on-disk one.
+    """
+    try:
+        arcname.encode("utf-8")
+    except UnicodeEncodeError:
+        return arcname.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
+    return arcname
+
+
 def _write_zip_file(zf: zipfile.ZipFile, path: Path, arcname: str) -> None:
     """Write one member while keeping a failed partial write out of the central directory."""
     filelist_len = len(zf.filelist)
     try:
-        zf.write(path, arcname=arcname)
+        zf.write(path, arcname=_zip_arcname(arcname))
     except Exception:
         _discard_failed_zip_members(zf, filelist_len)
         raise

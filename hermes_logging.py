@@ -656,7 +656,12 @@ def _new_file_handler(
         # and every emit re-triggers the WinError 32 rename failure (#44873).
         max_bytes, backup_count = 0, 0
     handler = _ManagedRotatingFileHandler(
-        str(path), maxBytes=max_bytes, backupCount=backup_count, encoding="utf-8"
+        str(path), maxBytes=max_bytes, backupCount=backup_count, encoding="utf-8",
+        # A record can carry text the log encoding cannot represent: os.walk returns filenames
+        # with invalid UTF-8 as lone surrogates, and a strict stream raises UnicodeEncodeError
+        # inside logging's emit, which drops the record and prints a traceback to stderr.
+        # Escaping keeps the line and the diagnosis readable.
+        errors="backslashreplace",
     )
     handler.setLevel(level)
     handler.setFormatter(formatter)

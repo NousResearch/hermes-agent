@@ -33,7 +33,9 @@ from agent.context_engine import CompactionProgressText, automatic_compaction_st
 from agent.context_engine.host import (
     PENDING_CONTEXT_ENGINE_NOTIFICATION, CompactionLifecycle, DeferredEngineNotice, start_engine_attempt,
 )
-from agent.conversation_compression_codex import _compress_context_via_codex_app_server
+from agent.conversation_compression_codex import (
+    _compress_context_via_codex_app_server, _maybe_route_delegated_compaction,
+)
 from agent.native_manual_compaction import has_new_native_compaction_checkpoint, wrap_compress_with_native_manual
 from agent.turn_identity_projection import compress_keeping_turn, publish_selected_candidate, record_selection
 from agent.conversation_compression_deadline import (
@@ -3893,24 +3895,15 @@ def compress_context(
         approx_tokens=approx_tokens, overflow_reason=overflow_reason,
     )
 
-    # Codex owns the real thread; route compaction to its own compact (config
-    # compression.codex_app_server_auto). Memory handoff is Hermes-only: no native
-    # summary prompt to inject into. `is True`: MagicMock attributes are truthy.
+    # Delegated runtimes may own the authoritative thread and/or decline Hermes compaction.
+    # `is True`: MagicMock attributes are truthy.
     checkpoint_required = getattr(agent, "compression_checkpoint_required", False) is True
-    if getattr(agent, "api_mode", None) == "codex_app_server":
-        if checkpoint_required:
-            blocked = _checkpoint_blocked(
-                "codex_app_server owns the authoritative thread and does not expose a truthful pre-compaction transcript boundary"
-            )
-            _emit_bypassed_attempt_telemetry(
-                agent, attempt.started_at, commit_status="aborted", failure_class=f"exception:{type(blocked).__name__}",
-                approx_tokens=approx_tokens, route="codex_app_server", attempt_seed=attempt.seed,
-            )
-            raise blocked
-        return _route_codex_compaction(
-            agent, messages, system_message, commit_fence=commit_fence, attempt=attempt, approx_tokens=approx_tokens,
-            task_id=task_id, force=force,
-        )
+    delegated_outcome = _maybe_route_delegated_compaction(
+        agent, messages, system_message, checkpoint_required=checkpoint_required, commit_fence=commit_fence,
+        attempt=attempt, approx_tokens=approx_tokens, task_id=task_id, force=force, route_codex=_route_codex_compaction,
+    )
+    if delegated_outcome is not None:
+        return delegated_outcome
 
     # All automatic entrypoints honor compressor cooldown/breaker state; hygiene's
     # fresh AIAgent loads the persisted streak via bind_session_state() first.

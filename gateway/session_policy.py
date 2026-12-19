@@ -755,8 +755,10 @@ def _resolve_toolsets(params, config, source, safe_mode, coding_posture=False, b
         if 'desktop_ui' in explicit and source != 'gui':
             _refuse('toolsets', f'desktop_ui is only available on the Desktop, not on {source}')
         config.setdefault('platform_toolsets', {})['acp' if source == 'acp' else 'cli'] = explicit
+    from tools.toolsets import saved_preset
+    preset = explicit is None and saved_preset(config, 'acp' if source == 'acp' else 'cli')
     posture = None
-    if explicit is None and coding_posture:
+    if explicit is None and coding_posture and not preset:
         from agent.coding_context import focus_toolsets
         posture = focus_toolsets(config)
     enabled = set(posture) if posture is not None else _get_platform_tools(config, 'acp' if source == 'acp' else 'cli')
@@ -774,7 +776,7 @@ def _resolve_toolsets(params, config, source, safe_mode, coding_posture=False, b
         effective = {t for name in enabled for t in resolve_toolset(name)}
         if not requested <= effective:
             _refuse('toolsets', f"not available on this surface: {', '.join(sorted(requested - effective))}")
-    if explicit is None and source in {'tui', 'gui'}:
+    if explicit is None and source in {'tui', 'gui'} and not preset:
         # Same surface toolsets as the native TUI factory, without its env inference.
         # The fold-in lands after _get_platform_tools subtracted agent.disabled_toolsets, so
         # subtract again or `disabled_toolsets: [project]` is a no-op here (#54433).

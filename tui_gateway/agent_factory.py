@@ -419,8 +419,8 @@ def _browse_preset_saved() -> bool:
     must not swap in its toolsets in a code workspace, or a typed-only profile silently gains shell/files."""
     with contextlib.suppress(Exception):
         from hermes_cli.config import load_config
-        saved = (load_config().get("platform_toolsets") or {}).get("cli")
-        return isinstance(saved, (list, tuple)) and "browse" in saved
+        from tools.toolsets import saved_preset
+        return saved_preset(load_config())
     return False
 
 

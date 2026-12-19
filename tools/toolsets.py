@@ -90,6 +90,13 @@ CLIENT_SURFACE_TOOLSETS = frozenset({"project", "desktop_ui", "catalog"})
 # Named presets a profile saves in platform_toolsets to choose a whole constrained surface.
 PRESET_TOOLSETS = frozenset({"browse"})
 
+
+def saved_preset(config: dict, platform: str = "cli") -> bool:
+    """The profile saved a preset in ``platform_toolsets.<platform>``: it is the whole surface, so session
+    builders skip the coding posture and the client fold-in instead of widening it."""
+    saved = (config.get("platform_toolsets") or {}).get(platform) if isinstance(config, dict) else None
+    return isinstance(saved, (list, tuple)) and bool(PRESET_TOOLSETS.intersection(map(str, saved)))
+
 # Core toolset definitions: individual tools or references to other toolsets.
 TOOLSETS = {
     # Basic toolsets - individual tool categories

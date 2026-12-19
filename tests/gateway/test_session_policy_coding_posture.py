@@ -129,3 +129,14 @@ def test_a_following_session_takes_a_profile_coding_context_change(project, tmp_
     assert policy.current_toolsets(policy.config(authority, secrets=False)) == ('coding',)
     (home / 'config.yaml').write_text(json.dumps({**config, 'agent': {'coding_context': 'off'}}))
     assert policy.current_toolsets(policy.config(authority, secrets=False)) == ('terminal',)
+
+
+def test_browse_preset_profile_is_the_whole_desktop_surface(project):
+    """A profile saved as the browse preset gets neither the coding posture nor the Desktop pane tools; an
+    expert profile in the same workspace keeps both."""
+    browse = {'agent': {'coding_context': 'focus'}, 'platform_toolsets': {'cli': ['browse', 'delegation']},
+              'mcp_servers': {'probe': {'command': 'true'}}}
+    policy = create({'source': 'gui', 'cwd': str(project)}, browse)
+    assert set(policy.toolsets) == {'browse', 'delegation'}
+    expert = create({'source': 'gui', 'cwd': str(project)}, FOCUS)
+    assert {'coding', 'desktop_ui'} <= set(expert.toolsets)

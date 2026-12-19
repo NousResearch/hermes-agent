@@ -3,18 +3,7 @@ title: Skynet Prompt
 repo: https://github.com/Skynet-Club/skynet-prompt
 sha: 3006d69a1beecf464ab2d1ac128e96dd31d57b4f
 subdir: hermes-plugin
-description: >-
-  Sourced prompt-engineering picker for the Hermes Desktop composer: 99 prompts in
-  9 scenes (Goal, Depth, Breadth, Constraints, Evidence, Check, Reader, Execution,
-  Time), each with Chinese and English text and an author/source link; Tab toggles the
-  whole panel between 中文 and English. Open with `；；` / `;;` at the end of the draft,
-  Ctrl+Alt+P, or the command palette; Enter inserts the Chinese text verbatim at the
-  caret. 75 verbatim quotes, 17 paraphrases, 7 unverified attributions kept with their
-  evidence class. Desktop-only plugin. Disclosure: no network requests, filesystem
-  access, shell, stored credentials, telemetry or self-updater; uses only the Desktop
-  plugin SDK (composer panel, keybind, palette entry, host.composer, host.notify) plus
-  a 350 ms draft-poll timer that detects the trigger sentinel while the plugin is
-  enabled, and a keydown listener only while the picker is open.
+description: "Sourced prompt-engineering picker for the Hermes Desktop composer: 99 prompts in 9 scenes (Goal, Depth, Breadth, Constraints, Evidence, Check, Reader, Execution, Time), each with Chinese and English text and an author/source link; Tab toggles the whole panel between 中文 and English. Open with `；；` / `;;` at the end of the draft, Ctrl+Alt+P, or the command palette; Enter inserts the Chinese text verbatim at the caret. 75 verbatim quotes, 17 paraphrases, 7 unverified attributions kept with their evidence class. Desktop-only plugin. Disclosure — While enabled, reads the focused draft locally every 350 ms and removes a trailing ;; or ；； plus adjacent trailing whitespace to open the picker. Handles keyboard navigation while open. Inserts Chinese text even in English view, without sending it. Review before submitting; some templates describe consequential actions. No network, shell, credential or filesystem access."
 maintainer: Skynet-Club
 tier: community
 category: desktop

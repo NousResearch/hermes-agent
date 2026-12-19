@@ -1,0 +1,62 @@
+# Configuração da Consultora de Cardápio da Dona Maria.
+# Cada bloco aponta o ADR que o justifica (docs/adr/).
+#
+# Este arquivo é o modelo versionado. O Hermes reescreve o config.yaml em uso
+# (ADR 0007), então o lançador (consultora/hermes_local.py) copia este modelo
+# para config.yaml a cada início. Mude aqui, não no config.yaml.
+
+# ADR 0001: GPT-6.2 Sol pela API da OpenAI, OpenRouter como fallback.
+model:
+  provider: "openai-api"
+  default: "gpt-6.2-sol"
+fallback_providers:
+  - provider: openrouter
+    model: openai/gpt-6.2-sol
+
+# ADR 0007: só as tools necessárias. A lista de permissão não segura toolset de
+# plugin (mobile_device, a2a); quem segura é a lista de bloqueio.
+platform_toolsets:
+  cli: [web, skills, clarify, cardapio]
+agent:
+  # ADR 0006: sem isto o Hermes poria instruções de programação e o estado do
+  # git no prompt, por a consultora rodar dentro de um repositório de código.
+  coding_context: "off"
+  disabled_toolsets: [terminal, file, code_execution, browser, delegation, cronjob,
+                      memory, session_search, vision, image_gen, tts, todo,
+                      computer_use, connections, kanban, video, video_gen, x_search,
+                      mobile_device, a2a]
+
+# ADR 0002: contas e estado em um servidor MCP deste repositório.
+# As quatro variáveis são caminhos absolutos gravados no .env pelo script de setup.
+# O gateway do Hermes resolve ${VAR} pelo .env de cada perfil, não pelo shell.
+mcp_servers:
+  cardapio:
+    command: "${CONSULTORA_PYTHON}"
+    args: ["-m", "cardapio.servidor"]
+    cwd: "${CONSULTORA_DIR}"
+    env:
+      ESTADO_PATH: "${ESTADO_PATH}"
+      DESPENSA_XLSX: "${DESPENSA_XLSX}"
+    # O servidor não tem recursos nem prompts; sem isto o Hermes mostraria ao
+    # modelo quatro tools utilitárias a mais (ADR 0002).
+    tools:
+      resources: false
+      prompts: false
+
+# ADR 0004: a memória é o arquivo de estado; a do Hermes fica desligada, e o
+# agente não cria nem arruma skills por conta própria.
+memory:
+  memory_enabled: false
+  user_profile_enabled: false
+auxiliary:
+  background_review:
+    enabled: false
+curator:
+  enabled: false
+skills:
+  write_approval: true
+
+# ADR 0005: busca e extração pelo Tavily, sem revezamento de provedor.
+web:
+  backend: "tavily"
+  keyless_fallback: false

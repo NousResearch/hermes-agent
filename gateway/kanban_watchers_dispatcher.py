@@ -34,8 +34,11 @@ class _DispatcherSettings:
     """``kanban.*`` dispatch settings, resolved at boot.
 
     The concurrency caps (``max_spawn``, ``max_in_progress``,
-    ``max_in_progress_per_profile``) are re-read every tick by
-    :meth:`_KanbanDispatcher.refresh_caps`; everything else needs a restart.
+    ``max_in_progress_per_profile``) and ``default_assignee`` are re-read every
+    tick by :meth:`_KanbanDispatcher.refresh_caps`; everything else needs a
+    restart. (A frozen ``default_assignee`` left unassigned ready cards parked
+    silently for hours after the key was set post-boot — the dispatcher never
+    saw them and its stuck-warning only counts assigned rows.)
     """
 
     interval: float
@@ -140,10 +143,25 @@ def _positive_cap(key: str, raw: Any) -> Optional[int]:
     return value
 
 
+_KEEP_ASSIGNEE = object()
+
+
+def _assignee_cap(raw: Any) -> Any:
+    # A non-string default_assignee is a typo, not a profile name: keep the live
+    # one, without rejecting the read (that would also drop a max_spawn: 0 pause).
+    # Empty/blank means "no fallback, skip unassigned cards" (the schema default).
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        return _KEEP_ASSIGNEE
+    return raw.strip() or None
+
+
 _LIVE_CAP_PARSERS = {
     "max_spawn": _spawn_cap,
     "max_in_progress": lambda raw: _kbd().resolve_max_in_progress(_positive_cap("max_in_progress", raw)),
     "max_in_progress_per_profile": lambda raw: _positive_cap("max_in_progress_per_profile", raw),
+    "default_assignee": _assignee_cap,
 }
 
 
@@ -223,7 +241,13 @@ class _KanbanDispatcher:
                 logger.warning("kanban dispatcher: cap re-read skipped (%s); keeping the current caps", exc)
                 self._cap_read_warned = True
             return
-        self._cap_read_warned = False
+        keep_assignee = live["default_assignee"] is _KEEP_ASSIGNEE
+        if keep_assignee:
+            del live["default_assignee"]
+            if not self._cap_read_warned:
+                logger.warning("kanban dispatcher: kanban.default_assignee is not a string; keeping %r",
+                               self.settings.default_assignee)
+        self._cap_read_warned = keep_assignee
         for key, value in live.items():
             old = getattr(self.settings, key)
             if value != old:

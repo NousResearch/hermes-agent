@@ -21,7 +21,7 @@ from agent.turn_context import export_current_turn_boundary
 class _Agent:
     def __init__(self, turn_id="session:task:abcd1234"):
         self._current_turn_id = turn_id
-        self._persist_user_message_idx = None
+        self._persist_user_message_idx = self._current_turn_message_uid = None
 
 
 @pytest.mark.parametrize("user_message, messages, expected_idx", [

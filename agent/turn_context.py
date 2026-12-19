@@ -418,7 +418,7 @@ def export_current_turn_boundary(agent: Any, result: Any, user_message: Any) -> 
         return result
     from session_rules.turns import turn_row_index
 
-    if (idx := turn_row_index(messages, getattr(agent, "_current_turn_message_uid", None))) >= 0:
+    if (idx := turn_row_index(messages, agent._current_turn_message_uid)) >= 0:
         result["turn_id"] = turn_id
         result["current_turn_user_idx"] = idx
         result["current_turn_message_uid"] = agent._current_turn_message_uid
@@ -959,7 +959,7 @@ def _withhold_blocked_prompt(agent: Any, turn_user_msg: dict[str, Any], typed: A
         handoff = flatten_message_text(_handoff_only_content(content)).strip()
         withheld = f"{handoff}\n\n{PRE_LLM_BLOCK_WITHHELD_PROMPT}" if handoff else PRE_LLM_BLOCK_WITHHELD_PROMPT
     else:
-        turn_uid = getattr(agent, "_current_turn_message_uid", None)
+        turn_uid = agent._current_turn_message_uid
         typed = _content_with_turn_override(turn_user_msg, content, typed, turn_uid)
         withheld, spans = _turn_override(turn_user_msg, content, PRE_LLM_BLOCK_WITHHELD_PROMPT, turn_uid)
     metadata = turn_user_msg.get("display_metadata")

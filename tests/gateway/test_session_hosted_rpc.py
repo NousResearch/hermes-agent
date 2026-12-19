@@ -307,6 +307,10 @@ def test_queued_cancellation_is_a_cancelled_receipt_not_storage_unavailable(host
     authority.persistence.admissions.settle(epoch=authority.epoch, admission_id=row.admission_id, generation=row.generation, outcome='completed', result=None)
     with pytest.raises(AuthorityRefusal, match='storage_unavailable'):
         rpc.history(**coords, session_id=sid)
+    # Once there is no live callback, an old receipt must not poison room reads.
+    rpc.callbacks.pop(row.admission_id)
+    assert rpc.info(**coords, session_id=sid)['status'] == 'idle'
+    assert not any(item.get('task_id') == 'task2' for item in rpc.history(**coords, session_id=sid))
 
 
 def test_room_member_turns_cannot_block_on_an_unanswerable_clarify(hosted_owner, monkeypatch):

@@ -95,10 +95,14 @@ class HostedControls:
             return super().retry_room_task(
                 room_id, task_id=task_id, member_id=member_id, execution_generation=execution_generation)
         local = not self._member_is_peer(room_id, member_id)
+        recovered = None
         if local:
-            # Every daemon is asked before the policy lock (a reverse RPC under it deadlocks real
-            # gateways); a deferred turn is never admitted meanwhile, and the requeue is fenced.
+            # Reverse RPCs must run outside the policy lock. Recover the exact
+            # attempt before allowing a replay of work that may already be done.
             self._local_retry_probe(room_id, member_id, task_id, execution_generation)
+            candidate, candidate_binding = self._control_task(room_id, member_id, task_id, execution_generation)
+            if candidate['status'] == 'deferred':
+                recovered = self.runtime._inspect_recovery_session(candidate_binding, candidate).terminal
         with self._policy_lock:
             task, binding = self._control_task(room_id, member_id, task_id, execution_generation)
             # Unknown is not non-admission. Never advance its hosted generation
@@ -109,6 +113,15 @@ class HostedControls:
                 raise AuthorityRefusal('stale_generation')
             if local:
                 lease = self.runtime._ensure_lease(binding)
+                if recovered is not None:
+                    reopened = self.runtime._fenced(tasks.reopen_deferred_task, None, task, lease)
+                    if recovered.status == 'cancelled':
+                        result = self.runtime._fenced(tasks.resolve_indeterminate_cancellation,
+                            binding, reopened, lease, cancel_id=f'recovered:{execution_generation}')
+                    else:
+                        result = self.runtime._resolve_indeterminate(binding, reopened, lease, recovered)
+                    self.runtime.wakeup()
+                    return result
                 return self.runtime._requeue(tasks.requeue_deferred_task, task, lease, room_id)
         return self._retry_peer(binding, task)
 

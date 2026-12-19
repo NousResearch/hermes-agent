@@ -134,11 +134,14 @@ class HostedRoomAuthorityRPC:
             result.append((row, identity, generation))
         return result
 
-    def _terminal(self, row, task, generation, *, notify=True):
+    def _terminal(self, row, task, generation, *, notify=True, skip_missing_history=False):
         from gateway.session_results import admission_result
         saved = admission_result(authority_persistence(self.authority), row['admission_id'])
         # Unknown discard and queued cancellation never ran: no result exists to recover.
         if saved is None and row['outcome'] not in _RESULTLESS_OUTCOMES:
+            # History may outlive its result cache. Do not fabricate a receipt.
+            if skip_missing_history and row['admission_id'] not in self.callbacks:
+                return None
             raise AuthorityRefusal('storage_unavailable')
         value = saved['result'] if saved is not None else {}
         status = {'completed': 'settled', 'interrupted': 'cancelled', 'cancelled': 'cancelled'}.get(row['outcome'], 'failed')
@@ -212,8 +215,9 @@ class HostedRoomAuthorityRPC:
             self.ref, lambda: list(local_history(self.authority, self.ref, prepared)))
         for row, task, generation in rows:
             if row['status'] == 'terminal':
-                receipt = self._terminal(row, task, generation)
-                history.append({**receipt, 'role': 'assistant', 'content': receipt['text']})
+                receipt = self._terminal(row, task, generation, skip_missing_history=True)
+                if receipt is not None:
+                    history.append({**receipt, 'role': 'assistant', 'content': receipt['text']})
         return history
 
     async def _results(self, params):
@@ -246,7 +250,7 @@ class HostedRoomAuthorityRPC:
         rows = self._rows()
         for row, task, generation in rows:
             if row['status'] == 'terminal':
-                self._terminal(row, task, generation)
+                self._terminal(row, task, generation, skip_missing_history=True)
         current = next(((row, task, generation) for row, task, generation in rows if row['status'] in {'started', 'unknown', 'queued'}), None)
         result = {'active': current is not None and current[0]['status'] != 'unknown',
                   'task_id': current[1].task_id if current else None,

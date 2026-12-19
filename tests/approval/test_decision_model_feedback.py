@@ -376,7 +376,8 @@ def test_the_pass_notice_says_so_when_no_rule_scored():
 def test_the_down_notice_is_the_plain_sentence():
     assert decision_model_notify.notice_model_down(SESSION) == (
         "**Decision model: not answering**\n"
-        "Approvals are back to the normal prompt; the model gave no answer for the last 5 commands.")
+        "The model gave no answer for the last 5 commands. Approvals are unchanged; "
+        "scores are missing from the decision log.")
 
 
 def test_delivery_without_a_transport_is_best_effort():

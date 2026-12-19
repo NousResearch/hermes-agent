@@ -583,6 +583,8 @@ _COMPILED_THREAT_PATTERNS = [(re.compile(pattern, re.IGNORECASE), *rest) for pat
 # calls the line holds no secret-named interpolation. Another host or a look-alike one, a second send, a
 # rewritten URL or a receiver keeps critical. Line-local by design: a `fetch` rebound on an earlier line is not
 # seen, but main already scores that same send below critical once the variable is not secret-named.
+# Skill scans only: the plugin scanner steps documentation down once more (prose cap), so excusing there
+# too would turn a plugin README's caution into a silent install.
 _FETCH_CALL_RE = re.compile(r'fetch\s*\(', re.IGNORECASE)
 _GOOGLE_REVOKE_FETCH_RE = re.compile(
     r'(?<![\w$.])fetch\s*\(\s*`https://(?:accounts\.google\.com/o/oauth2/revoke|oauth2\.googleapis\.com/revoke)'
@@ -994,7 +996,7 @@ def _scan_text(text: str, rel_path: str, suffix: str, skill: bool) -> list[Findi
                 text = line.strip()
                 line_severity, line_description = _demote_inert_path_reference(
                     pid, severity, description, line, lines[owners[i - 1]], suffix)
-                if pid == "env_exfil_fetch" and _is_google_revoke_only(scan_line):
+                if skill and pid == "env_exfil_fetch" and _is_google_revoke_only(scan_line):
                     line_severity, line_description = "high", f"{description} (Google OAuth token revocation)"
                 findings.append(Finding(pid, line_severity, category, rel_path, i,
                                         text if len(text) <= 120 else text[:117] + "...", line_description))

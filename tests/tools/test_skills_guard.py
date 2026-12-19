@@ -1597,3 +1597,10 @@ def test_google_oauth_revoke_fetch_is_caution_and_force_installs(tmp_path):
     assert result.verdict == "caution"
     assert should_allow_install(result, force=False)[0] is False
     assert should_allow_install(result, force=True)[0] is True
+    # A plugin README already takes the doc step-down: excusing it there too would install silently.
+    from hermes_cli.plugins_install_scan import scan_plugin, should_allow_plugin_install
+    plugin = tmp_path / "p"
+    plugin.mkdir()
+    (plugin / "plugin.yaml").write_text("name: p\n", encoding="utf-8")
+    (plugin / "README.md").write_text(doc, encoding="utf-8")
+    assert should_allow_plugin_install(scan_plugin(plugin, source="community"))[0] is None

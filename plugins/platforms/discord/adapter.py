@@ -3257,6 +3257,45 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             return None
         return member.voice.channel
 
+    async def get_voice_channel_by_name(self, guild_id: int, name: str):
+        """Return a voice channel in the guild matching ``name``, or None.
+
+        Matching is case-insensitive: an exact match wins, else a unique
+        substring match. Ambiguous names return None rather than guessing.
+        """
+        if not self._client or not name:
+            return None
+        guild = self._client.get_guild(guild_id)
+        if not guild:
+            return None
+        wanted = name.strip().lower()
+        if not wanted:
+            return None
+        voice_channels = list(getattr(guild, "voice_channels", []))
+        for channel in voice_channels:
+            if str(getattr(channel, "name", "")).lower() == wanted:
+                return channel
+        partial = [
+            channel for channel in voice_channels
+            if wanted in str(getattr(channel, "name", "")).lower()
+        ]
+        if len(partial) == 1:
+            return partial[0]
+        return None
+
+    def get_first_guild_id(self) -> Optional[int]:
+        """Return the id of the only guild the bot is in, else None.
+
+        Resolves a target guild for a named voice join triggered from a context
+        with no guild (a DM or a scheduled job). Ambiguous with multiple guilds.
+        """
+        if not self._client:
+            return None
+        guilds = list(getattr(self._client, "guilds", []))
+        if len(guilds) == 1:
+            return guilds[0].id
+        return None
+
     def _cancel_voice_timeout(self, guild_id: int) -> None:
         task = self._voice_timeout_tasks.pop(guild_id, None)
         if task:

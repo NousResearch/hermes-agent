@@ -1,30 +1,32 @@
 # Golden parity fixtures
 
-Each fixture is a UTF-8 JSON object with these fields:
+Each fixture is a UTF-8 JSON object under `tests/parity/` consumed directly by a checked-in golden test. Fixtures share these fields:
 
 - `upstream_sha`: the full pinned source revision recorded by that fixture.
 - `family`: the stable fixture family identifier.
 - `description`: a short statement of the covered contract.
 - `cases`: an ordered array of case records. Every record has a unique `name`.
 
-The 9 checked-in fixture families are:
+`storage_wal_quarantine_contract.json` also carries an integer `version` field, currently `1`.
 
-- `mask_response_size_phrases`
-- `session_rules_wire_strings`
-- `locale_catalog_keys`
-- `locale_tui_overlay_keys`
-- `project_verify_contract`
-- `slack_socket_contract`
-- `a2a_jsonrpc_contract`
-- `telegram_media_contract`
-- `storage_wal_dedupe_contract`
+The 11 checked-in fixture families are:
+
+| Fixture | Golden test | Covered contract |
+|---|---|---|
+| `a2a_jsonrpc_contract.json` | `crates/hermes-gateway/tests/parity_golden_a2a.rs` | Bearer-token validation, card wire metadata, and deterministic JSON-RPC validation responses. |
+| `i18n_runtime_hints_contract.json` | `crates/hermes-tui/tests/parity_golden_i18n_hints.rs` | Optional catalog keybinding-hint translation, missing-key fallback, and single-line control and bidirectional-text stripping. |
+| `locale_catalog_keys.json` | `crates/hermes-core/tests/parity_golden.rs` | Sorted top-level and flattened translation keys for each base locale catalog, including required shared keys. |
+| `locale_tui_overlay_keys.json` | `crates/hermes-core/tests/parity_golden.rs` | Sorted top-level and flattened key sets for the 16 TUI locale overlay catalogs. |
+| `mask_response_size_phrases.json` | `crates/hermes-providers/tests/parity_golden.rs` | Exact response-only size-phrase masking boundaries. |
+| `project_verify_contract.json` | `crates/hermes-terminal/tests/parity_golden_verify.rs` | Exact argv-only recipe, loopback readiness URL, and container service output parsing contracts. |
+| `session_rules_wire_strings.json` | `crates/hermes-core/tests/parity_golden.rs` | Ordered continuation-reason wire identifiers. |
+| `slack_socket_contract.json` | `crates/hermes-gateway/tests/parity_golden_slack.rs` | Socket Mode envelope parsing and fail-closed interactive clicker allowlist contracts. |
+| `storage_wal_dedupe_contract.json` | `crates/hermes-storage/tests/parity_golden_wal_dedupe.rs` | Insert-once deduplication, presence lookup, timestamp pruning, key validation, and state-store quick-check contracts on an in-memory store. |
+| `storage_wal_quarantine_contract.json` | `crates/hermes-storage/tests/parity_golden_wal_quarantine.rs` | Closed-store WAL quarantine, recovery, and integrity behavior. |
+| `telegram_media_contract.json` | `crates/hermes-gateway/tests/parity_golden_telegram_media.rs` | File-path validation and inbound media reference extraction contracts. |
 
 Masking cases contain `input` and `expected` strings. Continuation cases contain `expected` wire strings in contract order. Locale cases contain `top_level_key_count`, `top_level_keys`, `flattened_key_count`, `flattened_keys`, and `required_shared_keys`. Locale key arrays are sorted and duplicate-free; each count equals the corresponding array length.
 
-Run the golden checks with:
+Run the golden tests for the packages named by the table's test paths.
 
-```sh
-cargo test -p hermes-core -p hermes-providers -p hermes-terminal -p hermes-storage -p hermes-gateway --locked
-```
-
-Fixtures use only fixed inputs from the pinned revision. Generation and evaluation must not use network access, wall-clock time, random values, or environment-dependent data. Any future seeded input must use a fixed seed. Set-like arrays are sorted, contract arrays preserve their specified order, and repeated evaluation must produce byte-identical results. The Rust tests consume the JSON directly and require no additional language runtime.
+Fixtures use only fixed inputs from the pinned revision. Generation and evaluation must not use network access, wall-clock time, random values, or environment-dependent data. Any future seeded input must use a fixed seed. Set-like arrays are sorted, contract arrays preserve their specified order, and repeated evaluation must produce byte-identical results. The checked-in tests consume the JSON directly and require no additional runtime.

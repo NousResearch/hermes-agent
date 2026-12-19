@@ -2,9 +2,26 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `8bd598e61082fe27bb44a5fe72422c446426a424`
+Pinned commit: `ed4f0e502b7bd81fc336b909868b1aa76098d07b`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `ed4f0e502b7`
+
+The interval `8bd598e61082fe27bb44a5fe72422c446426a424..ed4f0e502b7bd81fc336b909868b1aa76098d07b` contains **4 non-merge commits** (**4 total** including **0 merge commits**). The individual commit diffs touch **22 commit-file entries** across **13 distinct paths** and sum to **`+737/-117`**; the net tree delta is **13 files**, **`+644/-24`** (**net `+620`**), because successive commits revise the same notification-tray and mobile-notice paths. The cumulative interval `580460aaab995a8091689a1ef53f4fe0191d97eb..ed4f0e502b7bd81fc336b909868b1aa76098d07b` contains **2,502 non-merge commits** (**2,660 total** including **158 merge commits**). Its individual non-merge commit diffs touch **8,668 commit-file entries** across **3,157 distinct path entries** and sum to **`+204,705/-53,883`**; the net tree delta is **3,124 files**, **`+179,838/-29,016`** (**net `+150,822`**). Neither interval changes a `.rs` path. The 4 commits change no `skills/` or `optional-skills/` path; their only `locales/` change adds five Desktop keys. The cumulative net delta's **3** `skills/`, **7** `optional-skills/`, and **35** `locales/` paths include that pre-existing Desktop key file. No Rust source was changed.
+
+The 4 commits form one desktop notification-tray series: the first introduces the Hermes Mobile item and paid-plan cloud offer, the next two make plan lookup retryable and identity-scoped, and the last links the offer directly to the plan-included transfer section. Every commit is listed once below with its file count and `+/-` total.
+
+| Upstream commit | Subsystem | Files | `+/-` | Change |
+|---|---|---:|---:|---|
+| `3337849207f` | mobile notice and plan offer | 7 | `+317/-15` | Adds a Hermes Mobile tray card with translated copy, a paid Nous Portal plan offer, a secondary action, and Desktop coverage. |
+| `f68d57ff976` | plan lookup retry | 2 | `+17/-7` | Retries refused or failed Nous Portal plan lookups on a later tray opening while retaining successful free or paid answers. |
+| `051b6c17d08` | identity-scoped plan lookup | 6 | `+334/-65` | Scopes plan answers to connection, profile, and signed-in account; drops late answers, refreshes after sign-in or plan changes, hides the offer on free-tier or cloud routes, and preserves seen or cleared state across disconnects. |
+| `ed4f0e502b7` | plan transfer deep link | 7 | `+69/-30` | Routes the paid offer to the Transfer to Hermes Cloud section under Backup & Transfer, scrolls and focuses that section, and updates translated copy. |
+
+### Rust counterpart review
+
+All four commits change Electron Desktop TypeScript, styles, tests, and Desktop locale keys only. This workspace has no `apps/desktop/` tree, notification tray, Nous Portal billing client, mobile-application notice, or Backup & Transfer surface. The mobile and cloud plan-transfer behavior therefore has no Rust counterpart and requires no follow-up card. No Rust source was changed.
 
 ## Synchronization through `8bd598e6108`
 

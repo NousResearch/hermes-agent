@@ -1183,8 +1183,8 @@ impl AIAgent {
                 "too many sessions with queued steering instructions".to_owned(),
             ));
         }
-        let queue = queues.entry(session_id.clone()).or_default();
-        if queue.len() >= MAX_STEERING_PER_SESSION {
+        let existing_count = queues.get(session_id).map_or(0, Vec::len);
+        if existing_count >= MAX_STEERING_PER_SESSION {
             return Err(HermesError::Validation(format!(
                 "session already has {MAX_STEERING_PER_SESSION} queued steering instructions"
             )));
@@ -1195,13 +1195,16 @@ impl AIAgent {
             .map_err(|_| {
                 HermesError::Validation("steering ticket identifier space exhausted".to_owned())
             })?;
-        queue.push(SteerTicket {
-            id,
-            origin,
-            text: text.to_owned(),
-            read: false,
-            held: false,
-        });
+        queues
+            .entry(session_id.clone())
+            .or_default()
+            .push(SteerTicket {
+                id,
+                origin,
+                text: text.to_owned(),
+                read: false,
+                held: false,
+            });
         Ok(id)
     }
 
@@ -1265,6 +1268,7 @@ impl AIAgent {
     /// Returned tickets are marked read. Held unread tickets remain parked in
     /// their original relative order for later withdrawal or inspection. An
     /// empty per-session queue is removed.
+    #[must_use]
     pub fn drain_unheld_steers(&self, session_id: &SessionId) -> Vec<SteerTicket> {
         let mut queues = match self.steer_tickets.lock() {
             Ok(queues) => queues,

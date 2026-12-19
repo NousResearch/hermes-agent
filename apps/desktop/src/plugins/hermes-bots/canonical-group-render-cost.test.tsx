@@ -30,10 +30,14 @@ vi.mock('./group-room-status', async importOriginal => {
 const historyRenders = vi.hoisted(() => ({ count: 0 }))
 vi.mock('./canonical-group-history', async importOriginal => {
   const real = await importOriginal<typeof History>()
+  const { memo } = await import('react')
+  const Observed = memo((props: Parameters<typeof real.CanonicalGroupHistory>[0]) => {
+    historyRenders.count++
 
-  return { ...real, CanonicalGroupHistory: (props: Parameters<typeof real.CanonicalGroupHistory>[0]) => { historyRenders.count++
+    return <real.CanonicalGroupHistory {...props} />
+  })
 
-    return real.CanonicalGroupHistory(props) } }
+  return { ...real, CanonicalGroupHistory: Observed }
 })
 vi.mock('@hermes/plugin-sdk', async () => {
   const { pluginSdkMock, createGroupGateway } = await import('./group-test-utils')
@@ -306,4 +310,49 @@ it('preserves fractional start and progress times through elapsed, stall and rec
   view.rerender(<ul><MemberStatusChip {...props} status={{ kind: 'working', startedAt: 1000.1, lastSignAt: 1120.9 }} /></ul>)
   expect(view.container.querySelector('li')?.getAttribute('data-member-status')).toBe('working')
   expect(view.container.textContent).toContain('2m00s')
+})
+
+it('does not re-render CanonicalGroupHistory while typing in the composer', async () => {
+  request.mockImplementation(async (_route, method) => method === 'groups.state'
+    ? { room: { name: 'Room', members, latest_seq: 1 }, driver_status: {} }
+    : method === 'groups.log'
+      ? { events: [{ seq: 1, event_id: 'u1', kind: 'message.user', actor: { kind: 'user', id: 'u' }, payload: { text: 'hi', thread_id: 't' } }] }
+      : {})
+  render(<CanonicalGroupWorkspace binding={binding} />)
+  const input = await screen.findByRole('textbox') as HTMLTextAreaElement
+  await screen.findByText('hi')
+  const before = historyRenders.count
+
+  for (const value of ['a', 'ab', 'abc', 'abcd', 'abcde']) {
+    fireEvent.change(input, { target: { value } })
+  }
+
+  expect(input.value).toBe('abcde')
+  expect(historyRenders.count - before).toBe(0)
+})
+
+it('windows long canonical histories to the newest 50 renderable entries and expands on click', async () => {
+  const events = Array.from({ length: 120 }, (_, i) => ({
+    seq: i + 1,
+    event_id: `e${i + 1}`,
+    kind: 'message.user',
+    actor: { kind: 'user', id: 'u' },
+    payload: { text: `msg-${i + 1}`, thread_id: 't' }
+  }))
+  request.mockImplementation(async (_route, method) => method === 'groups.state'
+    ? { room: { name: 'Room', members, latest_seq: 120 }, driver_status: {} }
+    : method === 'groups.log' ? { events } : {})
+  render(<CanonicalGroupWorkspace binding={binding} />)
+  await screen.findByText('msg-120')
+
+  expect(screen.queryByText('msg-71')).not.toBeNull()
+  expect(screen.queryByText('msg-70')).toBeNull()
+  expect(screen.queryByText('msg-1')).toBeNull()
+
+  fireEvent.click(screen.getByRole('button', { name: /Show earlier \(70\)/i }))
+  expect(await screen.findByText('msg-21')).not.toBeNull()
+  expect(screen.queryByText('msg-20')).toBeNull()
+
+  fireEvent.click(screen.getByRole('button', { name: /Show earlier \(20\)/i }))
+  expect(await screen.findByText('msg-1')).not.toBeNull()
 })

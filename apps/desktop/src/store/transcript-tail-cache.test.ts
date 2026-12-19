@@ -103,6 +103,18 @@ describe('transcript tail cache', () => {
     expect(loadTranscriptTail('sess-2')).toBeNull()
   })
 
+  it('wipes entries the index no longer names, which a quota-dropped index leaves orphaned', () => {
+    saveTranscriptTail('sess-1', [msg('a')])
+    window.localStorage.removeItem('hermes.transcript-tail.v2-index')
+
+    clearTranscriptTails()
+
+    const remaining = Array.from({ length: window.localStorage.length }, (_, index) => window.localStorage.key(index))
+      .filter(key => key?.startsWith('hermes.transcript-tail.v2:'))
+
+    expect(remaining).toEqual([])
+  })
+
   it('LRU-evicts the oldest sessions past the entry cap', () => {
     for (let index = 0; index < 55; index += 1) {
       saveTranscriptTail(`sess-${index}`, [msg(`m${index}`)])

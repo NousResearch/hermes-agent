@@ -1,3 +1,4 @@
+import { writeLocalStorageWithReclaim } from '@/lib/local-storage-quota'
 import type { SessionRuntimeInfo } from '@/types/hermes'
 
 import { noteListedSubmissions } from './admitted-submissions'
@@ -9,6 +10,7 @@ import {
   writeSessionQueue
 } from './composer-queue'
 import { $sessions, resolveComposerSessionKey } from './session'
+import { clearTranscriptTails } from './transcript-tail-cache'
 
 // One localStorage key per (session, admission). Every Desktop window of the origin shares this
 // storage with last-writer-wins per KEY, so a single journal blob let one window's
@@ -91,23 +93,32 @@ function readPendingSubmission(session: string, id: string): PendingSubmission |
     parse(window.localStorage.getItem(LEGACY_KEY), {} as Record<string, Record<string, PendingSubmission>>)[session]?.[id]
 }
 
+// A pending record is a card's receipt, not the admission: when the origin's shared localStorage
+// is full, the re-fetchable transcript-tail cache makes room for it, and a record that still does
+// not fit is dropped rather than failing the send or the snapshot that wrote it.
+function writePendingEntry(key: string, value: string): void {
+  if (!writeLocalStorageWithReclaim(key, value, () => [() => clearTranscriptTails()])) {
+    console.warn('[pending-submission-quota]', key)
+  }
+}
+
 function writeEntries(session: string, before: Record<string, PendingSubmission>, after: Record<string, PendingSubmission>): void {
   for (const id of Object.keys(before)) {
     if (!(id in after)) { window.localStorage.removeItem(entryKey(session, id)) }
   }
 
   for (const [id, entry] of Object.entries(after)) {
-    if (JSON.stringify(before[id]) !== JSON.stringify(entry)) { window.localStorage.setItem(entryKey(session, id), JSON.stringify(entry)) }
+    if (JSON.stringify(before[id]) !== JSON.stringify(entry)) { writePendingEntry(entryKey(session, id), JSON.stringify(entry)) }
   }
 
   // Upgrade: once this session's entries live in v2 keys, drop its slice of the legacy blob.
   const legacy = parse(window.localStorage.getItem(LEGACY_KEY), {} as Record<string, unknown>)
 
   if (session in legacy) {
-    for (const [id, entry] of Object.entries(after)) { window.localStorage.setItem(entryKey(session, id), JSON.stringify(entry)) }
+    for (const [id, entry] of Object.entries(after)) { writePendingEntry(entryKey(session, id), JSON.stringify(entry)) }
     delete legacy[session]
 
-    if (Object.keys(legacy).length) { window.localStorage.setItem(LEGACY_KEY, JSON.stringify(legacy)) }
+    if (Object.keys(legacy).length) { writePendingEntry(LEGACY_KEY, JSON.stringify(legacy)) }
     else { window.localStorage.removeItem(LEGACY_KEY) }
   }
 }
@@ -188,7 +199,7 @@ export function trackPendingSubmission(storedId: string, entry: PendingSubmissio
   }
 
   const held = readPendingSubmission(key, entry.id)
-  window.localStorage.setItem(entryKey(key, entry.id), JSON.stringify(mergeReceipt(held, entry)))
+  writePendingEntry(entryKey(key, entry.id), JSON.stringify(mergeReceipt(held, entry)))
 }
 
 // Array.isArray narrows `unknown` to `any[]`; the helpers keep that wire shape.

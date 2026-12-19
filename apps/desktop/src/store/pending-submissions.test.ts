@@ -296,3 +296,40 @@ it('tracking a submission reads its own record without enumerating other session
   })
   expect(readPendingSubmissions('late-root').next).toMatchObject({ status: 'queued' })
 })
+
+it('keeps tracking an admission through a full origin by dropping the transcript-tail cache', () => {
+  const real = window.localStorage
+  const local = new Map<string, string>()
+  const used = () => [...local].reduce((total, [key, value]) => total + key.length + value.length, 0)
+  const capped = {
+    get length() { return local.size },
+    key: (index: number) => [...local.keys()][index] ?? null,
+    getItem: (key: string) => local.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      const held = local.get(key)
+      const growth = key.length + value.length - (held === undefined ? 0 : key.length + held.length)
+
+      if (used() + growth > 3_100) {
+        throw new DOMException(`Setting the value of '${key}' exceeded the quota.`, 'QuotaExceededError')
+      }
+
+      local.set(key, value)
+    },
+    removeItem: (key: string) => { local.delete(key) },
+    clear: () => { local.clear() }
+  } as unknown as Storage
+  Object.defineProperty(window, 'localStorage', { configurable: true, value: capped })
+  const tail = 'hermes.transcript-tail.v2:sess-1'
+
+  try {
+    // The re-fetchable tail holds nearly all of the cap; the admission record needs a hundred chars more.
+    capped.setItem(tail, 'x'.repeat(3_000))
+    trackPendingSubmission('chat', { id: 'direct', text: 'hello' })
+
+    expect(readPendingSubmissions('chat').direct?.text).toBe('hello')
+    expect(capped.getItem(tail)).toBeNull()
+  } finally {
+    Object.defineProperty(window, 'localStorage', { configurable: true, value: real })
+    window.localStorage.clear()
+  }
+})

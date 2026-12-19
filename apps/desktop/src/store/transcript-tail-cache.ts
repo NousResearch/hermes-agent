@@ -436,6 +436,20 @@ export function clearTranscriptTails(): void {
     }
   }
 
+  // Entries the index no longer names are cache too: a quota-dropped index write orphans them,
+  // and a reclaim that only followed the index would leave their bytes behind.
+  try {
+    for (let index = store.length - 1; index >= 0; index -= 1) {
+      const key = store.key(index)
+
+      if (key?.startsWith(PREFIX)) {
+        store.removeItem(key)
+      }
+    }
+  } catch {
+    // best effort
+  }
+
   try {
     store.removeItem(INDEX_KEY)
   } catch {

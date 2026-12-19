@@ -263,6 +263,13 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
             return self._is_dm_intake_allowed(str(data.get("senderId") or data.get("from") or ""))
         if not self._is_group_allowed(chat_id):
             return False
+        # Owner-typed messages from an allowlisted group skip the mention gate:
+        # the bridge already decided to forward them (bot mode + opt-in
+        # WHATSAPP_FORWARD_OWNER_MESSAGES + the same group policy), and requiring
+        # a mention would make the group one-way (bot can send, owner cannot
+        # answer). Opt-in forwarding means this changes nothing by default.
+        if data.get("fromOwner"):
+            return True
         # Group messages: check mention / free-response settings
         if chat_id in self._whatsapp_free_response_chats() or not self._whatsapp_require_mention():
             return True

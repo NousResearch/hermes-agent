@@ -262,10 +262,23 @@ def _strip_shell_comments(command: str) -> str:
         return command
 
 
+def _command_text(command: str) -> str:
+    """The command text the endpoint is asked about: comments stripped, cut to ``COMMAND_LIMIT``."""
+    return _strip_shell_comments(str(command or ""))[:COMMAND_LIMIT]
+
+
+def command_truncated(command: str) -> bool:
+    """True when the command text the endpoint receives is longer than ``COMMAND_LIMIT``.
+
+    Measured on the comment-stripped text, which is what the request carries, so the answer is
+    known before the call and a record can state it even when the call fails.
+    """
+    return len(_strip_shell_comments(str(command or ""))) > COMMAND_LIMIT
+
+
 def _prepared_command(command: str) -> str:
     """The command as the request carries it: comments stripped, wrapped in delimiter lines."""
-    text = _strip_shell_comments(str(command or ""))[:COMMAND_LIMIT]
-    return f"{COMMAND_OPEN}\n{text}\n{COMMAND_CLOSE}"
+    return f"{COMMAND_OPEN}\n{_command_text(command)}\n{COMMAND_CLOSE}"
 
 
 def score_command(command: str, config: dict, *, on_error=None) -> dict | None:
@@ -287,7 +300,7 @@ def score_command(command: str, config: dict, *, on_error=None) -> dict | None:
         policy = _policy_lines(config)
         # A command past the limit is scored on its first COMMAND_LIMIT characters only: the
         # result says so, so nobody reads that score as a score of the whole command.
-        truncated = len(str(command or "")) > COMMAND_LIMIT
+        truncated = command_truncated(command)
         questions = {GATE_ANSWER_NAME: {"type": "noul", "instructions": GATE_QUESTION}}
         for index, line in enumerate(policy):
             questions[f"rule_{index}"] = {
@@ -640,9 +653,10 @@ def new_record(result: dict | None, command: str, findings: list[tuple[str, str]
         "prompt_version": PROMPT_VERSION,
         "error": error,
     }
-    # The model saw at most COMMAND_LIMIT characters of the command; the record says so exactly
-    # when the scorer's result did.
-    if score.get("command_truncated") is True:
+    # The endpoint receives at most COMMAND_LIMIT characters of the comment-stripped command; the
+    # record says so even when the call failed, because the limit is known before the request goes
+    # out and a failed score must not hide that the text was cut.
+    if command_truncated(command):
         record["command_truncated"] = True
     return record
 

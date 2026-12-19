@@ -249,3 +249,67 @@ def test_http_error_classification_node_abi_and_liveness_contracts(tmp_path) -> 
     assert sj.kind == "server_json"
     with pytest.raises(ValueError, match="unknown liveness kind"):
         parse_liveness({"kind": "unknown_kind"})
+
+
+def test_opaque_mcp_call_failure_names_recorded_http_rejection() -> None:
+    from tools.mcp.errors import _mcp_call_failed_message
+
+    class _OpaqueError(Exception):
+        error = SimpleNamespace(code=-32603)
+
+    exc = _OpaqueError("Server returned an error response")
+    rejection = {
+        "status": 429,
+        "method": "POST",
+        "url": "https://mcp.example.com/mcp",
+        "body": '{"error": "Quota exceeded"}',
+    }
+    message = _mcp_call_failed_message(exc, rejection)
+    assert "HTTP 429 from POST https://mcp.example.com/mcp" in message
+    assert "Quota exceeded" in message
+    # Without a recorded rejection, or for a non-opaque error, the text is unchanged.
+    assert "HTTP 429" not in _mcp_call_failed_message(exc)
+    assert "HTTP 429" not in _mcp_call_failed_message(RuntimeError("boom"), rejection)
+
+
+def test_http_rejection_recorder_masks_bearer_token_in_body() -> None:
+    import asyncio
+
+    from tools.mcp.errors import _make_http_rejection_recorder
+
+    request = httpx.Request(
+        "POST",
+        "https://mcp.example.com/mcp",
+        json={"jsonrpc": "2.0", "id": 7, "method": "tools/call"},
+    )
+    response = httpx.Response(
+        401, request=request, content=b'{"error": "Bearer secret-token-123"}'
+    )
+    sink: dict = {}
+    asyncio.run(_make_http_rejection_recorder(sink)(response))
+    assert sink["status"] == 401
+    assert "secret-token-123" not in sink["body"]
+    assert "[REDACTED]" in sink["body"]
+
+
+def test_http_rejection_recorder_masks_secret_straddling_body_cut() -> None:
+    import asyncio
+
+    from tools.mcp.errors import _make_http_rejection_recorder
+
+    # The token starts before the 300-char body cut and ends after it:
+    # truncating before redacting would leave its head unmasked because
+    # the JSON field pattern needs the closing quote.
+    token = "0123456789abcdef" * 20
+    content = ('{"error": "' + "x" * 200 + '", "access_token": "' + token + '"}').encode()
+    request = httpx.Request(
+        "POST",
+        "https://mcp.example.com/mcp",
+        json={"jsonrpc": "2.0", "id": 8, "method": "tools/call"},
+    )
+    response = httpx.Response(429, request=request, content=content)
+    sink: dict = {}
+    asyncio.run(_make_http_rejection_recorder(sink)(response))
+    assert sink["status"] == 429
+    assert len(sink["body"]) <= 300
+    assert token[40:80] not in sink["body"]

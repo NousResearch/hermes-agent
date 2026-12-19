@@ -241,14 +241,45 @@ def touch_execution_progress(execution_id: str) -> bool:
 
 
 def _prune_unlocked(conn: sqlite3.Connection) -> None:
+    # ``unknown`` is the only durable evidence that an attempt may have run its side
+    # effects, so it must not be pruned with the ordinary terminal history: a consumer
+    # that sees no unknown row cannot tell "none happened" from "it was pruned" (#165335).
+    # Keep the newest unknown rows and count them against the same cap, evicting ordinary
+    # history first. The ledger therefore stays bounded (see
+    # test_restart_safe_worker_death_evidence.py); unknown rows past what the cap
+    # leaves them are dropped oldest first.
+    #
+    # Unknown rows may not squeeze out ordinary history: up to half the cap stays available to
+    # it. The finishing row must survive its own transaction, and recent ``completed`` rows are
+    # what stop a slot from running twice (cron/occurrences.py).
+    cap = max(0, int(MAX_TERMINAL_EXECUTIONS))
+    ordinary_count = conn.execute(
+        """SELECT COUNT(*) FROM executions
+           WHERE status IN ('completed','failed','cancelled','missed')
+             AND handoff_pending=0"""
+    ).fetchone()[0]
+    unknown_cap = cap - min(int(ordinary_count), max(1, cap // 2), cap)
     conn.execute(
         """DELETE FROM executions WHERE id IN (
              SELECT id FROM executions
-             WHERE status IN ('completed','failed','unknown','cancelled','missed')
+             WHERE status='unknown'
              ORDER BY julianday(finished_at) DESC, finished_at DESC,
                       julianday(claimed_at) DESC, claimed_at DESC, id DESC LIMIT -1 OFFSET ?
            )""",
-        (max(0, int(MAX_TERMINAL_EXECUTIONS)),),
+        (unknown_cap,),
+    )
+    unknown_count = conn.execute(
+        "SELECT COUNT(*) FROM executions WHERE status='unknown'"
+    ).fetchone()[0]
+    conn.execute(
+        """DELETE FROM executions WHERE id IN (
+             SELECT id FROM executions
+             WHERE status IN ('completed','failed','cancelled','missed')
+               AND handoff_pending=0
+             ORDER BY julianday(finished_at) DESC, finished_at DESC,
+                      julianday(claimed_at) DESC, claimed_at DESC, id DESC LIMIT -1 OFFSET ?
+           )""",
+        (max(0, cap - int(unknown_count)),),
     )
 
 

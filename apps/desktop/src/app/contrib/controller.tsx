@@ -32,6 +32,7 @@ import {
   paneRootSide,
   registerLayoutResetHandler,
   registerPaneCloser,
+  registerPaneIntent,
   registerPaneOpener,
   removeTreePane,
   resetLayoutTree,
@@ -702,6 +703,12 @@ bindPaneVisibility(
   closeOverviewPane,
   openOverviewPane
 )
+// Each gate above also hides its pane for reasons the user never chose (no
+// workspace yet, classic shell). A saved layout rests a pane by its toggle,
+// not that gate, or applying it closes a side the user left open.
+registerPaneIntent('files', () => $fileBrowserOpen.get())
+registerPaneIntent('review', () => $reviewOpen.get())
+registerPaneIntent(OVERVIEW_PANE_ID, () => $overviewOpen.get())
 // hide it completely. PersistentTerminal keeps the shells alive in either case.
 bindToolPaneCollapse(
   'terminal',

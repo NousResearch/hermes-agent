@@ -15,6 +15,7 @@ import {
   rowHoldingChat,
   type SplitNode
 } from '@/components/pane-shell/tree/model'
+import { registerPresetSizeSource } from '@/components/pane-shell/tree/presets'
 import type { PaneSizing } from '@/components/pane-shell/tree/renderer/track-model'
 import {
   $activePresetId,
@@ -127,11 +128,21 @@ export function installDeveloperToolPanelWidth(root: HTMLElement = document.docu
     }
   })
 
+  // A saved deck keeps the dragged panel width as its first tool's override;
+  // applying it writes that override back, which `absorb` folds in again.
+  const stopPresetSizes = registerPresetSizeSource(tree => {
+    const width = $developerToolPanelWidth.get()
+    const tool = allPaneIds(tree).find(isTool)
+
+    return $portalShell.get() && width !== null && tool ? { [tool]: { width } } : {}
+  })
+
   return () => {
     stopWidth()
     stopStates()
     stopShell()
     stopReset()
+    stopPresetSizes()
   }
 }
 

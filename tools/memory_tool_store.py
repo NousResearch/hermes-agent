@@ -154,6 +154,27 @@ def _over_limit(new_total: int, limit: int) -> str:
 PATCH_DROP_HINT = "To drop text inside an entry, patch a longer span that contains it; 'remove' deletes the whole entry."
 
 
+def _active_memory_provider() -> str:
+    # health: allow PLC0415 -- tools.memory_tool imports this module at load (cycle)
+    from tools.memory_tool import get_builtin_memory_config  # config read failures already return {}
+    provider = get_builtin_memory_config().get("provider")
+    return provider if isinstance(provider, str) else ""
+
+
+def _oversized_entry_message(size: int, limit: int) -> str:
+    """An entry longer than the whole store can never fit, so compaction advice is a dead end:
+    point it at a store that loads on demand and keep only a verified one-line pointer here."""
+    provider = _active_memory_provider()
+    setup = (f"The active memory provider '{provider}' can also hold it with its own tools."
+             if provider else "`hermes memory setup` can add a memory provider that stores long notes "
+                              "outside the prompt.")
+    return (f"This entry is {size:,} chars but the whole store holds {limit:,}, so no compaction can make it "
+            f"fit. Nothing was saved and the text was not truncated. Keep the full text where it loads only "
+            f"when needed: create a skill with skill_manage, confirm it with skill_view, then add a short "
+            f"pointer entry here (e.g. 'Release checklist: see skill <name>'). Add the pointer only after "
+            f"the skill exists so memory never points at a missing note. {setup}")
+
+
 def _repeated_span_message(old_text: str, count: int) -> str:
     return (f"'{old_text}' appears {count} times in the matched entry, and patch edits one span. "
             f"Include more surrounding text so old_text occurs once.")
@@ -361,6 +382,9 @@ class MemoryStore:
         """A lone add over budget, legacy or one-item batch: the model has not consolidated yet,
         so the live entries come back (its prompt snapshot may predate other sessions' writes)."""
         over = len(ENTRY_DELIMITER.join(self._entries_for(target) + [content])) - limit
+        if len(content) > limit:
+            return self._consolidation_failure(_error(_oversized_entry_message(len(content), limit),
+                                                      "over_budget", usage=self._usage(target)))
         return self._failure_with_entries(target, (
             f"Memory at {self._char_count(target):,}/{limit:,} chars; adding this entry ({len(content)} chars) "
             f"would exceed the limit by {over:,} chars. Retry as ONE 'operations' batch that "

@@ -584,6 +584,8 @@ export interface HermesConfig {
     busy_input_mode?: string
     timestamps?: boolean
     tool_progress?: boolean | string
+    /** False keeps a pasted or typed link as plain text instead of an `@url:` chip. */
+    url_chips?: boolean | string
   }
   desktop?: {
     font_family?: string

@@ -133,7 +133,7 @@ import { isRedoShortcut, isUndoShortcut } from './undo-history'
 import { UrlDialog } from './url-dialog'
 import {
   chipTypedUrlOnSpace,
-  linkifyUrls,
+  linkifyUrlsIfChips,
   markdownLinkFor,
   resolveExactLinkPaste,
   selectionLinkLabel
@@ -1043,7 +1043,7 @@ export function ChatBar({
         }
 
         recordUndoPoint()
-        insertComposerContentsAtCaret(editor, pathifyRefs(linkifyUrls(pastedText)), openDirectiveScope(editor))
+        insertComposerContentsAtCaret(editor, pathifyRefs(linkifyUrlsIfChips(pastedText)), openDirectiveScope(editor))
         scheduleFlushEditorToDraft(editor)
       })
 
@@ -1059,7 +1059,7 @@ export function ChatBar({
     const scope = openDirectiveScope(event.currentTarget)
 
     recordUndoPoint()
-    insertComposerContentsAtCaret(event.currentTarget, pathifyRefs(linkifyUrls(pastedText)), scope)
+    insertComposerContentsAtCaret(event.currentTarget, pathifyRefs(linkifyUrlsIfChips(pastedText)), scope)
     scheduleFlushEditorToDraft(event.currentTarget)
   }
 

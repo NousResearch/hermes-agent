@@ -208,6 +208,63 @@ impl StateStore {
         })
     }
 
+    /// Open a state store, running `quick_check()` and retrying once after
+    /// quarantining the WAL sidecar when SQLite reports corruption.
+    ///
+    /// A corruption error from [`StateStore::open`] or from `quick_check()`, or a
+    /// `quick_check()` result of `false`, triggers one `quarantine_and_reopen()`
+    /// attempt. Symlink, permission, and generic I/O errors are returned unchanged
+    /// without quarantining anything. Returns `(store, Some(quarantined_path))`
+    /// when the WAL was quarantined, or `(store, None)` when the opened store was
+    /// already healthy.
+    pub fn open_with_wal_quarantine(path: &Path) -> HermesResult<(Self, Option<PathBuf>)> {
+        match Self::open(path) {
+            Ok(store) => match store.quick_check() {
+                Ok(true) => Ok((store, None)),
+                Ok(false) => {
+                    drop(store);
+                    Self::quarantine_and_reopen(path)
+                }
+                Err(err) => {
+                    if is_sqlite_corruption_error(&err) {
+                        drop(store);
+                        Self::quarantine_and_reopen(path)
+                    } else {
+                        Err(err)
+                    }
+                }
+            },
+            Err(err) => {
+                if is_sqlite_corruption_error(&err) {
+                    Self::quarantine_and_reopen(path)
+                } else {
+                    Err(err)
+                }
+            }
+        }
+    }
+
+    /// Quarantine the WAL sidecar for `path`, reopen the store once, and verify it.
+    ///
+    /// Returns an error when no WAL sidecar exists, when reopening fails, or when
+    /// `quick_check()` on the reopened store fails or returns `false`; the missing-
+    /// sidecar and failed-check cases use [`HermesError::Storage`]. On success
+    /// returns the reopened store and the quarantined WAL path.
+    fn quarantine_and_reopen(path: &Path) -> HermesResult<(Self, Option<PathBuf>)> {
+        let Some(quarantined_path) = Self::quarantine_wal_sidecar(path)? else {
+            return Err(HermesError::Storage(
+                "SQLite corruption recovery requires a WAL sidecar".to_owned(),
+            ));
+        };
+        let reopened = Self::open(path)?;
+        if !reopened.quick_check()? {
+            return Err(HermesError::Storage(
+                "SQLite quick_check still failed after WAL quarantine".to_owned(),
+            ));
+        }
+        Ok((reopened, Some(quarantined_path)))
+    }
+
     /// Open an ephemeral in-memory state store, primarily for tests and tools.
     pub fn open_in_memory() -> HermesResult<Self> {
         let mut connection = Connection::open_in_memory().storage()?;
@@ -2745,6 +2802,30 @@ fn reject_symlink_backup_dest(dest: &Path) -> HermesResult<()> {
     }
 }
 
+/// Return `true` only for [`HermesError::Storage`] messages that identify SQLite
+/// database corruption.
+///
+/// Matching is ASCII case-insensitive and recognizes SQLite's malformed-image and
+/// not-a-database text, its `SQLITE_CORRUPT` and `SQLITE_NOTADB` code names, and
+/// the phrase `database corrupt`. Permission, symlink, and generic I/O errors do
+/// not match.
+fn is_sqlite_corruption_error(err: &HermesError) -> bool {
+    const CORRUPTION_MARKERS: [&str; 5] = [
+        "database disk image is malformed",
+        "file is not a database",
+        "sqlite_corrupt",
+        "sqlite_notadb",
+        "database corrupt",
+    ];
+    let HermesError::Storage(message) = err else {
+        return false;
+    };
+    let message = message.to_ascii_lowercase();
+    CORRUPTION_MARKERS
+        .iter()
+        .any(|marker| message.contains(*marker))
+}
+
 fn sidecar_path(db_path: &Path, suffix: &str) -> PathBuf {
     let mut os = db_path.as_os_str().to_os_string();
     os.push(suffix);
@@ -3821,6 +3902,93 @@ mod hs18_19_tests {
 mod wal_check_tests {
     use super::*;
 
+    fn sqlite_wal_checksum(
+        bytes: &[u8],
+        mut checksum_one: u32,
+        mut checksum_two: u32,
+        big_endian: bool,
+    ) -> (u32, u32) {
+        for chunk in bytes.as_chunks::<8>().0 {
+            let word = |offset: usize| {
+                [
+                    chunk[offset],
+                    chunk[offset + 1],
+                    chunk[offset + 2],
+                    chunk[offset + 3],
+                ]
+            };
+            let (value_one, value_two) = if big_endian {
+                (u32::from_be_bytes(word(0)), u32::from_be_bytes(word(4)))
+            } else {
+                (u32::from_le_bytes(word(0)), u32::from_le_bytes(word(4)))
+            };
+            checksum_one = checksum_one
+                .wrapping_add(value_one)
+                .wrapping_add(checksum_two);
+            checksum_two = checksum_two
+                .wrapping_add(value_two)
+                .wrapping_add(checksum_one);
+        }
+        (checksum_one, checksum_two)
+    }
+
+    fn corrupt_wal_page_size(wal: &mut [u8], corrupt_page_size: u16) {
+        assert!(wal.len() >= 32, "WAL header is present");
+        let magic = u32::from_be_bytes([wal[0], wal[1], wal[2], wal[3]]);
+        let big_endian = match magic {
+            0x377f_0682 => false,
+            0x377f_0683 => true,
+            other => panic!("unexpected WAL magic: {other:#010x}"),
+        };
+        let page_size = usize::try_from(u32::from_be_bytes([wal[8], wal[9], wal[10], wal[11]]))
+            .expect("WAL page size fits usize");
+        assert!(page_size >= 512, "WAL page size is valid");
+        assert!(
+            wal.len() >= 32 + 24 + page_size,
+            "WAL contains at least one frame"
+        );
+
+        let (mut checksum_one, mut checksum_two) =
+            sqlite_wal_checksum(&wal[..24], 0, 0, big_endian);
+        wal[24..28].copy_from_slice(&checksum_one.to_be_bytes());
+        wal[28..32].copy_from_slice(&checksum_two.to_be_bytes());
+
+        let mut offset = 32;
+        let mut mutated_page_one = false;
+        while offset + 24 + page_size <= wal.len() {
+            let page_number = u32::from_be_bytes([
+                wal[offset],
+                wal[offset + 1],
+                wal[offset + 2],
+                wal[offset + 3],
+            ]);
+            if page_number == 1 {
+                let page_size_field = offset + 24 + 16;
+                wal[page_size_field..page_size_field + 2]
+                    .copy_from_slice(&corrupt_page_size.to_be_bytes());
+                mutated_page_one = true;
+            }
+            let (next_one, next_two) = sqlite_wal_checksum(
+                &wal[offset..offset + 8],
+                checksum_one,
+                checksum_two,
+                big_endian,
+            );
+            let (next_one, next_two) = sqlite_wal_checksum(
+                &wal[offset + 24..offset + 24 + page_size],
+                next_one,
+                next_two,
+                big_endian,
+            );
+            checksum_one = next_one;
+            checksum_two = next_two;
+            wal[offset + 16..offset + 20].copy_from_slice(&checksum_one.to_be_bytes());
+            wal[offset + 20..offset + 24].copy_from_slice(&checksum_two.to_be_bytes());
+            offset += 24 + page_size;
+        }
+        assert!(mutated_page_one, "WAL contains a page-1 frame");
+    }
+
     #[test]
     fn quick_check_returns_true_on_fresh_store() {
         let memory_store = StateStore::open_in_memory().unwrap();
@@ -3830,6 +3998,137 @@ mod wal_check_tests {
         let db_path = dir.path().join("fresh.db");
         let store = StateStore::open(&db_path).unwrap();
         assert!(store.quick_check().unwrap());
+    }
+
+    #[test]
+    fn open_with_wal_quarantine_returns_none_on_healthy_db() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("healthy.db");
+
+        let (store, quarantined) = StateStore::open_with_wal_quarantine(&db_path).unwrap();
+
+        assert!(quarantined.is_none());
+        assert!(store.quick_check().unwrap());
+    }
+
+    #[test]
+    fn is_sqlite_corruption_error_matches_only_sqlite_corruption_messages() {
+        for message in [
+            "database disk image is malformed",
+            "FILE IS NOT A DATABASE",
+            "sqlite_corrupt",
+            "SQLITE_NOTADB",
+            "Database Corrupt",
+        ] {
+            assert!(
+                is_sqlite_corruption_error(&HermesError::Storage(message.to_owned())),
+                "{message} should match"
+            );
+        }
+
+        for error in [
+            HermesError::Storage("permission denied".to_owned()),
+            HermesError::Storage("unable to open database file".to_owned()),
+            HermesError::Storage("disk I/O error".to_owned()),
+            HermesError::Storage("database is locked".to_owned()),
+            HermesError::Security("database disk image is malformed".to_owned()),
+            HermesError::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "file is not a database",
+            )),
+        ] {
+            assert!(!is_sqlite_corruption_error(&error));
+        }
+    }
+
+    #[test]
+    fn open_with_wal_quarantine_quarantines_corrupt_wal_and_reopens() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("corrupt-wal.db");
+        let donor_path = dir.path().join("donor.db");
+        let wal_path = sidecar_path(&db_path, "-wal");
+        let shm_path = sidecar_path(&db_path, "-shm");
+
+        drop(StateStore::open(&db_path).unwrap());
+        assert!(!wal_path.exists(), "fresh store must not retain a WAL");
+        let database = fs::read(&db_path).unwrap();
+        let database_page_size = u16::from_be_bytes([database[16], database[17]]);
+        let corrupt_page_size = if database_page_size == 8192 {
+            4096_u16
+        } else {
+            8192_u16
+        };
+        fs::copy(&db_path, &donor_path).unwrap();
+
+        let donor = Connection::open(&donor_path).unwrap();
+        donor
+            .execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 PRAGMA wal_autocheckpoint = 0;
+                 PRAGMA wal_checkpoint(TRUNCATE);
+                 BEGIN;
+                 CREATE TABLE corrupt_probe (payload BLOB);
+                 INSERT INTO corrupt_probe VALUES (zeroblob(8192));
+                 COMMIT;",
+            )
+            .unwrap();
+        let donor_wal_path = sidecar_path(&donor_path, "-wal");
+        let mut corrupt_wal = fs::read(&donor_wal_path).unwrap();
+        drop(donor);
+
+        corrupt_wal_page_size(&mut corrupt_wal, corrupt_page_size);
+        fs::write(&wal_path, &corrupt_wal).unwrap();
+        match fs::remove_file(&shm_path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => panic!("failed to remove stale SHM sidecar: {error}"),
+        }
+
+        let (store, quarantined) = StateStore::open_with_wal_quarantine(&db_path).unwrap();
+        let quarantine_path = quarantined.expect("corrupt WAL should be quarantined");
+        assert_eq!(quarantine_path.parent(), db_path.parent());
+        assert!(
+            quarantine_path
+                .file_name()
+                .expect("quarantine path has a file name")
+                .to_string_lossy()
+                .contains(".corrupt.")
+        );
+        assert_eq!(fs::read(&quarantine_path).unwrap(), corrupt_wal);
+        let reopened_wal = fs::read(&wal_path).unwrap_or_default();
+        assert_ne!(reopened_wal, corrupt_wal);
+        assert!(store.quick_check().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_with_wal_quarantine_does_not_quarantine_symlinked_db() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.db");
+        let db_link = dir.path().join("linked.db");
+        fs::write(&target, b"keep-me").unwrap();
+        symlink(&target, &db_link).unwrap();
+
+        assert!(matches!(
+            StateStore::open_with_wal_quarantine(&db_link),
+            Err(HermesError::Security(_))
+        ));
+        assert!(!dir.path().read_dir().unwrap().any(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains(".corrupt.")
+        }));
+        assert_eq!(fs::read(&target).unwrap(), b"keep-me");
+        assert!(
+            fs::symlink_metadata(&db_link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
     }
 
     #[test]

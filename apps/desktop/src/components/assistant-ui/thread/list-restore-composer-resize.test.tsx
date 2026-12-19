@@ -540,8 +540,10 @@ describe('reader hold only follows the reader (#171390)', () => {
     await settleScroll(3, 5)
     expect(vp.scrollTop).toBe(SCROLL_H - CLIENT_H)
 
-    // Rows above settle and the browser anchors scrollTop 40px up: no gesture.
+    // Rows above settle and the browser anchors scrollTop 40px up: no gesture, or only a
+    // click on transcript text, which scrolls nothing.
     act(() => {
+      content.dispatchEvent(new Event('pointerdown', { bubbles: true }))
       vp.scrollTop = SCROLL_H - CLIENT_H - 40
       vp.dispatchEvent(new Event('scroll'))
     })
@@ -599,18 +601,21 @@ describe('reader hold only follows the reader (#171390)', () => {
     const parked = SCROLL_H - CLIENT_H
     expect(vp.scrollTop).toBe(parked)
 
-    // Typing three lines grows the clearance: the reading line stays put.
-    viewportScrollHeight += 72
-    clearanceHeight += 72
-    fireResizeOf(content, viewportScrollHeight)
-    await settleScroll(3, 2)
+    // Typing three lines grows the clearance a line at a time: the reading line stays put.
+    for (let line = 0; line < 3; line += 1) {
+      viewportScrollHeight += 24
+      clearanceHeight += 24
+      fireResizeOf(content, viewportScrollHeight)
+      await settleScroll(1, 2)
+    }
     expect(vp.scrollTop).toBe(parked)
 
     // The streaming reply grows: the view follows it again.
     viewportScrollHeight += 200
     fireResizeOf(content, viewportScrollHeight)
     await settleScroll(3, 2)
-    expect(vp.scrollTop).toBe(viewportScrollHeight - CLIENT_H)
+    // Within the 1px the hold already treats as the end (the library's own instant snap).
+    expect(viewportScrollHeight - CLIENT_H - vp.scrollTop).toBeLessThanOrEqual(1)
 
     // Grow the draft again, then clear it after more rows landed: back to the end.
     viewportScrollHeight += 72

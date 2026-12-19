@@ -14,6 +14,12 @@ import {
 
 import type { ReaderHold } from './use-reader-hold'
 
+/** The timeline rail: pressing a tick jumps the transcript. */
+const TIMELINE_RAIL = '[data-slot="thread-timeline-ticks"], [data-timeline-index]'
+
+/** Pointer travel with a button held that makes a press a drag, not a click. */
+const DRAG_SLOP_PX = 4
+
 /** How long after a scroll gesture a scrollTop drop still counts as the reader's. */
 export const READER_INTENT_WINDOW_MS = 800
 
@@ -244,6 +250,28 @@ export function useThreadResizePin({
         noteIntent()
       }
     }
+    // A press on the scroller itself (its scrollbar) or the timeline rail moves the
+    // transcript; a click on transcript text does not. Any drag does.
+    let pressedAt: { x: number; y: number } | null = null
+    const onPointerIntent = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null
+      pressedAt = { x: event.clientX, y: event.clientY }
+
+      if (target === el || target?.closest?.(TIMELINE_RAIL)) {
+        noteIntent()
+      }
+    }
+    const onDragIntent = (event: PointerEvent) => {
+      if (event.buttons === 0 || !pressedAt) {
+        pressedAt = null
+
+        return
+      }
+
+      if (Math.abs(event.clientX - pressedAt.x) + Math.abs(event.clientY - pressedAt.y) > DRAG_SLOP_PX) {
+        noteIntent()
+      }
+    }
     const onKeyIntent = (event: KeyboardEvent) => {
       if (isReaderScrollKey(event)) {
         noteIntent()
@@ -366,19 +394,23 @@ export function useThreadResizePin({
         const collapsed = draftBaseline !== null && next.clearanceHeight <= draftBaseline
 
         if (gap > 1 && next.clearanceHeight > previous.clearanceHeight) {
-          if (
-            !hold.active &&
-            liveScrollStateRef.current.kind === 'bottom' &&
-            threadScrollStateFromMetrics({ ...previous, scrollTop: top }).kind === 'bottom'
-          ) {
-            draftBaseline = previous.clearanceHeight
-          }
+          // Further growth of a draft that already holds must not re-set the hold: that
+          // bumps its epoch and orphans the draft's claim, freezing follow for good.
+          if (draftBaseline === null) {
+            if (
+              !hold.active &&
+              liveScrollStateRef.current.kind === 'bottom' &&
+              threadScrollStateFromMetrics({ ...previous, scrollTop: top }).kind === 'bottom'
+            ) {
+              draftBaseline = previous.clearanceHeight
+            }
 
-          const armed = draftBaseline !== null && !hold.active
-          hold.set(true)
+            const armed = draftBaseline !== null && !hold.active
+            hold.set(true)
 
-          if (armed) {
-            draftEpoch = hold.epoch
+            if (armed) {
+              draftEpoch = hold.epoch
+            }
           }
         } else if (hold.active && (gap <= 1 || collapsed)) {
           releaseDraftHold()
@@ -460,7 +492,8 @@ export function useThreadResizePin({
     el.addEventListener('touchmove', noteIntent, { passive: true })
     // Document level: the scrollbar, the timeline rail and the global PageUp
     // keybind all scroll this transcript from outside its own subtree.
-    document.addEventListener('pointerdown', noteIntent, { capture: true, passive: true })
+    document.addEventListener('pointerdown', onPointerIntent, { capture: true, passive: true })
+    document.addEventListener('pointermove', onDragIntent, { capture: true, passive: true })
     document.addEventListener('keydown', onKeyIntent, { capture: true })
     const observer = new ResizeObserver(onResize)
     observer.observe(content)
@@ -472,7 +505,8 @@ export function useThreadResizePin({
       el.removeEventListener('wheel', onWheelIntent)
       el.removeEventListener('touchstart', noteIntent)
       el.removeEventListener('touchmove', noteIntent)
-      document.removeEventListener('pointerdown', noteIntent, { capture: true })
+      document.removeEventListener('pointerdown', onPointerIntent, { capture: true })
+      document.removeEventListener('pointermove', onDragIntent, { capture: true })
       document.removeEventListener('keydown', onKeyIntent, { capture: true })
       observer.disconnect()
     }

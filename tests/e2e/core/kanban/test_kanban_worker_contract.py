@@ -65,9 +65,22 @@ def _run_one_card(board: Board, tid: str) -> None:
 # artifacts ------------------------------------------------------------------------------------
 
 
+def _workspace(board: Board, tid: str) -> Path:
+    """The task's real scratch workspace, as the board itself recorded it.
+
+    Never rebuilt from the home: the default root moves beside the home only
+    when no ancestor of that home is a dot-directory, so a hand-built path
+    silently names a directory outside the workspace whenever pytest's
+    ``tmp_path`` sits under one (an agent session's ``TMPDIR`` is
+    ``~/.hermes/...``), and the ``inside`` case would test the ``outside`` path.
+    """
+    path = board.task(tid)["workspace_path"]
+    assert path, board.diag(tid)
+    return Path(path)
+
+
 def _artifact_location(board: Board, tid: str, where: str) -> Path:
-    workspace = board.hermes_home / "kanban" / "workspaces" / tid
-    return {"inside": workspace / "report.md",
+    return {"inside": _workspace(board, tid) / "report.md",
             "outside": board.hermes_home / "scripts" / f"{tid}-deliverable.md"}[where]
 
 
@@ -108,7 +121,7 @@ def test_declared_artifact_is_attached_or_reported(tmp_path, where: str) -> None
                 _assert_visible_refusal(board, srv, tid, _artifact_location(board, tid, where))
             if attached:
                 assert len(attached) == 1 and stored[0].read_text(encoding="utf-8") == payload, attached
-                assert not stored[0].is_relative_to(board.hermes_home / "kanban" / "workspaces"), stored
+                assert not stored[0].is_relative_to(_workspace(board, tid)), stored
         finally:
             board.kill_workers()
 

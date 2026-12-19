@@ -1051,23 +1051,26 @@ class TestSharedBoardPaths:
 
 
     def test_profile_worker_resolves_to_shared_root(
-        self, tmp_path, monkeypatch
+        self, dot_free_tmp, monkeypatch
     ):
         # Reproduces the bug: dispatcher uses ~/.hermes/kanban.db,
         # worker spawned with -p <profile> previously resolved to
         # ~/.hermes/profiles/<profile>/kanban.db. After the fix both
         # converge on ~/.hermes/kanban.db.
-        default_home = tmp_path / ".hermes"
+        # dot_free_tmp: the beside-home scratch root only applies when no
+        # ancestor of the home is a dot-directory, and tmp_path sits under a
+        # dot-directory TMPDIR in an agent session.
+        default_home = dot_free_tmp / ".hermes"
         default_home.mkdir()
         profile_home = default_home / "profiles" / "nehemiahkanban"
         profile_home.mkdir(parents=True)
-        self._set_home(monkeypatch, tmp_path, profile_home)
+        self._set_home(monkeypatch, dot_free_tmp, profile_home)
 
         # All four resolvers must anchor at the shared root, not the
         # profile-local HERMES_HOME.
         assert kb.kanban_home() == default_home
         assert kb.kanban_db_path() == default_home / "kanban.db"
-        assert kb.workspaces_root() == default_home / "kanban" / "workspaces"
+        assert kb.workspaces_root() == dot_free_tmp / "hermes-workspaces" / "hermes" / "default"
         assert (
             kb.worker_log_path("t_0d214f19")
             == default_home / "kanban" / "logs" / "t_0d214f19.log"
@@ -1110,16 +1113,16 @@ class TestSharedBoardPaths:
 
 
     def test_dispatcher_spawn_injects_kanban_paths_without_stale_session(
-        self, tmp_path, monkeypatch
+        self, tmp_path, dot_free_tmp, monkeypatch
     ):
         # The dispatcher must pin board paths while stripping any unrelated
         # HERMES_SESSION_* identity inherited from the long-lived gateway.
         # The one exception is HERMES_SESSION_SOURCE, which the dispatcher
         # re-sets to its own `kanban` tag AFTER the strip — a value it owns,
         # never one inherited from whatever the gateway last routed.
-        default_home = tmp_path / ".hermes"
+        default_home = dot_free_tmp / ".hermes"
         default_home.mkdir()
-        self._set_home(monkeypatch, tmp_path, default_home)
+        self._set_home(monkeypatch, dot_free_tmp, default_home)
 
         from gateway import session_context as sc
 
@@ -1162,7 +1165,7 @@ class TestSharedBoardPaths:
         env = captured["env"]
         assert env["HERMES_KANBAN_DB"] == str(default_home / "kanban.db")
         assert env["HERMES_KANBAN_WORKSPACES_ROOT"] == str(
-            default_home / "kanban" / "workspaces"
+            dot_free_tmp / "hermes-workspaces" / "hermes" / "default"
         )
         assert env["HERMES_KANBAN_TASK"] == "t_dispatch_env"
         assert env["HERMES_KANBAN_BRANCH"] == "wt/t_dispatch_env"

@@ -1,17 +1,21 @@
-"""Unattended plugin updates shared by every surface: the ``plugins.auto_apply`` switch (default on), the
-one-click "update all" (Desktop, dashboard, ``/plugins update``), the one-updater-per-plugin lock,
-and the notice ``hermes update`` prints when it moved catalog pins.
+"""Unattended plugin updates shared by every surface: the ``plugins.auto_apply`` switch (default on) and
+its per-source rules (``plugins.auto_apply_sources``), the one-click "update all" (Desktop, dashboard,
+``/plugins update``), the one-updater-per-plugin lock, and the notice ``hermes update`` prints when it
+moved catalog pins.
 
 Sibling of :mod:`hermes_cli.plugins_cmd` (the facade is imported late, never at module level).
 """
 
 from __future__ import annotations
 
+import fnmatch
 import logging
 import threading
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
+from urllib.parse import urlsplit
 
 from hermes_cli.plugin_catalog import refresh_catalog_once
 
@@ -73,16 +77,80 @@ def held_with_ref(record: Any) -> bool:
     return isinstance(block, dict) and record.get("pinned") is True and not block.get("pin")
 
 
-def unattended_gate(name: str, target: Path):
+# ── auto-apply by source ──────────────────────────────────────────────────────────────────────
+
+class ManualBySource(HeldWithRef):
+    """An unattended update of a plugin whose source a ``plugins.auto_apply_sources`` rule (or, for the
+    scheduled check, ``plugins.auto_apply``) keeps manual. Nothing was changed."""
+
+
+@dataclass(frozen=True)
+class SourcePolicy:
+    """Whether unattended updates may move one install, and the setting that decided it: the first
+    ``plugins.auto_apply_sources`` rule matching its source, else the profile-wide ``plugins.auto_apply``."""
+    auto_apply: bool
+    rule: str
+    by_source: bool
+
+
+def install_source(record: Any) -> str:
+    """The source a rule matches: ``catalog:<name>`` for a catalog install, else the recorded install
+    source as ``host/path`` (scheme, user, port and a ``.git`` suffix dropped, host lower-cased)."""
+    if not isinstance(record, dict):
+        return ""
+    block = record.get("catalog")
+    if isinstance(block, dict) and block.get("name"):
+        return f"catalog:{block['name']}"
+    raw = str(record.get("source") or "").strip()
+    if "://" in raw:
+        parts = urlsplit(raw)
+        raw = f"{(parts.hostname or '').lower()}{parts.path}"
+    elif "@" in raw.split("/", 1)[0] and ":" in raw:  # scp-like git@host:org/repo
+        host, _, path = raw.split("@", 1)[1].partition(":")
+        raw = f"{host.lower()}/{path}"
+    return raw.rstrip("/").removesuffix(".git")
+
+
+def source_policy(record: Any, config_get: Callable | None = None) -> SourcePolicy:
+    """The unattended-update policy for one install record. A config that cannot be read applies
+    nothing: the opt-out may be in it."""
+    from hermes_cli.plugins_cadence import _read_config_value, auto_apply_enabled
+    from utils import is_truthy_value
+    try:
+        rules = (config_get or _read_config_value)("plugins", "auto_apply_sources")
+    except (Exception, SystemExit):  # SystemExit: ConfigBackendUnavailable
+        logger.debug("plugins.auto_apply_sources unreadable; not applying", exc_info=True)
+        return SourcePolicy(False, "plugins.auto_apply_sources (unreadable)", True)
+    source = install_source(record)
+    for index, rule in enumerate(rules if isinstance(rules, list) else []):
+        pattern = rule.get("match") if isinstance(rule, dict) else None
+        if isinstance(pattern, str) and source and fnmatch.fnmatchcase(source, pattern):
+            return SourcePolicy(is_truthy_value(rule.get("auto_apply"), default=False),
+                                f"plugins.auto_apply_sources[{index}] ({pattern})", True)
+    return SourcePolicy(auto_apply_enabled(config_get), "plugins.auto_apply", False)
+
+
+def manual_by_source(name: str, record: Any, policy: SourcePolicy) -> str:
+    return (f"{policy.rule} keeps {install_source(record) or name} manual; "
+            f"`hermes plugins update {name}` applies it")
+
+
+def unattended_gate(name: str, target: Path, *, scheduled: bool = False):
     """The unattended-update policy, checked under the plugin's update lock: raise :class:`HeldWithRef`
-    when the CURRENT install record is held (an ``install --ref`` that finished during the check), else
-    return the ``surface_gate(manifest, tree)`` a Git update runs on its candidate before publication.
+    when the CURRENT install record is held (an ``install --ref`` that finished during the check), and
+    :class:`ManualBySource` when its source policy keeps it manual (a matching ``auto_apply_sources``
+    rule; for the *scheduled* check, ``plugins.auto_apply`` too), else return the
+    ``surface_gate(manifest, tree)`` a Git update runs on its candidate before publication.
     The gate raises ``RepinConsentRequired`` when the candidate adds tools, hooks, capabilities or
     other surface the installed plugin lacks, the same review a widened catalog pin gets."""
     from hermes_cli.plugins_cmd_catalog import RepinConsentRequired, plugin_surface, surface_delta
     pc = _pc()
-    if held_with_ref(pc._read_install_metadata().get(target.name)):
+    record = pc._read_install_metadata().get(target.name)
+    if held_with_ref(record):
         raise HeldWithRef(HELD_WITH_REF.format(name=name))
+    policy = source_policy(record)
+    if not policy.auto_apply and (scheduled or policy.by_source):
+        raise ManualBySource(manual_by_source(name, record, policy))
     installed = plugin_surface(pc._read_manifest(target), target)
 
     def gate(manifest: dict, tree: Path) -> None:

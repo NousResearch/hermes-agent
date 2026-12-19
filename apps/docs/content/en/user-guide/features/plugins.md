@@ -516,6 +516,39 @@ never delays starting a session, and an offline check costs one warning.
 Code the scheduled check updates loads in new sessions; a running session keeps
 the code it already imported. The setting is per agent.
 
+#### Auto-update by source
+
+`plugins.auto_apply_sources` decides unattended updates per plugin source, so
+an administrator can let plugins from an internal Git server update on their
+own while plugins from public hosts wait for a person. Rules are checked in
+order and the first match wins; a plugin no rule matches follows
+`plugins.auto_apply`. A rule matches a glob against the plugin's source:
+`catalog:<name>` for a catalog install, otherwise the host and path of the Git
+URL it was installed from (`git.corp.example/tools/notes`; scheme, user, port
+and `.git` dropped).
+
+```yaml
+plugins:
+  auto_apply: false          # no rule matched: manual
+  auto_apply_sources:
+    - match: "git.corp.example/*"
+      auto_apply: true       # internal plugins update on the scheduled check
+    - match: "github.com/*"
+      auto_apply: false      # public ones wait for `hermes plugins update <name>`
+```
+
+Rules apply to the scheduled check and to **Update all** in chat, Desktop and
+the dashboard; a plugin a rule keeps manual is skipped there with the rule
+that decided (`plugins.auto_apply_sources[1] (github.com/*) keeps
+github.com/acme/notes manual`), and the scheduled check tells you once, in the
+next chat, which update waits for you. `hermes plugins update` in a terminal
+(one plugin or all) is a person deciding, so it always applies. A rule never overrides the other stops: a plugin held with `--ref`
+stays on its commit, and an update that adds tools, hooks or capabilities
+still waits for your consent. The rules are re-read under the plugin's update
+lock right before an update moves it, so a rule changed during a check is
+honoured. Set them in a managed configuration to apply them across every
+install that configuration covers.
+
 The same switch and an "Update all" action are on every surface:
 
 | Surface | Update all | Auto-update |

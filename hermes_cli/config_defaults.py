@@ -1652,22 +1652,22 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Wall-clock cap (seconds) for one in-process Python plugin hook callback; shell hooks keep
         # their own per-entry `timeout`. 0 = no cap (sync call on agent thread). Max 600.
         "hook_callback_timeout": 30,
-        # Deadline (seconds) for one plugin's import + register() at load. A plugin that overruns it is
-        # skipped with the reason "load timed out" and the rest keep loading; the stuck worker thread is
-        # abandoned. 0 = no deadline (load inline). Max 600.
+        # Deadline (seconds) for one plugin's import + register() at load. One that overruns it is skipped
+        # ("load timed out"), its stuck worker thread abandoned. 0 = no deadline (load inline). Max 600.
         "load_timeout_seconds": 10,
-        # Plugin update-check cadence, hours (gateway tick; 0 disables checks AND auto_apply below).
-        # Updates found are applied by auto_apply; `hermes plugins update <name>` applies one now
-        # (catalog and tracked git plugins, scan-gated by that same pipeline).
+        # Plugin update-check cadence, hours (gateway tick; 0 disables checks AND auto_apply below);
+        # `hermes plugins update <name>` applies one now (catalog and tracked git plugins, scan-gated).
         "auto_update_check_hours": 24,
         # Unattended apply, on by default (off: `hermes plugins auto-update off` / Desktop's Plugins
         # tab). Same scan/consent pipeline as the manual update; anything needing consent is skipped.
         "auto_apply": True,
-        # Where third-party Python plugins run. in_process: imported into Hermes (default).
-        # host: one plugin-host process per profile runs them and they reach Hermes only through
-        # ctx (a crashing or hanging plugin takes down its host, which restarts; Hermes keeps
-        # running). Bundled plugins stay in-process; `hermes plugins validate` says whether a
-        # plugin can run in the host.
+        # Per-source rules beating auto_apply, first match wins: [{match: <glob on catalog:<name> or
+        # <host>/<path>>, auto_apply: bool}]. --ref holds and widened plugins still stop.
+        "auto_apply_sources": [],
+        # Where third-party Python plugins run. in_process: imported into Hermes (default). host: one
+        # plugin-host process per profile runs them, reaching Hermes only through ctx (a crashing or hanging
+        # plugin takes down its host, which restarts). Bundled plugins stay in-process; `hermes plugins
+        # validate` says whether a plugin can run in the host.
         "isolation": "in_process",
         "host": {
             # argv prefix the plugin host runs under, e.g. a sandbox runner. [] = plain subprocess.

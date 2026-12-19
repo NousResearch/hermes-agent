@@ -165,6 +165,44 @@ describe('remote Bot Chat status', () => {
     canonical_session: { id: 'shared', last_active, message_count }
   })
 
+  it('shows a background Bot Chat reply only on its owning Classic tab until focus', async () => {
+    const { SessionTileTabLead } = await import('@/app/chat/session-tile')
+    const { $sessionTiles } = await import('@/store/session-states')
+    const { setPortalPreferred } = await import('@/store/shell-variant')
+    const { dispose, publish } = await liveStudio()
+    const chat = { ...peer(1), remoteSource: false, canonical_session: { id: 'root', resolved_id: 'shared' } }
+    const tile = (connectionId: string) => ({
+      storedSessionId: 'shared',
+      workspaceMode: 'bots' as const,
+      workspaceTabTitle: 'Research',
+      ownerRoute: { connectionId, profile: 'research' }
+    })
+    setPortalPreferred(false)
+    try {
+      $lastRoster.set([chat])
+      setSessionOwnerHint('shared', peer(1).route!)
+      $sessionTiles.set([tile('studio')])
+      const tab = render(<SessionTileTabLead storedSessionId="shared" />)
+      const unread = () => tab.queryByRole('status', { name: 'Finished — unread' })
+      act(() => publish(true))
+      expect(tab.getByRole('status', { name: 'Session running' })).toBeTruthy()
+      act(() => publish(false))
+      expect($unreadFinishedSessionIds.get()).not.toContain('shared')
+      expect(unread()).toBeTruthy()
+      act(() => $sessionTiles.set([tile('other')]))
+      expect(unread()).toBeNull()
+      act(() => $sessionTiles.set([tile('studio')]))
+      expect(unread()).toBeTruthy()
+      act(() => $selectedStoredSessionId.set('shared'))
+      expect(unread()).toBeNull()
+    } finally {
+      act(() => {
+        $sessionTiles.set([])
+        dispose()
+      })
+    }
+  })
+
   it.each(['tab', 'mark all', 'timeout'])('keeps a live reply read via %s before the next poll', async via => {
     const { dispose, publish, trackInboundActivity } = await liveStudio()
     try {

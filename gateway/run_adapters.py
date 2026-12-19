@@ -1930,7 +1930,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         back to os.environ (the default profile's env) and denies the secondary's own allowlisted
         callers (#120639).
         """
-        from gateway.run import get_hermes_home
+        from gateway.run import _prefetch, get_hermes_home
         transport_home = Path(get_hermes_home()) if self._multiplex_on() and profile_name is None else None
         # Resolved once; the scope is entered per call so an ``.env`` allowlist edit reaches the next
         # tap, matching the message path's per-message re-read.
@@ -1955,16 +1955,16 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             if adapter is not None:
                 source._transport_adapter_ref = _weakref.ref(adapter)
             if transport_home is None:
-                # Sync, on the adapter's event loop (per tap, per inline-query keystroke): never
-                # hydrate external secret sources here — that takes the process-global source lock
-                # (#99519). Startup and the message path hydrate off-loop; this reads their cache.
-                from gateway.profile_scope_prefetch import authorization_scope  # a reload's pull: last policy (#152902)
-                with self._scope_or_null(
-                        functools.partial(authorization_scope, hydrate_secrets=False), profile_home):
+                # Sync, on the adapter's event loop (per tap, per inline-query keystroke): async
+                # entries await the pull off-loop first (``prepare``), so this reads the loaded cache;
+                # only an unawaited deny while a pull is pending waits for it here (#99519, #152902).
+                if profile_home is None:
                     return self._is_user_authorized(source)
+                return _prefetch.authorize_under(  # never denies on pending policy (#152902)
+                    profile_home, lambda: self._is_user_authorized(source), hydrate_secrets=False)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             # Canonicalize FIRST (callback sources never went through ``build_source``): the routed
             # profile's pairing store is consulted, allowlists read under the transport home.
             if self._canonicalize(source, primary_home=transport_home) is None:
                 return False  # fail-closed, like the ``_handle_message`` ingress gate
             return self._is_user_authorized_for_source(source)
-        return check
+        return _prefetch.with_authorization_prepare(check, profile_home or transport_home)  # async entries await it

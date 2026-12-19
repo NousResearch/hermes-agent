@@ -9,11 +9,12 @@ the activity probe, media delivery and native validation make on the loop inside
 reads it and raises at the site that handles that error today.
 
 Sender authorization (#152902): an async entry defers its event until the transport profile's scope is
-prepared (:func:`authorize_prepared`): a cold or reloading secret-source pull runs in a worker while the
-event waits, and the check then reads the fresh policy, so the loop never stalls and no sender is
-refused because a pull had not finished. A synchronous check on the loop that cannot await (adapter
-callbacks, guards) binds through :func:`authorization_scope`: a ready home binds as before; a home that
-still needs a pull binds the last scope prepared for it (when one exists) and refreshes it off the loop.
+prepared (:func:`authorize_prepared`, :func:`await_authorization_ready`): a cold or reloading
+secret-source pull runs in a worker while the event waits, and the check then reads the fresh policy,
+so the loop never stalls and no sender is refused because a pull had not finished. A synchronous
+sender check that cannot await follows :func:`authorize_under`: it never denies because policy is
+pending. An allow from the newest loaded snapshot returns at once; a deny, or no snapshot (none yet, or
+dropped by a failed refresh), blocks for the pull exactly as main did and answers from what loaded.
 """
 from __future__ import annotations
 
@@ -29,10 +30,10 @@ from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_constants import hermes_home_key
 
 logger = logging.getLogger("gateway.run")
-# Per home key: (secrets, terminal policy) of the last scope a worker prepared, and the refreshes in
-# flight. The last usable policy, not a task-local freshness record: a reload bumps the scope generation
-# (``invalidate_env_file_cache``) before its pull, and a synchronous on-loop check made while that pull
-# runs binds this instead of waiting on it (#152902); the refresh it starts replaces it.
+# Per home key: (secrets, terminal policy) of the newest scope prepared or bound ready for it, and the
+# refreshes in flight. Updated by every worker preparation AND every ready synchronous bind (epoch
+# fenced), so a reload a worker finished (``session_tui_ops`` re-pulls without this module) is the
+# snapshot the next pull sees; a failed refresh drops it (``_clear_last_prepared``).
 _LAST_PREPARED: dict[str, tuple] = {}
 _LAST_EPOCH: dict[str, int] = {}
 _REFRESHING: dict[str, asyncio.Task] = {}
@@ -83,8 +84,8 @@ def _last_prepared(profile_home: Path) -> Optional[tuple]:
         return _LAST_PREPARED.get(hermes_home_key(profile_home))
 
 
-def _refresh_off_loop(profile_home: Path) -> None:
-    """Start one off-loop preparation of *profile_home* unless one is already running."""
+def _refresh_off_loop(profile_home: Path) -> asyncio.Task:
+    """The off-loop preparation of *profile_home* in flight, started if none is."""
     key = hermes_home_key(profile_home)
 
     async def _run_refresh() -> None:
@@ -97,8 +98,8 @@ def _refresh_off_loop(profile_home: Path) -> None:
             logger.debug("Off-loop refresh of %s failed; cleared stale policy", profile_home, exc_info=True)
 
     with _LAST_LOCK:
-        if key in _REFRESHING:
-            return
+        if (running := _REFRESHING.get(key)) is not None:
+            return running
         task = asyncio.get_running_loop().create_task(_run_refresh())
         _REFRESHING[key] = task
 
@@ -106,22 +107,84 @@ def _refresh_off_loop(profile_home: Path) -> None:
         with _LAST_LOCK:
             _REFRESHING.pop(key, None)
     task.add_done_callback(_done)
+    return task
+
+
+async def await_authorization_ready(profile_home: Any) -> None:
+    """For an async adapter entry about to call a synchronous authorization predicate (a button tap, an
+    inline query, message intake): wait, off the loop, for *profile_home*'s current secret-source pull
+    (starting one if it is cold), so the predicate then reads the loaded policy. A failed pull (contained
+    by ``_run_refresh``, which drops the stale snapshot) leaves the predicate to answer as main would."""
+    if profile_home is None or authorization_scope_ready(profile_home):
+        return
+    with contextlib.suppress(Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- the predicate meets it
+        await asyncio.shield(_refresh_off_loop(Path(profile_home)))
+
+
+def with_authorization_prepare(check: Any, profile_home: Any) -> Any:
+    """Give an adapter authorization predicate its ``prepare()`` coroutine: the off-loop wait for
+    *profile_home*'s policy that async adapter entries await first (``helpers.authorization_ready``)."""
+    async def prepare() -> None:
+        await await_authorization_ready(profile_home)
+    check.prepare = prepare
+    return check
 
 
 @contextlib.contextmanager
-def authorization_scope(profile_home: Path, *, hydrate_secrets: bool = True):
+def authorization_scope(profile_home: Path, *, hydrate_secrets: bool = True, snapshot: bool = True):
     """``gateway.run._profile_runtime_scope`` for a synchronous authorization check. On the event loop,
     outside a body that prepared *profile_home*, while its secret-source pull is still needed: bind the
-    last scope prepared for it and refresh it off the loop, instead of pulling on the loop or judging on
-    the emptied record. With no earlier scope the bind is the caller's (*hydrate_secrets*), as before."""
+    newest loaded snapshot for it and refresh it off the loop. ``snapshot=False`` (or no snapshot): bind
+    as main did, a pending home pulled inline (waiting for a pull already in flight); see
+    :func:`authorize_under` for when each is the answer. Every bind of loaded policy records it, unless a
+    failure invalidated the home meanwhile (its epoch moved)."""
     from gateway.run import _profile_runtime_scope
+    from hermes_scope import current_state
     home = Path(profile_home)
-    last = _last_prepared(home) if not authorization_scope_ready(home) else None
+    key = hermes_home_key(home)
+    with _LAST_LOCK:
+        epoch = _LAST_EPOCH.get(key, 0)
+    ready = authorization_scope_ready(home)
+    last = None if ready or not snapshot else _last_prepared(home)
     if last is not None:
         _refresh_off_loop(home)
     secrets, terminal = last if last is not None else (None, None)
-    with _profile_runtime_scope(home, secrets, hydrate_secrets=hydrate_secrets, prepared_terminal_scope=terminal):
+    pull = hydrate_secrets or not (ready or snapshot)
+    with _profile_runtime_scope(home, secrets, hydrate_secrets=pull, prepared_terminal_scope=terminal):
+        if last is None and (ready or pull) and _on_loop() and (bound := current_state()).secrets is not None:
+            with _LAST_LOCK:  # the newest loaded policy, e.g. after a reload a worker finished
+                if _LAST_EPOCH.get(key, 0) == epoch:
+                    _LAST_PREPARED[key] = (dict(bound.secrets.mapping), bound.terminal)
         yield
+
+
+def under_authorization_home(profile_home: Any, check: Any, *, settle: bool = False) -> Any:
+    """``GatewayRunner._under_authorization_profile``: *check()* under the transport home (none: as is).
+    *settle* (sender authorization): :func:`authorize_under`'s rule; otherwise one ``authorization_scope``
+    bind (the bot-loop guard, whose count must not run twice)."""
+    if profile_home is None:
+        return check()
+    if settle:
+        return authorize_under(Path(profile_home), check)
+    with authorization_scope(Path(profile_home)):
+        return check()
+
+
+def authorize_under(profile_home: Path, check: Any, *, hydrate_secrets: bool = True) -> Any:
+    """THE rule for a synchronous authorization predicate (#152902): it never denies because policy is
+    pending. Loaded (or prepared by the enclosing async body): one bind, the loaded answer. Pending (cold,
+    or a pull in flight) on the event loop: an allow from the newest loaded snapshot returns at once while
+    the refresh runs off the loop; a deny, or no snapshot (none yet, or dropped by a failed refresh, so a
+    failed refresh never authorizes from a stale one), blocks for the pull exactly as main did and is
+    answered from the loaded policy. An entry that awaited ``await_authorization_ready`` first is fast;
+    one that did not behaves like main (correct, possibly slow). A falsy result is a deny."""
+    home = Path(profile_home)
+    if (ready := authorization_scope_ready(home)) or _last_prepared(home) is not None:
+        with authorization_scope(home, hydrate_secrets=hydrate_secrets):
+            if (verdict := check()) or ready:  # a deny judged on a snapshot is never final
+                return verdict
+    with authorization_scope(home, snapshot=False):
+        return check()
 
 
 def authorization_scope_ready(profile_home: Any) -> bool:
@@ -152,6 +215,9 @@ async def authorize_prepared(runner: Any, source: Any, check: Optional[Any] = No
         return check() if check is not None else runner._is_user_authorized_for_source(source)
     try:
         secrets, terminal, generation = await prepare_profile_scope(Path(home))
+    except _ScopeInvalidatedError:  # a reload moved the scope mid-preparation: pending, not failed
+        logger.debug("Authorization preparation for %s was invalidated; checking as main", home, exc_info=True)
+        return check() if check is not None else runner._is_user_authorized_for_source(source)
     except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- fail closed off-loop; never pull inline or propagate SystemExit
         _clear_last_prepared(home)
         logger.debug("Off-loop authorization preparation for %s failed; refusing", home, exc_info=True)

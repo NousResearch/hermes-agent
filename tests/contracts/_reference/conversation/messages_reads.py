@@ -176,6 +176,13 @@ class MessageReadsMixin(MessageBase):
                 )
 
         rows = tuple(row.as_transcript_row(sid) for sid, row in page)
+        if request.view is not TranscriptView.ALL:
+            from persistence.conversation.messages import is_bare_silence_verdict_row
+
+            rows = tuple(
+                r for r in rows
+                if not is_bare_silence_verdict_row(r.role, r.content, r.tool_calls)
+            )
         if request.tool_preview_chars is not None:
             rows = _apply_preview_to_transcript_rows(
                 rows,

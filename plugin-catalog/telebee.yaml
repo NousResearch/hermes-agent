@@ -1,0 +1,20 @@
+name: telebee
+title: Telebee
+repo: https://github.com/telebee-ai/telebee
+sha: "5961f056732a1ce9808181f39debd6d1c8062d16"
+subdir: hermes
+description: "Real phone calls to US and Canadian numbers from Hermes Agent through Telebee's hosted MCP server, without a Twilio, Bland, or Vapi account. Hermes places a call with place_call and stays on it with track_call, answering the phone agent's questions while the other side waits; Telebee dials, navigates phone menus, waits on hold, leaves voicemail when instructed, and can ring you in for decisions. Free trial of 30 calls or 30 minutes, then $8.99/mo. This plugin adds no tools and holds no credentials: you add Telebee's MCP server (https://api.telebee.ai/mcp, auth: oauth, trust: untrusted) and sign in with hermes mcp login telebee. It registers a pre_tool_call hook and the telebee skill. Disclosure: Hermes sends destination numbers, call instructions, replies during calls, and settings changes over HTTPS only to api.telebee.ai (/mcp, and /mcp/business for business accounts); calls are billed to your Telebee account ($8.99/mo Unlimited, $14.99/mo Unlimited Reserve, $18.99/mo Unlimited Reserve Plus; fair use, no bulk outreach, one call at a time, 42 languages; texting only on business lines). The hook asks through Hermes's approval gate before place_call, showing every detail of the call (destination, recipient, goal, authority, facts it may share, questions, calling line, every hand-off contact, the voicemail instruction) with a rule_key over the whole request, and before hangup_call and every other tool that changes something; track_call replies and read tools run without its prompt. Emergency/N11, premium-rate (900/976), and other-country numbers are refused before anything is sent; allowed_numbers covers the destination and every hand-off contact and refuses every call if an entry is not a valid US or Canadian number; unattended cron runs refuse calls outside it and every other change. The plugin writes nothing to disk (OAuth tokens are stored by Hermes's MCP login); recording links are temporary; no HIPAA/PCI/SOC 2 claims; the voice agent says it is an AI when asked. Standard library only; no shell commands, child processes, telemetry, or self-updater."
+maintainer: telebee-ai
+tier: community
+category: voice
+requires_hermes: ">=0.23.0"
+version: "2.1.0"
+docs_url: https://telebee.ai/guides/hermes-mcp
+image: https://raw.githubusercontent.com/telebee-ai/telebee/5961f056732a1ce9808181f39debd6d1c8062d16/hermes/assets/banner.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - pre_tool_call
+  provides_middleware: []
+  requires_env: []

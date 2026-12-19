@@ -66,6 +66,7 @@ from agent.credential_pool.providers import (
 )
 from agent.credential_pool.seeding import (
     _normalize_pool_priorities,
+    _seed_from_singletons,
     get_env_prefer_dotenv,
     hydrate_pool_rows,
     load_pool,
@@ -134,6 +135,7 @@ __all__ = [
     "label_from_token",
     "list_custom_pool_providers",
     "load_pool",
+    "_seed_from_singletons",
     "model_cooldown_until",
     "persist_pool_entries",
     "read_credential_pool",

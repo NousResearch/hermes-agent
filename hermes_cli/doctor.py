@@ -82,6 +82,10 @@ def _check_auth_providers(should_fix: bool, f: Finding) -> None:
     with warn_on_error(""):  # xAI OAuth separately, so an import failure cannot disrupt the rows already printed
         from hermes_cli.auth import get_xai_oauth_auth_status
         _login_row("xAI OAuth", get_xai_oauth_auth_status() or {}, show_error=True)
+    with warn_on_error(""):  # Qwen Plus/Pro separately, under the same isolation as the xAI row
+        from hermes_cli.auth import get_qwen_subscription_auth_status
+        # Read-only (refresh=False): doctor must never redeem the rotating grant (#68004).
+        _login_row("Qwen Plus/Pro (Qwen CLI login)", get_qwen_subscription_auth_status(refresh=False), show_error=True)
 
 
 def _login_row(label: str, status: dict, ok_detail: str = "(logged in)", show_error: bool = False) -> bool:

@@ -53,6 +53,7 @@ You need at least one way to connect to an LLM. Use `hermes model` to switch pro
 | **NVIDIA Build** | `NVIDIA_API_KEY` in `~/.hermes/.env` (provider: `nvidia`; NIM-hosted models on build.nvidia.com) |
 | **Ollama Cloud** | `hermes model` → "Ollama Cloud" (provider: `ollama-cloud`; cloud-hosted Ollama API) |
 | **Qwen OAuth** | Discontinued: Qwen ended the free tier on 2026-04-15. Use Alibaba Cloud (Token Plan), Alibaba Cloud (Coding Plan) or Qwen Cloud instead (see [Qwen Portal (OAuth)](#qwen-portal-oauth)) |
+| **Qwen Plus/Pro** | `hermes model` → "Qwen Plus/Pro (Qwen CLI login)" (provider: `qwen-subscription`, aliases `qwen-plus`/`qwen-pro`/`qwen-sub`; reuses the Qwen Code CLI subscription login — see [Qwen Plus/Pro (Qwen CLI login)](#qwen-pluspro-qwen-cli-login)) |
 | **MiniMax OAuth** | `hermes model` → "MiniMax (OAuth)" (provider: `minimax-oauth`; browser PKCE login) |
 | **StepFun** | `STEPFUN_API_KEY` in `~/.hermes/.env` (provider: `stepfun`) |
 | **LM Studio** | `hermes model` → "LM Studio" (provider: `lmstudio`, optional `LM_API_KEY`) |
@@ -477,7 +478,7 @@ vertex:
 ### Qwen Portal (OAuth)
 
 :::warning[Discontinued]
-Qwen ended the Qwen OAuth free tier on 2026-04-15, and current Qwen CLI no longer offers the login or writes `~/.qwen/oauth_creds.json`. New logins cannot complete. To keep using Qwen models, pick an API-key provider in `hermes model`: **Alibaba Cloud (Token Plan)** (`alibaba-token-plan`), **Alibaba Cloud (Coding Plan)** (`alibaba-coding-plan`) or **Qwen Cloud** (`alibaba`, `DASHSCOPE_API_KEY`). Qwen Plus subscription logins (`~/.qwen/subscription_credentials.json`) are not supported yet ([#156945](https://github.com/NousResearch/hermes-agent/issues/156945)).
+Qwen ended the Qwen OAuth free tier on 2026-04-15, and the current Qwen CLI no longer offers the login or writes `~/.qwen/oauth_creds.json`. New logins cannot complete. To keep using Qwen models, pick an API-key provider in `hermes model`: **Alibaba Cloud (Token Plan)** (`alibaba-token-plan`), **Alibaba Cloud (Coding Plan)** (`alibaba-coding-plan`) or **Qwen Cloud** (`alibaba`, `DASHSCOPE_API_KEY`). Qwen Plus/Pro subscription logins (`~/.qwen/subscription_credentials.json`) use the separate **Qwen Plus/Pro (Qwen CLI login)** provider below. Because the portal no longer exists, picking **Qwen OAuth** in `hermes model` (or running `hermes auth add qwen-oauth`) now routes to that Qwen CLI login instead of failing — it reuses an existing CLI login, or starts Hermes' own browser sign-in if none is present.
 :::
 
 `qwen-oauth` reads the token file the old Qwen CLI free-tier login wrote (`~/.qwen/oauth_creds.json`) and keeps working only while an existing token from that login is still accepted. Hermes refreshes that token in place but cannot create a new login.
@@ -493,6 +494,36 @@ Set `HERMES_QWEN_BASE_URL` only if the portal endpoint relocates (default: `http
 
 :::tip[Qwen OAuth vs Qwen Cloud (Alibaba DashScope)]
 `qwen-oauth` used the consumer Qwen Portal through the old Qwen CLI login, which is discontinued. The `alibaba` provider uses Qwen Cloud (Alibaba DashScope) with a `DASHSCOPE_API_KEY`, and `alibaba-token-plan` / `alibaba-coding-plan` use Alibaba Cloud's subscription keys. Both route to Qwen-family models but live at different endpoints.
+:::
+
+### Qwen Plus/Pro (Qwen CLI login)
+
+The paid **Qwen Plus/Pro** subscription login in the current Qwen Code CLI is a separate provider: `qwen-subscription` (aliases `qwen-plus`, `qwen-pro`, `qwen-sub`, `qwen-cli-subscription`). The **Qwen Pro** plan signs in through the same CLI flow and writes the same credential file, so it is covered by this provider under either name. It reads `~/.qwen/subscription_credentials.json` — the file a Qwen Plus/Pro sign-in writes — refreshes the token through `auth.qwen.ai` with the CLI's own protocol, and routes inference to `https://api.qwen.ai/compatible-mode/v1`. This is **not** the discontinued free-tier `qwen-oauth` login; the two use different files, endpoints, and billing. A Qwen Plus/Pro account billed separately from Alibaba Cloud Token Plan / Coding Plan works here on its own subscription quota.
+
+Sign in once, in either app:
+
+```bash
+# Option A — sign in to the Qwen Code CLI with your Qwen Plus or Pro account (run `qwen`, then /auth),
+# then let Hermes reuse that login:
+hermes auth add qwen-subscription
+
+# Option B — sign in from Hermes directly (device-code flow against auth.qwen.ai;
+# writes a CLI-compatible ~/.qwen/subscription_credentials.json, so the CLI reuses it too):
+hermes auth add qwen-subscription   # with no Qwen CLI login present, this starts the sign-in
+```
+
+Or pick **Qwen Plus/Pro (Qwen CLI login)** in `hermes model`. Configure `config.yaml`:
+
+```yaml
+model:
+  provider: "qwen-subscription"
+  default: "qwen4-max"
+```
+
+The model list comes live from the subscription endpoint's `/models` catalog, falling back to the ids the CLI cached in the credentials file. With neither available, the picker serves the curated static list (`qwen4-max`, `qwen3.8-max`, `qwen3.8-flash`); the `hermes model` setup flow offers `qwen3.8-max`. Set `HERMES_QWEN_SUBSCRIPTION_BASE_URL` only if the inference endpoint relocates (default: `https://api.qwen.ai/compatible-mode/v1`). Reasoning controls (`/reasoning`, `agent.reasoning_effort`) are not yet wired for this provider; mapping them to the endpoint's `enable_thinking` field is a follow-up.
+
+:::note[Shared login, separate from the free tier]
+Hermes and the Qwen Code CLI share one subscription login file. Refreshing in Hermes updates the same file the CLI reads, and a rejected refresh token (`invalid_grant`) clears the stale login file exactly as the CLI does and asks you to sign in again rather than looping. The discontinued free-tier `qwen-oauth` provider above is unaffected.
 :::
 
 ### Alibaba Cloud (Coding Plan)
@@ -1766,7 +1797,7 @@ fallback_model:
 
 When activated, the fallback swaps the model and provider mid-session without losing your conversation. The chain is tried entry-by-entry; activation is one-shot per session.
 
-Supported providers: `openrouter`, `nous`, `novita`, `openai-codex`, `anthropic`, `gemini`, `qwen-oauth`, `huggingface`, `zai`, `kimi-coding`, `kimi-coding-cn`, `minimax`, `minimax-cn`, `minimax-oauth`, `deepseek`, `nvidia`, `xai`, `xai-oauth`, `ollama-cloud`, `bedrock`, `ai-gateway`, `azure-foundry`, `opencode-zen`, `opencode-go`, `commandcode`, `commandcode-anthropic`, `kilocode`, `xiaomi`, `arcee`, `gmi`, `actual`, `stepfun`, `lmstudio`, `alibaba`, `alibaba-coding-plan`, `tencent-tokenhub`, `tencent-tokenplan`, `nebius-token-factory`, `router`, `custom`.
+Supported providers: `openrouter`, `nous`, `novita`, `openai-codex`, `anthropic`, `gemini`, `qwen-oauth`, `qwen-subscription`, `huggingface`, `zai`, `kimi-coding`, `kimi-coding-cn`, `minimax`, `minimax-cn`, `minimax-oauth`, `deepseek`, `nvidia`, `xai`, `xai-oauth`, `ollama-cloud`, `bedrock`, `ai-gateway`, `azure-foundry`, `opencode-zen`, `opencode-go`, `commandcode`, `commandcode-anthropic`, `kilocode`, `xiaomi`, `arcee`, `gmi`, `actual`, `stepfun`, `lmstudio`, `alibaba`, `alibaba-coding-plan`, `tencent-tokenhub`, `tencent-tokenplan`, `nebius-token-factory`, `router`, `custom`.
 
 :::tip
 Fallback is configured exclusively through `config.yaml` — or interactively via `hermes fallback`. For full details on when it triggers, how the chain advances, and how it interacts with auxiliary tasks and delegation, see [Fallback Providers](../user-guide/features/fallback-providers.md).

@@ -6,10 +6,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use chrono::{DateTime, Utc};
 use hermes_core::HermesError;
 use reqwest::header::{HeaderMap, RETRY_AFTER};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc2822;
 
 use crate::router::ProviderRoute;
 use crate::types::ProviderError;
@@ -394,10 +395,7 @@ pub(crate) fn advertised_reset_at(headers: &HeaderMap) -> Option<u64> {
         let delay = Duration::try_from_secs_f64(seconds).ok()?;
         return epoch_seconds_after(delay);
     }
-    let timestamp = DateTime::parse_from_rfc2822(raw)
-        .ok()?
-        .with_timezone(&Utc)
-        .timestamp();
+    let timestamp = OffsetDateTime::parse(raw, &Rfc2822).ok()?.unix_timestamp();
     u64::try_from(timestamp).ok()
 }
 
@@ -1415,11 +1413,11 @@ mod tests {
         assert!(reset >= before.saturating_add(172_799));
         assert!(reset <= before.saturating_add(172_801));
 
-        let date = Utc::now() + chrono::Duration::seconds(172_800);
-        headers.insert(RETRY_AFTER, date.to_rfc2822().parse().unwrap());
+        let date = OffsetDateTime::now_utc() + time::Duration::seconds(172_800);
+        headers.insert(RETRY_AFTER, date.format(&Rfc2822).unwrap().parse().unwrap());
         assert_eq!(
             advertised_reset_at(&headers),
-            Some(u64::try_from(date.timestamp()).unwrap())
+            Some(u64::try_from(date.unix_timestamp()).unwrap())
         );
 
         for unrepresentable in [

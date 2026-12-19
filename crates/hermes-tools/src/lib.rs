@@ -116,13 +116,13 @@ mod tests {
     use axum::response::{Html, Redirect};
     use axum::routing::{get, post};
     use axum::{Json, Router};
-    use chrono::Utc;
     use hermes_core::{HermesError, Message, SessionId, SessionMetadata, TokenUsage};
     use hermes_skills::SkillManager;
     use hermes_storage::{MemoryScope, StateStore};
     use hermes_terminal::{ExecOutput, ExecRequest, LocalTerminal, TerminalBackend};
     use serde_json::{Value, json};
     use tempfile::TempDir;
+    use time::OffsetDateTime;
 
     use super::*;
 
@@ -1214,7 +1214,7 @@ mod tests {
         let directory = TempDir::new().unwrap();
         let mut ctx = context(directory.path());
         ctx.session_id = SessionId("search-me".to_owned());
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let session = SessionMetadata {
             id: SessionId("search-me".to_owned()),
             title: "Rust design".to_owned(),
@@ -1421,7 +1421,7 @@ mod tests {
         }
 
         // Seed an operator-owned job (target = None) and a session-a job.
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         session_a
             .store
             .upsert_cron_job(&hermes_storage::CronJobRecord {
@@ -1432,7 +1432,7 @@ mod tests {
                 platform: "cli".to_owned(),
                 target: None,
                 enabled: true,
-                next_run_at: Some(now + chrono::Duration::hours(1)),
+                next_run_at: Some(now + time::Duration::hours(1)),
                 last_run_at: None,
                 last_status: None,
                 created_at: now,
@@ -1576,7 +1576,7 @@ mod tests {
         let directory = TempDir::new().unwrap();
         let mut ctx_a = context(directory.path());
         ctx_a.session_id = SessionId("session-a".to_owned());
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         for id in ["session-a", "session-b"] {
             ctx_a
                 .store
@@ -2075,7 +2075,7 @@ mod tests {
         let directory = TempDir::new().unwrap();
         let mut ctx = context(directory.path());
         ctx.session_id = SessionId("own".to_owned());
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         ctx.store
             .create_session(&SessionMetadata {
                 id: ctx.session_id.clone(),
@@ -2197,7 +2197,7 @@ mod tests {
     async fn delegate_tracker_charges_root_session_and_never_evicts_capped_roots() {
         let directory = TempDir::new().unwrap();
         let store = Arc::new(StateStore::open_in_memory().unwrap());
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let make_session = |id: &str, parent: Option<&str>| {
             store
                 .create_session(&SessionMetadata {

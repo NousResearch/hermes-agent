@@ -6,7 +6,7 @@ use std::path::Path;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use chrono::SecondsFormat;
+use crate::commands::format_time;
 use hermes_core::{HermesError, HermesResult, SecretScope};
 use hermes_ecosystem::skills_hub::MAX_SKILL_SCAN_FILE_BYTES;
 use hermes_ecosystem::{
@@ -151,7 +151,7 @@ fn auth_status_entry(provider: &str, secrets: &SecretScope) -> HermesResult<Valu
             "authenticated": true,
             "token_type": tokens.token_type,
             "scope": tokens.scope,
-            "expires_at": tokens.expires_at.map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true)),
+            "expires_at": tokens.expires_at.map(format_time),
             "expired": tokens.is_expired(),
             "has_refresh_token": tokens.refresh_token.is_some(),
         })),

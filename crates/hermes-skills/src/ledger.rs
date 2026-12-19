@@ -13,11 +13,11 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use chrono::{DateTime, Utc};
 use hermes_core::paths::split_trusted_os_prefix;
 use hermes_core::{HermesError, HermesResult, ensure_private_dir, open_regular_nofollow};
 use hermes_security::Redactor;
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 
 use crate::frontmatter::is_dangerous_invisible;
 
@@ -64,7 +64,8 @@ pub struct LedgerEntry {
     /// Exact length in bytes of the stored `SKILL.md` payload.
     pub byte_len: usize,
     /// UTC timestamp recorded when this revision was appended.
-    pub recorded_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub recorded_at: OffsetDateTime,
     /// Optional single-line note (at most 256 characters, no control characters).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -158,7 +159,7 @@ impl SkillLedger {
             revision,
             sha256,
             byte_len: content.len(),
-            recorded_at: Utc::now(),
+            recorded_at: OffsetDateTime::now_utc(),
             note,
         };
         entries.push(entry.clone());

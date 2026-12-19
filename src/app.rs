@@ -5,7 +5,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::Utc;
 use hermes_agent::{
     AIAgent, AgentConfig, AllowAllApprovalHandler, ApprovalHandler, DenyAllApprovalHandler,
 };
@@ -34,6 +33,7 @@ use hermes_tools::{
     build_default_registry, sanitize_mcp_error_text,
 };
 use hermes_tui::{AppState, ToolCard, TranscriptEntry};
+use time::OffsetDateTime;
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::Cli;
@@ -778,7 +778,7 @@ pub(crate) fn ensure_session(
         return Ok(session);
     }
 
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let session = SessionMetadata {
         id,
         title: title.to_owned(),

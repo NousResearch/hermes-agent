@@ -663,7 +663,7 @@ fn strip_outer_compressed_context_blocks(text: &str) -> &str {
 fn summary_message(messages: &[Message], start: usize, summary: &str) -> Message {
     let timestamp = messages
         .get(start.saturating_sub(1))
-        .map_or_else(chrono::Utc::now, |message| message.created_at);
+        .map_or_else(time::OffsetDateTime::now_utc, |message| message.created_at);
     let mut message = Message::user(summary.to_owned());
     message.created_at = timestamp;
     message

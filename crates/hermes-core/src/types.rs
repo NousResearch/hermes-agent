@@ -1,7 +1,7 @@
 //! Canonical message, session, tool, and event types shared across all Hermes crates.
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 /// Supported `mad-core-ux` visual themes for the TUI and CLI output.
@@ -97,8 +97,8 @@ pub struct Message {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Creation timestamp (UTC).
-    #[serde(default = "Utc::now")]
-    pub created_at: DateTime<Utc>,
+    #[serde(default = "OffsetDateTime::now_utc", with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
 }
 
 impl Message {
@@ -111,7 +111,7 @@ impl Message {
             tool_calls: Vec::new(),
             tool_call_id: None,
             name: None,
-            created_at: Utc::now(),
+            created_at: OffsetDateTime::now_utc(),
         }
     }
 
@@ -124,7 +124,7 @@ impl Message {
             tool_calls: Vec::new(),
             tool_call_id: None,
             name: None,
-            created_at: Utc::now(),
+            created_at: OffsetDateTime::now_utc(),
         }
     }
 
@@ -141,7 +141,7 @@ impl Message {
             tool_calls,
             tool_call_id: None,
             name: None,
-            created_at: Utc::now(),
+            created_at: OffsetDateTime::now_utc(),
         }
     }
 
@@ -158,7 +158,7 @@ impl Message {
             tool_calls: Vec::new(),
             tool_call_id: Some(tool_call_id.into()),
             name: Some(tool_name.into()),
-            created_at: Utc::now(),
+            created_at: OffsetDateTime::now_utc(),
         }
     }
 }
@@ -248,9 +248,11 @@ pub struct SessionMetadata {
     #[serde(default)]
     pub message_count: usize,
     /// Creation timestamp (UTC).
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
     /// Last modification timestamp (UTC).
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
 }
 
 /// Human decision returned for an interactive approval prompt.

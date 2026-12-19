@@ -4,10 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
 use hermes_core::{HermesError, HermesHome, HermesResult, ensure_private_dir, reject_yaml_aliases};
 use hermes_security::{PathPolicy, Redactor};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 use uuid::Uuid;
 use walkdir::WalkDir;
 
@@ -128,7 +128,8 @@ pub struct PluginLockEntry {
     /// Whether this plugin is currently enabled for loading.
     pub enabled: bool,
     /// UTC timestamp when the plugin was installed.
-    pub installed_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub installed_at: OffsetDateTime,
 }
 
 /// Persistent `plugins.lock.json` file tracking installed plugins and integrity digests.
@@ -588,7 +589,7 @@ impl PluginManager {
             installed_at: lock
                 .plugins
                 .get(&manifest.name)
-                .map_or_else(Utc::now, |previous| previous.installed_at),
+                .map_or_else(OffsetDateTime::now_utc, |previous| previous.installed_at),
         };
         lock.plugins.insert(manifest.name, lock_entry.clone());
         if let Err(save_err) = lock.save_atomic(&self.lock_path()) {
@@ -1030,10 +1031,10 @@ fn copy_directory_confined_with_limits(
 mod tests {
     use std::path::Path;
 
-    use chrono::{TimeDelta, Utc};
     use hermes_core::HermesError;
     use hermes_security::Redactor;
     use tempfile::tempdir;
+    use time::{Duration as TimeDuration, OffsetDateTime};
 
     use super::{
         MAX_PLUGIN_ENTRIES, MAX_PLUGIN_FILES, MAX_PLUGIN_WALK_DEPTH, PLUGIN_STAGING_PREFIX,
@@ -1179,7 +1180,7 @@ mod tests {
         let mgr = PluginManager::new(dir.path().join("plugins"), PluginGuard::strict_default());
         assert!(mgr.install(&v1).unwrap().enabled);
         assert!(!mgr.disable("demo").unwrap().enabled);
-        let original_installed_at = Utc::now() - TimeDelta::days(7);
+        let original_installed_at = OffsetDateTime::now_utc() - TimeDuration::days(7);
         let mut lock = PluginLockFile::load(&mgr.lock_path()).unwrap();
         lock.plugins.get_mut("demo").unwrap().installed_at = original_installed_at;
         lock.save_atomic(&mgr.lock_path()).unwrap();

@@ -3,9 +3,9 @@
 use std::fmt;
 use std::str::FromStr;
 
-use chrono::{DateTime, Datelike, Duration, Months, TimeZone, Timelike, Utc};
 use hermes_core::{HermesError, HermesResult};
 use thiserror::Error;
+use time::{Date, Duration, Month, OffsetDateTime, Time, UtcOffset};
 
 #[derive(Debug, Error)]
 #[error("{0}")]
@@ -113,16 +113,17 @@ impl CronExpr {
     ///
     /// Seconds and subsecond precision are ignored because cron expressions
     /// have minute resolution.
-    pub fn matches(&self, dt: DateTime<Utc>) -> bool {
+    pub fn matches(&self, dt: OffsetDateTime) -> bool {
+        let dt = dt.to_offset(UtcOffset::UTC);
         match &self.schedule {
             Schedule::Fields(fields) => {
-                fields.minutes.contains(dt.minute())
-                    && fields.hours.contains(dt.hour())
-                    && fields.months.contains(dt.month())
+                fields.minutes.contains(u32::from(dt.minute()))
+                    && fields.hours.contains(u32::from(dt.hour()))
+                    && fields.months.contains(u32::from(u8::from(dt.month())))
                     && day_matches(fields, dt)
             }
             Schedule::Interval { minutes } => {
-                dt.timestamp().div_euclid(60).rem_euclid(*minutes) == 0
+                dt.unix_timestamp().div_euclid(60).rem_euclid(*minutes) == 0
             }
         }
     }
@@ -130,23 +131,29 @@ impl CronExpr {
     /// Find the first occurrence strictly after `after` in UTC.
     ///
     /// The search is minute-aligned and bounded to 96 months. Impossible
-    /// dates, occurrences beyond the bound, and chrono's representable range
+    /// dates, occurrences beyond the bound, and time's representable range
     /// produce `None`.
-    pub fn next_after(&self, after: DateTime<Utc>) -> Option<DateTime<Utc>> {
-        let limit = after.checked_add_months(Months::new(96))?;
+    pub fn next_after(&self, after: OffsetDateTime) -> Option<OffsetDateTime> {
+        let after = after.to_offset(UtcOffset::UTC);
+        let limit = checked_add_months(after, 96)
+            .unwrap_or_else(|| time::PrimitiveDateTime::MAX.assume_utc());
         let mut candidate = start_of_next_minute(after)?;
 
         match &self.schedule {
             Schedule::Interval { minutes } => {
-                let epoch_minutes = candidate.timestamp().div_euclid(60);
+                let epoch_minutes = candidate.unix_timestamp().div_euclid(60);
                 let elapsed = epoch_minutes.rem_euclid(*minutes);
                 let delta = (*minutes - elapsed).rem_euclid(*minutes);
-                candidate = candidate.checked_add_signed(Duration::try_minutes(delta)?)?;
+                let seconds = delta.checked_mul(60)?;
+                candidate = candidate.checked_add(Duration::seconds(seconds))?;
                 (candidate <= limit).then_some(candidate)
             }
             Schedule::Fields(fields) => {
                 while candidate <= limit {
-                    if !fields.months.contains(candidate.month()) {
+                    if !fields
+                        .months
+                        .contains(u32::from(u8::from(candidate.month())))
+                    {
                         candidate = start_of_next_month(candidate)?;
                         continue;
                     }
@@ -154,11 +161,11 @@ impl CronExpr {
                         candidate = start_of_next_day(candidate)?;
                         continue;
                     }
-                    if !fields.hours.contains(candidate.hour()) {
+                    if !fields.hours.contains(u32::from(candidate.hour())) {
                         candidate = next_allowed_hour(candidate, &fields.hours)?;
                         continue;
                     }
-                    if !fields.minutes.contains(candidate.minute()) {
+                    if !fields.minutes.contains(u32::from(candidate.minute())) {
                         candidate = next_allowed_minute(candidate, &fields.minutes)?;
                         continue;
                     }
@@ -171,7 +178,7 @@ impl CronExpr {
 
     /// Collect successive occurrences strictly after `from`, up to the
     /// smaller of `count` and [`MAX_CRON_PREVIEW_COUNT`].
-    pub fn preview_next(&self, from: DateTime<Utc>, count: usize) -> Vec<DateTime<Utc>> {
+    pub fn preview_next(&self, from: OffsetDateTime, count: usize) -> Vec<OffsetDateTime> {
         let bounded = count.min(MAX_CRON_PREVIEW_COUNT);
         let mut occurrences = Vec::with_capacity(bounded);
         let mut cursor = from;
@@ -401,11 +408,11 @@ fn parse_interval(input: &str) -> HermesResult<Option<i64>> {
     Ok(Some(minutes))
 }
 
-fn day_matches(fields: &CronFields, dt: DateTime<Utc>) -> bool {
-    let day_of_month = fields.days_of_month.contains(dt.day());
+fn day_matches(fields: &CronFields, dt: OffsetDateTime) -> bool {
+    let day_of_month = fields.days_of_month.contains(u32::from(dt.day()));
     let day_of_week = fields
         .days_of_week
-        .contains(dt.weekday().num_days_from_sunday());
+        .contains(u32::from(dt.weekday().number_days_from_sunday()));
 
     match (fields.days_of_month.wildcard, fields.days_of_week.wildcard) {
         (true, true) => true,
@@ -415,45 +422,75 @@ fn day_matches(fields: &CronFields, dt: DateTime<Utc>) -> bool {
     }
 }
 
-fn start_of_next_minute(dt: DateTime<Utc>) -> Option<DateTime<Utc>> {
-    dt.with_second(0)?
-        .with_nanosecond(0)?
-        .checked_add_signed(Duration::minutes(1))
-}
-
-fn start_of_next_month(dt: DateTime<Utc>) -> Option<DateTime<Utc>> {
-    let (year, month) = if dt.month() == 12 {
-        (dt.year().checked_add(1)?, 1)
-    } else {
-        (dt.year(), dt.month() + 1)
+fn checked_add_months(dt: OffsetDateTime, months: u32) -> Option<OffsetDateTime> {
+    let month_index = i64::from(dt.year())
+        .checked_mul(12)?
+        .checked_add(i64::from(u8::from(dt.month()) - 1))?
+        .checked_add(i64::from(months))?;
+    let year = i32::try_from(month_index.div_euclid(12)).ok()?;
+    let month = Month::try_from(u8::try_from(month_index.rem_euclid(12) + 1).ok()?).ok()?;
+    let mut day = dt.day();
+    let date = loop {
+        match Date::from_calendar_date(year, month, day) {
+            Ok(date) => break date,
+            Err(_) if day > 28 => day -= 1,
+            Err(_) => return None,
+        }
     };
-    Utc.with_ymd_and_hms(year, month, 1, 0, 0, 0).single()
+    Some(dt.replace_date(date))
 }
 
-fn start_of_next_day(dt: DateTime<Utc>) -> Option<DateTime<Utc>> {
-    Some(dt.date_naive().succ_opt()?.and_hms_opt(0, 0, 0)?.and_utc())
+fn start_of_next_minute(dt: OffsetDateTime) -> Option<OffsetDateTime> {
+    dt.replace_nanosecond(0)
+        .ok()?
+        .replace_second(0)
+        .ok()?
+        .checked_add(Duration::minutes(1))
 }
 
-fn start_of_next_hour(dt: DateTime<Utc>) -> Option<DateTime<Utc>> {
-    dt.with_minute(0)?
-        .with_second(0)?
-        .with_nanosecond(0)?
-        .checked_add_signed(Duration::hours(1))
+fn start_of_next_month(dt: OffsetDateTime) -> Option<OffsetDateTime> {
+    let (year, month) = if dt.month() == Month::December {
+        (dt.year().checked_add(1)?, Month::January)
+    } else {
+        let month = u8::from(dt.month()).checked_add(1)?;
+        (dt.year(), Month::try_from(month).ok()?)
+    };
+    let date = Date::from_calendar_date(year, month, 1).ok()?;
+    Some(OffsetDateTime::new_utc(date, Time::MIDNIGHT))
 }
 
-fn next_allowed_hour(dt: DateTime<Utc>, hours: &CronField) -> Option<DateTime<Utc>> {
+fn start_of_next_day(dt: OffsetDateTime) -> Option<OffsetDateTime> {
+    Some(OffsetDateTime::new_utc(
+        dt.date().next_day()?,
+        Time::MIDNIGHT,
+    ))
+}
+
+fn start_of_next_hour(dt: OffsetDateTime) -> Option<OffsetDateTime> {
+    dt.replace_nanosecond(0)
+        .ok()?
+        .replace_second(0)
+        .ok()?
+        .replace_minute(0)
+        .ok()?
+        .checked_add(Duration::hours(1))
+}
+
+fn next_allowed_hour(dt: OffsetDateTime, hours: &CronField) -> Option<OffsetDateTime> {
     for hour in (dt.hour() + 1)..=23 {
-        if hours.contains(hour) {
-            return Some(dt.date_naive().and_hms_opt(hour, 0, 0)?.and_utc());
+        if hours.contains(u32::from(hour)) {
+            let time = Time::from_hms(hour, 0, 0).ok()?;
+            return Some(OffsetDateTime::new_utc(dt.date(), time));
         }
     }
     start_of_next_day(dt)
 }
 
-fn next_allowed_minute(dt: DateTime<Utc>, minutes: &CronField) -> Option<DateTime<Utc>> {
+fn next_allowed_minute(dt: OffsetDateTime, minutes: &CronField) -> Option<OffsetDateTime> {
     for minute in (dt.minute() + 1)..=59 {
-        if minutes.contains(minute) {
-            return Some(dt.date_naive().and_hms_opt(dt.hour(), minute, 0)?.and_utc());
+        if minutes.contains(u32::from(minute)) {
+            let time = Time::from_hms(dt.hour(), minute, 0).ok()?;
+            return Some(OffsetDateTime::new_utc(dt.date(), time));
         }
     }
     start_of_next_hour(dt)
@@ -490,14 +527,11 @@ fn validation(message: impl Into<String>) -> HermesError {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use chrono::NaiveDate;
-
-    fn utc(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> DateTime<Utc> {
-        NaiveDate::from_ymd_opt(year, month, day)
-            .unwrap()
-            .and_hms_opt(hour, minute, 0)
-            .unwrap()
-            .and_utc()
+    fn utc(year: i32, month: u8, day: u8, hour: u8, minute: u8) -> OffsetDateTime {
+        OffsetDateTime::new_utc(
+            Date::from_calendar_date(year, Month::try_from(month).unwrap(), day).unwrap(),
+            Time::from_hms(hour, minute, 0).unwrap(),
+        )
     }
 
     #[test]
@@ -683,5 +717,28 @@ mod tests {
             .unwrap();
         assert_eq!(echoed.len(), 64);
         assert!(!message.chars().any(char::is_control));
+    }
+
+    #[test]
+    fn huge_interval_returns_none_without_overflow() {
+        let expr = CronExpr::parse("every 9223372036854775807m").unwrap();
+        let after = OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap();
+        assert_eq!(expr.next_after(after), None);
+    }
+
+    #[test]
+    fn next_after_clamps_search_limit_near_max_year() {
+        let expr = CronExpr::parse("* * * * *").unwrap();
+        let after = time::Date::from_calendar_date(9999, time::Month::December, 30)
+            .unwrap()
+            .with_hms(12, 0, 0)
+            .unwrap()
+            .assume_utc();
+        let next = expr.next_after(after).unwrap();
+        assert_eq!(next.year(), 9999);
+        assert_eq!(next.month(), time::Month::December);
+        assert_eq!(next.day(), 30);
+        assert_eq!(next.hour(), 12);
+        assert_eq!(next.minute(), 1);
     }
 }

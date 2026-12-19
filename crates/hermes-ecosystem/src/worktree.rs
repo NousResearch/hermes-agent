@@ -6,10 +6,10 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use hermes_core::{HermesError, HermesResult, ensure_private_dir};
 use hermes_security::{PathPolicy, Redactor};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
@@ -362,7 +362,8 @@ pub struct WorktreeInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head_commit: Option<String>,
     /// UTC timestamp when Hermes created/registered this worktree.
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
     /// Whether this entry represents the bare main repository.
     #[serde(default)]
     pub is_bare: bool,
@@ -570,7 +571,7 @@ impl WorktreeManager {
             branch: branch.to_owned(),
             path: canonical_target,
             head_commit,
-            created_at: Utc::now(),
+            created_at: OffsetDateTime::now_utc(),
             is_bare: false,
             is_detached: false,
         };
@@ -1027,7 +1028,7 @@ fn parse_porcelain_worktrees(
                 },
                 |info| info.name.clone(),
             );
-            let created_at = tracked.map_or_else(Utc::now, |info| info.created_at);
+            let created_at = tracked.map_or_else(OffsetDateTime::now_utc, |info| info.created_at);
             results.push(WorktreeInfo {
                 name,
                 branch: std::mem::take(branch),
@@ -1712,7 +1713,7 @@ mod ownership_tests {
                 branch: "poison".to_owned(),
                 path: mgr.worktrees_base().to_path_buf(),
                 head_commit: None,
-                created_at: chrono::Utc::now(),
+                created_at: time::OffsetDateTime::now_utc(),
                 is_bare: false,
                 is_detached: false,
             },

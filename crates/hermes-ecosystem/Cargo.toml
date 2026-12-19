@@ -15,7 +15,6 @@ workspace = true
 [dependencies]
 async-trait.workspace = true
 base64.workspace = true
-chrono.workspace = true
 hermes-core.workspace = true
 hermes-security.workspace = true
 hermes-skills.workspace = true
@@ -29,6 +28,7 @@ serde.workspace = true
 serde_json.workspace = true
 serde_yaml_ng.workspace = true
 sha2.workspace = true
+time.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 url.workspace = true

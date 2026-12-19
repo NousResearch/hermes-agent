@@ -66,12 +66,12 @@ mod tests {
     use axum::response::{IntoResponse, Redirect};
     use axum::routing::{get, post};
     use axum::{Form, Json, Router};
-    use chrono::Utc;
     use hermes_core::{HermesError, HermesHome, SecretScope, ToolsetsConfig};
     use hermes_security::Redactor;
     use hermes_tools::{Tool, ToolRegistry};
     use serde_json::{Value, json};
     use tempfile::tempdir;
+    use time::OffsetDateTime;
     use zeroize::Zeroizing;
 
     use super::*;
@@ -657,7 +657,7 @@ mod tests {
             Some("tok_secret_refresh_9876543210")
         );
         assert!(!tokens.is_expired());
-        let future = Utc::now() + chrono::Duration::seconds(4000);
+        let future = OffsetDateTime::now_utc() + time::Duration::seconds(4000);
         assert!(tokens.is_expired_at(future, 30));
 
         // Redacted Debug must never expose access or refresh token material.
@@ -965,7 +965,7 @@ mod tests {
             refresh_token: Some(Zeroizing::new("initial_refresh_tok".to_owned())),
             token_type: "Bearer".to_owned(),
             scope: Some("offline_access".to_owned()),
-            expires_at: Some(Utc::now() - chrono::Duration::seconds(60)),
+            expires_at: Some(OffsetDateTime::now_utc() - time::Duration::seconds(60)),
         };
         assert!(expired.is_expired());
 
@@ -989,7 +989,7 @@ mod tests {
             refresh_token: Some(Zeroizing::new("ref_roundtrip_secret_888".to_owned())),
             token_type: "Bearer".to_owned(),
             scope: Some("read write".to_owned()),
-            expires_at: Some(Utc::now() + chrono::Duration::seconds(900)),
+            expires_at: Some(OffsetDateTime::now_utc() + time::Duration::seconds(900)),
         };
 
         persist_tokens("github-enterprise", &tokens, &mut scope).unwrap();

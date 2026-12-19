@@ -28,17 +28,16 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use chrono::{DateTime, NaiveDate, Utc};
     use hermes_storage::{CronJobRecord, StateStore};
+    use time::{Date, Month, OffsetDateTime, Time};
 
     use super::*;
 
-    fn utc(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> DateTime<Utc> {
-        NaiveDate::from_ymd_opt(year, month, day)
-            .unwrap()
-            .and_hms_opt(hour, minute, 0)
-            .unwrap()
-            .and_utc()
+    fn utc(year: i32, month: u8, day: u8, hour: u8, minute: u8) -> OffsetDateTime {
+        OffsetDateTime::new_utc(
+            Date::from_calendar_date(year, Month::try_from(month).unwrap(), day).unwrap(),
+            Time::from_hms(hour, minute, 0).unwrap(),
+        )
     }
 
     #[tokio::test]

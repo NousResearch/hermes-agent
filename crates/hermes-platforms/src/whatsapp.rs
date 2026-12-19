@@ -20,13 +20,13 @@
 use std::fmt;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use hermes_core::{HermesError, HermesResult};
 use hermes_gateway::{InboundMessage, IntoPairingGate, OutboundMessage, PlatformAdapter};
 use hermes_security::{Redactor, SsrfPolicy};
 use hmac::{Hmac, Mac};
 use serde_json::Value;
 use sha2::Sha256;
+use time::OffsetDateTime;
 use zeroize::Zeroizing;
 
 use crate::delivery::chunk_platform_text;
@@ -548,15 +548,15 @@ fn validate_recipient(raw: &str) -> HermesResult<()> {
 }
 
 /// Parse a WhatsApp webhook unix timestamp (string or number seconds).
-fn webhook_timestamp(raw: Option<&Value>) -> DateTime<Utc> {
+fn webhook_timestamp(raw: Option<&Value>) -> OffsetDateTime {
     let secs = raw.and_then(|value| {
         value
             .as_str()
             .and_then(|text| text.parse::<i64>().ok())
             .or_else(|| value.as_i64())
     });
-    secs.and_then(|secs| DateTime::<Utc>::from_timestamp(secs, 0))
-        .unwrap_or_else(Utc::now)
+    secs.and_then(|secs| OffsetDateTime::from_unix_timestamp(secs).ok())
+        .unwrap_or_else(OffsetDateTime::now_utc)
 }
 
 #[cfg(test)]
@@ -809,7 +809,7 @@ mod tests {
         assert_eq!(messages[0].sender_id, "15551234567");
         assert_eq!(messages[0].channel_id, "15551234567");
         assert_eq!(messages[0].text, "hello 😀");
-        assert_eq!(messages[0].timestamp.timestamp(), 1_700_000_000);
+        assert_eq!(messages[0].timestamp.unix_timestamp(), 1_700_000_000);
 
         assert!(
             adapter

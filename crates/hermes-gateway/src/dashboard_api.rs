@@ -1801,7 +1801,6 @@ mod tests {
     use axum::extract::Path as AxumPath;
     use axum::http::StatusCode;
     use axum::routing::post;
-    use chrono::{Duration, Utc};
     use hermes_core::{
         GatewayConfig, HermesResult, Message, SecretScope, SessionId, SessionMetadata, TokenUsage,
     };
@@ -1810,6 +1809,7 @@ mod tests {
     use hermes_storage::{CronJobRecord, StateStore};
     use serde_json::{Value, json};
     use tempfile::{TempDir, tempdir};
+    use time::{Duration, OffsetDateTime};
     use tokio::net::TcpListener;
     use tokio::sync::watch;
     use tokio::task::JoinHandle;
@@ -1840,7 +1840,7 @@ mod tests {
     }
 
     fn test_session() -> SessionMetadata {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         SessionMetadata {
             id: SessionId("dashboard-source".to_owned()),
             title: "Dashboard source".to_owned(),
@@ -1857,7 +1857,7 @@ mod tests {
     }
 
     fn test_job() -> CronJobRecord {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         CronJobRecord {
             id: "dashboard-job".to_owned(),
             name: "Dashboard job".to_owned(),

@@ -7,12 +7,13 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use chrono::{DateTime, Utc};
 use hermes_core::{HermesError, HermesResult, SecretScope, truncate_head_tail};
 use hermes_security::{Redactor, SsrfPolicy};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use time::format_description::well_known::Rfc3339;
+use time::{Duration as TimeDuration, OffsetDateTime, UtcOffset};
 use url::Url;
 use zeroize::Zeroizing;
 
@@ -253,7 +254,7 @@ pub struct OAuthTokenSet {
     /// Granted scope string, if returned.
     pub scope: Option<String>,
     /// UTC expiry instant computed from `expires_in`, if returned.
-    pub expires_at: Option<DateTime<Utc>>,
+    pub expires_at: Option<OffsetDateTime>,
 }
 
 impl fmt::Debug for OAuthTokenSet {
@@ -273,19 +274,17 @@ impl fmt::Debug for OAuthTokenSet {
 
 impl OAuthTokenSet {
     /// Returns `true` if the token has an expiry timestamp and is expired (or within
-    /// [`DEFAULT_EXPIRY_LEEWAY_SECS`] of expiry) relative to `Utc::now()`.
+    /// [`DEFAULT_EXPIRY_LEEWAY_SECS`] of expiry) relative to `OffsetDateTime::now_utc()`.
     pub fn is_expired(&self) -> bool {
-        self.is_expired_at(Utc::now(), DEFAULT_EXPIRY_LEEWAY_SECS)
+        self.is_expired_at(OffsetDateTime::now_utc(), DEFAULT_EXPIRY_LEEWAY_SECS)
     }
 
     /// Deterministic expiry check relative to `now` with configurable `leeway_secs`.
-    pub fn is_expired_at(&self, now: DateTime<Utc>, leeway_secs: i64) -> bool {
+    pub fn is_expired_at(&self, now: OffsetDateTime, leeway_secs: i64) -> bool {
         let Some(expires_at) = self.expires_at else {
             return false;
         };
-        let Some(threshold) = chrono::TimeDelta::try_seconds(leeway_secs.max(0))
-            .and_then(|delta| now.checked_add_signed(delta))
-        else {
+        let Some(threshold) = now.checked_add(TimeDuration::seconds(leeway_secs.max(0))) else {
             return true;
         };
         expires_at <= threshold
@@ -776,7 +775,13 @@ pub fn persist_tokens(
         scope.remove(&format!("{prefix}_SCOPE"));
     }
     if let Some(expires_at) = tokens.expires_at {
-        scope.set(&format!("{prefix}_EXPIRES_AT"), expires_at.to_rfc3339())?;
+        let expires_at = expires_at.format(&Rfc3339).map_err(|error| {
+            HermesError::Config(format!("OAuth expiry timestamp is out of range: {error}"))
+        })?;
+        scope.set(
+            &format!("{prefix}_EXPIRES_AT"),
+            expires_at.replacen('Z', "+00:00", 1),
+        )?;
     } else {
         scope.remove(&format!("{prefix}_EXPIRES_AT"));
     }
@@ -798,12 +803,12 @@ pub fn load_tokens(provider: &str, scope: &SecretScope) -> HermesResult<Option<O
         .map(|val| val.as_str().to_owned());
     let expires_at = match scope.get(&format!("{prefix}_EXPIRES_AT")) {
         Some(raw) => {
-            let parsed = DateTime::parse_from_rfc3339(raw.as_str()).map_err(|err| {
+            let parsed = OffsetDateTime::parse(raw.as_str(), &Rfc3339).map_err(|err| {
                 HermesError::Config(format!(
                     "invalid stored OAuth expiry timestamp for '{provider}': {err}"
                 ))
             })?;
-            Some(parsed.with_timezone(&Utc))
+            Some(parsed.to_offset(UtcOffset::UTC))
         }
         None => None,
     };
@@ -863,14 +868,14 @@ fn parse_token_response(
     })
 }
 
-fn token_expiry(secs: i64) -> HermesResult<DateTime<Utc>> {
+fn token_expiry(secs: i64) -> HermesResult<OffsetDateTime> {
     if !(1..=MAX_TOKEN_EXPIRES_IN_SECS).contains(&secs) {
         return Err(HermesError::Protocol(format!(
             "OAuth token response expires_in must be 1..={MAX_TOKEN_EXPIRES_IN_SECS} seconds"
         )));
     }
-    chrono::TimeDelta::try_seconds(secs)
-        .and_then(|delta| Utc::now().checked_add_signed(delta))
+    OffsetDateTime::now_utc()
+        .checked_add(TimeDuration::seconds(secs))
         .ok_or_else(|| {
             HermesError::Protocol("OAuth token response expiry is out of range".to_owned())
         })
@@ -1119,9 +1124,9 @@ mod tests {
             refresh_token: None,
             token_type: default_token_type(),
             scope: None,
-            expires_at: Some(Utc::now()),
+            expires_at: Some(OffsetDateTime::now_utc()),
         };
-        assert!(tokens.is_expired_at(Utc::now(), i64::MAX));
+        assert!(tokens.is_expired_at(OffsetDateTime::now_utc(), i64::MAX));
     }
 
     #[tokio::test]

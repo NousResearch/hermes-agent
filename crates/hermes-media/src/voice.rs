@@ -1,9 +1,9 @@
 //! Voice-session state, transcript turns, push-to-talk/wake-word/continuous controls,
 //! and low-latency sentence chunking for streaming TTS playback.
 
-use chrono::{DateTime, Utc};
 use hermes_core::{HermesError, HermesResult, SecretScope};
 use hermes_security::Redactor;
+use time::OffsetDateTime;
 
 use crate::audio::WakeWordMatcher;
 
@@ -49,7 +49,8 @@ pub struct VoiceTurn {
     /// Clean transcript text.
     pub text: String,
     /// Time at which the turn was recorded.
-    pub timestamp: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub timestamp: OffsetDateTime,
 }
 
 impl VoiceTurn {
@@ -59,7 +60,7 @@ impl VoiceTurn {
         Self {
             role: VoiceRole::User,
             text: text.into(),
-            timestamp: Utc::now(),
+            timestamp: OffsetDateTime::now_utc(),
         }
     }
 
@@ -69,7 +70,7 @@ impl VoiceTurn {
         Self {
             role: VoiceRole::Assistant,
             text: text.into(),
-            timestamp: Utc::now(),
+            timestamp: OffsetDateTime::now_utc(),
         }
     }
 }

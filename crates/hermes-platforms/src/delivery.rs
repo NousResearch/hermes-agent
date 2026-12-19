@@ -19,9 +19,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use chrono::{DateTime, Utc};
 use hermes_core::{HermesError, HermesResult};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 
 /// Maximum number of records retained by a default [`DeliveryLedger`].
 pub const MAX_LEDGER_ENTRIES: usize = 10_000;
@@ -540,9 +540,11 @@ pub struct DeliveryRecord {
     /// Current delivery outcome.
     pub status: DeliveryStatus,
     /// Time at which the record was first claimed.
-    pub recorded_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub recorded_at: OffsetDateTime,
     /// Time of the most recent status transition.
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
 }
 
 impl DeliveryRecord {
@@ -552,7 +554,7 @@ impl DeliveryRecord {
         idempotency_key: impl Into<String>,
         status: DeliveryStatus,
     ) -> Self {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         Self {
             platform: platform.into(),
             idempotency_key: idempotency_key.into(),
@@ -687,7 +689,7 @@ impl DeliveryLedger {
         let id = (platform.to_owned(), idempotency_key.to_owned());
         if let Some(existing) = state.records.get_mut(&id) {
             existing.status = status;
-            existing.updated_at = Utc::now();
+            existing.updated_at = OffsetDateTime::now_utc();
             touch_order(&mut state, &id);
             return Ok(());
         }
@@ -708,7 +710,7 @@ impl DeliveryLedger {
             return false;
         };
         existing.status = status;
-        existing.updated_at = Utc::now();
+        existing.updated_at = OffsetDateTime::now_utc();
         touch_order(&mut state, &id);
         true
     }
@@ -1320,7 +1322,7 @@ mod tests {
         let evicted = DeliveryRecord::new("whatsapp", "b", DeliveryStatus::Pending);
         let newer = DeliveryRecord {
             status: DeliveryStatus::Delivered,
-            updated_at: older.updated_at + chrono::Duration::seconds(1),
+            updated_at: older.updated_at + time::Duration::seconds(1),
             ..older.clone()
         };
         let latest = DeliveryRecord::new("whatsapp", "c", DeliveryStatus::Pending);

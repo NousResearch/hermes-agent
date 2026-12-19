@@ -4,9 +4,9 @@
 //! serializable so it can be surfaced by the CLI, gateway, or TUI without
 //! tying callers to `rusqlite` row types.
 
-use chrono::{DateTime, Utc};
 use hermes_core::{Message, SessionId};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 
 /// One bounded, ordered slice of a session transcript.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,7 +31,8 @@ pub struct SessionStop {
     /// First recorded stop reason.
     pub reason: String,
     /// Time at which the first stop was committed (UTC).
-    pub stopped_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub stopped_at: OffsetDateTime,
 }
 
 /// A full-text session search result.
@@ -90,7 +91,8 @@ pub struct MemoryEntry {
     /// Searchable tags attached to the entry.
     pub tags: Vec<String>,
     /// Last update timestamp in UTC.
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
 }
 
 /// A configured cron job persisted by the state store.
@@ -111,13 +113,16 @@ pub struct CronJobRecord {
     /// Whether the scheduler should execute this job.
     pub enabled: bool,
     /// Next scheduled execution time, when known.
-    pub next_run_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub next_run_at: Option<OffsetDateTime>,
     /// Last execution time, when the job has run.
-    pub last_run_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub last_run_at: Option<OffsetDateTime>,
     /// Status of the most recent execution.
     pub last_status: Option<String>,
     /// Creation timestamp in UTC.
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
 }
 
 /// A single execution record for a cron job.
@@ -128,9 +133,11 @@ pub struct CronRunRecord {
     /// Parent cron job identifier.
     pub job_id: String,
     /// Execution start timestamp in UTC.
-    pub started_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub started_at: OffsetDateTime,
     /// Execution completion timestamp, or `None` while still running.
-    pub finished_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub finished_at: Option<OffsetDateTime>,
     /// Terminal or in-progress status label.
     pub status: String,
     /// Short human-readable execution summary.
@@ -151,7 +158,8 @@ pub struct StoredResponse {
     /// Opaque JSON payload, stored without interpretation.
     pub payload_json: String,
     /// Creation timestamp in UTC.
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
 }
 
 /// An audit record for a context compression pass.
@@ -168,5 +176,6 @@ pub struct CompressionRecord {
     /// Human-readable note describing the compression result.
     pub summary_note: String,
     /// Compression timestamp in UTC.
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
 }

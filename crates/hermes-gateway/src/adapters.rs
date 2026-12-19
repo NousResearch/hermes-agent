@@ -22,12 +22,12 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
-use chrono::{DateTime, Utc};
 use hermes_core::{HermesError, HermesResult};
 use hermes_security::{PairingGate, Redactor, SsrfPolicy};
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
+use time::OffsetDateTime;
 use tokio::sync::Semaphore;
 use zeroize::Zeroizing;
 
@@ -109,7 +109,8 @@ pub struct InboundMessage {
     pub text: String,
 
     /// Time at which the platform accepted or observed the message.
-    pub timestamp: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub timestamp: OffsetDateTime,
 }
 
 impl InboundMessage {
@@ -125,7 +126,7 @@ impl InboundMessage {
             channel_id: channel_id.into(),
             sender_id: sender_id.into(),
             text: text.into(),
-            timestamp: Utc::now(),
+            timestamp: OffsetDateTime::now_utc(),
         }
     }
 }

@@ -27,12 +27,13 @@ mod tests {
     use std::sync::{Arc, Barrier};
     use std::thread;
 
-    use chrono::{Duration, Utc};
     use hermes_core::{
         HermesError, Message, Role, SessionId, SessionMetadata, TokenUsage, ToolCall,
     };
     use rusqlite::Connection;
     use tempfile::tempdir;
+    use time::format_description::well_known::Rfc3339;
+    use time::{Duration, OffsetDateTime};
 
     use super::*;
 
@@ -44,7 +45,7 @@ mod tests {
     }
 
     fn test_session(id: &str) -> SessionMetadata {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         SessionMetadata {
             id: SessionId(id.to_owned()),
             title: format!("Session {id}"),
@@ -69,10 +70,10 @@ mod tests {
             platform: "telegram".to_owned(),
             target: Some("chat-42".to_owned()),
             enabled: true,
-            next_run_at: Some(Utc::now() + Duration::hours(1)),
+            next_run_at: Some(OffsetDateTime::now_utc() + Duration::hours(1)),
             last_run_at: None,
             last_status: None,
-            created_at: Utc::now(),
+            created_at: OffsetDateTime::now_utc(),
         }
     }
 
@@ -261,7 +262,7 @@ mod tests {
     #[test]
     fn sessions_list_with_limit_and_offset_in_recent_order() {
         let store = StateStore::open_in_memory().unwrap();
-        let base = Utc::now();
+        let base = OffsetDateTime::now_utc();
         for (index, id) in ["oldest", "middle", "newest"].iter().enumerate() {
             let mut session = test_session(id);
             let delta = i64::try_from(index).unwrap() - 3;
@@ -615,14 +616,16 @@ mod tests {
         let store = test_result(StateStore::open(&database));
         drop(store);
 
-        let Some(base) = chrono::DateTime::from_timestamp(1_600_000_000, 0) else {
+        let Ok(base) = OffsetDateTime::from_unix_timestamp(1_600_000_000) else {
             panic!("invalid fixed test timestamp");
         };
         let mut connection = test_result(Connection::open(&database));
         let transaction = test_result(connection.transaction());
         for index in 0..SESSION_COUNT {
             let id = format!("session-{index:05}");
-            let updated_at = (base + Duration::seconds(index / 2)).to_rfc3339();
+            let updated_at = (base + Duration::seconds(index / 2))
+                .format(&Rfc3339)
+                .unwrap();
             test_result(transaction.execute(
                 "INSERT INTO sessions (
                      id, title, platform, provider, model, cwd, created_at, updated_at
@@ -639,7 +642,9 @@ mod tests {
             } else {
                 "session-00000"
             };
-            let updated_at = (base + Duration::seconds(SESSION_COUNT + index)).to_rfc3339();
+            let updated_at = (base + Duration::seconds(SESSION_COUNT + index))
+                .format(&Rfc3339)
+                .unwrap();
             test_result(transaction.execute(
                 "INSERT INTO sessions (
                      id, title, platform, provider, model, cwd, parent_session_id,
@@ -714,7 +719,7 @@ mod tests {
         let store = StateStore::open_in_memory().unwrap();
         let parent = test_session("parent");
         store.create_session(&parent).unwrap();
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         for (index, id) in ["child-a", "child-b"].iter().enumerate() {
             let mut child = test_session(id);
             child.parent_session_id = Some(parent.id.clone());
@@ -1308,7 +1313,7 @@ mod tests {
         let store = StateStore::open_in_memory().unwrap();
         let job = test_job("runs");
         store.upsert_cron_job(&job).unwrap();
-        let first_start = Utc::now() - Duration::minutes(5);
+        let first_start = OffsetDateTime::now_utc() - Duration::minutes(5);
         let first = CronRunRecord {
             id: 0,
             job_id: job.id.clone(),
@@ -1324,7 +1329,7 @@ mod tests {
             Some("success".to_owned())
         );
 
-        let second_start = Utc::now();
+        let second_start = OffsetDateTime::now_utc();
         let second = CronRunRecord {
             id: 0,
             job_id: job.id.clone(),
@@ -1356,7 +1361,7 @@ mod tests {
     #[test]
     fn cron_generation_guards_stale_completions_and_deleted_or_stale_failures() {
         let store = StateStore::open_in_memory().unwrap();
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let next = now + Duration::hours(1);
         let job = CronJobRecord {
             id: "cron-gen-guard".to_owned(),
@@ -1919,7 +1924,7 @@ mod tests {
             model: "test-model".to_owned(),
             status: "completed".to_owned(),
             payload_json: "{\"ok\":true}".to_owned(),
-            created_at: Utc::now(),
+            created_at: OffsetDateTime::now_utc(),
         };
         store.save_response(&response).unwrap();
         assert_eq!(
@@ -2089,7 +2094,7 @@ mod tests {
             model: "test-model".to_owned(),
             status: "completed".to_owned(),
             payload_json: "{\"output\":\"hello\"}".to_owned(),
-            created_at: Utc::now(),
+            created_at: OffsetDateTime::now_utc(),
         };
         store.save_response(&response).unwrap();
         assert_eq!(
@@ -2153,7 +2158,7 @@ mod tests {
             model: "test-model".to_owned(),
             status: "completed".to_owned(),
             payload_json: "x".repeat(2 * 1024 * 1024 + 1),
-            created_at: Utc::now(),
+            created_at: OffsetDateTime::now_utc(),
         };
         assert!(matches!(
             store.save_response(&oversize),
@@ -2169,7 +2174,7 @@ mod tests {
             model: "test-model".to_owned(),
             status: "completed".to_owned(),
             payload_json: "{\"output\":\"cascade\"}".to_owned(),
-            created_at: Utc::now(),
+            created_at: OffsetDateTime::now_utc(),
         };
         store.save_response(&cascaded).unwrap();
         assert!(store.delete_session(&session.id).unwrap());

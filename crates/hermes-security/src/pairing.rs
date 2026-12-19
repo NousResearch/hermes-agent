@@ -12,10 +12,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::{Duration as StdDuration, Instant};
 
-use chrono::{DateTime, Duration, Utc};
 use hermes_core::HermesResult;
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
+use time::{Duration, OffsetDateTime};
 use zeroize::Zeroizing;
 
 use crate::SecurityViolation;
@@ -59,7 +59,7 @@ struct OutstandingCode {
     /// Hex HMAC-SHA256 digest of the code under the gate secret (never the code).
     digest: String,
     /// Instant after which the code no longer verifies.
-    expires_at: DateTime<Utc>,
+    expires_at: OffsetDateTime,
 }
 
 /// Monotonic per-sender lockout state (fails closed to [`Self::Indefinite`] if
@@ -210,7 +210,7 @@ impl PairingGate {
     /// and only their verification digest is retained. Individual sender lockouts
     /// do not block code issuance; only exceeding `MAX_OUTSTANDING_CODES` fails closed.
     pub fn issue_code(&mut self) -> HermesResult<String> {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         self.outstanding.retain(|code| code.expires_at > now);
         if self.outstanding.len() >= MAX_OUTSTANDING_CODES {
             return Err(SecurityViolation::Pairing(format!(
@@ -218,7 +218,11 @@ impl PairingGate {
             ))
             .into());
         }
-        let nonce = format!("{}:{}", self.counter, now.timestamp_micros());
+        let nonce = format!(
+            "{}:{}",
+            self.counter,
+            now.unix_timestamp_nanos().div_euclid(1_000)
+        );
         self.counter = self.counter.wrapping_add(1);
         let tag = hmac_digest(&self.secret, &format!("hermes-pairing-issue:{nonce}"))?;
         let mut code = String::with_capacity(CODE_LENGTH);
@@ -273,7 +277,7 @@ impl PairingGate {
             .into());
         }
 
-        let wall_now = Utc::now();
+        let wall_now = OffsetDateTime::now_utc();
         self.outstanding
             .retain(|issued| issued.expires_at > wall_now);
         let presented = hex::encode(hmac_digest(

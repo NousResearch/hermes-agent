@@ -10,11 +10,11 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
-use chrono::{DateTime, Utc};
 use hermes_core::{HermesError, HermesResult, ensure_private_dir};
 use hermes_security::PathPolicy;
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 use uuid::Uuid;
 use walkdir::WalkDir;
 
@@ -169,7 +169,8 @@ pub struct SkillLockEntry {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra_files_sha256: BTreeMap<String, String>,
     /// UTC timestamp when the skill was installed or updated.
-    pub installed_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub installed_at: OffsetDateTime,
     /// Absolute or root-relative installation directory path.
     pub installed_path: PathBuf,
 }
@@ -1436,7 +1437,7 @@ async fn stage_and_commit_install(
         download_url: entry.download_url.clone(),
         sha256: bundle.verified_sha,
         extra_files_sha256: bundle.verified_extra_files_sha256,
-        installed_at: Utc::now(),
+        installed_at: time::OffsetDateTime::now_utc(),
         installed_path: confined_skill_dir.clone(),
     };
     lock.upsert(lock_entry.clone());
@@ -1695,7 +1696,7 @@ mod tests {
                 .iter()
                 .map(|file| (file.relative_path.clone(), file.sha256.clone()))
                 .collect(),
-            installed_at: chrono::Utc::now(),
+            installed_at: time::OffsetDateTime::now_utc(),
             installed_path,
         });
         lock.save_atomic(lock_path).unwrap();
@@ -2325,7 +2326,7 @@ mod tests {
                 "./notes.txt".to_owned(),
                 digest.to_ascii_uppercase(),
             )]),
-            installed_at: chrono::Utc::now(),
+            installed_at: time::OffsetDateTime::now_utc(),
             installed_path: std::path::PathBuf::from("hub/test-skill"),
         };
         super::validate_existing_lock_entry(&entry, &expected_sha, &expected_extras, Some(&locked))
@@ -2481,7 +2482,7 @@ mod tests {
                 download_url: format!("{UNUSED_URL}/SKILL.md"),
                 sha256: Redactor::sha256_hex(CLEAN_SKILL.as_bytes()),
                 extra_files_sha256: BTreeMap::new(),
-                installed_at: chrono::Utc::now(),
+                installed_at: time::OffsetDateTime::now_utc(),
                 installed_path,
             });
             lock.save_atomic(&lock_path).unwrap();
@@ -2538,7 +2539,7 @@ mod tests {
                 download_url: format!("{UNUSED_URL}/SKILL.md"),
                 sha256: Redactor::sha256_hex(CLEAN_SKILL.as_bytes()),
                 extra_files_sha256: BTreeMap::new(),
-                installed_at: chrono::Utc::now(),
+                installed_at: time::OffsetDateTime::now_utc(),
                 installed_path: locked_skill_dir.clone(),
             });
             lock.save_atomic(&lock_path).unwrap();
@@ -2593,7 +2594,7 @@ mod tests {
             download_url: format!("{UNUSED_URL}/SKILL.md"),
             sha256: Redactor::sha256_hex(CLEAN_SKILL.as_bytes()),
             extra_files_sha256: BTreeMap::new(),
-            installed_at: chrono::Utc::now(),
+            installed_at: time::OffsetDateTime::now_utc(),
             installed_path: PathBuf::from("hub/test-skill"),
         });
         lock.save_atomic(&lock_path).unwrap();

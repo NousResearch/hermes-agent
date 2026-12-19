@@ -5,9 +5,10 @@ use std::cmp::Reverse;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use reqwest::header::{HeaderMap, RETRY_AFTER};
 use serde::{Deserialize, Serialize};
+use time::format_description::well_known::Rfc2822;
+use time::{Duration as TimeDuration, OffsetDateTime};
 use zeroize::Zeroizing;
 
 /// Provider reset wait beyond which a long first HTTP 429 may rotate immediately.
@@ -69,7 +70,7 @@ impl CredentialAuthError {
         Self {
             reason: scrubbed.chars().take(MAX_AUTH_ERROR_REASON_CHARS).collect(),
             relogin_required,
-            recorded_at_epoch_secs: Utc::now().timestamp(),
+            recorded_at_epoch_secs: OffsetDateTime::now_utc().unix_timestamp(),
         }
     }
 }
@@ -308,7 +309,7 @@ struct ClockOrigin {
     /// Monotonic reading captured at pool creation.
     instant: Instant,
     /// Wall-clock reading captured at pool creation.
-    utc: DateTime<Utc>,
+    utc: OffsetDateTime,
 }
 
 impl ClockOrigin {
@@ -316,17 +317,17 @@ impl ClockOrigin {
     fn now() -> Self {
         Self {
             instant: Instant::now(),
-            utc: Utc::now(),
+            utc: OffsetDateTime::now_utc(),
         }
     }
 
     /// Converts a caller-supplied monotonic instant into pool wall-clock time.
-    fn utc_at(self, instant: Instant) -> DateTime<Utc> {
+    fn utc_at(self, instant: Instant) -> OffsetDateTime {
         let elapsed = instant.saturating_duration_since(self.instant);
-        ChronoDuration::from_std(elapsed)
+        TimeDuration::try_from(elapsed)
             .ok()
-            .and_then(|delta| self.utc.checked_add_signed(delta))
-            .unwrap_or(DateTime::<Utc>::MAX_UTC)
+            .and_then(|delta| self.utc.checked_add(delta))
+            .unwrap_or_else(|| time::PrimitiveDateTime::MAX.assume_utc())
     }
 }
 
@@ -335,7 +336,7 @@ struct CredentialEntry {
     /// Secret API key, zeroized when dropped.
     key: Zeroizing<String>,
     /// Instant after which the credential may be reused.
-    cooldown_until: Option<DateTime<Utc>>,
+    cooldown_until: Option<OffsetDateTime>,
     /// Provider base URL this credential is allowed to serve.
     base_url: Option<String>,
     /// Whether the credential's owner removed it from pool selection.
@@ -380,7 +381,7 @@ impl CredentialEntry {
                 .is_some_and(|suffix| suffix.starts_with('/'))
     }
 
-    fn usable_at(&self, now: DateTime<Utc>) -> bool {
+    fn usable_at(&self, now: OffsetDateTime) -> bool {
         !self.dead
             && !self.opted_out
             && !self.key.trim().is_empty()
@@ -391,7 +392,7 @@ impl CredentialEntry {
     }
 
     /// Returns the lifecycle state of this entry at `now`, with `dead` taking precedence.
-    fn state_at(&self, now: DateTime<Utc>) -> CredentialState {
+    fn state_at(&self, now: OffsetDateTime) -> CredentialState {
         if self.dead {
             CredentialState::Dead
         } else if self
@@ -458,7 +459,7 @@ impl CredentialPool {
 
     fn next_key_inner(&self, session_endpoint: Option<&str>) -> Option<Zeroizing<String>> {
         let mut state = self.lock_state();
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let key_count = state.entries.len();
 
         for offset in 0..key_count {
@@ -506,7 +507,7 @@ impl CredentialPool {
             return false;
         }
         let state = self.lock_state();
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         state.entries.iter().any(|entry| {
             entry.key.as_str() != failed_key
                 && entry.usable_at(now)
@@ -519,12 +520,12 @@ impl CredentialPool {
     /// Unknown keys are ignored. Unrepresentably large cooldowns remain active
     /// through the maximum representable UTC instant.
     pub fn mark_rate_limited(&self, key: &str, cooldown: Duration) {
-        let cooldown_until = match ChronoDuration::from_std(cooldown) {
-            Ok(duration) => match Utc::now().checked_add_signed(duration) {
+        let cooldown_until = match TimeDuration::try_from(cooldown) {
+            Ok(duration) => match OffsetDateTime::now_utc().checked_add(duration) {
                 Some(until) => until,
-                None => DateTime::<Utc>::MAX_UTC,
+                None => time::PrimitiveDateTime::MAX.assume_utc(),
             },
-            Err(_) => DateTime::<Utc>::MAX_UTC,
+            Err(_) => time::PrimitiveDateTime::MAX.assume_utc(),
         };
 
         let mut state = self.lock_state();
@@ -541,7 +542,7 @@ impl CredentialPool {
     /// serving `session_endpoint`.
     pub(crate) fn next_cooldown_remaining(&self, session_endpoint: &str) -> Option<Duration> {
         let state = self.lock_state();
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         state
             .entries
             .iter()
@@ -553,7 +554,7 @@ impl CredentialPool {
             })
             .filter_map(|entry| entry.cooldown_until.as_ref())
             .filter(|until| *until > &now)
-            .filter_map(|until| until.signed_duration_since(now).to_std().ok())
+            .filter_map(|until| std::time::Duration::try_from(*until - now).ok())
             .min()
     }
 
@@ -726,14 +727,14 @@ impl CredentialPool {
         !state.entries.is_empty() && state.entries.iter().all(|entry| entry.dead)
     }
 
-    /// Returns aggregate health counts evaluated at live `Utc::now()`.
+    /// Returns aggregate health counts evaluated at live `OffsetDateTime::now_utc()`.
     ///
     /// Cooldowns are compared against the live wall clock, matching
     /// [`Self::next_key`] and [`Self::mark_rate_limited`]. Use
     /// [`Self::summary_at`] for deterministic monotonic-instant queries.
     #[must_use]
     pub fn summary(&self) -> CredentialPoolSummary {
-        self.summary_at_utc(Utc::now())
+        self.summary_at_utc(OffsetDateTime::now_utc())
     }
 
     /// Returns aggregate health counts evaluated at monotonic instant `now`.
@@ -746,7 +747,7 @@ impl CredentialPool {
     }
 
     /// Returns aggregate health counts evaluated at wall-clock time `now`.
-    fn summary_at_utc(&self, now: DateTime<Utc>) -> CredentialPoolSummary {
+    fn summary_at_utc(&self, now: OffsetDateTime) -> CredentialPoolSummary {
         let state = self.lock_state();
         let mut summary = CredentialPoolSummary {
             total: state.entries.len(),
@@ -800,10 +801,8 @@ pub(crate) fn retry_after_delay(headers: &HeaderMap) -> Option<Duration> {
             .ok()
             .map(|delay| delay.min(MAX_RETRY_AFTER_COOLDOWN));
     }
-    let reset_at = DateTime::parse_from_rfc2822(raw).ok()?.with_timezone(&Utc);
-    let delay = reset_at
-        .signed_duration_since(Utc::now())
-        .to_std()
+    let reset_at = OffsetDateTime::parse(raw, &Rfc2822).ok()?;
+    let delay = std::time::Duration::try_from(reset_at - OffsetDateTime::now_utc())
         .unwrap_or(Duration::ZERO);
     Some(delay.min(MAX_RETRY_AFTER_COOLDOWN))
 }
@@ -1245,7 +1244,9 @@ mod tests {
             );
         }
 
-        let future_date = (Utc::now() + ChronoDuration::seconds(600)).to_rfc2822();
+        let future_date = (OffsetDateTime::now_utc() + TimeDuration::seconds(600))
+            .format(&Rfc2822)
+            .unwrap();
         headers.insert(RETRY_AFTER, future_date.parse().unwrap());
         let parsed_future = retry_after_delay(&headers).unwrap();
         assert!(
@@ -1255,7 +1256,9 @@ mod tests {
 
         for far_future in [
             "Thu, 31 Dec 2099 23:59:59 GMT".to_owned(),
-            (Utc::now() + ChronoDuration::days(30)).to_rfc2822(),
+            (OffsetDateTime::now_utc() + TimeDuration::days(30))
+                .format(&Rfc2822)
+                .unwrap(),
         ] {
             headers.insert(RETRY_AFTER, far_future.parse().unwrap());
             assert_eq!(
@@ -1267,7 +1270,9 @@ mod tests {
 
         for past_date in [
             "Sun, 06 Nov 1994 08:49:37 GMT".to_owned(),
-            (Utc::now() - ChronoDuration::seconds(60)).to_rfc2822(),
+            (OffsetDateTime::now_utc() - TimeDuration::seconds(60))
+                .format(&Rfc2822)
+                .unwrap(),
         ] {
             headers.insert(RETRY_AFTER, past_date.parse().unwrap());
             assert_eq!(

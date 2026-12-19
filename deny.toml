@@ -4,9 +4,6 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
-ignore = [
-    { id = "RUSTSEC-2026-0543", reason = "chrono 0.4.46 unmaintained; no fixed upgrade; jiff/time migration tracked" },
-]
 
 [licenses]
 version = 2

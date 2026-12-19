@@ -21,7 +21,6 @@ use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use base64::Engine;
-use chrono::Utc;
 use futures_util::{SinkExt, StreamExt, stream};
 use hermes_agent::{
     AIAgent, ApprovalHandler, ApprovalRequest, TurnTraceGuard, current_turn_trace, scope_turn_trace,
@@ -37,6 +36,7 @@ use hmac::{Hmac, Mac};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use time::OffsetDateTime;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
@@ -2307,7 +2307,7 @@ fn openai_chunk(
     json!({
         "id": id,
         "object": "chat.completion.chunk",
-        "created": Utc::now().timestamp(),
+        "created": OffsetDateTime::now_utc().unix_timestamp(),
         "model": model,
         "choices": [{ "index": 0, "delta": delta, "finish_reason": finish }]
     })
@@ -2318,7 +2318,7 @@ fn openai_response_value(id: &str, model: &str, output: &TurnOutput) -> Value {
     json!({
         "id": id,
         "object": "chat.completion",
-        "created": Utc::now().timestamp(),
+        "created": OffsetDateTime::now_utc().unix_timestamp(),
         "model": model,
         "choices": [{
             "index": 0,
@@ -4039,7 +4039,11 @@ fn validate_webhook_timestamp(ts: &str) -> Result<(), Response> {
             "Invalid webhook timestamp",
         ));
     };
-    if Utc::now().timestamp().abs_diff(timestamp_secs) > WEBHOOK_TIMESTAMP_MAX_SKEW_SECS {
+    if OffsetDateTime::now_utc()
+        .unix_timestamp()
+        .abs_diff(timestamp_secs)
+        > WEBHOOK_TIMESTAMP_MAX_SKEW_SECS
+    {
         return Err(error_response(
             StatusCode::UNAUTHORIZED,
             "Expired webhook timestamp",
@@ -4578,7 +4582,7 @@ async fn claim_webhook_or_duplicate(
         store.claim_webhook_event(
             &platform,
             &event_id,
-            Utc::now().timestamp(),
+            OffsetDateTime::now_utc().unix_timestamp(),
             7 * 24 * 60 * 60,
         )
     })
@@ -4647,7 +4651,7 @@ impl Drop for WebhookClaimGuard {
                 &platform,
                 &event_id,
                 WebhookEventStatus::Failed,
-                Utc::now().timestamp(),
+                OffsetDateTime::now_utc().unix_timestamp(),
             ) {
                 tracing::warn!(
                     %error,
@@ -4698,7 +4702,12 @@ async fn finish_webhook_attempt(
     let platform = claim_guard.platform.clone();
     let event_id = claim_guard.event_id.clone();
     let updated = run_blocking_storage(&state.storage_permits, move || {
-        store.finish_webhook_event(&platform, &event_id, status, Utc::now().timestamp())
+        store.finish_webhook_event(
+            &platform,
+            &event_id,
+            status,
+            OffsetDateTime::now_utc().unix_timestamp(),
+        )
     })
     .await?;
     claim_guard.disarm();
@@ -4981,7 +4990,7 @@ fn ensure_session(
     platform: &str,
     model: &str,
 ) -> HermesResult<SessionMetadata> {
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let metadata = SessionMetadata {
         id: id.clone(),
         title: format!("{platform} session"),
@@ -5115,7 +5124,7 @@ async fn serve_with_session_mode(
 }
 
 fn reclaim_all_stale_webhook_events(store: &StateStore, lease_secs: i64) -> HermesResult<usize> {
-    let now_secs = Utc::now().timestamp();
+    let now_secs = OffsetDateTime::now_utc().unix_timestamp();
     let mut total = 0_usize;
     loop {
         let reclaimed = store.reclaim_stale_processing_webhook_events(now_secs, lease_secs)?;
@@ -6482,7 +6491,7 @@ mod security_hardening_tests {
     #[tokio::test]
     async fn hs04_webhook_binds_platform_timestamp_and_allow_from() {
         let (addr, calls, server) = spawn_hs04_router().await;
-        let ts = Utc::now().timestamp().to_string();
+        let ts = OffsetDateTime::now_utc().unix_timestamp().to_string();
 
         // Missing timestamp -> 401 even with legacy raw signature.
         let body = json!({"sender_id": "scoped-bob", "event_id": "e1", "text": "hi"}).to_string();
@@ -6539,7 +6548,7 @@ mod security_hardening_tests {
     #[tokio::test]
     async fn hs04_webhook_filters_whatsapp_phone_and_msgraph_tenant() {
         let (addr, calls, server) = spawn_hs04_router().await;
-        let ts = Utc::now().timestamp().to_string();
+        let ts = OffsetDateTime::now_utc().unix_timestamp().to_string();
 
         // WhatsApp `x-hermes-signature` requires timestamp + platform="whatsapp" + phone_number_id.
         let wa_missing_phone = json!({
@@ -6646,7 +6655,7 @@ mod security_hardening_tests {
         let server = tokio::spawn(async move {
             let _ = axum::serve(listener, router).await;
         });
-        let ts = Utc::now().timestamp().to_string();
+        let ts = OffsetDateTime::now_utc().unix_timestamp().to_string();
 
         let messages = (0..=MAX_WEBHOOK_BATCH_MESSAGES)
             .map(|idx| json!({"from": "15550001", "id": format!("wamid.{idx}"), "text": {"body": "hi"}}))
@@ -6664,7 +6673,12 @@ mod security_hardening_tests {
         assert_eq!(status, 413, "{resp}");
         assert_eq!(
             store
-                .claim_webhook_event("whatsapp", "wamid.0", Utc::now().timestamp(), 600)
+                .claim_webhook_event(
+                    "whatsapp",
+                    "wamid.0",
+                    OffsetDateTime::now_utc().unix_timestamp(),
+                    600
+                )
                 .unwrap(),
             WebhookEventClaim::Claimed
         );
@@ -6708,7 +6722,12 @@ mod security_hardening_tests {
         assert_eq!(status, 403);
         assert_eq!(
             store
-                .claim_webhook_event("webhook", "pair-6-after-lock", Utc::now().timestamp(), 600)
+                .claim_webhook_event(
+                    "webhook",
+                    "pair-6-after-lock",
+                    OffsetDateTime::now_utc().unix_timestamp(),
+                    600
+                )
                 .unwrap(),
             WebhookEventClaim::Claimed
         );
@@ -6774,13 +6793,18 @@ mod security_hardening_tests {
         }
         assert_eq!(
             store
-                .claim_webhook_event("webhook", "abort-evt-1", Utc::now().timestamp(), 600)
+                .claim_webhook_event(
+                    "webhook",
+                    "abort-evt-1",
+                    OffsetDateTime::now_utc().unix_timestamp(),
+                    600
+                )
                 .unwrap(),
             WebhookEventClaim::Duplicate
         );
 
         // Periodic reclaim drains > WEBHOOK_RECLAIM_BATCH_LIMIT stale rows while preserving fresh ones.
-        let now = Utc::now().timestamp();
+        let now = OffsetDateTime::now_utc().unix_timestamp();
         for idx in 0..(WEBHOOK_RECLAIM_BATCH_LIMIT + 5) {
             assert_eq!(
                 store
@@ -6953,7 +6977,7 @@ mod hs16_35_tests {
         }
 
         fn create_session_sync(&self, session_id: &SessionId, platform: &str) -> HermesResult<()> {
-            let now = Utc::now();
+            let now = OffsetDateTime::now_utc();
             let meta = SessionMetadata {
                 id: session_id.clone(),
                 title: "winner".to_owned(),

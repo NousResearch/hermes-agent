@@ -15,11 +15,11 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::Utc;
 use hermes_core::{HermesError, HermesResult, ensure_private_dir};
 use hermes_security::Redactor;
 use hermes_terminal::kill_optional_process_group;
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tokio::sync::Mutex;
@@ -269,7 +269,7 @@ impl CheckpointManager {
         }
 
         let id = format!("{turn}-1");
-        let created_at_epoch_secs = Utc::now().timestamp();
+        let created_at_epoch_secs = OffsetDateTime::now_utc().unix_timestamp();
         let clean_summary = sanitize_inline(summary, MAX_SUMMARY_CHARS);
         let meta = CheckpointMeta {
             id: id.clone(),

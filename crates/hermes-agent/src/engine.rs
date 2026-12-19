@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
-use chrono::Utc;
 use hermes_core::{
     AgentEvent, ApprovalChoice, ApprovalMode, HermesConfig, HermesError, HermesHome, HermesResult,
     Message, Role, SecretScope, SessionId, SessionMetadata, TerminalBackendKind, TokenUsage,
@@ -35,6 +34,7 @@ use hermes_terminal::{BackgroundProcessRegistry, ExecOutput, ExecRequest, Termin
 use hermes_tools::deferred::TOOL_CALL_NAME;
 use hermes_tools::registry::ToolRegistry;
 use hermes_tools::trait_def::{SubagentCallback, ToolContext, ToolResult};
+use time::OffsetDateTime;
 use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::checkpoints::{CheckpointInfo, CheckpointManager};
@@ -981,7 +981,7 @@ impl AIAgent {
         session_id: &SessionId,
         platform: &str,
     ) -> HermesResult<SessionMetadata> {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let metadata = SessionMetadata {
             id: session_id.clone(),
             title: format!("{platform} session"),
@@ -1834,7 +1834,7 @@ impl AIAgent {
         platform: &str,
         parent_session_id: Option<SessionId>,
     ) -> HermesResult<SessionMetadata> {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let system = Message::system(self.render_system_prompt()?);
         let metadata = SessionMetadata {
             id: SessionId::generate(),

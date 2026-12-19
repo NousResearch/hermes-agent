@@ -7,10 +7,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use hermes_core::{HermesError, HermesResult, SecretScope, TerminalBackendKind};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use time::OffsetDateTime;
 
 /// Pinned open directory descriptor preventing `cwd` TOCTOU symlink swaps.
 #[derive(Debug, Clone)]
@@ -155,9 +155,11 @@ pub struct BackgroundProcessInfo {
     /// Current lifecycle state.
     pub state: ProcessState,
     /// Time at which the process was spawned.
-    pub started_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub started_at: OffsetDateTime,
     /// Time at which the process reached a terminal state, if known.
-    pub finished_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub finished_at: Option<OffsetDateTime>,
     /// Bounded preview of captured output.
     pub output_preview: String,
 }

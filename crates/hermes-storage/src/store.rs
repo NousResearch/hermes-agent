@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
-use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use hermes_core::{
     HermesError, HermesResult, MemoryConfig, Message, Role, SessionId, SessionMetadata, TokenUsage,
     ensure_private_dir,
@@ -20,6 +19,8 @@ use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior, params,
 };
 use serde::de::DeserializeOwned;
+use time::format_description::well_known::Rfc3339;
+use time::{Duration as TimeDuration, OffsetDateTime, UtcOffset};
 use tracing::{debug, warn};
 use uuid::Uuid;
 
@@ -125,7 +126,7 @@ enum StorageErr {
         column: usize,
         /// Underlying RFC 3339 parse failure.
         #[source]
-        source: chrono::ParseError,
+        source: time::error::Parse,
     },
     /// A non-negative integer column was negative or too large for its target.
     #[error("integer at column {column} is outside the supported range: {value}")]
@@ -616,7 +617,7 @@ impl StateStore {
             count_to_usize(source_message_count)?
         };
         let title = fork_title(&source.title, title);
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let forked = SessionMetadata {
             id: SessionId::generate(),
             title,
@@ -754,7 +755,7 @@ impl StateStore {
                 "INSERT INTO session_stops (session_id, reason, stopped_at)
                  VALUES (?1, ?2, ?3)
                  ON CONFLICT(session_id) DO NOTHING",
-                params![id.as_str(), reason, encode_time(Utc::now())],
+                params![id.as_str(), reason, encode_time(OffsetDateTime::now_utc())],
             )
             .storage()?;
         let stop = transaction
@@ -798,7 +799,7 @@ impl StateStore {
 
     /// Rename a session, returning `false` when no matching session exists.
     pub fn rename_session(&self, id: &SessionId, title: &str) -> HermesResult<bool> {
-        let updated_at = encode_time(Utc::now());
+        let updated_at = encode_time(OffsetDateTime::now_utc());
         let connection = self.lock()?;
         let changed = connection
             .execute(
@@ -822,7 +823,7 @@ impl StateStore {
         let cache_write_tokens = u64_to_i64(usage.cache_write_tokens)?;
         let reasoning_tokens = u64_to_i64(usage.reasoning_tokens)?;
         let message_count = usize_to_i64(message_count)?;
-        let updated_at = encode_time(Utc::now());
+        let updated_at = encode_time(OffsetDateTime::now_utc());
         let connection = self.lock()?;
         let changed = connection
             .execute(
@@ -908,7 +909,11 @@ impl StateStore {
         let changed = transaction
             .execute(
                 "UPDATE sessions SET message_count = ?2, updated_at = ?3 WHERE id = ?1",
-                params![session_id.as_str(), remaining, encode_time(Utc::now()),],
+                params![
+                    session_id.as_str(),
+                    remaining,
+                    encode_time(OffsetDateTime::now_utc()),
+                ],
             )
             .storage()?;
         if changed == 0 {
@@ -1190,7 +1195,7 @@ impl StateStore {
         }
 
         let after_count = messages.len();
-        let now = encode_time(Utc::now());
+        let now = encode_time(OffsetDateTime::now_utc());
         transaction
             .execute(
                 "INSERT INTO session_compressions (
@@ -1385,7 +1390,7 @@ impl StateStore {
                 }
             }
         }
-        let now = encode_time(Utc::now());
+        let now = encode_time(OffsetDateTime::now_utc());
         let tags_json = serde_json::to_string(tags)?;
         let id = Uuid::new_v4().to_string();
         transaction
@@ -1594,7 +1599,7 @@ impl StateStore {
         &self,
         id: &str,
         enabled: bool,
-        next_run_at: Option<DateTime<Utc>>,
+        next_run_at: Option<OffsetDateTime>,
     ) -> HermesResult<bool> {
         let connection = self.lock()?;
         let enabled = i64::from(enabled);
@@ -1705,14 +1710,14 @@ impl StateStore {
     pub fn claim_scheduled_cron_job(
         &self,
         id: &str,
-        scheduled_at: DateTime<Utc>,
-        next_run_at: DateTime<Utc>,
+        scheduled_at: OffsetDateTime,
+        next_run_at: OffsetDateTime,
     ) -> HermesResult<Option<i64>> {
         self.claim_scheduled_cron_job_with_lease(
             id,
             scheduled_at,
             next_run_at,
-            Utc::now(),
+            OffsetDateTime::now_utc(),
             DEFAULT_CRON_LEASE_SECS,
         )
     }
@@ -1723,9 +1728,9 @@ impl StateStore {
     pub fn claim_scheduled_cron_job_with_lease(
         &self,
         id: &str,
-        scheduled_at: DateTime<Utc>,
-        next_run_at: DateTime<Utc>,
-        now: DateTime<Utc>,
+        scheduled_at: OffsetDateTime,
+        next_run_at: OffsetDateTime,
+        now: OffsetDateTime,
         lease_secs: u64,
     ) -> HermesResult<Option<i64>> {
         let scheduled_at = encode_time(scheduled_at);
@@ -1735,13 +1740,14 @@ impl StateStore {
             None
         } else {
             let clamped_secs = i64::try_from(lease_secs).unwrap_or(i64::MAX);
-            let delta = TimeDelta::try_seconds(clamped_secs).unwrap_or(TimeDelta::MAX);
+            let delta = TimeDuration::seconds(clamped_secs);
             let until = now
-                .checked_add_signed(delta)
-                .unwrap_or(DateTime::<Utc>::MAX_UTC);
+                .checked_add(delta)
+                .unwrap_or_else(|| time::PrimitiveDateTime::MAX.assume_utc());
             // Keep year <= 9999 so RFC 3339 timestamps compare lexicographically in SQLite.
             let max_rfc3339 =
-                DateTime::<Utc>::from_timestamp(253_402_300_799, 999_999_999).unwrap_or(until);
+                OffsetDateTime::from_unix_timestamp_nanos(253_402_300_799_999_999_999_i128)
+                    .unwrap_or(until);
             Some(encode_time(until.min(max_rfc3339)))
         };
         let mut connection = self.lock()?;
@@ -1878,7 +1884,7 @@ impl StateStore {
     pub fn fail_scheduled_cron_job(
         &self,
         run: &CronRunRecord,
-        scheduled_at: DateTime<Utc>,
+        scheduled_at: OffsetDateTime,
     ) -> HermesResult<Option<i64>> {
         let mut connection = self.lock()?;
         let transaction = connection
@@ -2275,19 +2281,19 @@ fn column_json<T: DeserializeOwned>(row: &Row<'_>, column: usize) -> rusqlite::R
         .map_err(|source| conversion_error(column, StorageErr::Json { column, source }))
 }
 
-fn column_time(row: &Row<'_>, column: usize) -> rusqlite::Result<DateTime<Utc>> {
+fn column_time(row: &Row<'_>, column: usize) -> rusqlite::Result<OffsetDateTime> {
     let raw: String = row.get(column)?;
     parse_time(column, &raw)
 }
 
-fn column_optional_time(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<DateTime<Utc>>> {
+fn column_optional_time(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<OffsetDateTime>> {
     let raw: Option<String> = row.get(column)?;
     raw.map_or(Ok(None), |value| parse_time(column, &value).map(Some))
 }
 
-fn parse_time(column: usize, raw: &str) -> rusqlite::Result<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(raw)
-        .map(|value| value.with_timezone(&Utc))
+fn parse_time(column: usize, raw: &str) -> rusqlite::Result<OffsetDateTime> {
+    OffsetDateTime::parse(raw, &Rfc3339)
+        .map(|value| value.to_offset(UtcOffset::UTC))
         .map_err(|source| conversion_error(column, StorageErr::Timestamp { column, source }))
 }
 
@@ -2314,8 +2320,18 @@ fn role_from_str(raw: &str) -> Option<Role> {
     }
 }
 
-fn encode_time(value: DateTime<Utc>) -> String {
-    value.to_rfc3339_opts(SecondsFormat::Nanos, true)
+fn encode_time(value: OffsetDateTime) -> String {
+    let value = value.to_offset(UtcOffset::UTC);
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:09}Z",
+        value.year(),
+        u8::from(value.month()),
+        value.day(),
+        value.hour(),
+        value.minute(),
+        value.second(),
+        value.nanosecond()
+    )
 }
 
 fn validate_webhook_platform(platform: &str) -> HermesResult<()> {
@@ -2495,7 +2511,7 @@ fn insert_message_in_tx(
         )
         .storage()?;
     let row_id = transaction.last_insert_rowid();
-    let updated_at = encode_time(Utc::now());
+    let updated_at = encode_time(OffsetDateTime::now_utc());
     transaction
         .execute(
             "UPDATE sessions SET message_count = message_count + 1, updated_at = ?2 \
@@ -2988,7 +3004,7 @@ mod hs18_19_tests {
 
     use super::*;
 
-    fn sample_job(id: &str, target: Option<&str>, next_run_at: DateTime<Utc>) -> CronJobRecord {
+    fn sample_job(id: &str, target: Option<&str>, next_run_at: OffsetDateTime) -> CronJobRecord {
         CronJobRecord {
             id: id.to_owned(),
             name: id.to_owned(),
@@ -3004,7 +3020,7 @@ mod hs18_19_tests {
         }
     }
 
-    fn sample_run(job_id: &str, at: DateTime<Utc>, summary: &str) -> CronRunRecord {
+    fn sample_run(job_id: &str, at: OffsetDateTime, summary: &str) -> CronRunRecord {
         CronRunRecord {
             id: 0,
             job_id: job_id.to_owned(),
@@ -3027,7 +3043,7 @@ mod hs18_19_tests {
     }
 
     fn sample_session(id: &str, title: &str) -> SessionMetadata {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         SessionMetadata {
             id: SessionId(id.to_owned()),
             title: title.to_owned(),
@@ -3046,8 +3062,8 @@ mod hs18_19_tests {
     #[test]
     fn set_cron_job_enabled_preserves_execution_metadata_and_increments_generation() {
         let store = StateStore::open_in_memory().unwrap();
-        let now = DateTime::<Utc>::from_timestamp(1_700_000_000, 0).unwrap();
-        let last_run_at = now - TimeDelta::minutes(1);
+        let now = OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap();
+        let last_run_at = now - TimeDuration::minutes(1);
         let mut job = sample_job("j1", None, now);
         job.last_run_at = Some(last_run_at);
         job.last_status = Some("failed".to_owned());
@@ -3067,7 +3083,7 @@ mod hs18_19_tests {
     #[test]
     fn set_cron_job_enabled_does_not_insert_missing_or_deleted_jobs() {
         let store = StateStore::open_in_memory().unwrap();
-        let now = DateTime::<Utc>::from_timestamp(1_700_000_000, 0).unwrap();
+        let now = OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap();
 
         assert!(
             !store
@@ -3087,11 +3103,11 @@ mod hs18_19_tests {
     #[test]
     fn cron_lease_blocks_overlap_until_expiry_or_completion_and_rejects_stale_generation() {
         let store = StateStore::open_in_memory().unwrap();
-        let t0 = DateTime::<Utc>::from_timestamp(1_700_000_000, 0).unwrap();
-        let t1 = t0 + TimeDelta::minutes(1);
-        let t2 = t0 + TimeDelta::minutes(2);
-        let t3 = t0 + TimeDelta::minutes(3);
-        let t4 = t0 + TimeDelta::minutes(4);
+        let t0 = OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap();
+        let t1 = t0 + TimeDuration::minutes(1);
+        let t2 = t0 + TimeDuration::minutes(2);
+        let t3 = t0 + TimeDuration::minutes(3);
+        let t4 = t0 + TimeDuration::minutes(4);
         store.upsert_cron_job(&sample_job("j1", None, t0)).unwrap();
 
         let gen1 = store
@@ -3105,7 +3121,7 @@ mod hs18_19_tests {
                     "j1",
                     t1,
                     t2,
-                    t0 + TimeDelta::seconds(299),
+                    t0 + TimeDuration::seconds(299),
                     300
                 )
                 .unwrap(),
@@ -3113,7 +3129,7 @@ mod hs18_19_tests {
         );
         // Once lease expires at t0 + 300, a new instance can claim.
         let gen2 = store
-            .claim_scheduled_cron_job_with_lease("j1", t1, t2, t0 + TimeDelta::seconds(300), 300)
+            .claim_scheduled_cron_job_with_lease("j1", t1, t2, t0 + TimeDuration::seconds(300), 300)
             .unwrap()
             .expect("claim succeeds after lease expiry");
         assert!(gen2 > gen1);
@@ -3132,7 +3148,7 @@ mod hs18_19_tests {
                     "j1",
                     t2,
                     t3,
-                    t0 + TimeDelta::seconds(350),
+                    t0 + TimeDuration::seconds(350),
                     300
                 )
                 .unwrap(),
@@ -3150,7 +3166,13 @@ mod hs18_19_tests {
         // Skip (lease_secs = 0) does not leave an active lease blocking the next claim.
         assert!(
             store
-                .claim_scheduled_cron_job_with_lease("j1", t2, t3, t0 + TimeDelta::seconds(351), 0)
+                .claim_scheduled_cron_job_with_lease(
+                    "j1",
+                    t2,
+                    t3,
+                    t0 + TimeDuration::seconds(351),
+                    0
+                )
                 .unwrap()
                 .is_some()
         );
@@ -3161,7 +3183,7 @@ mod hs18_19_tests {
                     "j1",
                     t3,
                     t4,
-                    t0 + TimeDelta::seconds(352),
+                    t0 + TimeDuration::seconds(352),
                     u64::MAX
                 )
                 .unwrap()
@@ -3172,7 +3194,7 @@ mod hs18_19_tests {
     #[test]
     fn upsert_cron_job_bounded_enforces_global_and_per_target_caps_atomically() {
         let store = Arc::new(StateStore::open_in_memory().unwrap());
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         store
             .upsert_cron_job_bounded(&sample_job("a1", Some("s1"), now), 4, 2)
             .unwrap();
@@ -3227,7 +3249,7 @@ mod hs18_19_tests {
     #[test]
     fn cron_runs_are_pruned_to_max_per_job() {
         let store = StateStore::open_in_memory().unwrap();
-        let base = DateTime::<Utc>::from_timestamp(1_700_000_000, 0).unwrap();
+        let base = OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap();
         store
             .upsert_cron_job(&sample_job("j1", None, base))
             .unwrap();
@@ -3239,7 +3261,7 @@ mod hs18_19_tests {
             .unwrap();
         let total = MAX_CRON_RUNS_PER_JOB + 15;
         for idx in 0..total {
-            let at = base + TimeDelta::seconds(i64::try_from(idx).unwrap());
+            let at = base + TimeDuration::seconds(i64::try_from(idx).unwrap());
             store
                 .record_cron_run(&sample_run("j1", at, &format!("run-{idx}")))
                 .unwrap();

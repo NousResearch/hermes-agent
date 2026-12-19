@@ -4,10 +4,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
 use futures_util::future::join_all;
 use hermes_core::{HermesError, HermesResult};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 use tokio::sync::RwLock;
 
 use crate::CdpTransport;
@@ -100,9 +100,11 @@ pub struct BrowserSessionInfo {
     /// Bounds used to validate coordinate actions.
     pub viewport: Viewport,
     /// Creation timestamp.
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
     /// Most recent transport or metadata activity.
-    pub last_activity: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub last_activity: OffsetDateTime,
 }
 
 /// Administrative limits for [`BrowserSessionManager`].
@@ -147,7 +149,7 @@ struct BrowserSession {
 impl BrowserSession {
     fn touch(&mut self) {
         self.last_used = Instant::now();
-        self.info.last_activity = Utc::now();
+        self.info.last_activity = OffsetDateTime::now_utc();
     }
 
     fn info(&self) -> BrowserSessionInfo {
@@ -225,7 +227,7 @@ impl BrowserSessionManager {
             session_id: session_id.to_owned(),
             tab: tab.to_owned(),
         };
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let info = BrowserSessionInfo {
             session_id: key.session_id.clone(),
             tab: key.tab.clone(),

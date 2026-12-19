@@ -10,7 +10,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-chrono.workspace = true
 crossterm.workspace = true
 hermes-core.workspace = true
 hermes-security.workspace = true
@@ -19,6 +18,7 @@ ratatui.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+time.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 unicode-width.workspace = true

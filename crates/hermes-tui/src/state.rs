@@ -2,12 +2,12 @@
 
 #![forbid(unsafe_code)]
 
-use chrono::{DateTime, Utc};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use hermes_core::{
     AgentEvent, ApprovalChoice, HermesError, SessionId, SessionMetadata, ThemeName, TokenUsage,
 };
 use hermes_security::approval::RiskLevel;
+use time::OffsetDateTime;
 
 use crate::theme::Palette;
 
@@ -224,7 +224,7 @@ pub enum TranscriptEntry {
         /// Message body.
         content: String,
         /// Creation time in UTC.
-        timestamp: DateTime<Utc>,
+        timestamp: OffsetDateTime,
     },
     /// An assistant response with optional reasoning.
     Assistant {
@@ -235,7 +235,7 @@ pub enum TranscriptEntry {
         /// Whether this entry's reasoning is expanded.
         show_reasoning: bool,
         /// Creation time in UTC.
-        timestamp: DateTime<Utc>,
+        timestamp: OffsetDateTime,
     },
     /// A tool invocation card.
     Tool(ToolCard),
@@ -820,7 +820,7 @@ impl AppState {
             content,
             reasoning,
             show_reasoning: self.show_thinking,
-            timestamp: Utc::now(),
+            timestamp: OffsetDateTime::now_utc(),
         });
     }
 
@@ -1097,7 +1097,7 @@ impl AppState {
         } else {
             self.push_transcript(TranscriptEntry::User {
                 content: input.clone(),
-                timestamp: Utc::now(),
+                timestamp: OffsetDateTime::now_utc(),
             });
             self.streaming_text.clear();
             self.streaming_reasoning.clear();
@@ -1190,7 +1190,7 @@ impl AppState {
                 } else {
                     self.push_transcript(TranscriptEntry::User {
                         content: arguments.to_owned(),
-                        timestamp: Utc::now(),
+                        timestamp: OffsetDateTime::now_utc(),
                     });
                     self.auto_follow = true;
                     Some(UiAction::Steer(arguments.to_owned()))

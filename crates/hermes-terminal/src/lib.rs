@@ -40,9 +40,9 @@ mod tests {
     use std::path::PathBuf;
     use std::time::Duration;
 
-    use chrono::Utc;
     use hermes_core::{HermesError, TerminalBackendKind, TerminalConfig};
     use tempfile::{TempDir, tempdir};
+    use time::OffsetDateTime;
     use tokio::sync::broadcast;
 
     use super::*;
@@ -932,8 +932,8 @@ mod tests {
             command: "true".to_owned(),
             cwd: PathBuf::from("/tmp"),
             state: ProcessState::Exited { exit_code: 0 },
-            started_at: Utc::now(),
-            finished_at: Some(Utc::now()),
+            started_at: OffsetDateTime::now_utc(),
+            finished_at: Some(OffsetDateTime::now_utc()),
             output_preview: "ok".to_owned(),
         };
         let event = ProcessCompletionEvent {

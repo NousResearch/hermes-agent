@@ -4,12 +4,12 @@
 mod cli_tests {
     use std::path::Path;
 
-    use chrono::Utc;
     use clap::Parser;
     use hermes_core::{HermesConfig, Message, SecretScope, SessionId, SessionMetadata, TokenUsage};
     use hermes_storage::StateStore;
     use serde_json::Value;
     use tempfile::{TempDir, tempdir};
+    use time::OffsetDateTime;
 
     use crate::{Cli, Command, CronCommand, SkillsCommand, SkillsHubCommand, commands};
 
@@ -43,7 +43,7 @@ mod cli_tests {
 
     fn seed_session(home: &Path, id: &str, title: &str, body: &str) {
         let store = StateStore::open(&home.join("state.db")).unwrap();
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let session = SessionMetadata {
             id: SessionId(id.to_owned()),
             title: title.to_owned(),

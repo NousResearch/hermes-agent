@@ -22,11 +22,12 @@
 use std::fmt;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use hermes_core::{HermesError, HermesResult};
 use hermes_gateway::{InboundMessage, IntoPairingGate, OutboundMessage, PlatformAdapter};
 use hermes_security::{Redactor, SsrfPolicy};
 use serde_json::Value;
+use time::format_description::well_known::Rfc3339;
+use time::{OffsetDateTime, UtcOffset};
 use zeroize::Zeroizing;
 
 use crate::delivery::chunk_platform_text;
@@ -491,10 +492,12 @@ fn notification_sender(resource: &Value) -> Option<&str> {
 }
 
 /// Parse an ISO-8601 `createdDateTime`, falling back to the current time.
-fn notification_timestamp(raw: Option<&Value>) -> DateTime<Utc> {
+fn notification_timestamp(raw: Option<&Value>) -> OffsetDateTime {
     raw.and_then(Value::as_str)
-        .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
-        .map_or_else(Utc::now, |stamp| stamp.with_timezone(&Utc))
+        .and_then(|text| OffsetDateTime::parse(text, &Rfc3339).ok())
+        .map_or_else(OffsetDateTime::now_utc, |stamp| {
+            stamp.to_offset(UtcOffset::UTC)
+        })
 }
 
 /// Validate a Teams chat/channel resource id used inside the request path.
@@ -785,8 +788,8 @@ mod tests {
         assert_eq!(messages[0].sender_id, "user-1");
         assert_eq!(messages[0].text, "hi there");
         assert_eq!(
-            messages[0].timestamp.to_rfc3339(),
-            "2026-01-02T03:04:05+00:00"
+            messages[0].timestamp.format(&Rfc3339).unwrap(),
+            "2026-01-02T03:04:05Z"
         );
         assert_eq!(messages[1].channel_id, "19:channel@thread.tacv2");
         assert_eq!(messages[1].sender_id, "user-2");

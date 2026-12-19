@@ -1216,7 +1216,7 @@ mod tests {
             Some("Cron: no scheduled jobs.")
         );
 
-        let now = chrono::Utc::now();
+        let now = time::OffsetDateTime::now_utc();
         for index in 0..7 {
             let name = if index == 0 {
                 format!("alpha\u{009B}\u{202E}-{}", "x".repeat(40))

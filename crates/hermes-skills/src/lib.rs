@@ -667,7 +667,7 @@ mod tests {
         assert_eq!(back[0].tags, vec!["serde".to_owned()]);
         assert_eq!(back[0].source, SkillSource::UserHome);
         assert!(back[0].path.ends_with("SKILL.md"));
-        assert!(back[0].updated_at <= chrono::Utc::now());
+        assert!(back[0].updated_at <= time::OffsetDateTime::now_utc());
         let single = back[0].to_json().unwrap();
         assert!(single.contains("\"json-me\""));
     }
@@ -707,7 +707,7 @@ mod tests {
             source: SkillSource::UserHome,
             path: PathBuf::from("/skills/ops/deploy/SKILL.md"),
             content_sha256: "0f".repeat(32),
-            updated_at: chrono::Utc::now(),
+            updated_at: time::OffsetDateTime::now_utc(),
         };
         let injection = build_user_message_injection(&record, "BODY INSTRUCTIONS", "ship it now");
         assert_eq!(injection.skill_name, "deploy");
@@ -1036,7 +1036,7 @@ mod tests {
             source: SkillSource::UserHome,
             path: PathBuf::from("unused"),
             content_sha256: String::new(),
-            updated_at: chrono::Utc::now(),
+            updated_at: time::OffsetDateTime::now_utc(),
         };
         let injection = build_user_message_injection(
             &record,

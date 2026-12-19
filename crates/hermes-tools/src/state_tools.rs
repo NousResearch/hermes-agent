@@ -8,13 +8,14 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use hermes_core::{HermesError, HermesResult, SessionId, validate_subagent_schema_definition};
 use hermes_security::Redactor;
 use hermes_skills::SkillFrontmatter;
 use hermes_storage::{CronJobRecord, CronRunRecord, MemoryScope, StateStore};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use time::format_description::well_known::Rfc3339;
+use time::{OffsetDateTime, UtcOffset};
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
@@ -702,7 +703,7 @@ impl CronTool {
         validate_inline_text("cron", "schedule", raw_schedule, MAX_CRON_SCHEDULE_BYTES)?;
         let schedule = hermes_cron::parse_schedule_input(raw_schedule.trim())?;
         let parsed_expr = hermes_cron::CronExpr::parse(&schedule)?;
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let next_occurrence = parsed_expr.next_after(now).ok_or_else(|| {
             HermesError::Validation(format!(
                 "cron schedule '{schedule}' has no future occurrence"
@@ -720,8 +721,8 @@ impl CronTool {
         };
         let enabled = optional_bool(args, "enabled", true)?;
         let next_run_at = match optional_string(args, "next_run_at")? {
-            Some(raw) => DateTime::parse_from_rfc3339(raw)
-                .map(|value| value.with_timezone(&Utc))
+            Some(raw) => OffsetDateTime::parse(raw, &Rfc3339)
+                .map(|value| value.to_offset(UtcOffset::UTC))
                 .map_err(|error| {
                     HermesError::Validation(format!("'next_run_at' must be RFC 3339: {error}"))
                 })?,
@@ -820,12 +821,16 @@ impl CronTool {
         if updated.enabled {
             let expression = hermes_cron::CronExpr::parse(&updated.schedule)?;
             if schedule_changed || updated.next_run_at.is_none() {
-                updated.next_run_at = Some(expression.next_after(Utc::now()).ok_or_else(|| {
-                    HermesError::Validation(format!(
-                        "cron schedule '{}' has no future occurrence",
-                        updated.schedule
-                    ))
-                })?);
+                updated.next_run_at = Some(
+                    expression
+                        .next_after(OffsetDateTime::now_utc())
+                        .ok_or_else(|| {
+                            HermesError::Validation(format!(
+                                "cron schedule '{}' has no future occurrence",
+                                updated.schedule
+                            ))
+                        })?,
+                );
             }
         } else {
             updated.next_run_at = None;
@@ -854,12 +859,14 @@ impl CronTool {
             return json_output(json!({"action": "resume", "job": job, "changed": false}));
         }
         let expression = hermes_cron::CronExpr::parse(&job.schedule)?;
-        let next_run_at = expression.next_after(Utc::now()).ok_or_else(|| {
-            HermesError::Validation(format!(
-                "cron schedule '{}' has no future occurrence",
-                job.schedule
-            ))
-        })?;
+        let next_run_at = expression
+            .next_after(OffsetDateTime::now_utc())
+            .ok_or_else(|| {
+                HermesError::Validation(format!(
+                    "cron schedule '{}' has no future occurrence",
+                    job.schedule
+                ))
+            })?;
         if !ctx
             .store
             .set_cron_job_enabled(&job.id, true, Some(next_run_at))?

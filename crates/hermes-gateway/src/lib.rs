@@ -394,7 +394,7 @@ mod tests {
         event_id: Option<&str>,
         body: &str,
     ) -> Vec<(&'static str, String)> {
-        let timestamp = chrono::Utc::now().timestamp().to_string();
+        let timestamp = time::OffsetDateTime::now_utc().unix_timestamp().to_string();
         signed_webhook_headers_at(secret, platform, &timestamp, event_id, body)
     }
 
@@ -738,7 +738,7 @@ mod tests {
                 ("x-hermes-signature", "00".repeat(32)),
                 (
                     "x-webhook-timestamp",
-                    chrono::Utc::now().timestamp().to_string(),
+                    time::OffsetDateTime::now_utc().unix_timestamp().to_string(),
                 ),
             ],
         )
@@ -2898,7 +2898,7 @@ mod tests {
     async fn optional_webhook_timestamp_is_fresh_and_hmac_bound() {
         let fixture = paired_fixture();
         let body = json!({ "sender_id": "alice", "text": "timestamped" }).to_string();
-        let timestamp = chrono::Utc::now().timestamp().to_string();
+        let timestamp = time::OffsetDateTime::now_utc().unix_timestamp().to_string();
         let signed_headers = signed_webhook_headers_at(
             "webhook-test-secret",
             "webhook",
@@ -3019,7 +3019,7 @@ mod tests {
             "text": "stale"
         })
         .to_string();
-        let stale_timestamp = (chrono::Utc::now().timestamp() - 301).to_string();
+        let stale_timestamp = (time::OffsetDateTime::now_utc().unix_timestamp() - 301).to_string();
         let stale_headers = signed_webhook_headers_at(
             "webhook-test-secret",
             "webhook",
@@ -3789,7 +3789,7 @@ mod tests {
     async fn websocket_session_history_paginates_and_clamps_limit_preserving_legacy_array() {
         let fixture = fixture(None, None);
         let session_id = SessionId("sess-hist".to_owned());
-        let now = chrono::Utc::now();
+        let now = time::OffsetDateTime::now_utc();
         fixture
             .store
             .create_session(&hermes_core::SessionMetadata {

@@ -9,8 +9,8 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use chrono::Utc;
 use hermes_core::{HermesError, HermesResult, SecretScope};
+use time::OffsetDateTime;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::{Mutex, Notify, RwLock, broadcast};
@@ -288,7 +288,7 @@ impl BackgroundProcessRegistry {
         let secrets = RedactScopes::new(request_secrets, self.secrets.clone());
         let redacted_command = secrets.redact(&command);
         let id = uuid::Uuid::new_v4().to_string();
-        let started_at = Utc::now();
+        let started_at = OffsetDateTime::now_utc();
         let started = Instant::now();
 
         tracing::debug!(
@@ -936,7 +936,7 @@ struct SpawnedChild {
     session_id: String,
     command: String,
     cwd: PathBuf,
-    started_at: chrono::DateTime<Utc>,
+    started_at: OffsetDateTime,
     started: Instant,
     timeout_secs: u64,
     max_output_bytes: usize,
@@ -1045,7 +1045,7 @@ async fn monitor_process(
     }
 
     let duration_ms = duration_millis(context.started.elapsed());
-    let finished_at = Some(Utc::now());
+    let finished_at = Some(OffsetDateTime::now_utc());
 
     let stdout_abort = stdout_task.abort_handle();
     let stderr_abort = stderr_task.abort_handle();
@@ -1522,13 +1522,13 @@ mod tests {
     use std::path::PathBuf;
     use std::time::Duration;
 
-    use chrono::Utc;
     use tempfile::tempdir;
+    use time::OffsetDateTime;
 
     use super::{BackgroundProcessRegistry, MAX_RETAINED_FINISHED, evict_finished_records};
     use crate::types::{BackgroundProcessInfo, ExecRequest, ProcessState};
 
-    fn finished_info(id: &str, started_at: chrono::DateTime<Utc>) -> BackgroundProcessInfo {
+    fn finished_info(id: &str, started_at: OffsetDateTime) -> BackgroundProcessInfo {
         BackgroundProcessInfo {
             id: id.to_owned(),
             session_id: "history-test".to_owned(),
@@ -1544,7 +1544,7 @@ mod tests {
     #[test]
     fn finished_history_evicts_oldest_records_and_keeps_running_processes() {
         let mut records = BTreeMap::new();
-        let running_started = Utc::now() - chrono::Duration::hours(1);
+        let running_started = OffsetDateTime::now_utc() - time::Duration::hours(1);
         records.insert(
             "running-oldest".to_owned(),
             BackgroundProcessInfo {
@@ -1558,11 +1558,11 @@ mod tests {
                 output_preview: String::new(),
             },
         );
-        let base_started = Utc::now();
+        let base_started = OffsetDateTime::now_utc();
         for index in 0..MAX_RETAINED_FINISHED + 3 {
             let id = format!("finished-{index:03}");
             let offset = i64::try_from(index).unwrap();
-            let started_at = base_started + chrono::Duration::milliseconds(offset);
+            let started_at = base_started + time::Duration::milliseconds(offset);
             records.insert(id.clone(), finished_info(&id, started_at));
         }
 

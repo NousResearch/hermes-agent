@@ -7,12 +7,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::Poll;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use hermes_core::{HermesError, HermesResult, SecretScope};
 use hermes_security::Redactor;
 use hermes_storage::{CronJobRecord, CronRunRecord, StateStore};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use time::format_description::well_known::Rfc3339;
+use time::{Duration as TimeDuration, OffsetDateTime};
 use tokio::sync::{Semaphore, watch};
 use tokio::task::{JoinError, JoinSet};
 use uuid::Uuid;
@@ -295,7 +296,7 @@ impl CronScheduler {
             )));
         }
         let expression = CronExpr::parse(&schedule)?;
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let next_run_at = expression.next_after(now).ok_or_else(|| {
             HermesError::Validation("schedule has no future occurrence".to_owned())
         })?;
@@ -334,9 +335,13 @@ impl CronScheduler {
 
         let next_run_at = if enabled {
             let expression = CronExpr::parse(&job.schedule)?;
-            Some(expression.next_after(Utc::now()).ok_or_else(|| {
-                HermesError::Validation("schedule has no future occurrence".to_owned())
-            })?)
+            Some(
+                expression
+                    .next_after(OffsetDateTime::now_utc())
+                    .ok_or_else(|| {
+                        HermesError::Validation("schedule has no future occurrence".to_owned())
+                    })?,
+            )
         } else {
             None
         };
@@ -366,7 +371,7 @@ impl CronScheduler {
     /// does not prevent healthy due jobs from executing.
     pub async fn tick_once(
         &self,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
         executor: &dyn JobExecutor,
     ) -> HermesResult<Vec<CronRunRecord>> {
         self.tick_once_inner(now, executor, None).await
@@ -374,7 +379,7 @@ impl CronScheduler {
 
     async fn collect_due_jobs(
         &self,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
         shutdown: Option<&watch::Receiver<bool>>,
     ) -> HermesResult<DueScan> {
         #[cfg(test)]
@@ -470,9 +475,9 @@ impl CronScheduler {
     async fn skip_stale_occurrence(
         &self,
         job_id: &str,
-        scheduled_at: DateTime<Utc>,
-        next_run_at: DateTime<Utc>,
-        now: DateTime<Utc>,
+        scheduled_at: OffsetDateTime,
+        next_run_at: OffsetDateTime,
+        now: OffsetDateTime,
     ) -> HermesResult<()> {
         let id = job_id.to_owned();
         if run_blocking_store(&self.store, move |store| {
@@ -484,8 +489,8 @@ impl CronScheduler {
             let event = serde_json::json!({
                 "event": "cron_run_skipped",
                 "job_id": job_id,
-                "scheduled_at": scheduled_at,
-                "next_run_at": next_run_at,
+                "scheduled_at": format_time(scheduled_at),
+                "next_run_at": format_time(next_run_at),
             });
             tracing::info!(event = %event, "stale cron occurrence skipped");
         }
@@ -495,8 +500,8 @@ impl CronScheduler {
     async fn claim_if_current(
         &self,
         ready: &ReadyJob,
-        now: DateTime<Utc>,
-        effective_now: DateTime<Utc>,
+        now: OffsetDateTime,
+        effective_now: OffsetDateTime,
     ) -> HermesResult<ClaimOutcome> {
         let (next_run_at, missed) =
             match evaluate_occurrence(&ready.expression, ready.scheduled_at, effective_now) {
@@ -540,7 +545,7 @@ impl CronScheduler {
     async fn run_ready_job(
         &self,
         ready: ReadyJob,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
         queued_at: tokio::time::Instant,
         executor: &dyn JobExecutor,
         mut shutdown: Option<watch::Receiver<bool>>,
@@ -588,7 +593,7 @@ impl CronScheduler {
 
     async fn tick_once_inner(
         &self,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
         executor: &dyn JobExecutor,
         shutdown: Option<watch::Receiver<bool>>,
     ) -> HermesResult<Vec<CronRunRecord>> {
@@ -623,7 +628,7 @@ impl CronScheduler {
 
     async fn dispatch_due_jobs(
         self: &Arc<Self>,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
         executor: &Arc<dyn JobExecutor>,
         shutdown: &watch::Receiver<bool>,
         running_jobs: &mut JoinSet<HermesResult<Option<CronRunRecord>>>,
@@ -694,7 +699,7 @@ impl CronScheduler {
     pub async fn run_job_now(
         &self,
         id: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
         executor: &dyn JobExecutor,
     ) -> HermesResult<CronRunRecord> {
         let lookup_id = id.to_owned();
@@ -727,7 +732,7 @@ impl CronScheduler {
         let executor = self.default_executor.as_ref().ok_or_else(|| {
             HermesError::Tool("manual cron run requires an active scheduler executor".to_owned())
         })?;
-        self.run_job_now(job_id, Utc::now(), executor.as_ref())
+        self.run_job_now(job_id, OffsetDateTime::now_utc(), executor.as_ref())
             .await
     }
 
@@ -798,7 +803,7 @@ impl CronScheduler {
                     }
                 }
                 () = &mut sleep => {
-                    match self.dispatch_due_jobs(Utc::now(), &executor, &shutdown, &mut running_jobs).await {
+                    match self.dispatch_due_jobs(OffsetDateTime::now_utc(), &executor, &shutdown, &mut running_jobs).await {
                         Ok(dispatched) => {
                             backoff = base_backoff;
                             has_error_backoff = false;
@@ -849,7 +854,7 @@ impl CronScheduler {
     async fn record_schedule_failure(
         &self,
         job: &CronJobRecord,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
         raw_summary: &str,
     ) -> HermesResult<Option<CronRunRecord>> {
         let scheduled_at = job.next_run_at.ok_or_else(|| {
@@ -885,7 +890,7 @@ impl CronScheduler {
     async fn execute_and_record(
         &self,
         job: CronJobRecord,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
         claim_generation: Option<i64>,
         executor: &dyn JobExecutor,
         shutdown: Option<watch::Receiver<bool>>,
@@ -896,7 +901,7 @@ impl CronScheduler {
             "job_name": &job.name,
             "platform": &job.platform,
             "target": &job.target,
-            "started_at": now,
+            "started_at": format_time(now),
         });
         tracing::info!(event = %started, "cron job dispatch started");
 
@@ -978,7 +983,7 @@ impl CronScheduler {
             "job_id": &run.job_id,
             "status": &run.status,
             "summary": &run.summary,
-            "finished_at": run.finished_at,
+            "finished_at": run.finished_at.map(format_time),
         });
         tracing::info!(event = %finished, "cron job dispatch finished");
         Ok(Some(run))
@@ -988,7 +993,7 @@ impl CronScheduler {
 struct ReadyJob {
     job: CronJobRecord,
     expression: CronExpr,
-    scheduled_at: DateTime<Utc>,
+    scheduled_at: OffsetDateTime,
 }
 
 enum ClaimOutcome {
@@ -1070,7 +1075,10 @@ async fn enqueue_run_delivery(queue: Arc<DeliveryQueue>, job: &CronJobRecord, ru
     else {
         return;
     };
-    let created_at_epoch_secs = run.finished_at.unwrap_or_else(Utc::now).timestamp();
+    let created_at_epoch_secs = run
+        .finished_at
+        .unwrap_or_else(OffsetDateTime::now_utc)
+        .unix_timestamp();
     let item = DeliveryItem::new_run_delivery(
         job.id.clone(),
         run.id.to_string(),
@@ -1109,9 +1117,9 @@ async fn enqueue_run_delivery(queue: Arc<DeliveryQueue>, job: &CronJobRecord, ru
 
 fn evaluate_occurrence(
     expression: &CronExpr,
-    scheduled_at: DateTime<Utc>,
-    reference_now: DateTime<Utc>,
-) -> Result<(DateTime<Utc>, bool), String> {
+    scheduled_at: OffsetDateTime,
+    reference_now: OffsetDateTime,
+) -> Result<(OffsetDateTime, bool), String> {
     let next_run_at = expression
         .next_after(reference_now)
         .ok_or_else(|| format!("stored cron schedule has no occurrence after {reference_now}"))?;
@@ -1120,11 +1128,15 @@ fn evaluate_occurrence(
     Ok((next_run_at, missed))
 }
 
-fn advance_time(base: DateTime<Utc>, elapsed: Duration) -> DateTime<Utc> {
-    chrono::Duration::from_std(elapsed)
+fn advance_time(base: OffsetDateTime, elapsed: Duration) -> OffsetDateTime {
+    TimeDuration::try_from(elapsed)
         .ok()
-        .and_then(|delta| base.checked_add_signed(delta))
-        .unwrap_or(DateTime::<Utc>::MAX_UTC)
+        .and_then(|delta| base.checked_add(delta))
+        .unwrap_or_else(|| time::PrimitiveDateTime::MAX.assume_utc())
+}
+
+fn format_time(value: OffsetDateTime) -> String {
+    value.format(&Rfc3339).unwrap_or_else(|_| value.to_string())
 }
 
 fn sanitize_summary(raw: &str, secrets: Option<&SecretScope>) -> String {
@@ -1293,18 +1305,17 @@ fn duplicate_job(job: &CronJobRecord) -> CronJobRecord {
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use chrono::NaiveDate;
     use tempfile::tempdir;
+    use time::{Date, Month, Time};
     use tokio::time::{sleep, timeout};
 
     use super::*;
 
-    fn utc(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> DateTime<Utc> {
-        NaiveDate::from_ymd_opt(year, month, day)
-            .unwrap()
-            .and_hms_opt(hour, minute, 0)
-            .unwrap()
-            .and_utc()
+    fn utc(year: i32, month: u8, day: u8, hour: u8, minute: u8) -> OffsetDateTime {
+        OffsetDateTime::new_utc(
+            Date::from_calendar_date(year, Month::try_from(month).unwrap(), day).unwrap(),
+            Time::from_hms(hour, minute, 0).unwrap(),
+        )
     }
 
     fn test_scheduler(
@@ -1334,7 +1345,7 @@ mod tests {
             .unwrap()
     }
 
-    fn mark_due(store: &StateStore, id: &str, due_at: DateTime<Utc>) {
+    fn mark_due(store: &StateStore, id: &str, due_at: OffsetDateTime) {
         let mut job = store.get_cron_job(id).unwrap().unwrap();
         job.enabled = true;
         job.next_run_at = Some(due_at);
@@ -1408,10 +1419,7 @@ mod tests {
         assert_eq!(store.list_cron_runs(&job.id, 10).unwrap().len(), 1);
 
         let updated = store.get_cron_job(&job.id).unwrap().unwrap();
-        assert_eq!(
-            updated.next_run_at,
-            Some(now + chrono::Duration::minutes(1))
-        );
+        assert_eq!(updated.next_run_at, Some(now + time::Duration::minutes(1)));
         assert_eq!(updated.last_run_at, Some(now));
         assert_eq!(updated.last_status.as_deref(), Some("success"));
         assert!(
@@ -1428,7 +1436,7 @@ mod tests {
         let (scheduler, store) = test_scheduler(2, MissedRunPolicy::RunOnce);
         let now = utc(2026, 12, 12, 10, 0);
         let future = create_job(&scheduler, "future", "* * * * *");
-        mark_due(&store, &future.id, now + chrono::Duration::minutes(1));
+        mark_due(&store, &future.id, now + time::Duration::minutes(1));
         let paused = create_job(&scheduler, "paused", "* * * * *");
         scheduler.set_enabled(&paused.id, false).unwrap();
 
@@ -1447,7 +1455,7 @@ mod tests {
         let (scheduler, store) = test_scheduler(2, MissedRunPolicy::Skip);
         let now = utc(2026, 12, 12, 10, 0);
         let job = create_job(&scheduler, "stale", "0 * * * *");
-        mark_due(&store, &job.id, now - chrono::Duration::hours(3));
+        mark_due(&store, &job.id, now - time::Duration::hours(3));
         let calls = Arc::new(AtomicUsize::new(0));
         let observed = calls.clone();
         let executor = move |_job: CronJobRecord| -> JobFuture<'static> {
@@ -1469,7 +1477,7 @@ mod tests {
         );
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         let updated = store.get_cron_job(&job.id).unwrap().unwrap();
-        assert_eq!(updated.next_run_at, Some(now + chrono::Duration::hours(1)));
+        assert_eq!(updated.next_run_at, Some(now + time::Duration::hours(1)));
     }
 
     #[tokio::test]
@@ -1477,7 +1485,7 @@ mod tests {
         let (scheduler, store) = test_scheduler(2, MissedRunPolicy::RunOnce);
         let now = utc(2026, 12, 12, 10, 0);
         let job = create_job(&scheduler, "catch up", "0 * * * *");
-        mark_due(&store, &job.id, now - chrono::Duration::hours(3));
+        mark_due(&store, &job.id, now - time::Duration::hours(3));
 
         let runs = scheduler.tick_once(now, &success_executor()).await.unwrap();
         assert_eq!(runs.len(), 1);
@@ -1615,7 +1623,7 @@ mod tests {
     async fn manual_run_of_missing_job_is_not_found() {
         let (scheduler, _store) = test_scheduler(1, MissedRunPolicy::RunOnce);
         let error = scheduler
-            .run_job_now("missing", Utc::now(), &success_executor())
+            .run_job_now("missing", OffsetDateTime::now_utc(), &success_executor())
             .await
             .unwrap_err();
         assert!(matches!(error, HermesError::NotFound(_)));
@@ -1626,11 +1634,11 @@ mod tests {
         let (scheduler, store) = test_scheduler(1, MissedRunPolicy::RunOnce);
         let now = utc(2026, 12, 12, 10, 0);
         let mut blocker = create_job(&scheduler, "blocker", "* * * * *");
-        blocker.created_at = now - chrono::Duration::minutes(2);
+        blocker.created_at = now - time::Duration::minutes(2);
         store.upsert_cron_job(&blocker).unwrap();
         mark_due(&store, &blocker.id, now);
         let mut queued = create_job(&scheduler, "queued", "* * * * *");
-        queued.created_at = now - chrono::Duration::minutes(1);
+        queued.created_at = now - time::Duration::minutes(1);
         store.upsert_cron_job(&queued).unwrap();
         mark_due(&store, &queued.id, now);
 
@@ -1717,7 +1725,7 @@ mod tests {
     #[tokio::test]
     async fn stale_completion_cannot_overwrite_pause_and_resume() {
         let (scheduler, store) = test_scheduler(1, MissedRunPolicy::RunOnce);
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let job = create_job(&scheduler, "replaceable", "0 0 1 1 *");
         mark_due(&store, &job.id, now);
         let started = Arc::new(tokio::sync::Notify::new());
@@ -1768,13 +1776,13 @@ mod tests {
     #[tokio::test]
     async fn shutdown_prevents_a_queued_job_from_starting() {
         let (scheduler, store) = test_scheduler(1, MissedRunPolicy::RunOnce);
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let mut blocker = create_job(&scheduler, "blocker", "* * * * *");
-        blocker.created_at = now - chrono::Duration::minutes(2);
+        blocker.created_at = now - time::Duration::minutes(2);
         store.upsert_cron_job(&blocker).unwrap();
         mark_due(&store, &blocker.id, now);
         let mut queued = create_job(&scheduler, "queued", "* * * * *");
-        queued.created_at = now - chrono::Duration::minutes(1);
+        queued.created_at = now - time::Duration::minutes(1);
         store.upsert_cron_job(&queued).unwrap();
         mark_due(&store, &queued.id, now);
 
@@ -1834,7 +1842,7 @@ mod tests {
     #[tokio::test]
     async fn deleting_an_in_flight_job_does_not_fail_tick_or_run_loop() {
         let (scheduler, store) = test_scheduler(1, MissedRunPolicy::RunOnce);
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let job = create_job(&scheduler, "ephemeral", "* * * * *");
         mark_due(&store, &job.id, now);
         let started = Arc::new(tokio::sync::Notify::new());
@@ -2018,7 +2026,7 @@ mod tests {
                 .unwrap()
                 .with_test_job_timeout(Duration::from_millis(60)),
         );
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let hanging = create_job(&scheduler, "hanging", "* * * * *");
         let fast = create_job(&scheduler, "fast", "* * * * *");
         mark_due(&store, &hanging.id, now);
@@ -2075,7 +2083,7 @@ mod tests {
         let (scheduler, store) = test_scheduler(1, MissedRunPolicy::RunOnce);
         scheduler.fail_next_ticks.store(2, Ordering::SeqCst);
         let job = create_job(&scheduler, "recoverable", "* * * * *");
-        mark_due(&store, &job.id, Utc::now());
+        mark_due(&store, &job.id, OffsetDateTime::now_utc());
 
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let running = tokio::spawn({
@@ -2125,7 +2133,7 @@ mod tests {
                 .with_job_timeout(Duration::from_secs(60)),
         );
         let job = create_job(&scheduler, "hanging", "* * * * *");
-        mark_due(&store, &job.id, Utc::now());
+        mark_due(&store, &job.id, OffsetDateTime::now_utc());
 
         let started = Arc::new(tokio::sync::Notify::new());
         let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -2404,13 +2412,13 @@ mod tests {
         // Start 500 ms before the next minute boundary so both jobs are current at scan time
         // even under slow `spawn_blocking` scheduling, then hold the sole permit across 10:01:00
         // (700 ms) so `queued` becomes stale before its permit.
-        let now = scheduled_at + chrono::Duration::milliseconds(59_500);
+        let now = scheduled_at + time::Duration::milliseconds(59_500);
         let mut blocker = create_job(&scheduler, "blocker", "* * * * *");
-        blocker.created_at = scheduled_at - chrono::Duration::minutes(2);
+        blocker.created_at = scheduled_at - time::Duration::minutes(2);
         store.upsert_cron_job(&blocker).unwrap();
         mark_due(&store, &blocker.id, scheduled_at);
         let mut queued = create_job(&scheduler, "queued", "* * * * *");
-        queued.created_at = scheduled_at - chrono::Duration::minutes(1);
+        queued.created_at = scheduled_at - time::Duration::minutes(1);
         store.upsert_cron_job(&queued).unwrap();
         mark_due(&store, &queued.id, scheduled_at);
 
@@ -2440,7 +2448,7 @@ mod tests {
         let updated = store.get_cron_job(&queued.id).unwrap().unwrap();
         assert_eq!(
             updated.next_run_at,
-            Some(scheduled_at + chrono::Duration::minutes(2))
+            Some(scheduled_at + time::Duration::minutes(2))
         );
     }
 
@@ -2449,11 +2457,11 @@ mod tests {
         let (scheduler, store) = test_scheduler(1, MissedRunPolicy::RunOnce);
         let now = utc(2026, 12, 12, 10, 0);
         let mut first = create_job(&scheduler, "first", "* * * * *");
-        first.created_at = now - chrono::Duration::minutes(2);
+        first.created_at = now - time::Duration::minutes(2);
         store.upsert_cron_job(&first).unwrap();
         mark_due(&store, &first.id, now);
         let mut second = create_job(&scheduler, "second", "* * * * *");
-        second.created_at = now - chrono::Duration::minutes(1);
+        second.created_at = now - time::Duration::minutes(1);
         store.upsert_cron_job(&second).unwrap();
         mark_due(&store, &second.id, now);
         let first_id = first.id.clone();

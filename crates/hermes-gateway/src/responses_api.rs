@@ -20,12 +20,12 @@ use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use chrono::Utc;
 use hermes_core::{HermesError, HermesResult, SecretScope, SessionId, TokenUsage};
 use hermes_security::Redactor;
 use hermes_storage::StoredResponse;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::server::{ControlAction, RuntimeState};
@@ -225,7 +225,7 @@ async fn create_response(
     }
     let response_uuid = Uuid::new_v4().simple();
     let response_id = format!("resp_{response_uuid}");
-    let created_at = Utc::now();
+    let created_at = OffsetDateTime::now_utc();
     let _turn_permit = turn_permit;
     let output = match crate::server::run_controlled_turn_with_broker(
         Arc::clone(&state.agent),
@@ -247,7 +247,7 @@ async fn create_response(
         model.clone(),
         redacted_content,
         &output.usage,
-        created_at.timestamp(),
+        created_at.unix_timestamp(),
     );
     let should_store = store.unwrap_or(true) && !immediate_control;
     if should_store {

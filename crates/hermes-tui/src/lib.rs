@@ -554,7 +554,7 @@ mod tests {
         });
         state.transcript.push(TranscriptEntry::User {
             content: "old message".to_owned(),
-            timestamp: chrono::Utc::now(),
+            timestamp: time::OffsetDateTime::now_utc(),
         });
         state.is_busy = true;
         state.scroll_offset = 12;

@@ -9,12 +9,12 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use hermes_core::{HermesError, HermesResult, SecretScope};
 use hermes_security::Redactor;
 use hermes_tools::{Tool, ToolContext, ToolResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::support::{
@@ -152,7 +152,8 @@ pub struct KanbanComment {
     /// Comment body text.
     pub body: String,
     /// UTC creation timestamp.
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
 }
 
 /// Individual task card stored on a [`KanbanBoard`].
@@ -188,12 +189,18 @@ pub struct KanbanCard {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub linked_card_ids: Vec<String>,
     /// UTC timestamp of the most recent heartbeat.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_heartbeat_at: Option<DateTime<Utc>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "time::serde::rfc3339::option"
+    )]
+    pub last_heartbeat_at: Option<OffsetDateTime>,
     /// UTC creation timestamp.
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
     /// UTC timestamp of the most recent update or column move.
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
 }
 
 /// Partial mutation payload applied by [`KanbanStore::update_card`].
@@ -294,7 +301,7 @@ impl KanbanStore {
                 "kanban card title must not be empty".to_owned(),
             ));
         }
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let card = KanbanCard {
             id: Uuid::new_v4().to_string(),
             title,
@@ -329,7 +336,7 @@ impl KanbanStore {
                 .find(|card| card.id == id)
                 .ok_or_else(|| HermesError::NotFound(format!("kanban card '{id}'")))?;
             card.column = column;
-            card.updated_at = Utc::now();
+            card.updated_at = OffsetDateTime::now_utc();
             Ok(card.clone())
         })
     }
@@ -369,7 +376,7 @@ impl KanbanStore {
             if let Some(labels) = patch.labels {
                 card.labels = sanitize_labels(labels);
             }
-            card.updated_at = Utc::now();
+            card.updated_at = OffsetDateTime::now_utc();
             Ok(card.clone())
         })
     }
@@ -407,7 +414,7 @@ impl KanbanStore {
             card.labels.retain(|label| !is_blocked_label(label));
             card.blocked_reason = None;
             card.review_note = None;
-            card.updated_at = Utc::now();
+            card.updated_at = OffsetDateTime::now_utc();
             Ok(card.clone())
         })
     }
@@ -421,7 +428,7 @@ impl KanbanStore {
         self.mutate_locked(|next| {
             let card = find_card_mut(next, id)?;
             card.column = KanbanColumn::Review;
-            card.updated_at = Utc::now();
+            card.updated_at = OffsetDateTime::now_utc();
             Ok(card.clone())
         })
     }
@@ -441,7 +448,7 @@ impl KanbanStore {
             let card = find_card_mut(next, id)?;
             card.column = KanbanColumn::InProgress;
             card.review_note = review_note;
-            card.updated_at = Utc::now();
+            card.updated_at = OffsetDateTime::now_utc();
             Ok(card.clone())
         })
     }
@@ -472,7 +479,7 @@ impl KanbanStore {
                     card.id
                 )));
             }
-            let now = Utc::now();
+            let now = OffsetDateTime::now_utc();
             card.comments.push(KanbanComment {
                 author,
                 body,
@@ -490,7 +497,7 @@ impl KanbanStore {
     /// Returns [`HermesError::NotFound`] when no card on the board matches `id`.
     pub fn heartbeat(&self, id: &str) -> HermesResult<KanbanCard> {
         self.mutate_locked(|next| {
-            let now = Utc::now();
+            let now = OffsetDateTime::now_utc();
             let card = find_card_mut(next, id)?;
             card.last_heartbeat_at = Some(now);
             card.updated_at = now;
@@ -538,7 +545,7 @@ impl KanbanStore {
                 )));
             }
             card.linked_card_ids.push(target_id);
-            card.updated_at = Utc::now();
+            card.updated_at = OffsetDateTime::now_utc();
             Ok(card.clone())
         })
     }
@@ -567,7 +574,7 @@ impl KanbanStore {
                 card.labels.push(BLOCKED_LABEL.to_owned());
             }
             card.blocked_reason = blocked_reason;
-            card.updated_at = Utc::now();
+            card.updated_at = OffsetDateTime::now_utc();
             Ok(card.clone())
         })
     }
@@ -585,7 +592,7 @@ impl KanbanStore {
             let card = find_card_mut(next, id)?;
             card.labels.retain(|label| !is_blocked_label(label));
             card.blocked_reason = None;
-            card.updated_at = Utc::now();
+            card.updated_at = OffsetDateTime::now_utc();
             Ok(card.clone())
         })
     }
@@ -1337,7 +1344,7 @@ mod tests {
     use super::*;
 
     fn fixture_card(index: usize) -> KanbanCard {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         KanbanCard {
             id: format!("card-{index:03}"),
             title: format!("Card {index}"),
@@ -2062,7 +2069,7 @@ mod tests {
             .map(|index| KanbanComment {
                 author: None,
                 body: format!("comment {index}"),
-                created_at: Utc::now(),
+                created_at: OffsetDateTime::now_utc(),
             })
             .collect();
         let capped_path = dir.path().join("capped.json");
@@ -2091,7 +2098,7 @@ mod tests {
         card.comments = vec![KanbanComment {
             author: Some(format!("author {secret}")),
             body: format!("body {secret}"),
-            created_at: Utc::now(),
+            created_at: OffsetDateTime::now_utc(),
         }];
         card.linked_card_ids = vec![format!("card-{secret}")];
 

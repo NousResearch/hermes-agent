@@ -5132,7 +5132,7 @@ mod tests {
             .config
             .private_only = false;
         let session_id = SessionId("telegram-7".to_owned());
-        let now = chrono::Utc::now();
+        let now = time::OffsetDateTime::now_utc();
         let session = hermes_core::SessionMetadata {
             id: session_id.clone(),
             title: "Telegram chat".to_owned(),
@@ -7560,7 +7560,7 @@ mod tests {
 
     fn seed_telegram_session(store: &StateStore, chat_id: i64) -> SessionId {
         let session_id = telegram_session_id(chat_id);
-        let now = chrono::Utc::now();
+        let now = time::OffsetDateTime::now_utc();
         store
             .create_session(&hermes_core::SessionMetadata {
                 id: session_id.clone(),

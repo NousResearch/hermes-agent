@@ -59,7 +59,6 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
-    use chrono::Utc;
     use hermes_core::{
         AgentEvent, ApprovalChoice, ApprovalConfig, ApprovalMode, HermesConfig, HermesError,
         HermesHome, HermesResult, Message, Role, SecretScope, SessionId, TerminalBackendKind,
@@ -76,6 +75,7 @@ mod tests {
     use hermes_tools::trait_def::{Tool, ToolContext, ToolResult};
     use serde_json::Value;
     use tempfile::{TempDir, tempdir};
+    use time::OffsetDateTime;
     use tokio::sync::broadcast::error::TryRecvError;
     use tokio::sync::watch;
     use tokio::time::{Duration, timeout};
@@ -3388,7 +3388,7 @@ mod tests {
 
     #[test]
     fn trajectory_turn_constructor_keeps_metadata() {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let session_id = SessionId("trajectory-session".to_owned());
         let turn = TrajectoryTurn::new(
             session_id.clone(),

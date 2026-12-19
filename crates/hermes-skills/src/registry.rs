@@ -20,10 +20,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::UNIX_EPOCH;
 use std::time::{Duration, SystemTime};
 
-use chrono::{DateTime, Utc};
 use hermes_core::{HermesError, HermesHome, HermesResult, ensure_private_dir};
 use hermes_security::PathPolicy;
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 use walkdir::WalkDir;
 
 use crate::error::SkillError;
@@ -118,8 +118,9 @@ impl FileSignature {
         false
     }
 
-    fn updated_at(self) -> DateTime<Utc> {
-        self.modified.map_or_else(Utc::now, DateTime::<Utc>::from)
+    fn updated_at(self) -> OffsetDateTime {
+        self.modified
+            .map_or_else(OffsetDateTime::now_utc, OffsetDateTime::from)
     }
 }
 
@@ -305,7 +306,8 @@ pub struct SkillRecord {
     /// SHA-256 hex digest of the raw `SKILL.md` bytes.
     pub content_sha256: String,
     /// Last modification timestamp of the backing file (UTC).
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
 }
 
 impl SkillRecord {
@@ -1144,7 +1146,7 @@ fn record_from_parsed_with_timestamp(
     source: SkillSource,
     path: PathBuf,
     parsed: &ParsedSkill,
-    updated_at: DateTime<Utc>,
+    updated_at: OffsetDateTime,
 ) -> SkillRecord {
     SkillRecord {
         name: parsed.frontmatter.name.clone(),
@@ -1201,10 +1203,10 @@ fn effective_root(root: &Path) -> PathBuf {
 }
 
 /// File modification time as a UTC timestamp, falling back to now.
-fn updated_at_of(path: &Path) -> DateTime<Utc> {
+fn updated_at_of(path: &Path) -> OffsetDateTime {
     match std::fs::metadata(path).and_then(|meta| meta.modified()) {
-        Ok(modified) => DateTime::<Utc>::from(modified),
-        Err(_) => Utc::now(),
+        Ok(modified) => OffsetDateTime::from(modified),
+        Err(_) => OffsetDateTime::now_utc(),
     }
 }
 
@@ -1778,7 +1780,7 @@ mod tests {
             source: SkillSource::UserHome,
             path: PathBuf::from("unused"),
             content_sha256: String::new(),
-            updated_at: Utc::now(),
+            updated_at: OffsetDateTime::now_utc(),
         };
         let first = (SkillSource::UserHome, PathBuf::from("first"));
         let second = (SkillSource::UserHome, PathBuf::from("second"));
@@ -1904,7 +1906,7 @@ mod tests {
             source: SkillSource::UserHome,
             path: PathBuf::from("unused"),
             content_sha256: String::new(),
-            updated_at: Utc::now(),
+            updated_at: OffsetDateTime::now_utc(),
         };
         let rendered = catalog_entry(&record);
         assert_eq!(rendered.lines().count(), 1);
@@ -2514,7 +2516,7 @@ mod tests {
             source: SkillSource::UserHome,
             path: effective_root(&home.skills_dir()).join("custom/.install-staging-999-1/SKILL.md"),
             content_sha256: String::new(),
-            updated_at: Utc::now(),
+            updated_at: OffsetDateTime::now_utc(),
         };
         assert!(matches!(
             manager.remove_skill_dir(&staged_record),

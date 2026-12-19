@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{SecondsFormat, Utc};
 use hermes_agent::{
     AIAgent, AllowAllApprovalHandler, ApprovalHandler, CheckpointInfo, CheckpointManager,
     DEFAULT_MAX_CHECKPOINTS, DenyAllApprovalHandler,
@@ -31,6 +30,8 @@ use hermes_storage::{MemoryEntry, StateStore};
 use hermes_tui::Palette;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -1208,7 +1209,7 @@ fn print_memories(
 fn run_cron_preview(expression: &str, count: u16, printer: &mut Printer<'_>) -> HermesResult<()> {
     let schedule = parse_schedule_input(expression)?;
     let expression = CronExpr::parse(&schedule)?;
-    let occurrences = expression.preview_next(Utc::now(), usize::from(count));
+    let occurrences = expression.preview_next(OffsetDateTime::now_utc(), usize::from(count));
     if printer.json {
         return printer.value(&json!({
             "schedule": schedule,
@@ -2625,7 +2626,7 @@ fn run_backup_create(cli: &Cli, output: &Path, printer: &mut Printer<'_>) -> Her
     let bundle = BackupBundle {
         schema_version: BACKUP_SCHEMA_VERSION,
         profile: active.clone(),
-        created_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+        created_at: format_time(OffsetDateTime::now_utc()),
         excludes_secrets: true,
         excluded_files: BACKUP_EXCLUDED_FILES
             .iter()
@@ -2690,7 +2691,7 @@ fn validate_backup_bundle<'a>(
             "invalid backup bundle profile name".to_owned(),
         ));
     }
-    if chrono::DateTime::parse_from_rfc3339(&bundle.created_at).is_err() {
+    if OffsetDateTime::parse(&bundle.created_at, &Rfc3339).is_err() {
         return Err(HermesError::Validation(
             "backup bundle created_at is not valid RFC 3339".to_owned(),
         ));
@@ -3872,7 +3873,7 @@ fn run_version(printer: &mut Printer<'_>) -> HermesResult<()> {
         "minimum_rust": env!("CARGO_PKG_RUST_VERSION"),
         "target": { "os": std::env::consts::OS, "arch": std::env::consts::ARCH },
         "build_profile": if cfg!(debug_assertions) { "debug" } else { "release" },
-        "generated_at": format_time(Utc::now()),
+        "generated_at": format_time(OffsetDateTime::now_utc()),
         "workspace_crates": crates.map(|(name, version)| json!({ "name": name, "version": version })),
     });
     if printer.json {
@@ -3936,8 +3937,16 @@ fn mutation_result(printer: &mut Printer<'_>, action: &str, id: &str) -> HermesR
     }
 }
 
-fn format_time(time: chrono::DateTime<Utc>) -> String {
-    time.to_rfc3339_opts(SecondsFormat::Secs, true)
+pub(crate) fn format_time(time: OffsetDateTime) -> String {
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+        time.year(),
+        u8::from(time.month()),
+        time.day(),
+        time.hour(),
+        time.minute(),
+        time.second()
+    )
 }
 
 #[cfg(test)]
@@ -4294,7 +4303,7 @@ mod cli_parity_tests {
     }
 
     fn insert_sample_session(store: &StateStore, id: &str, title: &str, model: &str) {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         store
             .create_session(&SessionMetadata {
                 id: SessionId(id.to_owned()),

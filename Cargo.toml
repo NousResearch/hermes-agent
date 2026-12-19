@@ -48,7 +48,6 @@ doc_markdown = "allow"
 async-trait = "0.1"
 axum = { version = "0.8", features = ["ws", "json"] }
 base64 = "0.22"
-chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.6", features = ["derive", "env"] }
 crossterm = "0.29"
 futures-util = "0.3"
@@ -68,6 +67,7 @@ serde_yaml_ng = "0.10"
 sha2 = "0.10"
 tempfile = "3.27"
 thiserror = "2.0"
+time = { version = "0.3.55", features = ["formatting", "parsing", "serde", "serde-well-known"] }
 tokio = { version = "1.54", features = ["full"] }
 tokio-tungstenite = "0.29"
 tower-http = { version = "0.6", features = ["fs", "set-header"] }
@@ -118,10 +118,10 @@ workspace = true
 [dependencies]
 async-trait.workspace = true
 clap.workspace = true
-chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml_ng.workspace = true
+time.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

@@ -4681,6 +4681,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     readOnlyTranscriptTitle: string
     readOnlyTranscriptBody: string
     readOnlyTranscriptSendBlocked: string
+    machineUnreachable: (machine: string) => string
+    sessionReconnectFailed: string
     resumeStrandedTitle: string
     resumeStrandedBody: string
     poolSlotTimeoutBody: string

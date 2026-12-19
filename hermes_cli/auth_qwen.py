@@ -19,7 +19,11 @@ from hermes_cli.auth_constants import (
 
 logger = logging.getLogger("hermes_cli.auth")
 
-_RERUN = "Re-run 'qwen auth qwen-oauth'."
+QWEN_OAUTH_DISCONTINUED = (
+    "Qwen OAuth was discontinued on 2026-04-15 and current Qwen CLI no longer creates "
+    "~/.qwen/oauth_creds.json. Pick an API-key provider in `hermes model` instead: "
+    "Alibaba Cloud (Token Plan), Alibaba Cloud (Coding Plan) or Qwen Cloud."
+)
 
 
 def _qwen_cli_auth_path() -> Path:
@@ -30,7 +34,7 @@ def _read_qwen_cli_tokens() -> dict[str, Any]:
     from hermes_cli.auth import _qwen_cli_auth_path
     auth_path = _qwen_cli_auth_path()
     if not auth_path.exists():
-        raise _qwen_err("Qwen CLI credentials not found. Run 'qwen auth qwen-oauth' first.", "qwen_auth_missing")
+        raise _qwen_err(f"Qwen CLI credentials not found. {QWEN_OAUTH_DISCONTINUED}", "qwen_auth_missing")
     try:
         data = json.loads(auth_path.read_text(encoding="utf-8-sig"))
     except Exception as exc:
@@ -60,7 +64,7 @@ def _qwen_access_token_is_expiring(expiry_date_ms: Any, skew_seconds: int = QWEN
 def _refresh_qwen_cli_tokens(tokens: dict[str, Any], timeout_seconds: float = 20.0) -> dict[str, Any]:
     refresh_token = str(tokens.get("refresh_token", "") or "").strip()
     if not refresh_token:
-        raise _qwen_err(f"Qwen OAuth refresh token missing. {_RERUN}", "qwen_refresh_token_missing")
+        raise _qwen_err(f"Qwen OAuth refresh token missing. {QWEN_OAUTH_DISCONTINUED}", "qwen_refresh_token_missing")
 
     try:
         response = httpx.post(
@@ -69,12 +73,16 @@ def _refresh_qwen_cli_tokens(tokens: dict[str, Any], timeout_seconds: float = 20
             timeout=timeout_seconds,
         )
     except Exception as exc:
-        raise _qwen_err(f"Qwen OAuth refresh failed: {exc}", "qwen_refresh_failed") from exc
+        raise _qwen_err(f"Qwen OAuth refresh failed: {exc}", "qwen_refresh_unreachable") from exc
 
     if response.status_code >= 400:
         body = response.text.strip()
+        # A 4xx is the token endpoint refusing the grant; a 5xx, timeout (408) or rate limit (429) is
+        # a temporary state of the endpoint, not a verdict on the login.
+        temporary = response.status_code >= 500 or response.status_code in (408, 429)
+        code = "qwen_refresh_unreachable" if temporary else "qwen_refresh_failed"
         raise _qwen_err(
-            f"Qwen OAuth refresh failed. {_RERUN}" + (f" Response: {body}" if body else ""), "qwen_refresh_failed",
+            f"Qwen OAuth refresh failed. {QWEN_OAUTH_DISCONTINUED}" + (f" Response: {body}" if body else ""), code,
         )
 
     try:
@@ -128,7 +136,7 @@ def resolve_qwen_runtime_credentials(
         tokens = _refresh_qwen_cli_tokens(tokens)
     access_token = str(tokens.get("access_token", "") or "").strip()
     if not access_token:
-        raise _qwen_err(f"Qwen OAuth access token missing. {_RERUN}", "qwen_access_token_missing")
+        raise _qwen_err(f"Qwen OAuth access token missing. {QWEN_OAUTH_DISCONTINUED}", "qwen_access_token_missing")
 
     return {
         "provider": "qwen-oauth",

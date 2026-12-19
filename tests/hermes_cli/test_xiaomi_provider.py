@@ -75,6 +75,7 @@ class TestXiaomiCredentials:
         from agent import secret_scope as ss
         from hermes_cli import config as config_module
         from hermes_cli import env_loader
+        from hermes_constants import hermes_home_key
 
         home = tmp_path / "hermes"
         home.mkdir()
@@ -85,7 +86,7 @@ class TestXiaomiCredentials:
         monkeypatch.delenv("XIAOMI_BASE_URL", raising=False)
         monkeypatch.setitem(
             env_loader._SECRET_SOURCE_VALUES_BY_HOME,
-            str(home.resolve()),
+            hermes_home_key(home),
             {"XIAOMI_API_KEY": "sk-bws-xiaomi-12345678"},
         )
 
@@ -106,17 +107,6 @@ class TestXiaomiCredentials:
 
 class TestXiaomiModelCatalog:
     """Xiaomi uses dynamic model discovery via models.dev."""
-
-    def test_static_model_list_fallback(self):
-        """Static _PROVIDER_MODELS fallback must exist for model picker.
-
-        We only assert the provider key is present — the specific model
-        names are data that changes with upstream releases and doesn't
-        belong in tests.
-        """
-        from hermes_cli.models import _PROVIDER_MODELS
-        assert "xiaomi" in _PROVIDER_MODELS
-        assert len(_PROVIDER_MODELS["xiaomi"]) >= 1
 
     def test_list_agentic_models_mock(self, monkeypatch):
         """When models.dev returns Xiaomi data, list_agentic_models should return models."""

@@ -53,6 +53,7 @@ async function openWindow(name: string, plays: string[]) {
   }))
 
   const { useAutoSpeakReplies } = await import('./use-auto-speak-replies')
+  vi.doUnmock('@/lib/voice-playback')
   const user = message('u1', 'fix it', 'user')
   const $messages = atom<ChatMessage[]>([user])
   prefs.$autoSpeakReplies.set(true)

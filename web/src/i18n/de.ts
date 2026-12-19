@@ -370,6 +370,13 @@ export const de: Translations = {
     authRequired: "Authentifizierung erforderlich",
     authRequiredHint: "Führe diesen Befehl aus, um dich zu authentifizieren:",
     updateGit: "Git pull",
+    updateAll: "Alle aktualisieren",
+    updatingAll: "Plugins werden aktualisiert…",
+    updateAllDone: (updated: number, needsReview: number, failed: number) =>
+      `Aktualisiert ${updated}, Prüfung nötig ${needsReview}, fehlgeschlagen ${failed}`,
+    autoUpdate: "Automatisch aktualisieren",
+    autoUpdateDesc: (hours: number) =>
+      `Plugin-Updates automatisch anwenden, wenn das Gateway prüft (alle ${hours} h). Aktualisierter Code wird in neuen Sitzungen geladen.`,
     versionBadge: "Version",
     showInSidebar: "In Sidebar anzeigen",
     hideFromSidebar: "Aus Sidebar ausblenden",
@@ -790,5 +797,18 @@ export const de: Translations = {
       "Arbeitsbereichs-Pfad (optional, wird aus zuständiger Person abgeleitet, wenn leer)",
     logTruncated: "(zeige die letzten 100 KB — vollständiges Log unter ",
     logAt: ")",
+  },
+  channelsCatalog: {
+    title: "Zur Installation verfügbar",
+    hint: "Messaging-Plattformen aus dem Hermes-Plugin-Katalog. Bei der Installation wird das Plugin hinzugefügt und aktiviert, danach öffnet sich die Einrichtung.",
+    badgeOfficial: "Offiziell",
+    badgeVerified: "Verifiziert",
+    disclosure: "Offenlegung:",
+    lazyInstallsOff: "Automatische Plugin-Installationen sind aus (security.allow_lazy_installs).",
+    run: "Ausführen:",
+    install: "Installieren",
+    installing: "Wird installiert…",
+    installed: (title: string) => `${title} installiert. Gib die Zugangsdaten ein, um es zu verbinden.`,
+    installFailed: (title: string) => `${title} konnte nicht installiert werden`,
   },
 };

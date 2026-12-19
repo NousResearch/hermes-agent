@@ -1,13 +1,22 @@
-import { JsonRpcGatewayError } from '@hermes/shared'
-import { beforeEach, expect, test, vi } from 'vitest'
+// @vitest-environment jsdom
+import { GatewayTransportError, JsonRpcGatewayError } from '@hermes/shared'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
+import type { HermesConnection } from '@/global'
 import { en } from '@/i18n/en'
 
-import { $notifications, clearNotifications, isDiskFullErrorMessage, notifyError } from './notifications'
+import { $notifications, clearNotifications, diskFullNotificationKey, isDiskFullErrorMessage, notifyError } from './notifications'
 import { $backendRestartRequest, $routeRequest } from './recovery-requests'
+import { $connection } from './session'
+
+const initialConnection = $connection.get()
 
 beforeEach(() => {
   clearNotifications()
+})
+
+afterEach(() => {
+  $connection.set(initialConnection)
 })
 
 function lastMessage(): string {
@@ -44,6 +53,19 @@ test('provider invalid_api_key error maps to the OpenAI summary and deep-links t
   expect($routeRequest.get()?.path).toBe('/settings?tab=keys&key=OPENAI_API_KEY')
 })
 
+test('no ready speech-to-text provider toasts that reason, not a bare failure', () => {
+  notifyError(
+    new Error(
+      'No STT provider available. Install faster-whisper for free local transcription, configure ' +
+        'HERMES_LOCAL_STT_COMMAND or install a local whisper CLI, set GROQ_API_KEY for free Groq Whisper, ' +
+        'set MISTRAL_API_KEY for Mistral Voxtral Transcribe, or set OPENAI_API_KEY for the OpenAI Whisper API.'
+    ),
+    'Voice transcription failed'
+  )
+
+  expect(lastMessage()).toBe(en.notifications.errors.noSttProvider)
+})
+
 test('ELEVENLABS_API_KEY not set toasts plain copy with an Open Keys action for that key', () => {
   notifyError(new Error('ELEVENLABS_API_KEY not set'), 'Voice failed')
 
@@ -74,8 +96,62 @@ test('disk-full / ENOSPC phrasings are classified as disk-full, other storage fa
   expect(isDiskFullErrorMessage('sqlite3.OperationalError: database or disk is full')).toBe(true)
   expect(isDiskFullErrorMessage('disk full: session storage could not be written — free some disk space')).toBe(true)
   expect(isDiskFullErrorMessage('This is often a full disk — free some space')).toBe(true)
+  // SQLite's own result code, and the kernel's quota refusal, read as a full disk too.
+  expect(isDiskFullErrorMessage('SQLITE_FULL: database or disk is full')).toBe(true)
+  expect(isDiskFullErrorMessage('{"code":"sqlite_full"}')).toBe(true)
+  expect(isDiskFullErrorMessage('OSError: [Errno 122] Disk quota exceeded')).toBe(true)
+  expect(isDiskFullErrorMessage('EDQUOT: write failed')).toBe(true)
   expect(isDiskFullErrorMessage('session storage could not be written: permission denied')).toBe(false)
   expect(isDiskFullErrorMessage('network timeout')).toBe(false)
+})
+
+test('every failing chat on one backend replaces the same disk-full toast instead of stacking', () => {
+  const id = diskFullNotificationKey(null, null)
+
+  for (let session = 0; session < 24; session += 1) {
+    notifyError(new Error(`no space left on device (session ${session})`), en.notifications.errors.diskFull, { id })
+  }
+
+  const toasts = $notifications.get()
+  expect(toasts).toHaveLength(1)
+  expect(toasts[0]).toMatchObject({ id, message: en.notifications.errors.diskFull })
+  // The summary IS the caller's label, so the card says that sentence once.
+  expect(toasts[0]?.title).toBeUndefined()
+})
+
+test('the disk-full key names the backend, not the whole app', () => {
+  expect(diskFullNotificationKey(null, null)).toBe('disk-full:local:default')
+  expect(diskFullNotificationKey('local', 'default')).toBe('disk-full:local:default')
+  expect(diskFullNotificationKey('homelab', 'work')).toBe('disk-full:homelab:work')
+})
+
+test('repeated disk-full errors with no explicit id replace one backend toast instead of stacking', () => {
+  // A refused prompt.submit retried by an impatient user: each retry is the same full disk.
+  $connection.set({ connectionId: 'homelab', profile: 'work' } as unknown as HermesConnection)
+
+  for (let retry = 0; retry < 6; retry += 1) {
+    notifyError(new Error('OSError: [Errno 28] No space left on device'), 'Prompt failed')
+  }
+
+  const toasts = $notifications.get()
+  expect(toasts).toHaveLength(1)
+  expect(toasts[0]).toMatchObject({
+    id: diskFullNotificationKey('homelab', 'work'),
+    message: en.notifications.errors.diskFull
+  })
+})
+
+test('a structured disk_full code the plain-text rules miss still collapses onto the backend key', () => {
+  // The backend's own error data, not a sentence a person would read: only the code says the disk.
+  $connection.set({ connectionId: 'homelab', profile: 'work' } as unknown as HermesConnection)
+
+  for (let retry = 0; retry < 3; retry += 1) {
+    notifyError(new Error('{"code":"disk_full"}'), 'Prompt failed')
+  }
+
+  const toasts = $notifications.get()
+  expect(toasts).toHaveLength(1)
+  expect(toasts[0]?.id).toBe(diskFullNotificationKey('homelab', 'work'))
 })
 
 test('notifyError posts the full error to desktop.log, not the summary', () => {
@@ -143,6 +219,58 @@ test('code-skew 503 unwraps to a restart-required summary, not raw IPC JSON', ()
   expect($backendRestartRequest.get()).toBe(before + 1)
 })
 
+test('a detail that quotes something is shown whole, unescaped', () => {
+  notifyError(
+    new Error('502: {"detail":"Voice could not start: the vendor said \\"Invalid API key\\" (401)."}'),
+    'Could not start voice chat'
+  )
+
+  expect(lastMessage()).toBe('Voice could not start: the vendor said "Invalid API key" (401).')
+})
+
+// The live-voice session route's structured refusal of a vendor key (speech/voice/live_auth.py::KeyRejected),
+// exactly as `/api/audio/voice-live/session` answers it: the sentence names the key the call used, so it is
+// shown whole (past the 180-char summary limit) and the Keys action opens that key, never OPENAI_API_KEY.
+function liveKeyRejection(message: string, key: string): Error {
+  return new Error(
+    `Error invoking remote method 'hermes:api': Error: 502: ${JSON.stringify({ detail: { key, kind: 'api_key_rejected', message } })}`
+  )
+}
+
+test.each([
+  [
+    'ElevenLabs Realtime: ElevenLabs rejected the API key (401: Invalid API key). Replace your ElevenLabs API key (ELEVENLABS_API_KEY) in Settings → Providers → API keys.',
+    'ELEVENLABS_API_KEY'
+  ],
+  // OpenAI echoes the key; the backend redacted it before it left the host.
+  [
+    'GPT-Live: OpenAI rejected the API key (401: Incorrect API key provided: sk-pro...M3n4). Replace your OpenAI API key (VOICE_TOOLS_OPENAI_KEY) in Settings → Providers → API keys.',
+    'VOICE_TOOLS_OPENAI_KEY'
+  ],
+  [
+    'Grok Voice: xAI rejected the API key (400: Incorrect API key provided). Replace your xAI API key (XAI_API_KEY) in Settings → Providers → API keys.',
+    'XAI_API_KEY'
+  ]
+])('a rejected live-voice key keeps its sentence and opens its own key: %s', (message, key) => {
+  notifyError(liveKeyRejection(message, key), 'Could not start voice chat')
+
+  const toast = $notifications.get()[0]
+  expect(toast?.message).toBe(message)
+  expect(`${toast?.message} ${toast?.detail ?? ''}`).not.toContain('A1b2C3d4E5f6G7h8I9j0K1l2')
+  toast?.action?.onClick()
+  expect($routeRequest.get()?.path).toBe(`/settings?tab=keys&key=${key}`)
+})
+
+test('a rejected key set in config.yaml keeps its sentence and offers no Keys action', () => {
+  const message =
+    'ElevenLabs Realtime: ElevenLabs rejected the API key (401: Invalid API key). Replace voice.elevenlabs_live.api_key in config.yaml.'
+
+  notifyError(liveKeyRejection(message, 'voice.elevenlabs_live.api_key'), 'Could not start voice chat')
+
+  expect(lastMessage()).toBe(message)
+  expect($notifications.get()[0]?.action).toBeUndefined()
+})
+
 // RT-39: an edit/restore aimed above a compaction boundary is refused by the owner with
 // invalid_params on target_message_id and a `compacted:` detail. The toast says so in plain words.
 test('a rewind refused for a compacted target says the message was summarized', () => {
@@ -201,6 +329,22 @@ test('an unrelated invalid_params keeps the generic toast', () => {
   expect(lastMessage()).toBe('invalid_params')
 })
 
+// #148486: a refused reload.mcp names the server that did not connect in data.detail; the toast
+// showed only the reason code, so the user could not tell which server blocked "Everything on".
+test('a gateway refusal toast shows the reason the gateway named', () => {
+  notifyError(
+    new JsonRpcGatewayError('mcp_servers_unavailable', {
+      code: 4001,
+      data: { reason: 'mcp_servers_unavailable', field: 'mcp_servers', detail: 'did not connect: zoho' }
+    }),
+    'MCP reload failed'
+  )
+
+  const toast = $notifications.get()[0]
+  expect(toast?.title).toBe('MCP reload failed')
+  expect(toast?.detail).toBe('did not connect: zoho')
+})
+
 // #143133: a model pick or option change on a chat whose launch API key changed showed the raw
 // `launch_credentials_unavailable` code. Every retry repeats it; a new chat runs on the current key.
 test('a launch-credentials refusal says the key changed and offers a new chat', () => {
@@ -225,4 +369,65 @@ test('a launch-credentials refusal says the key changed and offers a new chat', 
   clearNotifications()
   notifyError(new Error('launch_credentials_unavailable'), en.desktop.modelSwitchFailed)
   expect(lastMessage()).toBe(en.assistant.thread.errorCodes.launch_credentials_unavailable.body)
+})
+
+// A route that raises with a dict detail ({message, kind}: Saved connections Test and Connect on an SSH
+// row) showed the whole JSON body instead of its sentence.
+const sshTimeout = 'SSH operation to user@ssh.example.test timed out. It will be re-established on the next attempt.'
+
+const sshAuthFailed =
+  'SSH authentication to user@ssh.example.test failed. Hermes runs ssh non-interactively (BatchMode), so a key ' +
+  'requiring a passphrase or 2FA must be loaded into ssh-agent first. Original error: Permission denied (publickey).'
+
+const objectDetail = (message: string, kind: string) => `502: ${JSON.stringify({ detail: { message, kind } })}`
+
+test.each([
+  ['browser', (body: string) => body],
+  ['native IPC', (body: string) => `Error invoking remote method 'hermes:api': Error: ${body}`]
+])('a %s error with an object detail toasts its message, not the JSON', (_, wrap) => {
+  notifyError(new Error(wrap(objectDetail(sshTimeout, 'timeout'))), 'Test failed')
+
+  expect($notifications.get()[0]).toMatchObject({ message: sshTimeout, detail: undefined })
+})
+
+test('a long object-detail message keeps the fallback toast and puts the sentence in Details', () => {
+  notifyError(new Error(objectDetail(sshAuthFailed, 'auth-failed')), 'Test failed')
+
+  expect($notifications.get()[0]).toMatchObject({ message: 'Test failed', detail: sshAuthFailed })
+})
+
+test('a proxy’s HTML error page toasts as one sentence with no markup detail; other errors keep their detail', () => {
+  const page = `502: <!DOCTYPE html><html><head><title>502 Bad Gateway</title></head><body>${'<p>origin down</p>'.repeat(30)}</body></html>`
+  notifyError(new Error(`Error invoking remote method 'hermes:api': Error: ${page}`), 'Could not duplicate agent')
+
+  const [shown] = $notifications.get()
+  expect(shown?.message).toBe(en.notifications.errors.errorPage(502))
+  expect(shown?.detail).toBeUndefined()
+
+  const reason = `400: ${'Profile name is reserved by another installation on this machine. '.repeat(4)}`
+  notifyError(new Error(reason), 'Could not duplicate agent')
+  expect($notifications.get()[0]?.detail).toBe(reason.trim())
+})
+
+// A transport failure toasts its plain sentence; the wire text (method, seconds, close code) stays in Details.
+test.each([
+  ['request timed out after 30s: session.resume', en.notifications.errors.gatewayNoReply],
+  ["Error invoking remote method 'hermes:rpc': Error: request timed out after 30s: session.create", en.notifications.errors.gatewayNoReply],
+  ['Hermes gateway connection closed', en.notifications.errors.gatewayDisconnected],
+  ['Hermes gateway connection changed; reopen the session', en.notifications.errors.gatewayConnectionChanged],
+  ['Hermes gateway is not connected', en.notifications.errors.gatewayNotConnected],
+  ['Could not connect to Hermes gateway (no WebSocket open within 15000 ms)', en.notifications.errors.gatewayUnreachable]
+])('a gateway transport failure (%s) toasts plain words and keeps the wire text in Details', (wire, sentence) => {
+  notifyError(new Error(wire), 'Resume failed')
+
+  const [shown] = $notifications.get()
+  expect(shown?.message).toBe(sentence)
+  expect(shown?.message).not.toMatch(/session\.(resume|create)|\d+s\b|gateway/)
+  expect(shown?.detail).toBe(wire.replace(/^Error invoking remote method '[^']+': Error: /, ''))
+})
+
+test('a typed transport failure is named by its kind, not by matching its text', () => {
+  notifyError(new GatewayTransportError('restarting', 'anything at all'), 'Could not create a new session')
+
+  expect(lastMessage()).toBe(en.notifications.errors.gatewayRestarting)
 })

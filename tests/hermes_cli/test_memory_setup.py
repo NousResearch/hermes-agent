@@ -122,3 +122,59 @@ def test_cmd_status_memory_tool_gate_enabled(capsys, monkeypatch):
     assert re.search(r"Memory tool:\s+enabled", captured)
     assert re.search(r"Memory injection:\s+enabled", captured)
     assert re.search(r"User profile:\s+disabled", captured)
+
+
+def _setup_pressing_enter(tmp_path, monkeypatch, memory_cfg: dict) -> dict:
+    """Run ``hermes memory setup`` against a real config.yaml, accepting the picker's cursor.
+
+    While the picker is open another writer saves an unrelated key; the wizard must not
+    clobber it with the snapshot it read before the picker.
+    """
+    from hermes_cli.config import load_config, save_config
+
+    def pick_while_another_writer_saves(title, items, default=0, **kw):
+        other = load_config()
+        other["display"]["skin"] = "saved-mid-pick"
+        save_config(other)
+        return default
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    cfg = load_config()
+    cfg["memory"] = memory_cfg
+    save_config(cfg)
+    providers = [("first", "local", SimpleNamespace()), ("active", "local", SimpleNamespace())]
+    monkeypatch.setattr(memory_setup, "_get_available_providers", lambda: providers)
+    monkeypatch.setattr(memory_setup, "_install_dependencies", lambda name: None)
+    monkeypatch.setattr(memory_setup, "_curses_select", pick_while_another_writer_saves)
+
+    memory_setup.cmd_setup(SimpleNamespace())
+    after = load_config()
+    assert after["display"]["skin"] == "saved-mid-pick"
+    return after["memory"]
+
+
+def test_cmd_setup_enter_keeps_the_active_provider(tmp_path, monkeypatch):
+    """#57931: the cursor started on "Built-in only", so Enter silently cleared memory.provider."""
+    assert _setup_pressing_enter(tmp_path, monkeypatch, {"provider": "active"})["provider"] == "active"
+
+
+def test_cmd_setup_enter_on_fresh_install_stays_builtin(tmp_path, monkeypatch):
+    assert _setup_pressing_enter(tmp_path, monkeypatch, {})["provider"] == ""
+
+
+def test_post_setup_skips_a_process_that_could_not_adopt_the_new_generation(tmp_path, monkeypatch, capsys):
+    """When the dependencies landed in a generation this process could not adopt, post_setup would
+    find its SDK missing (Honcho then calls a retired installer and crashes): tell the user to re-run."""
+    post_setup = MagicMock()
+    provider = SimpleNamespace(post_setup=post_setup)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(memory_setup, "_get_available_providers", lambda: [("honcho", "local", provider)])
+    monkeypatch.setattr(memory_setup, "_curses_select", lambda *args, **kwargs: 0)
+    monkeypatch.setattr(memory_setup, "_install_dependencies", lambda name: "restart_required")
+
+    memory_setup.cmd_setup_provider("honcho")
+    memory_setup.cmd_setup(SimpleNamespace())
+
+    post_setup.assert_not_called()
+    out = capsys.readouterr().out
+    assert "hermes memory setup honcho" in out

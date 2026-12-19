@@ -15,7 +15,7 @@ import time
 
 import pytest
 
-from tools.mcp_tool import MCPServerTask
+from tools.mcp.connection import MCPServerTask
 
 
 def test_start_raises_the_construction_error_instead_of_waiting_for_the_timeout(monkeypatch):

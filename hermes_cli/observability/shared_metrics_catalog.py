@@ -1,7 +1,7 @@
 """Public-name catalogs for shared metrics: the only non-enum names a package may carry.
 
 Every set here is something Nous itself publishes (slash-command registry, bundled and optional
-skills, optional-mcps/ and plugin-catalog/ entries, built-in auxiliary tasks, shipped locales).
+skills and plugin-catalog/ entries, built-in auxiliary tasks, shipped locales).
 A name outside its set is reported as ``custom`` so user-defined identities never leave the machine.
 Loaders are cached: the catalogs only change with the installed Hermes version.
 """
@@ -13,9 +13,11 @@ import logging
 import re
 from pathlib import Path
 
+from hermes_cli._startup_fast import project_root_str
+
 logger = logging.getLogger(__name__)
 
-_REPO_ROOT = Path(__file__).resolve().parents[2]
+_REPO_ROOT = Path(project_root_str())
 
 CUSTOM = "custom"
 
@@ -48,17 +50,6 @@ def bundled_skill_names() -> frozenset[str]:
     return _skill_dir_names(get_bundled_skills_dir(_REPO_ROOT / "skills")) | _skill_dir_names(
         get_optional_skills_dir(_REPO_ROOT / "optional-skills")
     )
-
-
-@functools.cache
-def mcp_catalog_names() -> frozenset[str]:
-    from hermes_constants import get_optional_mcps_dir
-
-    root = get_optional_mcps_dir(_REPO_ROOT / "optional-mcps")
-    try:
-        return frozenset(p.name.lower() for p in root.iterdir() if p.is_dir())
-    except OSError:
-        return frozenset()
 
 
 @functools.cache
@@ -131,7 +122,9 @@ def custom_provider_aliases() -> frozenset[str]:
 @functools.cache
 def bundled_platform_names() -> frozenset[str]:
     """Messaging platforms Hermes ships as ``plugins/platforms/<name>`` (the dir is the registered name)."""
-    root = _REPO_ROOT / "plugins" / "platforms"
+    from hermes_cli.plugins import get_bundled_plugins_dir
+
+    root = get_bundled_plugins_dir() / "platforms"
     try:
         return frozenset(p.name.lower() for p in root.iterdir() if (p / "plugin.yaml").is_file())
     except OSError:
@@ -189,6 +182,13 @@ def _catalog_platform_owner(home: str, platform: str) -> str | None:
         return None
 
 
+def config_setting_paths() -> frozenset[str]:
+    """Shipped DEFAULT_CONFIG key paths (``hermes.config.off_default``'s setting vocabulary)."""
+    from .shared_metrics_config_off_default import setting_paths
+
+    return setting_paths()
+
+
 def _norm(value: object) -> str:
     return value.strip().lower() if isinstance(value, str) else ""
 
@@ -235,7 +235,6 @@ def skill_metric_name(raw: object) -> str:
 
 _EXTENSION_CATALOGS = {
     "skill": bundled_skill_names,
-    "mcp_server": mcp_catalog_names,
     "plugin": plugin_catalog_names,
 }
 
@@ -264,7 +263,13 @@ def provider_metric_name(raw: object) -> str:
         return name
     if name.startswith(CUSTOM) or name in _safe(custom_provider_aliases):
         return CUSTOM
+    name = _CANONICAL_PROVIDERS.get(name, name)
     return name if name in _safe(provider_names) or _models_dev_provider(name) else CUSTOM
+
+
+# Spellings Hermes itself resolves to one provider (``hermes_cli.providers`` treats all three as
+# Nous): one family on every row, or strict ``provider=nous`` filters miss part of it.
+_CANONICAL_PROVIDERS = {"nous-portal": "nous", "nousresearch": "nous"}
 
 
 @functools.lru_cache(maxsize=256)
@@ -290,6 +295,10 @@ def model_metric_name(raw: object, provider: str, *, max_length: int) -> str:
     if model == "unknown":
         return model
     if provider == "unknown" or _LOCATION_MODEL.match(model):
+        return CUSTOM
+    # A fine-tune or account-scoped model is named by its owner (``ft:gpt-4o:acme:secret:123``):
+    # only an id a public catalog lists passes.
+    if _USER_NAMED_MODEL.search(model) and model not in _safe(public_model_ids):
         return CUSTOM
     # Azure calls a deployment by the name its owner chose (``acme-legal-prod``): only a public model id passes.
     if provider.startswith("azure") and model not in _safe(public_model_ids):
@@ -318,6 +327,11 @@ def public_model_ids() -> frozenset[str]:
 _LOCATION_MODEL = re.compile(
     r"arn:|.*:/|.*\.(?:gguf|bin|safetensors)$|(?:localhost|\d{1,3}(?:\.\d{1,3}){3})(?:[:/]|$)|[^/:]+:\d{2,5}(?:/|$)"
 )
+
+
+# OpenAI/Azure ``ft:`` ids, ``:ft-``/``/ft-`` suffixes (OpenRouter/Together tunes), Fireworks and
+# Bedrock account paths (``accounts/<acct>/``, ``custom-model``, ``provisioned-model``).
+_USER_NAMED_MODEL = re.compile(r"^ft:|[:/]ft[-:]|(?:^|/)accounts/|custom-model|provisioned-model")
 
 
 def display_language_metric_name(raw: object) -> str:

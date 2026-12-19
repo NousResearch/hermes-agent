@@ -10,7 +10,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from persistence_assembly import store_location
 
+from tests.fixtures.storage_holder import policy_key, raw_holder
 from tests.waiting import async_wait_until
 
 
@@ -47,7 +49,7 @@ async def _connect(tmp_path, monkeypatch, *, native=True, config=None):
     for name in ("HERMES_DESKTOP", "HERMES_DASHBOARD_SESSION_TOKEN"):
         monkeypatch.delenv(name, raising=False)
     store = SessionStore(home / "sessions", GatewayConfig())
-    runner = SimpleNamespace(_session_db=store._db, session_store=store, _draining=False, adapters={},
+    runner = SimpleNamespace(_session_db=store.persistence, session_store=store, _draining=False, adapters={},
                              _evict_cached_agent=lambda route: None, _cached_agent_for=lambda route: None,
                              _peek_session_state=lambda key: None)
     runner._adapter_for_source = lambda source: runner.adapters.get(source.platform)
@@ -56,7 +58,7 @@ async def _connect(tmp_path, monkeypatch, *, native=True, config=None):
     if native:
         identity["native_bootstrap"] = True
     transport = _Transport(identity)
-    connection = AuthorityConnection(authority, transport, identity)
+    connection = AuthorityConnection(authority, transport, identity, operator=True)
     from gateway.session_local_migration import bind_native_transport
     bind_native_transport(authority, connection.actor, identity)
     return SimpleNamespace(authority=authority, connection=connection, transport=transport, runner=runner, home=home)
@@ -148,14 +150,13 @@ async def test_a_trial_users_desktop_chat_runs_on_the_free_model(tmp_path, monke
         await _request(conn, 1, "client.capabilities", {"desktop_local": True})
         created = await _request(conn, 2, "session.create", {"source": "gui", "request_id": "a"})
         assert "result" in created, created
-        from hermes_state_local import local_receipt
-        receipt = local_receipt(conn.authority.db, created["result"]["stored_session_id"])
-        assert receipt["policy"]["model"] == anon_auth.GUEST_MODEL
+        receipt = conn.authority.persistence.bindings.receipt(created["result"]["stored_session_id"])
+        assert receipt.policy["model"] == anon_auth.GUEST_MODEL
 
         conn.transport.desktop_local = False
         other = await _request(conn, 3, "session.create", {"source": "gui", "request_id": "b"})
         assert "result" in other, other
-        assert local_receipt(conn.authority.db, other["result"]["stored_session_id"])["policy"]["model"] == anon_auth.GUEST_MODEL
+        assert conn.authority.persistence.bindings.receipt(other["result"]["stored_session_id"]).policy["model"] == anon_auth.GUEST_MODEL
     finally:
         await conn.connection.close()
 
@@ -184,6 +185,26 @@ async def test_a_fresh_launch_claims_the_trial_and_opens_onboarding_on_it(tmp_pa
         assert "result" in started, started
         resumed = await _request(conn, 3, "session.resume", {"session_id": started["result"]["stored_session_id"]})
         assert "error" not in resumed, resumed
+    finally:
+        await conn.connection.close()
+
+
+@pytest.mark.asyncio
+async def test_a_trial_users_desktop_chat_can_be_created_and_resumed(tmp_path, monkeypatch):
+    """An explicitly claimed trial supplies the model for a normal resumable Desktop chat."""
+    from hermes_cli import anon_auth
+    guest = {"auth_method": anon_auth.ANON_AUTH_METHOD, anon_auth.WELCOME_CLAIM_FLAG: True}
+    monkeypatch.setattr(anon_auth, "current_nous_state", lambda *a, **k: guest)
+    conn = await _connect(tmp_path, monkeypatch)
+    try:
+        await _request(conn, 1, "client.capabilities", {"desktop_local": True})
+        created = await _request(conn, 2, "session.create", {"source": "gui", "request_id": "trial-chat"})
+        assert "result" in created, created
+        stored = created["result"]["stored_session_id"]
+        resumed = await _request(conn, 3, "session.resume", {"session_id": stored})
+        assert "result" in resumed, resumed
+        assert resumed["result"]["session_id"] == stored
+        assert conn.authority.persistence.bindings.receipt(stored).policy["model"] == anon_auth.GUEST_MODEL
     finally:
         await conn.connection.close()
 
@@ -272,7 +293,6 @@ async def test_a_chat_opened_on_the_trial_moves_to_the_provider_the_user_connect
     """A trial-only chat runs on the free model; once the user connects a real provider, the same
     chat's next turn runs on that provider's model instead of asking a paid route for nous/welcome."""
     from hermes_cli import anon_auth
-    from hermes_state_local import local_receipt
     from gateway.session_policy import restore_policy
     guest = {"auth_method": anon_auth.ANON_AUTH_METHOD, anon_auth.WELCOME_CLAIM_FLAG: True}
     monkeypatch.setattr(anon_auth, "current_nous_state", lambda *a, **k: guest)
@@ -283,10 +303,10 @@ async def test_a_chat_opened_on_the_trial_moves_to_the_provider_the_user_connect
         stored = created["result"]["stored_session_id"]
 
         def next_model():
-            return restore_policy(local_receipt(conn.authority.db, stored)["policy"]).current_model(conn.authority)
+            return restore_policy(conn.authority.persistence.bindings.receipt(stored).policy).current_model(conn.authority)
 
         assert next_model() == anon_auth.GUEST_MODEL
-        (Path(conn.authority.db.db_path).parent / "config.yaml").write_text(  # the owning profile's
+        (Path(store_location(conn.authority.persistence.scope)).parent / "config.yaml").write_text(  # the owning profile's
             "model:\n  provider: openrouter\n  default: anthropic/claude-sonnet-4\n", encoding="utf-8")
         assert next_model() == "anthropic/claude-sonnet-4"
     finally:
@@ -334,7 +354,6 @@ async def test_a_desktop_chat_saved_before_the_mark_moved_still_resumes_and_runs
     from gateway.session_local_recovery import local_source
     from gateway.session_policy import local_desktop_turn
     from hermes_cli.anon_auth import on_local_desktop_backend
-    from hermes_state_local import POLICY_PREFIX
 
     conn = await _connect(tmp_path, monkeypatch,
                           config="model:\n  provider: openrouter\n  default: anthropic/claude-sonnet-4\n")
@@ -342,10 +361,10 @@ async def test_a_desktop_chat_saved_before_the_mark_moved_still_resumes_and_runs
         await _request(conn, 1, "client.capabilities", {"desktop_local": True})
         stored = (await _request(conn, 2, "session.create", {"source": "gui", "request_id": "a"}))[
             "result"]["stored_session_id"]
-        db = conn.authority.db
+        db = raw_holder(conn.authority.persistence)
 
         def saved_the_old_way(c):
-            key = POLICY_PREFIX + stored
+            key = policy_key(stored)
             receipt = json.loads(c.execute("SELECT value FROM state_meta WHERE key=?", (key,)).fetchone()[0])
             policy = receipt["policy"]
             config = json.loads(policy["config_json"])

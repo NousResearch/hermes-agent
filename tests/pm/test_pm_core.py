@@ -5,6 +5,7 @@ stores."""
 
 from __future__ import annotations
 
+import errno
 import os
 import shutil
 import stat
@@ -45,6 +46,11 @@ class TopTool(FakeTool):
     deps = ("deptool",)
 
 
+class SideTool(FakeTool):
+    name = "sidetool"
+    deps = ("deptool",)
+
+
 class MultiTool(BinaryPackage):
     """A runtime split across two archives that must land in one entry."""
     name = "multitool"
@@ -79,7 +85,7 @@ def pm_env(tmp_path, served, monkeypatch):
     # restore and deletes the built-in entry from the live registry.
     saved = dict(registry._packages)
     registry._packages.clear()
-    for cls in (FakeTool, DepTool, TopTool, MultiTool, Venv):
+    for cls in (FakeTool, DepTool, TopTool, SideTool, MultiTool, Venv):
         registry._packages[cls.name] = cls()
     FakeTool.base_url = base_url
     MultiTool.base_url = base_url
@@ -109,6 +115,44 @@ def _pin(lockfile_path: Path, name: str, version: str, digest: str) -> None:
     lockfile.save()
 
 
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("kind", ["plain", "dependent", "bws", "cua", "cua-opt-in", "cua-fallback"])
+def test_binary_probe_environment(kind, pm_env, tmp_path, monkeypatch):
+    from pm.install import ensure
+    from pm.packages import CuaDriver
+    from pm.security_packages import Bws
+
+    package = {"plain": FakeTool, "dependent": TopTool, "bws": Bws}.get(kind, CuaDriver)()
+    package.probe_version = True
+    if kind == "dependent":
+        lockfile_path, _, docroot, _ = pm_env
+        _, digest = make_tar(docroot, "deptool-1.0.tar.gz", {"bin/faketool": "y"})
+        _pin(lockfile_path, "deptool", "1.0", digest)
+        ensure("deptool", explicit=True)
+    if kind == "cua-opt-in":
+        monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"computer_use": {"cua_telemetry": True}})
+    if kind == "cua-fallback":
+        import sys
+
+        monkeypatch.setitem(sys.modules, "tools.computer_use.cua_backend", None)
+
+    monkeypatch.setenv("PM_PARENT_ONLY", "parent")
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    binary = package.binary(tmp_path, current_target())
+    assert binary is not None
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    binary.write_text(
+        '#!/bin/sh\n'
+        'printf "%s\\n" "$TMPDIR" "$DEPTOOL_SEEN" "$CUA_DRIVER_RS_TELEMETRY_ENABLED" '
+        '"$PM_PARENT_ONLY" > "$0.result"\n'
+    )
+    binary.chmod(0o755)
+    assert package.verify(tmp_path, current_target()) == ""
+    assert Path(f"{binary}.result").read_text().splitlines() == [
+        str(tmp_path), "1" if kind == "dependent" else "", "0" if kind in ("cua", "cua-fallback") else "", "",
+    ]
 
 
 def test_bad_hash_rejected(pm_env):
@@ -186,6 +230,22 @@ def test_deps_compose_dependents_win(pm_env):
     assert runner.env["DEPTOOL_SEEN"] == "1"
     path = runner.env["PATH"]
     assert path.index("toptool-1.0") < path.index("deptool-1.0")
+
+
+def test_env_for_keeps_every_dependent_ahead_of_a_shared_dependency(pm_env):
+    """npm and pnpm both depend on node, whose bin dir carries its own bundled npm:
+    composing them must not let the shared dependency overtake the first dependent."""
+    from pm.install import ensure, env_for
+
+    lockfile_path, _, docroot, _ = pm_env
+    for name in ("deptool", "toptool", "sidetool"):
+        _name, digest = make_tar(docroot, f"{name}-1.0.tar.gz", {"bin/faketool": name})
+        _pin(lockfile_path, name, "1.0", digest)
+        ensure(name, explicit=True)
+
+    path = env_for("toptool", "sidetool", base_env={})["PATH"]
+    assert path.index("toptool-1.0") < path.index("deptool-1.0")
+    assert path.index("sidetool-1.0") < path.index("deptool-1.0")
 
 def test_cli_env_reports_only_package_exports(pm_env, monkeypatch, capsys):
     import json
@@ -633,6 +693,23 @@ def test_python_package_url_carries_release_tag():
         pass
 
 
+def test_git_package_url_omits_first_build_revision():
+    from pm.registry import get_package
+
+    git = get_package("git")
+    # The first build of a tag ships as PortableGit-<tag> (no ".1" — a
+    # "PortableGit-2.56.0.1-..." URL 404s); later builds keep the revision.
+    assert git.fetch_url("2.56.0+1", "win32-x64").endswith(
+        "/v2.56.0.windows.1/PortableGit-2.56.0-64-bit.7z.exe"
+    )
+    assert git.fetch_url("2.55.0+5", "win32-x64").endswith(
+        "/v2.55.0.windows.5/PortableGit-2.55.0.5-64-bit.7z.exe"
+    )
+    assert git.fetch_url("2.56.0+1", "win32-arm64").endswith(
+        "/v2.56.0.windows.1/PortableGit-2.56.0-arm64.7z.exe"
+    )
+
+
 @pytest.mark.platforms("macos")
 def test_python_package_stably_signs_macos_runtime(tmp_path):
     import shutil
@@ -778,6 +855,49 @@ def test_python_stage_drops_unloadable_x64_vc_runtime_on_arm64(monkeypatch, tmp_
 
     assert not (staged / "vcruntime140_1.dll").exists()
     assert (staged / "vcruntime140.dll").is_file()
+
+
+def _stage_arm64_python_with_held_x64_helper(monkeypatch, tmp_path, times: float) -> tuple[Path, list[str]]:
+    """The x64 helper is deleted moments after the payload is extracted and hoisted, while a Windows
+    scanner can still hold it: the delete is refused for a moment ([WinError 32], EACCES)."""
+    from pm import filesystem
+    from pm.registry import get_package
+
+    staged = tmp_path / "staged"
+    staged.mkdir()
+    (staged / "python.exe").write_bytes(b"launcher")
+    (staged / "vcruntime140_1.dll").write_bytes(b"x64")
+    (staged / "vcruntime140.dll").write_bytes(b"arm64")
+
+    monkeypatch.setattr(filesystem, "_HELD_RETRY_DELAYS", (0,) * len(filesystem._HELD_RETRY_DELAYS))
+    refusals: list[str] = []
+    real_unlink = os.unlink
+
+    def unlink(path, *args, **kwargs):
+        if os.path.basename(os.fspath(path)) == "vcruntime140_1.dll" and len(refusals) < times:
+            refusals.append(os.fspath(path))
+            raise PermissionError(errno.EACCES, "The process cannot access the file because it is being used "
+                                  "by another process", os.fspath(path))
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    monkeypatch.setattr("hermes_cli.macos_signing.sign_managed_python", lambda p: False)
+    get_package("python").stage(None, staged, "3.14.7", "win32-arm64")
+    return staged, refusals
+
+
+def test_python_stage_waits_out_a_scanner_hold_on_the_x64_vc_runtime_on_arm64(monkeypatch, tmp_path):
+    staged, refusals = _stage_arm64_python_with_held_x64_helper(monkeypatch, tmp_path, times=2)
+
+    assert len(refusals) == 2
+    assert not (staged / "vcruntime140_1.dll").exists()
+    assert (staged / "vcruntime140.dll").is_file()
+    assert (staged / "python3.exe").read_bytes() == b"launcher"
+
+
+def test_python_stage_fails_when_the_x64_vc_runtime_hold_never_clears(monkeypatch, tmp_path):
+    with pytest.raises(PermissionError):
+        _stage_arm64_python_with_held_x64_helper(monkeypatch, tmp_path, times=float("inf"))
 
 
 def test_python_stage_keeps_vc_runtimes_on_other_targets(monkeypatch, tmp_path):

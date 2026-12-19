@@ -11,8 +11,8 @@ import time
 
 import pytest
 
-import tools.process_registry as pr
-from tools.process_registry import ProcessRegistry
+import terminal_backends.process_registry as pr
+from terminal_backends.process_registry import ProcessRegistry
 
 
 def _drain(q: queue.Queue) -> list:
@@ -161,7 +161,7 @@ def test_terminal_dispatch_heartbeat_implies_notify_and_foreground_runs_without_
 
 
 def test_a_cut_tick_carries_its_omitted_count_as_a_field_and_the_marker_is_rendered_once():
-    from tools.process_registry_notifications import (
+    from agent.completion_notices.rendering import (
         HEARTBEAT_OUTPUT_CHARS, format_process_notification, heartbeat_output_tail)
     output, omitted = heartbeat_output_tail("x" * 5 + "y" * HEARTBEAT_OUTPUT_CHARS)
     assert (output, omitted) == ("y" * HEARTBEAT_OUTPUT_CHARS, 5)

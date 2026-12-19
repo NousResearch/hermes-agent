@@ -11,6 +11,8 @@
 
 import type { ProfileSessionPreview } from '@hermes/plugin-sdk'
 
+import type { GroupEngine } from './group-engine'
+
 /**
  * The compact age suffixes the sidebar's session rows render ("now", "m", "h",
  * "d"). Structural rather than an import of core's `Translations`, which the
@@ -44,6 +46,8 @@ export interface CanonicalSession {
   /** Compression-lineage tip — the live session a durable id currently maps to. */
   resolved_id?: string
   last_active?: number
+  message_count?: number
+  live_message_count?: ProfileSessionPreview['live_message_count']
   preview?: string
   root_title?: string
   title?: string
@@ -101,6 +105,7 @@ export interface RosterRow {
   connectionLabel?: string
   description?: string
   display_name?: string
+  display_name_from_machine?: boolean
   /** An offline twin of a selected bot, kept visible so the row doesn't vanish. */
   ghost?: boolean
   handle?: string
@@ -115,9 +120,13 @@ export interface RosterRow {
   installId?: string
   last_session?: SessionPreview | null
   remoteSource?: boolean
+  /** Live owner signal for the canonical chat, absent from the active socket's poll. */
+  remoteTurn?: 'needs-input' | 'unknown' | 'working'
   /** Kept from an earlier paint because its source did not answer this
    *  fetch: shown, but never evidence of what the backend holds now. */
   retained?: boolean
+  /** Renderer-local ordering, independent of the gateway's last_active precision. */
+  rosterRevision?: number
   route?: ProfileRoute
   sourceError?: null | string
   sourceMissing?: boolean
@@ -161,7 +170,11 @@ export type GroupMember = Pick<
   | 'sourceScoped'
   | 'targetProfile'
   | 'title'
->
+> & {
+  /** Copied in from another Desktop's room mirror: its connection fields are
+   *  that Desktop's names for its connections, never this one's. */
+  mirrored?: boolean
+}
 
 export type AttachmentKind = 'file' | 'image' | 'pdf'
 
@@ -209,6 +222,9 @@ export interface GroupChat {
   holdDetection?: boolean
   /** Bumped to abandon in-flight member turns from a previous round. */
   epoch?: number
+  /** Execution ownership survives membership changes. Gateway records capture
+   *  their connection, profile and room id; older records are resolved on open. */
+  engine?: GroupEngine
   /** Room-entry ids consumed while a member was held, replayed into that
    *  member's next visible turn. Keyed by the durable member key. */
   heldMessages?: Record<string, string[]>
@@ -252,6 +268,10 @@ export interface GroupChat {
    *  the map, and the turn engine indexes it unguarded. */
   watermarks: Record<string, number>
 }
+
+export type RuntimeGroupChatKey = 'epoch' | 'running' | 'tombstone'
+
+export type DurableGroupChat = { [K in Exclude<keyof GroupChat, RuntimeGroupChatKey>]: GroupChat[K] }
 
 /**
  * One sub-question of a batch clarify, straight off the wire. `choices` and

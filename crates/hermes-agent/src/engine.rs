@@ -11,8 +11,8 @@ use std::time::Instant;
 
 use hermes_core::{
     AgentEvent, ApprovalChoice, ApprovalMode, HermesConfig, HermesError, HermesHome, HermesResult,
-    Message, Role, SecretScope, SessionId, SessionMetadata, TerminalBackendKind, TokenUsage,
-    ToolCall, truncate_head_tail,
+    Message, Role, STEER_DISPLAY_KIND, SecretScope, SessionId, SessionMetadata,
+    TerminalBackendKind, TokenUsage, ToolCall, truncate_head_tail,
 };
 use hermes_providers::MAX_PENDING_TOOL_CALLS;
 use hermes_providers::diagnostics::{
@@ -1820,7 +1820,7 @@ impl AIAgent {
             trace.prompt_start();
         }
         let rendered_user = self.render_user_input(session_id, user_input)?;
-        self.append_user_message(session_id, &mut messages, rendered_user)?;
+        self.append_user_message(session_id, &mut messages, rendered_user, None)?;
         if let Some(trace) = &trace {
             trace.prompt_built(prompt_started);
         }
@@ -1884,7 +1884,12 @@ impl AIAgent {
                         },
                     );
                     next_reply_segment = next_reply_segment.saturating_add(1);
-                    self.append_user_message(session_id, &mut messages, steer.join("\n\n"))?;
+                    self.append_user_message(
+                        session_id,
+                        &mut messages,
+                        steer.join("\n\n"),
+                        Some(STEER_DISPLAY_KIND.to_owned()),
+                    )?;
                     continue;
                 }
                 final_response = assistant.content;
@@ -1942,16 +1947,22 @@ impl AIAgent {
                 messages.push(tool_message);
             }
 
-            let mut injections = self.drain_steers(session_id);
-            if let Some(nudge) = self.maybe_learning_nudge(
+            let steers = self.drain_steers(session_id);
+            let nudge = self.maybe_learning_nudge(
                 total_tool_calls,
                 had_error_recovery,
                 &mut nudge_evaluated,
-            ) {
-                injections.push(nudge);
+            );
+            if !steers.is_empty() {
+                self.append_user_message(
+                    session_id,
+                    &mut messages,
+                    steers.join("\n\n"),
+                    Some(STEER_DISPLAY_KIND.to_owned()),
+                )?;
             }
-            if !injections.is_empty() {
-                self.append_user_message(session_id, &mut messages, injections.join("\n\n"))?;
+            if let Some(nudge) = nudge {
+                self.append_user_message(session_id, &mut messages, nudge, None)?;
             }
         }
 
@@ -2143,20 +2154,22 @@ impl AIAgent {
         Ok(build_user_message_injection(&record, &body, task).rendered_user_message)
     }
 
-    /// Append a user message, merging with a trailing user message to preserve
-    /// strict role alternation after learning nudges or interrupted turns.
+    /// Append a user message, merging only with a trailing untagged user message.
+    /// Steering rows stay distinct from opening user messages and learning nudges.
     fn append_user_message(
         &self,
         session_id: &SessionId,
         messages: &mut Vec<Message>,
         content: String,
+        display_kind: Option<String>,
     ) -> HermesResult<()> {
         if content.trim().is_empty() {
             return Ok(());
         }
-        if messages
-            .last()
-            .is_some_and(|message| message.role == Role::User)
+        if display_kind.is_none()
+            && messages
+                .last()
+                .is_some_and(|message| message.role == Role::User && message.display_kind.is_none())
         {
             if let Some(last) = messages.last_mut() {
                 if !last.content.is_empty() {
@@ -2171,7 +2184,8 @@ impl AIAgent {
             }
             return Ok(());
         }
-        let message = Message::user(content);
+        let mut message = Message::user(content);
+        message.display_kind = display_kind;
         self.store.append_message(session_id, &message)?;
         messages.push(message);
         Ok(())

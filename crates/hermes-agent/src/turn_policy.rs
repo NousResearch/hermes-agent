@@ -4,19 +4,20 @@
 
 #![forbid(unsafe_code)]
 
-use hermes_core::{Message, Role};
+use hermes_core::{Message, Role, STEER_DISPLAY_KIND};
 
 const RETRY_NOTICE: &str = "The Hermes turn failed safely; please retry.";
 const VERIFY_EFFECTS_NOTICE: &str = "This turn did not complete. Some actions may already have run; verify their effects before resending.";
 
 /// Select the message suffix relevant to failed-turn retry guidance.
 ///
-/// A `current_turn_user_idx` that points to a user message takes precedence over
-/// `storage_offset`, allowing callers to retain the correct boundary after in-place
-/// compaction. An absent, non-user, or out-of-range anchor uses `storage_offset`
-/// when it is in bounds. An offset beyond the message count falls back to the last
-/// user message, or an empty slice when no user message exists. The returned slice
-/// is also empty when the selected boundary resolves to the end of `messages`.
+/// A `current_turn_user_idx` that points to a non-steer user message takes precedence
+/// over `storage_offset`, allowing callers to retain the correct boundary after in-place
+/// compaction. An absent, non-user, steer-tagged, or out-of-range anchor is rejected and
+/// uses `storage_offset` when it is in bounds. An offset beyond the message count falls
+/// back to the last user message, or an empty slice when no user message exists. The
+/// returned slice is also empty when the selected boundary resolves to the end of
+/// `messages`.
 #[must_use]
 pub fn failed_turn_slice(
     messages: &[Message],
@@ -25,9 +26,10 @@ pub fn failed_turn_slice(
 ) -> &[Message] {
     let start = match current_turn_user_idx {
         Some(index)
-            if messages
-                .get(index)
-                .is_some_and(|message| message.role == Role::User) =>
+            if messages.get(index).is_some_and(|message| {
+                message.role == Role::User
+                    && message.display_kind.as_deref() != Some(STEER_DISPLAY_KIND)
+            }) =>
         {
             index
         }
@@ -128,6 +130,19 @@ mod tests {
 
         assert_eq!(failed_turn_slice(&messages, Some(1), 2), &messages[2..]);
         assert_eq!(failed_turn_notice(&messages, Some(1), 2), RETRY_NOTICE);
+    }
+
+    #[test]
+    fn steer_anchor_falls_back_to_storage_offset() {
+        let mut steer = Message::user("steer");
+        steer.display_kind = Some(STEER_DISPLAY_KIND.to_owned());
+        let messages = vec![
+            Message::user("opening"),
+            Message::assistant("working", None, Vec::new()),
+            steer,
+        ];
+
+        assert_eq!(failed_turn_slice(&messages, Some(2), 1), &messages[1..]);
     }
 
     #[test]

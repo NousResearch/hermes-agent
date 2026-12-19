@@ -77,6 +77,9 @@ pub struct ToolCall {
     pub arguments: serde_json::Value,
 }
 
+/// Display kind for a user message injected by `/steer`.
+pub const STEER_DISPLAY_KIND: &str = "steer";
+
 /// A single message in a conversation transcript.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
@@ -96,6 +99,12 @@ pub struct Message {
     /// Tool name for `Role::Tool` messages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Optional display classification for an injected user message.
+    ///
+    /// Currently held in memory only; storage CAS comparisons ignore this
+    /// field until message-table persistence is added.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_kind: Option<String>,
     /// Creation timestamp (UTC).
     #[serde(default = "OffsetDateTime::now_utc", with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
@@ -111,6 +120,7 @@ impl Message {
             tool_calls: Vec::new(),
             tool_call_id: None,
             name: None,
+            display_kind: None,
             created_at: OffsetDateTime::now_utc(),
         }
     }
@@ -124,6 +134,7 @@ impl Message {
             tool_calls: Vec::new(),
             tool_call_id: None,
             name: None,
+            display_kind: None,
             created_at: OffsetDateTime::now_utc(),
         }
     }
@@ -141,6 +152,7 @@ impl Message {
             tool_calls,
             tool_call_id: None,
             name: None,
+            display_kind: None,
             created_at: OffsetDateTime::now_utc(),
         }
     }
@@ -158,6 +170,7 @@ impl Message {
             tool_calls: Vec::new(),
             tool_call_id: Some(tool_call_id.into()),
             name: Some(tool_name.into()),
+            display_kind: None,
             created_at: OffsetDateTime::now_utc(),
         }
     }

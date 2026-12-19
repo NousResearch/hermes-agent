@@ -1272,7 +1272,12 @@ impl StateStore {
 
         let before_count = if let Some(expected) = expected_messages {
             let current = load_connection_messages(&transaction, session_id)?;
-            if current != expected {
+            if current.len() != expected.len()
+                || current
+                    .iter()
+                    .zip(expected.iter())
+                    .any(|(stored, wanted)| !stored_message_matches(stored, wanted))
+            {
                 return Ok(false);
             }
             current.len()
@@ -2305,8 +2310,19 @@ fn message_from_row(row: &Row<'_>) -> rusqlite::Result<Message> {
         tool_calls,
         tool_call_id: row.get(4)?,
         name: row.get(5)?,
+        display_kind: None,
         created_at: column_time(row, 6)?,
     })
+}
+
+fn stored_message_matches(stored: &Message, wanted: &Message) -> bool {
+    stored.role == wanted.role
+        && stored.content == wanted.content
+        && stored.reasoning == wanted.reasoning
+        && stored.tool_calls == wanted.tool_calls
+        && stored.tool_call_id == wanted.tool_call_id
+        && stored.name == wanted.name
+        && stored.created_at == wanted.created_at
 }
 
 fn approx_memory_bytes(entry: &MemoryEntry) -> usize {

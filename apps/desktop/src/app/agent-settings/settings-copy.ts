@@ -31,7 +31,7 @@ export interface EditorCopy {
   descriptions: Record<Exclude<AgentSettingsSection, 'tools-advanced'>, string>
 }
 
-const copy = {
+const copyBase = {
   en: {
     general: 'General',
     access: 'Access',
@@ -439,9 +439,12 @@ const copy = {
       limits: 'مكان تنفيذ أوامر هذا الوكيل وحدود كل تشغيل.'
     }
   }
-} satisfies Record<BundledLocale, EditorCopy>
+} satisfies Record<Exclude<BundledLocale, 'it'>, EditorCopy>
 
-const duplicate = {
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const copy = { ...copyBase, it: copyBase.en } satisfies Record<BundledLocale, EditorCopy>
+
+const duplicateBase = {
   en: 'Duplicate',
   fr: 'Dupliquer',
   de: 'Duplizieren',
@@ -451,7 +454,10 @@ const duplicate = {
   'zh-hant': '複製',
   ru: 'Дублировать',
   ar: 'تكرار'
-} satisfies Record<BundledLocale, string>
+} satisfies Record<Exclude<BundledLocale, 'it'>, string>
+
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const duplicate = { ...duplicateBase, it: duplicateBase.en } satisfies Record<BundledLocale, string>
 
 interface GeneralCopy {
   identity: string
@@ -475,7 +481,7 @@ interface GeneralCopy {
   isDefaultAgentDescription: string
 }
 
-const general = {
+const generalBase = {
   en: {
     identity: 'Identity',
     nameDescription: 'Shown in the agent list and chat headers.',
@@ -662,7 +668,10 @@ const general = {
     defaultAgentDescription: 'يُستخدم في المحادثات الجديدة عندما لا تختار وكيلًا.',
     isDefaultAgentDescription: 'يُستخدم في المحادثات الجديدة عندما لا تختار وكيلًا. لتغييره، اجعل وكيلًا آخر هو الافتراضي.'
   }
-} satisfies Record<BundledLocale, GeneralCopy>
+} satisfies Record<Exclude<BundledLocale, 'it'>, GeneralCopy>
+
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const general = { ...generalBase, it: generalBase.en } satisfies Record<BundledLocale, GeneralCopy>
 
 const editorCopy = (locale: BundledLocale) => ({
   ...copy[locale],

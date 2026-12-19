@@ -46,7 +46,7 @@ export interface SettingsHomeCopy {
   rows: Record<SettingsHomeRowId, string>
 }
 
-const COPY: Record<BundledLocale, SettingsHomeCopy> = {
+const COPY_BASE: Record<Exclude<BundledLocale, 'it'>, SettingsHomeCopy> = {
   en: {
     description: {
       firstVisit:
@@ -543,6 +543,9 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
     }
   }
 }
+
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const COPY: Record<BundledLocale, SettingsHomeCopy> = { ...COPY_BASE, it: COPY_BASE.en }
 
 export const settingsHomeCopy = redesignCopy('settingsHome', COPY)
 

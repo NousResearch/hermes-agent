@@ -69,7 +69,7 @@ export function forHost(wording: HostWording): string {
   return hostHas('webappCopy') ? wording.browser : wording.device
 }
 
-const COPY: Record<BundledLocale, SettingsPagesCopy> = {
+const COPY_BASE: Record<Exclude<BundledLocale, 'it'>, SettingsPagesCopy> = {
   en: {
     archive: 'Archive',
     newSessions: 'New chats',
@@ -812,6 +812,9 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
     }
   }
 }
+
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const COPY: Record<BundledLocale, SettingsPagesCopy> = { ...COPY_BASE, it: COPY_BASE.en }
 
 export const settingsPagesCopy = redesignCopy('settingsPages', COPY)
 

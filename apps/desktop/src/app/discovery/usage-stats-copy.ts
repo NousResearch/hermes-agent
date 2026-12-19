@@ -265,7 +265,8 @@ const ar: UsageStatsCopy = {
   }
 }
 
-const COPY: Record<BundledLocale, UsageStatsCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const COPY: Record<BundledLocale, UsageStatsCopy> = { en, it: en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export const usageStatsCopy = redesignCopy('usageStats', COPY)
 

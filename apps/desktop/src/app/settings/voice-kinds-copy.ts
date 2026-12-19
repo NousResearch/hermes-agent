@@ -30,6 +30,8 @@ type VoiceKindsCopy = typeof en
 
 const copy = {
   en,
+  // `it` rides on the English copy until the dedicated pass translates the redesign modules.
+  it: en,
   fr: {
     autoOption: 'Auto : direct si prêt',
     chatOption: 'Voice Chat (pas en direct)',

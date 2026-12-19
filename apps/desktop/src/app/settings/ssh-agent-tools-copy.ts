@@ -61,7 +61,8 @@ const ar: SshAgentToolsCopy = {
   rowBadge: 'أدوات الوكيل'
 }
 
-const COPY: Record<BundledLocale, SshAgentToolsCopy> = { en, de, es, fr, ja, zh, 'zh-hant': zhHant, ru, ar }
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const COPY: Record<BundledLocale, SshAgentToolsCopy> = { en, it: en, de, es, fr, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export const sshAgentToolsCopy = redesignCopy('sshAgentTools', COPY)
 

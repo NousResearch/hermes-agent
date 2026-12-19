@@ -17,7 +17,7 @@ interface AppearanceOverviewCopy {
   advancedDescription: string
 }
 
-const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
+const COPY_BASE: Record<Exclude<BundledLocale, 'it'>, AppearanceOverviewCopy> = {
   en: {
     intro: 'Choose how Hermes looks. The basics are below; everything else lives in Advanced.',
     reading: 'Reading & display',
@@ -138,5 +138,8 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     advancedDescription: 'Temas, escala, fuentes, detalles del chat y disposición de ventanas'
   }
 }
+
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const COPY: Record<BundledLocale, AppearanceOverviewCopy> = { ...COPY_BASE, it: COPY_BASE.en }
 
 export const appearanceOverviewCopy = redesignCopy('appearanceOverview', COPY)

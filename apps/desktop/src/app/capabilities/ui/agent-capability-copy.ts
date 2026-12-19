@@ -51,7 +51,7 @@ export interface AgentCapabilityCopy {
   }
 }
 
-const COPY: Record<BundledLocale, AgentCapabilityCopy> = {
+const COPY_BASE: Record<Exclude<BundledLocale, 'it'>, AgentCapabilityCopy> = {
   en: {
     showAll: count => `Show all ${count}`,
     moreTools: count => `+${count} more`,
@@ -494,6 +494,9 @@ const COPY: Record<BundledLocale, AgentCapabilityCopy> = {
     }
   }
 }
+
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const COPY: Record<BundledLocale, AgentCapabilityCopy> = { ...COPY_BASE, it: COPY_BASE.en }
 
 export const agentCapabilityCopy = redesignCopy('agentCapability', COPY)
 

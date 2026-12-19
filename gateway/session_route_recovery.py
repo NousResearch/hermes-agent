@@ -28,6 +28,7 @@ from datetime import datetime
 from gateway.config import Platform
 from gateway.session_persistence import authority_persistence, owner_rule
 from persistence.authority.vocabulary import LEGACY_LOCAL_SOURCES
+from persistence.conversation.sessions import BOUNDARY_END_REASONS
 
 
 def _messaging_platform(label):

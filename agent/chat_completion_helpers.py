@@ -680,12 +680,18 @@ def _cloud_stale_timeout_for(agent, api_kwargs: dict) -> float:
     """An explicit ``providers.<id>.stale_timeout_seconds`` is the operator's deadline and
     wins over every implicit floor — the context-size tier as well as the reasoning-model
     floor — so it can SHORTEN patience for a hung stream (#115024). Only the 180s default
-    is scaled and floored."""
+    is scaled and floored. When no explicit stale timeout is configured, an explicit
+    ``providers.<id>.request_timeout_seconds`` raises the implicit ceiling so slow responses
+    inside the operator's request budget are not killed prematurely (#168280)."""
     explicit = get_provider_stale_timeout(agent.provider, agent.model)
     if explicit is not None:
         return explicit
     base, explicit_env = _stream_env_stale_base()
     timeout = _cloud_stale_timeout(base, api_kwargs)
+    if not explicit_env:
+        explicit_request = get_provider_request_timeout(agent.provider, agent.model)
+        if explicit_request is not None:
+            timeout = max(timeout, explicit_request)
     return timeout if explicit_env else cap_to_run_budget(agent, timeout)
 
 
@@ -1187,6 +1193,7 @@ def _resolve_nonstream_watchdogs(agent, api_kwargs: dict) -> _NonStreamWatchdogs
     # No-event TTFB cutoff. Default 120s: the SDK's own read timeout is 600s,
     # and a tight 12s killed subscription-backed requests mid-prefill.
     ttfb_enabled = codex
+    ttfb_cap = 0.0
     ttfb_explicit = env_float("HERMES_CODEX_TTFB_TIMEOUT_SECONDS", -1.0) != -1.0
     ttfb_timeout = env_float("HERMES_CODEX_TTFB_TIMEOUT_SECONDS", 120.0)
     if ttfb_timeout <= 0:
@@ -1220,6 +1227,14 @@ def _resolve_nonstream_watchdogs(agent, api_kwargs: dict) -> _NonStreamWatchdogs
                 base_url, ttfb_timeout, local_ceiling)
             ttfb_timeout = local_ceiling
     if ttfb_enabled and not ttfb_explicit:
+        # Honor an explicit provider request_timeout_seconds when no explicit stale timeout
+        # overrides it, so Responses TTFB does not abort inside the operator's budget (#168280).
+        if get_provider_stale_timeout(agent.provider, agent.model) is None:
+            explicit_request = get_provider_request_timeout(agent.provider, agent.model)
+            if explicit_request is not None:
+                if ttfb_cap > 0:
+                    explicit_request = min(explicit_request, ttfb_cap)
+                ttfb_timeout = max(ttfb_timeout, explicit_request)
         # High-effort thinking precedes the first event; the floor outranks the cap.
         ttfb_timeout = max(ttfb_timeout, effort_floor)
 

@@ -21,9 +21,11 @@ from persistence.gateway.routing import (
 )
 
 from .._backend import SQLiteStore, register_repository, translated
+from ..conversation._errors import refusals
 from ..conversation._store.core import _session_row_dict
 from ..conversation._store.local import owned_lineage_ids
-from ..conversation._store.sessions import _own_profile_name
+from ..conversation._store.sessions import _own_profile_name, delete_sessions
+from ..conversation._store.sql_common import _NEVER_ACTIVE_KEYED_WHERE
 from ..conversation.sessions import session_record
 from ._local_lineage import hand_off_conversations, moved_receipts
 from ._routes import (
@@ -276,6 +278,7 @@ class SQLiteRoutingRepository:
         self, *, older_than_days: float, artifacts: SessionArtifacts | None = None, media_root: str,
     ) -> NeverActivePrune:
         candidates = self.never_active_keyed_sessions(older_than_days=older_than_days)
+        recheck_cutoff = time.time() - float(older_than_days) * 86400.0
         # A fresh local reset tip is its conversation's current target, not a never-active chat:
         # the conversation holds the earlier segments' history and the owner's queued work.
         with translated():
@@ -288,16 +291,20 @@ class SQLiteRoutingRepository:
             # what pointed at the candidates before it commits; the caller's sweep then only catches
             # entries a concurrent writer re-added.
             routed_before = self._routing_entries_for_sessions(ids)
-        outcome = self._store.sessions.delete_many(
-            [SessionId(sid) for sid in sorted(ids)], skip_guarded=True, media_root=media_root)
+        kept: list[str] = []
+        holder = self._store.holder()
+        with refusals(holder):
+            deleted, removed = delete_sessions(
+                holder, sorted(ids), skipped_ids=kept, never_active_cutoff=recheck_cutoff, media_root=media_root,
+            )
+        removed_ids = tuple(SessionId(sid) for sid in sorted(removed))
         if artifacts is not None:
-            artifacts.remove_for(outcome.removed_ids)
-        kept = {str(sid) for sid in outcome.skipped_guarded}
-        routing_deleted = sum(1 for _, _, sid in routed_before if sid not in kept)
+            artifacts.remove_for(removed_ids)
+        swept = ids.difference(kept)
+        routing_deleted = sum(1 for _, _, sid in routed_before if sid in swept)
         return NeverActivePrune(
-            outcome.deleted, routing_deleted, len(kept),
-            tuple(SessionId(sid) for sid in sorted(ids - kept)),
-            tuple(sorted(outcome.removed_ids)),
+            deleted, routing_deleted, len(kept),
+            tuple(SessionId(sid) for sid in sorted(swept)), removed_ids,
         )
 
     def sweep_routing_entries_for_sessions(self, session_ids: Iterable[str]) -> int:
@@ -593,26 +600,11 @@ class SQLiteRoutingRepository:
         with translated():
             holder = self._store.holder()
             rows = holder._read_all(
-                """
+                f"""
                 SELECT s.id, s.session_key, s.source, s.chat_id,
                        s.chat_type, s.user_id, s.started_at
                   FROM sessions s
-                 WHERE s.session_key IS NOT NULL
-                   AND s.ended_at IS NULL
-                   AND s.title IS NULL
-                   AND s.last_activity_at IS NULL
-                   AND COALESCE(s.message_count, 0) = 0
-                   AND COALESCE(s.tool_call_count, 0) = 0
-                   AND COALESCE(s.api_call_count, 0) = 0
-                   AND COALESCE(s.input_tokens, 0) = 0
-                   AND COALESCE(s.output_tokens, 0) = 0
-                   AND COALESCE(s.pinned, 0) = 0
-                   AND COALESCE(s.archived, 0) = 0
-                   AND s.started_at IS NOT NULL
-                   AND s.started_at < ?
-                   AND NOT EXISTS (
-                           SELECT 1 FROM messages m WHERE m.session_id = s.id
-                       )
+                 WHERE {_NEVER_ACTIVE_KEYED_WHERE}
                  ORDER BY s.started_at
                 """,
                 (cutoff,),

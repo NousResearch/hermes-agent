@@ -19,7 +19,7 @@ from persistence.sqlite.conversation._store.sql_common import (
     _LISTABLE_CHILD_SQL, _RECOVERABLE_END_REASONS, _RECOVERABLE_END_REASONS_SQL, _SUBAGENT_CHILD_CLAUSE,
     _not_pinned_sql, _sql_preview_raw, QUEUED_PROMPT_METADATA_KEY, _sql_in_window, _sql_session_last_active,
     _sql_session_last_active_by_id, escape_like as _escape_like, _SQL_IN_CHUNK, _id_chunks,
-    _placeholders as _session_ids_placeholders, _source_match_clause, launch_stub_filter_sql,
+    _placeholders as _session_ids_placeholders, _source_match_clause, _still_never_active_ids, launch_stub_filter_sql,
 )
 from persistence.sqlite.conversation._store.compression import (
     _CHAIN_CAP, _UNSET_CREATED_SQL, get_compression_chain, get_compression_tip,
@@ -1862,12 +1862,15 @@ def delete_sessions(
     holder: StoreHolder, session_ids: list[str], sessions_dir: Optional[Path] = None,
     exclude_active_write_guards: bool = False, skipped_ids: Optional[list[str]] = None,
     include_compression_chain: bool = False, *, media_root: str,
+    never_active_cutoff: Optional[float] = None,
 ) -> tuple[int, tuple[str, ...]]:
     """Bulk delete with :meth:`delete_session` semantics per row, in ONE transaction. Unknown ids
     are skipped (UI selection can race another tab's delete). With ``exclude_active_write_guards``, rows
     protected by an active turn lease or compression lock, or whose admission/worker ledger holds live
     (queued, started or unknown) work, are skipped and, when given, appended
-    to ``skipped_ids`` so callers can tell the user. Returns the number deleted.
+    to ``skipped_ids`` so callers can tell the user. ``never_active_cutoff`` also skips roots
+    that are no longer eligible for the never-active sweep, or would cascade to such a root.
+    Returns the number deleted.
 
     With ``include_compression_chain=True``, each selected id is expanded to its full
     compression chain (root + every continuation, including stale sibling continuations)
@@ -1878,14 +1881,17 @@ def delete_sessions(
     unique_ids = list({sid for sid in session_ids or () if isinstance(sid, str) and sid})
     if not unique_ids:
         return 0, ()
-    removed_ids: list[str] = []
     def _do(conn):
         existing = [row["id"] for chunk in _id_chunks(unique_ids) for row in conn.execute(
             f"SELECT id FROM sessions WHERE id IN ({_session_ids_placeholders(chunk)})", chunk,
         ).fetchall()]
         if not existing:
-            return 0
+            return 0, (), set()
         from persistence.sqlite.conversation._store.local import owned_lineage_ids
+
+        # Recheck under the write lock; a kept candidate must also survive other roots' cascades.
+        changed = (set(existing) - _still_never_active_ids(conn, existing, never_active_cutoff)
+                   if never_active_cutoff is not None else set())
 
         def expand(ids):
             # A local reset/compression segment deletes as its whole conversation (delete_session).
@@ -1899,14 +1905,15 @@ def delete_sessions(
         from persistence.sqlite.conversation._store.retirement import _LIVE_LEDGER_SQL
 
         def _guarded_or_busy(ids):  # queued/started/unknown ledger work would refuse the whole batch at retirement
-            return _guarded_ids(holder, conn, ids) or any(conn.execute(_LIVE_LEDGER_SQL, (x, x)).fetchone() for x in ids)
-        if exclude_active_write_guards:
+            return (not changed.isdisjoint(ids) or _guarded_ids(holder, conn, ids)
+                    or any(conn.execute(_LIVE_LEDGER_SQL, (x, x)).fetchone() for x in ids))
+        active_ids: set[str] = set()
+        if exclude_active_write_guards or never_active_cutoff is not None:
             # A root is skipped when it or any delegate child it would cascade is guarded, so the
             # cascade below never deletes a guarded row reported back as kept. When the chain
             # expansion is on, a guard on ANY lineage member keeps its selected root: deleting
             # a torn chain would re-surface it (the root re-projects onto a surviving link).
             # One batched check first; per-root attribution only when something is guarded.
-            active_ids: set = set()
             if _guarded_or_busy(guard_pool):
                 if include_compression_chain:
                     for sid in existing:
@@ -1922,10 +1929,8 @@ def delete_sessions(
                                                     *_collect_delegate_child_ids(conn, members)])
                     }
             existing = [sid for sid in existing if sid not in active_ids]
-            if skipped_ids is not None:
-                skipped_ids.extend(sorted(active_ids))
             if not existing:
-                return 0
+                return 0, (), active_ids
             expanded = expand(existing)
         from persistence.sqlite.conversation._store.retirement import retire_sessions
         retire_sessions(conn, expanded, media_root=media_root)
@@ -1938,13 +1943,14 @@ def delete_sessions(
             conn.execute(f"DELETE FROM messages WHERE session_id IN ({ph})", chunk)
             conn.execute(f"DELETE FROM sessions WHERE id IN ({ph})", chunk)
         _delete_unreferenced_system_prompts(conn)
-        removed_ids.extend([*expanded, *delegate_ids])
         # Count the ids the CALLER asked for, not the expanded chain links —
         # the dashboard toast should say "3 deleted" when the user selected
         # 3 rows, however many physical links those rows had.
-        return len(existing)
-    count = holder._execute_write(_do)
-    return count, tuple(removed_ids)
+        return len(existing), (*expanded, *delegate_ids), active_ids
+    count, removed_ids, active_ids = holder._execute_write(_do)
+    if skipped_ids is not None:
+        skipped_ids.extend(sorted(active_ids))
+    return count, removed_ids
 
 
 # An abandoned empty chat (the delete-empty sweep's rows; a name it holds is free): never a voice-only chat.

@@ -3,7 +3,6 @@
 from typing import Any
 
 from agent.portal_tags import get_affinity_scope, get_conversation_context, nous_portal_tags
-from agent.transports.codex import _cache_scope_from_session_id
 from providers import register_provider
 from providers.base import ProviderProfile
 
@@ -28,6 +27,9 @@ class NousProfile(ProviderProfile):
         # breakpoints stay warm on one upstream instance. Resolved like the
         # ``conversation=`` tag: declared scope, then the ambient lineage ROOT
         # (covers aux call sites that pass no session_id), then the explicit argument.
+        # Lazy: agent.transports.codex costs ~0.1 s and every CLI config read loads this plugin.
+        from agent.transports.codex import _cache_scope_from_session_id
+
         sticky_key = _cache_scope_from_session_id(get_affinity_scope() or get_conversation_context() or session_id)
         if sticky_key:
             body["session_id"] = sticky_key

@@ -577,12 +577,12 @@ class GatewaySlashCommandsMixin(
             if fallback_keys == sibling_keys
             else "stop_command_chat_scope"
         )
-        expected_fallback = {k: self._running_agents.get(k) for k in fallback_keys}
+        expected_fallback = {k: self._running_agents.get(k) for k in fallback_keys}  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if fallback_keys and await self._authorize_source_prepared(source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             # Re-verify each selected run is still the same live object after the auth await.
             fallback_keys = [
                 k for k in fallback_keys
-                if expected_fallback[k] is not None and self._running_agents.get(k) is expected_fallback[k]
+                if expected_fallback[k] is not None and self._running_agents.get(k) is expected_fallback[k]  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             ]
         else:
             fallback_keys = []

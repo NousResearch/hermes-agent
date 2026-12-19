@@ -192,6 +192,31 @@ async def test_a_malformed_client_in_the_hello_is_refused_before_anything_applie
         await conn.connection.close()
 
 
+@pytest.mark.asyncio
+async def test_a_client_reconnecting_into_a_restart_wait_can_still_answer_the_parked_prompt(tmp_path, monkeypatch):
+    """#151379: the after-turn wait keeps the turn parked on a clarify/approval answerable, but a client
+    that declares itself with ``client.capabilities`` (the TUI, any client without the fold) was refused
+    ``runtime_draining`` there, so the owner treated it as a build that cannot answer and failed the
+    prompt ("not sent: the attached client predates server→client requests")."""
+    from tests.tui_gateway.test_client_identity_hello import _hello_connection
+    from tui_gateway import server_requests
+
+    conn, connection, peer = await _hello_connection(tmp_path, monkeypatch)
+    monkeypatch.setattr(connection, "_operator", True)
+    monkeypatch.setattr(conn.authority.runner, "_draining", True, raising=False)
+    try:
+        reply = await _request(connection, peer, 1, "client.capabilities", {"server_requests": True})
+        assert "result" in reply, reply
+        assert peer in server_requests._answering_clients
+        # The wait still never lets that socket change the owner's state.
+        refused = await _request(connection, peer, 2, "session.create", {})
+        assert refused["error"]["data"]["reason"] == "runtime_draining", refused
+    finally:
+        server_requests.forget(peer)
+        await connection.close()
+        await conn.connection.close()
+
+
 # ── The ready frame and gateway.capabilities: advertised per connection ───────────────────────────
 
 

@@ -201,6 +201,7 @@ export interface UseThreadResizePinOptions {
   liveScrollStateRef: RefObject<ThreadScrollState>
   loadSettledRef: RefObject<boolean>
   paneVisible: boolean
+  restoringReply?: () => boolean
   stick: Pick<StickToBottomInstance, 'contentRef' | 'scrollRef' | 'scrollToBottom' | 'state'>
 }
 
@@ -225,6 +226,7 @@ export function useThreadResizePin({
   liveScrollStateRef,
   loadSettledRef,
   paneVisible,
+  restoringReply,
   stick
 }: UseThreadResizePinOptions): void {
   const { contentRef, scrollRef, scrollToBottom, state: stickState } = stick
@@ -475,6 +477,11 @@ export function useThreadResizePin({
       liveScrollStateRef.current = state
     }
 
+    const shouldRefreshAnchor = (state: ThreadScrollState, settled: boolean, next: ThreadScrollRestoreResizeMetrics) =>
+      hold.active &&
+      !restoringReply?.() &&
+      shouldReapplyFrozenThreadScrollOffset(state, settled, previousResizeMetrics, next)
+
     const onResize = () => {
       const nextResizeMetrics = resizeMetrics()
       const settledLive = loadSettledRef.current && !isHistorical
@@ -525,12 +532,19 @@ export function useThreadResizePin({
         }
       }
 
-      previousResizeMetrics = nextResizeMetrics
-      liveScrollStateRef.current = threadScrollStateFromMetrics(
+      const state = threadScrollStateFromMetrics(
         { ...nextResizeMetrics, scrollTop: resolvedTop },
         hold.active ? 1 : undefined,
         liveScrollStateRef.current
       )
+      // Layout can replace the visible reply without a scroll. Capture before
+      // switch cleanup (which may already see the next transcript), but not
+      // for bottom follow, composer-only resizes or our own restore writes.
+      if (resolvedTop === top && state.kind === 'offset' && shouldRefreshAnchor(state, settledLive, nextResizeMetrics)) {
+        state.anchor = captureReadingAnchor(el)
+      }
+      previousResizeMetrics = nextResizeMetrics
+      liveScrollStateRef.current = state
 
       if (settledLive) {
         scheduleReconcile()
@@ -585,6 +599,7 @@ export function useThreadResizePin({
     liveScrollStateRef,
     loadSettledRef,
     paneVisible,
+    restoringReply,
     scrollRef,
     scrollToBottom,
     stickState

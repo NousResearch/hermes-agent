@@ -10,6 +10,7 @@ hermesNpmLib.buildPnpmPackage {
     "scripts/build/frontend-common.mjs"
     "scripts/build/react-compiler-cache.mjs"
     "scripts/build/react-compiler-worker.mjs"
+    "scripts/build/direct-icon-imports.mjs"
   ];
 
   doCheck = false;

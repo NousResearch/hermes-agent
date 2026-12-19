@@ -10,6 +10,7 @@ import { defineConfig } from 'vite'
 
 import { assistantUiPatches } from './scripts/assistant-ui-patches.mjs'
 import { rewriteNotProseSelector } from './scripts/rewrite-not-prose'
+import { directIconImports } from '../../scripts/build/direct-icon-imports.mjs'
 import { withReactCompilerCache } from '../../scripts/build/react-compiler-cache.mjs'
 
 // The runner loads this as ESM without the default bundler's CJS globals.
@@ -158,6 +159,7 @@ export default defineConfig(({ command }) => ({
   base: './',
   plugins: [
     assistantUiPatches(),
+    directIconImports({ cwd: __dirname }),
     react(),
     cachedCompilerPass(),
     tailwindcss(),

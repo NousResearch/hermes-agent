@@ -604,6 +604,10 @@ def reset_test_state_after_teardown(item: pytest.Item, nextitem: pytest.Item | N
             # A failed localhost probe in one file must not answer the next file's HTTP probe.
             for cache in _MODEL_METADATA_VERDICT_CACHES:
                 getattr(metadata, cache).clear()
+        # Startup or dotenv can remember PATH even after monkeypatch restores os.environ.
+        environments = sys.modules.get("pm.environments")
+        if hasattr(environments, "_inherited_path"):
+            environments._inherited_path = None
         _restore_source_bound_reexports()
         _restore_uvicorn_logging()
         _reset_web_server()

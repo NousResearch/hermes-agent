@@ -5,6 +5,16 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 
+def test_explicit_host_workspace_does_not_probe_backend_cwd(tmp_path, monkeypatch, caplog):
+    from gateway.session_policy import build_policy
+
+    monkeypatch.setenv('TERMINAL_ENV', 'docker')
+    monkeypatch.setenv('TERMINAL_CWD', '/container-only-workspace')
+    policy = build_policy({'source': 'cli', 'cwd': str(tmp_path)}, {})
+    assert policy.cwd == str(tmp_path)
+    assert 'TERMINAL_CWD does not exist' not in caplog.text
+
+
 def test_policy_selects_surface_and_isolates_cwd(tmp_path):
     from gateway.session_policy import build_policy, policy_scope
     from agent.runtime_cwd import resolve_agent_cwd

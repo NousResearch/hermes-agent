@@ -1821,31 +1821,31 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         # Observer failures must never break the adapter's update loop.
         with _log_suppressed(logging.DEBUG, "gateway_platform_event hook dispatch failed", exc_info=True):
             from hermes_cli.lifecycle import has_hook, invoke_hook
-            if has_hook("gateway_platform_event") and self._is_user_authorized_for_source(source):
+            if has_hook("gateway_platform_event") and await self._authorize_source_prepared(source):
                 invoke_hook("gateway_platform_event", **event)
 
     def _make_profile_platform_event_handler(self, profile_name: str):
         """Bind platform-event auth and hook dispatch to one multiplex profile."""
-        from gateway.run import _profile_runtime_scope
+        from gateway.run import _async_profile_runtime_scope
         profile_home = self._routed_profile_home(profile_name)
 
         async def _handler(event, source):
             self._canonicalize(source, transport_profile=profile_name)
-            with self._scope_or_null(_profile_runtime_scope, profile_home):
+            async with self._async_scope_or_null(_async_profile_runtime_scope, profile_home):
                 return await self._handle_gateway_platform_event(event, source)
 
         return _handler
 
     def _make_default_profile_platform_event_handler(self):
         """Scope primary-transport events to their routed multiplex profile."""
-        from gateway.run import _profile_runtime_scope, get_hermes_home
+        from gateway.run import _async_profile_runtime_scope, get_hermes_home
         default_home = Path(get_hermes_home())
 
         async def _handler(event, source):
             profile_home = self._admit_primary_source(source, default_home)
             if profile_home is None:
                 return None  # rejected route: same disposition as the message ingress gate
-            with _profile_runtime_scope(profile_home):
+            async with _async_profile_runtime_scope(profile_home):
                 return await self._handle_gateway_platform_event(event, source)
 
         return _handler

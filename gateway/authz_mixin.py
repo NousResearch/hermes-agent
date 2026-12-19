@@ -509,6 +509,25 @@ class GatewayAuthorizationMixin:
         registered, profile = self._owning_profile(adapter, platform)
         return (adapter, profile) if registered else None
 
+    async def _authorize_source_prepared(self, source: SessionSource, check=None, **kwargs) -> bool:
+        """``_is_user_authorized_for_source`` (or *check()*) for an async entry: the event waits while the
+        transport profile's scope is prepared off the loop, then meets the normal check (#152902)."""
+        from gateway.profile_scope_prefetch import authorize_prepared
+        return await authorize_prepared(self, source, check, **kwargs)
+
+    def _authorization_scope_ready(self, source: SessionSource) -> bool:
+        """Whether a synchronous check of *source* on the loop binds its transport scope without a pull."""
+        from gateway.profile_scope_prefetch import authorization_scope_ready
+        return authorization_scope_ready(self._authorization_home_for_source(source))
+
+    def _defer_until_authorization_ready(self, source: SessionSource, then) -> None:
+        """For a synchronous path that cannot await: prepare *source*'s transport scope off the loop, then
+        call *then()* inside that prepared body, so it re-enters its check ready (#152902)."""
+        import asyncio
+        from gateway.profile_scope_prefetch import deferred_rerun
+        self._retain_background_task(asyncio.create_task(self._authorize_source_prepared(
+            source, lambda: deferred_rerun(then))))
+
     def _authorization_home_for_source(self, source: SessionSource):
         """HERMES_HOME whose allowlist admits *source*: the identity's transport home (or the
         ingress-stamped one), else the home of the profile owning the adapter that delivers it.

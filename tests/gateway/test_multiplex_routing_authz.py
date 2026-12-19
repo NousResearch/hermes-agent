@@ -274,3 +274,67 @@ def test_sender_authorization_never_waits_for_another_profiles_vault_pull(mux, t
         puller.join(timeout=10)
         env_loader.reset_secret_source_cache()
     assert result["allowed"] is True
+
+
+def _vault_allowlist(mux, monkeypatch):
+    """team_b's allowlist for sender 99 comes only from its secret source; every pull records its thread."""
+    from agent.secret_sources import registry
+    from hermes_cli import env_loader
+
+    team_b = mux.home / "profiles" / "team_b"
+    (team_b / "config.yaml").write_text(
+        "secrets:\n  command:\n    enabled: true\n    command: \"printf TELEGRAM_ALLOWED_USERS=99\"\n")
+    (team_b / ".env").write_text("")
+    pulls, real = [], registry.apply_all
+
+    def _spy(cfg, home, environ=None):
+        pulls.append(threading.current_thread())
+        return real(cfg, home, environ=environ)
+
+    monkeypatch.setattr(registry, "apply_all", _spy)
+    env_loader.reset_secret_source_cache()
+    source = mux.team_b.build_source(chat_id="99", chat_type="dm", user_id="99")
+    return team_b, source, pulls
+
+
+def test_platform_event_on_a_cold_profile_waits_off_loop_and_is_delivered(mux, monkeypatch):
+    """#152902: the secondary platform-event wrapper on a cold profile pulls its secret source off the
+    loop, then authorizes the vault-allowlisted sender and dispatches the hook (never on-loop, never dropped)."""
+    from hermes_cli import lifecycle
+
+    _, source, pulls = _vault_allowlist(mux, monkeypatch)
+    delivered = []
+    monkeypatch.setattr(lifecycle, "has_hook", lambda name: name == "gateway_platform_event")
+    monkeypatch.setattr(lifecycle, "invoke_hook", lambda name, **kw: delivered.append(kw))
+    handler = mux.runner._make_profile_platform_event_handler("team_b")
+
+    async def _run():
+        loop_thread = threading.current_thread()
+        await handler({"kind": "reaction"}, source)
+        return loop_thread
+
+    loop_thread = asyncio.run(_run())
+    assert delivered == [{"kind": "reaction"}]
+    assert pulls and loop_thread not in pulls
+
+
+def test_sync_check_during_a_reload_binds_the_prepared_policy_without_pulling_on_loop(mux, monkeypatch):
+    """#152902: once an async entry prepared team_b, a reset (reload) leaves synchronous on-loop checks
+    (auto-resume, revived loops, adapter callbacks) judging on that policy while it re-pulls off the loop."""
+    from gateway import profile_scope_prefetch as prefetch
+    from hermes_cli import env_loader
+    from hermes_constants import hermes_home_key
+
+    team_b, source, pulls = _vault_allowlist(mux, monkeypatch)
+
+    async def _run():
+        loop_thread = threading.current_thread()
+        async with prefetch.prefetched_profile_scopes([team_b]):  # an earlier event's off-loop preparation
+            pass
+        env_loader.reset_secret_source_cache(team_b)
+        assert mux.runner._revived_sender_authorized(source, "loop", "sid") is True
+        assert loop_thread not in pulls
+        await asyncio.wait_for(prefetch._REFRESHING[hermes_home_key(team_b)], timeout=20)  # refreshed off-loop
+        assert env_loader.secret_sources_ready(team_b)
+
+    asyncio.run(_run())

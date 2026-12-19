@@ -88,6 +88,9 @@ _RELEASED_BRIDGE_CLAIMS_BY_HOME: dict[str, dict[str, tuple[str, str]]] = {}
 # several hot modules, so without this the Bitwarden status line prints 3-5x per startup and the config
 # re-parse + ASCII sweep re-run each time (Bitwarden's own cache only saves the network call).
 _APPLIED_HOMES: set[str] = set()
+# Homes whose last hydration found nothing to pull (no source configured, enabled, or resolved on this
+# host): like an applied home, a hydrate of one returns without a fetch (``secret_sources_ready``).
+_SOURCELESS_HOMES: set[str] = set()
 _SECRET_SOURCE_CACHE_LOCK = threading.RLock()
 # One hydration lock per canonical home: concurrent callers for one home still fetch once, while a slow
 # pull for one home never blocks another home's hydration (#152902).
@@ -299,6 +302,26 @@ def hydrate_profile_secret_sources(hermes_home: str | os.PathLike) -> dict[str, 
         return {} if result is _STALE else result  # type: ignore[return-value]
 
 
+def secret_sources_ready(hermes_home: str | os.PathLike) -> bool:
+    """Whether a hydrate of *hermes_home* would return without pulling a source: it is loaded, or its last
+    hydration found nothing to pull. A gateway check that cannot await reads this before binding (#152902)."""
+    home_key = hermes_home_key(hermes_home)
+    with _SECRET_SOURCE_RECORD_LOCK:
+        if home_key in _APPLIED_HOMES or home_key in _SOURCELESS_HOMES:
+            return True
+    try:  # a home with no source configured has nothing to pull (the same read a hydrate starts with)
+        return not _load_secrets_config(Path(hermes_home))
+    except Exception:  # health: allow BLE001 -- unreadable config: a hydrate would retry, so not ready
+        return False
+
+
+def _mark_sourceless(home_key: str, generation: tuple[int, int]) -> dict[str, str]:
+    with _SECRET_SOURCE_RECORD_LOCK:
+        if _generation(home_key) == generation:
+            _SOURCELESS_HOMES.add(home_key)
+    return {}
+
+
 def _loaded_snapshot(home_key: str) -> dict[str, str] | None:
     """The home's values when it is marked loaded, read together with the marker (None when not loaded)."""
     with _SECRET_SOURCE_RECORD_LOCK:
@@ -334,9 +357,9 @@ def _hydrate_profile_secret_sources(home: Path, home_key: str):
         from agent.redact_secret_sources import publish_secret_source_values
 
         publish_secret_source_values(home, {})
-        return {}
+        return _mark_sourceless(home_key, generation)
     if _home_runs_elsewhere(home):  # that backend's sources: none is resolved on this host
-        return {}
+        return _mark_sourceless(home_key, generation)
 
     try:
         from agent.secret_sources.registry import apply_all
@@ -374,7 +397,7 @@ def _record_hydrated_sources(home: Path, home_key: str, report, local_env: dict,
         from agent.redact_secret_sources import publish_secret_source_values
 
         publish_secret_source_values(home, {})
-        return {}
+        return _mark_sourceless(home_key, generation)
     # D32, as on the process-global path: a source must never supply the config backend's own
     # deployment or plane credential, for a routed profile either (this snapshot feeds that
     # profile's secret scope, which the Portal/plane resolvers read). Checked before anything of
@@ -424,6 +447,7 @@ def reset_secret_source_cache(hermes_home: str | os.PathLike | None = None) -> N
         with _SECRET_SOURCE_RECORD_LOCK:
             _GLOBAL_GENERATION[0] += 1
             _APPLIED_HOMES.clear()
+            _SOURCELESS_HOMES.clear()
             _SECRET_SOURCE_VALUES_BY_HOME.clear()
             _SECRET_SOURCE_RESTORE_BY_HOME.clear()
         _SECRET_SOURCE_WRITES_BY_HOME.clear()
@@ -434,6 +458,7 @@ def reset_secret_source_cache(hermes_home: str | os.PathLike | None = None) -> N
     with _SECRET_SOURCE_RECORD_LOCK:
         _HOME_GENERATIONS[home_key] = _HOME_GENERATIONS.get(home_key, 0) + 1
         _APPLIED_HOMES.discard(home_key)
+        _SOURCELESS_HOMES.discard(home_key)
         _SECRET_SOURCE_VALUES_BY_HOME.pop(home_key, None)
         _SECRET_SOURCE_RESTORE_BY_HOME.pop(home_key, None)
 

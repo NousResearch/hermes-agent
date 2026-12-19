@@ -658,9 +658,23 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
     from agent.reasoning_effort import explicit_route_efforts
     from hermes_cli.models import model_supports_ultrafast, resolve_fast_mode_overrides
 
+    # One normalized custom-provider list for the whole payload (#171919): the per-model
+    # declared-efforts lookup re-derives it otherwise (normalize every entry, alias filter per
+    # provider), which made a warm picker build re-do O(inventory) work per model. The snapshot
+    # config is the same one each lookup would read, so the answers are identical. The list
+    # lives only for this payload build; nothing is cached across builds.
+    custom_entries: list[dict] | None = None
+    if metadata_config is not None:
+        try:
+            from hermes_cli.config import get_compatible_custom_providers
+
+            custom_entries = get_compatible_custom_providers(metadata_config)
+        except Exception:  # fall back to the per-model derivation
+            custom_entries = None
+
     def _explicit_efforts(slug: str, model: str, base_url: str | None) -> tuple[str, ...]:
         try:
-            return explicit_route_efforts(slug, model, base_url, metadata_config)
+            return explicit_route_efforts(slug, model, base_url, metadata_config, entries=custom_entries)
         except Exception:  # the picker must never break on a catalog read
             logging.getLogger(__name__).debug("explicit efforts lookup failed for %s", model, exc_info=True)
             return ()

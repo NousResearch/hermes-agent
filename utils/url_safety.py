@@ -281,9 +281,39 @@ _URL_EDGE_WHITESPACE = " \t\n\r\x0b\x0c"
 _IDNA_DOTS = str.maketrans(dict.fromkeys("。．｡", "."))
 
 
+# One part of a WHATWG IPv4 host: ``0x`` hex (digits optional), leading-zero octal, or decimal.
+_WHATWG_IPV4_PART = re.compile(r"0x(?P<hex>[0-9a-f]*)|0(?P<octal>[0-7]+)|(?P<decimal>[0-9]+)")
+
+
+def _whatwg_ipv4_number(part: str) -> Optional[int]:
+    match = _WHATWG_IPV4_PART.fullmatch(part)
+    if match is None:
+        return None
+    if match["decimal"] is not None:
+        return int(match["decimal"])
+    return int(match["octal"], 8) if match["octal"] is not None else int(match["hex"] or "0", 16)
+
+
+def whatwg_ipv4(host: str) -> Optional[str]:
+    """Dotted-decimal form of a lowercased *host* that WHATWG clients (browsers, Node) and curl dial
+    as an IPv4 address, else None. They accept one to four parts, each decimal, ``0x`` hex or
+    leading-zero octal, the last filling the remaining bytes: ``0177.0.0.1``, ``0x7f.1`` and
+    ``2130706433`` are all 127.0.0.1. ``ipaddress`` refuses those spellings and the system resolver
+    decides what they mean (macOS reads ``0177.0.0.1`` as 177.0.0.1), so a check that resolves the
+    raw host can clear an address the client never dials."""
+    numbers = [number for part in host.split(".") if (number := _whatwg_ipv4_number(part)) is not None]
+    if len(numbers) != host.count(".") + 1 or len(numbers) > 4:
+        return None
+    *head, last = numbers
+    if any(number > 255 for number in head) or last >= 256 ** (4 - len(head)):
+        return None
+    return str(ipaddress.IPv4Address(sum(number << 8 * (3 - i) for i, number in enumerate(head)) + last))
+
+
 def _url_hostname(url: str, *, percent_decode: bool = False) -> str:
     """The host of *url* in the form a WHATWG client dials it: IDNA-encoded (so ``169.254.169.254。``
-    is ``169.254.169.254``), lowercased, trailing dot dropped, optionally percent-decoded first."""
+    is ``169.254.169.254``), lowercased, trailing dot dropped, optionally percent-decoded first, and a
+    numeric IPv4 spelling in dotted decimal (:func:`whatwg_ipv4`)."""
     host = urlsplit(url.strip(_URL_EDGE_WHITESPACE)).hostname or ""
     if percent_decode:
         host = unquote(host)
@@ -291,7 +321,8 @@ def _url_hostname(url: str, *, percent_decode: bool = False) -> str:
         host = host.encode("idna").decode("ascii")
     except UnicodeError:
         host = host.translate(_IDNA_DOTS)
-    return _normalize_hostname(host)
+    host = _normalize_hostname(host)
+    return whatwg_ipv4(host) or host
 
 
 def _authority_ambiguity(url: str, *, floor: bool = False) -> Optional[str]:

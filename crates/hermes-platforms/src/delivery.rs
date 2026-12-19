@@ -1,6 +1,6 @@
 //! Outbound delivery plumbing shared by the platform adapters.
 //!
-//! Four concerns live here:
+//! Five concerns live here:
 //!
 //! - [`chunk_platform_text`]: UTF-8-boundary-safe, whitespace-aware splitting
 //!   of long messages into platform-sized chunks;
@@ -10,17 +10,24 @@
 //!   by `(platform, idempotency_key)` that prevents duplicate outbound sends;
 //! - [`sniff_media_kind`] / [`validate_media_payload`]: magic-byte media type
 //!   detection and executable/HTML polyglot rejection for outbound media
-//!   payloads.
+//!   payloads;
+//! - [`filter_safe_media_markers_with_policy`] / [`read_safe_outbound_media_file`]
+//!   / [`open_safe_profile_export_files`]: outbound path and payload safety
+//!   under [`hermes_security::OutboundSafetyPolicy`].
 
 use std::collections::{BTreeSet, HashMap};
-use std::fs::OpenOptions;
-use std::io::Write;
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Write};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use hermes_core::{HermesError, HermesResult};
-use hermes_security::is_sensitive_home_credential_path;
+#[cfg(unix)]
+use hermes_security::PathPolicy;
+use hermes_security::{OutboundSafetyPolicy, is_sensitive_home_credential_path};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
@@ -525,20 +532,53 @@ fn clean_media_path(raw: &str) -> Option<String> {
 /// Markers containing NUL, ASCII control characters, or leading/trailing
 /// whitespace are dropped. Only `http://` and `https://` URLs
 /// (case-insensitive ASCII scheme) are treated as remote URLs; every other URI
-/// scheme (`file:`, `ftp://`, `data:`, `javascript:`, ...) is refused. Safe
-/// local paths keep their original spelling and first-seen order. `home` is
-/// forwarded to [`is_sensitive_home_credential_path`], so callers should pass
-/// the resolved home directory when available; `~` prefixes and lexical
-/// credential components are refused even when `home` is `None`.
+/// scheme (`file:`, `ftp://`, `data:`, `javascript:`, ...) is refused.
+///
+/// Local paths are validated with
+/// [`hermes_security::OutboundSafetyPolicy::check_outbound_path`] under a
+/// policy built from `home`, the default Hermes home beneath it
+/// (`<home>/.hermes`), `<home>/.hermes/profiles`, and every entry discovered
+/// beneath that profiles directory (including symlinked named profiles). If
+/// profile discovery cannot be completed, every local marker is refused
+/// fail-closed while `http://` and `https://` URLs remain allowed.
+/// When `home` is `None`, every local marker beginning with `~` is refused
+/// because there is no home directory to expand it against. Safe local paths
+/// keep their original spelling and first-seen order.
 #[must_use]
 pub fn filter_safe_media_markers(markers: Vec<String>, home: Option<&Path>) -> Vec<String> {
-    markers
-        .into_iter()
-        .filter(|marker| !is_blocked_media_marker(marker, home))
-        .collect()
+    let defaults = default_outbound_policy(home);
+    filter_media_markers(
+        markers,
+        &defaults.policy,
+        home,
+        defaults.incomplete_profiles,
+    )
 }
 
-/// Extracts `MEDIA:` markers from `text` and drops unsafe or credential targets.
+/// Filter `MEDIA:` markers using an explicit
+/// [`hermes_security::OutboundSafetyPolicy`].
+///
+/// Markers containing NUL, ASCII control characters, or leading/trailing
+/// whitespace are dropped. Only `http://` and `https://` URLs
+/// (case-insensitive ASCII scheme) are kept as remote targets; every other URI
+/// scheme (`file:`, `ftp://`, `data:`, `javascript:`, ...) is refused. Every
+/// remaining local marker is validated with
+/// [`hermes_security::OutboundSafetyPolicy::check_outbound_path`], so broad
+/// roots, protected home directories and credentials, shell RC files,
+/// platform-specific device paths, and protected Hermes profile stores are
+/// refused. Because policy-only filtering has no home directory to expand
+/// `~` against, every local marker beginning with `~` (`~`, `~/...`, `~\...`,
+/// `~user/...`) is refused fail-closed. Safe local paths keep their original
+/// spelling and first-seen order.
+#[must_use]
+pub fn filter_safe_media_markers_with_policy(
+    markers: Vec<String>,
+    policy: &OutboundSafetyPolicy,
+) -> Vec<String> {
+    filter_media_markers(markers, policy, None, false)
+}
+
+/// Extract `MEDIA:` markers from `text` and drop unsafe or credential targets.
 ///
 /// This is the fail-closed counterpart to [`extract_media_markers`] and
 /// [`filter_safe_media_markers`], ensuring callers cannot accidentally forward
@@ -550,17 +590,201 @@ pub fn extract_safe_media_markers(text: &str, home: Option<&Path>) -> (String, V
     (cleaned, filter_safe_media_markers(markers, home))
 }
 
-fn is_blocked_media_marker(marker: &str, home: Option<&Path>) -> bool {
+/// Extract `MEDIA:` markers from `text` and drop unsafe targets using an
+/// explicit [`hermes_security::OutboundSafetyPolicy`].
+///
+/// This is the policy-aware counterpart to [`extract_media_markers`] and
+/// [`filter_safe_media_markers_with_policy`]: marker tokens are stripped from
+/// the returned text while denied targets are omitted from the returned list.
+/// Local markers beginning with `~` are refused fail-closed because no home
+/// directory is available to expand them.
+#[must_use]
+pub fn extract_safe_media_markers_with_policy(
+    text: &str,
+    policy: &OutboundSafetyPolicy,
+) -> (String, Vec<String>) {
+    let (cleaned, markers) = extract_media_markers(text);
+    let filtered = filter_safe_media_markers_with_policy(markers, policy);
+    (cleaned, filtered)
+}
+
+/// Default policy plus whether profile discovery was incomplete.
+struct DefaultOutboundPolicy {
+    policy: OutboundSafetyPolicy,
+    incomplete_profiles: bool,
+}
+
+/// Build a default policy from one optional home directory.
+fn default_outbound_policy(home: Option<&Path>) -> DefaultOutboundPolicy {
+    let Some(home_dir) = home else {
+        return DefaultOutboundPolicy {
+            policy: OutboundSafetyPolicy::new(
+                std::iter::empty::<PathBuf>(),
+                std::iter::empty::<PathBuf>(),
+            ),
+            incomplete_profiles: false,
+        };
+    };
+    let default_hermes_root = home_dir.join(".hermes");
+    let profiles_dir = default_hermes_root.join("profiles");
+    let mut hermes_roots = vec![default_hermes_root, profiles_dir.clone()];
+    let mut incomplete_profiles = false;
+    match std::fs::read_dir(&profiles_dir) {
+        Ok(entries) => {
+            for entry in entries {
+                match entry {
+                    Ok(entry) => hermes_roots.push(entry.path()),
+                    Err(_) => incomplete_profiles = true,
+                }
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // A dangling `profiles` symlink leaves `read_dir` with NotFound even
+            // though the directory entry exists; treat that as incomplete
+            // discovery instead of silently omitting every profile.
+            match std::fs::symlink_metadata(&profiles_dir) {
+                Err(metadata_error) if metadata_error.kind() == std::io::ErrorKind::NotFound => {}
+                _ => incomplete_profiles = true,
+            }
+        }
+        Err(_) => incomplete_profiles = true,
+    }
+    DefaultOutboundPolicy {
+        policy: OutboundSafetyPolicy::new([home_dir.to_path_buf()], hermes_roots),
+        incomplete_profiles,
+    }
+}
+
+fn filter_media_markers(
+    markers: Vec<String>,
+    policy: &OutboundSafetyPolicy,
+    home: Option<&Path>,
+    incomplete_profiles: bool,
+) -> Vec<String> {
+    markers
+        .into_iter()
+        .filter(|marker| !is_blocked_media_marker(marker, policy, home, incomplete_profiles))
+        .collect()
+}
+
+fn is_blocked_media_marker(
+    marker: &str,
+    policy: &OutboundSafetyPolicy,
+    home: Option<&Path>,
+    incomplete_profiles: bool,
+) -> bool {
     if marker != marker.trim() || marker.chars().any(|ch| ch == '\0' || ch.is_control()) {
         return true;
     }
     if is_http_media_url(marker) {
         return false;
     }
+    if incomplete_profiles {
+        return true;
+    }
     if has_disallowed_uri_scheme(marker) {
         return true;
     }
-    is_sensitive_home_credential_path(Path::new(marker), home)
+    if home.is_none() && marker.starts_with('~') {
+        return true;
+    }
+    if is_sensitive_home_credential_path(Path::new(marker), home) {
+        return true;
+    }
+    if policy.check_outbound_path(Path::new(marker)).is_err() {
+        return true;
+    }
+    if let Some(home) = home
+        && let Some(relative) = marker
+            .strip_prefix("~/")
+            .or_else(|| marker.strip_prefix("~\\"))
+        && policy.check_outbound_path(&home.join(relative)).is_err()
+    {
+        return true;
+    }
+    false
+}
+
+/// A verified, already-opened regular file approved for profile export.
+#[derive(Debug)]
+pub struct SafeProfileExportFile {
+    /// Canonical resolved path verified against [`OutboundSafetyPolicy`].
+    ///
+    /// Callers must read directly from [`Self::file`] and never reopen this
+    /// path, which would reintroduce a time-of-check/time-of-use window.
+    pub canonical_path: PathBuf,
+    /// Descriptor-pinned regular-file handle bound to the verified inode.
+    ///
+    /// Export bytes must be read directly from this handle.
+    pub file: File,
+}
+
+/// Validate and open candidate profile-export files without TOCTOU reopen gaps.
+///
+/// Each candidate is first inspected with [`std::fs::symlink_metadata`]:
+/// missing paths, symlinks, directories, FIFOs, devices, sockets, and entries
+/// whose metadata cannot be read are skipped fail-closed. Surviving candidates
+/// are opened through `open_verified_outbound_regular_file`, enforcing
+/// [`OutboundSafetyPolicy::check_outbound_upload`], Unix `O_NOFOLLOW`
+/// descriptor-pinned opening, regular-file verification on the opened handle,
+/// post-open canonical-path equality, and Unix `(dev, ino)` identity
+/// verification.
+///
+/// Files are deduplicated by canonical path and, on Unix, by `(dev, ino)` so
+/// hard links to the same file are exported only once, preserving first-seen
+/// order. Denied entries are omitted without exposing their paths or reasons.
+///
+/// Callers must read export bytes directly from [`SafeProfileExportFile::file`]
+/// and must never reopen [`SafeProfileExportFile::canonical_path`], which would
+/// reintroduce a time-of-check/time-of-use reopen gap.
+#[must_use]
+pub fn open_safe_profile_export_files<I, P>(
+    paths: I,
+    policy: &OutboundSafetyPolicy,
+) -> Vec<SafeProfileExportFile>
+where
+    I: IntoIterator<Item = P>,
+    P: AsRef<Path>,
+{
+    let mut opened = Vec::new();
+    let mut seen_paths = BTreeSet::new();
+    #[cfg(unix)]
+    let mut seen_identities = BTreeSet::new();
+    for path in paths {
+        let candidate: &Path = path.as_ref();
+        let Ok(metadata) = std::fs::symlink_metadata(candidate) else {
+            continue;
+        };
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            continue;
+        }
+        let Ok((canonical_path, file)) = open_verified_outbound_regular_file(candidate, policy)
+        else {
+            continue;
+        };
+        if seen_paths.contains(&canonical_path) {
+            continue;
+        }
+        #[cfg(unix)]
+        {
+            let Ok(opened_metadata) = file.metadata() else {
+                continue;
+            };
+            if !opened_metadata.is_file()
+                || !seen_identities.insert((opened_metadata.dev(), opened_metadata.ino()))
+            {
+                continue;
+            }
+        }
+        if !seen_paths.insert(canonical_path.clone()) {
+            continue;
+        }
+        opened.push(SafeProfileExportFile {
+            canonical_path,
+            file,
+        });
+    }
+    opened
 }
 
 fn is_http_media_url(marker: &str) -> bool {
@@ -976,6 +1200,17 @@ impl MediaKind {
     }
 }
 
+/// A regular outbound media file that passed policy and payload validation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedOutboundMedia {
+    /// Canonical path of the validated regular file.
+    pub canonical_path: PathBuf,
+    /// Media type detected from the validated payload bytes.
+    pub kind: MediaKind,
+    /// Validated payload bytes, never larger than the caller's limit.
+    pub bytes: Vec<u8>,
+}
+
 /// Detect the media type of `bytes` from magic bytes.
 ///
 /// Detection is prefix-based and never panics on short or empty input.
@@ -1066,6 +1301,226 @@ pub fn validate_media_payload(bytes: &[u8], max_bytes: usize) -> HermesResult<()
     }
 }
 
+/// Read and validate a bounded outbound media file under an explicit policy.
+///
+/// `path` is opened through `open_verified_outbound_regular_file`, which first
+/// validates it with
+/// [`hermes_security::OutboundSafetyPolicy::check_outbound_upload`], pins its
+/// canonical parent directory with [`hermes_security::PathPolicy`], opens the
+/// file without following symlinks, verifies the opened descriptor is a
+/// regular file, re-validates the original caller path after opening, and
+/// requires the path metadata to match the opened descriptor's Unix `(dev,
+/// ino)` identity. Non-Unix targets fail closed.
+///
+/// `max_bytes` must be greater than zero. Empty files and files larger than
+/// `max_bytes` are refused, reads are bounded to at most `max_bytes + 1` bytes,
+/// and payload bytes are validated with [`validate_media_payload`] so
+/// executables, scripts, HTML/SVG/XML markup, and unknown formats are rejected
+/// fail-closed.
+pub fn read_safe_outbound_media_file(
+    path: &Path,
+    policy: &OutboundSafetyPolicy,
+    max_bytes: usize,
+) -> HermesResult<ValidatedOutboundMedia> {
+    if max_bytes == 0 {
+        return Err(HermesError::Validation(
+            "maximum outbound media size must be greater than zero".to_owned(),
+        ));
+    }
+    let (canonical_path, file) = open_verified_outbound_regular_file(path, policy)?;
+    let opened_metadata = file.metadata().map_err(HermesError::Io)?;
+    let byte_limit = u64::try_from(max_bytes).unwrap_or(u64::MAX);
+    if opened_metadata.len() > byte_limit {
+        return Err(HermesError::Validation(format!(
+            "outbound media file is {} bytes; the limit is {max_bytes}",
+            opened_metadata.len()
+        )));
+    }
+    let mut bytes = Vec::new();
+    let mut reader = file.take(byte_limit.saturating_add(1));
+    reader.read_to_end(&mut bytes).map_err(HermesError::Io)?;
+    if bytes.is_empty() {
+        return Err(HermesError::Validation(
+            "outbound media file must not be empty".to_owned(),
+        ));
+    }
+    if bytes.len() > max_bytes {
+        return Err(HermesError::Validation(format!(
+            "outbound media file is {} bytes; the limit is {max_bytes}",
+            bytes.len()
+        )));
+    }
+    validate_media_payload(&bytes, max_bytes)?;
+    let kind = sniff_media_kind(&bytes);
+    Ok(ValidatedOutboundMedia {
+        canonical_path,
+        kind,
+        bytes,
+    })
+}
+
+/// Validate and open an outbound regular file with descriptor-pinned identity.
+///
+/// The caller path is first validated with
+/// [`hermes_security::OutboundSafetyPolicy::check_outbound_upload`]. Its
+/// canonical parent is pinned with [`hermes_security::PathPolicy`] and the
+/// leaf is opened without following symlinks. The opened descriptor must be a
+/// regular file matching the validated file identity, the original caller
+/// path is re-validated after opening and must resolve to the same canonical
+/// path, and the canonical path is re-validated to ensure it still maps to
+/// the opened descriptor's Unix `(dev, ino)` identity.
+///
+/// Non-Unix targets fail closed because descriptor-pinned no-follow opens and
+/// inode identity checks require Unix.
+#[cfg(unix)]
+fn open_verified_outbound_regular_file(
+    path: &Path,
+    policy: &OutboundSafetyPolicy,
+) -> HermesResult<(PathBuf, File)> {
+    open_verified_outbound_regular_file_with_hooks(path, policy, || {}, || {})
+}
+
+/// Non-Unix targets cannot provide descriptor-pinned no-follow opens or inode
+/// identity checks, so outbound regular-file opening fails closed.
+#[cfg(not(unix))]
+fn open_verified_outbound_regular_file(
+    path: &Path,
+    policy: &OutboundSafetyPolicy,
+) -> HermesResult<(PathBuf, File)> {
+    let _ = (path, policy);
+    Err(HermesError::Security(
+        "safe descriptor-pinned outbound file open requires unix".to_owned(),
+    ))
+}
+
+/// Shared handle-bound open sequence with test hooks invoked after initial
+/// validation and after opening the descriptor.
+#[cfg(unix)]
+fn open_verified_outbound_regular_file_with_hooks<F, G>(
+    path: &Path,
+    policy: &OutboundSafetyPolicy,
+    mut after_initial_validation: F,
+    mut after_open: G,
+) -> HermesResult<(PathBuf, File)>
+where
+    F: FnMut(),
+    G: FnMut(),
+{
+    // (a) First validate the caller path and require an existing regular file.
+    let initial_canonical = policy
+        .check_outbound_upload(path)
+        .map_err(|denial| HermesError::Security(denial.to_string()))?;
+    let initial_metadata =
+        std::fs::symlink_metadata(&initial_canonical).map_err(HermesError::Io)?;
+    if !initial_metadata.is_file() {
+        return Err(HermesError::Security(
+            "outbound media target is not a regular file".to_owned(),
+        ));
+    }
+    after_initial_validation();
+
+    // (b) Pin the canonical parent directory and open the leaf with
+    // `O_NOFOLLOW`, confirming the resolved path equals the validated path.
+    let file = open_pinned_regular_file(&initial_canonical)?;
+
+    // (c) Verify the opened descriptor is a regular file bound to the
+    // validated inode.
+    let opened_metadata = file.metadata().map_err(HermesError::Io)?;
+    if !opened_metadata.is_file() || !same_file_identity(&initial_metadata, &opened_metadata) {
+        return Err(HermesError::Security(
+            "outbound media file changed during validation".to_owned(),
+        ));
+    }
+    after_open();
+
+    // (d) Re-validate the original caller path after opening and require it
+    // to resolve to the same canonical path.
+    let rechecked_canonical = policy.check_outbound_upload(path).map_err(|_| {
+        HermesError::Security("outbound media path changed during validation".to_owned())
+    })?;
+    if rechecked_canonical != initial_canonical {
+        return Err(HermesError::Security(
+            "outbound media path changed during validation".to_owned(),
+        ));
+    }
+
+    // (e) Require the current canonical target to remain a regular file bound
+    // to the opened descriptor's identity.
+    let current_metadata =
+        std::fs::symlink_metadata(&rechecked_canonical).map_err(HermesError::Io)?;
+    if !current_metadata.is_file() || !same_file_identity(&current_metadata, &opened_metadata) {
+        return Err(HermesError::Security(
+            "outbound media file changed during validation".to_owned(),
+        ));
+    }
+
+    // Re-validate the canonical path itself: it must map to itself and still
+    // identify the opened descriptor.
+    let validated_canonical = policy
+        .check_outbound_upload(&rechecked_canonical)
+        .map_err(|_| {
+            HermesError::Security("outbound media path changed during validation".to_owned())
+        })?;
+    if validated_canonical != rechecked_canonical {
+        return Err(HermesError::Security(
+            "outbound media path changed during validation".to_owned(),
+        ));
+    }
+    let rechecked_metadata =
+        std::fs::symlink_metadata(&validated_canonical).map_err(HermesError::Io)?;
+    if !rechecked_metadata.is_file() || !same_file_identity(&rechecked_metadata, &opened_metadata) {
+        return Err(HermesError::Security(
+            "outbound media file changed during validation".to_owned(),
+        ));
+    }
+
+    Ok((rechecked_canonical, file))
+}
+
+/// Open a canonical regular file without following a leaf symlink by pinning
+/// its parent directory with [`hermes_security::PathPolicy`].
+#[cfg(unix)]
+fn open_pinned_regular_file(canonical_path: &Path) -> HermesResult<File> {
+    let Some(parent) = canonical_path.parent() else {
+        return Err(HermesError::Security(
+            "outbound media target has no parent directory".to_owned(),
+        ));
+    };
+    let parent_metadata = std::fs::symlink_metadata(parent).map_err(HermesError::Io)?;
+    if parent_metadata.file_type().is_symlink() || !parent_metadata.is_dir() {
+        return Err(HermesError::Security(
+            "outbound media parent directory is not a real directory".to_owned(),
+        ));
+    }
+    let parent_policy = PathPolicy::new(parent).map_err(|_| {
+        HermesError::Security("outbound media parent directory could not be pinned".to_owned())
+    })?;
+    if parent_policy.root() != parent {
+        return Err(HermesError::Security(
+            "outbound media parent directory changed during validation".to_owned(),
+        ));
+    }
+    let (file, resolved) = parent_policy
+        .open_read_resolved(canonical_path)
+        .map_err(|_| {
+            HermesError::Security(
+                "outbound media file could not be opened without following symlinks".to_owned(),
+            )
+        })?;
+    if resolved.as_path() != canonical_path {
+        return Err(HermesError::Security(
+            "outbound media path changed during validation".to_owned(),
+        ));
+    }
+    Ok(file)
+}
+
+/// Compare Unix device and inode identity for two file metadata values.
+#[cfg(unix)]
+fn same_file_identity(left: &std::fs::Metadata, right: &std::fs::Metadata) -> bool {
+    left.dev() == right.dev() && left.ino() == right.ino()
+}
+
 /// ASCII case-insensitive substring search for a lowercase `needle`.
 fn contains_ascii_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
     if needle.is_empty() || haystack.len() < needle.len() {
@@ -1086,6 +1541,68 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt as _, symlink};
 
     use super::*;
+
+    const PNG_PAYLOAD: &[u8] = &[
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01, 0x02, 0x03,
+    ];
+    const PDF_DOCUMENT: &[u8] = b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n";
+
+    struct OutboundFixture {
+        temporary_directory: tempfile::TempDir,
+        workspace: PathBuf,
+        home: PathBuf,
+        active_profile: PathBuf,
+        root_profile: PathBuf,
+        sibling_profile: PathBuf,
+        policy: OutboundSafetyPolicy,
+    }
+
+    impl OutboundFixture {
+        fn new() -> Self {
+            let temporary_directory = tempfile::tempdir().unwrap();
+            let base = temporary_directory.path();
+            let workspace = base.join("workspace");
+            let home = base.join("operator-home");
+            let active_profile = base.join("profiles/active");
+            let root_profile = base.join("profiles/root");
+            let sibling_profile = base.join("profiles/sibling");
+            for directory in [
+                &workspace,
+                &home,
+                &active_profile,
+                &root_profile,
+                &sibling_profile,
+            ] {
+                std::fs::create_dir_all(directory).unwrap();
+            }
+            let policy = OutboundSafetyPolicy::from_profile_homes(
+                [home.clone()],
+                active_profile.clone(),
+                root_profile.clone(),
+                [sibling_profile.clone()],
+            );
+            Self {
+                temporary_directory,
+                workspace,
+                home,
+                active_profile,
+                root_profile,
+                sibling_profile,
+                policy,
+            }
+        }
+    }
+
+    fn path_string(path: &Path) -> String {
+        path.to_string_lossy().into_owned()
+    }
+
+    fn write_outbound_file(path: &Path, bytes: &[u8]) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, bytes).unwrap();
+    }
 
     #[test]
     fn plan_long_reply_returns_inline_within_chunk_limit_and_empty_for_blank() {
@@ -1674,5 +2191,587 @@ mod tests {
                 "https://example.com/a.png".to_owned(),
             ]
         );
+    }
+
+    #[test]
+    fn policy_marker_filter_blocks_broad_roots_credentials_and_device_paths() {
+        let fixture = OutboundFixture::new();
+        let workspace_file = path_string(&fixture.workspace.join("report.png"));
+        let blocked = vec![
+            "/".to_owned(),
+            path_string(&fixture.home),
+            path_string(&fixture.active_profile),
+            path_string(&fixture.home.join("backup/.ssh/id_ed25519")),
+            path_string(&fixture.workspace.join("_netrc")),
+            path_string(&fixture.workspace.join(".bashrc")),
+            path_string(&fixture.workspace.join(".zshrc")),
+            path_string(&fixture.workspace.join(".profile")),
+            r"\??\C:\secret.txt".to_owned(),
+            r"\\server\share\report.png".to_owned(),
+            "//server/share/report.png".to_owned(),
+            "C:CON".to_owned(),
+            "report/PRN.txt".to_owned(),
+        ];
+        let kept = filter_safe_media_markers_with_policy(blocked, &fixture.policy);
+        assert!(kept.is_empty(), "unexpected markers kept: {kept:?}");
+
+        let allowed =
+            filter_safe_media_markers_with_policy(vec![workspace_file.clone()], &fixture.policy);
+        assert_eq!(allowed, vec![workspace_file]);
+    }
+
+    #[test]
+    fn policy_marker_filter_blocks_active_root_and_sibling_hermes_stores() {
+        let fixture = OutboundFixture::new();
+        let protected = [
+            "config.yaml",
+            "sessions/session.json",
+            "browser-profile/default/preferences.json",
+            "platforms/pairing/request.json",
+            "skills/.hub/token.json",
+        ];
+        let mut markers = Vec::new();
+        for root in [
+            &fixture.active_profile,
+            &fixture.root_profile,
+            &fixture.sibling_profile,
+        ] {
+            for relative in protected {
+                markers.push(path_string(&root.join(relative)));
+            }
+        }
+        let kept = filter_safe_media_markers_with_policy(markers, &fixture.policy);
+        assert!(kept.is_empty(), "unexpected markers kept: {kept:?}");
+    }
+
+    #[test]
+    fn policy_marker_filter_allows_http_urls_and_workspace_files() {
+        let fixture = OutboundFixture::new();
+        let report = path_string(&fixture.workspace.join("report.png"));
+        let markers = vec![
+            "https://example.com/report.png".to_owned(),
+            report.clone(),
+            "http://example.com/chart.png".to_owned(),
+        ];
+        let kept = filter_safe_media_markers_with_policy(markers.clone(), &fixture.policy);
+        assert_eq!(kept, markers);
+    }
+
+    #[test]
+    fn extract_safe_media_markers_with_policy_strips_tokens_and_filters_targets() {
+        let fixture = OutboundFixture::new();
+        let report = path_string(&fixture.workspace.join("report.png"));
+        let hermes_config = path_string(&fixture.active_profile.join("config.yaml"));
+        let text = format!(
+            "before\nMEDIA:{report}\nMEDIA:{hermes_config}\nMEDIA:https://example.com/report.png\nafter"
+        );
+        let (cleaned, markers) = extract_safe_media_markers_with_policy(&text, &fixture.policy);
+        assert_eq!(cleaned, "before\nafter");
+        assert_eq!(
+            markers,
+            vec![report, "https://example.com/report.png".to_owned()]
+        );
+    }
+
+    #[test]
+    fn policy_only_marker_filter_rejects_every_tilde_local_marker() {
+        let fixture = OutboundFixture::new();
+        let tilde_markers = vec![
+            "~".to_owned(),
+            "~/report.png".to_owned(),
+            r"~\report.png".to_owned(),
+            "~user/report.png".to_owned(),
+            "~/.hermes/profiles/work/sessions/session.json".to_owned(),
+            r"~\.hermes\profiles\work\sessions\session.json".to_owned(),
+            "~/.hermes/platforms/pairing/tokens.json".to_owned(),
+            "~/.hermes/browser-profile/Cookies".to_owned(),
+            "~/.hermes/state.db".to_owned(),
+        ];
+        let kept = filter_safe_media_markers_with_policy(tilde_markers.clone(), &fixture.policy);
+        assert!(kept.is_empty(), "unexpected markers kept: {kept:?}");
+
+        let mut text = String::from("before\n");
+        for marker in &tilde_markers {
+            text.push_str("MEDIA:");
+            text.push_str(marker);
+            text.push('\n');
+        }
+        text.push_str("MEDIA:https://example.com/safe.png\nafter");
+        let (cleaned, extracted) = extract_safe_media_markers_with_policy(&text, &fixture.policy);
+        assert_eq!(cleaned, "before\nafter");
+        assert_eq!(extracted, vec!["https://example.com/safe.png".to_owned()]);
+    }
+
+    #[test]
+    fn home_marker_filter_blocks_policy_roots_rc_files_devices_and_hermes_stores() {
+        let fixture = OutboundFixture::new();
+        let workspace_file = path_string(&fixture.workspace.join("report.png"));
+        let mut markers = vec![
+            "/".to_owned(),
+            path_string(&fixture.home),
+            path_string(&fixture.home.join("_netrc")),
+            path_string(&fixture.home.join(".bashrc")),
+            path_string(&fixture.home.join(".zshrc")),
+            path_string(&fixture.home.join(".profile")),
+            r"\??\C:\secret.txt".to_owned(),
+            r"\\server\share\payload.png".to_owned(),
+            "C:CON".to_owned(),
+            path_string(&fixture.home.join(".hermes/config.yaml")),
+            path_string(&fixture.home.join(".hermes/sessions/session.json")),
+            path_string(
+                &fixture
+                    .home
+                    .join(".hermes/browser-profile/preferences.json"),
+            ),
+            path_string(&fixture.home.join(".hermes/platforms/pairing/request.json")),
+            path_string(&fixture.home.join(".hermes/skills/.hub/token.json")),
+        ];
+        markers.push(workspace_file.clone());
+        markers.push("https://example.com/report.png".to_owned());
+        let kept = filter_safe_media_markers(markers, Some(&fixture.home));
+        assert_eq!(
+            kept,
+            vec![workspace_file, "https://example.com/report.png".to_owned()]
+        );
+    }
+
+    #[test]
+    fn default_home_policy_marks_incomplete_profile_discovery() {
+        let fixture = OutboundFixture::new();
+        let defaults = default_outbound_policy(Some(&fixture.home));
+        assert!(!defaults.incomplete_profiles);
+
+        let hermes = fixture.home.join(".hermes");
+        std::fs::create_dir_all(&hermes).unwrap();
+        std::fs::write(hermes.join("profiles"), b"not a directory").unwrap();
+        let incomplete = default_outbound_policy(Some(&fixture.home));
+        assert!(incomplete.incomplete_profiles);
+    }
+
+    #[test]
+    fn incomplete_profile_discovery_fails_closed_for_all_local_markers() {
+        let fixture = OutboundFixture::new();
+        let external_profile = fixture.temporary_directory.path().join("external-profile");
+        write_outbound_file(
+            &external_profile.join("sessions/session.json"),
+            b"{\"secret\":true}",
+        );
+        write_outbound_file(&fixture.workspace.join("report.png"), PNG_PAYLOAD);
+
+        let hermes = fixture.home.join(".hermes");
+        let profiles_dir = hermes.join("profiles");
+        std::fs::create_dir_all(&hermes).unwrap();
+        std::fs::write(&profiles_dir, b"not a directory").unwrap();
+
+        let external_marker = path_string(&external_profile.join("sessions/session.json"));
+        let private_marker = "/srv/private/sessions/session.json".to_owned();
+        let workspace_marker = path_string(&fixture.workspace.join("report.png"));
+        let nested_marker = path_string(&profiles_dir.join("work/sessions/session.json"));
+        let remote_marker = "https://example.com/chart.png".to_owned();
+        let kept = filter_safe_media_markers(
+            vec![
+                external_marker,
+                private_marker,
+                workspace_marker,
+                nested_marker,
+                remote_marker.clone(),
+            ],
+            Some(&fixture.home),
+        );
+        assert_eq!(kept, vec![remote_marker]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn default_home_marker_filter_blocks_symlinked_profiles_and_resolved_targets() {
+        let fixture = OutboundFixture::new();
+        let external_profile = fixture.temporary_directory.path().join("external-profile");
+        let external_session = external_profile.join("sessions/session.json");
+        write_outbound_file(&external_session, b"{\"secret\":true}");
+        let profiles_dir = fixture.home.join(".hermes/profiles");
+        std::fs::create_dir_all(&profiles_dir).unwrap();
+        let work_profile = profiles_dir.join("work");
+        symlink(&external_profile, &work_profile).unwrap();
+
+        let lexical_marker = path_string(&work_profile.join("sessions/session.json"));
+        let resolved_marker = path_string(&external_session);
+        let kept = filter_safe_media_markers(
+            vec![
+                lexical_marker.clone(),
+                resolved_marker.clone(),
+                "https://example.com/report.png".to_owned(),
+            ],
+            Some(&fixture.home),
+        );
+        assert_eq!(kept, vec!["https://example.com/report.png".to_owned()]);
+
+        let text = format!("MEDIA:{lexical_marker}\nMEDIA:{resolved_marker}\nbody");
+        let (cleaned, extracted) = extract_safe_media_markers(&text, Some(&fixture.home));
+        assert_eq!(cleaned, "body");
+        assert!(
+            extracted.is_empty(),
+            "unexpected markers kept: {extracted:?}"
+        );
+    }
+
+    #[test]
+    fn read_safe_outbound_media_file_accepts_valid_png_and_pdf() {
+        let fixture = OutboundFixture::new();
+        let image_path = fixture.workspace.join("report.png");
+        let document_path = fixture.workspace.join("report.pdf");
+        write_outbound_file(&image_path, PNG_PAYLOAD);
+        write_outbound_file(&document_path, PDF_DOCUMENT);
+
+        let png = read_safe_outbound_media_file(&image_path, &fixture.policy, 1024).unwrap();
+        assert_eq!(
+            png.canonical_path,
+            std::fs::canonicalize(&image_path).unwrap()
+        );
+        assert_eq!(png.kind, MediaKind::Png);
+        assert_eq!(png.bytes, PNG_PAYLOAD);
+
+        let pdf = read_safe_outbound_media_file(&document_path, &fixture.policy, 1024).unwrap();
+        assert_eq!(
+            pdf.canonical_path,
+            std::fs::canonicalize(&document_path).unwrap()
+        );
+        assert_eq!(pdf.kind, MediaKind::Pdf);
+        assert_eq!(pdf.bytes, PDF_DOCUMENT);
+
+        assert!(matches!(
+            read_safe_outbound_media_file(&image_path, &fixture.policy, 0),
+            Err(HermesError::Validation(_))
+        ));
+        assert!(matches!(
+            read_safe_outbound_media_file(
+                &fixture.workspace.join("missing.png"),
+                &fixture.policy,
+                1024
+            ),
+            Err(HermesError::Security(_))
+        ));
+    }
+
+    #[test]
+    fn read_safe_outbound_media_file_rejects_credentials_and_symlinks_to_secrets() {
+        let fixture = OutboundFixture::new();
+        let ssh_key = fixture.home.join(".ssh/id_ed25519");
+        let env_file = fixture.workspace.join(".env");
+        let hermes_config = fixture.active_profile.join("config.yaml");
+        write_outbound_file(&ssh_key, PNG_PAYLOAD);
+        write_outbound_file(&env_file, PNG_PAYLOAD);
+        write_outbound_file(&hermes_config, PDF_DOCUMENT);
+
+        let home_string = path_string(&fixture.home);
+        for blocked in [&ssh_key, &env_file, &hermes_config] {
+            let error = read_safe_outbound_media_file(blocked, &fixture.policy, 1024).unwrap_err();
+            let message = error.to_string();
+            assert!(matches!(error, HermesError::Security(_)), "{message}");
+            assert!(!message.contains(home_string.as_str()), "{message}");
+        }
+
+        #[cfg(unix)]
+        {
+            let credential_alias = fixture.workspace.join("innocent.png");
+            symlink(&ssh_key, &credential_alias).unwrap();
+            let error = read_safe_outbound_media_file(&credential_alias, &fixture.policy, 1024)
+                .unwrap_err();
+            assert!(matches!(error, HermesError::Security(_)), "{error:?}");
+
+            let source_image = fixture.workspace.join("real.png");
+            write_outbound_file(&source_image, PNG_PAYLOAD);
+            let linked_image = fixture.workspace.join("linked.png");
+            symlink(&source_image, &linked_image).unwrap();
+            let loaded =
+                read_safe_outbound_media_file(&linked_image, &fixture.policy, 1024).unwrap();
+            assert_eq!(
+                loaded.canonical_path,
+                std::fs::canonicalize(&source_image).unwrap()
+            );
+            assert_eq!(loaded.kind, MediaKind::Png);
+        }
+    }
+
+    #[test]
+    fn read_safe_outbound_media_file_rejects_empty_and_oversized_files() {
+        let fixture = OutboundFixture::new();
+        let empty_path = fixture.workspace.join("empty.png");
+        write_outbound_file(&empty_path, b"");
+        assert!(matches!(
+            read_safe_outbound_media_file(&empty_path, &fixture.policy, 1024),
+            Err(HermesError::Validation(_))
+        ));
+
+        let mut oversized_payload = PNG_PAYLOAD.to_vec();
+        oversized_payload.extend_from_slice(&[0_u8; 128]);
+        let oversized_path = fixture.workspace.join("large.png");
+        write_outbound_file(&oversized_path, &oversized_payload);
+        assert!(matches!(
+            read_safe_outbound_media_file(&oversized_path, &fixture.policy, 64),
+            Err(HermesError::Validation(_))
+        ));
+
+        let boundary_path = fixture.workspace.join("boundary.png");
+        write_outbound_file(&boundary_path, PNG_PAYLOAD);
+        let loaded =
+            read_safe_outbound_media_file(&boundary_path, &fixture.policy, PNG_PAYLOAD.len())
+                .unwrap();
+        assert_eq!(loaded.bytes, PNG_PAYLOAD);
+        assert!(matches!(
+            read_safe_outbound_media_file(&boundary_path, &fixture.policy, PNG_PAYLOAD.len() - 1),
+            Err(HermesError::Validation(_))
+        ));
+    }
+
+    #[test]
+    fn read_safe_outbound_media_file_rejects_executables_and_markup_polyglots() {
+        let fixture = OutboundFixture::new();
+
+        let elf_path = fixture.workspace.join("tool.png");
+        write_outbound_file(&elf_path, b"\x7fELF\x02\x01\x01\x00");
+        let elf_error =
+            read_safe_outbound_media_file(&elf_path, &fixture.policy, 1024).unwrap_err();
+        assert!(
+            matches!(elf_error, HermesError::Security(_)),
+            "{elf_error:?}"
+        );
+
+        let script_path = fixture.workspace.join("script.png");
+        write_outbound_file(&script_path, b"#!/bin/sh\nrm -rf /\n");
+        assert!(matches!(
+            read_safe_outbound_media_file(&script_path, &fixture.policy, 1024),
+            Err(HermesError::Security(_))
+        ));
+
+        let mut polyglot = PNG_PAYLOAD.to_vec();
+        polyglot.extend_from_slice(b"<script>alert(1)</script>");
+        let polyglot_path = fixture.workspace.join("polyglot.png");
+        write_outbound_file(&polyglot_path, &polyglot);
+        let polyglot_error =
+            read_safe_outbound_media_file(&polyglot_path, &fixture.policy, 1024).unwrap_err();
+        assert!(
+            matches!(polyglot_error, HermesError::Security(_)),
+            "{polyglot_error:?}"
+        );
+
+        let mut svg_polyglot = PNG_PAYLOAD.to_vec();
+        svg_polyglot.extend_from_slice(b"<svg onload=alert(1)>");
+        let svg_path = fixture.workspace.join("vector.png");
+        write_outbound_file(&svg_path, &svg_polyglot);
+        assert!(matches!(
+            read_safe_outbound_media_file(&svg_path, &fixture.policy, 1024),
+            Err(HermesError::Security(_))
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_verified_outbound_regular_file_rejects_swaps_after_initial_policy_check() {
+        let fixture = OutboundFixture::new();
+
+        // Symlink replacement after initial validation fails O_NOFOLLOW open.
+        let symlink_target = fixture.workspace.join("symlink-target.png");
+        let symlink_benign = fixture.workspace.join("symlink-benign.png");
+        write_outbound_file(&symlink_target, PNG_PAYLOAD);
+        write_outbound_file(&symlink_benign, PNG_PAYLOAD);
+        let symlink_error = open_verified_outbound_regular_file_with_hooks(
+            &symlink_benign,
+            &fixture.policy,
+            || {
+                std::fs::remove_file(&symlink_benign).unwrap();
+                symlink(&symlink_target, &symlink_benign).unwrap();
+            },
+            || {},
+        )
+        .unwrap_err();
+        assert!(
+            matches!(symlink_error, HermesError::Security(_)),
+            "{symlink_error:?}"
+        );
+
+        // Regular-file replacement after initial validation changes the inode.
+        let swap_benign = fixture.workspace.join("swap-benign.png");
+        let swap_replacement = fixture.workspace.join("swap-replacement.png");
+        write_outbound_file(&swap_benign, PNG_PAYLOAD);
+        write_outbound_file(&swap_replacement, PDF_DOCUMENT);
+        let regular_error = open_verified_outbound_regular_file_with_hooks(
+            &swap_benign,
+            &fixture.policy,
+            || {
+                std::fs::rename(&swap_replacement, &swap_benign).unwrap();
+            },
+            || {},
+        )
+        .unwrap_err();
+        assert!(
+            matches!(regular_error, HermesError::Security(_)),
+            "{regular_error:?}"
+        );
+
+        // An unmodified path still opens through the same helper.
+        let clean = fixture.workspace.join("clean.png");
+        write_outbound_file(&clean, PNG_PAYLOAD);
+        let (canonical, mut file) =
+            open_verified_outbound_regular_file(&clean, &fixture.policy).unwrap();
+        assert_eq!(canonical, std::fs::canonicalize(&clean).unwrap());
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut file, &mut bytes).unwrap();
+        assert_eq!(bytes, PNG_PAYLOAD);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_verified_outbound_regular_file_rejects_swaps_after_open_before_recheck() {
+        let fixture = OutboundFixture::new();
+
+        // Replacing the path with another regular file after open changes the
+        // inode behind the descriptor before the post-open recheck.
+        let regular_benign = fixture.workspace.join("post-open-benign.png");
+        let regular_replacement = fixture.workspace.join("post-open-replacement.png");
+        write_outbound_file(&regular_benign, PNG_PAYLOAD);
+        write_outbound_file(&regular_replacement, PDF_DOCUMENT);
+        let regular_error = open_verified_outbound_regular_file_with_hooks(
+            &regular_benign,
+            &fixture.policy,
+            || {},
+            || {
+                std::fs::rename(&regular_replacement, &regular_benign).unwrap();
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(regular_error, HermesError::Security(_)),
+            "{regular_error:?}"
+        );
+
+        // Replacing the path with a symlink after open changes what the caller
+        // path resolves to before the post-open recheck.
+        let symlink_target = fixture.workspace.join("post-open-target.png");
+        let symlink_benign = fixture.workspace.join("post-open-symlink.png");
+        write_outbound_file(&symlink_target, PNG_PAYLOAD);
+        write_outbound_file(&symlink_benign, PNG_PAYLOAD);
+        let symlink_error = open_verified_outbound_regular_file_with_hooks(
+            &symlink_benign,
+            &fixture.policy,
+            || {},
+            || {
+                std::fs::remove_file(&symlink_benign).unwrap();
+                symlink(&symlink_target, &symlink_benign).unwrap();
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(symlink_error, HermesError::Security(_)),
+            "{symlink_error:?}"
+        );
+    }
+
+    #[test]
+    fn open_safe_profile_export_files_opens_safe_documents_and_skips_sensitive_entries() {
+        let fixture = OutboundFixture::new();
+        let safe_doc = fixture.workspace.join("report.md");
+        let notes = fixture.workspace.join("notes.txt");
+        let profile_doc = fixture.active_profile.join("profile-notes.md");
+        write_outbound_file(&safe_doc, b"# Report\n");
+        write_outbound_file(&notes, b"notes\n");
+        write_outbound_file(&profile_doc, b"# Profile\n");
+
+        let blocked = [
+            fixture.home.join(".env"),
+            fixture.active_profile.join("config.yaml"),
+            fixture.active_profile.join("sessions/session.json"),
+            fixture
+                .active_profile
+                .join("browser-profile/default/preferences.json"),
+            fixture
+                .active_profile
+                .join("platforms/pairing/request.json"),
+            fixture.home.join(".ssh/id_ed25519"),
+            fixture.home.join("_netrc"),
+            fixture.home.join(".zshrc"),
+        ];
+        for path in &blocked {
+            write_outbound_file(path, b"sensitive\n");
+        }
+
+        let directories = [
+            fixture.workspace.clone(),
+            fixture.home.clone(),
+            fixture.active_profile.clone(),
+            fixture.active_profile.join("sessions"),
+            fixture.active_profile.join("browser-profile"),
+            fixture.active_profile.join("platforms/pairing"),
+        ];
+        let missing = fixture.workspace.join("missing.md");
+
+        let mut candidates = vec![
+            fixture.active_profile.clone(),
+            missing,
+            safe_doc.clone(),
+            blocked[0].clone(),
+            notes.clone(),
+            safe_doc.clone(),
+        ];
+        candidates.extend(directories);
+        candidates.extend(blocked[1..].iter().cloned());
+        #[cfg(unix)]
+        {
+            let hard_link = fixture.workspace.join("report-hardlink.md");
+            std::fs::hard_link(&safe_doc, &hard_link).unwrap();
+            candidates.push(hard_link);
+        }
+        candidates.push(profile_doc.clone());
+
+        let mut opened = open_safe_profile_export_files(candidates, &fixture.policy);
+        let paths = opened
+            .iter()
+            .map(|entry| entry.canonical_path.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            paths,
+            vec![
+                std::fs::canonicalize(&safe_doc).unwrap(),
+                std::fs::canonicalize(&notes).unwrap(),
+                std::fs::canonicalize(&profile_doc).unwrap(),
+            ]
+        );
+
+        let mut report_bytes = Vec::new();
+        std::io::Read::read_to_end(&mut opened[0].file, &mut report_bytes).unwrap();
+        assert_eq!(report_bytes, b"# Report\n");
+        let mut note_bytes = Vec::new();
+        std::io::Read::read_to_end(&mut opened[1].file, &mut note_bytes).unwrap();
+        assert_eq!(note_bytes, b"notes\n");
+        let mut profile_bytes = Vec::new();
+        std::io::Read::read_to_end(&mut opened[2].file, &mut profile_bytes).unwrap();
+        assert_eq!(profile_bytes, b"# Profile\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_safe_profile_export_files_skips_symlinks() {
+        let fixture = OutboundFixture::new();
+        let safe_doc = fixture.workspace.join("report.md");
+        write_outbound_file(&safe_doc, b"# Report\n");
+        let secret = fixture.home.join(".ssh/id_ed25519");
+        write_outbound_file(&secret, b"secret\n");
+
+        let credential_link = fixture.workspace.join("secret-link.md");
+        symlink(&secret, &credential_link).unwrap();
+        let linked_doc = fixture.workspace.join("safe-link.md");
+        symlink(&safe_doc, &linked_doc).unwrap();
+
+        let mut opened = open_safe_profile_export_files(
+            [linked_doc, credential_link, safe_doc.clone()],
+            &fixture.policy,
+        );
+        assert_eq!(opened.len(), 1);
+        assert_eq!(
+            opened[0].canonical_path,
+            std::fs::canonicalize(&safe_doc).unwrap()
+        );
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut opened[0].file, &mut bytes).unwrap();
+        assert_eq!(bytes, b"# Report\n");
     }
 }

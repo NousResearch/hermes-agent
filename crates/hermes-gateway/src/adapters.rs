@@ -35,6 +35,11 @@ use tokio::sync::Semaphore;
 use zeroize::Zeroizing;
 
 use crate::stream::PrefixStableStreamer;
+use crate::telegram_media::{
+    MAX_TELEGRAM_MEDIA_BYTES, MAX_TELEGRAM_MEDIA_ID_LEN, TelegramFileDownloadUrl,
+    TelegramInboundMediaRef, extract_telegram_media_refs, is_valid_telegram_media_id,
+    validate_telegram_file_path,
+};
 
 /// Maximum number of concurrent blocking DNS lookups permitted across adapters.
 const MAX_CONCURRENT_DNS_LOOKUPS: usize = 16;
@@ -403,6 +408,30 @@ pub struct TelegramIncomingMessage {
     pub chat: TelegramChat,
     /// UTF-8 message text; non-text updates carry `None`.
     pub text: Option<String>,
+    /// Caption supplied for an attached media object.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
+    /// Voice-note metadata supplied by Telegram.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<serde_json::Value>,
+    /// Audio-track metadata supplied by Telegram.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<serde_json::Value>,
+    /// Available photo-size metadata supplied by Telegram.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub photo: Option<serde_json::Value>,
+    /// Generic document metadata supplied by Telegram.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<serde_json::Value>,
+    /// Video metadata supplied by Telegram.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<serde_json::Value>,
+    /// Animation metadata supplied by Telegram.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub animation: Option<serde_json::Value>,
+    /// Sticker metadata supplied by Telegram.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sticker: Option<serde_json::Value>,
     /// Forum topic identifier for messages sent inside a Telegram topic.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_thread_id: Option<i64>,
@@ -433,6 +462,39 @@ pub struct TelegramIncomingMessage {
 }
 
 impl TelegramIncomingMessage {
+    /// Extract every validated media reference carried by this message.
+    #[must_use]
+    pub fn media_refs(&self) -> Vec<TelegramInboundMediaRef> {
+        let mut message = serde_json::Map::new();
+        for (field, value) in [
+            ("voice", self.voice.as_ref()),
+            ("audio", self.audio.as_ref()),
+            ("photo", self.photo.as_ref()),
+            ("document", self.document.as_ref()),
+            ("video", self.video.as_ref()),
+            ("animation", self.animation.as_ref()),
+            ("sticker", self.sticker.as_ref()),
+        ] {
+            if let Some(value) = value {
+                message.insert(field.to_owned(), value.clone());
+            }
+        }
+        extract_telegram_media_refs(&serde_json::Value::Object(message))
+    }
+
+    /// Return non-blank message text, falling back to a non-blank media caption.
+    #[must_use]
+    pub fn effective_text(&self) -> Option<&str> {
+        self.text
+            .as_deref()
+            .filter(|text| !text.trim().is_empty())
+            .or_else(|| {
+                self.caption
+                    .as_deref()
+                    .filter(|text| !text.trim().is_empty())
+            })
+    }
+
     /// Whether Telegram marked this message as forwarded through current or legacy fields.
     pub fn is_forwarded(&self) -> bool {
         self.forward_origin.is_some()
@@ -447,6 +509,21 @@ impl TelegramIncomingMessage {
     pub fn is_private_chat(&self) -> bool {
         self.chat.chat_type.as_deref() == Some("private")
     }
+}
+
+/// Validated file metadata returned by Telegram's `getFile` method.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct TelegramFileInfo {
+    /// Opaque identifier of the downloadable file.
+    pub file_id: String,
+    /// Stable cross-client identifier, when Telegram supplied one.
+    #[serde(default)]
+    pub file_unique_id: Option<String>,
+    /// Declared file size in bytes, when Telegram supplied one.
+    #[serde(default)]
+    pub file_size: Option<u64>,
+    /// Relative path used to download the file from the Bot API endpoint.
+    pub file_path: String,
 }
 
 /// Telegram's maximum byte length for one inline-keyboard `callback_data` value.
@@ -721,6 +798,149 @@ impl TelegramAdapter {
             allowed_updates: &["message", "callback_query"],
         };
         self.api_request("getUpdates", &payload, timeout_secs).await
+    }
+
+    /// Fetch and validate metadata for one downloadable Telegram file.
+    ///
+    /// # Errors
+    ///
+    /// Returns a validation error for an unsafe identifier, a Bot API or transport
+    /// error for a failed request, or a protocol error for unsafe response metadata.
+    pub async fn get_file(&self, file_id: &str) -> HermesResult<TelegramFileInfo> {
+        if !is_valid_telegram_media_id(file_id) {
+            return Err(HermesError::Validation(format!(
+                "Telegram file id must be non-empty printable ASCII without whitespace and at most {MAX_TELEGRAM_MEDIA_ID_LEN} bytes"
+            )));
+        }
+        let info: TelegramFileInfo = self
+            .api_request("getFile", &serde_json::json!({"file_id": file_id}), 0)
+            .await?;
+        if !is_valid_telegram_media_id(&info.file_id) {
+            return Err(HermesError::Protocol(
+                "Telegram getFile returned an invalid file id".to_owned(),
+            ));
+        }
+        validate_telegram_file_path(&info.file_path).map_err(|error| {
+            HermesError::Protocol(format!(
+                "Telegram getFile returned an unsafe file path: {error}"
+            ))
+        })?;
+        if info
+            .file_size
+            .is_some_and(|size| size > MAX_TELEGRAM_MEDIA_BYTES)
+        {
+            return Err(HermesError::Protocol(format!(
+                "Telegram getFile declared a file larger than {MAX_TELEGRAM_MEDIA_BYTES} bytes"
+            )));
+        }
+        Ok(info)
+    }
+
+    /// Download one Telegram file into memory with a hard streamed byte limit.
+    ///
+    /// Redirects are not followed, declared lengths above the cap are rejected
+    /// before reading, and every error is scrubbed of the Bot API credential.
+    ///
+    /// # Errors
+    ///
+    /// Returns a validation error for an unsafe path, a security error if URL parsing
+    /// changes the exact download path, or a protocol, transport, or size error when
+    /// the file cannot be downloaded within the enforced limit.
+    pub async fn download_file(&self, file_path: &str, max_bytes: u64) -> HermesResult<Vec<u8>> {
+        let result = async {
+            validate_telegram_file_path(file_path)
+                .map_err(|error| HermesError::Validation(error.to_owned()))?;
+            #[cfg(test)]
+            let download_url = if self.allow_private {
+                TelegramFileDownloadUrl::new_for_loopback(
+                    &self.api_base,
+                    self.bot_token.as_str(),
+                    file_path,
+                )
+            } else {
+                TelegramFileDownloadUrl::new(&self.api_base, self.bot_token.as_str(), file_path)
+            };
+            #[cfg(not(test))]
+            let download_url =
+                TelegramFileDownloadUrl::new(&self.api_base, self.bot_token.as_str(), file_path);
+            let download_url =
+                download_url.map_err(|error| HermesError::Validation(error.to_owned()))?;
+            let request_url = download_url.expose_request_url();
+            let (url, addrs) = resolve_and_validate_url_bounded(
+                request_url.as_str(),
+                self.allow_private,
+                "Telegram file download",
+            )
+            .await?;
+            let path_changed = || {
+                HermesError::Security(
+                    "Telegram file download URL path changed during parsing".to_owned(),
+                )
+            };
+            let mut expected_url =
+                reqwest::Url::parse(&self.api_base).map_err(|_| path_changed())?;
+            {
+                let mut segments = expected_url
+                    .path_segments_mut()
+                    .map_err(|()| path_changed())?;
+                let credential_path = format!("bot{}", self.bot_token.as_str());
+                segments.pop_if_empty().push("file").push(&credential_path);
+                for segment in file_path.split('/') {
+                    segments.push(segment);
+                }
+            }
+            if url.path() != expected_url.path()
+                || url.query().is_some()
+                || url.fragment().is_some()
+            {
+                return Err(path_changed());
+            }
+            let client = telegram_http_client(url.domain(), &addrs, Duration::from_secs(30))?;
+            let mut response = client.get(url).send().await.map_err(|error| {
+                HermesError::Provider(format!(
+                    "Telegram file download transport failure: {}",
+                    error.without_url()
+                ))
+            })?;
+            let status = response.status();
+            if !status.is_success() {
+                return Err(HermesError::Provider(format!(
+                    "Telegram file download returned HTTP {status}"
+                )));
+            }
+
+            let cap = max_bytes.min(MAX_TELEGRAM_MEDIA_BYTES);
+            if response
+                .content_length()
+                .is_some_and(|content_length| content_length > cap)
+            {
+                return Err(HermesError::Protocol(format!(
+                    "Telegram file download exceeds the {cap}-byte limit"
+                )));
+            }
+            let cap = usize::try_from(cap).unwrap_or(usize::MAX);
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(|error| {
+                HermesError::Provider(format!(
+                    "Telegram file download response read failed: {}",
+                    error.without_url()
+                ))
+            })? {
+                if bytes.len().saturating_add(chunk.len()) > cap {
+                    return Err(HermesError::Protocol(format!(
+                        "Telegram file download exceeds the {cap}-byte limit"
+                    )));
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(bytes)
+        }
+        .await;
+        result.map_err(|error| redact_telegram_error(error, self.bot_token.as_str()))
+    }
+
+    pub(crate) fn scrub_sensitive_text(&self, text: &str) -> String {
+        scrub_telegram_text(text, self.bot_token.as_str())
     }
 
     /// Send a Telegram chat action such as the `typing` indicator.
@@ -3564,22 +3784,10 @@ fn scrub_telegram_text(text: &str, token: &str) -> String {
     Redactor::redact_text(&replaced, None)
 }
 
-/// Strip control characters (`\r`, `\n`, `\t` -> `' '`; drop other controls)
+/// Normalize line separators to spaces, remove controls and invisible formatting,
 /// and truncate UTF-8 safely to at most `max_bytes` bytes.
 pub(crate) fn sanitize_error_text(text: &str, max_bytes: usize) -> String {
-    let mut out = String::with_capacity(text.len().min(max_bytes));
-    for ch in text.chars() {
-        let mapped = match ch {
-            '\r' | '\n' | '\t' => ' ',
-            c if c.is_control() => continue,
-            c => c,
-        };
-        if out.len().saturating_add(mapped.len_utf8()) > max_bytes {
-            break;
-        }
-        out.push(mapped);
-    }
-    out
+    crate::telegram_media::sanitize_telegram_inline_text(text, max_bytes)
 }
 
 fn map_error_message(error: HermesError, scrub: impl Fn(String) -> String) -> HermesError {
@@ -3621,7 +3829,7 @@ mod tests {
     use axum::extract::{Path, State};
     use axum::http::StatusCode;
     use axum::response::{IntoResponse, Response};
-    use axum::routing::post;
+    use axum::routing::{get, post};
     use axum::{Json, Router};
     use hermes_core::HermesError;
     use serde_json::{Value, json};
@@ -3813,6 +4021,12 @@ mod tests {
         assert!(clean.len() <= MAX_SANITIZED_ERROR_BYTES);
         assert!(!clean.chars().any(char::is_control));
         assert!(clean.starts_with("line1   line2[31mred "));
+
+        let hostile = sanitize_error_text(
+            "left\u{202E}\u{2066}\u{200B}\u{E0001}middle\u{2028}right\u{0085}next\u{2029}end",
+            MAX_SANITIZED_ERROR_BYTES,
+        );
+        assert_eq!(hostile, "leftmiddle right next end");
     }
 
     #[test]
@@ -4831,6 +5045,309 @@ mod tests {
         assert!(!is_telegram_http_400(&HermesError::Provider(
             "echoed HTTP 400 in description".to_owned(),
         )));
+
+        server.abort();
+    }
+
+    const MEDIA_TEST_TOKEN: &str = "123456:media_Test_Token-98765";
+
+    async fn telegram_media_bot_request(
+        Path((token, method)): Path<(String, String)>,
+        Json(payload): Json<Value>,
+    ) -> Response {
+        let file_id = payload
+            .get("file_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if method != "getFile" {
+            return Json(json!({"ok": false, "description": "unexpected method"})).into_response();
+        }
+        if file_id == "api-error" {
+            return Json(json!({
+                "ok": false,
+                "error_code": 400,
+                "description": format!("failed with credential {token}"),
+            }))
+            .into_response();
+        }
+        let result = match file_id {
+            "traversal" => json!({
+                "file_id": file_id,
+                "file_path": "../secret",
+            }),
+            _ if file_id.starts_with("encoded-") => json!({
+                "file_id": file_id,
+                "file_path": file_id.trim_start_matches("encoded-"),
+            }),
+            "oversized" => json!({
+                "file_id": file_id,
+                "file_path": "voice/oversized.ogg",
+                "file_size": super::MAX_TELEGRAM_MEDIA_BYTES + 1,
+            }),
+            _ => json!({
+                "file_id": file_id,
+                "file_unique_id": "voice-unique-1",
+                "file_path": "voice/note.ogg",
+                "file_size": 5,
+            }),
+        };
+        Json(json!({"ok": true, "result": result})).into_response()
+    }
+
+    async fn telegram_media_download(
+        State(requests): State<Arc<Mutex<Vec<String>>>>,
+        Path((token, path)): Path<(String, String)>,
+    ) -> Response {
+        requests.lock().unwrap().push(path.clone());
+        match path.as_str() {
+            "voice/note.ogg" => Body::from(b"voice".to_vec()).into_response(),
+            "voice/chunked.ogg" => {
+                let chunks = vec![
+                    Ok::<Vec<u8>, std::convert::Infallible>(b"chunk-".to_vec()),
+                    Ok(b"oversized".to_vec()),
+                ];
+                Body::from_stream(futures_util::stream::iter(chunks)).into_response()
+            }
+            "voice/redirect.ogg" => Response::builder()
+                .status(StatusCode::FOUND)
+                .header("location", format!("/file/{token}/voice/note.ogg"))
+                .body(Body::empty())
+                .unwrap(),
+            "voice/error.ogg" => (
+                StatusCode::BAD_GATEWAY,
+                format!("download failed with credential {token}"),
+            )
+                .into_response(),
+            _ => StatusCode::NOT_FOUND.into_response(),
+        }
+    }
+
+    async fn spawn_telegram_media_api()
+    -> (Arc<Mutex<Vec<String>>>, String, tokio::task::JoinHandle<()>) {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let app = Router::new()
+            .route("/bot{token}/{method}", post(telegram_media_bot_request))
+            .route("/file/{token}/{*path}", get(telegram_media_download))
+            .with_state(Arc::clone(&requests));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (requests, format!("http://{address}"), server)
+    }
+
+    fn telegram_media_adapter(api_base: &str) -> super::TelegramAdapter {
+        super::TelegramAdapter::with_loopback_api_base(
+            MEDIA_TEST_TOKEN,
+            api_base,
+            "media-test-pairing",
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn incoming_message_extracts_media_and_uses_caption_compatibly() {
+        let mut message: super::TelegramIncomingMessage = serde_json::from_value(json!({
+            "message_id": 7,
+            "from": {"id": 42, "is_bot": false},
+            "chat": {"id": 42, "type": "private"},
+            "text": null,
+            "caption": "describe this",
+            "voice": {
+                "file_id": "voice-1",
+                "file_unique_id": "voice-unique-1",
+                "mime_type": "audio/ogg",
+                "file_size": 5
+            },
+            "photo": [
+                {"file_id": "photo-small", "file_size": 10, "width": 20, "height": 20},
+                {"file_id": "photo-large", "file_size": 20, "width": 40, "height": 40}
+            ]
+        }))
+        .unwrap();
+
+        assert_eq!(message.effective_text(), Some("describe this"));
+        let refs = message.media_refs();
+        assert_eq!(refs.len(), 2);
+        assert_eq!(
+            refs[0].kind,
+            crate::telegram_media::TelegramInboundMediaKind::Voice
+        );
+        assert_eq!(refs[0].file_id, "voice-1");
+        assert_eq!(
+            refs[1].kind,
+            crate::telegram_media::TelegramInboundMediaKind::Photo
+        );
+        assert_eq!(refs[1].file_id, "photo-large");
+
+        message.text = Some("body text".to_owned());
+        assert_eq!(message.effective_text(), Some("body text"));
+        message.text = Some(String::new());
+        assert_eq!(message.effective_text(), Some("describe this"));
+        message.text = Some(" \t\r\n".to_owned());
+        assert_eq!(message.effective_text(), Some("describe this"));
+        message.caption = Some(" \n\t".to_owned());
+        assert_eq!(message.effective_text(), None);
+        message.caption = None;
+        assert_eq!(message.effective_text(), None);
+
+        let serialized = serde_json::to_value(&message).unwrap();
+        for field in ["audio", "document", "video", "animation", "sticker"] {
+            assert!(serialized.get(field).is_none(), "unexpected {field}");
+        }
+        let legacy: super::TelegramIncomingMessage = serde_json::from_value(json!({
+            "message_id": 8,
+            "from": {"id": 42, "is_bot": false},
+            "chat": {"id": 42, "type": "private"},
+            "text": "legacy"
+        }))
+        .unwrap();
+        assert_eq!(legacy.media_refs(), Vec::new());
+        assert_eq!(legacy.effective_text(), Some("legacy"));
+    }
+
+    #[tokio::test]
+    async fn telegram_get_file_and_download_file_happy_path() {
+        let (_requests, api_base, server) = spawn_telegram_media_api().await;
+        let adapter = telegram_media_adapter(&api_base);
+
+        let info = adapter.get_file("voice-1").await.unwrap();
+        assert_eq!(info.file_id, "voice-1");
+        assert_eq!(info.file_unique_id.as_deref(), Some("voice-unique-1"));
+        assert_eq!(info.file_size, Some(5));
+        assert_eq!(info.file_path, "voice/note.ogg");
+        let bytes = adapter
+            .download_file(&info.file_path, super::MAX_TELEGRAM_MEDIA_BYTES)
+            .await
+            .unwrap();
+        assert_eq!(bytes, b"voice");
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn telegram_get_file_rejects_invalid_ids_unsafe_paths_and_large_metadata() {
+        let (requests, api_base, server) = spawn_telegram_media_api().await;
+        let adapter = telegram_media_adapter(&api_base);
+        let oversized_id = "x".repeat(super::MAX_TELEGRAM_MEDIA_ID_LEN + 1);
+        for file_id in [
+            "",
+            "has space",
+            "line\nbreak",
+            "non-ascii-é",
+            oversized_id.as_str(),
+        ] {
+            let error = adapter.get_file(file_id).await.unwrap_err();
+            assert!(matches!(error, HermesError::Validation(_)), "{file_id:?}");
+        }
+        assert!(requests.lock().unwrap().is_empty());
+
+        let traversal = adapter.get_file("traversal").await.unwrap_err();
+        assert!(matches!(traversal, HermesError::Protocol(_)));
+        assert!(!traversal.to_string().contains(MEDIA_TEST_TOKEN));
+        for path in [
+            "voice/%2e%2e/secret",
+            "voice/.%2e/secret",
+            "voice/%2e./secret",
+            "voice/%2e%2e%2fsecret",
+            "voice/%5csecret",
+            "voice/%00secret",
+            "voice/%0asecret",
+            "voice/%3fsecret",
+            "voice/%23secret",
+            "voice/%252e%252e/secret",
+        ] {
+            let error = adapter
+                .get_file(&format!("encoded-{path}"))
+                .await
+                .unwrap_err();
+            assert!(matches!(error, HermesError::Protocol(_)), "{path:?}");
+            assert!(!error.to_string().contains(MEDIA_TEST_TOKEN), "{path:?}");
+        }
+        let oversized = adapter.get_file("oversized").await.unwrap_err();
+        assert!(matches!(oversized, HermesError::Protocol(_)));
+        let api_error = adapter.get_file("api-error").await.unwrap_err().to_string();
+        assert!(!api_error.contains(MEDIA_TEST_TOKEN), "{api_error}");
+        assert!(api_error.contains("[REDACTED]"), "{api_error}");
+        assert!(requests.lock().unwrap().is_empty());
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn telegram_download_file_enforces_declared_and_streamed_caps() {
+        let (_requests, api_base, server) = spawn_telegram_media_api().await;
+        let adapter = telegram_media_adapter(&api_base);
+
+        let declared = adapter
+            .download_file("voice/note.ogg", 4)
+            .await
+            .unwrap_err();
+        assert!(matches!(declared, HermesError::Protocol(_)));
+        let streamed = adapter
+            .download_file("voice/chunked.ogg", 8)
+            .await
+            .unwrap_err();
+        assert!(matches!(streamed, HermesError::Protocol(_)));
+        assert!(streamed.to_string().contains("8-byte limit"));
+        let traversal = adapter.download_file("../secret", 8).await.unwrap_err();
+        assert!(matches!(traversal, HermesError::Validation(_)));
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn telegram_download_file_rejects_percent_encoded_paths_before_io() {
+        let (requests, api_base, server) = spawn_telegram_media_api().await;
+        let adapter = telegram_media_adapter(&api_base);
+
+        for path in [
+            "voice/%2e%2e/secret",
+            "voice/.%2e/secret",
+            "voice/%2e./secret",
+            "voice/%2e%2e%2fsecret",
+            "voice/%5csecret",
+            "voice/%00secret",
+            "voice/%0asecret",
+            "voice/%3fsecret",
+            "voice/%23secret",
+            "voice/%252e%252e/secret",
+        ] {
+            let error = adapter.download_file(path, 32).await.unwrap_err();
+            assert!(matches!(error, HermesError::Validation(_)), "{path:?}");
+            assert!(!error.to_string().contains(MEDIA_TEST_TOKEN), "{path:?}");
+        }
+        assert_eq!(requests.lock().unwrap().clone(), Vec::<String>::new());
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn telegram_download_file_refuses_redirects_and_scrubs_errors() {
+        let (requests, api_base, server) = spawn_telegram_media_api().await;
+        let adapter = telegram_media_adapter(&api_base);
+
+        let redirect = adapter
+            .download_file("voice/redirect.ogg", 32)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(redirect.contains("302"), "{redirect}");
+        assert!(!redirect.contains(MEDIA_TEST_TOKEN), "{redirect}");
+        assert_eq!(
+            requests.lock().unwrap().as_slice(),
+            ["voice/redirect.ogg".to_owned()],
+            "the redirect target must never be requested"
+        );
+
+        let failed = adapter
+            .download_file("voice/error.ogg", 32)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(!failed.contains(MEDIA_TEST_TOKEN), "{failed}");
+        assert!(failed.contains("502"), "{failed}");
 
         server.abort();
     }

@@ -20,8 +20,10 @@
 //!   thread replies, and chunked JSON sends.
 //!
 //! [`delivery`] provides the shared outbound plumbing: UTF-8-boundary-safe
-//! text chunking, a bounded idempotent delivery ledger, and a media sniffer
-//! that rejects executable/HTML polyglot payloads.
+//! text chunking, a bounded idempotent delivery ledger, a media sniffer that
+//! rejects executable/HTML polyglot payloads, and outbound marker, profile
+//! export, and media-file path safety enforced with
+//! [`hermes_security::OutboundSafetyPolicy`].
 //!
 //! Security invariants (mirroring `hermes-gateway`):
 //!
@@ -63,9 +65,11 @@ use url::Url;
 pub use delivery::{
     DEFAULT_LONG_REPLY_PREVIEW_CHARS, DEFAULT_MAX_INLINE_CHUNKS, DeliveryLedger, DeliveryRecord,
     DeliveryStatus, LONG_REPLY_CONTENT_TYPE, LongReplyPlan, MAX_LEDGER_ENTRIES,
-    MAX_LONG_REPLY_BYTES, MediaKind, chunk_platform_text, plan_long_reply,
-    sanitize_attachment_stem, sniff_media_kind, validate_media_payload,
-    write_long_reply_attachment,
+    MAX_LONG_REPLY_BYTES, MediaKind, SafeProfileExportFile, ValidatedOutboundMedia,
+    chunk_platform_text, extract_safe_media_markers_with_policy,
+    filter_safe_media_markers_with_policy, open_safe_profile_export_files, plan_long_reply,
+    read_safe_outbound_media_file, sanitize_attachment_stem, sniff_media_kind,
+    validate_media_payload, write_long_reply_attachment,
 };
 pub use matrix::{MatrixAdapter, MatrixConfig};
 pub use mattermost::{MattermostAdapter, MattermostConfig};

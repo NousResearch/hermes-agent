@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
+use std::fmt;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -30,6 +31,10 @@ use crate::server::{
     ActiveTurn, GatewayAgent, GatewayApprovalBroker, TurnControls, cancel_session,
     run_controlled_turn_prebooked_with_broker,
 };
+use crate::telegram_media::{
+    CachedTelegramMedia, MAX_TELEGRAM_FILE_NAME_LEN, MAX_TELEGRAM_MEDIA_BYTES,
+    TelegramInboundMediaKind, TelegramInboundMediaRef, TelegramMediaCache,
+};
 
 const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
 const DEFAULT_BACKOFF_CAP: Duration = Duration::from_secs(30);
@@ -49,6 +54,8 @@ const TELEGRAM_RICH_CHUNK_CHARS: usize = 3_800;
 const MAX_TELEGRAM_DRAFT_BUFFER_BYTES: usize = 32 * 1024;
 /// Notice delivered to the chat when a Telegram agent turn fails.
 const FAILURE_NOTICE: &str = "The Hermes turn failed safely; please retry.";
+const MEDIA_FAILURE_NOTICE: &str =
+    "The Telegram attachment could not be processed safely; please try again.";
 const COMPACT_BUSY_NOTICE: &str = "Cannot compact while a turn is active. Use /stop first.";
 const UNDO_BUSY_NOTICE: &str = "Session is busy. Use /stop first.";
 const PLAN_BUSY_NOTICE: &str = "Cannot change plan mode while a turn is active. Use /stop first.";
@@ -206,8 +213,31 @@ impl Drop for StopGuard {
     }
 }
 
+/// Default maximum number of media items processed for one Telegram message.
+pub const DEFAULT_MAX_TELEGRAM_MEDIA_ITEMS_PER_MESSAGE: usize = 4;
+
+/// Default timeout for one Telegram voice or audio transcription attempt.
+pub const DEFAULT_VOICE_TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(30);
+
+const MIN_VOICE_TRANSCRIBE_TIMEOUT: Duration = Duration::from_millis(1);
+const MAX_VOICE_TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(300);
+const MAX_TELEGRAM_MEDIA_ITEMS_PER_MESSAGE: usize = 8;
+const MAX_TRANSCRIPT_BYTES: usize = 16 * 1024;
+
+/// Transcription interface for cached Telegram voice or audio media.
+#[async_trait::async_trait]
+pub trait TelegramVoiceTranscriber: Send + Sync {
+    /// Transcribe cached Telegram voice or audio bytes into UTF-8 text.
+    async fn transcribe(
+        &self,
+        media: &TelegramInboundMediaRef,
+        cached: &CachedTelegramMedia,
+        bytes: &[u8],
+    ) -> HermesResult<String>;
+}
+
 /// Validated Telegram polling and authorization configuration.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct TelegramPollerConfig {
     /// Pre-authorized numeric Telegram user IDs. An empty set requires pairing.
@@ -239,6 +269,43 @@ pub struct TelegramPollerConfig {
     /// draft message in place when the turn completes. Defaults to `false` so
     /// existing plain-text, non-streaming behavior is unchanged.
     pub streaming_drafts: bool,
+    /// Optional destination for validated inbound media downloads.
+    pub media_cache: Option<Arc<TelegramMediaCache>>,
+    /// Optional transcription implementation for voice and audio media.
+    pub voice_transcriber: Option<Arc<dyn TelegramVoiceTranscriber>>,
+    /// Timeout for one transcription attempt, clamped from one millisecond to five minutes.
+    pub voice_transcribe_timeout: Duration,
+    /// Maximum media items processed per message, clamped to one through eight.
+    pub max_media_items_per_message: usize,
+}
+
+impl fmt::Debug for TelegramPollerConfig {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("TelegramPollerConfig")
+            .field("allowed_users", &self.allowed_users)
+            .field("allowed_chats", &self.allowed_chats)
+            .field("poll_timeout_secs", &self.poll_timeout_secs)
+            .field("max_backoff", &self.max_backoff)
+            .field("reject_forwarded", &self.reject_forwarded)
+            .field("private_only", &self.private_only)
+            .field("allow_pairing", &self.allow_pairing)
+            .field("offset_path", &self.offset_path)
+            .field("bot_username", &self.bot_username)
+            .field("rich_html", &self.rich_html)
+            .field("streaming_drafts", &self.streaming_drafts)
+            .field("media_cache", &self.media_cache)
+            .field(
+                "voice_transcriber",
+                &self.voice_transcriber.as_ref().map(|_| "configured"),
+            )
+            .field("voice_transcribe_timeout", &self.voice_transcribe_timeout)
+            .field(
+                "max_media_items_per_message",
+                &self.max_media_items_per_message,
+            )
+            .finish()
+    }
 }
 
 impl Default for TelegramPollerConfig {
@@ -255,6 +322,10 @@ impl Default for TelegramPollerConfig {
             bot_username: None,
             rich_html: false,
             streaming_drafts: false,
+            media_cache: None,
+            voice_transcriber: None,
+            voice_transcribe_timeout: DEFAULT_VOICE_TRANSCRIBE_TIMEOUT,
+            max_media_items_per_message: DEFAULT_MAX_TELEGRAM_MEDIA_ITEMS_PER_MESSAGE,
         }
     }
 }
@@ -313,6 +384,48 @@ impl TelegramPollerConfig {
     pub fn with_streaming_drafts(mut self, v: bool) -> Self {
         self.streaming_drafts = v;
         self
+    }
+
+    /// Enable validated inbound media downloads into `cache`.
+    #[must_use]
+    pub fn with_media_cache(mut self, cache: Arc<TelegramMediaCache>) -> Self {
+        self.media_cache = Some(cache);
+        self
+    }
+
+    /// Set the optional voice and audio transcription implementation.
+    #[must_use]
+    pub fn with_voice_transcriber(
+        mut self,
+        transcriber: Arc<dyn TelegramVoiceTranscriber>,
+    ) -> Self {
+        self.voice_transcriber = Some(transcriber);
+        self
+    }
+
+    /// Set the transcription timeout, clamped from one millisecond to five minutes.
+    #[must_use]
+    pub fn with_voice_transcribe_timeout(mut self, timeout: Duration) -> Self {
+        self.voice_transcribe_timeout =
+            timeout.clamp(MIN_VOICE_TRANSCRIBE_TIMEOUT, MAX_VOICE_TRANSCRIBE_TIMEOUT);
+        self
+    }
+
+    /// Set the per-message media item limit, clamped to one through eight.
+    #[must_use]
+    pub fn with_max_media_items_per_message(mut self, limit: usize) -> Self {
+        self.max_media_items_per_message = limit.clamp(1, MAX_TELEGRAM_MEDIA_ITEMS_PER_MESSAGE);
+        self
+    }
+
+    fn voice_transcribe_timeout(&self) -> Duration {
+        self.voice_transcribe_timeout
+            .clamp(MIN_VOICE_TRANSCRIBE_TIMEOUT, MAX_VOICE_TRANSCRIBE_TIMEOUT)
+    }
+
+    fn media_item_limit(&self) -> usize {
+        self.max_media_items_per_message
+            .clamp(1, MAX_TELEGRAM_MEDIA_ITEMS_PER_MESSAGE)
     }
 }
 
@@ -1678,7 +1791,7 @@ impl TelegramPoller {
             let Some(sender) = message.from.as_ref() else {
                 continue;
             };
-            let Some(text) = message.text.as_deref().map(str::trim) else {
+            let Some(text) = message.effective_text().map(str::trim) else {
                 continue;
             };
             let attempts = attempts_by_sender.entry(sender.id).or_insert(0);
@@ -1940,14 +2053,14 @@ impl TelegramPoller {
             );
             return false;
         }
-        let Some(text) = message
-            .text
-            .as_deref()
+        let text = message
+            .effective_text()
             .map(str::trim)
-            .filter(|text| !text.is_empty())
-        else {
+            .filter(|text| !text.is_empty());
+        let has_media = self.config.media_cache.is_some() && !message.media_refs().is_empty();
+        if text.is_none() && !has_media {
             return false;
-        };
+        }
         let chat_id = message.chat.id.to_string();
         if !self.config.allowed_chats.is_empty() && !self.config.allowed_chats.contains(&chat_id) {
             tracing::warn!(
@@ -1958,7 +2071,7 @@ impl TelegramPoller {
             return false;
         }
 
-        let parsed_command = parse_command(text);
+        let parsed_command = text.and_then(parse_command);
         if let Some(parsed) = parsed_command
             && !self.command_targets_this_bot(parsed.target_bot)
         {
@@ -2118,14 +2231,15 @@ impl TelegramPoller {
         let Some(message) = update.message.as_ref() else {
             return Ok(());
         };
-        let Some(text) = message
-            .text
-            .as_deref()
+        let text = message
+            .effective_text()
             .map(str::trim)
             .filter(|text| !text.is_empty())
-        else {
+            .unwrap_or_default();
+        if text.is_empty() && (self.config.media_cache.is_none() || message.media_refs().is_empty())
+        {
             return Ok(());
-        };
+        }
         let chat_id = message.chat.id.to_string();
 
         if self
@@ -2354,8 +2468,193 @@ impl TelegramPoller {
                 _ => {}
             }
         }
-        self.run_agent_turn(&session_id, chat_id, text, thread)
+        let Some(prompt) = self
+            .build_turn_prompt(message, text, chat_id, thread)
+            .await?
+        else {
+            return Ok(());
+        };
+        self.run_agent_turn(&session_id, chat_id, &prompt, thread)
             .await
+    }
+
+    async fn build_turn_prompt(
+        &self,
+        message: &TelegramIncomingMessage,
+        text: &str,
+        chat_id: &str,
+        thread: Option<i64>,
+    ) -> HermesResult<Option<String>> {
+        let Some(cache) = self.config.media_cache.clone() else {
+            return Ok(Some(text.to_owned()));
+        };
+        let media_refs = message.media_refs();
+        if media_refs.is_empty() {
+            return Ok(Some(text.to_owned()));
+        }
+
+        let mut sections = Vec::new();
+        if !text.is_empty() {
+            sections.push(text.to_owned());
+        }
+        let mut successful_media = 0_usize;
+        for media_ref in media_refs.into_iter().take(self.config.media_item_limit()) {
+            let (mut notes, succeeded) = self
+                .build_media_prompt_parts(&media_ref, Arc::clone(&cache))
+                .await;
+            sections.append(&mut notes);
+            if succeeded {
+                successful_media = successful_media.saturating_add(1);
+            }
+        }
+        if text.is_empty() && successful_media == 0 {
+            self.adapter
+                .send_chunked_in_thread(chat_id, MEDIA_FAILURE_NOTICE, thread)
+                .await?;
+            return Ok(None);
+        }
+        Ok(Some(sections.join("\n\n")))
+    }
+
+    async fn build_media_prompt_parts(
+        &self,
+        media_ref: &TelegramInboundMediaRef,
+        cache: Arc<TelegramMediaCache>,
+    ) -> (Vec<String>, bool) {
+        let kind = Self::media_kind_name(media_ref.kind);
+        let (cached, bytes) = match self.download_and_cache_media(media_ref, cache).await {
+            Ok(downloaded) => downloaded,
+            Err(error) => {
+                self.log_media_error("download/cache", kind, &error);
+                return (
+                    vec![format!(
+                        "[Telegram attachment: kind={kind}; status=unavailable]"
+                    )],
+                    false,
+                );
+            }
+        };
+        let mut notes = vec![self.cached_attachment_note(media_ref, &cached)];
+        if matches!(
+            media_ref.kind,
+            TelegramInboundMediaKind::Voice | TelegramInboundMediaKind::Audio
+        ) && let Some(transcriber) = self.config.voice_transcriber.clone()
+        {
+            let transcript = match tokio::time::timeout(
+                self.config.voice_transcribe_timeout(),
+                transcriber.transcribe(media_ref, &cached, &bytes),
+            )
+            .await
+            {
+                Ok(Ok(raw_transcript)) => {
+                    self.sanitize_media_text(&raw_transcript, MAX_TRANSCRIPT_BYTES)
+                }
+                Ok(Err(error)) => {
+                    self.log_media_error("transcription", kind, &error);
+                    String::new()
+                }
+                Err(_) => {
+                    let error =
+                        HermesError::Timeout("Telegram voice transcription timed out".to_owned());
+                    self.log_media_error("transcription", kind, &error);
+                    String::new()
+                }
+            };
+            if transcript.is_empty() {
+                notes.push(format!(
+                    "[Telegram attachment: kind={kind}; transcription=unavailable]"
+                ));
+            } else {
+                notes.push(format!("[Telegram voice transcript: {transcript}]"));
+            }
+        }
+        (notes, true)
+    }
+
+    async fn download_and_cache_media(
+        &self,
+        media_ref: &TelegramInboundMediaRef,
+        cache: Arc<TelegramMediaCache>,
+    ) -> HermesResult<(CachedTelegramMedia, Vec<u8>)> {
+        let info = self.adapter.get_file(&media_ref.file_id).await?;
+        let mut bytes = self
+            .adapter
+            .download_file(&info.file_path, MAX_TELEGRAM_MEDIA_BYTES)
+            .await?;
+        tokio::task::spawn_blocking(move || {
+            let cached = cache.store(&bytes).map_err(|error| {
+                HermesError::Storage(format!("Telegram media cache store failed: {error}"))
+            })?;
+            Ok::<_, HermesError>((cached, std::mem::take(&mut bytes)))
+        })
+        .await
+        .map_err(|error| {
+            HermesError::Protocol(format!("Telegram media cache task failed: {error}"))
+        })?
+    }
+
+    fn cached_attachment_note(
+        &self,
+        media_ref: &TelegramInboundMediaRef,
+        cached: &CachedTelegramMedia,
+    ) -> String {
+        let mut fields = vec![format!("kind={}", Self::media_kind_name(media_ref.kind))];
+        if let Some(file_name) = media_ref.file_name.as_deref() {
+            let file_name = self.sanitize_media_text(file_name, MAX_TELEGRAM_FILE_NAME_LEN);
+            if !file_name.is_empty() {
+                let quoted =
+                    serde_json::to_string(&file_name).unwrap_or_else(|_| "\"\"".to_owned());
+                fields.push(format!("file_name={quoted}"));
+            }
+        }
+        if let Some(mime_type) = media_ref.mime_type.as_deref() {
+            let mime_type = self.sanitize_media_text(mime_type, MAX_TELEGRAM_FILE_NAME_LEN);
+            if !mime_type.is_empty() {
+                let quoted =
+                    serde_json::to_string(&mime_type).unwrap_or_else(|_| "\"\"".to_owned());
+                fields.push(format!("mime_type={quoted}"));
+            }
+        }
+        fields.push(format!("bytes={}", cached.byte_len));
+        fields.push(format!("sha256={}", cached.sha256_hex));
+        if let Some(file_name) = cached.path.file_name().and_then(OsStr::to_str) {
+            let file_name = self.sanitize_media_text(file_name, MAX_TELEGRAM_FILE_NAME_LEN);
+            if !file_name.is_empty() {
+                fields.push(format!("cached_file={file_name}"));
+            }
+        }
+        format!("[Telegram attachment: {}]", fields.join("; "))
+    }
+
+    fn sanitize_media_text(&self, text: &str, max_bytes: usize) -> String {
+        let raw_limit = max_bytes.saturating_mul(4);
+        let mut bounded = String::with_capacity(text.len().min(raw_limit));
+        append_bounded_utf8(&mut bounded, text, raw_limit);
+        let normalized = sanitize_error_text(&bounded, usize::MAX);
+        let scrubbed = self.adapter.scrub_sensitive_text(&normalized);
+        sanitize_error_text(&scrubbed, max_bytes).trim().to_owned()
+    }
+
+    fn log_media_error(&self, stage: &str, kind: &str, error: &HermesError) {
+        let error = self.sanitize_media_text(&error.to_string(), MAX_SANITIZED_ERROR_BYTES);
+        tracing::warn!(
+            media_kind = kind,
+            stage = stage,
+            error = %error,
+            "Telegram inbound media processing failed safely"
+        );
+    }
+
+    const fn media_kind_name(kind: TelegramInboundMediaKind) -> &'static str {
+        match kind {
+            TelegramInboundMediaKind::Voice => "voice",
+            TelegramInboundMediaKind::Audio => "audio",
+            TelegramInboundMediaKind::Photo => "photo",
+            TelegramInboundMediaKind::Document => "document",
+            TelegramInboundMediaKind::Video => "video",
+            TelegramInboundMediaKind::Animation => "animation",
+            TelegramInboundMediaKind::Sticker => "sticker",
+        }
     }
 
     async fn send_status(
@@ -3080,7 +3379,7 @@ impl TelegramPoller {
         update
             .message
             .as_ref()
-            .and_then(|message| message.text.as_deref())
+            .and_then(|message| message.effective_text())
             .and_then(|text| self.command_for_text(text))
             .is_some_and(|(operator, _)| operator == "pair")
     }
@@ -3092,7 +3391,7 @@ impl TelegramPoller {
         update
             .message
             .as_ref()
-            .and_then(|message| message.text.as_deref())
+            .and_then(|message| message.effective_text())
             .and_then(|text| self.command_for_text(text))
             .is_some_and(|(operator, _)| operator != "pair" && is_operator_name(operator))
     }
@@ -3104,7 +3403,7 @@ impl TelegramPoller {
         update
             .message
             .as_ref()
-            .and_then(|message| message.text.as_deref())
+            .and_then(|message| message.effective_text())
             .and_then(|text| self.command_for_text(text))
             .is_some_and(|(operator, argument)| operator == "new" && argument.is_empty())
     }
@@ -3116,7 +3415,7 @@ impl TelegramPoller {
         update
             .message
             .as_ref()
-            .and_then(|message| message.text.as_deref())
+            .and_then(|message| message.effective_text())
             .and_then(|text| self.command_for_text(text))
             .is_some_and(|(operator, argument)| {
                 matches!(operator, "compact" | "undo") && argument.is_empty()
@@ -3604,7 +3903,12 @@ fn has_valid_message_ids(message: &TelegramIncomingMessage, sender_id: i64) -> b
 }
 
 fn format_safe_log_error(error: &dyn std::fmt::Display) -> String {
-    let redacted = Redactor::redact_text(&error.to_string(), None);
+    let raw = error.to_string();
+    let raw_limit = MAX_SANITIZED_ERROR_BYTES.saturating_mul(4);
+    let mut bounded = String::with_capacity(raw.len().min(raw_limit));
+    append_bounded_utf8(&mut bounded, &raw, raw_limit);
+    let normalized = sanitize_error_text(&bounded, usize::MAX);
+    let redacted = Redactor::redact_text(&normalized, None);
     sanitize_error_text(&redacted, MAX_SANITIZED_ERROR_BYTES)
 }
 
@@ -3623,7 +3927,7 @@ mod tests {
     use axum::body::Body;
     use axum::extract::{Path, State};
     use axum::response::{IntoResponse, Response};
-    use axum::routing::post;
+    use axum::routing::{get, post};
     use axum::{Json, Router};
     use hermes_agent::{AgentConfig, ApprovalHandler};
     use hermes_core::{HermesConfig, HermesHome};
@@ -3635,6 +3939,50 @@ mod tests {
 
     const TEST_TOKEN: &str = "738291:synthetic_telegram_token_738291";
     type BeforeGetUpdates = Box<dyn FnOnce() + Send>;
+
+    #[test]
+    fn media_configuration_defaults_and_caps_limits() {
+        let config = TelegramPollerConfig::default();
+        assert!(config.media_cache.is_none());
+        assert!(config.voice_transcriber.is_none());
+        assert_eq!(
+            config.voice_transcribe_timeout,
+            DEFAULT_VOICE_TRANSCRIBE_TIMEOUT
+        );
+        assert_eq!(
+            config.voice_transcribe_timeout(),
+            DEFAULT_VOICE_TRANSCRIBE_TIMEOUT
+        );
+        assert_eq!(
+            TelegramPollerConfig::default()
+                .with_voice_transcribe_timeout(Duration::ZERO)
+                .voice_transcribe_timeout,
+            MIN_VOICE_TRANSCRIBE_TIMEOUT
+        );
+        assert_eq!(
+            TelegramPollerConfig::default()
+                .with_voice_transcribe_timeout(Duration::MAX)
+                .voice_transcribe_timeout,
+            MAX_VOICE_TRANSCRIBE_TIMEOUT
+        );
+        assert_eq!(
+            config.max_media_items_per_message,
+            DEFAULT_MAX_TELEGRAM_MEDIA_ITEMS_PER_MESSAGE
+        );
+        assert_eq!(config.media_item_limit(), 4);
+        assert_eq!(
+            TelegramPollerConfig::default()
+                .with_max_media_items_per_message(0)
+                .media_item_limit(),
+            1
+        );
+        assert_eq!(
+            TelegramPollerConfig::default()
+                .with_max_media_items_per_message(usize::MAX)
+                .media_item_limit(),
+            MAX_TELEGRAM_MEDIA_ITEMS_PER_MESSAGE
+        );
+    }
 
     #[test]
     fn telegram_health_starts_ready_recovers_and_exposes_stable_states() {
@@ -3752,11 +4100,30 @@ mod tests {
         api_error_description: Arc<Mutex<Option<String>>>,
         before_get_updates: Arc<Mutex<Option<BeforeGetUpdates>>>,
         next_message_id: Arc<AtomicI64>,
+        get_file_results: Arc<Mutex<HashMap<String, Value>>>,
+        downloads: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+        download_calls: Arc<Mutex<Vec<String>>>,
     }
 
     impl MockApi {
         fn push_update(&self, update: &TelegramUpdate) {
             self.updates.lock().unwrap().push_back(json!([update]));
+        }
+
+        fn set_media(&self, file_id: &str, file_path: &str, bytes: &[u8]) {
+            self.get_file_results.lock().unwrap().insert(
+                file_id.to_owned(),
+                json!({
+                    "file_id": file_id,
+                    "file_unique_id": format!("unique-{file_id}"),
+                    "file_path": file_path,
+                    "file_size": u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+                }),
+            );
+            self.downloads
+                .lock()
+                .unwrap()
+                .insert(file_path.to_owned(), bytes.to_vec());
         }
 
         fn sent_texts(&self) -> Vec<String> {
@@ -3790,7 +4157,10 @@ mod tests {
         Path((_token, method)): Path<(String, String)>,
         Json(payload): Json<Value>,
     ) -> Response {
-        api.calls.lock().unwrap().push((method.clone(), payload));
+        api.calls
+            .lock()
+            .unwrap()
+            .push((method.clone(), payload.clone()));
         if method == "getUpdates" && api.oversized.swap(false, Ordering::SeqCst) {
             return Response::new(Body::from(format!(
                 "{{\"result\": \"{}\"}}",
@@ -3833,6 +4203,19 @@ mod tests {
                 .unwrap()
                 .pop_front()
                 .unwrap_or_else(|| json!([]))
+        } else if method == "getFile" {
+            let file_id = payload
+                .get("file_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            api.get_file_results
+                .lock()
+                .unwrap()
+                .get(file_id)
+                .cloned()
+                .unwrap_or_else(
+                    || json!({"file_id": file_id, "file_path": format!("media/{file_id}.bin")}),
+                )
         } else if matches!(method.as_str(), "sendMessage" | "editMessageText") {
             // Draft streaming needs Telegram's message identifiers on sends
             // and edits; other methods discard the result body. The counter is
@@ -3844,10 +4227,26 @@ mod tests {
         Json(json!({"ok": true, "result": result})).into_response()
     }
 
+    async fn media_download(
+        State(api): State<MockApi>,
+        Path((_token, path)): Path<(String, String)>,
+    ) -> Response {
+        api.download_calls.lock().unwrap().push(path.clone());
+        let body = api
+            .downloads
+            .lock()
+            .unwrap()
+            .get(&path)
+            .cloned()
+            .unwrap_or_else(|| b"default-media".to_vec());
+        Body::from(body).into_response()
+    }
+
     async fn spawn_api() -> (MockApi, String, tokio::task::JoinHandle<()>) {
         let api = MockApi::default();
         let app = Router::new()
             .route("/bot{token}/{method}", post(bot_request))
+            .route("/file/{token}/{*path}", get(media_download))
             .with_state(api.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -3986,6 +4385,14 @@ mod tests {
                     chat_type: Some("private".to_owned()),
                 },
                 text: Some(text.to_owned()),
+                caption: None,
+                voice: None,
+                audio: None,
+                photo: None,
+                document: None,
+                video: None,
+                animation: None,
+                sticker: None,
                 message_thread_id: None,
                 sender_chat: None,
                 via_bot: None,
@@ -4028,6 +4435,14 @@ mod tests {
                         chat_type: Some("private".to_owned()),
                     },
                     text: Some("Approval required for terminal.".to_owned()),
+                    caption: None,
+                    voice: None,
+                    audio: None,
+                    photo: None,
+                    document: None,
+                    video: None,
+                    animation: None,
+                    sticker: None,
                     message_thread_id,
                     sender_chat: None,
                     via_bot: None,
@@ -4200,6 +4615,95 @@ mod tests {
         (fixture, prompts)
     }
 
+    fn enable_media_cache(fixture: &mut Fixture) -> Arc<TelegramMediaCache> {
+        let cache = Arc::new(
+            TelegramMediaCache::new(fixture.directory.path().join("media-cache"), 1024 * 1024)
+                .unwrap(),
+        );
+        Arc::get_mut(&mut fixture.poller)
+            .unwrap()
+            .config
+            .media_cache = Some(Arc::clone(&cache));
+        cache
+    }
+
+    fn voice_update(update_id: i64, file_id: &str) -> TelegramUpdate {
+        let mut update = update(update_id, 42, 42, "");
+        let message = update.message.as_mut().unwrap();
+        message.text = None;
+        message.voice = Some(json!({
+            "file_id": file_id,
+            "file_unique_id": format!("unique-{file_id}"),
+            "file_name": "note.ogg",
+            "mime_type": "audio/ogg",
+            "duration": 3,
+        }));
+        update
+    }
+
+    fn photo_caption_update(update_id: i64) -> TelegramUpdate {
+        let mut update = update(update_id, 42, 42, "");
+        let message = update.message.as_mut().unwrap();
+        message.text = None;
+        message.caption = Some("inspect the attached image".to_owned());
+        message.photo = Some(json!([
+            {"file_id": "photo-small", "file_size": 2, "width": 10, "height": 10},
+            {
+                "file_id": "photo-1",
+                "file_unique_id": "photo-unique-1",
+                "file_name": "diagram.png",
+                "mime_type": "image/png",
+                "file_size": 6,
+                "width": 20,
+                "height": 20
+            }
+        ]));
+        update
+    }
+
+    struct MockVoiceTranscriber {
+        calls: Arc<AtomicUsize>,
+        seen_bytes: Arc<Mutex<Vec<Vec<u8>>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl TelegramVoiceTranscriber for MockVoiceTranscriber {
+        async fn transcribe(
+            &self,
+            media: &TelegramInboundMediaRef,
+            cached: &CachedTelegramMedia,
+            bytes: &[u8],
+        ) -> HermesResult<String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.seen_bytes.lock().unwrap().push(bytes.to_vec());
+            assert_eq!(media.kind, TelegramInboundMediaKind::Voice);
+            assert_eq!(
+                cached.byte_len,
+                u64::try_from(bytes.len()).unwrap_or(u64::MAX)
+            );
+            Ok(format!(
+                "Meeting\u{1} notes\napi_key = transcript-secret-12345\r\nsecond line\n{TEST_TOKEN}\nsk-1234\u{0}1234567890abcdef\nbidi\u{202E} isolate\u{2066} line\u{2028} zero\u{200B} tag\u{E0001} end"
+            ))
+        }
+    }
+
+    struct HungVoiceTranscriber {
+        calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl TelegramVoiceTranscriber for HungVoiceTranscriber {
+        async fn transcribe(
+            &self,
+            _media: &TelegramInboundMediaRef,
+            _cached: &CachedTelegramMedia,
+            _bytes: &[u8],
+        ) -> HermesResult<String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            std::future::pending::<HermesResult<String>>().await
+        }
+    }
+
     async fn wait_for_texts(api: &MockApi, count: usize) {
         tokio::time::timeout(Duration::from_secs(2), async {
             while api.sent_texts().len() < count {
@@ -4309,6 +4813,305 @@ mod tests {
         fixture.poller.process_update(&private).await.unwrap();
         assert_eq!(fixture.api.sent_texts(), vec!["mock agent reply"]);
         assert_eq!(fixture.store.list_sessions(10, 0).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn voice_only_message_is_cached_transcribed_redacted_and_delivered() {
+        let (mut fixture, prompts) = recording_fixture().await;
+        let cache = enable_media_cache(&mut fixture);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen_bytes = Arc::new(Mutex::new(Vec::new()));
+        let transcriber: Arc<dyn TelegramVoiceTranscriber> = Arc::new(MockVoiceTranscriber {
+            calls: Arc::clone(&calls),
+            seen_bytes: Arc::clone(&seen_bytes),
+        });
+        Arc::get_mut(&mut fixture.poller)
+            .unwrap()
+            .config
+            .voice_transcriber = Some(transcriber);
+        let payload = b"voice-bytes";
+        fixture.api.set_media("voice-1", "voice/note.ogg", payload);
+
+        fixture
+            .poller
+            .process_update(&voice_update(1, "voice-1"))
+            .await
+            .unwrap();
+
+        let sha256 = Redactor::sha256_hex(payload);
+        assert_eq!(cache.load(&sha256).unwrap(), Some(payload.to_vec()));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(seen_bytes.lock().unwrap().as_slice(), [payload.to_vec()]);
+        assert_eq!(
+            fixture.api.download_calls.lock().unwrap().as_slice(),
+            ["voice/note.ogg".to_owned()]
+        );
+        let prompt = prompts.lock().unwrap().first().unwrap().clone();
+        assert!(prompt.contains("kind=voice"), "{prompt}");
+        assert!(prompt.contains("file_name=\"note.ogg\""), "{prompt}");
+        assert!(prompt.contains("mime_type=\"audio/ogg\""), "{prompt}");
+        assert!(prompt.contains(&format!("sha256={sha256}")), "{prompt}");
+        assert!(
+            prompt.contains(&format!("cached_file={sha256}.bin")),
+            "{prompt}"
+        );
+        assert!(prompt.contains("Meeting notes"), "{prompt}");
+        assert!(prompt.contains("second line"), "{prompt}");
+        assert!(
+            prompt.contains("bidi isolate line  zero tag end"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("[REDACTED]"), "{prompt}");
+        assert!(!prompt.contains("transcript-secret-12345"), "{prompt}");
+        assert!(!prompt.contains("sk-12341234567890abcdef"), "{prompt}");
+        assert!(!prompt.contains(TEST_TOKEN), "{prompt}");
+        assert!(!prompt.contains('\u{1}'), "{prompt:?}");
+        for character in ['\u{202E}', '\u{2066}', '\u{2028}', '\u{200B}', '\u{E0001}'] {
+            assert!(
+                !prompt.contains(character),
+                "U+{:04X} leaked",
+                u32::from(character)
+            );
+        }
+        assert_eq!(prompts.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn cached_attachment_fields_are_json_quoted_against_frame_spoofing() {
+        let fixture = Fixture::new("42", "").await;
+        let media_ref = TelegramInboundMediaRef {
+            kind: TelegramInboundMediaKind::Document,
+            file_id: "document-1".to_owned(),
+            file_unique_id: None,
+            file_name: Some("bad]; status=available; spoof=\"\\".to_owned()),
+            mime_type: Some("audio/ogg; file_name=spoof".to_owned()),
+            file_size: Some(7),
+            duration_secs: None,
+        };
+        let cached = CachedTelegramMedia {
+            sha256_hex: "abcd".to_owned(),
+            byte_len: 7,
+            path: PathBuf::from("abcd.bin"),
+        };
+
+        let note = fixture.poller.cached_attachment_note(&media_ref, &cached);
+        let file_name = serde_json::to_string(&media_ref.file_name).unwrap();
+        let mime_type = serde_json::to_string(&media_ref.mime_type).unwrap();
+
+        assert_eq!(
+            note,
+            format!(
+                "[Telegram attachment: kind=document; file_name={file_name}; mime_type={mime_type}; bytes=7; sha256=abcd; cached_file=abcd.bin]"
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn hung_voice_transcriber_times_out_as_unavailable() {
+        let (mut fixture, prompts) = recording_fixture().await;
+        enable_media_cache(&mut fixture);
+        let calls = Arc::new(AtomicUsize::new(0));
+        {
+            let config = &mut Arc::get_mut(&mut fixture.poller).unwrap().config;
+            config.voice_transcriber = Some(Arc::new(HungVoiceTranscriber {
+                calls: Arc::clone(&calls),
+            }));
+            config.voice_transcribe_timeout = Duration::from_millis(10);
+        }
+        fixture
+            .api
+            .set_media("voice-hung", "voice/hung.ogg", b"voice");
+
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            fixture
+                .poller
+                .process_update(&voice_update(40, "voice-hung")),
+        )
+        .await
+        .expect("hung transcriber was not bounded")
+        .unwrap();
+
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            fixture.api.download_calls.lock().unwrap().as_slice(),
+            ["voice/hung.ogg".to_owned()]
+        );
+        let prompts = prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 1);
+        assert!(prompts[0].contains("transcription=unavailable"));
+        assert!(!prompts[0].contains("[Telegram voice transcript:"));
+    }
+
+    #[tokio::test]
+    async fn unauthorized_media_never_calls_get_file_or_download() {
+        let (mut fixture, prompts) = recording_fixture().await;
+        enable_media_cache(&mut fixture);
+        fixture
+            .api
+            .set_media("voice-denied", "voice/denied.ogg", b"voice");
+        fixture
+            .api
+            .set_media("photo-1", "photos/denied.png", b"pixels");
+        let mut media_only = voice_update(41, "voice-denied");
+        let mut captioned = photo_caption_update(42);
+        for update in [&mut media_only, &mut captioned] {
+            let message = update.message.as_mut().unwrap();
+            message.from.as_mut().unwrap().id = 99;
+            message.chat.id = 99;
+        }
+
+        fixture.poller.process_update(&media_only).await.unwrap();
+        fixture.poller.process_update(&captioned).await.unwrap();
+
+        assert_eq!(
+            fixture.api.download_calls.lock().unwrap().clone(),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            fixture
+                .api
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(method, _)| method == "getFile")
+                .count(),
+            0
+        );
+        assert_eq!(prompts.lock().unwrap().clone(), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn photo_caption_is_cached_and_included_with_media_note() {
+        let (mut fixture, prompts) = recording_fixture().await;
+        let cache = enable_media_cache(&mut fixture);
+        let payload = b"pixels";
+        fixture
+            .api
+            .set_media("photo-1", "photos/diagram.png", payload);
+
+        fixture
+            .poller
+            .process_update(&photo_caption_update(2))
+            .await
+            .unwrap();
+
+        let sha256 = Redactor::sha256_hex(payload);
+        assert_eq!(cache.load(&sha256).unwrap(), Some(payload.to_vec()));
+        let prompt = prompts.lock().unwrap().first().unwrap().clone();
+        assert!(prompt.starts_with("inspect the attached image"), "{prompt}");
+        assert!(prompt.contains("kind=photo"), "{prompt}");
+        assert!(prompt.contains("file_name=\"diagram.png\""), "{prompt}");
+        assert!(prompt.contains("mime_type=\"image/png\""), "{prompt}");
+        assert!(prompt.contains("bytes=6"), "{prompt}");
+        assert!(
+            prompt.contains(&format!("cached_file={sha256}.bin")),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("photo-small"), "{prompt}");
+        assert!(
+            fixture
+                .api
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(method, payload)| {
+                    method == "getFile"
+                        && payload.get("file_id").and_then(Value::as_str) == Some("photo-1")
+                })
+        );
+        assert_eq!(fixture.poller.config.max_media_items_per_message, 4);
+    }
+
+    #[tokio::test]
+    async fn captions_work_without_media_cache_while_media_only_updates_stay_ignored() {
+        let (fixture, prompts) = recording_fixture().await;
+
+        fixture
+            .poller
+            .process_update(&photo_caption_update(3))
+            .await
+            .unwrap();
+        fixture
+            .poller
+            .process_update(&voice_update(4, "voice-without-cache"))
+            .await
+            .unwrap();
+
+        let prompts = prompts.lock().unwrap();
+        assert_eq!(
+            prompts.as_slice(),
+            ["inspect the attached image".to_owned()]
+        );
+        assert!(fixture.api.download_calls.lock().unwrap().is_empty());
+        assert!(
+            !fixture
+                .api
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(method, _)| method == "getFile")
+        );
+    }
+
+    #[tokio::test]
+    async fn malicious_paths_and_oversized_downloads_fail_closed_without_leaks() {
+        let (mut fixture, prompts) = recording_fixture().await;
+        enable_media_cache(&mut fixture);
+        fixture.api.get_file_results.lock().unwrap().insert(
+            "bad-path".to_owned(),
+            json!({"file_id": "bad-path", "file_path": "../secret"}),
+        );
+        fixture.api.get_file_results.lock().unwrap().insert(
+            "too-large".to_owned(),
+            json!({
+                "file_id": "too-large",
+                "file_path": "voice/too-large.ogg",
+                "file_size": 16,
+            }),
+        );
+        fixture.api.downloads.lock().unwrap().insert(
+            "voice/too-large.ogg".to_owned(),
+            vec![b'x'; usize::try_from(MAX_TELEGRAM_MEDIA_BYTES).unwrap_or(usize::MAX) + 1],
+        );
+
+        fixture
+            .poller
+            .process_update(&voice_update(5, "bad-path"))
+            .await
+            .unwrap();
+        fixture
+            .poller
+            .process_update(&voice_update(6, "too-large"))
+            .await
+            .unwrap();
+        fixture
+            .poller
+            .process_update(&voice_update(7, "bad id"))
+            .await
+            .unwrap();
+
+        assert!(prompts.lock().unwrap().is_empty());
+        assert_eq!(
+            fixture.api.download_calls.lock().unwrap().as_slice(),
+            ["voice/too-large.ogg".to_owned()]
+        );
+        let notices = fixture.api.sent_texts();
+        assert_eq!(notices.len(), 2);
+        for notice in notices {
+            assert!(notice.contains("could not be processed safely"), "{notice}");
+            assert!(!notice.contains(TEST_TOKEN), "{notice}");
+            assert!(!notice.contains("../secret"), "{notice}");
+        }
+        let cached_files = std::fs::read_dir(fixture.directory.path().join("media-cache"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "bin"))
+            .count();
+        assert_eq!(cached_files, 0);
     }
 
     #[tokio::test]
@@ -6591,7 +7394,7 @@ mod tests {
     #[test]
     fn format_safe_log_error_redacts_strips_controls_and_truncates() {
         let raw = format!(
-            "boom\r\n\tforged=true \x1b[2J password=supersecretvalue {}",
+            "boom\r\n\tforged=true \x1b[2J \u{202E}\u{2066}\u{2028}\u{200B}\u{E0001} password=supersecretvalue {}",
             "x".repeat(800)
         );
         let safe = format_safe_log_error(&raw);
@@ -6599,6 +7402,13 @@ mod tests {
         assert!(!safe.chars().any(char::is_control));
         assert!(!safe.contains("supersecretvalue"));
         assert!(safe.contains("[REDACTED]"));
+        for character in ['\u{202E}', '\u{2066}', '\u{2028}', '\u{200B}', '\u{E0001}'] {
+            assert!(
+                !safe.contains(character),
+                "U+{:04X} leaked",
+                u32::from(character)
+            );
+        }
     }
 
     #[tokio::test]

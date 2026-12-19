@@ -122,8 +122,8 @@ pub fn extract_telegram_media_refs(message: &Value) -> Vec<TelegramInboundMediaR
 ///
 /// The path must be relative, use `/` separators, contain no empty, `.` or `..`
 /// component, no drive-prefixed first component, and no whitespace, control
-/// character, NUL, backslash, query, fragment, or URL scheme. At most
-/// [`MAX_TELEGRAM_FILE_PATH_LEN`] bytes are accepted.
+/// character, NUL, backslash, percent encoding, query, fragment, or URL scheme.
+/// At most [`MAX_TELEGRAM_FILE_PATH_LEN`] bytes are accepted.
 ///
 /// # Errors
 ///
@@ -134,6 +134,9 @@ pub fn validate_telegram_file_path(file_path: &str) -> Result<&str, &'static str
     }
     if file_path.len() > MAX_TELEGRAM_FILE_PATH_LEN {
         return Err("Telegram file path exceeds the byte limit");
+    }
+    if file_path.contains('%') {
+        return Err("Telegram file path must not contain percent encoding");
     }
     if file_path.starts_with('/') {
         return Err("Telegram file path must be relative");
@@ -253,27 +256,47 @@ fn media_ref_from_object(
     })
 }
 
-fn is_valid_telegram_media_id(value: &str) -> bool {
+pub(crate) fn is_valid_telegram_media_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= MAX_TELEGRAM_MEDIA_ID_LEN
         && value.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
+pub(crate) fn sanitize_telegram_inline_text(text: &str, max_bytes: usize) -> String {
+    let mut out = String::with_capacity(text.len().min(max_bytes));
+    for character in text.chars() {
+        let mapped = match character {
+            '\r' | '\n' | '\t' | '\u{0085}' | '\u{2028}' | '\u{2029}' => ' ',
+            '\u{061C}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{200B}'..='\u{200D}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}' => continue,
+            character if character.is_control() => continue,
+            character => character,
+        };
+        if out.len().saturating_add(mapped.len_utf8()) > max_bytes {
+            break;
+        }
+        out.push(mapped);
+    }
+    out
 }
 
 fn sanitize_telegram_file_name(raw: &str) -> Option<String> {
     let final_segment = raw
         .split(['/', '\\'])
         .rfind(|segment| !segment.is_empty())?;
-    if final_segment == "." || final_segment == ".." || final_segment.chars().any(char::is_control)
-    {
+    if final_segment == "." || final_segment == ".." {
         return None;
     }
 
-    let truncated = truncate_on_char_boundary(final_segment, MAX_TELEGRAM_FILE_NAME_LEN);
-    if truncated.is_empty() {
-        return None;
-    }
-
-    Some(truncated.to_owned())
+    let sanitized = sanitize_telegram_inline_text(final_segment, MAX_TELEGRAM_FILE_NAME_LEN);
+    (!sanitized.is_empty()).then_some(sanitized)
 }
 
 fn sanitize_telegram_mime_type(raw: &str) -> Option<String> {
@@ -286,18 +309,6 @@ fn sanitize_telegram_mime_type(raw: &str) -> Option<String> {
     }
 
     Some(trimmed.to_owned())
-}
-
-fn truncate_on_char_boundary(value: &str, max_bytes: usize) -> &str {
-    if value.len() <= max_bytes {
-        return value;
-    }
-
-    let mut end = max_bytes;
-    while !value.is_char_boundary(end) {
-        end -= 1;
-    }
-    &value[..end]
 }
 
 /// Default total byte quota for a [`TelegramMediaCache`] (256 MiB).
@@ -999,6 +1010,20 @@ pub struct TelegramFileDownloadUrl {
     file_path: String,
 }
 
+fn percent_encode_token(token: &str, uppercase: bool) -> String {
+    let mut encoded = String::with_capacity(token.len());
+    for byte in token.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(char::from(byte));
+        } else if uppercase {
+            let _ = fmt::Write::write_fmt(&mut encoded, format_args!("%{byte:02X}"));
+        } else {
+            let _ = fmt::Write::write_fmt(&mut encoded, format_args!("%{byte:02x}"));
+        }
+    }
+    encoded
+}
+
 impl TelegramFileDownloadUrl {
     /// Validate and assemble a file download URL from its parts.
     ///
@@ -1010,6 +1035,25 @@ impl TelegramFileDownloadUrl {
     ///
     /// Returns a static description when any part violates validation.
     pub fn new(base_url: &str, token: &str, file_path: &str) -> Result<Self, &'static str> {
+        Self::build(base_url, token, file_path, false)
+    }
+
+    /// Assemble a download URL for a loopback-only local test server.
+    #[cfg(test)]
+    pub(crate) fn new_for_loopback(
+        base_url: &str,
+        token: &str,
+        file_path: &str,
+    ) -> Result<Self, &'static str> {
+        Self::build(base_url, token, file_path, true)
+    }
+
+    fn build(
+        base_url: &str,
+        token: &str,
+        file_path: &str,
+        allow_http_loopback: bool,
+    ) -> Result<Self, &'static str> {
         validate_telegram_file_path(file_path)?;
         if token.is_empty()
             || token
@@ -1029,11 +1073,22 @@ impl TelegramFileDownloadUrl {
             );
         }
         let base_url = base_url.trim_end_matches('/');
-        if !base_url.starts_with("https://") {
+        let https_with_host = base_url
+            .strip_prefix("https://")
+            .is_some_and(|host| !host.is_empty());
+        let http_loopback_with_port = allow_http_loopback
+            && ["http://127.0.0.1:", "http://[::1]:", "http://localhost:"]
+                .iter()
+                .any(|prefix| {
+                    base_url
+                        .strip_prefix(*prefix)
+                        .is_some_and(|port| !port.is_empty())
+                });
+        if !https_with_host && !http_loopback_with_port {
+            if base_url.starts_with("https://") {
+                return Err("Telegram file download base URL must include a host");
+            }
             return Err("Telegram file download base URL must use the https scheme");
-        }
-        if base_url.len() == "https://".len() {
-            return Err("Telegram file download base URL must include a host");
         }
         Ok(Self {
             base_url: base_url.to_owned(),
@@ -1048,16 +1103,26 @@ impl TelegramFileDownloadUrl {
     /// solely for the HTTP layer issuing the download request.
     pub fn expose_request_url(&self) -> Zeroizing<String> {
         Zeroizing::new(format!(
-            "{}/file/{}/{}",
+            "{}/file/bot{}/{}",
             self.base_url,
             self.token.as_str(),
             self.file_path
         ))
     }
 
-    /// Replace every occurrence of the raw credential in `text` with `<redacted>`.
+    /// Replace raw and upper- or lower-case percent-encoded credentials in `text`.
     pub fn scrub_token(&self, text: &str) -> String {
-        text.replace(self.token.as_str(), REDACTED_PLACEHOLDER)
+        let token = self.token.as_str();
+        let uppercase = percent_encode_token(token, true);
+        let lowercase = percent_encode_token(token, false);
+        let mut scrubbed = text.replace(token, REDACTED_PLACEHOLDER);
+        if uppercase != token {
+            scrubbed = scrubbed.replace(&uppercase, REDACTED_PLACEHOLDER);
+        }
+        if lowercase != token && lowercase != uppercase {
+            scrubbed = scrubbed.replace(&lowercase, REDACTED_PLACEHOLDER);
+        }
+        scrubbed
     }
 }
 
@@ -1065,7 +1130,7 @@ impl fmt::Display for TelegramFileDownloadUrl {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "{}/file/{REDACTED_PLACEHOLDER}/{}",
+            "{}/file/bot{REDACTED_PLACEHOLDER}/{}",
             self.scrub_token(&self.base_url),
             self.scrub_token(&self.file_path)
         )
@@ -1389,7 +1454,7 @@ mod tests {
         let message = json!({
             "voice": {
                 "file_id": "voice-1",
-                "file_name": "bad\u{0000}name.ogg"
+                "file_name": "bad\u{0000}\u{202E}\u{2066}\u{200B}\u{E0001}name\u{2028}.ogg"
             },
             "audio": {
                 "file_id": "audio-1",
@@ -1416,7 +1481,7 @@ mod tests {
         let media_refs = extract_telegram_media_refs(&message);
 
         assert_eq!(media_refs.len(), 6);
-        assert_eq!(media_refs[0].file_name, None);
+        assert_eq!(media_refs[0].file_name.as_deref(), Some("badname .ogg"));
         assert_eq!(media_refs[1].file_name.as_deref(), Some("passwd"));
         assert_eq!(media_refs[2].file_name.as_deref(), Some("secret.pdf"));
         assert_eq!(media_refs[3].file_name, None);
@@ -1476,6 +1541,16 @@ mod tests {
             "photos/fi\u{0000}le.jpg",
             "photos/file\nname.jpg",
             "photos/final report.jpg",
+            "voice/%2e%2e/secret",
+            "voice/.%2e/secret",
+            "voice/%2e./secret",
+            "voice/%2e%2e%2fsecret",
+            "voice/%5csecret",
+            "voice/%00secret",
+            "voice/%0asecret",
+            "voice/%3fsecret",
+            "voice/%23secret",
+            "voice/%252e%252e/secret",
             oversized_path.as_str(),
         ] {
             assert!(
@@ -1965,7 +2040,7 @@ mod tests {
 
         assert_eq!(
             url.expose_request_url().to_string(),
-            "https://files.example.invalid/file/credential-value-123/photos/file_1.jpg"
+            "https://files.example.invalid/file/botcredential-value-123/photos/file_1.jpg"
         );
         let displayed = format!("{url}");
         assert!(
@@ -1986,6 +2061,28 @@ mod tests {
         assert!(!scrubbed.contains("credential-value-123"));
         assert!(scrubbed.contains("<redacted>"));
         assert!(scrubbed.contains("request failed:"));
+    }
+
+    #[test]
+    fn scrubs_percent_encoded_credentials_from_display_debug_and_errors() {
+        let token = "123456:AbC_def-789";
+        let url = TelegramFileDownloadUrl::new(
+            "https://files.example.invalid/123456%3AAbC_def-789",
+            token,
+            "photos/123456:AbC_def-789.jpg",
+        )
+        .unwrap();
+        let encoded = ["123456%3AAbC_def-789", "123456%3aAbC_def-789"];
+
+        for rendered in [format!("{url}"), format!("{url:?}")] {
+            assert!(!rendered.contains(token), "{rendered}");
+            assert!(encoded.iter().all(|value| !rendered.contains(*value)));
+        }
+        for encoded in encoded {
+            let scrubbed = url.scrub_token(&format!("request failed: {encoded}"));
+            assert!(!scrubbed.contains("AbC_def-789"), "{scrubbed}");
+            assert!(scrubbed.contains(REDACTED_PLACEHOLDER), "{scrubbed}");
+        }
     }
 
     #[test]

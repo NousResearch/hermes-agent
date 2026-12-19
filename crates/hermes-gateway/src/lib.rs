@@ -24,9 +24,13 @@ pub use guard::*;
 pub use protocol::*;
 pub use server::*;
 pub use stream::*;
+pub use telegram_media::{
+    CachedTelegramMedia, TelegramInboundMediaKind, TelegramInboundMediaRef, TelegramMediaCache,
+};
 pub use telegram_poller::{
-    DEFAULT_UNHEALTHY_FAILURE_THRESHOLD, TelegramHealthStatus, TelegramPoller,
-    TelegramPollerConfig, TelegramPollerHealth,
+    DEFAULT_MAX_TELEGRAM_MEDIA_ITEMS_PER_MESSAGE, DEFAULT_UNHEALTHY_FAILURE_THRESHOLD,
+    TelegramHealthStatus, TelegramPoller, TelegramPollerConfig, TelegramPollerHealth,
+    TelegramVoiceTranscriber,
 };
 
 /// Crate semantic version.

@@ -675,7 +675,8 @@ def _enter_code_on_page(backend: Any, handle: str, meta: Any, origin: str, effec
     asked of the user)."""
     from agent.redact import register_vault_redaction_value
     # health: allow PLC0415 -- the vault store costs ~30 ms at tool discovery; only a vault call needs it
-    from agent.vault_backends.unlock import VaultPromptUnavailable, can_prompt_here, get_code_prompt_callback
+    from agent.vault_backends.unlock import (VaultPromptUnavailable, can_prompt_here,
+                                             get_code_prompt_callback, invoke_code_prompt)
     from agent.vault_login_classifier import (LoginControl, build_fill_js, build_inspection_js, build_otp_fills,
                                               classify_otp_controls)
 
@@ -719,7 +720,7 @@ def _enter_code_on_page(backend: Any, handle: str, meta: Any, origin: str, effec
                            "error": (f"{site} asks for a one-time code and this session cannot ask the user (headless/cron/API). "
                                      "Save an authenticator key for this login so codes can be generated automatically.")})
     try:
-        code = (prompt(site, "") or "").strip().replace(" ", "").replace("-", "")
+        code = (invoke_code_prompt(prompt, site, "", origin=origin) or "").strip().replace(" ", "").replace("-", "")
     except VaultPromptUnavailable:
         return _prompt_unavailable("one-time-code", "enter the code on the page themselves, or save an "
                                                     "authenticator key for this login")

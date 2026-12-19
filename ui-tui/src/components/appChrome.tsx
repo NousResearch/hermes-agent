@@ -10,10 +10,12 @@ import type { BatteryInfo, IndicatorStyle, Notice } from '../app/interfaces.js'
 import { $isStatusRuleOccluded } from '../app/overlayStore.js'
 import { useTurnSelector } from '../app/turnStore.js'
 import { DEV_CREDITS_MODE } from '../config/env.js'
-import { FACES } from '../content/faces.js'
+import { faces } from '../content/faces.js'
 import { VERBS } from '../content/verbs.js'
 import { fmtDuration } from '../domain/messages.js'
+import { promptCacheLive, promptCacheTimeLeft, promptCacheWidestTimeLeft } from '../domain/usage.js'
 import { stickyPromptFromViewport } from '../domain/viewport.js'
+import { messages, t as tr } from '../i18n/runtime.js'
 import { buildSubagentTree, treeTotals, widthByDepth } from '../lib/subagentTree.js'
 import { useScrollbarSnapshot, useViewportSnapshot } from '../lib/viewportStore.js'
 import type { Theme } from '../theme.js'
@@ -50,7 +52,9 @@ interface IndicatorRender {
 
 const renderIndicator = (style: IndicatorStyle, tick: number): IndicatorRender => {
   if (style === 'kaomoji') {
-    return { frame: FACES[tick % FACES.length] ?? '', intervalMs: FACE_TICK_MS, showVerb: true }
+    const frames = faces()
+
+    return { frame: frames[tick % frames.length] ?? '', intervalMs: FACE_TICK_MS, showVerb: true }
   }
 
   if (style === 'emoji') {
@@ -79,14 +83,26 @@ const renderIndicator = (style: IndicatorStyle, tick: number): IndicatorRender =
   return { frame, intervalMs: Math.max(SPINNER_TICK_MS, spinner.interval), showVerb: false }
 }
 
-// `FACES` / `EMOJI_FRAMES` are static, so measure their widest glyph once at
-// module load instead of rescanning on every status render.
-const KAOMOJI_FRAME_WIDTH = FACES.reduce((max, f) => Math.max(max, stringWidth(f)), 1)
+// `EMOJI_FRAMES` is static, so measure its widest glyph once at module load
+// instead of rescanning on every status render. `faces()` follows the active
+// catalog, so its width is memoised per catalog table instead.
 const EMOJI_FRAME_WIDTH = EMOJI_FRAMES.reduce((max, f) => Math.max(max, stringWidth(f)), 1)
+
+let kaomojiWidthCache: { table: unknown; width: number } | null = null
+
+const kaomojiFrameWidth = (): number => {
+  const table = messages().content.faces
+
+  if (kaomojiWidthCache?.table !== table) {
+    kaomojiWidthCache = { table, width: Object.values(table).reduce((max, f) => Math.max(max, stringWidth(f)), 1) }
+  }
+
+  return kaomojiWidthCache.width
+}
 
 const indicatorFrameWidth = (style: IndicatorStyle): number => {
   if (style === 'kaomoji') {
-    return KAOMOJI_FRAME_WIDTH
+    return kaomojiFrameWidth()
   }
 
   if (style === 'emoji') {
@@ -137,7 +153,7 @@ function FaceTicker({
   const isOccluded = useStore($isStatusRuleOccluded)
 
   // Pre-compute cadence + verb-visibility for the active style so an
-  // `/indicator` switch re-arms the interval (and skips the verb timer
+  // `/statusbar indicator` switch re-arms the interval (and skips the verb timer
   // for verb-less styles like `unicode`) without leaving the previous
   // timer dangling. A frozen override (idle compaction) always shows the
   // verb so "compacting…" is visible even in unicode style (#97239).
@@ -215,7 +231,27 @@ function ctxBarColor(pct: number | undefined, t: Theme) {
 }
 
 function statusSessionCountLabel(count: number) {
-  return `${count} ${count === 1 ? 'session' : 'sessions'}`
+  return tr('status.sessionCount', count)
+}
+
+// State values the app layer compares against ('ready', 'running…') are shown
+// through the catalog; anything else (a live verb, a slash reply) passes through.
+export function displayStatus(status: string): string {
+  const s = messages().status
+
+  if (status === 'ready') {
+    return s.ready
+  }
+
+  if (status === 'running…') {
+    return s.running
+  }
+
+  if (status === 'summoning hermes…') {
+    return s.summoning
+  }
+
+  return status
 }
 
 // Colour the battery read-out by its (Python-computed) category. Inverted vs
@@ -366,7 +402,7 @@ function SpawnHud({ t }: { t: Theme }) {
   const pieces: string[] = []
 
   if (delegation.paused) {
-    pieces.push('⏸ paused')
+    pieces.push(tr('status.paused'))
   }
 
   if (totals.descendantCount > 0) {
@@ -438,6 +474,74 @@ function IdleSince({ endedAt }: { endedAt: number }) {
   return `✓ ${fmtDuration(now - endedAt)}`
 }
 
+// The prompt cache's live/cold read-out: judged against the wall clock every second, so it flips to
+// cold at the deadline with no new frame (a keep-alive's `session.usage` moves the deadline on).
+function PromptCacheState({ t, warmUntil }: { t: Theme; warmUntil: number }) {
+  const [now, setNow] = useState(() => Date.now())
+  const isOccluded = useStore($isStatusRuleOccluded)
+
+  useEffect(() => {
+    if (isOccluded) {
+      return
+    }
+
+    setNow(Date.now())
+    const id = setInterval(() => setNow(Date.now()), 1000)
+
+    return () => clearInterval(id)
+  }, [isOccluded, warmUntil])
+
+  const live = promptCacheLive(warmUntil, now)
+
+  return (
+    <Text color={live ? t.color.statusGood : t.color.statusWarn}>
+      {live ? `${tr('status.cacheLive')} ${promptCacheTimeLeft(warmUntil, now)}` : tr('status.cacheCold')}
+    </Text>
+  )
+}
+
+interface PauseSegmentsProps {
+  busy: boolean
+  fits: (width: number) => boolean
+  lastTurnEndedAt?: null | number
+  ok: (name: string) => boolean
+  segs: StatusBarSegments
+  t: Theme
+  warmUntil?: null | number
+}
+
+/** The two read-outs about the pause before your next message, each taking tail budget in turn (the
+ *  caller's priority order): the idle clock since the last final response (hidden while busy, where the
+ *  FaceTicker's elapsed tail covers the live turn, and before the first turn completes), then the prompt
+ *  cache's live/cold state (hidden while its window is unknown). Both share the duration breakpoint. */
+function pauseSegments({ busy, fits, lastTurnEndedAt, ok, segs, t, warmUntil }: PauseSegmentsProps): ReactNode {
+  const sep = stringWidth(' │ ')
+  const idleShown = segs.duration && !busy && lastTurnEndedAt != null
+  const showIdle = idleShown && fits(sep + stringWidth('✓ ') + MAX_DURATION_WIDTH)
+  const cacheKnown = segs.duration && ok('cache_state') && promptCacheLive(warmUntil, 0) !== undefined
+  // The countdown ticks on its own and can widen (`1m` → `<1m`), so reserve the widest label it reaches.
+  const liveLabel = cacheKnown ? `${tr('status.cacheLive')} ${promptCacheWidestTimeLeft(warmUntil!, Date.now())}` : ''
+  const cacheWidth = Math.max(stringWidth(liveLabel), stringWidth(tr('status.cacheCold')))
+  const showCache = cacheKnown && fits(sep + cacheWidth)
+
+  return (
+    <>
+      {showIdle ? (
+        <Text color={t.color.muted} wrap="truncate-end">
+          {' │ '}
+          <IdleSince endedAt={lastTurnEndedAt!} />
+        </Text>
+      ) : null}
+      {showCache ? (
+        <Text color={t.color.muted} wrap="truncate-end">
+          {' │ '}
+          <PromptCacheState t={t} warmUntil={warmUntil!} />
+        </Text>
+      ) : null}
+    </>
+  )
+}
+
 // `wire` is the level the route actually sends (session.info.reasoning_effort_wire):
 // a clamped Hermes step such as `ultra` reads `ultra→max`, like the CLI's
 // "ultra (sends max on this route)", never as a distinct wire level (#61634).
@@ -468,7 +572,7 @@ const shortModelLabel = (model: string) =>
     .trim()
 
 const modelLabel = (model: string, effort?: string, fast?: boolean, effortWire?: string) =>
-  [shortModelLabel(model), effortLabel(effort, effortWire), fast ? 'fast' : ''].filter(Boolean).join(' ')
+  [shortModelLabel(model), effortLabel(effort, effortWire), fast ? tr('status.fast') : ''].filter(Boolean).join(' ')
 
 export function GoodVibesHeart({ tick, t }: { tick: number; t: Theme }) {
   const [active, setActive] = useState(false)
@@ -522,6 +626,8 @@ export function StatusRule({
   onSessionCountClick,
   t
 }: StatusRuleProps) {
+  // Not a hook: tests call StatusRule as a plain function, and the rule re-renders on every tick anyway.
+  const T = messages()
   const pct = usage.context_percent ?? undefined
   const contextMark = usage.context_estimated ? '~' : ''
   const barColor = ctxBarColor(pct, t)
@@ -567,7 +673,7 @@ export function StatusRule({
 
   // Width of the must-keep left segments (indicator + model + context). They
   // are pinned (never shrink) and reserved so the cwd/branch on the right
-  // yields first. The busy face width depends on the active /indicator style
+  // yields first. The busy face width depends on the active /statusbar indicator style
   // (kaomoji is wide + verb; unicode is a bare 1-col spinner). When a notice
   // occupies the slot it reserves only `noticeReserve` (it shrinks/truncates).
   const slotWidth = busy
@@ -620,14 +726,13 @@ export function StatusRule({
   const showBar = !!bar && fits(SEP + stringWidth(`[${bar}] ${pct != null ? `${contextMark}${pct}%` : ''}`))
   const showDuration = segs.duration && ok('duration') && !!sessionStartedAt && fits(SEP + MAX_DURATION_WIDTH)
 
-  // Idle clock — time since the last final agent response. Hidden while busy
-  // (the FaceTicker's elapsed tail covers the live turn) and before the first
-  // turn completes. Shares the duration breakpoint and width reservation.
-  const showIdle =
-    segs.duration && !busy && lastTurnEndedAt != null && fits(SEP + stringWidth('✓ ') + MAX_DURATION_WIDTH)
+  const pause = pauseSegments({ busy, fits, lastTurnEndedAt, ok, segs, t, warmUntil: usage.cache_warm_until })
 
   const showCompressions =
-    segs.compressions && ok('compressions') && compressions > 0 && fits(SEP + stringWidth(`cmp ${compressions}`))
+    segs.compressions &&
+    ok('compressions') &&
+    compressions > 0 &&
+    fits(SEP + stringWidth(T.status.compressions(compressions)))
 
   // Cache-hit % + rolling latency / tokens-per-sec — mirrored from the classic
   // CLI bar (PR #98250). The server omits the keys when no data exists (zero
@@ -641,7 +746,7 @@ export function StatusRule({
 
   const showVoice = segs.voice && ok('voice') && !!voiceLabel && fits(SEP + stringWidth(voiceLabel))
   const showSessionCount = !!sessionCountText && fits(SEP + stringWidth(sessionCountText))
-  const showBg = segs.bg && ok('bg_tasks') && bgCount > 0 && fits(SEP + stringWidth(`${bgCount} bg`))
+  const showBg = segs.bg && ok('bg_tasks') && bgCount > 0 && fits(SEP + stringWidth(T.status.bgTasks(bgCount)))
   const subagentCount = typeof usage.active_subagents === 'number' ? usage.active_subagents : 0
 
   const showSubagents =
@@ -654,7 +759,7 @@ export function StatusRule({
   // Width-budgeted like every tail segment, so it drops first on a tight
   // terminal where ⛓ already carries the signal.
   const resumeHintText =
-    subagentCount === 1 ? '↩ resumes when subagent finishes' : `↩ resumes when ${subagentCount} subagents finish`
+    subagentCount === 1 ? T.status.resumesWhenSubagentFinishes : T.status.resumesWhenSubagentsFinish(subagentCount)
 
   const showResumeHint = !busy && subagentCount > 0 && fits(SEP + stringWidth(resumeHintText))
   // Dev-gated readout (HERMES_DEV_CREDITS), lowest priority,
@@ -699,11 +804,11 @@ export function StatusRule({
               color={statusColor}
               startedAt={turnStartedAt}
               style={indicatorStyle}
-              verbOverride={compacting ? 'compacting' : undefined}
+              verbOverride={compacting ? T.status.compacting : undefined}
             />
           ) : showNotice ? null : (
             <Text color={statusColor} wrap="truncate-end">
-              {status}
+              {displayStatus(status)}
             </Text>
           )}
         </Box>
@@ -721,7 +826,7 @@ export function StatusRule({
         <Box flexDirection="row" flexShrink={0}>
           {DEV_CREDITS_MODE ? (
             <Text color={t.color.warn} wrap="truncate-end">
-              {' (dev credits)'}
+              {T.status.devCredits}
             </Text>
           ) : null}
           <Text color={t.color.muted} wrap="truncate-end">
@@ -754,17 +859,12 @@ export function StatusRule({
             <SessionDuration startedAt={sessionStartedAt!} />
           </Text>
         ) : null}
-        {showIdle ? (
-          <Text color={t.color.muted} wrap="truncate-end">
-            {' │ '}
-            <IdleSince endedAt={lastTurnEndedAt!} />
-          </Text>
-        ) : null}
+        {pause}
         {showCompressions ? (
           <Text color={t.color.muted} wrap="truncate-end">
             {' │ '}
             <Text color={compressions >= 10 ? t.color.error : compressions >= 5 ? t.color.warn : t.color.muted}>
-              cmp {compressions}
+              {T.status.compressions(compressions)}
             </Text>
           </Text>
         ) : null}
@@ -811,7 +911,7 @@ export function StatusRule({
         {showBg ? (
           <Text color={t.color.muted} wrap="truncate-end">
             {' │ '}
-            {bgCount} bg
+            {T.status.bgTasks(bgCount)}
           </Text>
         ) : null}
         {showSubagents ? (
@@ -947,7 +1047,7 @@ export function TranscriptScrollbar({ scrollRef, t }: TranscriptScrollbarProps) 
 
 interface StatusRuleProps {
   battery?: BatteryInfo | null
-  // Focus view (/focus) badge — display-only reduced-output indicator.
+  // Focus view (/verbose focus) badge — display-only reduced-output indicator.
   focusView?: boolean
   bgCount: number
   lastTurnEndedAt?: null | number

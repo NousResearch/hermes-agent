@@ -11,6 +11,7 @@ import { openSession } from '@/app/open-session'
 import { formatMessageTimestamp } from '@/components/assistant-ui/thread/timestamp'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
+import { RowButton } from '@/components/ui/row-button'
 import { OverflowTip, Tip } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { type Translations, useI18n } from '@/i18n'
@@ -30,8 +31,10 @@ import { normalizeProfileKey } from '@/store/profile'
 import { $projects } from '@/store/projects'
 import { $pullRequestsByBranch, sessionPrKey } from '@/store/pull-requests'
 import { sessionPinId } from '@/store/session'
-import { $sessionDotStateById, hasLiveTurn, showsRunningArc } from '@/store/session-dot-state'
+import { $sessionDotStateById, hasLiveTurn } from '@/store/session-dot-state'
 import { $sessionListDensity } from '@/store/session-list-density'
+import { canOpenSessionOwner } from '@/store/session-owner-open'
+import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { $openStoredSessionIds } from '@/store/session-states'
 import { sessionCostUsd } from '@/store/sidebar-archive'
 import { $todoProgressBySession } from '@/store/todos'
@@ -39,9 +42,10 @@ import { $todoProgressBySession } from '@/store/todos'
 import { SessionStatusDot } from '../session-status-dot'
 
 import {
+  SIDEBAR_FOCUS_VISIBLE,
   SIDEBAR_ROW_CARD_MIN_H,
   SIDEBAR_TRUNCATED_LEADING,
-  SidebarRowBody,
+  SidebarRowCluster,
   SidebarRowGrab,
   SidebarRowLabel,
   SidebarRowLead,
@@ -110,11 +114,10 @@ function disarmMarquee(event: React.PointerEvent<HTMLElement>) {
   delete event.currentTarget.dataset.marquee
 }
 
-// The last thing in the trailing slot hands its place to the ⋯ button on hover,
-// and is never narrower than the button that has to cover it. A PR chip is the
-// exception while the pointer is on it: it's a link, and the kebab sits
-// absolute over this space, so it has to stop taking clicks too, not just fade.
-const TAIL_HIDES = 'session-row-tail min-w-5 transition-opacity group-hover:opacity-0'
+// The last trailing figure yields its space to the actions button on hover or
+// keyboard focus. The sidebar's tail swap styles keep real PR actions visible
+// while they are hovered or focused.
+const TAIL_HIDES = 'session-row-tail min-w-5 transition-opacity'
 const KEBAB_YIELDS = 'session-row-kebab'
 
 function formatAge(seconds: number, r: Translations['sidebar']['row']): string {
@@ -151,18 +154,16 @@ function SidebarSessionRowImpl({
   const { cancelPrewarm, notePointerMove, startPrewarm } = useProfilePrewarm(session.profile)
   const title = sessionTitle(session)
   const density = useStore($sessionListDensity)
-  const fmt = t.sidebar
 
   const details = sessionRowDetails(session, {
-    messageCount: fmt.messageCount,
-    toolCallCount: fmt.toolCallCount
+    messageCount: t.sidebar.messageCount,
+    toolCallCount: t.sidebar.toolCallCount
   })
 
   const timestamp = session.last_active || session.started_at
   const age = formatAge(timestamp, r)
   const timestampDate = new Date(timestamp * 1000)
   const absoluteAge = formatMessageTimestamp(timestampDate, t.assistant.thread)
-  const handleLabel = `Reorder ${title}`
   // Opt-in row metadata from the sidebar's filter menu. Read from the store
   // rather than threaded as props: the subscription re-renders past the memo
   // below, and a toggle should repaint every row at once anyway.
@@ -233,9 +234,8 @@ function SidebarSessionRowImpl({
               <Tip label={absoluteAge} side="top">
                 <time
                   aria-label={`${age}, ${absoluteAge}`}
-                  className="pointer-events-auto focus-visible:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sidebar-ring"
+                  className="pointer-events-auto"
                   dateTime={timestampDate.toISOString()}
-                  tabIndex={0}
                 >
                   {age}
                 </time>
@@ -332,6 +332,7 @@ function SidebarSessionRowImpl({
         onDelete={onDelete}
         onPin={onPin}
         onToggleUnread={onToggleUnread}
+        ownerRoute={sessionOwnerRouteFromRow(session)}
         pinned={isPinned}
         profile={session.profile}
         sessionId={session.id}
@@ -341,10 +342,11 @@ function SidebarSessionRowImpl({
         <Button
           aria-label={r.sessionActions}
           className={cn(
-            'size-5 rounded-[4px] bg-transparent text-transparent transition-colors duration-100 hover:bg-(--ui-control-active-background) hover:text-foreground focus-visible:bg-(--ui-control-active-background) focus-visible:text-foreground focus-visible:ring-0 data-[state=open]:bg-(--ui-control-active-background) data-[state=open]:text-foreground group-hover:text-(--ui-text-tertiary) [&_svg]:size-3.5!',
+            'size-5 rounded-[4px] bg-transparent text-transparent transition-colors duration-100 hover:bg-(--ui-control-active-background) hover:text-foreground focus-visible:bg-(--ui-control-active-background) focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring data-[state=open]:bg-(--ui-control-active-background) data-[state=open]:text-foreground group-hover:text-(--ui-text-tertiary) [&_svg]:size-3.5!',
             trailing.length > 0 && 'absolute right-0',
             pr && KEBAB_YIELDS
           )}
+          data-session-actions
           size="icon"
           variant="ghost"
         >
@@ -362,6 +364,7 @@ function SidebarSessionRowImpl({
       onDelete={onDelete}
       onPin={onPin}
       onToggleUnread={onToggleUnread}
+      ownerRoute={sessionOwnerRouteFromRow(session)}
       pinned={isPinned}
       profile={session.profile}
       sessionId={session.id}
@@ -429,8 +432,14 @@ function SidebarSessionRowImpl({
         style={style}
         {...rest}
       >
-        {showsRunningArc(dotState) && <span aria-hidden="true" className="arc-border arc-row" />}
-        <SidebarRowBody
+        {/* #38072 finding 3: the row's body is a DIV, not a button — the
+            reorder grabber (dnd-kit role="button" + tabIndex, kept for
+            keyboard reorder, #83617) and the ⋯ trigger must be SIBLINGS of
+            the row's primary action, never nested inside it (axe
+            nested-interactive). The title below is the row's real button:
+            its click bubbles to this div's handlers, preserving pointer
+            activation while the grabber and actions retain separate stops. */}
+        <SidebarRowCluster
           // Every trailing figure lives in the actions slot, which the row
           // measures — so the title needs a gap from it and nothing else. Hover
           // changes what you can see in that slot, never how wide it is. The
@@ -438,7 +447,10 @@ function SidebarSessionRowImpl({
           // ending at the shell's own trailing inset), and keeping the gap
           // would pull the header in past every line below it.
           className={cn(
-            'z-0',
+            // cursor-pointer: the body is a div now (see #38072 note above);
+            // buttons earn this from the base layer's interactive-control
+            // rule, a div doesn't.
+            'z-0 w-full cursor-pointer',
             card && 'pr-0',
             branchStem && 'pl-3.5',
             // The card is a grid with ONE spacing knob: --card-gap. Every row
@@ -449,7 +461,9 @@ function SidebarSessionRowImpl({
           // Middle-click = open in a new tab (browser muscle memory).
           {...middleClickHandlers(() => {
             triggerHaptic('selection')
-            openSession(session.id, () => undefined, 'tab')
+            openSession(session.id, () => undefined, 'tab', {
+              workspaceMode: 'sessions', ownerRoute: sessionOwnerRouteFromRow(session)
+            })
           })}
           onClick={event => {
             // Modifier-click gestures on a row (see `resolveSessionRowClick`):
@@ -465,7 +479,9 @@ function SidebarSessionRowImpl({
             const action = resolveSessionRowClick(event, { canOpenWindow: true })
 
             if (action === 'resume') {
-              onResume()
+              if (canOpenSessionOwner(session.id, sessionOwnerRouteFromRow(session))) {
+                onResume()
+              }
 
               return
             }
@@ -479,15 +495,19 @@ function SidebarSessionRowImpl({
             } else if (action === 'pin') {
               onPin()
             } else if (action === 'newTab') {
-              openSession(session.id, () => undefined, 'tab')
+              openSession(session.id, () => undefined, 'tab', {
+                workspaceMode: 'sessions', ownerRoute: sessionOwnerRouteFromRow(session)
+              })
             } else {
-              openSession(session.id, () => undefined, 'window')
+              openSession(session.id, () => undefined, 'window', {
+                workspaceMode: 'sessions', ownerRoute: sessionOwnerRouteFromRow(session)
+              })
             }
           }}
         >
           {(() => {
             const leadNode = reorderable ? (
-              <SidebarRowGrab ariaLabel={handleLabel} dragging={dragging} dragHandleProps={dragHandleProps}>
+              <SidebarRowGrab ariaLabel={`Reorder ${title}`} dragging={dragging} dragHandleProps={dragHandleProps}>
                 {lead ?? (
                   <SessionStatusDot
                     branchStem={branchStem}
@@ -514,40 +534,32 @@ function SidebarSessionRowImpl({
                 </Tip>
               ) : null
 
-            // A projected continuation renders as a plain top-level row, which
-            // reads as a brand-new conversation that "appeared by itself" — and
-            // the sealed predecessor it replaced once nested like a branch
-            // users deleted as accidents (#121148). Label the provenance so an
-            // automatic rotation is legible as one.
-            const continuationBadge =
-              session.continuation_kind === 'compression' ? (
-                <Tip label={r.continuationOrigin}>
-                  <Codicon
-                    aria-hidden="true"
-                    className="size-3.5 shrink-0 text-(--ui-text-quaternary)"
-                    name="layers"
-                    size="0.75rem"
-                  />
-                </Tip>
-              ) : null
-
             if (!card) {
               return (
                 <>
                   {leadNode}
                   <SessionRowSlot area={SESSION_ROW_AREAS.leading} sessionId={sessionPinId(session)} />
                   {handoffBadge}
-                  {continuationBadge}
                   <span className="min-w-0 flex-1 self-center">
-                    <OverflowTip label={title} placement="row">
-                      <SidebarRowLabel
-                        className="hover-marquee block font-normal group-hover:text-foreground group-data-[working=true]:text-foreground/90"
-                        onPointerEnter={armMarquee}
-                        onPointerLeave={disarmMarquee}
-                      >
-                        <span className="hover-marquee-inner">{title}</span>
-                      </SidebarRowLabel>
-                    </OverflowTip>
+                    {/* The row's primary action (#38072 finding 3): the title
+                        is the session row's real button — the grabber and ⋯
+                        sit beside it as siblings, never inside it. No onClick
+                        of its own: the click bubbles to the body div's
+                        resolver, so modifier-clicks and plain clicks behave
+                        exactly as they did on the old full-row button. The
+                        OverflowTip stays on the truncating label so its
+                        scrollWidth measurement is unchanged. */}
+                    <RowButton className={cn('block w-full rounded-sm text-left', SIDEBAR_FOCUS_VISIBLE)}>
+                      <OverflowTip label={title} placement="row">
+                        <SidebarRowLabel
+                          className="hover-marquee block font-normal group-hover:text-foreground group-data-[working=true]:text-foreground/90"
+                          onPointerEnter={armMarquee}
+                          onPointerLeave={disarmMarquee}
+                        >
+                          <span className="hover-marquee-inner">{title}</span>
+                        </SidebarRowLabel>
+                      </OverflowTip>
+                    </RowButton>
                     {/* Session-list density (#68119): comfortable adds one
                         deterministic metadata line; detailed adds the initial
                         request preview. Compact keeps today's one-line row. */}
@@ -596,25 +608,29 @@ function SidebarSessionRowImpl({
                     {context}
                   </span>
                   {handoffBadge}
-                  {continuationBadge}
                   <SessionRowSlot area={SESSION_ROW_AREAS.trailing} sessionId={sessionPinId(session)} />
                   {actionsNode}
                 </div>
                 {/* Title + preview: ONE grouped cell with its own tight
                     internal gap — it does not inherit the card's rhythm. */}
                 <div className="flex min-w-0 flex-col gap-[0.15rem]">
-                  <OverflowTip label={title} placement="row">
-                    <SidebarRowLabel
-                      className={cn(
-                        'hover-marquee text-[0.8125rem] font-medium text-(--ui-text-primary) group-data-[working=true]:text-foreground',
-                        SIDEBAR_TRUNCATED_LEADING
-                      )}
-                      onPointerEnter={armMarquee}
-                      onPointerLeave={disarmMarquee}
-                    >
-                      <span className="hover-marquee-inner">{title}</span>
-                    </SidebarRowLabel>
-                  </OverflowTip>
+                  {/* #38072 finding 3: the card's title line is the row's real
+                      button (same contract as the flat row: no onClick of its
+                      own — the click bubbles to the body div's resolver). */}
+                  <RowButton className={cn('block w-full rounded-sm text-left', SIDEBAR_FOCUS_VISIBLE)}>
+                    <OverflowTip label={title} placement="row">
+                      <SidebarRowLabel
+                        className={cn(
+                          'hover-marquee text-[0.8125rem] font-medium text-(--ui-text-primary) group-data-[working=true]:text-foreground',
+                          SIDEBAR_TRUNCATED_LEADING
+                        )}
+                        onPointerEnter={armMarquee}
+                        onPointerLeave={disarmMarquee}
+                      >
+                        <span className="hover-marquee-inner">{title}</span>
+                      </SidebarRowLabel>
+                    </OverflowTip>
+                  </RowButton>
                   {session.preview && rowMeta.includes('preview') ? (
                     <span
                       className={cn(
@@ -645,7 +661,7 @@ function SidebarSessionRowImpl({
               </>
             )
           })()}
-        </SidebarRowBody>
+        </SidebarRowCluster>
       </SidebarRowShell>
     </SessionContextMenu>
   )

@@ -12,6 +12,15 @@ describe('sameCronSignature', () => {
     expect(sameCronSignature([session('a', 't')], [])).toBe(false)
   })
 
+  it.each(['cwd', 'git_repo_root', 'git_branch'] as const)('compares %s including cleared metadata', field => {
+    const populated = [session('a', 't', { [field]: 'workspace' })]
+    const cleared = [session('a', 't', { [field]: null })]
+    expect(sameCronSignature(populated, cleared)).toBe(false)
+    expect(sameCronSignature(cleared, populated)).toBe(false)
+    expect(sameCronSignature(cleared, [session('a', 't', { [field]: null })])).toBe(true)
+    expect(sameCronSignature(populated, [session('a', 't', { [field]: 'workspace' })])).toBe(true)
+  })
+
   it('is true when ids and titles match in order', () => {
     const a = [session('a', 'one'), session('b', 'two')]
     const b = [session('a', 'one'), session('b', 'two')]
@@ -44,6 +53,19 @@ describe('sameCronSignature', () => {
     const a = [session('a', 't', { archived: false })]
     const b = [session('a', 't', { archived: true })]
     expect(sameCronSignature(a, b)).toBe(false)
+  })
+
+  // Another device filing, detaching or un-filing a chat changes only project_id; a page
+  // gated out on that froze this window's row on the old project until something else moved.
+  it.each([
+    ['moved to another project', { project_id: 'p_a' }, { project_id: 'p_b' }],
+    ['detached', { project_id: 'p_a' }, { project_id: '' }],
+    ['returned to folder inference', { project_id: 'p_a' }, { project_id: null }],
+    ['first reported by a capable backend', {}, { project_id: null }]
+  ])('is false when only project membership changed: %s', (_label, before, after) => {
+    expect(sameCronSignature([session('a', 't', before)], [session('a', 't', after)])).toBe(false)
+    expect(sameCronSignature([session('a', 't', after)], [session('a', 't', before)])).toBe(false)
+    expect(sameCronSignature([session('a', 't', after)], [session('a', 't', { ...after })])).toBe(true)
   })
 })
 

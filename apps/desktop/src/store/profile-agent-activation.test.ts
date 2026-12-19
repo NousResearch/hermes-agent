@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -42,9 +43,10 @@ vi.mock('@/hermes', () => ({
   setApiRequestProfile: vi.fn()
 }))
 vi.mock('@/lib/query-client', () => ({ invalidateProfileScopedQueries: vi.fn() }))
-vi.mock('@/store/starmap', () => ({ resetStarmapGraph }))
+vi.mock('@/store/starmap', () => ({ reloadOpenStarmapGraph: vi.fn(), resetStarmapGraph }))
 
-const { $activeGatewayProfile, ensureGatewayAgent, ensureGatewayProfile } = await import('./profile')
+const { $activeGatewayProfile, currentProfileSelectionRevision, ensureGatewayAgent, ensureGatewayProfile } =
+  await import('./profile')
 
 const {
   $connection,
@@ -100,6 +102,25 @@ describe('ensureGatewayAgent → $connection / $activeGatewayProfile sync', () =
     expect($activeGatewayProfile.get()).toBe('research')
     expect($connection.get()?.mode).toBe('remote')
     expect($connection.get()?.profile).toBe('research')
+  })
+
+  it('logs agent identifiers literally and keeps the descriptor error separate', async () => {
+    const error = new Error('source unreachable')
+    getConnectionFor.mockRejectedValue(error)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+
+    try {
+      await ensureGatewayAgent('lab%s', 'work%d')
+
+      expect(warn).toHaveBeenCalledWith(
+        '[profile] descriptor lookup for agent "%s:%s" failed; keeping the previous connection',
+        'lab%s',
+        'work%d',
+        error
+      )
+    } finally {
+      warn.mockRestore()
+    }
   })
 
   it('leaves the prior connection intact when the descriptor fetch fails', async () => {
@@ -445,5 +466,23 @@ describe('ensureGatewayAgent commit hook (beforeActivate) — the Sessions switc
     // ownership and overwrite the newer source/profile publication.
     expect($activeGatewayProfile.get()).toBe('writer')
     expect($connection.get()?.profile).toBe('writer')
+  })
+
+  it('advances profileSelectionRevision synchronously so boot primary adoption does not clobber a routed agent', async () => {
+    const activationGate = deferred()
+    ensureGatewayForAgent.mockImplementationOnce(async () => {
+      await activationGate.promise
+
+      return true
+    })
+    getConnectionFor.mockResolvedValueOnce(agentConn({ connectionId: 'mini', profile: 'reviewer' }))
+
+    const revBefore = currentProfileSelectionRevision()
+    const pending = ensureGatewayAgent('mini', 'reviewer')
+
+    expect(currentProfileSelectionRevision()).toBeGreaterThan(revBefore)
+
+    activationGate.resolve()
+    await pending
   })
 })

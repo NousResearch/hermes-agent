@@ -3,6 +3,7 @@
 import asyncio
 import threading
 from datetime import datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -228,7 +229,7 @@ async def test_compress_command_in_place_skips_destructive_rewrite():
 async def test_compress_command_preserves_platform_and_gateway_session_key():
     """The temporary compression agent must carry the originating source's
     platform and stable gateway session key, matching a normal gateway turn.
-    Without them ``_session_source_for_agent`` falls back to a default "cli"
+    Without them ``session_source_for`` falls back to a default "cli"
     host source, so an external context engine misattributes the retained
     transcript tail and later duplicates it on resume (#50422)."""
     history = _make_history()
@@ -517,3 +518,163 @@ async def test_compress_command_cleanup_does_not_block_event_loop():
         "event loop was blocked during manual /compress cleanup: only "
         f"{observed.get('ticks_during_block')} ticks while agent.close() was running"
     )
+
+
+@pytest.mark.parametrize("profile", ["main", "fitness"])
+def test_rotated_compress_keeps_atomically_published_foreign_tail(tmp_path, monkeypatch, profile):
+    """A rotated /compress must NOT rewrite the atomically-published child.
+
+    publish_compression_child() writes handoff + cloned foreign tail in one transaction;
+    the second rewrite_transcript(active_only=False) would DELETE the cloned tail (it is not
+    in the in-memory handoff) and its failure surfaced as a false "failed to persist
+    compressed transcript" even though the compression had already committed. The
+    ``fitness`` row is a multiplexed named profile: its child is published in
+    ``profiles/fitness/state.db`` before the routing index knows the child id.
+    """
+    from gateway.slash_commands_session import GatewaySessionCommandsMixin
+    from gateway.session import AsyncSessionStore, SessionStore
+    from persistence.conversation.lineage import CompressionChild
+    from persistence.conversation.messages import NewMessage
+    from tests.fixtures.storage_read import transcript_rows
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    root = tmp_path / "hermes"
+    (root / "profiles" / "fitness").mkdir(parents=True)
+    (root / "profiles" / "fitness" / "config.yaml").write_text("{}\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    store = SessionStore(sessions_dir=root / "sessions", config=GatewayConfig(multiplex_profiles=True))
+    parent, child = "parent", "child"
+    entry = SessionEntry(
+        session_key=f"agent:{profile}:discord:thread:123:123", session_id=parent,
+        created_at=datetime.now(), updated_at=datetime.now(),
+        platform=Platform.DISCORD, chat_type="thread",
+    )
+    store._entries[entry.session_key] = entry
+    db = store._persistence_for_key(entry.session_key)
+    seed_session(db, parent, "discord")
+    seed_messages(db, parent, {"role": "assistant", "content": "old turn"})
+    watermark = db.messages.active_watermark(parent).last_active
+    seed_messages(db, parent, {"role": "assistant", "content": "concurrent foreign turn"})
+    ceiling = db.messages.active_watermark(parent).last_active
+    handoff = [{"role": "assistant", "content": "compressed summary"}]
+    db.lineage.publish_compression_child(
+        parent, CompressionChild(session_id=child, source="discord"),
+        [NewMessage.from_live(m) for m in handoff], watermark=watermark, watermark_ceiling=ceiling,
+        require_compression_lease=False,
+    )
+
+    def _destructive_rewrite(*_args, **_kwargs):
+        raise AssertionError("published child must not be rewritten")
+    store.rewrite_transcript = _destructive_rewrite
+
+    runner = SimpleNamespace(
+        async_session_store=AsyncSessionStore(store),
+        _sync_telegram_topic_binding=MagicMock(),
+    )
+    agent = SimpleNamespace(session_id=child)
+    try:
+        asyncio.run(GatewaySessionCommandsMixin._persist_manual_compression(
+            runner, agent, entry, _make_source(), handoff))
+        assert entry.session_id == child
+        assert [m["content"] for m in transcript_rows(db, child)] == [
+            "compressed summary", "concurrent foreign turn",
+        ]
+    finally:
+        store.close_all_db_handles()
+
+
+def test_compaction_commit_after_a_resume_leaves_the_resumed_route_and_usage(tmp_path, monkeypatch):
+    """A rotating /compress commits after a /resume took its key: the routing index (as reopened from
+    disk) keeps the resumed session and its usage; the child is not adopted and nothing is reset."""
+    from gateway.slash_commands_session import GatewaySessionCommandsMixin
+    from gateway.session import AsyncSessionStore, SessionStore
+    from tests.fixtures.storage_seed import seed_session
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+    sessions_dir = tmp_path / "hermes" / "sessions"
+    store = SessionStore(sessions_dir=sessions_dir, config=GatewayConfig())
+    key = "agent:main:telegram:dm:1:17585"
+    db = store._persistence_for_key(key)
+    for sid in ("parent", "newer", "child"):
+        seed_session(db, sid, "telegram")
+    store._entries[key] = SessionEntry(session_key=key, session_id="newer", created_at=datetime.now(),
+                                       updated_at=datetime.now(), platform=Platform.TELEGRAM, chat_type="dm",
+                                       last_prompt_tokens=43_210)  # the route /resume left
+    store._save()
+    compacting = SessionEntry(session_key=key, session_id="parent", created_at=datetime.now(),
+                              updated_at=datetime.now(), platform=Platform.TELEGRAM, chat_type="dm")
+    store.persist_rotated_compression_child = lambda *_a: True
+    runner = SimpleNamespace(async_session_store=AsyncSessionStore(store), _sync_telegram_topic_binding=MagicMock())
+    try:
+        asyncio.run(GatewaySessionCommandsMixin._persist_manual_compression(
+            runner, SimpleNamespace(session_id="child"), compacting, _make_source(), []))
+        runner._sync_telegram_topic_binding.assert_not_called()
+        asyncio.run(runner.async_session_store.update_session(key, last_prompt_tokens=0,
+                                                              expected_session_id="parent"))
+    finally:
+        store.close_all_db_handles()
+    reopened = SessionStore(sessions_dir=sessions_dir, config=GatewayConfig())
+    try:
+        entry = reopened.lookup_by_session_key(key)
+        assert (entry.session_id, entry.last_prompt_tokens) == ("newer", 43_210)
+    finally:
+        reopened.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("trigger, expect_touch", [("cache_expiry", False), ("idle", False), (None, True)])
+async def test_run_manual_compression_skips_session_store_activity_bump_for_background_triggers(
+    trigger, expect_touch,
+):
+    """Regression for #166359: background cache_expiry / idle compaction must pass
+    ``touch_activity=False`` to ``SessionStore.update_session`` so ``entry.updated_at`` is not bumped."""
+    from agent.conversation_compression_manual import CompressRequest
+
+    history = _make_history()
+    compressed = [history[0], {"role": "assistant", "content": "compressed summary"}, history[-1]]
+    runner = _make_runner(history)
+    entry = runner.session_store.get_or_create_session.return_value
+    agent_instance = MagicMock()
+    agent_instance.session_id = entry.session_id
+    agent_instance._cached_system_prompt = ""
+    agent_instance.tools = None
+    agent_instance._active_session_turn_lease_holder = None
+    agent_instance._last_compaction_in_place = True
+    agent_instance._compression_skipped_due_to_lock = False
+    agent_instance.context_compressor.has_content_to_compress.return_value = True
+    agent_instance._compress_context.return_value = (compressed, "")
+
+    with (
+        patch("gateway.run._resolve_runtime_agent_kwargs", return_value={"api_key": "test-key"}),
+        patch("gateway.run._resolve_gateway_model", return_value="test-model"),
+        patch("run_agent.AIAgent", return_value=agent_instance),
+        patch("agent.model_metadata.estimate_request_tokens_rough", side_effect=lambda m, **_: 100 if m == history else 60),
+    ):
+        await runner._run_manual_compression(_make_source(), entry, history, CompressRequest(), trigger=trigger)
+
+    runner.session_store.update_session.assert_called_once()
+    assert runner.session_store.update_session.call_args.kwargs.get("touch_activity", True) is expect_touch
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("trigger", ["cache_expiry", "idle", None])
+async def test_codex_app_server_dispatch_forwards_compaction_trigger(trigger):
+    """#166359: the Codex app-server branch must forward ``trigger`` so background compaction
+    stays off durable recency, while manual /compress (no trigger) keeps its semantics."""
+    from agent.conversation_compression_manual import CompressRequest
+
+    history = _make_history()
+    runner = _make_runner(history)
+    entry = runner.session_store.get_or_create_session.return_value
+    agent = MagicMock()
+    agent.context_compressor.compression_count = 0
+    agent._compress_context.side_effect = lambda *a, **kw: setattr(agent.context_compressor, "compression_count", 1)
+    runner._resolve_session_agent_runtime = lambda **kw: ("test-model", {"api_mode": "codex_app_server"})
+    runner._cached_agent_for = lambda *a, **kw: agent
+
+    await runner._run_manual_compression(_make_source(), entry, history, CompressRequest(), trigger=trigger)
+
+    agent._compress_context.assert_called_once()
+    assert agent._compress_context.call_args.kwargs["trigger"] == trigger
+    assert agent._compress_context.call_args.kwargs["force"] is True
+

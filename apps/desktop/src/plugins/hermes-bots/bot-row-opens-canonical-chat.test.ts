@@ -11,26 +11,30 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type * as CanonicalChat from './canonical-chat'
 import type { RosterRow } from './types'
 
-const { openBotCanonicalChat, prepareBotSource } = vi.hoisted(() => ({
+const { notifyBotOpenFailure, openBotCanonicalChat, prepareBotSource } = vi.hoisted(() => ({
+  notifyBotOpenFailure: vi.fn(),
   openBotCanonicalChat: vi.fn(),
   prepareBotSource: vi.fn()
 }))
 
-vi.mock('./canonical-chat', () => ({
+vi.mock('./canonical-chat', async () => ({
   CANONICAL_CHAT_TITLE: 'Bot Chat',
   ensureBotMetadata: vi.fn(async () => ({})),
-  notifyBotOpenFailure: vi.fn(),
+  isStaleBotChatTile: (await vi.importActual<typeof CanonicalChat>('./canonical-chat')).isStaleBotChatTile,
+  notifyBotOpenFailure,
   openBotCanonicalChat,
   prepareBotSource,
   PROFILE_SESSION_LIST_LIMIT: 200
 }))
 
 const { host } = await import('@hermes/plugin-sdk')
-const { $openBotChat, $selectedBot } = await import('./bot-state')
+const { $openBotChat, $pendingBotOpen, $selectedBot, rosterWatermarks } = await import('./bot-state')
 const { openRosterBot, trackInboundActivity } = await import('./roster-actions')
-const { $selectedStoredSessionId } = await import('@/store/session')
+const { $selectedStoredSessionId, _resetSessionOwnerHintsForTests, setSessionOwnerHint } =
+  await import('@/store/session')
 
 const bot = { connectionId: 'local', name: 'alpha' } as RosterRow
 
@@ -38,6 +42,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   prepareBotSource.mockResolvedValue(undefined)
   openBotCanonicalChat.mockResolvedValue({ openedId: 'bot-chat-tip', registryId: 'bot-chat' })
+  _resetSessionOwnerHintsForTests()
+  rosterWatermarks.clear()
   $openBotChat.set(null)
   $selectedBot.set('')
 })
@@ -107,7 +113,10 @@ describe('a row click lands on the canonical chat, never a remembered side tab',
 
     await expect(openRosterBot(canonicalBot)).resolves.toBe(true)
 
-    expect(openBotCanonicalChat).toHaveBeenCalledWith(canonicalBot, { openingStillCurrent: expect.any(Function) })
+    expect(openBotCanonicalChat).toHaveBeenCalledWith(canonicalBot, {
+      intent: 'in-place',
+      openingStillCurrent: expect.any(Function)
+    })
     expect($openBotChat.get()?.openedSessionId).toBe('bot-chat-tip')
   })
 
@@ -117,6 +126,32 @@ describe('a row click lands on the canonical chat, never a remembered side tab',
     await expect(openRosterBot(bot)).resolves.toBe(false)
 
     expect($openBotChat.get()).toBeNull()
+  })
+
+  it('a null canonical open without a roster hint reports failure and keeps the current conversation', async () => {
+    // #130980: an empty relay roster must not turn a canonical miss into a side chat.
+    openBotCanonicalChat.mockResolvedValueOnce(null)
+    const newChat = vi.spyOn(host, 'newChat').mockResolvedValue(undefined)
+    const navigate = vi.spyOn(host, 'navigate').mockImplementation(() => undefined)
+    $selectedStoredSessionId.set('current-conversation')
+
+    try {
+      await expect(openRosterBot(bot)).resolves.toBe(false)
+
+      expect(newChat).not.toHaveBeenCalled()
+      expect(navigate).not.toHaveBeenCalled()
+      expect($selectedStoredSessionId.get()).toBe('current-conversation')
+      expect($openBotChat.get()).toBeNull()
+      expect($pendingBotOpen.get()).toBeNull()
+      expect(notifyBotOpenFailure).toHaveBeenCalledWith(expect.any(Error), bot, 'open', {
+        botName: 'Alpha',
+        explain: false
+      })
+    } finally {
+      newChat.mockRestore()
+      navigate.mockRestore()
+      $selectedStoredSessionId.set(null)
+    }
   })
 })
 
@@ -133,9 +168,10 @@ describe('the open Bot Chat follows its session on the gateway', () => {
     }) as RosterRow
 
   it('re-opens the focused Bot Chat when its canonical session advances', () => {
+    setSessionOwnerHint('bot-chat-tip', { connectionId: 'local', mode: 'local', profile: 'alpha' })
     $selectedBot.set('alpha')
     $selectedStoredSessionId.set('bot-chat-tip')
-    trackInboundActivity([activeBot(100)]) // seeds the watermark
+    trackInboundActivity([activeBot(0)]) // seeds the watermark without advancing
 
     trackInboundActivity([activeBot(200)])
 
@@ -155,6 +191,7 @@ describe('the open Bot Chat follows its session on the gateway', () => {
   })
 
   it('does not re-open a focused Bot Chat from roster activity while its turn is busy', () => {
+    setSessionOwnerHint('bot-chat-tip', { connectionId: 'local', mode: 'local', profile: 'alpha' })
     $selectedBot.set('alpha')
     $selectedStoredSessionId.set('bot-chat-tip')
     const busy = vi.spyOn(host.state.busy, 'get').mockReturnValue(true)
@@ -168,5 +205,75 @@ describe('the open Bot Chat follows its session on the gateway', () => {
       busy.mockRestore()
       $selectedStoredSessionId.set(null)
     }
+  })
+
+  it('does not background-refresh an earlier bot when a colliding id leaves focusedSessionOwner null', () => {
+    // Two profiles own the same stored session id: focusedSessionOwner fails
+    // closed to null and bindProfileSync leaves $selectedBot on the earlier
+    // bot. Background activity on alpha must not hijack beta's chat in main.
+    setSessionOwnerHint('shared-s1', { connectionId: 'local', mode: 'local', profile: 'alpha-ambiguous' })
+    setSessionOwnerHint('shared-s1', { connectionId: 'local', mode: 'local', profile: 'beta' })
+    $selectedBot.set('alpha-ambiguous')
+    $selectedStoredSessionId.set('shared-s1')
+
+    expect(host.state.focusedSessionOwner.get()).toBeNull()
+
+    const sharedAlpha = (lastActive: number) =>
+      ({
+        connectionId: 'local',
+        name: 'alpha-ambiguous',
+        canonical_session: { id: 'shared-s1', last_active: lastActive }
+      }) as RosterRow
+
+    try {
+      trackInboundActivity([sharedAlpha(700)])
+      trackInboundActivity([sharedAlpha(800)])
+
+      expect(openBotCanonicalChat).not.toHaveBeenCalled()
+    } finally {
+      $selectedStoredSessionId.set(null)
+    }
+  })
+
+  it('does not background-refresh when focusedSessionOwner belongs to another profile even if $selectedBot is stale', () => {
+    setSessionOwnerHint('shared-s2', { connectionId: 'local', mode: 'local', profile: 'beta' })
+    $selectedBot.set('alpha-stale')
+    $selectedStoredSessionId.set('shared-s2')
+
+    expect(host.state.focusedSessionOwner.get()).toEqual({ connectionId: 'local', profile: 'beta' })
+
+    const sharedAlpha = (lastActive: number) =>
+      ({
+        connectionId: 'local',
+        name: 'alpha-stale',
+        canonical_session: { id: 'shared-s2', last_active: lastActive }
+      }) as RosterRow
+
+    try {
+      trackInboundActivity([sharedAlpha(900)])
+      trackInboundActivity([sharedAlpha(1000)])
+
+      expect(openBotCanonicalChat).not.toHaveBeenCalled()
+    } finally {
+      $selectedStoredSessionId.set(null)
+    }
+  })
+})
+
+describe('opening a Bot Chat as a stacked tab (⌘-click / "Open Bot Chat in new tab")', () => {
+  // Two Bot Chats could never be open at once: every row click spent main, so
+  // the second bot replaced the first. A `tab` intent reaches the canonical
+  // open so the chat stacks beside whatever main holds; a plain click keeps
+  // its in-place meaning.
+  it('threads a tab intent into the canonical open', async () => {
+    await expect(openRosterBot(bot, { intent: 'tab' })).resolves.toBe(true)
+
+    expect(openBotCanonicalChat).toHaveBeenCalledWith(bot, expect.objectContaining({ intent: 'tab' }))
+  })
+
+  it('a plain click still opens in place', async () => {
+    await expect(openRosterBot(bot)).resolves.toBe(true)
+
+    expect(openBotCanonicalChat).toHaveBeenCalledWith(bot, expect.objectContaining({ intent: 'in-place' }))
   })
 })

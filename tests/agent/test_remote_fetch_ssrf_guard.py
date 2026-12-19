@@ -1,7 +1,7 @@
 """Every remote-party-supplied URL fetch refuses internal targets before a socket opens.
 
 Provider response URLs, model-supplied image refs, manifest-derived pet URLs, and remote
-sitemap ``<loc>`` entries all route through ``tools.url_safety``: the URL is checked up
+sitemap ``<loc>`` entries all route through ``utils.url_safety``: the URL is checked up
 front and every redirect hop is re-validated at TCP connect. A loopback listener records
 hits — the invariant is that it sees none for the hostile target.
 """
@@ -103,7 +103,7 @@ def _run(site, url, monkeypatch, tmp_path):
     """Return the body-bearing result, or None when the site refused (raised or returned None)."""
     try:
         result = SITES[site](url, monkeypatch, tmp_path)
-    except Exception:  # noqa: BLE001 - each site wraps in its own error type
+    except Exception:
         return None
     if isinstance(result, list):  # catalogs: any entry means a hostile <loc> body was consumed
         return result or None
@@ -112,7 +112,7 @@ def _run(site, url, monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("site", list(SITES))
 def test_remote_fetch_sites_refuse_internal_targets_before_connect(site, listener, monkeypatch, tmp_path):
-    from tools import url_safety
+    from utils import url_safety
 
     base, hits = listener
     suffix = "/index.xml" if "sitemap" in site else ("/manifest.json" if "manifest" in site else "/img.png")

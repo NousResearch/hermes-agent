@@ -292,7 +292,7 @@ class TestSkillManageBatch(unittest.TestCase):
             staged.update(payload=payload, summary=summary)
             return {"id": "pend_1"}
 
-        import tools.write_approval as wa
+        import approval.write_approval as wa
 
         with _patch.object(wa, "evaluate_gate", return_value=_Decision()), \
              _patch.object(wa, "stage_write", side_effect=fake_stage_write):

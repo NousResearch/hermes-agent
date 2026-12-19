@@ -441,7 +441,7 @@ let
         type = types.listOf types.package;
         default = [ ];
         description = ''
-          Python packages to add to PYTHONPATH for entry-point plugin discovery.
+          Python packages to add to the sealed venv for entry-point plugin discovery.
           These are pip-packaged plugins that register via the
           hermes_agent.plugins entry-point group. Each package must be built
           with the same Python interpreter as hermes. The interpreter
@@ -473,11 +473,16 @@ let
           the sealed Python venv. These are resolved by uv alongside core
           dependencies — no PYTHONPATH patching or collision risk.
 
+          They add to the groups `package` already ships (the default
+          package ships "messaging", "voice", "exa", ...); they never
+          replace them. For a smaller venv pick a smaller `package`
+          (`minimal`, `messaging`) or override its defaultDependencyGroups.
+
           Use this for optional extras already declared in hermes-agent's
-          pyproject.toml (e.g. "honcho", "voice").
+          pyproject.toml (e.g. "mistral").
           Use extraPythonPackages for external packages not in pyproject.toml.
         '';
-        example = [ "honcho" ];
+        example = [ "mistral" ];
       };
 
       # ── Service behaviour ──────────────────────────────────────────────
@@ -676,12 +681,20 @@ let
     '';
 
   # ── Package resolution ──────────────────────────────────────────────────
+  # The module's lists extend the package's own extras, never replace them.
+  # The shipped variants keep their groups in defaultDependencyGroups, but a
+  # custom `package` built with `.override { extraDependencyGroups = ...; }`
+  # carries its choices in the extras, and a plain attrset override here
+  # would drop them.
   effectivePackage =
     cfg:
     if cfg.extraPythonPackages == [ ] && cfg.extraDependencyGroups == [ ] then
       cfg.package
     else
-      cfg.package.override { inherit (cfg) extraPythonPackages extraDependencyGroups; };
+      cfg.package.override (prev: {
+        extraPythonPackages = (prev.extraPythonPackages or [ ]) ++ cfg.extraPythonPackages;
+        extraDependencyGroups = (prev.extraDependencyGroups or [ ]) ++ cfg.extraDependencyGroups;
+      });
 
   # ── The rendered config.yaml ────────────────────────────────────────────
   # YAML contains JSON, so the output of toJSON is a correct config.yaml.
@@ -767,15 +780,39 @@ let
       mode="$2"
       shift 2
 
-      install -m "$mode" ${base} "$dest"
-      for file in "$@"; do
-        if [ -r "$file" ]; then
-          printf '\n' >> "$dest"
-          cat "$file" >> "$dest"
-        else
-          echo "hermes-agent: WARNING cannot read environmentFile $file" >&2
-        fi
-      done
+      render() {
+        cat ${base}
+        for file in "$@"; do
+          if [ -r "$file" ]; then
+            printf '\n'
+            cat "$file"
+          else
+            echo "hermes-agent: WARNING cannot read environmentFile $file" >&2
+          fi
+        done
+      }
+
+      # dest "-" prints .env, for a writer that runs as another user.
+      if [ "$dest" = - ]; then
+        render "$@"
+        exit 0
+      fi
+      install -m "$mode" /dev/null "$dest"
+      render "$@" >> "$dest"
+    '';
+
+  # Writes stdin to $1 with mode $2 through a sibling file and a rename, so
+  # a link at $1 is replaced and not written through.
+  mkStdinInstall =
+    pkgs:
+    pkgs.writeShellScript "hermes-install-stdin" ''
+      set -eu
+      tmp=$(mktemp "$1.XXXXXX")
+      trap 'rm -f "$tmp"' EXIT
+      cat > "$tmp"
+      chmod "$2" "$tmp"
+      mv -fT "$tmp" "$1"
+      trap - EXIT
     '';
 
   # ── State setup ─────────────────────────────────────────────────────────
@@ -785,11 +822,14 @@ let
   # owner and the file modes. Thus they are arguments, and not a second copy
   # of the script.
   #
-  #   run       the command prefix ("" on NixOS, "$DRY_RUN_CMD " on
-  #             Home Manager)
+  #   run       the command prefix (a switch to the service user on NixOS,
+  #             "$DRY_RUN_CMD " on Home Manager)
   #   owner     "user:group" that owns each file, or null for the user that
   #             runs the activation
   #   modes     the file mode for each kind of file
+  #   pipeSources  true when `run` drops to a user that may not read the
+  #             source files: root opens environmentFiles, authFile and
+  #             configFile and hands their bytes to the write that `run` makes
   mkStateScript =
     {
       pkgs,
@@ -810,6 +850,7 @@ let
       # HERMES_MANAGED variable of the service. The value tells the shell
       # which system owns the install and which rebuild command to name.
       managedSystem ? "nixos",
+      pipeSources ? false,
     }:
     let
       installFlags = lib.optionalString (owner != null) (
@@ -836,6 +877,13 @@ let
       };
 
       inst = "${run}install ${installFlags}";
+      stdinInstall = mkStdinInstall pkgs;
+      copyIn =
+        mode: src: dest:
+        if pipeSources then
+          "${run}${stdinInstall} ${dest} ${mode} < ${src}"
+        else
+          "${inst} -m ${mode} -D ${src} ${dest}";
 
       installDocuments =
         tree: root: docs:
@@ -866,7 +914,7 @@ let
       # on disk, and the module keeps all other keys.
       ${
         if cfg.configFile != null then
-          "${inst} -m ${modes.config} -D ${configFiles.effective} ${hermesHome}/config.yaml"
+          copyIn modes.config configFiles.effective "${hermesHome}/config.yaml"
         else
           ''
             ${run}${configFiles.mergeScript} ${configFiles.generated} ${hermesHome}/config.yaml
@@ -879,17 +927,33 @@ let
       ${inst} -m ${modes.managed} ${pkgs.writeText "hermes-managed" managedSystem} ${hermesHome}/.managed
 
       ${lib.optionalString (cfg.environment != { } || cfg.environmentFiles != [ ]) ''
-        ${run}${envScript} ${hermesHome}/.env ${modes.env} ${lib.escapeShellArgs cfg.environmentFiles}
+        ${
+          if pipeSources then
+            # Root reads the files, and the user of `run` writes .env. The
+            # whole file is read first (x keeps trailing newlines), so a read
+            # error keeps the old .env and fails the step.
+            ''
+              if _env=$(${envScript} - ${modes.env} ${lib.escapeShellArgs cfg.environmentFiles} && printf x); then
+                printf '%s' "''${_env%x}" | ${run}${stdinInstall} ${hermesHome}/.env ${modes.env}
+              else
+                echo "hermes-agent: ERROR cannot read environmentFiles, .env is unchanged" >&2
+                false
+              fi
+              unset _env
+            ''
+          else
+            "${run}${envScript} ${hermesHome}/.env ${modes.env} ${lib.escapeShellArgs cfg.environmentFiles}"
+        }
         ${lib.optionalString (owner != null) "${run}chown ${owner} ${hermesHome}/.env"}
       ''}
 
       ${lib.optionalString (cfg.authFile != null) (
         if cfg.authFileForceOverwrite then
-          "${inst} -m ${modes.auth} ${cfg.authFile} ${hermesHome}/auth.json"
+          copyIn modes.auth cfg.authFile "${hermesHome}/auth.json"
         else
           ''
             if [ ! -e ${hermesHome}/auth.json ]; then
-              ${inst} -m ${modes.auth} ${cfg.authFile} ${hermesHome}/auth.json
+              ${copyIn modes.auth cfg.authFile "${hermesHome}/auth.json"}
             fi
           ''
       )}
@@ -934,14 +998,17 @@ let
     ]
     ++ cfg.backend.extraArgs;
 
-  # The launcher that reads the session token, waits for the bind target,
-  # then starts the backend.
+  # The launcher that waits for the bind target, then starts the backend.
   #
-  # The token cannot go in the unit environment. A systemd `Environment=`
-  # value and a launchd EnvironmentVariables value both land in the Nix
-  # store, which all users can read. Thus the launcher reads the file at
-  # start time. launchd has no EnvironmentFile, so a script is the one shape
-  # that works on both hosts.
+  # The token never rides through this script: it travels as a file path in
+  # the unit environment (backendSessionEnvironment), which is not a secret,
+  # and hermes reads the file itself at startup
+  # as HERMES_DASHBOARD_SESSION_TOKEN=file:<path>, which hermes expands). A
+  # shell wrapper that read the file
+  # had to escapeShellArg the path, which froze any "${XDG_RUNTIME_DIR}"
+  # placeholder into a literal and crash-looped the unit (agenix's Home
+  # Manager module default). Set an absolute path instead; see the option
+  # description.
   #
   # `exec` on the last line keeps hermes as the MainPID of the unit. No shell
   # stays in the cgroup, and the restart logic of systemd sees the real
@@ -958,25 +1025,6 @@ let
         _timeout=${toString cfg.backend.waitTimeout}
         _waited=0
 
-        ${lib.optionalString (cfg.backend.sessionTokenFile != null) ''
-          # Read the token, and never put it on a command line. A command
-          # line is visible to each process on the host.
-          _token_file=${lib.escapeShellArg cfg.backend.sessionTokenFile}
-
-          if [ ! -r "$_token_file" ]; then
-            echo "hermes-backend: cannot read the session token file '$_token_file'. The unit stops." >&2
-            echo "hermes-backend: backend.sessionTokenFile must name a runtime path that this user can read." >&2
-            exit 1
-          fi
-
-          HERMES_DASHBOARD_SESSION_TOKEN="$(${pkgs.coreutils}/bin/tr -d '\r\n' < "$_token_file")"
-          export HERMES_DASHBOARD_SESSION_TOKEN
-
-          if [ -z "$HERMES_DASHBOARD_SESSION_TOKEN" ]; then
-            echo "hermes-backend: the session token file '$_token_file' is empty. The unit stops." >&2
-            exit 1
-          fi
-        ''}
         ${
           if cfg.backend.waitFor == null then
             ''
@@ -1041,12 +1089,31 @@ let
       ''
     );
 
+  # The session token travels as a file path, never as the token itself. A
+  # path is not a secret, so it can sit in a systemd Environment= or a
+  # launchd EnvironmentVariables value without putting anything readable
+  # into the store. hermes expands the file: prefix of
+  # HERMES_DASHBOARD_SESSION_TOKEN and reads that file at startup, failing
+  # loudly when it is missing or empty.
+  #
+  # The path must be absolute. A "$XDG_RUNTIME_DIR"-style placeholder that a
+  # secret manager left for a shell to expand is passed through verbatim and
+  # nothing expands it here; agenix's home-manager module default is such a
+  # placeholder, so pin `age.secrets.<name>.path` to
+  # /run/user/<uid>/agenix/<name>.
+  backendSessionEnvironment =
+    { cfg }:
+    lib.optionalAttrs (cfg.backend.sessionTokenFile != null) {
+      HERMES_DASHBOARD_SESSION_TOKEN = "file:" + cfg.backend.sessionTokenFile;
+    };
+
   backendArgv =
     { pkgs, cfg }:
     # A plain argv is enough only when nothing must run before the backend.
-    # A wait needs the address at start time, and a token must be read from
-    # a file that the store must never hold. Either one needs the launcher.
-    if cfg.backend.waitFor == null && cfg.backend.sessionTokenFile == null then
+    # A wait needs the address at start time, so it needs the launcher. The
+    # token does not: it travels as a file path in the unit environment and
+    # hermes reads the file itself.
+    if cfg.backend.waitFor == null then
       backendCommand cfg cfg.backend.host
     else
       [ "${backendLauncher { inherit pkgs cfg; }}" ];
@@ -1166,6 +1233,7 @@ in
     backendArgv
     backendBindAssertions
     backendDescription
+    backendSessionEnvironment
     deepConfigType
     effectivePackage
     gatewayArgv

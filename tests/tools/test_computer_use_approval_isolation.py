@@ -1,4 +1,4 @@
-"""computer_use approval is the shared ``tools.approval`` gate — no private grant store, no default-allow.
+"""computer_use approval is the shared ``approval.gate`` gate — no private grant store, no default-allow.
 
 Two contracts:
 
@@ -6,7 +6,7 @@ Two contracts:
   never reaches the backend; under yolo it runs. Historically the tool default-allowed whenever no CLI callback
   was wired, which made every headless host (cron, api_server, tui_gateway, gateway turns) run desktop input
   ungated.
-* A grant answered through computer_use lives in ``tools.approval``'s store under computer_use's own scope key,
+* A grant answered through computer_use lives in ``approval.gate``'s store under computer_use's own scope key,
   so ``is_approved`` sees it and ``clear_session`` retires it like any terminal pattern.
 
 A leaked callback still poisons later tests (a raising one becomes deny, a blocking one hangs), so the autouse
@@ -16,9 +16,10 @@ reset in ``tests/conftest.py`` stays and the polluter/observer pair below keeps 
 import json
 
 import pytest
+from tests.computer_use_fakes import reset_backend
 
 
-def _install_backend(cu_tool):
+def _install_backend(cu_tool, monkeypatch):
     class _RecordingBackend:
         def __init__(self):
             self.calls = []
@@ -47,15 +48,15 @@ def _install_backend(cu_tool):
             )
 
     backend = _RecordingBackend()
-    cu_tool.reset_backend_for_tests()
-    cu_tool._backend = backend
+    reset_backend()
+    monkeypatch.setattr(cu_tool, "_new_backend", lambda mode: backend)
     return backend
 
 
 @pytest.fixture
 def _nobody_to_ask(monkeypatch):
     """No interactive CLI, no gateway, no per-thread terminal callback, yolo off."""
-    from tools import approval
+    from approval import gate as approval
 
     for name in ("HERMES_INTERACTIVE", "HERMES_GATEWAY_SESSION", "HERMES_EXEC_ASK", "HERMES_YOLO_MODE"):
         monkeypatch.delenv(name, raising=False)
@@ -66,10 +67,10 @@ def _nobody_to_ask(monkeypatch):
 
 def test_no_callback_refuses_unless_yolo(_nobody_to_ask, monkeypatch):
     """Fail closed: with no human reachable the click is blocked and the backend sees nothing; yolo lets it run."""
-    from tools import approval
+    from approval import gate as approval
     from tools.computer_use import tool as cu_tool
 
-    backend = _install_backend(cu_tool)
+    backend = _install_backend(cu_tool, monkeypatch)
     result = json.loads(cu_tool.handle_computer_use({"action": "click", "element": 3}))
     assert result["error"].startswith("BLOCKED"), result
     assert result["action"] == "click"
@@ -81,10 +82,10 @@ def test_no_callback_refuses_unless_yolo(_nobody_to_ask, monkeypatch):
 
 
 def test_always_grant_lands_in_the_shared_store(monkeypatch):
-    """One grant store: an "always" answered through computer_use is what ``tools.approval.is_approved`` reports
+    """One grant store: an "always" answered through computer_use is what ``approval.gate.is_approved`` reports
     for the same session and ``cua:<action>:<mode>`` key, and the next call is served from that store."""
-    from tools import approval
-    from tools.approval_context import reset_current_session_key, set_current_session_key
+    from approval import gate as approval
+    from approval.context import reset_current_session_key, set_current_session_key
     from tools.computer_use import tool as cu_tool
 
     monkeypatch.setenv("HERMES_INTERACTIVE", "1")
@@ -125,6 +126,6 @@ def test_b_still_dispatches_after_the_polluter(monkeypatch):
 
     monkeypatch.setenv("HERMES_INTERACTIVE", "1")
     monkeypatch.setattr("tools.terminal_tool._get_approval_callback", lambda: lambda command, description, **kw: "once")
-    backend = _install_backend(cu_tool)
+    backend = _install_backend(cu_tool, monkeypatch)
     result = cu_tool.handle_computer_use({"action": "click", "element": 3})
     assert [name for name, _ in backend.calls] == ["click"], f"leaked approval callback poisoned this test: {result!r}"

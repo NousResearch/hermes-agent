@@ -3,6 +3,7 @@
 import { spawn } from 'node:child_process'
 
 import { buildDesktopBackendEnv } from './backend-env'
+import { windowsShellCommand } from './windows-child-options'
 
 /** Default probe budget. 5s false-negativeed healthy Windows cold starts (#61764). */
 const DEFAULT_PROBE_TIMEOUT_MS = 15_000
@@ -103,7 +104,7 @@ async function execProbe(
 
 /** Probe the checkout at cwd with the same dependency activation as launch. */
 async function canImportHermesCli(
-  pythonPath: string,
+  pythonPath: string | null | undefined,
   opts: { env?: NodeJS.ProcessEnv; cwd?: string } = {}
 ): Promise<boolean> {
   if (!pythonPath) {
@@ -162,13 +163,13 @@ function shouldTrustHermesOverride(hermesOverride?: string) {
   return typeof hermesOverride === 'string' && hermesOverride.trim().length > 0
 }
 
-async function verifyHermesCli(hermesCommand: string, opts?: { shell?: boolean }) {
+async function verifyHermesCli(hermesCommand: string | null | undefined, opts?: { shell?: boolean }) {
   if (!hermesCommand) {
     return false
   }
 
   try {
-    await execProbe(hermesCommand, ['--version'], {
+    await execProbe(windowsShellCommand(hermesCommand, Boolean(opts?.shell)), ['--version'], {
       stdio: 'ignore',
       timeout: PROBE_TIMEOUT_MS,
       shell: Boolean(opts?.shell),

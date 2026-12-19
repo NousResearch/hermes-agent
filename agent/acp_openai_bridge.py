@@ -29,9 +29,15 @@ TOOL_CALL_CONTRACT = (
 )
 
 __all__ = [
-    "TOOL_CALL_BLOCK_RE", "TOOL_CALL_JSON_RE", "TOOL_CALL_CONTRACT", "StreamChunks", "build_openai_tool_call",
-    "tool_specs_from_openai_tools", "render_tool_bridge_sections", "extract_tool_calls_from_text",
+    "TOOL_CALL_BLOCK_RE",
+    "TOOL_CALL_CONTRACT",
+    "TOOL_CALL_JSON_RE",
+    "StreamChunks",
+    "build_openai_tool_call",
     "completion_to_stream_chunks",
+    "extract_tool_calls_from_text",
+    "render_tool_bridge_sections",
+    "tool_specs_from_openai_tools",
 ]
 
 
@@ -83,7 +89,7 @@ def _named_function(container: Any) -> tuple[dict[str, Any], str] | None:
     """``(fn, stripped name)`` from ``container["function"]`` when it is a dict with a non-blank name, else None."""
     fn = container.get("function") if isinstance(container, dict) else None
     name = fn.get("name") if isinstance(fn, dict) else None
-    return (fn, name.strip()) if isinstance(name, str) and name.strip() else None
+    return (fn, name.strip()) if isinstance(fn, dict) and isinstance(name, str) and name.strip() else None
 
 
 def tool_specs_from_openai_tools(

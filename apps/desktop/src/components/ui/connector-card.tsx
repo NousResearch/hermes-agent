@@ -37,7 +37,7 @@ export interface ConnectorRowProps {
 const SHELL_CLASS = `${WIDGET_SHELL_CLASS} text-[length:var(--conversation-text-font-size)] text-(--ui-text-primary)`
 
 const MARKS = {
-  connected: { Icon: Check, className: 'text-emerald-600 dark:text-emerald-400' },
+  connected: { Icon: Check, className: 'text-ds-success' },
   idle: { Icon: CircleIcon, className: 'text-(--ui-text-quaternary)' },
   // The spin is the only motion in the card; a reduced-motion reader keeps the mark, without it.
   waiting: { Icon: Loader2, className: 'animate-spin text-primary motion-reduce:animate-none' }
@@ -108,11 +108,7 @@ export function ConnectorSummary({
         <span className="truncate text-[length:var(--conversation-tool-font-size)] text-(--ui-text-primary)">
           {connector.title || connector.name}
         </span>
-        {meta ? (
-          <span className={cn(SCAFFOLD_META_CLASS, tone === 'ok' && 'text-emerald-600/85 dark:text-emerald-400/85')}>
-            {meta}
-          </span>
-        ) : null}
+        {meta ? <span className={cn(SCAFFOLD_META_CLASS, tone === 'ok' && 'text-ds-success')}>{meta}</span> : null}
       </ScaffoldRow>
     </div>
   )

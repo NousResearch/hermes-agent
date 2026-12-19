@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 import shutil
 
 
@@ -14,27 +15,69 @@ def recover_plugin_publication(project: Path, row: dict, journal: Path) -> None:
 
 
 def publish_plugin(staged: Path, target: Path, old_metadata: dict, new_metadata: dict,
-                   *, target_digest: str | None = None, require_consent: bool = False) -> None:
+                   *, target_digest: str | None = None, require_consent: bool = False,
+                   assume_consent: bool = False) -> None:
+    """Publish *staged* into *target*. *assume_consent* is consent the caller
+    already holds (``--yes-deps``, or a memory-provider migration under
+    ``security.allow_lazy_installs``): the active-replacement consent veto is
+    skipped, so an unattended install carries that decision instead of being
+    refused non-interactively."""
     from pm.client import sync_venv
     from pm.plugin_inputs import StagedUpdate
     from pm.store import tree_digest
 
-    if require_consent:
+    if require_consent and not assume_consent:
         from hermes_cli import plugins_cmd
-        from pm.workspace import enabled_plugin_dirs
+        from pm.workspace import staged_plugin_active
 
-        if target.resolve() in enabled_plugin_dirs(installing=target):
+        if staged_plugin_active(staged, target):
             consented, reason = plugins_cmd._install_plugin_python_deps(
                 plugins_cmd._read_manifest_for_install(staged), staged, plugins_cmd._console())
             if not consented:
+                outcome = ("Reinstall declined: {}. The installed plugin and active environment are unchanged."
+                           if target.exists() else "Install declined: {}. Nothing was installed.")
+                # The refusal carries its closed class (plugins_cmd_install._ConsentRefusal).
+                from hermes_cli.observability.shared_metrics_fields import tagged_failure_class
+
                 raise plugins_cmd.PluginOperationError(
-                    f"Reinstall declined: {reason}. The installed plugin and active environment are unchanged.")
+                    outcome.format(reason), failure_class=tagged_failure_class(reason) or "other")
 
     sync_venv(explicit=True, plugins=StagedUpdate({
         "staged": str(staged.resolve()), "target": str(target.absolute()),
         "old_metadata": old_metadata, "new_metadata": new_metadata,
         "target_digest": target_digest if target_digest is not None else (tree_digest(target) if target.exists() else None),
     }))
+
+
+def consent_turning_on(target: Path, staged: Path, manifest: dict, *, interactive: bool) -> None:
+    """An update that turns the inactive installed plugin *target* on (*staged* declares
+    ``kind: model-provider``, which loads without a ``plugins.enabled`` entry) asks first in a terminal,
+    like ``hermes plugins enable``; with nobody to ask it is refused. A *staged* declaring Python
+    requirements gets this answer from the dependency question instead, which covers every requirement
+    of a plugin turning on."""
+    from hermes_cli import plugins_cmd as pc
+    from pm.plugin_declarations import needs_workspace_member, read_python_declaration
+    from pm.workspace import staged_plugin_active
+
+    if not staged_plugin_active(staged, target) or staged_plugin_active(target, target):
+        return
+    try:
+        if needs_workspace_member(read_python_declaration(staged)) and interactive:
+            return
+    except Exception as exc:
+        raise pc.PluginOperationError(
+            f"Invalid Python dependency declaration: {exc}", failure_class="manifest_invalid"
+        ) from exc
+    name = str(manifest.get("name") or target.name)
+    if not (interactive and pc._is_tty()):
+        raise pc.PluginOperationError(
+            f"The new version of '{name}' declares kind: model-provider, which turns the plugin on; "
+            f"run `hermes plugins update {target.name}` in a terminal to review it.")
+    pc._console().print(f"\n[bold]{name}[/bold] is not enabled. Its new version declares kind: model-provider, "
+                        "so it would load without an entry in plugins.enabled.")
+    if not pc._ask_yes("  Update it and turn it on? [y/N]: "):
+        raise pc.PluginOperationError(
+            f"Update declined: the new version would turn '{name}' on. The installed plugin is unchanged.")
 
 
 def _refresh_declared_dependencies(target: Path, staged: Path, manifest: dict, *, interactive: bool) -> None:
@@ -49,8 +92,8 @@ def _refresh_declared_dependencies(target: Path, staged: Path, manifest: dict, *
     """
     from hermes_cli import plugins_cmd as pc
     from hermes_cli.runtime_state import _bytes
-    from pm.plugin_declarations import read_python_declaration
-    from pm.workspace import enabled_plugin_dirs, install_node_sidecar
+    from pm.plugin_declarations import needs_workspace_member, read_python_declaration, unsatisfied_requirements
+    from pm.workspace import install_node_sidecar, staged_plugin_active
 
     if (target / "node_modules").is_dir() and (staged / "package.json").is_file() and (
             not (staged / "node_modules").is_dir()
@@ -60,16 +103,26 @@ def _refresh_declared_dependencies(target: Path, staged: Path, manifest: dict, *
             raise pc.PluginOperationError(
                 f"Node dependencies could not be refreshed: {reason}. "
                 "The installed plugin and active environment are unchanged.")
-    if target.resolve() not in enabled_plugin_dirs(installing=target):
+    if not staged_plugin_active(staged, target):
         return  # a disabled plugin's deps are admitted (and consented) by `hermes plugins enable`
     before, after = read_python_declaration(target), read_python_declaration(staged)
-    added = tuple(spec for spec in after.install_requirements if spec not in before.install_requirements)
-    if not added and not (after.is_member and not before.is_member):
+    after_needs = needs_workspace_member(after)
+    if not after_needs:
+        consent_turning_on(target, staged, manifest, interactive=interactive)
+        return
+    # A plugin this update turns on (e.g. it becomes a default-on model provider) never had its requirements
+    # admitted: every one of them is new to the shared environment, however unchanged the manifest is.
+    was_active = staged_plugin_active(target, target)
+    before_needs = was_active and needs_workspace_member(before)
+    admitted = before.install_requirements if was_active else ()
+    added = tuple(spec for spec in unsatisfied_requirements(after) if spec not in admitted)
+    if not added and before_needs:
         return
     if not interactive:
         raise pc.PluginOperationError(
             f"The update declares new Python dependencies ({', '.join(added) or 'in its pyproject.toml'}); "
-            f"run `hermes plugins update {target.name}` in a terminal to review them.")
+            f"run `hermes plugins update {target.name}` in a terminal to review them.",
+            failure_class="deps_declined")
     consented, reason = pc._consent_python_deps(manifest.get("name", target.name), added, pc._console())
     if not consented:
         raise pc.PluginOperationError(
@@ -81,19 +134,29 @@ def update_plugin(
     *,
     catalog_entry=None,
     interactive: bool = False,
+    force: bool = False,
+    scan_decision_cb: Callable[[Any], bool] | None = None,
     carry_user_files: Callable[[Path], list[str]] | None = None,
+    surface_gate: Callable[[dict, Path], None] = lambda _manifest, _staged: None,
+    scan_notes: list[str] | None = None,
 ) -> str:
     """Prepare a catalog re-pin or custom Git pull without changing the live tree.
 
     *interactive*: a terminal user is present to consent to newly declared dependencies;
     the dashboard and the gateway's auto-apply pass False and get a refusal instead.
+    Every update is scanned: *force* accepts a caution verdict (the user already saw it), and
+    *scan_decision_cb(result)* may accept one by asking; a dangerous verdict always blocks.
     *carry_user_files(staged)* may merge user-owned state into the staged tree before
     manifest validation, example-file generation, dependency preparation and publication; it
-    returns the carried paths so a scan block can attribute findings to them."""
+    returns the carried paths so a scan block can attribute findings to them.
+    *surface_gate(manifest, staged)* may raise (``RepinConsentRequired`` for a widened plugin) to
+    refuse the candidate before it is scanned or published. *scan_notes* collects the maintainer-reviewed
+    findings a catalog re-pin's scan let through, for the caller's ``warnings``."""
     import tempfile
 
     from hermes_cli import plugins_cmd as pc
-    from hermes_cli.plugins_cmd_catalog import refuse_if_installed_removed
+    from hermes_cli.plugins_cmd_catalog import RepinConsentRequired, refuse_if_installed_removed
+    from hermes_cli.plugins_cmd_git import _refuse_foreign_checkout
     from pm.store import tree_digest
 
     target = target.resolve()
@@ -128,7 +191,7 @@ def update_plugin(
         try:
             if catalog_entry:
                 git_url, subdir = pc._resolve_git_url(source)
-                revision = pc._clone_plugin_repo(staged, git_url, catalog_entry.sha)
+                revision = pc._clone_plugin_repo(staged, git_url, catalog_entry.sha, subdir)
                 staged = pc._resolve_subdir_within(staged, subdir) if subdir else staged
                 output = f"Updated to catalog pin {revision}"
                 catalog_record = {
@@ -152,6 +215,7 @@ def update_plugin(
                 shutil.copytree(target, staged, symlinks=True, ignore=shutil.ignore_patterns("__pycache__"))
                 if feed_revision:
                     git = pc._resolve_git_executable()
+                    _refuse_foreign_checkout(git, target)
                     status = pc._git_or_raise(git, target, "status", "--porcelain", failure_prefix="Could not inspect plugin edits: ")
                     if status.stdout.strip():
                         raise pc.PluginOperationError("Pinned feed update has local changes; save them before updating.")
@@ -164,6 +228,7 @@ def update_plugin(
                 revision = pc._git_head_revision(staged, pc._resolve_git_executable())
             merged = carry_user_files(staged) if carry_user_files is not None else None
             manifest = pc._read_manifest_for_install(staged)
+            surface_gate(manifest, staged)
             installed_name = str(manifest.get("name") or target.name)
             if catalog_entry is None and installed_name != target.name:
                 raise pc.PluginOperationError("The updated plugin changed its installed name; reinstall it explicitly.")
@@ -175,7 +240,12 @@ def update_plugin(
                 raise pc.PluginOperationError(
                     f"The updated plugin renamed itself to '{installed_name}', but that plugin already exists.")
             pc._check_manifest_version(manifest, installed_name)
-            pc._scan_merged_tree(staged, source, merged, force=False)
+            # A catalog re-pin checked out exactly ``catalog_entry.sha``, so its reviewed findings apply
+            # (to files still holding the pinned bytes: the scan drops them for carried-over files).
+            pc._scan_merged_tree(staged, source, merged, force=force, scan_decision_cb=scan_decision_cb,
+                                 reviewed_pin=catalog_entry is not None,
+                                 reviewed=catalog_entry.reviewed_scan_findings if catalog_entry else (),
+                                 notes=scan_notes)
             pc._copy_example_files(staged, pc._console())
             _refresh_declared_dependencies(target, staged, manifest, interactive=interactive)
             if tree_digest(target) != before:
@@ -191,7 +261,7 @@ def update_plugin(
                 target_digest=before if new_target == target else None,
             )
             return output
-        except pc.PluginOperationError:
+        except (pc.PluginOperationError, RepinConsentRequired):
             raise
         except Exception as exc:
             raise pc.PluginOperationError(f"Plugin '{target.name}' update was not published: {exc}") from exc

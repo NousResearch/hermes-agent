@@ -2,9 +2,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { ConfirmHost } from '@/components/confirm-host'
 import type { SessionInfo } from '@/hermes'
+import { $confirmRequest } from '@/store/confirm'
 import { $dismissedWorktreeIds, $sidebarShowAllSessions, dismissWorktree, restoreWorktree } from '@/store/layout'
-import { removeWorktreePath, switchBranchInRepo } from '@/store/projects'
+import { listRepoBranches, removeWorktreePath, switchBranchInRepo } from '@/store/projects'
 
 import {
   EnteredProjectContent,
@@ -96,6 +98,7 @@ vi.mock('./projects/project-menu', () => ({
 
 vi.mock('@/store/projects', async () => ({
   ...(await vi.importActual('@/store/projects')),
+  listRepoBranches: vi.fn(),
   removeWorktreePath: vi.fn(),
   switchBranchInRepo: vi.fn()
 }))
@@ -152,19 +155,25 @@ function commitLatestDrag() {
 
 function renderEnteredProjectWithLiveWorktree() {
   return render(
-    <EnteredProjectContent
-      project={project({ repos: [{ groups: [group()], id: '/repo', label: 'Repo', path: '/repo', sessionCount: 0 }] })}
-      renderRows={() => null}
-      repoWorktrees={{
-        '/repo': [
-          { branch: 'feature', detached: false, isMain: false, locked: false, path: '/repo/.worktrees/feature' }
-        ]
-      }}
-    />
+    <>
+      <EnteredProjectContent
+        project={project({ repos: [{ groups: [group()], id: '/repo', label: 'Repo', path: '/repo', sessionCount: 0 }] })}
+        renderRows={() => null}
+        repoWorktrees={{
+          '/repo': [
+            { branch: 'feature', detached: false, isMain: false, locked: false, path: '/repo/.worktrees/feature' }
+          ]
+        }}
+      />
+      <ConfirmHost />
+    </>
   )
 }
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  $confirmRequest.set(null)
+})
 
 beforeEach(() => {
   $dismissedWorktreeIds.set([])
@@ -174,6 +183,7 @@ beforeEach(() => {
   noop.mockClear()
   startNewSessionDrag.mockReset()
   vi.mocked(switchBranchInRepo).mockReset()
+  vi.mocked(listRepoBranches).mockReset().mockResolvedValue([])
 })
 
 describe('Show all sessions', () => {
@@ -329,6 +339,9 @@ describe('project-associated new-session drag sources', () => {
   it('switches a main-checkout lane to its labeled branch before creating the dragged session', async () => {
     const onNewSessionSplit = vi.fn()
     vi.mocked(switchBranchInRepo).mockResolvedValue(undefined)
+    vi.mocked(listRepoBranches).mockResolvedValue([
+      { checkedOut: false, isDefault: true, isRemote: false, name: 'main', worktreePath: null }
+    ])
 
     render(
       <SidebarSessionsSection
@@ -354,6 +367,44 @@ describe('project-associated new-session drag sources', () => {
     expect(vi.mocked(switchBranchInRepo).mock.invocationCallOrder[0]).toBeLessThan(
       onNewSessionSplit.mock.invocationCallOrder[0]
     )
+  })
+
+  it('opens on the current checkout when the lane label is not a branch git knows (#108694)', async () => {
+    // A row with no recorded git_branch is labelled with the `main` fallback;
+    // on a `master` repo `git switch main` dies, so the switch must be skipped.
+    const onNewSessionSplit = vi.fn()
+    vi.mocked(listRepoBranches).mockResolvedValue([
+      { checkedOut: true, isDefault: true, isRemote: false, name: 'master', worktreePath: '/repo' }
+    ])
+
+    render(
+      <SidebarSessionsSection
+        {...baseProps()}
+        groups={[
+          group({
+            id: '/repo::main',
+            isMain: true,
+            label: 'main',
+            path: '/repo',
+            sessions: [{ id: 'main-session' } as SessionInfo]
+          })
+        ]}
+        onNewSessionSplit={onNewSessionSplit}
+      />
+    )
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'New session in main' }), { button: 0 })
+    commitLatestDrag()
+
+    await waitFor(() => {
+      expect(onNewSessionSplit).toHaveBeenCalledWith('right', {
+        anchor: 'workspace',
+        before: 'session-tile:next',
+        cwd: '/repo'
+      })
+    })
+    expect(listRepoBranches).toHaveBeenCalledWith('/repo')
+    expect(switchBranchInRepo).not.toHaveBeenCalled()
   })
 
   it('does not run a branch switch for a non-git lane before creating the dragged session', async () => {
@@ -625,6 +676,25 @@ describe('explicit worktree dismissal', () => {
     expect(screen.getByTitle(/feature/)).toBeTruthy()
     dismissWorktree('/repo/.worktrees/feature')
     await waitFor(() => expect(screen.queryByTitle(/feature/)).toBeNull())
+  })
+
+  it('offers Remove from sidebar on the dirty-worktree force prompt', async () => {
+    vi.mocked(removeWorktreePath).mockRejectedValueOnce(new Error('contains modified or untracked files'))
+    renderEnteredProjectWithLiveWorktree()
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Actions' }), { button: 0, ctrlKey: false })
+    fireEvent.click(await screen.findByText('Remove worktree…'))
+
+    // The first question's primary action starts the git remove…
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove worktree' }))
+
+    // …which the dirty worktree refuses, so the force prompt takes over and
+    // keeps the same "hide it instead" escape hatch.
+    expect(await screen.findByText('This worktree has changes.')).toBeTruthy()
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove from sidebar' }))
+
+    await waitFor(() => expect(screen.queryByTitle(/feature/)).toBeNull())
+    expect($dismissedWorktreeIds.get()).toContain('/repo/.worktrees/feature')
   })
 
   it('hides a live lane without removing the worktree and permits explicit restore', async () => {

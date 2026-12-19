@@ -1,0 +1,184 @@
+import { useStore } from '@nanostores/react'
+import { useEffect, useRef } from 'react'
+import type { NavigateFunction } from 'react-router'
+
+import { syncBrowserNewChatUrl } from '@/lib/browser-session-url'
+import { warnIfConfigIssues } from '@/store/config-issues-warning'
+import { $committedDraftOwner, $freshSessionServed, clearPendingDraftPick } from '@/store/draft-url-sync'
+import {
+  $freshSessionRequest,
+  $freshSessionRequestOptions,
+  currentNewChatIntent,
+  markFreshSessionServed,
+  refreshActiveProfile
+} from '@/store/profile'
+import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
+
+import { resetProjectTreeState } from '../right-sidebar/files/use-project-tree'
+import { isNewChatRoute, NEW_CHAT_ROUTE, SETTINGS_ROUTE } from '../routes'
+
+import { $restartPreviewServer } from './panes'
+
+type RestartPreviewServer = NonNullable<ReturnType<typeof $restartPreviewServer.get>>
+
+// Palette "Keyboard shortcuts" entry dispatches a custom event (contributions
+// don't have router access); listen and navigate to the settings keybinds tab.
+export function useOpenKeybindsListener(navigate: NavigateFunction) {
+  useEffect(() => {
+    const onOpenKeybinds = () => navigate(`${SETTINGS_ROUTE}?tab=keybinds`)
+    window.addEventListener('hermes:open-keybinds', onOpenKeybinds)
+
+    return () => window.removeEventListener('hermes:open-keybinds', onOpenKeybinds)
+  }, [navigate])
+}
+
+// Dev-only: install the credit-notice demo trigger (Ctrl+Shift+C / ⌘K palette
+// / window.__creditsDemo). Dynamic import inside the DEV guard so the module
+// is dropped from production builds.
+export function useCreditsNoticeDemo() {
+  useEffect(() => {
+    if (!import.meta.env.DEV) {
+      return
+    }
+
+    let dispose: (() => void) | undefined
+
+    void import('./dev/credits-notice-demo').then(m => {
+      dispose = m.installCreditsNoticeDemo()
+    })
+
+    return () => dispose?.()
+  }, [])
+}
+
+// Expose the restart handler to the preview pane contribution (module
+// boundary crossed via atom — contrib-panes can't import wiring.tsx).
+export function usePublishRestartPreviewServer(restartPreviewServer: RestartPreviewServer) {
+  useEffect(() => {
+    $restartPreviewServer.set(restartPreviewServer)
+
+    return () => $restartPreviewServer.set(null)
+  }, [restartPreviewServer])
+}
+
+type FreshSessionStarter = (options: { preserveProfileSwitch: true; preserveRoute?: boolean }) => void
+
+// A profile switch/create drops to a fresh new-session draft so the
+// previously open session doesn't bleed across contexts. Skip initial value.
+export function useFreshSessionRequest(startFreshSessionDraft: FreshSessionStarter) {
+  const freshSessionRequest = useStore($freshSessionRequest)
+  const lastFreshRef = useRef(freshSessionRequest)
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
+  useEffect(() => {
+    if (freshSessionRequest !== lastFreshRef.current) {
+      lastFreshRef.current = freshSessionRequest
+      startFreshSessionDraft({ ...$freshSessionRequestOptions.get(), preserveProfileSwitch: true })
+    }
+
+    // Whoever asked for this draft (host.newChat) can now show what follows
+    // it without the reset's notice sweep taking it away.
+    markFreshSessionServed(freshSessionRequest)
+  }, [freshSessionRequest, startFreshSessionDraft])
+}
+
+export function useBrowserDraftUrlSync(
+  navigate: NavigateFunction,
+  locationPathname: string,
+  selectedStoredSessionId: null | string,
+  activeSessionId: null | string
+) {
+  const committed = useStore($committedDraftOwner)
+  const served = useStore($freshSessionServed)
+  const handledSequenceRef = useRef(0)
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- one-shot sequence watermark, not an atom mirror
+  useEffect(() => {
+    if (!committed || committed.sequence <= handledSequenceRef.current) {
+      return
+    }
+
+    if (currentNewChatIntent() !== committed.intent) {
+      handledSequenceRef.current = committed.sequence
+      clearPendingDraftPick(committed.intent)
+
+      return
+    }
+
+    if (served < committed.request) {
+      return
+    }
+
+    if (selectedStoredSessionId || activeSessionId || $selectedStoredSessionId.get() || $activeSessionId.get()) {
+      const liveSession = Boolean($selectedStoredSessionId.get() || $activeSessionId.get())
+
+      if (liveSession) {
+        handledSequenceRef.current = committed.sequence
+        clearPendingDraftPick(committed.intent)
+      }
+
+      return
+    }
+
+    if (!isNewChatRoute(locationPathname)) {
+      // HashRouter updates window.location.hash before React commits the transition to '/'.
+      const rawHash = typeof window === 'undefined' ? '' : window.location.hash.replace(/^#/, '') || NEW_CHAT_ROUTE
+
+      if (isNewChatRoute(rawHash)) {
+        return
+      }
+
+      handledSequenceRef.current = committed.sequence
+      clearPendingDraftPick(committed.intent)
+
+      return
+    }
+
+    handledSequenceRef.current = committed.sequence
+    syncBrowserNewChatUrl(committed.route, navigate)
+    clearPendingDraftPick(committed.intent)
+  }, [activeSessionId, committed, locationPathname, navigate, selectedStoredSessionId, served])
+}
+
+export function useFreshSessionSync(
+  startFreshSessionDraft: FreshSessionStarter,
+  navigate: NavigateFunction,
+  locationPathname: string,
+  selectedStoredSessionId: null | string,
+  activeSessionId: null | string
+) {
+  useFreshSessionRequest(startFreshSessionDraft)
+  useBrowserDraftUrlSync(navigate, locationPathname, selectedStoredSessionId, activeSessionId)
+}
+
+// Swapping the live gateway to another source or profile must re-pull that
+// source's model/config/profile state. Two sources commonly both expose a
+// `default` profile, so profile alone is not a sufficient identity.
+export function useGatewayScopeRefresh(
+  activeConnectionId: null | string,
+  activeGatewayProfile: string,
+  refreshCurrentModel: (force: boolean) => Promise<unknown>,
+  refreshHermesConfig: (force: boolean) => Promise<unknown>
+) {
+  const gatewayScope = `${activeConnectionId ?? ''}\0${activeGatewayProfile}`
+  const lastGatewayScopeRef = useRef(gatewayScope)
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
+  useEffect(() => {
+    if (gatewayScope === lastGatewayScopeRef.current) {
+      return
+    }
+
+    lastGatewayScopeRef.current = gatewayScope
+    // Force: the new source/profile pair has its own defaults, so reseed the
+    // selector even if the composer already shows values from the previous
+    // backend. These refreshes carry intent tokens so an in-flight picker
+    // click still wins.
+    void refreshCurrentModel(true)
+    void refreshHermesConfig(true)
+    void refreshActiveProfile()
+    // Boot checks only the first agent; each pick has its own config.yaml.
+    void warnIfConfigIssues()
+    resetProjectTreeState()
+  }, [gatewayScope, refreshCurrentModel, refreshHermesConfig])
+}

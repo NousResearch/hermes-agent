@@ -19,8 +19,7 @@ The three fixes covered here:
      reports ``supports_vision=False`` instead of routing image content to
      a text-only endpoint.
   3. ``check_vision_requirements`` mirrors the runtime fallback chain so
-     ``vision_analyze`` shows up whenever the auto chain can serve vision,
-     and ``browser_vision`` gates on vision availability as well.
+     ``vision_analyze`` shows up whenever the auto chain can serve vision.
 """
 
 from __future__ import annotations
@@ -31,7 +30,6 @@ import sys
 import tempfile
 
 import pytest
-from tools import browser_tool_install as bt_install
 
 
 # ---------------------------------------------------------------------------
@@ -62,8 +60,7 @@ def _write_config(home: str, text: str) -> None:
 
 
 _RELOAD_PREFIXES = ("agent.auxiliary_client", "agent.image_routing",
-                    "tools.vision_tools", "tools.browser_tool",
-                    "hermes_cli.config")
+                    "tools.vision_tools", "hermes_cli.config")
 
 
 def _drop_reload_targets():
@@ -91,6 +88,17 @@ def _module_isolation():
 def _fresh_modules():
     """Drop cached hermes modules so each test reloads against current env."""
     _drop_reload_targets()
+
+
+def _seed_models_dev(monkeypatch, registry: dict) -> None:
+    """Serve ``registry`` as the in-memory models.dev catalog (fresh, so no fetch is attempted).
+
+    Capability verdicts come from models.dev; left unseeded, the test read whatever models.dev
+    served live, and offline every model was "capability unknown"."""
+    from agent import models_dev
+
+    monkeypatch.setattr(models_dev, "_models_dev_cache", registry)
+    monkeypatch.setattr(models_dev, "_models_dev_cache_time", float("inf"))
 
 
 # ---------------------------------------------------------------------------
@@ -150,7 +158,7 @@ auxiliary:
 
         from agent.auxiliary_client import resolve_vision_provider_client
         from urllib.parse import urlparse
-        provider, client, model = resolve_vision_provider_client()
+        _provider, client, model = resolve_vision_provider_client()
         assert client is not None, "openai alias should produce a usable client"
         # Exact hostname comparison (not substring) — defends against URLs
         # like ``api.openai.com.evil.example`` and keeps CodeQL happy.
@@ -179,6 +187,11 @@ model:
   default: deepseek-v4-pro
 """)
         monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test")
+        _seed_models_dev(monkeypatch, {"deepseek": {"id": "deepseek", "models": {"deepseek-v4-pro": {
+            "id": "deepseek-v4-pro", "attachment": False,
+            "modalities": {"input": ["text"], "output": ["text"]},
+            "limit": {"context": 1048576, "output": 393216},
+        }}}})
         _fresh_modules()
 
         from agent.auxiliary_client import resolve_vision_provider_client
@@ -197,12 +210,33 @@ model:
   default: claude-sonnet-4-6
 """)
         monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+        _seed_models_dev(monkeypatch, {"anthropic": {"id": "anthropic", "models": {"claude-sonnet-4-6": {
+            "id": "claude-sonnet-4-6", "attachment": True,
+            "modalities": {"input": ["text", "image", "pdf"], "output": ["text"]},
+            "limit": {"context": 1000000, "output": 64000},
+        }}}})
         _fresh_modules()
 
         from agent.auxiliary_client import resolve_vision_provider_client
         provider, client, _model = resolve_vision_provider_client(provider="auto")
         assert client is not None
         assert provider == "anthropic"
+
+    def test_unknown_capability_kimi_coding_plan_main_used(self, isolated_home, monkeypatch):
+        _write_config(isolated_home, """
+model:
+  provider: kimi-coding
+  default: k3
+""")
+        monkeypatch.setenv("KIMI_API_KEY", "sk-kimi-" + "x" * 32)
+        # Non-empty, so the cache counts as fresh and nothing is fetched; no Kimi entry, so capability is unknown.
+        _seed_models_dev(monkeypatch, {"anthropic": {"id": "anthropic", "models": {}}})
+        _fresh_modules()
+
+        from agent.auxiliary_client import resolve_vision_provider_client
+        provider, client, model = resolve_vision_provider_client(provider="auto")
+        assert (provider, model) == ("kimi-coding", "k3")
+        assert "api.kimi.com/coding" in str(client.base_url)
 
     def test_unknown_capability_does_not_block(self, isolated_home, monkeypatch):
         """When models.dev has no entry, fall back to permissive (attempt the call).
@@ -217,7 +251,7 @@ model:
 
 
 # ---------------------------------------------------------------------------
-# Fix 3: check_vision_requirements + check_browser_vision_requirements parity
+# Fix 3: check_vision_requirements gating
 # ---------------------------------------------------------------------------
 
 
@@ -243,24 +277,9 @@ auxiliary:
 
 
 
-    def test_browser_vision_true_when_both_available(self, isolated_home, monkeypatch):
-        from unittest.mock import patch
-
-        _write_config(isolated_home, """
-model:
-  provider: openrouter
-  default: anthropic/claude-sonnet-4
-""")
-        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
-        _fresh_modules()
-
-        import tools.browser_tool
-        with patch.object(bt_install, "check_browser_requirements", return_value=True):
-            assert tools.browser_tool_install.check_browser_vision_requirements() is True
-
     def test_native_vision_main_advertises_image_tools_but_not_video(self, isolated_home, monkeypatch):
         """A vision-capable main model on a provider the aux resolver cannot serve (OAuth, local vLLM)
-        still gets vision_analyze and browser_vision — both handlers attach pixels natively — while
+        still gets vision_analyze — its handler attaches pixels natively — while
         video_analyze, whose handler has no native path, stays hidden (#47149)."""
         from unittest.mock import patch
 
@@ -272,11 +291,140 @@ model:
 """)
         _fresh_modules()
 
-        import tools.browser_tool_install as bt_install
         from tools import vision_tools
 
-        with patch.object(vision_tools, "_should_use_native_vision_fast_path", return_value=True), \
-             patch.object(bt_install, "check_browser_requirements", return_value=True):
+        with patch.object(vision_tools, "_should_use_native_vision_fast_path", return_value=True):
             assert vision_tools.check_video_requirements() is False  # no aux client resolves
             assert vision_tools.check_vision_requirements() is True
-            assert bt_install.check_browser_vision_requirements() is True
+
+
+# ---------------------------------------------------------------------------
+# Fix 4: named providers honour the session endpoint override
+# ---------------------------------------------------------------------------
+
+
+class TestNamedProviderEndpointOverride:
+    """A named provider must use the session's overridden endpoint, not its built-in default.
+
+    A profile may run a first-class provider name (``opencode-go``) against an
+    OpenAI-compatible gateway via ``model.base_url``. The session credential is
+    valid only at that gateway, so vision must not fall back to the provider's
+    own endpoint (401 ``Invalid credential``).
+    """
+
+    _CONFIG = """
+model:
+  provider: opencode-go
+  default: kimi-k3.1-pro
+  base_url: https://gateway.example.com/v1
+"""
+
+    def _seed(self, monkeypatch):
+        _seed_models_dev(monkeypatch, {"opencode-go": {"id": "opencode-go", "models": {"kimi-k3.1-pro": {
+            "id": "kimi-k3.1-pro", "attachment": True,
+            "modalities": {"input": ["text", "image"], "output": ["text"]},
+            "limit": {"context": 262144, "output": 32768},
+        }}}})
+        monkeypatch.setenv("OPENCODE_GO_API_KEY", "sk-test")
+
+    def test_live_runtime_endpoint_wins_over_config(self, isolated_home, monkeypatch):
+        _write_config(isolated_home, self._CONFIG)
+        self._seed(monkeypatch)
+        _fresh_modules()
+
+        from agent.auxiliary_client import resolve_vision_provider_client
+        from urllib.parse import urlparse
+        _provider, client, model = resolve_vision_provider_client(main_runtime={
+            "provider": "opencode-go",
+            "model": "kimi-k3.1-pro",
+            "base_url": "https://runtime.example.com/v1",
+            "api_key": "sk-runtime",
+        })
+        assert client is not None
+        host = urlparse(str(getattr(client, "base_url", ""))).hostname or ""
+        assert host == "runtime.example.com", f"expected runtime.example.com host, got {host!r}"
+        assert model == "kimi-k3.1-pro"
+        assert client.api_key == "sk-runtime", "the session's own key must be the one sent"
+
+    def test_config_base_url_for_another_provider_is_not_borrowed(self, isolated_home, monkeypatch):
+        """A session with no base_url never borrows the configured endpoint of another provider."""
+        _write_config(isolated_home, """
+model:
+  provider: anthropic
+  default: claude-sonnet-4-6
+  base_url: https://gateway.example.com/v1
+""")
+        self._seed(monkeypatch)
+        _fresh_modules()
+
+        from agent.auxiliary_client import resolve_vision_provider_client
+        from urllib.parse import urlparse
+        _provider, client, _model = resolve_vision_provider_client(main_runtime={
+            "provider": "opencode-go",
+            "model": "kimi-k3.1-pro",
+            "api_key": "sk-test",
+        })
+        assert client is not None
+        host = urlparse(str(getattr(client, "base_url", ""))).hostname or ""
+        assert host == "opencode.ai", f"expected opencode.ai, got {host!r}"
+
+    def test_default_endpoint_kept_without_override(self, isolated_home, monkeypatch):
+        _write_config(isolated_home, """
+model:
+  provider: opencode-go
+  default: kimi-k3.1-pro
+""")
+        self._seed(monkeypatch)
+        _fresh_modules()
+
+        from agent.auxiliary_client import resolve_vision_provider_client
+        from urllib.parse import urlparse
+        _provider, client, _model = resolve_vision_provider_client()
+        assert client is not None
+        host = urlparse(str(getattr(client, "base_url", ""))).hostname or ""
+        assert host == "opencode.ai", f"expected the provider default host, got {host!r}"
+
+    @pytest.mark.parametrize("rt_base,expected_url", [
+        ("https://api.z.ai/api/anthropic", "https://api.z.ai/api/coding/paas/v4"),
+        ("https://open.bigmodel.cn/api/anthropic", "https://open.bigmodel.cn/api/coding/paas/v4"),
+        ("https://api.z.ai/api/coding/paas/v4", "https://api.z.ai/api/coding/paas/v4"),
+    ])
+    @pytest.mark.parametrize("main_model", ["glm-5", "glm-5.3-flash"])
+    def test_zai_anthropic_wire_main_session_keeps_openai_vision_endpoint(
+        self, isolated_home, monkeypatch, rt_base, expected_url, main_model
+    ):
+        _write_config(isolated_home, "model:\n  provider: zai\n  default: glm-5\n")
+        monkeypatch.setenv("GLM_API_KEY", "sk-zai-test")
+        _seed_models_dev(monkeypatch, {"zai": {"id": "zai", "models": {"glm-5.3-flash": {
+            "id": "glm-5.3-flash", "attachment": True,
+            "modalities": {"input": ["text", "image"], "output": ["text"]},
+        }}}})
+        _fresh_modules()
+
+        from agent.auxiliary_client import resolve_vision_provider_client
+        prov, client, model = resolve_vision_provider_client(main_runtime={
+            "provider": "zai", "model": main_model, "base_url": rt_base,
+            "api_key": "sk-zai-test", "api_mode": "anthropic_messages" if "anthropic" in rt_base else "chat_completions",
+        })
+        assert (prov, model) == ("zai", "glm-5.3-flash")
+        assert type(client).__name__ == "OpenAI"
+        assert str(getattr(client, "base_url", "")).rstrip("/") == expected_url
+
+    @pytest.mark.parametrize("rt_base,expected_key", [
+        ("https://opencode.ai/zen/go/v1", "sk-test"),
+        ("https://runtime.example.com/v1", "no-key-required"),
+    ])
+    def test_named_provider_no_key_placeholder_on_builtin_origin_resolves_env_key(
+        self, isolated_home, monkeypatch, rt_base, expected_key
+    ):
+        _write_config(isolated_home, "model:\n  provider: opencode-go\n  default: kimi-k3.1-pro\n")
+        self._seed(monkeypatch)
+        _fresh_modules()
+
+        from agent.auxiliary_client import resolve_vision_provider_client
+        _prov, client, _model = resolve_vision_provider_client(main_runtime={
+            "provider": "opencode-go", "model": "kimi-k3.1-pro", "base_url": rt_base,
+            "api_key": "no-key-required", "api_mode": "chat_completions",
+        })
+        assert client is not None
+        assert client.api_key == expected_key

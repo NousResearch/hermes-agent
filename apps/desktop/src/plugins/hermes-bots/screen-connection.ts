@@ -11,9 +11,11 @@
  */
 
 import { host, resolveSiblingWsUrl } from '@hermes/plugin-sdk'
-import type { DisplayLease, PluginProfileRoute, RpcEvent } from '@hermes/plugin-sdk'
+import type { DisplayLease, DisplayStatus, PluginProfileRoute, RpcEvent } from '@hermes/plugin-sdk'
 
+import { retainRouteSocket } from './route-lease'
 import { resolveBotConnectionRoute } from './routing'
+import { sha256Hex } from './sha256-hex'
 import type { RosterRow } from './types'
 
 // Wire shapes come from the generated contract (Python is the source: `tui_gateway/contracts/display.py`).
@@ -33,12 +35,8 @@ export interface ScreenViewer {
 const VIEWER_HASH_HEX = 12
 
 /** `viewer_hash` as the lease broadcasts it: first 12 hex of sha256(viewer_id). */
-export async function viewerHash(viewerId: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(viewerId))
-
-  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0'))
-    .join('')
-    .slice(0, VIEWER_HASH_HEX)
+export function viewerHash(viewerId: string): Promise<string> {
+  return sha256Hex(viewerId, VIEWER_HASH_HEX)
 }
 
 /** Does `viewer` (this window's attach) hold `lease`? The gateway names the holder by hash only
@@ -67,9 +65,21 @@ export function isDisplayUnavailable(error: unknown): boolean {
 /** The bot's backend is a Portal-managed runtime (Hermes Cloud): its Hermes is updated by the
  *  platform, never by the user, so "update the bot's Hermes" is not an instruction the user
  *  can follow. A `display.*` method-not-found from a managed release simply means Screen has
- *  not reached that release yet (#120852). */
+ *  not reached that release yet (#120852).
+ *
+ *  A relayed Hermes Cloud connection says so (`cloud`). The Webapp's own agents always ride the
+ *  `local` connection, so on a tab a Hermes Cloud agent serves they are managed too; a
+ *  self-managed remote/SSH connection relayed through that tab is not. */
 export function isManagedBackend(bot: RosterRow): boolean {
-  return bot.connectionKind === 'cloud'
+  if (bot.connectionKind === 'cloud') {
+    return true
+  }
+
+  const servingOrigin =
+    (!bot.connectionId || bot.connectionId === 'local') && (!bot.connectionKind || bot.connectionKind === 'local')
+
+  // Feature-detected like `retainProfile`: an older host has no such door and is never Cloud-served.
+  return servingOrigin && typeof host.servedByHermesCloud === 'function' && host.servedByHermesCloud()
 }
 
 /**
@@ -89,6 +99,23 @@ export function botScreenRoute(bot: RosterRow): PluginProfileRoute | string | nu
 }
 
 /**
+ * Does a gateway event originate from `bot`'s owning connection? Local/legacy
+ * events may omit `connectionId`, so `local` and `null` match each other.
+ */
+export function isEventFromBotConnection(bot: RosterRow, event: Pick<RpcEvent, 'connectionId'>): boolean {
+  const resolved = resolveBotConnectionRoute(bot)
+
+  if (resolved.status === 'owner_removed') {
+    return false
+  }
+
+  const expected = resolved.route?.connectionId ?? null
+  const actual = event.connectionId ?? null
+
+  return expected === actual || (expected === 'local' && actual === null) || (expected === null && actual === 'local')
+}
+
+/**
  * Does a `display.*` event belong to `bot`'s screen? Two hosts can share the same
  * `~/.hermes` path, so the profile key alone is ambiguous: the event must also have
  * arrived on the bot's registry connection (local/legacy events carry no tag).
@@ -100,18 +127,34 @@ export function isEventForBotScreen(bot: RosterRow, event: RpcEvent, profileKey:
     return false
   }
 
-  // Only now resolve the route: this runs for every display.* event, and an orphaned row (its
-  // connection deleted) owns no screen rather than being an error to throw from a listener.
-  const resolved = resolveBotConnectionRoute(bot)
+  return isEventFromBotConnection(bot, event)
+}
 
-  if (resolved.status === 'owner_removed') {
+/**
+ * Match a pushed `display.status` event for `bot`. Once `profileKey` is known
+ * this matches strictly by `(connection, profile_key)`; before the first status
+ * read settles it falls back to `(connection, payload.profile)` so an
+ * authoritative push can settle a retrying watch immediately.
+ */
+export function isStatusEventForBotScreen(
+  bot: RosterRow,
+  event: RpcEvent,
+  profileKey: null | string | undefined
+): boolean {
+  if (profileKey) {
+    return isEventForBotScreen(bot, event, profileKey)
+  }
+
+  const payload = event.payload as Partial<DisplayStatus> | undefined
+  const route = botScreenRoute(bot)
+
+  if (!payload?.profile_key || typeof payload.profile !== 'string' || route === null) {
     return false
   }
 
-  const expected = resolved.route?.connectionId ?? null
-  const actual = event.connectionId ?? null
+  const expectedProfile = typeof route === 'string' ? route : route.targetProfile || route.profile
 
-  return expected === actual || (expected === 'local' && actual === null)
+  return payload.profile === expectedProfile && isEventFromBotConnection(bot, event)
 }
 
 export function displayRequest<T>(bot: RosterRow, method: string, params: Record<string, unknown> = {}): Promise<T> {
@@ -121,7 +164,22 @@ export function displayRequest<T>(bot: RosterRow, method: string, params: Record
     return Promise.reject(new Error(`Bot ${bot.name} has no connection owner`))
   }
 
-  return host.requestProfile<T>(route, method, params)
+  // display.* handlers are @_profile_scoped: without an explicit `profile` the
+  // gateway answers for the LAUNCH home, so every bot pane streams :20 (#120966).
+  // Dedicated secondaries forward params unchanged (only shared-primary routes
+  // get `profile` injected downstream), so scope here, at the one choke point
+  // every Bot Screen RPC flows through. The route owns the identity: a caller
+  // param never overrides it. (Inline `targetProfile || profile` like the other
+  // call sites, so partial `./routing` mocks keep working.)
+  const profile = typeof route === 'string' ? route : route.targetProfile || route.profile
+
+  return host.requestProfile<T>(route, method, { ...params, profile })
+}
+
+export async function tryRetainBotScreen(bot: RosterRow): Promise<(() => void) | null> {
+  const route = botScreenRoute(bot)
+
+  return route === null ? null : retainRouteSocket(route)
 }
 
 /**
@@ -132,21 +190,7 @@ export function displayRequest<T>(bot: RosterRow, method: string, params: Record
  * routes, which never close) get a no-op release.
  */
 export async function retainBotScreen(bot: RosterRow): Promise<() => void> {
-  const noop = () => undefined
-
-  const route = botScreenRoute(bot)
-
-  if (typeof host.retainProfile !== 'function' || route === null) {
-    return noop
-  }
-
-  try {
-    const release = await host.retainProfile(route)
-
-    return typeof release === 'function' ? release : noop
-  } catch {
-    return noop
-  }
+  return (await tryRetainBotScreen(bot)) ?? (() => undefined)
 }
 
 /**
@@ -168,7 +212,7 @@ export async function resolveScreenWsUrl(bot: RosterRow, ticket: string): Promis
   // dropped rather than spending a second one-shot ticket.
   const url = new URL(
     await resolveSiblingWsUrl(
-      { connectionId: route?.connectionId ?? null, profile: route?.profile ?? bot.name },
+      { connectionId: route?.connectionId ?? null, profile: route?.targetProfile ?? route?.profile ?? bot.name },
       '/api/display/ws',
       {
         stripGatewayCredential: true

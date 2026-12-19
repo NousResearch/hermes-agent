@@ -1,16 +1,26 @@
 'use client'
 
 import { useStore } from '@nanostores/react'
-import { type ComponentProps } from 'react'
+import { type ComponentProps, type CSSProperties, type ReactNode, useEffect, useRef, useState } from 'react'
 
 import { Dialog, DialogContent } from '@/components/ui/dialog'
+import { useZoomPan } from '@/components/ui/use-zoom-pan'
 import { useImageDownload } from '@/hooks/use-image-download'
 import { useI18n } from '@/i18n'
-import { Download } from '@/lib/icons'
+import { ChevronLeft, ChevronRight, Download, ZoomIn, ZoomOut } from '@/lib/icons'
+import {
+  LIGHTBOX_SRC_ATTR,
+  lightboxNeighbors,
+  type LightboxNeighbors,
+  NO_LIGHTBOX_NEIGHBORS,
+  revealLightboxThumbnail
+} from '@/lib/lightbox-gallery'
 import { cn } from '@/lib/utils'
 import { $transcriptLightbox, closeTranscriptLightbox, openTranscriptLightbox } from '@/store/transcript-lightbox'
 
 export interface ZoomableImageProps extends ComponentProps<'img'> {
+  /** Classes for the click target around the image, e.g. a definite height inside a reserved frame. */
+  buttonClassName?: string
   containerClassName?: string
   slot?: string
   /** Full-resolution source for the lightbox and download. When set, the inline
@@ -23,9 +33,20 @@ export interface ZoomableImageProps extends ComponentProps<'img'> {
 export interface ImageActionCopy {
   downloadImage: string
   savingImage: string
+  zoomIn: string
+  zoomOut: string
+  resetZoom: string
+  previousImage?: string
+  nextImage?: string
+}
+
+/** Lightbox step targets: the neighbouring sources, and the callback that opens one. */
+export interface LightboxGallery extends LightboxNeighbors {
+  onStep: (src: string) => void
 }
 
 export function ZoomableImage({
+  buttonClassName,
   className,
   containerClassName,
   src,
@@ -49,18 +70,42 @@ export function ZoomableImage({
   const openSrc = useStore($transcriptLightbox)
   const lightboxOpen = openSrc !== null && openSrc === fullSrc
   const canOpen = Boolean(src)
+  const anchorRef = useRef<HTMLSpanElement>(null)
+  const thumbnailRef = useRef<HTMLButtonElement>(null)
+  // Neighbours are read from the DOM when this image's lightbox opens: an
+  // image inside a gallery container (a plugin's screenshots) steps through
+  // its siblings; any other image has none.
+  const [neighbors, setNeighbors] = useState<LightboxNeighbors>(NO_LIGHTBOX_NEIGHBORS)
+
+  useEffect(() => {
+    setNeighbors(lightboxOpen ? lightboxNeighbors(anchorRef.current, fullSrc) : NO_LIGHTBOX_NEIGHBORS)
+  }, [lightboxOpen, fullSrc])
+
+  const gallery: LightboxGallery = {
+    ...neighbors,
+    onStep: target => {
+      revealLightboxThumbnail(anchorRef.current, target)
+      openTranscriptLightbox(target)
+    }
+  }
 
   return (
     <>
       <span
         className={cn('group/image relative inline-block max-w-full align-top', containerClassName)}
         data-slot={slot ?? 'aui_zoomable-image'}
+        ref={anchorRef}
+        {...(src ? { [LIGHTBOX_SRC_ATTR]: fullSrc } : {})}
       >
         <button
           aria-label={canOpen ? copy.openImage : undefined}
-          className="contents"
+          className={cn(
+            'block max-w-full focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2',
+            buttonClassName
+          )}
           disabled={!canOpen}
           onClick={() => canOpen && openTranscriptLightbox(fullSrc)}
+          ref={thumbnailRef}
           type="button"
         >
           <img alt={alt ?? ''} className={className} src={src} {...props} />
@@ -73,9 +118,14 @@ export function ZoomableImage({
         <ImageLightbox
           alt={alt}
           copy={copy}
+          gallery={gallery}
           onClick={download}
           onOpenChange={open => (open ? openTranscriptLightbox(fullSrc) : closeTranscriptLightbox(fullSrc))}
           open={lightboxOpen}
+          // Closing returns to this image's own thumbnail, also when the
+          // viewer was opened on another one and stepped here. A step away
+          // hands the open viewer to the next image, which keeps focus.
+          returnFocus={() => ($transcriptLightbox.get() === null ? thumbnailRef.current : null)}
           saving={saving}
           src={fullSrc}
         />
@@ -87,44 +137,201 @@ export function ZoomableImage({
 export function ImageLightbox({
   alt,
   copy,
+  gallery,
   onClick,
   onOpenChange,
   open,
+  returnFocus,
   saving,
   src
 }: {
   alt?: string
   copy: ImageActionCopy
+  /** Step to the previous/next image with ←/→, the toolbar arrows or a sideways swipe. */
+  gallery?: LightboxGallery
   onClick: () => void
   onOpenChange: (open: boolean) => void
   open: boolean
+  /** Where focus goes on close (null: leave it to the viewer that replaced this one); defaults to the opener. */
+  returnFocus?: () => HTMLElement | null
   saving: boolean
   src: string
 }) {
+  const openerRef = useRef<HTMLElement | null>(null)
+  const hasGallery = Boolean(gallery && (gallery.previous || gallery.next))
+
+  const step = (target: null | string | undefined) => {
+    if (target && gallery) {
+      gallery.onStep(target)
+    }
+  }
+
+  // Shared pan/zoom mechanics (wheel zoom, drag pan, pinch, swipe) come from
+  // useZoomPan — the same hook the diagram/artifact viewer uses. The stage is
+  // the image's untransformed box, so wheel and pinch measure from the fixed
+  // layout centre instead of the moving, scaled image (which drifted every
+  // zoom). `moved` lets a clean click close while pans/pinches leave it open.
+  const { moved, panning, ref, reset, scale, stageProps, style, zoomIn, zoomOut } = useZoomPan<HTMLDivElement>({
+    enabled: open,
+    onSwipe: direction => step(direction > 0 ? gallery?.next : gallery?.previous)
+  })
+
+  // Reset zoom whenever the lightbox opens.
+  useEffect(() => {
+    if (open) {
+      reset()
+    }
+  }, [open, reset])
+
+  // A clean click anywhere on the stage closes: on the image, or on the empty
+  // part of its box a zoomed-out image no longer covers.
+  const onStageClick = () => {
+    if (!moved) {
+      onOpenChange(false)
+    }
+  }
+
+  const cursor = scale > 1 ? (panning ? 'grabbing' : 'grab') : 'zoom-out'
+
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
       <DialogContent
-        bodyClassName="block overflow-visible p-0"
-        className="w-auto max-h-[calc(100vh-12rem)] max-w-[calc(100vw-12rem)] border-0 bg-transparent shadow-none"
-        overlayClassName="bg-black/60"
+        bodyClassName="flex flex-col items-center gap-4 overflow-visible p-0"
+        className="w-auto max-h-[calc(100vh-4rem)] max-w-[calc(100vw-2rem)] border-0 bg-transparent! shadow-none! sm:max-h-[calc(100vh-8rem)] sm:max-w-[calc(100vw-12rem)]"
+        // The media-lightbox shell variant. styles.css paints every
+        // [data-slot='dialog-content'] with the themed elevated background +
+        // --shadow-md — fine for opaque dialogs, but this shell is meant to be
+        // an invisible frame around the image: when a zoomed/panned image moves
+        // inside it, that paint shows as a stray box of shell area the image
+        // no longer covers. tailwind-merge cannot drop the base `shadow-nous`
+        // (unknown class group, so it survives next to `shadow-none`), and the
+        // attribute selector out-specifies the plain utilities — hence the
+        // important utilities and the data-variant opt-out in styles.css.
+        data-variant="media-lightbox"
+        // These viewers open through state rather than DialogTrigger. Preserve
+        // the real opener instead of letting Radix's missing trigger lose focus.
+        onCloseAutoFocus={event => {
+          event.preventDefault()
+          const opener = returnFocus ? returnFocus() : openerRef.current
+
+          if (opener?.isConnected) {
+            opener.focus({ preventScroll: true })
+          }
+        }}
+        onKeyDown={event => {
+          if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') {
+            return
+          }
+
+          // The viewer is modal and owns the sideways arrows, used or not (a
+          // gallery's end, a lone image): React bubbles portal events to the
+          // thumbnail's ancestors, and the plugin catalog dialog pages on them.
+          event.stopPropagation()
+
+          if (hasGallery) {
+            event.preventDefault()
+            step(event.key === 'ArrowLeft' ? gallery?.previous : gallery?.next)
+          }
+        }}
+        onOpenAutoFocus={() => {
+          const opener = globalThis.document.activeElement
+          openerRef.current = opener instanceof HTMLElement ? opener : null
+        }}
+        overlayClassName="media-lightbox-overlay bg-black/60"
         showCloseButton={false}
       >
-        <div className="group/lightbox relative inline-block">
+        <div
+          className="group/lightbox relative inline-block"
+          onClick={onStageClick}
+          ref={ref}
+          style={{ cursor, touchAction: 'none' }}
+          {...stageProps}
+        >
           <img
             alt={alt ?? ''}
-            className="block max-h-[calc(100vh-12rem)] max-w-[calc(100vw-12rem)] cursor-zoom-out select-auto rounded-lg object-contain shadow-2xl"
-            onClick={() => onOpenChange(false)}
+            className={cn(
+              'block max-h-[calc(100vh-9rem)] max-w-[calc(100vw-2rem)] select-none rounded-lg object-contain shadow-2xl sm:max-h-[calc(100vh-14rem)] sm:max-w-[calc(100vw-12rem)]',
+              panning && 'cursor-grabbing'
+            )}
             src={src}
+            style={style}
           />
-          <ImageActionButton
-            className="group-hover/lightbox:opacity-100"
-            copy={copy}
-            onClick={onClick}
-            saving={saving}
-          />
+          {/* A box carrying the image's own transform, so the Save button rides
+              the visible image's top-right corner at any zoom or pan; the
+              button undoes the scale to keep its size. */}
+          <div className="pointer-events-none absolute inset-0" style={style}>
+            <ImageActionButton
+              className="pointer-events-auto origin-top-right group-hover/lightbox:opacity-100"
+              copy={copy}
+              onClick={onClick}
+              saving={saving}
+              style={{ transform: `scale(${1 / scale})` }}
+            />
+          </div>
+        </div>
+        {/* Rendered in normal flow below the stage (HADESK-482) rather than `fixed` inside the
+            transformed DialogContent, so small images at 100% zoom are never covered by controls. */}
+        <div
+          className="relative z-50 flex items-center gap-1 rounded-full border border-border/70 bg-background/85 p-1 shadow-lg backdrop-blur"
+          data-slot="media-lightbox-toolbar"
+          onClick={event => event.stopPropagation()}
+          onPointerDown={event => event.stopPropagation()}
+        >
+          {hasGallery && (
+            <ToolbarButton
+              disabled={!gallery?.previous}
+              label={copy.previousImage}
+              onClick={() => step(gallery?.previous)}
+            >
+              <ChevronLeft className="size-4" />
+            </ToolbarButton>
+          )}
+          <ToolbarButton disabled={scale <= 0.25} label={copy.zoomOut} onClick={() => zoomOut()}>
+            <ZoomOut className="size-4" />
+          </ToolbarButton>
+          <button
+            aria-label={copy.resetZoom}
+            className="min-w-14 rounded-full px-2 text-center text-xs font-medium tabular-nums text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            onClick={() => reset()}
+            type="button"
+          >
+            {Math.round(scale * 100)}%
+          </button>
+          <ToolbarButton disabled={scale >= 8} label={copy.zoomIn} onClick={() => zoomIn()}>
+            <ZoomIn className="size-4" />
+          </ToolbarButton>
+          {hasGallery && (
+            <ToolbarButton disabled={!gallery?.next} label={copy.nextImage} onClick={() => step(gallery?.next)}>
+              <ChevronRight className="size-4" />
+            </ToolbarButton>
+          )}
         </div>
       </DialogContent>
     </Dialog>
+  )
+}
+
+function ToolbarButton({
+  children,
+  disabled,
+  label,
+  onClick
+}: {
+  children: ReactNode
+  disabled: boolean
+  label?: string
+  onClick: () => void
+}) {
+  return (
+    <button
+      aria-label={label}
+      className="grid size-8 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+      disabled={disabled}
+      onClick={onClick}
+      type="button"
+    >
+      {children}
+    </button>
   )
 }
 
@@ -132,12 +339,14 @@ export function ImageActionButton({
   className,
   copy,
   onClick,
-  saving
+  saving,
+  style
 }: {
   className?: string
   copy: ImageActionCopy
   onClick: () => void
   saving: boolean
+  style?: CSSProperties
 }) {
   return (
     <button
@@ -151,6 +360,9 @@ export function ImageActionButton({
         event.stopPropagation()
         void onClick()
       }}
+      // The stage pans on pointerdown; pressing Save must not start a pan.
+      onPointerDown={event => event.stopPropagation()}
+      style={style}
       type="button"
     >
       <Download className={cn('size-4', saving && 'animate-pulse')} />

@@ -34,9 +34,16 @@ class CLIProcessNotificationsMixin:
         return mode == "off"
 
     def _drain_process_notifications(self, consumer: str) -> None:
-        from tools.process_registry import process_registry
-        from tools.async_delegation import claim_event_delivery, complete_event_delivery
-        from tools.process_registry_notifications import (
+        from hermes_cli.gateway_tools_notify import gateway_store, queue_admitted_turn
+        store = gateway_store(self)
+        if store is not None:
+            # The process registry and its delivery claims live in the gateway, which admits the
+            # notification turn itself; this viewer only paints it (IPS-086).
+            queue_admitted_turn(self, store)
+            return
+        from terminal_backends.process_registry import process_registry
+        from agent.subagents.background import claim_event_delivery, complete_event_delivery
+        from agent.completion_notices.rendering import (
             HEARTBEAT_DISPLAY_KIND, ProcessNotificationBatch, TimelineNotification, group_process_notifications,
             heartbeat_display_text)
 
@@ -55,7 +62,7 @@ class CLIProcessNotificationsMixin:
         for notifications in group_process_notifications(claimed):
             event, text = notifications[0]
             evt_type = event.get("type", "completion")
-            if evt_type == "completion":
+            if len(notifications) > 1 or evt_type == "completion":
                 pending = ProcessNotificationBatch(notifications)
             elif evt_type == "heartbeat":
                 pending = TimelineNotification(text, heartbeat_display_text(event), HEARTBEAT_DISPLAY_KIND)
@@ -69,9 +76,12 @@ class CLIProcessNotificationsMixin:
     def _tui_unwrap_input(self, user_input):
         """Unwrap ``_VoiceInputMessage`` / ``_SeededQueryMessage`` -> ``(text_or_tuple, is_voice_input, is_seeded_query)``."""
         from cli import _VoiceInputMessage, _SeededQueryMessage
-        from tools.process_registry import process_registry
-        from tools.process_registry_notifications import (
+        from terminal_backends.process_registry import process_registry
+        from agent.completion_notices.rendering import (
             PROCESS_COMPLETE_DISPLAY_KIND, ProcessNotificationBatch, TimelineNotification)
+        from hermes_cli.cli_loops_mixin import GoalReminder
+        if isinstance(user_input, GoalReminder):
+            user_input = user_input.resolve(self._get_goal_manager())  # ty: ignore[missing-attribute]  # CLILoopsMixin
         if isinstance(user_input, ProcessNotificationBatch):
             rendered = user_input.render(process_registry)
             user_input = rendered and TimelineNotification(
@@ -83,6 +93,8 @@ class CLIProcessNotificationsMixin:
             user_input = user_input.text
         is_seeded_query = isinstance(user_input, _SeededQueryMessage)
         if is_seeded_query:
+            from hermes_cli.gateway_tools_notify import arm_adopted
+            arm_adopted(self, user_input)
             user_input = (user_input.text, user_input.images) if user_input.images else user_input.text
         return user_input, is_voice_input, is_seeded_query
 

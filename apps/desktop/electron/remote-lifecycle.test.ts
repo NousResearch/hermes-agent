@@ -14,6 +14,7 @@ import {
   classifySshReuseProof,
   cleanupStale,
   connect,
+  DEFAULT_READY_TIMEOUT_MS,
   disconnect,
   expandRemotePath,
   fingerprintToken,
@@ -23,6 +24,7 @@ import {
   locateHermes,
   LOCKFILE_SCHEMA_VERSION,
   lockfilePath,
+  MIN_READY_TIMEOUT_MS,
   openForward,
   ownershipDirectory,
   pidIsOurDashboard,
@@ -34,6 +36,7 @@ import {
   READY_RE,
   remotePidAlive,
   remoteSupportsSshOwnership,
+  resolveReadyTimeoutMs,
   scrapeReadyPort,
   spawnLogPath,
   spawnRemoteDashboard,
@@ -42,6 +45,7 @@ import {
   validateRemotePath,
   writeLockfile
 } from './remote-lifecycle'
+import { fakeSsh } from './remote-lifecycle.test-helpers'
 import type { SshConnection } from './ssh-connection'
 
 const OWNERSHIP_ID = '0123456789abcdef0123456789abcdef'
@@ -81,56 +85,6 @@ function ownedLock(over: any = {}) {
     startedAt: '2026-07-14T00:00:00.000Z',
     creationTime: 'linux:123456',
     ...over
-  }
-}
-
-// A fake SshConnection whose exec() is matched against an ordered list of
-// [regex|fn, response|fn] rules. First match wins; unmatched commands return ''.
-function fakeSsh(rules: any[] = []) {
-  const calls: string[] = []
-
-  return {
-    calls,
-    async exec(cmd) {
-      calls.push(cmd)
-
-      // Existing lifecycle fixtures predate the install-wide relaunch gate.
-      // Their default remote has no update marker; focused marker tests below
-      // use explicit SSH doubles to exercise live/uncertain transitions.
-      if (cmd.includes('.hermes-update-in-progress') && !cmd.includes('marker_clear()') && !/setsid|nohup/.test(cmd)) {
-        return 'CLEAR'
-      }
-
-      const mutexWrapped = cmd.includes('fcntl.flock(fd,fcntl.LOCK_EX)')
-
-      const applicableRules = rules.filter(([matcher]) => {
-        if (cmd.includes('marker_clear()') && matcher instanceof RegExp && /kill -0/.test(matcher.source)) {
-          return false
-        }
-
-        return !(mutexWrapped && matcher instanceof RegExp && /python3 -c/.test(matcher.source))
-      })
-
-      if ((cmd.includes('os.kill(pid') && !cmd.includes('pidfd_open')) || cmd.includes('printf TERMINATED')) {
-        return 'TERMINATED'
-      }
-
-      for (const [matcher, resp] of applicableRules) {
-        const hit = typeof matcher === 'function' ? matcher(cmd) : matcher.test(cmd)
-
-        if (hit) {
-          const out = typeof resp === 'function' ? resp(cmd) : resp
-
-          if (out instanceof Error) {
-            throw out
-          }
-
-          return out
-        }
-      }
-
-      return ''
-    }
   }
 }
 
@@ -181,9 +135,7 @@ test('POSIX relaunch gate permits absent/dead markers and normalizes named-profi
   }
 
   await assertRemoteInstallUpdateClear(ssh, '/home/alice/.hermes/profiles/research')
-  assert.match(commands[0], /home\.parent\.name/)
-  assert.match(commands[0], /profiles/)
-  assert.match(commands[0], /\.hermes-update-in-progress/)
+  assert.ok(commands[0].endsWith(" '/home/alice/.hermes/.hermes-update-in-progress'"), commands[0].slice(-80))
 })
 
 test('POSIX relaunch gate rechecks after token upload immediately before process creation', async () => {
@@ -755,11 +707,134 @@ test.skipIf(process.platform === 'win32')(
         false,
         'a duplicate conflicting profile must remain foreign'
       )
+
+      const serveNamedProfile = spawnInstaller(['--profile', 'serve', 'serve', '--isolated', ...backendFlags])
+
+      assert.equal(await waitForEntrypoint(serveNamedProfile), true)
+      assert.equal(
+        await pidIsOurDashboard(
+          ssh,
+          serveNamedProfile.pid,
+          SPAWN_NONCE,
+          launcher,
+          '/unrelated/hermes-home',
+          OWNERSHIP_ID,
+          'serve'
+        ),
+        true,
+        'a profile named "serve" must not mask the real serve subcommand'
+      )
+      assert.equal(
+        await pidIsOurDashboard(
+          ssh,
+          serveNamedProfile.pid,
+          SPAWN_NONCE,
+          launcher,
+          '/unrelated/hermes-home',
+          OWNERSHIP_ID,
+          'ops'
+        ),
+        false,
+        'a "serve"-named profile must still match the expected profile exactly'
+      )
     } finally {
       for (const process of children) {
         process.kill('SIGTERM')
       }
 
+      await rm(temp, { force: true, recursive: true })
+    }
+  }
+)
+
+test.skipIf(process.platform !== 'linux')(
+  'terminateOwnedDashboardForUpdate SIGTERMs a serve pinned to a "serve"-named profile',
+  async () => {
+    const temp = await mkdtemp(path.join(os.tmpdir(), 'hermes wrapper ownership '))
+    const installDir = path.join(temp, 'install dir')
+    const venvBin = path.join(installDir, 'venv', 'bin')
+    const pythonLink = path.join(venvBin, 'python')
+    const entrypoint = path.join(installDir, 'hermes')
+    const launcher = path.join(temp, 'hermes launcher')
+    const python = (await exec('command -v python3')).stdout.trim()
+    const tokenPath = path.join(os.homedir(), spawnTokenPath(OWNERSHIP_ID, SPAWN_NONCE).replace(/^~\//, ''))
+
+    await mkdir(venvBin, { recursive: true })
+    await symlink(python, pythonLink)
+    await writeFile(entrypoint, 'import time\ntime.sleep(30)\n', 'utf8')
+    await writeFile(launcher, `#!/usr/bin/env bash\nexec "${pythonLink}" "${entrypoint}" "$@"\n`, 'utf8')
+    await chmod(launcher, 0o755)
+
+    const child = spawn(
+      launcher,
+      [
+        '--profile',
+        'serve',
+        'serve',
+        '--isolated',
+        '--host',
+        '127.0.0.1',
+        '--port',
+        '0',
+        '--ssh-session-token-file',
+        tokenPath,
+        '--ssh-owner-nonce',
+        SPAWN_NONCE
+      ],
+      { stdio: 'ignore' }
+    )
+
+    const exited = new Promise(resolve => child.once('exit', resolve))
+
+    try {
+      let execed = false
+
+      for (let attempt = 0; attempt < 40 && !execed; attempt += 1) {
+        const command = (await exec(`ps -ww -o command= -p ${child.pid}`)).stdout
+
+        execed = command.includes(entrypoint)
+
+        if (!execed) {
+          await new Promise(resolve => setTimeout(resolve, 25))
+        }
+      }
+
+      assert.equal(execed, true, 'wrapper must exec into the fake installer entrypoint')
+
+      const raw = await readFile(`/proc/${child.pid}/stat`, 'utf8')
+
+      const creationTime = `linux:${
+        raw
+          .slice(raw.lastIndexOf(')') + 2)
+          .trim()
+          .split(/\s+/)[19]
+      }`
+
+      const lock = ownedLock({
+        pid: child.pid,
+        profile: 'serve',
+        hermesPath: launcher,
+        hermesHome: '/unrelated/hermes-home',
+        creationTime
+      })
+
+      const ssh = {
+        exec: async (command: string) => {
+          if (/cat .*\.json/.test(command)) {
+            return `${JSON.stringify(lock)}\n`
+          }
+
+          return (await exec(command, { shell: '/bin/bash' })).stdout
+        }
+      }
+
+      const result = await terminateOwnedDashboardForUpdate(ssh, lock)
+
+      assert.equal(result.terminated, true)
+      await exited
+      assert.equal(child.signalCode, 'SIGTERM')
+    } finally {
+      child.kill('SIGKILL')
       await rm(temp, { force: true, recursive: true })
     }
   }
@@ -832,6 +907,27 @@ test('buildSpawnCommand is headless serve, detached, token not in argv', () => {
   assert.ok(!cmd.includes('HERMES_DASHBOARD_SESSION_TOKEN'), 'token env var must not appear')
 })
 
+test('buildSpawnCommand never pins a non-slug profile into the remote argv', () => {
+  // The roster/SSH bridge hands the profile verbatim; a numeric id or display
+  // label must never cross into the remote serve argv, where the CLI used to
+  // str()-coerce it into a phantom profiles/0/ directory (#88842).
+  const bad = buildSpawnCommand('/x/hermes', 0 as unknown as string, {
+    logPath: spawnLogPath(OWNERSHIP_ID, SPAWN_NONCE)
+  })
+
+  assert.ok(!bad.includes('--profile'), 'a non-string profile must not be pinned')
+
+  const empty = buildSpawnCommand('/x/hermes', '', { logPath: spawnLogPath(OWNERSHIP_ID, SPAWN_NONCE) })
+  assert.ok(!empty.includes('--profile'), 'an empty profile must not be pinned')
+
+  const label = buildSpawnCommand('/x/hermes', 'My Profile!', { logPath: spawnLogPath(OWNERSHIP_ID, SPAWN_NONCE) })
+  assert.ok(!label.includes('--profile'), 'a non-slug label must not be pinned')
+
+  const good = buildSpawnCommand('/x/hermes', 'Work', { logPath: spawnLogPath(OWNERSHIP_ID, SPAWN_NONCE) })
+  assert.ok(good.includes('--profile'), 'a valid profile stays pinned')
+  assert.ok(good.includes("'work'"), 'the profile is normalized like the CLI would')
+})
+
 test.skipIf(process.platform === 'win32')(
   'detached backend does not inherit the update mutex descriptor',
   async (): Promise<void> => {
@@ -850,7 +946,7 @@ report=${expandRemotePath(reportPath)}
 for fd in /proc/$$/fd/*; do
   target=$(readlink "$fd" 2>/dev/null || true)
   case "$target" in
-    *hermes-update-in-progress.mutex) printf '%s\\n' "$target" >> "$report.tmp" ;;
+    *hermes-update-in-progress.lock) printf '%s\\n' "$target" >> "$report.tmp" ;;
   esac
 done
 mv "$report.tmp" "$report"
@@ -976,14 +1072,13 @@ function connectDeps(ssh, over: any = {}) {
     pickLocalPort: async () => 50001,
     waitForHermes: async () => {},
     probeReuseProof: async () => 'authenticated-ok',
-    adoptServedToken: async (_baseUrl, spawn) => spawn || 'served-token',
     rememberLog: () => {},
     readyTimeoutMs: 2000,
     ...over
   }
 }
 
-test('connect() spawns fresh when there is no lockfile, adopts the served token', async () => {
+test('connect() spawns fresh when there is no lockfile and keeps the provisioned token', async () => {
   const ssh = fakeSsh([
     [/uname/, 'Linux\nx86_64'],
     [/\[ -x/, 'OK'],
@@ -992,13 +1087,20 @@ test('connect() spawns fresh when there is no lockfile, adopts the served token'
     [/python3 -c/, ''], // token file write
     [/printf '%s\\n'/, ''],
     [/setsid/, '777\n'],
-    [/kill -0 777/, 'ALIVE'],
-    [/cat .*\.log/, 'HERMES_DASHBOARD_READY port=51999\n']
+    // The wrapper may exit before the detached daemon writes READY; startup
+    // must rely on the bounded log wait rather than kill -0 on this pid.
+    [/cat .*\.log/, 'HERMES_DASHBOARD_READY port=51999\n'],
+    // After readiness the connect still verifies the daemon is alive.
+    [/kill -0 777/, 'ALIVE']
   ])
+
+  let provisioned = ''
 
   const result = await connect(
     connectDeps(ssh, {
-      adoptServedToken: async () => 'the-served-token',
+      waitForHermes: async (_baseUrl, token) => {
+        provisioned = token
+      },
       platform: { os: 'Linux', arch: 'x86_64' }
     })
   )
@@ -1008,9 +1110,33 @@ test('connect() spawns fresh when there is no lockfile, adopts the served token'
   assert.equal(result.remotePort, 51999)
   assert.equal(result.localPort, 50001)
   assert.equal(result.pid, 777)
-  assert.equal(result.token, 'the-served-token')
+  assert.ok(provisioned, 'readiness is checked with the provisioned token')
+  assert.equal(result.token, provisioned)
   assert.equal(result.baseUrl, 'http://127.0.0.1:50001')
-  assert.equal(result.tokenFingerprint, fingerprintToken('the-served-token'))
+  assert.equal(result.tokenFingerprint, fingerprintToken(provisioned))
+})
+
+test('connect() fails the spawn when the daemon exits right after readiness', async () => {
+  const ssh = fakeSsh([
+    [/uname/, 'Linux\nx86_64'],
+    [/\[ -x/, 'OK'],
+    [/cat .*lock\.json/, ''],
+    [/grep -q ssh-session-token-file/, 'YES\n'],
+    [/python3 -c/, ''],
+    [/printf '%s\\n'/, ''],
+    [/setsid/, '777\n'],
+    [/cat .*\.log/, 'HERMES_DASHBOARD_READY port=51999\n'],
+    [(cmd: string) => /kill -0 777/.test(cmd) && !cmd.includes('while'), 'DEAD\n']
+  ])
+
+  await assert.rejects(
+    () => connect(connectDeps(ssh, { platform: { os: 'Linux', arch: 'x86_64' } })),
+    (err: any) => {
+      assert.equal(err.kind, 'spawn-failed')
+
+      return true
+    }
+  )
 })
 
 test('managed SSH maps a local scope to a different non-default remote profile', async () => {
@@ -1045,8 +1171,7 @@ test('managed SSH maps a local scope to a different non-default remote profile',
 
   await connect(
     connectDeps(ssh, {
-      profile: sshConfig?.remoteProfile,
-      adoptServedToken: async () => 'mapped-profile-token'
+      profile: sshConfig?.remoteProfile
     })
   )
 
@@ -1070,8 +1195,9 @@ test('connect() reuses a healthy dashboard when fingerprint + probe pass', async
     [/print\("OWNED"/, 'OWNED\n']
   ])
 
-  const result = await connect(connectDeps(ssh, { reuseToken, adoptServedToken: async (_b, t) => t }))
+  const result = await connect(connectDeps(ssh, { reuseToken }))
   assert.equal(result.reused, true)
+  assert.equal(result.token, reuseToken)
   assert.equal(result.pid, 333)
   assert.equal(result.remotePort, 40000)
   // never spawned
@@ -1099,7 +1225,7 @@ test('connect() respawns when the requested remote profile differs from the lock
   ])
 
   const result = await connect(
-    connectDeps(ssh, { profile: 'default', reuseToken, adoptServedToken: async () => 'fresh' })
+    connectDeps(ssh, { profile: 'default', reuseToken })
   )
 
   assert.equal(result.reused, false)
@@ -1127,7 +1253,7 @@ test('connect() respawns when the lockfile hermesPath differs from the resolved 
   ])
 
   const result = await connect(
-    connectDeps(ssh, { reuseToken, remoteHermesPath: '/new/hermes', adoptServedToken: async () => 'fresh' })
+    connectDeps(ssh, { reuseToken, remoteHermesPath: '/new/hermes' })
   )
 
   assert.equal(result.reused, false, 'must respawn, not reuse the old-path dashboard')
@@ -1158,7 +1284,7 @@ test('connect() respawns when the lockfile protocolVersion is incompatible', asy
     [/cat .*\.log/, 'HERMES_DASHBOARD_READY port=44100\n']
   ])
 
-  const result = await connect(connectDeps(ssh, { reuseToken, adoptServedToken: async () => 'fresh' }))
+  const result = await connect(connectDeps(ssh, { reuseToken }))
   assert.equal(result.reused, false, 'incompatible protocol must force a fresh spawn, not a reattach')
   assert.equal(result.pid, 901)
 })
@@ -1187,7 +1313,7 @@ test('connect() fresh spawn writes hermesHome + protocolVersion into the lockfil
     ]
   ])
 
-  await connect(connectDeps(ssh, { adoptServedToken: async () => 'fresh' }))
+  await connect(connectDeps(ssh))
   const lockWrite = writes.find(c => c.includes('schemaVersion')) || ''
   assert.match(lockWrite, new RegExp(`"protocolVersion":${PROTOCOL_VERSION}`))
   assert.match(lockWrite, /"hermesHome":"\/home\/alice\/\.hermes"/)
@@ -1209,7 +1335,7 @@ test('connect() respawns when the lockfile pid is dead (killed dashboard)', asyn
     [/cat .*\.log/, 'HERMES_DASHBOARD_READY port=42000\n']
   ])
 
-  const result = await connect(connectDeps(ssh, { reuseToken: 't', adoptServedToken: async () => 'fresh' }))
+  const result = await connect(connectDeps(ssh, { reuseToken: 't' }))
   assert.equal(result.reused, false)
   assert.equal(result.pid, 888)
   assert.equal(result.remotePort, 42000)
@@ -1289,6 +1415,54 @@ test('managed update drain never falls back to a bare kill when the identity-bou
   )
 })
 
+test.skipIf(process.platform === 'win32')(
+  'managed update drain reports the real POSIX refusal, not a generic transport error',
+  async () => {
+    // Regression for #124617: the termination probe prints REFUSED (and, on
+    // Darwin, DARWIN_UNAVAILABLE) but used to exit non-zero for it. ssh.exec()
+    // throws on any non-zero remote exit, so the specific message built below
+    // from the probe's stdout was dead code in production — every refusal
+    // collapsed into the generic "Could not terminate the Desktop-owned
+    // remote serve for update." Run the real probe (not a canned string)
+    // against a live-but-foreign local process so its actual exit code
+    // decides the outcome, the same way the real SSH transport does.
+    const dummy = spawn('sleep', ['5'], { stdio: 'ignore' })
+
+    try {
+      const lock = ownedLock({ pid: dummy.pid })
+      const rawLock = JSON.stringify(lock)
+
+      const ssh: Pick<SshConnection, 'exec'> = {
+        async exec(cmd: string): Promise<string> {
+          if (/cat .*lock\.json/.test(cmd)) {
+            return rawLock
+          }
+
+          if (/kill -0 /.test(cmd)) {
+            return 'ALIVE'
+          }
+
+          if (/fields\[19\]/.test(cmd)) {
+            return lock.creationTime
+          }
+
+          if (/print\("OWNED" if ok else "FOREIGN"\)/.test(cmd)) {
+            return 'OWNED'
+          }
+
+          // The real termination probe: execute it for real so its actual
+          // exit code — not a canned string — is what drives the caller.
+          return (await exec(cmd)).stdout
+        }
+      }
+
+      await assert.rejects(terminateOwnedDashboardForUpdate(ssh, lock), /identity changed at the signal boundary/)
+    } finally {
+      dummy.kill('SIGKILL')
+    }
+  }
+)
+
 test('connect() respawns when the dashboard is wedged (alive pid, probe fails)', async () => {
   const reuseToken = 'stored'
   const lock = ownedLock({ tokenFingerprint: fingerprintToken(reuseToken) })
@@ -1309,8 +1483,7 @@ test('connect() respawns when the dashboard is wedged (alive pid, probe fails)',
   const result = await connect(
     connectDeps(ssh, {
       reuseToken,
-      probeReuseProof: async () => 'authenticated-stale',
-      adoptServedToken: async () => 'fresh'
+      probeReuseProof: async () => 'authenticated-stale'
     })
   )
 
@@ -1594,7 +1767,7 @@ test('connect() reuse path does not write a token file', async () => {
     [/print\("OWNED"/, 'OWNED\n']
   ])
 
-  const result = await connect(connectDeps(ssh, { reuseToken, adoptServedToken: async (_b, t) => t }))
+  const result = await connect(connectDeps(ssh, { reuseToken }))
   assert.equal(result.reused, true)
   assert.ok(!ssh.calls.some(c => /sys\.stdin\.buffer\.read/.test(c)), 'reuse must not upload a token file')
 })
@@ -1647,7 +1820,7 @@ test('connect removes the token file when a fresh backend fails after returning 
     [/kill -0 999/, 'DEAD']
   ])
 
-  await assert.rejects(() => connect(connectDeps(ssh)), /exited before announcing/i)
+  await assert.rejects(() => connect(connectDeps(ssh)), /Timed out waiting for the remote dashboard/i)
   assert.ok(ssh.calls.some(command => /rm -f .*\.token/.test(command)))
 })
 
@@ -1705,8 +1878,7 @@ test('connect replaces an exact-owned backend only after authenticated stale pro
         assert.equal(nonce, SPAWN_NONCE)
 
         return 'authenticated-stale'
-      },
-      adoptServedToken: async () => 'fresh'
+      }
     })
   )
 
@@ -1828,7 +2000,6 @@ test('cleanupStale escalates to SIGKILL when the backend survives the graceful w
     hermesPath: '/x/hermes',
     logPath: spawnLogPath(OWNERSHIP_ID, SPAWN_NONCE)
   })
-
   assert.ok(
     ssh.calls.some(c => /kill -9 9\b/.test(c)),
     'must escalate to SIGKILL after the graceful wait fails'
@@ -1838,7 +2009,6 @@ test('cleanupStale escalates to SIGKILL when the backend survives the graceful w
     'lockfile must still be dropped after the forced kill'
   )
 })
-
 test('cleanupStale keeps the lockfile when even SIGKILL cannot confirm the pid died', async () => {
   const ssh = fakeSsh([
     [/print\("OWNED"/, 'OWNED\n'],
@@ -1855,7 +2025,6 @@ test('cleanupStale keeps the lockfile when even SIGKILL cannot confirm the pid d
     }),
     /Could not terminate/
   )
-
   // The record must survive so the next connect's reap pass retries.
   assert.ok(!ssh.calls.some(c => /rm -f .*backend\.lock\.json/.test(c)))
 })
@@ -1894,11 +2063,11 @@ test.skipIf(process.platform === 'win32')(
       })
       const argv = (await readFile(argvFile, 'utf8')).split('\0')
 
-      // argv: ['-c', <mutex script>, <mutex path>, <payload>]
+      // argv: ['-c', <marker gate>, <marker path>, <payload>]
       assert.equal(
         argv[2],
-        `${fakeHome}/.hermes/.hermes-update-in-progress.mutex`,
-        'mutex path must reach python fully expanded, with no quote characters'
+        `${fakeHome}/.hermes/.hermes-update-in-progress`,
+        'marker path must reach python fully expanded, with no quote characters'
       )
 
       // The payload assigns reservation/lock/owner_file before its mkdir loop.
@@ -2021,4 +2190,30 @@ test('connect() post-spawn cleanup that cannot prove ownership keeps the origina
     !ssh.calls.some(c => /rm -f .*backend\.lock\.json/.test(c)),
     'record must survive for the next connect to reap'
   )
+})
+
+// ---------------------------------------------------------------------------
+// resolveReadyTimeoutMs (issue #94642): cold-start-tolerant remote budgets
+// ---------------------------------------------------------------------------
+test('honors a valid HERMES_DESKTOP_REMOTE_READY_TIMEOUT_MS override', () => {
+  const env = { HERMES_DESKTOP_REMOTE_READY_TIMEOUT_MS: '180000' }
+  assert.equal(resolveReadyTimeoutMs(env), 180_000)
+})
+test('clamps an override below the floor up to the 45s minimum', () => {
+  const env = { HERMES_DESKTOP_REMOTE_READY_TIMEOUT_MS: '1000' }
+  assert.equal(resolveReadyTimeoutMs(env), MIN_READY_TIMEOUT_MS)
+})
+test('rounds a fractional override', () => {
+  const env = { HERMES_DESKTOP_REMOTE_READY_TIMEOUT_MS: '60000.7' }
+  assert.equal(resolveReadyTimeoutMs(env), 60_001)
+})
+test('falls back to the default for malformed / non-positive overrides', () => {
+  for (const bad of ['', 'abc', '0', '-5', 'NaN', undefined]) {
+    const env = bad === undefined ? {} : { HERMES_DESKTOP_REMOTE_READY_TIMEOUT_MS: bad }
+    assert.equal(
+      resolveReadyTimeoutMs(env),
+      DEFAULT_READY_TIMEOUT_MS,
+      `override ${JSON.stringify(bad)} should fall through to the default`
+    )
+  }
 })

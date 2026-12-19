@@ -54,8 +54,8 @@ it("dictation follows the recording owner's speech-to-text switch, not the app's
   const mutedAgent = { connectionId: 'local', profile: 'quiet' }
   let mutedConfig = { stt: { enabled: false } }
 
-  vi.mocked(hermesApiAs).mockImplementation(async owner =>
-    ((owner as typeof chatAgent).profile === 'quiet' ? mutedConfig : { stt: { enabled: true } }) as never
+  vi.mocked(hermesApiAs).mockImplementation(
+    async owner => ((owner as typeof chatAgent).profile === 'quiet' ? mutedConfig : { stt: { enabled: true } }) as never
   )
 
   await expect(handle.transcribeVoiceAudio(clip, chatAgent)).resolves.toBe('hello there')

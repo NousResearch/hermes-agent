@@ -408,8 +408,7 @@ function ConfirmingModelPanel({
   )
 
   // Usage-window plans cover requests under the plan allowance; keep pay-as-you-go Mtok rates off the onboarding confirm card.
-  const price =
-    providerRow?.plan_usage?.kind === 'usage_window' ? undefined : providerRow?.pricing?.[flow.currentModel]
+  const price = providerRow?.plan_usage?.kind === 'usage_window' ? undefined : providerRow?.pricing?.[flow.currentModel]
   const freeTier = providerRow?.free_tier
 
   return (

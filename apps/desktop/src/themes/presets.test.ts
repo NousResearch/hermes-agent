@@ -72,10 +72,10 @@ describe('theme typography Thai script fallback (HADESK-266)', () => {
     ['DEFAULT_TYPOGRAPHY.fontSans', DEFAULT_TYPOGRAPHY.fontSans],
     ...BUILTIN_THEME_LIST.map(
       theme =>
-        [
-          `${theme.name}.effectiveFontSans`,
-          theme.typography?.fontSans ?? DEFAULT_TYPOGRAPHY.fontSans
-        ] as [string, string]
+        [`${theme.name}.effectiveFontSans`, theme.typography?.fontSans ?? DEFAULT_TYPOGRAPHY.fontSans] as [
+          string,
+          string
+        ]
     )
   ]
 

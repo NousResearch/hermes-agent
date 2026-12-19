@@ -996,7 +996,7 @@ export const en: Translations = {
         disabledDesc: 'Detected but turned off for Hermes.',
         lockedDesc: 'Detected. The agent will ask you to unlock it when it needs a login, or unlock now.',
         unlockedDesc:
-          'Locks 30 minutes after the last use of a login. Stays unlocked across app restarts so scheduled jobs and chats keep access. Select Lock to end access now.',
+          'Locks after 30 minutes without use. Closing the app doesn\'t lock it while Hermes keeps running in the background, so scheduled jobs and chats keep access. Select Lock to end access now.',
         statusLocked: 'Locked',
         statusNotDetected: 'Not detected',
         statusOff: 'Off',

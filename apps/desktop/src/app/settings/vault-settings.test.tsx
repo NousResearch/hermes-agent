@@ -529,4 +529,33 @@ describe('VaultSettings', () => {
       vi.useRealTimers()
     }
   })
+  it('keeps browser-profile and plugin logins while a password manager is locked', async () => {
+    requestGateway.mockImplementation(async (method: string) => {
+      if (method === 'vault.sources') {
+        return {
+          sources: [
+            {
+              name: 'bitwarden',
+              display_name: 'Bitwarden',
+              enabled: true,
+              needs_unlock: true,
+              unlocked: false,
+              installed: true
+            }
+          ]
+        }
+      }
+
+      return {
+        items: [
+          { ...LOGIN_ITEM, id: 'bw:1', label: 'From Bitwarden', backend: 'bitwarden' },
+          { ...LOGIN_ITEM, id: 'chrome:1', label: 'From Chrome', backend: 'chrome' }
+        ]
+      }
+    })
+    renderVault()
+
+    await screen.findByText('From Chrome')
+    expect(screen.queryByText('From Bitwarden')).toBeNull()
+  })
 })

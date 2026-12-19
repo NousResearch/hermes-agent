@@ -1045,7 +1045,7 @@ export const deOverrides = {
         lockedDesc:
           'Erkannt. Der Agent bittet Sie, ihn zu entsperren, wenn er einen Login braucht – oder entsperren Sie ihn jetzt.',
         unlockedDesc:
-          'Sperrt sich 30 Minuten nach der letzten Nutzung eines Logins. Bleibt bei einem Neustart der App entsperrt, damit geplante Aufgaben und Chats weiter Zugriff haben. Mit „Sperren“ beendest du den Zugriff sofort.',
+          'Sperrt sich nach 30 Minuten ohne Nutzung. Solange Hermes im Hintergrund weiterläuft, bleibt es beim Schließen der App entsperrt, damit geplante Aufgaben und Chats weiter Zugriff haben. Mit „Sperren“ beendest du den Zugriff sofort.',
         statusLocked: 'Gesperrt',
         statusNotDetected: 'Nicht erkannt',
         statusOff: 'Aus',

@@ -15,6 +15,7 @@ locks). Schema: tasks, task_links, task_comments, task_events, task_runs, attach
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -3069,6 +3070,77 @@ def edit_task(
             )
     notify_task_updated(conn, task_id, changed_fields, board=board)
     return True
+
+
+
+def amend_completion_contract(
+    conn: sqlite3.Connection, task_id: str, *, new_contract: str,
+    expected_contract_hash: str, actor: str = "user", board: Optional[str] = None,
+) -> bool:
+    """CAS-amend only a task's PR completion contract, preserving a durable before-image.
+
+    The expected hash is SHA-256 of the exact currently stored UTF-8 contract.
+    Live/terminal tasks are refused: this operation never changes run ownership,
+    task status, workspace, assignment, budget, or the completion history.
+    """
+    from hermes_cli.kanban_pr_acceptance import validate_contract
+
+    if not isinstance(expected_contract_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_contract_hash):
+        raise ValueError("expected_contract_hash must be a lowercase SHA-256 hex digest")
+    normalized = validate_contract(new_contract)
+    actor = (actor or "user").strip() or "user"
+    changed = False
+    with write_txn(conn):
+        row = conn.execute(
+            "SELECT status, completion_contract, current_run_id, claim_lock "
+            "FROM tasks WHERE id = ?", (task_id,),
+        ).fetchone()
+        if row is None:
+            return False
+        if row["status"] in {"running", "done", "archived"}:
+            return False
+        if row["current_run_id"] is not None or row["claim_lock"] is not None:
+            return False
+        old_contract = validate_contract(row["completion_contract"])
+        old_hash = hashlib.sha256(old_contract.encode("utf-8")).hexdigest()
+        if old_hash != expected_contract_hash:
+            return False
+        new_hash = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+        if old_hash == new_hash:
+            return False
+
+        # The before-image and the field update share one IMMEDIATE transaction:
+        # neither can survive without the other.
+        _append_event(conn, task_id, "contract_amendment_before", {
+            "field": "completion_contract",
+            "value": old_contract,
+            "sha256": old_hash,
+            "actor": actor,
+        })
+        updated = conn.execute(
+            "UPDATE tasks SET completion_contract = ? "
+            "WHERE id = ? AND completion_contract IS ? "
+            "AND status NOT IN ('running', 'done', 'archived') "
+            "AND current_run_id IS NULL AND claim_lock IS NULL",
+            (normalized, task_id, row["completion_contract"]),
+        ).rowcount
+        if updated != 1:
+            return False
+        verify = conn.execute(
+            "SELECT completion_contract FROM tasks WHERE id = ?", (task_id,),
+        ).fetchone()
+        if verify is None or validate_contract(verify["completion_contract"]) != normalized:
+            raise RuntimeError("completion contract amendment read-back verification failed")
+        _append_event(conn, task_id, "contract_amended", {
+            "field": "completion_contract",
+            "old_sha256": old_hash,
+            "new_sha256": new_hash,
+            "actor": actor,
+        })
+        changed = True
+    if changed:
+        notify_task_updated(conn, task_id, ["completion_contract"], board=board)
+    return changed
 
 
 def block_task(

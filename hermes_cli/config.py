@@ -58,6 +58,9 @@ from hermes_cli.config_read_errors import (
     _CONFIG_PARSE_FAILURES, EmptyConfigRead, FailedConfigRead,
     _mark_empty_read_saved, _refuse_empty_read_overwrite, _refuse_failed_read, _refuse_overwrite,
     _warn_config_parse_failure, _yaml_error_details, _yaml_error_location, section_mapping)
+from hermes_cli.config_cache import (
+    load_config_cache_key as _load_config_cache_key,
+    load_config_cache_sig as _load_config_cache_sig)
 from hermes_cli.config_store import ConfigLayer, ConfigStore, OnReadError, _merge_user_config_into
 from hermes_cli.profile_env import invalidate_env_file_cache, load_env_file
 
@@ -1850,28 +1853,9 @@ def apply_terminal_config_to_env(
     return target
 
 
-def _load_config_cache_sig(config_path: Path, *, ignore_user: bool = False) -> tuple[Optional[tuple[Any, ...]], Optional[tuple[Any, ...]]]:
-    """Return ``(user_sig, cache_sig)`` for ``_LOAD_CONFIG_CACHE`` (racy-clean guarded, see ``config_cache_version``).
-    The managed config file's signature is folded in (zeros = none) so editing it invalidates
-    the merged result. ``cache_sig`` is None only when neither file exists (nothing to cache on),
-    except for *ignore_user* (the ``--ignore-user-config`` defaults view), signed by the managed file alone."""
-    try:
-        user_sig: Optional[tuple[Any, ...]] = None if ignore_user else config_cache_version(config_path)
-    except FileNotFoundError:
-        user_sig = None
-    managed_dir = managed_scope.get_managed_dir()
-    try:
-        managed_sig = file_cache_version(managed_dir / "config.yaml") if managed_dir else (0, 0, 0, 0, "")  # config-reader: ok — managed overlay
-    except OSError:
-        managed_sig = (0, 0, 0, 0, "")
-    if ignore_user:
-        return None, (0, 0, 0, 0, "", *managed_sig)
-    if user_sig is None and managed_sig == (0, 0, 0, 0, ""):
-        return None, None
-    return user_sig, (*(user_sig or (0, 0, 0, 0, "")), *managed_sig)
-
-
-def _last_known_good_fallback(config_path: Path, path_key: str, cache_sig, exc: Exception) -> Optional[dict[str, Any]]:
+def _last_known_good_fallback(
+    config_path: Path, path_key: str, cache_key: str, cache_sig, exc: Exception,
+) -> Optional[dict[str, Any]]:
     """Warn about a parse failure and return the last-known-good config, or None (-> defaults).
     A parse failure must not silently replace the effective config with defaults — that drops
     EVERY user override, including security-critical ``approvals.deny`` rules, when a gateway
@@ -1909,7 +1893,7 @@ def _last_known_good_fallback(config_path: Path, path_key: str, cache_sig, exc: 
         # Cache under the failed file's signature (empty env snapshot: always valid) so repeated
         # loads don't re-parse the fallback; fixing the file changes the signature and reloads
         # normally, and a read error is re-probed on every hit (_load_config_cache_hit).
-        _LOAD_CONFIG_CACHE[path_key] = (*cache_sig, lkg_copy, {})
+        _LOAD_CONFIG_CACHE[cache_key] = (*cache_sig, lkg_copy, {})
     return lkg_copy
 
 
@@ -1928,10 +1912,10 @@ def _merge_managed_overlay(expanded: dict[str, Any]) -> tuple[dict[str, Any], An
     return _deep_merge(expanded, _expand_env_vars(managed_normalized)), managed_config
 
 
-def _load_config_cache_hit(path_key: str, cache_sig: Any) -> Optional[dict[str, Any]]:
-    """Cached expanded config for ``path_key`` when ``cache_sig`` and every referenced ``${VAR}``
+def _load_config_cache_hit(cache_key: str, cache_sig: Any, probe_path: str) -> Optional[dict[str, Any]]:
+    """Cached expanded config for ``cache_key`` when ``cache_sig`` and every referenced ``${VAR}``
     still match, else ``None`` (shared by the lock-free fast path and locked re-check)."""
-    payload = versioned_cache_entry(_LOAD_CONFIG_CACHE, path_key, cache_sig)
+    payload = versioned_cache_entry(_LOAD_CONFIG_CACHE, cache_key, cache_sig)
     if payload is None:
         return None
     hit = payload[0]
@@ -1939,7 +1923,7 @@ def _load_config_cache_hit(path_key: str, cache_sig: Any) -> Optional[dict[str, 
         # A read error (EMFILE/EIO/sharing violation) can clear without touching the file's
         # signature: serve the fallback only while the file still cannot be read.
         try:
-            probe_config_readable(path_key)
+            probe_config_readable(probe_path)
         except OSError:
             return hit
         return None
@@ -1947,8 +1931,8 @@ def _load_config_cache_hit(path_key: str, cache_sig: Any) -> Optional[dict[str, 
     return hit if env_snapshot_current(env_snapshot) else None
 
 
-def _usable_load_hit(path_key: str, cache_sig: Any, fail_closed: bool) -> Optional[dict[str, Any]]:
-    hit = _load_config_cache_hit(path_key, cache_sig)
+def _usable_load_hit(cache_key: str, cache_sig: Any, fail_closed: bool, probe_path: str) -> Optional[dict[str, Any]]:
+    hit = _load_config_cache_hit(cache_key, cache_sig, probe_path)
     return None if (hit is None or (fail_closed and isinstance(hit, FailedConfigRead))) else hit
 
 
@@ -1971,9 +1955,10 @@ def _load_config_impl(
     try:
         fast_path = config_path if explicit else get_config_path()
         fast_key = f"{fast_path}\0ignored" if ignored else str(fast_path)
-        if fast_key in _LOAD_CONFIG_CACHE:
+        fast_cache_key = _load_config_cache_key(fast_key)
+        if fast_cache_key in _LOAD_CONFIG_CACHE:
             _, fast_sig = _load_config_cache_sig(fast_path, ignore_user=ignored)
-            if (hit := _usable_load_hit(fast_key, fast_sig, fail_closed)) is not None:
+            if (hit := _usable_load_hit(fast_cache_key, fast_sig, fail_closed, str(fast_path))) is not None:
                 return copy.deepcopy(hit) if want_deepcopy else hit
     except Exception:
         pass
@@ -1983,8 +1968,9 @@ def _load_config_impl(
             ensure_hermes_home()
         target_path = config_path if explicit else get_config_path()
         path_key = f"{target_path}\0ignored" if ignored else str(target_path)
+        cache_key = _load_config_cache_key(path_key)
         user_sig, cache_sig = _load_config_cache_sig(target_path, ignore_user=ignored)
-        if (hit := _usable_load_hit(path_key, cache_sig, fail_closed)) is not None:
+        if (hit := _usable_load_hit(cache_key, cache_sig, fail_closed, str(target_path))) is not None:
             return copy.deepcopy(hit) if want_deepcopy else hit
         config, user_config = copy.deepcopy(DEFAULT_CONFIG), {}
         if user_sig is not None:
@@ -1993,13 +1979,14 @@ def _load_config_impl(
             except Exception as e:
                 if fail_closed:
                     raise
-                lkg = _last_known_good_fallback(target_path, path_key, cache_sig if backup else None, e)
+                lkg = _last_known_good_fallback(
+                    target_path, path_key, cache_key, cache_sig if backup else None, e)
                 if lkg is not None:
                     return copy.deepcopy(lkg) if want_deepcopy else lkg
                 fb = FailedConfigRead(
                     _merge_managed_overlay(_expand_env_vars(_canonicalize_config(config)))[0], error=e, fallback="defaults")
                 if cache_sig is not None and backup:
-                    _LOAD_CONFIG_CACHE[path_key] = (*cache_sig, fb, {})
+                    _LOAD_CONFIG_CACHE[cache_key] = (*cache_sig, fb, {})
                 return copy.deepcopy(fb) if want_deepcopy else fb
         normalized = _canonicalize_config(config)
         expanded, managed_config = _merge_managed_overlay(_expand_env_vars(normalized))
@@ -2014,10 +2001,10 @@ def _load_config_impl(
             env_snapshot = _env_ref_snapshot(normalized)
             if managed_config:
                 _env_ref_snapshot(managed_config, env_snapshot)
-            _LOAD_CONFIG_CACHE[path_key] = (*cache_sig, cached_copy, env_snapshot)
+            _LOAD_CONFIG_CACHE[cache_key] = (*cache_sig, cached_copy, env_snapshot)
             return expanded if want_deepcopy else cached_copy
         if cache_sig is None and backup:
-            _LOAD_CONFIG_CACHE.pop(path_key, None)
+            _LOAD_CONFIG_CACHE.pop(cache_key, None)
         return expanded
 
 

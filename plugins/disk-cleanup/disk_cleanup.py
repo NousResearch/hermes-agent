@@ -12,12 +12,16 @@ import contextlib
 import functools
 import json
 import logging
+import os
 import shutil
+import threading
+import time
 from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from hermes_constants import get_hermes_home, mkdir_under_hermes_home
+from utils import atomic_json_write
 
 logger = logging.getLogger(__name__)
 
@@ -88,15 +92,80 @@ def load_tracked() -> list[dict[str, Any]]:
         return []
 
 
+# tracked.json is read-modify-written by concurrent post_tool_call hooks (threads) and by other
+# processes sharing the profile (gateway, desktop sessions, cron). A fixed ``tracked.json.tmp`` let
+# two writers collide (Windows: Errno 13 / WinError 2) and unlocked read-modify-write lost entries.
+# Writers now hold a short lock: a thread RLock plus a byte lock on ``tracked.lock``.
+_TRACKED_LOCK_TIMEOUT_S = 10.0
+_tracked_rlock = threading.RLock()
+_tracked_local = threading.local()
+
+
+def _lock_byte(fh, timeout: float) -> None:
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except OSError:
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"disk-cleanup: tracked.lock still held after {timeout:.0f}s")
+            time.sleep(0.05)
+
+
+def _unlock_byte(fh) -> None:
+    with contextlib.suppress(OSError):
+        if os.name == "nt":
+            import msvcrt
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
+@contextlib.contextmanager
+def _tracked_lock(timeout: float = _TRACKED_LOCK_TIMEOUT_S) -> Iterator[None]:
+    """Serialize tracked.json read-modify-write across threads and processes (re-entrant per thread)."""
+    if not _tracked_rlock.acquire(timeout=timeout):
+        raise TimeoutError(f"disk-cleanup: tracked.json writer lock still held after {timeout:.0f}s")
+    try:
+        depth = getattr(_tracked_local, "depth", 0)
+        if depth:
+            _tracked_local.depth = depth + 1
+            try:
+                yield
+            finally:
+                _tracked_local.depth = depth
+            return
+        lock_path = _state_file("tracked.lock")
+        mkdir_under_hermes_home(lock_path.parent)  # never recreates a deleted profile home
+        with open(lock_path, "a+b") as fh:
+            _lock_byte(fh, timeout)
+            _tracked_local.depth = 1
+            try:
+                yield
+            finally:
+                _tracked_local.depth = 0
+                _unlock_byte(fh)
+    finally:
+        _tracked_rlock.release()
+
+
 def save_tracked(tracked: list[dict[str, Any]]) -> None:
-    """Atomic write: ``.tmp`` → backup old → rename."""
+    """Locked atomic write: backup old → unique temp file → replace (Windows contention retried)."""
     tf = _state_file("tracked.json")
-    mkdir_under_hermes_home(tf.parent)
-    tmp = tf.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(tracked, indent=2), encoding="utf-8")
-    if tf.exists():
-        shutil.copy2(tf, tf.with_suffix(".json.bak"))
-    tmp.replace(tf)
+    with _tracked_lock():
+        mkdir_under_hermes_home(tf.parent)
+        if tf.exists():
+            shutil.copy2(tf, tf.with_suffix(".json.bak"))
+        atomic_json_write(tf, tracked, indent=2, ensure_ascii=True)
 
 
 ALLOWED_CATEGORIES = {
@@ -186,12 +255,13 @@ def track(path_str: str, category: str, silent: bool = False) -> bool:
         _log(f"REJECT: {path} (outside HERMES_HOME)")
         return False
     size = path.stat().st_size if path.is_file() else 0
-    tracked = load_tracked()
-    if any(item["path"] == str(path) for item in tracked):
-        return False
-    tracked.append({"path": str(path), "timestamp": datetime.now(UTC).isoformat(),
-                    "category": category, "size": size})
-    save_tracked(tracked)
+    with _tracked_lock():
+        tracked = load_tracked()
+        if any(item["path"] == str(path) for item in tracked):
+            return False
+        tracked.append({"path": str(path), "timestamp": datetime.now(UTC).isoformat(),
+                        "category": category, "size": size})
+        save_tracked(tracked)
     _log(f"TRACKED: {path} ({category}, {fmt_size(size)})")
     if not silent:
         print(f"Tracked: {path} ({category}, {fmt_size(size)})")
@@ -201,11 +271,13 @@ def track(path_str: str, category: str, silent: bool = False) -> bool:
 def forget(path_str: str) -> int:
     """Remove a path from tracking without deleting the file."""
     p = Path(path_str).resolve()
-    tracked = load_tracked()
-    kept = [i for i in tracked if Path(i["path"]).resolve() != p]
-    removed = len(tracked) - len(kept)
+    with _tracked_lock():
+        tracked = load_tracked()
+        kept = [i for i in tracked if Path(i["path"]).resolve() != p]
+        removed = len(tracked) - len(kept)
+        if removed:
+            save_tracked(kept)
     if removed:
-        save_tracked(kept)
         _log(f"FORGOT: {p} ({removed} entries)")
     return removed
 
@@ -274,7 +346,11 @@ def quick() -> dict[str, Any]:
     deleted = freed = 0
     new_tracked: list[dict] = []
     errors: list[str] = []
-    for item, p, age in _live_items(load_tracked(), datetime.now(UTC), log_stale=True):
+    with _tracked_lock():
+        snapshot = load_tracked()
+    # Deletions run unlocked (they can be slow, and a held lock file would block removing a
+    # profile home on Windows); the result is merged back under the lock below.
+    for item, p, age in _live_items(snapshot, datetime.now(UTC), log_stale=True):
         cat = item["category"]
         if cat in _STALE_SKIP_NOTE and (re_cat := guess_category(p)) != cat:
             # Misclassified stale entry — drop it rather than delete the file.
@@ -298,7 +374,13 @@ def quick() -> dict[str, Any]:
             errors.append(err)
             new_tracked.append(item)
     empty_removed = _sweep_empty_dirs(get_hermes_home())
-    save_tracked(new_tracked)
+    with _tracked_lock():
+        # Keep entries tracked by other writers since the snapshot; drop entries they forgot.
+        seen = {i.get("path") for i in snapshot}
+        current = load_tracked()
+        current_paths = {i.get("path") for i in current}
+        save_tracked([i for i in new_tracked if i.get("path") in current_paths]
+                     + [i for i in current if i.get("path") not in seen])
     _log(f"QUICK_SUMMARY: {deleted} files, {empty_removed} dirs, {fmt_size(freed)}")
     return {"deleted": deleted, "empty_dirs": empty_removed, "freed": freed, "errors": errors}
 

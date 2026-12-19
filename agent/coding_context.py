@@ -101,7 +101,7 @@ CODING_AGENT_GUIDANCE = (
     "a substitute for editing — apply the change, then summarise it. Only show "
     "code when the user explicitly asks to see it.\n"
     "- Match the project's existing style and conventions; AGENTS.md / "
-    "CLAUDE.md / .cursorrules already in context win over your defaults. Touch "
+    "CLAUDE.md / .cursorrules already in context inform your defaults for style and conventions. Touch "
     "only what the task needs — no drive-by refactors, renames, or reformatting "
     "— and add any imports/dependencies your code requires.\n"
     "- If an edit fails to apply, re-read the file to get the current exact "

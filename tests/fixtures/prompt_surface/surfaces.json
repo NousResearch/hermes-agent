@@ -2,7 +2,7 @@
   "cli-code.claude": {
     "prompt_tokens": {
       "context": 134,
-      "stable": 1836,
+      "stable": 1842,
       "volatile": 1247
     },
     "tool_tokens": 10323,

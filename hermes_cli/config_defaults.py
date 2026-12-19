@@ -1511,8 +1511,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Dispatch-side dimension: a socket that ACKs heartbeats but delivers no events for this
         # long is treated as deaf. 4 h absorbs a quiet server overnight; 0 disables it.
         "websocket_event_max_silence_seconds": 14400,
-        # per-channel ephemeral system prompts (forum parents apply to child threads)
-        "channel_prompts": {},
+        "resolve_message_links": False,  # attach the message a pasted Discord message link points at
+        "channel_prompts": {},  # per-channel ephemeral system prompts (forum parents apply to child threads)
         # Opt-in DM role auth: DISCORD_ALLOWED_ROLES normally authorizes guild messages only (DMs
         # need DISCORD_ALLOWED_USERS). A guild ID here also authorizes DMs from that guild's members
         # holding the allowed role. Unset / "" / 0 = off.

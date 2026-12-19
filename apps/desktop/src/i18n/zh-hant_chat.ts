@@ -259,6 +259,7 @@ export const zhHantChat = {
   },
 
   statusStack: {
+    rosterDelayed: seconds => `子代理更新延遲 · ${seconds} 秒`,
     hideStack: '隱藏狀態面板',
     showStack: '顯示狀態面板',
     agents: '代理',

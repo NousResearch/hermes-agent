@@ -242,6 +242,7 @@ export const arChat = {
     }
   },
   statusStack: {
+    rosterDelayed: seconds => `تأخرت تحديثات الوكلاء الفرعيين · ${seconds} ث`,
     hideStack: 'إخفاء لوحة الحالة',
     showStack: 'إظهار لوحة الحالة',
     agents: 'الوكلاء',

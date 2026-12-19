@@ -528,6 +528,21 @@ conversation = [m.as_openai_message() for m in store.messages.read_conversation(
 
 `TranscriptRead` and `ConversationRequest` (same module) choose the view (active, display or all rows), the page, and whether to read the compression lineage root to tip.
 
+A reader that must not load an unbounded transcript or block behind a busy store sets bounds on the request:
+
+```python
+from persistence.conversation.messages import TranscriptRead, TranscriptReadTimedOut, TranscriptTooLarge
+
+try:
+    rows = store.messages.read_transcript(session_id, TranscriptRead(include_lineage=True, max_bytes=2_000_000, deadline_s=5.0))
+except TranscriptTooLarge as refused:   # counted before any row loads; refused.byte_count, refused.limit
+    ...
+except TranscriptReadTimedOut:          # a TransientStoreError: retry later
+    ...
+```
+
+`max_bytes` sums the stored body bytes of every row in the view (across the lineage with `include_lineage`) and refuses the read rather than returning a cut transcript, so it applies to whole-view reads only. `deadline_s` bounds the whole read: a statement still running at the deadline is interrupted, and a read that finishes past it (after a lock wait, which is not interrupted) raises the same error. `patience_s` on a reader bounds lock waits only.
+
 ### Session Titles
 
 ```python

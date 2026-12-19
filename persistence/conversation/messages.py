@@ -16,7 +16,7 @@ from enum import Enum
 from typing import Any, Callable, ContextManager, Iterator, Mapping, MutableMapping, Optional, Protocol, Sequence, runtime_checkable
 
 from ..core.conventions import RowVisibility
-from ..core.errors import PersistenceError
+from ..core.errors import PersistenceError, TransientStoreError
 from ..core.identity import JsonValue, MessageId, SessionId
 
 __all__ = [
@@ -72,7 +72,9 @@ __all__ = [
     "TranscriptCursor",
     "TranscriptPage",
     "TranscriptRead",
+    "TranscriptReadTimedOut",
     "TranscriptRow",
+    "TranscriptTooLarge",
     "TranscriptView",
     "UnseenReaction",
     "UserTurnRewind",
@@ -783,6 +785,26 @@ class ResumeTooLarge(PersistenceError, ValueError):
         )
 
 
+class TranscriptTooLarge(PersistenceError, ValueError):
+    """A ``TranscriptRead`` with ``max_bytes`` found more stored body bytes in the requested view than the limit, before loading any row; ``byte_count`` is what the store counted."""
+
+    def __init__(self, session_id: SessionId, byte_count: int, limit: int) -> None:
+        self.session_id, self.byte_count, self.limit = session_id, byte_count, limit
+        super().__init__(
+            f"transcript of session {str(session_id)!r} holds {byte_count:,} stored bytes; the read allows {limit:,}")
+
+
+class TranscriptReadTimedOut(TransientStoreError, TimeoutError):
+    """A ``TranscriptRead`` with ``deadline_s`` did not finish in time: a statement still running at the deadline was interrupted, or the read reached the deadline between statements. Retrying may succeed on a quieter store."""
+
+    cause = "locked"
+
+    def __init__(self, session_id: SessionId, deadline_s: float) -> None:
+        self.session_id, self.deadline_s = session_id, deadline_s
+        super().__init__(f"transcript read of session {str(session_id)!r} exceeded its {deadline_s:g}s deadline",
+                         reason="deadline")
+
+
 class RewindTargetUnavailable(PersistenceError, ValueError):
     """The requested user turn is not a rewindable target of the active transcript: no user turns, an ordinal past the newest one, a row that is not user-originated, or a plain turn where the caller required a compaction carrier."""
 
@@ -991,6 +1013,11 @@ class TranscriptRead:
     ``before_cursor`` requires ``latest=True``, matching ``view``, and zero ``offset`` / no ``after_id``.
     ``tool_preview_chars`` optionally slices long generic ``tool`` row bodies inside storage (keeping
     structured card tool results whole) and stamps ``content_truncated`` / ``content_bytes`` / ``content_chars``.
+    ``max_bytes`` refuses the read with ``TranscriptTooLarge`` when the view's stored body bytes (content, tool
+    calls and the text sidecars, summed across the lineage when ``include_lineage``) exceed it; it is counted
+    before any row loads, so it bounds whole-view reads only (no ``limit``, ``offset``, ``after_id`` or
+    ``before_cursor``). ``deadline_s`` bounds the whole read and raises ``TranscriptReadTimedOut`` past it.
+    A read with either reads in one snapshot where the backend can pin one.
     """
 
     view: TranscriptView = TranscriptView.ACTIVE
@@ -1002,6 +1029,8 @@ class TranscriptRead:
     include_lineage: bool = False
     tool_preview_chars: Optional[int] = None
     extra_whole_tool_names: frozenset[str] = frozenset()
+    max_bytes: Optional[int] = None
+    deadline_s: Optional[float] = None
 
     def __post_init__(self) -> None:
         if self.after_id is not None and (self.latest or self.offset):
@@ -1023,6 +1052,15 @@ class TranscriptRead:
                 raise ValueError("before_cursor view does not match TranscriptRead.view")
         if self.tool_preview_chars is not None and (type(self.tool_preview_chars) is not int or self.tool_preview_chars <= 0):
             raise ValueError("tool_preview_chars must be a positive int or None")
+        if self.max_bytes is not None:
+            if type(self.max_bytes) is not int or self.max_bytes <= 0:
+                raise ValueError("max_bytes must be a positive int or None")
+            if self.limit is not None or self.offset or self.after_id is not None or self.before_cursor is not None:
+                raise ValueError("max_bytes bounds a whole-view read: it is incompatible with limit/offset/after_id/before_cursor")
+        if self.deadline_s is not None and (
+                isinstance(self.deadline_s, bool) or not isinstance(self.deadline_s, (int, float))
+                or not 0 < self.deadline_s < float("inf")):
+            raise ValueError("deadline_s must be a positive finite number or None")
 
 
 # The stored row dict's key order (the ``messages`` columns minus the two display-index columns); ``_compressed_summary`` follows last and only when true.

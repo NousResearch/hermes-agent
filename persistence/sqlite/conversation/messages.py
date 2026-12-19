@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
-from contextlib import contextmanager
+import sqlite3
+import time
+from contextlib import ExitStack, contextmanager
 from typing import Any, ContextManager, Generator, Iterator, Literal, Mapping, Optional, Sequence
 
 from persistence.sqlite._state.errors import classify_persistence_error
@@ -16,7 +18,7 @@ from persistence.conversation.messages import (
     HeldCoverage, HeldMessage, MarkerPurgeReport, MessageRecord, MessageStorageState, NewMessage, PagedMessage, PromptPage,
     PrUrlHit, PrunedRowChange, PruneRewriteResult, Reaction, ReadCheck, ReplaceMode, ReplaceResult, ResumeConversations,
     RewindPlan, RowDisposition, RowOutcome, RowStamp, RowUids, SegmentPage, SessionTimeline, TimelineEntry,
-    TranscriptPage, TranscriptRead, TranscriptRow, TranscriptView,
+    TranscriptPage, TranscriptRead, TranscriptReadTimedOut, TranscriptRow, TranscriptTooLarge, TranscriptView,
     UnseenReaction, UserTurnRewind, Watermark,
 )
 from persistence.core.identity import JsonValue, MessageId, SessionId
@@ -52,10 +54,22 @@ from ._store.rules import DB_ROW_SNAPSHOT, RESTORED_FROM_STORE, SPILLOVER_SQL_FI
 from ._store.search import SUPERSEDED_ORIGINAL_SQL, get_anchored_view
 from ._store.todo import get_latest_todo_result
 from ._store.tool_preview import get_display_message
-from ._store.transcript_paging import get_messages_page
+from ._store.transcript_paging import get_messages_page, transcript_body_bytes
 from ._store.transcript_repair import _active_logical_message_row, transcript_row_snapshot
 from ._errors import refusals
 from ._store import stored_reads, timeline
+
+def _interrupted(exc: BaseException) -> bool:
+    """Whether *exc* (or what it chains) is SQLite's ``interrupted`` from a read deadline's progress handler."""
+    seen: set[int] = set()
+    link: Optional[BaseException] = exc
+    while link is not None and id(link) not in seen:
+        seen.add(id(link))
+        if isinstance(link, sqlite3.OperationalError) and "interrupt" in str(link).lower():
+            return True
+        link = link.__cause__ or link.__context__
+    return False
+
 
 __all__ = ["SQLiteMessageRepository"]
 
@@ -582,6 +596,36 @@ class SQLiteMessageRepository:
         return self.read_transcript_page(session_id, request).rows
 
     def read_transcript_page(self, session_id: SessionId, request: TranscriptRead = TranscriptRead()) -> TranscriptPage:
+        if request.max_bytes is None and request.deadline_s is None:
+            return self._read_page(session_id, request)
+        holder = self._store.holder()
+        deadline_s = request.deadline_s
+        deadline = None if deadline_s is None else time.monotonic() + deadline_s
+        try:
+            with ExitStack() as bounds:
+                if deadline is not None:
+                    bounds.enter_context(holder.read_deadline(deadline))
+                # The count and the rows in one generation where the store pins a read snapshot; a read-only
+                # store cannot, so an append between them can grow the rows past a count that fit.
+                with _refusals(holder, session_id):
+                    bounds.enter_context(holder.transcript_read_snapshot())
+                if request.max_bytes is not None:
+                    with _refusals(holder, session_id):
+                        stored = transcript_body_bytes(holder, session_id, view=request.view,
+                                                       include_ancestors=request.include_lineage)
+                    if stored > request.max_bytes:
+                        raise TranscriptTooLarge(session_id, stored, request.max_bytes)
+                page = self._read_page(session_id, request)
+        except PersistenceError as exc:
+            if deadline_s is not None and _interrupted(exc):
+                raise TranscriptReadTimedOut(session_id, deadline_s) from exc
+            raise
+        if deadline_s is not None and deadline is not None and time.monotonic() >= deadline:
+            # Past the deadline between statements, after SQLite's last progress check.
+            raise TranscriptReadTimedOut(session_id, deadline_s)
+        return page
+
+    def _read_page(self, session_id: SessionId, request: TranscriptRead) -> TranscriptPage:
         holder = self._store.holder()
         with _refusals(holder, session_id):
             rows, has_more, next_cursor = get_messages_page(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from typing import Any, Iterator, Optional, Sequence
 
 from dataclasses import replace
@@ -30,7 +31,9 @@ from persistence.conversation.messages import (
     TranscriptCursor,
     TranscriptPage,
     TranscriptRead,
+    TranscriptReadTimedOut,
     TranscriptRow,
+    TranscriptTooLarge,
     TranscriptView,
     Watermark,
 )
@@ -82,6 +85,24 @@ def _page_with_more(items: list[Any], *, limit: Optional[int], offset: int, late
     return selected, limit is not None and (offset + limit) < len(items)
 
 
+def _stored_text(value: Any) -> str:
+    """The text the SQLite backend stores for one body column: strings as written, structure as JSON behind its prefix."""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    return CONTENT_JSON_PREFIX + json.dumps(value)
+
+
+def _body_bytes(row: TranscriptRow) -> int:
+    """The stored body bytes a ``max_bytes`` read counts for one row (the SQLite backend's ``_ROW_BODY_BYTES_SQL``)."""
+    tool_calls = json.dumps(row.tool_calls) if row.tool_calls else ""
+    metadata = json.dumps(row.display_metadata) if row.display_metadata else ""
+    texts = (_stored_text(row.content), tool_calls, row.api_content, row.reasoning, row.reasoning_content,
+             row.reasoning_details, row.codex_reasoning_items, row.codex_message_items, metadata)
+    return sum(len((text or "").encode("utf-8", "surrogatepass")) for text in texts)
+
+
 def _messages(dicts: list[dict[str, Any]]) -> tuple[ConversationMessage, ...]:
     return tuple(ConversationMessage.from_openai_message(message) for message in dicts)
 
@@ -99,6 +120,21 @@ class MessageReadsMixin(MessageBase):
         return self.read_transcript_page(session_id, request).rows
 
     def read_transcript_page(self, session_id: SessionId, request: TranscriptRead = TranscriptRead()) -> TranscriptPage:
+        deadline_s = request.deadline_s
+        deadline = None if deadline_s is None else time.monotonic() + deadline_s
+        if request.max_bytes is not None:
+            ids = self._ids(self._backend.scope, session_id, request.include_lineage)
+            keep = _IN_VIEW[request.view]
+            stored = sum(_body_bytes(row.as_transcript_row(sid)) for sid, row in self._pairs(self._backend.scope, ids)
+                         if keep(row))
+            if stored > request.max_bytes:
+                raise TranscriptTooLarge(session_id, stored, request.max_bytes)
+        page = self._read_page(session_id, request)
+        if deadline_s is not None and deadline is not None and time.monotonic() >= deadline:
+            raise TranscriptReadTimedOut(session_id, deadline_s)
+        return page
+
+    def _read_page(self, session_id: SessionId, request: TranscriptRead) -> TranscriptPage:
         scope = self._backend.scope
         ids = self._ids(scope, session_id, request.include_lineage)
         cursor = request.before_cursor

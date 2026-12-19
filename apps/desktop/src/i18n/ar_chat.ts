@@ -404,7 +404,20 @@ export const arChat = {
       sessionBranches: count => `الفروع: ${count}`,
       sessionBranchesTitle: 'الفروع التي تعمل عليها هذه المحادثة',
       mainLane: 'هذه المحادثة',
-      worktrees: 'أشجار العمل'
+      worktrees: 'أشجار العمل',
+      testsOnly: 'عرض تغييرات الاختبارات فقط',
+      showAllChanges: 'عرض كل التغييرات',
+      testsChanged: count => `ملفات اختبار متغيرة: ${count}`,
+      testsToCheck: count => `للمراجعة: ${count}`,
+      testsUnscanned: count => `غير مفحوصة: ${count}`,
+      testsHeuristic: 'مؤشرات استدلالية وليست نتيجة اختبار. افتح الفرق لتحكم بنفسك.',
+      testSignals: {
+        assertionRemoved: count => `تأكيدات محذوفة: ${count}`,
+        assertionChanged: count => `تأكيدات معدّلة: ${count}`,
+        skipAdded: count => `علامات تخطٍّ أو تركيز مضافة: ${count}`,
+        testRemoved: count => `اختبارات محذوفة: ${count}`,
+        fileDeleted: 'حُذف ملف الاختبار'
+      }
     }
   },
   prompts: {

@@ -152,25 +152,24 @@ def open_pin_pr(gh: Gh, sha: str, manifest: str, summary: str, dry_run: bool = F
                 stage: Stage = check_staging) -> str:
     if not _SHA.fullmatch(sha):
         raise ValueError("sha must be a full 40-character lowercase hex commit")
-    main = entry = None
+    main = gh("GET", f"repos/{REPO}/git/ref/heads/main")["object"]["sha"]
     if dry_run:
         current = Path(ENTRY).read_text(encoding="utf-8-sig")
     else:
-        main = gh("GET", f"repos/{REPO}/git/ref/heads/main")["object"]["sha"]
         entry = gh("GET", f"repos/{REPO}/contents/{ENTRY}", ref=main)
         current = base64.b64decode(entry["content"]).decode()
     old = current_pin(current)
     # Before any early return: a manual bump to the pack head leaves nothing to
     # propose but still strands the previous proposal.
     closed = close_stale_proposals(gh, old, dry_run)
-    result = _propose_pin(gh, sha, manifest, summary, dry_run, stage, current, old, main, entry)
+    result = _propose_pin(gh, sha, manifest, summary, dry_run, stage, current, old, main)
     if not closed:
         return result
     return f"{result}\n{'would close' if dry_run else 'closed'} stale proposals: " + ", ".join(f"#{n}" for n in closed)
 
 
 def _propose_pin(gh: Gh, sha: str, manifest: str, summary: str, dry_run: bool, stage: Stage,
-                 current: str, old: str, main: str | None, entry: dict | None) -> str:
+                 current: str, old: str, main: str) -> str:
     version = manifest_version(manifest)
     if picker_metadata(current) != picker_metadata(manifest):
         raise ValueError("pack compatibility or language list changed; update the catalog manually")
@@ -184,37 +183,36 @@ def _propose_pin(gh: Gh, sha: str, manifest: str, summary: str, dry_run: bool, s
     body = f"[Review the upstream changes](https://github.com/{PACKS}/compare/{old}...{sha}).\n\n{summary}\n\n" \
            f"Pin: `{sha}` · version `{version}`. Only `sha:` and `version:` change. Native staging " \
            f"(`scripts/bundles/language_packs.py`) accepted this pin. Opened by the core catalog workflow."
-    if dry_run:
-        return f"DRY RUN\n{title}\n\n{body}"
-    assert main is not None and entry is not None  # read from the API unless dry_run
-    # Reuse a proposal only until its base pin lands. A rebase-merged branch may still exist.
     branch = f"{BRANCH}-{old}"
     refs = gh("GET", f"repos/{REPO}/git/matching-refs/heads/{branch}")
+    exists = any(r["ref"] == f"refs/heads/{branch}" for r in refs)
     branch_text = current
-    if not any(r["ref"] == f"refs/heads/{branch}" for r in refs):
-        gh("POST", f"repos/{REPO}/git/refs", ref=f"refs/heads/{branch}", sha=main)
-    else:
+    if exists:
         diff = gh("GET", f"repos/{REPO}/compare/{main}...{branch}")
         if any(f["filename"] != ENTRY or f["status"] != "modified" for f in diff["files"]):
             raise ValueError("pin branch has unrelated changes")
-        branch_entry = gh("GET", f"repos/{REPO}/contents/{ENTRY}", ref=branch)
-        branch_text = base64.b64decode(branch_entry["content"]).decode()
+        entry = gh("GET", f"repos/{REPO}/contents/{ENTRY}", ref=branch)
+        branch_text = base64.b64decode(entry["content"]).decode()
         if repin(branch_text, sha, version) != updated:
             raise ValueError("pin branch has unrelated catalog edits; reconcile manually")
         if version_tuple(manifest_version(branch_text)) > version_tuple(version):
             return "pin branch already proposes a newer version"
-        entry = branch_entry
+    prs = gh("GET", f"repos/{REPO}/pulls", head=f"{REPO.split('/')[0]}:{branch}", state="open", base="main")
+    if prs and (not exists or len(prs) != 1 or prs[0]["head"]["repo"]["full_name"] != REPO):
+        raise ValueError("unexpected pin PR source")
+    if prs and branch_text == updated and prs[0]["title"] == title and prs[0]["body"] == body:
+        return f"PR #{prs[0]['number']} already up to date"
+    if dry_run:
+        action = f"update PR #{prs[0]['number']}" if prs else "open PR"
+        return f"DRY RUN: {action}\n{title}\n\n{body}"
+    if not exists:
+        entry = gh("GET", f"repos/{REPO}/contents/{ENTRY}", ref=main)
+        gh("POST", f"repos/{REPO}/git/refs", ref=f"refs/heads/{branch}", sha=main)
     if branch_text != updated:
         gh("PUT", f"repos/{REPO}/contents/{ENTRY}", message=title, branch=branch, sha=entry["sha"],
            content=base64.b64encode(updated.encode()).decode())
-    open_prs = gh("GET", f"repos/{REPO}/pulls", head=f"{REPO.split('/')[0]}:{branch}", state="open", base="main")
-    if open_prs:
-        pr = open_prs[0]
-        if len(open_prs) != 1 or pr["head"]["repo"]["full_name"] != REPO:
-            raise ValueError("unexpected pin PR source")
-        number = pr["number"]
-        if pr["title"] == title and pr["body"] == body:
-            return f"PR #{number} already up to date"
+    if prs:
+        number = prs[0]["number"]
         gh("PATCH", f"repos/{REPO}/pulls/{number}", title=title, body=body)
         return f"updated PR #{number}"
     made = gh("POST", f"repos/{REPO}/pulls", title=title, head=branch, base="main", body=body)

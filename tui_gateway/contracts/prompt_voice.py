@@ -25,6 +25,16 @@ class ClientSurface(WireEnum):
     voice_live = "voice-live"
 
 
+class ClientOrigin(Params):
+    """Per-message originating client and input modality (persisted in ``display_metadata``)."""
+
+    client_id: str
+    input_kind: str | None = None
+    # Two installs of one app (a phone and a tablet) are different surfaces to the person reading the
+    # marker, so the device label rides the same object and the same delta.
+    device_label: str | None = None
+
+
 class PromptSubmitParams(SessionParams):
     """``text`` is normally a string; the relay / hosted paths may hand a structured (parts list)
     payload, and the busy path renders it. Truncation (rewind / edit / regenerate) needs explicit
@@ -44,6 +54,7 @@ class PromptSubmitParams(SessionParams):
     # Desktop quote-reply target (HADESK-838): stored as display_metadata.reply_to and framed for
     # the MODEL INPUT only; older backends refuse the unknown key, the client retries without it.
     reply_to: dict[str, JsonValue] | None = None
+    client_origin: ClientOrigin | None = None
     truncate_before_user_ordinal: int | None = None
     truncate_before_row_id: int | None = None
     truncate_before_message_id: str | None = None

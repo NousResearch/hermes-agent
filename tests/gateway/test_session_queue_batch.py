@@ -79,3 +79,50 @@ async def test_plain_prompts_still_batch_together():
     pending = [_row('a', 'first'), _row('b', 'second')]
 
     assert [row['request_id'] for row in await ready_batch(None, None, _live(), pending)] == ['a', 'b']
+
+
+@pytest.mark.asyncio
+async def test_queued_prompts_from_the_same_client_origin_batch_together():
+    desktop = {'client_id': 'desktop', 'input_kind': 'text'}
+    pending = [
+        _row('a', 'first', client_origin=desktop),
+        _row('b', 'second', client_origin={'client_id': 'Desktop'}),
+        _row('c', 'third', client_origin=desktop),
+    ]
+
+    assert [row['request_id'] for row in await ready_batch(None, None, _live(), pending)] == ['a', 'b', 'c']
+
+
+@pytest.mark.asyncio
+async def test_a_different_client_origin_splits_the_batch():
+    desktop = {'client_id': 'desktop', 'input_kind': 'text'}
+    phone = {'client_id': 'kyllene', 'input_kind': 'voice'}
+    pending = [
+        _row('mac-1', 'first', client_origin=desktop),
+        _row('mac-2', 'second', client_origin=desktop),
+        _row('phone', 'third', client_origin=phone),
+    ]
+
+    batch = await ready_batch(None, None, _live(), pending)
+    assert [row['request_id'] for row in batch] == ['mac-1', 'mac-2']
+
+
+@pytest.mark.asyncio
+async def test_an_untagged_prompt_does_not_ride_a_tagged_batch():
+    desktop = {'client_id': 'desktop', 'input_kind': 'text'}
+    pending = [
+        _row('tagged', 'first', client_origin=desktop),
+        _row('untagged', 'second'),
+    ]
+
+    assert await ready_batch(None, None, _live(), pending) == []
+
+
+def test_compile_claim_keeps_the_batched_client_origin():
+    from gateway.session_queue_batch import compile_claim
+
+    desktop = {'client_id': 'desktop', 'input_kind': 'text'}
+    head = dict(_row('mac-1', 'first', client_origin=desktop), seq=1, admission_id='a1')
+    follower = dict(_row('mac-2', 'second', client_origin=desktop), seq=2, admission_id='a2')
+    claim = compile_claim(head, [head, follower])
+    assert claim['payload']['display_v1'] == {'client_origin': desktop}

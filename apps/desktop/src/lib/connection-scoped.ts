@@ -132,7 +132,6 @@ let activeGatewaySuffix = ''
 
 const registry: ScopedEntry<any>[] = []
 const scopeListeners = new Set<() => void>()
-const appliedListeners = new Set<() => void>()
 
 function suffixFor(entry: Pick<ScopedEntry<unknown>, 'includeProfile'>): string {
   return connectionScopeSuffix(activeConnection, entry.includeProfile)
@@ -143,10 +142,14 @@ export function activeConnectionScopeSuffix(): string {
   return activeSuffix
 }
 
-/** The gateway-wide suffix (no profile) the window is on: the scope pin-style atoms load from. It
- *  moves before those atoms repaint, so a listener can tell a repaint from an edit. */
+/** The gateway-wide suffix (no profile) the window is on: the scope pin-style atoms load from. */
 export function activeGatewayScopeSuffix(): string {
   return activeGatewaySuffix
+}
+
+/** Whether `$atom`'s current write is a rescope loading the new scope's stored value (not an edit). */
+export function isLoadingScopedValue($atom: WritableAtom<unknown>): boolean {
+  return registry.some(entry => entry.$value === $atom && entry.applying)
 }
 
 /** Observe gateway-identity changes (fires BEFORE scoped atoms that
@@ -156,14 +159,6 @@ export function onConnectionScopeChange(listener: () => void): () => void {
   scopeListeners.add(listener)
 
   return () => void scopeListeners.delete(listener)
-}
-
-/** Observe a gateway change once every scoped atom holds the new scope's value: an atom whose
- *  stored value equals the old one sends no change of its own. */
-export function onConnectionScopeApplied(listener: () => void): () => void {
-  appliedListeners.add(listener)
-
-  return () => void appliedListeners.delete(listener)
 }
 
 function loadEntry<T>(entry: ScopedEntry<T>): T {
@@ -254,9 +249,7 @@ export function rescopeConnectionScopedStores(connection: ConnectionScopeDescrip
   // only when the connection (not the profile) changes — pins are
   // gateway-wide, so a profile switch must not reset bookkeeping and then
   // re-PATCH a leftover per-profile copy.
-  const gatewayChanged = nextGateway !== activeGatewaySuffix
-
-  if (gatewayChanged) {
+  if (nextGateway !== activeGatewaySuffix) {
     activeGatewaySuffix = nextGateway
 
     for (const listener of scopeListeners) {
@@ -278,12 +271,6 @@ export function rescopeConnectionScopedStores(connection: ConnectionScopeDescrip
       entry.$value.set(loadEntry(entry))
     } finally {
       entry.applying = false
-    }
-  }
-
-  if (gatewayChanged) {
-    for (const listener of appliedListeners) {
-      listener()
     }
   }
 }

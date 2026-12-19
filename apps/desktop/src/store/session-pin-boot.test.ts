@@ -253,4 +253,22 @@ describe('pin and unpin intent survives a restart', () => {
     expect(patch).toHaveBeenCalledWith('a', false, undefined)
     expect(second.$pinnedSessionIds.get()).toEqual([])
   })
+
+  it('never replays a pin or unpin the app only adopted from the server', async () => {
+    for (const pinned of [true, false]) {
+      window.localStorage.clear()
+      const first = await bootWithCachedPins(pinned ? [] : ['a'])
+      first.$sessions.set([row('a', { pinned })])
+      await flush()
+      patch.mockClear()
+
+      // Another client flips it before this app restarts.
+      const second = await bootWithCachedPins(first.$pinnedSessionIds.get())
+      second.$sessions.set([row('a', { pinned: !pinned })])
+      await flush()
+
+      expect(patch).not.toHaveBeenCalled()
+      expect(second.$pinnedSessionIds.get()).toEqual(pinned ? [] : ['a'])
+    }
+  })
 })

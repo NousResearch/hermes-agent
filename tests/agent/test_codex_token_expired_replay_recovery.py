@@ -112,6 +112,30 @@ def test_token_expired_without_cached_reasoning_stays_on_auth_path(err, history)
     assert retry.invalid_encrypted_content_retry_visit is None
 
 
+def test_repeated_invalid_encrypted_content_disables_reasoning_replay():
+    from agent.turn_recovery_codex import _recover_stale_codex_reasoning
+
+    class _Transport:
+        @staticmethod
+        def drop_unverified_replay(*message_lists):
+            return 0
+
+    agent, retry = _Agent(), TurnRetryState()
+    agent._get_transport = lambda: _Transport()
+    messages = _cached_history(1)
+
+    assert _recover_stale_codex_reasoning(
+        agent, retry, messages, [m.copy() for m in messages], allow_second_rejection=True,
+    ) is True
+    assert agent._codex_reasoning_replay_enabled is True
+    assert not any("codex_reasoning_items" in message for message in messages)
+
+    # The retry still advertises reasoning.encrypted_content in `include`; a second rejection
+    # must spend the next recovery rung even though the stale history items are already gone.
+    assert _recover_stale_codex_reasoning(agent, retry, messages, [], allow_second_rejection=True) is True
+    assert agent._codex_reasoning_replay_enabled is False
+
+
 def test_pooled_token_expired_strips_cached_reasoning_before_benching_entries():
     """A stale blob is a session-state problem: the strip must run before the pool benches
     every healthy entry (STATUS_EXHAUSTED) over a 401 the credentials did not cause."""

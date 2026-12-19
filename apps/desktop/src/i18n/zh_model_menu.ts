@@ -17,7 +17,8 @@ export const zhModelMenu = {
   localSetup: {
     title: '本地运行 · 免费、私密',
     text: (model: string, size: string) => `${model} 适合这台电脑 · 下载 ${size}`,
-    action: '设置'
+    action: '设置',
+    dismiss: '忽略'
   },
   limited: '已限额',
   limitedUntil: (time: string) => `限额至 ${time}`,

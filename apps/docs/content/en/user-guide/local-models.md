@@ -26,6 +26,13 @@ tools store, not an arbitrary latest llama.cpp download. On Windows 11 with
 Smart App Control enforced, upstream unsigned llama.cpp downloads can be
 blocked until signed Windows runtime archives are hosted.
 
+Until a runtime and a model are set up, the top of the model picker offers
+**Run locally** with the model recommended for your machine. If you already
+serve models another way (your own llama.cpp, vLLM, or a machine on your
+network added as a custom endpoint), click **Dismiss** under **Set up** to stop
+the suggestion on this machine. **Settings → Providers → Local** stays
+available if you change your mind.
+
 Use **Pause** and **Resume** on engine installs, engine updates, catalog models,
 Hugging Face downloads, and quickstart. Paused jobs remain visible when you
 leave and reopen Local Models. Pause stops the transfer at a chunk boundary;

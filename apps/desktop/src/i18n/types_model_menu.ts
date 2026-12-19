@@ -14,7 +14,7 @@ export interface ModelMenuTranslations {
   free: string
   cacheRead: string
   priceTitle: (input: string, output: string, cache: string) => string
-  localSetup: { title: string; text: (model: string, size: string) => string; action: string }
+  localSetup: { title: string; text: (model: string, size: string) => string; action: string; dismiss: string }
   limited: string
   limitedUntil: (time: string) => string
   limitedTip: (provider: string, time: null | string) => string

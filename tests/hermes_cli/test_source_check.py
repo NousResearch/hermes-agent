@@ -308,6 +308,30 @@ def test_channel_failure_never_probes_or_heals_a_branch(installation, name, fail
     assert json.loads(branch_file.read_text())["branch"] == "deleted"
 
 
+def test_rejected_channel_certificate_reports_a_safe_tls_diagnosis(installation, monkeypatch):
+    import ssl
+    from urllib.error import URLError
+    from hermes_cli import release_channels
+    from hermes_cli.source_check import check_for_updates
+
+    _root, linked, home, _base, _head, _responses, requests, _git = installation
+    secret = "sentinel-7f3a"
+    failure = ssl.SSLCertVerificationError(1, f"certificate verify failed: /ca/{secret}.pem")
+    failure.verify_message = f"unable to get issuer {secret}"
+
+    class Opener:
+        def open(self, request, timeout):
+            raise URLError(failure)
+
+    monkeypatch.setattr(release_channels, "build_opener", lambda *handlers: Opener())
+    status = check_for_updates(install_root=linked, home=home, channel="canary", force=True)
+    assert status["error"] == "release-unavailable", status
+    assert status["message"] == ("Could not resolve the canary source channel: "
+                                 "Channel read unavailable: TLS certificate verification failed")
+    assert secret not in json.dumps(status)
+    assert "targetSha" not in status and requests == []
+
+
 def test_main_follows_the_branch_without_reading_a_channel_record(installation):
     """main IS the git branch: no R2 record is requested (a regional WAF can answer
     it 403), the configured branch is probed, and the Desktop branch setting is left alone."""

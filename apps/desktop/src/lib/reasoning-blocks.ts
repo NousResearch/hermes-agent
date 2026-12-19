@@ -33,7 +33,13 @@ const GLUED_HEADING_RUN = /(?<!\*)\*{4}(?!\*)/g
 const GLUED_AFTER_PROSE = /(?<=[^\s*])(\*\*(?=[^\s*])[^*\n]*\*\*)(?=\s*$)/gm
 
 export function separateGluedReasoningBlocks(text: string): string {
-  return text.replace(GLUED_HEADING_RUN, '**\n\n**').replace(GLUED_AFTER_PROSE, '\n\n$1')
+  if (!text.includes('**')) {
+    return text
+  }
+
+  const withHeadingBreaks = text.includes('****') ? text.replace(GLUED_HEADING_RUN, '**\n\n**') : text
+
+  return withHeadingBreaks.replace(GLUED_AFTER_PROSE, '\n\n$1')
 }
 
 // Same tag set as agent/think_scrubber.py THINK_TAG_NAMES, plus desktop-only
@@ -58,16 +64,27 @@ const INVISIBLE_RE = new RegExp(`[${INVISIBLE_CHARS}]|<!--[\\s\\S]*?-->`, 'g')
  * their reasoning channel; the reasoning is the text between the tags, and leaving them in let the
  * markdown preprocessing drop the whole block, so the row expanded to nothing. */
 export function reasoningDisplayText(text: string): string {
-  const unwrapped = text
-    .replace(CLOSED_BLOCK_RE, '$2')
-    .replace(LINE_OPEN_TAG_RE, '$1')
-    .replace(STRAY_CLOSE_TAG_RE, '')
+  const unwrapped = text.includes('<')
+    ? text.replace(CLOSED_BLOCK_RE, '$2').replace(LINE_OPEN_TAG_RE, '$1').replace(STRAY_CLOSE_TAG_RE, '')
+    : text
 
   return separateGluedReasoningBlocks(unwrapped.trimStart())
 }
 
+const ASCII_VISIBLE_RE = /[A-Za-z0-9]/
+
 /** Whether a reasoning part has text a reader can see once rendered. A part that is only wrapper
  * tags or zero-width characters must not draw an expandable Thought row. */
 export function hasReadableReasoning(text: string): boolean {
+  if (!text) {
+    return false
+  }
+
+  // Fast path: when there are no angle brackets (no wrapper tags or HTML comments),
+  // any ASCII letter/digit guarantees visible content without running 6 regex passes.
+  if (!text.includes('<') && ASCII_VISIBLE_RE.test(text)) {
+    return true
+  }
+
   return reasoningDisplayText(text).replace(INVISIBLE_RE, '').trim().length > 0
 }

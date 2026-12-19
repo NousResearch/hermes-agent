@@ -324,10 +324,22 @@ it('projects the owner queue even when its receipt cannot be persisted', () => {
     throw new DOMException('Storage full', 'QuotaExceededError')
   })
 
+  const listed = [{ admission_id: 'served', status: 'queued', user: 'hello' }]
+  const snapshot = (sequence: number) => ({ epoch: 'quota', sequence })
+
   try {
-    reconcilePendingSubmissions('chat', [{ admission_id: 'served', status: 'queued', user: 'hello' }])
-    expect(getQueuedPrompts('chat')).toMatchObject([{ id: 'served', serverStatus: 'queued' }])
+    reconcilePendingSubmissions('quota-chat', listed, snapshot(10))
+    reconcilePendingSubmissions('quota-chat', [], snapshot(9))
+    expect(getQueuedPrompts('quota-chat')).toMatchObject([{ id: 'served', serverStatus: 'queued' }])
+
+    reconcilePendingSubmissions('quota-chat', [], snapshot(11))
+    reconcilePendingSubmissions('quota-chat', listed, snapshot(10))
+    expect(getQueuedPrompts('quota-chat')).toEqual([])
   } finally {
     write.mockRestore()
   }
+
+  reconcilePendingSubmissions('quota-chat', listed, snapshot(10))
+  const key = 'hermes.desktop.pendingSubmissions.v2:' + JSON.stringify(['quota-chat', 'served'])
+  expect(JSON.parse(window.localStorage.getItem(key) ?? '{}').status).toBe('retired')
 })

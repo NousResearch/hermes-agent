@@ -264,8 +264,12 @@ describe('list post-settle restore vs composer-only resize', () => {
     await settleScroll()
     expect(vp.scrollTop).toBe(SCROLL_H - CLIENT_H)
 
-    // The view sits off the bottom without any cancel gesture having fired.
-    vp.scrollTop = 1000
+    // The reader scrolled off the bottom (#171390: only reader input holds the view).
+    act(() => {
+      vp.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -40 })) // the reader's own scroll (#171390)
+      vp.scrollTop = 1000
+      vp.dispatchEvent(new Event('scroll'))
+    })
 
     viewportScrollHeight = SCROLL_H + 80
     viewportClientHeight = CLIENT_H - 80
@@ -281,11 +285,13 @@ describe('list post-settle restore vs composer-only resize', () => {
 
     // CONTROL: real transcript growth follows again after catching up.
     act(() => {
+      vp.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 40 })) // the reader's own scroll (#171390)
       vp.scrollTop = viewportScrollHeight - viewportClientHeight
       vp.dispatchEvent(new Event('scroll'))
     })
     viewportScrollHeight = SCROLL_H + 80 + 600
     fireContentResizes()
+    await settleScroll(3, 20) // a following view re-pins on the next frame (#171390)
 
     expect(vp.scrollTop).toBe(viewportScrollHeight - viewportClientHeight)
   })
@@ -360,6 +366,7 @@ describe('list post-settle restore vs composer-only resize', () => {
 
     // CONTROL: a genuine manual scroll-up still escapes the lock.
     act(() => {
+      vp.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -40 })) // the reader's own scroll (#171390)
       vp.scrollTop = 1000
       vp.dispatchEvent(new Event('scroll'))
     })
@@ -418,6 +425,7 @@ describe('list post-settle restore vs composer-only resize', () => {
 
     const scrolledUpTop = viewportScrollHeight - viewportClientHeight - 16
     act(() => {
+      vp.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -40 })) // the reader's own scroll (#171390)
       vp.scrollTop = scrolledUpTop
       vp.dispatchEvent(new Event('scroll'))
     })
@@ -531,120 +539,105 @@ describe('list post-settle restore vs composer-only resize', () => {
   })
 })
 
-describe('reader hold only follows the reader (#171390)', () => {
-  it('a layout drop mid-run keeps following; a keyboard or pointer scroll-up still holds', async () => {
-    const { container } = render(<ScrollHarness isRunning messages={sessionMessages('drift')} sessionKey="drift" />)
-    const vp = viewportEl(container)
-    const content = contentEl(container)
+describe('only reader input changes follow (#171390)', () => {
+  // One property over generated interleavings instead of one case per shape: layout (composer
+  // growth/shrink, new rows, viewport resizes, anchoring drift, a scroll event delivered after its
+  // resize) and stray input (a click on text, Enter outside the timeline) never stop the follow;
+  // only a reader gesture that moved the view up does.
+  type Op = 'grow' | 'shrink' | 'row' | 'resize' | 'late-scroll' | 'drift' | 'stray' | 'reader'
+  const OPS: Op[] = ['grow', 'shrink', 'row', 'resize', 'late-scroll', 'drift', 'stray', 'reader']
 
-    await settleScroll(3, 5)
-    expect(vp.scrollTop).toBe(SCROLL_H - CLIENT_H)
+  function rng(seed: number) {
+    let state = seed >>> 0
 
-    // Rows above settle and the browser anchors scrollTop 40px up: no gesture, only a click on
-    // transcript text and a bare modifier, which scroll nothing.
-    act(() => {
-      content.dispatchEvent(new Event('pointerdown', { bubbles: true }))
-      vp.ownerDocument.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Shift' }))
-      vp.scrollTop = SCROLL_H - CLIENT_H - 40
-      vp.dispatchEvent(new Event('scroll'))
-    })
-    await settleScroll(3, 2)
-    viewportScrollHeight += 300
-    fireResizeOf(content, viewportScrollHeight)
-    await settleScroll(3, 2)
-    expect(vp.scrollTop).toBe(viewportScrollHeight - CLIENT_H)
-    // The browser's scroll event for that pin write (jsdom fires none).
-    act(() => {
-      vp.dispatchEvent(new Event('scroll'))
-    })
-    await settleScroll(3, 2)
+    return () => {
+      state = (state * 1664525 + 1013904223) >>> 0
 
-    // Enter runs first, so no earlier gesture's intent window covers it.
-    for (const [index, gesture] of [
-      // Enter on a focused timeline tick: a keyboard jump, not layout.
-      () => {
-        const tick = vp.ownerDocument.createElement('button')
-        container.appendChild(tick)
-        tick.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter' }))
-        tick.remove()
-      },
-      () => vp.ownerDocument.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'PageUp' })),
-      () => vp.dispatchEvent(new Event('pointerdown'))
-    ].entries()) {
-      const readingTop = viewportScrollHeight - CLIENT_H - 300
-      act(() => {
-        gesture()
-        vp.scrollTop = readingTop
-        vp.dispatchEvent(new Event('scroll'))
-      })
-      viewportScrollHeight += 120
-      fireResizeOf(content, viewportScrollHeight)
-      await settleScroll(3, 2)
-      expect([index, vp.scrollTop]).toEqual([index, readingTop])
-
-      // Back to the end releases the hold for the next gesture.
-      act(() => {
-        vp.scrollTop = viewportScrollHeight - CLIENT_H
-        vp.dispatchEvent(new Event('scroll'))
-      })
-      await settleScroll(3, 2)
+      return state / 2 ** 32
     }
-  })
+  }
 
-  it('a draft that grew while parked at the end resumes following when new rows arrive or it collapses', async () => {
-    const { container, rerender } = render(
-      <ScrollHarness isRunning messages={sessionMessages('draft')} sessionKey="draft" />
-    )
-    const vp = viewportEl(container)
-    const content = contentEl(container)
+  it('follow is lost iff a reader gesture moved the view up; otherwise the end stays in view', async () => {
+    const failures: string[] = []
 
-    await settleScroll(3, 5)
-    const parked = SCROLL_H - CLIENT_H
-    expect(vp.scrollTop).toBe(parked)
+    for (let seed = 1; seed <= 24; seed += 1) {
+      const next = rng(seed * 7919)
+      next()
+      next()
+      const plan = Array.from({ length: 8 }, () => OPS[Math.floor(next() * (OPS.length - (seed % 3 ? 1 : 0)))])
+      viewportScrollHeight = SCROLL_H
+      viewportClientHeight = CLIENT_H
+      clearanceHeight = 120
+      const key = `prop-${seed}`
+      const { container, unmount } = render(<ScrollHarness isRunning messages={sessionMessages(key)} sessionKey={key} />)
+      const vp = viewportEl(container)
+      const content = contentEl(container)
+      await settleScroll(3, 5)
+      let readerMoved = false
+      const clamp = () => {
+        vp.scrollTop = Math.min(vp.scrollTop, viewportScrollHeight - viewportClientHeight)
+      }
+      const scroll = () => act(() => void vp.dispatchEvent(new Event('scroll')))
 
-    // Typing three lines grows the clearance a line at a time: the reading line stays put.
-    for (let line = 0; line < 3; line += 1) {
-      viewportScrollHeight += 24
-      clearanceHeight += 24
-      fireResizeOf(content, viewportScrollHeight)
-      await settleScroll(1, 2)
+      for (const op of plan) {
+        if (op === 'grow') {
+          clearanceHeight += 24
+          viewportScrollHeight += 24
+          fireResizeOf(content, viewportScrollHeight)
+        } else if (op === 'shrink' && clearanceHeight > 120) {
+          clearanceHeight -= 24
+          viewportScrollHeight -= 24
+          clamp()
+          fireResizeOf(content, viewportScrollHeight)
+          scroll()
+        } else if (op === 'row') {
+          viewportScrollHeight += 50
+          fireResizeOf(content, viewportScrollHeight)
+        } else if (op === 'resize') {
+          viewportClientHeight = viewportClientHeight === CLIENT_H ? CLIENT_H - 32 : CLIENT_H
+          clamp()
+          fireResizeOf(vp, viewportClientHeight)
+        } else if (op === 'late-scroll') {
+          viewportScrollHeight += 50
+          fireResizeOf(content, viewportScrollHeight)
+          await settleScroll(1, 2)
+          scroll()
+        } else if (op === 'drift') {
+          act(() => {
+            vp.scrollTop = Math.max(0, vp.scrollTop - 40)
+            vp.dispatchEvent(new Event('scroll'))
+          })
+        } else if (op === 'stray') {
+          const button = vp.ownerDocument.createElement('button')
+          container.appendChild(button)
+          act(() => {
+            content.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+            button.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter' }))
+          })
+          button.remove()
+        } else if (op === 'reader') {
+          act(() => {
+            vp.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -300 }))
+            vp.scrollTop = Math.max(0, vp.scrollTop - 300)
+            vp.dispatchEvent(new Event('scroll'))
+          })
+          readerMoved = true
+        }
+
+        await settleScroll(1, 2)
+      }
+
+      await settleScroll(3, 20)
+      const gap = viewportScrollHeight - viewportClientHeight - vp.scrollTop
+      const following = vp.getAttribute('data-following') === 'true'
+
+      if (following === readerMoved || (!readerMoved && gap > 1)) {
+        failures.push(`seed ${seed} [${plan.join(' ')}]: following=${following} gap=${gap}`)
+      }
+
+      unmount()
     }
-    expect(vp.scrollTop).toBe(parked)
 
-    // The streaming reply grows: the view follows it again.
-    viewportScrollHeight += 200
-    fireResizeOf(content, viewportScrollHeight)
-    await settleScroll(3, 2)
-    // Within the 1px the hold already treats as the end (the library's own instant snap).
-    expect(viewportScrollHeight - CLIENT_H - vp.scrollTop).toBeLessThanOrEqual(1)
-
-    // Grow the draft again, then clear it after more rows landed: back to the end.
-    viewportScrollHeight += 72
-    clearanceHeight += 72
-    fireResizeOf(content, viewportScrollHeight)
-    await settleScroll(3, 2)
-    viewportScrollHeight -= 72
-    clearanceHeight -= 72
-    fireResizeOf(content, viewportScrollHeight)
-    await settleScroll(3, 2)
-    viewportScrollHeight += 150
-    fireResizeOf(content, viewportScrollHeight)
-    await settleScroll(3, 2)
-    expect(vp.scrollTop).toBe(viewportScrollHeight - CLIENT_H)
-
-    // A draft hold armed here never releases the next chat's restored reading position.
-    viewportScrollHeight += 72
-    clearanceHeight += 72
-    fireResizeOf(content, viewportScrollHeight)
-    await settleScroll(3, 2)
-    saveThreadScrollPosition('draft-b', { fromBottom: FROM_BOTTOM, kind: 'offset' })
-    rerender(<ScrollHarness isRunning messages={sessionMessages('draft-b')} sessionKey="draft-b" />)
-    await settleScroll(3, 5)
-    const reading = vp.scrollTop
-    expect(viewportScrollHeight - CLIENT_H - reading).toBeGreaterThan(FROM_BOTTOM / 2)
-    viewportScrollHeight += 200
-    fireResizeOf(contentEl(container), viewportScrollHeight)
-    await settleScroll(3, 2)
-    expect(vp.scrollTop).toBe(reading)
+    expect(failures).toEqual([])
   })
 })

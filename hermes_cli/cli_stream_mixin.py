@@ -393,10 +393,13 @@ class CLIStreamMixin:
         # Open tags only count at a "block boundary" (stream start / after a newline plus
         # optional whitespace) so prose that *mentions* a tag — "(/think not producing
         # <think> tags)" — is not swallowed. _stream_last_was_newline tracks the boundary.
-        if not hasattr(self, "_stream_last_was_newline"):
-            self._stream_last_was_newline = True
-
         if not getattr(self, "_in_reasoning_block", False):
+            # Every open tag and partial tag starts with '<'. Include any held prefix.
+            if "<" not in self._stream_prefilt:
+                self._emit_stream_text(self._stream_prefilt)
+                self._stream_last_was_newline = self._stream_prefilt.endswith("\n")
+                self._stream_prefilt = ""
+                return
             # Lowercased view catches mixed-case variants (<Think>, <THINKING>, …).
             prefilt_lower = self._stream_prefilt.lower()
             for tag in _OPEN_TAGS:

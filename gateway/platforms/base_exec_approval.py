@@ -160,6 +160,11 @@ class ExecApprovalPrompt:
     description: str
     smart_denied: bool
     metadata: Optional[dict[str, Any]] = None
+    # Approval delegation: the configured admin whose click alone may resolve
+    # this prompt. Only adapters that set ``_enforces_delegation_admin_identity``
+    # validate the clicker against it; the rest ignore the field (and the runner
+    # keeps them on the typed /approve fallback for delegation).
+    admin_user_id: Optional[str] = None
     request_id: Optional[str] = None  # the ``approval.gate`` request this card answers (and only that one)
     # The card kind it was rendered as: a click handler runs outside the send's binding and rebuilds the
     # resolved card under ``approval_kind_scope(kind)``, kept beside the adapter's other per-card data.

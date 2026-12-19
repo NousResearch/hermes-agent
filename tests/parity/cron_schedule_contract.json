@@ -1,0 +1,106 @@
+{
+  "family": "cron_schedule_contract",
+  "upstream_sha": "6f415df206dd20882f5a15e69e6466a049460d7b",
+  "description": "Deterministic translation and canonical parsing of supported five-field cron and natural-language schedules with exact next UTC occurrences.",
+  "base_utc": "2026-01-15T12:00:00Z",
+  "cases": [
+    {
+      "name": "direct_every_fifteen_minutes",
+      "input": "*/15 * * * *",
+      "accepted": true,
+      "canonical_expr": "*/15 * * * *",
+      "next_utc": "2026-01-15T12:15:00Z"
+    },
+    {
+      "name": "direct_weekday_morning",
+      "input": "0 9 * * 1-5",
+      "accepted": true,
+      "canonical_expr": "0 9 * * 1-5",
+      "next_utc": "2026-01-16T09:00:00Z"
+    },
+    {
+      "name": "direct_year_end",
+      "input": "30 23 31 12 *",
+      "accepted": true,
+      "canonical_expr": "30 23 31 12 *",
+      "next_utc": "2026-12-31T23:30:00Z"
+    },
+    {
+      "name": "natural_every_fifteen_minutes",
+      "input": "every 15 minutes",
+      "accepted": true,
+      "canonical_expr": "*/15 * * * *",
+      "next_utc": "2026-01-15T12:15:00Z"
+    },
+    {
+      "name": "natural_every_two_hours",
+      "input": "every 2 hours",
+      "accepted": true,
+      "canonical_expr": "0 */2 * * *",
+      "next_utc": "2026-01-15T14:00:00Z"
+    },
+    {
+      "name": "natural_daily_morning",
+      "input": "daily at 09:30",
+      "accepted": true,
+      "canonical_expr": "30 9 * * *",
+      "next_utc": "2026-01-16T09:30:00Z"
+    },
+    {
+      "name": "natural_weekday_morning",
+      "input": "weekdays at 08:00",
+      "accepted": true,
+      "canonical_expr": "0 8 * * 1-5",
+      "next_utc": "2026-01-16T08:00:00Z"
+    },
+    {
+      "name": "natural_weekend_morning",
+      "input": "weekends at 10:15",
+      "accepted": true,
+      "canonical_expr": "15 10 * * 0,6",
+      "next_utc": "2026-01-17T10:15:00Z"
+    },
+    {
+      "name": "natural_weekly_monday",
+      "input": "weekly on monday at 09:00",
+      "accepted": true,
+      "canonical_expr": "0 9 * * 1",
+      "next_utc": "2026-01-19T09:00:00Z"
+    },
+    {
+      "name": "natural_uppercase_friday",
+      "input": "Every Friday at 23:05",
+      "accepted": true,
+      "canonical_expr": "5 23 * * 5",
+      "next_utc": "2026-01-16T23:05:00Z"
+    },
+    {
+      "name": "invalid_empty",
+      "input": "",
+      "accepted": false,
+      "canonical_expr": null,
+      "next_utc": null
+    },
+    {
+      "name": "invalid_minute_out_of_range",
+      "input": "61 * * * *",
+      "accepted": false,
+      "canonical_expr": null,
+      "next_utc": null
+    },
+    {
+      "name": "invalid_hour_out_of_range",
+      "input": "0 24 * * *",
+      "accepted": false,
+      "canonical_expr": null,
+      "next_utc": null
+    },
+    {
+      "name": "invalid_unsupported_phrase",
+      "input": "daily at noon",
+      "accepted": false,
+      "canonical_expr": null,
+      "next_utc": null
+    }
+  ]
+}

@@ -429,6 +429,64 @@ def test_cycle_guard_stays_silent_for_progressing_and_poller_cycles():
     assert pollers.halt_decision is None
 
 
+# ── interleaved identical-repeat detector ───────────────────────────────────
+
+
+def test_interleaved_identical_repeat_fires_notice_and_then_steers():
+    """A,B,C,D,E,A,B,... cycles longer than _STALL_GUARD_MAX_CYCLE_PERIOD defeat
+    both the consecutive streak and the batch-cycle detector; the interleaved-repeat
+    tracker must catch them: notice at STALL_GUARD_INTERLEAVED_REPEAT_THRESHOLD
+    occurrences, steer (never a halt, #96247) at twice that."""
+    from agent.tool_guardrails import ToolCallGuardrailConfig, STALL_GUARD_INTERLEAVED_REPEAT_THRESHOLD
+
+    c = ToolCallGuardrailController(ToolCallGuardrailConfig(hard_stop_enabled=True))
+    pairs = [(f"check {i}", f"ok {i}\n") for i in range(5)]
+    first_notice_call = None
+    steer = None
+    calls = 0
+    for _ in range(15):
+        for cmd, result in pairs:
+            calls += 1
+            observation = c.observe_call("terminal", {"command": cmd}, result)
+            if observation.notice is not None and first_notice_call is None:
+                first_notice_call = calls
+            steer = steer or observation.steer
+        if steer is not None:
+            break
+    # Occurrence #1 of cmd0 is call 1; occurrence #6 is call 26 (notice), #12 is call 56 (steer).
+    assert first_notice_call == (STALL_GUARD_INTERLEAVED_REPEAT_THRESHOLD - 1) * 5 + 1
+    assert steer is not None and steer.code == "interleaved_identical_repeat_steer" and not steer.should_halt
+    assert c.halt_decision is None
+
+
+def test_interleaved_repeat_guard_stays_silent_for_diverging_and_poller_calls():
+    """Results that change per occurrence are real work; poller-exempt tools are exempt."""
+    from agent.tool_guardrails import ToolCallGuardrailConfig
+
+    progressing = ToolCallGuardrailController(ToolCallGuardrailConfig(hard_stop_enabled=True))
+    for i in range(20):
+        for j in range(3):
+            assert progressing.observe_call("terminal", {"command": "ls"}, f"output {i}{j}").notice is None
+    assert progressing.halt_decision is None
+
+    pollers = ToolCallGuardrailController(ToolCallGuardrailConfig(hard_stop_enabled=True))
+    for _ in range(20):
+        assert pollers.observe_call("process_manage", {"action": "poll", "session_id": "a"}, "running").notice is None
+    assert pollers.halt_decision is None
+
+
+def test_interleaved_repeat_fails_to_trigger_on_failed_calls():
+    """Repeated failures belong to the exact-failure detectors, not this tracker."""
+    from agent.tool_guardrails import ToolCallGuardrailConfig
+
+    c = ToolCallGuardrailController(ToolCallGuardrailConfig(hard_stop_enabled=True))
+    for _ in range(10):
+        for cmd in ("make build", "tail -5 build.log"):
+            observation = c.observe_call("terminal", {"command": cmd}, "error: X\n", failed=True)
+            assert observation.kind != "interleaved_identical_repeat"
+    assert c.halt_decision is None
+
+
 # ── promoted-reasoning plan-tail detector (#111761) ─────────────────────────
 
 

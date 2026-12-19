@@ -114,6 +114,20 @@ def test_find_removed_matches_name_or_normalized_repo(tmp_path):
     assert pc.find_removed("git@gitlab.com:x/evil.git", tmp_path) is None  # different host stays distinct
 
 
+def test_find_removed_is_not_dodged_by_respelling_the_name_or_repo(tmp_path):
+    (tmp_path / "removed.yaml").write_text(yaml.safe_dump({"removed": [
+        {"name": "evil", "repo": "https://github.com/x/evil", "reason": "malware", "date": "2026-01-01"}]}))
+    # One folder on a case-insensitive filesystem, one repository to the git host.
+    for spelling in ("Evil", "EVIL", "https://github.com./x/evil", "https://github.com/x//evil",
+                     "https://github.com/x/./evil", "https://github.com/y/../x/evil",
+                     "https://github.com/x/%65vil", "https://github.com/x/evil.git/",
+                     "https://github.com/x/evil?ref=main", "https://github.com/x/evil#readme",
+                     "git@github.com:x/evil#readme", "git@github.com:x/evil.git?ref=main"):
+        assert pc.find_removed(spelling, tmp_path) is not None, spelling
+    for other in ("evil2", "https://github.com/x/evil2", "https://github.com/x/evil/sub"):
+        assert pc.find_removed(other, tmp_path) is None, other
+
+
 @pytest.mark.parametrize("stale", [False, True])
 def test_live_catalog_falls_back_to_in_tree_and_unions_removals(tmp_path, monkeypatch, stale):
     """Offline live pins expire, but a cached removal keeps blocking installs."""

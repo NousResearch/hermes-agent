@@ -982,9 +982,9 @@ def _resolve_static_model_alias(
         return None
 
     def _match(provider: str) -> Optional[str]:
+        from hermes_cli.models_detect import owned_models  # family inference: owned ids only
         prefix = f"{identity.vendor}/{identity.family}" if provider in _AGGREGATOR_PROVIDERS else identity.family
-        prefix = prefix.lower()
-        return next((m for m in static_catalog(provider) if m.lower().startswith(prefix)), None)
+        return next((m for m in owned_models(provider) if m.lower().startswith(prefix.lower())), None)
 
     # Current provider first, then native vendors, then aggregators / borrow-list providers the user
     # is already on — so `sonnet` resolves to anthropic before any re-exposing provider.

@@ -150,6 +150,54 @@ describe('PendingApprovalStack', () => {
     expect(card('device\u202e · evil')).toBeNull()
   })
 
+  it('lists the boundary facts by source, and says an unavailable computer runs nothing elsewhere', () => {
+    const facts = (runs_on: string, boundary: unknown) => {
+      cleanup()
+      clearAllPrompts()
+      $activeSessionId.set('sess-1')
+      setApprovalRequest({
+        command: 'pwd',
+        description: 'dangerous command',
+        sessionId: 'sess-1',
+        ...approvalKindFields(
+          canonicalPromptParams('approval', 'sess-1', { boundary, command: 'pwd', prompt_id: 'p1', runs_on })
+        )
+      })
+      const { container } = render(<PendingApprovalStack />)
+
+      return {
+        alert: container.querySelector('[data-slot="tool-approval-unavailable"]'),
+        list: container.querySelector('[data-slot="tool-approval-boundary"]')
+      }
+    }
+
+    const docker = facts('docker', {
+      availability: 'configured',
+      host: 'tool_host',
+      mounts: { paths: ['/workspace', '/data (read-only)'], scope: 'listed', source: 'configured' },
+      network: { policy: 'off', source: 'configured' }
+    })
+    expect(docker.list?.getAttribute('data-host')).toBe('tool_host')
+    expect(docker.list?.textContent).toContain('The agent’s tool host')
+    expect(docker.list?.textContent).toContain('/workspace, /data (read-only) · configured')
+    expect(docker.list?.textContent).toContain('Off · configured')
+    expect(docker.list?.textContent).not.toContain('verified')
+    expect(docker.alert).toBeNull()
+
+    const gone = facts('device', {
+      availability: 'unavailable',
+      host: 'device',
+      mounts: { scope: 'device', source: 'verified' },
+      network: { policy: 'unrestricted', source: 'verified' }
+    })
+    expect(gone.list?.getAttribute('data-host')).toBe('device')
+    expect(gone.list?.textContent).toContain('Your computer')
+    expect(gone.alert?.textContent).toContain('will not run it anywhere else')
+
+    // A boundary with a fact the card does not know is dropped whole, never half-drawn as verified.
+    expect(facts('docker', { availability: 'verified', host: 'tool_host', mounts: {}, network: {} }).list).toBeNull()
+  })
+
   it('keeps showing the real command for ordinary dangerous-command approvals', () => {
     setRequest('chmod -R 777 /tmp/x')
     render(<PendingApprovalStack />)

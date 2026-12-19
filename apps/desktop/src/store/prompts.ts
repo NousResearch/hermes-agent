@@ -96,6 +96,8 @@ export interface ApprovalRequest extends KeyedPrompt {
   /** The terminal backend a command runs under (`ApprovalRequestParams.runs_on`); `device` is the
    *  user's own computer, outside wherever the agent runs. Absent from older backends. */
   runsOn?: string
+  /** What the backend knows about that boundary (`ApprovalRequestParams.boundary`). */
+  boundary?: ApprovalBoundary
   serverRequestId?: string
   smartDenied?: boolean
   /** The folder (`access`) or site (`network`) the card names. */
@@ -121,7 +123,22 @@ export interface ApprovalNetworkTarget {
 
 export type ApprovalTarget = ApprovalAccessTarget | ApprovalNetworkTarget
 
-type ApprovalKindFields = Pick<ApprovalRequest, 'kind' | 'risk' | 'runsOn' | 'target'>
+type ApprovalKindFields = Pick<ApprovalRequest, 'boundary' | 'kind' | 'risk' | 'runsOn' | 'target'>
+
+/** How the backend knows a fact (approval/boundary.py): checked live, read from config, or not at all. */
+export type ApprovalFactSource = 'verified' | 'configured' | 'unknown'
+
+export interface ApprovalBoundary {
+  availability: 'verified' | 'configured' | 'unavailable' | 'unknown'
+  host: 'tool_host' | 'device'
+  mounts: {
+    hostAccess?: boolean
+    paths?: string[]
+    scope: 'host' | 'device' | 'listed' | 'unknown'
+    source: ApprovalFactSource
+  }
+  network: { policy: 'unrestricted' | 'on' | 'off' | 'unknown'; source: ApprovalFactSource }
+}
 
 // Code points that draw nothing, end the line or reorder the text around them: controls, format
 // characters (zero-width, bidirectional marks, overrides and isolates), unassigned and private-use
@@ -167,6 +184,52 @@ export const withSpaceRuns = (name: string): string =>
 
 const BACKEND_NAME = /^[A-Za-z0-9_.-]{1,64}$/
 
+const oneOf = <T extends string>(value: unknown, allowed: readonly T[]): T | undefined =>
+  allowed.includes(value as T) ? (value as T) : undefined
+
+const SOURCES = ['verified', 'configured', 'unknown'] as const
+
+/** The boundary facts, or undefined when any required fact is missing or not one the card knows:
+ *  a half-read boundary must never look verified. */
+function approvalBoundary(raw: unknown): ApprovalBoundary | undefined {
+  if (!raw || typeof raw !== 'object') {
+    return undefined
+  }
+
+  const b = raw as Record<string, Record<string, unknown> | unknown>
+  const mounts = (b.mounts ?? {}) as Record<string, unknown>
+  const network = (b.network ?? {}) as Record<string, unknown>
+  const host = oneOf(b.host, ['tool_host', 'device'] as const)
+  const availability = oneOf(b.availability, ['verified', 'configured', 'unavailable', 'unknown'] as const)
+  const scope = oneOf(mounts.scope, ['host', 'device', 'listed', 'unknown'] as const)
+  const mountSource = oneOf(mounts.source, SOURCES)
+  const policy = oneOf(network.policy, ['unrestricted', 'on', 'off', 'unknown'] as const)
+  const networkSource = oneOf(network.source, SOURCES)
+
+  if (!host || !availability || !scope || !mountSource || !policy || !networkSource) {
+    return undefined
+  }
+
+  const paths = Array.isArray(mounts.paths)
+    ? mounts.paths
+        .map(nameText)
+        .filter((p): p is string => !!p)
+        .slice(0, 12)
+    : undefined
+
+  return {
+    availability,
+    host,
+    mounts: {
+      scope,
+      source: mountSource,
+      ...(paths ? { paths } : {}),
+      ...(mounts.host_access === true ? { hostAccess: true } : {})
+    },
+    network: { policy, source: networkSource }
+  }
+}
+
 /** The kind, target and risk an approval payload carries, and for a command the machine it
  *  runs on (live request params, `approval.pending` entries, resume snapshots). Missing or
  *  unknown kinds read as a command, so an older or newer backend never gets a blank card. */
@@ -175,7 +238,9 @@ export function approvalKindFields(raw: Record<string, unknown> | null | undefin
     // A backend's name, never free text: anything else is dropped rather than drawn on the card.
     const runsOn = typeof raw?.runs_on === 'string' && BACKEND_NAME.test(raw.runs_on) ? raw.runs_on : undefined
 
-    return runsOn ? { runsOn } : {}
+    const boundary = runsOn ? approvalBoundary(raw?.boundary) : undefined
+
+    return runsOn ? { runsOn, ...(boundary ? { boundary } : {}) } : {}
   }
 
   const risk = wireText(raw.risk)

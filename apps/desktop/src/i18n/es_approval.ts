@@ -54,5 +54,20 @@ export const esApproval: Partial<ApprovalCopy> = {
     sandbox: 'Se ejecuta en el sandbox en la nube del agente',
     other: name => `Se ejecuta en el entorno ${name} del agente`,
     agentHint: 'Los archivos montados pueden verse afectados.'
+  },
+  boundary: {
+    hostLabel: 'Dónde',
+    toolHost: 'El host de herramientas del agente',
+    device: 'Tu ordenador',
+    availabilityLabel: 'Disponible',
+    availability: { verified: 'Verificado ahora', configured: 'Configurado, aún sin comprobar', unavailable: 'No disponible', unknown: 'Desconocido' },
+    unavailableNotice: 'No disponible ahora. Este comando no se ejecutará y Hermes no lo ejecutará en otro sitio.',
+    filesLabel: 'Archivos',
+    files: { host: 'Toda esa máquina', device: 'Todo tu ordenador', unknown: 'No informado' },
+    filesNone: 'Ninguna carpeta montada',
+    hostAccess: 'acceso al host activado',
+    networkLabel: 'Red',
+    network: { unrestricted: 'Sin límite de sandbox', on: 'Activada', off: 'Desactivada', unknown: 'No informado' },
+    source: { verified: 'verificado', configured: 'configurado', unknown: 'desconocido' }
   }
 }

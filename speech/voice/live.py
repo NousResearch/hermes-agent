@@ -85,7 +85,14 @@ def _live_section(voice: Optional[dict[str, Any]] = None) -> dict[str, Any]:
 # The model is the one openai/codex sends (codex-rs/core/src/realtime_conversation.rs
 # DEFAULT_FRAMELESS_REALTIME_MODEL); Codex sends the same id on every plan.
 CHATGPT_LIVE_MODEL = "gpt-live-1.1-codex"
-CHATGPT_LIVE_VOICES = ("sol", "arbor", "breeze", "cove", "ember", "juniper", "maple", "spruce", "vale")
+CHATGPT_LIVE_VOICES = (
+    "sol", "arbor", "breeze", "cove", "ember", "juniper", "maple", "spruce", "vale",
+    # GPT-Live-1.1 added voices (English + the per-language pairs OpenAI ships with Live).
+    # The vendor validates the name server-side, so an unknown/unsupported one is refused
+    # there rather than silently downgraded to the default voice here.
+    "bubbie", "viola", "rio", "aube", "rivage", "sonna", "miko", "leher", "neer",
+    "himari", "rindo", "haetsal", "hanul", "tinta", "arrullo",
+)
 _CHATGPT_CALL_QUERY = "intent=quicksilver&architecture=avas"
 # The data-channel dialect this call speaks: openai/codex's frameless bidi protocol
 # (``input_transcript.added``, ``delegation.created``, ``session.context.append``…), not the Live
@@ -271,6 +278,16 @@ def _chatgpt_call(cred: LiveCredential, sdp_offer: str, history: Optional[list],
         session.pop("audio")
     if "input" in session:
         session["initial_items"] = session.pop("input")
+    # gpt-live-1.1-codex ignores the session's `instructions`: the persona only reaches the
+    # voice as a developer message in the seeded items (the same initial_items that carry
+    # the history). Without it the voice introduces itself as ChatGPT and knows nothing of
+    # the user. Codex allows the seeded items 8,192 estimated tokens in all.
+    persona = str(session.get("instructions") or "").strip()
+    if persona:
+        session["initial_items"] = [
+            {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": persona}]},
+            *(session.get("initial_items") or []),
+        ]
     call_id = str(uuid.uuid4())
     req = urllib.request.Request(
         f"{cred.base_url}/realtime/calls?{_CHATGPT_CALL_QUERY}", method="POST",

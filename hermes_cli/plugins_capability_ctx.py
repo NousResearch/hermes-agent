@@ -32,9 +32,10 @@ class PluginCapabilityCtxMixin:
     # -- capability probing (#64228) -----------------------------------------
     def has_capability(self, capability: str) -> bool:
         """True when *capability* is live for this plugin (probe, then degrade gracefully). Bundled
-        plugins are trusted for ``tools.override``; otherwise granted_capabilities or the legacy
-        ``allow_*`` key decides. Unknown ids / unreadable consent -> False (fail closed)."""
-        if self.manifest.source == "bundled" and capability == "tools.override":
+        plugins are trusted for ``tools.override`` and ``delegated_runtime``; otherwise
+        granted_capabilities or the legacy ``allow_*`` key decides. Unknown ids / unreadable
+        consent -> False (fail closed)."""
+        if self.manifest.source == "bundled" and capability in {"tools.override", "delegated_runtime"}:
             return True
         return plugin_capability_granted(self.plugin_id, capability)
 

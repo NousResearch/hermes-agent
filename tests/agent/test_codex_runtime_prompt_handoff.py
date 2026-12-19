@@ -153,12 +153,17 @@ def test_only_the_spoken_reply_note_rides_the_codex_turn_input(monkeypatch):
         sent.append((kw["user_message"], kw["original_user_message"]))
         return {"final_response": "ok", "completed": True}
 
+    class _WeakrefAgent(SimpleNamespace):
+        """SimpleNamespace cannot be weak-referenced; the lease broker needs one that can."""
+
     monkeypatch.setattr(turn_recovery, "activate_codex_app_server_fallback", lambda agent, result: False)
-    agent = SimpleNamespace(_run_codex_app_server_turn=_run)
+    monkeypatch.setattr("agent.delegated_mcp_scope.issue_lease", lambda agent, **kw: SimpleNamespace(token="tok"))
+    monkeypatch.setattr("agent.delegated_mcp_scope.revoke_lease", lambda token: None)
+    agent = _WeakrefAgent(api_mode="codex_app_server", _run_codex_app_server_turn=_run)
     turns = (("[Recalled memory]\n\n[Voice: reply briefly]", "[Voice: reply briefly]"), ("[Recalled memory]", ""), ("", ""))
     for context, spoken in turns:
         state = SimpleNamespace(user_message="hi", original_user_message="hi", _plugin_user_context=context,
                                 _spoken_reply_note=spoken, messages=[], effective_task_id="t",
                                 _should_review_memory=False, turn_id=1)
-        conversation_loop._codex_app_server_turn(agent, state)
+        conversation_loop._turn_without_loop(agent, state, "")
     assert sent == [("hi\n\n[Voice: reply briefly]", "hi"), ("hi", "hi"), ("hi", "hi")]

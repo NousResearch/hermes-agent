@@ -432,7 +432,7 @@ MemoryProvider.save_config(values: dict[str, Any], hermes_home: str) -> None
 
 ### MemoryProvider.on_memory_write [#memory-provider-on-memory-write]
 
-Mirror a built-in memory-tool write (`action`: add | replace | remove; `target`: memory | user; `metadata`: provenance such as write_origin, session_id, tool_name). For replace/remove, `metadata["previous_content"]` is the full entry selected under the native-store lock. A memory-tool patch arrives as a replace whose `content` is the whole entry after the edit. Notifications follow a successful complete write or batch; each batch operation sees the preceding operation's result. Older callers may omit this field: `old_text` alone is not authoritative identity.
+Mirror a built-in memory-tool write (`action`: add | replace | remove; `target`: memory | user; `metadata`: provenance such as write_origin, session_id, tool_name). For replace/remove, `metadata["previous_content"]` is the full entry selected under the native-store lock. A memory-tool patch arrives as a replace whose `content` is the whole entry after the edit. Notifications follow a successful complete write or batch; each batch operation sees the preceding operation's result. An add of an entry already present is not sent, and `metadata["scope_version"]` is the target's committed content version after the write (see `CommittedScopeVersions`). Older callers may omit this field: `old_text` alone is not authoritative identity.
 
 ```python
 MemoryProvider.on_memory_write(action: str, target: str, content: str, metadata: Optional[dict[str, Any]] = None) -> None

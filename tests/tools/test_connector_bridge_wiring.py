@@ -172,13 +172,13 @@ def test_normalize_rejects_malformed_batches(bad, expected_fragment):
 
 
 def test_normalize_repairs_malformed_via_native_path():
-    """Bridge-layer repair aligned with the native path (#122711): unclosed structures
-    are closed, and unrepairable arguments become {}.
+    """Bridge-layer repair aligned with the native path (#122711): unclosed envelope
+    structures are closed; per-entry arguments remain fail-closed.
 
     - Envelope missing its trailing ']' (typical dropped-separator) -> the native
       _rebalance_json_closers closes it -> parsing succeeds.
-    - per-entry arguments is an unrepairable string -> the native path returns the '{}'
-      sentinel -> arguments={}.
+    - per-entry arguments is an unrepairable string -> fail-closed (parse error
+      surfaces to caller; schema validation reports missing required params).
     """
     # Envelope missing ']': parses to the correct entry after repair
     malformed_envelope = (
@@ -188,12 +188,14 @@ def test_normalize_repairs_malformed_via_native_path():
     assert err is None
     assert entries == [{"name": "walle_knowledge_search", "arguments": {"query": "x", "top_k": 3}}]
 
-    # arguments unrepairable -> {} sentinel (native-path semantics: the request succeeds)
+    # per-entry arguments unrepairable → fail-closed (parse error surfaces to caller;
+    # the schema validation layer reports missing required params rather than a
+    # misleading {} that would silently dispatch a destructive empty write).
     entries2, err2 = normalize_tool_call_entries(
         {"calls": [{"name": "x", "arguments": "not json {}"}]}
     )
-    assert err2 is None
-    assert entries2 == [{"name": "x", "arguments": {}}]
+    assert err2 is not None
+    assert "not valid JSON" in err2
 
 
 def test_repair_premature_closer_then_normalize_bare_list():

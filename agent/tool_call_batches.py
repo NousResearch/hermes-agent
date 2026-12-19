@@ -30,6 +30,13 @@ def expand_local_tool_batches(tool_calls: list, *, provider_data: dict | None = 
         if call.function.name not in _BATCH_META_TOOL_NAMES:
             expanded.append(call)
             continue
+        # Evidence gate for the "calls" alias: a real plugin tool named "calls"
+        # with already-parsed dict arguments is NOT a garbled batch envelope —
+        # pass it through to normal dispatch. Only string arguments (malformed
+        # JSON indicating the model garbled the envelope) justify alias treatment.
+        if call.function.name == "calls" and not isinstance(call.function.arguments, str):
+            expanded.append(call)
+            continue
         try:
             args = call.function.arguments
             if isinstance(args, str):

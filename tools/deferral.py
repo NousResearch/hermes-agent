@@ -275,8 +275,13 @@ def normalize_tool_call_entries(args: dict[str, Any] | list[Any]) -> tuple[list[
             raw_args = {}
         if isinstance(raw_args, str):
             try:
-                raw_args = json.loads(
-                    _repair_tool_call_arguments(raw_args, name), strict=False)
+                # Per-entry arguments: fail-closed (no repair). Structural repair at
+                # this level would complete truncated content into misleadingly valid
+                # JSON (e.g., '{"todos": [' → '{"todos": []}'), turning a detectable
+                # parse error into a destructive empty write. The schema validation
+                # layer (validate_deferred_call_args) surfaces missing required params
+                # as structured errors — the repair function must not bypass it.
+                raw_args = json.loads(raw_args, strict=False)
             except json.JSONDecodeError as e:
                 return [], f"tool_call calls[{position}].arguments is not valid JSON: {e}"
         if not isinstance(raw_args, dict):

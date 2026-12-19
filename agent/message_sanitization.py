@@ -291,6 +291,14 @@ def _repair_tool_call_arguments(raw_args: str, tool_name: str = "?") -> str:
     # input and model output is token-bounded, keeping the worst case tractable.
     for idx, ch in enumerate(fixed):
         if ch in "}]":
+            # Scalar-token-join guard: if both neighbours of the deleted closer are
+            # scalar characters (alnum/underscore), deletion would fuse them into a
+            # new token (e.g., 1|2 → 12). Such a candidate is not a faithful recovery
+            # of the model's intent — reject and try the next closer position.
+            if (0 < idx < len(fixed) - 1
+                    and (fixed[idx - 1].isalnum() or fixed[idx - 1] == "_")
+                    and (fixed[idx + 1].isalnum() or fixed[idx + 1] == "_")):
+                continue
             candidate = fixed[:idx] + fixed[idx + 1:]
             if _loads_ok(candidate):
                 logger.warning(

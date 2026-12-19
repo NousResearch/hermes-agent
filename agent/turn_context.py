@@ -847,6 +847,9 @@ def _stage_turn_user_message(
     from agent.voice_turn_route import take_voice_aside
     if mode := take_voice_aside(agent, expected_persist_content):
         _mark_spoken_aside_turn(agent, user_msg, expected_persist_content, mode)
+    import tools.skills_tool_dedup as _skills_tool_dedup
+    if bind_inline := getattr(_skills_tool_dedup, "bind_inline_skill_views", None):
+        bind_inline(getattr(agent, "_current_task_id", None), flatten_message_text(user_message))
     return user_msg, pending_cli_message
 
 

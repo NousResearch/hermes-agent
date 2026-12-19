@@ -322,6 +322,9 @@ def _build_skill_message(
     if runtime_note:
         parts += ["", f"[Runtime note: {runtime_note}]"]
     message = "\n".join(parts)
+    import tools.skills_tool_dedup as _skills_tool_dedup
+    if register_inline := getattr(_skills_tool_dedup, "register_inline_skill_block", None):
+        register_inline(message, loaded_skill, content)
     if stable_prefix is not None and message.startswith(stable_prefix) and len(message) > len(stable_prefix):
         register_stable_prefix(stable_prefix)
     return message

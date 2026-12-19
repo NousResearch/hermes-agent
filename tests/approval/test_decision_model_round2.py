@@ -162,3 +162,31 @@ def test_a_command_holding_every_tag_is_not_sent_and_the_record_says_why(monkeyp
     assert verdict.disposition == "model_unavailable"
     assert record["gate"] is None
     assert record["error"].startswith("DelimiterCollision: ")
+
+
+@pytest.mark.parametrize(("command", "expected"), [
+    ("cat secret > cat", False),
+    ("cat secret.txt > /tmp/probe-written", False),
+    ("cat notes.txt > notes.bak", False),
+    ("cat notes.txt 2> /dev/null > notes.bak", False),
+    ("cat notes.txt 2>&1", False),
+    ("cat notes.txt >", False),
+    ("cat notes.txt > /dev/null", True),
+    ("cat notes.txt >> /dev/null", True),
+    ("cat notes.txt < /dev/null", True),
+    ("cat notes.txt >| /dev/null", True),
+    ("cat notes.txt &> /dev/null", True),
+    ("cat notes.txt &>> /dev/null", True),
+    ("cat notes.txt >& /dev/null", True),
+    ("cat notes.txt 2> /dev/null", True),
+    ("cat notes.txt 1> /dev/null", True),
+    ("cat notes.txt 2>> /dev/null", True),
+])
+def test_a_redirection_is_read_only_only_when_every_target_is_dev_null(command, expected):
+    assert decision_model.read_only_command(command, ["cat"]) is expected
+
+
+def test_a_pipe_is_not_a_redirection():
+    # ``|&`` separates commands like ``|`` does: the second command is checked on its own, as before.
+    assert decision_model.read_only_command("cat notes |& cat more", ["cat"]) is True
+    assert decision_model.read_only_command("cat notes |& tee log", ["cat"]) is False

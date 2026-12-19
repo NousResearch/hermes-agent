@@ -86,8 +86,13 @@ _OPTION_ARGS = {
     "time": frozenset({"-f", "-o", "--format", "--output"}),
 }
 _ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
-_CONTROL_TOKENS = frozenset({";", "&", "&&", "|", "||", "(", ")", "<", ">", "\n"})
-_WORD_BREAKS = frozenset(";&|()<>")
+# Operators that end one simple command: whatever follows them is another command.
+_CONTROL_TOKENS = frozenset({";", ";;", "&", "&&", "|", "||", "|&", "(", ")", "\n"})
+# Redirection operators. They belong to the command they appear in, so the read-only check can see
+# where that command writes; ``|&`` is a pipe, not a redirection, and keeps the pipe rule.
+_REDIRECT_OPERATORS = frozenset({">", ">>", ">|", "<", "&>", "&>>", ">&"})
+# Every operator, longest spelling first, so ``>>`` never reads as two ``>``.
+_OPERATORS = tuple(sorted(_CONTROL_TOKENS | _REDIRECT_OPERATORS, key=lambda op: (-len(op), op)))
 
 
 @dataclass(frozen=True)
@@ -425,12 +430,22 @@ def _result_from(payload: dict, policy: list[str], model: str, latency_ms: int) 
     }
 
 
+def _operator_at(command: str, index: int) -> str | None:
+    """The control or redirection operator starting at *index*, longest spelling first."""
+    for operator in _OPERATORS:
+        if command.startswith(operator, index):
+            return operator
+    return None
+
+
 def _split_words(command: str) -> tuple[list[str], bool]:
     """Split *command* into quote-stripped words, and report an unquoted command substitution.
 
-    Unquoted operators stay their own words. A backtick or ``$(`` outside quotes starts a nested
-    command whose text is not one of the words, so the caller is told about it separately: a word
-    scan alone would read ``cat `git push` `` as a plain ``cat``.
+    Unquoted operators stay their own words, so a redirection is one word and its target is the word
+    after it. A run of digits glued to a redirection (``2>``, ``1>>``) is that redirection's file
+    descriptor, not an argument. A backtick or ``$(`` outside quotes starts a nested command whose
+    text is not one of the words, so the caller is told about it separately: a word scan alone would
+    read ``cat `git push` `` as a plain ``cat``.
     """
     words: list[str] = []
     buf: list[str] = []
@@ -466,15 +481,19 @@ def _split_words(command: str) -> tuple[list[str], bool]:
         elif ch == "\\" and i + 1 < n:
             buf.append(command[i + 1])
             i += 1
-        elif ch in _WORD_BREAKS or ch.isspace():
+        elif (operator := _operator_at(command, i)) is not None:
+            if operator in _REDIRECT_OPERATORS and "".join(buf).isdigit():
+                buf = []  # ``2>``: the digits name the redirected descriptor, not an argument
             if buf:
                 words.append("".join(buf))
                 buf = []
-            if ch in _CONTROL_TOKENS:
-                pair = command[i:i + 2]
-                words.append(pair if pair in ("&&", "||") else ch)
-                i += 1 if pair not in ("&&", "||") else 2
-                continue
+            words.append(operator)
+            i += len(operator)
+            continue
+        elif ch.isspace():
+            if buf:
+                words.append("".join(buf))
+                buf = []
         else:
             buf.append(ch)
         i += 1
@@ -484,7 +503,11 @@ def _split_words(command: str) -> tuple[list[str], bool]:
 
 
 def _segments(words: list[str]) -> list[list[str]]:
-    """Simple commands of *words*, split at unquoted control operators and newlines."""
+    """Simple commands of *words*, split at unquoted control operators and newlines.
+
+    A redirection operator and the word after it stay in the segment that carries them: where a
+    command writes is part of that command, not a command of its own.
+    """
     segments: list[list[str]] = []
     current: list[str] = []
     for word in words:
@@ -497,6 +520,24 @@ def _segments(words: list[str]) -> list[list[str]]:
     if current:
         segments.append(current)
     return segments
+
+
+def _writes_only_to_dev_null(words: list[str]) -> bool:
+    """True when every redirection in one simple command targets ``/dev/null``.
+
+    A redirection whose target the word scan cannot see is not one of those: an unknown write is
+    never assumed harmless.
+    """
+    index = 0
+    while index < len(words):
+        if words[index] not in _REDIRECT_OPERATORS:
+            index += 1
+            continue
+        target = words[index + 1] if index + 1 < len(words) else ""
+        if target != "/dev/null":
+            return False
+        index += 2
+    return True
 
 
 def _segment_executable(words: list[str]) -> str | None:
@@ -525,9 +566,11 @@ def read_only_command(command: str, prefixes: list[str]) -> bool:
 
     Leading ``VAR=value`` assignments, a ``cd <dir>`` segment and wrapper prefixes (``env -i make``)
     are skipped before the executable is compared. A later segment is compared too, so
-    ``make && rm -rf build`` is not read-only. An unquoted backtick or ``$(`` is command
-    substitution: the nested command is never one of the words, so it is not read-only either and
-    the existing gate decides. An empty command or empty *prefixes* is False.
+    ``make && rm -rf build`` is not read-only. A redirection in a segment makes the command not
+    read-only unless every target in it is ``/dev/null``, so ``cat notes.txt > /dev/null`` still is,
+    and ``cat notes.txt > notes.bak`` and ``cat secret > cat`` are not. An unquoted backtick or
+    ``$(`` is command substitution: the nested command is never one of the words, so it is not
+    read-only either and the existing gate decides. An empty command or empty *prefixes* is False.
     """
     wanted = {str(prefix) for prefix in (prefixes or []) if str(prefix)}
     if not wanted or not isinstance(command, str) or not command.strip():
@@ -537,6 +580,9 @@ def read_only_command(command: str, prefixes: list[str]) -> bool:
         return False
     checked = 0
     for segment in _segments(words):
+        # A redirection writes somewhere: harmless only when that somewhere is ``/dev/null``.
+        if not _writes_only_to_dev_null(segment):
+            return False
         executable = _segment_executable(segment)
         if executable is None or executable == "cd":
             continue

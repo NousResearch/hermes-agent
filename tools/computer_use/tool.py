@@ -842,8 +842,9 @@ def _maybe_follow_capture(backend: ComputerUseBackend, res: ActionResult, do_cap
         # Recapture the exact window when known: on Linux several unrelated windows may share an app name, so
         # app-only recapture can switch targets.
         exact = {k: (getattr(backend, "_last_target", None) or {}).get(k) for k in ("pid", "window_id")}
-        cap = backend.capture(mode=_capture_after_mode(), **(exact if None not in exact.values()
-                                                            else {"app": getattr(backend, "_last_app", None)}))
+        cap = backend.capture(mode=_capture_after_mode(action=getattr(res, "action", None)),
+                              **(exact if None not in exact.values()
+                                 else {"app": getattr(backend, "_last_app", None)}))
     except Exception as e:
         logger.warning("follow-up capture failed: %s", e)
         return _text_response(res)
@@ -1006,13 +1007,45 @@ def _should_route_through_aux_vision() -> bool:
         logger.debug("computer_use: aux-vision routing %s failed: %s", stage, exc)
         return False
 
-def _capture_after_mode() -> str:
-    """Mode for ``capture_after`` follow-ups. Default ``som`` (screenshot)."""
+# N3: the adaptive follow-up mode table. When enabled (opt-in: computer_use.capture_after_adaptive,
+# default off), follow-ups after `type` and `set_value` return accessibility elements without an
+# image. This can help check an exposed value. The field value or a visual change may be missing
+# from the tree — request an explicit `som` or `vision` capture when needed. Every other action,
+# and any unknown or absent action, keeps the configured default: deny-by-default. The pixels-only
+# (vision) limb is deferred: no measured basis yet for which action classes a pixels-only frame
+# answers. The result names are what the backend chain returns ("type_text" is the native name for
+# the public `type` action; the public action enum and the returned name are unchanged).
+_ADAPTIVE_CAPTURE_AFTER_MODES = {"type": "ax", "type_text": "ax", "set_value": "ax"}
+
+
+def _capture_after_mode(action: Optional[str] = None) -> str:
+    """Mode for ``capture_after`` follow-ups. Default ``som`` (screenshot). With
+    ``computer_use.capture_after_adaptive`` (opt-in, default off) the mode adapts to the PRECEDING
+    action: when enabled, follow-ups after `type` and `set_value` return accessibility elements
+    without an image (this can help check an exposed value; the field value or a visual change may
+    be missing from the tree — request an explicit `som` or `vision` capture when needed). An
+    explicitly configured NON-DEFAULT ``capture_after_mode`` wins for EVERY action, the text actions
+    included; the adaptive table fills in only while the configured mode is the default. A config-load failure
+    falls back to uniform ``som``. Unhashable or non-string action names keep the default too."""
     with contextlib.suppress(Exception):
         from hermes_cli.config import load_config
-        mode = str(((load_config() or {}).get("computer_use") or {}).get("capture_after_mode", "som") or "som")
-        return mode if (mode := mode.strip().lower()) in {"som", "vision", "ax"} else "som"
+        cfg = (load_config() or {}).get("computer_use") or {}
+        mode = str(cfg.get("capture_after_mode") or "som")
+        mode = mode if (mode := mode.strip().lower()) in {"som", "vision", "ax"} else "som"
+        # The real-boolean contract: only a literal True enables the adaptive limb. Precedence: an
+        # explicitly configured NON-DEFAULT capture_after_mode wins for every action, the text
+        # actions included; the adaptive table fills in only while the configured mode is the
+        # default (som) — the flag is global: turning it off restores the uniform mode.
+        adaptive = cfg.get("capture_after_adaptive", False) is True
+        if adaptive and mode == "som" and isinstance(action, str):
+            return _ADAPTIVE_CAPTURE_AFTER_MODES.get(action, mode)
+        return mode
     return "som"
+
+# F4b merge resolution (recorded from the round-1 review): when a per-call follow-up mode override
+# exists, EXPLICIT per-call modes win over the adaptive table — resolve as
+# `mode_override or _capture_after_mode(action=getattr(res, "action", None))` at the capture call,
+# so plain ``True`` follows the adaptive policy while an explicit mode is honored verbatim.
 
 _VISION_PROMPT = ("Describe what is visible in this desktop application screenshot in concise but specific terms. Mention "
                   "the app name and window title if visible, the overall layout, any labelled buttons, menus or text fields, "

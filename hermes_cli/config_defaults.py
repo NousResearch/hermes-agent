@@ -2491,6 +2491,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # capture_after mode: som = screenshot + overlays; ax = elements only, no PNG (faster);
         # vision = pixels only.
         "capture_after_mode": "som",
+        # N3: opt-in adaptive follow-up modes — when true, follow-ups after `type` and `set_value`
+        # return accessibility elements without an image. A non-default capture_after_mode wins
+        # for every action.
+        "capture_after_adaptive": False,
         # Bound cua-driver's accessibility-tree WALK on every capture (get_window_state max_elements).
         # _DEFAULT_MAX_ELEMENTS in tools/computer_use/tool.py caps the SURFACED element list at 100 and
         # spills the rest to a cache file, so an unbounded walk pays for nodes the model never sees:

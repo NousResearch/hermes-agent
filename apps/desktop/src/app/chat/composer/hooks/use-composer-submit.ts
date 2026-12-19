@@ -263,7 +263,7 @@ export function useComposerSubmit({
       const newerDraft =
         loaded || (savedDraftAt(restoreScope) ?? 0) > submittedAt || !stashStillHoldsSent(current, text, submittedAttachments)
 
-      if (occupied && newerDraft) {
+      if (replyTargetFor(replyScope) || (occupied && newerDraft)) {
         // The user already started their next draft. Release the old send to the normal
         // draft recovery path, which offers it under its original id when the scope opens empty.
         outgoing?.defer(submittedAttachments, replyTo)

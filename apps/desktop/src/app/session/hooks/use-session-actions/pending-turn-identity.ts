@@ -8,15 +8,6 @@ export function transcriptRowIds(message: ChatMessage): number[] {
   return message.rowId === undefined ? ids : [message.rowId, ...ids]
 }
 
-/** A live projection or pending tail alone cannot replace painted persisted history. */
-export function losesDurableHistory(current: ChatMessage[], next: ChatMessage[]): boolean {
-  return current.some(hasDurableRow) && !next.some(hasDurableRow)
-}
-
-function hasDurableRow(message: ChatMessage): boolean {
-  return message.rowId !== undefined || message.parts.some(part => part.sourceRowId !== undefined)
-}
-
 /** Unknown identity is not a match, but remains eligible for legacy live projection. */
 export function conflictingTranscriptIdentity(local: ChatMessage, authoritative: ChatMessage): boolean {
   const localIds = transcriptRowIds(local)

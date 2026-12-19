@@ -29,6 +29,7 @@ import { clearAllSessionStates } from '@/store/session-states'
 import type { SessionMessage, SessionMessagesResponse, SessionResumeResult } from '@/types/hermes'
 
 import { useMessageStream } from './use-message-stream'
+import { bindReceiptUserRows } from './use-message-stream/receipt-user-rows'
 import { useSessionActions } from './use-session-actions'
 import { useSessionStateCache } from './use-session-state-cache'
 
@@ -387,37 +388,47 @@ const firstReply: ChatMessage = {
   rowId: 4
 }
 
-it.each(['deferred', 'omitted', 'failed'])('never paints just the live tail after an empty read (%s)', async mode => {
-  const painted: ChatMessage[] = [firstSend, firstReply,
-    { id: 'next', role: 'user', parts: [textPart('Next question')], rowId: 5 },
-    { id: 'last', role: 'assistant', parts: [textPart('Next answer')], rowId: 6 },
-    { id: 'user-inflight-new', role: 'user', parts: [textPart('Question')], pending: true },
-    { id: 'assistant-stream-new', role: 'assistant', parts: [textPart('Partial')], pending: true }
-  ]
-  vi.mocked(getLatestSessionMessages).mockResolvedValue({ session_id: storedId, messages: [] })
-  const { result, requestGateway } = mount({
-    session_id: runtimeId, resumed: storedId, messages: [], message_count: 0,
-    ...(mode === 'deferred' ? { hydrating: true } : { messages_omitted: true }),
-    inflight: { user: 'Question', assistant: 'Partial', streaming: true }, running: true
-  } as SessionResumeResult)
-  if (mode === 'failed') {
-    requestGateway.mockRejectedValue(new Error('disconnected'))
+it.each(['deferred', 'omitted', 'failed', 'receipt', 'receipt-failed', 'legacy', 'legacy-failed'])(
+  'never paints just the live tail after an empty read (%s)', async mode => {
+    const receipt = mode.startsWith('receipt')
+    const failed = mode.endsWith('failed')
+    const rows: ChatMessage[] = [firstSend, { ...firstReply, rowId: 2 },
+      { id: 'next', role: 'user', parts: [textPart('Next question')], rowId: 3 },
+      { id: 'last', role: 'assistant', parts: [textPart('Next answer')], rowId: 4 },
+      { id: 'user-inflight-new', role: 'user', parts: [textPart('Question')], pending: true },
+      { id: 'assistant-stream-new', role: 'assistant', parts: [textPart('Partial')], pending: true, rowId: receipt ? 6 : undefined }
+    ]
+    const painted = mode.startsWith('legacy') ? rows.map(row => ({ ...row, rowId: undefined })) : bindReceiptUserRows(
+      rows, receipt ? { complete: true, submission_id: 'inflight-new', user_row_id: 5, row_ids: [5, 6] } : null
+    )
+    if (receipt) {
+      expect(painted.map(row => row.rowId)).toEqual([1, 2, 3, 4, 5, 6])
+    }
+    vi.mocked(getLatestSessionMessages).mockResolvedValue({ session_id: storedId, messages: [] })
+    const { result, requestGateway } = mount({
+      session_id: runtimeId, resumed: storedId, messages: [], message_count: 0,
+      hydrating: mode === 'deferred', messages_omitted: mode === 'omitted',
+      inflight: { user: 'Question', assistant: 'Partial', streaming: true }, running: true
+    } as SessionResumeResult)
+    if (failed) {
+      requestGateway.mockRejectedValue(new Error('disconnected'))
+    }
+    setSessions([])
+    setMessages(painted)
+    setSelectedStoredSessionId(storedId)
+    result.current.cache.selectedStoredSessionIdRef.current = storedId
+    const paints: number[] = []
+    const stop = $messages.listen(messages => paints.push(messages.length))
+    try {
+      await act(async () => { await result.current.actions.resumeSession(storedId, true) })
+      expect(paints.every(count => count >= painted.length)).toBe(true)
+      expect($messages.get()).toEqual(painted)
+      expect((failed ? $resumeReattachSessionId : $resumeFailedSessionId).get()).toBe(storedId)
+    } finally {
+      stop()
+    }
   }
-  setSessions([])
-  setMessages(painted)
-  setSelectedStoredSessionId(storedId)
-  result.current.cache.selectedStoredSessionIdRef.current = storedId
-  const paints: number[] = []
-  const stop = $messages.listen(messages => paints.push(messages.filter(row => row.rowId !== undefined).length))
-  try {
-    await act(async () => { await result.current.actions.resumeSession(storedId, true) })
-    expect(paints.every(count => count === 4)).toBe(true)
-    expect($messages.get()).toEqual(painted)
-    expect((mode === 'failed' ? $resumeReattachSessionId : $resumeFailedSessionId).get()).toBe(storedId)
-  } finally {
-    stop()
-  }
-})
+)
 
 it.each([
   { live: false, deferred: false }, { live: true, deferred: false },

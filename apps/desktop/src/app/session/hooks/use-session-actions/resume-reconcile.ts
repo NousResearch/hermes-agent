@@ -15,7 +15,6 @@
 import { type ChatMessage, rearmRunningToolTail, toChatMessages } from '@/lib/chat-messages'
 import type { SessionMessage, SessionResumeResult } from '@/types/hermes'
 
-import { losesDurableHistory } from './pending-turn-identity'
 import { reconcilePersistedLiveTurn } from './persisted-live-turn'
 import { turnSettledSince } from './settled-turns'
 import { appendLiveSessionProjection, reconcileDurableHistory } from './utils'
@@ -34,6 +33,16 @@ export function liveTurnSettledDuringResume(
   return sameSession && turnSettledSince(resumed.session_id, startedAtS * 1000)
 }
 
+/** Only rows supplied by the owner count. Reconciliation can retain a live
+ * tail with receipt row IDs even when both history reads were empty. */
+export function missingSourceHistory(
+  painted: ChatMessage[] | null,
+  page: SessionMessage[] | undefined,
+  snapshot?: SessionMessage[]
+): boolean {
+  return Boolean(painted?.length && !page?.length && !snapshot?.length)
+}
+
 /** A live projection, journal tail or pending local row can be nonempty even
  * when history was lost. Retry instead of replacing a painted conversation. */
 export function needsHistoryRetry({ painted, resumed, page, listed, preferred }: {
@@ -43,12 +52,7 @@ export function needsHistoryRetry({ painted, resumed, page, listed, preferred }:
   listed: boolean
   preferred: ChatMessage[]
 }): boolean {
-  // A deferred resume acknowledges a fresh runtime with hydrating=true and
-  // an empty messages array, without necessarily setting messages_omitted.
-  const deferred = resumed.messages_omitted || resumed.hydrating
-  const missing = deferred && !resumed.messages.length && !page?.length
-
-  if (painted?.length && (missing || losesDurableHistory(painted, preferred))) {
+  if (missingSourceHistory(painted, page, resumed.messages)) {
     return true
   }
 

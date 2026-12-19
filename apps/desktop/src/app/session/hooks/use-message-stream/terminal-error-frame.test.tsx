@@ -53,6 +53,18 @@ describe('terminal error message.complete frames', () => {
     expect(getState().awaitingResponse).toBe(false)
   })
 
+  it('keeps the visible reply when an aborted stream ends with an empty error frame', async () => {
+    mountStream()
+    await start()
+    await delta('Already visible')
+    await completeWithError({ text: '', error: 'Stream closed before completion' })
+
+    const bubble = lastAssistant()
+    expect(chatMessageText(bubble!)).toBe('Already visible')
+    expect(bubble?.error).toBe('Stream closed before completion')
+    expect(bubble?.pending).toBe(false)
+  })
+
   it('keeps streamed partial text visible on a partial failure', async () => {
     mountStream()
     await start()

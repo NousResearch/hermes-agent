@@ -1054,6 +1054,230 @@ describe('useSessionTileDelegate resumeTile', () => {
     vi.mocked(getOlderSessionMessages).mockReset()
   })
 
+  it('drops the optimistic user prompt on a warm truncated tile refresh using the active stream tool calls', async () => {
+    const sub = '11111111-2222-4333-8444-555555555555'
+    const stream = {
+      id: 'assistant-stream-trunc',
+      role: 'assistant' as const,
+      pending: true,
+      parts: [
+        { type: 'tool-call' as const, toolCallId: 'c1', toolName: 'terminal', args: {}, argsText: '{}', result: 'ok' },
+        { type: 'tool-call' as const, toolCallId: 'c2', toolName: 'terminal', args: {}, argsText: '{}', result: 'ok' }
+      ]
+    }
+    const initial = {
+      ...createClientSessionState('stored-trunc', [
+        { id: 'r-10', role: 'assistant', rowId: 10, parts: [textPart('prev')] },
+        { id: `user-${sub}`, role: 'user', parts: [textPart("run the release checks")] },
+        stream
+      ]),
+      busy: true,
+      streamId: stream.id
+    }
+    const states = { current: new Map<string, ClientSessionState>([['rt-trunc', initial]]) }
+    const update = vi.fn((_id: string, updater: (state: ClientSessionState) => ClientSessionState) => {
+      const next = updater(states.current.get(_id)!)
+      states.current.set(_id, next)
+
+      return next
+    })
+
+    // Tail page contains only the later tool call c2; the older user row fell off
+    // and paging back returns empty (simulating the overlap cap / transient miss).
+    vi.mocked(getLatestSessionMessages).mockResolvedValueOnce({
+      session_id: 'stored-trunc',
+      messages: [
+        {
+          id: 200,
+          role: 'assistant',
+          content: '',
+          timestamp: 200,
+          tool_calls: [{ id: 'c2', type: 'function', function: { name: 'terminal', arguments: '{}' } }]
+        },
+        { id: 201, role: 'tool', content: 'ok', tool_call_id: 'c2', tool_name: 'terminal', timestamp: 201 }
+      ],
+      pagination: { limit: 120, offset: 0, order: 'latest', returned: 2, has_more: false }
+    } as never)
+    vi.mocked(getOlderSessionMessages).mockResolvedValue({ session_id: 'stored-trunc', messages: [] } as never)
+
+    renderTile(vi.fn(), {
+      runtimeIdByStoredSessionIdRef: { current: new Map([['stored-trunc', 'rt-trunc']]) },
+      sessionStateByRuntimeIdRef: states,
+      updateSessionState: update
+    })
+
+    await sessionTileDelegate()!.resumeTile('stored-trunc', { refreshTranscript: true })
+    const refreshed = states.current.get('rt-trunc')!
+    expect(refreshed.messages.some(message => message.id === `user-${sub}`)).toBe(false)
+    vi.mocked(getOlderSessionMessages).mockReset()
+  })
+
+  it('anchors a warm tile stream by submissionId when the same prompt text appears twice', async () => {
+    const sub = '11111111-2222-4333-8444-555555555555'
+    const stream = {
+      id: 'assistant-stream-repeat',
+      role: 'assistant' as const,
+      pending: true,
+      parts: [textPart('Running')]
+    }
+    const initial = {
+      ...createClientSessionState('stored-repeat', [
+        { id: 'u-1', role: 'user', rowId: 1, parts: [textPart("run the release checks")] },
+        { id: 'a-2', role: 'assistant', rowId: 2, parts: [textPart('First done')] },
+        { id: `user-${sub}`, role: 'user', parts: [textPart("run the release checks")] },
+        stream
+      ]),
+      busy: true,
+      streamId: stream.id
+    }
+    const states = { current: new Map<string, ClientSessionState>([['rt-repeat', initial]]) }
+    const update = vi.fn((_id: string, updater: (state: ClientSessionState) => ClientSessionState) => {
+      const next = updater(states.current.get(_id)!)
+      states.current.set(_id, next)
+
+      return next
+    })
+
+    vi.mocked(getLatestSessionMessages).mockResolvedValueOnce({
+      session_id: 'stored-repeat',
+      messages: [
+        { id: 1, role: 'user', content: "run the release checks", timestamp: 1, display_metadata: { submission_id: 'old' } },
+        { id: 2, role: 'assistant', content: 'First done', timestamp: 2 },
+        { id: 3, role: 'user', content: "run the release checks", timestamp: 3, display_metadata: { submission_id: sub } },
+        { id: 4, role: 'assistant', content: 'Running now', timestamp: 4 }
+      ]
+    } as never)
+
+    renderTile(vi.fn(), {
+      runtimeIdByStoredSessionIdRef: { current: new Map([['stored-repeat', 'rt-repeat']]) },
+      sessionStateByRuntimeIdRef: states,
+      updateSessionState: update
+    })
+
+    await sessionTileDelegate()!.resumeTile('stored-repeat', { refreshTranscript: true })
+    const refreshed = states.current.get('rt-repeat')!
+    expect(refreshed.messages.filter(message => message.role === 'user')).toHaveLength(2)
+    expect(
+      refreshed.messages
+        .filter(message => message.role === 'assistant')
+        .map(message => [message.id, message.parts.map(part => ('text' in part ? part.text : '')).join('')])
+    ).toEqual([
+      [expect.any(String), 'First done'],
+      [stream.id, 'Running now']
+    ])
+  })
+
+  it('preserves finished REST tool results when anchoring a prose-less tool-only tile stream', async () => {
+    const sub = '11111111-2222-4333-8444-555555555555'
+    const stream = {
+      id: 'assistant-stream-tools',
+      role: 'assistant' as const,
+      pending: true,
+      parts: [{ type: 'tool-call' as const, toolCallId: 'c1', toolName: 'terminal', args: {}, argsText: '{}' }]
+    }
+    const initial = {
+      ...createClientSessionState('stored-tools', [
+        { id: 'u-1', role: 'user', rowId: 1, parts: [textPart('run the release checks')] },
+        { id: 'a-2', role: 'assistant', rowId: 2, parts: [textPart('First done')] },
+        { id: `user-${sub}`, role: 'user', parts: [textPart('run the release checks')] },
+        stream
+      ]),
+      busy: true,
+      streamId: stream.id
+    }
+    const states = { current: new Map<string, ClientSessionState>([['rt-tools', initial]]) }
+    const update = vi.fn((_id: string, updater: (state: ClientSessionState) => ClientSessionState) => {
+      const next = updater(states.current.get(_id)!)
+      states.current.set(_id, next)
+
+      return next
+    })
+
+    vi.mocked(getLatestSessionMessages).mockResolvedValueOnce({
+      session_id: 'stored-tools',
+      messages: [
+        { id: 1, role: 'user', content: 'run the release checks', timestamp: 1, display_metadata: { submission_id: 'old' } },
+        { id: 2, role: 'assistant', content: 'First done', timestamp: 2 },
+        { id: 3, role: 'user', content: 'run the release checks', timestamp: 3, display_metadata: { submission_id: sub } },
+        {
+          id: 4,
+          role: 'assistant',
+          content: '',
+          timestamp: 4,
+          tool_calls: [{ id: 'c1', type: 'function', function: { name: 'terminal', arguments: '{}' } }]
+        },
+        { id: 5, role: 'tool', content: 'passed', tool_call_id: 'c1', tool_name: 'terminal', timestamp: 5 }
+      ]
+    } as never)
+
+    renderTile(vi.fn(), {
+      runtimeIdByStoredSessionIdRef: { current: new Map([['stored-tools', 'rt-tools']]) },
+      sessionStateByRuntimeIdRef: states,
+      updateSessionState: update
+    })
+
+    await sessionTileDelegate()!.resumeTile('stored-tools', { refreshTranscript: true })
+    const reply = states.current.get('rt-tools')!.messages.find(message => message.id === stream.id)
+    expect(reply?.parts.find(part => part.type === 'tool-call' && part.toolCallId === 'c1')).toMatchObject({
+      result: 'passed'
+    })
+
+    // Concurrent resume: REST finishes c1 while the socket appends c2 with c1 still waiting.
+    states.current.set('rt-tools', initial)
+    let release!: (value: never) => void
+    let started!: () => void
+    const fetching = new Promise<void>(resolve => {
+      started = resolve
+    })
+    vi.mocked(getLatestSessionMessages).mockImplementationOnce(() => {
+      started()
+
+      return new Promise(resolve => {
+        release = resolve
+      })
+    })
+    const refreshing = sessionTileDelegate()!.resumeTile('stored-tools', { refreshTranscript: true })
+    await fetching
+    states.current.set('rt-tools', {
+      ...initial,
+      messages: [
+        ...initial.messages.slice(0, 3),
+        {
+          ...stream,
+          parts: [
+            ...stream.parts,
+            { type: 'tool-call' as const, toolCallId: 'c2', toolName: 'terminal', args: {}, argsText: '{}' }
+          ]
+        }
+      ]
+    })
+    release({
+      session_id: 'stored-tools',
+      messages: [
+        { id: 1, role: 'user', content: 'run the release checks', timestamp: 1, display_metadata: { submission_id: 'old' } },
+        { id: 2, role: 'assistant', content: 'First done', timestamp: 2 },
+        { id: 3, role: 'user', content: 'run the release checks', timestamp: 3, display_metadata: { submission_id: sub } },
+        {
+          id: 4,
+          role: 'assistant',
+          content: '',
+          timestamp: 4,
+          tool_calls: [{ id: 'c1', type: 'function', function: { name: 'terminal', arguments: '{}' } }]
+        },
+        { id: 5, role: 'tool', content: 'passed', tool_call_id: 'c1', tool_name: 'terminal', timestamp: 5 }
+      ]
+    } as never)
+    await refreshing
+    const concurrent = states.current.get('rt-tools')!.messages.find(message => message.id === stream.id)
+    expect(concurrent?.parts.find(part => part.type === 'tool-call' && part.toolCallId === 'c1')).toMatchObject({
+      result: 'passed'
+    })
+    expect(concurrent?.parts.map(part => (part.type === 'tool-call' ? part.toolCallId : part.type))).toEqual([
+      'c1',
+      'c2'
+    ])
+  })
+
   it('branches a tile from the live message array that rendered the clicked action', async () => {
     const messages = [
       { id: 'q1', role: 'user' as const, parts: [{ type: 'text' as const, text: 'question one' }] },

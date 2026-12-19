@@ -59,6 +59,8 @@ import type { usePromptActions } from '../../session/hooks/use-prompt-actions'
 import { singleFlightSessionResume } from '../../session/hooks/use-prompt-actions/single-flight-resume'
 import { markSessionRecentlyInterrupted, withSessionNotFoundResume } from '../../session/hooks/use-prompt-actions/utils'
 import type { useSessionActions } from '../../session/hooks/use-session-actions'
+import { conflictingToolOnlyTurn, mergeToolOnlyTurn } from '../../session/hooks/use-session-actions/committed-reply'
+import { optimisticUserMatchesSubmission } from '../../session/hooks/use-session-actions/optimistic-user-dedup'
 import {
   graftTranscriptPage,
   rereadPageAfterResumeBarrier
@@ -147,10 +149,13 @@ function mergeTileTranscript(
   // answer; the generic reconnect reconciler only has text/ordinal heuristics.
   const stream = previous.find(message => message.id === streamId)
 
-  const merged = preserveLocalPendingTurnMessages(
-    reconcileResumeMessages(persisted, previous),
-    stream ? previous.filter(message => message !== stream) : previous
-  )
+  // Keep `stream` in `previous` so truncated-page coverage can match the turn's
+  // tool calls when retiring the optimistic user row, while excluding it from
+  // generic assistant preservation below.
+  const merged = preserveLocalPendingTurnMessages(reconcileResumeMessages(persisted, previous), previous, {
+    committedMessages: persisted,
+    excludedMessage: stream
+  })
 
   if (!stream) {
     return merged
@@ -163,7 +168,10 @@ function mergeTileTranscript(
 
   let anchor = user
     ? persisted.findIndex(
-        message => message.id === user.id || (user.rowId !== undefined && message.rowId === user.rowId)
+        message =>
+          message.id === user.id ||
+          (user.rowId !== undefined && message.rowId === user.rowId) ||
+          optimisticUserMatchesSubmission(user, message)
       )
     : -1
 
@@ -189,16 +197,24 @@ function mergeTileTranscript(
 
   const localText = chatMessageText(stream)
   const storedText = counterpart ? chatMessageText(counterpart) : ''
+  const toolMerged = counterpart ? mergeToolOnlyTurn(stream, counterpart) : null
 
-  if (!counterpart || !(storedText.startsWith(localText) || localText.startsWith(storedText))) {
+  if (
+    !counterpart ||
+    (!toolMerged &&
+      (!(storedText.startsWith(localText) || localText.startsWith(storedText)) ||
+        conflictingToolOnlyTurn(stream, counterpart)))
+  ) {
     return [...merged, stream]
   }
 
-  // Keep the stream id for subsequent deltas, but use REST's fuller answer.
+  // Keep the stream id for subsequent deltas, but preserve completed tool calls
+  // on prose-less counterparts and prefer REST's fuller answer text otherwise.
   const reply =
-    storedText.length > localText.length
+    toolMerged ??
+    (storedText.length > localText.length
       ? { ...reconcileResumeMessages([counterpart], [stream])[0], id: stream.id }
-      : stream
+      : stream)
 
   return merged.map((message, index) => (index === persisted.indexOf(counterpart) ? reply : message))
 }

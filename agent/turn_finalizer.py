@@ -22,6 +22,7 @@ from agent.message_metadata import append_message, stamp_message_timestamp
 from agent.message_sanitization import _sanitize_surrogates
 from agent.review_signals import build_review_signals, skill_review_due
 from agent.served_model import result_model_fields
+from agent.turn_author import turn_author_payload
 
 # Verification-continuation nudges (verify-on-stop / pre_verify) must be stripped from
 # returned/live history to avoid role-alternation breaks; the assistant response is
@@ -543,6 +544,7 @@ def _apply_output_hooks(
             platform=platform,
             side_question_token=side_question_token,
             review_signals=review_signals,
+            turn_author=turn_author_payload(agent),
         )
     return final_response, transformed, pre_transform
 

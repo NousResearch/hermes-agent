@@ -206,6 +206,12 @@ def check_api_response(
         retry_count = _tv.retry_count
         compression_attempts = _tv.compression_attempts
         if _tv.action in ("return", "break", "continue"):
+            if _retry.restart_with_rebuilt_messages:
+                # A truncation-path failover only arms the restart; ``try_activate_fallback``
+                # rewrote the cached prompt's identity, so carry it into the rebuilt request.
+                from agent.conversation_loop import _sync_failover_system_message
+                active_system_prompt = _sync_failover_system_message(
+                    agent, api_messages, active_system_prompt)
             return _verdict(_tv.action, _tv.result)
 
     # Fold provider usage into compressor / anchors / session counters / state.db

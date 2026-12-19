@@ -1105,8 +1105,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         # Active Assistant statuses by (team_id, channel_id, thread_ts) so cleanup
         # can't clear an overlapping Slack Connect workspace; evicted oldest-thread-first.
         self._active_status_threads: dict[tuple[str, str, str], dict[str, Any]] = {}
-        # Native progress streams; each owns a lock so concurrent start/append/stop
-        # can't create duplicates or append after finalization.
+        self.native_task_card_on_turn_start = self._truthy_config(
+            (config.extra or {}).get("native_task_card_on_turn_start"))
         self._native_task_card_streams: dict[tuple[str, str, str], _NativeTaskCardStream] = {}
         # Guard: set the Slack AI thread title once per DM thread, not per reply.
         self._titled_assistant_threads: set = set()

@@ -888,6 +888,7 @@ gateway:
     task_status_error: "エラー"
     task_line: "- {title} - {status}"
     task_card_title: "Hermes が作業中です"
+    task_response: "回答を準備"
   pairing:
     validity_hour: "{hours} 時間"
     validity_hours: "{hours} 時間"

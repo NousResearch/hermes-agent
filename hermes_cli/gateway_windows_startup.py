@@ -209,15 +209,26 @@ def _grant_relaunch(ledger: Path) -> bool:
     return True
 
 
+def _record_bytes(script_path: Path) -> bytes:
+    """The record's first 64 bytes, or a sentinel (starting NUL) when it is absent or unreadable."""
+    try:
+        return script_path.with_suffix(".relaunch-generation").read_bytes()[:64]
+    except FileNotFoundError:
+        return b"\0absent"
+    except OSError:
+        return b"\0unreadable"
+
+
 def _fingerprint(script_path: Path) -> int:
     """The record as this question saw it (24 bits), whatever its state: a later wait compares it."""
-    try:
-        raw = script_path.with_suffix(".relaunch-generation").read_bytes()[:64]
-    except FileNotFoundError:
-        raw = b"\0absent"
-    except OSError:
-        raw = b"\0unreadable"
-    return zlib.crc32(raw) & 0xFFFFFF
+    return zlib.crc32(_record_bytes(script_path)) & 0xFFFFFF
+
+
+def _changed_since(script_path: Path, seen: int) -> bool:
+    """Whether the record now reads differently from *seen*. One that cannot be read now (absent,
+    unreadable) is no evidence: a stop always leaves a readable record."""
+    raw = _record_bytes(script_path)
+    return not raw.startswith(b"\0") and zlib.crc32(raw) & 0xFFFFFF != seen
 
 
 def decide(script_path: Path, generation: str, phase: str) -> int:
@@ -228,14 +239,14 @@ def decide(script_path: Path, generation: str, phase: str) -> int:
     At logon only a real bump (both copies readable, and different) is a stop: damage on either side
     launches, as main did. During the wait the record is compared with what the first question saw,
     never with the entry's copy, so only a stop since then (which rewrites even a damaged record)
-    stops. After a 75 any difference stops."""
+    stops; a record that cannot be read now keeps the wait going. After a 75 any difference stops."""
     target = script_path.with_suffix(".vbs")
     try:
         waiting = int(phase.removeprefix("wait:")) if phase.startswith("wait:") else None
         with _locked(script_path):
             current, passed = _generation(script_path), _entry_generation(generation)
             if waiting is not None:
-                bumped = _fingerprint(script_path) != waiting
+                bumped = _changed_since(script_path, waiting)
             else:
                 bumped = current != passed and (phase != "logon" or None not in (current, passed))
             if bumped or not target.exists():

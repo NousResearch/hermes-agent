@@ -20,11 +20,12 @@ from agent.conversation_compression import (
     compression_skipped_due_to_lock, context_compression_timed_out, conversation_history_after_compression,
 )
 from agent.conversation_compression_feasibility import ensure_compression_feasibility_checked
-from agent.turn_context import _review_fork_first_request_pending
+from agent.turn_context import _review_fork_first_request_pending, timed_out_request_fits_window
 from agent.turn_context_compaction import (
     _apply_grown_window, _blocked_compress_reason, _clear_overflow_warn, _refund_api_call,
     _reanchor, _reset_retry_state_after_compaction,
 )
+from agent.turn_interrupt_exit import is_interrupt_requested
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -64,7 +65,8 @@ def run_preflight_compression(
     cooldown → ``should_compress``), rebinding the loop locals on ``v`` and setting
     ``v.action``. A compression pass that never reaches the provider refunds the
     call/budget in every branch (skip, re-run, timeout) so ``api_call_count`` never
-    over-reports; a lock/transient skip refunds the attempt and leaves the progress
+    over-reports; a lock/transient skip, or a proactive pass that timed out on a request
+    that fits the window (sent uncompressed), refunds the attempt and leaves the progress
     blocker unarmed. A forced provider-overflow preflight that any gate blocks fails
     closed (llama.cpp may silently truncate)."""
     from agent.conversation_loop import (
@@ -101,7 +103,11 @@ def run_preflight_compression(
         and (not v._preflight_compression_blocked or provider_overflow_preflight)
         and (not defer_preflight(request_pressure_tokens) or provider_overflow_preflight)
         and not _compression_cooldown
-        and compressor.should_compress(request_pressure_tokens)
+        and (
+            compressor.should_compress(request_pressure_tokens, ignore_cooldown=True)
+            if provider_overflow_preflight and accepts_keyword_argument(compressor.should_compress, "ignore_cooldown")
+            else compressor.should_compress(request_pressure_tokens)
+        )
     ):
         # Managed local runtime: grow the context window before compressing (last
         # resort). Only for a llamacpp provider at the supervised base_url.
@@ -149,8 +155,26 @@ def run_preflight_compression(
         v.messages, v.active_system_prompt = agent._compress_context(
             v.messages, system_message, approx_tokens=request_pressure_tokens,
             task_id=effective_task_id, trigger="pre_api",
+            **({"bypass_cooldown": True} if provider_overflow_preflight else {}),
         )
-        if context_compression_timed_out(agent):
+        if is_interrupt_requested(agent):
+            # Stop wins: a pass cut short by Stop proves nothing (even if a timeout raced
+            # the unwind), so never mark _compression_timeout_exhausted or fail closed.
+            # begin_iteration then breaks as interrupted.
+            v.compression_attempts -= 1
+            v._last_preflight_pressure = None
+            v.api_call_count = _refund_api_call(agent, v.api_call_count)
+            v.conversation_history = conversation_history_after_compression(
+                agent, v.messages, v.conversation_history
+            )
+            return _done("continue")
+        _timed_out = context_compression_timed_out(agent)
+        # A provider-proven overflow is not refuted by the local estimate fitting the window.
+        _send_uncompressed = (
+            _timed_out and not provider_overflow_preflight
+            and timed_out_request_fits_window(agent, request_pressure_tokens)
+        )
+        if _timed_out and not _send_uncompressed:
             # Progress-aware timeout: never reached the provider — refund the
             # call/budget and stop; an overflow retry would only re-compress.
             v.api_call_count = _refund_api_call(agent, v.api_call_count)
@@ -159,11 +183,11 @@ def run_preflight_compression(
             v._compression_timeout_exhausted = True
             v._turn_exit_reason = "context_compression_timeout"
             return _done("break")
-        if v.messages is _pre_api_input and (
+        if _send_uncompressed or (v.messages is _pre_api_input and (
             compression_skipped_due_to_lock(agent) or compression_blocked_transiently(agent)
-        ):
-            # Temporary DEFER (lock held / cooldown), not evidence about compressibility:
-            # refund the attempt, leave the progress blocker unarmed and proceed.
+        )):
+            # No summary committed (timed out on a fitting request, lock held, cooldown):
+            # refund the attempt and leave the progress blocker unarmed.
             v.compression_attempts -= 1
             v._last_preflight_pressure = None
             if v.pending_moa_prepared_request is moa_prepared_request:

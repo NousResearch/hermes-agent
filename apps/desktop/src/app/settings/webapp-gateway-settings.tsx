@@ -1,31 +1,53 @@
-import { useEffect, useState } from 'react'
+import { useStore } from '@nanostores/react'
+import { type ReactNode, useEffect, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
+import type { DesktopConnectionsRegistry } from '@/global'
 import { useI18n } from '@/i18n'
 import { Check, Loader2 } from '@/lib/icons'
+import { $activeConnectionId, $connectionsRegistry, selectConnection } from '@/store/connections'
 import { notifyError } from '@/store/notifications'
+import { usePortalShell } from '@/store/shell-variant'
+import { clearAllSidebarSnapshots } from '@/store/sidebar-snapshot'
 
+import { CloudModePanel } from './cloud-mode-panel'
 import { ConnectionsRegistrySection } from './connections-registry'
+import { type GatewayMode, GatewayModeSection } from './gateway-mode-section'
 import { ListRow, Pill, SettingsContent } from './primitives'
+import { SettingsCard, SettingsOverview, SettingsPageDescription } from './settings-card'
+import { useSettingsPagesCopy } from './settings-pages-copy'
 
 interface ServingHost {
   signedIn: boolean
   url: string
 }
 
+/** The card that matches the connection the page is on: the serving machine is Local. */
+function servedMode(registry: DesktopConnectionsRegistry | null, activeId: null | string): GatewayMode {
+  const kind = registry?.connections.find(connection => connection.id === activeId)?.kind
+
+  return kind && kind !== 'local' ? kind : 'local'
+}
+
 /** How often the open page re-reads the saved connections, which native Desktop may change too. */
 const SAVED_CONNECTIONS_POLL_MS = 5_000
 
 /**
- * Gateways in the Webapp: which host serves the page and, behind the sign-in gate, signing out of
- * it, then native Desktop's own Saved connections page over the one list this machine keeps. The
- * native connection-mode controls (local runtime, Cloud login, logs) stay with the native app.
+ * Machines in the Webapp: the same Connection mode cards and Hermes Cloud view as native Desktop
+ * (the serving gateway holds the Nous accounts), which host serves the page and signing out of it,
+ * then the Saved connections list this machine keeps. Local runtime controls and logs stay native.
  */
 export function WebappGatewaySettings({ embedded }: { embedded: boolean }) {
   const { t } = useI18n()
   const g = t.settings.gateway
+  const pages = useSettingsPagesCopy()
+  const redesign = usePortalShell()
   const [host, setHost] = useState<null | ServingHost>(null)
   const [signingOut, setSigningOut] = useState(false)
+  const registry = useStore($connectionsRegistry)
+  const activeConnectionId = useStore($activeConnectionId)
+  const [mode, setMode] = useState<GatewayMode>(() => servedMode(registry, activeConnectionId))
+  const [connectingId, setConnectingId] = useState<null | string>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -65,37 +87,90 @@ export function WebappGatewaySettings({ embedded }: { embedded: boolean }) {
 
     try {
       await window.hermesDesktop.oauthLogoutConnectionConfig(url)
+      // The signed-out account's chats must not paint on the next launch.
+      clearAllSidebarSnapshots()
     } catch (err) {
       notifyError(err, g.signOutFailed)
       setSigningOut(false)
     }
   }
 
+  const hostRow = host ? (
+    <ListRow
+      action={
+        host.signedIn ? (
+          <div className="flex items-center gap-2">
+            <Pill tone="primary">
+              <Check className="size-3" />
+              {g.signedIn}
+            </Pill>
+            <Button disabled={signingOut} onClick={() => void signOut(host.url)} variant="outline">
+              {signingOut ? <Loader2 className="animate-spin" /> : null}
+              {g.signOut}
+            </Button>
+          </div>
+        ) : null
+      }
+      description={
+        <>
+          <span className="block">{host.url}</span>
+          <span className="block">{g.webappHostDesc}</span>
+        </>
+      }
+      title={pages.gateway.thisHost}
+    />
+  ) : null
+
+  const switchToMachine = async (id: string) => {
+    setConnectingId(id)
+
+    try {
+      await selectConnection(id)
+    } catch (err) {
+      notifyError(err, g.cloudConnectFailed)
+    } finally {
+      setConnectingId(null)
+    }
+  }
+
+  // Local is the machine serving this page (shown once, here); Remote and SSH add a saved
+  // connection in place, which this machine dials for the page.
+  const modePanels: Record<GatewayMode, () => ReactNode> = {
+    cloud: () => (
+      <CloudModePanel
+        activeConnectionId={activeConnectionId}
+        connectingId={connectingId}
+        connections={registry?.connections ?? []}
+        onUse={id => void switchToMachine(id)}
+      />
+    ),
+    local: () => (hostRow ? <SettingsCard>{hostRow}</SettingsCard> : null),
+    remote: () => <ConnectionsRegistrySection compose="remote" key="remote" />,
+    ssh: () => <ConnectionsRegistrySection compose="ssh" key="ssh" />
+  }
+
+  const modeSection = (
+    <>
+      <GatewayModeSection disabled={false} mode={mode} onSelect={setMode} />
+      {modePanels[mode]()}
+    </>
+  )
+
+  if (redesign) {
+    return (
+      <SettingsContent bare={embedded}>
+        <SettingsPageDescription>{pages.intro.gateways}</SettingsPageDescription>
+        <SettingsOverview>
+          {modeSection}
+          <ConnectionsRegistrySection />
+        </SettingsOverview>
+      </SettingsContent>
+    )
+  }
+
   return (
     <SettingsContent bare={embedded}>
-      {host ? (
-        <ListRow
-          action={
-            host.signedIn ? (
-              <div className="flex items-center gap-2">
-                <Pill tone="primary">
-                  <Check className="size-3" />
-                  {g.signedIn}
-                </Pill>
-                <Button disabled={signingOut} onClick={() => void signOut(host.url)} variant="outline">
-                  {signingOut ? <Loader2 className="animate-spin" /> : null}
-                  {g.signOut}
-                </Button>
-              </div>
-            ) : null
-          }
-          description={host.url}
-          title={g.webappHostTitle}
-        />
-      ) : null}
-      <p className="mt-2 max-w-2xl text-[length:var(--conversation-caption-font-size)] leading-(--conversation-caption-line-height) text-(--ui-text-tertiary)">
-        {g.webappHostDesc}
-      </p>
+      {modeSection}
       <ConnectionsRegistrySection />
     </SettingsContent>
   )

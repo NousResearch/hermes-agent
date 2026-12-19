@@ -8,7 +8,7 @@ import pytest
 def test_policy_selects_surface_and_isolates_cwd(tmp_path):
     from gateway.session_policy import build_policy, policy_scope
     from agent.runtime_cwd import resolve_agent_cwd
-    from tools.terminal_scope import terminal_env
+    from terminal_backends.terminal_scope import terminal_env
     from persistence.core.errors import AuthorityRefusal
 
     cfg = {'platform_toolsets': {'cli': ['terminal']}}
@@ -181,20 +181,20 @@ def test_provider_change_drops_the_old_providers_context_window(tmp_path):
 
 def test_provider_pick_over_auto_template_sends_its_key_to_its_own_endpoint(tmp_path, monkeypatch):
     """#139018: the install template (`provider: auto` + OpenRouter base_url) plus a Desktop
-    Google AI Studio pick resolved provider=gemini against openrouter.ai, so the Google key went
-    to OpenRouter (401). The frozen route must resolve to Google's own endpoint."""
+    provider pick resolved the picked provider against openrouter.ai, so its key went to
+    OpenRouter (401). The frozen route must resolve to the picked provider's own endpoint."""
     from gateway.session_policy import build_policy
     from hermes_cli.runtime_provider import frozen_runtime_config, resolve_runtime_provider
-    monkeypatch.setenv('GOOGLE_API_KEY', 'sk-google')
+    monkeypatch.setenv('DEEPSEEK_API_KEY', 'sk-deepseek')
     monkeypatch.setenv('OPENROUTER_API_KEY', 'sk-openrouter')
     cfg = {'model': {'default': 'anthropic/claude-opus-4.6', 'provider': 'auto',
                      'base_url': 'https://openrouter.ai/api/v1'}}
-    policy = build_policy(dict(cwd=str(tmp_path), source='gui', model='gemini-flash-latest', provider='gemini'), cfg)
+    policy = build_policy(dict(cwd=str(tmp_path), source='gui', model='deepseek-flash', provider='deepseek'), cfg)
     with frozen_runtime_config(policy.config()):
-        runtime = resolve_runtime_provider(requested='gemini', target_model='gemini-flash-latest')
-    assert (runtime['provider'], runtime['api_key']) == ('gemini', 'sk-google')
+        runtime = resolve_runtime_provider(requested='deepseek', target_model='deepseek-flash')
+    assert (runtime['provider'], runtime['api_key']) == ('deepseek', 'sk-deepseek')
     assert 'openrouter.ai' not in runtime['base_url']
-    assert runtime['base_url'].startswith('https://generativelanguage.googleapis.com/')
+    assert runtime['base_url'].startswith('https://api.deepseek.com/')
 
 
 def test_provider_alias_pick_keeps_the_profiles_endpoint(tmp_path, monkeypatch):

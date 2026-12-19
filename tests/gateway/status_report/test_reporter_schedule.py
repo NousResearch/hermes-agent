@@ -7,6 +7,7 @@ import errno
 import logging
 import os
 import stat
+import threading
 import urllib.error
 
 import pytest
@@ -44,6 +45,10 @@ from tests.waiting import async_wait_until
 
 pytestmark = pytest.mark.asyncio
 
+# The sender's own figure, not part of the contract: a wall-clock jump this long across one sleep of
+# its loop is the machine resuming.
+RESUMED_GAP_S = 5
+
 
 async def test_the_first_report_goes_out_at_once_and_matches_the_contract(clock):
     receiver = Receiver()
@@ -56,7 +61,8 @@ async def test_the_first_report_goes_out_at_once_and_matches_the_contract(clock)
     assert (seen.body["seq"], seen.body["boot_id"]) == (1, reporter.boot_id)
     assert seen.body["status"] == {
         "gateway_running": True, "gateway_state": "running", "gateway_exit_reason": None,
-        "gateway_platforms": {"telegram": {"state": "connected"}}, "nous_session_valid": "valid"}
+        "gateway_platforms": {"telegram": {"state": "connected"}}, "nous_session_valid": "valid",
+        "version": "9.9.9"}
 
 async def test_seq_grows_by_one_per_report_and_boot_id_is_per_sender(clock):
     receiver = Receiver()
@@ -182,14 +188,134 @@ async def test_after_a_freeze_the_next_report_goes_out_at_once(clock):
     running = [True]
     watcher = asyncio.create_task(reporter.run(lambda: running[0], tick=0.01))
     try:
-        await async_wait_until(lambda: len(receiver.requests) == 1, timeout=5, what="the first report")
+        # Its reply acted on, so the next beat is set from the time before the freeze.
+        await async_wait_until(lambda: reporter._due_at > clock.now, timeout=5, what="the first report and its reply")
         clock.advance(6 * 3600)  # thawed hours later: only the wall clock moved
         await async_wait_until(lambda: len(receiver.requests) == 2, timeout=5, what="a report right after the thaw")
     finally:
         running[0] = False
         await asyncio.wait_for(watcher, timeout=5)
 
-    assert [seen.body["seq"] for seen in receiver.requests] == [1, 2]
+    # The wake beat, then the last report of the gateway this test stops.
+    assert [seen.body["seq"] for seen in receiver.requests] == [1, 2, 3]
+    assert [seen.body["status"]["gateway_running"] for seen in receiver.requests] == [True, True, False]
+
+async def _quiet_minute_under_a_watcher(receiver, reporter, watcher) -> None:
+    await async_wait_until(lambda: receiver.answered == 1, timeout=5, what="the first report")
+    reporter.goodbye()
+    await async_wait_until(lambda: receiver.answered == 2, timeout=5, what="the goodbye")
+    await watcher.polls_on()
+    assert receiver.kinds == ["beat", "goodbye"]
+
+async def test_a_machine_that_resumes_inside_the_quiet_minute_reports_at_once(clock):
+    """A suspend can end seconds after it began. The wall clock then shows the suspended time as a
+    jump across one sleep of the loop, and the receiver must not read the gateway as asleep for
+    the rest of the minute."""
+    receiver = Receiver()
+    reporter = make_reporter(receiver)
+    async with Watcher(reporter) as watcher:
+        await _quiet_minute_under_a_watcher(receiver, reporter, watcher)
+
+        clock.advance(RESUMED_GAP_S)
+
+        await async_wait_until(lambda: receiver.kinds == ["beat", "goodbye", "beat"], timeout=5,
+                               what="a beat right after the resume")
+
+async def test_a_clock_step_too_short_for_a_suspend_keeps_the_quiet_minute(clock):
+    receiver = Receiver()
+    reporter = make_reporter(receiver)
+    async with Watcher(reporter) as watcher:
+        await _quiet_minute_under_a_watcher(receiver, reporter, watcher)
+
+        clock.advance(RESUMED_GAP_S - 1)
+        await watcher.polls_on()
+
+        assert receiver.kinds == ["beat", "goodbye"]
+
+async def test_a_loop_that_stalled_before_the_goodbye_is_not_read_as_the_machine_resuming(clock):
+    """The loop can come back from a long stall and the suspend path say goodbye before the
+    watcher has looked at the clock again. That jump is older than the goodbye: taking it for a
+    resume would drop the goodbye of a suspend that then goes ahead."""
+    receiver = Receiver()
+    reporter = make_reporter(receiver)
+    async with Watcher(reporter) as watcher:
+        await async_wait_until(lambda: receiver.answered == 1, timeout=5, what="the first report")
+        await watcher.polls_on()  # the watcher is idle, inside its sleep
+
+        clock.advance(RESUMED_GAP_S + 1)
+        reporter.goodbye()
+        await async_wait_until(lambda: receiver.answered == 2, timeout=5, what="the goodbye")
+        await watcher.polls_on()
+
+        assert receiver.kinds == ["beat", "goodbye"]
+
+@pytest.mark.parametrize("fails", ["its status read", "its lock confirmation"])
+async def test_a_wait_asked_for_in_a_late_goodbye_reply_outlasts_a_wake_beat_that_failed(clock, monkeypatch, fails):
+    """A goodbye can be answered after the beat that says awake stopped waiting for it. When that
+    beat then fails before it is sent, the next one still waits as long as the reply asked."""
+    monkeypatch.setattr("gateway.status_report.reporter._GOODBYE_TIMEOUT_S", 0.05)
+    receiver, on_the_wire, release = Receiver(), threading.Event(), threading.Event()
+    receiver.reply_with(told(RESPONSES["interval_min_s"]), Reply(503, {"Retry-After": "80"}))
+    loop = asyncio.get_running_loop()
+    goodbye, failing, unanswered = [], [], []
+
+    def opener(request, timeout=None):
+        if receiver.kinds == ["beat"]:  # the goodbye: its reply is held back
+            on_the_wire.set()
+            release.wait(timeout=5)
+        return receiver(request, timeout)
+
+    async def the_goodbye_is_answered() -> None:
+        release.set()
+        unanswered.extend((await asyncio.wait(goodbye, timeout=5))[1])
+
+    def fail(what: str) -> bool:
+        if failing != [what]:
+            return False
+        asyncio.run_coroutine_threadsafe(the_goodbye_is_answered(), loop).result(timeout=5)
+        failing.clear()
+        return True
+
+    def source() -> dict:
+        if fail("its status read"):
+            raise OSError(errno.EIO, "Input/output error", FAULT_PATH)
+        return a_status_source()
+
+    def take_the_lock(scope, identity):
+        if fail("its lock confirmation"):
+            return False, None
+        return gateway_status.acquire_scoped_lock(scope, identity)
+
+    monkeypatch.setattr("gateway.status_report.reporter.acquire_scoped_lock", take_the_lock)
+    reporter = make_reporter(opener, source=source)
+    try:
+        async with Watcher(reporter) as watcher:
+            await async_wait_until(lambda: receiver.answered == 1, timeout=5, what="the first report")
+            await watcher.polls_on()
+            reporter.goodbye()
+            await async_wait_until(on_the_wire.is_set, timeout=5, what="the goodbye on the wire")
+            goodbye.extend(reporter._goodbyes)
+            assert len(goodbye) == 1
+
+            failing.append(fails)
+            reporter.awake()
+            await async_wait_until(lambda: not failing, timeout=5, what="the beat that fails")
+            await watcher.polls_on()
+            assert goodbye and not unanswered, "the goodbye's reply did not come before the beat failed"
+            assert receiver.kinds == ["beat", "goodbye"]
+
+            for _ in range(79 // (RESUMED_GAP_S - 1)):  # in steps too short to read as a resume
+                clock.advance(RESUMED_GAP_S - 1)
+                await watcher.polls_on()
+            clock.advance(79 % (RESUMED_GAP_S - 1))
+            await watcher.polls_on()
+            assert receiver.kinds == ["beat", "goodbye"]
+            clock.advance(1)
+
+            await async_wait_until(lambda: receiver.kinds == ["beat", "goodbye", "beat"], timeout=5,
+                                   what="a beat once the wait is over")
+    finally:
+        release.set()
 
 async def test_a_wall_clock_step_back_does_not_silence_reports(clock):
     receiver = Receiver()
@@ -238,9 +364,12 @@ async def test_an_unreadable_profile_env_file_neither_warns_nor_costs_the_status
     await reporter.poll()
     await expect_next_report_at_the_interval(clock, reporter, receiver)
 
-    assert [seen.body["status"] for seen in receiver.requests] == [{
+    resources = {"version", "memory", "disk"}
+    assert [{key: value for key, value in seen.body["status"].items() if key not in resources}
+            for seen in receiver.requests] == [{
         "gateway_running": True, "gateway_state": "running", "gateway_exit_reason": None,
         "gateway_platforms": {}, "nous_session_valid": "unknown"}] * 2
+    assert all(resources <= set(seen.body["status"]) for seen in receiver.requests)
     assert [record.getMessage() for record in caplog.records if record.levelno >= logging.WARNING] == []
 
 async def test_neither_the_url_nor_the_credential_reaches_the_logs(clock, caplog, monkeypatch):

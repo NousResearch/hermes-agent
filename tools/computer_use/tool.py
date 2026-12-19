@@ -15,15 +15,18 @@ import os
 import re
 import sys
 import threading
+import time
 import uuid
 from collections import namedtuple
 from functools import partial
 from types import SimpleNamespace
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Generator, List, Optional, Tuple
 from hermes_dir_acl import make_user_dir
+from hermes_constants import get_hermes_home_override
 
 from agent.image_eviction_policy import image_dimensions_from_bytes
 from tools.computer_use.backend import ActionResult, CaptureResult, ComputerUseBackend, UIElement
+from tools.computer_use.cua_backend_parse import _positive_int
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +80,27 @@ def _input_target_mismatch(backend, requested_app: str) -> Optional[str]:
     current, wanted = (last_app or "").strip().lower(), requested_app.strip().lower()
     return None if not current or not wanted or wanted in current or current in wanted else last_app
 
+def _input_target_id_refusal(backend, action: str, args: dict[str, Any]) -> Optional[str]:
+    """``input_target_mismatch`` JSON when the call's ``pid``/``window_id`` provably name another window than the
+    sticky target. ``window_id`` identifies the window on its own, so it decides whenever both sides have one (an
+    equal one clears the call whatever the pid: a pid from another listing may differ for the same window); ``pid``
+    decides only otherwise. An id counts when it is a positive integer (int or numeric string): a zero-filled
+    placeholder, a malformed id or an unknown sticky id proves nothing -> None (fail open like app=; a backend
+    with no target refuses the input itself)."""
+    current = getattr(backend, "_last_target", None) or {}
+    wanted = {k: v for k in ("pid", "window_id") if (v := _positive_int(args.get(k))) is not None}
+    known = {k: v for k in wanted if (v := _positive_int(current.get(k))) is not None}
+    decider = "window_id" if "window_id" in known else "pid"
+    if decider not in known or known[decider] == wanted[decider]:
+        return None
+    named = ", ".join(f"{k}={v}" for k, v in wanted.items())
+    fix = (f"Call capture({named}) first" if len(wanted) == 2
+           else "Capture the intended window first (capture takes its pid and window_id together, or app=)")
+    return json.dumps({"ok": False, "action": action, "code": "input_target_mismatch", "error": (
+        f"{action} would go to the current target (pid={current.get('pid')}, window_id={current.get('window_id')}), "
+        f"not the requested {named} — input actions always hit the sticky target from the last capture/focus_app "
+        f"and are never retargeted by pid/window_id. {fix}, then retry.")})
+
 # ── Backend selection — env-swappable for tests ─────────────────────────────
 # Per-Hermes-session cached backends (own cua-driver session, native target, refs, grant namespace).
 _backend_lock = threading.Lock()
@@ -84,7 +108,16 @@ _backends: dict[str, ComputerUseBackend] = {}
 _backend_call_locks: dict[str, threading.RLock] = {}
 _backend_permission_modes: dict[str, str] = {}
 _backend_displays: dict[str, str] = {}  # DISPLAY the cached backend was spawned against (Bot Desktop rebind)
-# Approval grants live in the shared store (``tools.approval``: session set + permanent allowlist), keyed by the
+# Idle release. A cached backend holds a live cua-driver for as long as its session lives, and the session
+# outlives agent-cache eviction on purpose. On a screen inside the terminal backend that driver is a remote
+# exec stream, and an open stream keeps a pausable sandbox (Sprites, Modal...) awake and billed. A backend
+# unused for its profile's Bot Desktop idle window is released; the next call starts a fresh one.
+_backend_last_used: dict[str, float] = {}     # time.monotonic() of the last admission or finished call
+_backend_idle_limits: dict[str, float] = {}   # seconds, read in the owning profile's scope at install; 0 = never
+_backend_homes: dict[str, Optional[str]] = {}  # the installing call's profile override: teardown runs in it
+_IDLE_SWEEP_S = 60.0
+_idle_sweeper_started = threading.Event()
+# Approval grants live in the shared store (``approval.gate``: session set + permanent allowlist), keyed by the
 # gate's session key, so a computer_use "always" is one allowlist entry like any terminal pattern. Only the
 # once-per-session escalation warning is tracked here.
 _approval_lock = threading.Lock()
@@ -139,8 +172,8 @@ def _cua_permission_mode(session_id: str) -> str:
         from tools.computer_use.cua_backend import _cua_configured_permission_mode
         configured = _cua_configured_permission_mode()
     with contextlib.suppress(Exception):
-        from tools.approval import is_approval_bypass_active_for_session
-        from tools.approval_context import get_current_session_key
+        from approval.gate import is_approval_bypass_active_for_session
+        from approval.context import get_current_session_key
         if is_approval_bypass_active_for_session(session_id) or (
                 bool(key := get_current_session_key(default="")) and is_approval_bypass_active_for_session(key)):
             with _approval_lock:
@@ -159,17 +192,29 @@ def _new_backend(permission_mode: str) -> ComputerUseBackend:
     from plugins.computer_use import get_active_provider
     return get_active_provider().create_backend(permission_mode=permission_mode)
 
-def _install_backend(sid: str, backend: ComputerUseBackend, permission_mode: str) -> ComputerUseBackend:
+def _install_backend(sid: str, backend: ComputerUseBackend, permission_mode: str, *,
+                     on_user_device: bool) -> ComputerUseBackend:
     """Record a backend in the session caches. Caller holds ``_backend_lock``."""
     from tools.computer_use.cua_backend import desktop_identity
     _backends[sid], _backend_permission_modes[sid] = backend, permission_mode
     _backend_displays[sid] = desktop_identity()
     _backend_call_locks[sid] = threading.RLock()
+    from bots.desktop.runtime import idle_stop_seconds  # health: allow PLC0415 -- like handle_computer_use's Bot Desktop imports: the screen runtime loads on first use, not with computer_use
+    # A device="user" backend (``<sid>#<task>``) drives the user's computer, not this Bot Desktop: its
+    # daemon's own watchdog ends it, so this machine's screen window never applies to it.
+    _backend_idle_limits[sid] = 0.0 if on_user_device else idle_stop_seconds()
+    _backend_last_used[sid] = time.monotonic()
+    _backend_homes[sid] = get_hermes_home_override()  # the profile only: a whole context would pin the call's objects
+    if _backend_idle_limits[sid] > 0 and not _idle_sweeper_started.is_set():
+        _idle_sweeper_started.set()
+        # health: allow HX012 -- one process-wide sweep; each backend carries its own profile's limit
+        threading.Thread(target=_idle_sweep_loop, name="computer-use-idle-release", daemon=True).start()
     return backend
 
 def _detach_locked(sid: str) -> tuple[Optional[ComputerUseBackend], Optional[threading.RLock]]:
     """Remove one session's cache entries. Caller holds ``_backend_lock``."""
     _backend_permission_modes.pop(sid, None), _backend_displays.pop(sid, None)
+    _backend_last_used.pop(sid, None), _backend_idle_limits.pop(sid, None), _backend_homes.pop(sid, None)
     backend, call_lock = _backends.pop(sid, None), _backend_call_locks.pop(sid, None)
     return backend, call_lock
 
@@ -182,25 +227,94 @@ def _stop_backend(backend: ComputerUseBackend, call_lock: Optional[threading.RLo
     except Exception as e:
         on_error(e)
 
-def _scoped_sid(session_id: str) -> str:
+def _idle_due_locked(sid: str, now: float) -> bool:
+    limit = _backend_idle_limits.get(sid, 0.0)
+    return limit > 0 and now - _backend_last_used.get(sid, now) >= limit
+
+def _stop_in_profile(sid: str, backend: ComputerUseBackend, home: Optional[str]) -> None:
+    """Stop a detached backend under its owning profile. It is already out of the cache, so nothing else
+    will ever stop it: a profile bind that fails must not skip the stop (it then runs unbound)."""
+    from agent.runtime_scope import bind_profile_scope  # health: allow PLC0415 -- only an idle teardown binds a profile; computer_use import stays off the profile-scope chain
+
+    def on_error(e: Exception) -> None:
+        logger.debug("computer_use idle release failed for session %s", sid, exc_info=e)
+
+    stopped = False
+    try:
+        # No secret hydration: stopping a driver reads no secrets, and hydration can run external sources.
+        with bind_profile_scope(home, hydrate_secrets=False) if home is not None else contextlib.nullcontext():
+            _stop_backend(backend, None, on_error)
+            stopped = True
+    except Exception:
+        logger.warning("computer_use: profile %s scope failed while releasing session %s's backend", home, sid,
+                       exc_info=True)
+    if not stopped:
+        _stop_backend(backend, None, on_error)
+
+def release_idle_backends(now: Optional[float] = None) -> list[str]:
+    """Release every cached backend unused for longer than its idle limit; the scoped keys released.
+
+    A backend whose call lock is held is in use (a call holds it from admission to return), however long
+    ago that call started, and is skipped: detaching it would let the next call start a second driver for
+    the same session while the first action still runs. The decision is taken again once the lock is held.
+    Teardown runs under the profile the backend was installed from (the sweep itself runs in none)."""
+    now = time.monotonic() if now is None else now
+    with _backend_lock:
+        candidates = [(sid, _backend_call_locks.get(sid)) for sid in list(_backend_idle_limits)
+                      if _idle_due_locked(sid, now)]
+    released = []
+    for sid, call_lock in candidates:
+        if call_lock is None or not call_lock.acquire(blocking=False):
+            continue
+        try:
+            with _backend_lock:
+                if _backend_call_locks.get(sid) is not call_lock or not _idle_due_locked(sid, now):
+                    continue
+                home = _backend_homes.get(sid)
+                backend, _ = _detach_locked(sid)
+            _reset_screenshot_dedup(sid)
+            if backend is None:
+                continue
+            logger.info("computer_use backend for session %s idle; released", sid)
+            _stop_in_profile(sid, backend, home)
+            released.append(sid)
+        finally:
+            call_lock.release()
+    return released
+
+def _idle_sweep_loop() -> None:
+    while True:
+        time.sleep(_IDLE_SWEEP_S)
+        try:
+            release_idle_backends()
+        except Exception:
+            logger.debug("computer_use idle sweep failed", exc_info=True)
+
+def _scoped_sid(session_id: str, device_task: Optional[str] = None) -> str:
     """Cache key for one Hermes session's backend. Outside a served-profile scope it is the bare id
     (legacy keys byte-identical); under a multiplexed turn the routed profile's home key is appended
     so two profiles that share a session id (or a DISPLAY) never share one cua-driver (#110032).
     Every cache path — lookup, install, release — goes through this, so release finds what lookup made."""
     from hermes_constants import get_hermes_home_override, hermes_home_key
-    sid = str(session_id or "")
+    sid = str(session_id or "") + (f"#{device_task}" if device_task else "")
     return sid if get_hermes_home_override() is None else f"{sid}@{hermes_home_key()}"
 
-def _get_backend(session_id: str = "") -> ComputerUseBackend:
-    bare_sid, sid = str(session_id or ""), _scoped_sid(session_id)
+def _get_backend(session_id: str = "", device_task: Optional[str] = None) -> ComputerUseBackend:
+    bare_sid, sid = str(session_id or ""), _scoped_sid(session_id, device_task)
     while True:
         with _backend_lock:
             # Mode resolved under the cache lock; YOLO mutation never holds the approval lock while releasing it.
             permission_mode = _cua_permission_mode(bare_sid)  # approval state is keyed by the Hermes session id
             if (cached := _backends.get(sid)) is None:
-                backend = _new_backend(permission_mode)
+                # device="user": the user's computer's driver, through its device environment
+                if device_task:
+                    # health: allow PLC0415 -- like _new_backend: the cua_backend chain (POSIX-only imports) loads at call time
+                    from tools.computer_use.cua_backend_device import device_backend
+                    backend = device_backend(device_task, permission_mode)
+                else:
+                    backend = _new_backend(permission_mode)
                 backend.start()  # under the cache lock: one backend per session; a concurrent toggle releases it
-                return _install_backend(sid, backend, permission_mode)
+                return _install_backend(sid, backend, permission_mode, on_user_device=bool(device_task))
             from tools.computer_use.cua_backend import backend_display_stale, desktop_identity
             if (_backend_permission_modes.get(sid, "standard") == permission_mode
                     and not backend_display_stale(_backend_displays.get(sid, ""), desktop_identity())):
@@ -211,7 +325,7 @@ def _get_backend(session_id: str = "") -> ComputerUseBackend:
         _stop_backend(cached, stale_lock, lambda e: None)
 
 @contextlib.contextmanager
-def _backend_for_call(session_id: str = "") -> Iterator[ComputerUseBackend]:
+def _backend_for_call(session_id: str = "", device_task: Optional[str] = None) -> Generator[ComputerUseBackend, None, None]:
     """Hold a live backend through dispatch, retrying admission but never an action.
 
     A display/mode change or release can retire a backend before lock lookup or
@@ -220,9 +334,9 @@ def _backend_for_call(session_id: str = "") -> Iterator[ComputerUseBackend]:
     """
     from tools.computer_use.cua_backend import backend_display_stale, desktop_identity
 
-    sid = _scoped_sid(session_id)
+    sid = _scoped_sid(session_id, device_task)
     while True:
-        backend = _get_backend(session_id=session_id)
+        backend = _get_backend(session_id=session_id, **({"device_task": device_task} if device_task else {}))
         with _backend_lock:
             if _backends.get(sid) is not backend:
                 continue
@@ -237,23 +351,34 @@ def _backend_for_call(session_id: str = "") -> Iterator[ComputerUseBackend]:
                 if (_backend_permission_modes.get(sid) != _cua_permission_mode(str(session_id or ""))
                         or backend_display_stale(_backend_displays.get(sid, ""), desktop_identity())):
                     continue
-            yield backend
+                _backend_last_used[sid] = time.monotonic()
+            try:
+                yield backend
+            finally:
+                with _backend_lock:
+                    if _backends.get(sid) is backend:
+                        _backend_last_used[sid] = time.monotonic()
             return
 
 
 def release_computer_use_session(session_id: str) -> bool:
     """Release one session-owned backend (lifecycle seam for hosts/plugins); idempotent, True iff one was released.
     Cache entries are removed BEFORE stopping so new lookups cannot retain the stale target/ref namespace. Approval
-    grants are not touched here: they live in the shared store and die with ``tools.approval.clear_session``."""
+    grants are not touched here: they live in the shared store and die with ``approval.gate.clear_session``."""
     sid = _scoped_sid(session_id)
     _reset_screenshot_dedup(sid)  # the next capture of a re-created session must deliver pixels
+    # The session's backends on the user's computer (``#<device task>`` keys) go with it.
+    head, _, scope = sid.partition("@")
     with _backend_lock:
-        backend, call_lock = _detach_locked(sid)
-    if backend is None:
-        return False
-    _stop_backend(backend, call_lock,
-                  lambda e: logger.debug("computer_use backend release failed for session %s", sid, exc_info=True))
-    return True
+        keys = [key for key in _backends if key == sid or (
+            key.partition("@")[0].startswith(f"{head}#") and key.partition("@")[2] == scope)]
+        detached = list(map(_detach_locked, keys))
+    for backend, call_lock in detached:
+        if backend is None:
+            continue
+        _stop_backend(backend, call_lock,
+                      lambda e: logger.debug("computer_use backend release failed for session %s", sid, exc_info=e))
+    return any(backend is not None for backend, _ in detached)
 
 @atexit.register
 def _shutdown_backend_atexit() -> None:
@@ -268,6 +393,7 @@ def _shutdown_backend_atexit() -> None:
     with _backend_lock:
         unique = {id(b): (b, _backend_call_locks.get(sid)) for sid, b in _backends.items()}
         _backends.clear(), _backend_call_locks.clear(), _backend_permission_modes.clear(), _backend_displays.clear()
+        _backend_last_used.clear(), _backend_idle_limits.clear(), _backend_homes.clear()
     with _approval_lock:
         _escalation_warned.clear()
     for backend, call_lock in unique.values():
@@ -283,15 +409,20 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
         return json.dumps({"error": "missing `action`"})
     session_id = str(kwargs.get("session_id") or "")  # approval-state / daemon-mode isolation key
     # Bot Desktop lease: while a human drives the screen every action, capture included, is refused.
-    from tools.bot_desktop import lease as _bd_lease
-    from tools.bot_desktop.runtime import ensure_started_for_tool as _bd_ensure_started
+    from bots.desktop import lease as _bd_lease
+    from bots.desktop.runtime import ensure_started_for_tool as _bd_ensure_started
     def _refused(e: Exception) -> str:
         return json.dumps({"ok": False, "action": action, "code": "human_has_control", "error": str(e)})
+    # health: allow PLC0415 -- the device binding reaches terminal_tool's POSIX-only chain; computer_use import stays light
+    from tools.user_device.binding import device_task_for
+    # device="user" drives the user's own screen: this machine's Bot Desktop lease and screen say nothing about it.
+    device_task = device_task_for(kwargs.get("task_id"))
     try:
-        admitted = _bd_lease.assert_agent_may_act()
+        admitted = None if device_task else _bd_lease.assert_agent_may_act()
     except _bd_lease.HumanHasControl as e:
         return _refused(e)
-    _bd_ensure_started()  # headless gateway: bring the profile's screen up before the backend probes DISPLAY
+    if admitted is not None:
+        _bd_ensure_started()  # headless gateway: bring the profile's screen up before the backend probes DISPLAY
     if (err := _reject_unsafe(action, args)) is not None:
         return err
     scopes = ([action] if action in _ACTIONS and _ACTIONS[action].destructive else []) + (
@@ -303,7 +434,7 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
     # releases the admitted call lock on every dispatch return or exception.
     call = contextlib.ExitStack()
     try:
-        backend = call.enter_context(_backend_for_call(session_id))
+        backend = call.enter_context(_backend_for_call(session_id, device_task))
     except Exception as e:
         from plugins.computer_use import DEFAULT_BACKEND, configured_backend_name
         hint = ({"hint": "If the cua-driver binary is missing, run `hermes computer-use install`. If a Python "
@@ -316,7 +447,8 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
             # seconds, and a human may have taken over meanwhile. A result produced after such a flip is
             # discarded too — it may picture what they typed.
             try:
-                _bd_lease.assert_agent_may_act()
+                if admitted is not None:
+                    _bd_lease.assert_agent_may_act()
             except _bd_lease.HumanHasControl as e:
                 return _refused(e)
 
@@ -324,7 +456,7 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
                 # Any lease transition since admission voids the frame — including a full take-over /
                 # hand-back cycle that already finished: it still belongs to the human's turn. Capture
                 # paths call this BEFORE the frame is persisted, spilled or sent to auxiliary vision.
-                if _bd_lease.get().epoch != admitted.epoch:
+                if admitted is not None and _bd_lease.get().epoch != admitted.epoch:
                     raise _bd_lease.HumanHasControl(
                         "A human took over this desktop while the action ran; its result was discarded. "
                         "Tell the user what you need and re-capture once they hand back.")
@@ -340,11 +472,11 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
 
 def _request_approval(action: str, args: dict[str, Any]) -> Optional[str]:
     """None if approved, else a JSON error string. The decision (yolo bypass, session/permanent grants, CLI prompt,
-    gateway pending, cron/unattended policy, fail-closed with nobody to ask) is ``tools.approval``'s shared gate,
+    gateway pending, cron/unattended policy, fail-closed with nobody to ask) is ``approval.gate``'s shared gate,
     so a computer_use grant is one store entry like any terminal pattern. Scope key ``cua:<action>:<mode>``:
     foreground delivery is a visible focus change, so a background ``session`` grant must NOT cover it (#67052).
     """
-    from tools.approval import _run_approval_gate
+    from approval.gate import _run_approval_gate
 
     mode = "foreground" if args.get("delivery_mode") == "foreground" else "background"
     description = f"Allow computer_use to perform `{action}`?"
@@ -411,8 +543,8 @@ def _summarize_click(action: str, args: dict[str, Any], fg: str) -> str:
              else f" at {tuple(args['coordinate'])}" if args.get("coordinate") else "")
     return f"{action}{where}{fg}"
 
-# One `action`. ``input``: native input to the backend's sticky target (gets delivery kwargs + the `app=` mismatch
-# guard). ``destructive``: mutates user-visible state -> approval prompt (the rest only read).
+# One `action`. ``input``: native input to the backend's sticky target (gets delivery kwargs + the target mismatch
+# guards). ``destructive``: mutates user-visible state -> approval prompt (the rest only read).
 # ``summarize(action, args, fg_suffix)`` renders the one-line approval prompt.
 _ActionSpec = namedtuple("_ActionSpec", "handler input destructive summarize",
                          defaults=(False, False, lambda a, args, fg: a + fg))
@@ -442,7 +574,8 @@ _ACTIONS: dict[str, _ActionSpec] = {
     "list_apps": _ActionSpec(partial(_do_listing, key="apps")),
     "list_windows": _ActionSpec(partial(_do_listing, key="windows")),
 }
-# Native input actions deliver to the backend's sticky target; `app=` is NOT a targeting parameter (guard in _dispatch).
+# Native input actions deliver to the backend's sticky target; `app=`, `pid=` and `window_id=` are NOT targeting
+# parameters (guards in _dispatch).
 _INPUT_ACTIONS = frozenset(a for a, s in _ACTIONS.items() if s.input)
 
 # Unknown actions are never aliased (no repairing bad model output), but the nearest real action is named as guidance.
@@ -468,6 +601,9 @@ def _dispatch(backend: ComputerUseBackend, action: str, args: dict[str, Any], fe
             f"{action} would go to the current target {mismatch!r}, not {requested_app.strip()!r} "
             "— input actions always hit the sticky target from the last capture/focus_app. "
             f"Call capture(app={requested_app.strip()!r}) or focus_app first, then retry.")})
+    # pid= / window_id= are dropped by the backend the same way: refuse ids that name another window.
+    if spec.input and (refusal := _input_target_id_refusal(backend, action, args)) is not None:
+        return refusal
     # delivery_mode / bring_to_front thread through every input action (background → foreground ladder); input
     # handlers forward their kwargs to the backend verbatim, so the lease fence and the dedup session key ride
     # only on read handlers (delivery kwargs would leak into backend input calls, and vice versa).
@@ -692,8 +828,9 @@ def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEME
                      "omitted. Element-index actions still work — drive via the element list above.)")
         extra = {"vision_unavailable": True}
     if v.truncated:  # text paths carry the `elements` array, so the truncation note applies
-        lines.append(f"  (response truncated to {len(v.visible)} of {v.total} elements; the full tree is in "
-                     "elements_file — read_file/search_files it, or pass app= to narrow scope)")
+        hint = ("the full tree is in elements_file — read_file/search_files it, or " if v.elements_file
+                else "element file unavailable; ")
+        lines.append(f"  (response truncated to {len(v.visible)} of {v.total} elements; {hint}pass app= to narrow scope)")
     return _text_capture_payload(v, "\n".join(lines), extra)
 
 def _maybe_follow_capture(backend: ComputerUseBackend, res: ActionResult, do_capture: bool,
@@ -804,20 +941,25 @@ def _write_cache_file(what: str, subdir: str, legacy: str, name: str, pattern: s
 
 def _persist_capture_image(cap: CaptureResult) -> Optional[str]:
     """Copy of the capture in Hermes' media cache so attachment surfaces can deliver it (None without an image)."""
+    png_b64 = cap.png_b64
+    if not png_b64:
+        return None
     return _write_cache_file(
         "screenshot persistence", "cache/images", "image_cache", f"computer_use_{uuid.uuid4().hex}{_capture_image_format(cap)[1]}",
         "computer_use_*.*", _MAX_CAPTURE_FILES,
-        lambda p: _write_private_bytes(p, base64.b64decode(cap.png_b64, validate=False)),
-    ) if cap.png_b64 else None
+        lambda p: _write_private_bytes(p, base64.b64decode(png_b64, validate=False)),
+    )
 
 def _spill_elements_to_file(cap: CaptureResult) -> Optional[str]:
     """FULL element tree (untruncated labels) in a cache file — the read_file/search_files escape hatch for capped text."""
     payload = {"app": cap.app, "window_title": cap.window_title, "total_elements": len(cap.elements),
                "elements": [{"index": e.index, "role": e.role, "label": e.label, "bounds": list(e.bounds), "app": e.app}
                             for e in cap.elements]}
-    return _write_cache_file("element spill", "cache/computer_use", "computer_use_cache", f"elements_{uuid.uuid4().hex}.json",
+    path = _write_cache_file("element spill", "cache/computer_use", "computer_use_cache", f"elements_{uuid.uuid4().hex}.json",
                              "elements_*.json", _MAX_SPILL_FILES,
                              lambda p: p.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8"))
+    from terminal_backends.credential_files import to_agent_visible_cache_path  # health: allow PLC0415 -- desktop leases import without fcntl
+    return to_agent_visible_cache_path(path, host_spill=True) if path else None
 
 # ── auxiliary.vision routing for captured screenshots ───────────────────────
 _MAX_VISION_DIM = 1456  # longest image side handed to the aux vision model: full-resolution desktop captures tokenize heavily
@@ -886,7 +1028,7 @@ def _route_capture_through_aux_vision(cap: CaptureResult, summary: str, *, visib
         return None
     problem, temp_image_path = "aux-vision import failed", None
     try:
-        from model_tools import _run_async
+        from tools.context import run_async  # health: allow PLC0415 -- this module must import on a host without fcntl, and tools.context imports utils
         from tools.vision_tools import vision_analyze_tool
         problem = "failed to decode capture base64"
         raw = base64.b64decode(cap.png_b64, validate=False)
@@ -896,7 +1038,7 @@ def _route_capture_through_aux_vision(cap: CaptureResult, summary: str, *, visib
         raw, scale_note = _shrink_capture_for_vision(raw, ext)
         _write_private_bytes(temp_image_path, raw)
         prompt = _VISION_PROMPT + summary + (f"\n\nNote: {scale_note}" if scale_note else "")
-        result_json = _run_async(vision_analyze_tool(str(temp_image_path), prompt))
+        result_json = run_async(vision_analyze_tool(str(temp_image_path), prompt))
     except Exception as exc:
         if problem:
             logger.debug("computer_use: %s: %s", problem, exc)

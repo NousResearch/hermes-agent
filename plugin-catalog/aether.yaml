@@ -1,22 +1,22 @@
 name: aether
 title: Aether
 repo: https://github.com/abundantbeing/aether
-sha: 71129b31958f6378a50ce955951d8ad68014c7ed
-version: "0.1.0"
-description: "Living themes for Hermes Desktop: ask Hermes for any look and it paints a full palette plus an animated WebGL scene behind your chats, or pick one of eighteen scenes, put any of ten finishes on it, recolour it in an editor that keeps text readable, let the scene react to the pointer, and switch to or recolour the theme plugins you already have from other creators. Disclosure — no network calls of its own, no telemetry, no credentials or API keys; themes Hermes makes are stored in the profile's plugin-data; picking Inter, IBM Plex Sans, Space Grotesk or Courier Prime as a theme font loads it from Google Fonts through Hermes Desktop's own theme typography; with pointer reaction on, the Desktop half listens to pointer movement and clicks inside the Hermes window, records nothing and sends nothing; to credit other creators' themes, the agent half reads the installed plugins' plugin.yaml, Desktop script and one picture from their own folders, read only and local only."
+sha: afce481adaf47148c089d8dd24c82539a5b83c62
+version: "0.2.0"
+description: "Living themes for Hermes Desktop, in both its classic look and the redesign: ask Hermes for any look and it paints a full palette plus an animated WebGL scene behind your chats, with the sidebar on glass over it, or pick one of eighteen scenes, put any of ten finishes on it, recolour it in an editor that keeps text readable, let the scene react to the pointer, and switch to or recolour the theme plugins you already have from other creators. Disclosure — no network calls of its own, no telemetry, no credentials or API keys; themes Hermes makes are stored in the profile's plugin-data; picking Inter, IBM Plex Sans, Space Grotesk or Courier Prime as a theme font loads it from Google Fonts through Hermes Desktop's own theme typography; with pointer reaction on, the Desktop half listens to pointer movement and clicks inside the Hermes window, records nothing and sends nothing; to credit other creators' themes, the agent half reads the installed plugins' plugin.yaml, Desktop script and one picture from their own folders, read only and local only."
 maintainer: abundantbeing
 tier: community
 category: desktop
 requires_hermes: ">=0.23.1"
 docs_url: https://github.com/abundantbeing/aether#readme
-image: https://raw.githubusercontent.com/abundantbeing/aether/71129b31958f6378a50ce955951d8ad68014c7ed/docs/catalog-cover.jpg
+image: https://raw.githubusercontent.com/abundantbeing/aether/a51475051c14e46e124b3114ceca7120d851f57b/docs/catalog-cover.jpg
 screenshots:
-  - https://raw.githubusercontent.com/abundantbeing/aether/71129b31958f6378a50ce955951d8ad68014c7ed/docs/screenshots/hero-agent-theme.png
-  - https://raw.githubusercontent.com/abundantbeing/aether/71129b31958f6378a50ce955951d8ad68014c7ed/docs/screenshots/gallery.png
-  - https://raw.githubusercontent.com/abundantbeing/aether/71129b31958f6378a50ce955951d8ad68014c7ed/docs/screenshots/customise.png
-  - https://raw.githubusercontent.com/abundantbeing/aether/71129b31958f6378a50ce955951d8ad68014c7ed/docs/screenshots/pointer-well.png
-  - https://raw.githubusercontent.com/abundantbeing/aether/71129b31958f6378a50ce955951d8ad68014c7ed/docs/screenshots/other-creators.png
-  - https://raw.githubusercontent.com/abundantbeing/aether/71129b31958f6378a50ce955951d8ad68014c7ed/docs/screenshots/presets.png
+  - https://raw.githubusercontent.com/abundantbeing/aether/a51475051c14e46e124b3114ceca7120d851f57b/docs/screenshots/hero-agent-theme.png
+  - https://raw.githubusercontent.com/abundantbeing/aether/a51475051c14e46e124b3114ceca7120d851f57b/docs/screenshots/redesign-side-by-side.png
+  - https://raw.githubusercontent.com/abundantbeing/aether/a51475051c14e46e124b3114ceca7120d851f57b/docs/screenshots/gallery.png
+  - https://raw.githubusercontent.com/abundantbeing/aether/a51475051c14e46e124b3114ceca7120d851f57b/docs/screenshots/customise.png
+  - https://raw.githubusercontent.com/abundantbeing/aether/a51475051c14e46e124b3114ceca7120d851f57b/docs/screenshots/pointer-well.png
+  - https://raw.githubusercontent.com/abundantbeing/aether/a51475051c14e46e124b3114ceca7120d851f57b/docs/screenshots/presets.png
 readme: true
 platforms: []
 capabilities:

@@ -19,6 +19,8 @@ import pytest
 
 from hermes_cli import plugins_cmd
 from tests.pm.test_plugin_survival_contract import _uv_available, admission_env
+from tests._fixtures.provider_registry_isolation import forget_discovery as _clear_provider_caches
+from tests._fixtures.provider_registry_isolation import isolated_provider_registry
 
 pytestmark = pytest.mark.skipif(not _uv_available(), reason="uv not on PATH")
 
@@ -33,24 +35,11 @@ _PROVIDER_SOURCE = textwrap.dedent(
 )
 
 
-def _clear_provider_caches():
-    import providers
-
-    providers._REGISTRY.clear()
-    providers._ALIASES.clear()
-    providers._PROVIDER_LIST_CACHE = None
-    providers._discovered = False
-    for mod in list(sys.modules):
-        if mod.startswith(("plugins.model_providers", "_hermes_user_provider")):
-            del sys.modules[mod]
-
-
 @pytest.fixture
 def world(admission_env):  # health: allow F811 -- pytest injects the imported admission_env fixture by parameter name
     _root, home = admission_env
-    _clear_provider_caches()
-    yield home
-    _clear_provider_caches()
+    with isolated_provider_registry():
+        yield home
 
 
 def _git_repo(path: Path, name: str, *, provider: bool) -> Path:

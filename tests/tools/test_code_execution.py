@@ -93,12 +93,12 @@ class TestSandboxRequirements(unittest.TestCase):
 
 class TestInterruptedOutput(unittest.TestCase):
     def tearDown(self):
-        from tools.interrupt import set_interrupt
+        from tools.context import set_interrupt
 
         set_interrupt(False)
 
     def test_uses_recorded_interrupt_source(self):
-        from tools.interrupt import set_interrupt
+        from tools.context import set_interrupt
 
         set_interrupt(True, reason="superseded by a new live turn")
 
@@ -114,6 +114,18 @@ class TestHermesToolsGeneration(unittest.TestCase):
         src = generate_hermes_tools_module(list(SANDBOX_ALLOWED_TOOLS))
         for tool in SANDBOX_ALLOWED_TOOLS:
             self.assertIn(f"def {tool}(", src)
+
+    def test_patch_stub_keeps_its_positional_order(self):
+        """Scripts written against the stub call it positionally; the order is a public contract."""
+        ns = {}
+        exec(generate_hermes_tools_module(["patch"], transport="file"), ns)
+        ns["_call"] = lambda name, args: args
+        self.assertEqual(ns["patch"]("f.py", "old", "new", False, "replace"),
+                         {"path": "f.py", "old_string": "old", "new_string": "new", "replace_all": False,
+                          "mode": "replace", "patch": None, "cross_profile": False})
+        sent = ns["patch"](None, None, None, False, "patch", "*** Begin Patch")
+        self.assertEqual((sent["patch"], sent["cross_profile"]), ("*** Begin Patch", False))
+        self.assertIsNone(ns["patch"](patch="*** Begin Patch")["mode"])
 
 
 
@@ -310,7 +322,7 @@ class TestExecuteCode(unittest.TestCase):
 
     def _run(self, code, enabled_tools=None):
         """Helper: run code with mocked handle_function_call."""
-        with patch("model_tools.handle_function_call", side_effect=_mock_handle_function_call):
+        with patch("tools.calls.handle_function_call", side_effect=_mock_handle_function_call):
             result = execute_code(
                 code=code,
                 task_id="test-task",
@@ -401,7 +413,7 @@ else:
                 function_name, function_args, task_id=task_id, user_task=user_task
             )
 
-        with patch("model_tools.handle_function_call", side_effect=slow_mock):
+        with patch("tools.calls.handle_function_call", side_effect=slow_mock):
             raw = execute_code(
                 code=code,
                 task_id="test-concurrent",
@@ -496,7 +508,7 @@ class TestStubSchemaDrift(unittest.TestCase):
 
         # Import the registry and trigger tool registration
         from tools.registry import registry
-        import tools.file_tools
+        import tools.builtin.files.tool
         import tools.web_tools
 
         for tool_name, (sig, doc, args_expr) in _TOOL_STUBS.items():
@@ -560,6 +572,34 @@ class TestStubSchemaDrift(unittest.TestCase):
 # build_execute_code_schema
 # ---------------------------------------------------------------------------
 
+@pytest.mark.parametrize("timeout", [0, -1])
+def test_schema_does_not_promise_a_nonpositive_deadline(monkeypatch, timeout):
+    from tools import code_execution_tool
+
+    monkeypatch.setattr(code_execution_tool, "_load_config", lambda: {"timeout": timeout, "max_tool_calls": 2})
+    assert "configured timeout, max 2 tool calls" in code_execution_tool._schema_limits()
+    monkeypatch.setattr(code_execution_tool, "_load_config", lambda: {"max_tool_calls": -3})
+    assert "configured tool limit" in code_execution_tool._schema_limits()
+
+
+def test_session_schema_matches_configured_execution_limits(tmp_path, monkeypatch):
+    from tools.schemas import _rewrite_execute_code
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    config = tmp_path / "config.yaml"
+    config.write_text("code_execution: {timeout: 90, max_tool_calls: 2}\n", encoding="utf-8")
+    definition = _rewrite_execute_code({}, {"read_file"})
+    assert definition is not None
+    desc = definition["function"]["description"]
+    assert "90-second timeout, max 2 tool calls per call" in desc
+    result = json.loads(execute_code(
+        f"from hermes_tools import read_file\nprint([bool(read_file({__file__!r}).get('error')) for _ in range(3)])",
+        task_id="limits", enabled_tools=["read_file"],
+    ))
+    assert result["tool_calls_made"] == 2
+    assert result["output"].strip() == "[False, False, True]"
+
+
 class TestBuildExecuteCodeSchema(unittest.TestCase):
     """Tests for build_execute_code_schema — the dynamic schema generator."""
 
@@ -609,7 +649,7 @@ class TestEnvVarFiltering(unittest.TestCase):
         try:
             if extra_env:
                 os.environ.update(extra_env)
-            with patch("model_tools.handle_function_call", return_value='{}'), \
+            with patch("tools.calls.handle_function_call", return_value='{}'), \
                  patch("tools.code_execution_tool._load_config",
                        return_value={"timeout": 10, "max_tool_calls": 50}):
                 # reset=True: a session kernel's env is frozen at spawn, so
@@ -731,7 +771,7 @@ class TestExecuteCodeEdgeCases(unittest.TestCase):
         ImportError. Previously ``[]`` was conflated with ``None`` and
         broadened to every sandbox tool (#84271)."""
         code = "from hermes_tools import terminal\nprint('should not reach')\n"
-        with patch("model_tools.handle_function_call",
+        with patch("tools.calls.handle_function_call",
                    side_effect=_mock_handle_function_call):
             result = json.loads(execute_code(
                 code, task_id="test-empty-deny-all",
@@ -750,7 +790,7 @@ class TestExecuteCodeEdgeCases(unittest.TestCase):
         back to every sandbox tool — the exact authenticated manifest is used,
         and an empty intersection denies all (#84271)."""
         code = "from hermes_tools import terminal\nprint('fallback')\n"
-        with patch("model_tools.handle_function_call",
+        with patch("tools.calls.handle_function_call",
                    side_effect=_mock_handle_function_call):
             result = json.loads(execute_code(
                 code, task_id="test-nonoverlap",
@@ -773,7 +813,7 @@ class TestExecuteCodeEdgeCases(unittest.TestCase):
             "r = terminal('echo hi')\n"
             "print(r.get('output', ''))\n"
         )
-        with patch("model_tools.handle_function_call",
+        with patch("tools.calls.handle_function_call",
                    side_effect=_mock_handle_function_call):
             result = json.loads(execute_code(
                 code, task_id="test-none-default",
@@ -851,7 +891,7 @@ class TestInterruptHandling(unittest.TestCase):
     def test_interrupt_event_stops_execution(self):
         """When interrupt is set for the execution thread, execute_code should stop."""
         code = "import time; time.sleep(60); print('should not reach')"
-        from tools.interrupt import set_interrupt
+        from tools.context import set_interrupt
 
         # Capture the main thread ID so we can target the interrupt correctly.
         # execute_code runs in the current thread; set_interrupt needs its ID.
@@ -866,7 +906,7 @@ class TestInterruptHandling(unittest.TestCase):
         t.start()
 
         try:
-            with patch("model_tools.handle_function_call",
+            with patch("tools.calls.handle_function_call",
                         return_value=json.dumps({"ok": True})), \
                  patch("tools.code_execution_tool._load_config",
                        return_value={"timeout": 30, "max_tool_calls": 50}):
@@ -885,7 +925,7 @@ class TestHeadTailTruncation(unittest.TestCase):
     """Tests for head+tail truncation of large stdout in execute_code."""
 
     def _run(self, code):
-        with patch("model_tools.handle_function_call", side_effect=_mock_handle_function_call):
+        with patch("tools.calls.handle_function_call", side_effect=_mock_handle_function_call):
             result = execute_code(
                 code=code,
                 task_id="test-task",
@@ -1050,7 +1090,7 @@ class TestRpcTokenAuthorization(unittest.TestCase):
 
         def _run():
             with patch(
-                "model_tools.handle_function_call",
+                "tools.calls.handle_function_call",
                 side_effect=_mock_handle_function_call,
             ):
                 _rpc_server_loop(

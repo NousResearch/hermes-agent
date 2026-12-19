@@ -196,8 +196,9 @@ class FakeHost(SystemHost):
     def stray_gateway(self, pid):
         return {"pid": pid, "start_time": 1, "idle_exit": False, "chats": 0, "unit": None, **self.stray.get(pid, {})}
 
-    def stop_stray_gateway(self):
+    def stop_stray_gateway(self, checked):
         self._change("stop_stray_gateway")
+        assert checked == self.stray_pid  # only the gateway the move checked
         pid, self.stray_pid = self.stray_pid, None
         return pid
 
@@ -347,7 +348,7 @@ def home(tmp_path, monkeypatch):
 
 def _args(**kw):
     base = dict(backends=True, apply=True, restore=False, status=False, dry_run=False, yes=True, json=False,
-                address=None, keep_webapp_address=False, force_interrupt=False, detach=False, multiplex=False)
+                force_interrupt=False, detach=False, multiplex=False)
     return SimpleNamespace(**{**base, **kw})
 
 
@@ -431,17 +432,18 @@ def test_a_running_turn_blocks_unless_force_interrupt(home, capsys):
     _nothing_changed(home, before)
 
 
-def test_an_address_that_matches_no_backend_blocks(home, capsys):
-    code, out = _plan(FakeHost(home), capsys, address="127.0.0.1:9999")
-    assert code == engine.EXIT_BLOCKED and out["plan"]["blockers"]
-
-
-def test_an_explicit_address_needs_a_backend_even_if_the_inventory_is_empty(home, capsys, monkeypatch):
+@pytest.mark.parametrize("state", ["disabled", "static", "enabled", "enabled-runtime"])
+def test_only_a_competing_owner_vetoes_the_move(home, capsys, monkeypatch, state):
     host = FakeHost(home)
-    monkeypatch.setattr(host, "backends", list)
-    assert _plan(host, capsys)[0] == engine.EXIT_OK
-    code, out = _plan(host, capsys, address="127.0.0.1:9999")
-    assert code == engine.EXIT_BLOCKED and out["plan"]["blockers"]
+    items = host.backends() + [BackendItem(supervisor="systemd", running=False, unit="old.service", scope="user",
+                                          state=state, this_home=True)]
+    monkeypatch.setattr(host, "backends", lambda: items)
+    monkeypatch.setattr(host, "unit_environment", lambda *_: ({"HERMES_HOME": str(home)}, None))
+    code, out = _plan(host, capsys)
+    if state.startswith("enabled"):
+        assert code == engine.EXIT_BLOCKED and "old.service" in str(out["plan"]["blockers"])
+    else:
+        assert code == engine.EXIT_OK and out["plan"]["old_address"] == "0.0.0.0:9119"
 
 
 def test_mixed_supervisors_require_a_unique_selection(home, capsys, monkeypatch):
@@ -451,11 +453,7 @@ def test_mixed_supervisors_require_a_unique_selection(home, capsys, monkeypatch)
     monkeypatch.setattr(host, "backends", lambda: items)
     code, out = _plan(host, capsys)
     assert code == engine.EXIT_BLOCKED and out["plan"]["unsupported"] == []
-    # Picking one with --address still leaves the other as a second session owner: apply refuses (exit 3).
-    code, out = _plan(host, capsys, address="127.0.0.1:9119")
-    assert code == engine.EXIT_BLOCKED
-    assert any("Another old backend also serves this home: container" in b for b in out["plan"]["blockers"])
-    assert _plan(host, capsys, address="0.0.0.0:9119")[0] == engine.EXIT_UNSUPPORTED
+    assert "stop and disable" in str(out["plan"]["blockers"])
 
 
 @pytest.mark.parametrize(("supervisor", "scope"), [("nix-systemd", "system"), ("nix-launchd", "gui/501"), ("s6", None),
@@ -709,13 +707,13 @@ def test_a_backend_whose_command_line_cannot_be_read_gets_no_invented_address(ho
 # --- round 3: the gateway's effective Webapp settings, systemd's environment precedence, unknown addresses
 
 
-def _webapp_conflict(home, capsys, monkeypatch, config_webapp, *, env=None, managed=None, keep=False):
+def _webapp_conflict(home, capsys, monkeypatch, config_webapp, *, env=None, managed=None):
     for k, v in (env or {}).items():
         monkeypatch.setenv(k, v)
     from hermes_cli import managed_scope
     monkeypatch.setattr(managed_scope, "load_managed_config", lambda **_: dict(managed or {}))
     (home / "config.yaml").write_text("model:\n  default: fake-model\n" + config_webapp, encoding="utf-8")
-    return _plan(FakeHost(home, host="127.0.0.1"), capsys, keep_webapp_address=keep)
+    return _plan(FakeHost(home, host="127.0.0.1"), capsys)
 
 
 def test_the_webapp_settings_are_the_gateways_after_var_expansion(home, capsys, monkeypatch):
@@ -723,11 +721,8 @@ def test_the_webapp_settings_are_the_gateways_after_var_expansion(home, capsys, 
     env = {"WEB_BIND": "127.0.0.1"}
 
     code, out = _webapp_conflict(home, capsys, monkeypatch, webapp, env=env)
-    assert code == engine.EXIT_BLOCKED
-    assert any("already enabled on 127.0.0.1:9200" in b for b in out["plan"]["blockers"])
-
-    code, out = _webapp_conflict(home, capsys, monkeypatch, webapp, env=env, keep=True)
-    assert code == engine.EXIT_OK and out["plan"]["new_address"] == "127.0.0.1:9200"
+    assert code == engine.EXIT_OK and out["plan"]["new_address"] == "127.0.0.1:9119"
+    assert "from 127.0.0.1:9200" in str(out["plan"]["notices"])
 
 
 def test_the_webapp_settings_include_the_managed_overlay(home, capsys, monkeypatch):
@@ -736,7 +731,7 @@ def test_the_webapp_settings_include_the_managed_overlay(home, capsys, monkeypat
     code, out = _webapp_conflict(home, capsys, monkeypatch, "", managed=managed)
 
     assert code == engine.EXIT_BLOCKED
-    assert any("already enabled on 127.0.0.1:9300" in b for b in out["plan"]["blockers"])
+    assert any("managed config" in b for b in out["plan"]["blockers"])
 
 
 def test_unit_environment_follows_systemd_precedence(tmp_path, monkeypatch):
@@ -1012,14 +1007,13 @@ def _webapp(home, block):
     (home / "config.yaml").write_text("model:\n  default: fake-model\nwebapp:\n" + block, encoding="utf-8")
 
 
-def test_a_by_hand_move_blocks_when_the_webapp_is_already_enabled_elsewhere(home, capsys):
+def test_a_by_hand_move_also_adopts_the_old_backend_address(home, capsys):
     _webapp(home, "  enabled: true\n  host: 127.0.0.1\n  port: 9200\n")
 
     code, out = _plan(ManualHost(home, host="127.0.0.1"), capsys)
 
-    assert code == engine.EXIT_BLOCKED and any("already enabled on 127.0.0.1:9200" in b for b in out["plan"]["blockers"])
-    (entry,) = out["plan"]["unsupported"]
-    assert entry["steps"] == []  # nothing that would set webapp.port 9119 over the Webapp on 9200
+    assert code == engine.EXIT_UNSUPPORTED
+    assert "webapp.port: 9119" in out["plan"]["unsupported"][0]["steps"][0]
 
 
 @pytest.mark.parametrize("turns", [2, None])
@@ -1068,13 +1062,23 @@ def test_an_already_blocked_by_hand_plan_skips_activity_read_and_adds_no_turn_bl
     assert out["plan"]["unsupported"][0]["steps"] == []
 
 
-def test_a_by_hand_move_never_plans_keep_webapp_address(home, capsys):
-    _webapp(home, "  enabled: true\n  host: 127.0.0.1\n  port: 9200\n")
+@pytest.mark.parametrize("alias", ["localhost", "[::1]"])
+def test_webapp_public_url_accepts_loopback_aliases_on_the_old_port(home, capsys, alias):
+    url = f"http://{alias}:9119"
+    _webapp(home, f"  public_url: {url}\n")
+    code, out = _plan(FakeHost(home, host="127.0.0.1"), capsys)
+    assert code == engine.EXIT_OK and out["plan"]["public_url"] == url
 
-    code, out = _plan(ManualHost(home, host="127.0.0.1"), capsys, keep_webapp_address=True)
 
-    assert code == engine.EXIT_BLOCKED and out["plan"]["unsupported"][0]["steps"] == []
-    assert any("--keep-webapp-address is not planned for a by-hand move" in b for b in out["plan"]["blockers"])
+@pytest.mark.parametrize("bind,url", [("127.0.0.1", "http://127.0.0.1:9120"), ("127.0.0.1", "http://localhost:9120"),
+                                      ("127.0.0.1", "http://other.example:9119"),
+                                      ("0.0.0.0", "https://old.example")])
+def test_a_stale_webapp_public_url_cannot_survive_the_move(home, capsys, bind, url):
+    _webapp(home, f"  enabled: true\n  port: 9120\n  public_url: {url}\n")
+    code, out = _plan(FakeHost(home, host=bind), capsys)
+    assert code == engine.EXIT_BLOCKED
+    assert any("set dashboard.public_url" in b.lower() and "remove webapp.public_url" in b.lower()
+               and "set it again after" in b for b in out["plan"]["blockers"])
 
 
 def test_a_by_hand_move_blocks_on_a_bind_the_gateway_refuses(home, capsys):
@@ -1101,10 +1105,10 @@ def test_an_existing_refused_webapp_public_url_blocks_the_move(home, capsys, man
 # --- review round 1: the public URL the old backend really serves (env first, resolved config)
 
 
-def _url_plan(home, capsys, monkeypatch, config, env=None, managed=None, shell=None):
+def _url_plan(home, capsys, monkeypatch, config, env=None, managed=None, shell_env=None):
     from hermes_cli import managed_scope
     monkeypatch.setattr(managed_scope, "load_managed_config", lambda **_: dict(managed or {}))
-    for k, v in (shell or {}).items():
+    for k, v in (shell_env or {}).items():
         monkeypatch.setenv(k, v)
     (home / "config.yaml").write_text("model:\n  default: fake-model\n" + config, encoding="utf-8")
     host = FakeHost(home, host="127.0.0.1")
@@ -1129,7 +1133,7 @@ def test_a_blank_environment_url_falls_back_to_config_like_the_backend(home, cap
 
 def test_the_config_url_is_read_after_var_expansion(home, capsys, monkeypatch):
     code, out = _url_plan(home, capsys, monkeypatch, "dashboard:\n  public_url: ${DASH_URL}\n",
-                          shell={"DASH_URL": "https://expanded.example"})
+                          shell_env={"DASH_URL": "https://expanded.example"})
 
     assert code == engine.EXIT_OK and out["plan"]["public_url"] == "https://expanded.example"
 
@@ -1297,16 +1301,15 @@ def _no_service_host(home, monkeypatch, **kw):
     return host
 
 
-def test_no_service_steps_keep_the_kept_webapp_address(home, capsys, monkeypatch):
-    """--keep-webapp-address keeps the Webapp on 9200: no step may set webapp.port 9119 (the old address)."""
+def test_no_service_steps_use_the_retiring_backend_address(home, capsys, monkeypatch):
     (home / "config.yaml").write_text("model:\n  default: fake-model\nwebapp:\n  enabled: true\n"
                                       "  host: 127.0.0.1\n  port: 9200\n", encoding="utf-8")
 
-    code, out = _plan(_no_service_host(home, monkeypatch), capsys, keep_webapp_address=True)
+    code, out = _plan(_no_service_host(home, monkeypatch), capsys)
 
     (entry,) = out["plan"]["unsupported"]
     assert code == engine.EXIT_UNSUPPORTED and entry["steps"]
-    assert not any("webapp.port" in s or "webapp.host" in s for s in entry["steps"]), entry["steps"]
+    assert any("webapp.port 9119" in s for s in entry["steps"])
 
 
 def test_no_service_prints_no_steps_while_a_blocker_remains(home, capsys, monkeypatch):
@@ -1416,7 +1419,7 @@ def test_the_managed_env_url_wins(home, capsys, monkeypatch):
 def test_an_enabled_secret_source_blocks_unless_webapp_public_url_is_set(home, capsys, monkeypatch, webapp_url):
     config = "secrets:\n  vault:\n    enabled: true\ndashboard:\n  public_url: https://yaml.example\n"
     if webapp_url:
-        config += "webapp:\n  public_url: https://chosen.example\n"
+        config += "webapp:\n  public_url: https://yaml.example\n"
 
     code, out = _url_plan(home, capsys, monkeypatch, config)
 

@@ -218,4 +218,24 @@ describe('ComposerDirectiveActions', () => {
 
     expect(pillValue()).toBe('https://late.example')
   })
+
+  it('divides chip coordinates by Webapp CSS zoom so the portalled pill stays directly above its chip', () => {
+    window.document.documentElement.style.setProperty('--browser-ui-scale', '1.25')
+
+    try {
+      const editor = mountEditor([{ kind: 'url', value: 'https://zoomed.example' }])
+      const chip = chips(editor, 'url')[0]! as HTMLElement
+
+      Object.defineProperty(chip, 'currentCSSZoom', { configurable: true, value: 1.25 })
+      vi.spyOn(chip, 'getBoundingClientRect').mockReturnValue(new DOMRect(500, 300, 150, 25))
+
+      hover(chip)
+
+      const pill = window.document.querySelector('[data-slot="composer-directive-action"]') as HTMLElement
+      expect(pill.style.left).toBe('400px')
+      expect(pill.style.top).toBe('240px')
+    } finally {
+      window.document.documentElement.style.removeProperty('--browser-ui-scale')
+    }
+  })
 })

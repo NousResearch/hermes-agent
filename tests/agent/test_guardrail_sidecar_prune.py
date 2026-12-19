@@ -111,7 +111,7 @@ def test_duplicate_call_in_parallel_batch_leaves_bedrock_sidecar(monkeypatch):
 
 
 def test_capped_delegate_calls_leave_bedrock_sidecar(monkeypatch):
-    from tools import delegate_tool
+    from agent.subagents import spawn as delegate_tool
 
     monkeypatch.setattr(delegate_tool, "_get_max_concurrent_children", lambda: 1)
     message = _converse(_SIGNED, _tool_use("tu_d1", "delegate_task", goal="x"),

@@ -1823,7 +1823,7 @@ class TestMatrixReactions:
         await self.adapter.on_processing_complete(event, ProcessingOutcome.SUCCESS)
         self.adapter._redact_reaction.assert_not_awaited()
         self.adapter._send_reaction.assert_called_once_with("!room:ex", "$msg1", "\u2705")
-        await asyncio.sleep(0.03)
+        await asyncio.wait_for(asyncio.gather(*self.adapter._reaction_redaction_tasks), 5)
         self.adapter._redact_reaction.assert_awaited_once_with(
             "!room:ex",
             "$eyes_reaction_123",
@@ -1846,7 +1846,7 @@ class TestMatrixReactions:
         await self.adapter._redact_bot_approval_reactions("!room:ex", prompt)
 
         self.adapter._redact_reaction.assert_not_awaited()
-        await asyncio.sleep(0.03)
+        await asyncio.wait_for(asyncio.gather(*self.adapter._reaction_redaction_tasks), 5)
         self.adapter._redact_reaction.assert_any_await(
             "!room:ex",
             "$allow_reaction",
@@ -1965,7 +1965,7 @@ class TestMatrixImageOnlyMediaNormalization:
     async def test_external_media_download_follows_safe_redirect(self, monkeypatch):
         """A redirect to another allowed URL is followed and its body returned."""
         import aiohttp
-        from tools import url_safety
+        from utils import url_safety
 
         class _Content:
             async def iter_chunked(self, _size):
@@ -2033,7 +2033,7 @@ class TestMatrixImageOnlyMediaNormalization:
     @pytest.mark.asyncio
     async def test_send_image_failure_log_redacts_signed_url(self, caplog, monkeypatch):
         from gateway.platforms.base import SendResult
-        from tools import url_safety
+        from utils import url_safety
 
         signed_url = "https://example.com/image.png?signature=secret-token#frag"
         self.adapter._download_external_media_with_cap = AsyncMock(
@@ -2052,7 +2052,7 @@ class TestMatrixImageOnlyMediaNormalization:
     @pytest.mark.asyncio
     async def test_send_image_failure_response_preserves_caption(self, monkeypatch):
         from gateway.platforms.base import SendResult
-        from tools import url_safety
+        from utils import url_safety
 
         signed_url = "https://example.com/image.png?signature=secret-token#fragment"
         self.adapter._download_external_media_with_cap = AsyncMock(
@@ -2386,7 +2386,7 @@ class TestMatrixClockSkewWarning:
                 )
                 await self.adapter._on_room_message(ev)
 
-        # Backfill drops are silent — no clock-skew warning fired.
+        # Backfill drops never fire the clock-skew warning (the initial-sync summary is separate).
         assert self.adapter._clock_skew_warned is False
         skew_warnings = [
             r for r in caplog.records

@@ -8,12 +8,13 @@ import { JsonRpcGatewayError } from '@hermes/shared/json-rpc-channel'
 import React from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $pendingRewind } from '../app/backtrackStore.js'
+import { $pendingRewind, cancelPendingRewind } from '../app/backtrackStore.js'
 import { createSlashHandler } from '../app/createSlashHandler.js'
 import { $overlayState, resetOverlayState } from '../app/overlayStore.js'
 import { takePastes } from '../app/pasteStore.js'
 import { patchUiState, resetUiState } from '../app/uiStore.js'
 import { useComposerState } from '../app/useComposerState.js'
+import { useInputHandlers } from '../app/useInputHandlers.js'
 import { useSubmission } from '../app/useSubmission.js'
 import { stageImagePath } from '../lib/imageAttachments.js'
 
@@ -67,8 +68,12 @@ function mount(request: (method: string, params: any) => Promise<unknown>) {
   let composer!: ReturnType<typeof useComposerState>
   let submission!: ReturnType<typeof useSubmission>
 
+  const submitRef = { current: vi.fn() }
+  const stdin = Object.assign(new PassThrough(), { isTTY: true, ref: vi.fn(), unref: vi.fn(), setRawMode: vi.fn() })
+  const scrollWithSelection = vi.fn()
+
   function Harness() {
-    composer = useComposerState({ gw, submitRef: { current: vi.fn() }, sys } as any)
+    composer = useComposerState({ gw, submitRef, sys } as any)
     submission = useSubmission({
       appendMessage: () => {},
       composerActions: composer.actions,
@@ -77,15 +82,21 @@ function mount(request: (method: string, params: any) => Promise<unknown>) {
       gw,
       setLastUserMsg: () => {},
       slashRef: { current: () => true },
-      submitRef: { current: () => {} },
+      submitRef,
       sys
+    } as any)
+
+    useInputHandlers({
+      actions: { sys }, composer, gateway: { gw },
+      terminal: { hasSelection: false, scrollRef: { current: null }, scrollWithSelection, stdout },
+      voice: { recordKey: 'ctrl+b' }, wheelStep: 3
     } as any)
 
     return <Text>composer</Text>
   }
 
   const stdout = Object.assign(new PassThrough(), { columns: 80, isTTY: false, rows: 24 })
-  const instance = renderSync(<Harness />, { patchConsole: false, stdin: new PassThrough() as any, stdout: stdout as any })
+  const instance = renderSync(<Harness />, { patchConsole: false, stdin: stdin as any, stdout: stdout as any })
 
   unmount = () => instance.unmount()
 
@@ -97,6 +108,7 @@ function mount(request: (method: string, params: any) => Promise<unknown>) {
     session: { newSession: vi.fn(), resumeById: vi.fn() },
     composer: {
       appendPaste: (t: string) => composer.actions.appendPaste(t),
+      submitAfterPaste: composer.actions.submitAfterPaste,
       appendText: (t: string) => composer.actions.appendText(t),
       attachImagePath: (p: string) => composer.actions.attachImagePath(p),
       attachImagePaths: (p: string[], o?: any) => composer.actions.attachImagePaths(p, o),
@@ -107,7 +119,7 @@ function mount(request: (method: string, params: any) => Promise<unknown>) {
     voice: {}
   } as any)
 
-  return { composer: () => composer, gw, send, slash, submit: () => submission, sys }
+  return { composer: () => composer, gw, scrollWithSelection, send, slash, stdin, submit: () => submission, sys }
 }
 
 const resume = { session_id: 'A', revision: 7, execution_generation: 3, messages: rows, info: { model: 'm' } }
@@ -181,6 +193,38 @@ describe('a browse paste still resolving belongs to the draft it was typed into'
     expect(sys).not.toHaveBeenCalled()
   })
 
+  it('browse Enter waits for the paste and suffix, but never sends edits made after Enter', async () => {
+    const releases = held()
+    const { composer, slash } = mount(rpc)
+
+    slash('/rewind')
+    await settle()
+    const browse = $overlayState.get().rewind!
+    const enter = vi.fn()
+
+    composer().refs.submitRef.current = enter
+
+    browse.onPaste('/shots/shot.png')
+    browse.onType('f')
+    browse.onComposerEnter()
+    await flush()
+    expect(enter).not.toHaveBeenCalled()
+    releases[0]!()
+    await settle()
+    expect(enter).toHaveBeenCalledWith(expect.stringMatching(/\[\[ Image 1 \]\].*f$/))
+    composer().refs.submitRef.current = enter
+
+    browse.onPaste('/shots/shot.png')
+    browse.onComposerEnter()
+    await flush()
+    composer().actions.setInput('not ready')
+    await settle()
+    composer().refs.submitRef.current = enter
+    releases[1]!()
+    await settle()
+    expect(enter).toHaveBeenCalledOnce()
+  })
+
   it('control: typing on in the same draft keeps the paste and the keys, in order', async () => {
     const releases = held()
     const { composer } = mount(rpc)
@@ -235,6 +279,78 @@ describe('an armed edit through the real submit path', () => {
 
     return harness
   }
+
+  it('Shift+Down navigating completions is not transcript scrolling', async () => {
+    const { composer, scrollWithSelection, stdin } = mount(async () => ({ items: [{ text: '/help' }] }))
+
+    composer().actions.setInput('/he')
+    await vi.waitFor(() => expect(composer().state.completions.length).toBeGreaterThan(0))
+    const generation = composer().refs.inputGeneration.current
+
+    stdin.write('\x1b[1;2B')
+    await settle()
+    expect(scrollWithSelection).not.toHaveBeenCalled()
+    expect(composer().refs.inputGeneration.current).toBeGreaterThan(generation)
+  })
+
+  it.each(['send', 'images only', 'cancel', 'continue', 'scroll'])('Enter during restore respects the draft action: %s', async mode => {
+    const releases: Array<() => void> = []
+    const shouldSend = mode === 'send' || mode === 'images only' || mode === 'scroll'
+    const caption = mode === 'images only' ? 'What do you see in this image?' : 'question'
+    const content = `${caption}\n\n[Image attached at: /shots/a.png]\n[Image attached at: /shots/b.png]`
+
+    vi.mocked(stageImagePath).mockImplementation(path => new Promise(done => releases.push(() => done(staged(path) as any))))
+    const { composer, gw, scrollWithSelection, send, slash, stdin, submit } = mount(async method => method === 'session.resume'
+      ? { ...resume, messages: [{ role: 'user', content, row_id: 11 }] }
+      : { session_id: 'A', operation: 'rewind', revision: 8, execution_generation: 4, rewound_count: 2 })
+
+    slash('/rewind')
+    await settle()
+    const browse = $overlayState.get().rewind!
+
+    resetOverlayState()
+    browse.onEdit(browse.targets[0]!)
+    await settle()
+    expect(composer().state.input).toBe(mode === 'images only' ? '' : 'question')
+    if (mode === 'continue') {
+      composer().actions.setInput('question\\')
+      await settle()
+      await submit().submit(composer().state.input)
+      await settle()
+      expect(composer().state.inputBuf).toEqual(['question'])
+    } else {
+      await submit().submit(composer().state.input)
+    }
+
+    releases[0]!()
+    await settle()
+    expect(gw.request.mock.calls.map(([method]: string[]) => method)).not.toContain('session.mutate')
+    expect(send).not.toHaveBeenCalled()
+    if (mode === 'scroll') {
+      stdin.write('\x1b[5~')
+      await settle()
+      expect(scrollWithSelection).toHaveBeenCalledOnce()
+    }
+    if (mode === 'cancel') {
+      expect(cancelPendingRewind()).toBe(true)
+    }
+
+    releases[1]!()
+    await settle()
+    expect(gw.request.mock.calls.filter(([method]: string[]) => method === 'session.mutate')).toHaveLength(shouldSend ? 1 : 0)
+    if (mode === 'continue' || mode === 'cancel') {
+      expect(composer().refs.tokensRef.current.map(token => token.kind)).toEqual(['image', 'image'])
+    }
+
+    if (!shouldSend) {
+      expect(send).not.toHaveBeenCalled()
+
+      return
+    }
+
+    expect(send).toHaveBeenCalledOnce()
+    expect(send.mock.calls[0]![4].attachments.map((a: { path: string }) => a.path)).toEqual(['/cache/a.png', '/cache/b.png'])
+  })
 
   it('a refused rewind puts the whole draft back: text with chips, both images and the paste body, still armed', async () => {
     const { composer, send, submit } = await armWithChips(1)
@@ -330,7 +446,6 @@ describe('an armed edit through the real submit path', () => {
     composer().actions.setInput(' ')
     composer().actions.setInput('')
     $overlayState.set({ ...$overlayState.get(), rewind: null })
-    const { cancelPendingRewind } = await import('../app/backtrackStore.js')
 
     cancelPendingRewind()
     refuse()

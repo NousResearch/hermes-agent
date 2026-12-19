@@ -11,7 +11,7 @@ import re
 import subprocess
 import sys
 from contextlib import contextmanager
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Generator, List, Optional, Tuple
 
 from tools.computer_use.backend import ActionResult, CaptureResult, UIElement
 from tools.computer_use.cua_backend_input import _BTF_UNSUPPORTED_MSG
@@ -123,8 +123,18 @@ def _is_desktop_window(w: dict[str, Any], names: tuple[str, ...] = _DESKTOP_WIND
 class _CaptureMixin:
     """capture()/list_windows()/list_apps()/focus_app() and their window-discovery helpers."""
 
+    if TYPE_CHECKING:
+        _session: Any
+        _session_id: str
+        _active_pid: Optional[int]
+        _active_window_id: Optional[int]
+
+        def _clear_active_target(self) -> None: ...
+        def _set_active_target(self, target: dict[str, Any]) -> None: ...
+        def bring_to_front(self, *, pid: int, window_id: Optional[int] = None) -> ActionResult: ...
+
     @contextmanager
-    def _disarming(self) -> Iterator[None]:
+    def _disarming(self) -> Generator[None, None, None]:
         """Forget the sticky target when the wrapped capture-stage step raises."""
         try:
             yield
@@ -411,7 +421,10 @@ class _CaptureMixin:
                                 f"{self._active_pid}, window {self._active_window_id}) without raising window.")
         if not self._session._has_tool("bring_to_front"):
             return ActionResult(ok=False, action="focus_app", code="bring_to_front_unsupported", message=_BTF_UNSUPPORTED_MSG)
-        focused = self.bring_to_front(pid=self._active_pid, window_id=self._active_window_id)
+        pid = self._active_pid
+        if pid is None:
+            return ActionResult(ok=False, action="focus_app", message=f"No active pid for app '{app}'.")
+        focused = self.bring_to_front(pid=pid, window_id=self._active_window_id)
         if focused.ok:
             focused.action = "focus_app"
             focused.meta["target_selected"] = True

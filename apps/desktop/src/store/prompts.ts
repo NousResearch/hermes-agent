@@ -1,6 +1,7 @@
 import { atom, computed, type ReadableAtom } from 'nanostores'
 
 import { $clarifyRequest, $clarifyRequests } from './clarify'
+import { $deviceConsents, dropDeviceConsents } from './device-consents'
 import { isSessionGone, isSessionGoneForBackgroundPolling, markSessionGone } from './runtime-gone'
 import { respondToServerRequest } from './server-requests'
 import { $activeSessionId } from './session'
@@ -22,6 +23,9 @@ import { requestForOwnedSession } from './session-states'
 // prompt never hijacks the foreground.
 
 const keyFor = (sessionId: string | null | undefined): string => sessionId ?? ''
+
+/** Chats waiting on a remote agent's first-use card (store/user-device.ts): blocking, like an approval. */
+const $deviceConsentSessions = computed($deviceConsents, cards => new Set(cards.map(card => card.sessionId)))
 
 interface KeyedPrompt {
   sessionId: string | null
@@ -76,7 +80,7 @@ function keyedPromptStore<T extends KeyedPrompt>(): PromptStore<T> {
   }
 }
 
-// Approval is queue-backed on the backend (`tools/approval.py`): `requestId` is
+// Approval is queue-backed on the backend (`approval/gate.py`): `requestId` is
 // the QUEUE entry's id (what `approval.pending` / `approval.received` /
 // `approval.respond` key on), stable across delivery paths. The live prompt
 // arrives as an `approval` server request whose id is `serverRequestId`; the
@@ -571,10 +575,10 @@ export const sessionApprovalRequest = (sessionId: string | null) =>
  *  not about the turn's tool rows, so they never stand in for them. */
 export const sessionCommandApprovalPending = (sessionId: string | null) =>
   computed($approvalQueues, all => (all[keyFor(sessionId)] ?? EMPTY_APPROVALS).some(isCommandApproval))
-/** A session's sudo card, else the app-level one (a Bot Screen package install is raised with no
- *  session: it belongs to the connection, not to a turn, so whichever chat is focused shows it). */
+/** One key's sudo card. The sessionless one (a Bot Screen package install) renders in the app
+ *  shell (`AppPromptOverlays`), which is mounted outside any chat. */
 export const sessionSudoRequest = (sessionId: string | null) =>
-  computed(sudo.$all, all => all[keyFor(sessionId)] ?? (sessionId ? (all[keyFor(null)] ?? null) : null))
+  computed(sudo.$all, all => all[keyFor(sessionId)] ?? null)
 export const sessionSecretRequest = (sessionId: string | null) =>
   computed(secret.$all, all => all[keyFor(sessionId)] ?? null)
 
@@ -622,10 +626,12 @@ export const $activeSessionAwaitingInput = computed(
     $secretRequest,
     $vaultUnlockRequest,
     $vaultSaveLoginRequest,
-    $vaultCodeRequest
+    $vaultCodeRequest,
+    $deviceConsentSessions,
+    $activeSessionId
   ],
-  (clarify, approval, sudo, secret, vault, save, code) =>
-    Boolean(clarify || approval || sudo || secret || vault || save || code)
+  (clarify, approval, sudo, secret, vault, save, code, consents, active) =>
+    Boolean(clarify || approval || sudo || secret || vault || save || code || consents.has(keyFor(active)))
 )
 
 /** True when `sessionId` is parked on a blocking prompt that typing cannot
@@ -643,7 +649,8 @@ export const hasBlockingPromptRequest = (sessionId: string | null | undefined): 
     secret.$all.get()[key] ||
     vaultUnlock.$all.get()[key] ||
     vaultSave.$all.get()[key] ||
-    vaultCode.$all.get()[key]
+    vaultCode.$all.get()[key] ||
+    $deviceConsentSessions.get().has(key)
   )
 }
 
@@ -652,11 +659,13 @@ export const hasBlockingPromptRequest = (sessionId: string | null | undefined): 
  *  turn is parked on a prompt Enter can't answer). */
 export const sessionBlockingPrompt = (sessionId: string | null) =>
   computed(
-    [approval.$all, sudo.$all, secret.$all, vaultUnlock.$all, vaultSave.$all, vaultCode.$all],
-    (approvals, sudos, secrets, vaults, saves, codes) => {
+    [approval.$all, sudo.$all, secret.$all, vaultUnlock.$all, vaultSave.$all, vaultCode.$all, $deviceConsentSessions],
+    (approvals, sudos, secrets, vaults, saves, codes, consents) => {
       const key = keyFor(sessionId)
 
-      return Boolean(approvals[key] || sudos[key] || secrets[key] || vaults[key] || saves[key] || codes[key])
+      return Boolean(
+        approvals[key] || sudos[key] || secrets[key] || vaults[key] || saves[key] || codes[key] || consents.has(key)
+      )
     }
   )
 
@@ -665,12 +674,28 @@ export const sessionBlockingPrompt = (sessionId: string | null) =>
  *  active one). */
 export function sessionAwaitingInput(sessionId: string | null) {
   return computed(
-    [$clarifyRequests, approval.$all, sudo.$all, secret.$all, vaultUnlock.$all, vaultSave.$all, vaultCode.$all],
-    (clarify, approvals, sudos, secrets, vaults, saves, codes) => {
+    [
+      $clarifyRequests,
+      approval.$all,
+      sudo.$all,
+      secret.$all,
+      vaultUnlock.$all,
+      vaultSave.$all,
+      vaultCode.$all,
+      $deviceConsentSessions
+    ],
+    (clarify, approvals, sudos, secrets, vaults, saves, codes, consents) => {
       const key = keyFor(sessionId)
 
       return Boolean(
-        clarify[key] || approvals[key] || sudos[key] || secrets[key] || vaults[key] || saves[key] || codes[key]
+        clarify[key] ||
+        approvals[key] ||
+        sudos[key] ||
+        secrets[key] ||
+        vaults[key] ||
+        saves[key] ||
+        codes[key] ||
+        consents.has(key)
       )
     }
   )
@@ -691,6 +716,7 @@ export function clearAllPrompts(sessionId?: string | null, mode: ClearPromptsMod
     vaultUnlock.reset()
     vaultSave.reset()
     vaultCode.reset()
+    dropDeviceConsents()
 
     return
   }
@@ -701,4 +727,5 @@ export function clearAllPrompts(sessionId?: string | null, mode: ClearPromptsMod
   vaultUnlock.clear(sessionId)
   vaultSave.clear(sessionId)
   vaultCode.clear(sessionId)
+  dropDeviceConsents(sessionId)
 }

@@ -4,10 +4,23 @@ Ordinary approvals and clarify prompts share the existing native waiters.
 Secret/sudo prompts remain native; no response is published or journaled here.
 """
 from copy import deepcopy
+import time
 
 from gateway.session_prompt_hooks import PromptTable
 from persistence.core.errors import AuthorityRefusal
-from tools.approval import list_gateway_approvals, resolve_gateway_approval
+from approval.gate import list_gateway_approvals, resolve_gateway_approval
+
+
+def _stamps(created_at, deadline_at):
+    """A prompt with a deadline carries when it opened and when it ends; one with none carries neither."""
+    return {} if deadline_at is None else {'created_at': created_at, 'deadline_at': deadline_at}
+
+
+def _remaining(prompt):
+    """*prompt* with the seconds left before its original deadline, as of this snapshot."""
+    if prompt.get('deadline_at') is not None:
+        prompt['remaining_s'] = max(0.0, prompt['deadline_at'] - time.time())
+    return prompt
 
 
 class PendingControls:
@@ -15,8 +28,25 @@ class PendingControls:
         self.events = events
         self.pending = PromptTable()  # a prompt leaving it is settled for observers
         self.remote_responders = {}
+        self.restored = {}  # prompt id -> generation of the restored questions an attach showed
 
-    def register(self, session_id, route, generation, data, *, timeout_s=None):
+    def settle_restored(self, session_id, generation, prompt_id=None):
+        """Viewers drop restored question *prompt_id*, or each one shown for *generation* (its turn resolved)."""
+        with self.events.lock:
+            # A Discard can already have settled the question while its answer was being admitted.
+            if prompt_id is not None and self.restored.get(prompt_id) != generation:
+                return
+            settled = [prompt_id] if prompt_id is not None else [
+                key for key, owner in self.restored.items() if owner == generation]
+            for key in settled:
+                self.restored.pop(key, None)
+                self.events.publish(session_id, {'prompt_id': key, 'execution_generation': generation},
+                                    event_type='clarify.settled')
+
+    def register(self, session_id, route, generation, data, *, timeout_s=None, created_at=None, deadline_at=None):
+        """Publish one approval prompt; returns a copy of what viewers were sent. ``created_at`` and
+        ``deadline_at`` (``gateway/session_prompt_restore.py``) let a reconnecting viewer count down from
+        the original deadline."""
         from gateway.run import _redact_approval_command
         with self.events.lock:
             prompt_id = data['request_id']
@@ -35,10 +65,13 @@ class PendingControls:
                 prompt['choices'] = ['once', 'deny']
             if timeout_s is not None:
                 prompt['timeout_s'] = timeout_s
+            prompt.update(_stamps(created_at, deadline_at))
             self.pending[prompt_id] = (route, prompt)
             self.events.publish(session_id, prompt, event_type='approval.request')
+            return deepcopy(prompt)
 
-    def register_clarify(self, session_id, generation, entry, *, timeout_s=None):
+    def register_clarify(self, session_id, generation, entry, *, timeout_s=None, created_at=None, deadline_at=None):
+        """Publish one clarify prompt; returns a copy of what viewers were sent (stamps as ``register``)."""
         from gateway.run import _redact_approval_command
         with self.events.lock:
             prompt = {"kind": "clarify", "prompt_id": entry.clarify_id,
@@ -48,8 +81,10 @@ class PendingControls:
                       "multi_select": entry.multi_select}
             if timeout_s is not None:
                 prompt["timeout_s"] = timeout_s
+            prompt.update(_stamps(created_at, deadline_at))
             self.pending[entry.clarify_id] = (entry, prompt)
             self.events.publish(session_id, prompt, event_type="clarify.request")
+            return deepcopy(prompt)
 
     def waiting_kinds(self):
         """Kinds of the prompts still parked on the user, without pruning or publishing (the
@@ -71,7 +106,7 @@ class PendingControls:
                     self.remote_responders.pop(prompt_id, None)
                     self.events.publish(session_id, {'prompt_id': prompt_id,
                         'execution_generation': prompt['execution_generation']}, event_type=prompt['kind'] + '.settled')
-            return tuple(deepcopy(prompt) for _, prompt in self.pending.values())
+            return tuple(_remaining(deepcopy(prompt)) for _, prompt in self.pending.values())
 
     def respond(self, session_id, generation, prompt_id, response, *, kind="approval"):
         with self.events.lock:
@@ -95,7 +130,7 @@ class PendingControls:
                                     event_type=kind + '.settled')
                 return {'status': 'resolved', 'prompt_id': prompt_id}
             if kind == 'clarify':
-                from tools.clarify_gateway import SKIPPED, resolve_gateway_clarify
+                from approval.clarify_gateway import SKIPPED, resolve_gateway_clarify
                 if (not isinstance(response, dict) or set(response) != {'answer'}
                         or not isinstance(response['answer'], str)):
                     raise AuthorityRefusal('invalid_params')

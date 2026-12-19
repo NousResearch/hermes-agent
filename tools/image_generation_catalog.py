@@ -406,6 +406,17 @@ FAL_MODELS: dict[str, dict[str, Any]] = {
         edit_supports={"prompt", "image_urls", "num_images", "output_format", "sync_mode"},
         max_reference_images=10,
     ),
+    # Muse Image 2 (Dec 2026): same price and the same declared keys as Muse Image (no seed), endpoint without a
+    # /text-to-image leaf. Muse Image stays for saved configs.
+    "meta/muse-image-2": _model(
+        "Meta Muse Image 2", "~5s", "Meta. Newer Muse: posters, diagrams, text in images; 10-image edits", "$0.01/image",
+        style="aspect_ratio",
+        defaults={"num_images": 1, "output_format": "png"},
+        supports={"prompt", "aspect_ratio", "num_images", "output_format", "sync_mode"},
+        edit_endpoint="meta/muse-image-2/edit",
+        edit_supports={"prompt", "image_urls", "num_images", "output_format", "sync_mode"},
+        max_reference_images=10,
+    ),
 }
 
 

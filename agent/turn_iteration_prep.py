@@ -249,7 +249,7 @@ def prepare_iteration(
     # split, the orphaned result is sanitized away, and the model silently loses tool output that
     # state.db still holds. A valid index always lands on this turn's user row; re-anchor otherwise.
     if user_message is not None and not _anchors_current_turn(
-            messages, current_turn_user_idx, user_message, getattr(agent, "_current_turn_message_uid", None)):
+            messages, current_turn_user_idx, user_message, agent._current_turn_message_uid):
         _reanchored_idx = _reanchor(agent, messages, user_message)
         request_logger.info(
             "Re-anchored stale current_turn_user_idx %s -> %s (session=%s)",

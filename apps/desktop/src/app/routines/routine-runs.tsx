@@ -3,8 +3,16 @@ import { useQuery } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
-import { type CronJob, getCronJobRuns, type SessionInfo } from '@/hermes'
+import {
+  CRON_RUN_OUTCOMES,
+  type CronJob,
+  type CronRunOutcome,
+  type CronRunRow,
+  getCronJobRuns,
+  type SessionInfo
+} from '@/hermes'
 import { useI18n } from '@/i18n'
 import { $changeEventsAvailable, $cronChangeTick } from '@/store/live-sync'
 
@@ -13,7 +21,7 @@ import { PageCard, PageSection } from '../redesign/page-section'
 import { StatusLabel } from '../redesign/status-label'
 
 import { plainRunError } from './routine-error'
-import { outputRunStatus, RUN_TONE, runChip, runDurationSeconds } from './routine-model'
+import { outputRunStatus, RUN_TONE, type RunChip, runChip, runDurationSeconds } from './routine-model'
 import { RUN_LABEL_TONE, useAgentLabel } from './routine-parts'
 import { capitalized, formatDuration, formatMoment } from './routine-schedule'
 import type { RoutineSource } from './routine-source'
@@ -52,15 +60,27 @@ export function RoutineRuns({ job, live, onOpenSession, source }: RoutineRunsPro
   const cronChangeTick = useStore($cronChangeTick)
   const scope = source.scopeFor(job)
   const [limit, setLimit] = useState(RUNS_BATCH)
+  const [outcome, setOutcome] = useState<CronRunOutcome | ''>('')
 
   const runs = useQuery({
     // The routine row is the authority that an attempt happened: a run the scheduler refuses up front
     // records a failed attempt without a cron.changed event, so a new attempt is a new read. A bigger
     // batch keeps the shorter list on screen while it loads; another routine's never stands in.
-    queryKey: ['routine-runs', source.connectionId ?? '', job.profile ?? '', job.id, runAttemptKey(job), limit],
+    queryKey: [
+      'routine-runs',
+      source.connectionId ?? '',
+      job.profile ?? '',
+      job.id,
+      runAttemptKey(job),
+      limit,
+      outcome
+    ],
     placeholderData: (previous, previousQuery) => (previousQuery?.queryKey[3] === job.id ? previous : undefined),
     queryFn: async () => {
-      const result = await getCronJobRuns(job.id, limit, scope)
+      // Unfiltered reads keep the call shape every other caller and test relies on.
+      const result = await (outcome
+        ? getCronJobRuns(job.id, limit, scope, outcome)
+        : getCronJobRuns(job.id, limit, scope))
       // A fresh read re-evaluates every run already opened (#88443).
       reconcileCronRunVerdicts(result)
 
@@ -79,13 +99,14 @@ export function RoutineRuns({ job, live, onOpenSession, source }: RoutineRunsPro
   }, [cronChangeTick, refetch])
 
   const list = runs.data ?? []
-  const starting = live && !list.some(run => runChip(run, job) === 'running')
+  const starting = !outcome && live && !list.some(run => runChip(run, job) === 'running')
   // A full batch may have more behind it; a short one is the whole history.
   const more = list.length >= limit && limit < RUNS_CAP
   const loadingMore = runs.isFetching && runs.isPlaceholderData
 
   return (
     <PageSection
+      action={<OutcomeFilter onChange={value => setOutcome(value)} value={outcome} />}
       aria-labelledby="routine-runs-title"
       className="routines-runs"
       headingId="routine-runs-title"
@@ -95,7 +116,7 @@ export function RoutineRuns({ job, live, onOpenSession, source }: RoutineRunsPro
         <RunsSkeleton />
       ) : list.length === 0 && !starting ? (
         <PageCard>
-          <p className="routines-runs-empty">{copy.noRuns}</p>
+          <p className="routines-runs-empty">{outcome ? copy.runFilter.noMatch : copy.noRuns}</p>
         </PageCard>
       ) : (
         <PageCard className="routines-runs-table-card" data-card="table">
@@ -122,6 +143,54 @@ export function RoutineRuns({ job, live, onOpenSession, source }: RoutineRunsPro
       )}
       {!more && list.length >= RUNS_CAP && <p className="routines-runs-note">{copy.newestRuns(RUNS_CAP)}</p>}
     </PageSection>
+  )
+}
+
+const ALL_RUNS = 'all'
+
+/** The outcome filter's label per facet: execution facets reuse their chip's words. */
+const FILTER_CHIP: Record<string, RunChip> = {
+  cancelled: 'stopped',
+  failed: 'failed',
+  interrupted: 'interrupted',
+  missed: 'missed',
+  succeeded: 'succeeded'
+}
+
+/** Filters run history on the server, so a match far behind newer runs is found in one read. */
+function OutcomeFilter({
+  onChange,
+  value
+}: {
+  onChange: (value: CronRunOutcome | '') => void
+  value: CronRunOutcome | ''
+}) {
+  const copy = useRoutinesCopy()
+
+  const label = (option: CronRunOutcome) =>
+    option === 'delivery_failed'
+      ? copy.runFilter.deliveryFailed
+      : option === 'silent'
+        ? copy.runFilter.silent
+        : copy.runChips[FILTER_CHIP[option]]
+
+  return (
+    <Select
+      onValueChange={next => onChange(next === ALL_RUNS ? '' : (next as CronRunOutcome))}
+      value={value || ALL_RUNS}
+    >
+      <SelectTrigger aria-label={copy.runFilter.label} className="routines-runs-filter" size="sm">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value={ALL_RUNS}>{copy.runFilter.all}</SelectItem>
+        {CRON_RUN_OUTCOMES.map(option => (
+          <SelectItem key={option} value={option}>
+            {label(option)}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   )
 }
 
@@ -172,9 +241,17 @@ function StartingRow() {
   )
 }
 
+/** Outcomes that read as a problem: their reason shows in place when no chat backs the run. */
+const FAILED_CHIPS: ReadonlySet<RunChip> = new Set(['failed', 'delivery', 'missed', 'interrupted'])
+
+/** A run's result, shown for runs that finished their work (a failed send still did); a failure has its reason. */
+function shownResult(run: CronRunRow, chip: null | RunChip): CronRunRow['result'] {
+  return chip === 'delivery' || chip === null || !FAILED_CHIPS.has(chip) ? run.result : undefined
+}
+
 interface RunRowProps {
   job: CronJob
-  run: SessionInfo
+  run: CronRunRow
   onOpenSession?: (sessionId: string, session?: SessionInfo) => void
 }
 
@@ -183,18 +260,28 @@ function RunRow({ job, onOpenSession, run }: RunRowProps) {
   const copy = useRoutinesCopy()
   const agentLabel = useAgentLabel()
   const [showError, setShowError] = useState(false)
+  const [showResult, setShowResult] = useState(false)
   const chip = runChip(run, job)
   const seconds = runDurationSeconds(run)
   const when = capitalized(formatMoment((run.started_at || run.last_active) * 1000, locale), locale)
   const opens = isCronRunRow(run) && Boolean(onOpenSession)
-  const failed = chip === 'failed' || chip === 'delivery' || chip === 'missed'
+  const failed = chip !== null && FAILED_CHIPS.has(chip)
   // A run with no chat behind it says what went wrong in place.
   const reason =
     failed && !opens
       ? plainRunError(outputRunStatus(run)?.reason ?? run.preview ?? '', copy, agentLabel(job.profile ?? ''))
       : ''
 
-  const action = opens ? (
+  // What the run produced, readable here without opening its chat; never its tool calls.
+  const result = shownResult(run, chip)
+
+  const resultToggle = result ? (
+    <Button aria-expanded={showResult} onClick={() => setShowResult(!showResult)} size="sm" variant="ghost">
+      {copy.runResult.show}
+    </Button>
+  ) : null
+
+  const detail = opens ? (
     <Button onClick={() => onOpenSession && openCronRun(run, onOpenSession)} size="sm" variant="secondary">
       {failed ? copy.actions.viewError : copy.actions.view}
     </Button>
@@ -203,6 +290,13 @@ function RunRow({ job, onOpenSession, run }: RunRowProps) {
       {copy.actions.viewError}
     </Button>
   ) : null
+
+  const action = (
+    <>
+      {resultToggle}
+      {detail}
+    </>
+  )
 
   return (
     <>
@@ -223,7 +317,28 @@ function RunRow({ job, onOpenSession, run }: RunRowProps) {
           <td colSpan={4}>{reason}</td>
         </tr>
       )}
+      {showResult && result && <RunResultRow delivery={chip === 'delivery'} result={result} />}
     </>
+  )
+}
+
+/** A run's result in place: its final answer, or why there is none; a failed send says so first. */
+function RunResultRow({ delivery, result }: { delivery: boolean; result: NonNullable<CronRunRow['result']> }) {
+  const copy = useRoutinesCopy()
+  const output = result.state === 'output'
+  const text = output ? result.excerpt : result.state === 'silent' ? copy.runResult.noChange : copy.runResult.noOutput
+
+  return (
+    <tr className="routines-runs-reason" data-run-result={result.state}>
+      <td colSpan={4}>
+        {delivery && (
+          <span className="routines-runs-facets">
+            {copy.runResult.ran} · {copy.runChips.delivery}
+          </span>
+        )}
+        <span className={output ? undefined : 'routines-runs-muted'}>{text}</span>
+      </td>
+    </tr>
   )
 }
 

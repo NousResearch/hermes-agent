@@ -976,3 +976,12 @@ button.routines-template:focus-visible {
     min-height: var(--portal-touch-target);
   }
 }
+
+.routines-runs-filter {
+  min-width: 9rem;
+}
+.routines-runs-facets {
+  display: block;
+  margin-bottom: 0.25rem;
+  color: var(--ui-text-tertiary);
+}

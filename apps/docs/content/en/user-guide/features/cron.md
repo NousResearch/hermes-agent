@@ -587,7 +587,7 @@ cron:
 
 ### Automatic re-runs when the model was unreachable
 
-A recurring job whose run fails with a transient network or DNS error before
+A job whose run fails with a transient network or DNS error before
 a single model call was made — the classic case is a fire right after the
 computer wakes, while the VPN or Wi-Fi is still reconnecting — does not sit
 out a whole period. The scheduler re-runs it automatically after **5, 15, and
@@ -615,10 +615,15 @@ alerts as usual.
 While a re-run is pending, the interim failure notice is suppressed — you get
 the real result when a re-run succeeds, or a normal failure alert once the
 ladder is exhausted. Any run that gets past the transient gate (success or
-failure) resets the ladder. One-shot jobs are excluded: their dispatch
-accounting is at-most-times and a consumed dispatch is never resurrected.
+failure) resets the ladder.
 Retries never fire past the schedule's own next occurrence when that comes
 sooner.
+
+One-shot jobs (a reminder at a set time) get the same ladder. Without it, a
+reminder due while the laptop was offline was spent on a run that never reached
+the model. The failed run did nothing, so its dispatch is handed back and each
+re-run claims it again; a one-shot still runs to completion at most once. When
+the ladder is exhausted the job is retired with a normal failure alert.
 
 ```yaml
 cron:

@@ -118,10 +118,7 @@ export interface SessionStatusDotProps {
    *  project color even for a session older than the paginated recents page
    *  (which has no `$sessionColorById` entry). */
   session?: null | SessionInfo
-  /** TUI-style tree stem for a branched session (`└─ ` / `├─ `). */
-  branchStem?: string
-  /** Applied to the OUTER wrapper (stem + dot) — e.g. hover-fade on the
-   *  reorder handle. */
+  /** Applied to the dot's wrapper — e.g. hover-fade on the reorder handle. */
   className?: string
 }
 
@@ -134,7 +131,7 @@ export interface SessionStatusDotProps {
  * An idle session shows its project color; the active states own the dot with
  * their semantic color so an attention cue is never masked by the tint.
  */
-export function SessionStatusDot({ storedSessionId, session, branchStem, className }: SessionStatusDotProps) {
+export function SessionStatusDot({ storedSessionId, session, className }: SessionStatusDotProps) {
   // Subscribe to the shared color map for reactivity; sessionColorFor falls
   // back to the resolver for a session outside the recents page.
   useStore($sessionColorById)
@@ -146,10 +143,10 @@ export function SessionStatusDot({ storedSessionId, session, branchStem, classNa
     storedSessionId ? (states[storedSessionId] ?? 'idle') : 'draft'
   )
 
-  return <SessionStatusDotView branchStem={branchStem} className={className} color={color} state={dotState} />
+  return <SessionStatusDotView className={className} color={color} state={dotState} />
 }
 
-export interface SessionStatusDotViewProps extends Pick<SessionStatusDotProps, 'branchStem' | 'className'> {
+export interface SessionStatusDotViewProps extends Pick<SessionStatusDotProps, 'className'> {
   state: SessionDotState
   /** The idle dot's resolved color (override → project); the live states paint their own. */
   color?: null | string
@@ -157,18 +154,13 @@ export interface SessionStatusDotViewProps extends Pick<SessionStatusDotProps, '
 
 /** The dot for a state the caller already resolved — what `SessionStatusDot` paints, for a
  *  surface that holds the state itself (a portal chat row, a folded header's loudest chat). */
-export function SessionStatusDotView({ state: dotState, color, branchStem, className }: SessionStatusDotViewProps) {
+export function SessionStatusDotView({ state: dotState, color, className }: SessionStatusDotViewProps) {
   const { t } = useI18n()
   const r = t.sidebar.row
   const variant = DOT_VARIANTS[dotState]
 
   return (
-    <span className={cn('flex items-center gap-0.5', className)}>
-      {branchStem ? (
-        <span aria-hidden className="shrink-0 font-mono text-[0.625rem] leading-none text-(--ui-text-quaternary)">
-          {branchStem}
-        </span>
-      ) : null}
+    <span className={cn('flex items-center', className)}>
       {dotState === 'idle' ? (
         // Rendered even with no color to paint: an empty dot of the same size
         // keeps every row's title on one left edge, so a session finishing

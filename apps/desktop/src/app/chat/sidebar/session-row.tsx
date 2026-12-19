@@ -127,6 +127,32 @@ function formatAge(seconds: number, r: Translations['sidebar']['row']): string {
   return unit === 'second' ? r.ageNow : `${value}${r[AGE_KEY[unit]]}`
 }
 
+/** A branch row's tree stem, in a lead-sized cell of its own in the parent's dot
+ *  column, so the status dot keeps its full cell (#164496). pl-1 puts the stem's
+ *  vertical stroke (the middle of its first 6px glyph) on the cell's centre line,
+ *  which is where the parent's dot sits. */
+function BranchStemLead({ stem }: { stem?: string }) {
+  if (!stem) {
+    return null
+  }
+
+  return (
+    <SidebarRowLead
+      aria-hidden
+      className="justify-items-start pl-1 font-mono text-[0.625rem] leading-none text-(--ui-text-quaternary)"
+    >
+      {stem.trimEnd()}
+    </SidebarRowLead>
+  )
+}
+
+/** A branch card's stem cell only shifts its header line. The lines below take the
+ *  same shift (stem cell + the header's gap-1.5), so they start under the branch's
+ *  dot, not flush with the parent's. */
+function branchCardBodyIndent(stem?: string) {
+  return stem ? 'pl-5' : undefined
+}
+
 function SidebarSessionRowImpl({
   session,
   branchStem,
@@ -452,7 +478,6 @@ function SidebarSessionRowImpl({
             // rule, a div doesn't.
             'z-0 w-full cursor-pointer',
             card && 'pr-0',
-            branchStem && 'pl-3.5',
             // The card is a grid with ONE spacing knob: --card-gap. Every row
             // gap is gap-y-(--card-gap); the title/preview group opts out
             // with its own tighter internal flex gap.
@@ -506,11 +531,10 @@ function SidebarSessionRowImpl({
           }}
         >
           {(() => {
-            const leadNode = reorderable ? (
+            const statusLead = reorderable ? (
               <SidebarRowGrab ariaLabel={`Reorder ${title}`} dragging={dragging} dragHandleProps={dragHandleProps}>
                 {lead ?? (
                   <SessionStatusDot
-                    branchStem={branchStem}
                     className="transition-opacity group-hover/handle:opacity-0 group-focus-within/handle:opacity-0"
                     session={session}
                     storedSessionId={session.id}
@@ -519,8 +543,15 @@ function SidebarSessionRowImpl({
               </SidebarRowGrab>
             ) : (
               <SidebarRowLead className="overflow-hidden">
-                {lead ?? <SessionStatusDot branchStem={branchStem} session={session} storedSessionId={session.id} />}
+                {lead ?? <SessionStatusDot session={session} storedSessionId={session.id} />}
               </SidebarRowLead>
+            )
+
+            const leadNode = (
+              <>
+                <BranchStemLead stem={branchStem} />
+                {statusLead}
+              </>
             )
 
             const handoffBadge =
@@ -589,6 +620,8 @@ function SidebarSessionRowImpl({
               )
             }
 
+            const branchBodyIndent = branchCardBodyIndent(branchStem)
+
             return (
               <>
                 {/* Header row — ONE div: dot, context, then the age/kebab
@@ -613,7 +646,7 @@ function SidebarSessionRowImpl({
                 </div>
                 {/* Title + preview: ONE grouped cell with its own tight
                     internal gap — it does not inherit the card's rhythm. */}
-                <div className="flex min-w-0 flex-col gap-[0.15rem]">
+                <div className={cn('flex min-w-0 flex-col gap-[0.15rem]', branchBodyIndent)}>
                   {/* #38072 finding 3: the card's title line is the row's real
                       button (same contract as the flat row: no onClick of its
                       own — the click bubbles to the body div's resolver). */}
@@ -646,7 +679,8 @@ function SidebarSessionRowImpl({
                   <span
                     className={cn(
                       'flex min-w-0 items-baseline gap-2 text-[0.625rem] text-(--ui-text-tertiary)',
-                      SIDEBAR_TRUNCATED_LEADING
+                      SIDEBAR_TRUNCATED_LEADING,
+                      branchBodyIndent
                     )}
                   >
                     {model ? <span className="min-w-0 truncate">{model}</span> : null}

@@ -166,9 +166,10 @@ function makeSession(overrides: Partial<SessionInfo> & { title: string }): Sessi
 
 const noop = vi.fn()
 
-const renderRow = (session: SessionInfo, extra?: { card?: boolean }) =>
+const renderRow = (session: SessionInfo, extra?: { branchStem?: string; card?: boolean }) =>
   render(
     <SidebarSessionRow
+      branchStem={extra?.branchStem}
       card={extra?.card}
       isPinned={false}
       isSelected={false}
@@ -202,6 +203,41 @@ describe('SidebarSessionRow running indicator', () => {
     const { container } = renderRow(makeSession({ title: 'Running' }))
 
     expect(arc(container)).toBeNull()
+  })
+})
+
+// #164496: a branch row's stem once shared the dot's fixed, overflow-hidden
+// lead cell, so the stem filled the cell and the status dot was clipped out of
+// sight. jsdom does no layout, so the contract is the cause: whatever box clips
+// the dot never also holds the stem.
+describe('SidebarSessionRow branch stem', () => {
+  afterEach(() => {
+    clearAllSessionStates()
+  })
+
+  it.each([false, true])('keeps the stem out of the box that clips the status dot (card=%s)', card => {
+    publishSessionState('rt1', { ...createClientSessionState('s1'), busy: true })
+
+    const { container } = renderRow(makeSession({ title: 'Branched' }), { branchStem: '└─ ', card })
+    const dot = screen.getByRole('status', { name: 'Running' })
+
+    expect(dot.closest('.overflow-hidden')?.textContent ?? '').not.toContain('└─')
+    expect(container.textContent).toContain('└─')
+  })
+
+  // The stem cell shifts only a card's header line, so the title and meta lines
+  // below carry the same indent; without it a branch card's body sat flush with
+  // its parent's and read as a separate chat.
+  it.each([
+    ['└─ ', true],
+    [undefined, false]
+  ])('indents a card body under its branch stem (stem=%s)', (branchStem, indented) => {
+    renderRow(makeSession({ message_count: 4, title: 'Branched' }), { branchStem, card: true })
+
+    const meta = screen.getByText(/4/)
+
+    expect(Boolean(screen.getByText('Branched').closest('.pl-5'))).toBe(indented)
+    expect(Boolean(meta.closest('.pl-5'))).toBe(indented)
   })
 })
 

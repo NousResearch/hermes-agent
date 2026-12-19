@@ -29,6 +29,8 @@ export interface ComposerPressInput {
   modKey: boolean
   now: number
   shiftKey: boolean
+  /** Something is in the composer (text or attachments): an empty press cannot send. */
+  hasDraft: boolean
   /** Milliseconds since the last character key; `0` when nothing has been typed. */
   typedAt: number
   prefs: ComposerSendPrefs
@@ -117,8 +119,10 @@ function pressSendOwner(input: ComposerPressInput) {
   const doubleTapSends = prefs.sendOnDoubleTap && !prefs.enterNewline
 
   return composerEnterPressOwner({
-    doubleTap: doubleTapSends && isComposerDoubleTap(now, input.lastEnterAt, prefs.doubleEnterMs),
-    pausedEnough: prefs.sendOnPause && input.typedAt > 0 && now - input.typedAt > prefs.typingIdleMs,
+    // An empty composer has nothing to send: in a busy turn an empty submit
+    // is the Stop button, so a repeat press after a send must never be a send.
+    doubleTap: doubleTapSends && input.hasDraft && isComposerDoubleTap(now, input.lastEnterAt, prefs.doubleEnterMs),
+    pausedEnough: prefs.sendOnPause && input.hasDraft && input.typedAt > 0 && now - input.typedAt > prefs.typingIdleMs,
     sendOnDoubleTap: doubleTapSends,
     sendOnHold: prefs.sendOnHold,
     sendOnPause: prefs.sendOnPause
@@ -142,8 +146,11 @@ export function composerPressInput(
   event: { metaKey: boolean; ctrlKey: boolean; key: string; shiftKey: boolean },
   facts: PressFacts
 ): Omit<ComposerPressInput, 'graceHolding' | 'lastEnterAt' | 'now' | 'prefs' | 'typedAt'> {
+  const text = facts.text.trim()
+
   return {
     busy: facts.busy,
+    hasDraft: text.length > 0 || facts.attachmentCount > 0,
     canSteer: canSteerLiveDraft({
       attachmentCount: facts.attachmentCount,
       blocked: facts.blocked,

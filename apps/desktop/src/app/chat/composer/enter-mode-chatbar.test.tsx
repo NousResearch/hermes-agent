@@ -1,3 +1,4 @@
+import { composerPrefsFromConfig } from '@hermes/shared'
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import type { PropsWithChildren } from 'react'
 import type * as ReactModule from 'react'
@@ -5,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 import { mainComposerScope } from '@/store/composer'
-import { setComposerEnterSends } from '@/store/composer-prefs'
+import { $composerSendPrefs, setComposerEnterSends } from '@/store/composer-prefs'
 
 import type { QueueEditState } from './composer-utils'
 import type { useComposerBranch } from './hooks/use-composer-branch'
@@ -454,5 +455,19 @@ describe('ChatBar composer Enter mode', () => {
     expect(onSteer).not.toHaveBeenCalled()
     expect(onSubmit).not.toHaveBeenCalled()
     expect(execCommand).toHaveBeenCalledWith('insertLineBreak')
+  })
+
+  it('never sends on a double Enter in an empty composer, busy or idle (that reads as Stop)', async () => {
+    $composerSendPrefs.set(
+      composerPrefsFromConfig({ enter_sends: false, enter_newline: false, send_on_double_tap: true })
+    )
+    const { editor, onSubmit } = renderChatBar({ busy: true })
+
+    editor.textContent = ''
+    fireEvent.keyDown(editor, { key: 'Enter' })
+    fireEvent.keyDown(editor, { key: 'Enter' })
+    await new Promise(resolve => setTimeout(resolve, 20))
+
+    expect(onSubmit).not.toHaveBeenCalled()
   })
 })

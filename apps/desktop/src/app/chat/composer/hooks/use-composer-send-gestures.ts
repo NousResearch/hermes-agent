@@ -50,6 +50,14 @@ export interface ResolvePressInput {
 
 /** Drop the break the press just inserted, so a send carries no trailing newline.
  *  Nothing to drop when the press did not break the line in the first place. */
+/** Does the live editor hold sendable text? Attachments are not read here: the
+ *  press paths only commit a draft the user typed. */
+function editorTextHasContent(editorRef: RefObject<HTMLDivElement | null>): boolean {
+  const editor = editorRef.current
+
+  return editor ? composerPlainText(editor).trim().length > 0 : false
+}
+
 export function dropTrailingBreak(editorRef: RefObject<HTMLDivElement | null>): void {
   const editor = editorRef.current
 
@@ -157,6 +165,12 @@ export function useComposerSendGestures({ busy, editorRef, keyUpBase, ownerKey, 
     press.pending = null
 
     dropTrailingBreak(editorRef)
+
+    // Nothing to send (the draft went out on a press just before): an empty
+    // submit in a busy turn would read as Stop.
+    if (!editorTextHasContent(editorRef)) {
+      return
+    }
 
     if (composerSendDelays('hold', $composerSendPrefs.get().sendGraceFor) && sendGrace.hold()) {
       triggerHaptic('submit')
@@ -286,6 +300,7 @@ export function useComposerSendGestures({ busy, editorRef, keyUpBase, ownerKey, 
         busy: turnBusy,
         canSteer,
         graceHolding: sendGrace.holding,
+        hasDraft: editorTextHasContent(editorRef),
         key,
         lastEnterAt: press.lastEnterAt,
         modKey,
@@ -316,7 +331,7 @@ export function useComposerSendGestures({ busy, editorRef, keyUpBase, ownerKey, 
 
       return intent
     },
-    [cancelEnterHold, commitHeldEnter, press, sendGrace]
+    [cancelEnterHold, commitHeldEnter, editorRef, press, sendGrace]
   )
 
   /** A double tap or a pause send: waits when the user asked that gesture to wait. */
@@ -344,6 +359,10 @@ export function useComposerSendGestures({ busy, editorRef, keyUpBase, ownerKey, 
 
     press.pending = null
 
+    if (!editorTextHasContent(editorRef)) {
+      return
+    }
+
     if (composerSendDelays('pause', $composerSendPrefs.get().sendGraceFor) && sendGrace.hold()) {
       triggerHaptic('submit')
 
@@ -351,7 +370,7 @@ export function useComposerSendGestures({ busy, editorRef, keyUpBase, ownerKey, 
     }
 
     submitDraft()
-  }, [cancelEnterHold, press, sendGrace, submitDraft])
+  }, [cancelEnterHold, editorRef, press, sendGrace, submitDraft])
 
   /** A press the pause rule deferred commits when the key comes up: it can no
    *  longer become a hold, so nothing else was going to send it. */

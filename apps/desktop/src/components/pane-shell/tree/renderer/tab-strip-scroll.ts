@@ -123,7 +123,23 @@ export function useActiveTabVisible(
     // a click on "+" scrolled instead of opening a tab. Follow those changes
     // until the user scrolls the active tab out of view.
     let following = true
+    let direction = getComputedStyle(scroller).direction
+
     const onScroll = () => {
+      const now = getComputedStyle(scroller).direction
+
+      // A direction switch (a right-to-left language turned on or off) makes the
+      // browser reset the offset and fire a scroll of its own: not the user's.
+      if (now !== direction) {
+        direction = now
+
+        if (following) {
+          reveal()
+        }
+
+        return
+      }
+
       following = inView()
     }
     const observer = new ResizeObserver(() => {

@@ -711,6 +711,28 @@ def _base_lock(cache: Path) -> Generator[None]:
         yield
 
 
+def _ignore_state(repo: Path, common: Path) -> list[str] | None:
+    """Fingerprint untracked Git exclusion inputs; uncertain resolution means no reuse."""
+    setting = _git(repo, "config", "--path", "--get", "core.excludesFile", check=False)
+    if setting.returncode not in (0, 1):
+        return None
+    paths = [common / "info/exclude", Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "git/ignore"]
+    if setting.returncode == 0:
+        configured = Path(setting.stdout.rstrip("\n"))
+        if not configured.is_absolute():
+            return None
+        paths.append(configured)
+    state = []
+    for path in paths:
+        try:
+            state.extend((str(path), hashlib.sha256(path.read_bytes()).hexdigest()))
+        except FileNotFoundError:
+            state.extend((str(path), "absent"))
+        except OSError:
+            return None
+    return state
+
+
 def _local_base_ty(
     repo: Path, base_sha: str, ty_cmd: str | list[str], ty_python: Path, *, cache_pin: str | None,
 ) -> str:
@@ -723,9 +745,12 @@ def _local_base_ty(
         return scan()
     common = _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
     cache = Path(common) / "hermes-ty-base"
-    key = json.dumps(["local", KEY_SCHEMA_VERSION, base_sha, cache_pin, sys.platform,
-                      sys.version_info[:3], str(Path(sys.executable).resolve())])
     with _base_lock(cache):
+        ignores = _ignore_state(repo, Path(common))
+        if ignores is None:
+            return scan()
+        key = json.dumps(["local", KEY_SCHEMA_VERSION, base_sha, cache_pin, sys.platform,
+                          sys.version_info[:3], str(Path(sys.executable).resolve()), ignores])
         try:
             digest, _, report = cache.read_text(encoding="utf-8-sig").partition("\n")
             if report and digest == hashlib.sha256((key + report).encode()).hexdigest():
@@ -733,6 +758,8 @@ def _local_base_ty(
         except (OSError, UnicodeError):
             pass
         report = scan()
+        if ignores != _ignore_state(repo, Path(common)):
+            return report
         digest = hashlib.sha256((key + report).encode()).hexdigest()
         try:
             _atomic_write_text(cache, f"{digest}\n{report}")

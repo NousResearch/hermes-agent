@@ -3,13 +3,15 @@
 Covers:
 - DDGSWebSearchProvider.is_available() — reflects package importability
 - DDGSWebSearchProvider.search() — happy path, missing package, runtime error
+- DDGSWebSearchProvider.extract() — happy path, format mapping, per-URL error, missing package
 - Result normalization (title, url, description, position)
 - Process-isolated timeout / interrupt / GIL-hold / reap (#68096)
 - _is_backend_available("ddgs") / _get_backend() integration
-- web_extract returns a search-only error when ddgs is active
+- web_extract_tool dispatch to ddgs and the SSRF gate before the provider is called
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 import time
@@ -20,17 +22,32 @@ import pytest
 from tests.tools.conftest import register_all_web_providers
 
 
-def _install_fake_ddgs(monkeypatch, *, text_results=None, text_raises=None, text_sleep=None):
+def _install_fake_ddgs(
+    monkeypatch,
+    *,
+    text_results=None,
+    text_raises=None,
+    text_sleep=None,
+    extract_results=None,
+    extract_raises=None,
+):
     """Install a stub ``ddgs`` module in sys.modules for the duration of a test.
 
     ``text_results``: iterable of dicts to yield from DDGS().text(...).
     ``text_raises``: if set, DDGS().text raises this exception instead.
     ``text_sleep``: if set, DDGS().text blocks for this many seconds before
         yielding — simulates a hung/slow search for the timeout test.
+    ``extract_results``: dict mapping URL -> dict returned from DDGS().extract().
+    ``extract_raises``: exception raised for every URL, or a dict mapping
+        URL -> exception raised for that URL only.
+    Calls to ``extract`` are recorded on ``fake.extract_calls`` as
+    ``(url, fmt)`` tuples.
     """
     import time as _time
 
     fake = types.ModuleType("ddgs")
+    extract_calls = []
+    fake.extract_calls = extract_calls
 
     class _FakeDDGS:
         def __init__(self, **kwargs):
@@ -47,6 +64,17 @@ def _install_fake_ddgs(monkeypatch, *, text_results=None, text_raises=None, text
             if text_raises is not None:
                 raise text_raises
             yield from (text_results or [])
+        def extract(self, url, fmt=None):
+            extract_calls.append((url, fmt))
+            if isinstance(extract_raises, dict):
+                if url in extract_raises:
+                    raise extract_raises[url]
+            elif extract_raises is not None:
+                raise extract_raises
+            if extract_results and url in extract_results:
+                return extract_results[url]
+            # Real ddgs raises DDGSException on non-200; a miss yields empty content.
+            return {"url": url, "content": ""}
 
     fake.DDGS = _FakeDDGS
     monkeypatch.setitem(sys.modules, "ddgs", fake)
@@ -252,11 +280,119 @@ class TestDDGSBackendWiring:
 
 
 # ---------------------------------------------------------------------------
-# ddgs is search-only: web_extract returns a clear error
+# ddgs extract() — happy path, per-URL error, missing package
 # ---------------------------------------------------------------------------
 
 
-class TestDDGSSearchOnlyErrors:
+class TestDDGSExtract:
+    """DDGS now exposes extract() — verify the plugin wires it correctly."""
+
+    def test_extract_happy_path_normalizes_to_document_shape(self, monkeypatch):
+        from plugins.web.ddgs import provider as ddgs_provider
+
+        fake = _install_fake_ddgs(
+            monkeypatch,
+            extract_results={
+                "https://example.com/a": {"url": "https://example.com/a", "content": "# A\n\nAAA body"},
+                "https://example.com/b": {"url": "https://example.com/b", "content": "BBB body"},
+            },
+        )
+        prov = ddgs_provider.DDGSWebSearchProvider()
+        assert prov.supports_extract() is True
+        results = prov.extract(["https://example.com/a", "https://example.com/b"])
+
+        assert results == [
+            {
+                "url": "https://example.com/a",
+                "title": "",
+                "content": "# A\n\nAAA body",
+                "raw_content": "# A\n\nAAA body",
+                "metadata": {"sourceURL": "https://example.com/a", "title": ""},
+            },
+            {
+                "url": "https://example.com/b",
+                "title": "",
+                "content": "BBB body",
+                "raw_content": "BBB body",
+                "metadata": {"sourceURL": "https://example.com/b", "title": ""},
+            },
+        ]
+        # One ddgs client context, one extract() call per URL (ddgs 9.x has no batch call).
+        assert fake.extract_calls == [
+            ("https://example.com/a", "text_markdown"),
+            ("https://example.com/b", "text_markdown"),
+        ]
+
+    def test_extract_format_kwarg_maps_to_ddgs_fmt(self, monkeypatch):
+        from plugins.web.ddgs import provider as ddgs_provider
+
+        fake = _install_fake_ddgs(monkeypatch)
+        prov = ddgs_provider.DDGSWebSearchProvider()
+        prov.extract(["https://example.com/a"], format="text_plain")
+        prov.extract(["https://example.com/b"], format="html")  # unknown -> markdown, never raw HTML
+        prov.extract(["https://example.com/c"], format="text_markdown")
+        assert fake.extract_calls == [
+            ("https://example.com/a", "text_plain"),
+            ("https://example.com/b", "text_markdown"),
+            ("https://example.com/c", "text_markdown"),
+        ]
+
+    def test_extract_empty_content_is_not_an_error(self, monkeypatch):
+        from plugins.web.ddgs import provider as ddgs_provider
+
+        _install_fake_ddgs(monkeypatch, extract_results={})
+        prov = ddgs_provider.DDGSWebSearchProvider()
+        results = prov.extract(["https://example.com/empty"])
+
+        assert len(results) == 1
+        assert results[0]["url"] == "https://example.com/empty"
+        assert results[0]["content"] == ""
+        assert "error" not in results[0]
+
+    def test_extract_per_url_exception_names_class_only(self, monkeypatch):
+        """Per-URL failures become error entries; raw exception text must not reach the model."""
+        from plugins.web.ddgs import provider as ddgs_provider
+
+        fake = _install_fake_ddgs(
+            monkeypatch,
+            extract_results={"https://example.com/ok": {"url": "https://example.com/ok", "content": "fine"}},
+            extract_raises={"https://example.com/bad": RuntimeError("secret-token=abc upstream detail")},
+        )
+        prov = ddgs_provider.DDGSWebSearchProvider()
+        results = prov.extract(["https://example.com/ok", "https://example.com/bad"])
+
+        assert len(results) == 2
+        assert results[0]["content"] == "fine"
+        assert results[1] == {
+            "url": "https://example.com/bad",
+            "title": "",
+            "content": "",
+            "error": "DuckDuckGo extract failed: RuntimeError",
+        }
+        assert "secret-token" not in json.dumps(results)
+        assert len(fake.extract_calls) == 2  # one failure does not drop the rest
+
+    def test_extract_missing_package_returns_error_per_url(self, monkeypatch):
+        """If ``ddgs`` isn't installed, each URL gets an explicit error entry."""
+        from plugins.web.ddgs import provider as ddgs_provider
+
+        monkeypatch.setitem(sys.modules, "ddgs", None)
+        prov = ddgs_provider.DDGSWebSearchProvider()
+        results = prov.extract(["https://example.com/a", "https://example.com/b"])
+
+        assert len(results) == 2
+        for url, entry in zip(("https://example.com/a", "https://example.com/b"), results):
+            assert entry == {
+                "url": url,
+                "title": "",
+                "content": "",
+                "error": "ddgs package is not installed — run `pip install ddgs`",
+            }
+
+
+class TestDDGSExtractDispatch:
+    """web_extract_tool dispatch through the real ddgs provider."""
+
     _register_providers = staticmethod(register_all_web_providers)
 
     @pytest.fixture(autouse=True)
@@ -266,23 +402,54 @@ class TestDDGSSearchOnlyErrors:
         from agent.web_search_registry import _reset_for_tests
         _reset_for_tests()
 
-    def test_web_extract_returns_search_only_error(self, monkeypatch):
-        import asyncio
+    def _wire_tool(self, monkeypatch, *, allow_ssrf):
         from tools import web_tools
 
-        monkeypatch.setattr(web_tools, "_load_web_config", lambda: {"backend": "ddgs"})
+        monkeypatch.setattr(web_tools, "_load_web_config", lambda: {"backend": "ddgs", "cache_enabled": False})
         monkeypatch.setattr(web_tools, "_ddgs_package_importable", lambda: True)
         monkeypatch.setattr(web_tools, "_is_tool_gateway_ready", lambda: False)
+        monkeypatch.setattr(web_tools, "async_is_safe_url", allow_ssrf)
+        monkeypatch.setattr("tools.context.is_interrupted", lambda: False, raising=False)
+
+    def test_web_extract_dispatches_to_ddgs_provider(self, monkeypatch):
+        from tools import web_tools
+
+        fake = _install_fake_ddgs(
+            monkeypatch,
+            extract_results={"https://example.com": {"url": "https://example.com", "content": "Hello page"}},
+        )
+
         async def _allow_ssrf(_url: str) -> bool:
             return True
 
-        monkeypatch.setattr(web_tools, "async_is_safe_url", _allow_ssrf)
-        monkeypatch.setattr("tools.context.is_interrupted", lambda: False, raising=False)
+        self._wire_tool(monkeypatch, allow_ssrf=_allow_ssrf)
+        result = json.loads(asyncio.run(web_tools.web_extract_tool(["https://example.com"])))
 
-        result_str = asyncio.get_event_loop().run_until_complete(
-            web_tools.web_extract_tool(["https://example.com"])
-        )
-        result = json.loads(result_str)
-        assert result["success"] is False
-        assert "search-only" in result["error"].lower()
-        assert "duckduckgo" in result["error"].lower() or "ddgs" in result["error"].lower()
+        assert fake.extract_calls == [("https://example.com", "text_markdown")]
+        assert len(result["results"]) == 1
+        assert result["results"][0]["url"] == "https://example.com"
+        assert result["results"][0]["content"] == "Hello page"
+        assert result["results"][0]["error"] is None
+
+    def test_ssrf_gate_blocks_private_url_before_provider_is_called(self, monkeypatch):
+        """The safe-URL gate runs in web_extract_tool BEFORE the provider; a private
+        address never reaches ddgs."""
+        from tools import web_tools
+
+        fake = _install_fake_ddgs(monkeypatch)
+        seen: list[str] = []
+
+        async def _only_public(url: str) -> bool:
+            seen.append(url)
+            return "127.0.0.1" not in url
+
+        self._wire_tool(monkeypatch, allow_ssrf=_only_public)
+        result = json.loads(asyncio.run(web_tools.web_extract_tool(["http://127.0.0.1/secret"])))
+
+        assert seen == ["http://127.0.0.1/secret"]
+        assert fake.extract_calls == []
+        assert "results" in result
+        entry = result["results"][0]
+        assert entry["url"] == "http://127.0.0.1/secret"
+        assert "Blocked: URL targets a private or internal network address" in entry["error"]
+        assert "content" not in entry or not entry["content"]

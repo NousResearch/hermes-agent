@@ -1651,6 +1651,10 @@ host.logs(...)                             // tail an app log file
 host.status()                              // one-shot system status snapshot
 host.restartGateway()                      // restart the backend gateway
 host.profileRoutes()                       // [{ profile, targetProfile, connectionId, mode }]
+host.listPersistedSessions(route, { profile, limit?, offset?, order? })  // read a profile's persisted
+                                           //   sessions without dialing it; limit ≤ 500 per page, offset
+                                           //   pages through the full history, order 'created' (default)
+                                           //   or 'recent' (newest activity first)
 host.requestProfile<T>(route, method, params?, timeoutMs?, { spawnPriority? })   // registry-routed RPC; no foreground swap
 host.requestProfile<T>(profile, method, params?) // legacy v1/local overload
 host.request<T>(method, params?)           // active-gateway JSON-RPC — the real power

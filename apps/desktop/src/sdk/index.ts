@@ -1321,10 +1321,13 @@ export const host = {
   },
 
   /** Read persisted sessions from a profile's owning source without dialing
-   *  that profile's gateway. The source primary opens state.db directly. */
+   *  that profile's gateway. The source primary opens state.db directly.
+   *  `limit` is capped at 500 rows per page; `offset` pages through the profile's
+   *  history; `order` defaults to 'created' for existing callers ('recent' is
+   *  newest-activity-first). */
   listPersistedSessions: async (
     route: PluginProfileRoute | null,
-    options: { profile: string; limit?: number }
+    options: { profile: string; limit?: number; offset?: number; order?: 'created' | 'recent' }
   ): Promise<PaginatedSessions> => {
     if (route && (!route.connectionId.trim() || !route.profile.trim() || !route.targetProfile.trim())) {
       throw new Error('Profile route must include connectionId, profile, and targetProfile')
@@ -1336,14 +1339,23 @@ export const host = {
       throw new Error('Persisted session reads require a profile')
     }
 
-    const limit = Math.min(500, Math.max(0, options.limit ?? 200))
+    const order = options.order ?? 'created'
+
+    if (order !== 'created' && order !== 'recent') {
+      throw new Error("Persisted session reads accept order 'created' or 'recent'")
+    }
+
+    const rawLimit = options.limit ?? 200
+    const limit = Number.isFinite(rawLimit) ? Math.min(500, Math.max(0, Math.trunc(rawLimit))) : 200
+    const rawOffset = options.offset ?? 0
+    const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.trunc(rawOffset)) : 0
 
     const query = new URLSearchParams({
       limit: String(limit),
-      offset: '0',
+      offset: String(offset),
       min_messages: '0',
       archived: 'exclude',
-      order: 'created',
+      order,
       profile
     })
 

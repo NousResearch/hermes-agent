@@ -16,6 +16,11 @@ class ProviderAuthNoticeTrack:
     dismissed_keys: set[str] = field(default_factory=set)
 
 
+def provider_auth_entry_key(provider: str, profile: Optional[str] = None) -> str:
+    prof = str(profile or "").strip()
+    return f"{prof}\0{provider}"
+
+
 def provider_auth_banner_key(entry: Optional[dict[str, Any]]) -> Optional[str]:
     if not isinstance(entry, dict) or entry.get("status") != "stale":
         return None
@@ -28,9 +33,9 @@ def provider_auth_banner_key(entry: Optional[dict[str, Any]]) -> Optional[str]:
     ])
 
 
-def _clear_dismissals(dismissed: set[str], provider: str) -> None:
-    marker = f"\0{provider}\0"
-    for key in [k for k in dismissed if marker in k]:
+def _clear_dismissals(dismissed: set[str], provider: str, profile: Optional[str]) -> None:
+    prefix = f"{str(profile or '').strip()}\0{provider}\0"
+    for key in [k for k in dismissed if k.startswith(prefix)]:
         dismissed.discard(key)
 
 
@@ -44,20 +49,22 @@ def apply_provider_auth_event(
     status = str(payload.get("status") or "").strip().lower()
     if not provider or status not in ("healthy", "refreshing", "stale", "absent"):
         return False, None
+    profile = payload.get("profile") if isinstance(payload.get("profile"), str) else None
+    entry_key = provider_auth_entry_key(provider, profile)
 
-    prev = track.entries.get(provider)
+    prev = track.entries.get(entry_key)
     restored = payload if (prev and prev.get("status") == "stale" and status == "healthy") else None
 
     if status == "absent":
-        if provider not in track.entries:
+        if entry_key not in track.entries:
             return False, None
-        track.entries.pop(provider, None)
-        _clear_dismissals(track.dismissed_keys, provider)
+        track.entries.pop(entry_key, None)
+        _clear_dismissals(track.dismissed_keys, provider, profile)
         return True, None
 
     if status == "healthy":
-        _clear_dismissals(track.dismissed_keys, provider)
-    track.entries[provider] = dict(payload)
+        _clear_dismissals(track.dismissed_keys, provider, profile)
+    track.entries[entry_key] = dict(payload)
     return True, restored
 
 
@@ -75,7 +82,7 @@ def visible_stale_providers(track: ProviderAuthNoticeTrack) -> list[dict[str, An
         key = provider_auth_banner_key(entry)
         if key is not None and key not in track.dismissed_keys:
             items.append(entry)
-    items.sort(key=lambda e: str(e.get("provider") or ""))
+    items.sort(key=lambda e: (str(e.get("profile") or ""), str(e.get("provider") or "")))
     return items
 
 
@@ -84,7 +91,7 @@ def format_stale_cli_notice(entry: dict[str, Any]) -> str:
     cmd = str(entry.get("cli_command") or "").strip()
     detail = str(entry.get("detail") or "").strip()
     suffix = f" ({detail})" if detail else ""
-    action = f"Run `{cmd}` then `/auth refresh`." if cmd else "Sign in again, then run `/auth refresh`."
+    action = f"Run `{cmd}` to reconnect automatically." if cmd else "Sign in again to reconnect."
     return f"⚠ {label} OAuth expired{suffix}. {action}"
 
 

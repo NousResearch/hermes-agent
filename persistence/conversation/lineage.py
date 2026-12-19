@@ -6,7 +6,7 @@ Sessions form a tree through ``parent_session_id``. A compression continuation i
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Mapping, Optional, Protocol, Sequence, runtime_checkable
+from typing import Any, Mapping, Optional, Protocol, Sequence, runtime_checkable
 
 from ..core.identity import JsonValue, MessageId, SessionId
 from .messages import ConversationMessage, NewMessage, RowStamp
@@ -90,6 +90,45 @@ class LineageRepository(Protocol):
 
     def set_compression_recovery_deadline(self, session_id: SessionId, deadline: Optional[float]) -> None:
         """Arm the anti-thrash recovery clock at ``deadline``; 0, ``None`` or an unparsable value disarms it."""
+        ...
+
+    def get_compression_breaker_state(self, session_id: SessionId) -> dict[str, Any]:
+        """Read the anti-thrash counters, recovery deadline, and probe claim as one snapshot."""
+        ...
+
+    def set_compression_breaker_state(
+        self,
+        session_id: SessionId,
+        *,
+        ineffective_count: int,
+        fallback_streak: int,
+        recovery_at: float = 0.0,
+        probe_until: float = 0.0,
+        probe_token: str = "",
+    ) -> bool:
+        """Persist the complete breaker tuple atomically."""
+        ...
+
+    def claim_compression_recovery_probe(
+        self, session_id: SessionId, *, now: float, recovery_seconds: float
+    ) -> dict[str, Any]:
+        """Atomically claim at most one bounded half-open probe for a tripped session."""
+        ...
+
+    def release_compression_recovery_probe(
+        self, session_id: SessionId, *, probe_token: str, now: float
+    ) -> bool:
+        """Release only the matching cancelled probe; stale callbacks cannot clear a successor."""
+        ...
+
+    def copy_compression_breaker_state(self, parent_session_id: SessionId, child_session_id: SessionId) -> bool:
+        """Copy counters and the complete probe claim across a compression rotation."""
+        ...
+
+    def validate_compression_recovery_probe(
+        self, session_id: SessionId, *, probe_token: str, now: float
+    ) -> bool:
+        """Whether ``probe_token`` still owns an unexpired probe on a tripped session."""
         ...
 
     def tip(self, session_id: SessionId) -> SessionId:

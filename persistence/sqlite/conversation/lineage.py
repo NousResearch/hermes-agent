@@ -4,7 +4,7 @@ counters, through the compression and message store functions."""
 from __future__ import annotations
 
 import sqlite3
-from typing import Mapping, Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
 from persistence import CompressionPublishRefused, Conflict, MessageId, SessionId
 from persistence.conversation.lineage import CompressionChild
@@ -13,12 +13,14 @@ from persistence.conversation.sessions import SessionRecord
 
 from .._backend import SQLiteStore, register_repository
 from ._store.compression import (
-    finalize_orphaned_compression_sessions, get_compression_chain, get_compression_fallback_streak,
+    claim_compression_recovery_probe, copy_compression_breaker_state, finalize_orphaned_compression_sessions,
+    get_compression_breaker_state, get_compression_chain, get_compression_fallback_streak,
     get_compression_ineffective_count, get_compression_lineage, get_compression_overload_streak,
     get_compression_recovery_deadline, get_compression_tip, get_tool_rotation_root, increment_compression_overload_streak,
-    publish_compression_child, reopen_orphaned_compression_session, set_compression_fallback_streak,
-    set_compression_ineffective_count, set_compression_overload_streak, set_compression_recovery_deadline,
-    stamp_legacy_compression_chains, _is_compression_child_row,
+    publish_compression_child, release_compression_recovery_probe, reopen_orphaned_compression_session,
+    set_compression_breaker_state, set_compression_fallback_streak, set_compression_ineffective_count,
+    set_compression_overload_streak, set_compression_recovery_deadline, stamp_legacy_compression_chains,
+    validate_compression_recovery_probe, _is_compression_child_row,
 )
 from ._store.messages import (
     _resume_lineage_ids, get_ancestor_display_prefix, get_conversation_root, is_explicit_fork_child,
@@ -110,6 +112,59 @@ class SQLiteLineageRepository:
         holder = self._store.holder()
         with refusals(holder, session_id):
             set_compression_recovery_deadline(holder, session_id, deadline)
+
+    def get_compression_breaker_state(self, session_id: SessionId) -> dict[str, Any]:
+        holder = self._store.holder()
+        with refusals(holder, session_id):
+            return get_compression_breaker_state(holder, session_id)
+
+    def set_compression_breaker_state(
+        self,
+        session_id: SessionId,
+        *,
+        ineffective_count: int,
+        fallback_streak: int,
+        recovery_at: float = 0.0,
+        probe_until: float = 0.0,
+        probe_token: str = "",
+    ) -> bool:
+        holder = self._store.holder()
+        with refusals(holder, session_id):
+            return set_compression_breaker_state(
+                holder,
+                session_id,
+                ineffective_count=ineffective_count,
+                fallback_streak=fallback_streak,
+                recovery_at=recovery_at,
+                probe_until=probe_until,
+                probe_token=probe_token,
+            )
+
+    def claim_compression_recovery_probe(
+        self, session_id: SessionId, *, now: float, recovery_seconds: float
+    ) -> dict[str, Any]:
+        holder = self._store.holder()
+        with refusals(holder, session_id):
+            return claim_compression_recovery_probe(holder, session_id, now=now, recovery_seconds=recovery_seconds)
+
+    def release_compression_recovery_probe(
+        self, session_id: SessionId, *, probe_token: str, now: float
+    ) -> bool:
+        holder = self._store.holder()
+        with refusals(holder, session_id):
+            return release_compression_recovery_probe(holder, session_id, probe_token=probe_token, now=now)
+
+    def copy_compression_breaker_state(self, parent_session_id: SessionId, child_session_id: SessionId) -> bool:
+        holder = self._store.holder()
+        with refusals(holder, parent_session_id):
+            return copy_compression_breaker_state(holder, parent_session_id, child_session_id)
+
+    def validate_compression_recovery_probe(
+        self, session_id: SessionId, *, probe_token: str, now: float
+    ) -> bool:
+        holder = self._store.holder()
+        with refusals(holder, session_id):
+            return validate_compression_recovery_probe(holder, session_id, probe_token=probe_token, now=now)
 
     # ── reads ─────────────────────────────────────────────────────────────────
 

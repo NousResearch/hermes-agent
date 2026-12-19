@@ -177,7 +177,7 @@ class TestStrikesPersistFromEveryVerdictSite:
 
         with patch.object(
             db.lineage,
-            "set_compression_ineffective_count",
+            "set_compression_breaker_state",
             side_effect=Exception("disk full"),
         ), caplog.at_level("INFO", logger="agent.context_compressor"):
             cc._verify_compaction_cleared_threshold = True
@@ -185,7 +185,7 @@ class TestStrikesPersistFromEveryVerdictSite:
 
         assert cc._ineffective_compression_count == 1
         assert db.lineage.compression_ineffective_count("s1") == 0
-        assert "compression ineffective count persist failed" in caplog.text
+        assert "compression breaker-state persist failed" in caplog.text
         assert "disk full" in caplog.text
 
 
@@ -214,3 +214,60 @@ class TestCompressionBoundaryCarry:
         # Persisted onto the child row so a restart right after rotation
         # still inherits the armed guard.
         assert db.lineage.compression_ineffective_count("child") == 1
+
+    def test_rotation_copies_recovery_probe_state_and_matching_owner(self, tmp_path):
+        db = _db(tmp_path)
+        seed_session(db, "parent", "cli")
+        seed_session(db, "child", "cli", parent_session_id="parent")
+        expected = {
+            "ineffective_count": 2,
+            "fallback_streak": 3,
+            "recovery_at": 1234.0,
+            "probe_until": 2345.0,
+            "probe_token": "owned-probe",
+        }
+        assert db.lineage.set_compression_breaker_state("parent", **expected)
+
+        cc = _compressor(db, "parent")
+        cc._owns_anti_thrash_probe = True
+        cc.on_session_start(
+            "child",
+            boundary_reason="compression",
+            old_session_id="parent",
+            session_db=db,
+            persistence=db,
+        )
+
+        assert db.lineage.get_compression_breaker_state("child") == expected
+        assert cc._anti_thrash_recovery_deadline == expected["recovery_at"]
+        assert cc._anti_thrash_probe_until == expected["probe_until"]
+        assert cc._anti_thrash_probe_token == expected["probe_token"]
+        assert cc._owns_anti_thrash_probe is True
+
+    def test_rotation_does_not_transfer_replaced_probe_owner(self, tmp_path):
+        db = _db(tmp_path)
+        seed_session(db, "parent", "cli")
+        seed_session(db, "child", "cli", parent_session_id="parent")
+        assert db.lineage.set_compression_breaker_state(
+            "parent",
+            ineffective_count=2,
+            fallback_streak=0,
+            recovery_at=0.0,
+            probe_until=2345.0,
+            probe_token="current-probe",
+        )
+
+        cc = _compressor(db, "parent")
+        cc._owns_anti_thrash_probe = True
+        cc._anti_thrash_probe_token = "replaced-probe"
+        cc.on_session_start(
+            "child",
+            boundary_reason="compression",
+            old_session_id="parent",
+            session_db=db,
+            persistence=db,
+        )
+
+        assert db.lineage.get_compression_breaker_state("child")["probe_token"] == "current-probe"
+        assert cc._anti_thrash_probe_token == "current-probe"
+        assert cc._owns_anti_thrash_probe is False

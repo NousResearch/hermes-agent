@@ -137,3 +137,23 @@ async def test_paging_over_interleaved_husks_lists_every_conversation_once(tmp_p
         assert all(len(page) == 2 for page in pages)
         assert [sid for page in pages for sid in page] == unpaged
         assert db.sessions.get('husk0') is not None
+
+
+@pytest.mark.asyncio
+async def test_finished_cron_run_stays_listed_without_messages(tmp_path, monkeypatch):
+    """The one exemption: a ``cron_complete`` row resumes from its job, not its
+    transcript, so zero messages do not make it a husk. A suppressed cron row
+    gets no such pass and stays hidden with the other husks."""
+    def seed(db):
+        seed_session(db, 'real', 'cli', title='Real chat', model='m', cwd=str(tmp_path))
+        seed_messages(db, 'real', {'role': 'user', 'content': 'real question'})
+        seed_session(db, 'cron-done', 'cli', title='Cron run', model='m',
+                     cwd=str(tmp_path), end_reason='cron_complete')
+        seed_session(db, 'cron-suppressed', 'cli', model='m',
+                     cwd=str(tmp_path), end_reason='cron_suppressed')
+
+    async with _picker(tmp_path, monkeypatch, seed) as (listing, db):
+        ids = await _stored_ids(listing)
+        assert 'cron-done' in ids
+        assert 'cron-suppressed' not in ids
+        assert 'real' in ids

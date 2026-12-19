@@ -44,8 +44,32 @@ _DM_DIR_NAME = "hermes-dm"
 _DM_STALE_SECONDS = 24 * 60 * 60
 _LIVE_WAIT_SECONDS = 300
 # A live owner may run a turn past one wait window, but each waiting runner holds ~46 MB and the
-# sender's notify slot: past this the runner reports pending (do not resend) and exits.
+# sender's notify slot: past this the runner reports pending (do not resend) and exits. The
+# receipt (and the target's eventual reply) stays durable, so this is only the sender's wake
+# budget. Local models can take tens of minutes behind one slot; override with
+# ``bot_mode.live_wait_max_seconds`` (seconds, 0 = no time cap; an unreachable owner is still
+# bounded by the per-window probe).
 _LIVE_WAIT_MAX_SECONDS = 30 * 60
+
+
+def _live_wait_max_seconds() -> float:
+    """Configured ``bot_mode.live_wait_max_seconds``, else the module default.
+
+    The module constant remains the fallback so callers/tests that patch it keep working; a
+    non-positive config value removes the time cap (the owner probe still ends the wait).
+    ``_bot_mode_cfg`` reads config lazily and returns None when it is unreadable.
+    """
+    # health: allow PLC0415 -- module runs standalone as the background delivery runner; Hermes imports stay lazy by design (module-top note)
+    from bots.relay import _bot_mode_cfg
+
+    raw = _bot_mode_cfg("live_wait_max_seconds", loader="load_config")
+    if raw is None:
+        return float(_LIVE_WAIT_MAX_SECONDS)
+    try:
+        return max(0.0, float(raw))
+    except (TypeError, ValueError):
+        logger.warning("Invalid bot_mode.live_wait_max_seconds %r; using %s", raw, _LIVE_WAIT_MAX_SECONDS)
+        return float(_LIVE_WAIT_MAX_SECONDS)
 
 # '<peer>/<agent>' — peer names are lowercase (``hermes peer`` normalizes them).
 _PEER_TARGET_RE = re.compile(r"^([a-z0-9][a-z0-9_-]{0,63})/([a-zA-Z0-9][a-zA-Z0-9_-]{0,63})$")
@@ -433,6 +457,14 @@ def _held_disposition(record: dict | None) -> bool:
     return bool(record) and record.get("refused") is True and record.get("reason") == HELD_NOT_SENT
 
 
+def _reply_deadline_field() -> dict[str, float]:
+    """When the sender's waiter gives up, pinned at admission so the owner gateway can deliver
+    the answer late when the runner outlives its wait (#125337). No cap: no deadline field — the
+    waiter-exit stamp and the housekeeping sweep still cover it."""
+    max_wait = _live_wait_max_seconds()
+    return {"reply_deadline": time.time() + max_wait} if max_wait > 0 else {}
+
+
 def _admit_live_dm(profile_home: Path | None, dm_file: str, author: Optional[dict] = None) -> dict | None:
     """Pin intent before admission; retries may inspect, never change transport."""
     from bots.live_delivery import (PreDialError, deliver_to_live_owner, find_canonical_live_owner,
@@ -455,7 +487,7 @@ def _admit_live_dm(profile_home: Path | None, dm_file: str, author: Optional[dic
             raise LiveTargetUnavailableError("canonical Bot Chat target is unavailable")
         intent = dict(owner=owner, message=Path(dm_file).read_text(encoding="utf-8-sig"),
                       delivery_id=_dm_delivery_id(dm_file),
-                      **({"author": author} if author else {}))
+                      **({"author": author} if author else {}), **_reply_deadline_field())
         try:
             fd = os.open(intent_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         except FileExistsError:
@@ -477,7 +509,9 @@ def _admit_live_dm(profile_home: Path | None, dm_file: str, author: Optional[dic
 
         identity = dict(delivery_id=intent["delivery_id"], author=intent.get("author"))
         try:
-            record = deliver_to_live_owner(home, intent["owner"], intent["message"], **identity)
+            record = deliver_to_live_owner(home, intent["owner"], intent["message"], **identity,
+                                           **({"reply_deadline": intent["reply_deadline"]}
+                                              if intent.get("reply_deadline") else {}))
         except GatewayRPCError as exc:
             if str(exc) != HELD_NOT_SENT or exc.data.get("admitted") is not False:
                 raise
@@ -500,13 +534,20 @@ def _admit_live_dm(profile_home: Path | None, dm_file: str, author: Optional[dic
 
 def _wait_live_dm(home: str, delivery_id: str, *, dm_file: str | os.PathLike | None = None) -> int:
     from bots.failure_reasons import RUNTIME_OFFLINE
-    from bots.live_delivery import await_delivery, cancel_queued_delivery, owner_holds_delivery
+    # health: allow PLC0415 -- module runs standalone as the background delivery runner; Hermes imports stay lazy by design (module-top note)
+    from bots.live_delivery import await_delivery, cancel_queued_delivery, note_waiter_gone, owner_holds_delivery
 
-    deadline = time.monotonic() + _LIVE_WAIT_MAX_SECONDS
+    max_wait = _live_wait_max_seconds()
+    deadline = None if max_wait <= 0 else time.monotonic() + max_wait
     missed, unreachable = 0, False
     while True:
-        record = await_delivery(home, delivery_id, max(0.0, min(_LIVE_WAIT_SECONDS, deadline - time.monotonic())))
-        if record is None or record["status"] not in ("queued", "claimed") or time.monotonic() >= deadline:
+        budget = _LIVE_WAIT_SECONDS
+        if deadline is not None:
+            budget = min(budget, max(0.0, deadline - time.monotonic()))
+        record = await_delivery(home, delivery_id, budget)
+        if record is None or record["status"] not in ("queued", "claimed"):
+            break
+        if deadline is not None and time.monotonic() >= deadline:
             break
         try:
             held = owner_holds_delivery(home, record)
@@ -533,6 +574,14 @@ def _wait_live_dm(home: str, delivery_id: str, *, dm_file: str | os.PathLike | N
         if missed > 1:
             break
     status = record["status"] if record else "ambiguous"
+    if status in ("queued", "claimed"):
+        # The sender's waiter is provably gone: stamp it, so a reply that settles from here on is
+        # delivered late into the sender's Bot Chat instead of stranded in a receipt nobody polls
+        # again (#125337). Best-effort: the admission deadline and the sweep still cover it.
+        try:
+            note_waiter_gone(home, delivery_id)
+        except Exception:
+            logger.debug("Could not stamp the waiter exit for %s", delivery_id, exc_info=True)
     payload = {key: record[key] for key in ("reply", "error", "reason") if record and record.get(key)}
     payload.update(status=status, delivery_id=delivery_id)
     if status in ("queued", "claimed", "ambiguous"):

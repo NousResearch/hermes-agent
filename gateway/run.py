@@ -2,6 +2,7 @@
 
 Provides ``start_gateway()`` (start all configured adapters) and ``GatewayRunner`` (lifecycle).
 Run via ``python -m gateway.run`` or ``python cli.py --gateway``."""
+# health: allow FILE_LINES -- +5 late-reply housekeeping chore (#125337); splitting the gateway module into a package is out of scope for this fix
 
 # hermes_bootstrap must be the very first import (UTF-8 stdio on Windows; no-op on POSIX).
 try:
@@ -4151,6 +4152,11 @@ def _start_gateway_housekeeping(
         # Restart-safe cron workers run outside the gateway cgroup and queue their final send for
         # whichever gateway is live; drained here (not the scheduler tick) so external providers get it too.
         chores.append((1, DRAIN_LABEL, lambda: _drain_restart_safe_cron_deliveries(adapters, loop, runner)))
+        # A Bot DM reply that settled after its sender's waiter exited (#125337): the settle hooks
+        # cover a live gateway; this sweep covers restarts, deadlines that lapsed without a stamp,
+        # and senders whose profile was not served yet when the receipt settled.
+        from gateway.session_bot_late_reply import schedule_late_bot_replies
+        chores.append((5, "Bot late-reply sweep", lambda: schedule_late_bot_replies(runner, loop)))
     chores += [
         (5, "Channel directory refresh", lambda: adapters and _housekeeping_channel_directory(adapters, loop)),
         (60, "Media cache cleanup", housekeeping_media_caches),

@@ -1,8 +1,7 @@
 """Default configuration data for Hermes Agent: DEFAULT_CONFIG and OPTIONAL_ENV_VARS.
 
-Pure-data leaf module — must not import from hermes_cli.config. Comments are the user-facing
-docs of config.yaml.
-"""
+Pure-data leaf module — must not import from hermes_cli.config; comments document config.yaml."""
+# health: allow FILE_LINES -- pure-data config dict (no functions/classes to move to a topic module); +8 documented lines for bot_mode.live_wait_max_seconds (#125337)
 
 from typing import Any
 from hermes_cli.config_defaults_auxiliary import _aux
@@ -1901,6 +1900,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # before failing with a structured 'target_busy' error. Deliveries are serialized per
         # profile with a cross-process file lock.
         "turn_wait_seconds": 120,
+        # How long the sender's background delivery runner waits for a local teammate's reply
+        # before it reports the request as still running and exits (seconds). The receipt and the
+        # target's eventual reply stay durable, and a reply that settles after the runner exited is
+        # delivered late into the sender's Bot Chat, so this bounds the sender's wake budget only:
+        # local models behind one slot can take tens of minutes. 0 = no time cap (an unreachable
+        # target is still detected by the owner probe).
+        "live_wait_max_seconds": 1800,
     },
     "code_execution": {  # execute_code settings (programmatic tool calls).
         # project = run in the session cwd with the active venv/conda python so project deps and

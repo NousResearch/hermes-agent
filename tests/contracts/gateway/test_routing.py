@@ -559,6 +559,19 @@ def test_never_active_lists_only_keyed_open_silent_unpinned_rows(backend, scope_
     assert store_a.routing.never_active_keyed_sessions(older_than_days=1) == ()
 
 
+def test_never_active_source_narrows_listing_and_prune(backend, scope_a):
+    store_a = backend.open(scope_a)
+    _keyed(backend, scope_a, "gr-src-tg", "telegram:src1")
+    _keyed(backend, scope_a, "gr-src-dc", "discord:src2", source="discord")
+    listed = store_a.routing.never_active_keyed_sessions(older_than_days=FRESH, source="discord")
+    assert [r.session_id for r in listed] == ["gr-src-dc"]
+    assert store_a.routing.never_active_keyed_sessions(older_than_days=FRESH, source="slack") == ()
+    result = store_a.routing.prune_never_active(older_than_days=FRESH, source="discord", media_root=MEDIA_ROOT)
+    assert [str(i) for i in result.deleted_ids] == ["gr-src-dc"]
+    # The other source's silent row is untouched.
+    assert [r.session_id for r in store_a.routing.never_active_keyed_sessions(older_than_days=FRESH)] == ["gr-src-tg"]
+
+
 @pytest.mark.parametrize("operation", ["never_active_keyed_sessions", "prune_never_active"])
 def test_never_active_refuses_a_negative_retention(backend, scope_a, operation):
     call = getattr(backend.open(scope_a).routing, operation)

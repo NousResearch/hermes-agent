@@ -521,7 +521,7 @@ class InMemoryRoutingRepository:
             and self._message_rows(row) == 0
         )
 
-    def never_active_keyed_sessions(self, *, older_than_days: float) -> tuple[NeverActiveSession, ...]:
+    def never_active_keyed_sessions(self, *, older_than_days: float, source: str | None = None) -> tuple[NeverActiveSession, ...]:
         if older_than_days < 0:
             raise ValueError(
                 f"older_than_days must be >= 0, got {older_than_days!r}: a negative "
@@ -529,6 +529,7 @@ class InMemoryRoutingRepository:
             )
         cutoff = time.time() - float(older_than_days) * 86400.0
         records = [record for row in self._sessions().values() if self._never_active(record := self._record(row), row, cutoff)]
+        records = [record for record in records if source is None or record.source == source]
         records.sort(key=lambda record: record.started_at)
         return tuple(
             NeverActiveSession(
@@ -543,8 +544,8 @@ class InMemoryRoutingRepository:
             for record in records
         )
 
-    def prune_never_active(self, *, older_than_days: float, artifacts: SessionArtifacts | None = None, media_root: str) -> NeverActivePrune:
-        candidates = self.never_active_keyed_sessions(older_than_days=older_than_days)
+    def prune_never_active(self, *, older_than_days: float, source: str | None = None, artifacts: SessionArtifacts | None = None, media_root: str) -> NeverActivePrune:
+        candidates = self.never_active_keyed_sessions(older_than_days=older_than_days, source=source)
         owned_lineage = self._backend.sessions._owned_lineage_ids  # type: ignore[attr-defined]
         ids = {str(row.session_id) for row in candidates if owned_lineage(self._backend.scope, str(row.session_id)) == [str(row.session_id)]}
         if not ids:

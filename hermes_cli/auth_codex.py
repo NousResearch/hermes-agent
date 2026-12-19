@@ -1208,27 +1208,48 @@ def _pool_codex_credential(exclude_access_tokens: Collection[str] = ()) -> tuple
     return "", ""
 
 
+def _codex_singleton_is_refreshable() -> bool:
+    """True when the stored singleton has a refresh grant runtime has not terminally rejected."""
+    from hermes_cli.auth import _load_auth_store, _load_provider_state, _nonempty_str
+    try:
+        raw = (_load_provider_state(_load_auth_store(), "openai-codex") or {}).get("tokens")
+    except (OSError, ValueError, AuthError):
+        return False
+    if not isinstance(raw, dict) or not _nonempty_str(raw.get("refresh_token")):
+        return False
+    return _refresh_grant_fingerprint(raw.get("refresh_token")) not in _TERMINALLY_REJECTED_CODEX_GRANTS
+
+
+def _pool_row_is_refreshable(entry: dict[str, Any]) -> bool:
+    from hermes_cli.auth import _nonempty_str
+    return _nonempty_str(entry.get("refresh_token"))
+
+
 def resolve_codex_catalog_credentials() -> tuple[str, str]:
     """``(access_token, base_url)`` for read-only model-catalog discovery; ``("", "")`` when none.
 
     A usage-limit cooldown gates inference, not listing: the Codex ``/models`` endpoint still
     answers for an exhausted account, so the picker must not fall back to a stale or hardcoded
-    catalog for the days a weekly limit can last. A cooled-down row is therefore eligible *after*
-    every non-cooled row. An expired token cannot list at all, so it never wins over another
-    account's live one: on a pool like ``3/4 accounts limited`` the primary resolver may hand back
-    the singleton or first non-cooling row whose token has already aged out, and catalogue
-    discovery must fall through to an unexpired row instead of serving the static fallback.
-    Every row is routed to its own host (#121486). Never refreshes or writes.
+    catalog for the days a weekly limit can last. Never borrow another account's catalog when the
+    runtime path will refresh and select an expired primary instead, and never pick dead or
+    auth-failed exhausted rows ahead of valid quota-cooled ones. Every row is routed to its own
+    host (#121486). Never refreshes or writes.
     """
     from hermes_cli import auth  # call-time lookup: the facade name callers and tests patch
     from hermes_cli.auth import _nonempty_str, read_credential_pool
     from agent.credential_pool import _parse_absolute_timestamp
 
     primary: tuple[str, str] = ("", "")
+    primary_source = ""
     try:
         creds = auth.resolve_codex_runtime_credentials(read_only=True)
         primary = str(creds.get("api_key") or ""), str(creds.get("base_url") or "")
+        primary_source = str(creds.get("source") or "")
         if primary[0] and not _codex_access_token_is_expiring(primary[0], 0):
+            return primary
+        # Runtime refreshes and selects a refreshable singleton, so never list another account's
+        # gated models in its place.
+        if primary[0] and primary_source == "hermes-auth-store" and _codex_singleton_is_refreshable():
             return primary
     except AuthError as exc:
         # A missing singleton is not fatal to discovery: its credential pool may still list.
@@ -1243,12 +1264,25 @@ def resolve_codex_catalog_credentials() -> tuple[str, str]:
             token = entry.get("access_token")
             if not _nonempty_str(token) or entry.get("last_status") == "dead":
                 continue
+            if entry.get("last_status") == "exhausted" and not _entry_is_rate_limit_exhausted(entry):
+                continue
             reset_at = _parse_absolute_timestamp(entry.get("last_error_reset_at"))
             (cooling if reset_at is not None and reset_at > now else non_cooling).append(entry)
     except Exception:
         logger.debug("Codex catalog pool lookup failed", exc_info=True)
-    ordered = [*non_cooling, *cooling]
-    for entry in ordered:
+
+    for entry in non_cooling:
+        token = _stripped(entry.get("access_token"))
+        if not _codex_access_token_is_expiring(token, 0):
+            return token, _codex_pool_route_base_url(_stripped(entry.get("base_url")))
+    # When an active non-cooling pool row can still refresh, runtime will select it over any
+    # quota-cooled sibling, so do not advertise a cooled sibling's account-gated catalog.
+    if primary[0] and any(
+        _stripped(e.get("access_token")) == primary[0] and _pool_row_is_refreshable(e)
+        for e in non_cooling
+    ):
+        return primary
+    for entry in cooling:
         token = _stripped(entry.get("access_token"))
         if not _codex_access_token_is_expiring(token, 0):
             return token, _codex_pool_route_base_url(_stripped(entry.get("base_url")))
@@ -1256,12 +1290,11 @@ def resolve_codex_catalog_credentials() -> tuple[str, str]:
         return primary
     # Nothing live anywhere: an expired token is still the principal's state (its picker view is
     # the static fallback), which the cache fingerprint distinguishes from "no credentials".
-    for entry in ordered:
+    for entry in (*non_cooling, *cooling):
         token = _stripped(entry.get("access_token"))
         if token:
             return token, _codex_pool_route_base_url(_stripped(entry.get("base_url")))
     return "", ""
-
 
 def _login_openai_codex(args, pconfig: ProviderConfig, *, force_new_login: bool = False) -> None:
     """OpenAI Codex login: device code by default, browser PKCE when opted in (``--browser`` /

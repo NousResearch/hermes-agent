@@ -9,6 +9,7 @@ import base64
 import json
 import time
 
+from hermes_cli import auth, auth_codex, model_setup_flows
 from hermes_cli.auth import DEFAULT_CODEX_BASE_URL
 
 
@@ -69,6 +70,21 @@ def test_expired_token_in_cooldown_does_not_list_live(tmp_path, monkeypatch):
     # Expired is its own per-route cache state, not "no credentials".
     assert codex_catalog_credential_identity().startswith("expired\n")
 
+def test_setup_skips_expired_quota_row_when_runtime_cannot_recover(tmp_path, monkeypatch):
+    seen = _home(tmp_path, monkeypatch, _entry(
+        _jwt(-60), source="manual:device_code", last_status="exhausted", last_error_code=429,
+        last_status_at=time.time(), last_error_reset_at=time.time() + 3600))
+    monkeypatch.setattr(auth_codex, "_probe_codex_pool_entry_quota_restored", lambda entry: None)
+    monkeypatch.setattr("builtins.input", lambda prompt="": "1")
+    confirm = {}
+    monkeypatch.setattr(auth, "_prompt_model_selection", lambda *a, **kw: confirm.update(kw))
+
+    model_setup_flows._model_flow_openai_codex({})
+
+    assert not seen
+    assert confirm["confirm_api_key"] == ""
+
+
 
 def test_expired_first_cooling_row_falls_through_to_a_live_one(tmp_path, monkeypatch):
     from hermes_cli.codex_models import codex_catalog_credential_identity
@@ -108,15 +124,39 @@ def _catalog_home(tmp_path, monkeypatch):
     return home
 
 
-def test_expired_singleton_catalog_falls_through_to_an_unexpired_pool_row(tmp_path, monkeypatch):
-    """A singleton whose access token aged out must not hide a live pool login from discovery."""
+def test_expired_refreshable_singleton_does_not_borrow_another_accounts_catalog(tmp_path, monkeypatch):
+    """Runtime refreshes and selects a refreshable singleton, so discovery must not advertise
+    another pool account's gated models in its place."""
+    from hermes_cli import codex_models
     from hermes_cli.auth_codex import resolve_codex_catalog_credentials
     from hermes_cli.codex_models import codex_catalog_credential_identity
+    from hermes_cli.models import _codex_catalog
 
     home = _catalog_home(tmp_path, monkeypatch)
     expired, live = _jwt(-60), _jwt(86400)
     _write_auth(home, providers=_singleton(expired), pool=[
         _entry(expired),
+        {**_entry(live), "id": "e1", "base_url": "https://gw.example/v1"},
+    ])
+    monkeypatch.setattr(codex_models, "_fetch_models_from_api",
+                        lambda token, **_kw: ["gpt-6.2-sol"] if token == live else [])
+
+    token, _route = resolve_codex_catalog_credentials()
+
+    assert token == expired
+    assert codex_catalog_credential_identity().startswith("expired\n")
+    assert "gpt-6.2-sol" not in _codex_catalog("openai-codex", True)
+
+
+def test_expired_unrefreshable_singleton_falls_through_to_live_pool_row(tmp_path, monkeypatch):
+    """When the singleton has no refresh token (or its grant was terminally rejected), runtime
+    uses the pool — so discovery falls through to an unexpired pool account."""
+    from hermes_cli.auth_codex import resolve_codex_catalog_credentials
+    from hermes_cli.codex_models import codex_catalog_credential_identity
+
+    home = _catalog_home(tmp_path, monkeypatch)
+    expired, live = _jwt(-60), _jwt(86400)
+    _write_auth(home, providers={"openai-codex": {"tokens": {"access_token": expired}, "auth_mode": "chatgpt"}}, pool=[
         {**_entry(live), "id": "e1", "base_url": "https://gw.example/v1"},
     ])
 
@@ -126,26 +166,60 @@ def test_expired_singleton_catalog_falls_through_to_an_unexpired_pool_row(tmp_pa
     assert codex_catalog_credential_identity().startswith(live)
 
 
-def test_expired_first_pool_row_falls_through_to_a_cooling_but_live_account(tmp_path, monkeypatch):
-    """The 3/4-accounts-limited shape: the first non-cooling row's token expired, while another
-    account is in quota cooldown (still listable). Discovery must use the cooling live token."""
+def test_expired_first_pool_row_falls_through_to_live_non_cooling_sibling(tmp_path, monkeypatch):
+    """When multiple active pool accounts exist and the first has expired, discovery picks an
+    unexpired active sibling."""
     from hermes_cli.auth_codex import resolve_codex_catalog_credentials
-    from hermes_cli.codex_models import codex_catalog_credential_identity
 
     home = _catalog_home(tmp_path, monkeypatch)
     live = _jwt(86400)
+    _write_auth(home, pool=[
+        _entry(_jwt(-60)),
+        {**_entry(live), "id": "e1", "base_url": "https://gw.example/v1"},
+    ])
+
+    assert resolve_codex_catalog_credentials() == (live, "https://gw.example/v1")
+
+
+def test_expired_refreshable_pool_row_does_not_borrow_quota_cooled_sibling(tmp_path, monkeypatch):
+    """If an active pool row can refresh while siblings are quota-limited, runtime refreshes the
+    active row; discovery must not list a cooled sibling's gated models instead."""
+    from hermes_cli.auth_codex import resolve_codex_catalog_credentials
+
+    home = _catalog_home(tmp_path, monkeypatch)
+    expired, live = _jwt(-60), _jwt(86400)
     cooling = {"last_status": "exhausted", "last_error_code": 429,
                "last_error_reason": "usage_limit_reached",
                "last_error_reset_at": time.time() + 3 * 86400}
     _write_auth(home, pool=[
-        _entry(_jwt(-60)),
+        _entry(expired),
         {**_entry(live, **cooling), "id": "e1", "base_url": "https://gw.example/v1"},
     ])
 
-    token, route = resolve_codex_catalog_credentials()
+    token, _route = resolve_codex_catalog_credentials()
 
-    assert (token, route) == (live, "https://gw.example/v1")
-    assert not codex_catalog_credential_identity().startswith("expired\n")
+    assert token == expired
+
+
+def test_auth_failed_exhausted_row_never_precedes_quota_cooled_live_row(tmp_path, monkeypatch):
+    """Auth-failed exhausted rows (401/token_invalidated) must be skipped so a valid quota-cooled
+    row still supplies live catalog credentials."""
+    from hermes_cli.auth_codex import resolve_codex_catalog_credentials
+
+    home = _catalog_home(tmp_path, monkeypatch)
+    expired, auth_bad, quota_live = _jwt(-60), _jwt(86400), _jwt(86400)
+    auth_failed = {"last_status": "exhausted", "last_error_code": 401,
+                   "failure_reason": "auth", "last_error_message": "token_invalidated",
+                   "last_error_reset_at": time.time() + 3600}
+    cooling = {"last_status": "exhausted", "last_error_code": 429,
+               "last_error_reason": "usage_limit_reached",
+               "last_error_reset_at": time.time() + 3 * 86400}
+    _write_auth(home, providers={"openai-codex": {"tokens": {"access_token": expired}, "auth_mode": "chatgpt"}}, pool=[
+        {**_entry(auth_bad, **auth_failed), "id": "e_auth"},
+        {**_entry(quota_live, **cooling), "id": "e_quota", "base_url": "https://gw.example/v1"},
+    ])
+
+    assert resolve_codex_catalog_credentials() == (quota_live, "https://gw.example/v1")
 
 
 def test_dead_pool_row_never_supplies_catalog_credentials(tmp_path, monkeypatch):

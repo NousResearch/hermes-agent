@@ -107,6 +107,19 @@ interface QueuedStreamDelta {
 // the sealed bubble by id and append into it instead of starting fresh.
 let streamMessageSeq = 0
 
+function continuesInterim(finalText: string, existingText: string) {
+  return Boolean(
+    finalText && existingText &&
+    (finalText.startsWith(existingText) || existingText.startsWith(finalText) || hasHighTextOverlap(finalText, existingText))
+  )
+}
+
+function repeatsFailure(message: ChatMessage, error: string, anchorId?: string | null) {
+  // A new start fences off the preceding reply even without a user row.
+  // Agent-init errors can carry a longer explanation on the bare event.
+  return message.id !== anchorId && message.error && (message.error === error || !chatMessageText(message).trim())
+}
+
 const nextStreamMessageId = (prefix: string) => `${prefix}-${Date.now()}-${++streamMessageSeq}`
 
 function streamMessageIndex(messages: readonly ChatMessage[], streamId: string): number {
@@ -1042,7 +1055,7 @@ export function useMessageStream({
 
         const newAssistantFromCompletion = (): ChatMessage =>
           withPersistedIdentity({
-            id: `assistant-${Date.now()}`,
+            id: nextStreamMessageId('assistant'),
             role: 'assistant',
             parts:
               completionError && !keepFailedPartialText
@@ -1126,20 +1139,12 @@ export function useMessageStream({
             // the final may add a trailing delta, so accept high overlap.
             // (mergeFinalAssistantText, via completeMessage, does the real
             // text merge — replaces the interim's text with the full final.)
-            const finalContinuesInterim = Boolean(
-              existing.interim &&
-              finalText &&
-              existingText &&
-              (finalText === existingText ||
-                finalText.startsWith(existingText) ||
-                existingText.startsWith(finalText) ||
-                hasHighTextOverlap(finalText, existingText))
-            )
+            const finalContinuesInterim = existing.interim && continuesInterim(finalText, existingText)
 
             // A bare `error` event (e.g. the agent build failing) already
             // painted this turn's error card; the turn's terminal error frame
             // is the same failure, so it settles onto that card.
-            const failureRepeatsErrorCard = Boolean(completionError && existing.error && !existingText)
+            const failureRepeatsErrorCard = completionError && repeatsFailure(existing, completionError, state.turnAnchorId)
 
             // The terminal frame names the stored row it settled; this
             // trailing bubble is a still-unsettled display-only interim that
@@ -1164,6 +1169,7 @@ export function useMessageStream({
             if (
               existing.pending ||
               failureRepeatsErrorCard ||
+              (completionError && !finalText && existing.interim && interimBoundaryPending) ||
               settlesPersistedRow ||
               (!interimBoundaryPending && finalText && existingText === finalText)
             ) {
@@ -1205,7 +1211,7 @@ export function useMessageStream({
               // The reply is already on screen as the sealed interim: settle it
               // instead of appending the same text a second time (#123801).
               nextMessages = settleAt(identicalInterimIndex)
-            } else if (finalText) {
+            } else if (finalText || completionError) {
               nextMessages = [...prev, newAssistantFromCompletion()]
             }
           } else {
@@ -1225,7 +1231,7 @@ export function useMessageStream({
 
             if (sealed?.interim === true && chatMessageText(sealed).trim() === finalText) {
               nextMessages = settleAt(sealedIndex)
-            } else if (finalText) {
+            } else if (finalText || completionError) {
               nextMessages = [...prev, newAssistantFromCompletion()]
             }
           }
@@ -1332,7 +1338,7 @@ export function useMessageStream({
   const failAssistantMessage = useCallback(
     (sessionId: string, errorMessage: string, occurredAt = Date.now() / 1000, surface?: ErrorSurface | null) => {
       updateSessionState(sessionId, state => {
-        const streamId = state.streamId ?? `assistant-error-${Date.now()}`
+        const streamId = state.streamId ?? nextStreamMessageId('assistant-error')
         const groupId = state.pendingBranchGroup ?? undefined
         const prev = state.messages
         const error = errorMessage.trim() || 'Hermes reported an error'
@@ -1345,27 +1351,19 @@ export function useMessageStream({
           ? Math.max(1, Math.round((Date.now() - state.turnStartedAt) / 1000))
           : undefined
 
-        const lastUserIndex = prev.findLastIndex(message => message.role === 'user')
-
-        // The turn's terminal error frame may already have painted this
-        // failure's card; a trailing bare `error` event updates that card.
-        const repeatedCard = state.streamId
-          ? undefined
-          : prev.findLast(
-              (message, index) =>
-                index > lastUserIndex &&
-                message.role === 'assistant' &&
-                !message.hidden &&
-                message.error &&
-                !chatMessageText(message).trim()
-            )
-
-        const targetId = repeatedCard?.id ?? streamId
+        // Only the trailing reply can belong to this failure. Never search
+        // past a newer reply or the prompt that started another turn.
+        const tail = prev.findLast(message => message.role === 'user' || (message.role === 'assistant' && !message.hidden))
+        const reuseTail = !state.streamId && tail?.role === 'assistant' && (
+          (tail.interim && state.interimBoundaryPending) || repeatsFailure(tail, error, state.turnAnchorId)
+        )
+        const targetId = reuseTail ? tail.id : streamId
 
         const failedCard = (message?: ChatMessage): ChatMessage => ({
           ...(message ?? { id: streamId, role: 'assistant' as const, timestamp: occurredAt, branchGroupId: groupId }),
           completedAt: occurredAt,
           error,
+          interim: false,
           ...errorSurface,
           parts: message ? completeOpenTimelineParts(message.parts, occurredAt) : [],
           pending: false,

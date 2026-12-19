@@ -2,9 +2,34 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `ffc86647055c3943038c06ac8c0812a063045213`
+Pinned commit: `29f2a79b69e108809b49d0c699e496c29540a717`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `29f2a79b69e`
+
+The interval `ffc86647055c3943038c06ac8c0812a063045213..29f2a79b69e108809b49d0c699e496c29540a717` contains **12 non-merge commits** (**12 total** including **0 merge commits**). The individual commit diffs touch **42 commit-file entries** across **13 distinct paths** and sum to **`+991/-308`**; the net tree delta is **13 files**, **`+773/-90`** (**net `+683`**), because successive commits revise the same recovery and browser-harness paths. No `.rs`, `skills/`, `optional-skills/`, or `locales/` path changes. No Rust source was changed.
+
+The 12 commits comprise eight gateway resume and stuck-loop recovery commits, three external browser-harness idle-teardown commits, and one contributor mapping. Every commit is listed once below with its file count and `+/-` total.
+
+| Upstream commit | Subsystem | Files | `+/-` | Change |
+|---|---|---:|---:|---|
+| `000f3cdfbcc` | crash-resume strikes | 6 | `+156/-51` | Counts crash-left interrupted turns before auto-resume so a turn killed at every boot reaches the stuck-session suspension threshold instead of replaying indefinitely. |
+| `75e024eace3` | contributors | 1 | `+2/-0` | Adds a contributor mapping file (no code change). |
+| `94606229404` | resume wake dedupe | 2 | `+116/-2` | Skips superseded or already-handled resume wakes instead of replaying them. |
+| `fc2f9569f08` | resume helper refactor | 4 | `+92/-83` | Moves the resume rails' helpers beside their owners; no behavior change. |
+| `e92647bd656` | recovery test stub | 1 | `+1/-1` | Adds the stuck-turn sets to the shutdown-ownership stub context; test-only. |
+| `3c3fe391887` | stuck-loop strike identity | 8 | `+182/-58` | Counts each stuck turn once, against the session it hit, and counts only one boot per process. |
+| `466e9247ab2` | compression strike identity | 2 | `+22/-4` | Keys strikes to stable conversation identity so compression preserves them while a replacement conversation restarts the count. |
+| `ac29f2b4e66` | restart claims and suspension | 8 | `+169/-60` | Counts and suspends held plugin routes, stabilizes reconnect claims across compression, clears strikes on clean stop, and isolates claim-slot identity. |
+| `a9bb5925d0b` | resume and suspend guards | 2 | `+13/-3` | Tolerates a missing resume-token creation time, gates human supersession on authentication, and preserves strikes when suspension fails. |
+| `0c7cf3c81b2` | browser idle-reload retry | 3 | `+184/-9` | Retries a failed idle `--reload` while its pid file remains and matches case-variant leases only when they share the expiry-gate file. |
+| `42f83b07b68` | browser idle-reload backoff | 3 | `+27/-9` | Backs off failed idle `--reload` retries by `idle_s` and tightens the case-variant lease test. |
+| `29f2a79b69e` | browser reload result handling | 2 | `+27/-28` | Treats `None` returns from `_run_cli_killing_process_group` stubs as clean stops and tightens idle-reload backoff coverage. |
+
+### Rust counterpart review
+
+Searches of `crates/hermes-gateway` and `crates/hermes-tools` found no persisted active-turn crash markers, automatic resume/delivery ledger, resume-wake supersession, plugin-route reconnect claims, session suspension, or restart-strike store to which the eight gateway fixes could apply. Rust's live turn cancellation and shutdown coordination are a different surface; a stuck-loop crash-strike counter would matter only if automatic crash resume were adopted, so no new card is recommended. The three browser commits likewise affect the external `browser_exec` script daemon, not Rust's `BrowserSessionManager`, which removes expired in-process CDP tabs and closes their transports (`crates/hermes-browser/src/session.rs:406-430`). There is no CLI `--reload` lifecycle, pid/lease-file state, or janitor retry loop requiring idle-reload backoff; the absent external harness remains tracked by `PARITY.md` row 48. The helper refactor and test-stub commits change no runtime contract, and the contributor mapping has no code effect. No Rust follow-up card is recommended from this range. No Rust source was changed.
 
 ## Synchronization through `ffc86647055`
 

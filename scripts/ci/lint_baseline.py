@@ -695,11 +695,10 @@ def cmd_ty_gate(args: argparse.Namespace) -> int:
     line_map, base_sigs, head_sigs = _build_diff_context(repo, base_sha, args.head, changes, renames)
     try:
         ty_cmd: str | list[str] = args.ty_bin if args.ty_bin != "ty" else resolve_ty(repo)
-        with _ty_analysis_python(args.ty_python) as ty_python, _base_worktree(repo, base_sha) as wt:
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                f_head = pool.submit(_run_ty, repo, None, ty_cmd, ty_python=ty_python)
-                f_base = pool.submit(_run_ty, wt, None, ty_cmd, ty_python=ty_python)
-                head_ty, base_ty = f_head.result(), f_base.result()
+        with _ty_analysis_python(args.ty_python) as ty_python:
+            head_ty = _run_ty(repo, None, ty_cmd, ty_python=ty_python)
+            with _base_worktree(repo, base_sha) as wt:
+                base_ty = _run_ty(wt, None, ty_cmd, ty_python=ty_python)
     except RuntimeError as exc:
         print(f"ty gate failed: {exc}", file=sys.stderr)
         return 2

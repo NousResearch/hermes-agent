@@ -1380,6 +1380,29 @@ class RelayPluginSources:
     warnings: tuple[str, ...]
 
 
+def _dynamic_plugin_startup(policies: list[dict[str, Any]], plugin: dict[str, Any]) -> str:
+    """Resolve startup policy because Relay's validation entries omit the effective class."""
+    startup = "required"
+    rules: list[dict[str, Any]] = []
+    overrides: dict[str, str] = {}
+    for policy in policies:
+        startup = (policy.get("defaults") or {}).get("startup") or startup
+        rules.extend(policy.get("rules") or [])
+        # Normalize each file before merging: Relay trims keys while collecting a sorted map.
+        by_id = {key.strip(): value for key, value in sorted((policy.get("overrides") or {}).items())}
+        for plugin_id, effect in by_id.items():
+            if mode := effect.get("startup"):
+                overrides[plugin_id] = mode
+    for rule in rules:
+        if rule.get("match_kind") not in (None, plugin.get("kind")):
+            continue
+        match_id = rule.get("match_plugin_id")
+        if match_id is not None and match_id.strip() != plugin.get("plugin_id"):
+            continue
+        startup = rule.get("startup") or startup
+    return overrides.get(plugin.get("plugin_id"), startup)
+
+
 def resolve_plugin_sources(relay: Any = None) -> RelayPluginSources:
     """Resolve the plugins.toml layers this process would load, without loading plugin code.
 
@@ -1389,15 +1412,29 @@ def resolve_plugin_sources(relay: Any = None) -> RelayPluginSources:
     relay = relay or _load_nemo_relay()
     report = relay.plugin.validate({}, additional_plugins_toml=_explicit_plugins_toml())
     diagnostics = [d for d in (report.get("config") or {}).get("diagnostics") or [] if isinstance(d, dict)]
+    errors = [str(d.get("message")) for d in diagnostics if d.get("level") == "error"]
+    # Relay adds one "configuration_inherited" note per discovered file; config_paths already names them.
+    warnings = [
+        str(d.get("message")) for d in diagnostics
+        if d.get("level") == "warning" and d.get("code") != "plugin.configuration_inherited"
+    ]
+    failed_plugins = [plugin for plugin in report.get("dynamic_plugins") or [] if plugin.get("failure")]
+    policies = []
+    if failed_plugins:
+        # resolved_config replaces rule arrays; activation concatenates rules from all source files.
+        for path in report.get("config_paths") or []:
+            with Path(path).open("rb") as config_file:
+                policies.append((tomllib.load(config_file).get("plugins") or {}).get("policy") or {})
+    for plugin in failed_plugins:
+        failure = plugin["failure"]
+        messages = warnings if _dynamic_plugin_startup(policies, plugin) == "optional" else errors
+        identity = plugin.get("plugin_id") or plugin.get("manifest_ref")
+        messages.append(f"{identity}: {failure.get('message') or failure.get('code')}")
     return RelayPluginSources(
         config_paths=tuple(str(path) for path in report.get("config_paths") or []),
         enabled=_report_requires_managed_execution(report),
-        errors=tuple(str(d.get("message")) for d in diagnostics if d.get("level") == "error"),
-        # Relay adds one "configuration_inherited" note per discovered file; config_paths already names them.
-        warnings=tuple(
-            str(d.get("message")) for d in diagnostics
-            if d.get("level") == "warning" and d.get("code") != "plugin.configuration_inherited"
-        ),
+        errors=tuple(errors),
+        warnings=tuple(warnings),
     )
 
 

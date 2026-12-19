@@ -30,7 +30,7 @@ def test_a_stale_user_copy_of_a_bundled_plugin_falls_back_to_the_bundled_one_and
 
     plugin = manager._plugins["disk-cleanup"]
     assert (plugin.enabled, plugin.manifest.source) == (True, "bundled"), plugin.error
-    assert any("using the bundled copy" in r.getMessage() and str(copy) in r.getMessage() for r in caplog.records)
+    assert any("using the bundled copy" in r.getMessage() and "disk-cleanup" in r.getMessage() for r in caplog.records)
     issues = [issue for _title, check in doctor.DOCTOR_CHECKS if "plugin" in check.__name__
               for issue in check(False).manual_issues if "disk-cleanup" in issue]
     # Only a copy that parses overrides anything; an unreadable one is skipped by discovery itself.

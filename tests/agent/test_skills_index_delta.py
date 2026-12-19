@@ -88,6 +88,55 @@ def test_long_lived_agent_is_told_each_skill_change_once(tmp_path, monkeypatch):
     assert _turn(agent, rebuilt, history) == "" and _turn(_agent(tmp_path), rebuilt, history) == ""
 
 
+@pytest.mark.parametrize("fresh", [False, True], ids=["same-agent", "replay"])
+@pytest.mark.parametrize("added", [False, True], ids=["in-prompt", "in-note"])
+def test_description_changes_reach_the_model_once(tmp_path, monkeypatch, fresh, added):
+    skills = _home(tmp_path, monkeypatch)
+    _write_skill(skills, "docker-ops", "Run containers.")
+    if not added:
+        _write_skill(skills, "terraform-ops", "Plan infra.")
+    prompt = pb.build_skills_system_prompt()
+    agent, history = _agent(tmp_path), []
+
+    def turn():
+        return _turn(_agent(tmp_path) if fresh else agent, prompt, history)
+
+    if added:
+        _write_skill(skills, "terraform-ops", "Plan infra.")
+        assert "terraform-ops: Plan infra." in turn()
+    assert turn() == ""
+
+    _write_skill(skills, "terraform-ops", "Diagnose deployment rollbacks.")
+    note = turn()
+    assert "terraform-ops: Diagnose deployment rollbacks." in note
+    assert "docker-ops" not in note  # adding a sibling only changed its indentation
+    assert turn() == ""
+    assert _turn(_agent(tmp_path), pb.build_skills_system_prompt(), history) == ""
+
+    _write_skill(skills, "terraform-ops", "Plan infra.")
+    assert ("terraform-ops: Plan infra." if added else "accurate again") in turn()
+    assert turn() == ""
+
+
+def test_existing_addition_note_survives_upgrade_and_then_an_edit(tmp_path, monkeypatch):
+    skills = _home(tmp_path, monkeypatch)
+    _write_skill(skills, "docker-ops", "Run containers.")
+    prompt = pb.build_skills_system_prompt()
+    _write_skill(skills, "terraform-ops", "Plan infra.")
+    history = [{"role": "user", "content": "hi", "api_content": (
+        "hi\n\n[System: The skills available in this conversation changed after its system prompt was built.\n"
+        "Now available (load with skill_view(name) when relevant, like the skills listed in the system prompt):\n"
+        "    - terraform-ops: Plan infra.]"
+    )}]
+    assert _turn(_agent(tmp_path), prompt, history) == ""
+    _write_skill(skills, "terraform-ops", "Preview changes [dry run]")
+    _write_skill(skills, "docker-ops", "Inspect images [local]")
+    note = _turn(_agent(tmp_path), prompt, history)
+    assert "docker-ops: Inspect images [local]" in note
+    assert "terraform-ops: Preview changes [dry run]" in note
+    assert _turn(_agent(tmp_path), prompt, history) == ""
+
+
 @pytest.mark.platforms("posix")
 def test_unchanged_skill_files_are_not_reread_each_turn_but_an_edit_is_seen(tmp_path, monkeypatch):
     """Every turn re-checks the index; a skill file whose signature settled and did not change

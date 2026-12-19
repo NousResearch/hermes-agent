@@ -580,37 +580,84 @@ class PromptCacheWarmer:
             self._stop(reason)
         return reason is None
 
+    def _check_send_budget(self, run: _Run, decision: CacheWarmingDecision, tool: bool) -> bool:
+        """Whether ``decision`` fits the budget a send would draw on now, without reserving it.
+
+        A refusal stops the run (an idle-budget refusal still hands step 2/3 its moment). Caller
+        holds ``self._lock``. A tool wait has no count cap: its keep-alives together may cost no
+        more than the one rewrite they prevent. Otherwise the user turn's idle budget
+        (:data:`WARM_BUDGET`) applies, including when a tool wait ended while this attempt waited.
+        """
+        if tool:
+            if run.tool_spent_usd + decision.warm_cost <= decision.miss_cost:
+                return True
+            self._stop("tool-wait refreshes would cost more than the cache write they prevent")
+            return False
+        budget = run.budget
+        if budget.ended or budget.used >= WARM_BUDGET:
+            self._end_budget(run, "warm budget spent", due_at=run.next_warm_at)
+            return False
+        if budget.spent_usd + decision.warm_cost > decision.miss_cost:
+            # The budget's money is spent: the same end as its count, so step 2/3 still decides.
+            self._end_budget(run, "refreshes would cost more than the cache write they prevent",
+                             due_at=run.next_warm_at)
+            return False
+        return True
+
+    @staticmethod
+    def _adjust_send_budget(run: _Run, decision: CacheWarmingDecision, tool: bool, delta: int) -> None:
+        """Move ``delta`` reservations of ``decision`` onto the tool wait (``tool``) or the idle budget.
+        Caller holds ``self._lock``."""
+        amount = delta * decision.warm_cost
+        if tool:
+            run.tool_warms += delta
+            run.tool_spent_usd += amount
+            return
+        run.budget.used += delta
+        run.budget.spent_usd += amount
+
+    def _may_prepare(self, run: _Run, decision: CacheWarmingDecision) -> bool:
+        """Admission without a reservation: the run may still be prepared, and the budget it would
+        draw on *now* (tool wait, or idle once that wait has ended) can afford the send."""
+        with self._lock:
+            return self._may_send(run) and self._check_send_budget(
+                run, decision, self._booked_on_run(run))
+
     def _admit(self, run: _Run, decision: CacheWarmingDecision) -> Optional[float]:
         """The one send admission: ownership, cancellation, currency, deadline and the spend it draws on
         checked, the keep-alive reserved (count and estimated cost), and the run marked in flight, in one
-        step under the lock ``cancel`` takes. While a tool runs it draws on this tool wait (no count cap:
-        its keep-alives together may cost no more than the one rewrite they prevent); otherwise on the
-        user turn's idle budget (:data:`WARM_BUDGET`). Returns the reserved cost, ``None`` when refused.
-        The network request itself runs outside the lock."""
+        step under the lock ``cancel`` takes. While a tool runs it draws on this tool wait; otherwise on
+        the user turn's idle budget. Returns the reserved cost, ``None`` when refused. The network
+        request itself runs outside the lock. Call it only immediately before dispatch: a credential
+        refresh can outlive an earlier reservation."""
         with self._lock:
             if not self._may_send(run):
                 return None
-            budget = run.budget
-            run.inflight_tool = self._booked_on_run(run)
-            if run.inflight_tool:
-                if run.tool_spent_usd + decision.warm_cost > decision.miss_cost:
-                    self._stop("tool-wait refreshes would cost more than the cache write they prevent")
-                    return None
-                run.tool_warms += 1
-                run.tool_spent_usd += decision.warm_cost
-            else:
-                if budget.ended or budget.used >= WARM_BUDGET:
-                    self._end_budget(run, "warm budget spent", due_at=run.next_warm_at)
-                    return None
-                if budget.spent_usd + decision.warm_cost > decision.miss_cost:
-                    # The budget's money is spent: the same end as its count, so step 2/3 still decides.
-                    self._end_budget(run, "refreshes would cost more than the cache write they prevent",
-                                     due_at=run.next_warm_at)
-                    return None
-                budget.used += 1
-                budget.spent_usd += decision.warm_cost
+            tool = self._booked_on_run(run)
+            if not self._check_send_budget(run, decision, tool):
+                return None
+            run.inflight_tool = tool
+            self._adjust_send_budget(run, decision, tool, 1)
             run.refreshing = True
             return decision.warm_cost
+
+    def _admit_retry(self, run: _Run, decision: CacheWarmingDecision, *, reserve: bool = True) -> bool:
+        """Recheck the one resend. When the draw moved (the tool wait ended), the budget it draws on
+        now must afford it. The existing reservation moves only when ``reserve`` is set, which is
+        immediately before dispatch and never while the credential lock is held."""
+        with self._lock:
+            if not self._may_send(run):
+                return False
+            tool = self._booked_on_run(run)
+            if tool == run.inflight_tool:
+                return True
+            if not self._check_send_budget(run, decision, tool):
+                return False
+            if reserve:
+                self._adjust_send_budget(run, decision, run.inflight_tool, -1)
+                self._adjust_send_budget(run, decision, tool, 1)
+                run.inflight_tool = tool
+            return True
 
     def _refresh(self, run: _Run) -> None:
         from hermes_logging import set_session_context
@@ -629,20 +676,12 @@ class PromptCacheWarmer:
                 return
             self._stop_if_current(run, decision.stop_reason)
             return
-        reserved = self._admit(run, decision)
-        if reserved is None:
+        # Credential renewal can block past a cancel or the refresh deadline. Nothing is reserved
+        # or marked in flight until that renewal has returned and admission has been rechecked.
+        outcome = self._send_admitted(run, decision)
+        if outcome is None:
             return
-        sent_at = time.time()
-        self._set_in_flight(sent_at)
-        try:
-            message = self._send(run)
-        except Exception as exc:  # health: allow BLE001 -- warming must never disturb the live turn; logged
-            self._set_in_flight(None)  # it renewed nothing
-            logger.info("%sprompt cache warm failed: %s", self._prefix(), exc, exc_info=True)
-            self._stop_if_current(run, f"warm request failed: {type(exc).__name__}")
-            return
-        finally:
-            run.refreshing = False
+        message, sent_at, reserved = outcome
         miss = self._record(run, message, decision, sent_at, reserved)
         self._set_in_flight(None)  # the reply is folded: the clock is the touch again (a miss renewed nothing)
         self._announce()
@@ -743,26 +782,109 @@ class PromptCacheWarmer:
             _remember_missed_route(b["session_id"], self._missed_route)
         logger.info("%sprompt cache warming disabled for session: keep-alive missed", self._prefix())
 
+    def _send_admitted(self, run: _Run, decision: CacheWarmingDecision
+                       ) -> Optional[tuple[Any, float, float]]:
+        """Refresh credentials, then reserve and dispatch. ``None`` when nothing was sent.
+
+        The warmer lock is not held across credential renewal or the request. A refusal during
+        either leaves no reservation and no in-flight timestamp."""
+        try:
+            prepared = self._prepare_send(run, decision)
+        except Exception as exc:  # health: allow BLE001 -- warming must never disturb the live turn; logged
+            logger.info("%sprompt cache credential refresh failed: %s", self._prefix(), exc, exc_info=True)
+            self._stop_if_current(run, f"credential refresh failed: {type(exc).__name__}")
+            return None
+        if prepared is None:
+            return None
+        client, issued = prepared
+        # ``_send`` consumes this so a keep-alive prepared here is not renewed a second time.
+        # Cleared on every exit: a patched ``_send`` must not leave it for a later run.
+        self._prepared_send = (run, client, issued, decision)
+        reserved = self._admit(run, decision)
+        if reserved is None:
+            self._prepared_send = None
+            return None
+        sent_at = time.time()
+        self._set_in_flight(sent_at)
+        try:
+            message = self._send(run)
+        except Exception as exc:  # health: allow BLE001 -- warming must never disturb the live turn; logged
+            self._set_in_flight(None)  # it renewed nothing
+            logger.info("%sprompt cache warm failed: %s", self._prefix(), exc, exc_info=True)
+            self._stop_if_current(run, f"warm request failed: {type(exc).__name__}")
+            return None
+        finally:
+            run.refreshing = False
+            pending = getattr(self, "_prepared_send", None)
+            if pending is not None and pending[0] is run:
+                self._prepared_send = None
+        return message, sent_at, reserved
+
+    def _prepare_send(self, run: _Run, decision: CacheWarmingDecision
+                      ) -> Optional[tuple[Any, tuple[Any, Any, Any]]]:
+        """The client and credential identity a keep-alive sent now would use, or ``None``.
+
+        Renewal waits on the credential lock and may block on the network. Admission is rechecked
+        after that lock is acquired, before any renewal, and again once renewal returns: a cancel,
+        a missed deadline, or a tool wait that ended during the wait (so the send would draw on
+        the idle budget) renews nothing. No budget is reserved here."""
+        if not self._may_prepare(run, decision):
+            return None
+        from agent.client_lifecycle import credential_refresh_lock
+
+        with credential_refresh_lock(self.agent):
+            # The wait itself can outlive the admission that decided to renew.
+            if not self._may_prepare(run, decision):
+                return None
+            refresh = getattr(self.agent, "_refresh_request_credentials", None)
+            if callable(refresh):
+                refresh()
+            if not self._may_prepare(run, decision):
+                return None
+            return self._follow_credential(run), self._credential_identity()
+
+    def _take_prepared_send(self, run: _Run) -> Optional[tuple[Any, tuple[Any, Any, Any], CacheWarmingDecision]]:
+        prepared = getattr(self, "_prepared_send", None)
+        if prepared is None or prepared[0] is not run:
+            return None
+        self._prepared_send = None
+        return prepared[1], prepared[2], prepared[3]
+
     def _send(self, run: _Run) -> Any:
         """One keep-alive on the credential a request sent now would carry. Credentials rotate while the
         chat idles (Nous agent keys hourly, Anthropic OAuth tokens about every 8 h, pool rows renewed by a
         sibling process), so the client is not the one armed with: first the turn loop's own pre-request
-        step (``_refresh_request_credentials``), then the agent's live client. A 401 that judged the key
-        gets the loop's renewal of the credential that sent it, then at most one resend, admitted again
-        like the first send. Only the client changes; the replayed request is the same bytes."""
-        refresh = getattr(self.agent, "_refresh_request_credentials", None)
-        if callable(refresh):
-            refresh()
-        client = self._follow_credential(run)
-        issued = self._credential_identity()
+        step (``_refresh_request_credentials``), then the agent's live client. ``_refresh`` does that
+        step before it reserves, and stashes the client; a direct call prepares here. A 401 that judged
+        the key gets the loop's renewal of the credential that sent it, then at most one resend, admitted
+        again like the first send. Only the client changes; the replayed request is the same bytes."""
+        prepared = self._take_prepared_send(run)
+        if prepared is None:
+            refresh = getattr(self.agent, "_refresh_request_credentials", None)
+            if callable(refresh):
+                refresh()
+            client = self._follow_credential(run)
+            issued = self._credential_identity()
+            decision = None
+        else:
+            client, issued, decision = prepared
         try:
             return self._send_with(run, client)
         except Exception as exc:
             # A late 401 (the turn cancelled or replaced this run, or its deadline passed) is the turn's
             # to answer: the keep-alive neither renews the credential nor resends.
-            if not (self._still_admitted(run) and self._renewed_after_401(exc, issued) and self._still_admitted(run)):
+            if not self._still_admitted(run):
                 raise
-        return self._send_with(run, self._follow_credential(run))
+            retry_client = self._client_after_401(run, exc, issued, decision)
+            if retry_client is None or not self._admit_resend(run, decision):
+                raise
+        return self._send_with(run, retry_client)
+
+    def _admit_resend(self, run: _Run, decision: Optional[CacheWarmingDecision]) -> bool:
+        """The check kept before a resend, after credential renewal has released its lock."""
+        if decision is None:
+            return self._still_admitted(run)
+        return self._admit_retry(run, decision)
 
     def _still_admitted(self, run: _Run) -> bool:
         with self._lock:
@@ -786,13 +908,17 @@ class PromptCacheWarmer:
         return (getattr(agent, "api_key", None), getattr(agent, "_anthropic_api_key", None),
                 getattr(agent, "_credential_pool_entry_id", None))
 
-    def _renewed_after_401(self, exc: Exception, issued: tuple[Any, Any, Any]) -> bool:
-        """Whether a 401 left a newer credential to resend on. Classified by the turn loop's own
-        classifier (a relayed connect failure never judged the key) and acted on only for the
-        credential that sent it (``issued``): a late 401 for a key the turn rotated away meanwhile
-        resends on the current key without renewing it again. Otherwise the turn loop's renewals of
-        that credential: its pool row's forced refresh (no rotation, no bench, no backoff), then the
-        one-shot ``refresh_after_401``. Chat notices are dropped: nothing prints from this thread."""
+    def _client_after_401(self, run: _Run, exc: Exception, issued: tuple[Any, Any, Any],
+                          decision: Optional[CacheWarmingDecision]) -> Any:
+        """The live client to resend a judged 401 on, or ``None``.
+
+        Classified by the turn loop's own classifier (a relayed connect failure never judged the
+        key) and acted on only for the credential that sent it (``issued``): a late 401 for a key
+        the turn rotated away meanwhile resends on the current key without renewing it again.
+        Otherwise the turn loop's renewals of that credential: its pool row's forced refresh (no
+        rotation, no bench, no backoff), then the one-shot ``refresh_after_401``. Admission is
+        rechecked after the credential lock is acquired, before any of that renewal: the wait can
+        outlive the first send. Chat notices are dropped: nothing prints from this thread."""
         from agent.client_lifecycle import credential_refresh_lock
         from agent.credential_auth_recovery import key_was_judged, refresh_after_401
         from agent.error_classifier import classify_api_error
@@ -802,15 +928,27 @@ class PromptCacheWarmer:
         if getattr(exc, "status_code", None) != 401 or not key_was_judged(classify_api_error(
                 exc, provider=getattr(agent, "provider", "") or "", model=getattr(agent, "model", "") or "",
                 base_url=str(getattr(agent, "base_url", "") or ""), api_key=getattr(agent, "api_key", None))):
-            return False
+            return None
         with credential_refresh_lock(agent):
+            if not self._admit_resend_locked(run, decision):
+                return None
             rotated = self._credential_identity() != issued
             renewed = rotated or self._renew_pool_row() or refresh_after_401(
                 agent, exc, TurnRetryState(), 401).refreshed
-        logger.info("%sprompt cache keep-alive got 401: %s", self._prefix(),
-                    "credential already renewed, resending once" if rotated
-                    else "credential renewed, resending once" if renewed else "credential not renewed")
-        return renewed
+            logger.info("%sprompt cache keep-alive got 401: %s", self._prefix(),
+                        "credential already renewed, resending once" if rotated
+                        else "credential renewed, resending once" if renewed else "credential not renewed")
+            if not renewed:
+                return None
+            return self._follow_credential(run)
+
+    def _admit_resend_locked(self, run: _Run, decision: Optional[CacheWarmingDecision]) -> bool:
+        """Admission once the credential lock is held, before renewal. Does not reserve: the
+        reservation waits until the lock is released and the resend is about to go out. A tool
+        wait that ended while this thread waited is judged against the idle budget."""
+        if decision is None:
+            return self._still_admitted(run)
+        return self._admit_retry(run, decision, reserve=False)
 
     def _renew_pool_row(self) -> bool:
         """A pool-bound Anthropic agent's 401: force-refresh the row that sent it, as the turn's pool

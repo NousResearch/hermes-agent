@@ -20,7 +20,9 @@ describe('useSubmitPrompt pre-submit presence flush', () => {
     $gateway.set(null)
     $activeSessionId.set(null)
     $selectedStoredSessionId.set(null)
-    window.location.hash = ''
+    // Update the hash with replaceState so jsdom does not queue async hashchange timers
+    // that leak across tests and race the real-timer retry assertions.
+    window.history.replaceState(null, '', '/')
     delete (window as { hermesDesktop?: unknown }).hermesDesktop
     vi.restoreAllMocks()
   })
@@ -46,7 +48,7 @@ describe('useSubmitPrompt pre-submit presence flush', () => {
       }
     } as never
     $gateway.set(channel as never)
-    window.location.hash = `#/${RUNTIME_SESSION_ID}`
+    window.history.replaceState(null, '', `/#/${RUNTIME_SESSION_ID}`)
     $selectedStoredSessionId.set(RUNTIME_SESSION_ID)
     $activeSessionId.set(RUNTIME_SESSION_ID)
     $sessionStates.set({ [RUNTIME_SESSION_ID]: createClientSessionState(RUNTIME_SESSION_ID) })
@@ -84,7 +86,7 @@ describe('useSubmitPrompt pre-submit presence flush', () => {
     }
     vi.spyOn(window.document, 'hasFocus').mockReturnValue(true)
     $gateway.set(channel as never)
-    window.location.hash = `#/${RUNTIME_SESSION_ID}`
+    window.history.replaceState(null, '', `/#/${RUNTIME_SESSION_ID}`)
     $selectedStoredSessionId.set(RUNTIME_SESSION_ID)
     $activeSessionId.set(RUNTIME_SESSION_ID)
     $sessionStates.set({ [RUNTIME_SESSION_ID]: createClientSessionState(RUNTIME_SESSION_ID) })
@@ -126,7 +128,7 @@ describe('useSubmitPrompt pre-submit presence flush', () => {
       }
     } as never
     $gateway.set(channel as never)
-    window.location.hash = `#/${RUNTIME_SESSION_ID}`
+    window.history.replaceState(null, '', `/#/${RUNTIME_SESSION_ID}`)
     $selectedStoredSessionId.set(RUNTIME_SESSION_ID)
     $activeSessionId.set(RUNTIME_SESSION_ID)
     $sessionStates.set({ [RUNTIME_SESSION_ID]: createClientSessionState(RUNTIME_SESSION_ID) })

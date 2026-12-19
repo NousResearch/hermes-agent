@@ -8,7 +8,7 @@ from hermes_cli.config_migrations import plan_migrations
 
 
 def test_refused_migration_does_not_save_a_temporary_lsp_choice(tmp_path, monkeypatch):
-    from hermes_cli.config import InvalidUserConfigError, set_config_value
+    from hermes_cli.config import InvalidUserConfigError, read_raw_config, set_config_value
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     path = tmp_path / "config.yaml"
@@ -17,6 +17,30 @@ def test_refused_migration_does_not_save_a_temporary_lsp_choice(tmp_path, monkey
     with pytest.raises(InvalidUserConfigError, match="migrat"):
         set_config_value("lsp.enabled", "true")
     assert path.read_bytes() == original
+
+    set_config_value("lsp.enabled", "false")
+    set_config_value("lsp.install_strategy", "manual")
+    assert read_raw_config()["_config_version"] == 11
+    assert read_raw_config()["lsp"] == {"enabled": False, "install_strategy": "manual"}
+
+
+@pytest.mark.parametrize("version", [11, 58, 59, 60, None])
+def test_lsp_obeys_the_loaded_stamp_even_when_migration_stopped(tmp_path, monkeypatch, version):
+    from agent.lsp.manager import LSPService
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    doc = {"lsp": {"enabled": True, "install_strategy": "auto"}}
+    if version is not None:
+        doc["_config_version"] = version
+    (tmp_path / "config.yaml").write_text(json.dumps(doc), encoding="utf-8")
+    service = LSPService.create_from_config()
+    try:
+        status = service.get_status()
+        consent = version is None or version >= 60
+        assert status["enabled"] is consent
+        assert status["install_strategy"] == ("auto" if consent else "manual")
+    finally:
+        service.shutdown()
 
 
 def test_lsp_upgrade_requires_fresh_consent(tmp_path, monkeypatch):

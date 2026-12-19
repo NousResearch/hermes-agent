@@ -207,12 +207,15 @@ class LSPService:
         """Build a service from ``hermes_cli.config``; ``None`` if config can't load."""
         try:
             from hermes_cli.config import load_config_readonly
+            from hermes_cli.config_version_stamp import lsp_reset_pending
             cfg = load_config_readonly()
         except Exception as e:
             logger.debug("LSP config load failed: %s", e)
             return None
         lsp_cfg = cfg.get("lsp") if isinstance(cfg, dict) else None
         lsp_cfg = lsp_cfg if isinstance(lsp_cfg, dict) else {}
+        # Use the same profile/worker snapshot; never consult a second home or mutate the cache.
+        reset_pending = isinstance(cfg, dict) and lsp_reset_pending(cfg)
         try:
             idle_timeout = float(lsp_cfg.get("idle_timeout", DEFAULT_IDLE_TIMEOUT))
         except (TypeError, ValueError):
@@ -224,10 +227,10 @@ class LSPService:
         servers_cfg = lsp_cfg.get("servers") or {}
         servers = {n: c for n, c in servers_cfg.items() if isinstance(c, dict)} if isinstance(servers_cfg, dict) else {}
         return cls(
-            enabled=lsp_cfg.get("enabled") is True,
+            enabled=not reset_pending and lsp_cfg.get("enabled") is True,
             wait_mode=lsp_cfg.get("wait_mode", "document"),
             wait_timeout=float(lsp_cfg.get("wait_timeout", DIAGNOSTICS_DOCUMENT_WAIT)),
-            install_strategy=lsp_cfg.get("install_strategy", "manual"),
+            install_strategy="manual" if reset_pending else lsp_cfg.get("install_strategy", "manual"),
             binary_overrides={n: c["command"] for n, c in servers.items()
                               if isinstance(c.get("command"), list) and c["command"]},
             env_overrides={n: {k: str(v) for k, v in c["env"].items()} for n, c in servers.items()

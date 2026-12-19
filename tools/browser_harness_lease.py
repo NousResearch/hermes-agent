@@ -56,8 +56,8 @@ class GateBusy(RuntimeError):
 @contextlib.contextmanager
 def _gate(pid_file: Path, *, wait: bool) -> Iterator[Optional[bool]]:
     """Hold the daemon's expiry gate: yields True when held, False when another holder has it (after up to
-    ``_GATE_WAIT_S`` when waiting), None when the gate file cannot be opened at all (then nobody can hold it,
-    so no expiry can be stopping the daemon either)."""
+    ``_GATE_WAIT_S`` when waiting), None when this process cannot open the gate file (which says nothing
+    about other processes: callers treat it as not held)."""
     try:
         fd = _open_lock(Path(f"{pid_file}.expiry"))
     except OSError as exc:
@@ -77,23 +77,25 @@ def _gate(pid_file: Path, *, wait: bool) -> Iterator[Optional[bool]]:
 
 def acquire(pid_file: Path) -> Lease:
     """Hold a lease on the daemon behind ``pid_file`` for one call, and stamp its activity. Raises
-    :class:`GateBusy` when an expiry stop still holds the gate after ``_GATE_WAIT_S``."""
+    :class:`GateBusy` unless the call is provably coordinated: the expiry gate held (an expiry stop still
+    holding it after ``_GATE_WAIT_S``, or a gate file that cannot be opened, persistent or transient such
+    as descriptor exhaustion, proves nothing about other holders) and its own lease locked."""
     activity = Path(f"{pid_file}.activity")
     path = Path(f"{pid_file}.lease-{os.getpid()}-{uuid.uuid4().hex[:12]}")
-    fd = None
     with _gate(pid_file, wait=True) as gated:
         if gated is False:  # an expiry is still stopping this daemon: never start beside it
-            raise GateBusy(f"the browser daemon behind {pid_file.name} is being stopped; retry")
+            raise GateBusy(f"the browser helper behind {pid_file.name} is being shut down after sitting idle")
+        if gated is None:
+            raise GateBusy(f"the browser helper's coordination file beside {pid_file.name} cannot be opened")
         try:
             fd = _open_lock(path)
-            if not lock_fd(fd, wait=False):
-                os.close(fd)
-                fd = None
-        except OSError as exc:
-            logger.debug("harness lease unavailable for %s: %s", pid_file, exc)
-            fd = None
+        except OSError as exc:  # without a lease another process's expiry would read this call as idle
+            raise GateBusy(f"this call's lease beside {pid_file.name} cannot be created ({exc})") from exc
+        if not lock_fd(fd, wait=False):
+            os.close(fd)
+            raise GateBusy(f"this call's lease beside {pid_file.name} cannot be locked")
         _stamp(activity)
-    return Lease(fd, path if fd is not None else None, activity)
+    return Lease(fd, path, activity)
 
 
 def release(lease: Lease) -> None:

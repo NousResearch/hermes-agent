@@ -480,6 +480,8 @@ MemoryProvider.write_config_fields(values: dict[str, Any], hermes_home: str) -> 
 
 ## ModelProvider [#model-provider]
 
+A model provider. The optional hooks run in the plugin's process with plain data only.
+
 `from hermes_sdk.models import ModelProvider` or `from hermes_sdk.providers import ModelProvider`
 
 ```python
@@ -490,10 +492,13 @@ ModelProvider(
     display_name: str = '',
     models: tuple[str, ...] = (),
     supports_streaming: bool | None = None,
+    usage_cost: Callable[[str, CallUsage], UsageCost | None] | None = None,
+    account_usage: Callable[[ClientOptions], AccountUsage | None] | None = None,
+    request_options: Callable[[RequestContext], Mapping[str, object]] | None = None,
 )
 ```
 
-See [`ApiEndpoint`](./models.md#api-endpoint), [`ExternalProcess`](./models.md#external-process).
+See [`ApiEndpoint`](./models.md#api-endpoint), [`ExternalProcess`](./models.md#external-process), [`CallUsage`](./models.md#call-usage), [`UsageCost`](./models.md#usage-cost), [`ClientOptions`](./models.md#client-options), [`AccountUsage`](./models.md#account-usage), [`RequestContext`](./models.md#request-context).
 
 ### ModelProvider.register [#model-provider-register]
 
@@ -530,6 +535,31 @@ See [`ExternalLogins`](./models.md#external-logins).
 ```python
 DEFAULT_ASPECT_RATIO = 'landscape'
 ```
+
+## ActionResult [#action-result]
+
+Result of any action (click / type / scroll / drag / key / wait). `ok` is tool/transport success only — NOT the semantic verdict; read `effect` / `escalation` (cua-driver's structured verdict) to pick the next rung of the verify → escalate ladder. Structured fields are optional and additive: an older driver that omits `structuredContent` leaves them `None`, behavior unchanged.
+
+`from hermes_sdk.providers import ActionResult`
+
+```python
+ActionResult(
+    ok: bool,
+    action: str,
+    message: str = '',
+    capture: Optional[CaptureResult] = None,
+    meta: dict[str, Any] = dict(),
+    verified: Optional[bool] = None,
+    effect: Optional[str] = None,
+    escalation: Optional[dict[str, Any]] = None,
+    path: Optional[str] = None,
+    degraded: Optional[bool] = None,
+    delivery_mode: Optional[str] = None,
+    code: Optional[str] = None,
+)
+```
+
+See [`CaptureResult`](./providers.md#capture-result).
 
 ## BrowserBackend [#browser-backend]
 
@@ -693,6 +723,242 @@ Required in subclasses.
 
 ```python
 BrowserProvider.emergency_cleanup(session_id: str) -> None
+```
+
+## CaptureResult [#capture-result]
+
+Result of a screen capture call. mode="vision" → png_b64 only; mode="ax" → elements only; mode="som" (default) → both: the PNG already carries numbered overlays drawn by the backend and `elements` holds the matching index → element mapping.
+
+`from hermes_sdk.providers import CaptureResult`
+
+```python
+CaptureResult(
+    mode: str,
+    width: int,
+    height: int,
+    png_b64: Optional[str] = None,
+    elements: list[UIElement] = list(),
+    app: str = '',
+    window_title: str = '',
+    png_bytes_len: int = 0,
+    image_mime_type: Optional[str] = None,
+    note: str = '',
+    ax_max_elements: int = 0,
+)
+```
+
+See [`UIElement`](./providers.md#uielement).
+
+## ComputerUseBackend [#computer-use-backend]
+
+Lifecycle: `start()` before first use, `stop()` at shutdown. Pointer/keyboard actions take `delivery_mode` (background (default) | foreground) and `bring_to_front`; `button` is left | right | middle; `modifiers` a list of key names. `element` args are 1-based SOM indices from a prior capture. `direction` is up | down | left | right and `amount` is wheel ticks; `keys` is a combo such as 'cmd+s', 'ctrl+alt+t', 'return'.
+
+`from hermes_sdk.providers import ComputerUseBackend`
+
+```python
+class ComputerUseBackend(ABC): ...
+```
+
+### ComputerUseBackend.input_target [#computer-use-backend-input-target]
+
+The application and window that will receive input after capture or focus.
+
+```python
+ComputerUseBackend.input_target() -> InputTarget
+```
+
+See [`InputTarget`](./providers.md#input-target).
+
+### ComputerUseBackend.start [#computer-use-backend-start]
+
+Required in subclasses.
+
+```python
+ComputerUseBackend.start() -> None
+```
+
+### ComputerUseBackend.stop [#computer-use-backend-stop]
+
+Required in subclasses.
+
+```python
+ComputerUseBackend.stop() -> None
+```
+
+### ComputerUseBackend.is_available [#computer-use-backend-is-available]
+
+Required in subclasses.
+
+```python
+ComputerUseBackend.is_available() -> bool
+```
+
+### ComputerUseBackend.capture [#computer-use-backend-capture]
+
+Required in subclasses.
+
+```python
+ComputerUseBackend.capture(mode: str = 'som', app: Optional[str] = None, pid: Optional[int] = None, window_id: Optional[int] = None) -> CaptureResult
+```
+
+See [`CaptureResult`](./providers.md#capture-result).
+
+### ComputerUseBackend.click [#computer-use-backend-click]
+
+Required in subclasses.
+
+```python
+ComputerUseBackend.click(*, element: Optional[int] = None, x: Optional[int] = None, y: Optional[int] = None, button: str = 'left', click_count: int = 1, modifiers: Optional[list[str]] = None, delivery_mode: Optional[str] = None, bring_to_front: bool = False) -> ActionResult
+```
+
+See [`ActionResult`](./providers.md#action-result).
+
+### ComputerUseBackend.drag [#computer-use-backend-drag]
+
+Required in subclasses.
+
+```python
+ComputerUseBackend.drag(*, from_element: Optional[int] = None, to_element: Optional[int] = None, from_xy: Optional[tuple[int, int]] = None, to_xy: Optional[tuple[int, int]] = None, button: str = 'left', modifiers: Optional[list[str]] = None, delivery_mode: Optional[str] = None, bring_to_front: bool = False) -> ActionResult
+```
+
+See [`ActionResult`](./providers.md#action-result).
+
+### ComputerUseBackend.scroll [#computer-use-backend-scroll]
+
+Required in subclasses.
+
+```python
+ComputerUseBackend.scroll(*, direction: str, amount: int = 3, element: Optional[int] = None, x: Optional[int] = None, y: Optional[int] = None, modifiers: Optional[list[str]] = None, delivery_mode: Optional[str] = None, bring_to_front: bool = False) -> ActionResult
+```
+
+See [`ActionResult`](./providers.md#action-result).
+
+### ComputerUseBackend.type_text [#computer-use-backend-type-text]
+
+Required in subclasses.
+
+```python
+ComputerUseBackend.type_text(text: str, *, delivery_mode: Optional[str] = None, bring_to_front: bool = False) -> ActionResult
+```
+
+See [`ActionResult`](./providers.md#action-result).
+
+### ComputerUseBackend.key [#computer-use-backend-key]
+
+Required in subclasses.
+
+```python
+ComputerUseBackend.key(keys: str, *, delivery_mode: Optional[str] = None, bring_to_front: bool = False) -> ActionResult
+```
+
+See [`ActionResult`](./providers.md#action-result).
+
+### ComputerUseBackend.list_apps [#computer-use-backend-list-apps]
+
+Required in subclasses.
+
+```python
+ComputerUseBackend.list_apps() -> list[dict[str, Any]]
+```
+
+### ComputerUseBackend.list_windows [#computer-use-backend-list-windows]
+
+Visible native windows with PID and window identifiers. Optional compatibility hook: backends that predate window discovery stay instantiable and report none.
+
+```python
+ComputerUseBackend.list_windows() -> list[dict[str, Any]]
+```
+
+### ComputerUseBackend.focus_app [#computer-use-backend-focus-app]
+
+Required in subclasses.
+
+```python
+ComputerUseBackend.focus_app(app: str, raise_window: bool = False) -> ActionResult
+```
+
+See [`ActionResult`](./providers.md#action-result).
+
+### ComputerUseBackend.set_value [#computer-use-backend-set-value]
+
+Required in subclasses.
+
+```python
+ComputerUseBackend.set_value(value: str, element: Optional[int] = None) -> ActionResult
+```
+
+See [`ActionResult`](./providers.md#action-result).
+
+### ComputerUseBackend.wait [#computer-use-backend-wait]
+
+```python
+ComputerUseBackend.wait(seconds: float) -> ActionResult
+```
+
+See [`ActionResult`](./providers.md#action-result).
+
+## ComputerUseProvider [#computer-use-provider]
+
+Factory for one computer_use driver, registered via `ctx.register_computer_use_provider` from a provider plugin whose directory name is the `computer_use.backend` value (built-in: `plugins/computer_use/cua`). Only the selected provider is imported and instantiated. The model-facing tool schema is identical for every backend: an action the driver cannot perform returns `ActionResult(ok=False, code="unsupported_action", message=...)` rather than changing the schema.
+
+`from hermes_sdk.providers import ComputerUseProvider`
+
+```python
+class ComputerUseProvider(ProviderBase): ...
+```
+
+### ComputerUseProvider.name [#computer-use-provider-name]
+
+Stable short identifier used as the provider's config-key value.
+
+Required in subclasses.
+
+```python
+ComputerUseProvider.name: str
+```
+
+### ComputerUseProvider.display_name [#computer-use-provider-display-name]
+
+Human-readable label shown in `hermes tools`. Defaults to `name`.
+
+```python
+ComputerUseProvider.display_name: str
+```
+
+### ComputerUseProvider.get_setup_schema [#computer-use-provider-get-setup-schema]
+
+Provider row for the `hermes tools` picker.
+
+```python
+ComputerUseProvider.get_setup_schema() -> dict[str, Any]
+```
+
+### ComputerUseProvider.create_backend [#computer-use-provider-create-backend]
+
+A fresh, unstarted backend for one Hermes session (the tool calls `start()`/`stop()`). `permission_mode` is `standard` | `bounded` | `unrestricted` (approval bypass active).
+
+Required in subclasses.
+
+```python
+ComputerUseProvider.create_backend(*, permission_mode: str) -> ComputerUseBackend
+```
+
+See [`ComputerUseBackend`](./providers.md#computer-use-backend).
+
+### ComputerUseProvider.is_available [#computer-use-provider-is-available]
+
+Usable on this host right now (the tool's `check_fn`). Cheap: no network, no spawning.
+
+```python
+ComputerUseProvider.is_available() -> bool
+```
+
+### ComputerUseProvider.doctor [#computer-use-provider-doctor]
+
+`hermes computer-use doctor` for this backend: print findings, return the exit code. `None` (default) means the backend ships no doctor.
+
+```python
+ComputerUseProvider.doctor() -> Optional[int]
 ```
 
 ## ContextCompletionItem [#context-completion-item]
@@ -977,12 +1243,33 @@ ImageGenProvider.generate(prompt: str, aspect_ratio: str = DEFAULT_ASPECT_RATIO,
 
 See [`DEFAULT_ASPECT_RATIO`](./providers.md#default-aspect-ratio).
 
+## InputTarget [#input-target]
+
+`from hermes_sdk.providers import InputTarget`
+
+```python
+class InputTarget(TypedDict):
+    app: str | None
+    pid: int | None
+    window_id: int | None
+```
+
 ## PageValue [#page-value]
 
 `from hermes_sdk.providers import PageValue`
 
 ```python
 PageValue: TypeAlias = None | bool | int | float | str | list['PageValue'] | dict[str, 'PageValue']
+```
+
+## RouteContext [#route-context]
+
+The delegating turn as Hermes sees it where the turn runs, also for a provider in the plugin host.
+
+`from hermes_sdk.providers import RouteContext`
+
+```python
+RouteContext(source: str, owner_chat: Optional[bool] = None, cron: bool = False)
 ```
 
 ## SecretSource [#secret-source]
@@ -1318,6 +1605,26 @@ Latest non-final text, polled for live captions. Default: none.
 
 ```python
 TranscriptionStreamSession.partial_transcript() -> str
+```
+
+## UIElement [#uielement]
+
+One interactable element on the current screen.
+
+`from hermes_sdk.providers import UIElement`
+
+```python
+UIElement(
+    index: int,
+    role: str,
+    label: str = '',
+    bounds: tuple[int, int, int, int] = (0, 0, 0, 0),
+    app: str = '',
+    pid: int = 0,
+    window_id: int = 0,
+    attributes: dict[str, Any] = dict(),
+    element_token: Optional[str] = None,
+)
 ```
 
 ## VideoGenProvider [#video-gen-provider]

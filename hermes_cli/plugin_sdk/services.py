@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from hermes_sdk import NavigationDecision, OAuthResponse, OAuthStatus, Services
     from hermes_sdk.services import (
         Choice,
+        CronJob,
         PostedMessage,
         SessionHit,
         SessionInfo,
@@ -22,10 +23,13 @@ if TYPE_CHECKING:
         SessionService,
         SessionUsage,
     )
-    from hermes_sdk.services import HttpResponse
+    from hermes_sdk.services import HostSetting, HttpResponse, McpResult, SkillInfo
     from hermes_sdk.services import Completion, Image
     from hermes_sdk.models import AccountUsage, ModelRoute, ProviderRow
     from .activation import Registrar
+
+
+HOST_SETTINGS = ("display.language", "terminal.backend")
 
 
 class HostPolicy:
@@ -99,6 +103,37 @@ class HostPolicy:
             if not is_safe_url(target):
                 return "Blocked: URL is not public http(s), or resolves to a private or internal address"
         return None
+
+    def host_setting(self, key: str) -> "HostSetting":
+        """One `HOST_SETTINGS` value of this profile's config, Hermes' default when unset."""
+        from hermes_cli.config_store import ConfigLayer, ConfigStore
+
+        if key not in HOST_SETTINGS:
+            raise ValueError(f"Plugins can read only these host settings: {', '.join(HOST_SETTINGS)}")
+        value: object = ConfigStore.for_home(self._home()).read(ConfigLayer.MERGED, readonly=True)
+        for part in key.split("."):
+            value = value.get(part) if isinstance(value, Mapping) else None
+        return value if isinstance(value, (str, int, float, bool)) else None
+
+    def skills(self) -> list[dict[str, object]]:
+        """Loadable skills in this profile's skill folders, each with whether the user enabled it."""
+        from hermes_cli.plugins_loader import _plugin_home_scope
+        from tools.skills_tool import _skill_catalog, find_all_skills
+
+        with _plugin_home_scope(self._home()):
+            enabled = {row["name"] for row in find_all_skills()}
+            rows = _skill_catalog(skip_disabled=True)
+        return [
+            {
+                "name": row["load_name"],
+                "description": row["description"],
+                "category": row["category"],
+                "enabled": row["load_name"] in enabled,
+                "path": str(row["path"]),
+            }
+            for row in rows
+            if row["load_name"]
+        ]
 
     def check_navigation(self, url: str) -> "NavigationDecision":
         from agent.redact import contains_secret_prefix
@@ -288,6 +323,42 @@ class _Redaction:
 
     def redact_registered(self, text: str) -> str:
         return self._ctx.policy.redact_registered(text)
+
+
+class _Mcp:
+    def __init__(self, ctx: "Registrar") -> None:
+        self._ctx = ctx
+
+    def call(
+        self, server: str, tool: str, args: Mapping[str, object] | None = None, *, timeout: float = 30.0
+    ) -> "McpResult":
+        from hermes_sdk.services import McpResult
+
+        answer = self._ctx.call_mcp(server, tool, dict(args or {}), timeout)
+        failure = answer.get("error")
+        return McpResult(
+            answer.get("ok") is True,
+            answer.get("result"),
+            None if failure is None else str(failure),
+            answer.get("structuredContent"),
+            answer.get("truncated") is True,
+        )
+
+
+class _HostSettings:
+    def __init__(self, ctx: "Registrar") -> None:
+        self._ctx = ctx
+
+    def get(self, key: str) -> "HostSetting":
+        return self._ctx.policy.host_setting(key)
+
+
+def _skills(ctx: "Registrar") -> "tuple[SkillInfo, ...]":
+    from hermes_sdk.services import SkillInfo
+
+    return tuple(
+        _rebuilt(SkillInfo, {**row, "path": Path(str(row["path"]))}) for row in ctx.policy.skills()
+    )
 
 
 class _Tools:
@@ -621,6 +692,60 @@ def bind_session(
     return SessionService(session_id, cwd, surface, cron, identity, post, ask, inject)
 
 
+def _cron_job(row: Mapping[str, object]) -> "CronJob":
+    from hermes_sdk.services import CronJob
+
+    skills = row.get("skills")
+    return _rebuilt(CronJob, {**row, "skills": tuple(str(s) for s in skills) if isinstance(skills, (list, tuple)) else ()})
+
+
+class _Cron:
+    def __init__(self, ctx: "Registrar") -> None:
+        self._ctx = ctx
+
+    def list(self) -> "tuple[CronJob, ...]":
+        return tuple(_cron_job(row) for row in self._ctx.cron.list_jobs())
+
+    def create(
+        self,
+        schedule: str,
+        prompt: str,
+        *,
+        name: str | None = None,
+        deliver: str | None = None,
+        skills: Sequence[str] = (),
+        repeat: int | None = None,
+    ) -> "CronJob":
+        return _cron_job(self._ctx.cron.create(
+            schedule, prompt, name=name, deliver=deliver, skills=tuple(skills), repeat=repeat,
+        ))
+
+    def update(
+        self,
+        job_id: str,
+        *,
+        name: str | None = None,
+        schedule: str | None = None,
+        prompt: str | None = None,
+        deliver: str | None = None,
+        skills: Sequence[str] | None = None,
+        repeat: int | None = None,
+    ) -> "CronJob":
+        return _cron_job(self._ctx.cron.update(
+            job_id, name=name, schedule=schedule, prompt=prompt, deliver=deliver,
+            skills=None if skills is None else tuple(skills), repeat=repeat,
+        ))
+
+    def pause(self, job_id: str, *, reason: str | None = None) -> "CronJob":
+        return _cron_job(self._ctx.cron.pause(job_id, reason=reason))
+
+    def resume(self, job_id: str) -> "CronJob":
+        return _cron_job(self._ctx.cron.resume(job_id))
+
+    def remove(self, job_id: str) -> None:
+        self._ctx.cron.remove(job_id)
+
+
 class _Http:
     def __init__(self, ctx: "Registrar") -> None:
         self._ctx = ctx
@@ -679,6 +804,7 @@ def bind_services(ctx: "Registrar") -> "Services":
         _OAuth(ctx), _Sessions(ctx), PluginBackends(ctx), _Http(ctx), _Models(ctx),
         lambda: ctx.media, lambda: Path(ctx.state.data_dir), lambda: Path(ctx.state.profile_home),
         _media_dir, ctx.has_provider, ctx.inventory,
-        tools=_Tools(ctx), _profiles=profiles,
+        tools=_Tools(ctx), cron=_Cron(ctx), _profiles=profiles,
         _process_role=ctx.process_role,
+        mcp=_Mcp(ctx), host_settings=_HostSettings(ctx), _skills=lambda: _skills(ctx),
     )

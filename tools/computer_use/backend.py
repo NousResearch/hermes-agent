@@ -8,7 +8,7 @@ from __future__ import annotations
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple, TypedDict
 
 from agent.provider_base import ProviderBase
 
@@ -90,6 +90,12 @@ class ActionResult:
     code: Optional[str] = None       # refusal code, e.g. "background_unavailable", "desktop_scope_disabled"
 
 
+class InputTarget(TypedDict):
+    app: str | None
+    pid: int | None
+    window_id: int | None
+
+
 class ComputerUseBackend(ABC):
     """Lifecycle: `start()` before first use, `stop()` at shutdown. Pointer/keyboard actions
     take ``delivery_mode`` (background (default) | foreground) and ``bring_to_front``;
@@ -100,6 +106,11 @@ class ComputerUseBackend(ABC):
     # The screen-lease fence for the input action in flight (set by the dispatcher for that call only); backends
     # call it after any device read or focus change they make before input.
     input_fence: Optional[Callable[[], None]] = None
+
+    def input_target(self) -> InputTarget:
+        """The application and window that will receive input after capture or focus."""
+        target = getattr(self, "_last_target", None) or {}
+        return {"app": getattr(self, "_last_app", None), "pid": target.get("pid"), "window_id": target.get("window_id")}
 
     @abstractmethod
     def start(self) -> None: ...

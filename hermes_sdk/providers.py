@@ -46,6 +46,14 @@ if TYPE_CHECKING:
     from agent.web_search_provider import WebSearchProvider
     from providers.base import ProviderProfile
     from providers.model import ModelProvider
+    from tools.computer_use.backend import (
+        ActionResult,
+        CaptureResult,
+        ComputerUseBackend,
+        ComputerUseProvider,
+        InputTarget,
+        UIElement,
+    )
 
     Provider = (
         BrowserProvider
@@ -62,13 +70,18 @@ if TYPE_CHECKING:
         | DelegationProvider
         | WebSearchProvider
         | SecretSource
+        | ComputerUseProvider
     )
 
 __all__ = [
     "DEFAULT_ASPECT_RATIO",
+    "ActionResult",
     "BrowserBackend",
     "BrowserPageBackend",
     "BrowserProvider",
+    "CaptureResult",
+    "ComputerUseBackend",
+    "ComputerUseProvider",
     "ContextCompletionItem",
     "ContextEngine",
     "ContextReferenceProvider",
@@ -77,6 +90,7 @@ __all__ = [
     "ErrorKind",
     "FetchResult",
     "ImageGenProvider",
+    "InputTarget",
     "MemoryProvider",
     "ModelProvider",
     "PageValue",
@@ -87,6 +101,7 @@ __all__ = [
     "TerminalEnvironmentProvider",
     "TranscriptionProvider",
     "TranscriptionStreamSession",
+    "UIElement",
     "VideoGenProvider",
     "WebSearchProvider",
     "error_response",
@@ -106,7 +121,10 @@ __all__ = [
 def _exports() -> dict[str, tuple[str, str]]:
     return {
         **{name: (module, name) for module, name in _families()},
+        "ActionResult": ("tools.computer_use.backend", "ActionResult"),
         "BrowserBackend": ("agent.browser_page_backend", "BrowserBackend"),
+        "CaptureResult": ("tools.computer_use.backend", "CaptureResult"),
+        "ComputerUseBackend": ("tools.computer_use.backend", "ComputerUseBackend"),
         "ContextCompletionItem": ("agent.context_references", "ContextCompletionItem"),
         "DEFAULT_ASPECT_RATIO": ("agent.image_gen_provider", "DEFAULT_ASPECT_RATIO"),
         "DelegationRouteError": ("agent.delegation_provider", "DelegationRouteError"),
@@ -116,6 +134,8 @@ def _exports() -> dict[str, tuple[str, str]]:
         "MemoryProvider": ("agent.memory_provider", "MemoryProvider"),
         "PageValue": ("agent.browser_page_backend", "PageValue"),
         "TranscriptionStreamSession": ("agent.transcription_provider", "TranscriptionStreamSession"),
+        "InputTarget": ("tools.computer_use.backend", "InputTarget"),
+        "UIElement": ("tools.computer_use.backend", "UIElement"),
         "error_response": ("agent.image_gen_provider", "error_response"),
         "image_result": ("agent.image_gen_provider", "success_response"),
         "is_page_value": ("agent.browser_page_backend", "is_page_value"),
@@ -146,6 +166,7 @@ def _families() -> tuple[tuple[str, str], ...]:
         ("agent.delegation_provider", "DelegationProvider"),
         ("agent.web_search_provider", "WebSearchProvider"),
         ("agent.secret_sources.base", "SecretSource"),
+        ("tools.computer_use.backend", "ComputerUseProvider"),
     )
 
 

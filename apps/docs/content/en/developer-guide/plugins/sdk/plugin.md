@@ -67,16 +67,25 @@ Plugin.include(group: Plugin) -> None
 
 ### Plugin.provider [#plugin-provider]
 
-Publish a media, browser, terminal or model provider through its native registry.
+Register an instance or a factory receiving this activation's Services.
+
+Use `model_provider` for a model package's narrower ModelServices and `memory` for
+session-owned memory. An instance that implements `__call__` remains an instance.
 
 ```python
-Plugin.provider(instance: Provider) -> None
+Plugin.provider(instance: Provider | ProviderFactory) -> None
 ```
 
 ### Plugin.providers [#plugin-providers]
 
 ```python
 Plugin.providers: tuple[Provider, ...]
+```
+
+### Plugin.provider_factories [#plugin-provider-factories]
+
+```python
+Plugin.provider_factories: tuple[ProviderFactory, ...]
 ```
 
 ### Plugin.model_provider [#plugin-model-provider]
@@ -177,6 +186,51 @@ Publish a read-only skill from a package-relative file.
 Plugin.skill(name: str, path: str | Path, description: str = '') -> None
 ```
 
+### Plugin.blueprint [#plugin-blueprint]
+
+Offer an Automation Blueprint as `<plugin name>:<key>` in `/blueprint` and the automations gallery.
+
+The templates take `{slot}` placeholders; `{minute}` and `{hour}` come from a slot named `time`
+and `{dow}` from one named `recurrence` or `day`. Hermes checks the templates when the plugin
+activates and refuses the activation for a blueprint it cannot fill.
+
+```python
+Plugin.blueprint(key: str, *, title: str, description: str, schedule_template: str, prompt_template: str, category: str = 'general', slots: Sequence[BlueprintSlot] = (), deliver_default: str = 'origin', skills: Sequence[str] = (), tags: Sequence[str] = ()) -> None
+```
+
+See [`BlueprintSlot`](./services.md#blueprint-slot).
+
+### Plugin.blueprints [#plugin-blueprints]
+
+Automation Blueprint declarations in registration order.
+
+```python
+Plugin.blueprints: tuple[Blueprint, ...]
+```
+
+### Plugin.locale_dir [#plugin-locale-dir]
+
+Publish language packs: the `<lang>[.tui|.desktop].yaml` files of a package-relative directory.
+
+Hermes adds them while the plugin is enabled and skips a broken file with a warning.
+
+```python
+Plugin.locale_dir(path: str | Path) -> None
+```
+
+### Plugin.idle_task [#plugin-idle-task]
+
+Run a handler on its own thread while Hermes is idle, at most once per `interval_hours`.
+
+The handler receives `(services, run)` and may return a short summary. A run starts only after
+`min_idle_hours` without activity, and the first waits one interval unless `first_run` is
+`"immediate"`. Intervals under one hour count as one. `hermes plugins idle-tasks` lists the
+runs and pauses or resumes the task.
+
+```python
+Plugin.idle_task(name: str, *, interval_hours: float, min_idle_hours: float = 2.0, first_run: Literal['defer', 'immediate'] = 'defer') -> Callable[[_Idle], _Idle]
+```
+
 ### Plugin.platform [#plugin-platform]
 
 Declare a gateway transport. Hermes builds one with `create` for each gateway adapter.
@@ -196,6 +250,39 @@ Plugin.platforms: tuple[Platform, ...]
 ```
 
 See [`Platform`](./platform.md#platform).
+
+### Plugin.button [#plugin-button]
+
+Receive authorized taps on Telegram inline buttons whose data `button_data(prefix, ...)` made.
+
+The handler gets (Services, ButtonPress); returned text answers the tap.
+
+```python
+Plugin.button(prefix: str) -> Callable[[ButtonHandler], ButtonHandler]
+```
+
+See [`ButtonHandler`](./platform.md#button-handler).
+
+### Plugin.http_route [#plugin-http-route]
+
+Serve `method /plugins/<plugin id><path>` on the API server to callers with its key.
+
+The handler gets (Services, RouteRequest) and returns a RouteResponse.
+`{name}` segments of `path` arrive in `RouteRequest.params`.
+
+```python
+Plugin.http_route(method: HttpMethod, path: str) -> Callable[[RouteHandler], RouteHandler]
+```
+
+See [`HttpMethod`](./platform.md#http-method), [`RouteHandler`](./platform.md#route-handler).
+
+### Plugin.endpoints [#plugin-endpoints]
+
+Button and API route declarations in registration order.
+
+```python
+Plugin.endpoints: tuple[Button | HttpRoute, ...]
+```
 
 ### Plugin.surfaces [#plugin-surfaces]
 
@@ -360,6 +447,14 @@ ToolCall.session: SessionService
 
 See [`SessionService`](./services.md#session-service).
 
+### ToolCall.interrupted [#tool-call-interrupted]
+
+Whether the caller has requested this tool to stop.
+
+```python
+ToolCall.interrupted: bool
+```
+
 ## ToolError [#tool-error]
 
 Report an expected failure to the model. `details` adds JSON fields beside `error`.
@@ -389,10 +484,12 @@ These local type names describe callbacks and declarations. They are not imports
 OutputHandler = Callable[[HookContext, ModelOutput], str | None]
 _F = TypeVar('_F', bound=Callable[..., object])
 ModelFactory = Callable[[ModelServices], 'ProviderProfile | ModelProvider']
+ProviderFactory = Callable[[Services], 'Provider']
 SpeechFactory = Callable[[Services], 'TTSProvider | TranscriptionProvider']
 Setup = Callable[[SetupContext], Callable[[], None] | None]
 _Setup = TypeVar('_Setup', bound=Setup)
 _Output = TypeVar('_Output', bound=OutputHandler)
+_Idle = TypeVar('_Idle', bound=IdleHandler)
 _Event = TypeVar('_Event')
 _Answer = TypeVar('_Answer')
 Handler = Callable[[HookContext, _Event], _Answer]
@@ -401,6 +498,13 @@ CliScalar = str | int | float | bool
 CliValue = CliScalar | tuple[CliScalar, ...] | None
 SlashHandler = Callable[[CommandContext, str], str | None | Awaitable[str | None]]
 CliHandler = Callable[[CliContext, Mapping[str, CliValue]], str | CliResult | None]
-Extension = SlashCommand | CliCommand | Skill | AuxiliaryTask | Rpc
-Provider = BrowserProvider | BrowserPageBackend | ModelProvider | ImageGenProvider | TTSProvider | TerminalEnvironmentProvider | TranscriptionProvider | VideoGenProvider | ProviderProfile | ContextEngine | ContextReferenceProvider | DelegationProvider | WebSearchProvider | SecretSource
+IdleHandler = Callable[[Services, 'IdleTaskRun'], str | None]
+Extension = SlashCommand | CliCommand | Skill | AuxiliaryTask | Rpc | LocaleDir | IdleTask
+ButtonHandler = Callable[[Services, ButtonPress], str | None | Awaitable[str | None]]
+RouteHandler = Callable[[Services, RouteRequest], RouteResponse | Awaitable[RouteResponse]]
+HttpMethod = Literal['GET', 'POST', 'PUT', 'PATCH', 'DELETE']
+_PREFIX = re.compile('[a-z][a-z0-9-]{3,15}')
+_PATH = re.compile('(?:/[A-Za-z0-9._~-]+|/\\{[a-z_][a-z0-9_]*\\})+')
+_TELEGRAM_DATA_BYTES = 64
+Provider = BrowserProvider | BrowserPageBackend | ModelProvider | ImageGenProvider | TTSProvider | TerminalEnvironmentProvider | TranscriptionProvider | VideoGenProvider | ProviderProfile | ContextEngine | ContextReferenceProvider | DelegationProvider | WebSearchProvider | SecretSource | ComputerUseProvider
 ```

@@ -654,6 +654,17 @@ handler(ctx: HookContext, event: TurnReply) -> None
 
 See [`Hook`](./hook-types.md#hook), [`TurnReply`](./hook-types.md#turn-reply), [`HookContext`](./plugin.md#hook-context).
 
+### turn.steer_drained [#turn-steer_drained]
+
+Subscribe with `@plugin.on(turn.steer_drained)`.
+
+```python
+turn.steer_drained: Hook[SteerDrained, None] = Hook('on_steer_drained', SteerDrained)
+handler(ctx: HookContext, event: SteerDrained) -> None
+```
+
+See [`Hook`](./hook-types.md#hook), [`SteerDrained`](./hook-types.md#steer-drained), [`HookContext`](./plugin.md#hook-context).
+
 ## terminal [#terminal]
 
 `from hermes_sdk.hooks import terminal`

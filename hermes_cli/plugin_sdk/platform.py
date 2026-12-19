@@ -1,8 +1,17 @@
-"""Bind one SDK transport factory per registered platform."""
+"""Bind SDK transports, buttons and API routes to the gateway's registrars."""
 
+from collections.abc import Awaitable
 from typing import TYPE_CHECKING
 
-from hermes_sdk.platform import Platform, PlatformAdapter
+from hermes_sdk.platform import (
+    Button,
+    ButtonPress,
+    HttpRoute,
+    Platform,
+    PlatformAdapter,
+    RouteRequest,
+    RouteResponse,
+)
 from hermes_sdk.tools import availability_check
 
 if TYPE_CHECKING:
@@ -30,4 +39,31 @@ def bind_platform(ctx: "Registrar", platform: Platform, services: "Services") ->
         available=lambda: available(services) is True,
         create=create,
         cards=platform.cards,
+        access_policy=platform.access_policy,
+        streaming_voice=platform.streaming_voice,
     )
+
+
+def bind_endpoints(
+    ctx: "Registrar", declaration: "Plugin", services: "Services"
+) -> None:
+    """Hermes checks each tap or request before the callback runs beside the plugin."""
+    for endpoint in declaration.endpoints:
+        if isinstance(endpoint, Button):
+            bind_button(ctx, endpoint, services)
+        else:
+            bind_route(ctx, endpoint, services)
+
+
+def bind_button(ctx: "Registrar", button: Button, services: "Services") -> None:
+    def press(tap: ButtonPress) -> str | None | Awaitable[str | None]:
+        return button.callback(services, tap)
+
+    ctx.register_sdk_button(button.prefix, press)
+
+
+def bind_route(ctx: "Registrar", route: HttpRoute, services: "Services") -> None:
+    def handle(request: RouteRequest) -> RouteResponse | Awaitable[RouteResponse]:
+        return route.callback(services, request)
+
+    ctx.register_sdk_http_route(route.method, route.path, handle)

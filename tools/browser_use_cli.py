@@ -1060,37 +1060,39 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         _attach_vault_supervisor(env, task_id)
         daemon = daemon_identity(env)
         lease = harness_lease.acquire(harness_pid_file(env))  # other processes' expiry sees this call
-        register_driven_daemon(daemon)
-        if daemon[-1] not in _UNEXPIRED_DAEMON_NAMES:  # its idle expiry runs on the janitor, on every route
-            session_lifecycle.start_cleanup_thread()
-        targets_log = _create_targets_log()
-        if targets_log:
-            env[CREATED_TARGETS_ENV] = targets_log
-        # The first call starts the daemon and may run long (navigation, user code): own it as soon as
-        # it publishes its pid, so a Hermes killed mid-call takes it along (the call's end owns it too).
-        from agent.periodic_scheduler import schedule
-        owning = schedule(lambda: _own_harness_daemon_until_owned(env), _OWN_DURING_CALL_S)
-        try:
-            return {"proc": _run_cli_killing_process_group(cmd, code, env, timeout)}
-        except subprocess.TimeoutExpired:
-            return {"error_result": tool_error(
-                f"browser-use exec timed out after {timeout}s. The daemon may still be working; retry "
-                f"with a larger timeout_s (max {_MAX_TIMEOUT_S}), or split the work into several calls that "
-                "append to workspace files — anything already written to the workspace is preserved."
-            )}
-        except OSError as e:
-            return {"error_result": tool_error(f"Failed to launch browser-use CLI: {e}")}
+        try:  # from here on the lease and this call's registration are released however setup ends
+            register_driven_daemon(daemon)
+            if daemon[-1] not in _UNEXPIRED_DAEMON_NAMES:  # its idle expiry runs on the janitor, on every route
+                session_lifecycle.start_cleanup_thread()
+            targets_log = _create_targets_log()
+            if targets_log:
+                env[CREATED_TARGETS_ENV] = targets_log
+            # The first call starts the daemon and may run long (navigation, user code): own it as soon as
+            # it publishes its pid, so a Hermes killed mid-call takes it along (the call's end owns it too).
+            from agent.periodic_scheduler import schedule
+            owning = schedule(lambda: _own_harness_daemon_until_owned(env), _OWN_DURING_CALL_S)
+            try:
+                return {"proc": _run_cli_killing_process_group(cmd, code, env, timeout)}
+            except subprocess.TimeoutExpired:
+                return {"error_result": tool_error(
+                    f"browser-use exec timed out after {timeout}s. The daemon may still be working; retry "
+                    f"with a larger timeout_s (max {_MAX_TIMEOUT_S}), or split the work into several calls that "
+                    "append to workspace files — anything already written to the workspace is preserved."
+                )}
+            except OSError as e:
+                return {"error_result": tool_error(f"Failed to launch browser-use CLI: {e}")}
+            finally:
+                env.pop(CREATED_TARGETS_ENV, None)
+                owning.cancel(wait=5)  # an in-flight check finishes before the post-call one runs
+                if created := _consume_created_targets(targets_log):
+                    record_session_created_targets(
+                        session_cache_key, created,
+                        cdp_url=env.get("BU_CDP_WS") or env.get("BU_CDP_URL") or "",
+                    )
+                _record_driven_tab(env, task_id)  # only a call that ran: the supervisor is this call's browser's
         finally:
             release_driven_daemon(daemon)
             harness_lease.release(lease)
-            env.pop(CREATED_TARGETS_ENV, None)
-            owning.cancel(wait=5)  # an in-flight check finishes before the post-call one runs
-            if created := _consume_created_targets(targets_log):
-                record_session_created_targets(
-                    session_cache_key, created,
-                    cdp_url=env.get("BU_CDP_WS") or env.get("BU_CDP_URL") or "",
-                )
-            _record_driven_tab(env, task_id)  # only a call that ran: the supervisor is this call's browser's
 
     if bot_desktop_browser:
         from browser.session import run_fenced

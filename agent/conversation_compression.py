@@ -35,7 +35,7 @@ from agent.context_engine.host import (
 )
 from agent.conversation_compression_codex import _compress_context_via_codex_app_server
 from agent.native_manual_compaction import has_new_native_compaction_checkpoint, wrap_compress_with_native_manual
-from agent.turn_identity_projection import compress_keeping_turn, publish_selected_candidate
+from agent.turn_identity_projection import compress_keeping_turn, publish_selected_candidate, record_selection
 from agent.conversation_compression_deadline import (
     CompressionClock, _prior_timeout_failures, request_exceeds_model_window, resolve_context_compression_timeouts,
 )
@@ -2801,7 +2801,7 @@ def _resolve_compress_call(
 
 def _run_summary_dispatch(
     agent: Any, messages: list, compress_fn: Callable[..., Any], compress_kwargs: dict[str, Any], *,
-    commit_fence: Optional[CompressionCommitFence], attempt_generation: Any, hard_cancel_event: Any, snapshot: Any = None,
+    commit_fence: Optional[CompressionCommitFence], attempt_generation: Any, hard_cancel_event: Any, snapshot: Any = None, attempt: Any = None,
 ) -> list:
     """Run the compressor under the fence's progress hook, deadline and interrupt guard."""
     # Publish progress to the commit fence so hosts extend deadlines while tokens
@@ -2846,7 +2846,7 @@ def _run_summary_dispatch(
                 # Real summary work now: publish it as the working attempt so later no-op entry claims (lock
                 # sit-outs, gates, the cancelled-fence skip above) cannot supersede its candidate (#112482).
                 _mark_compressor_working_attempt(agent.context_compressor, attempt_generation)
-                compressed = compress_keeping_turn(agent, compress_fn, messages, compress_kwargs, snapshot)
+                compressed = record_selection(attempt, compress_keeping_turn(agent, compress_fn, messages, compress_kwargs, snapshot))
                 # Freeze a hard stop that arrived after the last provider attempt but before session state rotates.
                 if hard_cancel_event is not None and hard_cancel_event.is_set():
                     raise AuxiliaryExplicitCancellation()
@@ -3688,7 +3688,7 @@ def _run_summary_phase(
             approx_tokens=approx_tokens, focus_topic=focus_topic)
         compressed = _run_summary_dispatch(
             agent, messages, wrap_compress_with_native_manual(agent, compress_fn, system_message=system_message, force=force, focus_topic=focus_topic, check_stale=_raise_if_stale_attempt),
-            compress_kwargs, commit_fence=commit_fence, attempt_generation=attempt.generation, hard_cancel_event=hard_cancel_event, snapshot=messages_before_compression)
+            compress_kwargs, commit_fence=commit_fence, attempt_generation=attempt.generation, hard_cancel_event=hard_cancel_event, snapshot=messages_before_compression, attempt=attempt)
     except AuxiliaryExplicitCancellation:
         try:
             attempt.restore_compressor(agent.context_compressor)
@@ -3750,6 +3750,7 @@ class _Attempt:
     seed: dict[str, Any]
     durable_cooldown_authoritative: Optional[bool] = None
     durable_cooldown_state: Optional[dict[str, Any]] = None
+    selected_in_place: bool = False  # this attempt's selected candidate is the engine's own in-place list
 
     def restore_compressor(self, compressor: Any) -> None:
         """Roll the compressor back to this attempt's snapshot (durable cooldown included)."""
@@ -4076,7 +4077,7 @@ def compress_context(
         if commit.refused_prompt is not None:
             _restore_messages_snapshot(messages, messages_before_compression)
             return messages, commit.refused_prompt
-        compressed = publish_selected_candidate(agent, messages, commit.compressed)  # the one write of messages
+        compressed = publish_selected_candidate(messages, commit.compressed, attempt.selected_in_place)  # the one write
         split_status = commit.split_status
         _compressed_est = _finish_compaction_boundary(
             agent, compressed, new_system_prompt=new_system_prompt, old_session_id=commit.old_session_id,

@@ -57,7 +57,12 @@ def _stamp(activity: Path) -> None:
     """Mark activity on the daemon now. Raises OSError: a stamp that did not land must not be mistaken for one
     that did (a stale start time would let another process stop a daemon that was just used)."""
     activity.parent.mkdir(parents=True, exist_ok=True)
-    os.close(_os_open(activity, os.O_WRONLY | os.O_CREAT, 0o600))
+    fd = _os_open(activity, os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        if hasattr(os, "fchmod"):  # owner read/write whatever the umask, as the gate and the leases
+            os.fchmod(fd, 0o600)
+    finally:
+        os.close(fd)
     _utime(activity, None)
 
 

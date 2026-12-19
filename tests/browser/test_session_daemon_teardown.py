@@ -280,14 +280,23 @@ def _assert_every_lease_io_error_fails_closed(tmp_path, side):
         assert len(list(pid_file.parent.glob("bu-x.pid.lease-*"))) == 1, "the unstamped call left no residue"
         with lease.expiry_window(pid_file, 60) as idle:
             assert idle is False, "a daemon used a moment ago was read as idle (its end stamp had failed)"
-    elif hasattr(os, "fchmod"):  # a lease is owner-reopenable whatever the umask
+    elif hasattr(os, "fchmod"):  # every file is owner-reopenable whatever the umask: a fresh name through
+        fresh = pid_file.parent / "bu-fresh.pid"  # acquire, release, a crashed call's reclaim and a retry
         mask = os.umask(0o777)
         try:
-            call = lease.acquire(pid_file)
+            call = lease.acquire(fresh)
+            assert os.stat(call.path).st_mode & 0o600 == 0o600
+            lease.release(call)
+            for name in ("expiry", "activity"):
+                assert os.stat(f"{fresh}.{name}").st_mode & 0o600 == 0o600, name
+            crashed = lease.acquire(fresh)
+            os.close(crashed.fd)  # its process died holding it
+            with lease.expiry_window(fresh, 60) as idle:  # reclaimed, its end counted as use
+                assert idle is False
+            assert not list(fresh.parent.glob("bu-fresh.pid.lease-*"))
+            lease.release(lease.acquire(fresh))  # the retry reopens every file
         finally:
             os.umask(mask)
-        assert os.stat(call.path).st_mode & 0o600 == 0o600
-        lease.release(call)
 
 
 def test_idle_expiry_keeps_a_daemon_another_process_is_using(isolated_sessions, monkeypatch, tmp_path):

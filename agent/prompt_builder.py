@@ -4,6 +4,7 @@ All functions are stateless; AIAgent._build_system_prompt() combines the pieces
 with memory and ephemeral prompts.
 """
 
+import contextlib
 import contextvars
 import json
 import logging
@@ -14,7 +15,7 @@ import sys
 import threading
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterator, Optional
 
 from hermes_constants import (
     get_hermes_home, get_scratch_dir, get_skills_dir, is_wsl, reset_hermes_home_override, set_hermes_home_override,
@@ -1608,6 +1609,7 @@ def load_soul_md(context_length: Optional[int] = None, home_override: Path | Non
         return None
     try:
         content = (_read_text_with_timeout(soul_path) or "").strip()
+        read_text = content  # what /context digests (the manifest reads the same stripped file)
         if content:
             # Plugin-era desktop builds appended a frozen Bot Mode roster to SOUL.md; the server
             # now injects the live section in Bot Chat only, so the copy is dead weight everywhere.
@@ -1627,11 +1629,34 @@ def load_soul_md(context_length: Optional[int] = None, home_override: Path | Non
         except Exception as e:  # unparseable manifest is still a distribution: fail closed
             logger.debug("Could not read distribution manifest next to %s: %s", soul_path, e)
             user_authored = False
+        _note_loaded(soul_path, read_text)
         return _truncate_content(_scan_context_content(content, "SOUL.md", user_authored=user_authored), "SOUL.md",
                                  context_length=context_length, read_path=str(soul_path))
     except Exception as e:
         logger.debug("Could not read SOUL.md from %s: %s", soul_path, e)
         return None
+
+
+# ``str(path) -> text`` of every context file a prompt build put in the prompt, while a caller listens
+# (``capture_loaded_context``). Lets /context report the bytes actually built in, not a later disk read.
+_loaded_context: contextvars.ContextVar[Optional[dict[str, str]]] = contextvars.ContextVar(
+    "_loaded_context", default=None)
+
+
+@contextlib.contextmanager
+def capture_loaded_context() -> Iterator[dict[str, str]]:
+    """``with capture_loaded_context() as loaded:`` collects ``{path: text}`` for the files built inside."""
+    loaded: dict[str, str] = {}
+    token = _loaded_context.set(loaded)
+    try:
+        yield loaded
+    finally:
+        _loaded_context.reset(token)
+
+
+def _note_loaded(path: Path, content: str) -> None:
+    if (loaded := _loaded_context.get()) is not None:
+        loaded[str(path)] = content
 
 
 def _read_context_file(path: Path, root: Optional[Path] = None) -> Optional[str]:
@@ -1781,6 +1806,7 @@ def _load_hermes_md(cwd_path: Path, context_length: Optional[int] = None) -> str
     """.hermes.md / HERMES.md — nearest match walking up to the git root."""
     for label, path, content in _hermes_md_candidates(cwd_path):
         if content:
+            _note_loaded(path, content)
             return _context_section(_strip_yaml_frontmatter(content), label, ".hermes.md", path, context_length)
     return ""
 
@@ -1801,6 +1827,7 @@ def _load_agents_md(cwd_path: Path, context_length: Optional[int] = None) -> str
     for label, candidate, content in _agents_md_candidates(cwd_path):
         if content and content not in seen_content:  # else: empty, or an identical copy along the chain
             seen_content.add(content)
+            _note_loaded(candidate, content)
             sections.append(_context_section(content, label, label, candidate, context_length))
     if len(sections) <= 1:
         return sections[0] if sections else ""
@@ -1813,16 +1840,18 @@ def _load_claude_md(cwd_path: Path, context_length: Optional[int] = None) -> str
     """CLAUDE.md / claude.md — cwd only."""
     for name, path, content in _claude_md_candidates(cwd_path):
         if content:
+            _note_loaded(path, content)
             return _context_section(content, name, "CLAUDE.md", path, context_length)
     return ""
 
 
 def _load_cursorrules(cwd_path: Path, context_length: Optional[int] = None) -> str:
     """.cursorrules + .cursor/rules/*.mdc — cwd only, concatenated."""
-    cursorrules_content = "".join(
-        f"## {label}\n\n{_scan_context_content(content, label)}\n\n"
-        for label, _path, content in _cursorrules_candidates(cwd_path) if content
-    )
+    used = [(label, path, content) for label, path, content in _cursorrules_candidates(cwd_path) if content]
+    for _label, path, content in used:
+        _note_loaded(path, content)
+    cursorrules_content = "".join(f"## {label}\n\n{_scan_context_content(content, label)}\n\n"
+                                  for label, _path, content in used)
     if not cursorrules_content:
         return ""
     return _truncate_content(cursorrules_content, ".cursorrules", context_length=context_length,

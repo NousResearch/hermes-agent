@@ -765,6 +765,7 @@ export function ChatBar({
   })
 
   const drop = useComposerDrop({
+    fileGeneration: draft.fileGeneration,
     cwd, inputDisabled, insertInlineRefs, onAttachDroppedItems, recordUndoPoint, requestMainFocus, sessionId,
     queueEntryId: queueEdit?.entryId,
     sessionKey: activeQueueSessionKey
@@ -787,6 +788,7 @@ export function ChatBar({
     backendTransition,
     blockPendingPaste,
     connectionUnusable,
+    hasPendingFiles: draft.hasPendingFiles,
     busy,
     clearDraft,
     disabled,

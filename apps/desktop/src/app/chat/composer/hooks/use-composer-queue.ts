@@ -543,6 +543,11 @@ export function useComposerQueue({
             (!editorRef?.current || sanitizeComposerInput(composerPlainText(editorRef.current)) === draft)
           ) {
             clearDraft()
+          }
+
+          // A newer edit protects the text, not files the gateway already took.
+          // Occurrence identity preserves later additions, even of the same file.
+          if (currentQueueKeyRef.current === activeQueueSessionKey) {
             scope.attachments.removeOccurrences(attachments)
           }
 

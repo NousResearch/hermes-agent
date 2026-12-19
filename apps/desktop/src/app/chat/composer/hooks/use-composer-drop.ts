@@ -26,6 +26,7 @@ import type { ChatBarProps } from '../types'
 
 interface UseComposerDropArgs {
   cwd: ChatBarProps['cwd']
+  fileGeneration?: { current: { pendingPastes: number } }
   inputDisabled: boolean
   insertInlineRefs: (refs: InlineRefInput[]) => boolean
   onAttachDroppedItems: ChatBarProps['onAttachDroppedItems']
@@ -45,6 +46,7 @@ interface UseComposerDropArgs {
  */
 export function useComposerDrop({
   cwd,
+  fileGeneration,
   inputDisabled,
   insertInlineRefs,
   onAttachDroppedItems,
@@ -60,7 +62,8 @@ export function useComposerDrop({
   const { connectionId, profile } = useComposerScope()
   const { t } = useI18n()
   const portal = usePortalShell()
-  const generation = useRef({ pendingPastes: 0 })
+  const ownGeneration = useRef({ pendingPastes: 0 })
+  const generation = fileGeneration ?? ownGeneration
 
   // File reads can span a chat, profile or queued draft change, including A → B → A.
   useLayoutEffect(() => {
@@ -80,7 +83,7 @@ export function useComposerDrop({
       offRoute()
       invalidate()
     }
-  }, [sessionKey, queueEntryId, connectionId, profile])
+  }, [sessionKey, queueEntryId, connectionId, profile, generation])
 
   const resetDragState = () => {
     dragDepthRef.current = 0
@@ -175,6 +178,7 @@ export function useComposerDrop({
     }
 
     event.preventDefault()
+    event.stopPropagation()
     resetDragState()
     stageFiles(extractDroppedFiles(event.dataTransfer))
   }

@@ -296,7 +296,14 @@ def _file_metadata(resolved: str) -> tuple | None:
 
 
 def _file_version(resolved: str) -> tuple | None:
-    """Byte snapshot tuple ``(dev, ino, size, mtime_ns, ctime_ns, sha256_bytes)`` on the host."""
+    """Byte snapshot tuple ``(dev, ino, size, mtime_ns, ctime_ns, sha256_bytes)`` on the host.
+
+    The stability check compares fstat(fd) before/after the digest, and the
+    returned metadata is os.stat()-sourced so it round-trips against
+    ``_file_metadata``. Windows reports st_ctime_ns from different sources in
+    stat() vs fstat(), so a mixed-source compare returned None for every file:
+    full reads were stamped partial and write_file was refused forever.
+    """
     if not _on_host(resolved):
         return None
     try:
@@ -308,12 +315,14 @@ def _file_version(resolved: str) -> tuple | None:
             if not stat.S_ISREG(before.st_mode):
                 return None
             digest = hashlib.file_digest(stream, "sha256").digest()
-            after = os.stat(resolved)
+            after = os.fstat(stream.fileno())
         fields = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
-        version = tuple(getattr(before, name) for name in fields)
-        if version == tuple(getattr(after, name) for name in fields):
-            return (*version, digest)
-        return None
+        if tuple(getattr(before, name) for name in fields) != tuple(getattr(after, name) for name in fields):
+            return None
+        now = os.stat(resolved)
+        if (now.st_dev, now.st_ino) != (before.st_dev, before.st_ino):
+            return None  # the path now names a different file than the descriptor read
+        return (now.st_dev, now.st_ino, now.st_size, now.st_mtime_ns, now.st_ctime_ns, digest)
     except OSError:
         return None
 

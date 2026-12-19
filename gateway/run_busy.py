@@ -1660,12 +1660,17 @@ class GatewayBusySessionMixin:
         return t("gateway.busy.reject_goal")
 
     async def _busy_loop_command(self, event: MessageEvent, quick_key: str, source):
-        # Mirrors /goal: control verbs are safe mid-run; a new loop is rejected.
+        # Mirrors /goal: control verbs are safe mid-run; a new loop is rejected. Only point at the
+        # control verbs when there is a loop for them to act on; otherwise /stop is the way forward.
         _loop_arg = (event.get_command_args() or "").strip().lower()
         if not _loop_arg or _loop_arg in {"status", "pause", "resume", "stop", "clear", "cancel", "off", "help", "--help", "-h"}:
             await _busy_accepted()
             return await self._handle_loop_command(event)
-        return t("gateway.busy.reject_loop")
+        from hermes_cli.loops import LoopManager
+        session_entry = await self._session_entry_for_manager(event, "loop manager")  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if session_entry is not None and LoopManager(session_id=session_entry.session_id).has_loop():
+            return t("gateway.busy.reject_loop")
+        return t("gateway.busy.reject_loop_no_loop")
 
     def _check_slash_access(
         self, source: SessionSource, canonical_cmd: str, *alternatives: str

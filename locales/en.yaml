@@ -792,6 +792,7 @@ gateway:
     slash_rejected: "⏳ Agent is running — `/{command}` can't run mid-turn. Wait for the current response or `/stop` first."
     reject_goal: "Agent is running — use /goal status / pause / clear / wait mid-run, or /stop before setting a new goal."
     reject_loop: "Agent is running — use /loop status / pause / stop mid-run, or /stop before setting a new loop."
+    reject_loop_no_loop: "Agent is running — there is no loop yet; wait for this turn to finish, or /stop it, then set the loop."
     draining_maintenance: "⏳ This agent is draining for a maintenance action and isn't accepting new turns right now. It'll be back in a moment — please resend shortly."
     another_turn_running: "⏳ Another turn is still running on this session. To protect the transcript, this message was not processed. Wait for the active turn to finish, then resend it."
     setup_timeout: "⏳ Turn setup stalled with no agent activity and was cancelled. Please resend your message."

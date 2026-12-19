@@ -783,6 +783,7 @@ gateway:
     slash_rejected: "⏳ Agent loop — `/{command}` kan nie midde-in 'n beurt uitgevoer word nie. Wag vir die huidige antwoord of gebruik eers `/stop`."
     reject_goal: "Agent loop — gebruik /goal status / pause / clear / wait tydens die lopie, of /stop voordat jy 'n nuwe doelwit stel."
     reject_loop: "Agent loop — gebruik /loop status / pause / stop tydens die lopie, of /stop voordat jy 'n nuwe lus stel."
+    reject_loop_no_loop: "Agent loop — daar is nog geen lus nie; wag totdat hierdie beurt klaar is, of gebruik /stop, en stel dan die lus."
     draining_maintenance: "⏳ Hierdie agent word vir 'n onderhoudsaksie gedreineer en aanvaar nie nou nuwe beurte nie. Dit sal oor 'n oomblik terug wees — stuur asseblief binnekort weer."
     another_turn_running: "⏳ Nog 'n beurt loop steeds op hierdie sessie. Om die transkripsie te beskerm, is hierdie boodskap nie verwerk nie. Wag tot die aktiewe beurt klaar is en stuur dit dan weer."
     setup_timeout: "⏳ Die beurt se opstelling het vasgehaak sonder agentaktiwiteit en is gekanselleer. Stuur asseblief jou boodskap weer."

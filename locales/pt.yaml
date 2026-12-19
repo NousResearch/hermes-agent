@@ -783,6 +783,7 @@ gateway:
     slash_rejected: "⏳ O agente está em execução — `/{command}` não pode rodar no meio do turno. Aguarde a resposta atual ou use `/stop` primeiro."
     reject_goal: "O agente está em execução — use /goal status / pause / clear / wait durante a execução, ou /stop antes de definir um novo objetivo."
     reject_loop: "O agente está em execução — use /loop status / pause / stop durante a execução, ou /stop antes de definir um novo loop."
+    reject_loop_no_loop: "O agente está em execução — ainda não há nenhum loop; aguarde o fim deste turno, ou use /stop, e depois defina o loop."
     draining_maintenance: "⏳ Este agente está sendo drenado para uma ação de manutenção e não está aceitando novos turnos agora. Ele voltará em instantes — reenvie em breve."
     another_turn_running: "⏳ Outro turno ainda está em execução nesta sessão. Para proteger a transcrição, esta mensagem não foi processada. Aguarde o turno ativo terminar e reenvie."
     setup_timeout: "⏳ A preparação do turno travou sem atividade do agente e foi cancelada. Envie sua mensagem novamente."

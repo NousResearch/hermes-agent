@@ -793,6 +793,7 @@ gateway:
     slash_rejected: "⏳ Az ügynök fut — a `/{command}` nem futtatható kör közben. Várd meg a jelenlegi választ, vagy előbb add ki a `/stop` parancsot."
     reject_goal: "Az ügynök fut — futás közben a /goal status / pause / clear / wait használható, új cél megadása előtt pedig a /stop."
     reject_loop: "Az ügynök fut — futás közben a /loop status / pause / stop használható, új ciklus megadása előtt pedig a /stop."
+    reject_loop_no_loop: "Az ügynök fut — még nincs ciklus; várd meg, amíg ez a kör véget ér, vagy használd a /stop parancsot, majd add meg a ciklust."
     draining_maintenance: "⏳ Ez az ügynök egy karbantartási művelet miatt éppen leürül, és most nem fogad új köröket. Hamarosan visszatér — küldd el újra kis idő múlva."
     another_turn_running: "⏳ Ezen a munkameneten még fut egy másik kör. Az átirat védelmében ez az üzenet nem lett feldolgozva. Várd meg az aktív kör végét, majd küldd el újra."
     setup_timeout: "⏳ A kör előkészítése ügynöki tevékenység nélkül elakadt, ezért megszakítottuk. Kérlek, küldd el újra az üzeneted."

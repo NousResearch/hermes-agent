@@ -783,6 +783,7 @@ gateway:
     slash_rejected: "⏳ 代理正在執行中 — `/{command}` 無法在回合中執行。請等待目前的回應完成，或先 `/stop`。"
     reject_goal: "代理正在執行中 — 執行途中可使用 /goal status / pause / clear / wait，或先 /stop 再設定新目標。"
     reject_loop: "代理正在執行中 — 執行途中可使用 /loop status / pause / stop，或先 /stop 再設定新迴圈。"
+    reject_loop_no_loop: "代理正在執行中 — 目前還沒有迴圈；請等待本輪結束，或先 /stop，再設定迴圈。"
     draining_maintenance: "⏳ 此代理正在為維護操作收尾，目前不接受新的回合。稍後即會恢復 — 請稍後重新傳送。"
     another_turn_running: "⏳ 此工作階段仍有另一輪在執行中。為保護對話紀錄，這則訊息未被處理。請等目前這一輪結束後再重新傳送。"
     setup_timeout: "⏳ 本輪準備工作卡住且代理沒有任何活動，已取消。請重新傳送你的訊息。"

@@ -56,3 +56,6 @@ def test_finished_worker_declaration_lasts_until_admission_settles(backend, scop
         executions.detached_holds(epoch=epoch + 1)
     with refused('stale_epoch'):
         executions.recheck_detached_hold(epoch=epoch + 1, execution_id=scope.execution_id)
+    assert executions.record_hold_stop(epoch=epoch, execution_id=scope.execution_id, generation=scope.generation) is False
+    with refused('stale_epoch'):
+        executions.record_hold_stop(epoch=epoch + 1, execution_id=scope.execution_id, generation=scope.generation)

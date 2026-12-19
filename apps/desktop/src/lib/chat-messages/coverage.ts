@@ -54,7 +54,7 @@ export function withoutCoveredAssistantPrefix(stored: ChatMessage[], local: Chat
   return anchored ? remaining : local
 }
 
-function sameToolCall(stored: ChatMessagePart, local: ChatMessagePart): boolean {
+export function sameToolCall(stored: ChatMessagePart, local: ChatMessagePart): boolean {
   return (
     stored.type === 'tool-call' &&
     local.type === 'tool-call' &&

@@ -1034,6 +1034,66 @@ describe('mid-turn redirect corrections', () => {
     })
   })
 
+  it('merges ordered snapshots without losing progress or duplicating stable identities', () => {
+    let seed = 938
+    const choose = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+      return seed > 0x7fffffff
+    }
+    for (let n = 0; n < 96; n++) {
+      const prompt = { ...user('prompt', 'Look'), submissionId: 'first-send' }
+      const active = choose()
+      const corrected = choose()
+      const rewrite = choose()
+      const sameId = choose()
+      const storedB = { ...user('dbB', 'B'), submissionId: choose() ? 'second' : undefined }
+      const run = corrected ? [user('a', 'A'), { ...storedB, id: 'b' }, user('c', 'C')] : []
+      const stored = corrected ? [storedB, user('dbC', 'C')] : []
+      const live = assistantWithTool('assistant-stream-runtime', rewrite ? 'Updated reply' : 'New image', { pending: true })
+      const saved = assistantWithTool(sameId ? live.id : 'saved', 'New image analysis')
+      const checking = { type: 'reasoning' as const, text: 'Checking' }
+      saved.parts[0] = { type: 'tool-call', toolName: 'terminal', toolCallId: 'tc-1', args: {} }
+      saved.parts.unshift(checking)
+      saved.parts.splice(2, 0, checking)
+      const completed = { ...live.parts[0], result: 'done', completedAt: 100, isError: false }
+      live.parts = [checking, completed, live.parts[1]]
+      const tail = [prompt, ...run, saved, ...(choose() ? [user('user-queued-runtime', 'Next')] : [])]
+      const options = { sameActiveTurn: active, keepPending: true }
+      const merged = mergeInFlightMessages([prompt, ...stored, live], tail, options)
+      const replies = merged.messages.filter(m => m.role === 'assistant')
+      const ambiguous = corrected && !active && rewrite && sameId
+      if (ambiguous) {
+        expect.soft(replies.map(chatMessageText)).toEqual(['New image analysis', 'Updated reply'])
+      } else if (!rewrite || active || !corrected) {
+        expect.soft(replies).toHaveLength(1)
+        expect.soft(replies[0].parts.slice(0, 3)).toEqual([checking, completed, checking])
+      }
+      if (active && corrected) {
+        expect.soft(merged.messages.slice(0, 4).map(chatMessageText)).toEqual(['Look', 'A', 'B', 'C'])
+      }
+      expect.soft(merged.streamId).toBe(live.id)
+      expect.soft(merged.messages.at(-1)?.parts).toContainEqual(completed)
+      const replay = mergeInFlightMessages(merged.messages, tail, options)
+      expect.soft(replay.messages.map(m => m.id)).toEqual(merged.messages.map(m => m.id))
+    }
+    const prompt = { ...user('prompt', 'Look'), submissionId: 'first-send' }
+    const progress = assistantWithTool('saved', '')
+    const dump = assistant('live', 'thinking chatter\nRan terminal', { pending: true })
+    const result = mergeInFlightMessages([prompt, dump], [prompt, user('a', 'A'), progress], { sameActiveTurn: true })
+    expect(chatMessageText(result.messages.at(-1)!)).toBe('')
+  })
+
+  it('anchors repeated corrections on the latest stored occurrence on REST fallback', async () => {
+    const { recoverFallbackInFlightTurn } = await import('@/app/session/hooks/use-session-actions/fallback-journal-recovery')
+    const prompt = user('user-00000000-0000-0000-0000-000000000001', 'Look')
+    const messages = [prompt, user('a', 'A'), user('b', 'B'), user('a2', 'A'), assistant('assistant-stream-1', 'reply')]
+    persistInFlightTurnState(journalState({ messages }))
+    vi.advanceTimersByTime(400)
+    const base = [prompt, user('dbA', 'A'), user('dbB', 'B')]
+    const result = await recoverFallbackInFlightTurn('stored-1', null, { messages: [] }, base, () => true, () => base)
+    expect(result.messages.map(chatMessageText)).toEqual(['Look', 'A', 'B', 'A', 'reply'])
+  })
+
   it('keeps divergent snapshots separate without active confirmation', () => {
     const prompt = { ...user('prompt', 'Look'), submissionId: 'first-send' }
     const result = mergeInFlightMessages(

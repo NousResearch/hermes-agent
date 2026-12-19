@@ -14,6 +14,7 @@
 - ``results``: summary budget, tool-trace summaries, stop hooks and cost rollup.
 - ``redaction``: redacted copies of child output.
 - ``output_schema``: per-task structured output: the contract text, validation and the one retry.
+- ``review``: a reviewer child's verdict, kept apart from its run status.
 - ``live_log``: a tail-able transcript per child.
 - ``sessions``: a child's stored session, found by its ``subagent_id``.
 - ``background``: background units, their ledger and the delivery of their results.

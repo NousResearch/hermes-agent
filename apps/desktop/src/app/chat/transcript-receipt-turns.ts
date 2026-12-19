@@ -250,6 +250,26 @@ function asReceiptBubble(row: ChatMessage, live: ChatMessage, receipt: Persisted
   return { ...row, persistedTurn: row.persistedTurn ?? receipt, parts: [...tools, ...row.parts] }
 }
 
+// A missed interim frame leaves earlier steps in the live reply. A tool in
+// the discarded fold marks the end of those steps. The text after it belongs
+// to the standalone answer, for which the stored copy wins.
+function liveStepsInFold(live: ChatMessage, fold: ChatMessage, answer: ChatMessage) {
+  const calls = toolCallIds([fold])
+  const last = live.parts.findLastIndex(part => part.type === 'tool-call' && calls.has(part.toolCallId))
+  const steps = live.parts.slice(0, last + 1)
+
+  if (!steps.some(part => part.type === 'text' || part.type === 'reasoning')) {
+    return []
+  }
+
+  const stored = toolCallIds([answer])
+  const bound = steps.some(
+    part => part.sourceRowId !== undefined || (part.type === 'tool-call' && stored.has(part.toolCallId))
+  )
+
+  return bound ? [] : steps
+}
+
 /**
  * A turn longer than one page settles with the newest page starting inside it:
  * the page holds the turn's later narration and tool rows (folded under the
@@ -315,6 +335,8 @@ export function swapPageRowsCutByTheBoundaryForLiveCopy(window: ChatMessage[], p
     const userId = turn[lastUser]?.rowId ?? bounds.first
     const trailing = turn.slice(lastUser + 1).filter(isLive)
     const moved = new Set<ChatMessage>()
+    const answer = final === undefined ? undefined : swapped.page.find(row => row.rowId === final)
+    let reply = message
 
     const rest = swapped.page.flatMap(row => {
       if (partial(row)) {
@@ -330,11 +352,20 @@ export function swapPageRowsCutByTheBoundaryForLiveCopy(window: ChatMessage[], p
           return [...replacement, message]
         }
 
+        // Keep the steps before the page's iteration-limit notice.
+        const tail = replacement.at(-1)
+        const steps = tail && answer ? liveStepsInFold(message, row, answer) : []
+
+        if (tail && steps.length) {
+          reply = { ...message, parts: message.parts.slice(steps.length) }
+          return [...replacement.slice(0, -1), { ...tail, parts: [...tail.parts, ...steps] }]
+        }
+
         return replacement
       }
 
       return [
-        row.rowId !== undefined && row.rowId === message.rowId ? asReceiptBubble(row, message, bounds.receipt) : row
+        row.rowId !== undefined && row.rowId === message.rowId ? asReceiptBubble(row, reply, bounds.receipt) : row
       ]
     })
 

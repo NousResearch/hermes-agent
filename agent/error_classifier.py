@@ -15,6 +15,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterator, Optional, Sequence
+from urllib.parse import urlparse
 
 from agent.error_classifier_missing_model import _MODEL_NOT_FOUND_MATCHERS
 from agent.provider_error_resets import body_reset
@@ -1402,6 +1403,42 @@ def _status_403(c: _Ctx) -> Verdict:
     return _V_POLICY_BLOCKED if c.provider_slug in {"nous", "nous-portal", "nousresearch"} else _V_AUTH_FALLBACK  # Nous: bad key = 401
 
 
+# Ollama Cloud quotes the slug between "model" and "not found"
+# ('model "openai/gpt-6-luna" not found. Try glm-5.3-flash:cloud.'): no adjacent
+# _MODEL_NOT_FOUND_PATTERNS substring hits, so the 404 fell through to retryable
+# unknown and the turn backed off max_retries× (735 NotFoundError lines across 117
+# sessions in one night). The id must be a single unquoted token between the quotes
+# so prose like ``model "content filter" not found`` never matches. Deliberately a
+# 404-status-scoped regex, NOT a member of the shared _MODEL_NOT_FOUND_PATTERNS
+# tuple: that tuple also feeds the 400-tail and status-less tables, where generic
+# 'not found' prose must not start claiming missing models.
+_INTERLEAVED_QUOTED_MODEL_NOT_FOUND_RE = re.compile(
+    r"""model\s+["'`“”‘’]([^\s"'`“”‘’]{1,96})["'`“”‘’]\s+not found"""
+)
+_OLLAMA_CLOUD_HOST = "ollama.com"
+
+
+def _is_ollama_cloud_route(base_url: str) -> bool:
+    """True when the failed call's route host is ollama.com (Ollama Cloud)."""
+    try:
+        host = urlparse(base_url or "").hostname or ""
+    except ValueError:
+        return False
+    return host == _OLLAMA_CLOUD_HOST or host.endswith(f".{_OLLAMA_CLOUD_HOST}")
+
+
+def _names_requested_model_not_found(msg: str, model_slug: str) -> bool:
+    """True when the body names the REQUESTED slug and says it was not found.
+
+    Only consulted behind a 404 status: the host echoed the dead id back. Bodies
+    naming the slug without a not-found statement (loading, throttling) stay out.
+    """
+    slug = (model_slug or "").strip()
+    if not slug or slug not in msg:
+        return False
+    return bool(re.search(r"\bnot\s+found\b", msg))
+
+
 def _status_404(c: _Ctx) -> Verdict:
     # Structured billing code first, as in _status_429: this handler always returns,
     # so _by_error_code never sees it; a bare "Not Found" message has nothing to match.
@@ -1410,6 +1447,15 @@ def _status_404(c: _Ctx) -> Verdict:
     verdict = _first_match(c.msg, _404_RULES)
     if verdict is not None:
         return verdict
+    if _INTERLEAVED_QUOTED_MODEL_NOT_FOUND_RE.search(c.msg):
+        return _V_MODEL_NOT_FOUND
+    # ollama.com is not a curated catalogue, so the prefix gate below can never
+    # confirm a 'custom' route pointed at it; there a 404 whose body names the
+    # REQUESTED slug as not found is decisive — the host echoed the dead id back.
+    # Bodies that name no model (wrong path, naked "Not Found") keep the generic
+    # retryable verdict so the real error surfaces instead of a silent fallback.
+    if _is_ollama_cloud_route(c.base_url) and _names_requested_model_not_found(c.msg, c.model_slug):
+        return _V_MODEL_NOT_FOUND
     # Bare id the catalogue only knows prefixed → malformed id (NVIDIA NIM "404
     # page not found", #78796). A generic 404 (wrong path, proxy glitch) stays
     # unknown so the real error surfaces instead of a silent misreported fallback.

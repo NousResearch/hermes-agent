@@ -69,9 +69,43 @@ class TestSharedSlugTiebreak:
         # Nothing usable anywhere: a fresh session still fails loudly on the first guess.
         assert models.detect_provider_for_model("gpt-5.6-luna", "auto") == ("openai-api", "gpt-5.6-luna")
 
-    def test_first_party_home_beats_reseller_relisting(self, no_live_catalog, authed):
-        """MiniMax relists ``DeepSeek-Flash``; with both keys the vendor's own provider still wins,
-        and the relisting does not cost MiniMax ownership of its own new ids."""
+    def test_first_party_home_beats_reseller_relisting(self, no_live_catalog, authed, monkeypatch):
+        """A relisting (MiniMax's ``DeepSeek-Flash``) changes ownership nowhere: every ownership
+        inference over the real catalogs equals the same inference over catalogs with the relisted
+        ids removed. The relisted id itself stays offered; the vendor's own provider wins it."""
+        from hermes_cli import models_detect
+        from hermes_cli.model_normalize import detect_vendor
+        from hermes_cli.models_validate import static_model_provider_conflict as conflict
+
         authed.update({"minimax", "deepseek", "openrouter"})
         assert models.detect_provider_for_model("deepseek-flash", "anthropic") == ("deepseek", "deepseek-flash")
         assert models.detect_provider_for_model("MiniMax-M9", "minimax") is None
+        assert conflict("deepseek-v4-pro", "minimax") is not None and conflict("DeepSeek-Flash", "minimax") is None
+
+        providers, real = models.static_catalog_providers(), models.static_catalog
+
+        def single(ids):
+            vendors = {detect_vendor(m) for m in ids}
+            return len(vendors) == 1 and None not in vendors
+
+        homes = {p: {m.lower() for m in real(p)} for p in providers
+                 if p not in models._AGGREGATOR_PROVIDERS and single(real(p))}
+        relisted = {}
+        for p in providers:
+            foreign = {m for m in real(p) if any(m.lower() in ids for q, ids in homes.items() if q != p)}
+            rest = [m for m in real(p) if m not in foreign]
+            if foreign and rest and not single(real(p)) and single(rest):
+                relisted[p] = {m.lower() for m in foreign}
+        assert relisted  # the property must exercise at least one relisting
+        probes = sorted({m for p in homes for m in real(p)} | {"deepseek-v4-pro", "deepseek-v9", "MiniMax-M9"})
+
+        def inferences():
+            return ({p: models_detect.native_vendor(p) for p in providers},
+                    {(p, m): conflict(m, p) is None for p in providers for m in probes
+                     if m.lower() not in relisted.get(p, ())})
+
+        on_real = inferences()
+        # Main's rules (ownership = the whole static catalog) over the catalogs minus relistings.
+        monkeypatch.setattr(models, "static_catalog", lambda p: [m for m in real(p) if m.lower() not in relisted.get(p, ())])
+        monkeypatch.setattr(models_detect, "owned_models", lambda p: list(models.static_catalog(models.normalize_provider(p))))
+        assert on_real == inferences()

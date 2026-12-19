@@ -507,9 +507,11 @@ def test_native_compaction_reports_one_compression_aux_call(observer, checkpoint
     (lambda **_kw: (_ for _ in ()).throw(RuntimeError("503 upstream")), "failed"),
     (lambda **_kw: iter([SimpleNamespace(type="response.output_item.done", item=SimpleNamespace(type="message"))]),
      "failed"),
-], ids=["provider_error", "stream_ended_before_completed"])
+    (lambda **_kw: SimpleNamespace(model="gpt-6.3-astra", output=[], usage=_USAGE), "failed"),
+], ids=["provider_error", "stream_ended_before_completed", "response_without_status"])
 def test_native_compaction_failed_attempt_reports_unknown_usage(observer, create, outcome):
-    """A failed or truncated attempt closes its pair with the error and ``usage=None`` (unknown, never 0)."""
+    """A failed or truncated attempt, or a reply with no terminal status, closes its pair with the error and
+    ``usage=None`` (unknown, never 0)."""
     agent = _make_agent(responses_create=create)
 
     assert try_native_manual_compaction(
@@ -600,4 +602,45 @@ def test_manual_compress_outside_a_turn_records_its_usage(tmp_path):
 
         assert result.status == "compressed"
         row = store.usage.auxiliary_usage_by_task(sid)["compression"]
+    assert {k: getattr(row.tokens, k) for k in _EXPECTED_TOKENS} == _EXPECTED_TOKENS
+
+
+def _terminal_stream(status: str):
+    item = SimpleNamespace(type="compaction", id="cmp_t", encrypted_content="enc_partial_blob")
+    return iter([
+        SimpleNamespace(type="response.output_item.done", item=item),
+        SimpleNamespace(type=f"response.{status}", response=SimpleNamespace(status=status, usage=_USAGE, id="resp_t")),
+    ])
+
+
+def _terminal_object(status: str) -> SimpleNamespace:
+    item = SimpleNamespace(type="compaction", id="cmp_t", encrypted_content="enc_partial_blob")
+    return SimpleNamespace(status=status, model="gpt-6.3-astra", output=[item], usage=_USAGE)
+
+
+@pytest.mark.parametrize("status", ["incomplete", "failed"])
+@pytest.mark.parametrize("shape", [_terminal_stream, _terminal_object], ids=["streamed", "materialized"])
+def test_uncompleted_terminal_response_rejects_its_checkpoint_but_records_its_usage(tmp_path, observer, shape, status):
+    """A response the provider ended ``incomplete``/``failed`` was billed and reported its usage: its checkpoint
+    is rejected (local fallback) but the usage is not, and the streamed and materialized shapes agree."""
+    from tests.fixtures.storage_seed import seed_session
+
+    with _usage_store(tmp_path) as store:
+        seed_session(store, "s-terminal", "cli", model="gpt-6.3-astra")
+        agent = _make_agent(responses_create=lambda **_kw: shape(status))
+        token = set_accounting_context(store, "s-terminal", persistence=store)
+        try:
+            result = try_native_manual_compaction(
+                agent, _sample_messages(), system_message="Sys", force=True, focus_topic=None)
+        finally:
+            reset_accounting_context(token)
+        row = store.usage.auxiliary_usage_by_task("s-terminal").get("compression")
+
+    assert result is None
+    assert [name for name, _ in observer] == ["pre_auxiliary_call", "post_auxiliary_call"]
+    post = observer[1][1]
+    assert post["outcome"] == "failed" and status in post["error"]
+    assert {k: post["usage"][k] for k in _EXPECTED_TOKENS} == _EXPECTED_TOKENS
+    assert "enc_partial_blob" not in repr(post)
+    assert row is not None and row.api_call_count == 1
     assert {k: getattr(row.tokens, k) for k in _EXPECTED_TOKENS} == _EXPECTED_TOKENS

@@ -551,7 +551,9 @@ class ProfileCreate(BaseModel):
     hub_skills: list[str] = []
 
 class ProfileRename(BaseModel):
-    new_name: str
+    new_name: Optional[str] = None
+    # Present (even "") = set or clear the presentation-only display name; the id never moves.
+    display_name: Optional[str] = None
 
 class ProfileExport(BaseModel):
     extra_files: dict[str, str] = {}  # extra root-level files, filename → text

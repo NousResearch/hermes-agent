@@ -982,6 +982,15 @@ function hasCompletedCommittedReply(messages: ChatMessage[]): boolean {
   )
 }
 
+// A redirect may replace an answer within the same admission. Overlay only
+// snapshots of the same stream: either side can have received more deltas.
+function sameReplySnapshot(projection: ChatMessage, journalRow: ChatMessage): boolean {
+  const current = normalizedText(chatMessageText(projection))
+  const saved = normalizedText(chatMessageText(journalRow))
+
+  return saved.startsWith(current) || (saved.length > 0 && current.startsWith(saved))
+}
+
 interface TailSliceMergeInput {
   baseMessages: ChatMessage[]
   remainder: ChatMessage[]
@@ -989,7 +998,7 @@ interface TailSliceMergeInput {
   end: number
   keepPending: boolean
   emptyResult: InFlightRecoveryResult
-  recoverCorrections?: boolean
+  correctionTurn?: 'active' | 'unconfirmed'
 }
 
 function mergeTailIntoSlice(input: TailSliceMergeInput): InFlightRecoveryResult {
@@ -1032,19 +1041,13 @@ function mergeTailIntoSlice(input: TailSliceMergeInput): InFlightRecoveryResult 
   const sealedRows = remainder.filter(
     message =>
       message !== lastJournalRow &&
-      (assistantHasRecoverableContent(message) || (input.recoverCorrections && message.role === 'user'))
+      (assistantHasRecoverableContent(message) || (input.correctionTurn === 'active' && message.role === 'user'))
   )
-  // A journal from before a redirect can carry a different answer. Do not
-  // replace the owner's current reply merely because the old one was longer.
-  const projectionText = normalizedText(chatMessageText(projection))
-  const journalText = lastJournalRow && normalizedText(chatMessageText(lastJournalRow))
-  const divergent =
-    input.recoverCorrections &&
-    projectionText &&
-    journalText &&
-    !journalText.startsWith(projectionText) &&
-    !projectionText.startsWith(journalText)
-  const merged = lastJournalRow && !divergent ? overlayProjectionRow(projection, lastJournalRow) : projection
+  const merged =
+    lastJournalRow &&
+    (!input.correctionTurn || (input.correctionTurn === 'active' && sameReplySnapshot(projection, lastJournalRow)))
+      ? overlayProjectionRow(projection, lastJournalRow)
+      : projection
 
   return {
     applied: true,
@@ -1478,7 +1481,7 @@ export function mergeInFlightMessages(
   return mergeTailIntoSlice({
     baseMessages,
     remainder,
-    recoverCorrections: options.sameActiveTurn && matchingUserIndex === turnStart,
+    correctionTurn: turnStart < 0 ? undefined : options.sameActiveTurn ? 'active' : 'unconfirmed',
     start: matchingUserIndex + 1,
     end,
     keepPending: Boolean(options.keepPending),

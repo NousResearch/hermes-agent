@@ -35,7 +35,7 @@ from agent.context_engine.host import (
 )
 from agent.conversation_compression_codex import _compress_context_via_codex_app_server
 from agent.native_manual_compaction import has_new_native_compaction_checkpoint, wrap_compress_with_native_manual
-from agent.turn_identity_projection import compress_keeping_turn
+from agent.turn_identity_projection import compress_keeping_turn, publish_selected_candidate
 from agent.conversation_compression_deadline import (
     CompressionClock, _prior_timeout_failures, request_exceeds_model_window, resolve_context_compression_timeouts,
 )
@@ -4076,7 +4076,7 @@ def compress_context(
         if commit.refused_prompt is not None:
             _restore_messages_snapshot(messages, messages_before_compression)
             return messages, commit.refused_prompt
-        compressed = commit.compressed
+        compressed = publish_selected_candidate(agent, messages, commit.compressed)  # the one write of messages
         split_status = commit.split_status
         _compressed_est = _finish_compaction_boundary(
             agent, compressed, new_system_prompt=new_system_prompt, old_session_id=commit.old_session_id,

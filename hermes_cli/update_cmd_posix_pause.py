@@ -476,8 +476,7 @@ def _wait_gone(pids, timeout: float, born: dict | None = None) -> set[int]:
 def _isolated_owner(entry: dict) -> bool:
     """Use the running mode even after a config edit, and the recorded/configured mode while starting or offline."""
     from gateway.control_socket import identify_gateway
-    from gateway.listener.control import has_isolated_owner_marker
-    from gateway.webapp_listener import webapp_settings
+    from gateway.webapp_listener import has_isolated_owner_marker, webapp_settings
     from hermes_cli.config_backend import config_exists
 
     if not entry.get("home"):

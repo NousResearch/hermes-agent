@@ -353,8 +353,8 @@ async def start_gateway_api(runner, *, host: str = "127.0.0.1", port: int = 0, w
         if not server.started or server.should_exit:
             raise RuntimeError("gateway API lifespan startup failed")
         if isolated:
-            from gateway.listener.control import mark_isolated_owner
             from gateway.listener.owner import ListenerOwner
+            from gateway.webapp_listener import mark_isolated_owner
             from hermes_constants import get_hermes_home
             marker = mark_isolated_owner(Path(get_hermes_home()))
             acceptor = ListenerOwner(listener, server)
@@ -363,7 +363,7 @@ async def start_gateway_api(runner, *, host: str = "127.0.0.1", port: int = 0, w
         if acceptor is not None:
             await acceptor.close()
         if marker is not None:
-            from gateway.listener.control import clear_isolated_owner
+            from gateway.webapp_listener import clear_isolated_owner
             clear_isolated_owner(marker)
         listener.close()
         if companion is not None:
@@ -383,7 +383,7 @@ async def start_gateway_api(runner, *, host: str = "127.0.0.1", port: int = 0, w
                 await server.shutdown(sockets=[] if isolated else sockets)
             finally:
                 if marker is not None:
-                    from gateway.listener.control import clear_isolated_owner
+                    from gateway.webapp_listener import clear_isolated_owner
                     clear_isolated_owner(marker)
                 listener.close()
                 if companion is not None:

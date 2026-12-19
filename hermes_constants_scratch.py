@@ -21,6 +21,8 @@ import time
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
+from hermes_constants import is_ntfs_junction
+
 import hermes_constants_scratch_stuck as stuck
 
 logger = logging.getLogger(__name__)
@@ -78,12 +80,16 @@ def _open_prune_log(log_file: Path | None) -> logging.Logger:
 
 
 def _tree_bytes(path: Path) -> int:
-    """Apparent size of *path* and everything under it, symlinks not followed."""
+    """Apparent size of *path* and everything under it, symlinks and NTFS junctions not followed.
+
+    ``rmtree`` unlinks a junction without deleting its target, so the logged
+    byte count has to match what the prune actually frees (#156487).
+    """
     try:
         total = os.lstat(path).st_size
     except OSError:
         return 0
-    stack = [str(path)] if path.is_dir() and not path.is_symlink() else []
+    stack = [str(path)] if path.is_dir() and not path.is_symlink() and not is_ntfs_junction(path) else []
     while stack:
         try:
             with os.scandir(stack.pop()) as it:
@@ -92,7 +98,7 @@ def _tree_bytes(path: Path) -> int:
                         total += child.stat(follow_symlinks=False).st_size
                     except OSError:
                         continue
-                    if child.is_dir(follow_symlinks=False):
+                    if child.is_dir(follow_symlinks=False) and not is_ntfs_junction(Path(child.path)):
                         stack.append(child.path)
         except OSError:
             continue
@@ -132,7 +138,7 @@ def _scan_subtree(path: Path, cutoff: float) -> tuple[str, str | None]:
     try:
         if written_since(os.lstat(path).st_mtime, cutoff, now):
             return _TOUCHED, None
-        if not path.is_dir() or path.is_symlink():
+        if not path.is_dir() or path.is_symlink() or is_ntfs_junction(path):
             return _IDLE, None
     except OSError:
         return _SCAN_FAILED, None
@@ -149,7 +155,7 @@ def _scan_subtree(path: Path, cutoff: float) -> tuple[str, str | None]:
                     if written_since(st.st_mtime, cutoff, now) \
                             and not (st.st_nlink > 1 and child.is_file(follow_symlinks=False)):
                         return _TOUCHED, None
-                    if child.is_dir(follow_symlinks=False):
+                    if child.is_dir(follow_symlinks=False) and not is_ntfs_junction(Path(child.path)):
                         stack.append(child.path)
         except OSError as exc:
             return _SCAN_FAILED, current if stuck.is_permission_error(exc) else None
@@ -161,8 +167,9 @@ def subtree_touched_since(path: Path, cutoff: float) -> bool:
     ahead of the clock (:func:`written_since`).
 
     Stops at the first recent entry, so a live tree costs one hit and only a truly idle
-    tree pays for the full walk (once, right before it is deleted). Symlinks are never
-    followed: a link into the repo would make the target's activity keep the entry alive.
+    tree pays for the full walk (once, right before it is deleted). Symlinks and NTFS
+    junctions are never followed: a link into the repo would make the target's activity
+    keep the entry alive, and walking a pnpm junction hangs the prune (#156487).
     An unreadable entry is kept: an incomplete scan cannot establish that it is idle —
     so True here means "touched **or** uninspectable", and callers that need to tell the
     two apart (the mid-prune audit) use :func:`subtree_touch_state` instead.

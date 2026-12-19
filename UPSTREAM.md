@@ -2,9 +2,36 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `ed4f0e502b7bd81fc336b909868b1aa76098d07b`
+Pinned commit: `a32374f7c1ece2fa0895527fe6bf1fefee31b9ba`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `a32374f7c1e`
+
+The interval `ed4f0e502b7bd81fc336b909868b1aa76098d07b..a32374f7c1ece2fa0895527fe6bf1fefee31b9ba` contains **8 non-merge commits** (**8 total** including **0 merge commits**). The individual commit diffs touch **30 commit-file entries** across **23 distinct paths** and sum to **`+400/-225`**; the net tree delta is **23 files**, **`+394/-219`** (**net `+175`**), because successive commits revise the same turn-policy, persistence, and terminal-feedback paths. The cumulative interval `580460aaab995a8091689a1ef53f4fe0191d97eb..a32374f7c1ece2fa0895527fe6bf1fefee31b9ba` contains **2,510 non-merge commits** (**2,668 total** including **158 merge commits**). Its individual non-merge commit diffs touch **8,698 commit-file entries** across **3,166 distinct path entries** and sum to **`+205,105/-54,108`**; the net tree delta is **3,133 files**, **`+180,223/-29,226`** (**net `+150,997`**). Neither interval changes a `.rs` path. The 8 commits change no `skills/`, `optional-skills/`, or `locales/` path; the cumulative net delta's **3** `skills/`, **7** `optional-skills/`, and **35** `locales/` paths all predate this interval. No Rust source was changed.
+
+The 8 commits comprise three behavior-preserving refactors and five fixes covering queued replay, child-stop feedback, recovery ownership, and retry guidance. Every commit is listed once below with its file count and `+/-` total.
+
+| Upstream commit | Subsystem | Files | `+/-` | Change |
+|---|---|---:|---:|---|
+| `0f1355161ed` | native replay transforms | 2 | `+97/-89` | Extracts ordered native replay block editing into its own module without changing transform behavior. |
+| `e2c27a52a80` | queued exhaustion replay | 2 | `+13/-6` | Suppresses parking of the opening request whenever an exhausted result belongs to a queued follow-up, including a follow-up without a platform delivery id. |
+| `a3b53e93557` | child-stop feedback | 3 | `+67/-26` | Waits for every child-stop reply, reports missing and unconfirmed ids, and suppresses late replies after view changes. |
+| `07778cb5889` | child-stop feedback | 2 | `+106/-13` | Pages long stop feedback so every id remains reachable and discards late acknowledgements after another stop, replay, completion, or session change. |
+| `573a0e78e48` | message identity | 9 | `+28/-41` | Moves message-id stamping into one shared turn-policy function used by live turns, the terminal server, and storage. |
+| `3b77dec97b9` | recovery boundary | 7 | `+58/-29` | Records a transcript watermark at claim time and closes only call results written after it; a pre-claim tail or legacy unwatermarked result is left untouched. |
+| `a1cd8ba81bc` | turn-policy imports | 3 | `+5/-8` | Imports open-tail role constants directly from turn policy; no behavior change. |
+| `a32374f7c1e` | retry guidance | 2 | `+26/-13` | Uses the current-turn user anchor after in-place compaction, so retained earlier calls do not change retry guidance; falls back to the storage offset when no valid anchor exists. |
+
+### Rust counterpart review
+
+- **Native replay, message identity, and import refactors.** `0f1355161ed` only moves existing transforms, `573a0e78e48` unifies existing id stamping, and `a1cd8ba81bc` only redirects imports. Typed Rust messages rebuild requests rather than editing ordered native replay sidecars, and storage assigns sequence and row ids in one insertion helper rather than stamping a message UUID. None introduces behavior to port; no card.
+- **Queued exhaustion replay.** The Rust gateway propagates turn errors and has no compression-exhaustion parking or opening-request replay slot. The stale opening-event case therefore has no counterpart; no card.
+- **Child-stop feedback.** The Rust terminal has flat child-status rows and whole-session cancellation, not per-child or per-subtree controls with asynchronous per-id replies or a feedback pager. Its direct session stop commits a durable marker and returns the number of newly interrupted descendants, so the late-reply and unconfirmed-reply bugs are absent. No card.
+- **Recovery boundary.** No owner-epoch admission ledger, transcript claim watermark, or unknown-claim settlement path exists under `crates/`. Ordered storage rows do not by themselves form the discarded-claim lifecycle fixed here. This is no counterpart rather than a defect in an existing Rust recovery path; no card.
+- **Retry guidance after compaction.** A partial counterpart exists: the engine appends the incoming message, can compact history, and persists call activity before returning an error, while the chat poller emits one constant "failed safely; please retry" notice for every non-cancellation failure. Neither the success outcome nor the error carries a current-turn anchor or current-turn activity summary. Card recommended: retain that anchor and activity evidence through every failure exit independently of compaction; use plain retry guidance only without current-turn call activity and verify-effects guidance otherwise. Cover retained earlier activity with a quiet current turn and current-turn activity after compaction.
+
+One Rust follow-up card is recommended: current-turn retry guidance that remains accurate across compaction. No Rust source was changed.
 
 ## Synchronization through `ed4f0e502b7`
 

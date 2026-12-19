@@ -1874,11 +1874,9 @@ TERMINAL_SCHEMA = {
                 "default": False,
                 "description": "With background=true: survive session end, /new, compression and other cleanup (not host exit). Only for jobs the user explicitly wants to outlive the conversation."
             }
-            # Legacy aliases (unadvertised, still accepted): notify_on_complete
-            # (bool) and watch_patterns (list). notify=true|[...] maps onto
-            # them in the dispatch wrapper; explicit notify wins on conflict.
         },
-        "required": ["command"]
+        "required": ["command"],
+        "additionalProperties": False
     }
 }
 
@@ -1994,7 +1992,9 @@ registry.register(
     check_fn=check_terminal_requirements,
     emoji="💻",
     max_result_size_chars=100_000,
-    # ``code`` is the wrong-tool guard (points at execute_code); the other two are the legacy notify interface.
+    # Keep code for the execute_code hint and both legacy aliases for older callers.
+    # Explicit notify overrides notify_on_complete (bool) and watch_patterns (list).
     compat_args=("code", "notify_on_complete", "watch_patterns"),
+    project_unknown_args=True,
     deadline_floor=_terminal_deadline_floor,
 )

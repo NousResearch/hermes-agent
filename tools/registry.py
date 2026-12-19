@@ -20,6 +20,7 @@ from typing import Callable, Dict, Iterable, List, Optional, Set
 
 from hermes_constants import hermes_home_key, normalize_scope
 from tools.context import ToolNotStarted, hosted_tool_refusal, run_async
+from tools.arg_projection import project_tool_args_against_schema
 
 logger = logging.getLogger(__name__)
 
@@ -181,6 +182,11 @@ class ToolEntry:
     # restore path brings it back with the handler it was registered with.
     default_platforms: frozenset = frozenset()
     search_hint: str = ""
+
+    # Explicit opt-in to strip schema-undeclared top-level arguments immediately before the
+    # handler. Most tools keep the warn-and-run contract because their handlers can answer
+    # an unknown key more precisely than a projection can.
+    project_unknown_args: bool = False
 
 
 class _PluginOverridePolicy:
@@ -784,7 +790,8 @@ class ToolRegistry:
         scope: Optional[str] = None, execution_timeout: float | None = None,
         compat_args: Iterable[str] = (), self_checked_args: Iterable[str] = (),
         deadline_floor: Callable | None = None, default_platforms: Iterable[str] = (),
-        search_hint: str = ""):
+        search_hint: str = "",
+        project_unknown_args: bool = False):
         """Register a tool (called at import time by each tool file). ``override=True`` is an
         explicit opt-in for plugins replacing a built-in implementation (e.g. a headed-Chrome
         browser backend); without it, cross-toolset shadowing is rejected."""
@@ -850,7 +857,7 @@ class ToolRegistry:
                 description=description or schema.get("description", ""), emoji=emoji,
                 max_result_size_chars=max_result_size_chars, execution_timeout=execution_timeout,
                 dynamic_schema_overrides=dynamic_schema_overrides, compat_args=frozenset(compat_args),
-                self_checked_args=frozenset(self_checked_args),
+                self_checked_args=frozenset(self_checked_args), project_unknown_args=project_unknown_args,
                 search_hint=search_hint, deadline_floor=deadline_floor,
                 default_platforms=frozenset(map(str, default_platforms)))
             self._generation += 1
@@ -1028,6 +1035,13 @@ class ToolRegistry:
         refusal, unknown, valid = check_tool_args(entry, args)
         if refusal is not None:
             return refusal
+        if getattr(entry, "project_unknown_args", False) is True:
+            # Project only for tools that explicitly opt in. Middleware and hooks can
+            # still rewrite args above this point; hidden control-plane parameters
+            # (e.g. terminal's ``force``) are stripped just before the handler receives
+            # them. The schema is taken from the already scope-resolved entry so
+            # projection always matches the handler that will execute.
+            args = project_tool_args_against_schema(name, args, schema=entry.schema, compat_args=entry.compat_args)
         try:
             # Plugin contract (plugins/AGENTS.md): optional context kwargs (task_id, session_id, user_task,
             # parent_agent, ...) are signature-inspected like hook payloads, so a narrow ``handle(args)``

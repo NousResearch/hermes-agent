@@ -169,9 +169,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # read-only commands) into one batched turn; the runtime already runs them concurrently. ~70
         # cached tokens. False disables.
         "parallel_tool_call_guidance": True,
-        # Toolchain probe: surfaces Python/pip/uv/PEP-668 state in the system prompt only when
-        # something non-default is detected (no pip module, pip/python mismatch, PEP 668 without
-        # uv); zero tokens when clean. Skipped for docker/modal/ssh backends (own probe).
+        # Toolchain probe: surfaces non-default Python/pip/uv/PEP-668 state in the system prompt
+        # (missing pip, pip/python mismatch, PEP 668 without uv); zero tokens when clean. Also
+        # disables the live remote-sandbox probe for docker/modal/ssh backends (#131409).
         "environment_probe": True,
         # Bot Mode teammate-messaging protocol section (silent unless desktop Bot Mode manages it).
         "bot_mode_protocol": True,

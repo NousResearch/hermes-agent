@@ -221,8 +221,10 @@ build's sandbox. A Playwright *headless shell* is never used for the
 icon: when it is the only browser, the pane / `screen status` report **no
 headed browser** until you install a headed one (`apt-get install chromium`).
 The dock icon starts the browser with the same sandbox settings Hermes's
-Chromium launcher uses in that container, so the human's Browser and the agent's browser are one
-and the same.
+Chromium launcher uses in that container and with the same `browser.chromium_args`
+(a proxy, a language), so the human's Browser and the agent's browser are one
+and the same. The icon picks up a changed `browser.chromium_args` the next time
+the screen starts.
 
 ## CLI
 

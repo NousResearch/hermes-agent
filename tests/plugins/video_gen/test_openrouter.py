@@ -165,6 +165,19 @@ def test_one_job_keeps_one_credential_while_the_pool_rotates(monkeypatch, tmp_pa
     assert len(bearers) == 4 and len(set(bearers)) == 1 and bearers[0] in {"Bearer sk-or-one", "Bearer sk-or-two"}
 
 
+def test_key_cmd_credential_signs_every_request_with_the_minted_token(monkeypatch, tmp_path):
+    """An ``openrouter:`` entry authenticated by ``key_cmd`` resolves to a token source; ``str()`` of it
+    sent ``Bearer <agent.command_token_source.CommandTokenSource object at 0x...>`` on every request."""
+    from hermes_constants import get_hermes_home
+    (get_hermes_home() / "config.yaml").write_text(
+        "providers:\n  openrouter:\n    base_url: https://openrouter.ai/api/v1\n    key_cmd: printf tok-from-key-cmd\n")
+    provider = _provider(monkeypatch, [_VEO])
+    assert provider.is_available() is True
+    result, _, bearers = _generate_capturing(monkeypatch, tmp_path, provider)
+    assert result["success"], result
+    assert bearers == ["Bearer tok-from-key-cmd"] * 4  # submit, two polls, download
+
+
 def test_multiplexed_profile_spends_its_own_key_not_the_launch_profiles(monkeypatch, tmp_path):
     """On a multiplexed gateway os.environ is the launch profile's .env; a routed turn must sign every request
     with its own profile's key and send it only to its own profile's base URL."""

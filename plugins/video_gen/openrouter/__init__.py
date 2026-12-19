@@ -161,14 +161,22 @@ class OpenRouterVideoGenProvider(VideoGenProvider):
         self._catalog_cache: Optional[tuple[list[dict[str, Any]], float]] = None
 
     # ---- credentials / transport -------------------------------------------------------------
-    def _credentials(self) -> tuple[str, str]:
-        """``(api_key, base_url)`` from the runtime resolver chat uses, so a pooled or OAuth credential counts
-        and a multiplexed profile never spends the launch profile's ``os.environ`` key; raises on failure."""
+    def _runtime(self) -> tuple[Any, str]:
+        """``(credential, base_url)`` from the runtime resolver chat uses, so a pooled or OAuth credential counts
+        and a multiplexed profile never spends the launch profile's ``os.environ`` key; raises on failure.
+        Unminted: a ``key_cmd`` credential stays a token source."""
         from hermes_cli.runtime_provider import resolve_runtime_provider
 
         runtime = resolve_runtime_provider(requested="openrouter")
-        return (str(runtime.get("api_key") or "").strip(),
+        key = runtime.get("api_key")
+        return ((key if callable(key) else str(key or "").strip()),
                 (str(runtime.get("base_url") or "").strip() or DEFAULT_BASE_URL).rstrip("/"))
+
+    def _credentials(self) -> tuple[str, str]:
+        """``(api_key, base_url)``; a ``key_cmd`` credential is minted here, since ``str()`` of the token
+        source would send its repr as the bearer."""
+        key, base_url = self._runtime()
+        return (key().strip() if callable(key) else key), base_url
 
     def _headers(self, api_key: str) -> dict[str, str]:
         return {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json",
@@ -180,7 +188,7 @@ class OpenRouterVideoGenProvider(VideoGenProvider):
 
     def is_available(self) -> bool:
         try:
-            return bool(self._credentials()[0])
+            return bool(self._runtime()[0])
         except Exception as exc:
             logger.debug("OpenRouter video credential resolution failed: %s", exc)
             return False
@@ -193,7 +201,7 @@ class OpenRouterVideoGenProvider(VideoGenProvider):
         entries: list[dict[str, Any]] = []
         try:
             import requests
-            response = requests.get(f"{self._credentials()[1]}/videos/models", timeout=_CATALOG_TIMEOUT_S)
+            response = requests.get(f"{self._runtime()[1]}/videos/models", timeout=_CATALOG_TIMEOUT_S)
             response.raise_for_status()
             data = response.json().get("data")
             entries = [e for e in (data if isinstance(data, list) else []) if isinstance(e, dict) and e.get("id")]

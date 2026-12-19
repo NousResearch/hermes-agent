@@ -15,6 +15,8 @@ from agent.i18n import t
 from agent.turn_lineage import launched_by_hermes_turn
 from gateway.session_context import bound_turn_origin
 from gateway.session_finite import finite_turn_required, hermes_launched_turn
+from gateway.session_authorities import authority_for_home
+from hermes_constants import get_hermes_home
 from hermes_cli.config import cfg_get, get_config_path
 from hermes_cli.config_backend import get_config_backend
 from hermes_cli.config_read_errors import FailedConfigRead
@@ -126,6 +128,24 @@ def is_viewer_turn_with_approver() -> bool:
         return False
     with live.event_stream.lock:
         return any("session:approve" in member.capabilities for member in live.subscribers.values())
+
+
+local_result_owner: contextvars.ContextVar[tuple[tuple[Any, str, int], str] | None] = contextvars.ContextVar(
+    'local_result_owner', default=None)
+
+
+def is_executing_result_owner(route: str) -> bool:
+    owner = local_result_owner.get()
+    if owner is None or owner[1] != route:
+        return False
+    (authority, sid, generation), _ = owner
+    if authority_for_home(authority.runner, get_hermes_home()) is not authority:
+        return False  # a delegate routed to a different profile cannot borrow its parent's approver
+    live = authority.sessions.get(sid)
+    if live is None:
+        return False
+    with live.event_stream.lock:
+        return live.route == route and authority.executing.get(sid) == generation
 
 
 def is_api_turn_without_approver() -> bool:

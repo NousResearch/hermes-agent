@@ -110,6 +110,7 @@ class SourceInstallInspection:
     running_dashboard_pids: tuple[int, ...] = ()
     running_update_pids: tuple[int, ...] = ()
     running_dashboard_start_times: tuple[tuple[int, float], ...] = ()
+    running_other_pids: tuple[int, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -122,6 +123,7 @@ class SourceInstallInspection:
             "running_gateway_pids": list(self.running_gateway_pids),
             "running_dashboard_pids": list(self.running_dashboard_pids),
             "running_update_pids": list(self.running_update_pids),
+            "running_other_pids": list(self.running_other_pids),
             "live_work_units": list(self.live_work_units),
             "services": [svc.to_dict() for svc in self.services],
             "cli_shims": list(self.cli_shims),

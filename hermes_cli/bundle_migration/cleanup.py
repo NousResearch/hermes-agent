@@ -11,11 +11,12 @@ Never calls ``hermes_cli.uninstall._perform_uninstall`` wholesale:
 from __future__ import annotations
 
 import contextlib
+import threading
 from contextlib import suppress
 import os
 from pathlib import Path
 import sys
-from typing import Callable
+from typing import Any, Callable
 
 from hermes_cli.bundle_migration._paths import _norm_path_key
 from hermes_cli.bundle_migration.inspect import inspect_source_install
@@ -563,13 +564,14 @@ def _cleanup_dangling_artifacts_only(
     )
 
 
-_CUSTODY: list = []  # the updater checkout lock this migration holds, released before the checkout goes
+_CUSTODY: dict[str, Any] = {}  # checkout -> the updater lock this migration holds on it
+_CUSTODY_SERIAL = threading.RLock()  # UpdateLock tracks one checkout per process: migrations take turns
 
 
 @contextlib.contextmanager
 def _checkout_custody(home: Path, source_root: Path | None, running_bundle_root: Path | None, platform: str | None):
     """Hold the source checkout's updater lock (``hermes_cli.update_lock``) for the whole handoff, so a
-    `hermes update` of the old install cannot start during it; yields a refusal when an update holds it."""
+    `hermes update` of the old install cannot start during it; yields a refusal when it cannot be taken."""
     from hermes_cli.bundle_migration.inspect import detect_source_root
     from hermes_cli.update_lock import UpdateLock
 
@@ -578,26 +580,35 @@ def _checkout_custody(home: Path, source_root: Path | None, running_bundle_root:
     if root is None or not (root / ".git").exists():
         yield None
         return
-    lock = UpdateLock(install_root=root)
-    if not lock.acquire_checkout(root):
-        holder = lock.holder
-        yield MigrationResult(
-            ok=False, status="refused", source_root=str(root), deleted_checkout=False,
-            error=("Your previous Hermes install is updating right now"
-                   + (f" (process {holder.pid})" if holder is not None and holder.pid else "")
-                   + ". Let it finish, then reopen Hermes to switch to this app. Nothing was changed."),
-        )
-        return
-    _CUSTODY.append(lock)
-    try:
-        yield None
-    finally:
-        _release_checkout_custody()
+    with _CUSTODY_SERIAL:
+        lock = UpdateLock(install_root=root)
+        if not lock.acquire_checkout(root):
+            yield _custody_refusal(root, lock.holder)
+            return
+        key = os.path.normcase(str(root))
+        _CUSTODY[key] = lock
+        try:
+            yield None
+        finally:
+            _release_checkout_custody(root)
 
 
-def _release_checkout_custody() -> None:
-    while _CUSTODY:
-        _CUSTODY.pop().release()
+def _custody_refusal(root: Path, holder) -> MigrationResult:
+    if holder is not None and getattr(holder, "pid", 0):
+        error = (f"Your previous Hermes install is updating right now (process {holder.pid}). Let it finish, "
+                 "then reopen Hermes to switch to this app. Nothing was changed.")
+    else:
+        reason = getattr(holder, "reason", None) or "its lock file could not be opened"
+        error = (f"Hermes could not lock your previous install at {root} to switch it safely: {reason}. "
+                 "Fix that (or remove the folder yourself), then reopen Hermes. Nothing was changed.")
+    return MigrationResult(ok=False, status="refused", source_root=str(root), deleted_checkout=False, error=error)
+
+
+def _release_checkout_custody(root: Path) -> None:
+    """Let go of *root*'s lock only (another checkout's custody is not this call's)."""
+    lock = _CUSTODY.pop(os.path.normcase(str(root)), None)
+    if lock is not None:
+        lock.release()
 
 
 def migrate_from_source(
@@ -677,23 +688,23 @@ def _desktop_handoff_blocker(
 
 
 def _source_update_refusal(inspection: SourceInstallInspection, warnings: list[str]) -> MigrationResult | None:
-    """The old install is updating itself: switching now would race its checkout rewrite (#125437 V).
-    Checked before every deferral: the update's autostash makes the checkout read as modified."""
-    if not inspection.running_update_pids:
+    """The old install is updating itself, or another of its windows is open: switching now would race its
+    checkout rewrite or pull the install from under it (#125437 V). Those processes are never signalled (only
+    the old install's own records name one to stop), so the switch waits for them to be closed. Checked before
+    every deferral: an update's autostash makes the checkout read as modified."""
+    if inspection.running_update_pids:
+        error = ("Your previous Hermes install is still running `hermes update` (process "
+                 + ", ".join(str(p) for p in inspection.running_update_pids)
+                 + "). Let it finish or close its window, then reopen Hermes to switch to this app. "
+                 "Nothing was changed.")
+    elif inspection.running_other_pids:
+        error = (f"An old Hermes window is still running from {inspection.source_root} (process "
+                 + ", ".join(str(p) for p in inspection.running_other_pids)
+                 + "): close it and reopen the app. Nothing was changed.")
+    else:
         return None
-    return MigrationResult(
-        ok=False,
-        status="refused",
-        source_root=inspection.source_root,
-        deleted_checkout=False,
-        warnings=tuple(warnings),
-        error=(
-            "Your previous Hermes install is still running `hermes update` (process "
-            + ", ".join(str(p) for p in inspection.running_update_pids)
-            + "). Let it finish or close its window, then reopen Hermes to switch to this app. "
-            "Nothing was changed."
-        ),
-    )
+    return MigrationResult(ok=False, status="refused", source_root=inspection.source_root, deleted_checkout=False,
+                           warnings=tuple(warnings), error=error)
 
 
 def _stop_source_dashboards(
@@ -955,12 +966,17 @@ def _migrate_from_source_locked(
     deleted_checkout = False
     removed_runtimes: list[str] = []
     if delete_checkout and inspection.can_delete_checkout:
-        _release_checkout_custody()  # its lock file lives in the checkout's git directory
+        _release_checkout_custody(target_root)  # its lock file lives in the checkout's git directory
         try:
             deleted_checkout = bool(_remove_path_safe(target_root))
         except OSError as exc:
             warnings.append(f"Could not fully remove source checkout {target_root}: {exc}")
-        removed_runtimes = _remove_source_runtime_trees(target_root, home, platform=plat, warnings=warnings)
+        if deleted_checkout and not target_root.exists():
+            removed_runtimes = _remove_source_runtime_trees(target_root, home, platform=plat, warnings=warnings)
+        else:  # partly removed: what is left still needs its runtimes, and stays a switched-only checkout
+            deleted_checkout = False
+            warnings.append(f"Kept the previous install's runtimes because {target_root} was not fully removed; "
+                            "delete that folder yourself when you no longer need it.")
 
     if plat == "win32":
         removed_git = any(Path(p).name.lower() == "git" for p in removed_runtimes)

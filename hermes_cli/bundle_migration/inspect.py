@@ -212,7 +212,9 @@ def inspect_source_install(
         reasons = tuple(dict.fromkeys((*git_state.keep_reasons, "foreign_home_service")))
         git_state = replace(git_state, safe_to_delete=False, safe_to_switch=False, keep_reasons=reasons)
     running_pids = tuple(find_running_source_gateway_pids(source_root, home, platform=plat))
-    dashboard_pids, update_pids, dashboard_started = find_running_source_cli(source_root, home, platform=plat)
+    dashboard_started, update_pids, other_pids = find_running_source_cli(
+        source_root, home, platform=plat, exclude=frozenset(running_pids))
+    dashboard_pids = sorted(dashboard_started)
     running_start_times = capture_pid_start_times(running_pids)
     live_units = tuple(collect_live_work_units(home)) if running_pids else ()
     cli_shims = tuple(str(p) for p in find_source_cli_shims(source_root, home, platform=plat))
@@ -245,4 +247,5 @@ def inspect_source_install(
         running_dashboard_pids=tuple(dashboard_pids),
         running_update_pids=tuple(update_pids),
         running_dashboard_start_times=tuple(sorted(dashboard_started.items())),
+        running_other_pids=tuple(other_pids),
     )

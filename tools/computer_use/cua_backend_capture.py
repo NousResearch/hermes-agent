@@ -275,7 +275,12 @@ class _CaptureMixin:
         if not windows:
             # Diagnose instead of a bare 0x0: the dominant real-world cause on Linux is a locked desktop session.
             from tools.computer_use import cua_backend as _cb
-            return self._failed_capture(mode, _cb._empty_discovery_reason())
+            reason = (
+                _cb._empty_discovery_reason(remote=True)
+                if getattr(self, "_is_remote_device", False)
+                else _cb._empty_discovery_reason()
+            )
+            return self._failed_capture(mode, reason)
         if not app:
             return windows
         if app.strip().lower() in _DESKTOP_SHELL_SENTINELS:

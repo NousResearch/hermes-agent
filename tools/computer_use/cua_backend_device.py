@@ -36,6 +36,7 @@ from tools.computer_use.cua_backend_session import (
     _NO_JSON, _AsyncBridge, _CuaDriverSession, _cli_result, _outcome_unknown, cli_json)
 from tools.builtin.files.tool import _get_file_ops
 from tools.user_device.binding import env_route_for_task
+from tools.user_device.paths import shell_path
 from tools.user_device.routes import NOT_RUN_PREFIX
 
 logger = logging.getLogger("tools.computer_use.cua_backend")
@@ -63,10 +64,11 @@ class _DeviceCuaSession(_CuaDriverSession):
     """``_CuaDriverSession``'s surface over the user's computer's shell (see the module docstring)."""
 
     def __init__(self, env_for_call: Callable[[], Any], temp_dir: str, permission_mode: str,
-                 *, windows: bool = False) -> None:
+                 *, windows: bool = False, driver: str | None = None) -> None:
         super().__init__(bridge=_AsyncBridge())  # never started: this transport is the device's shell
         self._env_for_call = env_for_call
         self._windows = windows
+        self._driver_bin = driver.strip() if isinstance(driver, str) and driver.strip() else None
         self._permission_mode = permission_mode
         self._temp_dir = temp_dir.rstrip("/") or "/tmp"  # no-tmp: ok — the user's computer's temp dir
         # A Unix socket path is capped near 104 bytes (SUN_LEN): a deep temp dir falls back to /tmp.
@@ -95,7 +97,8 @@ class _DeviceCuaSession(_CuaDriverSession):
                 f"then {self._driver('stop')} >/dev/null 2>&1; kill $d 2>/dev/null; fi; done; rm -f {self._heartbeat}")
 
     def _driver(self, *args: str) -> str:
-        return " ".join(shlex.quote(a) for a in (_DRIVER, *args, "--socket", self._socket))
+        binary = self._driver_bin or _DRIVER
+        return " ".join(shlex.quote(a) for a in (binary, *args, "--socket", self._socket))
 
     def start(self) -> None:
         with self._lock:
@@ -122,7 +125,8 @@ class _DeviceCuaSession(_CuaDriverSession):
             if not self._started:
                 return
             self._started = False
-            if not self._env_for_call().can_run_unasked():
+            can_run = getattr(self._env_for_call(), "can_run_unasked", None)
+            if can_run is not None and not can_run():
                 return  # no grant left to stop it with (asking the user at chat close is wrong): its watchdog will
             with contextlib.suppress(Exception):  # the app or its connection may already be gone
                 self._run(f"{self._driver('stop')} >/dev/null 2>&1; rm -f {self._heartbeat} "
@@ -202,8 +206,10 @@ def _listed_tools(output: str) -> list[SimpleNamespace]:
 class DeviceCuaBackend(CuaDriverBackend):
     """``CuaDriverBackend`` whose driver runs on the user's computer (``_DeviceCuaSession``)."""
 
+    _is_remote_device: bool = True
+
     def __init__(self, env_for_call: Callable[[], Any], temp_dir: str, permission_mode: str = "standard",
-                 *, windows: bool = False) -> None:
+                 *, windows: bool = False, driver: str | None = None) -> None:
         if permission_mode == "bounded":
             raise ValueError("computer_use on the user's computer cannot use the bounded permission mode: its "
                              "capability manifest lives on the agent's machine")
@@ -211,7 +217,7 @@ class DeviceCuaBackend(CuaDriverBackend):
         # agent's side (/yolo) must not lift the driver's own ceilings on someone's personal machine.
         self.permission_mode = permission_mode
         self._embedded_daemon = None
-        self._session = _DeviceCuaSession(env_for_call, temp_dir, "standard", windows=windows)
+        self._session = _DeviceCuaSession(env_for_call, temp_dir, "standard", windows=windows, driver=driver)
         self._clear_active_target()
         self._session_id = f"hermes-{uuid.uuid4().hex[:12]}"
         self._session.set_transport_reset_callback(self._handle_transport_reset)
@@ -234,6 +240,19 @@ class DeviceCuaBackend(CuaDriverBackend):
         return True
 
 
+def _pinned_driver_from_descriptor(descriptor: dict[str, Any], *, windows: bool) -> str | None:
+    """Return a validated pinned ``cua_driver`` executable path from *descriptor*, or ``None``."""
+    raw = descriptor.get("cua_driver")
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    driver = raw.strip()
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in driver):
+        raise ValueError("cua_driver descriptor path must not contain control characters")
+    if windows:
+        driver = shell_path(driver, windows=True)
+    return driver
+
+
 def device_backend(device_task: str, permission_mode: str) -> DeviceCuaBackend:
     """A backend driving the user's computer behind *device_task*, through that task's device environment
     (the same one the terminal and file tools use; each call carries the tool call's grant)."""
@@ -241,5 +260,11 @@ def device_backend(device_task: str, permission_mode: str) -> DeviceCuaBackend:
     if route is None:
         raise RuntimeError("the user's computer is not connected to this chat")
     temp_dir = str(route.descriptor.get("temp_dir") or "/tmp")  # no-tmp: ok — the user's computer's temp dir
-    return DeviceCuaBackend(lambda: _get_file_ops(device_task).env, temp_dir, permission_mode,
-                            windows=route.descriptor.get("os") == "windows")
+    windows = route.descriptor.get("os") == "windows"
+    driver = _pinned_driver_from_descriptor(route.descriptor, windows=windows)
+    def _env_for_call() -> Any:
+        return _get_file_ops(device_task).env
+
+    if driver is not None:
+        return DeviceCuaBackend(_env_for_call, temp_dir, permission_mode, windows=windows, driver=driver)
+    return DeviceCuaBackend(_env_for_call, temp_dir, permission_mode, windows=windows)

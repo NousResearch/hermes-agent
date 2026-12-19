@@ -259,8 +259,12 @@ def _linux_session_locked() -> Optional[bool]:
     except Exception:
         return None
 
-def _empty_discovery_reason() -> str:
+def _empty_discovery_reason(*, remote: bool = False) -> str:
     """One-line diagnosis for 'window discovery found nothing'."""
+    if remote:
+        return ("window discovery returned no windows on the remote device "
+                "(check that its graphical session is unlocked, its display is reachable, "
+                "and its cua-driver version is up to date)")
     if _linux_session_locked() is True:
         return ("the desktop session is LOCKED (loginctl LockedHint=yes) — unlock the screen; "
                 "a locked compositor hides windows and freezes app renderers")
@@ -313,6 +317,8 @@ def _x11_probe(env: dict[str, str], *args: str) -> str:
 
 class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
     """Default computer-use backend. Cross-platform via cua-driver MCP."""
+
+    _is_remote_device: bool = False
 
     def __init__(self, permission_mode: str = "standard") -> None:
         if permission_mode not in {"standard", "bounded", "unrestricted"}:

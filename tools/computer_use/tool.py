@@ -527,6 +527,37 @@ def _shutdown_backend_atexit() -> None:
     for backend, call_lock in unique.values():
         _stop_backend(backend, call_lock, lambda e: logger.debug("cua-driver atexit teardown failed: %s", e))
 
+def _placed_cua_refusal(task_id: Any, action: str) -> Optional[str]:
+    """Return a JSON refusal when *task_id* is a placed subagent disallowed from running ``computer_use``."""
+    # health: allow PLC0415 -- lazy import matches device_task_for below
+    from agent.subagents.placement import check_placed_cua_allowed
+    _placed, code, reason = check_placed_cua_allowed(task_id)
+    if code:
+        return json.dumps({"ok": False, "action": action, "code": code, "error": reason})
+    return None
+
+
+def _admit_cua_backend(
+    call: contextlib.ExitStack,
+    session_id: str,
+    device_task: Optional[str],
+    task_id: Any,
+    action: str,
+) -> tuple[Any, Optional[str]]:
+    """Re-verify placed-task CUA authorization and acquire the backend before dispatch."""
+    if (err := _placed_cua_refusal(task_id, action)) is not None:
+        return None, err
+    try:
+        return call.enter_context(_backend_for_call(session_id, device_task)), None
+    except Exception as e:
+        logger.debug("computer_use backend acquisition failed", exc_info=True)
+        from plugins.computer_use import DEFAULT_BACKEND, configured_backend_name  # health: allow PLC0415 -- lazy plugin lookup on error path only
+        hint = ({"hint": "If the cua-driver binary is missing, run `hermes computer-use install`. If a Python "
+                         "dependency is missing, the error above shows the exact install command."}
+                if configured_backend_name() == DEFAULT_BACKEND else {})
+        return None, json.dumps({"error": f"computer_use backend unavailable: {e}", **hint})
+
+
 # ── Dispatch ────────────────────────────────────────────────────────────────
 def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
     """Main entry point (tools.registry): a JSON string (text-only) or a dict marked `_multimodal`. Order: hard
@@ -535,6 +566,9 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
     action = (args.get("action") or "").strip().lower()
     if not action:
         return json.dumps({"error": "missing `action`"})
+    task_id = kwargs.get("task_id")
+    if (err := _placed_cua_refusal(task_id, action)) is not None:
+        return err
     session_id = str(kwargs.get("session_id") or "")  # approval-state / daemon-mode isolation key
     # Bot Desktop lease: while a human drives the screen every action, capture included, is refused.
     from bots.desktop import lease as _bd_lease
@@ -546,7 +580,7 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
     # health: allow PLC0415 -- the device binding reaches terminal_tool's POSIX-only chain; computer_use import stays light
     from tools.user_device.binding import device_task_for
     # device="user" drives the user's own screen: this machine's Bot Desktop lease and screen say nothing about it.
-    device_task = device_task_for(kwargs.get("task_id"))
+    device_task = device_task_for(task_id)
     try:
         admitted = None if device_task else _bd_lease.assert_agent_may_act()
     except _bd_lease.HumanHasControl as e:
@@ -567,14 +601,9 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
     # Acquire separately so startup errors retain the install hint; the stack
     # releases the admitted call lock on every dispatch return or exception.
     call = contextlib.ExitStack()
-    try:
-        backend = call.enter_context(_backend_for_call(session_id, device_task))
-    except Exception as e:
-        from plugins.computer_use import DEFAULT_BACKEND, configured_backend_name
-        hint = ({"hint": "If the cua-driver binary is missing, run `hermes computer-use install`. If a Python "
-                         "dependency is missing, the error above shows the exact install command."}
-                if configured_backend_name() == DEFAULT_BACKEND else {})
-        return json.dumps({"error": f"computer_use backend unavailable: {e}", **hint})
+    backend, backend_err = _admit_cua_backend(call, session_id, device_task, task_id, action)
+    if backend_err is not None:
+        return backend_err
     try:
         with call:
             # Re-check under the dispatch lock: approval, backend start-up and lock waits above can take

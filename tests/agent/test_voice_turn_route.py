@@ -187,8 +187,9 @@ def test_mid_voice_turn_reports_the_sessions_own_route(tmp_path, monkeypatch, se
 def test_spoken_reply_note_rides_only_the_spoken_turns_user_message(tmp_path, monkeypatch, concise):
     """A turn whose reply is heard carries the brief-spoken-reply note and the user's
     ``voice.instructions`` on its user message; the next typed turn does not, the system prompt never
-    varies, and ``voice.concise_responses: false`` withholds only the brief-reply guidance."""
-    from agent.voice_turn_route import VOICE_TURN_NOTE
+    varies, and ``voice.concise_responses: false`` swaps the brief-reply guidance for the natural
+    spoken-paragraph cue."""
+    from agent.voice_turn_route import SPOKEN_REPLY_NOTE, VOICE_TURN_NOTE
 
     mine = "Always reply in English."
     with FakeLLMServer([Text("one"), Text("two"), Text("three")]) as main:
@@ -207,11 +208,14 @@ def test_spoken_reply_note_rides_only_the_spoken_turns_user_message(tmp_path, mo
             return content if isinstance(content, str) else "".join(p.get("text", "") for p in content)
 
         users = [last_user(body) for body in main.main_requests()]
-        assert [VOICE_TURN_NOTE in u for u in users] == [False, concise, False]
+        expected_note = VOICE_TURN_NOTE if concise else SPOKEN_REPLY_NOTE
+        other_note = SPOKEN_REPLY_NOTE if concise else VOICE_TURN_NOTE
+        assert [expected_note in u for u in users] == [False, True, False]
+        assert all(other_note not in u for u in users)
         assert [mine in u for u in users] == [False, True, False]
         assert len({body["messages"][0]["content"] for body in main.main_requests()}) == 1
         # The persisted transcript keeps what the user said.
-        assert all(VOICE_TURN_NOTE not in str(m.get("content")) and mine not in str(m.get("content"))
+        assert all(expected_note not in str(m.get("content")) and mine not in str(m.get("content"))
                    for m in spoken["messages"] if m.get("role") == "user")
 
 

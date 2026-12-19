@@ -156,6 +156,20 @@ def test_handle_approve_all(hermes_home):
     assert wa.pending_count("memory") == 0
     assert len(store.user_entries) == 2
 
+def test_approve_all_reports_each_failure_not_the_turn_retry_cap(hermes_home):
+    """#171750: the per-turn consolidation cap must not carry across approved records."""
+    from hermes_cli.write_approval_commands import handle_pending_subcommand
+    from tools.memory_tool import MemoryStore
+    from approval import write_approval as wa
+    store = MemoryStore(memory_char_limit=60); store.load_from_disk()
+    store.add("memory", "A" * 50)
+    for _ in range(4):
+        wa.stage_write("memory", {"action": "add", "target": "memory", "content": "B" * 30},
+                       summary="b", origin="foreground")
+    out = handle_pending_subcommand(wa.MEMORY, ["approve", "all"], memory_store=store)
+    assert out.count("would exceed the limit") == 4
+    assert "times this turn" not in out
+
 def test_handle_approve_surfaces_overwritten_entry(hermes_home):
     """#117952: on the /memory approve surface a partial-entry replace must show the
     approver the FULL entry it overwrote — the store's replaced_entries field used to be

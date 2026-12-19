@@ -22,7 +22,7 @@ from agent.redact import redact_for_egress
 from agent.memory_caller_scope import bound_scope, caller_scope, claim_instance, in_owner_home, refused_tool_message
 # Moved to agent.memory_context / agent.memory_manager_tools / session_rules.turns; still importable here because agent.memory_manager is a public
 # module for plugins (hermes_cli/data/plugin_api.json).
-from agent.memory_context import StreamingContextScrubber, build_memory_context_block
+from agent.memory_context import StreamingContextScrubber, build_memory_context_block, render_recall_evidence
 from agent.memory_cron_retention import CronRunRetention
 from session_rules.turns import sanitize_context
 from agent.memory_manager_tools import (inject_memory_provider_tools, memory_provider_tools_enabled,
@@ -34,6 +34,16 @@ from agent.hook_output_spill import get_spill_config, spill_if_oversized
 from tools.registry import tool_error
 
 logger = logging.getLogger(__name__)
+
+def _provider_recall(provider: MemoryProvider, query: str, session_id: str) -> str:
+    """One provider's recall text: typed evidence rendered dated and sourced when the provider
+    offers it (``prefetch_evidence`` returns a list), else its legacy ``prefetch()`` string."""
+    typed = getattr(provider, "prefetch_evidence", None)  # duck-typed providers may lack the hook
+    items = typed(query, session_id=session_id) if callable(typed) else None
+    if not isinstance(items, list):
+        return provider.prefetch(query, session_id=session_id)
+    return render_recall_evidence(items, default_source=provider.name)
+
 
 # Providers that predate the checkpoint-API attribute are on the best-effort v1 contract.
 _LEGACY_PRE_COMPRESS_API_VERSION = 1
@@ -403,7 +413,7 @@ class MemoryManager:
         """Run one provider's prefetch; external providers are bounded by a timeout. A stuck external
         call keeps running on its daemon thread; _PREFETCH_GATE decides whether later turns call again."""
         if provider.name == "builtin":
-            return provider.prefetch(query, session_id=session_id)
+            return _provider_recall(provider, query, session_id)
 
         result_box: dict[str, Any] = {}
 
@@ -411,7 +421,7 @@ class MemoryManager:
 
         def _run() -> None:
             try:
-                result_box["value"] = provider.prefetch(query, session_id=session_id) or ""
+                result_box["value"] = _provider_recall(provider, query, session_id) or ""
             except Exception as exc:  # pragma: no cover - re-raised by caller
                 result_box["error"] = exc
             finally:

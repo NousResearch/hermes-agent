@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
 
 from hermes_scope import carry as ctx_bound
+from agent.memory_context import RecallEvidence  # re-exported: the type prefetch_evidence() returns
 
 logger = logging.getLogger(__name__)
 
@@ -145,6 +146,13 @@ class MemoryProvider(ABC):
         """Formatted recall context for the upcoming turn ("" if none). Must be fast — recall
         in the background and return cached results; ``session_id`` scopes concurrent sessions."""
         return ""
+
+    def prefetch_evidence(self, query: str, *, session_id: str = "") -> Optional[list[RecallEvidence]]:
+        """Typed recall (:class:`RecallEvidence` items) used INSTEAD of
+        :meth:`prefetch` when not ``None``; ``[]`` means nothing recalled. The host renders each
+        item with its date and source, and lists items a newer one on the same ``topic`` replaced
+        as superseded. Same speed and scoping rules as :meth:`prefetch`."""
+        return None
 
     def queue_prefetch(self, query: str, *, session_id: str = "") -> None:
         """Queue a background recall after each turn; prefetch() consumes it next turn."""

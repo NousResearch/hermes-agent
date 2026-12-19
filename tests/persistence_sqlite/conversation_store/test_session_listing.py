@@ -306,6 +306,24 @@ class TestListSessionsRich:
         assert [session["id"] for session in sessions] == ["lane_tip"]
         assert sessions[0]["_lineage_root_id"] == "lane_root"
 
+    def test_search_filters_match_independent_segments_within_scope(self, db):
+        # The ID matches the root, the compacted title matches only its continuation.
+        for lane in ("local", "foreign"):
+            root = f"{lane}_archive"
+            create_session(db, root, "cli", session_key=lane)
+            end_session(db, root, "compression")
+            tip = f"{lane}_continued"
+            create_session(db, tip, "cli", parent_session_id=root, session_key=lane)
+            set_session_title(db, tip, f"{lane} Project-A.7")
+        create_session(db, "flat_archive", "cli", session_key="local")
+        set_session_title(db, "flat_archive", "Project A7")
+        create_session(db, "flatXarchive", "cli", session_key="local")
+        set_session_title(db, "flatXarchive", "Project_A7 unrelated")
+
+        rows = list_sessions_rich(db, session_key="local", id_query="_archive",
+                                  search_query="projecta7", order_by_last_active=True)
+        assert sorted(row["id"] for row in rows) == ["flat_archive", "local_continued"]
+
     @pytest.mark.parametrize(
         "end_reason",
         [

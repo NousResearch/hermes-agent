@@ -442,6 +442,9 @@ def test_sender_checks_never_deny_on_pending_policy_and_only_unawaited_entries_s
             await reload
 
     async def _run():
+        policy("99")  # warm-up: first contact loads the platform registry/plugins once, on any path
+        await asyncio.to_thread(env_loader.hydrate_profile_secret_sources, team_b)
+        await check(awaited=True)
         for state in ("cold", "warm", "reloading"):
             for old, new in _SENDER_CHANGES.values():
                 for awaited in (True, False):

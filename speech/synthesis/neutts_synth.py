@@ -53,6 +53,10 @@ def main():
         print("Error: neutts not installed. Run hermes setup tts and choose NeuTTS.", file=sys.stderr)
         sys.exit(1)
 
+    # Work around oneDNN conv1d "illegal immediate parameter" crash on torch>=2.16 CPU.
+    import torch
+    torch.backends.mkldnn.enabled = False
+
     # llama_cpp (backbone) offloads to GPU only for the literal string "gpu";
     # torch (codec) only accepts "cuda". A single --device value can't satisfy
     # both — "cuda" silently no-ops on the backbone, leaving it on CPU.

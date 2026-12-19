@@ -43,6 +43,8 @@ export interface TerminalIpcApi {
   disposeTerminalSession: (id: string) => boolean
   disposeTerminalSessionsForSshScope: (scope: string) => void
   disposeAllTerminalSessions: () => void
+  /** Open terminal tabs; their shells are this app's children and stop when it quits. */
+  openTerminalCount: () => number
 }
 
 // macOS accepts the bare charset name "UTF-8" as a locale; glibc does not, so
@@ -499,5 +501,10 @@ export function registerTerminalIpc({
 
   ipcMain.handle('hermes:terminal:dispose', (_event, id) => disposeTerminalSession(String(id || '')))
 
-  return { disposeTerminalSession, disposeTerminalSessionsForSshScope, disposeAllTerminalSessions }
+  return {
+    disposeTerminalSession,
+    disposeTerminalSessionsForSshScope,
+    disposeAllTerminalSessions,
+    openTerminalCount: () => terminalSessions.size
+  }
 }

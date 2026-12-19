@@ -12,18 +12,39 @@
 import { computed } from 'nanostores'
 
 import type { HermesActiveWork } from '@/global'
-import { $sessions } from '@/store/session'
+import { $sessions, sessionMatchesStoredId } from '@/store/session'
 import { $workingSessionIds } from '@/store/session-states'
 import { $voiceStreamPaintOwners } from '@/store/voice-stream-paint'
 
 const $activeWork = computed(
   [$workingSessionIds, $sessions, $voiceStreamPaintOwners],
   (workingIds, sessions, voiceOwners): HermesActiveWork => {
-    const titleById = new Map(sessions.map(session => [session.id, session.title?.trim() ?? '']))
+    // Name each chat the way its sidebar row does (`sessionTitle`): a turn can
+    // run before its title exists (title generation is async, or off), and the
+    // row then reads the first prompt. A title-only lookup left the quit
+    // dialog saying "1 more" for the chat the sidebar showed by name.
+    //
+    // Count chats, not ids: `$workingSessionIds` publishes every id a
+    // conversation answers to (compression root, tip, middle segments), so one
+    // compressed chat is several working ids. Collapse each onto the sidebar
+    // row it resolves to, keyed like the row itself (`profile::id`); an id with
+    // no row has no aliases either, so it stands for itself.
+    const chats = new Map<string, string>()
+
+    for (const id of workingIds) {
+      const row = sessions.find(session => sessionMatchesStoredId(session, id))
+      const key = row ? `${row.profile ?? ''}::${row.id}` : `::${id}`
+
+      if (!chats.has(key)) {
+        chats.set(key, row ? row.title?.trim() || row.preview?.trim() || '' : '')
+      }
+    }
+
+    const titles = [...chats.values()]
 
     return {
-      count: workingIds.length,
-      titles: workingIds.map(id => titleById.get(id) ?? '').filter(Boolean),
+      count: titles.length,
+      titles: titles.filter(Boolean),
       // Auto-speak waits for completed replies; only local conversations need live text.
       ...(voiceOwners > 0 ? { voiceActive: true } : {})
     }

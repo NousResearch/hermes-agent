@@ -113,6 +113,11 @@ end-to-end and exposes no knobs:
   Hermes compresses instead of claiming a window the server did not receive.
 - Idle models are unloaded after 15 minutes to free GPU memory; they
   reload automatically on the next message.
+- Closing Hermes Desktop does not stop the local model. The model server,
+  model downloads, scheduled jobs and running chats live in this computer's
+  Hermes gateway, which keeps running after the app quits; only terminal
+  tabs stop with the app. If you quit while a chat is working, the notice
+  lists what keeps running and what stops.
 
 ## The status bar
 

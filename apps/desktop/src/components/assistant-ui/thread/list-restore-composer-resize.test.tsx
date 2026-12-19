@@ -290,6 +290,54 @@ describe('list post-settle restore vs composer-only resize', () => {
     expect(vp.scrollTop).toBe(viewportScrollHeight - viewportClientHeight)
   })
 
+  it.each([true, false])(
+    'keeps following a streaming reply as the composer grows (viewport shrinks: %s)',
+    async shrinks => {
+      const { container } = render(
+        <ScrollHarness isRunning messages={sessionMessages('streaming-draft')} sessionKey="streaming-draft" />
+      )
+      const vp = viewportEl(container)
+
+      await settleScroll(3, 5)
+      expect(vp.scrollTop).toBe(SCROLL_H - CLIENT_H)
+
+      viewportScrollHeight = SCROLL_H + 80
+      viewportClientHeight = shrinks ? CLIENT_H - 80 : CLIENT_H
+      clearanceHeight = 200
+      fireContentResizes()
+
+      expect(vp.scrollTop).toBe(SCROLL_H - CLIENT_H)
+
+      viewportScrollHeight += 100
+      fireContentResizes()
+      expect(vp.scrollTop).toBe(viewportScrollHeight - viewportClientHeight)
+    }
+  )
+
+  it('does not restore a draft-held live reply after the reader scrolls away', async () => {
+    const { container } = render(
+      <ScrollHarness isRunning messages={sessionMessages('draft-reader')} sessionKey="draft-reader" />
+    )
+    const vp = viewportEl(container)
+
+    await settleScroll(3, 5)
+    expect(vp.scrollTop).toBe(SCROLL_H - CLIENT_H)
+
+    viewportScrollHeight += 80
+    clearanceHeight += 80
+    fireContentResizes()
+    expect(vp.scrollTop).toBe(SCROLL_H - CLIENT_H)
+
+    const readerTop = vp.scrollTop - 220
+    act(() => {
+      vp.scrollTop = readerTop
+      vp.dispatchEvent(new Event('scroll'))
+    })
+    viewportScrollHeight += 100
+    fireContentResizes()
+    expect(vp.scrollTop).toBe(readerTop)
+  })
+
   it('follows the bottom when the viewport box shrinks under a still transcript, never yanking a reader', async () => {
     const { container } = render(<ScrollHarness messages={sessionMessages('d')} sessionKey="d" />)
     const vp = viewportEl(container)

@@ -193,11 +193,62 @@ export function useThreadResizePin({
       }, 1)
     }
 
+    // Remember the exact position of a pinned reply moved away from the
+    // end by draft space alone. Do not move it until actual rows grow.
+    let draftHeldTop: number | null = null
+    const discardDraftHoldOnScroll = (top: number): void => {
+      if (draftHeldTop !== top) {
+        draftHeldTop = null
+      }
+    }
+
+    const updateDraftHold = (
+      previous: ThreadScrollRestoreResizeMetrics,
+      next: ThreadScrollRestoreResizeMetrics,
+      settledLive: boolean,
+      running: boolean,
+      top: number
+    ): boolean => {
+      const canResume = settledLive && running && !el.hasAttribute('data-editing') && !isSelecting(el)
+
+      discardDraftHoldOnScroll(top)
+      if (!canResume) {
+        draftHeldTop = null
+      }
+      const resume =
+        draftHeldTop === top &&
+        hold.active &&
+        shouldReapplyFrozenThreadScrollOffset(THREAD_SCROLL_BOTTOM, true, previous, next)
+
+      // Composer-only growth is not transcript growth. Hold the reading line
+      // still, but distinguish a draft-driven hold from a reader's own hold.
+      if (settledLive && next.clearanceHeight !== previous.clearanceHeight) {
+        const gap = next.scrollHeight - next.clientHeight - top
+        if (gap > 1 && next.clearanceHeight > previous.clearanceHeight) {
+          if (
+            canResume &&
+            !hold.active &&
+            liveScrollStateRef.current.kind === 'bottom' &&
+            threadScrollStateFromMetrics({ ...previous, scrollTop: top }).kind === 'bottom'
+          ) {
+            draftHeldTop = top
+          }
+          hold.set(true)
+        } else if (gap <= 1 && hold.active) {
+          draftHeldTop = null
+          hold.set(false)
+          void scrollToBottom('instant')
+        }
+      }
+      return resume
+    }
+
     let lastTop = el.scrollTop
     const update = () => {
       const nextResizeMetrics = resizeMetrics()
 
       const top = el.scrollTop
+      discardDraftHoldOnScroll(top)
       const atEnd = nextResizeMetrics.scrollHeight - nextResizeMetrics.clientHeight - top <= 1
       // A one-pixel drop in the same event as a content resize is the browser
       // rounding the pinned scrollTop while rows grow, not a reader leaving the
@@ -278,18 +329,14 @@ export function useThreadResizePin({
         ownPinnedScrollTop = null
       }
 
-      // Extra space under the last row belongs to the draft, not the
-      // transcript. Keep the reading line still until the user catches up
-      // or the draft collapses back to the end.
-      if (settledLive && nextResizeMetrics.clearanceHeight !== previousResizeMetrics.clearanceHeight) {
-        const gap = nextResizeMetrics.scrollHeight - nextResizeMetrics.clientHeight - top
-        if (gap > 1 && nextResizeMetrics.clearanceHeight > previousResizeMetrics.clearanceHeight) {
-          hold.set(true)
-        } else if (gap <= 1 && hold.active) {
-          hold.set(false)
-          void scrollToBottom('instant')
-        }
-      }
+      const running = isRunningRef.current
+      const resumeDraftHold = updateDraftHold(
+        previousResizeMetrics,
+        nextResizeMetrics,
+        settledLive,
+        running,
+        top
+      )
 
       // Same transcript-only metric as the restore loop (resizeShouldPinBottom);
       // use-stick-to-bottom stays the single scroll owner otherwise. A reader
@@ -297,13 +344,10 @@ export function useThreadResizePin({
       // offset, this callback can run before that write's scroll event, and
       // the new scrollTop against the old height reads as "at the bottom".
       if (
-        !hold.active &&
-        liveScrollStateRef.current.kind === 'bottom' &&
-        resizeShouldPinBottom(el, previousResizeMetrics, nextResizeMetrics, {
-          isSelecting,
-          running: isRunningRef.current,
-          settledLive
-        })
+        resumeDraftHold ||
+        (!hold.active &&
+          liveScrollStateRef.current.kind === 'bottom' &&
+          resizeShouldPinBottom(el, previousResizeMetrics, nextResizeMetrics, { isSelecting, running, settledLive }))
       ) {
         const pinnedTop = threadScrollTargetTop(THREAD_SCROLL_BOTTOM, nextResizeMetrics)
 
@@ -311,6 +355,11 @@ export function useThreadResizePin({
           el.scrollTop = pinnedTop
           ownPinnedScrollTop = pinnedTop
           resolvedTop = pinnedTop
+        }
+        if (resumeDraftHold) {
+          draftHeldTop = null
+          hold.set(false)
+          void scrollToBottom('instant')
         }
       }
 

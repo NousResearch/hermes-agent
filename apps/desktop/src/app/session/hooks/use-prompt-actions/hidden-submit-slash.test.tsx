@@ -51,14 +51,15 @@ describe('usePromptActions hidden submit', () => {
     return requestGateway.mock.calls.map(([method]) => method)
   }
 
-  it.each(['/browser disconnect', '/yolo', '  /new'])('%s sent hidden reaches the agent as a turn', async text => {
-    const methods = await submit(text, { displayKind: 'hidden' })
+  it('routes hidden text as prompts but still runs commands typed by the user', async () => {
+    for (const text of ['/browser disconnect', '  /new', 'Refresh the chart']) {
+      const hidden = await submit(text, { displayKind: 'hidden' })
 
-    expect(methods).toContain('prompt.submit')
-    expect(methods.filter(method => method !== 'prompt.submit' && !method.startsWith('session.'))).toEqual([])
-  })
+      expect(hidden).toContain('prompt.submit')
+      expect(hidden.filter(method => method !== 'prompt.submit' && !method.startsWith('session.'))).toEqual([])
+      cleanup()
+    }
 
-  it('the same text typed by the user still runs as a command', async () => {
     const methods = await submit('/browser disconnect')
 
     expect(methods).toContain('browser.manage')

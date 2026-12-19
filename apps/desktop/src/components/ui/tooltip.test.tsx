@@ -1,6 +1,7 @@
-import { describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { suppressNonKeyboardFocusOpen } from './tooltip'
+import { RootTooltipProvider, suppressNonKeyboardFocusOpen, Tip } from './tooltip'
 
 // Radix opens tooltips on ANY trigger focus; menus/dialogs restore focus to
 // their trigger on close, which left tips stuck open after a mouse pick (e.g.
@@ -70,5 +71,67 @@ describe('suppressNonKeyboardFocusOpen', () => {
     suppressNonKeyboardFocusOpen(pointer.event, 'pointer')
 
     expect(pointer.preventDefault).toHaveBeenCalledOnce()
+  })
+})
+
+// A disabled Tip refuses Radix's open, and Radix's provider counts the request as an open before the
+// refusal: the page stayed warm for good and every later tip in the app opened with no delay.
+describe('a disabled Tip and the shared warm window', () => {
+  afterEach(cleanup)
+
+  const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+
+  function renderPair() {
+    render(
+      <RootTooltipProvider>
+        <Tip disabled label="Hidden">
+          <button type="button">Hidden</button>
+        </Tip>
+        <Tip label="Plain">
+          <button type="button">Plain</button>
+        </Tip>
+      </RootTooltipProvider>
+    )
+
+    return screen.getByRole('button', { name: 'Hidden' })
+  }
+
+  async function expectPlainTipWaitsItsDelay() {
+    // Well past the 300ms cooldown: the page must be cold again.
+    await wait(400)
+    fireEvent.pointerMove(screen.getByRole('button', { name: 'Plain' }), { pointerType: 'mouse' })
+
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    expect((await screen.findByRole('tooltip')).textContent).toContain('Plain')
+  }
+
+  it('leaves the page cold after a hover that outlasts the open delay', async () => {
+    const hidden = renderPair()
+
+    fireEvent.pointerMove(hidden, { pointerType: 'mouse' })
+    await wait(300)
+
+    expect(screen.queryByRole('tooltip')).toBeNull()
+
+    fireEvent.pointerLeave(hidden, { pointerType: 'mouse' })
+    await expectPlainTipWaitsItsDelay()
+  })
+
+  it('leaves the page cold after keyboard focus', async () => {
+    const hidden = renderPair()
+    const native = hidden.matches.bind(hidden)
+
+    // jsdom never matches `:focus-visible`; state the focus ring a Tab paints in Chromium.
+    Object.defineProperty(hidden, 'matches', {
+      configurable: true,
+      value: (selector: string) => selector === ':focus-visible' || native(selector)
+    })
+    fireEvent.keyDown(hidden, { key: 'Tab' })
+    act(() => hidden.focus())
+
+    expect(screen.queryByRole('tooltip')).toBeNull()
+
+    act(() => hidden.blur())
+    await expectPlainTipWaitsItsDelay()
   })
 })

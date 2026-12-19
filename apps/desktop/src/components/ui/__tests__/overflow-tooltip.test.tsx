@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { OverflowTip } from '@/components/ui/tooltip'
+import { OverflowTip, RootTooltipProvider, Tip } from '@/components/ui/tooltip'
 
 const TITLE = 'A session title that is definitely wider than its row'
 
@@ -156,5 +156,64 @@ describe('OverflowTip dismissal', () => {
     act(() => void fireEvent.pointerLeave(title))
 
     expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+})
+
+describe('OverflowTip and the shared warm window', () => {
+  it('leaves the page cold: a plain Tip hovered after the cooldown still waits its delay', async () => {
+    render(
+      <RootTooltipProvider>
+        <Harness label={TITLE} />
+        <Tip label="Plain">
+          <button type="button">Plain</button>
+        </Tip>
+      </RootTooltipProvider>
+    )
+
+    // A title that fits never opens its tip, the common case for a sidebar row.
+    const title = screen.getByTestId('title')
+    measure(title, { clientWidth: 420, scrollWidth: 420 })
+    fireEvent.pointerEnter(title)
+    fireEvent.pointerMove(title, { pointerType: 'mouse' })
+    await new Promise(resolve => setTimeout(resolve, 50))
+    fireEvent.pointerLeave(title)
+
+    // Well past the 300ms cooldown: the page must be cold again.
+    await new Promise(resolve => setTimeout(resolve, 400))
+    fireEvent.pointerMove(screen.getByRole('button', { name: 'Plain' }), { pointerType: 'mouse' })
+
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    expect((await screen.findByRole('tooltip')).textContent).toContain('Plain')
+  })
+
+  it('leaves the page cold after keyboard focus on a directly focusable trigger that fits', async () => {
+    render(
+      <RootTooltipProvider>
+        <OverflowTip label={TITLE}>
+          <button data-testid="tab" type="button">
+            {TITLE}
+          </button>
+        </OverflowTip>
+        <Tip label="Plain">
+          <button type="button">Plain</button>
+        </Tip>
+      </RootTooltipProvider>
+    )
+
+    const tab = screen.getByTestId('tab')
+    measure(tab, { clientWidth: 420, scrollWidth: 420 })
+    stubFocusVisible(tab, true)
+    fireEvent.keyDown(tab, { key: 'Tab' })
+    act(() => tab.focus())
+
+    expect(screen.queryByRole('tooltip')).toBeNull()
+
+    act(() => tab.blur())
+    // Well past the 300ms cooldown: the page must be cold again.
+    await new Promise(resolve => setTimeout(resolve, 400))
+    fireEvent.pointerMove(screen.getByRole('button', { name: 'Plain' }), { pointerType: 'mouse' })
+
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    expect((await screen.findByRole('tooltip')).textContent).toContain('Plain')
   })
 })

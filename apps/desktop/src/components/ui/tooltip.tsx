@@ -88,6 +88,15 @@ export function suppressNonKeyboardFocusOpen(
   }
 }
 
+// For a tip that refuses Radix's open: a `disabled` `Tip`, or a controlled tip that times its own
+// open (`OverflowTip`, the global nav resize edge). Radix asks to open on the trigger's pointermove
+// and focus, and its provider counts the request as an open (warm page) BEFORE `onOpenChange` can
+// refuse it. A refused open never closes, so the warm window never cools: every later `Tip` in the
+// app opens with no delay. Hide the event from Radix instead, the same defaultPrevented gate as above.
+export function suppressRadixOpen(event: React.SyntheticEvent): void {
+  event.preventDefault()
+}
+
 /** True when `el` holds a keyboard-driven focus ring: the last real interaction
  *  came from the keyboard AND Chromium agrees the element matches
  *  `:focus-visible`. Both halves matter — a menu/dialog restoring focus after a
@@ -320,7 +329,13 @@ function Tip({
       onOpenChange={onOpenChange}
       open={disabled ? false : open}
     >
-      <TooltipTrigger asChild>{children}</TooltipTrigger>
+      <TooltipTrigger
+        asChild
+        onFocus={disabled ? suppressRadixOpen : undefined}
+        onPointerMove={disabled ? suppressRadixOpen : undefined}
+      >
+        {children}
+      </TooltipTrigger>
       <TooltipContent
         {...props}
         className={cn(props.className, hoverable && 'pointer-events-auto')}
@@ -495,6 +510,8 @@ function OverflowTip({
           if (isKeyboardFocusVisible(event.currentTarget) && isTruncated(event.currentTarget)) {
             cancel()
             setOpen(true)
+          } else {
+            suppressRadixOpen(event)
           }
         }}
         // Clicking the row means the user is acting on it, not reading the tip.
@@ -510,6 +527,7 @@ function OverflowTip({
         // own hoverable grace area decides whether the pointer reached the
         // bubble; forcing a close here would make the tip un-hoverable.
         onPointerLeave={cancel}
+        onPointerMove={suppressRadixOpen}
         ref={triggerRef}
       >
         {children}

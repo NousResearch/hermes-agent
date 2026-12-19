@@ -17,7 +17,7 @@ import catalogWingRetro from '@/assets/catalog-wing-retro.svg'
 import figmaRobot from '@/assets/figma-rail-robot.svg'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
-import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
+import { suppressRadixOpen, Tip, TipKeybindLabel } from '@/components/ui/tooltip'
 import { useContributions } from '@/contrib/react/use-contributions'
 import { useI18n } from '@/i18n'
 import { browserUiScale } from '@/lib/browser-zoom'
@@ -410,8 +410,9 @@ function useGlobalNavResize() {
   const onResizeTipOpenChange = useCallback(
     (open: boolean) => {
       if (open) {
-        // Radix also requests an open on its own hover/focus timers. Accept only when the
-        // pointer is deliberately on the strip or the separator holds keyboard focus.
+        // Radix also requests an open on focus (the strip hides its hover from Radix:
+        // `suppressRadixOpen`). Accept only when the pointer is deliberately on the strip
+        // or the separator holds keyboard focus.
         if (keyboardFocusRef.current || canHoverOpenTip()) {
           cancelTipTimer()
           setTipOpen(true)
@@ -1053,6 +1054,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
           onPointerDown={onResizePointerDown}
           onPointerEnter={onResizePointerEnter}
           onPointerLeave={onResizePointerLeave}
+          onPointerMove={suppressRadixOpen}
           role="separator"
           tabIndex={0}
         />

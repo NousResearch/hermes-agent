@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { connectionsCopy } from '@/app/capabilities/connectors/redesign/connections-copy'
 import { group, split } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
-import { RootTooltipProvider } from '@/components/ui/tooltip'
+import { RootTooltipProvider, Tip } from '@/components/ui/tooltip'
 import type { CronJob } from '@/hermes'
 import { en } from '@/i18n/en'
 import { $cronJobs } from '@/store/cron'
@@ -569,6 +569,37 @@ describe('the resize splitter and its one render tree (HADESK-326)', () => {
 
     fireEvent.pointerLeave(handle)
     await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull())
+  })
+
+  it('does not flash the hint when the cursor crosses the strip just after another tip closed', async () => {
+    mount(
+      '/',
+      <Tip label="Neighbour">
+        <button type="button">Neighbour</button>
+      </Tip>
+    )
+    const neighbour = screen.getByRole('button', { name: 'Neighbour' })
+
+    fireEvent.pointerMove(neighbour, { pointerType: 'mouse' })
+    expect((await screen.findByRole('tooltip')).textContent).toContain('Neighbour')
+    fireEvent.pointerLeave(neighbour)
+    await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull())
+
+    // The page is warm now, so Radix would open any trigger it sees with no delay. A cursor
+    // crossing the strip on its way into the sidebar must never show the hint.
+    const handle = resizeHandle()
+    fireEvent.pointerEnter(handle)
+    fireEvent.pointerMove(handle, { pointerType: 'mouse' })
+    expect(screen.queryByRole('tooltip')).toBeNull()
+
+    fireEvent.pointerLeave(handle)
+    await new Promise(resolve => setTimeout(resolve, 400))
+    expect(screen.queryByRole('tooltip')).toBeNull()
+
+    // ...nor leave the page warm: past the cooldown, the neighbour waits its delay again.
+    fireEvent.pointerMove(neighbour, { pointerType: 'mouse' })
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    expect((await screen.findByRole('tooltip')).textContent).toContain('Neighbour')
   })
 
   it('does not latch the hint (or focus) to the handle when a drag ends and the pointer leaves', async () => {

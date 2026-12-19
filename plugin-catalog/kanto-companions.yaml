@@ -1,0 +1,36 @@
+name: kanto-companions
+title: Kanto Companions
+repo: https://github.com/klvnblst/hermes-living-skins
+sha: 945ec13f1835b3b3c2297d7d967e6b6807be07f4
+subdir: dist/kanto-companions
+description: >-
+  Pixel-4K living meadow & pond theme for Hermes Desktop with 9 animated companions,
+  4 hand-drawn seasons (Spring Cherry Blossoms, Summer, Autumn, Winter Snow), a
+  Day/Sunset/Night sky selector, local RPG XP progression with 6 Kanto Badges,
+  1-click Free Mode, and 9 languages via ctx.i18n.
+  Disclosure — 100% offline desktop-only theme using only @hermes/plugin-sdk; stores
+  local preferences, active team, and XP in ctx.storage; uses read-only chat layout
+  selectors to toggle its own background readability veil and position its own canvas
+  props (zero core DOM mutation). No network calls, no shell commands, no credentials,
+  no telemetry, and no self-updater.
+maintainer: klvnblst
+tier: community
+category: desktop
+version: "3.5.2"
+requires_hermes: ">=0.22.2"
+docs_url: https://github.com/klvnblst/hermes-living-skins#readme
+image: https://raw.githubusercontent.com/klvnblst/hermes-living-skins/945ec13f1835b3b3c2297d7d967e6b6807be07f4/screenshots/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/klvnblst/hermes-living-skins/945ec13f1835b3b3c2297d7d967e6b6807be07f4/screenshots/01-summer-meadow.png
+  - https://raw.githubusercontent.com/klvnblst/hermes-living-skins/945ec13f1835b3b3c2297d7d967e6b6807be07f4/screenshots/02-spring-sakura.png
+  - https://raw.githubusercontent.com/klvnblst/hermes-living-skins/945ec13f1835b3b3c2297d7d967e6b6807be07f4/screenshots/03-autumn-sunset.png
+  - https://raw.githubusercontent.com/klvnblst/hermes-living-skins/945ec13f1835b3b3c2297d7d967e6b6807be07f4/screenshots/04-winter-night.png
+  - https://raw.githubusercontent.com/klvnblst/hermes-living-skins/945ec13f1835b3b3c2297d7d967e6b6807be07f4/screenshots/05-starter-selection.png
+  - https://raw.githubusercontent.com/klvnblst/hermes-living-skins/945ec13f1835b3b3c2297d7d967e6b6807be07f4/screenshots/06-active-chat-veil.png
+readme: true
+platforms: [linux, macos, windows]
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

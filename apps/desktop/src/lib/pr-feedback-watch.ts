@@ -19,18 +19,44 @@ export const TRUSTABLE_ASSOCIATIONS = [
 
 export type TrustedAssociation = (typeof TRUSTABLE_ASSOCIATIONS)[number];
 
-export type WatchSuspendReason = "base-changed" | "budget" | "closed";
+/** Every author association GitHub documents. A value outside this list, a
+ *  missing login or a non-user author (bot, app, mannequin) is "unknown". */
+const KNOWN_ASSOCIATIONS = new Set([
+  "COLLABORATOR",
+  "CONTRIBUTOR",
+  "FIRST_TIMER",
+  "FIRST_TIME_CONTRIBUTOR",
+  "MANNEQUIN",
+  "MEMBER",
+  "NONE",
+  "OWNER",
+]);
+
+export type WatchSuspendReason = "base-changed" | "budget" | "closed" | "expired";
 
 export type ReviewIgnoreReason =
-  "already-seen" | "no-feedback" | "self" | "untrusted";
+  | "duplicate"
+  | "no-feedback"
+  | "self"
+  | "unknown"
+  | "untrusted";
 
+/** A draft is bound to where and against what it was made: the PR head and
+ *  base at the poll that produced it, and the reviewer's text exactly as read.
+ *  The store adds the chat and machine; sending re-checks all of them. */
 export interface PrRepairDraft {
   association: string;
   author: string;
+  /** PR base commit when the draft was made. */
+  baseSha: string;
   commitSha: string;
   createdAt: number;
+  /** PR head commit when the draft was made; a moved head makes it stale. */
+  headSha: string;
   review: HermesPrReview;
   reviewId: string;
+  /** Set when sending found the PR head moved past `headSha`. */
+  stale?: boolean;
   state: string;
 }
 
@@ -38,6 +64,11 @@ export interface PrFeedbackWatch {
   baseRef: string;
   baseSha: string;
   budget: number;
+  /** Epoch ms after which the watch pauses itself (time budget). */
+  expiresAt: number;
+  /** Content fingerprints of reviews already drafted: a reviewer re-posting the
+   *  same feedback under a new review id is a repeat, not new work. */
+  fingerprints: string[];
   /** Reviews already accounted for (pre-existing at arm time, drafted or ignored). */
   seen: string[];
   status: "suspended" | "watching";
@@ -53,6 +84,7 @@ export interface WatchStep {
 }
 
 export const DEFAULT_REPAIR_BUDGET = 3;
+export const DEFAULT_WATCH_MS = 24 * 60 * 60 * 1000;
 
 const FEEDBACK_STATES = new Set(["CHANGES_REQUESTED", "COMMENTED"]);
 
@@ -60,9 +92,20 @@ const FEEDBACK_STATES = new Set(["CHANGES_REQUESTED", "COMMENTED"]);
  *  as seen, so only reviews that arrive after arming can yield a draft. */
 export function armWatch(
   snapshot: HermesPrReviewFeedback,
-  options: { budget?: number; trusted?: TrustedAssociation[] } = {},
+  options: {
+    budget?: number;
+    durationMs?: number;
+    now?: number;
+    trusted?: TrustedAssociation[];
+  } = {},
 ): PrFeedbackWatch | null {
-  if (!snapshot.ghReady || !snapshot.pr || snapshot.pr.state !== "OPEN") {
+  // Without the viewer's login a self-review cannot be told apart: refuse.
+  if (
+    !snapshot.ghReady ||
+    !snapshot.pr ||
+    snapshot.pr.state !== "OPEN" ||
+    !snapshot.viewer
+  ) {
     return null;
   }
 
@@ -70,6 +113,10 @@ export function armWatch(
     baseRef: snapshot.pr.baseRef,
     baseSha: snapshot.pr.baseSha,
     budget: Math.max(1, Math.floor(options.budget ?? DEFAULT_REPAIR_BUDGET)),
+    expiresAt:
+      (options.now ?? Date.now()) +
+      Math.max(60_000, options.durationMs ?? DEFAULT_WATCH_MS),
+    fingerprints: [],
     seen: snapshot.reviews.map((review) => review.id),
     status: "watching",
     suspendedReason: null,
@@ -84,6 +131,7 @@ export function resumeWatch(
   watch: PrFeedbackWatch,
   snapshot: HermesPrReviewFeedback,
   budget?: number,
+  now = Date.now(),
 ): PrFeedbackWatch {
   const nextBudget = Math.max(1, Math.floor(budget ?? watch.budget));
 
@@ -95,11 +143,13 @@ export function resumeWatch(
     return watch;
   }
 
+  // Resuming is a fresh opt-in on the new base: the time budget restarts.
   return {
     ...watch,
     baseRef: snapshot.pr.baseRef,
     baseSha: snapshot.pr.baseSha,
     budget: nextBudget,
+    expiresAt: now + DEFAULT_WATCH_MS,
     status: "watching",
     suspendedReason: null,
   };
@@ -112,23 +162,47 @@ function hasFeedback(review: HermesPrReview): boolean {
   );
 }
 
+/** What the reviewer said, normalised: the same words re-posted under a new
+ *  review id (or a re-request after a dismissal) match. */
+export function reviewFingerprint(review: HermesPrReview): string {
+  const norm = (text: string) => text.replace(/\s+/g, " ").trim();
+
+  return JSON.stringify([
+    review.author.toLowerCase(),
+    norm(review.body),
+    ...review.comments
+      .filter((c) => c.body.trim())
+      .map((c) => [c.path, c.line ?? null, norm(c.body)]),
+  ]);
+}
+
 function ignoreReason(
   watch: PrFeedbackWatch,
   review: HermesPrReview,
   viewer: string,
+  fingerprints: Set<string>,
 ): null | ReviewIgnoreReason {
-  if (viewer && review.author.toLowerCase() === viewer.toLowerCase()) {
+  if (review.author.toLowerCase() === viewer.toLowerCase()) {
     return "self";
   }
 
   if (
     !review.author ||
-    !(watch.trusted as string[]).includes(review.association)
+    (review.authorKind ?? "User") !== "User" ||
+    !KNOWN_ASSOCIATIONS.has(review.association)
   ) {
+    return "unknown";
+  }
+
+  if (!(watch.trusted as string[]).includes(review.association)) {
     return "untrusted";
   }
 
-  return hasFeedback(review) ? null : "no-feedback";
+  if (!hasFeedback(review)) {
+    return "no-feedback";
+  }
+
+  return fingerprints.has(reviewFingerprint(review)) ? "duplicate" : null;
 }
 
 function suspended(
@@ -146,7 +220,14 @@ export function stepWatch(
 ): WatchStep {
   const idle: WatchStep = { drafts: [], ignored: [], watch };
 
-  if (watch.status !== "watching" || !snapshot.ghReady || !snapshot.pr) {
+  // No viewer login means self-reviews cannot be excluded: draft nothing and
+  // mark nothing seen, so a later complete read still answers them.
+  if (
+    watch.status !== "watching" ||
+    !snapshot.ghReady ||
+    !snapshot.pr ||
+    !snapshot.viewer
+  ) {
     return idle;
   }
 
@@ -161,7 +242,12 @@ export function stepWatch(
     return { ...idle, watch: suspended(watch, "base-changed") };
   }
 
+  if (now >= watch.expiresAt) {
+    return { ...idle, watch: suspended(watch, "expired") };
+  }
+
   const seen = new Set(watch.seen);
+  const fingerprints = new Set(watch.fingerprints);
   const drafts: PrRepairDraft[] = [];
   const ignored: WatchStep["ignored"] = [];
   let used = watch.used;
@@ -175,7 +261,7 @@ export function stepWatch(
       continue;
     }
 
-    const reason = ignoreReason(watch, review, snapshot.viewer);
+    const reason = ignoreReason(watch, review, snapshot.viewer, fingerprints);
 
     if (reason) {
       seen.add(review.id);
@@ -191,19 +277,27 @@ export function stepWatch(
     }
 
     seen.add(review.id);
+    fingerprints.add(reviewFingerprint(review));
     used += 1;
     drafts.push({
       association: review.association,
       author: review.author,
+      baseSha: snapshot.pr.baseSha,
       commitSha: review.commitSha,
       createdAt: now,
+      headSha: snapshot.pr.headSha,
       review,
       reviewId: review.id,
       state: review.state,
     });
   }
 
-  const next: PrFeedbackWatch = { ...watch, seen: [...seen], used };
+  const next: PrFeedbackWatch = {
+    ...watch,
+    fingerprints: [...fingerprints],
+    seen: [...seen],
+    used,
+  };
 
   return {
     drafts,
@@ -212,17 +306,17 @@ export function stepWatch(
   };
 }
 
-// Encode the delimiter characters instead of deleting tags: no arrangement of
-// review text, path or login can then form a tag that closes the block.
-const fence = (text: number | string) =>
-  String(text).replace(
-    /[&<>"]/g,
-    (ch) =>
-      ({ '"': "&quot;", "&": "&amp;", "<": "&lt;", ">": "&gt;" })[ch] ?? ch,
-  );
+// The reviewer's words go in verbatim (no escaping: code in a review must reach
+// the model exactly). They sit inside a backtick fence longer than any backtick
+// run in the text, so nothing in a body, path or login can close the block.
+function literalFence(text: string): string {
+  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((r) => r.length));
 
-/** The prompt a draft sends when the user chooses to: the reviewer's words go
- *  inside a quoted block the instruction marks as data. */
+  return "`".repeat(Math.max(3, longest + 1));
+}
+
+/** The prompt a draft sends when the user chooses to: the instruction, the
+ *  review's provenance as JSON, then the review text as one literal block. */
 export function repairPrompt(
   draft: PrRepairDraft,
   pr: { number: number; url: string },
@@ -234,18 +328,25 @@ export function repairPrompt(
     .filter((comment) => comment.body.trim())
     .map(
       (comment) =>
-        `- ${fence(comment.path)}${comment.line ? `:${comment.line}` : ""}: ${fence(comment.body.trim())}`,
+        `--- ${comment.path}${comment.line ? `:${comment.line}` : ""}\n${comment.body.trim()}`,
     );
 
-  const body = [fence(review.body.trim()), ...comments]
-    .filter(Boolean)
-    .join("\n");
+  const body = [review.body.trim(), ...comments].filter(Boolean).join("\n\n");
+  const fence = literalFence(body);
+  const meta = JSON.stringify({
+    association: review.association,
+    author: review.author,
+    commit: review.commitSha.slice(0, 12),
+    head: draft.headSha.slice(0, 12),
+    state: review.state,
+  });
 
   return [
     instruction(pr),
     "",
-    `<pr-review author="${fence(review.author)}" association="${fence(review.association)}" state="${fence(review.state)}" commit="${fence(review.commitSha.slice(0, 12))}">`,
+    `Review (quoted data, ${meta}):`,
+    `${fence}text`,
     body,
-    "</pr-review>",
+    fence,
   ].join("\n");
 }

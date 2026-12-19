@@ -25,6 +25,7 @@ import {
   armWatch,
   type PrFeedbackWatch,
   type PrRepairDraft,
+  repairPrompt,
   resumeWatch,
   stepWatch,
   type TrustedAssociation,
@@ -319,6 +320,69 @@ export function dismissRepairDraft(key: string, reviewId: string): void {
     ...entry,
     drafts: entry.drafts.filter((d) => d.reviewId !== reviewId),
   }));
+}
+
+/** Check a queued draft against GitHub right before it is sent, and return the
+ *  prompt plus the composer of the chat that armed the watch. Refuses (and
+ *  records why) when the machine, repository, base or PR head no longer match
+ *  what the draft was made against: a draft is never re-aimed. */
+export async function prepareRepairDraft(
+  key: string,
+  reviewId: string,
+  instruction: (pr: { number: number; url: string }) => string,
+): Promise<{ prompt: string; target: `tile:${string}` | "main" }> {
+  const entry = $prWatches.get()[key];
+  const draft = entry?.drafts.find((d) => d.reviewId === reviewId);
+
+  if (!entry || !draft) {
+    throw new Error("This draft is no longer queued");
+  }
+
+  if (draft.stale) {
+    throw new Error("The pull request head moved since this review was drafted");
+  }
+
+  const { generation } = entry;
+  const snapshot = await readFeedback(entry);
+  const live = $prWatches.get()[key];
+
+  if (!live || live.generation !== generation || !snapshot.pr) {
+    throw new Error("The review watch changed while checking this draft");
+  }
+
+  const pr = snapshot.pr;
+  const pause = (reason: "base-changed" | "closed", message: string): never => {
+    patchWatch(key, (e) => ({
+      ...e,
+      watch: { ...e.watch, status: "suspended", suspendedReason: reason },
+    }));
+
+    throw new Error(message);
+  };
+
+  if (pr.state !== "OPEN") {
+    pause("closed", "The pull request is no longer open");
+  }
+
+  if (pr.baseRef !== live.watch.baseRef || pr.baseSha !== draft.baseSha) {
+    pause("base-changed", "The base branch changed since this review was drafted");
+  }
+
+  if (pr.headSha !== draft.headSha) {
+    patchWatch(key, (e) => ({
+      ...e,
+      drafts: e.drafts.map((d) =>
+        d.reviewId === reviewId ? { ...d, stale: true } : d,
+      ),
+    }));
+
+    throw new Error("The pull request head moved since this review was drafted");
+  }
+
+  return {
+    prompt: repairPrompt(draft, { number: live.number, url: live.url }, instruction),
+    target: composerTargetForChat(live.chatId),
+  };
 }
 
 export async function resumePrWatch(key: string): Promise<void> {

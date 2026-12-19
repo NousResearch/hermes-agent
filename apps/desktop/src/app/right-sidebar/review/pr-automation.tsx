@@ -9,7 +9,7 @@ import { Tip } from "@/components/ui/tooltip";
 import type { HermesPrMergeMethod, HermesPrMergePolicy } from "@/global";
 import { useI18n } from "@/i18n";
 import type { PrAutomationTranslations } from "@/i18n/types_pr_automation";
-import { repairPrompt, type WatchSuspendReason } from "@/lib/pr-feedback-watch";
+import type { WatchSuspendReason } from "@/lib/pr-feedback-watch";
 import { cn } from "@/lib/utils";
 import { notifyError } from "@/store/notifications";
 import {
@@ -17,9 +17,9 @@ import {
   $prMergePolicy,
   $prWatches,
   armPrWatch,
-  composerTargetForChat,
   disarmPrWatch,
   dismissRepairDraft,
+  prepareRepairDraft,
   type PrWatchEntry,
   prWatchKey,
   refreshMergePolicy,
@@ -54,7 +54,9 @@ const suspendLabel = (
     ? p.suspendedBaseChanged
     : reason === "closed"
       ? p.suspendedClosed
-      : p.suspendedBudget;
+      : reason === "expired"
+        ? p.suspendedExpired
+        : p.suspendedBudget;
 
 /** Why "Merge when ready" is unavailable, or null when GitHub can queue it. */
 export function mergeUnavailableReason(
@@ -146,7 +148,8 @@ function WatchRow({
           <span className="text-(--ui-text-tertiary)"> · {p.watchFailed}</span>
         )}
       </span>
-      {watch.suspendedReason === "base-changed" && (
+      {(watch.suspendedReason === "base-changed" ||
+        watch.suspendedReason === "expired") && (
         <Button
           className="h-6 px-1.5 text-[0.66rem]"
           disabled={busy}
@@ -178,6 +181,7 @@ function DraftList({
 }) {
   const { t } = useI18n();
   const p = t.statusStack.coding.prAutomation;
+  const [sending, setSending] = useState<null | string>(null);
 
   if (entry.drafts.length === 0) {
     return null;
@@ -195,29 +199,33 @@ function DraftList({
             {p.draftFrom(draft.author)}
             <span className="text-(--ui-text-tertiary)">
               {" · "}
-              {draft.state === "CHANGES_REQUESTED"
-                ? p.draftChangesRequested
-                : p.draftCommented}
+              {draft.stale
+                ? p.draftStale
+                : draft.state === "CHANGES_REQUESTED"
+                  ? p.draftChangesRequested
+                  : p.draftCommented}
             </span>
           </span>
           <Button
             className="h-6 px-1.5 text-[0.66rem]"
+            data-slot="pr-repair-send"
+            disabled={Boolean(draft.stale) || sending !== null}
             onClick={() => {
-              const prompt = repairPrompt(
-                draft,
-                { number: entry.number, url: entry.url },
-                (pr) => p.repairInstruction(pr.number, pr.url),
-              );
-
-              if (
-                requestComposerSubmit(prompt, {
-                  target: composerTargetForChat(entry.chatId),
+              // Re-checked against GitHub first: a draft goes only to the chat
+              // that armed the watch, on its machine, for the head it was made on.
+              setSending(draft.reviewId);
+              void prepareRepairDraft(watchKey, draft.reviewId, (pr) =>
+                p.repairInstruction(pr.number, pr.url),
+              )
+                .then(({ prompt, target }) => {
+                  if (requestComposerSubmit(prompt, { target })) {
+                    dismissRepairDraft(watchKey, draft.reviewId);
+                  } else {
+                    notifyError(new Error(p.draftSendUnavailable), p.sendDraft);
+                  }
                 })
-              ) {
-                dismissRepairDraft(watchKey, draft.reviewId);
-              } else {
-                notifyError(new Error(p.draftSendUnavailable), p.sendDraft);
-              }
+                .catch((err) => notifyError(err, p.sendDraft))
+                .finally(() => setSending(null));
             }}
             size="sm"
             variant="outline"
@@ -243,8 +251,13 @@ function MergeRow() {
   const p = t.statusStack.coding.prAutomation;
   const policy = useStore($prMergePolicy);
   const busy = useStore($prMergeBusy);
-  const [confirming, setConfirming] = useState(false);
-  const [method, setMethod] = useState<HermesPrMergeMethod | null>(null);
+  // The target the user is confirming, captured when the dialog opens: a
+  // later poll that moves the head or drops a method changes what is shown,
+  // never what Confirm sends (GitHub then refuses the stale target).
+  const [confirming, setConfirming] = useState<null | {
+    headSha: string;
+    method: HermesPrMergeMethod;
+  }>(null);
   const autoOn = Boolean(policy.pr?.autoMerge);
 
   // Once GitHub reports auto-merge on, the confirm step is over: the dialog
@@ -252,7 +265,7 @@ function MergeRow() {
   // cancelled.
   useEffect(() => {
     if (autoOn) {
-      setConfirming(false);
+      setConfirming(null);
     }
   }, [autoOn]);
 
@@ -295,8 +308,11 @@ function MergeRow() {
 
   const unavailable = mergeUnavailableReason(p, policy);
   const methods = policy.repo.methods;
-  const chosen = method && methods.includes(method) ? method : methods[0];
-  const headSha = policy.pr.headSha;
+  const chosen = confirming?.method ?? methods[0];
+  const liveHead = policy.pr.headSha;
+  const headSha = confirming?.headSha ?? liveHead;
+  const pick = (option: HermesPrMergeMethod) =>
+    setConfirming((c) => (c ? { ...c, method: option } : c));
 
   return (
     <>
@@ -305,8 +321,11 @@ function MergeRow() {
           <span>
             <Button
               className="h-6 px-2 text-[0.66rem]"
-              disabled={busy || Boolean(unavailable) || !chosen}
-              onClick={() => setConfirming(true)}
+              disabled={busy || Boolean(unavailable) || !methods[0]}
+              onClick={() =>
+                methods[0] &&
+                setConfirming({ headSha: liveHead, method: methods[0] })
+              }
               size="sm"
               variant="outline"
             >
@@ -328,19 +347,27 @@ function MergeRow() {
         busyLabel={p.requesting}
         confirmLabel={p.confirmRequest}
         description={p.confirmBody}
-        onClose={() => setConfirming(false)}
+        onClose={() => setConfirming(null)}
         onConfirm={async () => {
-          if (chosen) {
+          if (confirming) {
             // A refusal (say, the head moved after a push) re-reads GitHub so the
             // dialog shows the current target before the user tries again.
-            await requestAutoMerge(chosen, headSha).catch(async (err) => {
-              await refreshMergePolicy(policy.pr?.number);
+            await requestAutoMerge(confirming.method, confirming.headSha).catch(
+              async (err) => {
+                await refreshMergePolicy(policy.pr?.number);
+                // Show the refreshed target; the user confirms it afresh.
+                const fresh = $prMergePolicy.get().pr?.headSha;
 
-              throw err;
-            });
+                if (fresh) {
+                  setConfirming((c) => (c ? { ...c, headSha: fresh } : c));
+                }
+
+                throw err;
+              },
+            );
           }
         }}
-        open={confirming}
+        open={confirming !== null}
         title={p.confirmTitle}
       >
         <dl
@@ -352,24 +379,35 @@ function MergeRow() {
           <dt className="text-muted-foreground">{p.targetCommit}</dt>
           <dd className="font-mono">{headSha.slice(0, 12)}</dd>
           <dt className="text-muted-foreground">{p.method}</dt>
-          <dd className="flex flex-wrap gap-1">
+          <dd className="flex flex-wrap gap-1" role="radiogroup">
             {methods.map((option) => (
               <Button
-                aria-pressed={option === chosen}
+                aria-checked={option === chosen}
                 className={cn(
                   "h-6 px-2 text-xs",
                   option === chosen && "border-(--ui-stroke-primary)",
                 )}
                 key={option}
-                onClick={() => setMethod(option)}
+                onClick={() => pick(option)}
                 onKeyDown={(event) => {
                   // The dialog confirms on Enter/Space from any child; on a method
-                  // button those keys only pick the method.
+                  // button those keys only pick the method, and the native
+                  // activation is replaced so no key path reaches Confirm.
                   if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    pick(option);
+                  }
+                }}
+                onKeyUp={(event) => {
+                  if (event.key === " ") {
+                    event.preventDefault();
                     event.stopPropagation();
                   }
                 }}
+                role="radio"
                 size="sm"
+                type="button"
                 variant={option === chosen ? "secondary" : "ghost"}
               >
                 {methodLabel(p, option)}

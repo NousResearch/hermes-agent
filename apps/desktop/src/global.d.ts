@@ -2448,6 +2448,8 @@ export interface HermesPrMergePolicy {
 export interface HermesPrReview {
   association: string;
   author: string;
+  /** GitHub actor type (User, Bot, Mannequin…); only "User" can be trusted. */
+  authorKind?: string;
   body: string;
   comments: { body: string; line: null | number; path: string }[];
   commitSha: string;

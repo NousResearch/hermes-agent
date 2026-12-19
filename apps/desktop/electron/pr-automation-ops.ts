@@ -44,6 +44,7 @@ export interface PrReviewComment {
 export interface PrReview {
   association: string;
   author: string;
+  authorKind: string;
   body: string;
   comments: PrReviewComment[];
   commitSha: string;
@@ -107,7 +108,7 @@ const FEEDBACK_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
       reviews(last: ${REVIEWS_READ}) {
         nodes {
           id state body submittedAt authorAssociation
-          author { login }
+          author { __typename login }
           commit { oid }
           comments(first: ${REVIEW_COMMENTS_PER_REVIEW}) { nodes { path line body } }
         }
@@ -411,6 +412,7 @@ function reviewOf(node): null | PrReview {
   return {
     association: String(node.authorAssociation || "NONE"),
     author: String(node.author?.login || ""),
+    authorKind: String(node.author?.__typename || ""),
     body: clip(node.body, REVIEW_BODY_MAX),
     comments: (node.comments?.nodes ?? []).filter(Boolean).map((c) => ({
       body: clip(c.body, REVIEW_COMMENT_MAX),

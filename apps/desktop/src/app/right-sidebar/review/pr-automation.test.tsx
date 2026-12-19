@@ -6,9 +6,20 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { HermesPrMergePolicy } from "@/global";
+
+const bridge = vi.hoisted(() => ({
+  enableAutoMerge: vi.fn(),
+  mergePolicy: vi.fn(),
+}));
+
+vi.mock("@/lib/desktop-git", () => ({ desktopGit: () => ({ review: bridge }) }));
+vi.mock("@/store/review", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  reviewRepoCwd: () => "/repo",
+}));
 import { I18nProvider } from "@/i18n";
 import { $prMergePolicy } from "@/store/pr-automation";
 import { $reviewShipInfo } from "@/store/review";
@@ -51,6 +62,10 @@ function renderSection() {
 
 describe("ReviewPrAutomation merge when ready", () => {
   beforeEach(() => {
+    // By default the background policy read never answers, so each test's
+    // seeded policy is what the section shows.
+    bridge.mergePolicy.mockReset().mockReturnValue(new Promise(() => {}));
+    bridge.enableAutoMerge.mockReset();
     $reviewShipInfo.set({
       ghReady: true,
       pr: {
@@ -109,7 +124,7 @@ describe("ReviewPrAutomation merge when ready", () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
 
-    expect(merge.getAttribute("aria-pressed")).toBe("true");
+    expect(merge.getAttribute("aria-checked")).toBe("true");
     expect(screen.queryByText("No pull request to update")).toBeNull();
     expect(screen.getByText("Merge when ready?")).toBeTruthy();
   });
@@ -128,5 +143,36 @@ describe("ReviewPrAutomation merge when ready", () => {
           .closest("button") as HTMLButtonElement
       ).disabled,
     ).toBe(true);
+  });
+
+  it("Confirm sends the head and method shown when the dialog opened, even after a poll moves them", async () => {
+    const shown = { ...policy(), repo: { ...policy().repo, methods: ["SQUASH" as const, "MERGE" as const] } };
+    bridge.mergePolicy.mockResolvedValue(shown);
+    bridge.enableAutoMerge.mockRejectedValue(new Error("Auto-merge not requested: the pull request head moved since you confirmed"));
+    renderSection();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    fireEvent.click(screen.getByText("Merge when ready"));
+    fireEvent.click(screen.getByText("Merge commit"));
+
+    // A poll lands: new head, and the chosen method is no longer offered.
+    act(() =>
+      $prMergePolicy.set({
+        ...policy({ headSha: "9999999999999999" }),
+        repo: { ...policy().repo, methods: ["SQUASH"] },
+      }),
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByText("Request auto-merge"));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    expect(bridge.enableAutoMerge).toHaveBeenCalledTimes(1);
+    expect(bridge.enableAutoMerge.mock.calls[0][1]).toMatchObject({
+      headSha: "3f1c2a9b7d4e5f60",
+      method: "MERGE",
+    });
   });
 });

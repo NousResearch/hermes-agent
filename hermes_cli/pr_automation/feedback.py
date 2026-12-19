@@ -18,7 +18,7 @@ _FEEDBACK_QUERY = f"""query($owner: String!, $name: String!, $number: Int!) {{
       reviews(last: {_REVIEWS_READ}) {{
         nodes {{
           id state body submittedAt authorAssociation
-          author {{ login }}
+          author {{ __typename login }}
           commit {{ oid }}
           comments(first: {_REVIEW_COMMENTS_PER_REVIEW}) {{ nodes {{ path line body }} }}
         }}
@@ -40,6 +40,7 @@ def _review_payload(node: dict) -> dict:
     return {
         "association": str(node.get("authorAssociation") or "NONE"),
         "author": str((node.get("author") or {}).get("login") or ""),
+        "authorKind": str((node.get("author") or {}).get("__typename") or ""),
         "body": _clip(node.get("body"), _REVIEW_BODY_MAX),
         "comments": [{"body": _clip(c.get("body"), _REVIEW_COMMENT_MAX),
                       "line": c.get("line") if isinstance(c.get("line"), int) else None,

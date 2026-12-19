@@ -12,10 +12,12 @@ export interface PrAutomationTranslations {
   suspendedBaseChanged: string
   suspendedBudget: string
   suspendedClosed: string
+  suspendedExpired: string
   watchFailed: string
   draftFrom: (author: string) => string
   draftChangesRequested: string
   draftCommented: string
+  draftStale: string
   sendDraft: string
   dismissDraft: string
   draftSendUnavailable: string

@@ -69,6 +69,11 @@ from hermes_cli.setup import (
     prompt_yes_no,
 )
 from hermes_cli.colors import Colors, color
+# Every probe on a startup path goes through ``bounded_probe_run``: ``subprocess.run(timeout=)``
+# kills only the direct child, then *drains the pipes with no timeout*, so a descendant holding the
+# inherited stdout handle (git under a launcher, conhost under wmic/powershell) hangs the gateway or
+# a kanban worker before its first turn. ``run_bounded`` returns None instead of waiting forever.
+from hermes_cli._subprocess_compat import bounded_probe_run
 from hermes_cli.gateway_profile_lifecycle import owned_gateway_pid as _owned_gateway_pid
 # Module level on purpose: the update's restart watcher runs after the checkout moved, when a lazy
 # import would load the REPLACEMENT tree (tests/hermes_cli/test_update_post_swap_imports.py).
@@ -153,26 +158,26 @@ def _get_service_pids(all_profiles: bool = False) -> set:
                 # profiles, other installs sharing this user). Over-inclusion is safe here — these PIDs are
                 # only ever protected from the kill sweep, never targeted. Restart paths use the
                 # label-derived set only.
-                result = subprocess.run(
+                result = bounded_probe_run(
                     scope_args
                     + ["list-units", pattern, "--plain", "--no-legend", "--no-pager"],
                     timeout=5,
-                    **_CAPTURE_TEXT,
-                    check=False,
                 )
-                for line in result.stdout.strip().splitlines():
+                if result is None:
+                    continue
+                for line in (result.stdout or "").strip().splitlines():
                     parts = line.split()
                     if not parts or not parts[0].endswith(".service"):
                         continue
                     svc = parts[0]
                     try:
-                        show = subprocess.run(
+                        show = bounded_probe_run(
                             scope_args + ["show", svc, "--property=MainPID", "--value"],
                             timeout=5,
-                            **_CAPTURE_TEXT,
-                            check=False,
                         )
-                        pid = int(show.stdout.strip())
+                        if show is None:
+                            continue
+                        pid = int((show.stdout or "").strip())
                         if pid > 0:
                             pids.add(pid)
                     except (ValueError, subprocess.TimeoutExpired):
@@ -201,9 +206,9 @@ def _get_service_pids(all_profiles: bool = False) -> set:
             # Prefix scan also catches ai.hermes.gateway* agents the label derivation can't map
             # (renamed profiles, other installs). Over-inclusion is safe: PIDs are only protected.
             try:
-                result = subprocess.run(["launchctl", "list"], timeout=5, **_CAPTURE_TEXT, check=False)
-                if result.returncode == 0:
-                    for line in result.stdout.strip().splitlines():
+                result = bounded_probe_run(["launchctl", "list"], timeout=5)
+                if result is not None and result.returncode == 0:
+                    for line in (result.stdout or "").strip().splitlines():
                         parts = line.split()
                         if len(parts) >= 3 and parts[-1].startswith("ai.hermes.gateway"):
                             try:
@@ -232,11 +237,10 @@ def _get_parent_pid(pid: int) -> int | None:
     # ps fallback, POSIX only: Git Bash's ps.exe would flash a console from the windowless backend.
     if is_windows() or not shutil.which("ps"):
         return None
-    try:
-        result = subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], timeout=5, **_CAPTURE_TEXT, check=False)
-    except (FileNotFoundError, subprocess.TimeoutExpired):
+    result = bounded_probe_run(["ps", "-o", "ppid=", "-p", str(pid)], timeout=5)
+    if result is None:
         return None
-    raw = result.stdout.strip()
+    raw = (result.stdout or "").strip()
     if result.returncode != 0 or not raw:
         return None
     try:
@@ -658,10 +662,10 @@ def _scan_gateway_pids(
 
             if not _found_via_proc:
                 # ``-Aww`` not ``-A eww``: BSD/macOS ps rejects ``e``; ``-ww`` = unlimited width.
-                result = subprocess.run(["ps", "-Aww", "-o", "pid=,command="], timeout=10, **_CAPTURE_TEXT, check=False)
-                if result.returncode != 0:
+                result = bounded_probe_run(["ps", "-Aww", "-o", "pid=,command="], timeout=10)
+                if result is None or result.returncode != 0:
                     return []
-                for line in result.stdout.split("\n"):
+                for line in (result.stdout or "").split("\n"):
                     parsed = _parse_ps_line(line)
                     if parsed is not None:
                         _consider(*parsed)
@@ -1370,18 +1374,25 @@ def _launchd_print_service_pid(domain: str, label: str) -> tuple[bool, int | Non
     launchctl call must be reported, not read as "unloaded").
     """
     try:
-        result = subprocess.run(["launchctl", "print", f"{domain}/{label}"], timeout=5, **_CAPTURE_TEXT, check=False)
+        result = bounded_probe_run(["launchctl", "print", f"{domain}/{label}"], timeout=5,
+                                   raise_on_spawn_failure=True)
     except FileNotFoundError:
         return (False, None)
+    if result is None:
+        # Bounded probe outlived its 5s and its tree was killed: report a wedged launchctl as such
+        # (callers count a timeout as a failure), never as "unloaded".
+        raise subprocess.TimeoutExpired(["launchctl", "print", f"{domain}/{label}"], 5)
     if result.returncode != 0:
         return (False, None)
-    return (True, _parse_launchd_pid_from_print_output(result.stdout))
+    return (True, _parse_launchd_pid_from_print_output(result.stdout or ""))
 
 
 def _launchd_service_registered(label: str, *, timeout: int = 5) -> bool:
     """True when launchd knows ``label`` (``launchctl list`` exit 0). Domain-agnostic, so still true on
     macOS 26+ hosts whose per-user domains reject management. FileNotFoundError/TimeoutExpired propagate."""
-    result = subprocess.run(["launchctl", "list", label], timeout=timeout, **_CAPTURE_TEXT, check=False)
+    result = bounded_probe_run(["launchctl", "list", label], timeout=timeout, raise_on_spawn_failure=True)
+    if result is None:
+        raise subprocess.TimeoutExpired(["launchctl", "list", label], timeout)
     return result.returncode == 0
 
 
@@ -1999,17 +2010,14 @@ def _windows_scheduled_task_state(task_name: str) -> str | None:
             return None
         # pythonw/console-less backend startup reaches this probe; powershell.exe is a
         # console-subsystem binary and would flash a window per spawn (#117781).
-        from hermes_cli._subprocess_compat import windows_hide_flags
-        result = subprocess.run(
+        result = bounded_probe_run(
             [powershell, "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
-            capture_output=True, text=True, encoding="utf-8", errors="ignore", timeout=10,
-            creationflags=windows_hide_flags(),
-            check=False,
+            timeout=10, errors="ignore",
         )
-        if result.returncode != 0:
+        if result is None or result.returncode != 0:
             return None
         return (result.stdout or "").strip() or None
-    except (OSError, subprocess.TimeoutExpired):
+    except OSError:
         return None
 
 
@@ -2311,9 +2319,12 @@ def _wait_for_target_user_bus(uid: int, timeout: float = 5.0) -> bool:
     return poll_until(lambda: _path_exists_safe(bus), timeout, 0.2)
 
 
-def _loginctl_enable_linger(username: str) -> subprocess.CompletedProcess:
-    """``loginctl enable-linger <username>`` (check=False, 30s); exceptions propagate to the caller."""
-    return subprocess.run(["loginctl", "enable-linger", username], check=False, timeout=30, **_CAPTURE_TEXT)
+def _loginctl_enable_linger(username: str) -> subprocess.CompletedProcess | None:
+    """``loginctl enable-linger <username>`` within 30s; ``None`` when it outlived that bound (its tree
+    is killed then, rather than the caller waiting on a descendant holding the captured pipe).
+    Spawn failures propagate to the caller."""
+    return bounded_probe_run(["loginctl", "enable-linger", username], timeout=30,
+                             raise_on_spawn_failure=True)
 
 
 def _completed_process_detail(result) -> str:
@@ -2355,7 +2366,7 @@ def _preflight_user_systemd(*, auto_enable_linger: bool = True) -> None:
                 username, reason=f"loginctl enable-linger failed ({exc}).", fix_hint=sudo_hint
             )
         else:
-            if result.returncode == 0:
+            if result is not None and result.returncode == 0:
                 if _wait_for_user_dbus_socket(timeout=5.0):
                     print(f"✓ Enabled linger for {username} — user D-Bus now available")
                     return
@@ -2368,9 +2379,11 @@ def _preflight_user_systemd(*, auto_enable_linger: bool = True) -> None:
                         f"  Or reboot and run: systemctl --user start {get_service_name()}"
                     ),
                 )
+            detail = ("did not finish within 30s" if result is None
+                      else _completed_process_detail(result))
             _raise_user_systemd_unavailable(
                 username,
-                reason=f"loginctl enable-linger was denied: {_completed_process_detail(result)}",
+                reason=f"loginctl enable-linger was denied: {detail}",
                 fix_hint=sudo_hint,
             )
 
@@ -2405,12 +2418,35 @@ def _systemctl_cmd(system: bool = False) -> list[str]:
 
 def _run_systemctl(args: list[str], *, system: bool = False, **kwargs) -> subprocess.CompletedProcess:
     """Run systemctl; raise RuntimeError (not raw FileNotFoundError) if missing, for callers bypassing
-    ``supports_systemd_services()``."""
+    ``supports_systemd_services()``.
+
+    Bounded like every other startup probe: ``subprocess.run(timeout=)`` kills only systemctl, then
+    drains the captured pipes with no deadline, so a descendant holding them wedges the caller for
+    ever. Callers' subprocess kwargs (``check``/``timeout``/``**_CAPTURE_TEXT``) are translated to
+    ``bounded_probe_run``, and a probe that outlives its bound raises ``TimeoutExpired`` exactly as
+    ``subprocess.run`` would — never a silent None.
+    """
+    cmd = _systemctl_cmd(system) + args
+    check = kwargs.pop("check", False)
+    kwargs.pop("capture_output", None)
+    text_mode = kwargs.pop("text", True)
+    kwargs.pop("encoding", None)
+    kwargs.pop("errors", None)
+    timeout = kwargs.pop("timeout", None)
+    if kwargs:
+        raise TypeError(f"_run_systemctl: unsupported subprocess kwargs {sorted(kwargs)}")
+    if timeout is None:
+        raise TypeError("_run_systemctl requires timeout=: an unbounded systemctl call hangs startup")
     try:
-        return subprocess.run(_systemctl_cmd(system) + args, **kwargs)  # noqa: PLW1510 -- forwarding wrapper: callers pass subprocess kwargs via **kwargs (check may arrive through it); an explicit check=False would raise TypeError
+        result = bounded_probe_run(cmd, timeout=timeout, text=text_mode, raise_on_spawn_failure=True)
     except FileNotFoundError:
         from hermes_cli.gateway_command_errors import SystemctlUnavailableError
         raise SystemctlUnavailableError() from None
+    if result is None:
+        raise subprocess.TimeoutExpired(cmd, timeout)
+    if check and result.returncode != 0:
+        raise subprocess.CalledProcessError(result.returncode, cmd, result.stdout, result.stderr)
+    return result
 
 
 def _service_scope_label(system: bool = False) -> str:
@@ -2694,13 +2730,15 @@ def get_systemd_linger_status(username: str | None = None) -> tuple[bool | None,
             return None, "could not determine current user"
 
     try:
-        result = subprocess.run(
+        result = bounded_probe_run(
             ["loginctl", "show-user", username, "--property=Linger", "--value"],
-            check=False, timeout=10, **_CAPTURE_TEXT,
+            timeout=10, raise_on_spawn_failure=True,
         )
     except Exception as e:
         return None, str(e)
 
+    if result is None:
+        return None, "loginctl show-user did not finish within 10s"
     if result.returncode != 0:
         return None, _completed_process_detail(result) or "loginctl query failed"
 
@@ -3245,8 +3283,13 @@ def _ensure_linger_enabled(username: str | None = None, *, system: bool = False)
         _print_linger_enable_warning(username, str(e), system=system)
         return False
 
+    if result is None:
+        _print_linger_enable_warning(username, "loginctl enable-linger did not finish within 30s",
+                                     system=system)
+        return False
     if result.returncode != 0:
-        _print_linger_enable_warning(username, _completed_process_detail(result) or linger_detail, system=system)
+        _print_linger_enable_warning(username, _completed_process_detail(result) or linger_detail,
+                                     system=system)
         return False
     print(f"✓ Enabled linger for {username}" if system else "✓ Linger enabled — gateway will persist after logout")
     return True

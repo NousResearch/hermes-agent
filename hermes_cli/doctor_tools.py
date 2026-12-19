@@ -6,9 +6,9 @@ from __future__ import annotations
 import importlib.util
 import os
 import shutil
-import subprocess
 import sys
 from pathlib import Path
+from hermes_cli._subprocess_compat import bounded_probe_run
 from hermes_cli.doctor_platform import _system_package_install_cmd
 from hermes_cli.doctor_report import Finding, _fail_and_issue, check_bool, check_info, check_ok, check_warn, doctor_check
 from hermes_cli.vercel_auth import describe_vercel_auth
@@ -83,11 +83,13 @@ def _doctor_tool(name: str) -> tuple[str | None, str]:
 
 
 def _run_ok(cmd: list[str], timeout: int, **kw) -> bool:
-    """True when *cmd* exits 0 within *timeout*; a timeout counts as failure."""
-    try:
-        return subprocess.run(cmd, capture_output=True, timeout=timeout, **kw).returncode == 0  # noqa: PLW1510 -- forwarding wrapper: callers pass subprocess kwargs via **kwargs (check may arrive through it); an explicit check=False would raise TypeError
-    except subprocess.TimeoutExpired:
-        return False
+    """True when *cmd* exits 0 within *timeout*; a timeout counts as failure.
+
+    Bounded (``bounded_probe_run``): ``subprocess.run(timeout=)`` kills only the direct child and then
+    drains the captured pipes with no deadline, so a tool whose helper keeps them wedges ``hermes
+    doctor``. ``**kw`` keeps the callers' subprocess kwargs (``text``/``encoding``/``errors``)."""
+    result = bounded_probe_run(cmd, timeout=timeout, **kw)
+    return result is not None and result.returncode == 0
 
 
 _TERMUX_INSTALL_ALL_FALLBACK_NOTES = (
@@ -430,9 +432,10 @@ def _audit_one(tool: str, cwd, label: str, audit_extra: list[str], manual_issues
         env = pnpm_env(env)
     try:
         # Resolved absolute path so Windows can execute npm.cmd (CreateProcessW can't run bare .cmd names).
-        audit_result = subprocess.run([tool, "audit", "--json", *audit_extra], cwd=str(cwd),
-                                      capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=30,
-                                      env=env, check=False)
+        audit_result = bounded_probe_run([tool, "audit", "--json", *audit_extra], timeout=30,
+                                         cwd=str(cwd), env=env)
+        if audit_result is None:
+            raise RuntimeError("audit did not finish within 30s")
         # A failed audit (no lockfile, registry without the audit endpoint) prints its error to stderr
         # or as JSON without counts: never report that as "no known vulnerabilities".
         counts = json.loads(audit_result.stdout)["metadata"]["vulnerabilities"]

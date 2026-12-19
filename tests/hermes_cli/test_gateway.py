@@ -293,9 +293,11 @@ class TestSystemdLingerStatus:
     def test_reports_enabled(self, monkeypatch):
         monkeypatch.setattr(gateway, "is_linux", lambda: True)
         monkeypatch.setenv("USER", "alice")
+        # The probe is a bounded_probe_run now (a captured subprocess.run with a timeout drains its
+        # pipes with no deadline on Windows); patch the seam the code actually calls.
         monkeypatch.setattr(
-            gateway.subprocess,
-            "run",
+            gateway,
+            "bounded_probe_run",
             lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="yes\n", stderr=""),
         )
         monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/loginctl")
@@ -366,17 +368,17 @@ def test_systemd_install_checks_linger_status(monkeypatch, tmp_path):
     calls = []
     helper_calls = []
 
-    def fake_run(cmd, check=False, **kwargs):
-        calls.append((cmd, check))
+    def fake_probe(argv, **kwargs):
+        calls.append(list(argv))
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr(gateway.subprocess, "run", fake_run)
+    monkeypatch.setattr(gateway, "bounded_probe_run", fake_probe)
     monkeypatch.setattr(gateway, "_ensure_linger_enabled", lambda: helper_calls.append(True))
 
     gateway.systemd_install(force=False)
 
     assert unit_path.exists()
-    assert [cmd for cmd, _ in calls] == [
+    assert calls == [
         ["systemctl", "--user", "daemon-reload"],
         ["systemctl", "--user", "enable", gateway.get_service_name()],
     ]
@@ -975,10 +977,10 @@ class TestWindowsScheduledTaskSupervisorGuard:
         inert_task_scheduler_probe.undo()  # exercise the real probe, not the module-wide stand-in
         monkeypatch.setattr(gateway, "is_windows", lambda: False)
 
-        def _boom_run(*_a, **_k):
-            raise AssertionError("subprocess must not run off Windows")
+        def _boom_probe(*_a, **_k):
+            raise AssertionError("a probe must not run off Windows")
 
-        monkeypatch.setattr(gateway.subprocess, "run", _boom_run)
+        monkeypatch.setattr(gateway, "bounded_probe_run", _boom_probe)
         assert gateway._windows_scheduled_task_supervises("HermesGateway") is False
         assert gateway._windows_scheduled_task_state("HermesGateway") is None
 

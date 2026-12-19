@@ -23,11 +23,11 @@ class _FakeCompleted:
 
 
 def _run_check(monkeypatch, completed, recorded):
-    def fake_run(*args, **kwargs):
-        recorded.append((args, kwargs))
+    def fake_probe(argv, **kwargs):
+        recorded.append((argv, kwargs))
         return completed
 
-    monkeypatch.setattr(dp.subprocess, "run", fake_run)
+    monkeypatch.setattr(dp, "bounded_probe_run", fake_probe)
     finding = Finding()
     dp._check_web_dashboard_import.__wrapped__(should_fix=False, f=finding)
     return finding
@@ -51,9 +51,20 @@ def test_probe_runs_without_lazy_installs(capsys, monkeypatch):
     recorded: list = []
     _run_check(monkeypatch, _FakeCompleted(0, ""), recorded)
 
-    (args, kwargs) = recorded[0]
-    assert args[0][:2] == [sys.executable, "-c"]
-    assert args[0][2] == "import hermes_cli.web_server"
+    (argv, kwargs) = recorded[0]
+    assert argv[:2] == [sys.executable, "-c"]
+    assert argv[2] == "import hermes_cli.web_server"
     env = kwargs["env"]
     assert env["HERMES_DISABLE_LAZY_INSTALLS"] == "1"
     assert kwargs["timeout"] >= 60
+
+
+def test_a_bounded_probe_that_never_answered_is_reported_as_a_timeout(capsys, monkeypatch):
+    """``bounded_probe_run`` hands back None when the import probe outlives its bound (the old shape
+    hung there); the doctor row must say so rather than claim the surface imports."""
+    recorded: list = []
+    finding = _run_check(monkeypatch, None, recorded)
+
+    out = capsys.readouterr().out
+    assert "(import probe timed out)" in out
+    assert any("hermes pm repair" in i for i in finding.issues)

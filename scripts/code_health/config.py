@@ -190,6 +190,14 @@ RULES: tuple[Rule, ...] = (
          " as an argument, or keep the helper in the package that owns the knowledge. A real"
          " exception takes `# health: allow HX018 -- <why>`; see utils/AGENTS.md", "ast",
          include=("utils/*",)),
+    # The task-class rule: a present timeout does not bound a call that captures output.
+    Rule("HX019", "subprocess.run(timeout=) that captures output", "use"
+         " `bounded_probe_run` (`hermes_cli._subprocess_compat`): `run()` kills only the direct child,"
+         " then drains the captured pipes with NO timeout, so a descendant holding the handle hangs"
+         " the caller forever (it stalled every kanban worker before its first turn). A probe that"
+         " inherits our stdio captures no pipe and takes `# health: allow HX019 -- <why>`", "ast",
+         include=("hermes_cli/gateway.py", "hermes_cli/doctor_platform.py",
+                  "hermes_cli/doctor_state.py", "hermes_cli/doctor_tools.py")),
 )
 
 RULES_BY_ID = {rule.id: rule for rule in RULES}

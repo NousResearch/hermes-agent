@@ -1212,13 +1212,15 @@ class TestGitHubTokenCheck:
         such a gh must still be reported as authenticated."""
         from hermes_cli import doctor_state
 
-        def gh_2_98(cmd, **kwargs):
-            assert cmd[:3] == ["gh", "auth", "status"], cmd
-            if "--json" in cmd and "authenticated" in cmd:
+        def gh_2_98(argv, **kwargs):
+            assert argv[:3] == ["gh", "auth", "status"], argv
+            if "--json" in argv and "authenticated" in argv:
                 return types.SimpleNamespace(returncode=1, stdout=b"", stderr=b"unknown JSON field")
             return types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"Logged in to github.com")
 
-        monkeypatch.setattr(subprocess, "run", gh_2_98)
+        # The probe is a bounded_probe_run now (a captured subprocess.run with a timeout drains its
+        # pipes with no deadline on Windows); patch the seam the code actually calls.
+        monkeypatch.setattr(doctor_state, "bounded_probe_run", gh_2_98)
         assert doctor_state._gh_authenticated() is True
 
 

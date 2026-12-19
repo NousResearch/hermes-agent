@@ -42,6 +42,18 @@ def goal_round_key(state: Any) -> str:
     return hashlib.sha256(json.dumps(ident, default=str).encode()).hexdigest()[:16]
 
 
+def _goal_reply(event: Any, is_internal: bool) -> str:
+    """The human portion of this turn, never a gateway wake, hidden prompt or prior transcript row."""
+    from gateway.response_filters import display_kind_for_event
+    if (event is None or is_internal or getattr(event, "inherit_channel_pin", False)
+            or display_kind_for_event(event) or (getattr(event, "metadata", None) or {}).get("turn_author")):
+        return ""
+    reply = getattr(event, "_goal_reply", None)
+    if reply is None:
+        reply = getattr(event, "text", None)
+    return reply if isinstance(reply, str) else ""
+
+
 class GatewayGoalsMixin:
     """Goal/heartbeat continuation, post-turn hooks and loop-wakeup watcher methods for GatewayRunner."""
 
@@ -357,6 +369,7 @@ class GatewayGoalsMixin:
     async def _post_turn_goal_continuation(
         self, *, session_entry: Any, source: Any, final_response: str,
         run_generation: int | None = None, turn_received_at: float | None = None, stop_epoch: int | None = None,
+        user_message: str = "",
     ) -> None:
         """Run the goal judge after a gateway turn (AFTER delivery) and, if still active, enqueue a
         continuation through the adapter FIFO so a simultaneous real user message takes priority.
@@ -380,7 +393,7 @@ class GatewayGoalsMixin:
         def judge():  # a goal replaced while the judge ran keeps its row: no stale save or continuation
             with mgr.unless_replaced():
                 return mgr.evaluate_after_turn(
-                    final_response or "", user_initiated=True,
+                    final_response or "", user_initiated=bool(user_message), user_message=user_message,
                 )
         decision = await self._run_in_executor_with_context(
             judge,
@@ -542,7 +555,8 @@ class GatewayGoalsMixin:
         hooks = [("loop completion", functools.partial(self._post_turn_loop_completion, turn_id=tick))]
         if final_text.strip() and not no_evidence:
             hooks.insert(0, ("goal continuation", functools.partial(
-                self._post_turn_goal_continuation, stop_epoch=stop_epoch, turn_received_at=getattr(event, "_received_at", None))))
+                self._post_turn_goal_continuation, stop_epoch=stop_epoch, user_message=_goal_reply(event, is_internal),
+                turn_received_at=getattr(event, "_received_at", None))))
         for label, hook in hooks:
             try:
                 # Both hooks may defer a notice into this turn's post-delivery slot: each needs

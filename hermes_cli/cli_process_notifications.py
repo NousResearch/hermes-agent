@@ -73,7 +73,8 @@ class CLIProcessNotificationsMixin:
                 from agent.notification_presentation import diagnostic_process_event
                 if diagnostic_process_event(event) and not isinstance(pending, TimelineNotification):
                     pending = TimelineNotification(text, text, "internal_notification", "diagnostic")
-            self._pending_input.put(pending)
+            from hermes_cli.cli_loops_mixin import AutomaticPrompt
+            self._pending_input.put(AutomaticPrompt(pending) if type(pending) is str else pending)
 
     def _tui_unwrap_input(self, user_input):
         """Unwrap ``_VoiceInputMessage`` / ``_SeededQueryMessage`` -> ``(text_or_tuple, is_voice_input, is_seeded_query)``."""

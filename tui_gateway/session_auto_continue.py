@@ -159,7 +159,7 @@ def _has_reply_target(display_metadata: object) -> bool:
 
 def _enqueue_prompt(session: dict, text: Any, transport: Any, image_paths: list[str] | None = None,
                     turn_author: dict | None = None,
-                    display_metadata: dict | None = None) -> dict | None:
+                    display_metadata: dict | None = None, automatic: bool = False) -> dict | None:
     """Queue a message for the next turn. Text-only arrivals share a slot and merge losslessly (like the
     consecutive-user merge in ``repair_message_sequence``); image-bearing, authored and quote-reply ones stay
     separate envelopes so attachment chronology, the sender and the reply target survive. ``transport`` is
@@ -177,10 +177,12 @@ def _enqueue_prompt(session: dict, text: Any, transport: Any, image_paths: list[
             and text.strip() == _ac_inflight_original(session) != ""):
         return None
     queued = {"text": text, "transport": transport, **({"image_paths": image_paths} if image_paths else {}),
+              **({"_automatic": True} if automatic else {}),
               **({"turn_author": turn_author} if turn_author else {}),
               **({"_queued_display_metadata": dict(display_metadata)} if display_metadata else {})}
     existing = session.get("queued_prompt")
     if (existing and text_only and not turn_author and not display_metadata
+            and bool(existing.get("_automatic")) == automatic
             and not existing.get("_queued_display_metadata")
             and isinstance(existing.get("text"), str)
             and not existing.get("image_paths") and not existing.get("turn_author")
@@ -535,7 +537,7 @@ def _handle_busy_submit(rid, sid: str, session: dict, text: Any, transport: Any,
                 session["attached_media"] = claimed_media + list(session.get("attached_media") or [])
             return None
         envelope = _enqueue_prompt(session, text, transport, image_paths=image_paths, turn_author=turn_author,
-                                   display_metadata=display_metadata)
+                                   display_metadata=display_metadata, automatic=bool(display_kind))
         # Durable AT ACCEPT (not when the turn runs): a cold resume sees the queued message and a
         # backend restart cannot lose it. Lives on the envelope, never the shared session slot.
         if envelope is not None:
@@ -593,6 +595,10 @@ def _drain_queued_prompt(rid, sid: str, session: dict) -> bool:
     kinds = {e.get("_queued_display_kind") for e in batch}
     display_kind = kinds.pop() if len(kinds) == 1 else None
     kwargs: dict = {"queued_prompt_generation": queue_generation}
+    # Mixed batches keep every item in the model input, but only user text can answer a paused goal.
+    replies = [e["text"] for e in batch if not (e.get("_automatic") or e.get("_queued_display_kind") or e.get("turn_author"))]
+    if notes is not None or len(replies) != len(batch):
+        kwargs["goal_reply"] = _ac_batch_text(replies)
     if image_paths := [p for e in batch for p in (e.get("image_paths") or [])]:
         kwargs["image_paths"] = image_paths
     metadata = [e["_queued_display_metadata"] for e in batch if e.get("_queued_display_metadata")]

@@ -78,7 +78,7 @@ def _safe_goal_snapshot(state) -> dict | None:
         # Desktop's snapshot parser rejects an unknown verdict (and with it the whole update), so an
         # older Desktop would drop every goal row on ``needs_user``. It is a kind of block on the wire;
         # the waiting-on-you state rides in ``paused_reason``, which every Desktop already reads.
-        snapshot["last_verdict"] = "blocked" if state.last_verdict == "needs_user" else state.last_verdict
+        snapshot["last_verdict"] = "blocked" if state.last_verdict in {"needs_user", "needs_external"} else state.last_verdict
     if state.last_reason:
         snapshot["last_reason"] = state.last_reason
     if barrier := _extract_wait_barrier(state):

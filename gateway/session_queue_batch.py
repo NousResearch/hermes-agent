@@ -151,6 +151,7 @@ def compile_claim(claim, batch):
         if any(d.get('resumes_parent') and not d.get('wakes_parent') for d in descriptors):
             merged.pop('wakes_parent', None)
     return dict(claim, payload=payload, batch_ids=tuple(r['admission_id'] for r in batch[1:]),
+                goal_reply=_join(prompts),  # never present a coalesced notification as the human's answer
                 submission_ids=[r['request_id'] for r in prompts if is_viewer_input(r)])
 
 

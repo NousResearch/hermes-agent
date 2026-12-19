@@ -54,18 +54,17 @@ def mcp_event_delivery_id(route_config: dict, payload: Any) -> Optional[str]:
     return f"mcp-event:{event_id}" if isinstance(event_id, str) and event_id else None
 
 
-def _store_cursor(route_name: str, cursor: str) -> None:
-    # Subscription state lives beside the route, never in it: an admitted run's reply is checked against
-    # a digest of the route config, so a cursor written there would strand every run still in flight.
+def _store_cursor(adapter, route_name: str, cursor: str, profile) -> None:
+    # A cursor is subscriber state, not part of the host route's admission digest.
     from tools.mcp.events import store_cursor
-    store_cursor(route_name, cursor)
+    with adapter._profile_scope(profile):
+        store_cursor(route_name, cursor)
 
 
-def _remove_route(route_name: str) -> None:
-    from hermes_cli.webhook import _mutate_subscriptions
-    from tools.mcp.events import drop_state
-    _mutate_subscriptions(lambda subscriptions: subscriptions.pop(route_name, None))
-    drop_state(route_name)
+def _remove_route(adapter, route_name: str, profile) -> None:
+    from tools.mcp.events import _write_route
+    with adapter._profile_scope(profile):
+        _write_route(route_name, None)
 
 
 async def _verification(adapter, route_name: str, route_config: dict, payload: dict, profile) -> Any:
@@ -79,7 +78,7 @@ async def _verification(adapter, route_name: str, route_config: dict, payload: d
 async def _terminated(adapter, route_name: str, route_config: dict, payload: dict, profile) -> Any:
     event = _mcp_event(route_config) or {}
     error = payload.get("error") if isinstance(payload.get("error"), dict) else {}
-    await asyncio.to_thread(_remove_route, route_name)
+    await asyncio.to_thread(_remove_route, adapter, route_name, profile)
     logger.warning("[webhook] MCP server '%s' ended event subscription %s (%s): %s", event.get("server"),
                    route_name, event.get("name"), error)
     if route_config.get("deliver", "log") != "log":
@@ -94,7 +93,7 @@ async def _terminated(adapter, route_name: str, route_config: dict, payload: dic
 async def _gap(adapter, route_name: str, route_config: dict, payload: dict, profile) -> Any:
     cursor = payload.get("cursor")
     if isinstance(cursor, str) and cursor:
-        await asyncio.to_thread(_store_cursor, route_name, cursor)
+        await asyncio.to_thread(_store_cursor, adapter, route_name, cursor, profile)
     logger.warning("[webhook] MCP event route %s: the server skipped events (gap); resuming from a fresh cursor",
                    route_name)
     return _json({"status": "gap"})
@@ -120,5 +119,5 @@ async def handle_mcp_event_control(adapter, route_name: str, route_config: dict,
         return _json({"status": "ignored", "type": kind if isinstance(kind, str) else None})
     cursor = payload.get("cursor")
     if isinstance(cursor, str) and cursor:
-        await asyncio.to_thread(_store_cursor, route_name, cursor)
+        await asyncio.to_thread(_store_cursor, adapter, route_name, cursor, profile)
     return None

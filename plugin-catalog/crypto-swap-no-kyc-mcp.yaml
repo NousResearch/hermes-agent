@@ -1,0 +1,31 @@
+name: crypto-swap-no-kyc-mcp
+title: Crypto Swap No KYC
+repo: https://github.com/zcashswap/crypto-swap-no-kyc-mcp
+sha: e5897de2a47bd2b9902ac0b95c56c9d288bc054b
+description: >-
+  Swap crypto with No KYC and no account, in any pair among 600+ coins and tokens on 60+ networks
+  (BTC, ETH, SOL, USDT and USDC on many chains, XMR, ZEC and more), through zcash swap's hosted MCP
+  server (Streamable HTTP at https://zcashswap.app/mcp, no sign-in, no API key), with the swap
+  workflow skill bundled. Portable Agent Plugins v1 package (plugin.json, mcp.json and skills/), no
+  plugin code. Disclosure: every tool call is an HTTPS request to zcashswap.app, which sees the
+  connection's IP address, User-Agent and reported client name, and keeps a record of each swap
+  (coins, amounts, time, status) for 12 months. create_swap opens a swap with zcash swap's exchange
+  partner and returns a one-time deposit address; the server holds no keys and moves no funds, and
+  nothing is swapped until the user sends that deposit from their own wallet. The payout and refund
+  addresses go to the exchange partner. The package marks its server untrusted, so Hermes asks before
+  every call, read-only ones included. The tool set is served by the remote server at runtime and is
+  not covered by the pinned sha. The repository also holds a stdio bridge published to npm and PyPI,
+  which Hermes does not load. No local processes, telemetry or self-update.
+maintainer: zcash swap
+tier: community
+category: tools
+requires_hermes: ">=0.22.0"
+docs_url: https://github.com/zcashswap/crypto-swap-no-kyc-mcp#readme
+version: "1.0.0"
+image: https://raw.githubusercontent.com/zcashswap/crypto-swap-no-kyc-mcp/e5897de2a47bd2b9902ac0b95c56c9d288bc054b/assets/banner.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

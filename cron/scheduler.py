@@ -2872,10 +2872,11 @@ class _RunDelivery:
 
 def _save_compose_deliver(
     d: _RunDelivery, fence: _FireOwnership, final_response: str, output: str, *,
-    adapters, loop, verbose: bool, execution_token,
+    adapters, loop, verbose: bool, execution_token, writer_id: Optional[str] = None,
 ) -> None:
     """Save output, compose the notice and deliver it (both side effects run under the fire-claim
-    fence; a lost claim raises ``_FireClaimLostDuringSideEffect`` for the caller)."""
+    fence; a lost claim raises ``_FireClaimLostDuringSideEffect`` for the caller). *writer_id* names
+    the execution whose output this is when the caller runs outside its bound fire (recovery)."""
     job = d.job
     with fence.side_effect_fence() as owns_output:
         if not owns_output:
@@ -2883,7 +2884,7 @@ def _save_compose_deliver(
         # remove_job() already deleted this job's output dir; saving would re-create an orphan.
         output_file = (
             None if self_removal_delivery_allowed(job["id"])
-            else save_job_output(job["id"], output))
+            else save_job_output(job["id"], output, **({"execution_id": writer_id} if writer_id else {})))
     if verbose and output_file is not None:
         logger.info("Output saved to: %s", output_file)
 

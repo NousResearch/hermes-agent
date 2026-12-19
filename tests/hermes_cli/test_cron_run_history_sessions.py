@@ -250,3 +250,94 @@ async def test_an_overlapping_attempt_claimed_before_a_runs_doc_keeps_its_own_ro
     assert [r['source'] for r in runs] == ['cron_output', 'cron'], runs
     assert runs[0]['title'].startswith('FAILED') and runs[0]['preview'] == 'owner_unavailable', runs
     assert (runs[1]['id'], runs[1]['cron_execution_id']) == (session_id, fire)
+
+
+def test_script_rows_name_the_execution_recorded_at_write_never_a_guess(owner, monkeypatch):
+    """Run now settles on the row whose ``cron_execution_id`` is its click's id. A doc names the
+    execution the ledger recorded when it was written: a same-second rerun that overwrote it names
+    the rerun, never the first writer; identical output and a legacy (unrecorded) doc name nobody;
+    every attempt left without its doc keeps an exact ledger row."""
+    from cron.execution_identity import enter_cron_execution, exit_cron_execution
+
+    start = hermes_time.now().replace(microsecond=0) - timedelta(hours=2)
+    job = jobs.create_job(prompt=None, schedule='every 1h', script='probe.sh', no_agent=True,
+                          deliver='local')['id']
+
+    def at(seconds):
+        when = start + timedelta(seconds=seconds)
+        monkeypatch.setattr(executions, '_hermes_now', lambda: when)
+        monkeypatch.setattr(jobs, '_hermes_now', lambda: when)
+
+    def fire(claimed, wrote, finished, output):
+        at(claimed)
+        attempt = executions.create_execution(job, source='test')
+        record = executions.mark_execution_running(attempt['id'])
+        at(wrote)
+        token = enter_cron_execution({'id': job}, attempt['id'], record)  # as the scheduler binds a fire
+        try:
+            jobs.save_job_output(job, output)
+        finally:
+            exit_cron_execution(token)
+        at(finished)
+        executions.finish_execution(attempt['id'], success=True)
+        return attempt['id']
+
+    # A scheduled tick and a Run now inside it write in the same second; the tick wins the file.
+    manual = fire(10, 15, 20, 'manual out\n')
+    tick = fire(0, 15, 40, 'tick out\n')
+    at(25)  # a legacy doc (written outside any recorded fire) inside both windows
+    legacy = jobs.save_job_output(job, 'legacy out\n')
+    # Two fires printing the same thing in the same second.
+    same_a = fire(3600, 3605, 3606, 'same\n')
+    same_b = fire(3601, 3605, 3607, 'same\n')
+
+    runs = {r['id']: r for r in _runs(job)}
+
+    def doc(seconds):
+        return runs[f"cron_output:{job}:{(start + timedelta(seconds=seconds)).strftime('%Y-%m-%d_%H-%M-%S')}"]
+
+    assert (doc(15)['cron_execution_id'], doc(15)['preview']) == (tick, 'tick out')
+    assert 'cron_execution_id' not in doc(25) and legacy.exists()
+    named = [r['cron_execution_id'] for r in runs.values() if r.get('cron_execution_id')]
+    assert named == [same_b, same_a, tick, manual]  # once each, newest finish first, not filename time
+    assert {r['cron_execution_id'] for r in runs.values() if ':exec:' in r['id']} == {manual, same_a, same_b}
+    # The identical same-second doc names neither writer and adds no third row: both recorded
+    # exactly these bytes, so each one's own row shows them.
+    same_doc = f"cron_output:{job}:{(start + timedelta(seconds=3605)).strftime('%Y-%m-%d_%H-%M-%S')}"
+    assert same_doc not in runs and len(runs) == 5  # manual, tick doc, legacy doc, same_a, same_b
+    assert {r['preview'] for r in runs.values() if r.get('cron_execution_id') in {same_a, same_b}} == {'same'}
+    # The overwritten first writer's row never borrows the bytes that replaced its doc.
+    assert next(r for r in runs.values() if r.get('cron_execution_id') == manual)['preview'] is None
+
+    # The surviving file switches versions just as the reader opens it in binary mode.
+    # Its preview and attribution must still describe the same bytes.
+    from pathlib import Path
+    read_bytes = Path.read_bytes
+
+    def switched(path):
+        data = read_bytes(path)
+        return b'manual out\n' if data == b'tick out\n' else data
+
+    monkeypatch.setattr(Path, 'read_bytes', switched)
+    runs = {r['id']: r for r in _runs(job)}
+    assert (doc(15)['cron_execution_id'], doc(15)['preview']) == (manual, 'manual out')
+
+
+def test_recorded_writers_keep_their_rows_beside_a_nearby_legacy_session():
+    """A legacy session names no execution, so time never lets it swallow an attempt whose write
+    the ledger recorded (identical same-second output, or a doc a rerun overwrote). Byte-identical
+    claimants of one doc each keep exactly one row, ordered by their own recorded times."""
+    legacy = {'id': 'cron_job_20261216_000000', 'title': 'legacy', 'started_at': 990.0,
+              'last_active': 1010.0, 'ended_at': 1010.0}
+    attempts = [{'id': ex, 'status': 'completed', 'error': '', 'claimed_at': claimed,
+                 'finished_at': finished, 'output_recorded': True}
+                for ex, claimed, finished in (('b', 1000.1, 1000.8), ('a', 999.5, 1000.4),
+                                              ('overwritten', 999.0, 1000.2))]
+    doc = {'id': 'cron_output:job:doc', 'title': 'same', 'preview': 'same', 'source': 'cron_output',
+           'started_at': 1000.0, '_output_claimants': ['a', 'b']}
+
+    rows = cron_routes._reconcile_cron_runs([legacy], [doc], attempts, 'job', 10)
+
+    assert [r.get('cron_execution_id') or r['id'] for r in rows] == [
+        'b', 'a', 'overwritten', 'cron_job_20261216_000000']
+    assert [r['preview'] for r in rows[:2]] == ['same', 'same'] and rows[2]['preview'] is None

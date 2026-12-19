@@ -318,7 +318,8 @@ def reconcile_pending(*, allow_connect=True):
             # <PLATFORM>_HOME_CHANNEL through get_secret and fails closed under multiplexing (#151918).
             with _fire_secret_scope():
                 _save_compose_deliver(delivery, fence, answer, output, adapters=None, loop=None,
-                                     verbose=False, execution_token=None)
+                                     verbose=False, execution_token=None,
+                                     writer_id=params['request_id'])
                 fail_empty_response(delivery, answer)
             if finish_completed_run(delivery, None, params['request_id'], recovered=True):
                 _lift_pause(params['job_id'], record.get('pause_recorded'))

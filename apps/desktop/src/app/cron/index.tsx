@@ -343,6 +343,9 @@ function ClassicCronView({ onClose, onOpenSession, setStatusbarItemGroup: _setSt
   // the click and the controller guard has no untracked window.
   const pendingTriggersRef = useRef(new Map<string, number>())
   const [pendingTriggers, setPendingTriggers] = useState<ReadonlyMap<string, number>>(() => new Map())
+  // Each pending click's answer: the run its trigger named (`manual_execution_id`), whose history row
+  // settles it, or null when an older gateway named none. Absent while the trigger is out.
+  const [pendingRunIds, setPendingRunIds] = useState<ReadonlyMap<string, null | string>>(() => new Map())
   // Click time of each Run-now whose request has not returned, by the same key (Stop visibility).
   const [triggerStarts, setTriggerStarts] = useState<ReadonlyMap<string, number>>(() => new Map())
 
@@ -492,14 +495,9 @@ function ClassicCronView({ onClose, onOpenSession, setStatusbarItemGroup: _setSt
     }
   }
 
-  const settlePendingTrigger = useCallback((key: string, requestedAt: number) => {
-    if (pendingTriggersRef.current.get(key) !== requestedAt) {
-      return
-    }
-
-    pendingTriggersRef.current.delete(key)
-    setPendingTriggers(current => {
-      if (current.get(key) !== requestedAt) {
+  const clearPendingRunId = useCallback((key: string) => {
+    setPendingRunIds(current => {
+      if (!current.has(key)) {
         return current
       }
 
@@ -511,12 +509,35 @@ function ClassicCronView({ onClose, onOpenSession, setStatusbarItemGroup: _setSt
     })
   }, [])
 
+  const settlePendingTrigger = useCallback(
+    (key: string, requestedAt: number) => {
+      if (pendingTriggersRef.current.get(key) !== requestedAt) {
+        return
+      }
+
+      pendingTriggersRef.current.delete(key)
+      clearPendingRunId(key)
+      setPendingTriggers(current => {
+        if (current.get(key) !== requestedAt) {
+          return current
+        }
+
+        const next = new Map(current)
+
+        next.delete(key)
+
+        return next
+      })
+    },
+    [clearPendingRunId]
+  )
+
   async function handleTrigger(job: CronJob) {
     const viewProfile = profile
     const key = `${viewProfile}:${job.id}`
     const controller = triggerControllerRef.current
 
-    if (!controller) {
+    if (!controller || controller.isRunning(key)) {
       return
     }
 
@@ -527,6 +548,7 @@ function ClassicCronView({ onClose, onOpenSession, setStatusbarItemGroup: _setSt
     // seconds); it settles when Run History observes the run or times out.
     // Ref first so the busy render and the controller guard share one instant.
     pendingTriggersRef.current.set(key, requestedAt)
+    clearPendingRunId(key)
     setPendingTriggers(current => new Map(current).set(key, requestedAt))
     setTriggerStarts(current => new Map(current).set(key, requestedAt))
 
@@ -537,19 +559,20 @@ function ClassicCronView({ onClose, onOpenSession, setStatusbarItemGroup: _setSt
         () => notify({ kind: 'info', title: c.triggerNow, message: truncate(jobTitle(job), 60) })
       )
 
-      if (
-        triggerControllerRef.current !== controller ||
-        cronProfileForScope($profileScope.get()) !== viewProfile ||
-        !run.started ||
-        !run.value
-      ) {
+      if (triggerControllerRef.current !== controller || !run.started || !run.value) {
         return
       }
 
       const { jobs: refreshed, refreshError, stale } = run.value
 
-      if (stale) {
+      if (stale || cronProfileForScope($profileScope.get()) !== viewProfile) {
+        settlePendingTrigger(key, requestedAt)
         return
+      }
+
+      if (pendingTriggersRef.current.get(key) === requestedAt) {
+        const executionId = run.value.manualExecutionId ?? null
+        setPendingRunIds(current => new Map(current).set(key, executionId))
       }
 
       if (refreshError) {
@@ -700,6 +723,7 @@ function ClassicCronView({ onClose, onOpenSession, setStatusbarItemGroup: _setSt
       onTrigger={() => void handleTrigger(job)}
       pendingJobKey={`${profile}:${job.id}`}
       pendingRunAt={pendingTriggers.get(`${profile}:${job.id}`)}
+      pendingRunId={pendingRunIds.get(`${profile}:${job.id}`)}
       runLive={selectedRunLive}
       stopping={runStop.stoppingJobIds.has(job.id)}
     />
@@ -898,6 +922,7 @@ interface CronJobDetailProps {
   onTrigger: () => void
   pendingJobKey?: string
   pendingRunAt?: number
+  pendingRunId?: null | string
   /** A run is in flight (ledger) or this window's Run-now is still waiting on it. */
   runLive: boolean
   stopping: boolean
@@ -915,6 +940,7 @@ function CronJobDetail({
   onTrigger,
   pendingJobKey,
   pendingRunAt,
+  pendingRunId,
   runLive,
   stopping
 }: CronJobDetailProps) {
@@ -1004,6 +1030,7 @@ function CronJobDetail({
         onPendingRunSettled={onPendingRunSettled}
         pendingJobKey={pendingJobKey}
         pendingRunAt={pendingRunAt}
+        pendingRunId={pendingRunId}
       />
     </PanelDetail>
   )
@@ -1069,14 +1096,21 @@ function formatRunTime(seconds?: null | number): string {
 const RUNS_POLL_INTERVAL_MS = 8000
 const RUNS_BACKSTOP_INTERVAL_MS = 60_000
 const PENDING_RUNS_POLL_INTERVAL_MS = 1000
-// A run created moments before the click (another surface's trigger, or a
-// scheduler tick racing the button) must not be mistaken for this click's run
-// — but clock skew between renderer and backend can date it slightly early.
-const PENDING_RUN_START_SLACK_MS = 2000
 // Bounded even if the backend never materializes the run (claimed by a window
 // that died, scheduler paused, …): the queued row is transient feedback, not a
 // persistent record.
 const PENDING_RUN_TIMEOUT_MS = 90_000
+// Legacy fallback only (an older gateway's answer names no run): a run dated from the click on,
+// allowing renderer/backend clock skew, stands in for the click's own.
+const LEGACY_PENDING_RUN_START_SLACK_MS = 2000
+
+function queuedRunSettledBy(run: SessionInfo, runId: null | string, requestedAt: number): boolean {
+  if (runId) {
+    return run.cron_execution_id === runId
+  }
+
+  return (run.started_at || run.last_active || 0) * 1000 >= requestedAt - LEGACY_PENDING_RUN_START_SLACK_MS
+}
 
 function CronJobRuns({
   c,
@@ -1084,7 +1118,8 @@ function CronJobRuns({
   onOpenSession,
   onPendingRunSettled,
   pendingJobKey,
-  pendingRunAt
+  pendingRunAt,
+  pendingRunId
 }: {
   c: Translations['cron']
   jobId: string
@@ -1092,6 +1127,8 @@ function CronJobRuns({
   onPendingRunSettled: (key: string, requestedAt: number) => void
   pendingJobKey?: string
   pendingRunAt?: number
+  /** The run the click's trigger named: undefined until it answers, null when it named none. */
+  pendingRunId?: null | string
 }) {
   const [runs, setRuns] = useState<null | SessionInfo[]>(null)
   const changeEventsAvailable = useStore($changeEventsAvailable)
@@ -1111,18 +1148,11 @@ function CronJobRuns({
           if (!cancelled) {
             setRuns(result)
 
-            // The queued row is settled by the run this trigger produced:
-            // any run that started after the click. Looking at the whole
-            // snapshot (not just a diff against the last poll) avoids
-            // missing a run that landed between two loads.
-            if (pendingRunAt !== undefined && pendingJobKey !== undefined) {
-              const started = result.some(run => {
-                const startedAtMs = (run.started_at || run.last_active || 0) * 1000
-
-                return startedAtMs >= pendingRunAt - PENDING_RUN_START_SLACK_MS
-              })
-
-              if (started) {
+            // The queued row is settled by the run this trigger named, by its exact execution
+            // id, finished or not; never while the trigger is out, so a scheduled run that started
+            // around the click (or any older row) leaves it queued.
+            if (pendingRunAt !== undefined && pendingJobKey !== undefined && pendingRunId !== undefined) {
+              if (result.some(run => queuedRunSettledBy(run, pendingRunId, pendingRunAt))) {
                 onPendingRunSettled(pendingJobKey, pendingRunAt)
               }
             }
@@ -1163,7 +1193,16 @@ function CronJobRuns({
       document.removeEventListener('visibilitychange', onVisible)
     }
     // cronChangeTick: a fired run moves jobs.json bookkeeping → reload now.
-  }, [changeEventsAvailable, cronChangeTick, jobId, onPendingRunSettled, pending, pendingJobKey, pendingRunAt])
+  }, [
+    changeEventsAvailable,
+    cronChangeTick,
+    jobId,
+    onPendingRunSettled,
+    pending,
+    pendingJobKey,
+    pendingRunAt,
+    pendingRunId
+  ])
 
   // Bounded life for the queued row: even on an event-capable backend (where
   // the fast poll above may be the only prober), the feedback disappears and

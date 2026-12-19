@@ -69,6 +69,9 @@ export interface RoutinesCopy {
   runs: string
   noRuns: string
   startingRun: string
+  /** Beside the run-history row a Run now click produced. */
+  runNowRun: string
+  runNowUnidentified: string
   runChips: { running: string; failed: string; delivery: string; stopped: string; succeeded: string; missed: string }
   deleteRoutine: string
   agent: string
@@ -224,6 +227,8 @@ const en: RoutinesCopy = {
   runs: 'Run history',
   noRuns: 'No runs yet',
   startingRun: 'Starting a run…',
+  runNowRun: 'From Run now',
+  runNowUnidentified: 'No run ID was returned. Check the history below.',
   runChips: { running: 'Running', failed: 'Failed', delivery: 'Not delivered', stopped: 'Stopped', succeeded: 'Succeeded', missed: 'Missed' },
   deleteRoutine: 'Delete routine',
   agent: 'Agent',
@@ -373,6 +378,8 @@ const fr: RoutinesCopy = {
   runs: 'Historique des exécutions',
   noRuns: 'Aucune exécution pour le moment',
   startingRun: 'Lancement d’une exécution…',
+  runNowRun: 'Via Exécuter maintenant',
+  runNowUnidentified: 'Aucun identifiant d’exécution reçu. Consultez l’historique ci-dessous.',
   runChips: { running: 'En cours', failed: 'Échec', delivery: 'Non envoyée', stopped: 'Arrêtée', succeeded: 'Réussie', missed: 'Manquée' },
   deleteRoutine: 'Supprimer la routine',
   agent: 'Agent',
@@ -522,6 +529,8 @@ const de: RoutinesCopy = {
   runs: 'Laufverlauf',
   noRuns: 'Noch keine Läufe',
   startingRun: 'Lauf wird gestartet…',
+  runNowRun: 'Über „Jetzt ausführen“',
+  runNowUnidentified: 'Keine Lauf-ID erhalten. Sieh im Verlauf unten nach.',
   runChips: { running: 'Läuft', failed: 'Fehlgeschlagen', delivery: 'Nicht zugestellt', stopped: 'Gestoppt', succeeded: 'Erfolgreich', missed: 'Verpasst' },
   deleteRoutine: 'Routine löschen',
   agent: 'Agent',
@@ -671,6 +680,8 @@ const es: RoutinesCopy = {
   runs: 'Historial de ejecuciones',
   noRuns: 'Aún no hay ejecuciones',
   startingRun: 'Iniciando una ejecución…',
+  runNowRun: 'Desde Ejecutar ahora',
+  runNowUnidentified: 'No se recibió un ID de ejecución. Consulta el historial a continuación.',
   runChips: { running: 'En curso', failed: 'Falló', delivery: 'No entregada', stopped: 'Detenida', succeeded: 'Correcta', missed: 'Perdida' },
   deleteRoutine: 'Eliminar rutina',
   agent: 'Agente',
@@ -820,6 +831,8 @@ const ja: RoutinesCopy = {
   runs: '実行履歴',
   noRuns: 'まだ実行されていません',
   startingRun: '実行を開始しています…',
+  runNowRun: '今すぐ実行から',
+  runNowUnidentified: '実行 ID が返されませんでした。以下の履歴を確認してください。',
   runChips: { running: '実行中', failed: '失敗', delivery: '未配信', stopped: '停止', succeeded: '成功', missed: '未実行' },
   deleteRoutine: 'ルーティンを削除',
   agent: 'エージェント',
@@ -969,6 +982,8 @@ const zh: RoutinesCopy = {
   runs: '运行记录',
   noRuns: '还没有运行记录',
   startingRun: '正在开始运行…',
+  runNowRun: '来自“立即运行”',
+  runNowUnidentified: '未返回运行 ID。请查看下方的运行记录。',
   runChips: { running: '运行中', failed: '失败', delivery: '未送达', stopped: '已停止', succeeded: '成功', missed: '已错过' },
   deleteRoutine: '删除例行任务',
   agent: '智能体',
@@ -1118,6 +1133,8 @@ const zhHant: RoutinesCopy = {
   runs: '執行紀錄',
   noRuns: '還沒有執行紀錄',
   startingRun: '正在開始執行…',
+  runNowRun: '來自「立即執行」',
+  runNowUnidentified: '未傳回執行 ID。請查看下方的執行記錄。',
   runChips: { running: '執行中', failed: '失敗', delivery: '未送達', stopped: '已停止', succeeded: '成功', missed: '已錯過' },
   deleteRoutine: '刪除例行任務',
   agent: '智慧體',
@@ -1283,6 +1300,8 @@ const ru: RoutinesCopy = {
   runs: 'История запусков',
   noRuns: 'Запусков пока не было',
   startingRun: 'Запуск начинается…',
+  runNowRun: 'Через «Запустить сейчас»',
+  runNowUnidentified: 'Идентификатор запуска не получен. Проверьте историю ниже.',
   runChips: { running: 'Выполняется', failed: 'Ошибка', delivery: 'Не доставлено', stopped: 'Остановлен', succeeded: 'Успешно', missed: 'Пропущен' },
   deleteRoutine: 'Удалить регулярную задачу',
   agent: 'Агент',
@@ -1433,6 +1452,8 @@ const ar: RoutinesCopy = {
   runs: 'سجل التشغيل',
   noRuns: 'لا توجد مرات تشغيل بعد',
   startingRun: 'جارٍ بدء التشغيل…',
+  runNowRun: 'من «تشغيل الآن»',
+  runNowUnidentified: 'لم يتم إرجاع معرّف تشغيل. راجع السجل أدناه.',
   runChips: { running: 'قيد التشغيل', failed: 'فشل', delivery: 'لم يُرسل', stopped: 'أُوقف', succeeded: 'نجح', missed: 'فات' },
   deleteRoutine: 'حذف المهمة الروتينية',
   agent: 'الوكيل',

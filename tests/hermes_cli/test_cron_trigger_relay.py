@@ -125,9 +125,9 @@ def in_process(monkeypatch):
 
     def fire(profile, job_id, *, force=False):
         fired.append({"profile": profile, "job_id": job_id, "force": force})
-        return True
+        return _web_server_cron.CronTriggerResult(True)
 
-    monkeypatch.setattr(_web_server_cron, "_fire_cron_job_for_profile", fire)
+    monkeypatch.setattr(_web_server_cron, "_trigger_cron_job_for_profile", fire)
     return fired
 
 
@@ -291,7 +291,7 @@ def test_stop_reaches_a_run_the_gateway_owns(monkeypatch, worker_home):
 
     assert answer["cancelled"] is True and answer["execution_id"] == execution["id"]
     marker = worker_home / "cron" / "cancels" / f"{execution['id']}.cancel"
-    assert marker.read_text(encoding="utf-8").strip() == "cancelled on request (Stop)"
+    assert marker.read_text(encoding="utf-8-sig").strip() == "cancelled on request (Stop)"
     with _web_server_cron._cron_store_scope(worker_home):
         assert CancelRequest(execution["id"]).is_set()
 
@@ -652,3 +652,125 @@ def test_run_now_timeout_after_connect_does_not_retry_or_start_gateway(monkeypat
     assert len(received) == 1
     assert received[0]["job_id"] == job["id"]
     assert in_process == []
+
+
+class _LegacyGatewayScheduler(_GatewayScheduler):
+    """A provider driven only through its own ``fire_due`` (no split fire): it reports no execution."""
+
+    claim_fire = CronScheduler.claim_fire
+    fire_claimed = CronScheduler.fire_claimed
+
+    def fire_due(self, job_id, *, adapters=None, loop=None, force=False, manual=False):
+        self.claims.append({"job_id": job_id, "force": force, "manual": manual})
+        self.fired.set()
+        return True
+
+
+@pytest.mark.parametrize("scheduler, expected", [
+    (_GatewayScheduler(), "e1"),         # the gateway's exact claim names the run
+    (_LegacyGatewayScheduler(), None),   # a legacy fire_due names nothing: the field stays absent
+])
+def test_run_now_through_the_gateway_names_the_execution_it_claimed(
+        monkeypatch, worker_home, in_process, scheduler, expected):
+    answer, _runner = _trigger_through_gateway(monkeypatch, worker_home, _job(), scheduler)
+
+    assert scheduler.fired.wait(5) and in_process == []
+    assert answer.get("manual_execution_id", None) == expected
+    assert ("manual_execution_id" in answer) is (expected is not None)
+
+
+def test_in_process_run_now_names_the_ledger_row_of_its_own_run_not_a_scheduled_sibling(
+        monkeypatch, worker_home):
+    """Real store, real built-in scheduler, real script-only run, real execution ledger: the id the
+    route answers is the attempt this click claimed, while a scheduled sibling's attempt is another row."""
+    from cron.executions import list_executions
+    from cron.scheduler_provider import effective_cron_scheduler
+
+    (worker_home / "scripts").mkdir(exist_ok=True)
+    (worker_home / "scripts" / "probe.sh").write_text("echo manual-probe\n", encoding="utf-8")
+    job = _web_server_cron._call_cron_for_profile(
+        "worker_alpha", "create_job", prompt=None, schedule="every 1h", name="script-job",
+        script="probe.sh", no_agent=True, deliver="local")
+    request = _request(monkeypatch, mode="legacy")  # no relay: Run now stays in this process
+
+    answer = asyncio.run(_rt_cron.trigger_cron_job(job["id"], profile="worker_alpha", request=request))
+    with _web_server_cron._cron_store_scope(worker_home):  # a scheduled sibling, after the click
+        provider = effective_cron_scheduler()
+        sibling = provider.claim_fire(job["id"])
+        provider.fire_claimed(sibling)
+        rows = {row["id"]: row for row in list_executions(job_id=job["id"], limit=10)}
+
+    manual_id = answer["manual_execution_id"]
+    assert set(rows) == {manual_id, sibling["execution_id"]} and manual_id != sibling["execution_id"]
+    assert rows[manual_id]["status"] == "completed"
+
+
+def test_in_process_run_now_history_names_its_script_run_exactly_once(monkeypatch, worker_home):
+    """Real store, scheduler, script-only runs and ledger: the run history (what Desktop settles
+    Run now on) names the click's execution on exactly one row, and the scheduled sibling's on
+    another, even when both fires write their output doc in the same second (the later overwrites
+    it). A doc row naming an execution holds that execution's own output."""
+    from persistence_assembly import close_stores_under
+    from cron.scheduler_provider import effective_cron_scheduler
+    from tests.fixtures.storage_seed import seed_session
+
+    counter = worker_home / "fires"
+    (worker_home / "scripts").mkdir(exist_ok=True)
+    (worker_home / "scripts" / "probe.sh").write_text(
+        f'n=$(( $(cat "{counter}" 2>/dev/null || echo 0) + 1 )); echo "$n" > "{counter}"; echo "fire-$n"\n',
+        encoding="utf-8")
+    job = _web_server_cron._call_cron_for_profile(
+        "worker_alpha", "create_job", prompt=None, schedule="every 1h", name="script-job",
+        script="probe.sh", no_agent=True, deliver="local")
+    request = _request(monkeypatch, mode="legacy")  # no relay: Run now stays in this process
+
+    answer = asyncio.run(_rt_cron.trigger_cron_job(job["id"], profile="worker_alpha", request=request))
+    with _web_server_cron._cron_store_scope(worker_home):  # a scheduled sibling, after the click
+        provider = effective_cron_scheduler()
+        sibling = provider.claim_fire(job["id"])
+        provider.fire_claimed(sibling)
+    writer = _rt_cron._open_session_db_for_profile("worker_alpha", read_only=False)
+    try:  # the profile's gateway has initialized its state.db (a script-only run writes no session)
+        seed_session(writer, "chat-unrelated", "cli")
+    finally:
+        writer.close()
+    try:
+        history = _rt_cron._list_cron_job_runs_sync(job["id"], profile="worker_alpha")["runs"]
+    finally:
+        close_stores_under(worker_home)
+
+    own_output = {answer["manual_execution_id"]: "fire-1", sibling["execution_id"]: "fire-2"}
+    named = [run for run in history if run.get("cron_execution_id")]
+    assert sorted(run["cron_execution_id"] for run in named) == sorted(own_output)
+    for run in named:
+        assert run["source"] == "cron_output"
+        if ":exec:" not in run["id"]:
+            assert own_output[run["cron_execution_id"]] in (run["preview"] or "")
+
+
+class _SplitFireWithOwnFireDue(_GatewayScheduler):
+    """Implements the two-phase contract AND keeps a ``fire_due`` override: the gateway's
+    ``cron-run-now`` splits it (``provider_supports_split_fire``), so the in-process path must too."""
+
+    def fire_due(self, job_id, *, adapters=None, loop=None, force=False, manual=False):
+        raise AssertionError("a split-fire provider is driven through claim_fire + fire_claimed")
+
+
+@pytest.mark.parametrize("scheduler, expected", [
+    (_SplitFireWithOwnFireDue(), "e1"),
+    (_LegacyGatewayScheduler(), None),
+])
+def test_in_process_run_now_splits_exactly_the_providers_the_gateway_splits(
+        monkeypatch, worker_home, scheduler, expected):
+    from cron import scheduler_provider
+
+    monkeypatch.setattr(scheduler_provider, "effective_cron_scheduler", lambda: scheduler)
+    job = _job()
+    request = _request(monkeypatch, mode="legacy")  # no relay: Run now stays in this process
+
+    answer = asyncio.run(_rt_cron.trigger_cron_job(job["id"], profile="worker_alpha", request=request))
+
+    assert scheduler.fired.is_set() and scheduler.claims[0]["manual"] is True
+    assert answer.get("manual_execution_id", None) == expected
+    # The boolean seam answers the same run as a plain bool.
+    assert _web_server_cron._fire_cron_job_for_profile("worker_alpha", job["id"]) is True

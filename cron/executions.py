@@ -7,6 +7,7 @@ to match the claim-time fingerprint is not proof of death. Terminal states are i
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import math
 import os
@@ -110,6 +111,18 @@ def _initialize_schema(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_executions_occurrence "
         "ON executions(job_id, scheduled_instant) WHERE status='completed'"
     )
+    # Which output doc an attempt wrote, recorded at write time. Its own table so ``SELECT *``
+    # readers (job listings, ``cron runs``) never grow a field.
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS execution_outputs (
+             execution_id TEXT PRIMARY KEY,
+             job_id TEXT NOT NULL,
+             name TEXT NOT NULL,
+             sha256 TEXT NOT NULL
+           )"""
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_execution_outputs_job ON execution_outputs(job_id)")
 
 
 def _widen_status_check(conn: sqlite3.Connection) -> None:
@@ -250,6 +263,54 @@ def _prune_unlocked(conn: sqlite3.Connection) -> None:
            )""",
         (max(0, int(MAX_TERMINAL_EXECUTIONS)),),
     )
+    conn.execute(
+        "DELETE FROM execution_outputs WHERE execution_id NOT IN (SELECT id FROM executions)")
+
+
+def output_doc_digest(content: bytes) -> str:
+    """Digest an output doc is recorded under: its on-disk bytes."""
+    return hashlib.sha256(content).hexdigest()
+
+
+def record_execution_output(
+    job_id: str, name: str, output: str, *, execution_id: Optional[str] = None,
+) -> None:
+    """Record the output doc (file name + content digest) its execution just wrote: *execution_id*
+    when the caller knows it exactly (receipt recovery saves outside the fire), else the execution
+    firing *job_id* in this context; with neither there is nothing to record. Best-effort: a ledger
+    failure must never lose the output itself."""
+    from cron.execution_identity import current_cron_execution
+
+    if execution_id is None:
+        execution = current_cron_execution()
+        if execution is None or execution.job_id != str(job_id):
+            return
+        execution_id = execution.execution_id
+    # Text mode writes "\n" as os.linesep and nothing else; digest those exact bytes.
+    written = output.replace("\n", os.linesep) if os.linesep != "\n" else output
+    try:
+        digest = output_doc_digest(written.encode("utf-8"))
+        with _transaction() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO execution_outputs (execution_id, job_id, name, sha256) "
+                "VALUES (?, ?, ?, ?)",
+                (str(execution_id), str(job_id), str(name), digest),
+            )
+    except (sqlite3.Error, OSError, UnicodeError):
+        logger.warning("Could not record cron output identity for %s", execution_id, exc_info=True)
+
+
+def execution_outputs(job_id: str) -> dict[str, list[tuple[str, str]]]:
+    """``{doc name: [(execution_id, sha256), ...]}`` for the job's recorded output docs."""
+    with _transaction() as conn:
+        rows = conn.execute(
+            "SELECT execution_id, name, sha256 FROM execution_outputs WHERE job_id=?",
+            (str(job_id),),
+        ).fetchall()
+    recorded: dict[str, list[tuple[str, str]]] = {}
+    for row in rows:
+        recorded.setdefault(row["name"], []).append((row["execution_id"], row["sha256"]))
+    return recorded
 
 
 def create_execution(

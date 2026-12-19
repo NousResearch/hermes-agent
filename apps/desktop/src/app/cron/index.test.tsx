@@ -8,7 +8,7 @@ import type * as HermesApi from '@/hermes'
 import type { CronJob, SessionInfo } from '@/hermes'
 import { en } from '@/i18n/en'
 import { queryClient } from '@/lib/query-client'
-import { $cronFocusJobId, $cronJobs, $cronJobsFailedScope, setCronFocusJobId, setCronJobs } from '@/store/cron'
+import { $cronFocusJobId, $cronJobs, $cronJobsFailedScope, beginCronJobsRequest, setCronFocusJobId, setCronJobs } from '@/store/cron'
 import { $cronChangeTick, notifyCronChanged, setChangeEventsAvailable } from '@/store/live-sync'
 import { $shellChoice } from '@/store/shell-variant'
 
@@ -240,6 +240,117 @@ describe('CronView queued trigger feedback (#70826)', () => {
     await waitFor(() => expect(queuedRow()).toBeNull())
     expect((triggerButton as HTMLButtonElement).disabled).toBe(false)
     expect(container.querySelector('[data-slot="cron-run-pending"]')).toBeNull()
+  })
+
+  it('settles the queued row on the run the trigger named, never on a scheduled run beside the click', async () => {
+    await renderLoadedCron()
+    let releaseTrigger!: (value: CronJob) => void
+    triggerCronJob.mockReturnValue(new Promise<CronJob>(resolve => (releaseTrigger = resolve)))
+
+    await act(async () => {
+      screen.getByRole('button', { name: 'Trigger now' }).click()
+      await Promise.resolve()
+    })
+
+    // A scheduler tick fired the job a moment before the click: its row is not this click's run.
+    const scheduledAt = Date.now() / 1000 - 1
+    const scheduled = {
+      cron_execution_id: 'exec-sched',
+      id: 'cron_job-1_sched',
+      last_active: scheduledAt,
+      started_at: scheduledAt,
+      title: 'Scheduled run'
+    } as SessionInfo
+    getCronJobRuns.mockResolvedValue([scheduled])
+    await act(async () => notifyCronChanged())
+    await screen.findByText('Scheduled run')
+    expect(queuedRow()).toBeTruthy()
+
+    await act(async () => releaseTrigger({ ...job, manual_execution_id: 'exec-manual' } as CronJob))
+    await act(async () => notifyCronChanged())
+    expect(queuedRow()).toBeTruthy()
+
+    // Its own run shows up already finished: that exact row settles it.
+    getCronJobRuns.mockResolvedValue([
+      {
+        cron_execution_id: 'exec-manual',
+        ended_at: scheduledAt + 5,
+        id: 'cron_job-1_manual',
+        started_at: scheduledAt + 1,
+        title: 'Manual run'
+      } as SessionInfo,
+      scheduled
+    ])
+    await act(async () => notifyCronChanged())
+    await screen.findByText('Manual run')
+    await waitFor(() => expect(queuedRow()).toBeNull())
+  })
+
+  it('keeps a second click queued when the first execution appears during the second request', async () => {
+    await renderLoadedCron()
+    let finish!: (value: CronJob) => void
+    triggerCronJob.mockResolvedValueOnce({ ...job, manual_execution_id: 'first' } as CronJob)
+    triggerCronJob.mockReturnValueOnce(new Promise<CronJob>(resolve => (finish = resolve)))
+    const click = () => screen.getByRole('button', { name: 'Trigger now' }).click()
+
+    await act(async () => click())
+    await act(async () => click())
+    expect(triggerCronJob).toHaveBeenCalledTimes(2)
+    const first = {
+      cron_execution_id: 'first',
+      id: 'cron_job-1_first',
+      started_at: Date.now() / 1000,
+      title: 'Earlier click'
+    } as SessionInfo
+
+    getCronJobRuns.mockResolvedValue([first])
+    await act(async () => notifyCronChanged())
+    await screen.findByText('Earlier click')
+    expect(queuedRow()).toBeTruthy()
+    await act(async () => finish({ ...job, manual_execution_id: 'second' } as CronJob))
+    getCronJobRuns.mockResolvedValue([
+      { ...first, cron_execution_id: 'second', id: 'cron_job-1_second', title: 'Later click' }
+    ])
+    await act(async () => notifyCronChanged())
+    await waitFor(() => expect(queuedRow()).toBeNull())
+  })
+
+  it('drops a stale trigger instead of matching it to a recent run after switching profiles', async () => {
+    await renderLoadedCron()
+    let finish!: (value: CronJob) => void
+    triggerCronJob.mockReturnValueOnce(new Promise<CronJob>(resolve => (finish = resolve)))
+    await act(async () => screen.getByRole('button', { name: 'Trigger now' }).click())
+    expect(queuedRow()).toBeTruthy()
+    await act(async () => {
+      beginCronJobsRequest('another-profile')
+      beginCronJobsRequest('default')
+      finish({ ...job, manual_execution_id: 'stale' } as CronJob)
+    })
+    expect(queuedRow()).toBeNull()
+  })
+
+  it('a duplicate click in one render cannot replace the pending request timestamp', async () => {
+    await renderLoadedCron()
+    const button = screen.getByRole('button', { name: 'Trigger now' })
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    triggerCronJob.mockResolvedValueOnce({ ...job, manual_execution_id: 'accepted' })
+    try {
+      await act(async () => {
+        button.click()
+        clock.mockReturnValue(now + 5)
+        button.click()
+      })
+    } finally {
+      clock.mockRestore()
+    }
+    expect(triggerCronJob).toHaveBeenCalledTimes(1)
+    getCronJobRuns.mockResolvedValue([
+      { cron_execution_id: 'accepted', id: 'cron_job-1_accepted', started_at: now / 1000, title: 'Accepted run' }
+    ])
+    await act(async () => notifyCronChanged())
+    await screen.findByText('Accepted run')
+    expect(queuedRow()).toBeNull()
   })
 
   it('polls fast while the run is queued and not before', async () => {

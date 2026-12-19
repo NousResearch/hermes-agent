@@ -61,7 +61,10 @@ def test_auth_uses_pm_import_check(setup_module, monkeypatch):
 
 def test_check_auth_continues_in_memory_when_persist_fails(setup_module, monkeypatch, tmp_path, capsys):
     token_path = tmp_path / "google_token.json"
-    token_path.write_text('{"token": "ya29.old"}', encoding="utf-8")
+    token_path.write_text(
+        '{"token": "ya29.old", "scopes": ["https://www.googleapis.com/auth/drive"]}',
+        encoding="utf-8",
+    )
     monkeypatch.setattr(setup_module, "TOKEN_PATH", token_path)
     monkeypatch.setattr(setup_module, "_ensure_deps", lambda: None)
 
@@ -114,5 +117,6 @@ def test_check_auth_continues_in_memory_when_persist_fails(setup_module, monkeyp
     assert setup_module.check_auth() is True
     captured = capsys.readouterr()
     assert "AUTHENTICATED" in captured.out
+    assert "partial" not in captured.out
     assert "WARNING:" in captured.err
     assert "in-memory credentials" in captured.err

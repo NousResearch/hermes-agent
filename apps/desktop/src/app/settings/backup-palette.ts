@@ -16,6 +16,8 @@ export function backupSettingsHrefForLegacy(search: string): string {
 }
 
 export interface BackupPaletteEntry {
+  aliases: string[]
+  context: string
   icon: IconComponent
   id: string
   keywords: string[]
@@ -23,24 +25,29 @@ export interface BackupPaletteEntry {
 }
 
 /** The ⌘K rows that open Settings ▸ Backup & Transfer: one per task. A Webapp Hermes Cloud serves
- *  is a cloud agent itself, so it gets the backup row only. */
+ *  is a cloud-hosted copy, so it gets the Backup entry only and the transfer words stay out. */
 export function backupPaletteEntries(t: Translations): BackupPaletteEntry[] {
   const copy = t.settings.backup
+  const context = t.settings.nav[servedByHermesCloud() ? 'backupOnly' : 'backup']
 
   return [
     {
+      aliases: ['backup', 'backup & transfer', 'export backup'],
+      context,
       icon: Archive,
       id: 'backup-agent',
-      keywords: ['backup', 'export', 'archive', 'save', 'download', 'settings'],
+      keywords: ['backup', 'export', 'save', 'download', 'settings'],
       label: copy.backupCommand
     },
     ...(servedByHermesCloud()
       ? []
       : [
           {
+            aliases: ['transfer', 'transfer to cloud', 'migrate', 'migrate to cloud', 'move to cloud'],
+            context,
             icon: CloudUpload,
             id: 'transfer-to-cloud',
-            keywords: ['move', 'migrate', 'cloud', 'hermes cloud', 'upload', 'transfer', 'replace', 'settings'],
+            keywords: ['move', 'cloud', 'hermes cloud', 'upload', 'transfer', 'replace', 'settings'],
             label: copy.transferCommand
           }
         ])

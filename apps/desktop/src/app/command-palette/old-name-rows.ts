@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef } from 'react'
 import { codiconIcon } from '@/components/ui/codicon'
 import type { IconComponent } from '@/lib/icons'
 import { matchOldName, type RenamedDestination } from '@/lib/old-name-aliases'
+import { normalize } from '@/lib/text'
 import { recordIaAction } from '@/store/ia-metrics'
 
 import { useDiscoveryCopy } from '../discovery/discovery-copy'
@@ -19,6 +20,7 @@ const DESTINATIONS: Record<RenamedDestination, { icon: IconComponent; route: str
 }
 
 interface OldNameRow {
+  aliases: string[]
   description: string
   icon: IconComponent
   id: string
@@ -64,6 +66,7 @@ export function useOldNameRows(
       {
         items: [
           {
+            aliases: [...words, normalize(classic)],
             icon: DESTINATIONS[destination].icon,
             id: `renamed-${destination}`,
             keywords: [...words, classic],

@@ -137,11 +137,13 @@ def is_commandcode_target(provider: Optional[str], base_url: Optional[str]) -> b
 
 def _sanitize_commandcode_session_id(raw: str) -> str:
     """CommandCode accepts any printable ASCII string up to 256 characters. An id that already is one is sent
-    as is; any other non-empty id (non-ASCII, control characters, too long) becomes a stable ``sid-<sha256>``
+    as is; any other non-empty id (edge spaces, non-ASCII, control characters, too long) becomes a stable ``sid-<sha256>``
     so the same conversation keeps the same header and two ids never collapse into one."""
     if not raw:
         return ""
-    if len(raw) <= _COMMANDCODE_MAX_SESSION_ID_LEN and all(0x20 <= ord(ch) <= 0x7E for ch in raw) and raw.strip():
+    # Edge spaces are illegal in an HTTP header value (h11 refuses the whole request), so such an id is encoded.
+    if (len(raw) <= _COMMANDCODE_MAX_SESSION_ID_LEN and raw == raw.strip()
+            and all(0x20 <= ord(ch) <= 0x7E for ch in raw)):
         return raw
     return "sid-" + hashlib.sha256(raw.encode("utf-8", "surrogatepass")).hexdigest()
 

@@ -67,8 +67,14 @@ def _validate_cua_driver_app_signature(app_path: str, *, timeout: float = 15) ->
     if identifier != CUA_DRIVER_BUNDLE_ID:
         raise RuntimeError(f"CuaDriver.app at {app_path} has identifier {identifier!r}, expected {CUA_DRIVER_BUNDLE_ID!r}; "
                            "refusing to launch it.")
-    if team in _CUA_DRIVER_TEAM_IDS or (team in ("", "not set") and _cb()._computer_use_cfg().get("allow_unsigned_driver") is True):
+    if team in _CUA_DRIVER_TEAM_IDS:
         return
+    if team in ("", "not set"):  # an unsigned/ad-hoc local build: the opt-in is exactly what applies
+        if _cb()._computer_use_cfg().get("allow_unsigned_driver") is True:
+            return
+        raise RuntimeError(f"CuaDriver.app at {app_path} is not signed by team (TeamIdentifier=not set): an "
+                           "unsigned/ad-hoc build; refusing to launch it. If you built it yourself, set computer_use.allow_unsigned_driver: true in "
+                           "config.yaml to allow unsigned driver builds, or install an officially-signed driver.")
     raise RuntimeError(f"CuaDriver.app at {app_path} is signed by team {team!r}, expected one of {_CUA_DRIVER_TEAM_IDS!r}; "
                        "refusing to launch it. computer_use.allow_unsigned_driver does not apply to this case: it "
                        "only covers unsigned/ad-hoc builds (TeamIdentifier=not set), never a bundle signed by an "

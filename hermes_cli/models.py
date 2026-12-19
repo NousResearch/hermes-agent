@@ -8,7 +8,6 @@ Origin module; cohesive clusters live in siblings and are re-imported here so
 
 from __future__ import annotations
 
-import contextvars
 import copy
 import gzip
 import json
@@ -16,7 +15,6 @@ import logging
 import os
 import re
 import sys
-import threading
 import urllib.parse
 import urllib.request
 import urllib.error
@@ -28,6 +26,7 @@ if TYPE_CHECKING:
     from typing import TypeGuard
 
 from agent.proxy_bypass import is_loopback_host
+from agent.memory_provider import spawn_context_thread
 from agent.bedrock_service_tiers import BEDROCK_ULTRAFAST_ROUTES, bedrock_fast_mode_overrides
 from hermes_cli.route_identity import normalize_route_base_url
 from hermes_cli.urllib_security import open_credentialed_url
@@ -66,6 +65,7 @@ from hermes_cli.models_local import (
     _ollama_probe_cache_key,
     _root_for_ollama_native_api,
     fetch_ollama_cloud_models)
+from hermes_cli.models_cache_lock import spawn_cache_refresh as _spawn_cache_refresh
 
 logger = logging.getLogger(__name__)
 
@@ -1756,8 +1756,7 @@ _PROVIDER_MODELS_STALE_SERVE_MAX = 7 * 24 * 3600  # 7d
 _PROVIDER_MODELS_FALLBACK_TTL = 60
 
 # Cache keys with a background SWR refresh in flight — dedupes concurrent refreshes.
-_swr_refresh_inflight: set = set()
-_swr_refresh_lock = threading.Lock()
+_CUSTOM_CATALOG_MISS_BACKOFF_SECONDS = 30.0
 
 
 def _cache_entry(fp: str, models: list[str], at: Optional[float] = None) -> dict:
@@ -1785,44 +1784,28 @@ def _ollama_native_probe_reachable() -> bool:
     return _OLLAMA_LOCAL_PROBE_REACHABLE.get(probe_key) is True
 
 
-def _spawn_swr_refresh(cache_key: str, refresh_fn=None) -> None:
+def _spawn_swr_refresh(
+    cache_key: str, refresh_fn=None, *, failure_backoff_seconds: float = 0.0,
+) -> None:
     """Fire-and-forget daemon refresh of *cache_key*'s cache entry, at most one in flight per key.
     Failures are swallowed — the stale entry stays served until a later refresh succeeds.
     ``refresh_fn`` (no-args → fresh entry dict or None) lets ``custom:<base_url>`` keys from
     :func:`cached_fetch_api_models` reuse the same inflight-dedupe scaffolding."""
-    # Under a routed profile the inflight key includes the home: the same provider slug names a
-    # different disk cache and credential set per profile, so one profile's refresh must not
-    # suppress another's. Unscoped keeps the bare key (tests inspect the set by slug).
-    from hermes_constants import get_hermes_home_override, hermes_home_key
-    inflight_key = cache_key if get_hermes_home_override() is None else (hermes_home_key(), cache_key)
-    with _swr_refresh_lock:
-        if inflight_key in _swr_refresh_inflight:
-            return
-        _swr_refresh_inflight.add(inflight_key)
-
-    def _default_refresh():
+    def refresh():
+        if refresh_fn is not None:
+            return refresh_fn()
         live = provider_model_ids(cache_key, force_refresh=True)
         if live or (cache_key == "ollama" and _ollama_native_probe_reachable()):
             fp = _credential_fingerprint(cache_key)
             return _live_result_entry(fp, live or [], _load_provider_models_cache().get(cache_key))
         return None
 
-    def _refresh() -> None:
-        try:
-            entry = (refresh_fn or _default_refresh)()
-            if entry:
-                # _store_cache_entry re-reads under the write lock: the GUI read path spawns one of these
-                # per stale provider, so a plain load-modify-save would let concurrent warms drop rows.
-                _store_cache_entry(cache_key, entry)
-        except Exception:
-            logger.debug("SWR refresh failed for %s", cache_key, exc_info=True)
-        finally:
-            with _swr_refresh_lock:
-                _swr_refresh_inflight.discard(inflight_key)
-
-    # copy_context: the refresh must read the calling profile's credentials and write ITS disk cache.
-    ctx = contextvars.copy_context()
-    threading.Thread(target=lambda: ctx.run(_refresh), daemon=True, name=f"model-cache-swr-{cache_key}").start()
+    _spawn_cache_refresh(
+        cache_key, refresh, _store_cache_entry,
+        thread_factory=spawn_context_thread,
+        failure_backoff_seconds=failure_backoff_seconds,
+        thread_name=f"model-cache-swr-{cache_key}",
+    )
 
 
 def _provider_models_cache_path() -> Path:
@@ -2562,12 +2545,13 @@ def cached_fetch_api_models(
     api_key: Any, base_url: Optional[str], *, timeout: float = 5.0,
     api_mode: Optional[str] = None, headers: Optional[dict[str, str]] = None,
     force_refresh: bool = False, cache_only: bool = False,
-    fetch_models=None,
+    fetch_models=None, warm_on_miss: bool = False,
     ttl_seconds: int = _PROVIDER_MODELS_CACHE_TTL) -> Optional[list[str]]:
     """Disk-cached :func:`fetch_api_models` for custom endpoints. ``cache_only`` callers (GUI picker
     opens that must not block on a stopped local endpoint) still get a warm catalog instead of
     collapsing to the config-declared subset. ``fetch_models`` supplies native-aware discovery
-    without minting a command token before cache admission."""
+    without minting a command token before cache admission. ``warm_on_miss`` lets callers with an
+    explicit discovery opt-in fill a cold cache off-thread while preserving their fallback row."""
     from hermes_cli.model_switch_providers import _NativePickerModelList
 
     def _catalog(entry):
@@ -2582,6 +2566,10 @@ def cached_fetch_api_models(
             return fetch_models()
         from agent.command_token_source import materialize_probe_api_key
         return fetch_api_models(materialize_probe_api_key(api_key), base_url, timeout=timeout, api_mode=api_mode, headers=headers)
+
+    def _refresh_custom():
+        live = _live()
+        return _entry(live) if live or isinstance(live, _NativePickerModelList) else None
 
     normalized_url = str(base_url or "").strip().rstrip("/").lower()
     if not normalized_url:  # nothing to key the cache on
@@ -2611,14 +2599,16 @@ def cached_fetch_api_models(
             # opens (GUI pickers that must not block on a stopped local server) take the same
             # non-blocking refresh: without it a locally loaded model stayed invisible for the
             # whole 7-day stale window unless the user found "Refresh Models" (#71169 class).
-            def _refresh_custom():
-                live = _live()
-                return _entry(live) if live or isinstance(live, _NativePickerModelList) else None
-
             _spawn_swr_refresh(cache_key, _refresh_custom)
             return _catalog(entry)
 
     if cache_only:
+        if warm_on_miss and not force_refresh:
+            _spawn_swr_refresh(
+                cache_key,
+                _refresh_custom,
+                failure_backoff_seconds=_CUSTOM_CATALOG_MISS_BACKOFF_SECONDS,
+            )
         return None
 
     live = _live()

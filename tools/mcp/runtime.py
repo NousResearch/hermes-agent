@@ -541,6 +541,7 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
     """
     wildcard = scope is None and names is None
     with _store.lock:
+        generation = _store.key_generation
         selected = [key for key in _store.servers if wildcard or _store.scope_keys.get(key) == scope]
         if names is not None:
             selected = [key for key in selected if _key_name(key) in names]
@@ -564,8 +565,10 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
                         _store.orphaned_adopters.setdefault(adopter, set()).add(_key_name(key))
 
     def clear_selected_status():
-        _store.connecting.difference_update(selected_status)
-        for key in selected_status:
+        # A re-key during the await moved bare keys under the launch scope; clear them where they are now.
+        status = _models.follow_rekey(selected_status, generation)
+        _store.connecting.difference_update(status)
+        for key in status:
             _store.connect_errors.pop(key, None)
             _store.scope_keys.pop(key, None)
             _store.tool_scopes.pop(key, None)
@@ -578,9 +581,11 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
                 if isinstance(result, Exception):
                     logger.debug("Error closing MCP server '%s': %s", server.name, result)
             with _store.lock:
-                for key in selected:
-                    _store.servers.pop(key, None)
-                    _store.scope_keys.pop(key, None)
+                for key in _models.follow_rekey(selected, generation):
+                    # Only the connections this shutdown closed: a re-keyed key may hold a newer one.
+                    if key in selected or any(_store.servers.get(key) is s for s in servers_snapshot):
+                        _store.servers.pop(key, None)
+                        _store.scope_keys.pop(key, None)
                 clear_selected_status()
                 _clear_connect_cooldowns(None if wildcard else selected_status)
 
@@ -723,31 +728,38 @@ def _commit_view_policy_update(name: str, key: Any, srv: Any, new_cfg: dict[str,
 
     if getattr(srv, "_tools", None) is None or getattr(srv, "session", None) is None:
         return False
-    old_registered = set(getattr(srv, "_registered_tool_names", ()))
-    old_timeout = getattr(srv, "tool_timeout", None)
-    srv.tool_timeout = _resolve_tool_timeout(new_cfg)
-    try:
-        new_registered = _registration._register_server_tools(name, srv, new_cfg)
-    except Exception:
-        if old_timeout is not None:
-            srv.tool_timeout = old_timeout
-        raise
-    dropped = old_registered - set(new_registered)
-    own_key = _server_key(name, scope, current=False)
-    parallel_safe = _parse_boolish(new_cfg.get("supports_parallel_tool_calls", False), default=False)
-    with _store.lock:
-        shared_scopes = set(_store.tool_scopes.get(key, ()))
-        if parallel_safe:
-            _store.parallel_safe.add(own_key)
-        else:
-            _store.parallel_safe.discard(own_key)
-    shared_elsewhere = bool(shared_scopes - {scope})
-    for stale_tool in dropped:
-        registry.deregister(stale_tool, scope=scope)
-        if not shared_elsewhere:
-            _registration._forget_mcp_tool_server(stale_tool)
-    srv._registered_tool_names = sorted(old_registered | set(new_registered)) if shared_elsewhere else new_registered
-    srv._config = new_cfg
+    # Re-register, drop what the new policy no longer lists and record the names under one hold of the keying
+    # lock: an activation re-key landing in between would leave the new registrations process-global.
+    with _store.keying:
+        # The caller read key and scope before this hold; an activation re-key may have moved the server since, so
+        # read them again from the live store (bare key and no scope would miss the launch profile's overlay).
+        key = _registration._server_key_for_task(srv)
+        scope = _models._server_registry_scope(key)
+        old_registered = set(getattr(srv, "_registered_tool_names", ()))
+        old_timeout = getattr(srv, "tool_timeout", None)
+        srv.tool_timeout = _resolve_tool_timeout(new_cfg)
+        try:
+            new_registered = _registration._register_server_tools(name, srv, new_cfg)
+        except Exception:
+            if old_timeout is not None:
+                srv.tool_timeout = old_timeout
+            raise
+        dropped = old_registered - set(new_registered)
+        own_key = _server_key(name, scope, current=False)
+        parallel_safe = _parse_boolish(new_cfg.get("supports_parallel_tool_calls", False), default=False)
+        with _store.lock:
+            shared_scopes = set(_store.tool_scopes.get(key, ()))
+            if parallel_safe:
+                _store.parallel_safe.add(own_key)
+            else:
+                _store.parallel_safe.discard(own_key)
+        shared_elsewhere = bool(shared_scopes - {scope})
+        for stale_tool in dropped:
+            registry.deregister(stale_tool, scope=scope)
+            if not shared_elsewhere:
+                _registration._forget_mcp_tool_server(stale_tool)
+        srv._registered_tool_names = sorted(old_registered | set(new_registered)) if shared_elsewhere else new_registered
+        srv._config = new_cfg
     logger.info("MCP server '%s': hot-applied updated tool/policy config without reconnecting", name)
     return True
 

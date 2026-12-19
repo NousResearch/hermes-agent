@@ -39,6 +39,9 @@ def bind_detached_fork_origin(origin: str) -> Iterator[None]:
 class TurnFacadeMixin:
     """run_conversation()/chat() (see module docstring)."""
 
+    _adopted_turn: list[dict] | None = None
+    _turn_origin: str | None = None  # Review forks set this before starting their turn.
+
     def run_conversation(
         self, user_message: Any, system_message: str | None=None,
         conversation_history: list[dict[str, Any]] | None=None, task_id: str | None=None,
@@ -50,6 +53,7 @@ class TurnFacadeMixin:
         relay_metadata: Optional[dict[str, Any]] = None,
         title_user_message: Optional[str]=None,
         prelude: Optional[Generator]=None,
+        *, hold_silence_reply: bool = False,
     ) -> dict[str, Any]:
         """Forwarder — see ``agent.conversation_loop.run_conversation``."""
         # An agent built before a plugin began running its profile elsewhere (a cached gateway or
@@ -113,7 +117,7 @@ class TurnFacadeMixin:
             )
             if admission.early_result is not None:
                 carry_unadmitted_user_message(
-                    admission.early_result, user_message, persist_user_message,
+                    admission.early_result, None if admission.input_already_stored else user_message, persist_user_message,
                     timestamp=persist_user_timestamp, display_kind=persist_user_display_kind,
                     display_metadata=persist_user_display_metadata, platform_id=persist_user_platform_id,
                 )
@@ -152,6 +156,11 @@ class TurnFacadeMixin:
                 start_task_run(
                     **task_context,
                     parent_session_id=getattr(self, "_parent_session_id", None) or "",
+                    # A review fork shares the user's session and platform: name its work kind.
+                    entrypoint=(
+                        "background_review"
+                        if isinstance(self, TurnFacadeMixin) and self._turn_origin == "background_review" else ""
+                    ),
                 )
                 task_started = True
             # Ambient Nous Portal tagging: every LLM call in this turn (loop, compression,
@@ -186,6 +195,7 @@ class TurnFacadeMixin:
                         turn_author=turn_author,
                         title_user_message=title_user_message,
                         prelude=prelude,
+                        hold_silence_reply=hold_silence_reply,
                     )
                 finally:
                     # Post-loop relay/task finalization must not receive a late refresh interrupt;

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { en } from '@/i18n/en'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $connectionWires, recordConnectionWire } from '@/store/connection-wire'
+import type * as Gateway from '@/store/gateway'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection, $sessions } from '@/store/session'
 import { $sessionStates } from '@/store/session-states'
@@ -82,6 +83,49 @@ afterEach(() => {
 })
 
 describe('submission intent destinations', () => {
+  it('wakes a sleeping tile owner for attachment staging before prompt.submit', async () => {
+    const { $connectionsRegistry } = await import('@/store/connection-registry-state')
+    const gateway = await vi.importActual<typeof Gateway>('@/store/gateway')
+    const { deps } = setup()
+    const owner = { connectionId: 'owl', profile: 'research' }
+    const original = window.hermesDesktop
+    const { HermesGateway } = await import('@/hermes')
+    const getConnectionFor = vi.fn(async () => ({ port: 6161, profile: owner.profile, token: 'fixture' }))
+    window.hermesDesktop = { ...original, getConnectionFor, getGatewayWsUrlFor: async () => 'ws://localhost:6161/ws' } as never
+    let connected = false
+    vi.spyOn(HermesGateway.prototype, 'connect').mockImplementation(async () => { connected = true })
+    vi.spyOn(HermesGateway.prototype, 'connectionState', 'get').mockImplementation(() => connected ? 'open' : 'closed')
+    const request = vi.spyOn(HermesGateway.prototype, 'request').mockImplementation(async (method: string, params?: Record<string, unknown>) =>
+      (method === 'prompt.submit' ? { admission_id: params?.submission_id, status: 'started' } : { status: 'complete' }) as never
+    )
+    $sessions.set([{ id: 'stored-a', connection_id: owner.connectionId, profile: owner.profile }] as never)
+    $connectionsRegistry.set({
+      connections: [{ id: 'owl', kind: 'cloud', label: 'Owl', cloudAccountId: 'acct', cloudMachineId: 'm1' }],
+      primary: 'local', secureTokenStorage: true, version: 2
+    } as never)
+    wire.request.mockImplementation(gateway.requestGatewayForAgent)
+    const send = renderHook(() => useSubmitPrompt({
+      ...deps,
+      syncAttachmentsForSubmit: async (sessionId, attachments, options) => {
+        await options!.requestGateway!('file.attach', { session_id: sessionId })
+        return { sessionId, attachments }
+      }
+    }))
+    try {
+      await expect(gateway.requestGatewayForAgent('owl', 'research', 'session.usage')).rejects.toThrow(/asleep/)
+      expect(getConnectionFor).not.toHaveBeenCalled()
+      await act(async () => {
+        expect(await send.result.current('read', { attachments: [{ id: 'a', kind: 'file', label: 'a.txt', path: '/a.txt' }] })).toBe(true)
+      })
+      expect(getConnectionFor).toHaveBeenCalledWith({ ...owner, wake: true })
+      expect(request.mock.calls.map(([method]) => method)).toEqual(['file.attach', 'prompt.submit'])
+    } finally {
+      gateway.closeSecondaryGateways()
+      $connectionsRegistry.set(null)
+      window.hermesDesktop = original
+    }
+  })
+
   // N7 (ported from #135061): two panes in one window are enough. The owner replays a known
   // submission id as `terminal`, so a new message adopting the uncertain send's id would vanish.
   it('separate mounted composers submit identical text as distinct intents while an explicit retry retains its payload', async () => {

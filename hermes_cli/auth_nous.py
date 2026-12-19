@@ -19,6 +19,8 @@ from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, List, Optional
 from urllib.parse import urlparse
+from agent.proxy_bypass import is_loopback_host
+from hermes_cli import hosting
 from hermes_cli.auth_codex import _pool_entries
 from hermes_cli.auth_constants import (
     _decode_jwt_claims, AUTH_LOCK_TIMEOUT_SECONDS, AuthError, DEFAULT_NOUS_CLIENT_ID,
@@ -88,9 +90,9 @@ _NOUS_STALE_PORTAL_HOSTS: frozenset[str] = frozenset({"api.nousresearch.com"})
 #: response (its refresh-session horizon, which slides on rotation) replaces this estimate.
 NOUS_DEVICE_CODE_GRANT_LIFETIME_DAYS = 30
 
-#: How far ahead of the deadline ``hermes auth status nous`` flags the grant, so an operator
-#: sees the expiry while a re-login is still possible unattended.
-_NOUS_GRANT_EXPIRY_WARN_SECONDS = 3 * 24 * 3600
+#: How far ahead of the deadline the grant is flagged: a week, the Portal's warning window before
+#: its one-year cap on a refreshing sign-in (``refresh_token_expires_in`` is then the time left).
+_NOUS_GRANT_EXPIRY_WARN_SECONDS = 7 * 24 * 3600
 
 
 def _apply_nous_grant_expiry(status: dict[str, Any], state: dict[str, Any]) -> None:
@@ -316,13 +318,12 @@ def _scope_values(raw_scope: Any) -> set[str]:
 
 def nous_install_scope(base: Any = None) -> str:
     """The scope the install's own Nous login asks for: *base* (default ``inference:invoke``) plus
-    ``cloud_agents:manage``, except on a Hermes Cloud machine (``hosting.on_hermes_cloud_machine``),
+    ``cloud_agents:manage``, except on a Hermes Cloud machine (``hosting.hosted_by_nous_cloud``),
     which never asks for it so it does not hold its teammates' machines by default."""
-    from hermes_cli.hosting import on_hermes_cloud_machine
-
+    # A dashboard client id is not a hosting marker: dashboard register writes one on self-hosts too.
     parts = base.split() if isinstance(base, str) and base.strip() else DEFAULT_NOUS_SCOPE.split()
     parts = [p for p in parts if p != NOUS_CLOUD_AGENTS_MANAGE_SCOPE]
-    if not on_hermes_cloud_machine():
+    if not hosting.hosted_by_nous_cloud():
         parts.append(NOUS_CLOUD_AGENTS_MANAGE_SCOPE)
     return " ".join(dict.fromkeys(parts))
 
@@ -334,9 +335,7 @@ def nous_refresh_scope(granted: Any) -> Optional[str]:
     the stored scope, which is what gets saved, and the next refresh asks again (one request per
     refresh, never an error or a re-login). Such a login shows ``cloud_scope_required`` on the
     Machines page (``cloud_agents.machines``) until it signs in again."""
-    from hermes_cli.hosting import on_hermes_cloud_machine
-
-    if on_hermes_cloud_machine() or NOUS_CLOUD_AGENTS_MANAGE_SCOPE in _scope_values(granted):
+    if hosting.hosted_by_nous_cloud() or NOUS_CLOUD_AGENTS_MANAGE_SCOPE in _scope_values(granted):
         return None
     return nous_install_scope(granted)
 
@@ -1003,9 +1002,18 @@ def _healed_nous_inference_url(refreshed: dict[str, Any]) -> str:
 
 
 def _nous_http_client(timeout_seconds: float, verify: Any) -> httpx.Client:
-    return httpx.Client(
-        timeout=httpx.Timeout(timeout_seconds), headers={"Accept": "application/json"},
-        verify=verify)
+    """Plaintext loopback requests go direct; HTTPS and remote HTTP keep environment proxies."""
+    # The plugin publication worker imports auth without HTTPX installed.
+    factory = httpx.Client
+    if isinstance(factory, type) and hasattr(factory, "_transport_for_url"):
+        class _LoopbackDirectClient(factory):
+            def _transport_for_url(self, url: httpx.URL) -> httpx.BaseTransport:
+                if url.scheme == "http" and is_loopback_host(url.host):
+                    return self._transport
+                return super()._transport_for_url(url)
+
+        factory = _LoopbackDirectClient
+    return factory(timeout=httpx.Timeout(timeout_seconds), headers={"Accept": "application/json"}, verify=verify)
 
 
 def _model_priority(mid: str) -> tuple:

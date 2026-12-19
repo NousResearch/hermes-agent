@@ -567,6 +567,8 @@ class GatewayTurnPrepareMixin:
         from gateway.run_loop_acceptance import loop_tick_is_current
         if not await loop_tick_is_current(self, event, session_entry.session_id):
             return  # its /loop was stopped or replaced while the tick waited in the queue
+        if not await self._goal_continuation_is_current(event, session_entry):  # ty: ignore[unresolved-attribute]  # GatewayRunner mixin
+            return
         return source, session_entry, session_key
 
     async def _hmwa_heal_telegram_topic_binding(self, source, session_entry, session_key):

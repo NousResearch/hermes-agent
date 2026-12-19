@@ -242,7 +242,7 @@ class TestLooksLikeGitUrl:
 
         workdir = tmp_path / "work"
         workdir.mkdir()
-        staged, _provenance = _stage_source("https://example.invalid/demo.git", workdir)
+        staged, _provenance, _revision = _stage_source("https://example.invalid/demo.git", workdir)
 
         assert saw_read_only_objects == [True]
         assert not (staged / ".git").exists()

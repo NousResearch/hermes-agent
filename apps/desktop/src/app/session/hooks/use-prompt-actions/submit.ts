@@ -25,13 +25,16 @@ import {
 } from '@/store/composer'
 import { queuePausedOnLostTurn, serverOwnsComposerQueue } from '@/store/composer-queue'
 import { takeFreshSubmissionId } from '@/store/fresh-submission-ids'
+import { retainGatewayForAgent } from '@/store/gateway'
 import { $hudMode } from '@/store/hud'
 import { noteSentMessage } from '@/store/ia-first-result'
 import { noteDesktopChatSession } from '@/store/native-notifications'
-import { clearNotifications, notify, notifyError } from '@/store/notifications'
+import { clearNotifications, diskFullNotificationKey, isDiskFullError, notify, notifyError } from '@/store/notifications'
 import { consumePendingCredentialWarning, requestDesktopOnboarding } from '@/store/onboarding'
 import { trackPendingSubmission } from '@/store/pending-submissions'
+import { flushPresenceForSubmit } from '@/store/presence'
 import { isStoredTranscriptReadOnly } from '@/store/read-only-transcript'
+import { replyToWire } from '@/store/reply-target'
 import {
   $activeSessionId,
   $sessions,
@@ -45,8 +48,8 @@ import {
 } from '@/store/session'
 import { isSessionNotFoundError } from '@/store/session-gone-latch'
 import { recordSessionSubmitScope } from '@/store/session-live-source'
-import { profileScopeForSessionOwner } from '@/store/session-request-router'
-import { $sessionStates, $sessionTiles } from '@/store/session-states'
+import { isSessionOwnerRoute, profileScopeForSessionOwner, type SessionOwnerScope } from '@/store/session-request-router'
+import { $sessionStates, $sessionTiles, knownOwnerForSession } from '@/store/session-states'
 import { $failedSendRollsBack } from '@/store/shell-policy'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -80,9 +83,11 @@ import {
   ownershipErrorSurface,
   refusalDroppedImages,
   releaseSubmitInFlight,
+  reportUncertainDelivery,
   SessionRecoveryAborted,
   type SubmitTextOptions,
   submitWithAgentNoteFallback,
+  submitWithReplyToFallback,
   withSessionBusyRetry,
   withSessionNotFoundResume
 } from './utils'
@@ -279,8 +284,17 @@ function handleSubmitCatch(params: {
     return false
   }
 
+  // A refused send on a full disk replaces the toast that session's terminal failure already
+  // raised on its backend, instead of stacking one per retry beside it. An unknown owner falls
+  // to notifyError's own backend default.
+  const owner = knownOwnerForSession(params.failedSessionId)
+  const refusal =
+    isSessionOwnerRoute(owner) && isDiskFullError(params.err, params.copy.promptFailed)
+      ? { id: diskFullNotificationKey(owner.connectionId, owner.profile) }
+      : undefined
+
   if (params.queueAdmission) {
-    notifyError(params.err, params.copy.promptFailed)
+    notifyError(params.err, params.copy.promptFailed, refusal)
 
     return false
   }
@@ -302,7 +316,7 @@ function handleSubmitCatch(params: {
   }
 
   if (params.targetIsCurrentView()) {
-    notifyError(params.err, params.copy.promptFailed)
+    notifyError(params.err, params.copy.promptFailed, refusal)
   }
 
   return false
@@ -348,6 +362,14 @@ function runtimeProvenForTarget(
 
 // The draft's Enter clock comes down with its turn, unless a later turn has set its own since.
 const clearOwnClock = (enteredAt: number) => (current: null | number) => (current === enteredAt ? null : current)
+
+// Keep the owner's socket through staging until prompt.submit takes its turn
+// lease. Eager uploads and polls outside a send cannot wake the machine.
+function retainForStaging(owner: SessionOwnerScope) {
+  return isSessionOwnerRoute(owner)
+    ? retainGatewayForAgent(owner.connectionId, owner.profile, { userTurn: true })
+    : undefined
+}
 
 // Attachments that need no upload: a retry's already-staged ones, or none at all. Answered without
 // an await, so a text-only send leaves in the Enter task ahead of the render it queued (an await
@@ -412,7 +434,8 @@ function seedSubmitTurn(
     // and the settle paths clear it as before. `??` on our side too:
     // a queued send that loses the settle race against a still-live
     // turn must not restart that turn's clock.
-    turnStartedAt: state.turnStartedAt ?? enteredAt
+    turnStartedAt: state.turnStartedAt ?? enteredAt,
+    submittedTurnAt: enteredAt
   }
 }
 
@@ -463,21 +486,39 @@ function pausedOnLostTurn(storedSessionId: null | string | undefined, runtimeId:
   return Boolean(queueKey && queuePausedOnLostTurn(queueKey))
 }
 
-/** Whether a send to an owner-held queue is admitted behind work instead of starting a turn: a
- *  drain, a target mid-turn, or an owner FIFO paused on a lost turn. That last one holds every
- *  new send until the user's Discard; arming it as a turn start showed Stop on an idle session,
- *  since no turn goes live and the owner's running=false reads as a pre-start report. */
-function admitsToOwnerQueue(
+/** Capture the running turn before uploads. A slow attachment must never stop a successor.
+ *  Drains and lost-turn holds are queue admissions, not optimistic turn starts. */
+function submissionRoute(
   options: SubmitTextOptions | undefined,
-  guardSessionId: null | string,
+  sessionId: null | string,
   foregroundBusy: boolean,
   selectedStoredSessionId: null | string
-): boolean {
-  return Boolean(
-    options?.fromQueue ||
-      isTargetSessionBusy($sessionStates.get(), guardSessionId, foregroundBusy) ||
-      pausedOnLostTurn(options?.storedSessionId ?? (options?.sessionId ? null : selectedStoredSessionId), guardSessionId)
+) {
+  const serverQueue = serverOwnsComposerQueue(options?.storedSessionId ?? sessionId)
+  const states = $sessionStates.get()
+  const busy = isTargetSessionBusy(states, sessionId, foregroundBusy)
+  const interruptId = serverQueue && options?.interruptTurn && sessionId ? states[sessionId]?.turnAdmissionId : null
+  // Preserve the running turn while staging, even though the wire requests priority.
+  const queueAdmission = serverQueue && Boolean(
+    interruptId || options?.fromQueue || busy ||
+      pausedOnLostTurn(options?.storedSessionId ?? (options?.sessionId ? null : selectedStoredSessionId), sessionId)
   )
+
+  const delivery = interruptId
+    ? { interrupt_admission_id: interruptId }
+    : options?.fromQueue || queueAdmission ? { queued: true } : {}
+
+  // The original stream stays live until acceptance. A newer start event wins a late ACK.
+  function showAcceptedInterrupt(
+    result: SubmitReceipt, id: string, stored: string | null | undefined,
+    update: SubmitPromptDeps['updateSessionState'], seed: (state: ClientSessionState) => ClientSessionState
+  ) {
+    if (interruptId && result.status === 'queued') {
+      update(id, state => state.turnAdmissionId === interruptId ? seed(state) : state, stored)
+    }
+  }
+
+  return { showAcceptedInterrupt, delivery, queueAdmission, blocked: !serverQueue && !options?.fromQueue && busy }
 }
 
 function isPreAdmissionRefusal(error: unknown): boolean {
@@ -499,6 +540,27 @@ function noteAcceptedPromptSubmit(receiptSessionId: string): void {
 /** The first large-paste preview among the attachments (titler input only). */
 function firstTitlePreview(attachments: ComposerAttachment[]): string | undefined {
   return attachments.find(a => typeof a.titlePreview === 'string' && a.titlePreview.trim())?.titlePreview
+}
+
+// Mark ambiguous transport failures only at the prompt boundary, never during staging, and flush
+// presence at most once per user-initiated submit so busy retries do not spam reports.
+function createPromptSender(
+  requestGateway: SubmitPromptDeps['requestGateway'],
+  options?: SubmitTextOptions
+): (sent: Record<string, unknown>) => Promise<SubmitReceipt> {
+  let presenceFlushed = false
+
+  return sent => {
+    if (!presenceFlushed && !options?.fromQueue && options?.displayKind !== 'hidden') {
+      presenceFlushed = true
+      flushPresenceForSubmit()
+    }
+
+    return requestGateway<SubmitReceipt>('prompt.submit', sent, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS).catch(error => {
+      reportUncertainDelivery(error, options)
+      throw error
+    })
+  }
 }
 
 export function useSubmitPrompt(deps: SubmitPromptDeps) {
@@ -565,7 +627,6 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       }
 
       const visibleText = sanitizeComposerInput(transportRaw).trim()
-      const hasImage = attachments.some(a => a.kind === 'image')
 
       // Refs are recomputed after sync (file.attach rewrites @file: refs to
       // workspace-relative paths the remote gateway can resolve). Seed the
@@ -603,20 +664,11 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       // not the foreground flag: an explicit target (tile, queue drain) is
       // frequently not the session on screen, so the foreground flag would gate
       // one session's send on another session's turn.
-      const hasSendable = Boolean(visibleText || attachments.length || hasImage)
+      const { showAcceptedInterrupt, delivery, queueAdmission, blocked } = submissionRoute(
+        options, options?.sessionId ?? activeSessionIdRef.current, busyRef.current, selectedStoredSessionIdRef.current
+      )
 
-      const guardSessionId = options?.sessionId ?? activeSessionIdRef.current
-      const serverQueue = serverOwnsComposerQueue(options?.storedSessionId ?? guardSessionId)
-
-      const queueAdmission =
-        serverQueue && admitsToOwnerQueue(options, guardSessionId, busyRef.current, selectedStoredSessionIdRef.current)
-
-      if (
-        !hasSendable ||
-        (!serverQueue &&
-          !options?.fromQueue &&
-          isTargetSessionBusy($sessionStates.get(), guardSessionId, busyRef.current))
-      ) {
+      if (blocked || (!visibleText && !attachments.length)) {
         return false
       }
 
@@ -881,7 +933,9 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         timestamp: submittedAt,
         attachmentRefs,
         // Said aloud as an aside's follow-up: the row the backend stores carries the same flag.
-        ...(options?.voiceAside && { voiceAside: true as const })
+        ...(options?.voiceAside && { voiceAside: true as const }),
+        // The quote header paints immediately; the stored row carries the same metadata.
+        ...(options?.replyTo && { replyTo: options.replyTo })
       })
 
       const releaseBusy = () => {
@@ -1302,15 +1356,14 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       }
 
       let acceptedByServer = false
+      let releaseStaging: (() => void) | undefined
       try {
-        // Attach runs BEFORE prompt.submit, so a stale runtime id fails there
-        // first and submit's own recovery never runs — that asymmetry is why
-        // plain text survived sleep/wake but images reported "session not
-        // found". The attach path recovers and reports the live id back here.
+        // Attach may recover a stale runtime before prompt.submit; use the live id it returns.
         let attachResult = attachmentsAlreadyStaged(sessionId, attachments, retained)
 
         if (!attachResult) {
           settleCreatedView('publish') // Uploads wait; a held new-chat view goes up first.
+          releaseStaging = await retainForStaging(destination.owner)
           attachResult = await syncAttachmentsForSubmit(sessionId, attachments, {
             updateComposerAttachments: usingComposerAttachments,
             storedSessionId: targetStoredSessionId,
@@ -1319,8 +1372,6 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         }
 
         const syncedAttachments = attachResult.attachments
-        // Always a live string; pin it so TS narrows past the outer
-        // `string | null` sessionId binding for prompt.submit.
         const liveSessionId = attachResult.sessionId
 
         sessionId = liveSessionId
@@ -1377,7 +1428,8 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           // the next turn untouched — without it, losing the settle race
           // (client saw idle, server still unwinding) redirects or interrupts
           // the live turn with text the user explicitly queued.
-          ...((options?.fromQueue || queueAdmission) && { queued: true }),
+          ...delivery,
+          ...(options?.replyTo && { reply_to: replyToWire(options.replyTo) }),
           ...(titlePreview && { title_preview: titlePreview })
         })
 
@@ -1399,11 +1451,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           return abortForSessionSwitch(liveSessionId)
         }
 
-        // On sleep/wake the gateway's in-memory session may have been cleared
-        // while the desktop app still holds the old session ID. The shared
-        // resolver re-registers the stored session and retries once; every
-        // other session-scoped RPC (attach, /compress, rewind, interrupt) goes
-        // through the same helper so one policy covers the whole bug class.
+        const sendPrompt = createPromptSender(requestGateway, options)
         let submitErr: unknown = null
         let legacyAccepted = false
         // The identity the backend actually accepted: the live runtime id,
@@ -1430,7 +1478,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
                 try {
                   return await submitWithAgentNoteFallback(params, sent =>
-                    requestGateway<SubmitReceipt>('prompt.submit', sent, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS)
+                    submitWithReplyToFallback(sent, sendPrompt)
                   )
                 } catch (error) {
                   // A retry whose payload no longer matches its admitted original (an attachment send
@@ -1456,7 +1504,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
                   try {
                     result = await submitWithAgentNoteFallback(legacyParams, sent =>
-                      requestGateway<SubmitReceipt>('prompt.submit', sent, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS)
+                      submitWithReplyToFallback(sent, sendPrompt)
                     )
                   } catch (legacyError) {
                     // "session not found" is refused before admission: nothing ran under this identityless
@@ -1602,11 +1650,13 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           }
 
           if (!applySubmitReceipt(result, receiptSessionId)) {
+            options?.onDeliveryUnknown?.()
             return false
           }
 
           acceptedRuntimeSessionId = receiptSessionId
           acceptedByServer = true
+          showAcceptedInterrupt(result, receiptSessionId, targetStoredSessionId, updateSessionState, seedTurn)
           noteAcceptedPromptSubmit(receiptSessionId)
         } catch (firstErr) {
           if (firstErr instanceof SessionRecoveryAborted) {
@@ -1675,6 +1725,8 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           updateSessionState,
           usingComposerAttachments
         })
+      } finally {
+        releaseStaging?.()
       }
     },
     [

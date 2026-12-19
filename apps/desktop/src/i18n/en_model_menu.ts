@@ -34,12 +34,16 @@ export const enModelMenu: Translations['shell']['modelMenu'] = {
   allowanceRemaining: (percent: string) => `${percent}% remaining`,
   modelShares: 'Share of usage by model',
   usageUnavailable: 'Usage temporarily unavailable',
+  usageLastKnown: (percent: number, ago: string) => `${percent}% left as of ${ago}`,
   usageLeft: (percent: number, time: null | string) =>
     time ? `${percent}% left · resets ${time}` : `${percent}% left`,
   poolAccounts: (count: number) => `${count} ${count === 1 ? 'account' : 'accounts'}`,
   poolLimited: (limited: number, total: number) => `${limited}/${total} accounts limited`,
   poolAccount: (number: number) => `Account ${number}`,
   poolUnknown: 'Usage unavailable',
+  sessionExpired: 'Session expired',
+  sessionExpiredDetail: 'Your session expired. Reconnect to resume.',
+  signInExpired: (provider: string) => (provider ? `${provider} sign-in expired` : 'Sign-in expired'),
   poolUnavailable: 'Sign in again',
   usageTip: (provider: string) => `${provider} is close to its usage limit.`,
   usageWindow: (label: string, percent: number, time: null | string) =>

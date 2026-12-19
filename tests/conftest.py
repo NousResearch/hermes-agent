@@ -30,6 +30,7 @@ import sqlite3
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -448,6 +449,10 @@ def _hermetic_environment(tmp_path, tmp_path_factory, monkeypatch):
     monkeypatch.setenv("LANG", "C.UTF-8")
     monkeypatch.setenv("LC_ALL", "C.UTF-8")
     monkeypatch.setenv("PYTHONHASHSEED", "0")
+    # libc reads TZ only at tzset(); without this the process keeps the host zone until some
+    # call (glibc mktime) re-reads it mid-test, so two reads of "local time" in one test disagree.
+    if hasattr(time, "tzset"):
+        time.tzset()
 
     # 4b. Disable AWS IMDS lookups. Without this, any test that ends up
     #     calling has_aws_credentials() / resolve_aws_auth_env_var()

@@ -31,7 +31,7 @@ export interface PackageUpdateGatewaysDeps {
   /** Stops this app's own backends before the swap. */
   teardown: () => void | Promise<void>
   /** Brings them back after an update that failed before the app quit. */
-  restore: () => Promise<void>
+  restore: (mode?: 'store-rollback') => Promise<void>
   run?: typeof runAppInstallerChecker
   record?: string
   /** Wait this long for the package's paused gateways to exit, and fail if any is still running. */
@@ -115,7 +115,7 @@ export function packageUpdateGateways(deps: PackageUpdateGatewaysDeps): PackageU
         result = parse(await call('cancel', []))
       }
 
-      await deps.restore()
+      await deps.restore(wait ? 'store-rollback' : undefined)
       const gateways = result?.gateways
 
       if (result?.marker_withdrawn === false) {

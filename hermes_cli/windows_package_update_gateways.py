@@ -138,6 +138,40 @@ def _wait_for_release(own_package: str, owner_pid: int, wait_seconds: float) -> 
     return remaining
 
 
+def _pause_gateway(gateway: PackageGateway, record: Path, result: dict) -> None:
+    from gateway.control_socket import UPDATE_PAUSE_CLIENT_TIMEOUT, pause_gateway_for_update, query_gateway_control_checked
+    from utils import atomic_json_write
+
+    # An idle gateway can exit (and its PID be reused) before the reply reaches us.
+    started = _process_started(gateway.pid)
+    sessions_only, idle_exit = _gateway_mode(gateway.home, gateway.pid)
+    entry = {"pid": gateway.pid, "started": started, "profile": gateway.profile, "home": str(gateway.home),
+             "paused": False, "sessions_only": sessions_only, "idle_exit": idle_exit, "waiting_on": 0}
+    result["gateways"].append(entry)
+    fence = result.get("fence")
+    if fence is None:
+        ack = pause_gateway_for_update(gateway.home)
+    else:
+        if started is None:
+            return  # no safe target; the package scan still counts any live process
+        # Desktop may kill this helper mid-call, or the reply may be lost. Record the intent
+        # before sending, but never tell the relaunch waiter an unconfirmed pause was accepted.
+        entry["store_pause"] = fence
+        atomic_json_write(record, result, ensure_ascii=True)
+        ack, reached = query_gateway_control_checked(
+            gateway.home, "pause-for-update", timeout=UPDATE_PAUSE_CLIENT_TIMEOUT,
+            params={"store_pause": fence, "pid": gateway.pid, "started": started})
+        if reached and ack is None:
+            return  # only this attempt's cancel may undo an ambiguous delivery
+    if ack and (ack.get("pausing") or ack.get("already_stopping")):
+        entry["paused"] = True
+        entry["waiting_on"] = len(ack.get("waiting_on") or [])  # never record user content
+    else:
+        entry.pop("store_pause", None)
+    if fence is not None or entry["paused"]:
+        atomic_json_write(record, result, ensure_ascii=True)
+
+
 def pause(owner_pid: int, record: Path, *, wait_seconds: float = 0.0) -> dict:
     """Pause every gateway of this package and record the ones that accepted for the waiter.
 
@@ -151,7 +185,6 @@ def pause(owner_pid: int, record: Path, *, wait_seconds: float = 0.0) -> dict:
     the pause, and ``gateway ensure`` does not start one. The claim ends when the app quits after
     the install, or at ``cancel``.
     """
-    from gateway.control_socket import pause_gateway_for_update
     from hermes_cli.gateway import find_profile_gateway_processes
     from hermes_cli.update_lock import claim_marker_for, withdraw_marker_claim
     from utils import atomic_json_write
@@ -175,20 +208,7 @@ def pause(owner_pid: int, record: Path, *, wait_seconds: float = 0.0) -> dict:
             withdraw_marker_claim(fence)
             raise
     for gateway in package_gateways(find_profile_gateway_processes(), own_package, _process_exe, os.environ):
-        # Read before the pause: a gateway that then exits takes its PID record with it.
-        sessions_only, idle_exit = _gateway_mode(gateway.home, gateway.pid)
-        ack = pause_gateway_for_update(gateway.home)
-        accepted = bool(ack and (ack.get("pausing") or ack.get("already_stopping")))
-        entries.append({
-            "pid": gateway.pid, "started": _process_started(gateway.pid),
-            "profile": gateway.profile, "home": str(gateway.home), "paused": accepted,
-            "sessions_only": sessions_only, "idle_exit": idle_exit,
-            # Units are named by count only: their goals and commands are user content.
-            "waiting_on": len(ack.get("waiting_on") or []) if accepted else 0,
-        })
-        # Desktop can time out the helper during the next profile's socket call.
-        if accepted:
-            atomic_json_write(record, result, ensure_ascii=True)
+        _pause_gateway(gateway, record, result)
     if wait_seconds > 0:
         result["remaining"] = _wait_for_release(own_package, owner_pid, started + wait_seconds - time.monotonic())
         result["all_exited"] = not result["remaining"]
@@ -214,20 +234,31 @@ def _restart_exited(pid: int, started: float | None, home: Path, *, idle_exit: b
 
     try:
         proc = psutil.Process(pid)
-        if started is None or abs(proc.create_time() - started) < 1.0:
+        if started is None or proc.create_time() == started:
             proc.wait(timeout=_EXIT_WAIT_SECONDS)
     except psutil.NoSuchProcess:
         pass
-    except psutil.TimeoutExpired:
+    except (psutil.Error, OSError):
         return False
     return ensure_gateway_runtime(home, timeout=_RESTART_TIMEOUT_SECONDS, idle_exit=idle_exit,
-                                  sessions_only=sessions_only).state == "ready"
+                                  sessions_only=sessions_only, replace_existing=False).state == "ready"
+
+
+def _cancel_gateway(entry: dict) -> dict | None:
+    from gateway.control_socket import UPDATE_PAUSE_CLIENT_TIMEOUT, cancel_gateway_update_pause, query_gateway_control
+
+    home = Path(entry["home"])
+    if "store_pause" not in entry:
+        return cancel_gateway_update_pause(home)
+    if _process_started(entry["pid"]) != entry["started"]:
+        return None  # already gone or unknown; never cancel a replacement's restart
+    return query_gateway_control(home, "cancel-update-pause", params={"store_pause": entry["store_pause"]},
+                                 timeout=UPDATE_PAUSE_CLIENT_TIMEOUT)
 
 
 def cancel(record: Path) -> dict:
     """Let the gateways a failed update paused keep serving, and start again the ones whose stop had
     already begun. The record stays until every one is settled: it is all that names them."""
-    from gateway.control_socket import cancel_gateway_update_pause
     from hermes_cli.update_lock import marker_holds, withdraw_marker_claim
     from utils import atomic_json_write
 
@@ -246,14 +277,14 @@ def cancel(record: Path) -> dict:
             fence_left = fence  # still ours: keep it in the record so a later cancel withdraws it
     # Every paused gateway hears the cancel before any wait or restart: one still draining could
     # otherwise finish and exit while an earlier one's stop is waited on.
-    paused = [entry for entry in recorded.get("gateways") or [] if entry.get("paused")]
-    acks = [cancel_gateway_update_pause(Path(entry["home"])) for entry in paused]
+    paused = [entry for entry in recorded.get("gateways") or [] if entry.get("paused") or "store_pause" in entry]
+    acks = [_cancel_gateway(entry) for entry in paused]
     outcomes, unsettled = [], []
     for entry, ack in zip(paused, acks):
         outcome = {"pid": entry.get("pid"), "cancelled": bool(ack and ack.get("cancelled"))}
         if ack and ack.get("plan_restored"):
             outcome["plan_restored"] = True  # back on a restart it had planned; it handles that itself
-        elif not outcome["cancelled"]:
+        elif not outcome["cancelled"] and not (ack and ack.get("not_paused")):
             outcome["restarted"] = _restart_exited(
                 int(entry["pid"]), entry.get("started"), Path(entry["home"]),
                 idle_exit=bool(entry.get("idle_exit")), sessions_only=bool(entry.get("sessions_only")))

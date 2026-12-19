@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 
 import type { runAppInstallerChecker } from '../appinstaller-checker'
+import { ensureLocalGateway, primaryGatewayLaunch } from '../local-gateway'
 
 import { packageUpdateGateways } from './package-update-gateways'
 import { packageGatewayPauseRecord } from './relaunch-waiter'
@@ -32,6 +33,34 @@ test('the package update pauses its gateways after the app backends stop, and a 
     'hermes_cli.windows_package_update_gateways cancel --record C:\\Temp\\pause.json home=C:\\Users\\me\\.hermes wait=true',
     'restore'
   ])
+})
+
+test('Store rollback reconnects without either layer replacing the new owner', async () => {
+  const endpoint = { profile_id: '/h', instance_id: 'replacement', authority_epoch: 1, runtime_protocol: 1, api_origin: 'http://127.0.0.1:1234', capabilities: ['session-authority-v1'], supervisor: 'none', code_sha: 'other' }
+  const calls: string[] = []
+  const run = (async (_python, _module, options) => {
+    calls.push(options?.args?.[0] ?? '')
+
+    return { code: 0, stdout: JSON.stringify({ all_exited: false, gateways: [] }) }
+  }) as typeof runAppInstallerChecker
+
+  const handoff = packageUpdateGateways({
+    python: 'python.exe', pythonPath: 'payload', env: {}, hermesHome: 'home', ownerPid: 77,
+    log: () => {}, run, waitForExitSeconds: 60, teardown: () => {},
+    restore: async mode => {
+      const launch = primaryGatewayLaunch(async () => { calls.push('restart'); return null }, mode)
+      const connection = await ensureLocalGateway(async () => {
+        calls.push(launch.args.join(' '))
+
+        return { code: 0, stdout: JSON.stringify({ state: 'ready', endpoint, client_code_sha: 'current' }) }
+      }, undefined, launch.restartStale)
+      assert.equal(connection.gatewayEndpoint.instance_id, 'replacement')
+    }
+  })
+
+  await assert.rejects(handoff.teardown(), /still finishing/)
+  await handoff.restore()
+  assert.deepEqual(calls, ['pause', 'cancel', 'gateway ensure --json --no-replace'])
 })
 
 test('each quitting app names its own pause record, so concurrent installs never share one', async (): Promise<void> => {

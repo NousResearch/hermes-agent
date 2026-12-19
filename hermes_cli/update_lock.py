@@ -1719,7 +1719,8 @@ def claim_marker_for(pid: int, *, path: Path | None = None) -> bytes | None:
     or at :func:`withdraw_marker_claim`. Returns the bytes written, or None when a live claim (which
     fences on its own) or an unwritable marker kept ours out."""
     path = path or update_marker_path()
-    body = f"{pid}\n{int(time.time())}\n{_identity_line(pid)}\n".encode()
+    # A delayed pause must not match a retry by the same app within the same second.
+    body = f"{pid}\n{int(time.time())}\n{_identity_line(pid)}\nstore:{secrets.token_hex(16)}\n".encode()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         if _publish_exclusive(path, body) or (_reclaim_dead(path) == "reclaimed" and _publish_exclusive(path, body)):

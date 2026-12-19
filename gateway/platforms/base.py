@@ -86,6 +86,7 @@ def transcode_to_ogg_opus(path: str, *, bitrate: str = "32k", timeout: int = 60,
     return None
 _POST_DELIVERY_CALLBACK_TIMEOUT_SECONDS = 30.0
 _DELIVERY_TAIL_TIMEOUT_SECONDS = 300.0
+_AUTO_TTS_TIMEOUT_SECONDS = 60.0
 _ERROR_NOTIFY_TIMEOUT_SECONDS = 30.0
 # History dedup is best-effort: stay well below the Discord heartbeat watchdog and fail open.
 _HISTORY_MEDIA_LOOKUP_TIMEOUT_SECONDS = 5.0
@@ -4304,6 +4305,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                     cleanup=cleanup,
                     record_delivery=_record_delivery,
                     timeout=_DELIVERY_TAIL_TIMEOUT_SECONDS,
+                    tts_timeout=_AUTO_TTS_TIMEOUT_SECONDS,
                 )
             await self._release_turn_marker(event)
             processing_ok = delivery_succeeded if delivery_attempted else (not response or voice_only)
@@ -4338,9 +4340,11 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             await self._run_processing_hook("on_processing_complete", event, ProcessingOutcome.FAILURE)
             if isinstance(e, DeliveryTailTimeoutError):
                 logger.error("[%s] delivery_tail_timeout: %s; releasing session guard and turn marker", self.name, e)
+                if not e.ledger_owned:
+                    await self._notify_turn_error(event, e)
             else:
                 logger.error("[%s] Error handling message: %s", self.name, e, exc_info=True)
-            await self._notify_turn_error(event, e)
+                await self._notify_turn_error(event, e)
             from hermes_cli.config_backend import ConfigBackendUnavailable as _outage  # this turn only
             if isinstance(e, (SystemExit, KeyboardInterrupt)) and not isinstance(e, _outage):  # rest contained
                 raise

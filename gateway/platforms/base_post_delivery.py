@@ -11,12 +11,19 @@ drain, which settles every turn no adapter task brackets (``session_ingress``).
 import asyncio
 import contextlib
 import inspect
+import logging
 import os
 from typing import Any, Callable
+
+logger = logging.getLogger("gateway.platforms.base")
 
 
 class DeliveryTailTimeoutError(TimeoutError):
     """Raised when the post-agent delivery tail exceeds its timeout budget."""
+
+    def __init__(self, message: str, *, ledger_owned: bool = False) -> None:
+        super().__init__(message)
+        self.ledger_owned = ledger_owned
 
 
 def turn_run_generation(event: Any) -> int | None:
@@ -52,9 +59,22 @@ async def deliver_response_tail(
     cleanup: contextlib.ExitStack,
     record_delivery: Callable[[Any], None],
     timeout: float | None,
+    tts_timeout: float | None = None,
 ) -> None:
-    """Run the post-agent delivery tail under a single timeout budget."""
+    """Run the post-agent delivery tail under a single timeout budget.
+
+    Auto-TTS runs under its own shorter sub-budget so a stalled voice synthesis
+    or playback falls through to the text reply it accompanies (base_auto_tts.py:60)
+    instead of consuming the tail budget and dropping the text.
+    """
     delivery_attempted = False
+    effective_timeout = timeout if (timeout is not None and timeout > 0) else None
+    effective_tts_timeout = tts_timeout if (tts_timeout is not None and tts_timeout > 0) else None
+    if effective_timeout is not None:
+        half_tail = effective_timeout * 0.5
+        effective_tts_timeout = (
+            half_tail if effective_tts_timeout is None else min(effective_tts_timeout, half_tail)
+        )
 
     def _track_delivery(result: Any) -> None:
         nonlocal delivery_attempted
@@ -62,20 +82,26 @@ async def deliver_response_tail(
             delivery_attempted = True
         record_delivery(result)
 
-    async def _run_tail() -> None:
-        extracted = await adapter._extract_response_content(
-            response, event, session_key, is_ephemeral_response=is_ephemeral_response, cleanup=cleanup)
-        text_content, media_files = extracted.text_content, extracted.media_files
+    async def _run_auto_tts(text_content: str, media_files: list[Any]) -> tuple[list[str], bool]:
         tts_paths: list[str] = []
         tts_requested_path: str | None = None
-        if adapter._wants_auto_tts(event, session_key, interrupt_event, text_content, media_files):
-            tts_paths, tts_requested_path = await adapter._synthesize_auto_tts(text_content, event.source)
-        # TTS plays before text; generated files are removed even on timeout/cancellation.
         tts_caption_delivered = False
+        if not adapter._wants_auto_tts(event, session_key, interrupt_event, text_content, media_files):
+            return tts_paths, tts_caption_delivered
         try:
-            for tts_index, tts_path in enumerate(tts_paths):
-                tts_caption_delivered |= await adapter._play_tts_file(
-                    event, text_content, tts_path, tts_index == 0, final_thread_metadata, _track_delivery)
+            async def _synthesize_and_play() -> None:
+                nonlocal tts_paths, tts_requested_path, tts_caption_delivered
+                tts_paths, tts_requested_path = await adapter._synthesize_auto_tts(text_content, event.source)
+                for tts_index, tts_path in enumerate(tts_paths):
+                    tts_caption_delivered |= await adapter._play_tts_file(
+                        event, text_content, tts_path, tts_index == 0, final_thread_metadata, _track_delivery)
+
+            await asyncio.wait_for(_synthesize_and_play(), timeout=effective_tts_timeout)
+        except TimeoutError:
+            logger.warning(
+                "[%s] auto_tts_timeout: auto-TTS for session %s exceeded %.1fs; falling back to text delivery",
+                adapter.name, session_key, effective_tts_timeout,
+            )
         finally:
             for tts_path in tts_paths:
                 with contextlib.suppress(OSError):
@@ -83,6 +109,13 @@ async def deliver_response_tail(
             if not tts_paths and tts_requested_path is not None:
                 with contextlib.suppress(OSError):
                     os.remove(tts_requested_path)
+        return tts_paths, tts_caption_delivered
+
+    async def _run_tail() -> None:
+        extracted = await adapter._extract_response_content(
+            response, event, session_key, is_ephemeral_response=is_ephemeral_response, cleanup=cleanup)
+        text_content, media_files = extracted.text_content, extracted.media_files
+        tts_paths, tts_caption_delivered = await _run_auto_tts(text_content, media_files)
         # Suspend the typing refresh before the first delivery attempt (#117300).
         if (text_content or extracted.images or extracted.media_files or extracted.local_files
                 or tts_paths or tts_caption_delivered):
@@ -96,10 +129,13 @@ async def deliver_response_tail(
             anything_sent=delivery_attempted or tts_caption_delivered or voice_only,
             record_delivery=_track_delivery)
 
-    effective_timeout = timeout if (timeout is not None and timeout > 0) else None
+    event._delivery_ledger_settled_error = False
     try:
         await asyncio.wait_for(_run_tail(), timeout=effective_timeout)
     except TimeoutError as exc:
+        ledger_owned = bool(getattr(event, "_delivery_ledger_settled_error", False))
+        event._delivery_ledger_settled_error = False
         raise DeliveryTailTimeoutError(
-            f"delivery tail for session {session_key} exceeded {effective_timeout:.1f}s"
+            f"delivery tail for session {session_key} exceeded {effective_timeout:.1f}s",
+            ledger_owned=ledger_owned,
         ) from exc

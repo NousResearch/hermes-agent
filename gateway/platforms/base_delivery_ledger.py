@@ -26,7 +26,20 @@ async def ledger_bracket(adapter: Any, event: Any, session_key: str, text_conten
     obligation_id = await adapter._record_delivery_obligation(
         event, session_key, text_content, delivery_adapter, is_ephemeral_response,
         routing_metadata=send_metadata)
-    result = await send(delivery_adapter, obligation_id, send_metadata)
+    try:
+        result = await send(delivery_adapter, obligation_id, send_metadata)
+    except BaseException as exc:
+        if obligation_id is not None:
+            from gateway.platforms.base import SendResult
+            error = (
+                "Timed out: final send may not have landed"
+                if isinstance(exc, asyncio.CancelledError)
+                else (str(exc) or type(exc).__name__)
+            )
+            await adapter._finalize_delivery_obligation(
+                obligation_id, SendResult(success=False, error=error), event, delivery_adapter)
+            event._delivery_ledger_settled_error = True
+        raise
     if obligation_id is not None:
         await adapter._finalize_delivery_obligation(obligation_id, result, event, delivery_adapter)
     return result, delivery_adapter

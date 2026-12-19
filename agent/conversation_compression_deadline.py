@@ -11,6 +11,7 @@ fence instead of adding the configured limit to the time they started waiting.
 from __future__ import annotations
 
 import contextlib
+import math
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
@@ -90,9 +91,12 @@ def resolve_context_compression_hard_ceiling(compression_cfg: Optional[dict] = N
             raw = load_config()
             maybe = raw.get("compression", {}) if isinstance(raw, dict) else {}
             cfg = maybe if isinstance(maybe, dict) else {}
-    with contextlib.suppress(TypeError, ValueError, AttributeError):
-        value = float(cfg.get("context_hard_ceiling_seconds") or 0)
-        return value if value > 0 else 0.0
+    raw_val = cfg.get("context_hard_ceiling_seconds") if isinstance(cfg, dict) else None
+    if isinstance(raw_val, bool):
+        return 0.0
+    with contextlib.suppress(TypeError, ValueError, OverflowError):
+        value = float(raw_val or 0)
+        return value if math.isfinite(value) and value > 0 else 0.0
     return 0.0
 
 

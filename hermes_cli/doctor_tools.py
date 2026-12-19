@@ -518,7 +518,12 @@ def _check_tool_availability(should_fix: bool, f: Finding) -> None:
         (check_ok if status == "ok" else check_warn)(label, detail)
     for item in unavailable:
         env_vars = item.get("missing_vars") or item.get("env_vars") or []
-        detail = f"(missing {', '.join(env_vars)})" if env_vars else _TOOLSET_SETUP_HINTS.get(item["name"], "(system dependency not met)")
+        if env_vars:
+            detail = f"(missing {', '.join(env_vars)})"
+        elif item["name"] == "browser-cdp":
+            detail = "(optional: requires browser-harness and a CDP endpoint via /browser connect, browser.cdp_url or BROWSER_CDP_URL)"
+        else:
+            detail = _TOOLSET_SETUP_HINTS.get(item["name"], "(system dependency not met)")
         check_warn(item["name"], detail)
     # Only toolsets enabled for the CLI count toward the summary; default-off or
     # disabled toolsets may warn above but must not pollute it.

@@ -113,6 +113,20 @@ class TestDoctorPlatformHints:
 
 
 class TestDoctorToolAvailabilitySummary:
+    def test_optional_browser_cdp_explains_setup_without_api_key_warning(self, monkeypatch, capsys):
+        unavailable = [{"name": "browser-cdp", "env_vars": [], "tools": ["browser_cdp"]}]
+        monkeypatch.setitem(sys.modules, "tools.schemas", types.SimpleNamespace(
+            check_tool_availability=lambda: ([], unavailable),
+        ))
+        monkeypatch.setattr(doctor_tools, "_enabled_cli_toolsets_for_doctor", lambda: {"browser-cdp"})
+        monkeypatch.setattr(doctor_tools, "_apply_doctor_tool_availability_overrides", lambda a, u: (a, u))
+
+        finding = doctor_tools._check_tool_availability(False)
+
+        line = next(line for line in capsys.readouterr().out.splitlines() if "browser-cdp" in line)
+        assert "browser.cdp_url" in line and "system dependency" not in line
+        assert not any("hermes setup" in issue for issue in finding.issues)
+
     def test_missing_api_key_summary_ignores_disabled_toolsets(self, monkeypatch):
         unavailable = [
             {"name": "rl", "missing_vars": ["TINKER_API_KEY"]},

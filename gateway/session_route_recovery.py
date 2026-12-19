@@ -207,5 +207,8 @@ def follow_hand_off(authority, source, route, owner, local_owner):
         held = None
     elif local_owner != owner:
         held.source, held.route = source, route
+        if source is None or source.platform != Platform.LOCAL:
+            from gateway.user_device_bridge import release_session_devices
+            release_session_devices(authority, [local_owner])
     if held is not None or owner in authority.sessions:
         authority._publish_route(source, owner, route)

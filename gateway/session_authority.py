@@ -400,6 +400,10 @@ class SessionAuthority:
         if (live := self.sessions.get(sid)) is not None and live.route != route:
             left = live.route if live.detached else None
             live.source, live.route = source, route
+            from gateway.config import Platform
+            if source is None or source.platform != Platform.LOCAL:
+                from gateway.user_device_bridge import release_session_devices
+                release_session_devices(self, [sid])
             if left is not None:
                 forget_detached(self, left)
 

@@ -242,7 +242,7 @@ test('TUI failure does not publish or disturb a previous product, and missing pr
   expect(existsSync(path.join(source, 'ui-tui/src/entry.tsx'))).toBe(true)
 })
 
-test('web --no-typecheck skips TypeScript and default typecheck prefers tsrs with tsc fallback', async () => {
+test('web --no-typecheck skips TypeScript checking while tsrs checks without writing source', async () => {
   const base = fixture()
   const source = path.join(base, 'source')
   const icons = path.join(base, 'icons')
@@ -496,9 +496,51 @@ test('the Webapp receipt certifies its checkout inputs, not the workspace it com
     await build()
     expect(current(), `rebuilt after ${input}`).toBe(true)
   }
+  // Upgrading from an older workspace mirror prunes stale test/e2e/docs/packaging files
+  // while leaving node_modules intact (so Tailwind Oxide never scans stale tests).
+  for (const stale of [
+    'apps/desktop/src/legacy.test.ts', 'apps/desktop/src/__tests__/legacy.ts',
+    'apps/desktop/e2e/legacy.ts', 'apps/desktop/docs/legacy.md', 'apps/desktop/packaging/legacy.desktop',
+  ]) put(workspace, stale, 'stale from older mirror')
+  mirrorWebappInputs(source, workspace)
+  for (const stale of [
+    'apps/desktop/src/legacy.test.ts', 'apps/desktop/src/__tests__/legacy.ts',
+    'apps/desktop/e2e', 'apps/desktop/docs', 'apps/desktop/packaging',
+  ]) expect(existsSync(path.join(workspace, stale)), stale).toBe(false)
+  expect(existsSync(path.join(workspace, 'node_modules/vite/package.json'))).toBe(true)
   // A workspace that no longer mirrors the checkout must not publish under a current receipt.
   put(workspace, 'apps/desktop/src/main.ts', 'document.body.textContent = "stale mirror";')
   await expect(buildWebapp({ source, workspace, out })).rejects.toThrow(/does not match/)
+  expect(current()).toBe(true)
+  // A fresh file mirrored in the same timestamp tick as a same-size edit must still recopy
+  // once wall time moves >2s ahead (simulated by shifting both mtimes back equally).
+  const { statSync, utimesSync } = await import('node:fs')
+  const mainSrc = path.join(source, 'apps/desktop/src/main.ts')
+  const mainDst = path.join(workspace, 'apps/desktop/src/main.ts')
+  put(source, 'apps/desktop/src/main.ts', 'document.body.textContent = "tick-A";')
+  mirrorWebappInputs(source, workspace)
+  const srcMtime = statSync(mainSrc).mtimeMs
+  const dstMtime = statSync(mainDst).mtimeMs
+  put(source, 'apps/desktop/src/main.ts', 'document.body.textContent = "tick-B";')
+  utimesSync(mainSrc, (srcMtime - 10_000) / 1000, (srcMtime - 10_000) / 1000)
+  utimesSync(mainDst, (dstMtime - 10_000) / 1000, (dstMtime - 10_000) / 1000)
+  mirrorWebappInputs(source, workspace)
+  expect(readFileSync(mainDst, 'utf8')).toBe('document.body.textContent = "tick-B";')
+  await build()
+  expect(current()).toBe(true)
+  // Even if an edit preserves BOTH size and mtime (e.g. `cp -p` / `touch -r`),
+  // buildSourceWebapp recovers by retrying mirrorWebappInputs with trustMtime: false.
+  const { buildSourceWebapp } = await import('../apps/desktop/scripts/build-webapp.mjs')
+  const oldSec = (Date.now() - 60_000) / 1000
+  put(source, 'apps/desktop/src/main.ts', 'document.body.textContent = "same-1";')
+  utimesSync(mainSrc, oldSec, oldSec)
+  mirrorWebappInputs(source, workspace)
+  put(source, 'apps/desktop/src/main.ts', 'document.body.textContent = "same-2";')
+  utimesSync(mainSrc, oldSec, oldSec)
+  let prepareCalls = 0
+  await buildSourceWebapp({ source, workspace, prepare: () => { prepareCalls++ } })
+  expect(prepareCalls).toBe(2)
+  expect(readFileSync(mainDst, 'utf8')).toBe('document.body.textContent = "same-2";')
   expect(current()).toBe(true)
   writeFileSync(path.join(out, 'index.html'), 'damaged output')
   expect(current()).toBe(false)

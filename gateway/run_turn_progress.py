@@ -1217,7 +1217,10 @@ class GatewayTurnProgressMixin:
             logger.debug("Failed to attach session title callback", exc_info=True)
 
     def _status_callback_sync(self, event_type: str, message: str) -> None:
-        from gateway.run import _prepare_gateway_status_message, _redact_gateway_user_facing_secrets, _send_or_update_status_coro
+        from gateway.run import (
+            _non_conversational_metadata, _prepare_gateway_status_message, _redact_gateway_user_facing_secrets,
+            _send_or_update_status_coro,
+        )
         from gateway.run_status_filter import status_chat_type
         from gateway.warning_notifications import is_warning_status, render_notification
         ctx = self._ctx
@@ -1249,7 +1252,8 @@ class GatewayTurnProgressMixin:
                                                           "text": prepared})
                 return
             fut = self._schedule(
-                _send_or_update_status_coro(ctx._status_adapter, ctx._status_chat_id, status_key, prepared, ctx._status_thread_metadata),
+                _send_or_update_status_coro(ctx._status_adapter, ctx._status_chat_id, status_key, prepared,
+                                            _non_conversational_metadata(ctx._status_thread_metadata, platform=ctx.source.platform)),
                 f"status_callback ({event_type}) scheduling error",
             )
             if fut is not None and ctx._cleanup_progress:

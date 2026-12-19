@@ -83,6 +83,8 @@ from plugins.platforms.matrix.adapter_html import _latex_to_tokens, _pre_sanitiz
 from plugins.platforms.matrix.session_proxy import matrix_redaction_proxy
 from plugins.platforms.matrix.adapter_catch_up import CatchUpRateLimited, MatrixCatchUp, resolve_catch_up_window
 from plugins.platforms.matrix.adapter_sync import _is_permanent_matrix_auth_error
+from plugins.platforms.matrix.notices import MSGTYPE_NOTICE, NoticeTracker, msgtype_for_send, without_notice_flag
+from plugins.platforms.matrix.reply_fallback import _extract_reply_fallback, _split_reply_fallback, _strip_reply_fallback
 from plugins.platforms.matrix.voice_mention import ParkedVoices, VoiceGate, has_voice_marker, is_voice_event
 
 logger = logging.getLogger(__name__)
@@ -170,67 +172,6 @@ def _normalize_matrix_bang_command(text: str) -> str:
     if resolved is None:
         return text
     return f"/{resolved}{match.group(2) or ''}"
-
-
-# Reply fallback prefix: "> <@alice:example.org> quoted\n> more\n\nactual reply".
-_MATRIX_REPLY_FALLBACK_PILL_RE = re.compile(r"^>\s*<(@[^>]+)>\s*(.*)$")
-
-
-def _extract_reply_fallback(body: str) -> tuple[Optional[str], Optional[str]]:
-    """Return (quoted_text, author_mxid) from the inline reply fallback; author from the first-line pill."""
-    if not body or not body.startswith("> "):
-        return None, None
-    quoted_lines: list[str] = []
-    author_id: Optional[str] = None
-    for line in body.split("\n"):
-        if not line.startswith("> "):
-            break
-        content = line[2:]
-        if author_id is None:
-            pill_match = _MATRIX_REPLY_FALLBACK_PILL_RE.match(line)
-            if pill_match:
-                author_id = pill_match.group(1)
-                content = pill_match.group(2)  # drop the pill from the visible quote
-        quoted_lines.append(content)
-    quoted_text = "\n".join(quoted_lines).strip() or None
-    return quoted_text, author_id
-
-
-def _strip_reply_fallback(body: str) -> str:
-    """Strip the inline ``> quote\\n\\nreply`` fallback prefix; unchanged if absent."""
-    if not body or not body.startswith("> "):
-        return body
-    stripped = []
-    past_fallback = False
-    for line in body.split("\n"):
-        if not past_fallback:
-            if line.startswith("> ") or line == ">":
-                continue
-            past_fallback = True
-            if line == "":
-                continue
-        stripped.append(line)
-    return "\n".join(stripped) if stripped else body
-
-
-def _split_reply_fallback(body: str) -> tuple[str, str]:
-    """Split ``> quote\\n\\nreply`` into ``(quote_block, reply_text)``; ``("", body)`` when absent.
-
-    The two halves always concatenate back to *body* verbatim (``quote + reply == body``), so
-    callers can transform one half and rebuild the body without disturbing the other. The blank
-    separator line belongs to the quote block. Used to keep the ``> <@user:srv>`` reply pill —
-    the only mention text in a reply-to-the-bot — out of whole-body rewrites.
-    """
-    if not body or not body.startswith("> "):
-        return "", body
-    lines = body.split("\n")
-    idx = 0
-    while idx < len(lines) and (lines[idx].startswith("> ") or lines[idx] == ">"):
-        idx += 1
-    if idx < len(lines) and lines[idx] == "":
-        idx += 1  # the blank line separating the quote from the reply belongs to the quote
-    head = "\n".join(lines[:idx])
-    return (head, "") if idx >= len(lines) else (head + "\n", "\n".join(lines[idx:]))
 
 
 @dataclass(frozen=True)
@@ -688,6 +629,7 @@ class MatrixAdapter(BasePlatformAdapter):
         self._warned_encrypted_drop_rooms: set[str] = set()
         self._threads = ThreadParticipationTracker("matrix")  # require_mention bypass
         self._parked_voices = ParkedVoices()  # unmentioned voice awaiting a bare @mention
+        self._notices = NoticeTracker()  # events sent as m.notice: their edits must stay notices
         self._require_mention: bool = self._parse_require_mention(config)
         self._thread_require_mention: bool = self._parse_thread_require_mention(config)
         self._free_rooms: set[str] = _extra_csv_set(config, "free_response_rooms", "MATRIX_FREE_RESPONSE_ROOMS")
@@ -1232,9 +1174,10 @@ class MatrixAdapter(BasePlatformAdapter):
         if not content:
             return SendResult(success=True)
         last_event_id = None
+        _msgtype = msgtype_for_send(metadata)
         for chunk in self.truncate_message(
                 self.format_message(content), self.max_message_length, len_fn=self.message_len_fn):
-            msg_content = self._build_text_message_content(chunk)
+            msg_content = self._build_text_message_content(chunk, _msgtype)
             self._apply_relation_metadata(msg_content, reply_to=reply_to, metadata=metadata)
             try:
                 last_event_id = await self._send_room_message(chat_id, msg_content)
@@ -1250,6 +1193,8 @@ class MatrixAdapter(BasePlatformAdapter):
                 except Exception as retry_exc:
                     logger.error("Matrix: failed to send to %s after retry: %s", chat_id, retry_exc)
                     return SendResult(success=False, error=str(retry_exc))
+        if _msgtype == MSGTYPE_NOTICE and last_event_id:
+            self._notices.remember(last_event_id)
         return SendResult(success=True, message_id=last_event_id)
 
     async def _send_room_message(self, chat_id: str, msg_content: dict[str, Any]) -> str:
@@ -1318,8 +1263,9 @@ class MatrixAdapter(BasePlatformAdapter):
 
     async def edit_message(self, chat_id: str, message_id: str, content: str, *, finalize: bool = False) -> SendResult:
         formatted = self.format_message(content)
-        new_content = self._build_text_message_content(formatted)
-        msg_content: dict[str, Any] = {"msgtype": "m.text", "body": f"* {formatted}", "m.new_content": new_content}
+        _msgtype = self._notices.msgtype_for_edit(message_id)
+        new_content = self._build_text_message_content(formatted, _msgtype)
+        msg_content: dict[str, Any] = {"msgtype": _msgtype, "body": f"* {formatted}", "m.new_content": new_content}
         if "m.mentions" in new_content:
             msg_content["m.mentions"] = new_content["m.mentions"]
         if "formatted_body" in new_content:
@@ -1485,7 +1431,7 @@ class MatrixAdapter(BasePlatformAdapter):
         label: str) -> SendResult:
         """Send *text*, register ``make_prompt(message_id, requester, expires_at)`` under
         the resulting event, then seed the bot's reaction controls (recording their IDs)."""
-        result = await self.send(chat_id, text, metadata=metadata)
+        result = await self.send(chat_id, text, metadata=without_notice_flag(metadata))  # needs action: never m.notice
         if not result.success or not result.message_id:
             return result
         prompt = make_prompt(

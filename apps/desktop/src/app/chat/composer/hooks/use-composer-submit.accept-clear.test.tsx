@@ -273,6 +273,24 @@ it('keeps a rejected send separate from a pending drop before its chip appears',
   expect(readDraftRetry(SCOPE)?.id).toBe(sentId)
 })
 
+it('does not merge a rejected send into a new quote-only draft', async () => {
+  const { getByTestId, rerender } = render(<Harness scope={SCOPE} />)
+  const editor = getByTestId('editor')
+  typeAndSave(editor, 'first message')
+  act(() => submitDraft())
+  const sentId = lastSubmissionId
+  const next = { author: 'assistant' as const, messageId: 'next', excerpt: 'A different answer' }
+  setReplyTarget(SCOPE, next)
+  await act(async () => accept(false))
+  expect(composerPlainText(editor).trim()).toBe('')
+  expect(replyTargetFor(SCOPE)).toBe(next)
+  clearReplyTarget(SCOPE)
+  rerender(<Harness scope={OTHER} />)
+  await act(async () => rerender(<Harness scope={SCOPE} />))
+  expect(composerPlainText(editor).trim()).toBe('first message')
+  expect(readDraftRetry(SCOPE)?.id).toBe(sentId)
+})
+
 it('recovers the deferred quote only with the original draft and retry id', async () => {
   const { getByTestId, rerender } = render(<Harness scope={SCOPE} />)
   const editor = getByTestId('editor')

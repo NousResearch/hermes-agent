@@ -1946,7 +1946,7 @@ export function useSessionActions({
           prefetchedStoredSessionId = prefetchedResult.session_id || storedSessionId
 
           // The overlap reads await; skip painting if this resume went stale.
-          if (isCurrentResume() && shouldPaintSnapshot($messages.get(), localSnapshot)) {
+          if (isCurrentResume() && shouldPaintSnapshot($messages.get(), localSnapshot, prefetchedResult)) {
             setMessages(localSnapshot)
           }
         }
@@ -2244,7 +2244,7 @@ export function useSessionActions({
             reconcileAuthoritativeMessages(fallback.messages, previousMessages),
             isCurrentResume, () => $messages.get()
           )
-          if (!paintFallbackRecovery(isCurrentResume, fallbackRecovery, () => $messages.get(), setMessages)) {
+          if (!paintFallbackRecovery(isCurrentResume, fallback, fallbackRecovery, () => $messages.get(), setMessages)) {
             return
           }
         } catch (e) {

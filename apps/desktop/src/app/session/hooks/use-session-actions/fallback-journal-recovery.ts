@@ -10,13 +10,13 @@ import { tailStateFromPage, type TranscriptTailState } from '@/store/transcript-
 import type { SessionMessagesResponse } from '@/types/hermes'
 
 import { chatMessageArraysEquivalent } from './message-equivalence'
-import { losesDurableHistory } from './pending-turn-identity'
+import { missingSourceHistory } from './resume-reconcile'
 
 const FALLBACK_OLDER_PAGE_LIMIT = 4
 
 /** A history read without rows cannot replace a conversation already on screen. */
-export function shouldPaintSnapshot(current: ChatMessage[], snapshot: ChatMessage[]) {
-  return snapshot.length > 0 && !losesDurableHistory(current, snapshot) && !chatMessageArraysEquivalent(current, snapshot)
+export function shouldPaintSnapshot(current: ChatMessage[], snapshot: ChatMessage[], source: SessionMessagesResponse) {
+  return snapshot.length > 0 && !missingSourceHistory(current, source.messages) && !chatMessageArraysEquivalent(current, snapshot)
 }
 
 function olderPageMatchesJournalAnchors(older: ChatMessage[], anchors: JournalFallbackAnchors): boolean {
@@ -117,6 +117,7 @@ export async function recoverFallbackInFlightTurn(
 /** Guarded paint for `useSessionActions.resumeSession`'s REST fallback. */
 export function paintFallbackRecovery(
   isCurrent: () => boolean,
+  source: SessionMessagesResponse,
   recovered: InFlightRecoveryResult,
   currentMessages: () => ChatMessage[],
   setMessages: (messages: ChatMessage[]) => void
@@ -125,7 +126,7 @@ export function paintFallbackRecovery(
     return false
   }
 
-  if (shouldPaintSnapshot(currentMessages(), recovered.messages)) {
+  if (shouldPaintSnapshot(currentMessages(), recovered.messages, source)) {
     setMessages(recovered.messages)
   }
 

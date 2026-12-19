@@ -9098,6 +9098,7 @@ def test_config_set_details_mode_pins_all_sections(tmp_path, monkeypatch):
         "tools": "collapsed",
         "subagents": "collapsed",
         "activity": "collapsed",
+        "diffs": "collapsed",
     }
 
 

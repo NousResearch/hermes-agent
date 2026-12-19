@@ -8,7 +8,7 @@ export const slashCmdCoreEn = {
       skillCommandsAvailable: (count: string) => `${count} skill commands available — /skills to browse`,
       connectors: 'manage connector accounts (rename, add another, reconnect, remove)',
       detailsGlobal: 'set global agent detail visibility mode',
-      detailsSection: 'override one section (thinking/tools/subagents/activity)',
+      detailsSection: 'override one section (thinking/tools/subagents/activity/diffs)',
       fortune: 'show a random or daily local fortune',
       gridTest: 'open the interactive widget-grid demo',
       dialogTest: 'open a sample dialog overlay with a faked backdrop',

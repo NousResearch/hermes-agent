@@ -120,6 +120,7 @@ describe('applyDisplay', () => {
             details_mode: 'collapsed',
             sections: {
               activity: 'hidden',
+              diffs: 'collapsed',
               tools: 'expanded',
               thinking: 'expanded',
               bogus: 'expanded'
@@ -134,6 +135,7 @@ describe('applyDisplay', () => {
     expect(s.detailsMode).toBe('collapsed')
     expect(s.sections).toEqual({
       activity: 'hidden',
+      diffs: 'collapsed',
       tools: 'expanded',
       thinking: 'expanded'
     })

@@ -18,11 +18,12 @@ describe('parseDetailsMode', () => {
 })
 
 describe('isSectionName', () => {
-  it('only lets the four canonical sections through', () => {
+  it('only lets the canonical sections through', () => {
     expect(isSectionName('thinking')).toBe(true)
     expect(isSectionName('tools')).toBe(true)
     expect(isSectionName('subagents')).toBe(true)
     expect(isSectionName('activity')).toBe(true)
+    expect(isSectionName('diffs')).toBe(true)
 
     expect(isSectionName('Thinking')).toBe(false) // case-sensitive on purpose
     expect(isSectionName('bogus')).toBe(false)
@@ -87,10 +88,18 @@ describe('sectionMode', () => {
     expect(sectionMode('activity', 'hidden', {})).toBe('hidden')
   })
 
+  it('keeps inline diffs expanded by default and folds them on request', () => {
+    expect(sectionMode('diffs', 'collapsed', {})).toBe('expanded')
+    expect(sectionMode('diffs', 'hidden', undefined)).toBe('expanded')
+    expect(sectionMode('diffs', 'expanded', { diffs: 'collapsed' })).toBe('collapsed')
+    expect(sectionMode('diffs', 'expanded', { diffs: 'hidden' })).toBe('hidden')
+  })
+
   it('applies in-session /details mode globally over built-in defaults', () => {
     expect(sectionMode('thinking', 'collapsed', {}, true)).toBe('collapsed')
     expect(sectionMode('tools', 'hidden', {}, true)).toBe('hidden')
     expect(sectionMode('activity', 'expanded', undefined, true)).toBe('expanded')
+    expect(sectionMode('diffs', 'hidden', {}, true)).toBe('hidden')
   })
 
   it('honours per-section overrides over both the section default and global mode', () => {

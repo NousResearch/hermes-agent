@@ -87,6 +87,22 @@ export const zhHantArtifacts = {
     truncated: '預覽已依大小上限截斷。',
     noInlineTitle: '沒有行內預覽',
     noInlineBody: mimeType => `${mimeType || '此檔案類型'} 仍可作為脈絡附件。`,
+    documentApproximate: '近似的本機預覽，唯讀',
+    documentMacrosBlocked: '未執行巨集',
+    documentExternalBlocked: count => `未擷取 ${count} 個外部連結`,
+    documentEmbedsBlocked: count => `未開啟 ${count} 個內嵌物件`,
+    documentTruncated: '已達預覽上限，部分內容或圖片未顯示。',
+    documentEncryptedTitle: '受密碼保護的文件',
+    documentEncryptedBody: label => `${label} 已加密。Hermes 不會為預覽解密檔案；請在其自己的編輯器中開啟。`,
+    documentTooLargeTitle: '檔案過大，無法預覽',
+    documentTooLargeBody: label =>
+      `${label} 超過內嵌預覽上限。請在其自己的編輯器中開啟，或請 Hermes 讀取它。`,
+    documentLegacyTitle: '舊版 Office 格式',
+    documentLegacyBody: label =>
+      `${label} 使用 Office 97-2003 二進位格式，沒有本機預覽。請在其自己的編輯器中開啟，或另存為新版格式。`,
+    documentUnreadableTitle: '無法讀取此文件',
+    documentUnreadableBody: label =>
+      `無法解開 ${label}。它可能已損毀，或並非其名稱所示的格式。請在其自己的編輯器中開啟。`,
     edit: '編輯',
     editing: '編輯中',
     unsavedChanges: '未儲存的變更',

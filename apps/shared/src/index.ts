@@ -150,6 +150,7 @@ export {
   hydrateProviderAuthState,
   isProviderAuthPayload,
   providerAuthBannerKey,
+  providerAuthEntryKey,
   type ProviderAuthHealthEntry,
   type ProviderAuthHealthState,
   type ProviderAuthStatus,

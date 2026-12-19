@@ -28,6 +28,13 @@ export const EMPTY_PROVIDER_AUTH_HEALTH_STATE: ProviderAuthHealthState = {
   entries: {}
 }
 
+/** Stable map key scoped by `(profile, provider)` so profiles never clobber each other. */
+export function providerAuthEntryKey(provider: string, profile?: null | string): string {
+  const scope = profile?.trim() ?? ''
+
+  return scope ? `${scope}\u0000${provider}` : provider
+}
+
 /**
  * Stable dismissal key for a stale provider banner: scoped to
  * `(profile, provider, status, reason, detail)` so dismissing hides this exact
@@ -47,6 +54,10 @@ export function providerAuthBannerKey(entry: null | ProviderAuthHealthEntry | un
   ].join('\u0000')
 }
 
+function isOptionalNullableString(value: unknown): boolean {
+  return value === undefined || value === null || typeof value === 'string'
+}
+
 export function isProviderAuthPayload(value: unknown): value is ProviderAuthHealthEntry {
   if (!value || typeof value !== 'object') {
     return false
@@ -64,16 +75,23 @@ export function isProviderAuthPayload(value: unknown): value is ProviderAuthHeal
       record.status === 'absent') &&
     typeof record.flow === 'string' &&
     typeof record.cli_command === 'string' &&
-    typeof record.checked_at === 'number'
+    typeof record.checked_at === 'number' &&
+    isOptionalNullableString(record.detail) &&
+    isOptionalNullableString(record.reason) &&
+    isOptionalNullableString(record.profile)
   )
 }
 
-function clearDismissalsForProvider(dismissedKeys: ReadonlySet<string>, provider: string): Set<string> {
+function clearDismissalsForEntry(
+  dismissedKeys: ReadonlySet<string>,
+  provider: string,
+  profile?: null | string
+): Set<string> {
   const next = new Set<string>()
-  const marker = `\u0000${provider}\u0000`
+  const prefix = `${profile?.trim() ?? ''}\u0000${provider}\u0000`
 
   for (const key of dismissedKeys) {
-    if (!key.includes(marker)) {
+    if (!key.startsWith(prefix)) {
       next.add(key)
     }
   }
@@ -94,7 +112,8 @@ export function applyProviderAuthEvent(
     return { changed: false, restored: null, state }
   }
 
-  const prev = state.entries[payload.provider]
+  const entryKey = providerAuthEntryKey(payload.provider, payload.profile)
+  const prev = state.entries[entryKey]
   const restored = prev?.status === 'stale' && payload.status === 'healthy' ? payload : null
 
   if (payload.status === 'absent') {
@@ -102,13 +121,13 @@ export function applyProviderAuthEvent(
       return { changed: false, restored: null, state }
     }
 
-    const { [payload.provider]: _removed, ...rest } = state.entries
+    const { [entryKey]: _removed, ...rest } = state.entries
 
     return {
       changed: true,
       restored: null,
       state: {
-        dismissedKeys: clearDismissalsForProvider(state.dismissedKeys, payload.provider),
+        dismissedKeys: clearDismissalsForEntry(state.dismissedKeys, payload.provider, payload.profile),
         entries: rest
       }
     }
@@ -116,7 +135,7 @@ export function applyProviderAuthEvent(
 
   const nextDismissed =
     payload.status === 'healthy'
-      ? clearDismissalsForProvider(state.dismissedKeys, payload.provider)
+      ? clearDismissalsForEntry(state.dismissedKeys, payload.provider, payload.profile)
       : state.dismissedKeys
 
   return {
@@ -124,23 +143,41 @@ export function applyProviderAuthEvent(
     restored,
     state: {
       dismissedKeys: nextDismissed,
-      entries: { ...state.entries, [payload.provider]: payload }
+      entries: { ...state.entries, [entryKey]: payload }
     }
   }
 }
 
-/** Hydrate state from a `provider.auth.status` snapshot list. */
+/** Hydrate state from a `provider.auth.status` snapshot list (reconciling removals for *profile*). */
 export function hydrateProviderAuthState(
   state: ProviderAuthHealthState,
-  providers: readonly unknown[]
+  providers: readonly unknown[],
+  profile?: null | string
 ): ProviderAuthHealthState {
+  const scope = profile?.trim() ?? ''
+  const seenKeys = new Set<string>()
   let next = state
 
   for (const item of providers) {
-    next = applyProviderAuthEvent(next, item).state
+    if (isProviderAuthPayload(item)) {
+      seenKeys.add(providerAuthEntryKey(item.provider, item.profile))
+      next = applyProviderAuthEvent(next, item).state
+    }
   }
 
-  return next
+  const entries = { ...next.entries }
+  let dismissedKeys = next.dismissedKeys
+
+  for (const [key, entry] of Object.entries(entries)) {
+    const entryScope = entry.profile?.trim() ?? ''
+
+    if (entryScope === scope && !seenKeys.has(key)) {
+      delete entries[key]
+      dismissedKeys = clearDismissalsForEntry(dismissedKeys, entry.provider, entry.profile)
+    }
+  }
+
+  return { dismissedKeys, entries }
 }
 
 /** Dismiss the current stale banner for *entry* until its failure key changes or it recovers. */

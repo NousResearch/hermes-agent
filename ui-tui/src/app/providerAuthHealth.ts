@@ -1,7 +1,7 @@
 /**
  * Ink TUI projection of the gateway's `provider.auth.changed` event stream.
  *
- * Uses `@hermes/shared/provider-auth-health` to track per-provider state and
+ * Uses `@hermes/shared/provider-auth-health` to track per-(profile, provider) state and
  * renders stale/restored transitions through the TUI's keyed status-bar notice
  * spine so the transcript never scrolls and the notice auto-clears on restore.
  */
@@ -25,13 +25,15 @@ export interface TuiNoticeSink {
   }) => void
 }
 
-export function providerAuthNoticeKey(provider: string): string {
-  return `provider.auth.${provider}`
+export function providerAuthNoticeKey(provider: string, profile?: null | string): string {
+  const scope = profile?.trim()
+
+  return scope ? `provider.auth.${scope}.${provider}` : `provider.auth.${provider}`
 }
 
 export function formatTuiStaleNotice(entry: ProviderAuthHealthEntry): string {
   const label = entry.provider_label || entry.provider
-  const cmd = entry.cli_command ? `run \`${entry.cli_command}\` then \`/auth refresh\`` : 'sign in again, then `/auth refresh`'
+  const cmd = entry.cli_command ? `run \`${entry.cli_command}\` to reconnect` : 'sign in again to reconnect'
 
   return `⚠ ${label} OAuth expired — ${cmd}`
 }
@@ -52,10 +54,11 @@ export function createProviderAuthHealthHandler(sink: TuiNoticeSink) {
 
       if (result.restored) {
         const label = result.restored.provider_label || result.restored.provider
+        const noticeKey = providerAuthNoticeKey(result.restored.provider, result.restored.profile)
 
-        sink.clearNotice(providerAuthNoticeKey(result.restored.provider))
+        sink.clearNotice(noticeKey)
         sink.showNotice({
-          key: `${providerAuthNoticeKey(result.restored.provider)}.restored`,
+          key: `${noticeKey}.restored`,
           kind: 'ttl',
           level: 'success',
           text: `✓ ${label} OAuth reconnected`,
@@ -67,16 +70,17 @@ export function createProviderAuthHealthHandler(sink: TuiNoticeSink) {
 
       const entry = payload as ProviderAuthHealthEntry
       const key = providerAuthBannerKey(entry)
+      const noticeKey = providerAuthNoticeKey(entry.provider, entry.profile)
 
       if (key && !state.dismissedKeys.has(key)) {
         sink.showNotice({
-          key: providerAuthNoticeKey(entry.provider),
+          key: noticeKey,
           kind: 'sticky',
           level: 'warn',
           text: formatTuiStaleNotice(entry)
         })
       } else if (entry.status === 'healthy' || entry.status === 'absent') {
-        sink.clearNotice(providerAuthNoticeKey(entry.provider))
+        sink.clearNotice(noticeKey)
       }
     }
   }

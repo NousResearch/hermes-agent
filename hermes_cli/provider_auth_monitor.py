@@ -33,29 +33,36 @@ _PROACTIVE_CHECK_INTERVAL_SECONDS = 120.0
 
 _state_lock = threading.Lock()
 _health_by_key: dict[tuple[str, str], ProviderAuthHealth] = {}
+_watched_homes: dict[str, Path] = {}
 _listeners: list[HealthListener] = []
-_monitor_stop = threading.Event()
+_monitor_stop: Optional[threading.Event] = None
 _monitor_thread: Optional[threading.Thread] = None
 
 
-def _current_home_key() -> str:
+def _current_home_path() -> Path:
     from hermes_constants import get_hermes_home
 
-    return str(get_hermes_home().resolve())
+    return get_hermes_home().resolve()
 
 
-def _current_profile_name() -> Optional[str]:
-    try:
-        from hermes_cli.profiles import get_active_profile
+def _home_key_and_profile(home: Optional[Path] = None) -> tuple[str, Optional[str]]:
+    from hermes_constants import hermes_home_key, profile_name_for_home
 
-        name = get_active_profile()
-        return name if name and name != "default" else None
-    except Exception:
-        logger.debug("Could not resolve active profile name", exc_info=True)
-        return None
+    target = home.resolve() if home is not None else _current_home_path()
+    key = hermes_home_key(target)
+    prof = profile_name_for_home(target)
+    return key, (prof if prof and prof != "default" else None)
 
 
-def _store_files_mtime(home: Path) -> tuple[float, float, float]:
+def _register_watched_home(home: Optional[Path] = None) -> tuple[str, Optional[str]]:
+    target = home.resolve() if home is not None else _current_home_path()
+    key, prof = _home_key_and_profile(target)
+    with _state_lock:
+        _watched_homes[key] = target
+    return key, prof
+
+
+def _store_files_mtime(home: Path) -> tuple[float, float]:
     def _mtime(path: Path) -> float:
         try:
             return os.stat(path).st_mtime
@@ -65,7 +72,6 @@ def _store_files_mtime(home: Path) -> tuple[float, float, float]:
     return (
         _mtime(home / "auth.json"),
         _mtime(home / ".anthropic_oauth.json"),
-        _mtime(Path.home() / ".claude" / ".credentials.json"),
     )
 
 
@@ -107,16 +113,23 @@ def _publish_if_changed(home_key: str, health: ProviderAuthHealth, *, force: boo
 
 def snapshot_provider_auth_health(*, profile: Optional[str] = None) -> list[ProviderAuthHealth]:
     """Return current health for all watched OAuth providers (evaluating lazily if unseen)."""
-    home_key = _current_home_key()
-    prof = profile if profile is not None else _current_profile_name()
+    home_key, derived_prof = _register_watched_home()
+    prof = profile if profile is not None else derived_prof
     results: list[ProviderAuthHealth] = []
     for provider in WATCHED_OAUTH_PROVIDERS:
+        key = (home_key, provider)
         with _state_lock:
-            cached = _health_by_key.get((home_key, provider))
+            cached = _health_by_key.get(key)
         if cached is None:
-            cached = evaluate_provider_auth_health(provider, attempt_refresh=False, profile=prof)
+            evaluated = evaluate_provider_auth_health(provider, attempt_refresh=False, profile=prof)
             with _state_lock:
-                _health_by_key[(home_key, provider)] = cached
+                # Atomic insert-if-absent so a concurrent live 401/restore is never overwritten.
+                existing = _health_by_key.get(key)
+                if existing is not None:
+                    cached = existing
+                else:
+                    _health_by_key[key] = evaluated
+                    cached = evaluated
         if cached.status != AuthHealthStatus.ABSENT:
             results.append(cached)
     return results
@@ -131,9 +144,10 @@ def report_provider_auth_failure(
 ) -> ProviderAuthHealth:
     """Immediately flip *provider* to STALE (called on live 401 / terminal auth failure)."""
     slug = (provider or "").strip().lower()
-    prof = profile if profile is not None else _current_profile_name()
+    home_key, derived_prof = _register_watched_home()
+    prof = profile if profile is not None else derived_prof
     health = make_health(slug, AuthHealthStatus.STALE, reason=reason, detail=detail, profile=prof)
-    _publish_if_changed(_current_home_key(), health)
+    _publish_if_changed(home_key, health)
     return health
 
 
@@ -147,7 +161,9 @@ def notify_auth_surface_failure(error_surface: Optional[dict], error_detail: obj
     if provider not in WATCHED_OAUTH_PROVIDERS:
         return
     try:
-        report_provider_auth_failure(provider, str(error_detail or "").strip())
+        # Use a stable user-safe summary rather than raw per-turn error text so dedup works.
+        summary = str(error_surface.get("summary") or error_surface.get("title") or error_detail or "").strip()
+        report_provider_auth_failure(provider, summary)
     except Exception:
         logger.debug("Failed to record OAuth surface failure for %s", provider, exc_info=True)
 
@@ -160,31 +176,52 @@ def report_provider_auth_restored(
 ) -> ProviderAuthHealth:
     """Verify/restore *provider* and broadcast its new health across all listeners."""
     slug = (provider or "").strip().lower()
-    prof = profile if profile is not None else _current_profile_name()
+    home_key, derived_prof = _register_watched_home()
+    prof = profile if profile is not None else derived_prof
     health = verify_and_restore_provider_auth(slug, newly_minted=newly_minted, profile=prof)
-    _publish_if_changed(_current_home_key(), health, force=(health.status == AuthHealthStatus.HEALTHY))
+    # Only force broadcast on explicit manual Refresh returning healthy; routine token saves
+    # only broadcast when transitioning out of a non-healthy state.
+    _publish_if_changed(home_key, health, force=(not newly_minted and health.status == AuthHealthStatus.HEALTHY))
     return health
 
 
-def _evaluate_all_once(*, attempt_refresh: bool) -> None:
-    from tui_gateway.launch_profile_policy import launch_profile_scope_if_multiplexed
+def schedule_provider_auth_restored_async(provider: str, *, newly_minted: bool = True) -> None:
+    """Notify health restoration off-thread so callers holding store locks never block on I/O."""
+    from agent.memory_provider import spawn_context_thread
 
-    with launch_profile_scope_if_multiplexed():
-        home_key = _current_home_key()
-        prof = _current_profile_name()
-        for provider in WATCHED_OAUTH_PROVIDERS:
+    def _run() -> None:
+        try:
+            report_provider_auth_restored(provider, newly_minted=newly_minted)
+        except Exception:
+            logger.debug("Async provider auth restore notification failed for %s", provider, exc_info=True)
+
+    spawn_context_thread(_run, name=f"hermes-auth-restored-{provider}").start()
+
+
+def _evaluate_home_once(
+    home: Path,
+    *,
+    attempt_refresh: bool,
+    changed_providers: Optional[set[str]] = None,
+) -> None:
+    from agent.runtime_scope import bind_profile_scope
+
+    home_key, prof = _home_key_and_profile(home)
+    targets = tuple(p for p in WATCHED_OAUTH_PROVIDERS if changed_providers is None or p in changed_providers)
+    with bind_profile_scope(home):
+        for provider in targets:
             try:
                 health = evaluate_provider_auth_health(provider, attempt_refresh=attempt_refresh, profile=prof)
                 with _state_lock:
                     prev = _health_by_key.get((home_key, provider))
-                # Do not silently clear a live 401 rejection on a passive timer tick —
-                # wait for a file change, fresh login, or explicit Refresh probe.
+                # Do not silently clear a live 401 rejection on a timer tick or unrelated file change;
+                # only an explicit Refresh probe or a change to that provider's own credential file clears it.
                 if (
                     prev is not None
                     and prev.status == AuthHealthStatus.STALE
                     and prev.reason == StaleReason.API_REJECTED_401
                     and health.status == AuthHealthStatus.HEALTHY
-                    and attempt_refresh
+                    and changed_providers is None
                 ):
                     continue
                 _publish_if_changed(home_key, health)
@@ -192,34 +229,48 @@ def _evaluate_all_once(*, attempt_refresh: bool) -> None:
                 logger.debug("Provider auth monitor check failed for %s", provider, exc_info=True)
 
 
-def _monitor_loop(stop_event: threading.Event) -> None:
-    from hermes_constants import get_hermes_home
+def _evaluate_all_once(*, attempt_refresh: bool) -> None:
+    with _state_lock:
+        homes = list(_watched_homes.values())
+    if not homes:
+        homes = [_current_home_path()]
+    for home in homes:
+        _evaluate_home_once(home, attempt_refresh=attempt_refresh)
 
-    last_mtimes: Optional[tuple[float, float, float]] = None
-    last_proactive = 0.0
+
+def _monitor_loop(stop_event: threading.Event) -> None:
+    last_mtimes_by_home: dict[str, tuple[float, float]] = {}
+    last_proactive_by_home: dict[str, float] = {}
     while not stop_event.is_set():
         now = time.monotonic()
-        try:
-            current_mtimes = _store_files_mtime(get_hermes_home())
-        except Exception:
-            logger.debug("Could not stat credential files in monitor loop", exc_info=True)
-            current_mtimes = (0.0, 0.0, 0.0)
-        file_changed = last_mtimes is not None and current_mtimes != last_mtimes
-        last_mtimes = current_mtimes
+        with _state_lock:
+            homes = dict(_watched_homes)
+        if not homes:
+            default_home = _current_home_path()
+            key, _ = _register_watched_home(default_home)
+            homes = {key: default_home}
 
-        if file_changed:
-            # An external CLI or sibling process wrote or removed credentials: re-evaluate right away.
-            from tui_gateway.launch_profile_policy import launch_profile_scope_if_multiplexed
-
-            with launch_profile_scope_if_multiplexed():
-                home_key = _current_home_key()
-                prof = _current_profile_name()
-                for provider in WATCHED_OAUTH_PROVIDERS:
-                    health = evaluate_provider_auth_health(provider, attempt_refresh=False, profile=prof)
-                    _publish_if_changed(home_key, health)
-        elif now - last_proactive >= _PROACTIVE_CHECK_INTERVAL_SECONDS:
-            last_proactive = now
-            _evaluate_all_once(attempt_refresh=True)
+        for home_key, home in homes.items():
+            if stop_event.is_set():
+                return
+            try:
+                current_mtimes = _store_files_mtime(home)
+            except Exception:
+                logger.debug("Could not stat credential files for %s", home_key, exc_info=True)
+                continue
+            prev_mtimes = last_mtimes_by_home.get(home_key)
+            last_mtimes_by_home[home_key] = current_mtimes
+            if prev_mtimes is not None and current_mtimes != prev_mtimes:
+                changed: set[str] = set()
+                if current_mtimes[0] != prev_mtimes[0]:
+                    changed.update(("openai-codex", "nous"))
+                if current_mtimes[1] != prev_mtimes[1]:
+                    changed.add("anthropic")
+                if changed:
+                    _evaluate_home_once(home, attempt_refresh=False, changed_providers=changed)
+            elif now - last_proactive_by_home.get(home_key, 0.0) >= _PROACTIVE_CHECK_INTERVAL_SECONDS:
+                last_proactive_by_home[home_key] = now
+                _evaluate_home_once(home, attempt_refresh=True)
 
         if stop_event.wait(_POLL_INTERVAL_SECONDS):
             return
@@ -229,14 +280,15 @@ def start_provider_auth_monitor() -> bool:
     """Start the background OAuth health monitor thread (idempotent)."""
     from agent.memory_provider import spawn_context_thread
 
-    global _monitor_thread
+    global _monitor_thread, _monitor_stop
     with _state_lock:
         if _monitor_thread is not None and _monitor_thread.is_alive():
             return False
-        _monitor_stop.clear()
+        stop_event = threading.Event()
+        _monitor_stop = stop_event
         _monitor_thread = spawn_context_thread(
             _monitor_loop,
-            args=(_monitor_stop,),
+            args=(stop_event,),
             name="hermes-provider-auth-monitor",
         )
         _monitor_thread.start()
@@ -245,17 +297,21 @@ def start_provider_auth_monitor() -> bool:
 
 def stop_provider_auth_monitor() -> None:
     """Stop the background OAuth health monitor thread."""
-    global _monitor_thread
-    _monitor_stop.set()
+    global _monitor_thread, _monitor_stop
     with _state_lock:
+        stop_event = _monitor_stop
         thread = _monitor_thread
+        _monitor_stop = None
         _monitor_thread = None
+    if stop_event is not None:
+        stop_event.set()
     if thread is not None and thread.is_alive():
         thread.join(timeout=2.0)
 
 
 def reset_monitor_state_for_tests() -> None:
-    """Clear cached health snapshots and listeners (test helper only)."""
+    """Clear cached health snapshots, watched homes, and listeners (test helper only)."""
     with _state_lock:
         _health_by_key.clear()
+        _watched_homes.clear()
         _listeners.clear()

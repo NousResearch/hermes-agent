@@ -46,26 +46,41 @@ def test_evaluate_absent_for_unconfigured_providers():
 
 
 def test_hybrid_verify_newly_minted_returns_healthy_without_probe():
-    with patch("hermes_cli.provider_auth_health._probe_codex_active") as probe, \
-         patch("hermes_cli.provider_auth_health._clear_dead_pool_rows") as clear_pool:
+    with patch("hermes_cli.provider_auth_health._probe_codex_active") as probe:
         health = verify_and_restore_provider_auth("openai-codex", newly_minted=True)
     assert health.status is AuthHealthStatus.HEALTHY
     probe.assert_not_called()
-    clear_pool.assert_not_called()
 
 
 def test_hybrid_verify_manual_refresh_catches_server_revoked_401():
-    with patch(
-        "hermes_cli.auth_codex.resolve_codex_runtime_credentials",
-        return_value={"api_key": "tok-revoked", "base_url": "https://chatgpt.com/backend-api/codex"},
-    ), patch(
-        "hermes_cli.provider_auth_health._probe_codex_active",
-        return_value=(False, "Codex rejected the token (HTTP 401). Sign in again."),
-    ):
+    def _strict_codex_resolve(*, force_refresh: bool = False, refresh_if_expiring: bool = True,
+                              refresh_skew_seconds: int = 300, read_only: bool = False):
+        return {"api_key": "tok-revoked", "base_url": "https://chatgpt.com/backend-api/codex"}
+
+    with patch("hermes_cli.auth_codex.resolve_codex_runtime_credentials", side_effect=_strict_codex_resolve), \
+         patch(
+             "hermes_cli.provider_auth_health._probe_codex_active",
+             return_value=("rejected", "Codex rejected the token (HTTP 401). Sign in again."),
+         ):
         health = verify_and_restore_provider_auth("openai-codex", newly_minted=False)
     assert health.status is AuthHealthStatus.STALE
     assert health.reason is StaleReason.API_REJECTED_401
     assert "401" in health.detail
+
+
+def test_hybrid_verify_manual_refresh_does_not_false_green_on_5xx_or_timeout():
+    def _strict_codex_resolve(*, force_refresh: bool = False, refresh_if_expiring: bool = True,
+                              refresh_skew_seconds: int = 300, read_only: bool = False):
+        return {"api_key": "tok-live", "base_url": "https://chatgpt.com/backend-api/codex"}
+
+    with patch("hermes_cli.auth_codex.resolve_codex_runtime_credentials", side_effect=_strict_codex_resolve), \
+         patch(
+             "hermes_cli.provider_auth_health._probe_codex_active",
+             return_value=("unknown", "Could not verify Codex token (HTTP 503). Click Refresh to retry."),
+         ):
+        health = verify_and_restore_provider_auth("openai-codex", newly_minted=False)
+    assert health.status is AuthHealthStatus.STALE
+    assert health.reason is StaleReason.PROBE_UNREACHABLE
 
 
 def test_monitor_emits_once_per_transition_and_clears_on_restore():
@@ -77,10 +92,13 @@ def test_monitor_emits_once_per_transition_and_clears_on_restore():
         assert len(seen) == 1
         assert seen[0].status is AuthHealthStatus.STALE
 
-        with patch("hermes_cli.provider_auth_health._clear_dead_pool_rows", return_value=0):
-            report_provider_auth_restored("openai-codex", newly_minted=True)
+        report_provider_auth_restored("openai-codex", newly_minted=True)
         assert len(seen) == 2
         assert seen[1].status is AuthHealthStatus.HEALTHY
+
+        # Routine token save while already healthy must not re-broadcast.
+        report_provider_auth_restored("openai-codex", newly_minted=True)
+        assert len(seen) == 2
     finally:
         unsub()
 
@@ -99,11 +117,12 @@ def test_notify_auth_surface_failure_ignores_api_key_providers():
         unsub()
 
 
-def test_cli_notice_twin_dismissal_and_restore():
+def test_cli_notice_twin_dismissal_profile_isolation_and_restore():
     track = ProviderAuthNoticeTrack()
-    stale = {
+    stale_a = {
         "provider": "openai-codex",
         "provider_label": "OpenAI Codex",
+        "profile": "work",
         "status": "stale",
         "reason": "api_rejected_401",
         "detail": "Token expired",
@@ -111,23 +130,33 @@ def test_cli_notice_twin_dismissal_and_restore():
         "cli_command": "hermes auth add openai-codex",
         "checked_at": 100.0,
     }
-    changed, restored = apply_provider_auth_event(track, stale)
+    stale_b = {**stale_a, "profile": "personal"}
+    changed, restored = apply_provider_auth_event(track, stale_a)
     assert changed and restored is None
-    assert len(visible_stale_providers(track)) == 1
-    assert "hermes auth add openai-codex" in format_stale_cli_notice(stale)
+    apply_provider_auth_event(track, stale_b)
+    assert len(visible_stale_providers(track)) == 2
+    assert "hermes auth add openai-codex" in format_stale_cli_notice(stale_a)
+    assert "/auth refresh" not in format_stale_cli_notice(stale_a)
 
-    assert provider_auth_banner_key(stale) is not None
-    assert dismiss_provider_auth_banner(track, stale) is True
+    # Restoring personal profile must NOT clear work profile's stale banner.
+    healthy_b = {**stale_b, "status": "healthy", "reason": None, "detail": ""}
+    changed, restored = apply_provider_auth_event(track, healthy_b)
+    assert changed and restored is not None
+    assert len(visible_stale_providers(track)) == 1
+    assert visible_stale_providers(track)[0]["profile"] == "work"
+
+    assert provider_auth_banner_key(stale_a) is not None
+    assert dismiss_provider_auth_banner(track, stale_a) is True
     assert visible_stale_providers(track) == []
 
     # A different failure detail changes the banner key and resurfaces.
-    stale2 = {**stale, "detail": "Refresh token revoked"}
-    apply_provider_auth_event(track, stale2)
+    stale_a2 = {**stale_a, "detail": "Refresh token revoked"}
+    apply_provider_auth_event(track, stale_a2)
     assert len(visible_stale_providers(track)) == 1
 
     # Restoring to healthy clears dismissals and reports restored.
-    healthy = {**stale2, "status": "healthy", "reason": None, "detail": ""}
-    changed, restored = apply_provider_auth_event(track, healthy)
+    healthy_a = {**stale_a2, "status": "healthy", "reason": None, "detail": ""}
+    changed, restored = apply_provider_auth_event(track, healthy_a)
     assert changed and restored is not None
     assert visible_stale_providers(track) == []
     assert "reconnected" in format_restored_cli_notice(restored)

@@ -1633,7 +1633,7 @@ class _AnthropicCompletionsAdapter:
                         self._base_url = candidate
 
     def create(self, **kwargs) -> Any:
-        from agent.anthropic_adapter import build_anthropic_kwargs, create_anthropic_message
+        from agent.anthropic_adapter import build_anthropic_kwargs, create_anthropic_message, messages_extra_body_passthrough
         from agent.transports import get_transport
         model = kwargs.get("model", self._model)
         # ZAI's Anthropic endpoint rejects max_tokens on vision models (code 1210);
@@ -1682,8 +1682,7 @@ class _AnthropicCompletionsAdapter:
                 **kwargs["extra_headers"],
             }
         # response_format: top-level gets the same translation as the extra_body form; when both
-        # are present the extra_body form wins. Passthrough excludes ``reasoning``/``response_format``
-        # (already TRANSLATED to native fields — raw would 400 on strict gateways) and ``_`` Hermes plumbing.
+        # are present the extra_body form wins. The rest of extra_body passes per messages_extra_body_passthrough.
         # The Messages body is built from a fixed allow-list of kwargs (``timeout`` included, below): an
         # unlisted kwarg is dropped, so a schema contract became prompt compliance (#85626 review, point 2).
         top_level_response_format = kwargs.get("response_format")
@@ -1692,10 +1691,7 @@ class _AnthropicCompletionsAdapter:
         caller_extra_body = kwargs.get("extra_body")
         if caller_extra_body and isinstance(caller_extra_body, dict):
             _translate_anthropic_response_format(anthropic_kwargs, caller_extra_body.get("response_format"))
-            passthrough = {
-                k: v for k, v in caller_extra_body.items()
-                if k not in {"reasoning", "response_format"} and not str(k).startswith("_")
-            }
+            passthrough = messages_extra_body_passthrough(caller_extra_body)
             if passthrough:
                 existing = anthropic_kwargs.get("extra_body") or {}
                 if not isinstance(existing, dict):

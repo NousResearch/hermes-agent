@@ -1,0 +1,42 @@
+name: tokenify
+title: Tokenify
+repo: https://github.com/tokenify-dev/tokenify-plugins
+sha: 66af44b96901902b97bb35522f187a0bdf4583fe
+version: "0.1.0"
+description: >-
+  Images and video from Hermes through Tokenify's hosted MCP server (Streamable HTTP at
+  https://api.tokenify.dev/mcp; browser sign-in with OAuth 2.1 and PKCE, using a Client ID
+  Metadata Document or dynamic client registration, or a Tokenify API key): list the models with
+  their prices, quote a generation before it runs, generate images, start videos and follow them
+  to the finished file, upscale a video, upload reference images, video and audio, read the
+  balance and get a top-up link. Models include Seedance 2.0 and 2.5, MiniMax H3, HappyWan and
+  Seedream 5.0. Three skills ship with it (tokenify-media, product-shot, video-ad). Portable
+  Agent Plugins v1 package (plugin.json + mcp.json + skills/), no local code. Disclosure —
+  hosted-only connector: every tool call goes to api.tokenify.dev, signed in as the user, and
+  prompts and uploaded reference files go to Tokenify, which passes them to the model that runs
+  the generation. Generations spend the user's prepaid Tokenify balance (USD) without a Hermes
+  approval prompt; the server itself refuses any call at or above the project's confirmation
+  amount ($1 unless the user changes it) until the user agrees to the quoted price, and enforces
+  a daily limit if the user sets one. top_up only returns a payment link for the user to open in
+  a browser. Results come back as links that work for 7 days. A first sign-in can create a
+  Tokenify account, which needs credit before its first generation. The tool list comes from
+  Tokenify's server at run time, so the pinned commit doesn't cover it. The bundled mcp.json
+  alone yields 401: sign in once with `hermes mcp add tokenify --url https://api.tokenify.dev/mcp
+  --auth oauth` (Hermes stores and refreshes the tokens), or, where no browser can open, with a
+  key, `hermes mcp add tokenify --url https://api.tokenify.dev/mcp --auth header` (Hermes keeps
+  it as MCP_TOKENIFY_API_KEY in the profile's .env and sends it as a Bearer header).
+maintainer: Tokenify
+tier: community
+category: tools
+requires_hermes: ">=0.23.5"
+docs_url: https://www.tokenify.dev/hermes-agent/
+readme: true
+platforms: []
+known_issues:
+  - "Sign in once after installing, in a real terminal: hermes mcp add tokenify --url https://api.tokenify.dev/mcp --auth oauth"
+  - "No browser (server, SSH, scheduled runs): use a Tokenify key with a daily budget instead: hermes mcp add tokenify --url https://api.tokenify.dev/mcp --auth header"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

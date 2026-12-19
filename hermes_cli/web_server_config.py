@@ -299,7 +299,7 @@ _CATEGORY_MERGE: dict[str, str] = {
     "nous": "agent",
     "connections": "agent",
     "auth": "security",
-    # `fallback.min_switch_reset_seconds` is the only schema-surfaced fallback field.
+    # Keep fallback timing settings with the other agent controls.
     "fallback": "agent",
 }
 

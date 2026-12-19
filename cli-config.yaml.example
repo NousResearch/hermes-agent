@@ -287,6 +287,11 @@ model:
 #     model: databricks-claude-fable-5
 #     key_cmd: "databricks auth token -p MY-PROFILE"
 
+# Limit exponential backoff when the primary is rate-limited without a usable
+# reset time. A provider's own reset is never shortened by this cap.
+# fallback:
+#   rate_limit_backoff_max_seconds: 420  # 7 minutes; default: 14400; 0 disables local backoff
+
 # Named provider overrides (optional)
 # Use this for per-provider request timeouts, non-stream stale timeouts,
 # and per-model exceptions.

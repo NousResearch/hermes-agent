@@ -230,6 +230,17 @@ def test_shared_projects_root_and_standalone_isolation(tmp_path, monkeypatch):
     assert not (root / "projects.db").exists()
 
 
+def test_profile_discovery_does_not_clear_another_scan(tmp_path, monkeypatch):
+    root = _host(tmp_path, monkeypatch)
+    with pdb.connect_closing() as conn:
+        pdb.record_discovered_repos(conn, [(str(root), "root")], policy_key="first")
+    monkeypatch.setenv("HERMES_HOME", str(root / "profiles" / "work"))
+    with pdb.connect_closing() as conn:
+        pdb.reconcile_discovered_repos_policy(conn, "second")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    with pdb.connect_closing() as conn:
+        assert [r["label"] for r in pdb.list_discovered_repos(conn)] == ["root"]
+
 def test_named_profiles_share_one_host_store(tmp_path, monkeypatch):
     root = _host(tmp_path, monkeypatch)
     monkeypatch.setenv("HERMES_HOME", str(root / "profiles" / "work"))
@@ -322,6 +333,19 @@ def test_is_active_project_id_only_for_attached_agents(tmp_path, monkeypatch):
         assert not pdb.is_active_project_id(root / "profiles" / "work", pid)
 
 
+def test_clone_default_does_not_attach_unrelated_projects(tmp_path, monkeypatch):
+    _host(tmp_path, monkeypatch)
+    with pdb.connect_closing() as conn:
+        pid = pdb.create_project(conn, name="Ops", profile="ops")
+        original = pdb.create_project(conn, name="Mine")
+        pdb.set_active(conn, original)
+    clone = pdb.profiles.create_profile("copycat", clone_from="default", clone_all=True, no_alias=True)
+    monkeypatch.setenv("HERMES_HOME", str(clone))
+    with pdb.connect_closing() as conn:
+        assert pdb.get_project(conn, pid) is None
+        copied = pdb.get_project(conn, pdb.get_active_id(conn))
+        assert copied is not None and copied.name == "Mine" and copied.id != original
+
 def test_profile_rename_and_delete_clean_shared_membership(tmp_path, monkeypatch):
     root = _host(tmp_path, monkeypatch)
     with pdb.connect_closing() as conn:
@@ -350,6 +374,18 @@ def test_profile_rename_and_delete_clean_shared_membership(tmp_path, monkeypatch
         assert pdb.get_active_id(conn, profile="renamed") is None
 
 
+def test_board_picker_before_first_shared_open(tmp_path, monkeypatch):
+    import sqlite3
+
+    root = _host(tmp_path, monkeypatch)
+    with sqlite3.connect(root / "projects.db") as conn:
+        conn.executescript(
+            "CREATE TABLE projects(id, slug, name, primary_path, archived, created_at);"
+            "INSERT INTO projects VALUES ('p_one', 'one', 'One', NULL, 0, 1);"
+        )
+    conn.close()
+    assert pdb.get_profile_project("default", "p_one") is not None
+    assert pdb.get_profile_project("work", "p_one") is None
 
 
 def test_open_project_row_does_not_leak_default_into_unmigrated_named_profile(tmp_path, monkeypatch):

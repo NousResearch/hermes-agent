@@ -186,9 +186,9 @@ def _import_legacy_profile(conn: sqlite3.Connection, legacy: Path, profile: str,
             root = str(_legacy_value(repo, "root") or "")
             if root:
                 conn.execute(
-                    "INSERT INTO discovered_repos (root, label, last_seen) VALUES (?, ?, ?) "
-                    "ON CONFLICT(root) DO UPDATE SET label = excluded.label, last_seen = excluded.last_seen",
-                    (root, _legacy_value(repo, "label"), int(_legacy_value(repo, "last_seen") or now)),
+                    "INSERT INTO profile_repos (profile, root, label, last_seen) VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(profile, root) DO UPDATE SET label = excluded.label, last_seen = excluded.last_seen",
+                    (profile, root, _legacy_value(repo, "label"), int(_legacy_value(repo, "last_seen") or now)),
                 )
         if active and str(active) in imported and not conn.execute(
             "SELECT 1 FROM project_active_by_profile WHERE profile = ?", (profile,),
@@ -266,10 +266,12 @@ CREATE TABLE IF NOT EXISTS project_meta (
 -- Git repos found by scanning the filesystem (desktop "repo-first" discovery).
 -- Cached here so the overview is instant after the first scan instead of
 -- re-walking the disk every time the Projects view opens.
-CREATE TABLE IF NOT EXISTS discovered_repos (
-    root          TEXT PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS profile_repos (
+    profile       TEXT NOT NULL,
+    root          TEXT NOT NULL,
     label         TEXT,
-    last_seen     INTEGER NOT NULL
+    last_seen     INTEGER NOT NULL,
+    PRIMARY KEY (profile, root)
 );
 """
 
@@ -345,6 +347,14 @@ def connect(
     def _initialize(conn: sqlite3.Connection) -> None:
         if resolved not in _INITIALIZED_PATHS:
             conn.executescript(SCHEMA_SQL)
+            if _table_exists(conn, "discovered_repos") and not _get_meta(conn, "repos_imported"):
+                with write_txn(conn):
+                    if not _get_meta(conn, "repos_imported"):
+                        conn.execute(
+                            "INSERT OR IGNORE INTO profile_repos "
+                            "SELECT 'default', root, label, last_seen FROM discovered_repos"
+                        )
+                        _upsert_meta_locked(conn, "repos_imported", "1")
             cols = {row["name"] for row in conn.execute("PRAGMA table_info(projects)")}
             for col in _OPTIONAL_PROJECT_COLUMNS:
                 if col not in cols:
@@ -673,6 +683,8 @@ def _profile_project_rows(profile: str, where: str, params: tuple) -> list[sqlit
                 "WHERE pa.project_id = p.id AND pa.profile = ?) ORDER BY p.created_at ASC",
                 (*params, name),
             ).fetchall()
+        if db_path == shared and name != "default":
+            return []
         return conn.execute(
             f"SELECT {_PROFILE_PROJECT_COLUMNS} FROM projects p WHERE {where} ORDER BY p.created_at ASC",
             params,
@@ -881,6 +893,33 @@ def set_project_agents(
 
 # --- Shared-store profile lifecycle (rename/delete) ---------------------------
 
+def clone_profile_projects(source: Path, staging: Path) -> None:
+    """Stage independent project copies, not a snapshot of the entire host catalog."""
+    root, owner = shared_projects_root(source)
+    shared = root / "projects.db"
+    if not shared.exists() and not (source / "projects.db").exists():
+        return
+    with connect_closing(shared, profile=owner) as src:
+        projects = list_projects(src, include_archived=True, profile=owner)
+        active = get_active_id(src, profile=owner)
+    if not projects:
+        return
+    with connect_closing(staging / "projects.db", migrate=False) as dst, write_txn(dst):
+        for project in projects:
+            pid = "p_" + secrets.token_hex(4)
+            dst.execute(
+                "INSERT INTO projects (id, slug, name, description, icon, color, board_slug, "
+                "primary_path, created_at, archived) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (pid, project.slug, project.name, project.description, project.icon, project.color,
+                 project.board_slug, project.primary_path, project.created_at, project.archived),
+            )
+            dst.executemany(
+                "INSERT INTO project_folders (project_id, path, label, is_primary, added_at) VALUES (?, ?, ?, ?, ?)",
+                [(pid, f.path, f.label, f.is_primary, f.added_at) for f in project.folders],
+            )
+            if project.id == active:
+                _upsert_meta_locked(dst, _ACTIVE_META_KEY, pid)
+
 def detach_profile(profile: str) -> int:
     """Forget *profile* in the host's shared project store; return how many projects it orphaned.
 
@@ -898,6 +937,8 @@ def detach_profile(profile: str) -> int:
         return 0
     with connect_closing(db_path=db_path, profile=name, migrate=False) as conn:
         with write_txn(conn):
+            conn.execute("DELETE FROM profile_repos WHERE profile = ?", (name,))
+            conn.execute("DELETE FROM project_meta WHERE key = ?", (_policy_slot(name),))
             conn.execute("DELETE FROM project_agents WHERE profile = ?", (name,))
             orphaned = [row["id"] for row in conn.execute(
                 "SELECT p.id FROM projects p WHERE NOT EXISTS "
@@ -938,6 +979,11 @@ def rename_profile_agents(old_profile: str, new_profile: str) -> None:
                 (new, old),
             )
             conn.execute("DELETE FROM project_active_by_profile WHERE profile = ?", (old,))
+            conn.execute("UPDATE OR REPLACE profile_repos SET profile = ? WHERE profile = ?", (new, old))
+            conn.execute(
+                "UPDATE OR REPLACE project_meta SET key = ? WHERE key = ?",
+                (_policy_slot(new), _policy_slot(old)),
+            )
             marker = _get_meta(conn, f"migrated_profile:{old}")
             if marker and _get_meta(conn, f"migrated_profile:{new}") is None:
                 _upsert_meta_locked(conn, f"migrated_profile:{new}", marker)
@@ -1014,17 +1060,20 @@ def get_active_id(conn: sqlite3.Connection, *, profile: Optional[str] = None) ->
     return _get_meta(conn, _ACTIVE_META_KEY) if name == "default" else None
 
 
+def _policy_slot(profile: str) -> str:
+    return _DISCOVERY_POLICY_META_KEY if profile == "default" else f"repo_discovery_policy:{profile}"
+
+
 def get_discovery_policy_key(conn: sqlite3.Connection) -> Optional[str]:
-    return _get_meta(conn, _DISCOVERY_POLICY_META_KEY)
+    return _get_meta(conn, _policy_slot(current_profile()))
 
 
 def _clear_repos_locked(conn: sqlite3.Connection, clear: bool, policy_key: Optional[str]) -> None:
     """Optionally wipe the scan cache, then record the policy key when given (caller holds a write txn)."""
     if clear:
-        conn.execute("DELETE FROM discovered_repos")
+        conn.execute("DELETE FROM profile_repos WHERE profile = ?", (current_profile(),))
     if policy_key is not None:
-        _upsert_meta_locked(conn, _DISCOVERY_POLICY_META_KEY, policy_key)
-
+        _upsert_meta_locked(conn, _policy_slot(current_profile()), policy_key)
 
 def reconcile_discovered_repos_policy(conn: sqlite3.Connection, policy_key: str, *, preserve_unversioned: bool = False) -> bool:
     """Clear cached scan rows when their discovery policy changes; pre-policy rows are retained only
@@ -1065,12 +1114,12 @@ def record_discovered_repos(
         if only_if_current_policy and get_discovery_policy_key(conn) not in (None, policy_key):
             raise DiscoveryPolicyChanged(policy_key)
         if replace:
-            conn.execute("DELETE FROM discovered_repos")
+            _clear_repos_locked(conn, True, None)
         if rows:
             conn.executemany(
-                "INSERT INTO discovered_repos (root, label, last_seen) VALUES (?, ?, ?) "
-                "ON CONFLICT(root) DO UPDATE SET label = excluded.label, last_seen = excluded.last_seen",
-                rows,
+                "INSERT INTO profile_repos (profile, root, label, last_seen) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(profile, root) DO UPDATE SET label = excluded.label, last_seen = excluded.last_seen",
+                [(current_profile(), *row) for row in rows],
             )
         _clear_repos_locked(conn, False, policy_key)
     return len(rows)
@@ -1078,8 +1127,10 @@ def record_discovered_repos(
 
 def list_discovered_repos(conn: sqlite3.Connection) -> list[dict]:
     """All cached discovered repo roots, most-recently-seen first."""
-    return [dict(r) for r in conn.execute("SELECT root, label, last_seen FROM discovered_repos ORDER BY last_seen DESC").fetchall()]
-
+    return [dict(r) for r in conn.execute(
+        "SELECT root, label, last_seen FROM profile_repos WHERE profile = ? ORDER BY last_seen DESC",
+        (current_profile(),),
+    )]
 
 def _main_clone_path(target: str, folders: Iterable[str]) -> Optional[str]:
     """``target`` translated into its repository's main clone when it sits in a linked worktree

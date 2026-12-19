@@ -148,6 +148,7 @@ def _dispatch_notice(authority, ref, row, notice):
 
     def finished(done):
         tasks.discard(done)
+        # Consumes every outcome: an overdue send cancelled at shutdown is never joined (drain_lost_turn_notices).
         if not done.cancelled() and isinstance(done.exception(), TimeoutError):
             logger.warning('Lost chat turn %s settled, but its chat notice timed out after %.0fs',
                            row['admission_id'], _NOTICE_SEND_TIMEOUT_S)
@@ -159,8 +160,10 @@ NOTICE_SHUTDOWN_GRACE_S = 5.0
 
 
 async def drain_lost_turn_notices(authority, grace: float = NOTICE_SHUTDOWN_GRACE_S) -> int:
-    """Give the pending notice sends a bounded grace period (shutdown / unserve, before adapter
-    teardown); cancel any still running and log each one. Returns how many were cancelled."""
+    """Give the pending notice sends one absolute deadline (shutdown / unserve, before adapter
+    teardown); at it, cancel the overdue ones and log each one, WITHOUT joining them: a send whose
+    cancellation blocks (a rate-limit sleep, a cleanup waiting for disconnect) must not hold up the
+    teardown. Their tracked done-callbacks consume the results. Returns how many were cancelled."""
     import asyncio
     pending = [task for task in getattr(authority, 'lost_turn_notices', ()) if not task.done()]
     if not pending:
@@ -170,8 +173,6 @@ async def drain_lost_turn_notices(authority, grace: float = NOTICE_SHUTDOWN_GRAC
         task.cancel()
         logger.warning('Lost chat turn notice %s cancelled at shutdown after %.0fs: the chat was not told',
                        task.get_name().removeprefix('lost-turn-notice:'), grace)
-    if late:
-        await asyncio.gather(*late, return_exceptions=True)
     return len(late)
 
 

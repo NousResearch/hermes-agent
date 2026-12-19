@@ -125,11 +125,13 @@ async def test_a_message_redelivered_before_recovery_gets_one_notice_and_no_paus
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('ending', ['cancelled_handler', 'gateway_stop'])
+@pytest.mark.parametrize('ending', ['cancelled_handler', 'gateway_stop', 'stuck_send'])
 async def test_a_settled_lost_turn_s_one_notice_is_sent_however_its_caller_ends(tmp_path, monkeypatch, ending):
     """The notice belongs to the commit. ``cancelled_handler``: the redelivery handler that won the
     settlement is cancelled the moment it commits. ``gateway_stop``: a whole-gateway stop begins
-    while the notice is still sending, and its adapters go only after it is out."""
+    while the notice is still sending, and its adapters go only after it is out. ``stuck_send``: a
+    send that never finishes and whose cancellation cleanup waits for the disconnect must not hold the
+    stop past its budget: it is cancelled at the deadline and never joined, and teardown proceeds."""
     import contextlib
     from gateway.platforms.event import MessageEvent
     from gateway.run_runtime import recover_profile_native_sessions, settle_gateway_runtime
@@ -139,9 +141,13 @@ async def test_a_settled_lost_turn_s_one_notice_is_sent_however_its_caller_ends(
     entered, release, closed = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
     async def slow_send(chat_id, content):
-        if ending == 'gateway_stop' and STOPPED in content:
+        if ending in ('gateway_stop', 'stuck_send') and STOPPED in content:
             entered.set()
-            await release.wait()
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                await closed.wait()  # its cleanup waits for the adapter's disconnect
+                raise
         if closed.is_set():
             raise ConnectionError('adapter disconnected')
     async with _crashed_chat(tmp_path, monkeypatch, send=slow_send) as (runner, booted, rows, sent):
@@ -165,6 +171,16 @@ async def test_a_settled_lost_turn_s_one_notice_is_sent_however_its_caller_ends(
             from gateway.session_runtime_workers import join_authority_work
             await join_authority_work(booted, 10)  # the shielded commit and its follow-up finish on their own
             await _notices_sent(booted)
+        elif ending == 'stuck_send':
+            recovery = asyncio.create_task(recover_profile_native_sessions(runner, booted))
+            await asyncio.wait_for(entered.wait(), 4)
+            await recovery
+            # Budget 10.5 s minus the 10 s stop tail: 0.5 s for settlement and notices together.
+            await asyncio.wait_for(settle_gateway_runtime(runner, budget=10.5), 3)
+            closed.set()  # teardown went ahead: the cancelled send's cleanup now ends on its own
+            for _ in range(20):
+                await asyncio.sleep(0)
+            assert not booted.lost_turn_notices
         else:
             recovery = asyncio.create_task(recover_profile_native_sessions(runner, booted))
             await asyncio.wait_for(entered.wait(), 4)
@@ -174,4 +190,4 @@ async def test_a_settled_lost_turn_s_one_notice_is_sent_however_its_caller_ends(
             closed.set()  # the adapters are torn down now
         row = booted.persistence.admissions.get(admission_id=chat.lost.admission_id)
         assert (row.status, row.outcome) == ('terminal', 'interrupted')
-        assert len([text for _, text in sent if STOPPED in text]) == 1, sent
+        assert len([text for _, text in sent if STOPPED in text]) == (0 if ending == 'stuck_send' else 1), sent

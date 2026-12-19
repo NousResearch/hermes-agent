@@ -521,6 +521,8 @@ class GatewaySecondaryReconnectMixin:
         logger.info("[MULTIPLEX] Profile '%s': %s dependencies missing — installing them in the background; "
                     "the other platforms start now", profile_name, pv)
         self._mark_adapter_unavailable(f"{profile_name}:{pv}", platform, retrying=True, needs_attention=False)
+        if build_print is not None:  # a rescan's stop/restart plan sees the queued build (disable, edit → retire)
+            self._note_secondary_build(profile_name, platform, build_print)  # ty: ignore[missing-attribute]
         first = _DeferredFirstStart(profile_home, platform_config, build_print,
                                     bool(self._platform_lock_takeover_on_start), False)  # ty: ignore[missing-attribute]
         pending = self._profile_failed_platforms

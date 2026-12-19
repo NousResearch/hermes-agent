@@ -492,6 +492,49 @@ class TestJobCRUD:
         assert updated["schedule"]["kind"] == "once"
         assert updated["repeat"]["times"] == 1
 
+    def test_recurring_job_that_ran_turned_oneshot_still_fires(self, hermes_home, fake_clock):
+        """The recurring runs must not spend the one-shot's budget.
+
+        ``completed`` counted the recurring runs; kept, the due scan retired the one-shot at its
+        new time without firing it, while the update reported success.
+        """
+        from cron.jobs import update_job
+
+        hermes_home.set_timezone("UTC")
+        now = fake_clock.freeze(datetime(2026, 9, 1, 12, 0, 0, tzinfo=UTC))
+        job = create_job(prompt="digest", schedule="every 1h")
+        mark_job_run(job["id"], success=True)
+        mark_job_run(job["id"], success=True)
+
+        updated = update_job(job["id"], {"schedule": "in 5m"})
+        assert updated["repeat"] == {"times": 1, "completed": 0}
+
+        fake_clock.freeze(now + timedelta(minutes=5, seconds=10))
+        assert [j["id"] for j in get_due_jobs()] == [job["id"]]
+
+    def test_bounded_recurring_turned_oneshot_gets_one_run(self, hermes_home):
+        """A bounded recurring budget does not carry over: the one-shot fires once, not up to N times."""
+        from cron.jobs import update_job
+
+        job = create_job(prompt="poll", schedule="every 15m", repeat=5)
+        mark_job_run(job["id"], success=True)
+
+        updated = update_job(job["id"], {"schedule": "in 15m"})
+        assert updated["repeat"] == {"times": 1, "completed": 0}
+
+    def test_exhausted_bounded_job_turned_oneshot_stays_terminal(self, hermes_home):
+        """The reset does not reactivate a job that already used its whole budget."""
+        from cron.jobs import update_job
+
+        job = create_job(prompt="poll", schedule="every 15m", repeat=2)
+        mark_job_run(job["id"], success=True)
+        mark_job_run(job["id"], success=True)
+        before = get_job(job["id"])
+
+        with pytest.raises(ValueError, match="Cannot activate terminal cron job"):
+            update_job(job["id"], {"schedule": "in 15m"})
+        assert get_job(job["id"])["repeat"] == before["repeat"]
+
     def test_rejects_stale_past_one_shot_at_creation(self, hermes_home, fake_clock):
         hermes_home.set_timezone("UTC")
         now = fake_clock.freeze(datetime(2026, 3, 18, 4, 30, 0, tzinfo=UTC))

@@ -9,7 +9,7 @@ Each fixture is a UTF-8 JSON object under `tests/parity/` consumed directly by a
 
 `storage_wal_quarantine_contract.json` also carries an integer `version` field, currently `1`.
 
-The 17 checked-in fixture families are:
+The 18 checked-in fixture families are:
 
 | Fixture | Golden test | Covered contract |
 |---|---|---|
@@ -30,6 +30,7 @@ The 17 checked-in fixture families are:
 | `telegram_media_contract.json` | `crates/hermes-gateway/tests/parity_golden_telegram_media.rs` | File-path validation and inbound media reference extraction contracts. |
 | `tool_result_budget_contract.json` | `crates/hermes-agent/tests/parity_golden_tool_result_budget.rs` | Per-result and aggregate pruning order, protected message boundaries, exact compact stubs, and no-op cases. |
 | `turn_policy_retry_guidance_contract.json` | `crates/hermes-agent/tests/parity_golden_turn_policy.rs` | Failed-turn suffix boundaries and exact retry or verify-effects guidance. |
+| `updater_semver_contract.json` | `crates/hermes-ecosystem/tests/parity_golden_updater_semver.rs` | Strict SemVer parsing, single lowercase `v` tag prefix stripping, and numeric component ordering. |
 
 Masking cases contain `input` and `expected` strings. Continuation cases contain `expected` wire strings in contract order. Locale cases contain `top_level_key_count`, `top_level_keys`, `flattened_key_count`, `flattened_keys`, and `required_shared_keys`. Locale key arrays are sorted and duplicate-free; each count equals the corresponding array length.
 

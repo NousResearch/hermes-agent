@@ -1,0 +1,150 @@
+{
+  "family": "updater_semver_contract",
+  "upstream_sha": "6f415df206dd20882f5a15e69e6466a049460d7b",
+  "description": "Strict major.minor.patch SemVer parsing, single lowercase v tag prefix stripping, and numeric component ordering.",
+  "cases": [
+    {
+      "name": "parse_standard_1_2_3",
+      "mode": "parse",
+      "input": "1.2.3",
+      "expected": {
+        "accepted": true,
+        "canonical": "1.2.3",
+        "ordering": null
+      }
+    },
+    {
+      "name": "parse_zero_0_0_0",
+      "mode": "parse",
+      "input": "0.0.0",
+      "expected": {
+        "accepted": true,
+        "canonical": "0.0.0",
+        "ordering": null
+      }
+    },
+    {
+      "name": "parse_tag_lowercase_v",
+      "mode": "parse_tag",
+      "input": "v1.2.3",
+      "expected": {
+        "accepted": true,
+        "canonical": "1.2.3",
+        "ordering": null
+      }
+    },
+    {
+      "name": "parse_tag_uppercase_v_rejected",
+      "mode": "parse_tag",
+      "input": "V2.0.0",
+      "expected": {
+        "accepted": false,
+        "canonical": null,
+        "ordering": null
+      }
+    },
+    {
+      "name": "invalid_empty",
+      "mode": "parse",
+      "input": "",
+      "expected": {
+        "accepted": false,
+        "canonical": null,
+        "ordering": null
+      }
+    },
+    {
+      "name": "invalid_missing_patch_component",
+      "mode": "parse",
+      "input": "1.2",
+      "expected": {
+        "accepted": false,
+        "canonical": null,
+        "ordering": null
+      }
+    },
+    {
+      "name": "invalid_non_numeric_minor",
+      "mode": "parse",
+      "input": "1.a.3",
+      "expected": {
+        "accepted": false,
+        "canonical": null,
+        "ordering": null
+      }
+    },
+    {
+      "name": "invalid_negative_major",
+      "mode": "parse",
+      "input": "-1.2.3",
+      "expected": {
+        "accepted": false,
+        "canonical": null,
+        "ordering": null
+      }
+    },
+    {
+      "name": "invalid_extra_component",
+      "mode": "parse",
+      "input": "1.2.3.4",
+      "expected": {
+        "accepted": false,
+        "canonical": null,
+        "ordering": null
+      }
+    },
+    {
+      "name": "invalid_u64_overflow",
+      "mode": "parse",
+      "input": "18446744073709551616.0.0",
+      "expected": {
+        "accepted": false,
+        "canonical": null,
+        "ordering": null
+      }
+    },
+    {
+      "name": "invalid_leading_whitespace_not_trimmed",
+      "mode": "parse",
+      "input": " 1.2.3",
+      "expected": {
+        "accepted": false,
+        "canonical": null,
+        "ordering": null
+      }
+    },
+    {
+      "name": "compare_patch_numeric_less",
+      "mode": "compare",
+      "left": "0.1.2",
+      "right": "0.1.10",
+      "expected": {
+        "accepted": true,
+        "canonical": null,
+        "ordering": "less"
+      }
+    },
+    {
+      "name": "compare_equal_versions",
+      "mode": "compare",
+      "left": "1.2.3",
+      "right": "1.2.3",
+      "expected": {
+        "accepted": true,
+        "canonical": null,
+        "ordering": "equal"
+      }
+    },
+    {
+      "name": "compare_major_numeric_greater",
+      "mode": "compare",
+      "left": "2.0.0",
+      "right": "1.99.99",
+      "expected": {
+        "accepted": true,
+        "canonical": null,
+        "ordering": "greater"
+      }
+    }
+  ]
+}

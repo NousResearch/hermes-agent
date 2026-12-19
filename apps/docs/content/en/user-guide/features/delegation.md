@@ -809,6 +809,26 @@ directory, on docker/ssh/modal backends, or if worktree creation fails, the
 setting degrades silently to today's shared-workspace behavior — never an
 error.
 
+## Sharing Selected Results with a Reviewer Subagent
+
+The bundled `evidence-share` plugin lets the agent hand a reviewer subagent a few chosen results (for example two
+test outputs) without giving it the conversation, logs or any control. It is off until you enable it:
+
+```bash
+hermes plugins enable evidence-share
+```
+
+Once enabled, the agent gets two tools in the `evidence_share` toolset:
+
+- `evidence_share`: `grant` named records (`{label, text}`) to one running subagent of this conversation,
+  `revoke` a grant, or `list` this conversation's grants.
+- `evidence_read`: the subagent reads what was shared with it.
+
+Text is redacted before it is stored. Every read is checked again: the caller must be the subagent the grant names,
+that subagent must still be running and part of the granting conversation, and the active profile must be the one
+the grant was made in. Siblings, other conversations' subagents and other profiles read nothing. Revoking a grant,
+or the subagent finishing, stops every later read. Grants live in memory only and end with the process.
+
 ## Delegation vs execute_code
 
 | Factor | delegate_task | execute_code |

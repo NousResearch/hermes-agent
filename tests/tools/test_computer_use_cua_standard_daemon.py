@@ -159,6 +159,10 @@ def test_every_probe_launch_and_poll_share_one_15s_budget(mac, monkeypatch, tmp_
 @pytest.mark.platforms("macos")
 def test_permissions_grant_starts_the_pinned_daemon_before_the_driver_verb(mac, monkeypatch, tmp_path):
     """`cua-driver permissions grant` launches /Applications/CuaDriver.app itself when no daemon is running."""
+    # With an /Applications copy the driver's own grant runs (a bundled-only Mac runs the bundled permission
+    # host instead: test_permissions_grant_on_a_bundled_only_mac_runs_the_bundled_permission_host).
+    (tmp_path / "Applications" / "CuaDriver.app").mkdir(parents=True)
+    monkeypatch.setattr(cua_backend_daemon, "_DRIVER_FALLBACK_APP", str(tmp_path / "Applications" / "CuaDriver.app"))
     driver, app = _pinned_driver(tmp_path)
     monkeypatch.setattr("tools.computer_use.cua_backend_driver.resolve_cua_driver_cmd", lambda cmd=None: driver)
     fake = mac(_FakeDriver(running=False))

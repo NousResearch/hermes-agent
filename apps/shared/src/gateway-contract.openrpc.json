@@ -5296,6 +5296,18 @@
             "default": null,
             "title": "Catalog Tier"
           },
+          "catalog_default": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Catalog Default"
+          },
           "installed_sha": {
             "anyOf": [
               {

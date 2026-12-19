@@ -1124,6 +1124,36 @@ def test_goal_session_db_is_the_registry_shared_handle(hermes_home):
         db.close()
 
 
+def test_late_probe_and_concurrent_gate_edit_do_not_advance_goal(hermes_home):
+    from hermes_cli.goals.manager import GoalManager
+
+    mgr = GoalManager("late-check")
+    before = mgr.set("new task").to_json()
+    assert mgr.state is not None
+    result = mgr.evaluate_after_turn("The old file appeared.", verify_at=100.0, user_initiated=False)
+    assert not result["should_continue"] and mgr.state.to_json() == before
+    with mgr.unless_replaced():
+        GoalManager(mgr.session_id).add_gate("check-output")
+        mgr.mark_done("stale result")
+    refreshed = GoalManager(mgr.session_id)
+    assert mgr.superseded and refreshed.is_active() and refreshed.state is not None
+    assert refreshed.state.gates[0].command == "check-output"
+
+
+def test_permission_pause_never_uses_a_truncated_answer(hermes_home):
+    from hermes_cli.goals.manager import GoalManager, NEEDS_USER_PAUSE_PREFIX
+
+    mgr = GoalManager("long-reply")
+    mgr.set("publish only after authorization")
+    mgr.pause(NEEDS_USER_PAUSE_PREFIX + "approve publication")
+    assert mgr.state is not None
+    before = mgr.state.to_json()
+    reply = "Yes. " + "context " * 600 + "Actually stop. Do not publish."
+    result = mgr.evaluate_after_turn("Approved", user_message=reply)
+    assert not result["should_continue"] and mgr.state.to_json() == before
+    assert mgr.abandon_blocker_verify()["verdict"] == "inactive"
+
+
 def test_judged_save_loses_to_a_goal_replaced_after_its_identity_read(hermes_home, monkeypatch):
     """A ``/goal <new>`` committed between the judge's identity read and its write keeps its row:
     the judged save is one compare-and-set, so the stale verdict writes nothing and is superseded."""

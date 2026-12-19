@@ -1169,12 +1169,9 @@ _JUDGE_CONFIG_HINT = (
 )
 
 
-def _identity(state: GoalState) -> tuple:
-    """What a slow judge's save must still match: the same goal, in the same round."""
-    return (state.created_at, state.goal, state.round, state.status, state.paused_reason,
-            state.waiting_since, state.waiting_on_pid, state.waiting_on_session, state.waiting_until,
-            tuple(state.subgoals), state.criteria_initialized, state.contract.to_dict(), state.resumed_at,
-            state.blocker_verify_pending, state.next_blocker_check_at, state.blocker_checks)
+def _identity(state: GoalState) -> dict[str, Any]:
+    """Snapshot the complete row, including concurrent gate and progress edits."""
+    return asdict(state)
 
 
 class GoalManager:
@@ -1189,7 +1186,7 @@ class GoalManager:
         self.session_id = session_id
         self.default_max_turns = int(default_max_turns or DEFAULT_MAX_TURNS)
         self._state: Optional[GoalState] = load_goal(session_id)
-        self._judged: Optional[tuple] = None
+        self._judged: Optional[dict[str, Any]] = None
         self.superseded = False
 
     @contextlib.contextmanager
@@ -1681,11 +1678,11 @@ class GoalManager:
                          "verify", blocker,
                          f"⟳ Checking whether the blocker is cleared ({state.blocker_checks + 1}/{MAX_BLOCKER_CHECKS})…")
 
-    def abandon_blocker_verify(self, *, verify_at: float) -> dict[str, Any]:
+    def abandon_blocker_verify(self, *, verify_at: float = 0.0) -> dict[str, Any]:
         """The queued verify turn failed, was interrupted or answered nothing: a failed check, and the
         next one is scheduled (or the goal holds) without waiting for the turn's deadline."""
         state = self._state
-        if (state is None or not self.awaiting_user() or not state.blocker_verify_pending
+        if (verify_at <= 0 or state is None or not self.awaiting_user() or not state.blocker_verify_pending
                 or state.last_verdict != "needs_external" or state.next_blocker_check_at != verify_at):
             return _decision(state.status if state else None, False, None, "inactive", "no verify turn pending", "")
         state.blocker_verify_pending = False
@@ -1720,12 +1717,18 @@ class GoalManager:
         blocker = (state.paused_reason or "")[len(NEEDS_USER_PAUSE_PREFIX):]
         verify = (state.last_verdict == "needs_external" and state.blocker_verify_pending
                   and state.next_blocker_check_at > 0 and verify_at == state.next_blocker_check_at)
+        if verify_at and not verify:
+            return _decision(state.status, False, None, "superseded", "external check no longer current", "")
         if verify:
             criterion = "A read-only tool check proves this external condition. No user replied; never infer approval"
             evidence = f"External check report:\n{last_response}"
         elif isinstance(user_message, str) and user_message.strip():
             criterion = "This user's reply explicitly resolves the blocker. Never infer an answer or permission"
-            evidence = f"User's reply:\n{_truncate(user_message, 2000)}"
+            evidence = f"User's reply:\n{user_message}"
+            # A missing middle or trailing correction could reverse an apparent yes.
+            if len(evidence) > _JUDGE_RESPONSE_SNIPPET_CHARS:
+                return _decision("paused", False, None, "needs_user", blocker,
+                                 "Goal still paused. Send a short answer or use /goal resume.")
         else:
             return _decision("paused", False, None, "needs_user", blocker, "")
         snapshot = _identity(state)
@@ -1776,6 +1779,9 @@ class GoalManager:
         ``background_processes`` is accepted for old callers and ignored: background terminal
         processes never hold or wake the goal; an explicit ``/goal wait`` is the only process wait."""
         state = self._state
+        if verify_at and not self.awaiting_user():
+            return _decision(state.status if state else None, False, None, "superseded",
+                             "external check no longer current", "")
         if self.awaiting_user():
             # A reply (or a queued verify turn) is a blocker check; ``count_reply_misses`` is False on a
             # surface whose idle verify turns are the automatic checks.

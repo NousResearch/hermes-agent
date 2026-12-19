@@ -56,17 +56,16 @@ export function ConnectionEditorFields({
   const cloudSignIn = Boolean(cloud) && editor.kind === 'cloud' && !editor.id
   const cloudAuto = Boolean(cloud?.autoSaved) && editor.kind === 'cloud'
   const urlForm = (editor.kind === 'remote' || editor.kind === 'cloud') && !cloudSignIn && !cloudAuto
+  // Local is managed, never something to add back to a remote-only registry.
+  const kinds: EditorState['kind'][] = hasLocal ? ['local', 'cloud', 'remote', 'ssh'] : ['cloud', 'remote', 'ssh']
 
   return (
     <>
-      <div className="grid grid-cols-2 gap-2 @2xl:grid-cols-4">
-        {/* Kind is fixed once created (buttons disable on edit). On create
-                every kind is offered; Local is disabled while the managed
-                local entry exists (the registry holds at most one). */}
-        {(editor.id || kindLocked ? ([editor.kind] as const) : (['local', 'cloud', 'remote', 'ssh'] as const)).map(
+      <div className={`grid grid-cols-2 gap-2 ${hasLocal ? '@2xl:grid-cols-4' : '@2xl:grid-cols-3'}`}>
+        {(editor.id || kindLocked ? [editor.kind] : kinds).map(
           kind => (
             <Button
-              disabled={Boolean(editor.id) || kindLocked || (kind === 'local' && hasLocal)}
+              disabled={Boolean(editor.id) || kindLocked || kind === 'local'}
               key={kind}
               onClick={() => {
                 onDupeErrorChange(null)

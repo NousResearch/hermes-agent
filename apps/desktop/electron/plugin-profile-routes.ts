@@ -1,5 +1,7 @@
 import crypto from 'node:crypto'
 
+import type { RegistryConnection } from './connection-registry'
+
 export interface ProfileRouteConfig {
   cloudOrg: string
   mode: 'cloud' | 'local' | 'remote' | 'ssh'
@@ -31,12 +33,7 @@ interface RegistryProfileRouteAgent {
   profile: string
 }
 
-interface RegistryProfileRouteSource {
-  [field: string]: unknown
-  id: string
-  kind: 'cloud' | 'local' | 'remote' | 'ssh'
-  remoteProfile?: string
-}
+type RegistryProfileRouteSource = Pick<RegistryConnection, 'id' | 'kind'> & Partial<RegistryConnection>
 
 interface BuildRegistryProfileRoutesOptions {
   agents: RegistryProfileRouteAgent[]

@@ -53,9 +53,9 @@ This is a row-weighted bootstrap inventory, not a claim of complete behavioral e
 | Project verify runner (phase recipes, readiness polling, compose live-state probe) | `crates/hermes-terminal/src/verify.rs`; `crates/hermes-terminal/src/lib.rs`; `tests/parity/project_verify_contract.json`; `crates/hermes-terminal/tests/parity_golden_verify.rs` | verified | `verify.rs` implements validated argv-only `VerifyPhase`/`VerifyRecipe` execution (`run_verify_phase`) using `env_clear()` plus `try_build_clean_env` so ambient inherited secrets never reach project commands. It normalizes executable basenames across separators, trailing dots, case, and Windows extensions, rejects common shells and shell wrappers, fails closed on `env` with any arguments (plain `env` stays allowed), rejects control characters in arguments, redacts `VerifyRecipe` `Debug` output to `args_len`, streams bounded 64 KiB stdout/stderr, and aborts reader tasks via `ProcessGroupGuard` (`WNOWAIT` full-group cleanup on supported Unix, direct-child fallback documented for other platforms). Loopback-only `validate_readiness_url`, bounded `ReadinessConfig` / `poll_readiness_with`, argv-only `compose_ps_recipe`, and NDJSON/JSON-array `parse_compose_ps_output` (256 KiB / 128 services cap) are included. `cargo test -p hermes-terminal --locked -- verify` passes `17/17` (`0.03s`), deterministic golden parity fixture `tests/parity/project_verify_contract.json` (24 cases across `verify_recipe`, `readiness_url`, and `compose_ps`) passes twice byte-identically via `cargo test -p hermes-terminal --locked --test parity_golden_verify`, `cargo clippy -p hermes-terminal --all-targets --locked -- -D warnings` is clean, and `#![forbid(unsafe_code)]` holds with zero non-test panics. |
 | Outbound upload and media-reply home credential filtering | `crates/hermes-gateway/src/adapters.rs`; `crates/hermes-platforms/src/delivery.rs`; `crates/hermes-terminal/src/adapters.rs`; `crates/hermes-security/src/approval.rs` (credential-directory blocks only); `crates/hermes-security/src/outbound_safety.rs` (`OutboundSafetyPolicy`) | todo | `OutboundSafetyPolicy` in `crates/hermes-security/src/outbound_safety.rs` enforces raw, lexical, resolved, and canonical checks against broad roots, nested sensitive home directories, credential and shell-RC filenames, NT/UNC/control/device paths, and active or sibling profile stores. `OutboundMessage` carries `media: Vec<String>` with `#[serde(default, skip_serializing_if = "Vec::is_empty")]`, and fail-closed `OutboundMessage::from_reply_text_safe` composes `extract_safe_media_markers` with `OutboundSafetyPolicy::check_outbound_upload` to strip `MEDIA:` tokens, keep permitted `http://`/`https://` targets, and canonicalize existing regular files after `~/` expansion with path deduplication and a 16-attachment cap. `hermes-platforms/src/delivery.rs` adds `OutboundSafetyPolicy`-backed marker filtering (`filter_safe_media_markers`, `filter_safe_media_markers_with_policy`, `extract_safe_media_markers`, `extract_safe_media_markers_with_policy`): policy-only filtering refuses every local marker beginning with `~` fail-closed, home-based filtering refuses `~` markers when no home is supplied and otherwise validates both the literal marker and its home-relative expansion against the policy, profile discovery reads every entry under `~/.hermes/profiles` including symlinked named profiles, and incomplete discovery (unreadable entry, non-directory, or dangling profiles symlink) denies all local markers while still allowing HTTP(S) URLs. The handle-bound Unix `open_verified_outbound_regular_file` uses `O_NOFOLLOW` through pinned `PathPolicy::open_read_resolved`, checks regular-file and `(dev, ino)` identity on the opened descriptor, revalidates the caller path and canonical path after opening, and fails closed on non-Unix; `read_safe_outbound_media_file` bounds reads and validates payloads, and `SafeProfileExportFile` / `open_safe_profile_export_files` skip symlinks and non-regular entries, deduplicate by canonical path and Unix `(dev, ino)`, and return descriptor-pinned handles. `hermes-platforms` has `104/104` tests. Platform adapter binary upload transport, dashboard Files API, profile-export caller wiring, and the outbound upload/export scanner and full file-safety read/write guard remain `todo`. |
 
-## Script-derived upstream inventory (`db233300833e`)
+## Script-derived upstream inventory (`a0e9591e6389`)
 
-A script pass over `NousResearch/hermes-agent` at `db233300833e` extracts `total_inventory_items = 979` upstream symbols, with these exact `category_counts`:
+A script pass over `NousResearch/hermes-agent` at `a0e9591e6389` extracts `total_inventory_items = 989` upstream symbols, with these exact `category_counts`:
 
 | Category | Items |
 |---|---|
@@ -63,14 +63,14 @@ A script pass over `NousResearch/hermes-agent` at `db233300833e` extracts `total
 | `toolsets` | 49 |
 | `cli_commands` | 74 |
 | `config_keys` | 114 |
-| `gateway_methods` | 271 |
-| `web_routes` | 318 |
+| `gateway_methods` | 272 |
+| `web_routes` | 324 |
 | `prompt_modules` | 22 |
 | `error_modules` | 12 |
 | `contract_modules` | 25 |
-| `platforms` | 50 |
+| `platforms` | 53 |
 
-The 41 rows above are a subsystem-level tracking matrix (`26/41` verified = `63.41%`, `32/41` implemented = `78.05%`), not an item-level claim: `77` of the 979 extracted upstream symbols are referenced in `PARITY.md` and `902` are missing from `PARITY.md`, so item-level expansion across the extracted symbols and deterministic `tests/parity/` golden fixtures for them remain ongoing work.
+The 41 rows above are a subsystem-level tracking matrix (`27/41` verified = `65.85%`, `34/41` implemented = `82.93%`), not an item-level claim: `80` of the 989 extracted upstream symbols are referenced in `PARITY.md` and `909` are missing from `PARITY.md`, so item-level expansion across the extracted symbols and deterministic `tests/parity/` golden fixtures for them remain ongoing work.
 
 ## Security-hardening invariants
 

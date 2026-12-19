@@ -173,7 +173,7 @@ def test_a_write_still_committing_when_the_rpc_wait_runs_out_is_waited_for_not_s
                 with write_lock:
                     if kwargs['operation'] == 'transcript.append' and slow['left']:
                         slow['left'] -= 1
-                        time.sleep(2.5)  # still committing well past the RPC wait and the resend window
+                        time.sleep(2.5)  # health: allow HX013 -- the slow commit outlasting the RPC wait IS the behaviour under test
                     return persistence.worker_executions.persist_operation(**kwargs)
 
     def handle(ws):

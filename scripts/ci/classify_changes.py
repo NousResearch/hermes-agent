@@ -543,6 +543,7 @@ _E2E_LANES: dict[str, tuple[str, ...]] = {
         "persistence/sqlite/_schema_ddl.py",
         "hermes_cli/_old_updater",
         "hermes_cli/post_update",
+        "hermes_cli/plugin_deps_rebuild.py",  # post_update's Store plugin-package rebuild step
         "hermes_cli/config_migrations",
         "hermes_cli/subcommands/update",
         "hermes_cli/install_",

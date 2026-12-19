@@ -1,0 +1,25 @@
+name: orchestra
+title: Orchestra
+repo: https://github.com/kaganpmk/orchestra
+sha: 9e779095505003534e304c04b68b466fe5646c67
+description: >-
+  Live parallel-agent pane for the Desktop sidebar: one box per chat session, listing only the
+  sub-agents running right now with their role, task and elapsed time. Hover expands a box in place
+  to read every task in full, click opens that chat. Reads kanban.db and state.db read-only from
+  inside the gateway process — no extra process, no network calls, no credentials, no self-updater.
+maintainer: kaganpmk
+tier: community
+category: desktop
+requires_hermes: ">=0.23.0"
+version: "1.0.3"
+docs_url: https://github.com/kaganpmk/orchestra/blob/9e779095505003534e304c04b68b466fe5646c67/README.md
+platforms: []
+image: https://raw.githubusercontent.com/kaganpmk/orchestra/9e779095505003534e304c04b68b466fe5646c67/docs/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/kaganpmk/orchestra/9e779095505003534e304c04b68b466fe5646c67/docs/panel.png
+  - https://raw.githubusercontent.com/kaganpmk/orchestra/9e779095505003534e304c04b68b466fe5646c67/docs/agents.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

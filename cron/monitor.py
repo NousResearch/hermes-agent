@@ -208,15 +208,22 @@ def commit_staged_monitor_state(job_id: str, staged: dict, claim_by: Optional[st
 
     The snapshot is written to a temp file beside its destination first; the jobs-store lock is
     held only to validate, rename it into place and record the hash."""
+    import contextlib
     import os
     import uuid
 
     from cron.jobs import _ensure_cron_dir, _hermes_now, _jobs_lock, get_job, update_job
 
     path = _snapshot_path(job_id)
-    _ensure_cron_dir(path.parent)
     temp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
-    temp.write_text(staged["output"], encoding="utf-8")
+    try:  # best-effort, as _write_last_output: a failed snapshot never blocks the alert
+        _ensure_cron_dir(path.parent)
+        temp.write_text(staged["output"], encoding="utf-8")
+    except OSError as exc:
+        logger.warning("Monitor: failed to persist last output for %r: %s", job_id, exc)
+        with contextlib.suppress(OSError):
+            temp.unlink(missing_ok=True)
+        temp = None
     published = False
     try:
         with _jobs_lock():
@@ -226,13 +233,18 @@ def commit_staged_monitor_state(job_id: str, staged: dict, claim_by: Optional[st
             raw_state = job.get("monitor_state")
             current = raw_state.get("last_output_hash") if isinstance(raw_state, dict) else None
             if (claim_by is None or owner == claim_by) and current == staged["baseline"]:
-                os.replace(temp, path)
                 published = True
+                if temp is not None:
+                    try:
+                        os.replace(temp, path)
+                    except OSError as exc:
+                        logger.warning("Monitor: failed to persist last output for %r: %s", job_id, exc)
                 update_job(job_id, {"monitor_state": {"last_output_hash": staged["hash"],
                                                       "last_changed_at": _hermes_now().isoformat()}})
-    finally:
-        if not published:
-            temp.unlink(missing_ok=True)
+    finally:  # outside the lock: a rejected (or unrenamed) temp is discarded
+        if temp is not None:
+            with contextlib.suppress(OSError):
+                temp.unlink(missing_ok=True)
     return published
 
 

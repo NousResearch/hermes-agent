@@ -2,7 +2,7 @@ import { USER_STOP } from '@/api/pending-stops'
 import type { ClientSessionState } from '@/app/types'
 import { clearClarifyRequest } from '@/store/clarify'
 import { setSessionCompacting } from '@/store/compaction'
-import { isQueueParked, ownerHoldsQueueOf } from '@/store/composer-queue'
+import { ownerHoldsQueueOf } from '@/store/composer-queue'
 import { clearAllPrompts } from '@/store/prompts'
 import { $sessions, resolveComposerSessionKey } from '@/store/session'
 import { pruneFinishedSessionSubagents } from '@/store/subagents'
@@ -180,10 +180,11 @@ export function stopInterruptParams(
   const keys = queueKeys.flatMap(key => [key, resolveComposerSessionKey(key, sessions)])
   // An explicit false still identifies a person's Stop to an owner that supports holds. Older
   // owners reject the field. /stop neither parks the queue nor replays its process cleanup.
-  const capable = keys.filter(ownerHoldsQueueOf)
+  // A transferred card disappears before the agent reads it. Only the owner knows what is left.
+  const capable = keys.some(ownerHoldsQueueOf)
   const params = {
     session_id: liveId,
-    ...(capable.length ? { hold_queue: intent !== 'slash' && capable.some(isQueueParked) } : {})
+    ...(capable ? { hold_queue: intent !== 'slash' } : {})
   }
 
   return intent === 'slash' ? params : { ...params, [USER_STOP]: true }

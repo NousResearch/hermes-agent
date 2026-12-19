@@ -98,7 +98,7 @@ describe('main chat Stop', () => {
     await vi.waitFor(() => expect(handle.state()).toMatchObject({ busy: false, interrupted: true }))
   })
 
-  it('marks Stop without parking an empty queue only for an owner that understands holds', async () => {
+  it('asks a capable owner to hold unread transfers even when the visible queue is empty', async () => {
     const requestGateway = vi.fn(async () => ({}) as never)
     const handle = await mountRunning(requestGateway)
 
@@ -107,7 +107,7 @@ describe('main chat Stop', () => {
 
     expect(requestGateway).toHaveBeenCalledWith('session.interrupt', {
       session_id: RUNTIME_SESSION_ID,
-      hold_queue: false,
+      hold_queue: true,
       [USER_STOP]: true
     })
   })

@@ -94,7 +94,7 @@ class BufferedAgent(InterruptControlMixin):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('outcome', ['applied', 'held', 'stopped', 'restart_limit', 'abandoned', 'tools', 'between_requests', 'no_goal'])
+@pytest.mark.parametrize('outcome', ['applied', 'held', 'held_alone', 'stopped', 'restart_limit', 'abandoned', 'tools', 'between_requests', 'no_goal'])
 async def test_queued_goal_correction_yields_without_losing_its_admission(tmp_path, monkeypatch, outcome):
     from hermes_cli.goals import GoalState
     from tests.agent.test_turn_iteration_prep import MAX_RETRIES, _apply
@@ -130,8 +130,9 @@ async def test_queued_goal_correction_yields_without_losing_its_admission(tmp_pa
                 assert agent._interrupt_requested and agent._has_pending_redirect()
                 if outcome == 'applied':
                     assert agent._drain_pending_redirect() == 'follow-up'
-                if outcome == 'held':
-                    await _submit(authority, 'later')
+                if outcome in ('held', 'held_alone'):
+                    if outcome == 'held':
+                        await _submit(authority, 'later')
                     stopped = await _call(conn, 'session.interrupt', hold_queue=True,
                                           execution_generation=authority._handle(REF).execution_generation)
                     assert 'error' not in stopped, stopped
@@ -148,9 +149,10 @@ async def test_queued_goal_correction_yields_without_losing_its_admission(tmp_pa
     assert not agent._has_pending_redirect(), 'a cached agent must not replay the withdrawn transfer'
     if outcome == 'abandoned':
         assert not agent._interrupt_requested, 'the withdrawn redirect cannot stop the next claim'
-    if outcome == 'held':
+    if outcome in ('held', 'held_alone'):
         assert turn.ran == ['running']
-        assert _ledger(authority.persistence)[-2:] == [('follow-up', 'queued', None), ('later', 'queued', None)]
+        expected = ['follow-up', 'later'] if outcome == 'held' else ['follow-up']
+        assert _ledger(authority.persistence)[1:] == [(name, 'queued', None) for name in expected]
         return
     unread = outcome in ('stopped', 'restart_limit', 'abandoned')
     assert turn.ran == (['running', 'follow-up'] if unread else ['running'])

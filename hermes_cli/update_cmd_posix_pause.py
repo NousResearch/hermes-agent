@@ -564,7 +564,7 @@ def _cancel_waiting_gateways(
         if isinstance(ack, dict) and ack.get("cancelled") is True and _alive(pid, entry.get("ct")):
             drop_from_token.add(str(pid))
     if drop_from_token:
-        _drop_pids_from_token(token, drop_from_token)
+        _drop_attempt_entries(token, [e for e in waiting if str(e["pid"]) in drop_from_token], owned_pauses)
 
 
 def _stop_gateways(token: dict, entries: list[dict]) -> None:
@@ -597,7 +597,7 @@ def _stop_gateways(token: dict, entries: list[dict]) -> None:
         elif entry.get("_isolated_owner"):
             # Lost reply is not proof of a legacy gateway. Leave its recorded request owed;
             # neither a signal nor a replay beside a possibly live owner is safe.
-            _drop_pids_from_token(token, {str(e["pid"]) for e in entries[index + 1:]})
+            _drop_attempt_entries(token, entries[index + 1:])
             _cancel_waiting_gateways(token, waiting, owned_pauses, adopted_restarts, pre_stopping)
             raise OwnerStillLive(f"No confirmed pause from {_names([entry])}")
         else:
@@ -769,11 +769,21 @@ def pause_at_commit_point() -> str | None:
     return token["posix_pause_verdict"]
 
 
-def _drop_pids_from_token(token: dict, pids: set[str]) -> None:
-    """Remove still-serving gateway PIDs from *token* so cancel rollback never restarts live turns."""
-    token["posix_units"] = [u for u in token.get("posix_units") or [] if str(u.get("pid")) not in pids]
-    token["unmapped"] = [u for u in token.get("unmapped") or [] if str(u.get("pid")) not in pids]
-    token["unmapped_pids"] = [p for p in token.get("unmapped_pids") or [] if str(p) not in pids]
+def _drop_attempt_entries(token: dict, entries: list[dict], owned: set[int] | None = None) -> None:
+    """Drop this attempt's entries without erasing an earlier update's pending isolated restart."""
+    current = {id(e) for e in entries}
+    dropped = {str(e["pid"]) for e in entries if e.get("pid") is not None}
+    owned_pids = {str(p) for p in owned or ()}
+
+    def keep(u: dict) -> bool:
+        pid_s = str(u.get("pid"))
+        if pid_s not in dropped:
+            return True
+        return bool(u.get("_isolated_owner") and id(u) not in current and pid_s not in owned_pids)
+
+    for key in ("posix_units", "unmapped"):
+        token[key] = [u for u in token.get(key) or [] if keep(u)]
+    token["unmapped_pids"] = [u["pid"] for u in token["unmapped"] if u.get("pid") is not None]
 
 
 def rollback_cancelled_pause(token: dict | None = None) -> None:
@@ -966,6 +976,11 @@ def _rollback_pause(token: dict, *, guarded: bool) -> None:
         rollback_cancelled_pause(token)
 
 
+def _append_unadopted(existing: list[dict], candidates: list[dict], adopted_ids: set[int]) -> list[dict]:
+    seen = {str(u.get("pid")) for u in existing if id(u) in adopted_ids}
+    return [*existing, *(e for e in candidates if str(e["pid"]) not in seen)]
+
+
 def _pause(token: dict) -> str | None:
     from hermes_cli import update_pause_record as pause_record
     from hermes_cli.update_cancel_gate import is_cancel_requested
@@ -989,9 +1004,10 @@ def _pause(token: dict) -> str | None:
     guarded = any(entry.get("_isolated_owner") for entry in [*supervised, *bare, *adopted_live])
     for entry in supervised + bare:
         entry["ct"] = get_process_start_time(entry["pid"])  # native birth stamp: what _alive compares
-    token["posix_units"] = [*token.get("posix_units", []), *supervised]
-    token["unmapped"] = [*token.get("unmapped", []), *bare]
-    token["unmapped_pids"] = [*token.get("unmapped_pids", []), *(e["pid"] for e in bare)]
+    adopted_ids = {id(e) for e in adopted_live}
+    token["posix_units"] = _append_unadopted(token.get("posix_units") or [], supervised, adopted_ids)
+    token["unmapped"] = _append_unadopted(token.get("unmapped") or [], bare, adopted_ids)
+    token["unmapped_pids"] = [u["pid"] for u in token["unmapped"] if u.get("pid") is not None]
     # Recovery judges liveness by the canonical identity (``ct:<unix seconds>``), never the native stamp.
     token["identities"] = {**token.get("identities", {}),
                            **{str(e["pid"]): pause_record.identity(e["pid"])["ct"] for e in supervised + bare}}

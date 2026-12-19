@@ -38,19 +38,27 @@ class Lease:
 
 
 # The I/O this module does, by name, so a test can fail each call site on its own.
-_os_open, _scandir, _stat = os.open, os.scandir, os.stat
+_os_open, _scandir, _stat, _utime = os.open, os.scandir, os.stat, os.utime
 
 
 def _open_lock(path: Path) -> int:
     path.parent.mkdir(parents=True, exist_ok=True)
-    return _os_open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    fd = _os_open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    if hasattr(os, "fchmod"):  # owner read/write whatever the umask, so any of the owner's processes can reopen it
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            os.close(fd)
+            raise
+    return fd
 
 
 def _stamp(activity: Path) -> None:
-    with contextlib.suppress(OSError):
-        activity.parent.mkdir(parents=True, exist_ok=True)
-        activity.touch()
-        os.utime(activity, None)
+    """Mark activity on the daemon now. Raises OSError: a stamp that did not land must not be mistaken for one
+    that did (a stale start time would let another process stop a daemon that was just used)."""
+    activity.parent.mkdir(parents=True, exist_ok=True)
+    os.close(_os_open(activity, os.O_WRONLY | os.O_CREAT, 0o600))
+    _utime(activity, None)
 
 
 class GateBusy(RuntimeError):
@@ -90,7 +98,10 @@ def acquire(pid_file: Path) -> Lease:
             raise GateBusy(f"this call's lease beside {pid_file.name} cannot be created ({exc})") from exc
         if not locked:
             raise GateBusy(f"this call's lease beside {pid_file.name} cannot be locked")
-        _stamp(activity)
+        try:
+            _stamp(activity)
+        except OSError as exc:  # unrecorded, the call would leave the daemon looking idle for as long as it ran
+            raise GateBusy(f"the browser helper's activity beside {pid_file.name} cannot be recorded ({exc})") from exc
         lease, lease_fd = Lease(lease_fd, path, activity), None  # handed over: not closed below
         return lease
     finally:
@@ -105,13 +116,21 @@ def acquire(pid_file: Path) -> Lease:
 
 
 def release(lease: Lease) -> None:
-    """End the call ``acquire`` started: stamp its activity, then drop and remove its lease."""
-    _stamp(lease.activity)
+    """End the call ``acquire`` started: stamp its activity, then drop and remove its lease. When the end stamp
+    does not land, the lease file is left behind unlocked: the reclaimer refreshes the activity before it
+    removes such residue, so the call's end still counts as recent use."""
+    try:
+        _stamp(lease.activity)
+        stamped = True
+    except OSError as exc:
+        logger.warning("could not record the end of a browser call on %s (%s); its lease stays for the reclaimer",
+                       lease.activity, exc)
+        stamped = False
     if lease.fd is not None:
         with contextlib.suppress(OSError):
             unlock_fd(lease.fd)
         _close(lease.fd)
-    if lease.path is not None:
+    if lease.path is not None and stamped:
         with contextlib.suppress(OSError):
             lease.path.unlink()
 
@@ -128,20 +147,29 @@ def _lease_held(path: Path) -> bool:
             return False  # its call ended and removed it
         if not lock_fd(fd, wait=False):
             return True
-        # Its call is over (or its process died). Close before unlinking: Windows cannot remove an open
-        # file. Releasing the lock first is safe: the caller holds the expiry gate, and no call reopens
-        # another's lease.
+        # Its call is over (its process died, or its end stamp did not land). Its end counts as use now:
+        # refresh the activity first (a failure keeps the lease and the daemon). Close before unlinking:
+        # Windows cannot remove an open file. Releasing the lock first is safe: the caller holds the expiry
+        # gate, and no call reopens another's lease.
+        _stamp(Path(f"{str(path).rpartition('.lease-')[0]}.activity"))
         unlock_fd(fd)
         _close(fd)
         fd = None
         with contextlib.suppress(OSError):
             path.unlink()
+        _unreadable_reported.discard(str(path))
         return False
     except OSError as exc:
-        logger.debug("harness lease %s unreadable, treated as held: %s", path, exc)
+        if str(path) not in _unreadable_reported:  # a persistent residue is reported once, never guessed away
+            _unreadable_reported.add(str(path))
+            logger.warning("browser harness lease %s cannot be checked (%s); its daemon is kept until it can be",
+                           path, exc)
         return True
     finally:
         _close(fd)
+
+
+_unreadable_reported: set[str] = set()
 
 
 def _proved_idle(pid_file: Path, idle_s: float) -> bool:

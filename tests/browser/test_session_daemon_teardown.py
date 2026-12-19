@@ -175,7 +175,8 @@ def test_janitor_stops_idle_named_daemons_on_routes_without_a_session_record(iso
     assert sorted(name for name, _home in reloaded) == ["busy", "quiet", "research"]
 
 
-_LEASE_IO_SITES = ("gate open", "gate lock", "lease open", "lease lock", "lease read", "scandir", "stamp read")
+_LEASE_IO_SITES = ("gate open", "gate lock", "lease open", "lease lock", "stamp write", "lease read", "scandir",
+                   "stamp read")
 
 
 def _open_fds():
@@ -191,7 +192,7 @@ def _lease_io_fault(site):
     from tools import browser_harness_lease as lease
 
     kinds: dict = {}
-    real_open, real_lock, real_scandir, real_stat = os.open, lease.lock_fd, os.scandir, os.stat
+    real_open, real_lock, real_scandir, real_stat, real_utime = os.open, lease.lock_fd, os.scandir, os.stat, os.utime
 
     def kind_of(path):
         path = str(path)
@@ -222,8 +223,14 @@ def _lease_io_fault(site):
             raise PermissionError(errno.EACCES, "permission denied")
         return real_stat(path, *args, **kwargs)
 
+    def utime(path, *args, **kwargs):
+        if site == "stamp write" and str(path).endswith(".activity"):
+            raise OSError(errno.EIO, "input/output error")
+        return real_utime(path, *args, **kwargs)
+
     stack = contextlib.ExitStack()
-    for name, fake in (("_os_open", os_open), ("lock_fd", lock), ("_scandir", scandir), ("_stat", stat)):
+    for name, fake in (("_os_open", os_open), ("lock_fd", lock), ("_scandir", scandir), ("_stat", stat),
+                       ("_utime", utime)):
         stack.enter_context(patch.object(lease, name, fake, create=True))
     return stack
 
@@ -238,18 +245,26 @@ def _assert_every_lease_io_error_fails_closed(tmp_path, side):
 
     pid_file = tmp_path / f"lease-io-{side}" / "bu-x.pid"
     pid_file.parent.mkdir()
-    # acquire reads neither other leases, the directory nor the stamp: its sites are the gate's and its lease's
-    for site in _LEASE_IO_SITES if side == "expiry" else _LEASE_IO_SITES[:4]:
+    def age_stamp():
+        old = time.time() - 3600
+        os.utime(f"{pid_file}.activity", (old, old))
+
+    # acquire reads neither other leases, the directory nor the stamp: its sites are the gate's, its lease's and
+    # its start stamp
+    for site in _LEASE_IO_SITES if side == "expiry" else _LEASE_IO_SITES[:5]:
         if side == "expiry":
             stale = lease.acquire(pid_file)  # a call that died: its lease file is left behind, unlocked
             os.close(stale.fd)
-            old = time.time() - 3600
-            os.utime(f"{pid_file}.activity", (old, old))
+            age_stamp()
             before = _open_fds()
             with _lease_io_fault(site), lease.expiry_window(pid_file, 60) as idle:
                 assert idle is False, f"expiry read the daemon as idle with {site} failing"
             assert _open_fds() == before, f"{site}: descriptor leaked"
-            with lease.expiry_window(pid_file, 60) as idle:  # the same state with no fault is idle
+            with lease.expiry_window(pid_file, 60) as idle:  # no fault: the residue is reclaimed, and its
+                assert idle is False, site                 # call's end counts as use (activity refreshed)
+            assert not list(pid_file.parent.glob("bu-x.pid.lease-*")), site
+            age_stamp()
+            with lease.expiry_window(pid_file, 60) as idle:  # the same daemon, unused since: idle
                 assert idle is True, site
         else:
             before = _open_fds()
@@ -257,6 +272,22 @@ def _assert_every_lease_io_error_fails_closed(tmp_path, side):
                 lease.acquire(pid_file)
             assert _open_fds() == before, f"{site}: descriptor leaked"
             assert not list(pid_file.parent.glob("bu-x.pid.lease-*")), f"{site}: lease file left behind"
+    if side == "expiry":  # a call whose END stamp fails: its start stamp is old, it must still count as just used
+        call = lease.acquire(pid_file)
+        age_stamp()
+        with _lease_io_fault("stamp write"):
+            lease.release(call)
+        assert len(list(pid_file.parent.glob("bu-x.pid.lease-*"))) == 1, "the unstamped call left no residue"
+        with lease.expiry_window(pid_file, 60) as idle:
+            assert idle is False, "a daemon used a moment ago was read as idle (its end stamp had failed)"
+    elif hasattr(os, "fchmod"):  # a lease is owner-reopenable whatever the umask
+        mask = os.umask(0o777)
+        try:
+            call = lease.acquire(pid_file)
+        finally:
+            os.umask(mask)
+        assert os.stat(call.path).st_mode & 0o600 == 0o600
+        lease.release(call)
 
 
 def test_idle_expiry_keeps_a_daemon_another_process_is_using(isolated_sessions, monkeypatch, tmp_path):

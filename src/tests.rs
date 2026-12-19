@@ -11,7 +11,9 @@ mod cli_tests {
     use tempfile::{TempDir, tempdir};
     use time::OffsetDateTime;
 
-    use crate::{Cli, Command, CronCommand, SkillsCommand, SkillsHubCommand, commands};
+    use crate::{
+        Cli, Command, CronCommand, EvolveCommand, SkillsCommand, SkillsHubCommand, commands,
+    };
 
     async fn invoke_result(home: &TempDir, args: &[&str]) -> hermes_core::HermesResult<String> {
         let path = home.path().to_str().unwrap();
@@ -290,6 +292,166 @@ mod cli_tests {
                 SkillsHubCommand::Install { force: true, .. }
             )))
         ));
+    }
+
+    #[test]
+    fn parses_evolve_status() {
+        let cli = Cli::try_parse_from(["hermes", "evolve", "status"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Evolve(EvolveCommand::Status))
+        ));
+    }
+
+    #[test]
+    fn parses_evolve_skill_dry_run() {
+        let cli = Cli::try_parse_from([
+            "hermes",
+            "evolve",
+            "skill",
+            "--skill",
+            "rust-audit",
+            "--dry-run",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Evolve(EvolveCommand::Skill {
+                ref skill,
+                max_iterations: None,
+                ref optimizer_model,
+                ref eval_model,
+                ref hermes_path,
+                ref dataset,
+                ref output_dir,
+                dry_run: true,
+                apply: false,
+                ref extra_args,
+            })) if skill == "rust-audit"
+                && optimizer_model.is_none()
+                && eval_model.is_none()
+                && hermes_path.is_none()
+                && dataset.is_none()
+                && output_dir.is_none()
+                && extra_args.is_empty()
+        ));
+    }
+
+    #[test]
+    fn parses_evolve_skill_full_option_surface() {
+        let cli = Cli::try_parse_from([
+            "hermes",
+            "evolve",
+            "skill",
+            "--skill",
+            "rust-audit",
+            "--hermes-path",
+            "/tmp/hermes-agent",
+            "--dataset",
+            "/tmp/set.jsonl",
+            "--optimizer-model",
+            "optimizer",
+            "--eval-model",
+            "evaluator",
+            "--output-dir",
+            "/tmp/runs",
+            "--dry-run",
+            "--apply",
+            "--max-iterations",
+            "3",
+            "--arg",
+            "extra-value",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Evolve(EvolveCommand::Skill {
+                ref skill,
+                max_iterations: Some(3),
+                ref optimizer_model,
+                ref eval_model,
+                ref hermes_path,
+                ref dataset,
+                ref output_dir,
+                dry_run: true,
+                apply: true,
+                ref extra_args,
+            })) if skill == "rust-audit"
+                && optimizer_model.as_deref() == Some("optimizer")
+                && eval_model.as_deref() == Some("evaluator")
+                && hermes_path.as_deref() == Some(Path::new("/tmp/hermes-agent"))
+                && dataset.as_deref() == Some(Path::new("/tmp/set.jsonl"))
+                && output_dir.as_deref() == Some(Path::new("/tmp/runs"))
+                && extra_args.len() == 1
+                && extra_args[0] == "extra-value"
+        ));
+    }
+
+    #[test]
+    fn parses_evolve_validate_report_and_verify_arguments() {
+        let validate = Cli::try_parse_from([
+            "hermes",
+            "evolve",
+            "validate",
+            "--file",
+            "SKILL.md",
+            "--max-skill-size",
+            "4096",
+        ])
+        .unwrap();
+        assert!(matches!(
+            validate.command,
+            Some(Command::Evolve(EvolveCommand::Validate {
+                ref file,
+                max_skill_size: Some(4096),
+            })) if file.as_path() == Path::new("SKILL.md")
+        ));
+
+        let report =
+            Cli::try_parse_from(["hermes", "evolve", "report", "--run-dir", "/tmp/run"]).unwrap();
+        assert!(matches!(
+            report.command,
+            Some(Command::Evolve(EvolveCommand::Report { ref run_dir }))
+                if run_dir.as_path() == Path::new("/tmp/run")
+        ));
+
+        let verify = Cli::try_parse_from([
+            "hermes",
+            "evolve",
+            "verify",
+            "workload-reach",
+            "--host",
+            "example.invalid",
+        ])
+        .unwrap();
+        assert!(matches!(
+            verify.command,
+            Some(Command::Evolve(EvolveCommand::Verify {
+                ref command,
+                ref args,
+            })) if command == "workload-reach"
+                && args.len() == 2
+                && args[0] == "--host"
+                && args[1] == "example.invalid"
+        ));
+    }
+
+    #[tokio::test]
+    async fn evolve_verify_rejects_empty_and_whitespace_command() {
+        let home = tempdir().unwrap();
+        for command in ["", "   \t\n"] {
+            let error = invoke_result(&home, &["evolve", "verify", command])
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(
+                    &error,
+                    hermes_core::HermesError::Validation(message)
+                        if message.contains("must not be empty")
+                ),
+                "unexpected error for {command:?}: {error}"
+            );
+        }
     }
 
     #[test]

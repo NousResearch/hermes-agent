@@ -137,11 +137,28 @@ class _TerminalPostClaim:
         self._lock = threading.Lock()
         self._claimed = False
         self.abandoned = threading.Event()
+        self._started = False
+
+    def begin_dispatch(self) -> bool:
+        with self._lock:
+            if self.abandoned.is_set():
+                return False
+            self._started = True
+            return True
+
+    def abandon(self) -> tuple[bool, bool]:
+        """Fence late dispatch and reserve the terminal hook in the same decision."""
+        with self._lock:
+            self.abandoned.set()
+            return self._started, self._claim_locked()
+
+    def _claim_locked(self) -> bool:
+        first, self._claimed = not self._claimed, True
+        return first
 
     def claim(self) -> bool:
         with self._lock:
-            first, self._claimed = not self._claimed, True
-        return first
+            return self._claim_locked()
 
 
 # Set on a sequential worker until its call passes every blocked exit; calls the handler nests must not see it.
@@ -184,9 +201,13 @@ def _bind_worker_dispatch(dispatch):
     return invoke
 
 
-def _release_post_claim() -> None:
-    """The call reaches its handler: the runner reports its result, so no blocked exit of a nested call may claim."""
+def _release_post_claim() -> bool:
+    """Only a worker that beat abandonment may dispatch. Nested calls must not inherit its claim."""
+    claim = _worker_post_claim.get()
+    if claim is not None and not claim.begin_dispatch():
+        return False
     _worker_post_claim.set(None)
+    return True
 
 
 def _blocked_tool_result(agent, ref: Any, *, block_body: dict[str, Any] | None, block_error_type: str, guardrail_decision) -> str:

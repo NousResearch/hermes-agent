@@ -1,6 +1,6 @@
 ---
 name: excel-author
-description: Build auditable financial workbooks headless via openpyxl.
+description: Use when building an Excel workbook headless in openpyxl.
 version: 1.0.0
 author: Anthropic (adapted by Nous Research)
 license: Apache-2.0

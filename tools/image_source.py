@@ -379,6 +379,8 @@ def _finalize(
         video_mime = _detect_video_mime(data, src)
         if video_mime is not None:
             return ResolvedImage(data=data, mime=video_mime, origin=origin)
+        if "audio" in permitted:
+            raise NotAnImage("source is not a recognized video or audio file", src=src, origin=origin)
         raise NotAnImage("source is not a recognized video (mp4, mov, webm, mkv or avi expected)", src=src, origin=origin)
     raise NotAnImage("source is not a recognized image", src=src, origin=origin)
 
@@ -390,10 +392,14 @@ def _detect_audio_mime(data: bytes) -> Optional[str]:
         return "audio/mpeg"
     if len(head) >= 2 and head[0] == 0xFF and (head[1] & 0xF6) == 0xF0:  # ADTS AAC sync, layer 0
         return "audio/aac"
+    if head.startswith(b"\xff\xfe"):  # UTF-16LE BOM would otherwise trip MPEG sync
+        return None
     if len(head) >= 2 and head[0] == 0xFF and (head[1] & 0xE0) == 0xE0:  # MPEG audio frame sync
         return "audio/mpeg"
     if head[:4] == b"RIFF" and head[8:12] == b"WAVE":
         return "audio/wav"
+    if head[:4] == b"FORM" and head[8:12] in (b"AIFF", b"AIFC"):
+        return "audio/aiff"
     if head.startswith(b"OggS"):
         return "audio/ogg"
     if head.startswith(b"fLaC"):

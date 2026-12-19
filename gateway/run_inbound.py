@@ -1658,39 +1658,10 @@ class GatewayInboundMixin(
         return message_text
 
     @classmethod
-    def _prepend_inbound_document_notes(cls, event: MessageEvent, message_text: str) -> str:
+    def _prepend_inbound_document_notes(cls, event: MessageEvent, message_text: str, *, skip_paths: Optional[set[str]] = None) -> str:
         """Prepend a context note per non-media attachment (anything not routed as image/audio/video)."""
-        from gateway.run import (
-            _build_document_context_note, _event_media_is_audio, _event_media_is_image,
-            _event_media_is_video,
-        )
-        if not event.media_urls:
-            return message_text
-        import mimetypes as _mimetypes
-
-        _TEXT_EXTENSIONS = {".txt", ".md", ".csv", ".log", ".json", ".xml", ".yaml", ".yml", ".toml", ".ini", ".cfg"}
-        inline_flags = getattr(event, "media_text_inlined", None) or []
-        names = getattr(event, "media_filenames", None) or []
-        for i, path in enumerate(event.media_urls):
-            # A document mixed into a PHOTO/VOICE message (message-level type != DOCUMENT) still
-            # reaches the agent; only genuine non-media files get a note.
-            if any(f(event, i) for f in (_event_media_is_image, _event_media_is_audio, _event_media_is_video)):
-                continue
-            mtype = event.media_types[i] if i < len(event.media_types) else ""
-            if mtype in {"", "application/octet-stream"}:
-                _is_text = os.path.splitext(path)[1].lower() in _TEXT_EXTENSIONS
-                mtype = "text/plain" if _is_text else (_mimetypes.guess_type(path)[0] or "application/octet-stream")
-            # Every accepted file gets a note — a non-text/non-application MIME (font/*, model/*)
-            # must still tell the agent the file exists.
-            display_name, agent_path = cls._inbound_attachment_display_name(
-                path, names[i] if i < len(names) else "")
-            # Only an adapter that injected the text says so; an unflagged file (LINE, Signal, ...) is not inlined.
-            inline_flag = inline_flags[i] if i < len(inline_flags) else None
-            context_note = _build_document_context_note(
-                display_name, agent_path, mtype, content_inlined=inline_flag is True,
-            )
-            message_text = f"{context_note}\n\n{message_text}"
-        return message_text
+        from gateway.run_inbound_native_media import prepend_inbound_document_notes
+        return prepend_inbound_document_notes(cls, event, message_text, skip_paths=skip_paths)
 
     @staticmethod
     def _prepend_inbound_reply_context(event: MessageEvent, source: SessionSource, message_text: str) -> str:
@@ -1806,8 +1777,10 @@ class GatewayInboundMixin(
         # Prefer the caller's resolved session key so this write key matches the consume key at the
         # run_conversation site; derive it here only for tests and legacy standalone callers.
         session_key = session_key or self._session_key_for_source(source)
-        # Reset only this session's per-call buffer; other sessions may be concurrently preparing.
-        self._consume_pending_native_image_paths(session_key), consume_native_media(self, session_key)
+        # Reset only this session's per-call buffers; other sessions may be concurrently preparing.
+        self._consume_pending_native_image_paths(session_key)
+        self._consume_pending_native_media_attachments(session_key)
+        consume_native_media(self, session_key)
         from gateway.session_context_refs import authored_reference_context
         # First, on the sender's own text: nothing added below (history, notes, quotes) is read for references.
         if (rendered := await authored_reference_context(self, event, source, session_key, message_text)) is None:
@@ -1820,10 +1793,14 @@ class GatewayInboundMixin(
             message_text = record_vision_note(event, message_text, enriched, image_paths)
         if audio_paths:
             message_text = await self._enrich_inbound_voice(event, source, message_text, audio_paths)
-        audio_file_paths, video_paths = await self._route_inbound_native_media(source, session_key, audio_file_paths, video_paths)
+        audio_file_paths, video_paths, native_pdf_paths = await self._prepare_inbound_native_media(
+            event, source, session_key, audio_file_paths, video_paths)
+        if audio_file_paths or video_paths:
+            audio_file_paths, video_paths = await self._route_inbound_native_media(
+                source, session_key, audio_file_paths, video_paths)
         message_text = self._prepend_inbound_media_file_notes(
             message_text, audio_file_paths, video_paths, self._inbound_original_names(event))
-        message_text = self._prepend_inbound_document_notes(event, message_text)
+        message_text = self._prepend_inbound_document_notes(event, message_text, skip_paths=native_pdf_paths)
         return self._prepend_inbound_reply_context(event, source, f"{message_text}{attached}")
 
     async def _prepare_profile_scoped_inbound_message_text(

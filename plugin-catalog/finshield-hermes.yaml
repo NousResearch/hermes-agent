@@ -1,0 +1,25 @@
+name: finshield-hermes
+title: FinShield Sandbox for Hermes
+repo: https://github.com/finogeeks/finsafe
+sha: 3dbcb184f82d0d124bdeb0db55899f090886ab5e
+subdir: integrations/hermes/windows
+description: Protect private files and limit unwanted file changes, system operations and desktop interference in Hermes Desktop with configured Windows sandbox permissions. Set up protection and view its status in Hermes. Windows x64 only.
+maintainer: finogeeks
+tier: community
+category: desktop
+requires_hermes: ">=0.23.1"
+version: "0.12.6"
+platforms: [windows]
+docs_url: https://github.com/finogeeks/finsafe/blob/3dbcb184f82d0d124bdeb0db55899f090886ab5e/integrations/hermes/windows/README.md
+readme: true
+known_issues:
+  - Windows x64 only. Network access control requires FinShield Personal; this plugin does not configure it.
+  - A normal launch with protection enabled closes and reopens the Desktop window once. The protected Host can remain running after the window closes.
+  - Plugin removal retains the native installation, configuration and authorization.
+  - Startup and management use the public plugin REST API and require a running ordinary Host. A failed request reports its error while Desktop startup continues.
+  - The FinShield page cannot display plugin update availability; use Hermes plugin management to check for and install updates.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

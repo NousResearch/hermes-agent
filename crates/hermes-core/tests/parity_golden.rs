@@ -12,6 +12,7 @@ use serde::de::DeserializeOwned;
 use serde_yaml_ng::Value;
 
 const UPSTREAM_SHA: &str = "41a682ef336b99a71e80a30ea09641415caa6876";
+const TUI_OVERLAY_UPSTREAM_SHA: &str = "db233300833e0a3db4927e59171af5df15e2b3fd";
 const REQUIRED_SHARED_KEYS: [&str; 3] = [
     "explainer.persistence.tool_round",
     "explainer.persistence.tool_round_busy",
@@ -52,6 +53,25 @@ struct LocaleCase {
     flattened_key_count: usize,
     flattened_keys: Vec<String>,
     required_shared_keys: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TuiLocaleFixture {
+    upstream_sha: String,
+    family: String,
+    description: String,
+    cases: Vec<TuiLocaleCase>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TuiLocaleCase {
+    name: String,
+    top_level_key_count: usize,
+    top_level_keys: Vec<String>,
+    flattened_key_count: usize,
+    flattened_keys: Vec<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -142,9 +162,8 @@ fn flatten_yaml_keys(value: &Value, prefix: &mut String, keys: &mut BTreeSet<Str
     }
 }
 
-fn read_catalog_keys(path: &Path) -> CatalogKeys {
-    let source = std::fs::read_to_string(path).unwrap();
-    let value: Value = serde_yaml_ng::from_str(&source).unwrap();
+fn parse_catalog_keys(source: &str) -> CatalogKeys {
+    let value: Value = serde_yaml_ng::from_str(source).unwrap();
     let mapping = value.as_mapping().unwrap();
     let mut top_level: Vec<String> = mapping
         .keys()
@@ -157,6 +176,25 @@ fn read_catalog_keys(path: &Path) -> CatalogKeys {
         top_level,
         flattened,
     }
+}
+
+fn read_catalog_keys(path: &Path) -> CatalogKeys {
+    let source = std::fs::read_to_string(path).unwrap();
+    parse_catalog_keys(&source)
+}
+
+fn catalog_keys_bytes(keys: &CatalogKeys) -> Vec<u8> {
+    let mut rendered = String::new();
+    for key in &keys.top_level {
+        rendered.push_str(key);
+        rendered.push('\n');
+    }
+    rendered.push('\0');
+    for key in &keys.flattened {
+        rendered.push_str(key);
+        rendered.push('\n');
+    }
+    rendered.into_bytes()
 }
 
 fn base_catalog_names(directory: &Path) -> Vec<String> {
@@ -221,5 +259,54 @@ fn every_base_locale_catalog_matches_its_golden_key_sets_twice() {
             assert!(case.flattened_keys.iter().any(|candidate| candidate == key));
             assert!(flattened.iter().any(|candidate| candidate == key));
         }
+    }
+}
+
+#[test]
+fn tui_locale_overlays_match_golden_keys_twice() {
+    let fixture: TuiLocaleFixture = load_json("locale_tui_overlay_keys.json");
+    assert_eq!(fixture.upstream_sha, TUI_OVERLAY_UPSTREAM_SHA);
+    assert_eq!(fixture.family, "locale_tui_overlay_keys");
+    assert_ne!(fixture.description.trim(), "");
+    assert_eq!(fixture.cases.len(), 16);
+
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../locales");
+    for case in &fixture.cases {
+        assert_eq!(case.top_level_key_count, case.top_level_keys.len());
+        assert_eq!(case.flattened_key_count, case.flattened_keys.len());
+        assert_eq!(case.flattened_key_count, 1471);
+        assert_sorted_unique(&case.top_level_keys);
+        assert_sorted_unique(&case.flattened_keys);
+
+        let path = directory.join(&case.name);
+        let first_source = std::fs::read_to_string(&path).unwrap();
+        let second_source = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            first_source.as_bytes(),
+            second_source.as_bytes(),
+            "{}",
+            case.name
+        );
+
+        let first = parse_catalog_keys(&first_source);
+        let second = parse_catalog_keys(&second_source);
+        assert_eq!(first, second, "{}", case.name);
+        assert_eq!(
+            catalog_keys_bytes(&first),
+            catalog_keys_bytes(&second),
+            "{}",
+            case.name
+        );
+
+        assert_eq!(
+            first.top_level.len(),
+            case.top_level_key_count,
+            "{}",
+            case.name
+        );
+        assert_eq!(first.top_level, case.top_level_keys, "{}", case.name);
+        let flattened: Vec<String> = first.flattened.into_iter().collect();
+        assert_eq!(flattened.len(), case.flattened_key_count, "{}", case.name);
+        assert_eq!(flattened, case.flattened_keys, "{}", case.name);
     }
 }

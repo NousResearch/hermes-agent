@@ -271,6 +271,8 @@ def test_resume_snapshot_carries_the_resident_agents_own_readouts():
     for agent in (None, SimpleNamespace(model='m', session_api_calls=0)):  # restarted gateway / unused agent
         stored = snapshot_usage(authority, ref, agent)
         assert stored['cache_hit_pct'] == 80 and stored['calls'] == 3 and 'avg_tps' not in stored
+        # The stored row's input excludes cache reads/writes; the total counts them, as the live agent's does.
+        assert (stored['prompt'], stored['total']) == (1000, 1040)
     assert snapshot_usage(authority, SimpleNamespace(session_id='gone'), None) is None
     # After a background compaction evicted the agent, a reopen shows the compacted size and its count.
     authority.persistence.lineage = SimpleNamespace(tip=lambda sid: sid)

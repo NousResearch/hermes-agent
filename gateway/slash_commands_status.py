@@ -505,9 +505,9 @@ class GatewayStatusCommandsMixin:
         title = await _quiet(lambda: store.aio.sessions.get_title(session_id))
         row = await _quiet(lambda: store.aio.sessions.get(session_id))
         session_row = {field: getattr(row, field) for field in _STATUS_ROW_FIELDS} if row is not None else {}
-        db_total_tokens = sum(
+        db_total_tokens = sum(  # reasoning_tokens is a breakdown of output_tokens, not an extra bucket
             _int_value(session_row.get(k))
-            for k in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens")
+            for k in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
         )
         route = await _quiet(lambda: store.aio.usage.recent_route(session_id))
         return title, session_row, db_total_tokens, _route_usage_row(route) if route is not None else {}

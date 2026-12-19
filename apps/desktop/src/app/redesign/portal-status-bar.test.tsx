@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
+import { useStore } from '@nanostores/react'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { atom } from 'nanostores'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -711,5 +713,73 @@ describe('reordering the redesign’s status bar', () => {
     } finally {
       window.removeEventListener('keydown', onOverlayEscape)
     }
+  })
+})
+
+describe('a contributed chip that draws nothing', () => {
+  // jsdom runs the real cascade over the bar's real stylesheet, so this reads what the user gets.
+  let style: HTMLStyleElement
+
+  beforeAll(() => {
+    stubResizeObserver()
+  })
+
+  beforeEach(() => {
+    style = window.document.createElement('style')
+    style.textContent = readFileSync(resolve(process.cwd(), 'src/app/redesign/portal-status-bar.css'), 'utf8')
+    window.document.head.append(style)
+    window.document.documentElement.dataset.shell = 'portal'
+    $shellChoice.set(true)
+    setInterfaceMode('advanced')
+    setPortalStatusBarOpen(true)
+    $statusbarHiddenIds.set([])
+    $statusbarOrder.set([])
+  })
+
+  afterEach(() => {
+    cleanup()
+    style.remove()
+    delete window.document.documentElement.dataset.shell
+    setInterfaceMode('simple')
+    setPortalStatusBarOpen(true)
+    $shellChoice.set(null)
+  })
+
+  it('takes no slot on the bar until it has something to show', () => {
+    // The kanban count's shape: a render contribution that returns null while nothing runs.
+    const active = atom(0)
+
+    function Count() {
+      const n = useStore(active)
+
+      return n ? <button type="button">{n} running</button> : null
+    }
+
+    const { baseElement } = render(
+      <MemoryRouter>
+        <PortalStatusBar>
+          <PortalStatusBarItems
+            contributed={new Set(['kanban:count', 'other:chip'])}
+            items={[
+              item('approval-mode', { toggleLabel: 'Approval mode' }),
+              { id: 'kanban:count', render: () => <Count /> },
+              { id: 'other:chip', render: () => <span>Other plugin</span> }
+            ]}
+          />
+        </PortalStatusBar>
+      </MemoryRouter>
+    )
+
+    const display = (id: string) =>
+      getComputedStyle(baseElement.querySelector<HTMLElement>(`[data-status-item="${id}"]`)!).display
+
+    expect(display('kanban:count')).toBe('none')
+    expect(display('approval-mode')).toBe('flex')
+    expect(display('other:chip')).toBe('flex')
+
+    act(() => active.set(2))
+
+    expect(screen.getByRole('button', { name: '2 running' })).toBeTruthy()
+    expect(display('kanban:count')).toBe('flex')
   })
 })

@@ -12,19 +12,28 @@ export interface DiscoveryCopy {
    *  ⌘K matches them in this language. */
   classicNames: Record<OldNameAlias['code'], string>
   tray: {
-    /** The bell's accessible name. */
+    /** The bell's accessible name and the tray's heading. */
     title: string
-    /** The tray's own heading. */
-    heading: string
     /** The bell's accessible description while something in the tray is new. */
     unseen: string
     empty: string
-    newBadge: string
-    /** Clears the New marks the tray opened with. */
+    /** Marks every listed notice read. */
     markAllRead: string
-    /** A row's ×: takes it out of the tray until it has news again. */
-    dismiss: string
-    footnote: string
+    /** A card's ×, in its tooltip. */
+    dismissNotification: string
+    /** The ×'s accessible name, which names the card it removes. */
+    dismissNamed: (headline: string) => string
+    /** The header's ×, in its tooltip and accessible name. */
+    closeTray: string
+    /** Exposed to assistive tech on a card the person has not read yet. */
+    unread: string
+    /** The footer's undismissed total. */
+    notifications: (count: number) => string
+    /** The tray's two section headings. */
+    appUpdates: string
+    fromHermes: string
+    /** Announced after an external action's label. */
+    opensInNewTab: string
     /** Reopens the welcome screen (the rename splash, or the first-time one for a newcomer). */
     openIntroduction: string
   }
@@ -69,13 +78,17 @@ const en: DiscoveryCopy = {
   },
   tray: {
     title: 'Notifications',
-    heading: 'Notifications & updates',
     unseen: 'Something new',
     empty: 'Nothing new right now.',
-    newBadge: 'New',
     markAllRead: 'Mark all read',
-    dismiss: 'Dismiss',
-    footnote: 'Updates stay here until you clear them.',
+    dismissNotification: 'Dismiss notification',
+    dismissNamed: headline => `Dismiss notification: ${headline}`,
+    closeTray: 'Close tray',
+    unread: 'Unread',
+    notifications: count => `${count} ${count === 1 ? 'notification' : 'notifications'}`,
+    appUpdates: 'App updates',
+    fromHermes: 'From Hermes',
+    opensInNewTab: 'opens in a new tab',
     openIntroduction: 'Open introduction'
   },
   renameItem: {
@@ -123,13 +136,17 @@ const fr: DiscoveryCopy = {
   },
   tray: {
     title: 'Notifications',
-    heading: 'Notifications et mises à jour',
     unseen: 'Du nouveau',
     empty: 'Rien de nouveau pour l’instant.',
-    newBadge: 'Nouveau',
     markAllRead: 'Tout marquer comme lu',
-    dismiss: 'Ignorer',
-    footnote: 'Les mises à jour restent ici jusqu’à ce que vous les effaciez.',
+    dismissNotification: 'Ignorer la notification',
+    dismissNamed: headline => `Ignorer la notification : ${headline}`,
+    closeTray: 'Fermer le panneau',
+    unread: 'Non lu',
+    notifications: count => `${count} notification${count === 1 ? '' : 's'}`,
+    appUpdates: 'Mises à jour de l’app',
+    fromHermes: 'De Hermes',
+    opensInNewTab: 's’ouvre dans un nouvel onglet',
     openIntroduction: 'Ouvrir la présentation'
   },
   renameItem: {
@@ -177,13 +194,17 @@ const de: DiscoveryCopy = {
   },
   tray: {
     title: 'Benachrichtigungen',
-    heading: 'Benachrichtigungen & Updates',
     unseen: 'Etwas Neues',
     empty: 'Gerade nichts Neues.',
-    newBadge: 'Neu',
     markAllRead: 'Alle als gelesen markieren',
-    dismiss: 'Ausblenden',
-    footnote: 'Updates bleiben hier, bis du sie entfernst.',
+    dismissNotification: 'Benachrichtigung verwerfen',
+    dismissNamed: headline => `Benachrichtigung verwerfen: ${headline}`,
+    closeTray: 'Benachrichtigungen schließen',
+    unread: 'Ungelesen',
+    notifications: count => `${count} Benachrichtigung${count === 1 ? '' : 'en'}`,
+    appUpdates: 'App-Updates',
+    fromHermes: 'Von Hermes',
+    opensInNewTab: 'öffnet in einem neuen Tab',
     openIntroduction: 'Einführung öffnen'
   },
   renameItem: {
@@ -231,13 +252,17 @@ const es: DiscoveryCopy = {
   },
   tray: {
     title: 'Notificaciones',
-    heading: 'Notificaciones y actualizaciones',
     unseen: 'Hay novedades',
     empty: 'Nada nuevo por ahora.',
-    newBadge: 'Nuevo',
     markAllRead: 'Marcar todo como leído',
-    dismiss: 'Descartar',
-    footnote: 'Las actualizaciones se quedan aquí hasta que las borres.',
+    dismissNotification: 'Descartar notificación',
+    dismissNamed: headline => `Descartar notificación: ${headline}`,
+    closeTray: 'Cerrar el panel',
+    unread: 'No leído',
+    notifications: count => `${count} ${count === 1 ? 'notificación' : 'notificaciones'}`,
+    appUpdates: 'Actualizaciones de la app',
+    fromHermes: 'De Hermes',
+    opensInNewTab: 'se abre en una pestaña nueva',
     openIntroduction: 'Abrir la presentación'
   },
   renameItem: {
@@ -285,13 +310,17 @@ const ja: DiscoveryCopy = {
   },
   tray: {
     title: '通知',
-    heading: '通知とアップデート',
     unseen: '新着あり',
     empty: '今は新しいお知らせはありません。',
-    newBadge: '新着',
     markAllRead: 'すべて既読にする',
-    dismiss: '閉じる',
-    footnote: 'アップデートは消去するまでここに残ります。',
+    dismissNotification: '通知を閉じる',
+    dismissNamed: headline => `通知を閉じる: ${headline}`,
+    closeTray: '通知パネルを閉じる',
+    unread: '未読',
+    notifications: count => `${count} 件の通知`,
+    appUpdates: 'アプリのアップデート',
+    fromHermes: 'Hermes から',
+    opensInNewTab: '新しいタブで開きます',
     openIntroduction: '紹介を開く'
   },
   renameItem: {
@@ -339,13 +368,17 @@ const zh: DiscoveryCopy = {
   },
   tray: {
     title: '通知',
-    heading: '通知与更新',
     unseen: '有新内容',
     empty: '暂时没有新内容。',
-    newBadge: '新',
     markAllRead: '全部标为已读',
-    dismiss: '忽略',
-    footnote: '更新会一直留在这里，直到你清除。',
+    dismissNotification: '忽略通知',
+    dismissNamed: headline => `忽略通知：${headline}`,
+    closeTray: '关闭通知面板',
+    unread: '未读',
+    notifications: count => `${count} 条通知`,
+    appUpdates: '应用更新',
+    fromHermes: '来自 Hermes',
+    opensInNewTab: '在新标签页中打开',
     openIntroduction: '打开介绍'
   },
   renameItem: {
@@ -393,13 +426,17 @@ const zhHant: DiscoveryCopy = {
   },
   tray: {
     title: '通知',
-    heading: '通知與更新',
     unseen: '有新內容',
     empty: '目前沒有新內容。',
-    newBadge: '新',
     markAllRead: '全部標為已讀',
-    dismiss: '忽略',
-    footnote: '更新會一直留在這裡，直到你清除。',
+    dismissNotification: '忽略通知',
+    dismissNamed: headline => `忽略通知：${headline}`,
+    closeTray: '關閉通知面板',
+    unread: '未讀',
+    notifications: count => `${count} 則通知`,
+    appUpdates: '應用程式更新',
+    fromHermes: '來自 Hermes',
+    opensInNewTab: '在新分頁中開啟',
     openIntroduction: '開啟介紹'
   },
   renameItem: {
@@ -447,13 +484,18 @@ const ru: DiscoveryCopy = {
   },
   tray: {
     title: 'Уведомления',
-    heading: 'Уведомления и обновления',
     unseen: 'Есть новое',
     empty: 'Пока ничего нового.',
-    newBadge: 'Новое',
     markAllRead: 'Отметить всё прочитанным',
-    dismiss: 'Скрыть',
-    footnote: 'Обновления остаются здесь, пока вы их не уберёте.',
+    dismissNotification: 'Скрыть уведомление',
+    dismissNamed: headline => `Скрыть уведомление: ${headline}`,
+    closeTray: 'Закрыть панель',
+    unread: 'Непрочитано',
+    notifications: count =>
+      `${count} ${count === 1 ? 'уведомление' : count >= 2 && count <= 4 ? 'уведомления' : 'уведомлений'}`,
+    appUpdates: 'Обновления приложения',
+    fromHermes: 'От Hermes',
+    opensInNewTab: 'открывается в новой вкладке',
     openIntroduction: 'Открыть знакомство'
   },
   renameItem: {
@@ -501,13 +543,17 @@ const ar: DiscoveryCopy = {
   },
   tray: {
     title: 'الإشعارات',
-    heading: 'الإشعارات والتحديثات',
     unseen: 'يوجد جديد',
     empty: 'لا جديد الآن.',
-    newBadge: 'جديد',
     markAllRead: 'تعليم الكل كمقروء',
-    dismiss: 'تجاهل',
-    footnote: 'تبقى التحديثات هنا حتى تمسحها.',
+    dismissNotification: 'تجاهل الإشعار',
+    dismissNamed: headline => `تجاهل الإشعار: ${headline}`,
+    closeTray: 'إغلاق لوحة الإشعارات',
+    unread: 'غير مقروء',
+    notifications: count => (count === 1 ? 'إشعار واحد' : `${count} إشعارات`),
+    appUpdates: 'تحديثات التطبيق',
+    fromHermes: 'من Hermes',
+    opensInNewTab: 'يفتح في علامة تبويب جديدة',
     openIntroduction: 'فتح التعريف'
   },
   renameItem: {

@@ -25,13 +25,24 @@ from typing import Optional
 
 from agent.i18n import t
 from gateway.config import Platform
-from gateway.run_shutdown import _send_error, _send_failed
+from gateway.run_shutdown import _notice_target_key, _send_error, _send_failed
 
 logger = logging.getLogger("gateway.run")
 
 # Long enough for a slow drain plus a platform's reconnect ladder; short enough that a requester
 # whose platform never comes back is not answered hours later.
 _RESTART_NOTICE_TTL_SECONDS = 30 * 60
+
+
+def _served_notice_target_key(profile: Optional[str], platform_value: str, chat_id, thread_id) -> tuple:
+    """Notice-dedupe key for one SERVED profile's home channel.
+
+    A secondary uses the ``<profile>:<platform>`` key convention the runtime status already
+    stamps in ``gateway_state.json``; the launch profile keeps the bare platform value so a
+    marker written before this change still matches its delivered targets.
+    """
+    return _notice_target_key(
+        platform_value if profile is None else f"{profile}:{platform_value}", chat_id, thread_id)
 
 
 def _notice_expired(path) -> bool:
@@ -52,6 +63,34 @@ class GatewayRestartNoticeMixin:
         """The boot pass reached a restart notice: from here on, replays may run, in this context."""
         if self._restart_notice_context is None:
             self._restart_notice_context = contextvars.copy_context()
+
+    async def _send_ordinary_start_notice(
+        self, *, skip_targets: Optional[set[tuple]] = None
+    ) -> None:
+        """Record an ordinary start for the same home-channel replay used after a restart (#27870).
+
+        Check ownership before the throttle so attaching to a running gateway cannot consume
+        its next notification window. Seed the marker with any requester already notified.
+        """
+        from gateway.restart_notice import write_planned_restart_marker
+        from gateway.run import _planned_restart_notification_path
+        from gateway.startup_notice import (
+            another_gateway_owns_this_home,
+            should_send_startup_notice,
+            stamp_startup_notice,
+        )
+
+        if another_gateway_owns_this_home():
+            logger.info("Ordinary-start home-channel notification skipped: another gateway owns this home")
+            return
+        if not should_send_startup_notice():
+            logger.info("Ordinary-start home-channel notification throttled")
+            return
+        write_planned_restart_marker(delivered_targets=skip_targets)
+        await self._replay_pending_planned_restart_notification()
+        # Keep the window open while a home channel is still owed a notification.
+        if not _planned_restart_notification_path().exists():
+            stamp_startup_notice()
 
     async def _send_restart_notification(self, *, replay: bool = False) -> Optional[tuple[str, str, Optional[str]]]:
         """Notify the chat that initiated /restart that the gateway is back.
@@ -109,8 +148,8 @@ class GatewayRestartNoticeMixin:
             return None, False
         # Relay-aware transport over the REQUESTER'S profile adapter map; ``self.adapters`` is the
         # default profile's, so a secondary's "restarted" notice would leave through the wrong bot.
-        transport = resolve_delivery_transport(
-            platform, self.config, self._adapters_for_profile(self._marker_profile(data)))
+        profile = self._marker_profile(data)
+        transport = resolve_delivery_transport(platform, self.config, self._adapters_for_profile(profile))
         if transport is None:
             logger.info("Restart notification pending: no live transport for %s yet", platform_str)
             return None, True
@@ -137,11 +176,11 @@ class GatewayRestartNoticeMixin:
             )
             return None, keep
         logger.info("Sent restart notification to %s:%s", platform_str, chat_id)
-        return (str(platform_str), str(chat_id), str(thread_id) if thread_id else None), False
+        return _served_notice_target_key(profile, str(platform_str), chat_id, thread_id), False
 
     async def _replay_restart_notices(self) -> None:
-        await self._send_restart_notification(replay=True)
-        await self._replay_pending_planned_restart_notification()
+        delivered = await self._send_restart_notification(replay=True)
+        await self._replay_pending_planned_restart_notification(delivered_requester=delivered)
 
     def _schedule_restart_notice_replay(self) -> None:
         """Replay the owed restart notices (requester + planned-restart home channels) in the

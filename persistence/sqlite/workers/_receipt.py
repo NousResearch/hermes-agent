@@ -15,9 +15,13 @@ from persistence.workers.vocabulary import (
     RECEIPT_ANNOTATION_PAGE_BYTES, RECEIPT_PAYLOAD_MAX_BYTES, RECEIPT_RESULT_MAX_BYTES, WORKER_MESSAGE_FIELDS,
     row_annotations)
 
-# The annotation pages of an execution's latest paged receipt, in ``state_meta``:
-# ``<prefix><execution_id>:<sequence>:<page>`` -> the page's JSON list. Replaced by the next receipt
-# that is not a page read, and dropped when the execution finishes.
+# A long receipt's per-row annotations are served in pages (``receipt.annotations``) instead of inline
+# over the worker wire. The receipt itself always stores the whole result, so an exact replay by
+# sequence answers exactly what it answered first, before or after any other receipt or the finish.
+# Pages are a transient read cache of that stored result in ``state_meta``,
+# ``<prefix><execution_id>:<sequence>:<page>``: built on the first page read, dropped by the next
+# receipt that is not a page read, at every terminal transition (``compact_terminal_receipts``) and
+# when the session retires, and rebuilt from the stored receipt if read again.
 ANNOTATION_PAGE_PREFIX = 'worker-annotations:'
 
 
@@ -25,53 +29,61 @@ def _page_key(execution_id, sequence, page):
     return f'{ANNOTATION_PAGE_PREFIX}{execution_id}:{sequence}:{page}'
 
 
-def _drop_annotation_pages(conn, execution_id):
+def drop_annotation_pages(conn, execution_id):
     prefix = f'{ANNOTATION_PAGE_PREFIX}{execution_id}:'
     conn.execute("DELETE FROM state_meta WHERE key >= ? AND key < ?", (prefix, prefix + '\U0010ffff'))
 
 
-def _page_annotations(conn, execution_id, sequence, result):
-    """Move a long ``annotations`` list into pages beside the receipt (same transaction)."""
-    annotations = result.get('annotations') if isinstance(result, dict) else None
-    if not isinstance(annotations, list):
-        return result
-    encoded = json.dumps(annotations, ensure_ascii=True, allow_nan=False)
-    if len(encoded) <= RECEIPT_ANNOTATION_PAGE_BYTES:
-        return result
+def _split_pages(annotations):
+    """Deterministic page boundaries: each page encodes to at most ``RECEIPT_ANNOTATION_PAGE_BYTES``."""
     pages, page, size = [], [], 2
     for item in annotations:
-        text = json.dumps(item, ensure_ascii=True, allow_nan=False)
-        if page and size + len(text) + 1 > RECEIPT_ANNOTATION_PAGE_BYTES:
+        text = len(json.dumps(item, ensure_ascii=True, allow_nan=False)) + 1
+        if page and size + text > RECEIPT_ANNOTATION_PAGE_BYTES:
             pages.append(page)
             page, size = [], 2
         page.append(item)
-        size += len(text) + 1
+        size += text
     pages.append(page)
-    conn.executemany('INSERT OR REPLACE INTO state_meta(key, value) VALUES (?, ?)',
-                     [(_page_key(execution_id, sequence, i), json.dumps(items, ensure_ascii=True, allow_nan=False))
-                      for i, items in enumerate(pages)])
+    return pages
+
+
+def wire_result(result):
+    """What the worker wire carries for a receipt result: inline when its annotations are short, else
+    the result without them plus ``annotation_pages`` / ``annotation_count`` (read back with
+    ``receipt.annotations``), so the reply stays small however many rows the receipt wrote."""
+    annotations = result.get('annotations') if isinstance(result, dict) else None
+    if not isinstance(annotations, list):
+        return result
+    if len(json.dumps(annotations, ensure_ascii=True, allow_nan=False)) <= RECEIPT_ANNOTATION_PAGE_BYTES:
+        return result
     compact = {key: value for key, value in result.items() if key != 'annotations'}
-    return {**compact, 'annotation_pages': len(pages), 'annotation_count': len(annotations)}
+    return {**compact, 'annotation_pages': len(_split_pages(annotations)), 'annotation_count': len(annotations)}
 
 
 def annotation_page(conn, execution_id, payload):
-    """``receipt.annotations`` with ``{"sequence", "page"}``: one stored page of a paged receipt."""
+    """``receipt.annotations`` with ``{"sequence", "page"}``: one page of a stored receipt's annotations,
+    from the cache, else rebuilt from the stored receipt (the cache is written in this transaction)."""
     if set(payload) != {'sequence', 'page'} or type(payload['sequence']) is not int or type(payload['page']) is not int:
         raise AuthorityRefusal('invalid_params')
-    row = conn.execute('SELECT value FROM state_meta WHERE key=?',
-                       (_page_key(execution_id, payload['sequence'], payload['page']),)).fetchone()
-    if row is None:
+    sequence, page = payload['sequence'], payload['page']
+    row = conn.execute('SELECT value FROM state_meta WHERE key=?', (_page_key(execution_id, sequence, page),)).fetchone()
+    if row is not None:
+        return {'annotations': json.loads(row[0])}
+    stored = conn.execute('SELECT result_json FROM worker_receipts WHERE execution_id=? AND sequence=?',
+                          (execution_id, sequence)).fetchone()
+    result = json.loads(stored[0]) if stored is not None and stored[0] else None
+    annotations = result.get('annotations') if isinstance(result, dict) else None
+    if not isinstance(annotations, list):
         raise AuthorityRefusal('not_found', field='page')
-    return {'annotations': json.loads(row[0])}
+    pages = _split_pages(annotations)
+    if not 0 <= page < len(pages):
+        raise AuthorityRefusal('not_found', field='page')
+    conn.executemany('INSERT OR REPLACE INTO state_meta(key, value) VALUES (?, ?)',
+                     [(_page_key(execution_id, sequence, i), json.dumps(items, ensure_ascii=True, allow_nan=False))
+                      for i, items in enumerate(pages)])
+    return {'annotations': pages[page]}
 
-
-def read_annotation_pages(holder, execution_id, sequence, pages):
-    """The whole list of a paged receipt, read in-process (the typed store API's reassembly)."""
-    with holder._read_ctx() as conn:
-        out = []
-        for page in range(pages):
-            out.extend(annotation_page(conn, execution_id, {'sequence': sequence, 'page': page})['annotations'])
-        return out
 
 from ..authority._runtime import _epoch, _json, _text
 
@@ -220,7 +232,7 @@ def mutate_worker_execution(holder, *, epoch, execution_id, session_id, generati
         'session.tail_role': worker_tail_role,
         'session.row_role': worker_row_role,
         'transcript.append': _worker_append,
-        # Read-only: a paged receipt's annotations (``_page_annotations``); keyed by this execution.
+        # Read-only: one page of a stored receipt's annotations (``wire_result``); keyed by this execution.
         'receipt.annotations': lambda holder, conn, sid, p: annotation_page(conn, execution_id, p),
         'execution.finish': _worker_finish,
         'tool.dispatch': _worker_tool_dispatch,
@@ -264,6 +276,8 @@ def apply_worker_receipt(holder, *, epoch, execution_id, session_id, generation,
             from ._runtime_workers import retired_receipt
             if retired_receipt(old['result_json']):
                 raise AuthorityRefusal('stale_generation')  # a terminal execution's read copy
+            if operation == 'receipt.annotations':
+                return annotation_page(conn, execution_id, json.loads(encoded))  # served again, not stored twice
             return json.loads(old['result_json'])
         if row['status'] not in ('registered', 'running'):
             raise AuthorityRefusal('stale_generation')
@@ -275,17 +289,19 @@ def apply_worker_receipt(holder, *, epoch, execution_id, session_id, generation,
         # The CAS fence moves only when the handler changed durable state (or the execution
         # closes): a read-only receipt (context, history, lineage, lifecycle) must not make a
         # client's mutation built on the pre-read revision fail revision_conflict.
-        changed = conn.total_changes != changes or operation == 'execution.finish'
-        if operation != 'receipt.annotations':
-            # Only the latest paged receipt's pages are readable: the worker reads them right after it.
-            _drop_annotation_pages(conn, execution_id)
-            result = _page_annotations(conn, execution_id, sequence, result)
-        stored = json.dumps(result, ensure_ascii=True, allow_nan=False)
-        if len(stored) > RECEIPT_RESULT_MAX_BYTES:
+        changed = (conn.total_changes != changes and operation != 'receipt.annotations'  # a page read only fills its cache
+                   or operation == 'execution.finish')
+        if operation == 'receipt.annotations':
+            stored = json.dumps({'annotation_page': json.loads(encoded)})  # the page itself stays in its cache
+        else:
+            drop_annotation_pages(conn, execution_id)  # the previous receipt's page cache is done with
+            stored = json.dumps(result, ensure_ascii=True, allow_nan=False)
+        wire = len(json.dumps(wire_result(result), ensure_ascii=True, allow_nan=False))
+        if wire > RECEIPT_RESULT_MAX_BYTES:
             # Raised inside the write: the handler's rows roll back with it, the sequence is not
             # consumed, and no reply the worker could never receive (or replay) is committed (#150588).
             raise AuthorityRefusal('receipt_result_too_large', field='result',
-                                   detail=f'{operation} result {len(stored)} bytes')
+                                   detail=f'{operation} reply {wire} bytes')
         conn.execute('INSERT INTO worker_receipts(execution_id,sequence,payload_digest,result_json) VALUES(?,?,?,?)',
                      (execution_id, sequence, digest, stored))
         conn.execute("UPDATE worker_executions SET last_sequence=?,status=? WHERE execution_id=?",

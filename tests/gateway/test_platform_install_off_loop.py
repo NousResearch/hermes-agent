@@ -299,7 +299,11 @@ async def test_secondary_profile_install_does_not_hold_the_boot_batch(tmp_path, 
             release.set()
             assert await asyncio.to_thread(installed.wait, 10)
             [deferred] = list(runner._deferred_install_tasks)
-            await asyncio.sleep(0.5)  # past several of its readiness checks with the restart pending
+            checks: list = []
+            abort = runner._startup_should_abort
+            monkeypatch.setattr(runner, "_startup_should_abort", lambda: checks.append(1) or abort())
+            await async_wait_until(lambda: len(checks) >= 3 or deferred.done(), timeout=10,
+                                   what="several readiness checks with the restart pending")
             assert not deferred.done(), "a merely pending restart ended the deferred owner"
             assert cancel_update_pause(runner)["cancelled"] is True
         runner._running = True

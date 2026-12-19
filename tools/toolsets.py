@@ -512,12 +512,15 @@ def session_disabled_toolsets(
     disabled: Optional[list[str]], platform: Optional[str], *, oneshot: bool = False,
 ) -> Optional[list[str]]:
     """*disabled* plus every platform-gated toolset a session on *platform* does not get, and for a *oneshot*
-    session the toolsets nobody is there to use (``agent.oneshot_footprint.ONESHOT_DISABLED_TOOLSETS``). An agent
+    session the toolsets nobody is there to use (``agent.oneshot_footprint.ONESHOT_DISABLED_TOOLSETS``), and under
+    ``computer_use.read_only_session`` the shell/script toolsets (``READ_ONLY_SESSION_TOOLSETS``). An agent
     stores this as its ``disabled_toolsets``, so the tool list, the tool_search listing and bridge, MCP refreshes
     and delegate children (which inherit it) all subtract the gated tools in ``_select_tool_names``."""
     from agent.oneshot_footprint import ONESHOT_DISABLED_TOOLSETS
+    from tools.computer_use.permissions import READ_ONLY_SESSION_TOOLSETS, read_only_session
     gated = [name for name, platforms in TOOLSET_SESSION_PLATFORMS.items() if platform not in platforms]
     gated += ONESHOT_DISABLED_TOOLSETS if oneshot else ()
+    gated += READ_ONLY_SESSION_TOOLSETS if read_only_session() else ()  # restricted profile mode: no shell/script
     gated = [name for name in gated if name not in (disabled or ())]
     return [*(disabled or ()), *gated] if gated else disabled
 

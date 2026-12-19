@@ -44,6 +44,22 @@ def stale_tcc_grant_hint(*missing: str) -> str:
 # read-only rule advisory, so the status payload names them and the Desktop editor only offers rules without them.
 APP_ACCESS_MODES = ("read", "interact")
 APP_ACCESS_BYPASS_TOOLSETS = ("terminal", "code_execution")
+# ``computer_use.read_only_session: true`` is the explicit restricted profile mode: every agent built for the profile
+# (delegate children inherit ``disabled_toolsets``) loses the shell, script and page-driving toolsets below, and
+# computer_use refuses every input action on every app (rule ``*``). Both bind at runtime start: turning the mode off
+# widens nothing until a new session / runtime is built. Off (the default) leaves a profile exactly as before.
+READ_ONLY_SESSION_TOOLSETS = ("terminal", "code_execution", "browser")
+READ_ONLY_SESSION_RULE = "*"
+
+
+def read_only_session(cfg: Optional[dict[str, Any]] = None) -> bool:
+    """``computer_use.read_only_session`` for the current profile; an unreadable config is not restricted."""
+    if cfg is None:
+        cfg = {}
+        with suppress(Exception):
+            cfg = load_config() or {}
+    section = (cfg.get("computer_use") or {}) if isinstance(cfg, dict) else {}
+    return isinstance(section, dict) and section.get("read_only_session") is True
 
 
 def _read_only_entries(cfg: Optional[dict[str, Any]]) -> tuple[list[str], dict[str, str]]:
@@ -65,27 +81,41 @@ def _read_only_entries(cfg: Optional[dict[str, Any]]) -> tuple[list[str], dict[s
 
 
 def app_access_rules(cfg: Optional[dict[str, Any]] = None) -> tuple[frozenset[str], dict[str, str]]:
-    """``(read-only app names, lower-cased; {app: unsupported value})`` from ``computer_use.app_access``.
-    Unreadable config -> no rules (the setting is opt-in); a malformed block -> no rules."""
+    """``(read-only app names, lower-cased; {app: unsupported value})`` from ``computer_use.app_access``, plus
+    ``*`` (every app) under ``computer_use.read_only_session``. Unreadable config -> no rules (opt-in)."""
+    if cfg is None:
+        cfg = {}
+        with suppress(Exception):
+            cfg = load_config() or {}
     names, unsupported = _read_only_entries(cfg)
-    return frozenset(n.lower() for n in names), unsupported
+    rules = {n.lower() for n in names} | ({READ_ONLY_SESSION_RULE} if read_only_session(cfg) else set())
+    return frozenset(rules), unsupported
 
 
 def read_only_rule_for(target: Optional[str], rules: frozenset[str]) -> Optional[str]:
     """The rule covering *target* (same fuzzy match as the input-target guard: either name contains the other,
     so ``Notes`` covers ``com.apple.Notes``; an over-match refuses, never allows)."""
+    if READ_ONLY_SESSION_RULE in rules:
+        return READ_ONLY_SESSION_RULE
     wanted = str(target or "").strip().lower()
     return next((r for r in sorted(rules) if wanted and (r in wanted or wanted in r)), None) if wanted else None
 
 
 def app_access_status() -> dict[str, Any]:
-    names, unsupported = _read_only_entries(None)
+    cfg: dict[str, Any] = {}
+    with suppress(Exception):
+        cfg = load_config() or {}
+    names, unsupported = _read_only_entries(cfg)
+    session = read_only_session(cfg)
     bypass: list[str] = []
     with suppress(Exception):
         from hermes_cli.tools_config import _get_platform_tools  # health: allow PLC0415 -- pulls the toolset registry, which imports computer_use; only the status card needs it
-        enabled = _get_platform_tools(load_config(), "cli", include_default_mcp_servers=False)
-        bypass = [t for t in APP_ACCESS_BYPASS_TOOLSETS if t in enabled]
-    return {"read_only": sorted(names, key=str.lower), "unsupported": sorted(unsupported), "bypass_toolsets": bypass}
+        enabled = _get_platform_tools(cfg, "cli", include_default_mcp_servers=False)
+        # read_only_session withholds those toolsets from every session of this profile, so none bypasses a rule
+        bypass = [] if session else [t for t in APP_ACCESS_BYPASS_TOOLSETS if t in enabled]
+
+    return {"read_only": sorted(names, key=str.lower), "unsupported": sorted(unsupported), "bypass_toolsets": bypass,
+            "read_only_session": session, "withheld_toolsets": list(READ_ONLY_SESSION_TOOLSETS) if session else []}
 
 
 def _child_env() -> dict[str, str]:

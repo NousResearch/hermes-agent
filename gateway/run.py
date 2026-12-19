@@ -3472,16 +3472,15 @@ class GatewayRunner(
                 return self._is_user_authorized(source)
             return self._is_user_authorized(source, allow_adapter_delegation=False)
 
-        return self._under_authorization_profile(source, _check)
+        return self._under_authorization_profile(source, _check, settle=True)
 
     def _admit_bot_message_for_source(self, source: SessionSource) -> bool:
         """Count a bot message under the profile that authorized it, so the guard's peek, count and
         config all read the transport profile's ``gateway.bot_loop_guard``."""
         return self._under_authorization_profile(source, lambda: self._admit_bot_message(source))
 
-    def _under_authorization_profile(self, source: SessionSource, check):
-        with nullcontext() if (home := self._authorization_home_for_source(source)) is None else _prefetch.authorization_scope(Path(home)):
-            return check()
+    def _under_authorization_profile(self, source: SessionSource, check, settle: bool = False):
+        return _prefetch.under_authorization_home(self._authorization_home_for_source(source), check, settle=settle)
 
     def _cache_session_source(self, session_key: str, source) -> None:
         if not session_key or source is None:

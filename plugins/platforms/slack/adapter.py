@@ -6074,7 +6074,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             display_user = msg.get("username") or "bot"
         trust_tag = ""
         if not is_bot and msg_user:
-            is_authorized = self._is_sender_authorized(
+            is_authorized = await authorization_ready(self) and self._is_sender_authorized(
                 msg_user, chat_type=chat_type, chat_id=channel_id, thread_id=thread_ts or None)
             if is_authorized is False:
                 trust_tag = "[unverified] "

@@ -5885,7 +5885,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         if not msg or not (msg.text or rich_message_text(msg)):
             return
         # Auth check first: blocked users must not reach batching, the observed transcript, or the agent.
-        if not self._is_user_authorized_from_message(msg):
+        if not (await authorization_ready(self) and self._is_user_authorized_from_message(msg)):
             self._log_blocked_user(msg)
             return
         if await self.consume_vault_code_reply(msg):  # a one-time code: deleted, handed over, never a turn
@@ -5902,7 +5902,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             return
         if not self._should_process_message(msg, is_command=True):
             return
-        if not self._is_user_authorized_from_message(msg):
+        if not (await authorization_ready(self) and self._is_user_authorized_from_message(msg)):
             self._log_blocked_user(msg)
             return
         await self._ensure_forum_commands(msg)
@@ -5920,7 +5920,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         msg = self._effective_update_message(update)
         if not msg:
             return
-        if not self._is_user_authorized_from_message(msg):
+        if not (await authorization_ready(self) and self._is_user_authorized_from_message(msg)):
             self._log_blocked_user(msg)
             return
         venue = getattr(msg, "venue", None)
@@ -6196,7 +6196,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         msg = self._effective_update_message(update)  # channel posts arrive as update.channel_post
         if not msg:
             return
-        if not self._is_user_authorized_from_message(msg):
+        if not (await authorization_ready(self) and self._is_user_authorized_from_message(msg)):
             self._log_blocked_user(msg, level=logging.INFO, what="media from unauthorized user")
             return
         if (clips := await admit_media(self, msg)) is None:  # {} = admitted as usual, else spoken-wake-word clips

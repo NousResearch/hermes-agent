@@ -99,24 +99,54 @@ def with_authorization_prepare(check: Any, profile_home: Any) -> Any:
 
 
 @contextlib.contextmanager
-def authorization_scope(profile_home: Path, *, hydrate_secrets: bool = True):
+def authorization_scope(profile_home: Path, *, hydrate_secrets: bool = True, snapshot: bool = True):
     """``gateway.run._profile_runtime_scope`` for a synchronous authorization check. On the event loop,
     outside a body that prepared *profile_home*, while its secret-source pull is still needed: bind the
-    last scope prepared for it and refresh it off the loop, instead of pulling on the loop or judging on
-    the emptied record. With no earlier scope the bind is the caller's (*hydrate_secrets*), as before."""
+    newest loaded snapshot for it and refresh it off the loop. ``snapshot=False`` (or no snapshot yet):
+    bind as main did, a pending home pulled inline (waiting for a pull already in flight); see
+    :func:`authorize_under` for when each is the answer. Every bind of loaded policy records it."""
     from gateway.run import _profile_runtime_scope
     from hermes_scope import current_state
     home = Path(profile_home)
     ready = authorization_scope_ready(home)
-    last = None if ready else _last_prepared(home)
+    last = None if ready or not snapshot else _last_prepared(home)
     if last is not None:
         _refresh_off_loop(home)
     secrets, terminal = last if last is not None else (None, None)
-    with _profile_runtime_scope(home, secrets, hydrate_secrets=hydrate_secrets, prepared_terminal_scope=terminal):
-        if ready and _on_loop() and (bound := current_state()).secrets is not None:
+    pull = hydrate_secrets or not (ready or snapshot)
+    with _profile_runtime_scope(home, secrets, hydrate_secrets=pull, prepared_terminal_scope=terminal):
+        if last is None and (ready or pull) and _on_loop() and (bound := current_state()).secrets is not None:
             with _LAST_LOCK:  # the newest loaded policy, e.g. after a reload a worker finished
                 _LAST_PREPARED[hermes_home_key(home)] = (dict(bound.secrets.mapping), bound.terminal)
         yield
+
+
+def under_authorization_home(profile_home: Any, check: Any, *, settle: bool = False) -> Any:
+    """``GatewayRunner._under_authorization_profile``: *check()* under the transport home (none: as is).
+    *settle* (sender authorization): :func:`authorize_under`'s rule; otherwise one ``authorization_scope``
+    bind (the bot-loop guard, whose count must not run twice)."""
+    if profile_home is None:
+        return check()
+    if settle:
+        return authorize_under(Path(profile_home), check)
+    with authorization_scope(Path(profile_home)):
+        return check()
+
+
+def authorize_under(profile_home: Path, check: Any, *, hydrate_secrets: bool = True) -> Any:
+    """THE rule for a synchronous authorization predicate (#152902): it never denies because policy is
+    pending. Loaded (or prepared by the enclosing async body): one bind, the loaded answer. Pending (cold,
+    or a pull in flight) on the event loop: an allow from the newest loaded snapshot returns at once while
+    the refresh runs off the loop; a deny, or no snapshot yet, blocks for the pull exactly as main did and
+    is answered from the loaded policy. So an entry that awaited ``await_authorization_ready`` first is
+    fast, and one that did not behaves like main (correct, possibly slow). A falsy result is a deny."""
+    home = Path(profile_home)
+    if authorization_scope_ready(home) or _last_prepared(home) is not None:
+        with authorization_scope(home, hydrate_secrets=hydrate_secrets):
+            if (verdict := check()) or authorization_scope_ready(home):
+                return verdict
+    with authorization_scope(home, snapshot=False):
+        return check()
 
 
 def authorization_scope_ready(profile_home: Any) -> bool:

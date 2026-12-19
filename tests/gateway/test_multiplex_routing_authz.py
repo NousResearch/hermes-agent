@@ -323,43 +323,122 @@ def test_platform_event_on_a_cold_profile_waits_off_loop_and_is_delivered(mux, m
     assert pulls and loop_thread not in pulls
 
 
+_SENDER_CHANGES = {"added": ("99", "99,77"), "removed": ("99,77", "99"), "unchanged": ("99,77", "99,77")}
+
+
 @pytest.mark.platforms("posix")  # the real secrets.command provider resolves nothing on Windows
-def test_button_taps_wait_for_the_current_pull_and_see_each_reloaded_policy(mux, monkeypatch):
-    """#152902: a secondary bot's button tap (async entry, then the synchronous predicate) waits off the
-    loop for the transport profile's pull: the first tap on a cold profile, a sender added by a reload a
-    worker ran (``session_tui_ops``'s order: memo, reset, pull), and taps DURING a later unchanged reload
-    are all allowed, and no pull ever runs on the loop."""
+def test_sender_checks_never_deny_on_pending_policy_and_only_unawaited_entries_stall(mux, monkeypatch):
+    """#152902, generated over (cold | warm | reloading) x (sender added | removed | unchanged) x (awaited |
+    unawaited entry), for sender 77 on team_b's secondary bot, whose allowlist only its secret source
+    supplies: a check never denies a sender the loaded policy allows, never allows one it denies once
+    loaded, and only an unawaited entry may hold the loop for the pull. Plus the reviewer's Telegram
+    paths during a reload that adds 77: group text intake (predicate called unawaited) and the root-DM
+    topic transfer (called on its first invocation)."""
+    from types import SimpleNamespace as NS
+
+    from gateway import profile_scope_prefetch as prefetch
     from gateway.platforms.helpers import authorization_ready
     from hermes_cli import env_loader
     from hermes_cli.profile_env import invalidate_env_file_cache
 
-    team_b, _, pulls = _vault_allowlist(mux, monkeypatch)
+    team_b, _, _ = _vault_allowlist(mux, monkeypatch)
     adapter = mux.team_b
     adapter.set_authorization_check(mux.runner._make_adapter_auth_check(Platform.TELEGRAM, profile_name="team_b"))
 
-    def reload_in_worker():
+    def policy(ids, delay=0.0):
+        (team_b / "allow.txt").write_text(f"TELEGRAM_ALLOWED_USERS={ids}\n")
+        (team_b / "delay.txt").write_text(str(delay))
+
+    def reset(cold=False):
         invalidate_env_file_cache()
         env_loader.reset_secret_source_cache(team_b)
-        env_loader.hydrate_profile_secret_sources(team_b)
+        if cold:
+            prefetch._LAST_PREPARED.clear()
 
-    async def tap(user_id):
-        return await authorization_ready(adapter) and adapter._is_sender_authorized(user_id, "dm", user_id)
+    async def stalled_for(coro):
+        gaps, done = [0.0], asyncio.Event()
+
+        async def ticker():
+            last = asyncio.get_running_loop().time()
+            while not done.is_set():
+                await asyncio.sleep(0.02)
+                now = asyncio.get_running_loop().time()
+                gaps[0], last = max(gaps[0], now - last), now
+        tick = asyncio.ensure_future(ticker())
+        await asyncio.sleep(0.05)
+        result = await coro
+        done.set()
+        await tick
+        return result, gaps[0]
+
+    async def check(awaited):
+        if awaited:
+            await authorization_ready(adapter)
+        return adapter._is_sender_authorized("77", "dm", "77")
+
+    async def case(state, old, new, awaited):
+        reload = None
+        if state == "cold":
+            policy(new, 0.4)
+            reset(cold=True)
+        else:
+            policy(old if state == "reloading" else new)
+            reset()
+            await asyncio.to_thread(env_loader.hydrate_profile_secret_sources, team_b)
+            assert await check(awaited=False) in (True, False)  # a ready bind records the loaded snapshot
+            if state == "reloading":
+                policy(new, 0.4)
+                reset()
+                reload = asyncio.ensure_future(asyncio.to_thread(env_loader.hydrate_profile_secret_sources, team_b))
+                await asyncio.sleep(0.05)  # the worker's pull is in flight
+        verdict, stall = await stalled_for(check(awaited))
+        if reload is not None:
+            await reload
+        loaded = "77" in new.split(",")
+        snapshot_allow = state == "reloading" and not awaited and "77" in old.split(",")
+        assert verdict is loaded or (verdict is True and snapshot_allow), (state, old, new, awaited, verdict)
+        assert await check(awaited) is loaded, ("once loaded", state, old, new, awaited)
+        if awaited:
+            assert stall < 0.3, ("awaited entry held the loop", state, old, new, stall)
+
+    async def telegram_cases():
+        from plugins.platforms.telegram.adapter import TelegramAdapter
+        from plugins.platforms.telegram.telegram_topic_transfer import apply_root_dm_topic_transfer
+        from gateway.platforms.event import MessageEvent, MessageType
+
+        bot = object.__new__(TelegramAdapter)
+        bot.platform, bot.gateway_runner = Platform.TELEGRAM, mux.runner
+        bot.config = PlatformConfig(enabled=True, extra={"allow_from": ["99"]})
+        bot.set_authorization_check(mux.runner._make_adapter_auth_check(Platform.TELEGRAM, profile_name="team_b"))
+        transfers = []
+
+        async def transfer(source):
+            transfers.append(source.user_id)
+        bot.set_topic_transfer_fn(transfer)
+        for intake in (True, False):
+            policy("99")
+            reset()
+            await asyncio.to_thread(env_loader.hydrate_profile_secret_sources, team_b)
+            policy("99,77", 0.4)
+            reset()
+            reload = asyncio.ensure_future(asyncio.to_thread(env_loader.hydrate_profile_secret_sources, team_b))
+            await asyncio.sleep(0.05)
+            if intake:  # group text from 77 (intake.py): never "Blocked unauthorized user" mid-reload
+                group = NS(from_user=NS(id=77, is_bot=False, username=None, first_name="n"),
+                           chat=NS(id=-100001, type="group"), text="hello", message_thread_id=None)
+                assert bot._is_user_authorized_from_message(group) is True
+            else:  # root-DM topic transfer (testcases.py): runs on its first invocation
+                event = MessageEvent(text="hello", message_type=MessageType.TEXT,
+                                     source=adapter.build_source(chat_id="77", chat_type="dm", user_id="77"))
+                await apply_root_dm_topic_transfer(bot, event)
+                assert transfers == ["77"]
+            await reload
 
     async def _run():
-        loop_thread = threading.current_thread()
-        assert await tap("99") is True  # first tap, cold profile
-        (team_b / "allow.txt").write_text("TELEGRAM_ALLOWED_USERS=99,77\n")
-        await asyncio.to_thread(reload_in_worker)
-        assert await tap("77") is True  # the sender that reload added
-        (team_b / "delay.txt").write_text("1")
-        invalidate_env_file_cache()
-        env_loader.reset_secret_source_cache(team_b)
-        reload = asyncio.ensure_future(asyncio.to_thread(env_loader.hydrate_profile_secret_sources, team_b))
-        # A caller with no async entry to wait at binds the newest loaded policy, the added sender included.
-        assert adapter._is_sender_authorized("77", "dm", "77") is True
-        assert [await tap("99"), await tap("77")] == [True, True]  # during the unchanged reload's pull
-        await reload
-        assert await tap("77") is True
-        assert loop_thread not in pulls
+        for state in ("cold", "warm", "reloading"):
+            for old, new in _SENDER_CHANGES.values():
+                for awaited in (True, False):
+                    await case(state, old, new, awaited)
+        await telegram_cases()
 
     asyncio.run(_run())

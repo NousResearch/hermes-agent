@@ -51,6 +51,7 @@ export {
   type Rgb,
   toHex
 } from './color'
+export * from './composer-send'
 export {
   createCronTriggerController,
   type CronTriggerController,

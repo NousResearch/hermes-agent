@@ -1,0 +1,16 @@
+name: spec-driven-data-analysis
+repo: https://github.com/bmtrnavsky/spec-driven-data-analysis
+sha: 797ca317d3fec0454cbaf41372ec427e75d8ff00
+description: "A data analyst that shows its work: lock the question and method before the data, then prove every number can be re-run. Disclosure — the optional `dda review run` sends the locked spec plus row-level values to OpenAI API (or the `goldfish_base_url` you set) using your `DDA_GOLDFISH_API_KEY`."
+maintainer: bmtrnavsky
+tier: community
+category: general
+version: "0.9.6"
+docs_url: https://github.com/bmtrnavsky/spec-driven-data-analysis#readme
+image: https://raw.githubusercontent.com/bmtrnavsky/spec-driven-data-analysis/797ca317d3fec0454cbaf41372ec427e75d8ff00/docs/social-preview.png
+readme: true
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

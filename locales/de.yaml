@@ -591,6 +591,8 @@ gateway:
     no_data: "Keine Nutzungsdaten für diese Sitzung verfügbar."
     unknown_subcommand: "Unbekannter /usage-Unterbefehl: `{args}`. Versuche `/usage` oder `/usage reset [--force]`."
     reset_wrong_provider: "Gespeicherte Limit-Resets sind nur mit dem openai-codex-Anbieter verfügbar. Wechsle zuerst mit `/model`."
+    private_only: "🔒 Kontonutzung (Tarif, Ausgaben und Zurücksetzungen) wird nur dem Eigentümer in einem privaten Chat angezeigt. Sende mir {command} als Direktnachricht, um sie zu sehen."
+    account_unknown: "📈 Kontonutzung: unbekannt ({provider} hat Tarif, Ausgaben oder Rücksetzzeiten nicht gemeldet)."
   credits:
     not_logged_in: "Nicht bei Nous Portal angemeldet. Melde dich an, um dein Guthaben zu sehen und aufzuladen."
   verbose:

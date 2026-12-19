@@ -591,6 +591,8 @@ gateway:
     no_data: "Bu oturum için kullanım verisi yok."
     unknown_subcommand: "Bilinmeyen /usage alt komutu: `{args}`. `/usage` veya `/usage reset [--force]` deneyin."
     reset_wrong_provider: "Biriktirilen limit sıfırlamaları yalnızca openai-codex sağlayıcısında kullanılabilir. Önce `/model` ile geçiş yapın."
+    private_only: "🔒 Hesap kullanımı (plan, harcama ve sıfırlamalar) yalnızca özel sohbette sahibine gösterilir. Görmek için bana doğrudan mesajla {command} gönder."
+    account_unknown: "📈 Hesap kullanımı: bilinmiyor ({provider} plan, harcama veya sıfırlama zamanlarını bildirmedi)."
   credits:
     not_logged_in: "Nous Portal'a giriş yapılmadı. Bakiyenizi görmek ve yükleme yapmak için giriş yapın."
   verbose:

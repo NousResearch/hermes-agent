@@ -591,6 +591,8 @@ gateway:
     no_data: "このセッションの使用データはありません。"
     unknown_subcommand: "不明な /usage サブコマンド: `{args}`。`/usage` または `/usage reset [--force]` をお試しください。"
     reset_wrong_provider: "バンクされた使用制限リセットは openai-codex プロバイダーでのみ利用できます。まず `/model` で切り替えてください。"
+    private_only: "🔒 アカウントの利用状況（プラン、支出、リセット）はプライベートチャットのオーナーにのみ表示されます。確認するにはダイレクトメッセージで {command} を送信してください。"
+    account_unknown: "📈 アカウントの利用状況: 不明（{provider} がプラン、支出、リセット時刻を報告しませんでした）。"
   credits:
     not_logged_in: "Nous Portal にログインしていません。ログインすると残高の確認とチャージができます。"
   verbose:

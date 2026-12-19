@@ -594,6 +594,8 @@ gateway:
     no_data: "Ehhez a munkamenethez nincsenek elérhető használati adatok."
     unknown_subcommand: "Ismeretlen /usage alparancs: `{args}`. Próbáld: `/usage` vagy `/usage reset [--force]`."
     reset_wrong_provider: "A félretett limit-visszaállítások csak az openai-codex szolgáltatónál érhetők el. Válts először a `/model` paranccsal."
+    private_only: "🔒 A fiókhasználat (csomag, költés és visszaállítások) csak a tulajdonosnak jelenik meg privát csevegésben. Küldd el nekem a {command} parancsot közvetlen üzenetben a megtekintéséhez."
+    account_unknown: "📈 Fiókhasználat: ismeretlen (a(z) {provider} nem jelentett csomagot, költést vagy visszaállítási időt)."
   credits:
     not_logged_in: "Nincs bejelentkezve a Nous Portalra. Jelentkezz be a kreditegyenleg megtekintéséhez és feltöltéséhez."
   verbose:

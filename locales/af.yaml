@@ -591,6 +591,8 @@ gateway:
     no_data: "Geen gebruiksdata beskikbaar vir hierdie sessie nie."
     unknown_subcommand: "Onbekende /usage subopdrag: `{args}`. Probeer `/usage` of `/usage reset [--force]`."
     reset_wrong_provider: "Gebankte gebruikslimiet-terugstellings is slegs beskikbaar op die openai-codex verskaffer. Skakel eers oor met `/model`."
+    private_only: "🔒 Rekeninggebruik (plan, besteding en terugstellings) word slegs aan die eienaar in 'n privaat klets gewys. Stuur {command} aan my in 'n direkte boodskap om dit te sien."
+    account_unknown: "📈 Rekeninggebruik: onbekend ({provider} het nie plan, besteding of terugsteltye gerapporteer nie)."
   credits:
     not_logged_in: "Nie by Nous Portal aangemeld nie. Meld aan om jou kredietsaldo te sien en op te laai."
   verbose:

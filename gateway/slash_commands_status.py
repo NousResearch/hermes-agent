@@ -15,6 +15,7 @@ from agent.account_usage import fetch_account_usage, render_account_usage_lines
 from agent.i18n import t
 from gateway.config import Platform
 from gateway.platforms.event import MessageEvent
+from gateway.slash_access import is_private_chat, policy_for_runner_source
 from gateway.session_transcript import TranscriptReadError
 from hermes_cli.status_report import STATUS_STAMP, build_status_fields
 from persistence.core.errors import FenceStale
@@ -667,6 +668,8 @@ class GatewayStatusCommandsMixin:
     async def _handle_topup_command(self, event: MessageEvent) -> str:
         """Handle /topup -- show the Nous balance and hand off to the portal. Does NOT charge, confirm,
         or track payment (that happens in the browser; the next /topup shows the new balance)."""
+        if (withheld := await self._billing_withheld_reply(event)) is not None:
+            return withheld
         from agent.account_usage_nous import build_credits_view
         view = await _quiet(lambda: asyncio.to_thread(build_credits_view, markdown=True))
         if (reply := _lookup_failure_reply(view)) is not None:
@@ -687,7 +690,17 @@ class GatewayStatusCommandsMixin:
         route = routes.get(sub)
         return t("gateway.topup.billing_usage") if route is None else await route(event)
 
+    async def _billing_withheld_reply(self, event: MessageEvent) -> str | None:
+        """The private-chat pointer when ``privacy.private_account_usage`` withholds the Nous balance
+        and plan from this chat (shared, or a non-owner DM); None to show them. Fetches nothing."""
+        source = getattr(event, "source", None)
+        if await asyncio.to_thread(self._private_account_usage_on, source) and not self._is_private_owner_chat(source):
+            return t("gateway.usage.private_only", command="/billing")
+        return None
+
     async def _billing_upgrade_reply(self, event: MessageEvent) -> str:
+        if (withheld := await self._billing_withheld_reply(event)) is not None:
+            return withheld
         from agent.subscription_view import build_subscription_state, subscription_manage_url
         state = await _quiet(lambda: asyncio.to_thread(build_subscription_state))
         if (reply := _lookup_failure_reply(state)) is not None:
@@ -770,61 +783,19 @@ class GatewayStatusCommandsMixin:
         # Running agent first (mid-turn), then cached agent (between turns).
         agent = self._resident_agent_for(session_key)
 
-        # Provider/base_url/api_key for the account-usage fetch: live agent first, else persisted
-        # billing data on the SessionDB row so `/usage` still returns account info between turns.
-        provider, base_url, api_key = (
-            getattr(agent, k, None) if agent else None for k in ("provider", "base_url", "api_key")
-        )
-        if not provider and getattr(self, "persistence", None) is not None:
-            provider, base_url = await self._persisted_billing_route(source)
-        if not provider:
-            # Fresh or evicted session with no persisted route (e.g. /usage right after login): the
-            # route its first turn resolves (``provider: auto`` is the saved login), so account limits
-            # such as Codex subscription windows render from on-disk credentials (#15167).
-            _model, route = await _quiet(lambda: asyncio.to_thread(
-                self._resolve_session_agent_runtime, source=source, session_key=session_key, fallback=False,
-            ), (None, {}))
-            provider, base_url, api_key = (route.get(k) or None for k in ("provider", "base_url", "api_key"))
-        if wants_reset:
-            if str(provider or "").strip().lower() != "openai-codex":
-                return t("gateway.usage.reset_wrong_provider")
-            from agent.account_usage import redeem_codex_reset_credit
-            result = await asyncio.to_thread(
-                redeem_codex_reset_credit, base_url=base_url, api_key=api_key, force="--force" in args[1:],
-            )
-            return result.message
-
-        # Account usage off the event loop so slow provider APIs don't block the gateway;
-        # failures are non-fatal (account_lines stays []).
-        if provider and await asyncio.to_thread(self._declares_usage_policy, source, provider):
-            # A provider that declares account_usage_policy() is read under its owning profile
-            # (its plugin and login), bound inside the worker thread.
-            # Rendering reads the same declared policy, so it runs in that scope too.
-            def plugin_usage_lines() -> list[str]:
-                with self._profile_scope_for_source(source):
-                    snapshot = fetch_account_usage(provider, base_url=base_url, api_key=api_key)
-                    return render_account_usage_lines(snapshot, markdown=True) if snapshot else []
-
-            account_lines = await _quiet(lambda: asyncio.to_thread(plugin_usage_lines), [])
+        # Opt-in (privacy.private_account_usage): plan, spend and resets go only to the owner in a
+        # private chat; elsewhere nothing account-side is fetched and the owner is invited to a DM.
+        private_view = await asyncio.to_thread(self._private_account_usage_on, source)
+        if private_view and not self._is_private_owner_chat(source):
+            if wants_reset:
+                return t("gateway.usage.private_only", command="/usage")
+            account_lines, credits_lines = [], [t("gateway.usage.private_only", command="/usage")]
         else:
-            account_snapshot = provider and await _quiet(
-                lambda: asyncio.to_thread(fetch_account_usage, provider, base_url=base_url, api_key=api_key)
-            )
-            account_lines = (
-                render_account_usage_lines(account_snapshot, markdown=True) if account_snapshot else []
-            )
-
-        # The Nous section (shared with CLI/TUI) after the provider's block, whenever Nous is signed in;
-        # its top-up lines only on a Nous route. Fail-open: never break /usage.
-        from agent.account_usage_nous import nous_usage_lines
-        from agent.billing_links import is_nous_inference_route
-        credits_state = getattr(agent, "_credits_state", None) if agent else None
-        nous_route = is_nous_inference_route(provider or "", base_url or "")
-        credits_lines = await _quiet(lambda: asyncio.to_thread(
-            nous_usage_lines, nous_route=nous_route, markdown=True, credits_state=credits_state), [])
-        # Window plans: a chat's /topup has no Keep going control, so point the setting at the Portal.
-        from agent.plan_limits import portal_wording
-        credits_lines = [portal_wording(line) for line in credits_lines]
+            blocks = await self._usage_account_blocks(source, session_key, agent, args if wants_reset else None,
+                                                      mark_unknown=private_view)
+            if isinstance(blocks, str):
+                return blocks
+            account_lines, credits_lines = blocks
 
         def _with_account_blocks(lines: list[str]) -> str:
             # Each block is preceded by a blank divider only when something precedes it.
@@ -860,6 +831,85 @@ class GatewayStatusCommandsMixin:
         if account_lines or credits_lines:
             return _with_account_blocks([])
         return t("gateway.usage.no_data")
+
+    async def _usage_account_blocks(self, source, session_key, agent, reset_args, *, mark_unknown=False):
+        """The /usage account blocks ``(account_lines, credits_lines)``, or the ``/usage reset`` reply
+        (a str) when *reset_args* is given. *mark_unknown*: say so when the provider reports nothing."""
+        # Provider/base_url/api_key for the account-usage fetch: live agent first, else persisted
+        # billing data on the SessionDB row so `/usage` still returns account info between turns.
+        provider, base_url, api_key = (
+            getattr(agent, k, None) if agent else None for k in ("provider", "base_url", "api_key")
+        )
+        if not provider and getattr(self, "persistence", None) is not None:
+            provider, base_url = await self._persisted_billing_route(source)
+        if not provider:
+            # Fresh or evicted session with no persisted route (e.g. /usage right after login): the
+            # route its first turn resolves (``provider: auto`` is the saved login), so account limits
+            # such as Codex subscription windows render from on-disk credentials (#15167).
+            # The runner composes this from run_turn_prepare's mixin, which ty cannot see from here.
+            _model, route = await _quiet(lambda: asyncio.to_thread(
+                self._resolve_session_agent_runtime,  # ty: ignore[missing-attribute]
+                source=source, session_key=session_key, fallback=False,
+            ), (None, {}))
+            provider, base_url, api_key = (route.get(k) or None for k in ("provider", "base_url", "api_key"))
+        if reset_args is not None:
+            if str(provider or "").strip().lower() != "openai-codex":
+                return t("gateway.usage.reset_wrong_provider")
+            from agent.account_usage import redeem_codex_reset_credit
+            result = await asyncio.to_thread(
+                redeem_codex_reset_credit, base_url=base_url, api_key=api_key, force="--force" in reset_args[1:],
+            )
+            return result.message
+
+        # Account usage off the event loop so slow provider APIs don't block the gateway;
+        # failures are non-fatal (account_lines stays []).
+        if provider and await asyncio.to_thread(self._declares_usage_policy, source, provider):
+            # A provider that declares account_usage_policy() is read under its owning profile
+            # (its plugin and login), bound inside the worker thread.
+            # Rendering reads the same declared policy, so it runs in that scope too.
+            def plugin_usage_lines() -> list[str]:
+                with self._profile_scope_for_source(source):
+                    snapshot = fetch_account_usage(provider, base_url=base_url, api_key=api_key)
+                    return render_account_usage_lines(snapshot, markdown=True) if snapshot else []
+
+            account_lines = await _quiet(lambda: asyncio.to_thread(plugin_usage_lines), [])
+        else:
+            account_snapshot = provider and await _quiet(
+                lambda: asyncio.to_thread(fetch_account_usage, provider, base_url=base_url, api_key=api_key)
+            )
+            account_lines = (
+                render_account_usage_lines(account_snapshot, markdown=True) if account_snapshot else []
+            )
+
+        # The Nous section (shared with CLI/TUI) after the provider's block, whenever Nous is signed in;
+        # its top-up lines only on a Nous route. Fail-open: never break /usage.
+        from agent.account_usage_nous import nous_usage_lines
+        from agent.billing_links import is_nous_inference_route
+        credits_state = getattr(agent, "_credits_state", None) if agent else None
+        nous_route = is_nous_inference_route(provider or "", base_url or "")
+        credits_lines = await _quiet(lambda: asyncio.to_thread(
+            nous_usage_lines, nous_route=nous_route, markdown=True, credits_state=credits_state), [])
+        # Window plans: a chat's /topup has no Keep going control, so point the setting at the Portal.
+        from agent.plan_limits import portal_wording
+        credits_lines = [portal_wording(line) for line in credits_lines]
+
+        if mark_unknown and not account_lines:
+            account_lines = [t("gateway.usage.account_unknown", provider=provider or "?")]
+        return account_lines, credits_lines
+
+    def _private_account_usage_on(self, source) -> bool:
+        """``privacy.private_account_usage`` of the profile that owns *source* (fail-open: off)."""
+        from gateway.run import _load_gateway_config
+
+        def _read():
+            with self._profile_scope_for_source(source):
+                return (_load_gateway_config().get("privacy") or {}).get("private_account_usage", False)
+        return _quiet_sync(_read, False) is True
+
+    def _is_private_owner_chat(self, source) -> bool:
+        """A one-to-one chat with the bot's owner: admin when slash gating is on, any allowed user otherwise."""
+        return is_private_chat(source) and policy_for_runner_source(self, source).is_admin(
+            getattr(source, "user_id", None))
 
     async def _persisted_billing_route(self, source):
         """``(provider, base_url)`` from the SessionDB row / most recent route when no agent is resident."""

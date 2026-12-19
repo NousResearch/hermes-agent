@@ -591,6 +591,8 @@ gateway:
     no_data: "Níl aon sonraí úsáide ar fáil don seisiún seo."
     unknown_subcommand: "Fo-ordú /usage anaithnid: `{args}`. Bain triail as `/usage` nó `/usage reset [--force]`."
     reset_wrong_provider: "Níl athshocruithe teorann bainc ar fáil ach ar an soláthraí openai-codex. Athraigh le `/model` ar dtús."
+    private_only: "🔒 Ní thaispeántar úsáid an chuntais (plean, caiteachas agus athshocruithe) ach don úinéir i gcomhrá príobháideach. Seol {command} chugam i dteachtaireacht dhíreach chun é a fheiceáil."
+    account_unknown: "📈 Úsáid an chuntais: anaithnid (níor thuairiscigh {provider} plean, caiteachas ná amanna athshocraithe)."
   credits:
     not_logged_in: "Níl tú logáilte isteach i Nous Portal. Logáil isteach chun d'iarmhéid creidmheasa a fheiceáil agus breis a chur leis."
   verbose:

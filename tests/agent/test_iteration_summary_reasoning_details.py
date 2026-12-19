@@ -231,3 +231,22 @@ class TestAnthropicSummaryThinkingBinding:
         blocks = [b for m in kw["messages"] if isinstance(m["content"], list) for b in m["content"]]
         assert "SIG" not in [b.get("signature") for b in blocks]
         assert {"tool_use", "tool_result"} <= {b["type"] for b in blocks}
+
+    def test_summary_retry_keeps_ephemeral_max_tokens_and_applies_cached_image_shrinks(self, anthropic_agent, monkeypatch):
+        from agent import conversation_compression_image_shrink as img_shrink
+
+        shrink_calls = []
+        monkeypatch.setattr(img_shrink, "apply_cached_image_shrinks", lambda ag, msgs: shrink_calls.append(len(msgs)) or 0)
+        anthropic_agent._ephemeral_max_output_tokens = 1234
+        seen = []
+
+        def fake_call(kwargs):
+            seen.append(dict(kwargs))
+            return SimpleNamespace(content=[], stop_reason="end_turn", usage=None)
+
+        monkeypatch.setattr(anthropic_agent, "_interruptible_api_call", fake_call)
+        anthropic_agent._handle_max_iterations(copy.deepcopy(_HISTORY), 2)
+
+        assert len(seen) == 2
+        assert [req["max_tokens"] for req in seen] == [1234, 1234]
+        assert len(shrink_calls) == 1

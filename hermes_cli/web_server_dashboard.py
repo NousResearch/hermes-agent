@@ -814,27 +814,16 @@ def _discover_dashboard_plugins(search_dirs: Optional[list] = None) -> list:
     return plugins
 
 
-def _note_override_outcome(plugin: dict[str, Any], error: Optional[str]) -> None:
-    """A user copy of a bundled dashboard plugin whose API failed to load is off, as always; make that visible
-    with the explicit remedy (plugins_overrides, #125437 R). Hermes never switches copies itself."""
+def _note_override_outcome(plugin: dict[str, Any], error: Optional[str]) -> bool:
+    """A user copy of a bundled dashboard plugin whose API failed to load is off, as always; say so once, with
+    its path as discovered and the remedy (#125437 R). Hermes never switches copies itself; nothing is stored."""
     from hermes_cli import plugins_overrides
 
-    if plugin.get("source") == "bundled" or plugin.get("name") not in plugins_overrides.bundled_dashboard_names():
-        return
-    copy = Path(plugin["_dir"]).parent
-    if error is None:
-        plugins_overrides.note_loaded("dashboard", copy)
-    else:
-        plugins_overrides.note_failure("dashboard", str(plugin["name"]), copy, error)
-
-
-def _override_notices(dashboard_list: list) -> list[str]:
-    """This process's failed user copies of bundled plugins that are the current accepted overrides in the
-    requested profile (``get_hermes_home()`` is request-scoped); copies that are gone are retired."""
-    from hermes_cli import plugins_overrides
-    from hermes_constants import get_hermes_home
-
-    return plugins_overrides.current_notices(get_hermes_home() / "plugins", dashboard_list)
+    if error is None or plugin.get("source") == "bundled" \
+            or plugin.get("name") not in plugins_overrides.bundled_dashboard_names():
+        return False
+    plugins_overrides.warn_failed(str(plugin["name"]), Path(plugin["_dir"]).parent, error)
+    return True
 
 
 def _strip_dashboard_manifest(p: dict[str, Any]) -> dict[str, Any]:
@@ -1020,7 +1009,6 @@ def _merged_plugins_hub(force_refresh: bool = False) -> dict[str, Any]:
     payload = {
         "plugins": rows,
         "orphan_dashboard_plugins": orphan_dashboard,
-        "override_notices": _override_notices(dashboard_list),  # this process's failed user copies of bundled plugins
         "providers": {
             "memory_provider": _normalize_memory_provider_name(_get_current_memory_provider()),
             "memory_options": memory_providers,
@@ -1531,8 +1519,8 @@ def _mount_one_plugin_api(app, plugin: dict[str, Any], enabled_set: set, disable
         )
         return False
     if not api_path.exists():
-        _log.warning("Plugin %s declares api=%s but file not found", plugin["name"], api_file_name)
-        _note_override_outcome(plugin, f"its api file {api_file_name} is missing")
+        if not _note_override_outcome(plugin, f"its api file {api_file_name} is missing"):
+            _log.warning("Plugin %s declares api=%s but file not found", plugin["name"], api_file_name)
         return False
     try:
         from hermes_cli.plugin_isolation import import_user_code
@@ -1552,9 +1540,8 @@ def _mount_one_plugin_api(app, plugin: dict[str, Any], enabled_set: set, disable
             dependencies=[Depends(_plugin_route_secret_scope)],
         )
         _log.info("Mounted plugin API routes: /api/plugins/%s/", plugin["name"])
-        _note_override_outcome(plugin, None)
         return True
     except Exception as exc:  # health: allow BLE001 -- executes third-party plugin code; any failure must skip that plugin, not crash the server
-        _log.warning("Failed to load plugin %s API routes: %s", plugin["name"], exc, exc_info=True)
-        _note_override_outcome(plugin, str(exc))
+        if not _note_override_outcome(plugin, str(exc)):
+            _log.warning("Failed to load plugin %s API routes: %s", plugin["name"], exc, exc_info=True)
         return False

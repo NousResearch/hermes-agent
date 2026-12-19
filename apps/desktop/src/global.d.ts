@@ -664,7 +664,10 @@ declare global {
         worktreeAdd: (
           repoPath: string,
           options?: HermesWorktreeAddOptions
-        ) => Promise<{ path: string; branch: string; repoRoot: string }>
+        ) => Promise<{ path: string; branch: string; repoRoot: string; includes?: HermesWorktreeInclude[] }>
+        // What a new worktree's `.worktreeinclude` would place, before it exists.
+        // Local Electron only: a remote gateway has no preview and holds secrets back.
+        worktreeIncludePreview?: (repoPath: string, base?: string) => Promise<HermesWorktreeInclude[]>
         worktreeRemove: (
           repoPath: string,
           worktreePath: string,
@@ -1940,6 +1943,20 @@ export interface HermesWorktreeAddOptions {
   existingBranch?: string
   /** Skip the free-disk-space check: the user chose "Create anyway". */
   ignoreDiskSpace?: boolean
+  /** `.worktreeinclude` paths the user approved although they may hold credentials. */
+  approveSensitive?: string[]
+}
+
+// One `.worktreeinclude` entry as placed in a new worktree (copy/link), held
+// back for approval (review), absent from the main checkout (missing) or skipped.
+export interface HermesWorktreeInclude {
+  action: 'copy' | 'link' | 'missing' | 'review' | 'skip'
+  // A folder or alias held back because it would reach these unchecked paths.
+  exposes?: string[]
+  optional: boolean
+  path: string
+  reason: string
+  sensitive: boolean
 }
 
 // A real git worktree as reported by `git worktree list` (source of truth for

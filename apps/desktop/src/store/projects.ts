@@ -76,6 +76,7 @@ export const $projects = atom<ProjectInfo[]>([])
 // existing import path keeps working — projects.ts remains its only writer.
 import { pickProjectFolder, pickProjectFolders } from './project-folder-picker'
 import { $projectTree } from './project-tree'
+import { notifyWorktreeInputs } from './worktree-inputs'
 import { confirmLowDiskRetry, worktreeLowDiskOf } from './worktree-low-disk'
 export { $projectTree }
 export { pickProjectFolder, pickProjectFolders }
@@ -1698,6 +1699,7 @@ export async function startWorkInRepo(
   }
 
   bumpWorktrees()
+  notifyWorktreeInputs(result.includes)
 
   return { branch: result.branch, path: result.path }
 }

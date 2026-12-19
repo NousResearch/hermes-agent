@@ -1170,7 +1170,21 @@ You can also list gitignored files to copy into worktrees via `.worktreeinclude`
 .env
 .venv/
 node_modules/
+# A leading ? marks an entry optional: no warning when it is absent.
+?fixtures/large-sample.db
 ```
+
+How each entry is handled:
+
+- Files are copied and folders are linked back to the main checkout. Hermes never reads their contents.
+- An entry is skipped when it resolves outside the repository (`../`, a symlink pointing elsewhere), is listed twice, or already exists in the new worktree. Files git tracks are never overwritten with your local edits.
+- A required entry (no `?`) that is absent from the main checkout is reported as missing, so you know tests in the new worktree may fail. An absent optional entry is silent.
+- No setup script runs. Install dependencies yourself in the new worktree.
+
+Credential-like files (`.env`, `*.pem`, `*.key`, `.npmrc`, names containing `secret` or `credential`, and similar) are handled differently by each surface:
+
+- **CLI (`hermes -w`)**: listing the file in `.worktreeinclude` counts as consent. It is copied, and the startup summary flags it for review.
+- **Desktop**: the New worktree dialog lists every candidate before the worktree is created. Each credential-like file has its own checkbox, unchecked by default, and only checked files are copied. Worktrees created on a remote gateway get no preview and always leave those files out.
 
 ## Context Compression
 

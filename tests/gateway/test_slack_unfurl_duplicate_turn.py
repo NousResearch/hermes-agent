@@ -11,20 +11,19 @@ The user posted ONE message containing two Slack permalinks. While the first
 copy was still resolving those permalinks (several awaits against the Slack
 API), Slack's link unfurl fired `message_changed` for the same message with a
 *different* event ts. That ts legitimately misses `_dedup`, so the
-`_processed_message_ts` guard is the only thing standing between it and a
+processed-message guard is the only thing standing between it and a
 duplicate turn — but that guard was only populated at the very END of
 `_handle_slack_message`, i.e. after the in-flight work had finished.
 
 Result: spurious "Interrupting current task" plus the same answer twice.
 
-The fix claims the message ts immediately after the dedup check. These tests
-pin the behaviour at that seam.
+The fix observes the authored body before the first await and holds the claim
+after the filters. These tests pin suppression and claim ownership.
 """
 
 import asyncio
 import importlib
 import sys
-import time
 from importlib.machinery import PathFinder
 from types import ModuleType
 from unittest.mock import AsyncMock, patch
@@ -226,19 +225,23 @@ class TestClaimHelperBounded:
         adapter._PROCESSED_MESSAGE_TS_MAX = 10
 
         for i in range(25):
-            adapter._remember_processed_message_ts(f"{i}.0")
-            time.sleep(0.001)
+            with _slack_mod.MessageBodyObservation(adapter) as observation:
+                observation.remember({'ts': f'{i}.0'}, TEAM)
+                observation.claim()
 
-        assert len(adapter._processed_message_ts) <= 10
+        assert len(adapter._claimed_history) <= 10
         # newest survive, oldest evicted
-        assert "24.0" in adapter._processed_message_ts
-        assert "0.0" not in adapter._processed_message_ts
+        assert adapter._claimed_history[adapter._workspace_event_id(TEAM, '24.0')].committed
+        assert adapter._workspace_event_id(TEAM, '0.0') not in adapter._claimed_history
 
     def test_empty_ts_is_ignored(self):
         delivered = []
         adapter = _make_adapter(delivered)
-        adapter._remember_processed_message_ts("")
-        assert adapter._processed_message_ts == {}
+        with _slack_mod.MessageBodyObservation(adapter) as observation:
+            observation.remember({'ts': ''}, TEAM)
+            observation.claim()
+        assert adapter._message_history == {}
+        assert adapter._claimed_history == {}
 
 
 class TestClaimReleasedOnFailure:
@@ -272,7 +275,8 @@ class TestClaimReleasedOnFailure:
             with pytest.raises(RuntimeError):
                 await adapter._handle_slack_message(_original_event(), _body())
             # The failed invocation must not leave the ts claimed...
-            assert ORIGINAL_TS not in adapter._processed_message_ts
+            assert adapter._workspace_event_id(TEAM, ORIGINAL_TS) not in adapter._message_history
+            assert adapter._workspace_event_id(TEAM, ORIGINAL_TS) not in adapter._claimed_history
             # ...so a user edit of the unanswered message still summons the bot.
             await adapter._handle_slack_message(edit, _body())
 
@@ -287,7 +291,7 @@ class TestClaimReleasedOnFailure:
 
         async def scenario():
             await adapter._handle_slack_message(_original_event(), _body())
-            assert ORIGINAL_TS in adapter._processed_message_ts
+            assert adapter._claimed_history[adapter._workspace_event_id(TEAM, ORIGINAL_TS)].committed
             # A later invocation for the same ts that fails must not strip
             # the claim the successful turn already holds.
             adapter._resolve_user_name = AsyncMock(
@@ -299,7 +303,7 @@ class TestClaimReleasedOnFailure:
                 await adapter._handle_slack_message(second, _body())
             except RuntimeError:
                 pass
-            assert ORIGINAL_TS in adapter._processed_message_ts
+            assert adapter._claimed_history[adapter._workspace_event_id(TEAM, ORIGINAL_TS)].committed
 
         asyncio.run(scenario())
         assert len(delivered) == 1

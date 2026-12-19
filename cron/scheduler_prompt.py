@@ -365,6 +365,13 @@ def _build_job_prompt(
     prompt, _ctx_injected = _inject_context_from(job, prompt)
     has_injected_data = has_injected_data or _ctx_injected
 
+    # Opt-in (``thread_replies``): replies in the previous delivery's thread, fenced as untrusted.
+    from cron.thread_replies import render_section as _render_thread_replies
+    replies_section = _render_thread_replies(job)
+    if replies_section:
+        prompt = f"{replies_section}{prompt}"
+        has_injected_data = True
+
     # Durable per-job notepad; empty renders as "" so unused → byte-identical prompt.
     from cron import notepad as cron_notepad
     notepad_section = cron_notepad.render_notepad_section(str(job.get("id") or ""))

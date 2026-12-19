@@ -60,7 +60,7 @@ _DASHBOARD_UPDATABLE_FIELDS = frozenset({
     "name", "prompt", "schedule", "deliver", "failure_deliver", "skills", "skill", "repeat",
     "enabled", "model", "provider", "base_url", "reasoning_effort", "pinned", "script",
     "monitor_script", "monitor_url", "interpreter", "context_from", "enabled_toolsets",
-    "attach_to_session", "workdir", "no_agent", "timezone", "grace_minutes", "catch_up", "wrap_response",
+    "attach_to_session", "thread_replies", "workdir", "no_agent", "timezone", "grace_minutes", "catch_up", "wrap_response",
 })
 
 
@@ -92,6 +92,8 @@ def _normalize_dashboard_cron_updates(updates: dict[str, Any], profile_home: Pat
     if internal:
         raise HTTPException(
             status_code=400, detail=f"Cron job field(s) cannot be updated: {', '.join(internal)}")
+    if "thread_replies" in normalized and type(normalized["thread_replies"]) is not bool:
+        raise HTTPException(status_code=422, detail="thread_replies must be true or false")
     for key in ("model", "provider", "workdir"):
         if key in normalized:
             normalized[key] = _cron_optional_text(normalized[key])

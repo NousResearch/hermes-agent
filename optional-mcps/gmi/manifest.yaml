@@ -1,0 +1,47 @@
+# Nous-approved MCP catalog entry.
+# Presence in this directory = approval. Merged via PR review.
+manifest_version: 1
+
+name: gmi
+description: Browse GMI Cloud's models and price a job. Generate images, video and audio. Read your balance.
+source: https://docs.gmicloud.ai/mcp/gmi-mcp-server
+
+# GMI Cloud ships a hosted remote MCP server (Streamable HTTP) with MCP OAuth 2.1:
+# protected-resource and authorization-server metadata, PKCE S256 and Dynamic Client
+# Registration or a client metadata document. The same shape as the comfy-cloud entry.
+# Verified on 1 Dec 2026 with a real sign-in: `hermes mcp install gmi` then `hermes mcp login gmi`
+# authenticated and `hermes mcp test gmi` discovered 10 tools. A Hermes agent turn then called
+# search_models, get_model, estimate_generation and get_account_summary successfully.
+transport:
+  type: http
+  url: https://mcp.gmicloud.ai/mcp
+
+auth:
+  type: oauth
+  # No `oauth:` block: a scope pinned here did not change the request. Hermes asked for
+  # all six scopes the server advertises whatever the manifest said (see post_install).
+
+# The server exposes ten tools. Nine are on by default. create_support_request is off: every
+# call files a new ticket against the user's GMI organization, so it is opt-in
+# (`hermes mcp configure gmi`).
+tools:
+  default_excluded:
+    - create_support_request
+
+post_install: |
+  On first connection Hermes opens a browser so you can sign in to GMI Cloud. An approval
+  screen names the organization and the access asked for. After approving, restart your
+  Hermes session so the GMI tools are loaded.
+
+  Hermes asks GMI for every scope the server advertises: models:read, generation:read,
+  generation:write, billing:read, profile:read and support:write. The approval screen shows them.
+  generation:write lets the agent spend your balance and support:write lets it file tickets.
+
+  submit_generation spends your GMI balance and upload_media needs write access.
+  GMI's guidance is to call get_model first, because parameter names and values differ per
+  model and enum values are case-sensitive. Then call estimate_generation and submit only
+  after you have seen the price. A negative balance does not block generation, so the balance is not
+  a spend guard.
+
+  create_support_request is off by default. Enable it with:
+    hermes mcp configure gmi

@@ -127,6 +127,9 @@ def test_a_failing_legacy_env_cleanup_still_clears_the_other_variable(tmp_path, 
 
     live_cfg = sys.modules["hermes_cli.config"]
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    # get_env_value reads os.environ before .env: an inherited value would shadow the .env lines.
+    for name in ("LLM_MODEL", "OPENAI_MODEL"):
+        monkeypatch.delenv(name, raising=False)
     (tmp_path / "config.yaml").write_text("_config_version: 12\n", encoding="utf-8")
     (tmp_path / ".env").write_text("LLM_MODEL=old-model\nOPENAI_MODEL=old-openai\n", encoding="utf-8")
     save = live_cfg.save_env_value

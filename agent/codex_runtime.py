@@ -530,6 +530,22 @@ def _close_codex_session(agent) -> None:
     agent._codex_session = None
 
 
+def _capture_interrupt_attribution(agent, active: bool = True) -> dict[str, str]:
+    """Classified ``turn_exit_reason`` / ``tool_interrupt_reason`` before the interrupt is cleared.
+
+    ``_consume_user_interrupt`` calls ``clear_interrupt()``, which wipes the agent-level reason,
+    so capture it first: an unattributed interrupted result would otherwise read as a system
+    stop at result-only boundaries instead of the user's Stop (ADR-001).
+    """
+    if not (active and getattr(agent, "_interrupt_requested", False)):
+        return {}
+    from agent.interrupt_control import interrupt_attribution
+
+    raw_reason = getattr(agent, "_tool_interrupt_reason", None)
+    exit_reason, tool_reason = interrupt_attribution(raw_reason)
+    return {"turn_exit_reason": exit_reason, "tool_interrupt_reason": tool_reason}
+
+
 def _consume_user_interrupt(agent, active: bool = True) -> tuple[bool, Any]:
     """(user_interrupted, interrupt_message); clears the agent-level interrupt so a hard
     stop cannot poison the next turn (mirrors the conversation-loop finalizer)."""
@@ -843,10 +859,13 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
     except Exception as exc:
         logger.exception("codex app-server turn failed")
         _close_codex_session(agent)
+        attribution = _capture_interrupt_attribution(agent)
         return _turn_result(
             _consume_user_interrupt(agent), messages, api_calls=0, completed=False, error=str(exc),
             final_response=f"Codex app-server turn failed: {exc}. Fall back to default runtime with `/model --runtime auto`.",
+            **attribution,
         )
+    attribution = _capture_interrupt_attribution(agent, turn.interrupted)
     interrupt = _consume_user_interrupt(agent, turn.interrupted)
     # Wedged client (turn deadline blown, OAuth refresh died, subprocess exited): retire it. Post-tool
     # silence alone no longer retires — it only logs a warning (#112928).
@@ -866,6 +885,7 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
         interrupt, messages, api_calls=1, completed=not turn.interrupted and turn.error is None, error=turn.error,
         # We flushed the projected rows ourselves (agent_persisted); the gateway must skip its own DB write.
         agent_persisted=True, codex_thread_id=turn.thread_id, codex_turn_id=turn.turn_id, **reply, **usage_result,
+        **attribution,
     )
 
 

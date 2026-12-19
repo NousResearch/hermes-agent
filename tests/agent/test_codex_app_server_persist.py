@@ -85,6 +85,7 @@ def test_codex_user_interrupt_is_reported_and_cleared():
     agent._codex_session.run_turn.return_value = turn
     agent._interrupt_requested = True
     agent._interrupt_message = "new correction"
+    agent._tool_interrupt_reason = "explicit stop requested"
 
     def clear_interrupt():
         agent._interrupt_requested = False
@@ -101,8 +102,37 @@ def test_codex_user_interrupt_is_reported_and_cleared():
 
     assert result["interrupted"] is True
     assert result["interrupt_message"] == "new correction"
+    assert result["turn_exit_reason"] == "interrupted_by_user"
+    assert result["tool_interrupt_reason"] == "explicit stop requested"
     agent.clear_interrupt.assert_called_once_with()
     assert agent._interrupt_requested is False
+
+
+def test_codex_system_stop_keeps_its_attribution():
+    agent = _make_agent(session_db=None)
+    turn = _make_turn()
+    turn.interrupted = True
+    turn.final_text = ""
+    agent._codex_session.run_turn.return_value = turn
+    agent._interrupt_requested = True
+    agent._tool_interrupt_reason = "gateway shutdown"
+
+    def clear_interrupt():
+        agent._interrupt_requested = False
+        agent._tool_interrupt_reason = None
+
+    agent.clear_interrupt.side_effect = clear_interrupt
+    result = run_codex_app_server_turn(
+        agent,
+        user_message="hello",
+        original_user_message="hello",
+        messages=[{"role": "user", "content": "hello"}],
+        effective_task_id="task-1",
+    )
+
+    assert result["interrupted"] is True
+    assert result["turn_exit_reason"] == "interrupted_by_system(gateway_shutdown)"
+    assert result["tool_interrupt_reason"] == "gateway shutdown"
 
 def test_codex_turn_persists_each_message_exactly_once():
     """The user turn (flushed at turn start) must not be duplicated; the

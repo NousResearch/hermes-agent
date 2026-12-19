@@ -266,7 +266,9 @@ def _run_event(run_id: str, name: str, **fields: Any) -> dict[str, Any]:
     return {"event": name, "run_id": run_id, "timestamp": time.time(), **fields}
 
 
-def terminal_run_status(result: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+def terminal_run_status(
+    result: dict[str, Any], *, redact_error: Optional[Callable[[str], str]] = None,
+) -> tuple[str, dict[str, Any]]:
     """Map a ``run_conversation`` result to its terminal run status and the wire fields every
     terminal event/status carries. An interrupted turn is ``cancelled``; a turn that ended
     without finishing (``failed``, ``partial``, or ``completed=False`` such as the iteration
@@ -282,6 +284,32 @@ def terminal_run_status(result: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     }
     if not finished and result.get("turn_exit_reason"):
         fields["turn_exit_reason"] = str(result["turn_exit_reason"])
+    if interrupted:
+        # Always put a human-readable reason on cancelled runs so clients never show
+        # bare "Run interrupted" / empty content. The result normalization already ran
+        # upstream; this is the last defense for legacy/test producers. Redaction is
+        # applied by public callers exactly like the failed branch.
+        from agent.interrupt_control import (
+            ensure_interrupt_result_text,
+            is_bare_interrupt_text,
+            is_interrupt_status_text,
+        )
+
+        final_text = result.get("final_response")
+        has_real_reply = (
+            isinstance(final_text, str) and bool(final_text.strip())
+            and not is_bare_interrupt_text(final_text)
+            and not is_interrupt_status_text(final_text)
+        )
+        if not has_real_reply:
+            # Only a turn with no real reply text carries the reasoned line in ``error``;
+            # a partial assistant reply is never duplicated into ``error`` (ADR-003).
+            fallback = (
+                final_text if isinstance(final_text, str) and final_text.strip()
+                else result.get("error")
+            )
+            text = ensure_interrupt_result_text(result, final_response=fallback)
+            fields["error"] = redact_error(text) if redact_error is not None else text
     if result.get("pending_steer"):
         # Undelivered steer text rides on every terminal event/status for client replay.
         fields["pending_steer"] = result["pending_steer"]
@@ -1261,7 +1289,7 @@ async def _execute_run(self, run: _RunLaunch, *, _api_server) -> None:
             result = {}
         # The committed outcome decides: a stop issued over WS by another viewer interrupts
         # this run just as much as one issued through this adapter's own /stop.
-        status, fields = terminal_run_status(result)
+        status, fields = terminal_run_status(result, redact_error=_redact_api_error_text)
         if status == "cancelled":
             _finish("cancelled", fields)
         elif result.get("failed"):

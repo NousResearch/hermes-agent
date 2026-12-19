@@ -1,3 +1,5 @@
 {"entries": {
+  "1claw-provider": {"sha":"c0ecefb6ceae1f6e3ccb6b7212e174829c5f7731","subdir":"model-providers/1claw","imports":[["providers","register_provider","__init__.py:24"],["providers.base","ProviderProfile","__init__.py:25"]],"choices":[[[["agent.secret_scope","get_secret","__init__.py:28"]],[]]]},
+  "1lev1": {"sha":"bd23d3f9f269d28a08644b54d0aa07bafaa50e69","subdir":"plugins/1lev1"},
   "1toolring": {"sha":"d4df0c005dd6cfd85f85f26872ffc9c82a97ec76"}
 }}

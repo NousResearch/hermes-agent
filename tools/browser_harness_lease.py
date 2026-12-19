@@ -37,9 +37,13 @@ class Lease:
     activity: Path
 
 
+# The I/O this module does, by name, so a test can fail each call site on its own.
+_os_open, _scandir, _stat = os.open, os.scandir, os.stat
+
+
 def _open_lock(path: Path) -> int:
     path.parent.mkdir(parents=True, exist_ok=True)
-    return os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    return _os_open(path, os.O_RDWR | os.O_CREAT, 0o600)
 
 
 def _stamp(activity: Path) -> None:
@@ -50,94 +54,129 @@ def _stamp(activity: Path) -> None:
 
 
 class GateBusy(RuntimeError):
-    """An expiry stop of this daemon is still running after ``_GATE_WAIT_S``: the call must not start beside it."""
+    """The call cannot be coordinated with other processes' expiry (an expiry stop still holds the gate after
+    ``_GATE_WAIT_S``, or any I/O on the gate or the call's lease failed): it must not start."""
 
 
-@contextlib.contextmanager
-def _gate(pid_file: Path, *, wait: bool) -> Iterator[Optional[bool]]:
-    """Hold the daemon's expiry gate: yields True when held, False when another holder has it (after up to
-    ``_GATE_WAIT_S`` when waiting), None when this process cannot open the gate file (which says nothing
-    about other processes: callers treat it as not held)."""
-    try:
-        fd = _open_lock(Path(f"{pid_file}.expiry"))
-    except OSError as exc:
-        logger.debug("harness lease gate unavailable for %s: %s", pid_file, exc)
-        yield None
-        return
-    try:
-        held = lock_fd(fd, wait=wait, timeout=_GATE_WAIT_S if wait else 0)
-        try:
-            yield held
-        finally:
-            if held:
-                unlock_fd(fd)
-    finally:
-        os.close(fd)
+def _close(fd: Optional[int]) -> None:
+    if fd is not None:
+        with contextlib.suppress(OSError):
+            os.close(fd)
 
 
 def acquire(pid_file: Path) -> Lease:
-    """Hold a lease on the daemon behind ``pid_file`` for one call, and stamp its activity. Raises
-    :class:`GateBusy` unless the call is provably coordinated: the expiry gate held (an expiry stop still
-    holding it after ``_GATE_WAIT_S``, or a gate file that cannot be opened, persistent or transient such
-    as descriptor exhaustion, proves nothing about other holders) and its own lease locked."""
+    """Hold a lease on the daemon behind ``pid_file`` for one call, and stamp its activity.
+
+    Fails closed: every OSError on the gate or the lease (open or lock, persistent or transient such as
+    descriptor exhaustion) raises :class:`GateBusy`, as does a gate another holder keeps, and every
+    descriptor opened here is closed on every path that does not return a lease."""
     activity = Path(f"{pid_file}.activity")
     path = Path(f"{pid_file}.lease-{os.getpid()}-{uuid.uuid4().hex[:12]}")
-    with _gate(pid_file, wait=True) as gated:
-        if gated is False:  # an expiry is still stopping this daemon: never start beside it
-            raise GateBusy(f"the browser helper behind {pid_file.name} is being shut down after sitting idle")
-        if gated is None:
-            raise GateBusy(f"the browser helper's coordination file beside {pid_file.name} cannot be opened")
+    gate_fd = lease_fd = None
+    gate_held = False
+    try:
         try:
-            fd = _open_lock(path)
+            gate_fd = _open_lock(Path(f"{pid_file}.expiry"))
+            gate_held = lock_fd(gate_fd, wait=True, timeout=_GATE_WAIT_S)
+        except OSError as exc:
+            raise GateBusy(f"the browser helper's coordination file beside {pid_file.name} cannot be opened or "
+                           f"locked ({exc})") from exc
+        if not gate_held:  # an expiry is still stopping this daemon: never start beside it
+            raise GateBusy(f"the browser helper behind {pid_file.name} is being shut down after sitting idle")
+        try:
+            lease_fd = _open_lock(path)
+            locked = lock_fd(lease_fd, wait=False)
         except OSError as exc:  # without a lease another process's expiry would read this call as idle
             raise GateBusy(f"this call's lease beside {pid_file.name} cannot be created ({exc})") from exc
-        if not lock_fd(fd, wait=False):
-            os.close(fd)
+        if not locked:
             raise GateBusy(f"this call's lease beside {pid_file.name} cannot be locked")
         _stamp(activity)
-    return Lease(fd, path, activity)
+        lease, lease_fd = Lease(lease_fd, path, activity), None  # handed over: not closed below
+        return lease
+    finally:
+        if lease_fd is not None:
+            _close(lease_fd)
+            with contextlib.suppress(OSError):
+                path.unlink()
+        if gate_held:
+            with contextlib.suppress(OSError):
+                unlock_fd(gate_fd)
+        _close(gate_fd)
 
 
 def release(lease: Lease) -> None:
     """End the call ``acquire`` started: stamp its activity, then drop and remove its lease."""
     _stamp(lease.activity)
     if lease.fd is not None:
-        unlock_fd(lease.fd)
-        os.close(lease.fd)
+        with contextlib.suppress(OSError):
+            unlock_fd(lease.fd)
+        _close(lease.fd)
     if lease.path is not None:
         with contextlib.suppress(OSError):
             lease.path.unlink()
 
 
 def _lease_held(path: Path) -> bool:
-    """Whether a live call holds ``path``; a lease nobody holds is removed."""
+    """Whether ``path`` may belong to a live call. Fails closed: only a lease that is gone
+    (FileNotFoundError) or was opened and locked here is not held; any other I/O error reads as held.
+    A lease nobody holds is removed."""
+    fd = None
     try:
-        fd = os.open(path, os.O_RDWR)
-    except OSError:
-        return False  # already gone
-    if not lock_fd(fd, wait=False):
-        os.close(fd)
+        try:
+            fd = _os_open(path, os.O_RDWR)
+        except FileNotFoundError:
+            return False  # its call ended and removed it
+        if not lock_fd(fd, wait=False):
+            return True
+        # Its call is over (or its process died). Close before unlinking: Windows cannot remove an open
+        # file. Releasing the lock first is safe: the caller holds the expiry gate, and no call reopens
+        # another's lease.
+        unlock_fd(fd)
+        _close(fd)
+        fd = None
+        with contextlib.suppress(OSError):
+            path.unlink()
+        return False
+    except OSError as exc:
+        logger.debug("harness lease %s unreadable, treated as held: %s", path, exc)
         return True
-    # Its call is over (or its process died). Close before unlinking: Windows cannot remove an open file.
-    # Releasing the lock first is safe: the caller holds the expiry gate, and no call reopens another's lease.
-    unlock_fd(fd)
-    os.close(fd)
-    with contextlib.suppress(OSError):
-        path.unlink()
-    return False
+    finally:
+        _close(fd)
+
+
+def _proved_idle(pid_file: Path, idle_s: float) -> bool:
+    """Positive proof that no process uses the daemon: the directory scan succeeded (errors reported, not
+    skipped), every lease was readable and unlocked, and the activity stamp was read and is older than
+    ``idle_s``. Anything else, including any OSError, is not proof."""
+    prefix = f"{pid_file.name}.lease-"
+    try:
+        with _scandir(pid_file.parent) as entries:
+            leases = [Path(entry.path) for entry in entries if entry.name.startswith(prefix)]
+        if any(_lease_held(lease) for lease in leases):
+            return False
+        stamped = _stat(f"{pid_file}.activity").st_mtime
+    except OSError as exc:
+        logger.debug("idle check for %s failed, daemon kept: %s", pid_file, exc)
+        return False
+    return time.time() - stamped > idle_s
 
 
 @contextlib.contextmanager
 def expiry_window(pid_file: Path, idle_s: float) -> Iterator[bool]:
-    """Yield True when no process is using the daemon behind ``pid_file`` and none has for ``idle_s``
-    seconds; the caller stops it inside the window, which no new call can enter."""
-    with _gate(pid_file, wait=False) as gated:
-        if not gated:  # held elsewhere (a call creating its lease, another expiry) or unavailable
-            yield False
-            return
-        busy = any(_lease_held(p) for p in pid_file.parent.glob(f"{pid_file.name}.lease-*"))
+    """Yield True only on positive proof (:func:`_proved_idle`) that no process is using the daemon behind
+    ``pid_file`` and none has for ``idle_s`` seconds; the caller stops it inside the window, which no new
+    call can enter. Fails closed: a gate held elsewhere or any gate I/O error yields False."""
+    gate_fd = None
+    held = False
+    try:
         try:
-            stamped = Path(f"{pid_file}.activity").stat().st_mtime
-        except OSError:
-            stamped = None
-        yield not busy and (stamped is None or time.time() - stamped > idle_s)
+            gate_fd = _open_lock(Path(f"{pid_file}.expiry"))
+            held = lock_fd(gate_fd, wait=False)
+        except OSError as exc:
+            logger.debug("harness lease gate unusable for %s, daemon kept: %s", pid_file, exc)
+        yield held and _proved_idle(pid_file, idle_s)
+    finally:
+        if held:
+            with contextlib.suppress(OSError):
+                unlock_fd(gate_fd)
+        _close(gate_fd)

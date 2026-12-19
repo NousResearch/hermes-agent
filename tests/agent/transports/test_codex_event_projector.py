@@ -160,6 +160,25 @@ class TestAgentMessageProjection:
         assert r.messages == [{"role": "assistant", "content": "hi there"}]
         assert r.is_tool_iteration is False
 
+    @pytest.mark.parametrize("phase", ["commentary", "unknown-phase"])
+    def test_progress_message_is_preserved_but_not_terminal(self, phase) -> None:
+        result = CodexEventProjector().project({
+            "method": "item/completed",
+            "params": {"item": {"type": "agentMessage", "id": "progress",
+                                "phase": phase, "text": "still working"}},
+        })
+        assert result.messages == [{"role": "assistant", "content": "still working"}]
+        assert result.final_text is None
+
+    @pytest.mark.parametrize("phase", [None, "final_answer"])
+    def test_final_and_legacy_messages_remain_terminal(self, phase) -> None:
+        result = CodexEventProjector().project({
+            "method": "item/completed",
+            "params": {"item": {"type": "agentMessage", "id": "answer",
+                                "phase": phase, "text": "the result"}},
+        })
+        assert result.final_text == "the result"
+
     def test_pending_reasoning_attaches_to_next_assistant_message(self) -> None:
         p = CodexEventProjector()
         # First a reasoning item lands

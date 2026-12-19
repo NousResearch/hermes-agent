@@ -1,0 +1,19 @@
+name: loomascale
+title: "LoomaScale — Google Ads & Meta Ads"
+repo: https://github.com/loomascale/agent-plugin
+sha: "2d05d7aa0d659ffc27b5994a7185c6a59a2668a7"
+subdir: plugins/loomascale
+version: "1.2.30"
+description: "Audit ad spend and edit campaigns in Google Ads, Meta Ads, LinkedIn Ads, TikTok Ads and Reddit Ads, plus GA4, Tag Manager, Search Console, Merchant Center and Business Profile, and research competitors' public Google and Meta ads, through LoomaScale's hosted MCP server (Streamable HTTP at https://api.loomascale.com/mcp). Bundles 15 workflow skills, including getting started, ads performance audit, waste audit, budget pacing, performance review, creative performance, conversion tracking audit, cross-source insights, competitor ad research, SEO content audit and Google Business Profile audits. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Sign-in uses OAuth: after `hermes plugins install loomascale` run `hermes mcp login loomascale`. To connect without the package, run `hermes mcp add loomascale https://api.loomascale.com/mcp --auth oauth` and `hermes mcp login loomascale`, then set `trust: untrusted` on that server in config.yaml. Disclosure: hosted-only connector with no local code; every tool call goes to api.loomascale.com. Write tools change live campaigns, budgets and bids that spend real ad money, so the package declares the server `trust: untrusted` (extensions.com.nousresearch.hermes.servers) and Hermes asks before every write-capable call; accounts can also be set to read-only in the LoomaScale dashboard, and write tools can be pruned with `hermes mcp configure loomascale`. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: LoomaScale
+tier: community
+category: tools
+docs_url: https://github.com/loomascale/agent-plugin/tree/main/plugins/loomascale
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

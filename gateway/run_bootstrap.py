@@ -346,6 +346,7 @@ async def _start_gateway_start_control_socket(runner):
         from gateway.run_plugin_rewire import reload_plugins_verb
         from gateway.run_platform_reconcile import reconcile_platforms_verb
         from gateway.run_active_work_verb import active_work_verb
+        from gateway.listener.control import listener_identity, replace_listener_verb
         from gateway.relay.link import relay_link_verb
         from gateway.cron_fire import FIRE_VERB, RUN_NOW_VERB, cron_fire_verb, cron_run_now_verb
         from gateway.drain_control import RESTART_WAIT_REASON
@@ -353,6 +354,7 @@ async def _start_gateway_start_control_socket(runner):
 
         def _identify_runtime():
             payload = build_identify_payload()
+            payload.update(listener_identity(runner))
             payload.update({key: descriptor[key] for key in (
                 "instance_id", "runtime_protocol", "authority_epoch", "state", "api_origin",
                 "served_profiles", "parked_profiles", "capabilities") if key in descriptor})
@@ -497,6 +499,7 @@ async def _start_gateway_start_control_socket(runner):
                            # Its Run now, while serve relays its chats here (dashboard.sessions: gateway).
                            RUN_NOW_VERB: cron_run_now_verb(runner, _main_loop)})
         _control_server.ticket_store = runner.session_ticket_store
+        _control_server.private_handlers["replace-listener"] = replace_listener_verb(runner, _main_loop)
         # The public client lookup answers from the same descriptor ``identify`` does.
         from gateway.control_resolve import resolve_profile_handler
         _control_server.resolve_handler = resolve_profile_handler(_identify_runtime)

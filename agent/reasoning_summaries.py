@@ -53,9 +53,10 @@ def append_streamed_reasoning_detail(details_acc: list, detail: Any) -> None:
 
     OpenRouter streams ``reasoning_details`` as word-level deltas: consecutive
     ``reasoning.text`` / ``reasoning.summary`` entries are fragments of one logical
-    block and are merged (later fragments backfill ``signature``/``id`` the first
-    omitted); encrypted/opaque entries stay discrete. Unmerged, a long thought
-    replays as hundreds of one-word entries and providers that validate the
+    block and are merged unless their explicit ``index`` or ``id`` differs (later
+    fragments backfill ``signature``/``id`` the first omitted); encrypted/opaque
+    entries stay discrete. Unmerged, a long thought replays as hundreds of
+    one-word entries and providers that validate the
     sequence shape on the next turn reject it. SDK objects are normalized to dicts.
     """
     if not isinstance(detail, dict):
@@ -67,8 +68,15 @@ def append_streamed_reasoning_detail(details_acc: list, detail: Any) -> None:
             return
     dtype = detail.get("type")
     merge_key = _MERGEABLE_DETAIL_TEXT_KEYS.get(dtype)
+    if merge_key and detail.get(merge_key) is None and isinstance(detail.get("signature"), str) and detail["signature"]:
+        # OpenRouter ends a Claude thinking block with a signature-only delta (no text field): it is the
+        # block's last fragment, so it must merge and sign the block, not trail it as a bare entry.
+        detail = {**detail, merge_key: ""}
     last = details_acc[-1] if details_acc else None
-    if last is not None and merge_key and last.get("type") == dtype and isinstance(detail.get(merge_key), str):
+    if (last is not None and merge_key and last.get("type") == dtype
+            and isinstance(detail.get(merge_key), str)
+            and all(last.get(key) in (None, "") or detail.get(key) in (None, "")
+                    or last[key] == detail[key] for key in ("index", "id"))):
         last[merge_key] = (last.get(merge_key) or "") + detail[merge_key]
         for k in _BACKFILL_DETAIL_KEYS:
             if last.get(k) in (None, "") and detail.get(k) not in (None, ""):

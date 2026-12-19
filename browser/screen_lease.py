@@ -265,8 +265,9 @@ def _transition(
 ) -> BrowserLease:
     """Apply *mutate* under the cross-process lock.
 
-    *mutate* returns ``"none"`` (no write), ``"refresh"`` (persist without bumping epoch or
-    notifying listeners), or ``"transition"`` (bump epoch, persist, notify listeners).
+    *mutate* returns ``"none"`` (no write unless an expired lease was cleared), ``"refresh"``
+    (persist without bumping epoch), or ``"transition"`` (bump epoch and persist). Listeners are
+    notified on transitions, observed cross-process changes, or expirations.
     """
     key = hermes_home_key(profile_key) if profile_key else hermes_home_key()
     path = _path(profile_key)

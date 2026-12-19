@@ -109,6 +109,9 @@ def register_viewer(home_key: str, stream_token: Optional[str] = None) -> str:
 def heartbeat_viewer(home_key: str, stream_token: str) -> None:
     """Refresh *stream_token*'s cross-process heartbeat while the stream stays connected."""
     key = hermes_home_key(home_key)
+    with _viewers_lock:
+        if stream_token not in _active_viewers.get(key, ()):
+            return
     _write_viewer_heartbeat(key, stream_token)
 
 
@@ -307,7 +310,7 @@ def _disk_chromium_endpoints(home_key: str) -> list[str]:
         if not isinstance(data, dict) or not launcher._owner_alive(data):
             continue
         record_home = data.get("home_key")
-        if isinstance(record_home, str) and record_home and hermes_home_key(record_home) != expected_home:
+        if not isinstance(record_home, str) or not record_home or hermes_home_key(record_home) != expected_home:
             continue
         pid = data.get("pid")
         if isinstance(pid, int) and not launcher._pid_alive(pid):
@@ -647,8 +650,8 @@ async def stream_target(
     next_id = [1]
     meta_state = {"url": "", "title": ""}
     tab_closed = asyncio.Event()
-    # Latest-frame-wins and latest-meta-wins queues decouple downstream viewer backpressure from
-    # the CDP reader loop so Page.screencastFrameAck is never stalled.
+    # Bounded 2-slot drop-oldest queue decouples downstream viewer backpressure from the CDP
+    # reader loop so Page.screencastFrameAck is never stalled.
     out_queue: asyncio.Queue[tuple[str, Any, Optional[int]]] = asyncio.Queue(maxsize=2)
     page_sid_box: list[Optional[str]] = [None]
 
@@ -662,10 +665,10 @@ async def stream_target(
         with contextlib.suppress(asyncio.QueueFull):
             out_queue.put_nowait((kind, payload, epoch))
 
-    def _current_capture_epoch() -> tuple[bool, Optional[int]]:
+    async def _current_capture_epoch() -> tuple[bool, Optional[int]]:
         if capture_epoch is None:
             return True, None
-        epoch = capture_epoch()
+        epoch = await asyncio.to_thread(capture_epoch)
         return (epoch is not None), epoch
 
     async def _on_screencast_frame(params: dict[str, Any], sid: Optional[str]) -> None:
@@ -678,7 +681,7 @@ async def stream_target(
             task = asyncio.create_task(_ack_frame(ack_id))
             ack_tasks.add(task)
             task.add_done_callback(ack_tasks.discard)
-        allowed, cap_epoch = _current_capture_epoch()
+        allowed, cap_epoch = await _current_capture_epoch()
         if not allowed:
             return
         if isinstance(raw_b64, str) and raw_b64:
@@ -704,7 +707,7 @@ async def stream_target(
             new_url = str(frame.get("url") or "")
             if new_url and new_url != meta_state["url"]:
                 meta_state["url"] = new_url
-                allowed, cap_epoch = _current_capture_epoch()
+                allowed, cap_epoch = await _current_capture_epoch()
                 if allowed:
                     _enqueue_out("meta", {"type": "meta", "url": meta_state["url"], "title": meta_state["title"]}, cap_epoch)
 
@@ -715,7 +718,7 @@ async def stream_target(
             new_title = str(info.get("title") or "")
             if new_url != meta_state["url"] or new_title != meta_state["title"]:
                 meta_state["url"], meta_state["title"] = new_url, new_title
-                allowed, cap_epoch = _current_capture_epoch()
+                allowed, cap_epoch = await _current_capture_epoch()
                 if allowed:
                     _enqueue_out("meta", {"type": "meta", "url": new_url, "title": new_title}, cap_epoch)
 
@@ -812,7 +815,7 @@ async def stream_target(
             await cdp("Page.enable", session_id=sid)
             with contextlib.suppress(RuntimeError, TimeoutError):
                 await cdp("Target.setDiscoverTargets", {"discover": True})
-            ready_ok, ready_epoch = _current_capture_epoch()
+            ready_ok, ready_epoch = await _current_capture_epoch()
             info_res = await cdp("Target.getTargetInfo", {"targetId": target_id})
             tinfo = info_res.get("targetInfo") or {}
             meta_state["url"] = str(tinfo.get("url") or "")
@@ -838,7 +841,7 @@ async def stream_target(
             # Immediate initial frame so a completely static page renders right away without waiting
             # for Chromium's next compositor repaint.
             with contextlib.suppress(RuntimeError, TimeoutError, ValueError):
-                shot_ok, shot_epoch = _current_capture_epoch()
+                shot_ok, shot_epoch = await _current_capture_epoch()
                 if shot_ok:
                     metrics = await cdp("Page.getLayoutMetrics", session_id=sid, timeout=_INITIAL_CAPTURE_TIMEOUT_S)
                     w, h, sx, sy = _extract_viewport_metrics(metrics)
@@ -853,7 +856,7 @@ async def stream_target(
                         session_id=sid,
                         timeout=_INITIAL_CAPTURE_TIMEOUT_S,
                     )
-                    after_ok, after_epoch = _current_capture_epoch()
+                    after_ok, after_epoch = await _current_capture_epoch()
                     if after_ok and after_epoch == shot_epoch and isinstance(shot.get("data"), str) and shot["data"]:
                         _enqueue_out(
                             "frame",

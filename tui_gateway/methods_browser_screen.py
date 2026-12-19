@@ -15,6 +15,7 @@ import concurrent.futures
 import logging
 import threading
 import weakref
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from .method_ctx import HandlerRegistry, bind_module
@@ -40,16 +41,18 @@ _cleanup_pool = concurrent.futures.ThreadPoolExecutor(
     thread_name_prefix="browser-screen-cleanup",
 )
 
-# viewer ids minted per transport connection, plus exact (home_key, viewer_id) leases acquired by
-# that transport so a WebSocket disconnect releases only what it actually acquired off-loop.
-# Unweakrefable transports (e.g. slotted StdioTransport/TeeTransport) are keyed by id(conn) so
-# connections remain isolated and release cleanly on disconnect.
-_browser_minted_viewer_ids: weakref.WeakKeyDictionary[object, set[str]] = weakref.WeakKeyDictionary()
-_browser_fallback_minted_ids: dict[int, set[str]] = {}
-_browser_transport_leases: weakref.WeakKeyDictionary[object, set[tuple[str, str]]] = weakref.WeakKeyDictionary()
-_browser_fallback_leases: dict[int, set[tuple[str, str]]] = {}
-_browser_closed_transports: weakref.WeakSet[object] = weakref.WeakSet()
-_browser_closed_fallback_ids: set[int] = set()
+@dataclass
+class _ConnState:
+    minted: set[str] = field(default_factory=set)
+    leases: set[tuple[str, str]] = field(default_factory=set)
+    closed: bool = False
+
+
+# Per-transport connection state (minted viewer ids, acquired (home_key, viewer_id) leases, and
+# disconnect flag). Unweakrefable transports (e.g. slotted StdioTransport/TeeTransport) fall back
+# to id(conn) and are popped on release so no permanent tombstones accumulate.
+_browser_conn_states: weakref.WeakKeyDictionary[object, _ConnState] = weakref.WeakKeyDictionary()
+_browser_fallback_states: dict[int, _ConnState] = {}
 _browser_ids_lock = threading.Lock()
 
 # Cache resolved (home_key, target_id) -> BrowserEndpoint so rapid browser.input / browser.action
@@ -130,31 +133,27 @@ def _install_browser_lease_listener() -> None:
         _browser_lease_listener_installed.set()
 
 
+def _conn_state_locked(conn: object) -> _ConnState:
+    try:
+        state = _browser_conn_states.get(conn)
+        if state is None:
+            state = _ConnState()
+            _browser_conn_states[conn] = state
+        return state
+    except TypeError:
+        return _browser_fallback_states.setdefault(id(conn), _ConnState())
+
+
 def _browser_minted_for_connection(transport=None) -> set[str]:
     conn = current_transport() if transport is None else transport
     with _browser_ids_lock:
-        try:
-            return _browser_minted_viewer_ids.setdefault(conn, set())
-        except TypeError:
-            return _browser_fallback_minted_ids.setdefault(id(conn), set())
+        return _conn_state_locked(conn).minted
 
 
 def _browser_leases_for_connection(transport=None) -> set[tuple[str, str]]:
     conn = current_transport() if transport is None else transport
     with _browser_ids_lock:
-        try:
-            return _browser_transport_leases.setdefault(conn, set())
-        except TypeError:
-            return _browser_fallback_leases.setdefault(id(conn), set())
-
-
-def _is_transport_closed_locked(conn: object) -> bool:
-    if conn is None:
-        return False
-    try:
-        return conn in _browser_closed_transports
-    except TypeError:
-        return id(conn) in _browser_closed_fallback_ids
+        return _conn_state_locked(conn).leases
 
 
 def _mint_browser_viewer_id(requested: str) -> str:
@@ -210,14 +209,15 @@ def release_browser_screen_for_transport(transport) -> None:
         return
     with _browser_ids_lock:
         try:
-            _browser_closed_transports.add(transport)
-            _browser_minted_viewer_ids.pop(transport, None)
-            pairs = list(_browser_transport_leases.pop(transport, ()))
+            state = _browser_conn_states.pop(transport, None)
         except TypeError:
-            tid = id(transport)
-            _browser_closed_fallback_ids.add(tid)
-            _browser_fallback_minted_ids.pop(tid, None)
-            pairs = list(_browser_fallback_leases.pop(tid, ()))
+            state = _browser_fallback_states.pop(id(transport), None)
+        if state is None:
+            return
+        state.closed = True
+        pairs = list(state.leases)
+        state.leases.clear()
+        state.minted.clear()
     if not pairs:
         return
     # Epoch-end listeners clear any viewport overrides off-loop as well; run release in a worker
@@ -391,16 +391,17 @@ def _(rid, params: dict) -> dict:
     home_key = hermes_home_key()
     target_id = str(params.get("target_id") or "").strip() or None
     reason = str(params.get("reason") or "")
+    conn = current_transport()
+    with _browser_ids_lock:
+        state = _conn_state_locked(conn)
     _bs_screen.touch_profile_browser_activity(home_key)
     lease = _bs_lease.acquire(viewer_id, target_id=target_id, reason=reason)
-    conn = current_transport()
-    leases = _browser_leases_for_connection(conn)
     already_closed = False
     with _browser_ids_lock:
-        if _is_transport_closed_locked(conn):
+        if state.closed:
             already_closed = True
         else:
-            leases.add((home_key, viewer_id))
+            state.leases.add((home_key, viewer_id))
     if already_closed:
         _bs_lease.release(viewer_id, profile_key=home_key, epoch=lease.epoch)
         return _err(rid, _BROWSER_SCREEN_ERR, "connection closed during control acquire", data={"code": "not_holder"})
@@ -476,13 +477,18 @@ def _require_holder(rid, params: dict, *, touch_activity: bool = True):
     if not target_id:
         return None, _err(rid, _BROWSER_SCREEN_ERR, f"tab not found: {target_id}", data={"code": "tab_not_found"})
     endpoint = _cached_endpoint(home_key, target_id)
+    if endpoint is not None:
+        live_urls = {ep.cdp_url for ep in _bs_screen.discover_profile_endpoints(home_key)}
+        if endpoint.cdp_url not in live_urls:
+            _evict_endpoint(home_key, target_id)
+            endpoint = None
     if endpoint is None:
         resolved = _bs_screen.resolve_target(target_id)
         if resolved is None:
             return None, _err(rid, _BROWSER_SCREEN_ERR, f"tab not found: {target_id}", data={"code": "tab_not_found"})
         endpoint, _ = resolved
         _cache_endpoint(home_key, target_id, endpoint)
-    # Revalidate ownership AFTER target resolution (which talks over CDP) and verify touch() return.
+    # Revalidate ownership after target resolution and refresh activity when requested.
     if touch_activity:
         checked = _bs_lease.touch(viewer_id, profile_key=home_key, epoch=admitted_epoch)
     else:

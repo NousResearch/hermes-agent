@@ -43,6 +43,11 @@ class HumanHasControl(RuntimeError):
     """Raised by screen- or browser-driving tools while a human holds control."""
 
 
+def control_moved(admitted: object, current: object) -> bool:
+    """True if control is now held by a human or the lease epoch changed since *admitted*."""
+    return getattr(current, "holder", HUMAN) == HUMAN or getattr(current, "epoch", -1) != getattr(admitted, "epoch", -2)
+
+
 def viewer_hash(viewer_id: Optional[str]) -> Optional[str]:
     """12-hex-char public identifier derived from a raw viewer capability token."""
     if not viewer_id:

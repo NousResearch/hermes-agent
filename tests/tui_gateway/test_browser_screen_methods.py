@@ -526,29 +526,34 @@ def test_unweakable_transport_isolation_disconnect_race_and_endpoint_cache(tmp_p
         wait_until(lambda: screen_lease.get().holder == screen_lease.AGENT)
         assert screen_lease.get().holder == screen_lease.AGENT
 
-        # 2. Disconnect racing acquire releases the lease instead of leaking for 300s.
-        racer = _Peer()
-        real_acquire = screen_lease.acquire
+        # 2. Disconnect racing acquire releases the lease for BOTH weakrefable and slotted transports.
+        for racer in (_Peer(), _SlottedPeer("racer")):
+            real_acquire = screen_lease.acquire
 
-        def _acquire_with_midflight_disconnect(*args, **kwargs):
-            lease = real_acquire(*args, **kwargs)
-            methods_browser_screen.release_browser_screen_for_transport(racer)
-            return lease
+            def _acquire_with_midflight_disconnect(*args, _r=racer, _real=real_acquire, **kwargs):
+                lease = _real(*args, **kwargs)
+                methods_browser_screen.release_browser_screen_for_transport(_r)
+                return lease
 
-        monkeypatch.setattr(screen_lease, "acquire", _acquire_with_midflight_disconnect)
-        res = _rpc(server, racer, "browser.control.acquire", {"target_id": "T1"})
-        assert "error" in res
-        assert screen_lease.get().holder == screen_lease.AGENT
-        monkeypatch.setattr(screen_lease, "acquire", real_acquire)
+            monkeypatch.setattr(screen_lease, "acquire", _acquire_with_midflight_disconnect)
+            res = _rpc(server, racer, "browser.control.acquire", {"target_id": "T1"})
+            assert "error" in res
+            assert screen_lease.get().holder == screen_lease.AGENT
+            monkeypatch.setattr(screen_lease, "acquire", real_acquire)
 
-        # 3. browser.input reuses the endpoint cached by browser.observe (no repeated resolve_target).
+        # 3. browser.input reuses the endpoint cached by browser.observe while still discovered,
+        # and evicts it once detached from profile discovery.
         resolve_calls = {"n": 0}
         ep = _ep("ws://127.0.0.1:9222/browser")
+        active_eps = [ep]
 
         def _counting_resolve(tid, home_key=None):
             resolve_calls["n"] += 1
+            if not active_eps:
+                return None
             return ep, {"target_id": tid, "url": "https://a.test/", "title": "A", "resizable": True, "backend": "local"}
 
+        monkeypatch.setattr(browser_screen, "discover_profile_endpoints", lambda home_key=None: list(active_eps))
         monkeypatch.setattr(browser_screen, "resolve_target", _counting_resolve)
         monkeypatch.setattr("browser.screen_input.dispatch_input", lambda *a, **k: {"sent": 1})
         peer = _Peer()
@@ -563,6 +568,15 @@ def test_unweakable_transport_isolation_disconnect_race_and_endpoint_cache(tmp_p
         )
         assert inp["result"]["sent"] == 1
         assert resolve_calls["n"] == 1
+        # Once detached from profile discovery, cached endpoint is evicted and input fails closed.
+        active_eps.clear()
+        detached = _rpc(
+            server,
+            peer,
+            "browser.input",
+            {"viewer_id": obs["viewer_id"], "target_id": "T-cache", "events": [{"kind": "text", "text": "b"}]},
+        )
+        assert detached["error"]["data"]["code"] == "tab_not_found"
         screen_lease.release(obs["viewer_id"])
     finally:
         reset_hermes_home_override(tok)

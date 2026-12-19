@@ -16,6 +16,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import secrets
 from typing import Any, Optional
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
@@ -116,7 +117,7 @@ async def _bridge_browser(ws: WebSocket, info: dict[str, Any]) -> None:
 
     def _block(reason: str) -> bool:
         blocked_reason[0] = reason
-        stop_event.set()
+        loop.call_soon_threadsafe(stop_event.set)
         return False
 
     def _check_lease(lease) -> bool:
@@ -167,10 +168,7 @@ async def _bridge_browser(ws: WebSocket, info: dict[str, Any]) -> None:
             return
         loop.call_soon_threadsafe(_apply_lease_update, lease, True)
 
-    latest_lease: list[Any] = [None]
-
     def _apply_lease_update(lease, broadcast: bool) -> bool:
-        latest_lease[0] = lease
         allowed = _check_lease(lease)
         if broadcast and allowed and not stop_event.is_set():
             payload = {"type": "lease", "lease": _lease.public_view(lease)}
@@ -195,11 +193,12 @@ async def _bridge_browser(ws: WebSocket, info: dict[str, Any]) -> None:
             unsubscribe()
             await ws.close(code=_CLOSE_CONTROL_TAKEN, reason=blocked_reason[0] or "human-has-control")
             return
-        stream_token = await asyncio.to_thread(_bs_screen.register_viewer, profile_key)
+        stream_token = f"s-{secrets.token_urlsafe(12)}"
+        await asyncio.to_thread(_bs_screen.register_viewer, profile_key, stream_token)
     except BaseException:
         unsubscribe()
         if stream_token is not None:
-            await asyncio.to_thread(_bs_screen.unregister_viewer, profile_key, stream_token)
+            _bs_screen.unregister_viewer(profile_key, stream_token)
         raise
 
     def _stamp_activity() -> None:
@@ -217,7 +216,6 @@ async def _bridge_browser(ws: WebSocket, info: dict[str, Any]) -> None:
         if stop_event.is_set():
             return None
         current = _lease.get(profile_home) if lease is None else lease
-        latest_lease[0] = current
         if not _check_lease(current):
             return None
         if expected_epoch is not None and current.epoch != expected_epoch:
@@ -303,12 +301,12 @@ async def _bridge_browser(ws: WebSocket, info: dict[str, Any]) -> None:
                 task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         unsubscribe()
-        if stream_token is not None:
-            await asyncio.to_thread(_bs_screen.unregister_viewer, profile_key, stream_token)
         for t in list(lease_tasks):
             t.cancel()
         if lease_tasks:
             await asyncio.gather(*list(lease_tasks), return_exceptions=True)
+        if stream_token is not None:
+            await asyncio.to_thread(_bs_screen.unregister_viewer, profile_key, stream_token)
         with contextlib.suppress(Exception):  # health: allow BLE001 -- peer may have closed first
             if close_code is not None:
                 await ws.close(code=close_code, reason=close_reason)

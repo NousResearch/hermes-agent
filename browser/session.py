@@ -26,6 +26,7 @@ import threading
 import uuid
 from typing import Any, Callable, Optional
 
+from agent.control_lease import control_moved
 from hermes_cli.config import DEFAULT_CONFIG
 from browser import screen as _bs_screen, screen_lease as _bs_lease
 from browser.session_real_profile import real_profile_key
@@ -147,23 +148,20 @@ def run_fenced(session_info: dict[str, Any], fn: Callable[[], dict[str, Any]]) -
             return {"success": False, "error": str(e), "code": "human_has_control"}
 
     result = fn()
-    post_browser = _bs_lease.get()
-    if post_browser.holder == _bs_lease.HUMAN or post_browser.epoch != admitted_browser.epoch:
+    if control_moved(admitted_browser, _bs_lease.get()):
         return {
             "success": False,
             "code": "human_has_control",
             "error": "A human took control of the browser while this browser command ran; its result was "
                      "discarded. Wait for them to hand back, then retry.",
         }
-    if admitted_desktop is not None and bd_lease is not None:
-        post_desktop = bd_lease.get()
-        if post_desktop.holder == bd_lease.HUMAN or post_desktop.epoch != admitted_desktop.epoch:
-            return {
-                "success": False,
-                "code": "human_has_control",
-                "error": "A human took over the bot's screen while this browser command ran; its result was "
-                         "discarded. Tell the user what you need; retry once they hand back.",
-            }
+    if admitted_desktop is not None and bd_lease is not None and control_moved(admitted_desktop, bd_lease.get()):
+        return {
+            "success": False,
+            "code": "human_has_control",
+            "error": "A human took over the bot's screen while this browser command ran; its result was "
+                     "discarded. Tell the user what you need; retry once they hand back.",
+        }
     return result
 
 

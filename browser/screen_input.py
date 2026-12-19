@@ -291,35 +291,8 @@ class _TargetCDPSession:
             if check_still_holder is not None and not check_still_holder():
                 raise ControlLostError("browser control lost after CDP connect")
             sid = self._session_id if target_scoped else None
-            msg_id = self._next_id
-            self._next_id += 1
-            payload: dict[str, Any] = {"id": msg_id, "method": method}
-            if params:
-                payload["params"] = params
-            if sid:
-                payload["sessionId"] = sid
-            wire = json.dumps(payload)
             try:
-                assert self._ws is not None
-                self._ws.send(wire)
-            except (ConnectionError, OSError, WebSocketException):
-                self._close_locked()
-                raise
-            deadline = time.monotonic() + timeout
-            try:
-                while True:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise TimeoutError(f"CDP {method} timed out")
-                    assert self._ws is not None
-                    raw = self._ws.recv(timeout=remaining)
-                    msg = json.loads(raw)
-                    if msg.get("id") == msg_id:
-                        if "error" in msg:
-                            raise RuntimeError(f"CDP {method} failed: {msg['error']}")
-                        return msg.get("result") or {}
-                    if "method" in msg:
-                        self._handle_event_locked(msg)
+                return self._send_locked(method, params, session_id=sid, timeout=timeout)
             except (ConnectionError, OSError, TimeoutError, WebSocketException):
                 self._close_locked()
                 raise

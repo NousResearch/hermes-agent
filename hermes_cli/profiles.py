@@ -1226,8 +1226,8 @@ def _clone_all_into(source_dir: Path, profile_dir: Path, canon: str) -> Optional
     # Excluded history dirs (sessions/, cron/) must still exist as empty dirs so the clone runs.
     for subdir in _PROFILE_DIRS:
         (profile_dir / subdir).mkdir(parents=True, exist_ok=True)
-    for stale in _CLONE_ALL_STRIP:
-        (shutil.rmtree(p, ignore_errors=True) if (p := profile_dir / stale).is_dir() else p.unlink(missing_ok=True))
+    for p in (profile_dir / s for s in _CLONE_ALL_STRIP if not any(a.is_symlink() for a in (profile_dir / s).parents if a != profile_dir and profile_dir in a.parents)):
+        (p.unlink(missing_ok=True) if p.is_symlink() or not p.is_dir() else shutil.rmtree(p, ignore_errors=True))
     # Drop copied single-use OAuth grants: refreshing a clone would revoke its source. Use the root pool instead.
     from hermes_cli.auth import strip_cloned_single_use_oauth_grants
     stripped = strip_cloned_single_use_oauth_grants(profile_dir, source_profile_dir=source_dir)

@@ -3,6 +3,8 @@ Mixin on ``HermesCLI``; cli.py symbols are imported lazily inside methods (impor
 
 from __future__ import annotations
 
+from contextvars import ContextVar
+from functools import wraps
 import logging
 import threading
 import time
@@ -34,6 +36,30 @@ class AutomaticPrompt(str):
         item = super().__new__(cls, text)
         item.verify_at, item.human_text = verify_at, human_text
         return item
+
+
+_slash_origin = ContextVar("slash_origin", default=None)
+
+
+def preserve_slash_origin(dispatch):
+    """Keep the original queue entry across parsing, argument expansion and aliases."""
+    @wraps(dispatch)
+    def wrapped(self, command, *, redispatch=False):
+        if redispatch:
+            return dispatch(self, command, redispatch=True)
+        token = _slash_origin.set(command)
+        try:
+            return dispatch(self, command)
+        finally:
+            _slash_origin.reset(token)
+    return wrapped
+
+
+def queued_text(text, source=None):
+    origin = _slash_origin.get() if source is None else source
+    if isinstance(origin, AutomaticPrompt):
+        return AutomaticPrompt(text)
+    return SubmittedPrompt(text, submitted_at=getattr(origin, "submitted_at", None))
 
 
 class GoalReminder(AutomaticPrompt):
@@ -433,7 +459,7 @@ class CLILoopsMixin:
 
     def _queue_enqueue(self, text: str) -> None:
         from cli import _cprint
-        payload = SubmittedPrompt(self._expand_paste_references(text), submitted_at=getattr(text, "submitted_at", None))
+        payload = queued_text(self._expand_paste_references(text), _slash_origin.get() or text)
         store = self._gateway_queue_store() if self._agent_running else None
         if store is not None:
             # #134889 N5: the gateway's durable FIFO holds it (committed at accept, kept across an owner
@@ -528,7 +554,7 @@ class CLILoopsMixin:
             _cprint(f"  {t('cli.queue.usage_edit')}")
             return
         new_prompt = bits[1]
-        new_text = SubmittedPrompt(self._expand_paste_references(new_prompt.strip()))
+        new_text = queued_text(self._expand_paste_references(new_prompt.strip()))
         items = self._queue_items()
         owned = sum(1 for admission, _ in items if admission)
         if 1 <= idx <= owned:
@@ -625,7 +651,7 @@ class CLILoopsMixin:
                 else:
                     _cprint(f"  {t('cli.steer.rejected_empty')}")
         else:
-            self._pending_input.put(SubmittedPrompt(payload))
+            self._pending_input.put(queued_text(payload))
             _cprint(f"  {t('cli.steer.no_agent_queued', preview=_preview(payload))}")
 
     # ────────────────────────────────────────────────────────────────

@@ -158,7 +158,8 @@ class CLITuiRuntimeMixin:
                 if self.handle_bang_shell(user_input):
                     return
                 if _looks_like_slash_command(user_input):
-                    user_input = self._tui_run_slash_input(user_input)
+                    from hermes_cli.cli_loops_mixin import queued_text
+                    user_input = self._tui_run_slash_input(queued_text(user_input, original))
                     automatic = AutomaticPrompt(user_input or "")  # generated command seed
                     if user_input is None:
                         return

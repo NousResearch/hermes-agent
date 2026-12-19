@@ -15,6 +15,7 @@ import socket
 import threading
 import time
 
+from agent.redact import redact_sensitive_text
 from agent.session_worktrees import note_nested_tool_call
 from agent.thread_scoped_output import thread_scoped_silence
 from tools.builtin.files.tracking import programmatic_file_read
@@ -130,9 +131,9 @@ def _handle_rpc_request(request: dict, *, allowed_tools: frozenset, tool_call_co
             result = dispatch(tool_name, tool_args)
     except Exception as exc:
         logger.error("Tool call failed in %s: %s", where, exc, exc_info=True)
-        result = tool_error(str(exc))
+        result = tool_error(redact_sensitive_text(str(exc), force=True))
     tool_call_counter[0] += 1
-    entry = {"tool": tool_name, "args_preview": str(tool_args)[:80],
+    entry = {"tool": tool_name, "args_preview": redact_sensitive_text(str(tool_args), force=True)[:80],
              "duration": round(time.monotonic() - call_start, 2)}
     error = _result_error(result)
     if error:
@@ -150,7 +151,7 @@ def _result_error(result) -> str:
     except ValueError:
         return ""
     error = body.get("error") if isinstance(body, dict) else None
-    return str(error)[:300] if error else ""
+    return redact_sensitive_text(str(error), force=True)[:300] if error else ""
 
 
 def tool_errors_since(tool_call_log: list, start: int = 0) -> list:

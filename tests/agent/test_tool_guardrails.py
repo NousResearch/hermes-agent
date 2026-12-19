@@ -580,3 +580,23 @@ def test_rate_limited_retry_is_not_a_replay_but_stays_bounded(result, throttled,
             break
     else:
         raise AssertionError("a permanently failing endpoint must still halt or block")
+
+
+def test_duplicate_result_reference_stub_redacts_secrets_in_args_preview(monkeypatch):
+    """Regression for #168092: duplicate-result stubs written back into the conversation
+    must redact secret-bearing tool arguments even when security.redact_secrets is off."""
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", False)
+    token = "github_pat_11ABCDEFG0123456789_secretValueForStub"
+    controller = ToolCallGuardrailController(ToolCallGuardrailConfig())
+    args = {"command": f'curl -H "Authorization: Bearer {token}" https://api.github.com/user'}
+    large_output = json.dumps({"output": "ok " * 300, "exit_code": 0})
+
+    first = controller.observe_call("terminal", args, large_output, failed=False, tool_call_id="call_1")
+    second = controller.observe_call("terminal", args, large_output, failed=False, tool_call_id="call_2")
+
+    assert first.stub is None
+    assert second.stub is not None
+    assert "Args:" in second.stub
+    assert token not in second.stub
+    assert "11ABCDEFG0123456789" not in second.stub
+    assert "secretValueForStub" not in second.stub

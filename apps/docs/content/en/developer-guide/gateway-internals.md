@@ -93,7 +93,15 @@ row is refused with `stale_generation`. Desktop shows such a row in the queue pa
 discard closes it with a Hermes notice (like a failed turn), so it is never merged into the
 follower's model request.
 
-A messaging user (Telegram, Discord, ...) whose session is paused this way is told, through
+A messaging user's own chat message (Telegram, Discord, Slack, WeChat, ...: a native envelope,
+not a hosted room dispatch) does not pause its chat. Its lost turn settles `interrupted` through
+the same fenced resolution (never re-run, with a transcript notice), the chat is told that the
+request was stopped, was not re-run, and that the conversation continues, and the messages
+queued behind it run. Startup recovery does this as soon as the chat's adapter is connected, so
+nobody has to write first; the drain does the same for a turn fenced while serving
+(`gateway/session_unattended_unknown.py`).
+
+A messaging user whose session is still paused this way (a lost Desktop, TUI or API turn on it) is told, through
 the adapter's ordinary reply path, that the conversation is paused and how to get it moving
 again (`/discard` the lost turn, or `/reset` to start a fresh conversation). Because only the user can lift this pause, a later message is
 told again once 15 minutes have passed since the last notice; messages in between are admitted
@@ -148,7 +156,8 @@ queued when a route, transport, or authorization is unavailable. Restoring that
 configuration permits recovery on a later startup.
 
 An interrupted started admission becomes `unknown` and pauses its session's FIFO;
-its followers do not automatically run. Legacy synthetic restart turns are excluded
+its followers do not automatically run, except behind a person's chat message or an automation
+delivery, which settle `interrupted` and let the followers run (see above). Legacy synthetic restart turns are excluded
 from sessions with canonical admission history, so they cannot race the durable
 queue or bypass an unknown pause. Completed inputs are not reinferred on restart.
 Under `gateway.multiplex_profiles` the bootstrap builds one session authority per

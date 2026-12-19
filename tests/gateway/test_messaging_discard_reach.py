@@ -78,7 +78,8 @@ async def test_discard_after_resume_into_a_cold_conversation_resolves_its_lost_t
         await recover_profile_native_sessions(runner, second)
         await runner._handle_message(MessageEvent(text='/resume ' + sid, source=source, message_id='back'))
         assert runner.session_store.peek_session_id(key) == sid and sid not in second.sessions
-        assert second.persistence.admissions.get(admission_id=claimed.admission_id).status == 'unknown'
+        # A chat message's lost turn now settles at recovery (#164405): /discard finds nothing left to pause on.
+        assert second.persistence.admissions.get(admission_id=claimed.admission_id).status == 'terminal'
         if suspended:
             runner.session_store._entries[key].suspended = True  # as _suspend_stuck_loop_sessions does
         await adapter.handle_message(MessageEvent(text='/discard', source=source, message_id='discard'))

@@ -142,3 +142,39 @@ def test_rapid_refill_warning_is_hidden_outside_dm():
     assert len(host.warnings) == 1
     assert hidden_outside_dm("group", host.warnings[0]) is True
     assert hidden_outside_dm("dm", host.warnings[0]) is False
+
+
+def test_note_not_cleared_resets_untripped_strike_streak():
+    """Two marginal refills, an ineffective compaction (note_not_cleared), then one marginal refill
+    are NOT three consecutive marginal refills and must not trip the rapid-refill pause."""
+    cc = _compressor()
+    for _ in range(2):
+        _cycle(cc, cleared_at=9_600, calls=1, due_at=10_050)
+    assert cc._refill_watch.strikes == 2
+    cc._refill_watch.note_not_cleared()
+    assert cc._refill_watch.strikes == 0
+    _cycle(cc, cleared_at=9_600, calls=1, due_at=10_050)
+    assert cc._refill_watch.tripped is False
+    assert cc._refill_watch.strikes == 1
+
+
+def test_prepared_compaction_blocked_while_rapid_refill_tripped():
+    """Prepare-ahead must not launch background summaries while rapid_refill pause is active, and
+    resumes once genuine headroom clears the watch."""
+    from types import SimpleNamespace
+    from agent.prepared_compaction import PreparedCompaction
+
+    cc = _compressor()
+    for _ in range(3):
+        _cycle(cc, cleared_at=9_600, calls=1, due_at=10_050)
+    assert cc._refill_watch.tripped is True
+
+    agent = SimpleNamespace(compression_enabled=True, _persist_disabled=False, api_mode="chat_completions", platform="cli")
+    prep = PreparedCompaction()
+    cc.last_prompt_tokens = 9_600
+    assert prep._blocked(agent, cc, "cli") is True
+
+    # Genuine headroom recovery clears the watch and unblocks prepare-ahead.
+    cc._refill_watch.note_cleared(4_000, THRESHOLD)
+    assert cc._refill_watch.tripped is False
+    assert prep._blocked(agent, cc, "cli") is False

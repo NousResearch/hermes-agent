@@ -6,10 +6,12 @@ installed there were ``command not found`` from the terminal tool (#111778).
 """
 
 import os
+import shutil
 import sys
 
 import pytest
 
+from agent.session_client_env import client_env_scope
 from terminal_backends import local as local_mod
 from terminal_backends.local import _append_missing_sane_path_entries, _make_run_env
 
@@ -39,3 +41,21 @@ def test_missing_user_local_bin_not_appended(monkeypatch, tmp_path):
     monkeypatch.setattr(local_mod, "_managed_runtime_path_entries", list)
 
     assert ".local" not in _append_missing_sane_path_entries("/usr/bin:/bin")
+
+
+def test_forwarded_path_keeps_client_commands_ahead_of_gateway_venv(monkeypatch, tmp_path):
+    client_bin = tmp_path / "client"
+    gateway_bin = tmp_path / "gateway"
+    for directory in (client_bin, gateway_bin):
+        directory.mkdir()
+        command = directory / "example-cli"
+        command.write_text("#!/bin/sh\n")
+        command.chmod(0o755)
+    monkeypatch.setattr(local_mod, "_resolve_hermes_bin_dir", lambda: str(gateway_bin))
+    monkeypatch.setattr(local_mod, "_HERMES_BIN_DIR_IS_PAYLOAD", False)
+
+    with client_env_scope({"PATH": str(client_bin)}):
+        path = _make_run_env({})["PATH"]
+
+    assert shutil.which("example-cli", path=path) == str(client_bin / "example-cli")
+    assert str(gateway_bin) in path.split(os.pathsep)

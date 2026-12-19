@@ -22,7 +22,13 @@ const noFetch = vi.fn<typeof fetch>(async () => {
 
 describe('lookupPluginCatalogEntry', () => {
   it('asks the backend for the entry, not the docs host', async () => {
-    const found = { name: 'aihubmix', repo: 'https://github.com/AIhubmix/mono', sha: SHA, subdir: 'aihubmix' }
+    const found = {
+      name: 'aihubmix',
+      repo: 'https://github.com/AIhubmix/mono',
+      sha: SHA,
+      subdir: 'aihubmix',
+      title: 'AIHubMix'
+    }
     const request = vi.fn<CatalogRequest>(async () => ({ status: 'found', entry: found }))
 
     await expect(lookupPluginCatalogEntry(' aihubmix ', { fetchImpl: noFetch, request })).resolves.toEqual({
@@ -61,7 +67,9 @@ describe('lookupPluginCatalogEntry', () => {
   })
 
   it('falls back to the direct feed only when the backend predates the lookup', async () => {
-    const feed = [{ name: 'weather', repo: 'https://github.com/x/weather', sha: SHA, subdir: '' }]
+    const feed = [
+      { name: 'weather', repo: 'https://github.com/x/weather', sha: SHA, subdir: '', title: 'Weather Forecast' }
+    ]
     const fetchImpl = vi.fn<typeof fetch>(async () => new Response(JSON.stringify(feed)))
 
     const request: CatalogRequest = async () => {
@@ -70,7 +78,7 @@ describe('lookupPluginCatalogEntry', () => {
 
     await expect(lookupPluginCatalogEntry('weather', { fetchImpl, request })).resolves.toMatchObject({
       ok: true,
-      entry: { name: 'weather', repo: 'https://github.com/x/weather' }
+      entry: { name: 'weather', repo: 'https://github.com/x/weather', title: 'Weather Forecast' }
     })
     expect(fetchImpl).toHaveBeenCalledTimes(1)
   })

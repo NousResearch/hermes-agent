@@ -31364,7 +31364,7 @@
       },
       "PluginCatalogLookupEntry": {
         "additionalProperties": false,
-        "description": "The fields an install needs: the same ones the embedded catalog picker posts on a pick.",
+        "description": "The fields an install needs: the same ones the embedded catalog picker posts on a pick.\nIncludes the human name the dialog heads with, ``None`` when the entry has no title.",
         "properties": {
           "name": {
             "title": "Name",
@@ -31386,6 +31386,18 @@
             "default": "community",
             "title": "Tier",
             "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Title"
           }
         },
         "required": [

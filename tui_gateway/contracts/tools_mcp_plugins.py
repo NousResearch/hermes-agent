@@ -991,13 +991,15 @@ class PluginCatalogLookupParams(ProfileParams):
 
 
 class PluginCatalogLookupEntry(Result):
-    """The fields an install needs: the same ones the embedded catalog picker posts on a pick."""
+    """The fields an install needs: the same ones the embedded catalog picker posts on a pick.
+    Includes the human name the dialog heads with, ``None`` when the entry has no title."""
 
     name: str
     repo: str
     sha: str
     subdir: str
     tier: str = "community"
+    title: str | None = None
 
 
 class PluginCatalogLookupResult(Result):

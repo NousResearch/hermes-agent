@@ -15,7 +15,7 @@ const feeds = {
     indexSkillCount: z.int().optional(), indexGeneratedAt: z.string().optional(),
   }),
   'skills-index.json': z.object({ skill_count: z.int(), generated_at: timestamp, skills: z.array(z.unknown()) }),
-  'plugins.json': z.array(z.object({ name: text, repo: text, sha: text, category: text, tier: z.enum(tiers) })),
+  'plugins.json': z.array(z.object({ name: text, repo: text, sha: text, category: text, tier: z.enum(tiers), title: z.string().optional() })),
   'plugins-meta.json': z.object({
     total: z.int(), byTier: counts, byCategory: counts, removedCount: z.int(),
     starsFetchedAt: timestamp.nullish(),

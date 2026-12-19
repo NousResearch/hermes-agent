@@ -63,6 +63,7 @@ def test_valid_entry_is_extracted_with_install_command(mod, tmp_path):
     _write_entry(
         catalog,
         "example-plugin",
+        title="Example Plugin",
         tier="official",
         docs_url="https://example.com/docs",
         requires_hermes=">=0.19",
@@ -83,6 +84,7 @@ def test_valid_entry_is_extracted_with_install_command(mod, tmp_path):
     assert e["repo"] == "https://github.com/example/example-plugin"
     assert e["sha"] == "38fe0fb53eff98d477f807432e965429e665ca33"
     assert e["shaShort"] == "38fe0fb"
+    assert e["title"] == "Example Plugin"
     assert e["tier"] == "official"
     assert e["maintainer"] == "Example"
     assert e["requiresHermes"] == ">=0.19"
@@ -92,6 +94,17 @@ def test_valid_entry_is_extracted_with_install_command(mod, tmp_path):
     assert e["capabilities"]["providesHooks"] == ["on_start"]
     assert e["capabilities"]["requiresEnv"] == ["EXAMPLE_TOKEN"]
     assert e["installCommand"] == "hermes plugins install example-plugin"
+
+
+def test_entry_without_a_title_emits_an_empty_title(mod, tmp_path):
+    catalog = tmp_path / "plugin-catalog"
+    catalog.mkdir()
+    _write_entry(catalog, "untitled-plugin")
+
+    entries = mod.load_catalog_entries(catalog)
+
+    assert len(entries) == 1
+    assert entries[0]["title"] == ""
 
 
 def test_entries_missing_required_fields_are_skipped(mod, tmp_path, capsys):

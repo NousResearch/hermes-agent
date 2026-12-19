@@ -8,9 +8,10 @@ from tui_gateway import server
 SHA = "a" * 40
 
 
-def _entry(name, repo=None, subdir="", tier="community"):
+def _entry(name, repo=None, subdir="", tier="community", title=""):
     return pc.entry_from_mapping({"name": name, "repo": repo or f"https://github.com/fx/{name}", "sha": SHA,
-                                  "description": "d.", "maintainer": "fx", "subdir": subdir, "tier": tier}, name)
+                                  "description": "d.", "maintainer": "fx", "subdir": subdir, "tier": tier,
+                                  "title": title}, name)
 
 
 def _lookup(name, **extra):
@@ -22,7 +23,7 @@ def _lookup(name, **extra):
 @pytest.fixture
 def catalog(monkeypatch):
     entries = [_entry("weather"), _entry("aihubmix", "https://github.com/AIhubmix/mono", subdir="aihubmix", tier="official"),
-               _entry("pulled")]
+               _entry("pulled"), _entry("titled", title="Titled Plugin")]
     monkeypatch.setattr(pc, "load_catalog_live", lambda: entries)
     monkeypatch.setattr(pc, "load_removed_list", lambda catalog_dir=None: [pc.RemovedEntry(name="pulled")])
     monkeypatch.setattr(pc, "live_removed_list", list)
@@ -32,10 +33,12 @@ def catalog(monkeypatch):
 def test_a_listed_name_returns_what_the_install_dialog_needs(catalog):
     assert _lookup("aihubmix") == {"status": "found", "entry": {
         "name": "aihubmix", "repo": "https://github.com/AIhubmix/mono", "sha": SHA, "subdir": "aihubmix",
-        "tier": "official"}}
+        "tier": "official", "title": None}}
     # The tier rides along so a deep link's dialog badges Official/Verified/Community like an in-app pick.
     assert _lookup(" weather ")["entry"]["subdir"] == ""
     assert _lookup("weather")["entry"]["tier"] == "community"
+    # The catalog title is what the dialog heads with when the entry carries one.
+    assert _lookup("titled")["entry"]["title"] == "Titled Plugin"
 
 
 def test_an_unlisted_or_removed_name_is_unknown_never_a_guess(catalog):

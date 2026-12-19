@@ -38,6 +38,7 @@ export function openCatalogPluginInstall(
     sha: entry.sha,
     summary: entry.summary,
     tier: entry.tier,
+    title: entry.title,
     ...options
   })
 }

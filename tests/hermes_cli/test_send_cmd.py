@@ -490,3 +490,60 @@ def test_help_and_empty_list_hint_name_the_resolved_home(tmp_path, monkeypatch, 
     out = capsys.readouterr().out
     assert str(home / "channel_directory.json") in out
     assert "~/.hermes" not in out
+
+
+# ---------------------------------------------------------------------------
+# Relative MEDIA paths
+# ---------------------------------------------------------------------------
+
+def test_relative_media_path_is_resolved_against_the_cwd(tmp_path):
+    """``MEDIA:./chart.png`` -- the form ``--help`` shows -- names a file in the caller's cwd, but
+    delivery only accepts absolute and ``~/`` paths, so the tag is rewritten before the send."""
+    chart = tmp_path / "chart.png"
+    chart.write_bytes(b"\x89PNG\r\n\x1a\n")
+
+    assert (send_cmd._resolve_relative_media_paths("MEDIA:./chart.png", cwd=str(tmp_path))
+            == f"MEDIA:{chart}")
+
+
+def test_missing_relative_media_path_still_resolves_so_delivery_reports_it(tmp_path):
+    """A relative path that does not exist becomes absolute too: the delivery layer then drops it
+    with a reason instead of the tag quietly arriving as plain text."""
+    assert (send_cmd._resolve_relative_media_paths("MEDIA:./gone.png", cwd=str(tmp_path))
+            == f"MEDIA:{tmp_path / 'gone.png'}")
+
+
+def test_absolute_home_and_url_media_paths_are_left_alone(tmp_path):
+    text = "MEDIA:/tmp/x.png MEDIA:~/y.pdf MEDIA:C:/z/a.mp4 MEDIA:https://example.com/f.png"
+    assert send_cmd._resolve_relative_media_paths(text, cwd=str(tmp_path)) == text
+
+
+def test_prose_and_unknown_tokens_are_not_rewritten(tmp_path):
+    """Only a deliverable path is rewritten; a prose token or an unknown extension stays as typed."""
+    (tmp_path / "Caddyfile").write_text(":80\n", encoding="utf-8")
+    text = "the media: report is MEDIA:missing and MEDIA:Caddyfile here"
+    assert (send_cmd._resolve_relative_media_paths(text, cwd=str(tmp_path))
+            == f"the media: report is MEDIA:missing and MEDIA:{tmp_path / 'Caddyfile'} here")
+
+
+def test_quoted_relative_path_with_spaces_keeps_the_quoted_form(tmp_path):
+    spaced = tmp_path / "my chart.png"
+    spaced.write_bytes(b"\x89PNG\r\n\x1a\n")
+
+    assert (send_cmd._resolve_relative_media_paths('MEDIA:"my chart.png"', cwd=str(tmp_path))
+            == f'MEDIA:"{spaced}"')
+
+
+def test_send_resolves_a_relative_attachment_before_handing_it_to_the_tool(fake_tool, monkeypatch, tmp_path):
+    """Through ``cmd_send``: the sender receives the absolute path, so the delivery extractor can
+    turn it into an attachment."""
+    monkeypatch.setattr(send_cmd, "_load_hermes_env", lambda: None)
+    chart = tmp_path / "chart.png"
+    chart.write_bytes(b"\x89PNG\r\n\x1a\n")
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(SystemExit) as exc:
+        send_cmd.cmd_send(_parse(["--to", "telegram", "MEDIA:./chart.png"]))
+
+    assert exc.value.code == 0
+    assert fake_tool.calls[0]["message"] == f"MEDIA:{chart}"

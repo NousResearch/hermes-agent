@@ -617,13 +617,22 @@ def gateway_lifecycle_block(
         mounted_host=getattr(env, "host_cwd", None),
         env=env,
     )
+    # The remote fallback exists for backends whose files are not on this host. On the local
+    # backend the walk's own read already looked at the only filesystem there is, so a missing path
+    # is missing; falling back would re-read the same disk with `head -c` and charge the remote-read
+    # cap (64) per prose fragment that merely looks like a path, refusing large scripts that contain
+    # no lifecycle command at all.
+    read_remote_script = (
+        None if env_type == "local"
+        else (lambda p: _read_script_for_guard(env, guard_cwd, p, _MAX_REFERENCED_SCRIPT_BYTES))
+    )
     unsafe, refusal = scan_gateway_lifecycle(
         command,
         cwd=guard_cwd,
         # Local backend only: the command shares this process's PID namespace, and the probe above
         # proved this process IS the supervised gateway (#149944).
         gateway_pid=os.getpid() if env_type == "local" else None,
-        read_remote_script=lambda p: _read_script_for_guard(env, guard_cwd, p, _MAX_REFERENCED_SCRIPT_BYTES),
+        read_remote_script=read_remote_script,
     )
     if unsafe and refusal:
         # Not a lifecycle command: a script the command EXECUTES could not be scanned (budget,

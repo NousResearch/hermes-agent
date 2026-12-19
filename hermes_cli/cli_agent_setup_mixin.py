@@ -380,13 +380,13 @@ class CLIAgentSetupMixin:
         return True
 
     def _resolve_fallback_runtime(self, primary_exc):
-        """Primary provider resolution failed: on an AuthError try each fallback entry in
-        order and switch the CLI's requested_provider/model to the first that resolves.
-        None when the error is not auth-related or no fallback resolves."""
+        """Primary provider resolution failed: on an AuthError or a down local server try each
+        fallback entry in order and switch the CLI's requested_provider/model to the first that resolves.
+        None for any other error or when no fallback resolves."""
         from cli import _cprint, logger
         from hermes_cli.auth import AuthError, primary_failure_wording
-        from hermes_cli.runtime_provider import resolve_runtime_provider
-        if not isinstance(primary_exc, AuthError):
+        from hermes_cli.runtime_provider import LocalRuntimeUnavailableError, resolve_runtime_provider
+        if not isinstance(primary_exc, (AuthError, LocalRuntimeUnavailableError)):
             return None
         _fb_chain = self._fallback_model if isinstance(self._fallback_model, list) else []
         for _fb in _fb_chain:

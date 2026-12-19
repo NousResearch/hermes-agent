@@ -84,6 +84,15 @@ def test_without_a_terminal_tool_the_sentence_goes(agent):
             f"</developer_instructions>\n\nThe task deadline is {cpt.format_deadline(T0 + 86400)}.")
 
 
+def test_removing_an_inline_clock_hint_preserves_the_deadline_and_other_clauses(monkeypatch):
+    budget = dict(BUDGET, deadline_template="Deadline: {{ deadline }}; check clock.curr_time.")
+    agent = _agent(monkeypatch, budget, instructions="Keep going; check clock.curr_time; then report.")
+    sent = cpt.apply_codex_persistent_turn(req([user("hi")], []), agent, now=T0)
+    mode, budget_text = dev_texts(sent)
+    assert budget_text.endswith(f"\n\nDeadline: {cpt.format_deadline(T0 + 86400)}.")
+    assert mode == "<persistent_mode>\nKeep going; then report.\n</persistent_mode>"
+
+
 def test_with_the_hosted_clock_tool_the_text_stays(agent):
     sent = cpt.apply_codex_persistent_turn(req([user("hi")], [TERMINAL, HOSTED_CLOCK]), agent, now=T0)
     assert dev_texts(sent)[1].startswith(f"<developer_instructions>{BUDGET['instructions']}</developer_instructions>")

@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from contextlib import suppress
 from typing import Any, Dict, Optional
 
@@ -166,8 +167,6 @@ def _grant_via_bundled_host(binary: str, app_path: str, daemon_mod: Any, *, wait
     ``run_permissions_grant``): ask for the next missing grant through the host, poll ``permissions status``
     until both are on (Screen Recording is asked for once Accessibility is), then a test screenshot through
     the host, which also asks macOS about picker-free capture. 0 when granted and verified."""
-    import time
-
     status = daemon_mod.run_bundled_permission_host(app_path)  # asks for Accessibility first
     asked_screen_recording = _granted(status, "screen_recording")
     deadline = time.monotonic() + wait_s

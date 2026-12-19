@@ -39,6 +39,7 @@ import {
 import { POPOUT_WIDTH_REM } from '@/store/composer-popout'
 import { parkQueuedPrompts } from '@/store/composer-queue'
 import { $hudMode } from '@/store/hud'
+import { notify } from '@/store/notifications'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
 import { useReplyPaused } from '@/store/paused-replies'
 import { sessionBlockingPrompt } from '@/store/prompts'
@@ -411,10 +412,6 @@ function canBrowseForwardHistory(sessionLoading: boolean, sessionId: null | stri
   return !sessionLoading && isBrowsingHistory(sessionId)
 }
 
-function isEnterBlocked(sessionLoading: boolean, disabled: boolean, replyPaused: boolean, blockPendingPaste: () => boolean): boolean {
-  return sessionLoading || enterLocked(disabled, replyPaused) || blockPendingPaste()
-}
-
 function handleComposerEscape(event: KeyboardEvent<HTMLDivElement>, state: {
   awaitingInput: boolean
   busy: boolean
@@ -769,8 +766,25 @@ export function ChatBar({
   const { blockPendingPaste, handleFilePaste, handleInputDragOver, handleInputDrop } = drop
   const exitQueuedEdit = (action: 'cancel' | 'save') => (action === 'cancel' || !blockPendingPaste()) && exitEdit(action)
 
-  // The submit engine — the orchestration seam where draft + queue meet. Owns
-  // the submit decision tree, the send-with-restore primitive, and steer.
+  const blockEnter = (hasLivePayload: boolean) => {
+    const blockedByConnection = enterLocked(disabled, replyPaused)
+
+    if (blockedByConnection || sessionLoading) {
+      // A draft hides the connection placeholder, even when the chat is also loading.
+      if (hasLivePayload) {
+        notify({
+          id: 'composer-send-blocked',
+          title: t.settings.quickEntry.sendFailed,
+          message: blockedByConnection ? placeholder : t.assistant.thread.loadingSession
+        })
+      }
+
+      return true
+    }
+
+    return blockPendingPaste()
+  }
+
   const { queueDraft, steerDraft, submitDraft } = useComposerSubmit({
     busyInputMode,
     compacting,
@@ -1396,7 +1410,7 @@ export function ChatBar({
       const editorText = liveComposerDraft(editorRef.current, draftRef.current)
       const hasLivePayload = editorText.trim().length > 0 || attachments.length > 0
 
-      if (isEnterBlocked(sessionLoading, disabled, replyPaused, blockPendingPaste)) {
+      if (blockEnter(hasLivePayload)) {
         return
       }
 

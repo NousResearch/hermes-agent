@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesConnection } from '@/global'
 import { I18nProvider } from '@/i18n'
+import { en } from '@/i18n/en'
 import { clearProfileBackend, setProfileBackend } from '@/sdk/profile-backend'
 import {
   backendTransitionFor,
@@ -55,6 +56,7 @@ interface View {
   profile?: string
   queueSessionKey?: null | string
   sessionId?: null | string
+  sessionLoading?: boolean
 }
 
 function Harness({
@@ -64,7 +66,8 @@ function Harness({
   onSubmit,
   profile = 'work',
   queueSessionKey,
-  sessionId
+  sessionId,
+  sessionLoading
 }: View) {
   const runtime = useExternalStoreRuntime({
     convertMessage: (message: ThreadMessageLike) => message,
@@ -88,6 +91,7 @@ function Harness({
             profile={profile}
             queueSessionKey={queueSessionKey}
             sessionId={sessionId}
+            sessionLoading={sessionLoading}
             state={state}
           />
         </I18nProvider>
@@ -183,6 +187,40 @@ afterEach(() => {
   setGatewayState('idle')
   setSessionsLoading(true)
   window.localStorage.clear()
+})
+
+describe('Enter while the chat is unavailable', () => {
+  it.each([
+    { reason: 'reconnecting', disabled: true, sessionLoading: false, message: en.composer.placeholderReconnecting },
+    { reason: 'reconnecting while loading a chat', disabled: true, sessionLoading: true, message: en.composer.placeholderReconnecting },
+    { reason: 'loading a chat', disabled: false, sessionLoading: true, message: expect.stringMatching(/loading (chat|session)/i) }
+  ])('explains the blocked send while $reason and waits for an explicit retry', async ({ disabled, sessionLoading, message }) => {
+    if (disabled) {
+      setGatewayState('connecting')
+    }
+
+    const { editor, onSubmit, rerender } = mount({ ...EXISTING_CHAT, disabled, sessionLoading })
+
+    await pressEnter(editor)
+    expect($notifications.get()).toHaveLength(0)
+    await type(editor, 'keep this draft')
+    fireEvent.keyDown(editor, { key: 'Enter', shiftKey: true })
+    expect($notifications.get()).toHaveLength(0)
+    await pressEnter(editor)
+    await pressEnter(editor)
+
+    expect($notifications.get()).toMatchObject([{ title: en.settings.quickEntry.sendFailed, message }])
+    expect(composerPlainText(editor)).toBe('keep this draft')
+    expect(getQueuedPrompts('stored-work')).toEqual([])
+    expect(onSubmit).not.toHaveBeenCalled()
+
+    act(() => setGatewayState('open'))
+    await rerender({ disabled: false, sessionLoading: false })
+    expect(onSubmit).not.toHaveBeenCalled()
+    await pressEnter(editor)
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+    expect(onSubmit.mock.calls[0]?.[0]).toBe('keep this draft')
+  })
 })
 
 describe('a message while the profile backend starts or stops', () => {

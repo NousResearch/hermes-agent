@@ -172,12 +172,46 @@ class TestClarifyBatchPanel:
 
         assert state["multi_select"] is True
         state["selected_indices"].update({0, 2})
+        state["selected"] = 1
         cli._clarify_batch_enter(state)
 
         thread.join(timeout=2)
         answer = result["value"]["answers"]["q0"]
         assert isinstance(answer, str)
         assert json.loads(answer) == ["ham", "basil"]
+
+    def test_multi_select_enter_with_nothing_checked_locks_the_highlighted_choice(self):
+        cli = _make_cli_stub()
+        questions = [
+            _q(0, "Toppings?", ["ham", "olives", "basil"], multi_select=True),
+        ]
+        thread, result = _start_batch(cli, questions)
+        state = cli._clarify_state
+        state["selected"] = 1
+
+        # An empty lock would reach the agent as a skipped question.
+        cli._clarify_batch_enter(state)
+        thread.join(timeout=2)
+        assert result["value"] == {
+            "answers": {"q0": json.dumps(["olives"])}, "outcome": "submitted"
+        }
+
+    def test_multi_select_enter_with_nothing_checked_on_other_opens_free_text(self):
+        cli = _make_cli_stub()
+        questions = [
+            _q(0, "Toppings?", ["ham", "olives", "basil"], multi_select=True),
+        ]
+        thread, _result = _start_batch(cli, questions)
+        state = cli._clarify_state
+        state["selected"] = len(state["choices"])
+
+        cli._clarify_batch_enter(state)
+        assert state["answers"] == {}
+        assert cli._clarify_freetext is True
+        assert cli._clarify_multi_base == []
+
+        state["response_queue"].put(None)
+        thread.join(timeout=2)
 
     def test_open_ended_question_locks_typed_answer(self):
         cli = _make_cli_stub()

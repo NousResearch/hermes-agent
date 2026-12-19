@@ -773,6 +773,17 @@ def idle_named_daemon_candidates(keep=frozenset()) -> list[tuple[tuple[str, ...]
                 and (home, d[-1]) not in keep and not _daemon_calls_in_flight.get(d)]
 
 
+def _pid_file_gone(pid_file: Path) -> bool:
+    """True only when ``pid_file`` is proved absent (ENOENT); existing files or other stat errors return False."""
+    try:
+        pid_file.stat()
+        return False
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
+
 def expire_idle_daemon(daemon: tuple[str, ...], idle_s: float) -> bool:
     """Stop ``daemon`` if no call in ANY process has used it for ``idle_s`` seconds; True when stopped.
 
@@ -790,25 +801,15 @@ def expire_idle_daemon(daemon: tuple[str, ...], idle_s: float) -> bool:
         with harness_lease.expiry_window(pid_file, idle_s) as idle:
             if not idle:
                 return False
-            # Keep tracking until --reload confirms the stop (or pid_file.stat() confirms ENOENT),
-            # so a transient CLI or stat failure retries on a later sweep instead of leaking. Pushing
+            # Keep tracking until --reload exits cleanly (or pid_file is proved ENOENT), so a transient
+            # CLI or stat failure retries on a later eligible sweep instead of leaking. Pushing
             # _daemon_last_use forward backs off the janitor by one idle_s so persistent failures do not
             # hammer --reload and hold the expiry gate every 30 s.
-            if _reload_daemons([daemon]) is False:
-                try:
-                    pid_file.stat()
-                except FileNotFoundError:
-                    pass
-                except OSError:
-                    with _driven_daemons_lock:
-                        if daemon in _driven_daemons:
-                            _daemon_last_use[daemon] = time.monotonic()
-                    return False
-                else:
-                    with _driven_daemons_lock:
-                        if daemon in _driven_daemons:
-                            _daemon_last_use[daemon] = time.monotonic()
-                    return False
+            if _reload_daemons([daemon]) is False and not _pid_file_gone(pid_file):
+                with _driven_daemons_lock:
+                    if daemon in _driven_daemons:
+                        _daemon_last_use[daemon] = time.monotonic()
+                return False
             with _driven_daemons_lock:
                 _driven_daemons.pop(daemon, None)
                 _daemon_last_use.pop(daemon, None)
@@ -859,14 +860,11 @@ def _reload_daemons(daemons) -> bool:  # each ``daemon_identity`` daemon, with i
         # The CLI imports the helpers, which load a workspace's agent_helpers.py and .env: --reload runs no approved
         # code, so it gets an empty workspace instead of the harness's default one (#157913).
         stopped = False
-        try:
-            with tempfile.TemporaryDirectory() as empty:
-                proc = _run_cli_killing_process_group(
-                    [*cmd, "--reload"], "", {**daemon_env(env, daemon), "BH_AGENT_WORKSPACE": empty}, 15,
-                )
-                stopped = proc.returncode == 0
-        except (OSError, subprocess.SubprocessError):
-            pass
+        with contextlib.suppress(OSError, subprocess.SubprocessError), tempfile.TemporaryDirectory() as empty:
+            proc = _run_cli_killing_process_group(
+                [*cmd, "--reload"], "", {**daemon_env(env, daemon), "BH_AGENT_WORKSPACE": empty}, 15,
+            )
+            stopped = proc is None or proc.returncode == 0
         if not stopped:
             all_ok = False
         with _owned_daemon_groups_lock:

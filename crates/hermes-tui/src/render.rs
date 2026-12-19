@@ -10,13 +10,19 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 
-use crate::state::AppState;
+use crate::state::{AppState, TuiState};
 use crate::theme::Palette;
 use crate::widgets::{
     ModalView, SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH, UiView, approval_modal_lines,
     command_palette_lines, composer_line, header_line, help_modal_lines, hint_line, palette_for,
     session_picker_lines, sidebar_lines, slash_popup_lines, transcript_lines, welcome_lines,
 };
+
+/// Catalog key for the persistent keybinding hint bar.
+const HINT_KEY: &str = "tui.hint.keybindings";
+/// Default English keybinding hint text rendered when no translation is present.
+const HINT_FALLBACK: &str =
+    "Enter send · Ctrl+K palette · Ctrl+T theme · Ctrl+B sidebar · Esc cancel";
 
 /// Render one complete application frame.
 ///
@@ -26,12 +32,32 @@ use crate::widgets::{
 /// application state requests it.
 pub fn render(frame: &mut Frame<'_>, state: &AppState) {
     let view = UiView::from_state(state);
-    render_view(frame, &view);
+    if state.i18n.is_some() {
+        let hint = render_translated_label(state, HINT_KEY, HINT_FALLBACK);
+        render_view_with_hint(frame, &view, Some(&hint));
+    } else {
+        render_view_with_hint(frame, &view, None);
+    }
+}
+
+/// Translates a rendered label through `state`'s attached catalog, returning
+/// the sanitized `fallback` when no catalog is attached or `key` is missing.
+///
+/// Panels are composed from [`UiView`], which intentionally carries no catalog,
+/// so this helper provides the state-aware lookup for translated labels and
+/// strips terminal control and bidi formatting characters before rendering.
+pub fn render_translated_label(state: &TuiState, key: &str, fallback: &str) -> String {
+    crate::state::sanitize_terminal_inline(state.translate(key, fallback))
 }
 
 /// Render a projected view.  Kept crate-visible so snapshot tests can exercise
 /// every visual state without reaching into the sibling-owned state module.
+#[cfg(test)]
 pub(crate) fn render_view(frame: &mut Frame<'_>, view: &UiView) {
+    render_view_with_hint(frame, view, None);
+}
+
+fn render_view_with_hint(frame: &mut Frame<'_>, view: &UiView, hint_override: Option<&str>) {
     let palette = palette_for(view);
     let area = frame.area();
     if area.width == 0 || area.height == 0 {
@@ -54,8 +80,15 @@ pub(crate) fn render_view(frame: &mut Frame<'_>, view: &UiView) {
     render_header(frame, rows[0], view, &palette);
     render_body(frame, rows[1], view, &palette);
     render_composer(frame, rows[2], view, &palette);
+    let hint = hint_override.map_or_else(
+        || hint_line(&palette),
+        |text| {
+            Line::styled(text.to_owned(), Style::default().fg(palette.text_muted))
+                .alignment(Alignment::Center)
+        },
+    );
     frame.render_widget(
-        Paragraph::new(hint_line(&palette))
+        Paragraph::new(hint)
             .style(Style::default().bg(palette.canvas))
             .alignment(Alignment::Center),
         rows[3],
@@ -343,4 +376,136 @@ fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {
         width,
         height,
     )
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use hermes_core::{HermesHome, I18nCatalog, SessionId, ThemeName};
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::buffer::Buffer;
+
+    use super::*;
+
+    fn test_state() -> AppState {
+        AppState::new(
+            "default",
+            "openai",
+            "test-model",
+            ThemeName::Dark,
+            false,
+            SessionId("sess-1".to_owned()),
+        )
+    }
+
+    fn load_catalog_with(yaml: &str) -> I18nCatalog {
+        let dir = tempfile::tempdir().unwrap();
+        let home = HermesHome::new(dir.path().join("home"), "default").unwrap();
+        home.ensure_layout().unwrap();
+        std::fs::write(home.locales_dir().join("fr.yaml"), yaml).unwrap();
+        I18nCatalog::load(&home, None, "fr").unwrap()
+    }
+
+    fn load_test_catalog() -> I18nCatalog {
+        load_catalog_with("tui:\n  status:\n    ready: \"Prêt\"\n")
+    }
+
+    fn render_state_buffer(state: &AppState, width: u16, height: u16) -> Buffer {
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| render(frame, state)).unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    fn buffer_text(buffer: &Buffer, width: u16, height: u16) -> String {
+        let mut output = String::new();
+        for y in 0..height {
+            for x in 0..width {
+                output.push_str(
+                    buffer
+                        .cell((x, y))
+                        .map_or(" ", ratatui::buffer::Cell::symbol),
+                );
+            }
+            output.push('\n');
+        }
+        output
+    }
+
+    #[test]
+    fn render_translated_label_uses_catalog_override_and_falls_back_cleanly() {
+        let state = test_state();
+        assert!(state.i18n.is_none());
+        assert_eq!(
+            render_translated_label(&state, "tui.status.ready", "Ready"),
+            "Ready"
+        );
+
+        let state = state.with_i18n_catalog(load_test_catalog());
+        assert_eq!(
+            render_translated_label(&state, "tui.status.ready", "Ready"),
+            "Prêt"
+        );
+        assert_eq!(
+            render_translated_label(&state, "tui.status.missing", "Fallback"),
+            "Fallback"
+        );
+    }
+
+    #[test]
+    fn render_translated_label_strips_esc_osc_and_bidi_characters() {
+        let state = test_state().with_i18n_catalog(load_catalog_with(
+            "tui:\n  status:\n    unsafe: \"ok \\x1b[31m \\x1b]0;title\\x07 \\u202Ered\"\n",
+        ));
+        let translated = render_translated_label(&state, "tui.status.unsafe", "Fallback");
+        assert_eq!(translated, "ok [31m ]0;title red");
+        assert!(!translated.contains('\x1b'));
+        assert!(!translated.contains('\x07'));
+        assert!(!translated.contains('\u{202E}'));
+
+        let state = test_state();
+        let fallback = render_translated_label(&state, "tui.missing", "ok\x1b[0m\u{202E}");
+        assert_eq!(fallback, "ok[0m");
+    }
+
+    #[test]
+    fn render_translates_hint_when_catalog_attached_and_is_byte_identical_when_none() {
+        let (width, height) = (100, 30);
+        let state = test_state();
+        let default = render_state_buffer(&state, width, height);
+
+        let view = UiView::from_state(&state);
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| render_view(frame, &view)).unwrap();
+        let direct = terminal.backend().buffer().clone();
+        assert_eq!(
+            default.content, direct.content,
+            "state.i18n == None must render byte-identically to render_view"
+        );
+
+        let fallback_only = test_state().with_i18n_catalog(load_test_catalog());
+        let fallback_only = render_state_buffer(&fallback_only, width, height);
+        assert_eq!(
+            fallback_only.content, default.content,
+            "a catalog without the hint key must keep the default frame"
+        );
+
+        let translated_state = test_state().with_i18n_catalog(load_catalog_with(
+            "tui:\n  hint:\n    keybindings: \"Entrée envoyer · Ctrl+K palette\"\n",
+        ));
+        let translated = render_state_buffer(&translated_state, width, height);
+        assert_ne!(
+            translated.content, default.content,
+            "attaching a catalog must alter visible frame output"
+        );
+        let translated_text = buffer_text(&translated, width, height);
+        assert!(
+            translated_text.contains("Entrée envoyer"),
+            "{translated_text}"
+        );
+        assert!(!translated_text.contains("Enter send"));
+        assert!(buffer_text(&default, width, height).contains("Enter send"));
+    }
 }

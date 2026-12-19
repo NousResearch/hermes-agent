@@ -306,6 +306,8 @@ pub struct AppState {
     pub no_color: bool,
     /// Resolved semantic palette.
     pub palette: Palette,
+    /// Optional translation catalog; `None` renders all labels verbatim.
+    pub i18n: Option<hermes_core::I18nCatalog>,
     /// Active session identifier.
     pub session_id: SessionId,
     /// Human-readable active session title.
@@ -356,6 +358,9 @@ pub struct AppState {
     pending_denials: Vec<String>,
 }
 
+/// Convenience alias for [`AppState`] for callers referring to `TuiState`.
+pub type TuiState = AppState;
+
 impl AppState {
     /// Creates an empty application state for an existing `session_id`.
     pub fn new(
@@ -373,6 +378,7 @@ impl AppState {
             theme,
             no_color,
             palette: Palette::for_theme(theme, no_color),
+            i18n: None,
             session_id,
             session_title: "New session".to_owned(),
             usage: TokenUsage::default(),
@@ -398,6 +404,26 @@ impl AppState {
             should_quit: false,
             pending_denials: Vec::new(),
         }
+    }
+
+    /// Attaches a loaded translation catalog to this state.
+    pub fn with_i18n_catalog(mut self, catalog: hermes_core::I18nCatalog) -> Self {
+        self.i18n = Some(catalog);
+        self
+    }
+
+    /// Replaces or clears the translation catalog attached to this state.
+    pub fn set_i18n_catalog(&mut self, catalog: Option<hermes_core::I18nCatalog>) {
+        self.i18n = catalog;
+    }
+
+    /// Translates `key` with the attached catalog, returning `fallback` verbatim
+    /// when no catalog is attached or `key` is absent.
+    pub fn translate<'a>(&'a self, key: &'a str, fallback: &'a str) -> &'a str {
+        let Some(catalog) = self.i18n.as_ref() else {
+            return fallback;
+        };
+        catalog.get(key).unwrap_or(fallback)
     }
 
     /// Drains approval call identifiers superseded by a newer prompt or session switch.
@@ -1541,5 +1567,68 @@ mod tests {
             state.accept_slash_suggestion(true);
             assert_eq!(state.composer, format!("{prefix} "));
         }
+    }
+
+    fn load_test_catalog() -> hermes_core::I18nCatalog {
+        let dir = tempfile::tempdir().unwrap();
+        let home = hermes_core::HermesHome::new(dir.path().join("home"), "default").unwrap();
+        home.ensure_layout().unwrap();
+        std::fs::write(
+            home.locales_dir().join("fr.yaml"),
+            "tui:\n  status:\n    ready: \"Prêt\"\n",
+        )
+        .unwrap();
+        hermes_core::I18nCatalog::load(&home, None, "fr").unwrap()
+    }
+
+    #[test]
+    fn default_state_translate_returns_exact_fallback_bytes() {
+        let state = test_state();
+        assert!(state.i18n.is_none());
+        let fallback = " Context ";
+        let translated = state.translate("tui.panel.context", fallback);
+        assert_eq!(translated, fallback);
+        assert_eq!(translated.as_bytes(), fallback.as_bytes());
+        assert_eq!(
+            state.translate("tui.missing.key", "Fallback é"),
+            "Fallback é"
+        );
+    }
+
+    #[test]
+    fn i18n_catalog_overrides_known_key_and_falls_back_for_missing_keys() {
+        let state = test_state().with_i18n_catalog(load_test_catalog());
+        assert!(state.i18n.is_some());
+        assert_eq!(state.translate("tui.status.ready", "Ready"), "Prêt");
+        assert_eq!(
+            state.translate("tui.missing.label", "Exact fallback"),
+            "Exact fallback"
+        );
+
+        let mut state = test_state();
+        state.set_i18n_catalog(Some(load_test_catalog()));
+        assert_eq!(state.translate("tui.status.ready", "Ready"), "Prêt");
+        state.set_i18n_catalog(None);
+        assert!(state.i18n.is_none());
+        assert_eq!(state.translate("tui.status.ready", "Ready"), "Ready");
+    }
+
+    #[test]
+    fn explicit_translation_equal_to_key_beats_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = hermes_core::HermesHome::new(dir.path().join("home"), "default").unwrap();
+        home.ensure_layout().unwrap();
+        std::fs::write(
+            home.locales_dir().join("fr.yaml"),
+            "tui:\n  status:\n    same: \"tui.status.same\"\n",
+        )
+        .unwrap();
+        let catalog = hermes_core::I18nCatalog::load(&home, None, "fr").unwrap();
+        let state = test_state().with_i18n_catalog(catalog);
+        let key = "tui.status.same";
+        let fallback = "Fallback";
+        let translated = state.translate(key, fallback);
+        assert_eq!(translated, key);
+        assert_ne!(translated, fallback);
     }
 }

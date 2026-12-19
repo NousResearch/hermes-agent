@@ -56,6 +56,11 @@ impl I18nCatalog {
         &self.language
     }
 
+    /// Look up `key`, returning the explicit translation if present.
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.entries.get(key).map(String::as_str)
+    }
+
     /// Look up `key`, falling back to `key` verbatim if absent.
     pub fn translate<'a>(&'a self, key: &'a str) -> &'a str {
         self.entries.get(key).map_or(key, String::as_str)
@@ -224,6 +229,23 @@ mod tests {
         assert_eq!(cat.translate("greeting.star"), "a * b");
         assert_eq!(cat.translate("greeting.url"), "https://x?a=1&b=2");
         assert_eq!(cat.translate("greeting.glob"), "*.rs");
+    }
+
+    #[test]
+    fn get_returns_explicit_entry_even_when_value_equals_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = HermesHome::new(dir.path().join("home"), "default").unwrap();
+        home.ensure_layout().unwrap();
+        std::fs::write(
+            home.locales_dir().join("en.yaml"),
+            "tui:\n  same: \"tui.same\"\n",
+        )
+        .unwrap();
+
+        let cat = I18nCatalog::load(&home, None, "en").unwrap();
+        assert_eq!(cat.get("tui.same"), Some("tui.same"));
+        assert_eq!(cat.get("tui.missing"), None);
+        assert_eq!(cat.translate("tui.same"), "tui.same");
     }
 
     #[test]

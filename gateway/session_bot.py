@@ -187,7 +187,7 @@ async def _target(authority, actor):
     if ref is None:
         target = store.sessions.get(bot_chat_target(store, row.session_id).tip)
         if target is None:
-            raise AuthorityRefusal('not_found')
+            raise AuthorityRefusal('not_found', field='session_id', detail='session_missing')
         from gateway.session_local_migration import resolve_local_target
         from gateway.session_route_recovery import handed_off_ref
         # A Bot Chat handed off to a messaging lane stays the bot's chat there: delivery follows it.
@@ -889,8 +889,9 @@ async def _deliver(connection, params):
                 # A mismatched pin alone may just be a race. Only the stored
                 # session can prove the pinned transcript was reset by /new.
                 previous = authority_persistence(authority).sessions.get(pinned) if isinstance(pinned, str) else None
-                if previous is not None and previous.end_reason == 'session_reset':
-                    raise AuthorityRefusal('admission_conflict', field='session_id', detail='session_reset')
+                if previous is not None and previous.ended_at is not None:
+                    detail = 'session_reset' if previous.end_reason == 'session_reset' else 'session_ended'
+                    raise AuthorityRefusal('admission_conflict', field='session_id', detail=detail)
                 raise AuthorityRefusal('admission_conflict')
             return await _admit(authority, actor, home, root, key, message, ref, live, entry, author=author,
                                 notification_category=category)

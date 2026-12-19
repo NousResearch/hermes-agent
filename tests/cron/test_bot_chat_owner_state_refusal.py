@@ -79,8 +79,9 @@ async def test_a_report_refused_for_owner_state_is_parked_then_admitted_once(wir
     assert 'Reminder: the tea is ready' in json.dumps(dict(rows[0].payload))
 
 
+@pytest.mark.parametrize('outcome', ['ready', 'suspended', 'permission_denied', 'admission_conflict'])
 @pytest.mark.asyncio
-async def test_a_parked_report_sent_through_the_delivery_queue_settles_only_after_its_hand_off(wired, monkeypatch):
+async def test_a_parked_report_sent_through_the_delivery_queue_settles_only_after_its_hand_off(wired, monkeypatch, outcome):
     """The gateway's delivery queue finishes the row once the send returns, but a parked page
     reached nobody: the run must not read as delivered until the parked hand-off happens."""
     from cron import delivery_queue
@@ -97,7 +98,28 @@ async def test_a_parked_report_sent_through_the_delivery_queue_settles_only_afte
     assert queued is not None and queued['status'] == 'delivered'
     assert settled_outcome('run-q') is None  # parked: still in flight, not delivered
     refusing.clear()
+    if outcome == 'suspended':
+        from cron import bot_chat_legacy
+        store = wired.authority.runner.session_store
+        route = wired.authority.sessions[wired.chat].route
+        assert store.suspend_session(route)
+        for _ in range(3):
+            await asyncio.to_thread(drain_legacy_pending)
+            [record] = _pending(wired)
+            assert record['status'] == 'queued' and not record.get('refusals')
+            monkeypatch.setattr(bot_chat_legacy, '_now', lambda: record.get('retry_at', 0) + 1)
+        store._update_entry(route, lambda entry: setattr(entry, 'suspended', False))
+    elif outcome != 'ready':
+        refusal = _refuse(monkeypatch, outcome)
+        await asyncio.to_thread(drain_legacy_pending)
+        refusal.clear()
     await asyncio.to_thread(drain_legacy_pending)
+    if outcome in ('permission_denied', 'admission_conflict'):
+        [record] = _pending(wired)
+        assert record['status'] == 'failed' and record['error']
+        assert settled_outcome('run-q') == 'failed' and not _admissions(wired)
+        return
+    assert len(_admissions(wired)) == 1
     assert [r['status'] for r in _pending(wired)] == ['transferred']
     assert settled_outcome('run-q') == 'delivered'
 
@@ -132,11 +154,15 @@ async def test_only_definite_refusals_spend_the_parked_delivery_budget(wired, mo
 
     async def refuse(*args, **kwargs):
         calls.append(reason)
+        if reason == 'session_missing':
+            raise AuthorityRefusal('not_found', field='session_id', detail=reason)
         raise AuthorityRefusal(reason)
 
     monkeypatch.setattr(session_bot, '_target', refuse)
-    for permanent in ('invalid_params', 'not_found', 'permission_denied'):
-        for reason in ['admission_conflict', 'session_busy'] * 3 + [permanent]:
+    transient = ['admission_conflict', 'session_busy', 'not_found'] * 3
+    permanent = ['invalid_params', 'session_missing', 'permission_denied']
+    for refusal in permanent:
+        for reason in [*transient, refusal]:
             # Each drain reads the file afresh. Advance past any scheduled backoff.
             [record] = _pending(wired)
             assert record['status'] == 'queued'
@@ -145,9 +171,7 @@ async def test_only_definite_refusals_spend_the_parked_delivery_budget(wired, mo
                 monkeypatch.setattr(bot_chat_legacy, '_now', lambda: deadline + 1)
             await asyncio.to_thread(bot_chat_legacy.drain_legacy_pending)
     [record] = _pending(wired)
-    assert calls == (['admission_conflict', 'session_busy'] * 3 + ['invalid_params']
-                     + ['admission_conflict', 'session_busy'] * 3 + ['not_found']
-                     + ['admission_conflict', 'session_busy'] * 3 + ['permission_denied'])
+    assert calls == [reason for refusal in permanent for reason in [*transient, refusal]]
     assert record['status'] == 'failed', record
     assert settled_outcome('parked') == 'failed'
     before = calls.copy()

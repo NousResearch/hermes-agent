@@ -70,9 +70,11 @@ def _retry(record: dict, exc: Exception) -> None:
 
     if isinstance(exc, GatewayRPCError) and exc.data.get("admitted") is not True:
         reason = str(exc)
-        if reason == "admission_conflict" and exc.data.get("field") == "session_id":
+        # A suspended route also returns not_found. Only the authority can
+        # confirm the target row is gone or the pinned session was reset.
+        if reason in ("admission_conflict", "not_found") and exc.data.get("field") == "session_id":
             reason = exc.data.get("detail")
-        if reason in ("permission_denied", "invalid_params", "not_found", "session_reset"):
+        if reason in ("permission_denied", "invalid_params", "session_missing", "session_reset", "session_ended"):
             record["refusals"] = record.get("refusals", 0) + 1
             if record["refusals"] >= 3:
                 record.update(status="failed", error=f"Bot Chat delivery refused: {reason}")
@@ -155,8 +157,17 @@ def _dispose(path: Path, record: dict) -> bool:
             _warned.add(path)
             _retry(record, exc)
             return True
-        receipt_status = receipt.get("status") if isinstance(receipt, dict) else None
-        record.update(status="transferred", error=None, receipt_status=receipt_status)
+        # A same-id replay also returns a terminal refusal receipt. Only an
+        # admission is a delivery, even when the queue hand-off succeeded.
+        record["receipt_status"] = receipt.get("status")
+        # Pre-ledger records have only a queue hand-off to track, not an
+        # execution to book as delivered. A legacy queue ACK suffices there.
+        legacy_ack = not (record.get("job") or {}).get("execution_id") and receipt.get("status") == "queued"
+        if receipt.get("admission_id") or legacy_ack:
+            record.update(status="transferred", error=None, admission_id=receipt.get("admission_id"))
+        else:
+            reason = receipt.get("reason") or receipt.get("error") or "no admission"
+            record.update(status="failed", error=f"Bot Chat delivery refused: {reason}")
     return True
 
 

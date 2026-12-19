@@ -382,6 +382,15 @@ impl CronScheduler {
         now: OffsetDateTime,
         shutdown: Option<&watch::Receiver<bool>>,
     ) -> HermesResult<DueScan> {
+        self.collect_due_jobs_with_spread(now, shutdown, None).await
+    }
+
+    async fn collect_due_jobs_with_spread(
+        &self,
+        now: OffsetDateTime,
+        shutdown: Option<&watch::Receiver<bool>>,
+        spread: Option<&CronSpreadConfig>,
+    ) -> HermesResult<DueScan> {
         #[cfg(test)]
         {
             let remaining = self
@@ -418,6 +427,9 @@ impl CronScheduler {
                 || scheduled_at > now
                 || lock_mutex(&self.in_flight_jobs).contains(&job.id)
             {
+                continue;
+            }
+            if !is_due_with_spread(&job, now, spread)? {
                 continue;
             }
 
@@ -1118,6 +1130,31 @@ async fn enqueue_run_delivery(queue: Arc<DeliveryQueue>, job: &CronJobRecord, ru
 /// Maximum late-only start spread for a cron occurrence (one hour).
 pub const MAX_CRON_SPREAD_SECS: i64 = 3600;
 
+/// Opt-in deterministic delay applied to a job's nominal cron slot.
+///
+/// The spread affects only due-time filtering; it does not replace `next_run_at`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CronSpreadConfig {
+    /// Maximum delay in seconds, inclusive.
+    pub max_spread_secs: i64,
+    /// Stable salt used to derive each job's delay.
+    pub salt: String,
+}
+
+impl CronSpreadConfig {
+    /// Construct a validated spread configuration.
+    ///
+    /// `max_spread_secs` must be within `0..=MAX_CRON_SPREAD_SECS`; zero
+    /// disables spreading.
+    pub fn new(max_spread_secs: i64, salt: impl Into<String>) -> HermesResult<Self> {
+        validate_cron_spread_secs(max_spread_secs)?;
+        Ok(Self {
+            max_spread_secs,
+            salt: salt.into(),
+        })
+    }
+}
+
 /// Validate an opt-in per-job start spread in seconds.
 ///
 /// Zero disables spreading. Values outside `0..=MAX_CRON_SPREAD_SECS` are
@@ -1170,25 +1207,43 @@ pub fn effective_due_at(
     })
 }
 
+fn is_due_with_spread(
+    job: &CronJobRecord,
+    now: OffsetDateTime,
+    spread: Option<&CronSpreadConfig>,
+) -> HermesResult<bool> {
+    let Some(nominal_slot) = job.next_run_at else {
+        return Ok(false);
+    };
+    if !job.enabled || nominal_slot > now {
+        return Ok(false);
+    }
+    match spread {
+        Some(spread) => {
+            Ok(
+                effective_due_at(nominal_slot, &job.id, spread.max_spread_secs, &spread.salt)?
+                    <= now,
+            )
+        }
+        None => Ok(true),
+    }
+}
+
 fn invalid_cron_spread_secs(max_spread_secs: i64) -> HermesError {
     HermesError::Validation(format!(
         "cron spread must be between 0 and {MAX_CRON_SPREAD_SECS} seconds, got {max_spread_secs}"
     ))
 }
 
-fn normalize_cron_spread_salt(salt: &str) -> &str {
-    if let Some(without_bom) = salt.strip_prefix('\u{feff}') {
-        without_bom.trim()
-    } else {
-        salt.trim()
-    }
+fn normalize_spread_salt(salt: &str) -> &str {
+    salt.trim().trim_start_matches('\u{feff}').trim()
 }
 
 fn cron_spread_hash(job_id: &str, nominal_slot: OffsetDateTime, salt: &str) -> u64 {
     const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
     const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
-    let salt = normalize_cron_spread_salt(salt);
+    let salt = normalize_spread_salt(salt);
     let unix_seconds = nominal_slot.unix_timestamp();
     let nanoseconds = nominal_slot.nanosecond();
     let key = format!("{salt}\u{1f}{job_id}\u{1f}{unix_seconds}:{nanoseconds:09}");
@@ -1513,11 +1568,97 @@ mod tests {
     }
 
     #[test]
-    fn cron_spread_salt_tolerates_bom_and_surrounding_whitespace() {
+    fn cron_spread_config_rejects_invalid_bounds() {
+        let config = CronSpreadConfig::new(MAX_CRON_SPREAD_SECS, "stable salt").unwrap();
+        assert_eq!(config.max_spread_secs, MAX_CRON_SPREAD_SECS);
+        assert_eq!(config.salt, "stable salt");
+
+        for value in [i64::MIN, -1, MAX_CRON_SPREAD_SECS + 1, i64::MAX] {
+            assert!(matches!(
+                CronSpreadConfig::new(value, "stable salt"),
+                Err(HermesError::Validation(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn cron_spread_salt_normalizes_repeated_boms_and_leading_whitespace() {
         let slot = utc(2026, 12, 19, 9, 0);
         let plain = cron_spread_offset_secs("job", slot, 300, "stable salt").unwrap();
-        let loaded = cron_spread_offset_secs("job", slot, 300, "\u{feff}stable salt\r\n").unwrap();
-        assert_eq!(plain, loaded);
+        let variants = [
+            "\u{feff}\u{feff}stable salt\r\n",
+            " \t\u{feff}stable salt\r\n",
+            " \t\u{feff}\u{feff}stable salt\r\n",
+        ];
+
+        for loaded in variants {
+            let normalized = normalize_spread_salt(loaded);
+            assert_eq!(normalized, "stable salt");
+            assert_eq!(normalize_spread_salt(normalized), normalized);
+            assert_eq!(
+                plain,
+                cron_spread_offset_secs("job", slot, 300, loaded).unwrap()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn spread_due_gate_holds_jobs_until_effective_due_at() {
+        let (scheduler, store) = test_scheduler(1, MissedRunPolicy::RunOnce);
+        let scheduled_at = utc(2026, 12, 12, 10, 0);
+        let spread = CronSpreadConfig::new(1, "stable salt").unwrap();
+        let (job_id, effective) = (0..2)
+            .find_map(|index| {
+                let job_id = format!("spread-{index}");
+                let effective =
+                    effective_due_at(scheduled_at, &job_id, spread.max_spread_secs, &spread.salt)
+                        .unwrap();
+                (effective > scheduled_at).then_some((job_id, effective))
+            })
+            .unwrap();
+        let job = CronJobRecord {
+            id: job_id,
+            name: "spread".to_owned(),
+            schedule: "* * * * *".to_owned(),
+            prompt: "do useful work".to_owned(),
+            platform: "test".to_owned(),
+            target: None,
+            enabled: true,
+            next_run_at: Some(scheduled_at),
+            last_run_at: None,
+            last_status: None,
+            created_at: scheduled_at,
+        };
+        store.upsert_cron_job(&job).unwrap();
+
+        assert!(is_due_with_spread(&job, scheduled_at, None).unwrap());
+        let before = effective - TimeDuration::seconds(1);
+        assert!(before >= scheduled_at);
+        assert!(!is_due_with_spread(&job, before, Some(&spread)).unwrap());
+        let held_back = scheduler
+            .collect_due_jobs_with_spread(before, None, Some(&spread))
+            .await
+            .unwrap();
+        assert!(held_back.ready.is_empty());
+        assert!(held_back.failed_schedules.is_empty());
+        assert_eq!(
+            store.get_cron_job(&job.id).unwrap().unwrap().next_run_at,
+            Some(scheduled_at)
+        );
+
+        assert!(is_due_with_spread(&job, effective, Some(&spread)).unwrap());
+        let due = scheduler
+            .collect_due_jobs_with_spread(effective, None, Some(&spread))
+            .await
+            .unwrap();
+        assert_eq!(due.ready.len(), 1);
+        assert_eq!(due.ready[0].scheduled_at, scheduled_at);
+        assert_eq!(due.ready[0].job.next_run_at, Some(scheduled_at));
+        assert!(due.failed_schedules.is_empty());
+        assert_eq!(
+            store.get_cron_job(&job.id).unwrap().unwrap().next_run_at,
+            Some(scheduled_at)
+        );
     }
 
     #[test]

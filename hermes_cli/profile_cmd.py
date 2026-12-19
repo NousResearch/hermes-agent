@@ -288,7 +288,7 @@ def _profile_create(args):
 def _profile_delete(args):
     from hermes_cli.profiles import delete_profile
     try:
-        delete_profile(args.profile_name, yes=getattr(args, "yes", False))
+        delete_profile(args.profile_name, yes=getattr(args, "yes", False), dry_run=getattr(args, "dry_run", False))
     except (ValueError, FileNotFoundError, RuntimeError) as e:
         _die(f"Error: {e}")
 

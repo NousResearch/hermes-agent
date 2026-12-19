@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Workspace path confinement.
 //!
 //! [`PathPolicy`] pins a canonical workspace root (and, on Unix, an open
@@ -20,6 +22,8 @@ use std::io::{Read, Write};
 use std::ops::ControlFlow;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(unix)]
+use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(unix)]
@@ -31,8 +35,8 @@ use std::sync::Arc;
 
 #[cfg(unix)]
 use rustix::fs::{
-    AtFlags, CWD, Dir, FileType as RustixFileType, Mode, OFlags, fchmod, fstat, mkdirat, openat,
-    renameat, statat, unlinkat,
+    AtFlags, CWD, Dir, FileType as RustixFileType, Mode, OFlags, fchmod, fstat, fsync, mkdirat,
+    openat, renameat, statat, unlinkat,
 };
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use rustix::fs::{RenameFlags, renameat_with};
@@ -66,6 +70,43 @@ pub struct WriteOutcome {
     pub path: PathBuf,
     /// `true` when the target file did not exist prior to the atomic rename.
     pub created: bool,
+}
+
+/// Metadata for one directory entry inspected without following symbolic links.
+#[cfg(unix)]
+#[derive(Debug)]
+pub struct PinnedDirEntry {
+    name: OsString,
+    is_regular_file: bool,
+    byte_len: u64,
+    modified: SystemTime,
+}
+
+#[cfg(unix)]
+impl PinnedDirEntry {
+    /// Return the entry's file name within its pinned parent directory.
+    #[must_use]
+    pub fn name(&self) -> &OsStr {
+        &self.name
+    }
+
+    /// Report whether no-follow metadata identifies a regular file.
+    #[must_use]
+    pub fn is_regular_file(&self) -> bool {
+        self.is_regular_file
+    }
+
+    /// Return the entry size captured by the no-follow metadata lookup.
+    #[must_use]
+    pub fn byte_len(&self) -> u64 {
+        self.byte_len
+    }
+
+    /// Return the entry modification time, clamped to the Unix epoch if necessary.
+    #[must_use]
+    pub fn modified(&self) -> SystemTime {
+        self.modified
+    }
 }
 
 /// Filesystem sandbox confining reads and writes to one canonical root directory.
@@ -339,6 +380,320 @@ impl PathPolicy {
             .into());
         }
         Ok((dir_fd, resolved))
+    }
+
+    /// Tighten an open directory to owner-only permissions through its descriptor.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the pinned directory cannot be changed to mode `0o700`.
+    #[cfg(unix)]
+    pub fn make_dir_private(dir_fd: &OwnedFd) -> std::io::Result<()> {
+        fchmod(dir_fd, Mode::from_raw_mode(0o700)).map_err(std::io::Error::from)
+    }
+
+    /// Open or create `path` as a mode-0700 directory without following its leaf.
+    ///
+    /// Trailing separators are stripped before splitting the parent and leaf so a
+    /// symlink cannot hide behind a trailing slash. Missing parent directories are
+    /// created, and permission changes apply only to the returned descriptor.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `path` is empty or has a non-normal leaf, a symbolic
+    /// link or non-directory is encountered, or any filesystem operation fails.
+    #[cfg(unix)]
+    pub fn open_or_create_private_dir(path: &Path) -> std::io::Result<OwnedFd> {
+        let bytes = path.as_os_str().as_bytes();
+        let mut trimmed_len = bytes.len();
+        while trimmed_len > 1 && bytes[trimmed_len - 1] == b'/' {
+            trimmed_len -= 1;
+        }
+        let cleaned = Path::new(OsStr::from_bytes(&bytes[..trimmed_len]));
+        let invalid_path = || {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "private directory path '{}' has no normal leaf",
+                    path.display()
+                ),
+            )
+        };
+        if cleaned.as_os_str().is_empty() {
+            return Err(invalid_path());
+        }
+
+        let (parent, leaf) = if cleaned == Path::new("/") {
+            (Path::new("/"), ".")
+        } else {
+            let raw = cleaned.as_os_str().as_bytes();
+            let leaf_start = raw
+                .iter()
+                .rposition(|byte| *byte == b'/')
+                .map_or(0, |index| index + 1);
+            let raw_leaf = &raw[leaf_start..];
+            if raw_leaf.is_empty()
+                || raw_leaf == b"."
+                || raw_leaf == b".."
+                || !matches!(cleaned.components().next_back(), Some(Component::Normal(_)))
+            {
+                return Err(invalid_path());
+            }
+            let Some(leaf) = OsStr::from_bytes(raw_leaf).to_str() else {
+                return Err(invalid_path());
+            };
+            let parent = match cleaned.parent() {
+                Some(parent) if !parent.as_os_str().is_empty() => parent,
+                _ => Path::new("."),
+            };
+            (parent, leaf)
+        };
+
+        let parent_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        let parent_fd = match openat(CWD, parent, parent_flags, Mode::empty()) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) => {
+                std::fs::create_dir_all(parent)?;
+                openat(CWD, parent, parent_flags, Mode::empty()).map_err(std::io::Error::from)?
+            }
+            Err(error) => return Err(std::io::Error::from(error)),
+        };
+        let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let open_leaf = || {
+            openat(&parent_fd, leaf, dir_flags, Mode::empty()).map_err(|error| {
+                let is_symlink = match error {
+                    Errno::LOOP => true,
+                    Errno::NOTDIR => {
+                        statat(&parent_fd, leaf, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|stat| {
+                            RustixFileType::from_raw_mode(stat.st_mode) == RustixFileType::Symlink
+                        })
+                    }
+                    _ => false,
+                };
+                if is_symlink {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("private directory leaf '{leaf}' is a symlink"),
+                    )
+                } else {
+                    std::io::Error::from(error)
+                }
+            })
+        };
+        let dir_fd = match open_leaf() {
+            Ok(fd) => fd,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                match Self::mkdir_private_at(&parent_fd, leaf) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(error),
+                }
+                open_leaf()?
+            }
+            Err(error) => return Err(error),
+        };
+        fchmod(dir_fd.as_fd(), Mode::from_raw_mode(0o700)).map_err(std::io::Error::from)?;
+        let stat = fstat(dir_fd.as_fd()).map_err(std::io::Error::from)?;
+        if stat.st_mode & 0o077 != 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "private directory retains group or other permissions",
+            ));
+        }
+        Ok(dir_fd)
+    }
+
+    /// Open or create a regular lock file directly beneath a pinned directory.
+    ///
+    /// The returned file is opened read-write, non-blocking, and with close-on-exec
+    /// enabled. Symbolic links and non-regular entries are refused.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `file_name` is invalid, the entry cannot be opened
+    /// without following a symbolic link, or it is not a regular file.
+    #[cfg(unix)]
+    pub fn open_lock_file_in_dir(dir_fd: &OwnedFd, file_name: &str) -> std::io::Result<File> {
+        validate_at_file_name(file_name, "lock file name")?;
+        let fd = match openat(
+            dir_fd,
+            file_name,
+            OFlags::CREATE | OFlags::RDWR | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o600),
+        ) {
+            Ok(fd) => fd,
+            Err(Errno::LOOP) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "pinned lock file entry is a symlink",
+                ));
+            }
+            Err(error) => return Err(std::io::Error::from(error)),
+        };
+        let file = File::from(fd);
+        if !file.metadata()?.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "pinned lock file entry is not a regular file",
+            ));
+        }
+        Ok(file)
+    }
+
+    /// Read a pinned directory and inspect each entry with `SYMLINK_NOFOLLOW`.
+    ///
+    /// No entry is opened by an absolute or root-derived pathname. The returned
+    /// metadata describes symbolic links themselves rather than their targets.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the directory cannot be scanned or an entry cannot
+    /// be inspected through the pinned descriptor.
+    #[cfg(unix)]
+    pub fn read_dir_entries_in_dir(dir_fd: &OwnedFd) -> std::io::Result<Vec<PinnedDirEntry>> {
+        let scan_fd = openat(
+            dir_fd,
+            ".",
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(std::io::Error::from)?;
+        let mut reader = Dir::read_from(scan_fd.as_fd()).map_err(std::io::Error::from)?;
+        let mut entries = Vec::new();
+        while let Some(entry) = reader.read() {
+            let entry = entry.map_err(std::io::Error::from)?;
+            let name_bytes = entry.file_name().to_bytes();
+            if name_bytes == b"." || name_bytes == b".." {
+                continue;
+            }
+            let name = OsStr::from_bytes(name_bytes);
+            let stat =
+                statat(dir_fd, name, AtFlags::SYMLINK_NOFOLLOW).map_err(std::io::Error::from)?;
+            let byte_len = u64::try_from(stat.st_size).map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "pinned directory entry has a negative size",
+                )
+            })?;
+            let seconds = u64::try_from(stat.st_mtime).unwrap_or(0);
+            let nanoseconds = u32::try_from(stat.st_mtime_nsec)
+                .unwrap_or(0)
+                .min(999_999_999);
+            let modified = UNIX_EPOCH
+                .checked_add(Duration::new(seconds, nanoseconds))
+                .unwrap_or(UNIX_EPOCH);
+            entries.push(PinnedDirEntry {
+                name: name.to_os_string(),
+                is_regular_file: RustixFileType::from_raw_mode(stat.st_mode)
+                    == RustixFileType::RegularFile,
+                byte_len,
+                modified,
+            });
+        }
+        Ok(entries)
+    }
+
+    /// Unlink a regular file directly beneath a pinned directory.
+    ///
+    /// Returns `false` when the entry is already absent. Symbolic links and all
+    /// other non-regular entries are refused rather than unlinked.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `file_name` is invalid, metadata cannot be read, the
+    /// entry is not a regular file, or the descriptor-relative unlink fails.
+    #[cfg(unix)]
+    pub fn unlink_regular_in_dir(dir_fd: &OwnedFd, file_name: &str) -> std::io::Result<bool> {
+        validate_at_file_name(file_name, "unlink file name")?;
+        let stat = match statat(dir_fd, file_name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => stat,
+            Err(Errno::NOENT) => return Ok(false),
+            Err(error) => return Err(std::io::Error::from(error)),
+        };
+        if RustixFileType::from_raw_mode(stat.st_mode) != RustixFileType::RegularFile {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "pinned unlink entry is not a regular file",
+            ));
+        }
+        match unlinkat(dir_fd, file_name, AtFlags::empty()) {
+            Ok(()) => Ok(true),
+            Err(Errno::NOENT) => Ok(false),
+            Err(error) => Err(std::io::Error::from(error)),
+        }
+    }
+
+    /// Atomically replace one file beneath a pinned directory with mode `0o600`.
+    ///
+    /// The temporary file creation, permission change, data sync, rename, and
+    /// directory sync are all relative to the pinned directory descriptor.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `file_name` is invalid or any filesystem operation fails.
+    #[cfg(unix)]
+    pub fn write_atomic_in_dir(
+        dir_fd: &OwnedFd,
+        file_name: &str,
+        bytes: &[u8],
+    ) -> std::io::Result<()> {
+        validate_at_file_name(file_name, "atomic write file name")?;
+        let (temp_name, mut file) =
+            create_unique_temp_at(dir_fd.as_fd(), Mode::from_raw_mode(0o600))?;
+        let result = (|| -> std::io::Result<()> {
+            fchmod(file.as_fd(), Mode::from_raw_mode(0o600)).map_err(std::io::Error::from)?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            drop(file);
+            renameat(dir_fd, &temp_name, dir_fd, file_name).map_err(std::io::Error::from)?;
+            fsync(dir_fd).map_err(std::io::Error::from)
+        })();
+        if result.is_err() {
+            let _ = unlinkat(dir_fd, &temp_name, AtFlags::empty());
+        }
+        result
+    }
+
+    /// Open a regular file for reading directly beneath a pinned directory.
+    ///
+    /// Returns `Ok(None)` when the entry is absent. Symbolic links and non-regular
+    /// entries return an error, and the non-blocking, close-on-exec open cannot
+    /// stall on a FIFO.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `file_name` is invalid, the entry cannot be opened
+    /// without following a symbolic link, or it is not a regular file.
+    #[cfg(unix)]
+    pub fn open_regular_read_in_dir(
+        dir_fd: &OwnedFd,
+        file_name: &str,
+    ) -> std::io::Result<Option<File>> {
+        validate_at_file_name(file_name, "read file name")?;
+        let fd = match openat(
+            dir_fd,
+            file_name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) => return Ok(None),
+            Err(Errno::LOOP) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "pinned read entry is a symlink",
+                ));
+            }
+            Err(error) => return Err(std::io::Error::from(error)),
+        };
+        let file = File::from(fd);
+        if !file.metadata()?.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "pinned read entry is not a regular file",
+            ));
+        }
+        Ok(Some(file))
     }
 
     /// Walk `path`'s parent directories under the pinned workspace root using
@@ -1534,17 +1889,20 @@ fn write_temp_and_rename_at(
 }
 
 #[cfg(unix)]
-fn create_unique_temp_at(parent_fd: BorrowedFd<'_>, mode: Mode) -> HermesResult<(OsString, File)> {
+fn create_unique_temp_at(
+    parent_fd: BorrowedFd<'_>,
+    mode: Mode,
+) -> std::io::Result<(OsString, File)> {
     let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     for _ in 0..TEMP_FILE_MAX_ATTEMPTS {
         let name = OsString::from(next_temp_file_name());
         match openat(parent_fd, &name, flags, mode) {
             Ok(fd) => return Ok((name, File::from(fd))),
             Err(Errno::EXIST) => {}
-            Err(err) => return Err(std::io::Error::from(err).into()),
+            Err(err) => return Err(std::io::Error::from(err)),
         }
     }
-    Err(std::io::Error::from(Errno::EXIST).into())
+    Err(std::io::Error::from(Errno::EXIST))
 }
 
 #[cfg(unix)]

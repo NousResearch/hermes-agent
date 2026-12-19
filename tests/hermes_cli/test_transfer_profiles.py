@@ -744,6 +744,10 @@ def test_every_store_and_file_arrives_as_the_user_has_it(http, homes):
     with projects_db.connect_closing() as conn:  # the host's shared store: every agent's projects
         mine = {owner: projects_db.create_project(conn, name=f"{owner}-only", folders=[str(homes.source / owner)],
                                                   profile=owner) for owner in ("default", "alpha")}
+    with projects_db.connect_closing(alpha / "projects.db") as conn:  # alpha's file the store has not imported
+        legacy_id = projects_db.create_project(conn, name="alpha-legacy", folders=[str(alpha / "old")])
+    sender = {path.name: path.read_bytes() for path in homes.source.glob("projects.db*") if not path.name.endswith("-shm") and path.stat().st_size}
+    sender["legacy"] = (alpha / "projects.db").read_bytes()
     for home, store in ((alpha, "verification_evidence.db"), (alpha, "cron/executions.db"),
                         (homes.source, "memory_store.db")):
         (home / store).parent.mkdir(parents=True, exist_ok=True)
@@ -775,11 +779,14 @@ def test_every_store_and_file_arrives_as_the_user_has_it(http, homes):
     assert token in (copied / "config.yaml").read_text(encoding="utf-8")
     assert (copied / "attachments" / "keys.json").read_text(encoding="utf-8") == attachment
     assert (copied / "attachments" / "photo.db").read_bytes() == b"not a database"
+    assert {path.name: path.read_bytes() for path in homes.source.glob("projects.db*") if not path.name.endswith("-shm") and path.stat().st_size} | {
+        "legacy": (alpha / "projects.db").read_bytes()} == sender  # read, nothing written here
     homes.use(homes.target)
-    for owner, name in (("alpha", "alpha-two"), ("default", "laptop")):  # its own projects
+    for name, want in (("alpha-two", {(mine["alpha"], "alpha-only"), (legacy_id, "alpha-legacy")}),
+                       ("laptop", {(mine["default"], "default-only")})):  # its own projects, ids kept
         with projects_db.connect_closing(profile=name) as conn:
-            got = [(p.id, p.name) for p in projects_db.list_projects(conn, profile=name)]
-        assert got == [(mine[owner], f"{owner}-only")], name
+            got = {(p.id, p.name) for p in projects_db.list_projects(conn, profile=name)}
+        assert got == want, name
 
 
 def test_the_cli_offers_distinct_names_undoes_nothing_unknown_and_refuses_without_a_terminal():

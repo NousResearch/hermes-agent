@@ -297,6 +297,18 @@ async function verifyIndependentScrollAndFade(page: Page, label: string): Promis
 async function verifyCollapsedModes(page: Page, themeLabel: string): Promise<void> {
   await setRailCollapsed(page, true)
 
+  // A center click misses the transparent brand overlapping the right edge.
+  const wing = page.locator('button[data-slot="global-nav-badge"]')
+  const hits = await wing.evaluate(button => {
+    const { left, right, top, height } = button.getBoundingClientRect()
+
+    return [left - 2, left + 2, right - 2, right + 2].map(x =>
+      document.elementFromPoint(x, top + height / 2)?.closest('button') === button
+    )
+  })
+
+  expect(hits).toEqual([false, true, true, false])
+
   // Overflowing classic scrollbar (680h)
   await page.setViewportSize({ height: 680, width: 1280 })
   await waitForLayoutFrame(page)

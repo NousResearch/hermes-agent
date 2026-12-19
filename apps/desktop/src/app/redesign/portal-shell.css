@@ -423,6 +423,12 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   transform: translateX(var(--nav-label-x));
   white-space: nowrap;
 }
+/* The transparent brand slides 8px over the wing. Keep it out of both the
+   button's hit box and Electron's drag-region calculation when collapsed. */
+:root[data-shell='portal'] [data-collapsed='true'] .portal-nav-brand {
+  pointer-events: none;
+  transform: none;
+}
 :root[data-shell='portal'] [data-expanded='true'] .portal-nav-brand {
   text-overflow: ellipsis;
 }

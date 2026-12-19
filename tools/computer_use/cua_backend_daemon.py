@@ -185,7 +185,7 @@ def run_bundled_permission_host(app_path: str, *, probe_direct_capture: bool = F
             logger.warning("the cua-driver permission host in %s failed: %s", app_path,
                            (getattr(done, "stderr", "") or "").strip() or "no result")
             return None
-        with open(result_file, encoding="utf-8") as fh:
+        with open(result_file, encoding="utf-8-sig") as fh:
             status = json.load(fh).get("structuredContent")
         return status if isinstance(status, dict) else None
     except (OSError, ValueError, AttributeError) as exc:

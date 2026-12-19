@@ -359,3 +359,69 @@ def test_retry_ignores_adopted_unmapped_debt_when_probing_listeners(tmp_path, ac
     else:
         assert any(u["pid"] == pid and u["home"] == str(home) for u in token["unmapped"])
 
+
+@pytest.mark.parametrize("case", ["unanswered-stuck-acked-exited", "unanswered-stuck-acked-live", "unanswered-exits-acked-waits"])
+def test_infinite_ack_does_not_extend_unanswered_socket_exit_wait(tmp_path, action, monkeypatch, case):
+    pid = os.getpid()
+    acked_home, late_home = tmp_path / "acked", tmp_path / "late"
+    acked_home.mkdir()
+    late_home.mkdir()
+    fleet = {31: SimpleNamespace(profile="acked", path=acked_home),
+             pid: SimpleNamespace(profile="late", path=late_home)}
+    token = {"profiles": {"acked": 31, "late": pid}, "pause_id": "test-mixed-budget",
+             "identities": {"31": "ct:0.000", str(pid): record.identity()["ct"]}}
+    record.mark_stop_requested(token, fleet)
+    expected_bound = resolve_shutdown_watchdog_delay(0.0) + 15.0
+    waits = []
+    relaunches = []
+
+    def exchange(path, verb, **kwargs):
+        if path == acked_home:
+            return {"pid": 31, "active_agents": 0, "active_work": [], "pausing": True, "drain_timeout": float("inf")}, True
+        if verb == "pause-for-update":
+            return None, True
+        return {"pid": pid, "active_agents": 0, "active_work": []}, True
+
+    def wait(pids, timeout):
+        waits.append((list(pids), timeout))
+        if len(waits) == 1:
+            if case == "unanswered-stuck-acked-exited":
+                return {pid}
+            if case == "unanswered-stuck-acked-live":
+                return {31, pid}
+            return {31}
+        return set()
+
+    is_live = record.identity_is_live
+    monkeypatch.setattr(record, "identity_is_live",
+                        lambda ident: (case != "unanswered-stuck-acked-exited") if str(ident["pid"]) == "31" else is_live(ident))
+
+    def resume(ready):
+        relaunches.append(dict(ready["profiles"]))
+        ready.update(profiles={}, resume_needed=False)
+
+    monkeypatch.setattr("gateway.control_socket.query_gateway_control_checked", exchange)
+    monkeypatch.setattr("hermes_cli.main._venv_launcher_ancestors", lambda pids: [])
+    monkeypatch.setattr("hermes_cli.main._wait_for_windows_update_gateway_exit", wait)
+    monkeypatch.setattr("gateway.status.terminate_pid", lambda *a, **k: pytest.fail("unexpected termination"))
+    monkeypatch.setattr(windows, "_resume_windows_gateways_after_update", resume)
+
+    if case == "unanswered-exits-acked-waits":
+        profiles = windows._stop_windows_gateways([31, pid], fleet, set(), [], [], intended=token)
+        assert profiles == {"acked": 31, "late": pid}
+        assert waits == [([31, pid], expected_bound), ([31], float("inf"))]
+        assert relaunches == []
+    else:
+        with pytest.raises(windows._SocketPauseFailed):
+            windows._stop_windows_gateways([31, pid], fleet, set(), [], [], intended=token)
+        assert waits == [([31, pid], expected_bound)]
+        body = record.read()
+        assert body and body["owner"] == record.UNOWNED
+        owed = body["token"]
+        if case == "unanswered-stuck-acked-exited":
+            assert relaunches == [{"acked": 31}]
+            assert owed["profiles"] == {"late": pid}
+        else:
+            assert relaunches == []
+            assert owed["profiles"] == {"acked": 31, "late": pid}
+        assert str(pid) in owed["stop_prepared"] and str(pid) not in owed["stop_sent"]

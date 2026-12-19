@@ -1519,10 +1519,8 @@ export function useVoiceConversation({
   }, [ackGate, consumePendingResponse, releaseCapture, timing])
 
   const stopTurn = useCallback(() => {
-    if (statusRef.current === 'listening') {
-      void handleTurn(true)
-    }
-  }, [handleTurn])
+    void end()
+  }, [end])
 
   const resumeRunningTurn = useCallback(async () => {
     // Unmuted mid-task: mute closed the mic and the interruption listener. Reopen the mic and go

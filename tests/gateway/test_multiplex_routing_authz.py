@@ -356,7 +356,7 @@ def test_off_loop_refresh_config_backend_unavailable_does_not_crash_loop_and_cle
     from hermes_cli.config_backend import ConfigBackendUnavailable
     from hermes_constants import hermes_home_key
 
-    team_b, source, _pulls = _vault_allowlist(mux, monkeypatch)
+    team_b, _source, _pulls = _vault_allowlist(mux, monkeypatch)
 
     async def _run():
         async with prefetch.prefetched_profile_scopes([team_b]):
@@ -388,7 +388,7 @@ def test_async_auth_does_not_admit_on_stale_policy_when_preparation_fails(mux, m
     from hermes_cli import env_loader
     from hermes_cli.config_backend import ConfigBackendUnavailable
 
-    team_b, source, _pulls = _vault_allowlist(mux, monkeypatch)
+    team_b, _source, _pulls = _vault_allowlist(mux, monkeypatch)
 
     async def _run():
         async with prefetch.prefetched_profile_scopes([team_b]):

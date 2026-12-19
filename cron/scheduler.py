@@ -1871,6 +1871,8 @@ def _run_agent_with_watchdog(
     def _abort_if_fire_claim_lost() -> None:
         if cancel_event is None or not cancel_event.is_set():
             return
+        if isinstance(cancel_event, _CombinedCancelEvent) and not cancel_event.non_transport_fired:
+            return
         reason = cancel_reason(cancel_event)
         if agent is not None and hasattr(agent, "interrupt"):
             agent.interrupt(f"Cron run stopped: {reason}")
@@ -2848,7 +2850,7 @@ class _FireOwnership:
         # while an operator cancel is a real outcome this run records itself.
         # What ``run_job`` receives as its ``cancel_event``: any source cancels the run.
         self.cancel_event: Optional[_CancelEventLike] = (
-            _CombinedCancelEvent(claim_lost, transport_cancel, operator_cancel)
+            _CombinedCancelEvent(claim_lost, transport_cancel, operator_cancel, transport_event=transport_cancel)
             if claim_lost is not None or transport_cancel is not None or operator_cancel is not None
             else None)
         claim = job.get("fire_claim")

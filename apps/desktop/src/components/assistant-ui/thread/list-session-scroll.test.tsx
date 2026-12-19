@@ -1195,6 +1195,8 @@ describe('list session-scroll restore', () => {
   })
 
   it.each([false, true])('restores a running chat through delayed backfill unless the reader takes over (%s)', async takeover => {
+    const observer = installRecordingResizeObserver()
+    let rowTop = 400
     const messages = sessionMessages('busy', 12)
     Object.assign(messages[1]!.metadata.custom, { rowId: 42 })
     const pending = { olderAvailable: true, expandWindow: () => new Promise<boolean>(() => {}) }
@@ -1205,7 +1207,7 @@ describe('list session-scroll restore', () => {
     const vp = viewportEl(container)
     const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
       return this.dataset.replyRowId === '42'
-        ? new DOMRect(0, 400 - vp.scrollTop, 500, 400)
+        ? new DOMRect(0, rowTop - vp.scrollTop, 500, 400)
         : new DOMRect(0, 0, 500, CLIENT_H)
     })
     try {
@@ -1218,6 +1220,16 @@ describe('list session-scroll restore', () => {
           vp.dispatchEvent(new Event('scroll'))
         })
       }
+      // Deliver the first landing's scroll before another commit can reapply the target.
+      let top = vp.scrollTop
+      Object.defineProperty(vp, 'scrollTop', {
+        configurable: true,
+        get: () => top,
+        set(value: number) {
+          top = value
+          queueMicrotask(() => vp.dispatchEvent(new Event('scroll')))
+        }
+      })
       scrollHeightValue = 2600
       rerender(chat(messages))
       await waitFor(() => expect(container.querySelector('[data-reply-row-id="42"]')).not.toBeNull())
@@ -1225,7 +1237,14 @@ describe('list session-scroll restore', () => {
       // An intervening wheel gesture instead keeps its position on the old
       // page, moved down by the 1600px of prepended content.
       expect(vp.scrollTop).toBe(takeover ? 1720 : 300)
+      // Deferred growth above the reply should still be covered by restore
+      // unless the reader took over.
+      rowTop += 200
+      scrollHeightValue += 200
+      act(() => observer.deliverContentResize())
+      expect(vp.scrollTop).toBe(takeover ? 1720 : 500)
     } finally {
+      observer.restore()
       rect.mockRestore()
     }
   })

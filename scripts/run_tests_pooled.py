@@ -439,12 +439,13 @@ def execute_pooled_work(
 ) -> None:
     """Run *files* in pooled batches + isolated quarantine and emit outcomes to *on_file_result*."""
     durations = runner_mod._load_durations(repo_root)
+    pooled_durations = {key.replace("\\", "/"): duration for key, duration in durations.items()}
     batch_size = getattr(args, "batch_size", None) or DEFAULT_BATCH_SIZE
     shuffle_raw = getattr(args, "shuffle", None)
     shuffle_seed = str(shuffle_raw) if shuffle_raw else None
     strict_pooled = bool(getattr(args, "strict_pooled", False))
 
-    isolated, batches = plan_pooled_batches(files, durations, repo_root, batch_size=batch_size)
+    isolated, batches = plan_pooled_batches(files, pooled_durations, repo_root, batch_size=batch_size)
     print(
         f"Pooled mode: {len(batches)} batches ({len(files) - len(isolated)} files, batch_size={batch_size}) "
         f"+ {len(isolated)} isolated files with -j {args.jobs}"
@@ -454,7 +455,7 @@ def execute_pooled_work(
 
     def _exec_batch(batch: list[Path]) -> list[FileOutcome]:
         try:
-            est_sum = sum(float(durations.get(_rel_posix(p, repo_root), 1.0)) for p in batch)
+            est_sum = sum(float(pooled_durations.get(_rel_posix(p, repo_root), 1.0)) for p in batch)
             batch_timeout = max(float(args.file_timeout), est_sum * 3.0 + 180.0)
             _, rc, out, report, wall = _run_one_batch(
                 runner_mod, batch, pytest_passthrough, repo_root, batch_timeout, shuffle_seed,

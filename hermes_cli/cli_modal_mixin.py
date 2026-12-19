@@ -1156,6 +1156,10 @@ class CLIModalMixin:
         if result is not _TIMED_OUT:
             self._clarify_deadline = None
             outcome = "cancelled" if result is None else "submitted"
+            # Locking the last answer (or an interrupt) cleared _clarify_state without a repaint, and
+            # the repaint is what re-syncs the OSC 7501 status: without it the terminal keeps showing
+            # "blocked" until the turn ends. Same teardown as the timeout path below.
+            self._clarify_teardown()
             return {"answers": dict(state["answers"]), "outcome": outcome}
         partial = dict(state["answers"])
         self._clarify_teardown()

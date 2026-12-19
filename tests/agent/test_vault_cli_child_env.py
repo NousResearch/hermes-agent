@@ -125,6 +125,31 @@ def test_op_whoami_probe_gets_only_allowlisted_env(monkeypatch):
 
 
 @pytest.mark.usefixtures("provider_env")
+def test_op_child_env_defaults_a_missing_or_empty_session_bus_address(monkeypatch):
+    # op links godbus: with no session-bus address it forks a dbus-launch nobody
+    # reaps — one orphan dbus-daemon (each pinning an inotify instance) per CLI
+    # call. The child must always carry a non-empty address.
+    monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
+    seen = _capture(monkeypatch, op_cli, stdout="me@example")
+    assert op_cli._op_whoami(Path("/fake/op"), "") == "me@example"
+    _assert_no_provider_keys(seen[-1])
+    assert seen[-1]["DBUS_SESSION_BUS_ADDRESS"] == "unix:path=/nonexistent"
+
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "")  # an empty value leaks the autolaunch too
+    assert op_cli._op_whoami(Path("/fake/op"), "") == "me@example"
+    assert seen[-1]["DBUS_SESSION_BUS_ADDRESS"] == "unix:path=/nonexistent"
+
+
+@pytest.mark.usefixtures("provider_env")
+def test_op_child_env_passes_the_parent_session_bus_address_through(monkeypatch):
+    # A desktop parent's real session bus reaches op unchanged (no dead default).
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus")
+    seen = _capture(monkeypatch, op_cli, stdout="me@example")
+    assert op_cli._op_whoami(Path("/fake/op"), "") == "me@example"
+    assert seen[-1]["DBUS_SESSION_BUS_ADDRESS"] == "unix:path=/run/user/1000/bus"
+
+
+@pytest.mark.usefixtures("provider_env")
 def test_version_probes_get_no_credentials(monkeypatch):
     monkeypatch.setenv("BWS_ACCESS_TOKEN", "0.ambient")
     monkeypatch.setenv("OP_SERVICE_ACCOUNT_TOKEN", "ops.ambient")

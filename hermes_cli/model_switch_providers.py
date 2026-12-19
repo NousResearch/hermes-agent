@@ -952,10 +952,7 @@ class _PickerBuild:
             api_key, api_url, native_provider, has_explicit_models,
             headers=headers, api_mode=api_mode, probe_live=probe_live,
             discovery_allowed=discovery_allowed, fast_custom_probe=self.resolved_fast_custom_probe,
-            warm_cache_misses=(
-                self.non_blocking_catalogs and self.for_picker
-                and (not is_current or self.probe_current_custom_provider)
-            ))
+            warm_cache_misses=self.non_blocking_catalogs and self.for_picker)
         return discovered, native_catalog_empty, probe_live
 
 
@@ -1241,10 +1238,7 @@ def _lap_bare_custom_row(b: _PickerBuild, custom_providers: list | None) -> None
             probe_live=bool(b.refresh or (b.probe_current_custom_provider and is_current)),
             discovery_allowed=True,
             fast_custom_probe=b.resolved_fast_custom_probe,
-            warm_cache_misses=(
-                b.non_blocking_catalogs and b.for_picker
-                and b.probe_current_custom_provider and is_current
-            ))
+            warm_cache_misses=b.non_blocking_catalogs and b.for_picker)
         if discovered is not None:
             models = discovered
     except Exception:
@@ -1397,7 +1391,7 @@ def list_authenticated_providers(
     ``force_fresh_nous_tier`` bypasses the short Nous tier cache (account-sensitive flows only);
     ``refresh`` busts the model-id disk cache up front (explicit user action only);
     ``probe_custom_providers`` enables live ``/models`` discovery for saved custom endpoints (CLI
-    true, GUI false); ``probe_current_custom_provider`` probes only the selected custom endpoint.
+    true, GUI false); ``probe_current_custom_provider`` allows inline probes of the selected endpoint; non-blocking picker cache misses may still refresh it in the background.
     ``non_blocking_catalogs`` is the GUI read path (``model.options``): provider catalogs come from
     the disk cache only and stale/missing ones warm in the background, so a degraded provider
     never stalls the picker (#114215). ``fast_custom_probe`` overrides the custom-endpoint

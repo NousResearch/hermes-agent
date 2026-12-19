@@ -12,6 +12,8 @@ import json
 import threading
 import time
 
+import pytest
+
 import hermes_cli.models as models_mod
 from hermes_cli.inventory import build_model_options_payload, load_picker_context
 from hermes_cli.config import save_config
@@ -93,6 +95,99 @@ def test_explicit_refresh_still_probes_providers(monkeypatch, tmp_path):
     assert _DEAD_PROVIDER in live_calls, "an explicit refresh must still probe provider catalogs"
     assert "live-model" in _row(payload, _DEAD_PROVIDER)["models"]
     _drain_background_warms()
+
+
+@pytest.mark.parametrize("endpoint_kind", ["named", "bare"])
+def test_current_custom_catalog_warms_for_nonblocking_messaging_picker(
+    monkeypatch, tmp_path, endpoint_kind
+):
+    """The messaging picker warms its current custom endpoint without inline probes."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
+    monkeypatch.setattr("agent.models_dev.PROVIDER_TO_MODELS_DEV", {})
+    monkeypatch.setattr("hermes_cli.providers.HERMES_OVERLAYS", {})
+    from hermes_cli import model_switch_providers
+
+    refresh_started = threading.Event()
+    release_refresh = threading.Event()
+    refresh_calls = []
+
+    def fetch_picker_catalog(*_args, **kwargs):
+        refresh_calls.append((threading.current_thread().name, kwargs.get("cache")))
+        refresh_started.set()
+        assert release_refresh.wait(timeout=15), "catalog test did not release its refresh"
+        return ["remote-model-a", "remote-model-b"]
+
+    monkeypatch.setattr(
+        model_switch_providers, "_fetch_picker_live_models", fetch_picker_catalog
+    )
+    if endpoint_kind == "named":
+        current_provider = "mylocal"
+        user_providers = {
+            current_provider: {
+                "name": "My Local",
+                "base_url": "https://catalog.example/v1",
+                "api_key": "fixture-key",
+            },
+        }
+    else:
+        current_provider = "custom"
+        user_providers = {}
+        save_config({
+            "model": {
+                "default": "current-model",
+                "provider": current_provider,
+                "base_url": "https://catalog.example/v1",
+                "api_key": "fixture-key",
+            },
+        })
+
+    def list_providers():
+        return model_switch_providers.list_picker_providers(
+            current_provider=current_provider,
+            current_base_url="https://catalog.example/v1",
+            current_model="current-model",
+            user_providers=user_providers,
+            custom_providers=[],
+            include_moa=False,
+            probe_custom_providers=False,
+            probe_current_custom_provider=False,
+            non_blocking_catalogs=True,
+        )
+
+    picker_returned = threading.Event()
+    result = {}
+
+    def open_picker():
+        result["rows"] = list_providers()
+        picker_returned.set()
+
+    opener = threading.Thread(target=open_picker, daemon=True)
+    try:
+        opener.start()
+        started_while_opening = refresh_started.wait(timeout=10)
+        returned_while_refresh_blocked = picker_returned.wait(timeout=5)
+    finally:
+        release_refresh.set()
+        if opener.ident is not None:
+            opener.join(timeout=10)
+
+    assert not opener.is_alive(), "picker thread did not finish after the refresh was released"
+    assert started_while_opening, "the current custom provider's cold catalog was not warmed"
+    assert returned_while_refresh_blocked, "the messaging picker waited for the current endpoint"
+    assert len(refresh_calls) == 1
+    assert refresh_calls[0][0].startswith("model-cache-swr-")
+    assert refresh_calls[0][1] is False
+    first_row = next(row for row in result["rows"] if row["slug"] == current_provider)
+    assert first_row["is_current"] is True
+    assert first_row["models"] == ["current-model"]
+
+    from hermes_cli import models_cache_lock
+    wait_until(lambda: not models_cache_lock._refresh_inflight, what="current catalog refresh finished")
+
+    refreshed_row = next(row for row in list_providers() if row["slug"] == current_provider)
+    assert "remote-model-a" in refreshed_row["models"]
+    assert "remote-model-b" in refreshed_row["models"]
 
 
 def test_cold_custom_catalog_warms_after_nonblocking_picker_open(monkeypatch, tmp_path):

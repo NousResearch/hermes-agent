@@ -282,7 +282,11 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
   const pendingSecret = useRef<null | Record<string, string>>(null)
   const draft = useDraftGeneration()
 
-  const { data: sourcesData, isPending: sourcesPending } = useQuery({
+  const {
+    data: sourcesData,
+    isError: sourcesFailed,
+    isPending: sourcesPending
+  } = useQuery({
     enabled: gatewayState === 'open',
     queryKey: VAULT_SOURCES_QUERY_KEY,
     // Manager detection can change while this settings page is closed. Mark this
@@ -368,12 +372,13 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
     }
   }, [error, v.loadFailed])
 
-  // A manager the sources poll reports locked shows no logins, even when refetching the list failed.
+  // A password manager's logins show only while the latest sources read confirms it unlocked, so a
+  // manager that locked by itself drops out even when refetching the list (or the sources) failed.
   const items = useMemo(() => {
-    const locked = new Set(externalSources.filter(s => !s.unlocked).map(s => s.name))
+    const unlocked = new Set(sourcesFailed ? [] : externalSources.filter(s => s.unlocked).map(s => s.name))
 
-    return (data ?? []).filter(item => !item.backend || !locked.has(item.backend))
-  }, [data, externalSources])
+    return (data ?? []).filter(item => !item.backend || item.backend === 'local' || unlocked.has(item.backend))
+  }, [data, externalSources, sourcesFailed])
 
   // Clears the secret fields with the rest of the form — the password/CVC
   // never outlive the dialog.

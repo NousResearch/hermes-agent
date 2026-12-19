@@ -2,25 +2,7 @@ name: threat-rules
 title: Threat Rules
 repo: https://github.com/1nc0gn30/hermes-threat-rules
 sha: 5f237376c7e02a43f79458966fefd438afcbd949
-description: >-
-  Offline YARA/YARA-X (with strict modifier, module-import, and reserved-keyword lints)
-  and Sigma (with structured MITRE ATT&CK tactic/technique extraction) threat-detection
-  rule validator, deterministic SIEM query translator (Splunk SPL, Microsoft Sentinel KQL,
-  Elastic Lucene, grep), budgeted structured log event evaluator with unseen-field
-  blind-spot reporting, and opt-in passive post_tool_call IOC watch observer with
-  /threat-rules slash command (status, stats, targets, help; 4 tools, 1 hook, 1 skill;
-  stdlib-only, offline). Disclosure — local-only with zero network calls or background
-  daemons; threat_eval_events enforces a total wall-clock evaluation budget across all
-  events (50-5000 ms, default 2000 ms) and lazily spawns a short-lived local isolated
-  Python worker subprocess (python -I -B _regex_worker.py with a minimal allowlisted
-  environment stripping host secrets) only when a Sigma rule uses |re regex predicates,
-  enforcing a hard per-match timeout (25-2000 ms, default 250 ms) and killing/reaping the
-  worker process group on expiry or budget exhaustion; post_tool_call passive IOC watch is
-  off by default (passive_ioc_watch: false) and never blocks tool calls; when enabled it
-  reads local keywords from <HERMES_HOME>/plugin-data/threat-rules/watchlist.json and
-  writes aggregate match counts (never raw secrets; previews pass through
-  ctx.redact_text(force=True)) to <HERMES_HOME>/plugin-data/threat-rules/matches.json
-  (0600, symlink-refused).
+description: "Offline YARA/YARA-X (with strict modifier, module-import, and reserved-keyword lints) and Sigma (with structured MITRE ATT&CK tactic/technique extraction) threat-detection rule validator, deterministic SIEM query translator (Splunk SPL, Microsoft Sentinel KQL, Elastic Lucene, grep), budgeted structured log event evaluator with unseen-field blind-spot reporting, and opt-in passive post_tool_call IOC watch observer with /threat-rules slash command (status, stats, targets, help; 4 tools, 1 hook, 1 skill; stdlib-only, offline). Disclosure — Offline. Event evaluation may start a short-lived local Python regex worker. The agent can request redacted matched event snapshots. Optional monitoring checks tool arguments and results against a local watchlist; matches.json stores counts plus the last 50 matches with times, tool names, keyword labels and up to 160 characters of redacted preview. Redaction may miss sensitive text."
 maintainer: 1nc0gn30
 tier: community
 category: tools

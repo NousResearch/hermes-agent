@@ -380,6 +380,9 @@ export const en: Translations = {
   },
 
   fileMenu: {
+    openWith: 'Open With…',
+    openWithDefault: 'default',
+    openWithOther: 'Other…',
     revealFinder: 'Reveal in Finder',
     revealExplorer: 'Reveal in File Explorer',
     revealFileManager: 'Open containing folder',

@@ -203,6 +203,31 @@ async def test_generic_unavailable_response_counts_as_completed(adapter):
 
 
 @pytest.mark.asyncio
+async def test_backfill_only_charges_an_attempt_for_the_mixed_forward(adapter, monkeypatch):
+    adapter.config.extra["draft_markers"] = ["Draft"]
+    adapter.config.extra["free_response_channels"] = ["123"]
+    draft = SimpleNamespace(content="Draft: private notes", attachments=[])
+    private = make_message(message_id=1, content="")
+    private.message_snapshots = [draft]
+    mixed = make_message(message_id=2, content="")
+    mixed.message_snapshots = [draft, SimpleNamespace(content="Public summary", attachments=[])]
+
+    async def candidates(_channels):
+        yield private
+        yield mixed
+
+    monkeypatch.setattr(adapter, "_iter_missed_message_backfill_candidates", candidates)
+    monkeypatch.setattr(adapter, "_missed_message_backfill_channels", lambda: {"123"})
+    await adapter._run_missed_message_backfill()
+
+    attempts = adapter._with_discord_recovery_db(
+        lambda conn: dict(conn.execute("SELECT message_id, attempts FROM discord_messages"))
+    )
+    assert attempts == {"1": 0, "2": 1}
+    adapter._handle_message.assert_awaited_once_with(mixed, role_authorized=False, recovered=True)
+
+
+@pytest.mark.asyncio
 async def test_run_backfill_dispatches_unaddressed_messages(adapter, monkeypatch):
     bot_user = adapter._client.user
     message = make_message(

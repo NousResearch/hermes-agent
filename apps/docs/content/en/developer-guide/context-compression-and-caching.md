@@ -384,8 +384,9 @@ auxiliary model now fits.
 
 `compression.model_thresholds` lets you trigger compaction at different points
 depending on the active model — useful when you swap between models with very
-different context windows (e.g. a 1M-context model can compress later while a
-128K model should compress earlier):
+different context windows or pricing tiers (e.g. capping a 1M-context model with
+>200K tiered pricing at a lower fraction such as `0.25` while keeping flat-priced
+1M models higher or tuning smaller-window models separately):
 
 ```yaml
 compression:

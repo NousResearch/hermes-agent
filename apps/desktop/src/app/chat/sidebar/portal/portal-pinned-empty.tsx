@@ -1,19 +1,10 @@
 import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
 import { redesignCopy } from '@/i18n/redesign-copy'
-import type { BundledLocale } from '@/i18n/types'
 
 const copy = {
-  en: ['Pin your go-to chats.', 'Drop a chat here to pin it.'],
-  de: ['Wichtige Chats anpinnen.', 'Chat hierher ziehen zum Anpinnen.'],
-  es: ['Fija tus chats habituales.', 'Arrastra un chat aquí para fijarlo.'],
-  fr: ['Épinglez vos conversations favorites.', 'Glissez une conversation ici pour l’épingler.'],
-  ja: ['よく使うチャットをピン留め。', 'チャットをここにドロップしてピン留め。'],
-  zh: ['置顶常用聊天。', '将聊天拖到此处即可置顶。'],
-  'zh-hant': ['釘選常用聊天。', '將聊天拖到此處即可釘選。'],
-  ru: ['Закрепите нужные чаты.', 'Перетащите чат сюда, чтобы закрепить.'],
-  ar: ['ثبّت محادثاتك المفضلة.', 'أسقط محادثة هنا لتثبيتها.']
-} satisfies Record<BundledLocale, [string, string]>
+  en: ['Pin your go-to chats.', 'Drop a chat here to pin it.']
+} satisfies { en: [string, string] }
 
 export const pinnedEmptyCopy = redesignCopy('pinnedEmpty', copy)
 

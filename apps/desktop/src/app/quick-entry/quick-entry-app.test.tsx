@@ -5,6 +5,7 @@ import { StrictMode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { QuickEntryStatePush } from '@/store/quick-entry'
+import { registerLegacyLocale } from '@/test/legacy-locales'
 
 import { QuickEntryApp } from './quick-entry-app'
 
@@ -12,6 +13,7 @@ const initialHermesDesktop = window.hermesDesktop
 
 describe('QuickEntryApp', () => {
   let pushState: ((payload: QuickEntryStatePush) => void) | undefined
+  let disposeLocale: (() => void) | undefined
 
   beforeEach(() => {
     pushState = undefined
@@ -32,6 +34,8 @@ describe('QuickEntryApp', () => {
 
   afterEach(() => {
     cleanup()
+    disposeLocale?.()
+    disposeLocale = undefined
     window.hermesDesktop = initialHermesDesktop
     vi.restoreAllMocks()
   })
@@ -119,6 +123,8 @@ describe('QuickEntryApp', () => {
   })
 
   it('uses the primary locale for the picker and an expired capture without resetting the draft', async () => {
+    // Japanese arrives the way an installed language pack does.
+    disposeLocale = registerLegacyLocale('ja')
     Object.assign(window.hermesDesktop!.quickEntry!, {
       listWindows: async () => ({ ok: true, windows: [] }),
       submit: async () => ({ code: 'window-expired', ok: false, message: 'That window capture expired.' })

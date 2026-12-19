@@ -8,14 +8,16 @@ import { useBelowBreakpoint } from "@nous-research/ui/hooks/use-below-breakpoint
 import { useI18n } from "@/i18n/context";
 import { LOCALE_META } from "@/i18n";
 import type { Locale } from "@/i18n";
+import { errorMessage } from "@/lib/api-error";
 import { cn } from "@/lib/utils";
 
 /**
  * Language picker — shows the current language's endonym, opens a dropdown
- * of all supported locales when clicked.  Persists choice to localStorage via
- * the I18n context.
+ * of all supported locales when clicked.  Picking a non-English language installs
+ * its language pack first (the I18n context does it); the dropdown stays open
+ * with the error when that fails. Persists choice to localStorage via the context.
  *
- * Replaces the older two-state EN↔ZH toggle now that we ship 16 locales
+ * Replaces the older two-state EN↔ZH toggle now that we offer 16 locales
  * (en, zh, zh-hant, ja, de, es, fr, tr, uk, af, ko, it, ga, pt, ru, hu).
  *
  * No country flags by design — languages aren't countries, and flag pairings
@@ -28,8 +30,10 @@ import { cn } from "@/lib/utils";
  * bottom sheet portaled to `document.body` instead of an anchored dropdown.
  */
 export function LanguageSwitcher({ collapsed = false, dropUp = false }: LanguageSwitcherProps) {
-  const { locale, setLocale, t } = useI18n();
+  const { locale, setLocale: switchLocale, t } = useI18n();
   const [open, setOpen] = useState(false);
+  const [pending, setPending] = useState<Locale | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const narrowViewport = useBelowBreakpoint(640);
@@ -59,6 +63,21 @@ export function LanguageSwitcher({ collapsed = false, dropUp = false }: Language
   }, [open, useMobileSheet]);
 
   const current = LOCALE_META[locale];
+  const setLocale = (code: Locale) => {
+    setPending(code);
+    setFailure(null);
+    switchLocale(code).then(
+      () => setOpen(false),
+      (err: unknown) => setFailure(
+        (t.language.installFailed ?? "")
+          .replace("{name}", LOCALE_META[code].name)
+          .replace("{error}", errorMessage(err)),
+      ),
+    ).finally(() => setPending(null));
+  };
+  const status = pending
+    ? (t.language.installing ?? "").replace("{name}", LOCALE_META[pending].name)
+    : failure;
   const allLocales = Object.entries(LOCALE_META) as Array<[Locale, typeof current]>;
   const sheetTitle = t.language.switchTo;
 
@@ -96,8 +115,10 @@ export function LanguageSwitcher({ collapsed = false, dropUp = false }: Language
             <LanguageSwitcherOptions
               allLocales={allLocales}
               locale={locale}
+              pending={pending}
               setLocale={setLocale}
               setOpen={setOpen}
+              status={status}
             />
           </div>
         </BottomSheet>
@@ -123,8 +144,10 @@ export function LanguageSwitcher({ collapsed = false, dropUp = false }: Language
             <LanguageSwitcherOptions
               allLocales={allLocales}
               locale={locale}
+              pending={pending}
               setLocale={setLocale}
               setOpen={setOpen}
+              status={status}
             />
           </div>
         );
@@ -137,11 +160,18 @@ export function LanguageSwitcher({ collapsed = false, dropUp = false }: Language
 function LanguageSwitcherOptions({
   allLocales,
   locale,
+  pending,
   setLocale,
   setOpen,
+  status,
 }: LanguageSwitcherOptionsProps) {
   return (
     <>
+      {status && (
+        <p className="px-3 py-1.5 text-xs text-muted-foreground" role="status">
+          {status}
+        </p>
+      )}
       {allLocales.map(([code, meta]) => {
         const selected = code === locale;
 
@@ -155,9 +185,10 @@ function LanguageSwitcherOptions({
               selected ? "font-semibold text-foreground" : "text-muted-foreground",
             )}
             key={code}
+            disabled={pending !== null}
             onClick={() => {
-              setLocale(code);
-              setOpen(false);
+              if (code === locale) setOpen(false);
+              else setLocale(code);
             }}
             role="option"
             type="button"
@@ -175,8 +206,10 @@ function LanguageSwitcherOptions({
 interface LanguageSwitcherOptionsProps {
   allLocales: Array<[Locale, (typeof LOCALE_META)[Locale]]>;
   locale: Locale;
+  pending: Locale | null;
   setLocale: (code: Locale) => void;
   setOpen: (open: boolean) => void;
+  status: string | null;
 }
 
 interface LanguageSwitcherProps {

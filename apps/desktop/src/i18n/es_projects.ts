@@ -53,7 +53,7 @@ export const esProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   newWorktreeTitle: 'Nuevo worktree',
   newWorktreeDesc: 'Asigna un nombre a la rama de este worktree.',
   branchPlaceholder: 'p.ej. mi-característica',
-  branchOff: () => ({ after: '', before: 'ramificar desde ' }),
+  branchOffBase: 'ramificar desde {0}',
   baseBranchPlaceholder: 'Buscar ramas…',
   baseBranchNone: 'No se encontraron ramas',
   startWorkFailed: 'No se pudo crear el worktree',

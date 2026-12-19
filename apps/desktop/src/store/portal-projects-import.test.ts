@@ -20,6 +20,7 @@ vi.mock('@/store/gateway', async importOriginal => ({
 }))
 
 import { portalProjectsCopy } from '@/app/chat/sidebar/portal/portal-projects-copy'
+import { registerAppLocale } from '@/i18n/registry'
 import { setRuntimeI18nLocale } from '@/i18n/runtime'
 import { $notifications } from '@/store/notifications'
 import {
@@ -192,6 +193,10 @@ describe('legacy localStorage project membership import', () => {
 })
 
 it('reports the import in the selected language', async () => {
+  // French arrives as a language pack translating this module's `redesign.portalProjects` copy.
+  const disposeFrench = registerAppLocale('fr', {
+    translations: { 'redesign.portalProjects.importDone': '{0} classement(s) de projet synchronisé(s).' }
+  })
   setRuntimeI18nLocale('fr')
 
   try {
@@ -210,9 +215,11 @@ it('reports the import in the selected language', async () => {
 
     await importLegacyPortalProjectMemberships(owner)
 
+    expect(portalProjectsCopy('fr').importDone(1)).toBe('1 classement(s) de projet synchronisé(s).')
     expect($notifications.get().map(item => item.message)).toContain(portalProjectsCopy('fr').importDone(1))
   } finally {
     setRuntimeI18nLocale('en')
+    disposeFrench()
   }
 })
 

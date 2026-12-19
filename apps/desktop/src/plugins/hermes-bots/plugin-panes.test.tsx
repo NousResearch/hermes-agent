@@ -27,6 +27,7 @@ import { bindBotsPaneToShell } from '@/app/contrib/bots-pane-shell'
 // The app provider the plugin's tab label renders under; a plugin test may reach it.
 import { I18nProvider } from '@/i18n'
 import { $shellChoice, setPortalPreferred } from '@/store/shell-variant'
+import { registerLegacyLocale } from '@/test/legacy-locales'
 
 import type * as DataModule from './data'
 import type * as RoutingModule from './routing'
@@ -189,11 +190,17 @@ describe('the Bots pane dock', () => {
         </I18nProvider>
       )
 
-    expect(inLocale('en')).toBeTruthy()
-    expect(inLocale('ru')).not.toBe(inLocale('en'))
+    // Russian renders from an installed pack, the way a non-English UI arrives.
+    const disposeRu = registerLegacyLocale('ru')
 
-    harness.dispose()
-    $shellChoice.set(null)
+    try {
+      expect(inLocale('en')).toBeTruthy()
+      expect(inLocale('ru')).not.toBe(inLocale('en'))
+    } finally {
+      disposeRu()
+      harness.dispose()
+      $shellChoice.set(null)
+    }
   })
 })
 

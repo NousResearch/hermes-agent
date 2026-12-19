@@ -44,11 +44,11 @@ import { enThemePicker } from './en_theme_picker'
 import { enUninstallSection } from './en_uninstall_section'
 import { enUpdateChannel } from './en_update_channel'
 import { enUpdateWait } from './en_update_wait'
-import { simplifiedAgentsCopy } from './simplified-agents'
+import { simplifiedAgentsEn } from './simplified-agents'
 import type { Translations } from './types'
 
 export const en: Translations = {
-  simplifiedAgents: simplifiedAgentsCopy['en'],
+  simplifiedAgents: simplifiedAgentsEn,
   externalOpenFailed: enExternalOpenFailed,
   githubPrLink: enGithubPrLink,
   linearIssueLink: enLinearIssueLink,
@@ -749,7 +749,9 @@ export const en: Translations = {
     saveError: 'Language update failed',
     switchTo: 'Switch language',
     searchPlaceholder: 'Search languages…',
-    noResults: 'No languages found'
+    noResults: 'No languages found',
+    backendTooOld: language =>
+      `${language} needs a newer Hermes. Update Hermes to use it here; until then the app shows English.`
   },
 
   settings: {

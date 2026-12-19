@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.i18n import SUPPORTED_LANGUAGES, t
+from agent.i18n import t
 from agent.turn_wait_evidence import admission_wait
 from gateway.config import Platform
 from gateway import session_ingress
@@ -212,9 +212,3 @@ async def test_status_reads_only_the_selected_telegram_session(monkeypatch):
     selected.return_value = replace(selected.return_value, session_id="other")
     assert "Network wait recorded" not in await runner._handle_status_command(telegram)
     assert reads == [("list", "other")]
-
-
-@pytest.mark.parametrize("lang", [lang for lang in SUPPORTED_LANGUAGES if lang != "en"])
-def test_every_locale_translates_both_wait_lines(lang):
-    for key in ("gateway.status.network_wait", "gateway.status.network_wait_interrupted"):
-        assert t(key, lang=lang) != t(key, lang="en"), (lang, key)

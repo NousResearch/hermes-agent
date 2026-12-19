@@ -2125,7 +2125,7 @@ export type BotDeliveryState = 'queued' | 'claimed' | 'working' | 'waiting_on_yo
 export interface I18nLanguagesResult {
   languages: LanguageOption[]
 }
-/** ``agent.i18n_languages.language_options`` row. ``source`` is ``bundled``, ``overlay`` or ``plugin:<name>`` — the highest layer that supplies the language. ``surfaces`` are the surfaces some layer has strings for; a renderer leaves out a language it does not bundle and that lacks its surface, since picking it would only show English. */
+/** ``agent.i18n_languages.language_options`` row. ``source`` is ``bundled``, ``catalog`` (downloadable), ``overlay`` or ``plugin:<name>`` — the highest layer that supplies the language. ``surfaces`` are the surfaces some layer has strings for; a renderer leaves out a language it does not bundle and that lacks its surface, since picking it would only show English. */
 export interface LanguageOption {
   id: string
   endonym: string
@@ -2144,6 +2144,17 @@ export interface I18nCatalogResult {
   lang: string
   surface: LocaleSurface
   messages: Record<string, string>
+}
+export interface I18nRestoreResult {
+  installed: boolean
+}
+export interface I18nInstallParams {
+  profile?: string | null
+  lang: string
+}
+/** ``lang`` is the canonical id now installed (``en`` installs nothing). */
+export interface I18nInstallResult {
+  lang: string
 }
 export type PingParams = Record<string, never>
 export interface PingResult {
@@ -4890,11 +4901,12 @@ export interface PluginCapabilityConsent {
   sha: string
   hash: string
 }
-/** ``list`` → ``plugins`` + counts; ``toggle`` → ``ok``/``unchanged``/``restart_required``/``name`` (the canonical key written)/``plugin``; ``install`` → ``hermes_cli.plugins_cmd.dashboard_install_plugin``'s ok payload; ``inspect`` → ``ok``/``agent``/``desktop``/``agent_name``/``desktop_name``/``sha`` (the commit read)/``warnings``/``insecure`` or ``ok=false`` + ``error``; ``toggle``/``install``/``update`` that loaded a plugin also carry ``gateway_reloaded`` (the running gateway picked it up and re-wired its handlers) and ``activation`` — the honest split of what is live now vs deferred, so ``restart_required`` is True only when no gateway answered or the running gateway/backend cannot import the plugin's Python dependencies (``activation.missing_dependencies``); ``update`` → ``ok``/``unchanged``/``sha``, or ``ok=false`` + ``consent_required`` with the ``delta`` (``{surface: [added...]}``) / ``delta_lines`` a widened pin adds — nothing changed until the client retries with ``accept_capabilities`` — or ``ok=false`` + ``scan_blocked`` with ``scan_verdict`` / ``scan_findings`` (retry a caution verdict with ``force``); ``remove`` → ``ok``/``name`` plus ``cleared_memory_provider`` when the removed plugin was the live ``memory.provider``. */
+/** ``list`` → ``plugins`` + counts + ``preinstalled_catalog_names``; ``toggle`` → ``ok``/``unchanged``/``restart_required``/``name`` (the canonical key written)/``plugin``; ``install`` → ``hermes_cli.plugins_cmd.dashboard_install_plugin``'s ok payload; ``inspect`` → ``ok``/``agent``/``desktop``/``agent_name``/``desktop_name``/``sha`` (the commit read)/``warnings``/``insecure`` or ``ok=false`` + ``error``; ``toggle``/``install``/``update`` that loaded a plugin also carry ``gateway_reloaded`` (the running gateway picked it up and re-wired its handlers) and ``activation`` — the honest split of what is live now vs deferred, so ``restart_required`` is True only when no gateway answered or the running gateway/backend cannot import the plugin's Python dependencies (``activation.missing_dependencies``); ``update`` → ``ok``/``unchanged``/``sha``, or ``ok=false`` + ``consent_required`` with the ``delta`` (``{surface: [added...]}``) / ``delta_lines`` a widened pin adds — nothing changed until the client retries with ``accept_capabilities`` — or ``ok=false`` + ``scan_blocked`` with ``scan_verdict`` / ``scan_findings`` (retry a caution verdict with ``force``); ``remove`` → ``ok``/``name`` plus ``cleared_memory_provider`` when the removed plugin was the live ``memory.provider``. */
 export interface PluginsManageResult {
   plugins?: AgentPluginRow[] | null
   user_count?: number | null
   bundled_count?: number | null
+  preinstalled_catalog_names?: string[] | null
   ok?: boolean | null
   unchanged?: boolean | null
   restart_required?: boolean | null
@@ -7165,8 +7177,12 @@ export interface RpcMethods {
   'handoff.state': { params: SessionParams; result: HandoffStateResult }
   /** Pack + overlay messages for one language and surface; the renderer merges them over its bundled catalog. */
   'i18n.catalog': { params: I18nCatalogParams; result: I18nCatalogResult }
-  /** Every language some layer supplies (bundled ∪ user overlay ∪ plugin packs), en first. */
+  /** Install pinned official or community language data (no-op for en); the client then persists display.language. */
+  'i18n.install': { params: I18nInstallParams; result: I18nInstallResult }
+  /** Available and downloadable languages, English first. Listing does not install packs. */
   'i18n.languages': { params: ProfileParams; result: I18nLanguagesResult }
+  /** Restore only the server profile’s saved official language under its automatic install policy. */
+  'i18n.restore': { params: ProfileParams; result: I18nRestoreResult }
   /** Queue a gateway-visible image file for the next turn. */
   'image.attach': { params: ImageAttachParams; result: AttachedImageResult }
   /** Queue an image uploaded as base64 (remote client); reply mirrors image.attach. */
@@ -7622,7 +7638,9 @@ export const RPC_METHODS = [
   'handoff.request',
   'handoff.state',
   'i18n.catalog',
+  'i18n.install',
   'i18n.languages',
+  'i18n.restore',
   'image.attach',
   'image.attach_bytes',
   'image.detach',

@@ -28,12 +28,12 @@ from plugins.platforms.telegram.adapter import TelegramAdapter, _TOAST_LIMIT
 
 
 @pytest.fixture
-def fake_locale(tmp_path, monkeypatch):
-    """Point the catalog loader at a throwaway locales dir with an ``xx`` catalog whose values carry
-    HTML metacharacters and exceed every platform cap; ``activate()`` switches the language to it."""
+def fake_locale(hermes_home, monkeypatch):
+    """A real ``xx`` user overlay in the profile home whose values carry HTML metacharacters and exceed
+    every platform cap (only English is bundled); ``activate()`` switches the language to it."""
     import hermes_yaml as yaml
 
-    locales = tmp_path / "locales"
+    locales = hermes_home / "locales"
     locales.mkdir()
     long_text = "L" * 300
     catalog = {
@@ -57,10 +57,6 @@ def fake_locale(tmp_path, monkeypatch):
         },
     }
     (locales / "xx.yaml").write_text(yaml.safe_dump(catalog, allow_unicode=True), encoding="utf-8")
-    real_dir = i18n._locales_dir()
-    (locales / "en.yaml").write_text((real_dir / "en.yaml").read_text(encoding="utf-8"), encoding="utf-8")
-    monkeypatch.setattr(i18n, "_locales_dir", lambda: locales)
-    monkeypatch.setattr(i18n, "_normalize_lang", lambda lang, home=None: str(lang).lower())
     i18n.reset_language_cache()
 
     def activate(lang: str = "xx"):

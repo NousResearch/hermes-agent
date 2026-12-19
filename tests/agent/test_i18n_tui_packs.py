@@ -1,9 +1,10 @@
-"""Bundled TUI packs: ``locales/<lang>.tui.yaml`` mirror ``locales/_keys.tui.json`` and are served
-by ``i18n.catalog {surface: 'tui'}`` underneath overlay and plugin packs."""
+"""TUI catalogs: only English is bundled (``ui-tui/src/i18n/en.ts``; its key list is exported to
+``locales/_keys.tui.json`` for pack validation). Every other language reaches the TUI through
+``i18n.catalog {surface: 'tui'}`` from an overlay or an installed pack; an offered-but-uninstalled
+language serves nothing, so the TUI stays English rather than rendering a stale bundled copy."""
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import hermes_yaml as yaml
@@ -12,16 +13,6 @@ import pytest
 from agent import i18n, i18n_layers
 
 LOCALES_DIR = Path(__file__).resolve().parents[2] / "locales"
-TUI_KEYS = set(json.loads((LOCALES_DIR / "_keys.tui.json").read_text(encoding="utf-8")))
-
-
-@pytest.mark.parametrize("lang", [l for l in i18n.SUPPORTED_LANGUAGES if l != "en"])
-def test_bundled_tui_pack_mirrors_tui_key_export(lang: str):
-    pack = i18n_layers.parse_locale_file(LOCALES_DIR / f"{lang}.tui.yaml")
-    missing = TUI_KEYS - set(pack)
-    extra = set(pack) - TUI_KEYS
-    assert not missing, f"{lang}.tui.yaml missing {len(missing)} keys, e.g. {sorted(missing)[:5]}"
-    assert not extra, f"{lang}.tui.yaml has {len(extra)} keys absent from _keys.tui.json, e.g. {sorted(extra)[:5]}"
 
 
 @pytest.fixture
@@ -38,19 +29,22 @@ def home(tmp_path, monkeypatch):
     i18n.reset_language_cache()
 
 
-def test_tui_surface_serves_bundled_pack_under_overlay(home):
-    bundled = i18n_layers.parse_locale_file(LOCALES_DIR / "de.tui.yaml")
-    key = min(bundled)
-    served = i18n.surface_catalog("de", "tui")
-    assert served[key] == bundled[key]
-    assert set(served) >= set(bundled)
+def test_no_translated_tui_catalog_is_bundled():
+    assert (LOCALES_DIR / "_keys.tui.json").is_file()
+    assert not sorted(p.name for p in LOCALES_DIR.glob("*.tui.yaml"))
 
-    (home / "locales" / "de.tui.yaml").write_text(yaml.safe_dump({key: "Overlay"}), encoding="utf-8")
+
+def test_offered_language_serves_no_tui_strings_until_a_layer_supplies_them(home):
+    assert "de" in i18n.offered_language_packs()
+    assert i18n.surface_catalog("de", "tui") == {}
+
+    (home / "locales" / "de.tui.yaml").write_text(yaml.safe_dump({"status": {"ready": "Bereit"}}), encoding="utf-8")
     i18n.reset_language_cache()
-    served = i18n.surface_catalog("de", "tui")
-    assert served[key] == "Overlay"
-    assert len(served) == len(bundled)  # overlay is partial; the rest still comes from the bundled pack
+    assert i18n.surface_catalog("de", "tui") == {"status.ready": "Bereit"}
 
 
-def test_core_surface_never_ships_bundled_python_strings(home):
-    assert i18n.surface_catalog("de", i18n_layers.CORE_SURFACE) == {}
+def test_core_surface_serves_layers_never_the_bundled_english(home):
+    (home / "locales" / "de.yaml").write_text(yaml.safe_dump({"approval": {"denied": "Abgelehnt"}}), encoding="utf-8")
+    i18n.reset_language_cache()
+    assert i18n.surface_catalog("de", i18n_layers.CORE_SURFACE) == {"approval.denied": "Abgelehnt"}
+    assert i18n.surface_catalog("en", i18n_layers.CORE_SURFACE) == {}

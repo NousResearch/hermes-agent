@@ -134,6 +134,18 @@ the application environment, and the agent. That PM command does not build
 frontends. `pnpm --dir apps/desktop run payload` uses the stage driver
 that includes them. Neither command creates an Electron installer.
 
+### Preparing translations without GitHub access
+
+Desktop and PM Bundle preparation fetch the exact language-pack commit in
+`plugin-catalog/hermes-language-packs.yaml`. To prepare without contacting
+GitHub for translations, put a Git mirror at `<cache>/language-packs.git`
+beside the `tools/` directory in the build cache. For example, on a connected
+machine run `git clone --mirror https://github.com/NousResearch/hermes-language-packs .cache/payload-inputs/language-packs.git`
+and copy the mirror to the builder using the `--cache` directory below.
+If the mirror exists but lacks the pin, preparation fails rather than falling
+back to the network. The same data checks run for both sources. Other build
+dependencies still need their own caches.
+
 ### Split PM Bundle preparation and assembly
 
 PM Bundle uses the same isolated tool bootstrap and native preparation slice,

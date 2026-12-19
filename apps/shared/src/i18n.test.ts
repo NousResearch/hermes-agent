@@ -8,6 +8,7 @@ import {
   LOCALE_ENDONYMS,
   mergeTranslations,
   RTL_LOCALES,
+  splitSlotTemplate,
   type TranslationOverride,
   unflattenMessages
 } from './i18n'
@@ -17,6 +18,25 @@ describe('formatPositional', () => {
     expect(formatPositional('{0} of {1} on', [2, 5])).toBe('2 of 5 on')
     expect(formatPositional('{1} then {0}', ['a', 'b'])).toBe('b then a')
     expect(formatPositional('{0} left{1}', [3])).toBe('3 left')
+  })
+})
+
+describe('splitSlotTemplate', () => {
+  it('keeps the words on whichever side of the slot the language puts them', () => {
+    expect(splitSlotTemplate('branch off {0}')).toEqual({ after: '', before: 'branch off ' })
+    expect(splitSlotTemplate('{0} から分岐')).toEqual({ after: ' から分岐', before: '' })
+    expect(splitSlotTemplate('从 {0} 分支')).toEqual({ after: ' 分支', before: '从 ' })
+  })
+
+  it('keeps pack text that lost its slot instead of dropping it', () => {
+    expect(splitSlotTemplate('abzweigen von')).toEqual({ after: '', before: 'abzweigen von' })
+  })
+
+  it('survives the pack path: a pack string over slot copy stays splittable text', () => {
+    const base = { branchOffBase: 'branch off {0}' }
+    const merged = mergeTranslations(base, adaptStringOverrides(base, { branchOffBase: '{0} から分岐' }) as never)
+
+    expect(splitSlotTemplate(merged.branchOffBase)).toEqual({ after: ' から分岐', before: '' })
   })
 })
 

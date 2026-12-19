@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { type ReactNode, useContext, useEffect, useMemo, useState } from 'react'
 
 import { useDebounced } from '@/app/hooks/use-debounced'
-import { LanguageSwitcher } from '@/components/language-switcher'
+import { LanguageSwitcher, useLanguageDescription } from '@/components/language-switcher'
 import { Badge } from '@/components/ui/badge'
 import { SearchField } from '@/components/ui/search-field'
 import { SegmentedControl } from '@/components/ui/segmented-control'
@@ -1465,7 +1465,8 @@ interface AppearanceSettingsDetailProps extends AppearanceSettingsProps {
 }
 
 function AppearanceSettingsDetail({ search, subpage }: AppearanceSettingsDetailProps) {
-  const { t, isSavingLocale } = useI18n()
+  const { t } = useI18n()
+  const languageDescription = useLanguageDescription()
   const { showFeedback } = useContext(InterfaceModeFeedbackContext)!
   const metricsGate = useStore($desktopMetricsGate)
   const redesign = usePortalShell()
@@ -1494,7 +1495,7 @@ function AppearanceSettingsDetail({ search, subpage }: AppearanceSettingsDetailP
       {show('general') && (
         <ListRow
           action={<LanguageSwitcher />}
-          description={isSavingLocale ? t.language.saving : t.language.description}
+          description={languageDescription ?? t.language.description}
           id={settingElementId(ids.language)}
           title={t.language.label}
         />

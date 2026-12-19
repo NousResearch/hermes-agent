@@ -17,11 +17,13 @@ import {
   $agentPlugins,
   $agentPluginsOwnerKey,
   $agentPluginsProfile,
+  $preinstalledCatalogNames,
   type AgentPluginRow,
   type GatewayRequest,
   inspectAgentPlugin,
   installAgentPlugin,
   isDesktopRelevantPlugin,
+  isPreinstalledCatalogRow,
   loadAgentPlugins,
   normalizeAgentPluginRow,
   removeAgentPlugin,
@@ -251,6 +253,35 @@ describe('isDesktopRelevantPlugin (#98861)', () => {
 
     // User installs are unaffected either way.
     expect(isDesktopRelevantPlugin(row({ key: 'my-plugin', source: 'user' }))).toBe(true)
+  })
+})
+
+describe('marketplace rows the backend ships preinstalled', () => {
+  const pack = { name: 'hermes-language-packs', source: 'official' }
+
+  it('leaves the staged official pack out of browse while it is not installed, and nothing else', async () => {
+    const request = Object.assign(
+      vi.fn().mockResolvedValue({ plugins: [], preinstalled_catalog_names: ['hermes-language-packs'] }),
+      { ownerKey: 'gateway-a/default' }
+    )
+
+    await loadAgentPlugins(request as GatewayRequest, null)
+    const names = $preinstalledCatalogNames.get()
+
+    expect(isPreinstalledCatalogRow(pack, undefined, names)).toBe(true)
+    // A community entry is never covered, even under the same name; other official entries stay listed.
+    expect(isPreinstalledCatalogRow({ ...pack, source: 'community' }, undefined, names)).toBe(false)
+    expect(isPreinstalledCatalogRow({ name: 'other-official', source: 'official' }, undefined, names)).toBe(false)
+    // An installed catalog default keeps its existing treatment.
+    expect(isPreinstalledCatalogRow({ name: 'x', source: 'community' }, { catalog_default: true }, names)).toBe(true)
+  })
+
+  it('hides nothing when an older backend omits the field', async () => {
+    const request = Object.assign(vi.fn().mockResolvedValue({ plugins: [] }), { ownerKey: 'gateway-old/default' })
+
+    await loadAgentPlugins(request as GatewayRequest, null)
+
+    expect(isPreinstalledCatalogRow(pack, undefined, $preinstalledCatalogNames.get())).toBe(false)
   })
 })
 

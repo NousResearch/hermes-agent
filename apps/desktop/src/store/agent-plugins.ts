@@ -111,6 +111,9 @@ export type GatewayRequest = {
 }
 
 export const $agentPlugins = atom<AgentPluginRow[]>([])
+/** Catalog entry names the backend already ships (`plugins.manage list` → `preinstalled_catalog_names`:
+ *  the staged official language pack). Older backends omit it, which hides nothing. */
+export const $preinstalledCatalogNames = atom<ReadonlySet<string>>(new Set())
 export const $agentPluginsStatus = atom<AgentPluginsStatus>('idle')
 export const $agentPluginsError = atom<string | null>(null)
 /** The profile `$agentPlugins` was loaded for (`null` = the backend's launch
@@ -154,6 +157,16 @@ export const isDesktopRelevantPlugin = (row: AgentPluginRow): boolean => {
   return !key || !HIDDEN_KEY_PREFIXES.some(prefix => key.startsWith(prefix))
 }
 
+/** A marketplace feed row the profile already has without asking for it: a catalog default it
+ *  installed, or an official entry the backend ships preinstalled (`$preinstalledCatalogNames`).
+ *  Browse and search leave it out; the installed list keeps its controls and updates. A community
+ *  row is never covered by the preinstalled set, whatever its name. */
+export const isPreinstalledCatalogRow = (
+  entry: { name: string; source: string },
+  installed: Pick<AgentPluginRow, 'catalog_default'> | null | undefined,
+  preinstalledNames: ReadonlySet<string>
+): boolean => installed?.catalog_default === true || (entry.source === 'official' && preinstalledNames.has(entry.name))
+
 let inflight: Promise<boolean | undefined> | null = null
 let inflightProfile: string | null = null
 let inflightOwnerKey: string | undefined
@@ -195,7 +208,7 @@ export function loadAgentPlugins(request: GatewayRequest, profile?: string | nul
     }
 
     try {
-      const result = await request<{ plugins?: AgentPluginRow[] }>(
+      const result = await request<{ plugins?: AgentPluginRow[]; preinstalled_catalog_names?: string[] }>(
         'plugins.manage',
         withProfile({ action: 'list' }, scope)
       )
@@ -207,6 +220,7 @@ export function loadAgentPlugins(request: GatewayRequest, profile?: string | nul
       const normalizedRows = (result?.plugins ?? []).map(normalizeAgentPluginRow)
 
       $agentPlugins.set(normalizedRows)
+      $preinstalledCatalogNames.set(new Set(result?.preinstalled_catalog_names ?? []))
       $agentPluginsProfile.set(scope)
       $agentPluginsOwnerKey.set(request.ownerKey)
       $agentPluginsStatus.set('ready')

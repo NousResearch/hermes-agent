@@ -51,7 +51,7 @@ export const ruProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   newWorktreeTitle: 'Новый worktree',
   newWorktreeDesc: 'Назовите ветку для этого worktree.',
   branchPlaceholder: 'например, my-feature',
-  branchOff: () => ({ after: '', before: 'от ветки ' }),
+  branchOffBase: 'от ветки {0}',
   baseBranchPlaceholder: 'Поиск веток…',
   baseBranchNone: 'Ветки не найдены',
   startWorkFailed: 'Не удалось создать worktree',

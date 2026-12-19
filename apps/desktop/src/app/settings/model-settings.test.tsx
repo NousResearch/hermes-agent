@@ -1,13 +1,14 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, useLocation, useNavigate } from 'react-router'
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import type * as ConfigApi from '@/api/config'
 import { I18nProvider, resolveTranslations } from '@/i18n'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $shellChoice } from '@/store/shell-variant'
+import { registerLegacyLocale } from '@/test/legacy-locales'
 
 import { ModelSettings } from './model-settings'
 import { SettingsOwnerContext } from './profile-scope'
@@ -669,6 +670,7 @@ describe('ModelSettings', () => {
   it.each(['zh', 'zh-hant'] as const)(
     'localizes stale auxiliary warnings in %s without resetting assignments',
     async locale => {
+      onTestFinished(registerLegacyLocale(locale))
       getAuxiliaryModels.mockResolvedValueOnce({
         main: { provider: 'nous', model: 'hermes-4' },
         tasks: [{ task: 'curator', provider: 'openrouter', model: 'fixture-model', base_url: '' }]
@@ -890,6 +892,7 @@ describe('ModelSettings MoA preset editor', () => {
   it.each(['zh', 'zh-hant', 'ja'] as const)(
     'localizes MoA preset and reference controls in %s without changing their saved identities',
     async locale => {
+      onTestFinished(registerLegacyLocale(locale))
       const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
       const m = resolveTranslations(locale).settings.model
       render(

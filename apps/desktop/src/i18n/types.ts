@@ -670,6 +670,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     switchTo: string
     searchPlaceholder: string
     noResults: string
+    /** The saved language needs Desktop strings the connected Hermes is too old to deliver. */
+    backendTooOld: (language: string) => string
   }
 
   settings: {

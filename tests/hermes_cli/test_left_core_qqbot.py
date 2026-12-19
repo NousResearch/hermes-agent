@@ -90,7 +90,7 @@ def test_a_qqbot_disable_survives_the_automatic_install(tmp_path, monkeypatch):
     and QQ Bot stays off; the outcome line names the enable that turns it on."""
     from types import SimpleNamespace
     import hermes_cli.plugins_cmd_install as pci
-    monkeypatch.setattr(pci, "_resolve_source", lambda identifier, catalog_name: (
+    monkeypatch.setattr(pci, "_resolve_source", lambda identifier, catalog_name, *, pinned_entry=False: (
         SimpleNamespace(name=catalog_name, known_issues=()), catalog_name, [], None))
 
     def place(entry, identifier, **_kw):  # the clone, network-free

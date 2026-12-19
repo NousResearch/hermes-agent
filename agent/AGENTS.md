@@ -108,16 +108,20 @@ cache break — keep it the only one. Full detail:
 
 ## i18n (`agent/i18n.py` + `i18n_layers.py` + `i18n_languages.py`)
 
-`t(key)` resolves plugin packs (last registered wins) → user overlay `<home>/locales/<lang>.yaml`
-(profile-scoped) → bundled `locales/<lang>.yaml` → the same for `en` → bare key; every layer is flat
-dotted keys and may be partial. One merged dict per `(home, lang)` is cached; `reset_language_cache()`
-(called by every pack registration and by `config set display.language`) drops everything.
-`supported_languages()` is the live set (bundled ∪ overlay ∪ packs) and is what `display.language`
-validation and `_normalize_lang` accept; `SUPPORTED_LANGUAGES` stays the bundled tuple. `.tui.yaml` /
-`.desktop.yaml` pack files are opaque here beyond parse/flatten/serve (`surface_catalog`, RPC
-`i18n.catalog`); for the `tui` surface the bundled `locales/<lang>.tui.yaml` is the bottom layer of what
-`surface_catalog` serves (the TUI ships English only in TS). Endonyms for bundled ids live in `i18n_languages.py` and must agree with
-`apps/shared/src/i18n.ts`.
+`t(key)` resolves the user overlay `<home>/locales/<lang>.yaml` (partial corrections, so it sits ON
+TOP of a pack and never stands in for one) → the home's plugin packs (last registered wins) → its
+community data → bundled `locales/<lang>.yaml` (plus a staged pack snapshot) → the same for `en` → bare
+key; every layer is flat dotted keys and may be partial. A pack registration belongs to the home that
+loaded it (`PackEntry.home`) and every read filters by the reading home: in a multiplexed process, B
+never sees A's pack. One merged dict per `(home, lang)` is cached; `reset_language_cache()` (called by
+every pack registration and by `config set display.language`) drops everything.
+`supported_languages()` is the live set (bundled ∪ overlay ∪ packs ∪ offered) and is what
+`display.language` validation accepts; `complete_language_id()` (no overlay) decides whether the
+startup restore (`hermes_cli/language_packs.py`) still owes a pack. That restore runs its local checks
+before the prompt and hands any download to a detached child (`background=True`), never the prompt.
+Only English is in-tree: add `en` strings only; translations go to the language-pack repo. `.tui.yaml`
+/ `.desktop.yaml` pack files are opaque here beyond parse/flatten/serve (`surface_catalog`, RPC
+`i18n.catalog`). Endonyms live in `i18n_languages.py` and must agree with `apps/shared/src/i18n.ts`.
 
 ## Memory, context engines, curator
 

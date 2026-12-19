@@ -1,16 +1,17 @@
 import { describe, expect, it } from 'vitest'
 
-import { BUNDLED_LOCALES, TRANSLATIONS } from './catalog'
-import { deOverrides } from './de'
-import { esOverrides } from './es'
-import { frOverrides } from './fr'
-import type { BundledLocale } from './types'
+import { LEGACY_LOCALES, legacyCatalog } from '@/test/legacy-locales'
 
-// Locales that shipped fully translated. They are `defineLocale` overlays like
-// ja/ru, so an English key added later falls back to English instead of
-// failing typecheck; these checks keep the translated copy structurally sound.
+import { TRANSLATIONS } from './catalog'
+import type { BundledLocale, Translations } from './types'
+
+// Languages that shipped fully translated, kept as language-pack sources and test fixtures. An
+// English key added later falls back to English in them, so a contributor never edits these files;
+// these checks keep the legacy copy structurally sound against today's English.
 const COMPLETE_LOCALES = ['fr', 'de', 'es'] as const satisfies readonly BundledLocale[]
-const completeOverrides = { fr: frOverrides, de: deOverrides, es: esOverrides }
+
+// Only English is bundled; the other catalogs are the language-pack sources kept on disk.
+const catalogOf = (locale: BundledLocale): Translations => (locale === 'en' ? TRANSLATIONS.en : legacyCatalog(locale))
 
 type Leaf = { path: string; value: unknown }
 
@@ -34,23 +35,36 @@ const kindOf = (value: unknown) => (Array.isArray(value) ? 'array' : typeof valu
 // entry is an empty shell. intro.test.tsx covers the translated rotation.
 const catalogLeaves = (locale: BundledLocale) =>
   new Map(
-    leaves(TRANSLATIONS[locale])
+    leaves(catalogOf(locale))
       .filter(leaf => !leaf.path.startsWith('intro.'))
       .map(leaf => [leaf.path, leaf.value])
   )
 
 const english = catalogLeaves('en')
 
+// A language pack is text: it replaces a function leaf with a `{0}`/`{1}` template, which renders a
+// string. A leaf returning anything else (`{ before, after }` around a styled element) cannot be
+// translated by a pack; such copy is a `SlotTemplate` string split where it renders.
+it('renders every English function leaf as text a language pack can replace', () => {
+  for (const [path, value] of english) {
+    if (typeof value === 'function') {
+      const rendered = value(...Array.from({ length: value.length }, (_, index) => `{${index}}`))
+
+      expect({ path, kind: typeof rendered }).toEqual({ path, kind: 'string' })
+    }
+  }
+})
+
 it.each(['de', 'es', 'fr', 'ja', 'ru', 'zh', 'zh-hant', 'ar'] as const)(
   '%s renders localized retirement copy instead of English fallback',
   locale => {
-    expect(TRANSLATIONS[locale].updates.discontinuedTitle).not.toBe(TRANSLATIONS.en.updates.discontinuedTitle)
-    expect(TRANSLATIONS[locale].updates.discontinuedBody).not.toBe(TRANSLATIONS.en.updates.discontinuedBody)
+    expect(legacyCatalog(locale).updates.discontinuedTitle).not.toBe(TRANSLATIONS.en.updates.discontinuedTitle)
+    expect(legacyCatalog(locale).updates.discontinuedBody).not.toBe(TRANSLATIONS.en.updates.discontinuedBody)
   }
 )
 
-it.each(BUNDLED_LOCALES)('%s shows a reset time only when one is known', locale => {
-  const copy = TRANSLATIONS[locale].freePlanLimit
+it.each(['en', ...LEGACY_LOCALES] as const)('%s shows a reset time only when one is known', locale => {
+  const copy = catalogOf(locale).freePlanLimit
   const time = new Intl.DateTimeFormat(locale, { timeStyle: 'short', timeZone: 'UTC' }).format(0)
 
   for (const format of [copy.body, copy.status]) {
@@ -64,10 +78,6 @@ it.each(BUNDLED_LOCALES)('%s shows a reset time only when one is known', locale 
 
 describe.each(COMPLETE_LOCALES)('%s desktop catalog', locale => {
   const catalog = catalogLeaves(locale)
-
-  it('keeps Updates copy in the locale overlay rather than falling back to English', () => {
-    expect(Object.keys(completeOverrides[locale].updates).sort()).toEqual(Object.keys(TRANSLATIONS.en.updates).sort())
-  })
 
   it('covers exactly the English key set with matching value kinds', () => {
     expect([...catalog.keys()].sort()).toEqual([...english.keys()].sort())

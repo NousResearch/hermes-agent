@@ -166,10 +166,15 @@ New `src/**/*.test.ts` files default to the Node `ui-node` Vitest project and re
 - Do local, remote, and profile routing still agree?
 - Does async failure leave a usable UI and a way forward?
 - Do hot interactions stay cheap under realistic load?
-- Does the change pass the [`DESIGN.md`](./DESIGN.md) checklist and update all
-  locales?
+- Does the change pass the [`DESIGN.md`](./DESIGN.md) checklist (copy in English only)?
 
 If any answer is "not sure," that's the part to go verify.
+
+## Copy is English-only
+
+Add copy to `src/i18n/en.ts`, `redesign/en.ts` or a copy module's `{ en }`; the language-pack
+repo translates it and takes fixes. No other-locale dictionary or ratchet. Long form:
+[`DESIGN.md`](./DESIGN.md) § i18n.
 
 ## Nous free tier: state is pulled, never latched in the renderer
 

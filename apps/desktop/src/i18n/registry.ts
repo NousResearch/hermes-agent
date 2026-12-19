@@ -11,7 +11,10 @@
  * Resolution order for one id: bundled <id> (or en) → the redesigned shell's
  * wording overlay when this window renders that shell (`./redesign`) →
  * registrations in the order they arrived (last wins per key), so packs win
- * over both shells' wording. `$appLocaleVersion` bumps on every change so
+ * over both shells' wording. A registration's `redesign.catalog.<key>`
+ * strings are its redesign-only wording, layered right after its own strings
+ * in the redesigned shell and never in classic (what `./redesign/<lang>.ts`
+ * did while the language was bundled). `$appLocaleVersion` bumps on every change so
  * React translators re-resolve; the shell is read per call from the
  * presentation leaf, so a toggle flip re-resolves without a reload. Picker
  * metadata (endonym, English name, direction) is composed with the bundled
@@ -63,7 +66,16 @@ interface Entry extends RegisteredLocaleMeta {
   id: Locale
   /** Nested, already unflattened; adapted against the base at resolve time. */
   translations?: Record<string, unknown>
+  /** The `redesign.catalog` slice of `translations`, re-split against the
+   *  base catalog; the redesigned shell layers it over `translations`. */
+  redesign?: Record<string, unknown>
 }
+
+/** Pack root of the redesigned shell's own copy (`./redesign-copy`); its
+ *  `catalog` segment holds catalog keys in the redesign's wording, so no copy
+ *  module may take `catalog` as its namespace. */
+const REDESIGN_ROOT = 'redesign'
+const REDESIGN_CATALOG_SEGMENT = 'catalog'
 
 /** Which shell's wording a catalog is in. Classic is the base catalog verbatim. */
 export type ShellWording = 'classic' | 'redesign'
@@ -85,17 +97,19 @@ export function normalizeLocaleId(id: string): string {
 }
 
 function baseCatalog(id: Locale): Translations {
-  return isBundledLocale(id) ? TRANSLATIONS[id] : TRANSLATIONS.en
+  return (isBundledLocale(id) && TRANSLATIONS[id]) || TRANSLATIONS.en
 }
+
+/** A YAML pack's `{ "common.save": "Zapisz" }`, not a TypeScript plugin's nested partial. */
+const isFlatMessages = (translations: Record<string, unknown>) =>
+  Object.keys(translations).some(key => key.includes('.'))
 
 function toTree(translations: AppLocaleRegistration['translations'], base: Translations): Record<string, unknown> {
   if (!isRecord(translations)) {
     return {}
   }
 
-  const flat = Object.keys(translations).some(key => key.includes('.'))
-
-  if (!flat) {
+  if (!isFlatMessages(translations)) {
     return translations
   }
 
@@ -110,14 +124,47 @@ function toTree(translations: AppLocaleRegistration['translations'], base: Trans
   return unflattenMessages(leaves, base)
 }
 
+const REDESIGN_CATALOG_PREFIX = `${REDESIGN_ROOT}.${REDESIGN_CATALOG_SEGMENT}.`
+
+/** A registration's redesign-only catalog wording as a tree. A flat pack's
+ *  `redesign.catalog.<key>` lines are split against `base` on their own: the
+ *  whole-pack split has no guide below `redesign` (the catalog has no such
+ *  key), so a dotted catalog key (`keybinds.actions["session.slot.1"]`) would
+ *  come apart. A nested registration already holds the tree. */
+function redesignSlice(translations: unknown, base: Translations): Record<string, unknown> | undefined {
+  if (!isRecord(translations)) {
+    return undefined
+  }
+
+  if (!isFlatMessages(translations)) {
+    const root = translations[REDESIGN_ROOT]
+    const slice = isRecord(root) ? root[REDESIGN_CATALOG_SEGMENT] : undefined
+
+    return isRecord(slice) ? slice : undefined
+  }
+
+  const leaves: FlatMessages = {}
+
+  for (const [key, value] of Object.entries(translations)) {
+    if (key.startsWith(REDESIGN_CATALOG_PREFIX) && typeof value === 'string') {
+      leaves[key.slice(REDESIGN_CATALOG_PREFIX.length)] = value
+    }
+  }
+
+  return Object.keys(leaves).length ? unflattenMessages(leaves, base) : undefined
+}
+
 function makeEntry(id: Locale, registration: AppLocaleRegistration, source: AppLocaleSource): Entry {
+  const base = baseCatalog(id)
+
   return {
     id,
     source,
     endonym: registration.endonym?.trim() || undefined,
     englishName: registration.englishName?.trim() || undefined,
     rtl: registration.rtl,
-    translations: registration.translations ? toTree(registration.translations, baseCatalog(id)) : undefined
+    translations: registration.translations ? toTree(registration.translations, base) : undefined,
+    redesign: redesignSlice(registration.translations, base)
   }
 }
 
@@ -242,6 +289,12 @@ export function isRegisteredLocale(value: unknown): value is Locale {
   return typeof value === 'string' && entries.has(value)
 }
 
+/** Some source registered strings for `locale` — not just a picker row (an
+ *  installable pack the backend offers before its strings arrive). */
+export function hasRegisteredTranslations(locale: Locale): boolean {
+  return (entries.get(locale) ?? []).some(entry => entry.translations !== undefined)
+}
+
 /** Ids at least one source registered, in registration order. */
 export function registeredLocaleIds(): Locale[] {
   return [...entries.keys()]
@@ -283,11 +336,13 @@ export function resolveTranslations(locale: Locale, shell: ShellWording = curren
   let value = shell === 'redesign' ? redesignCatalog(locale, baseCatalog(locale)) : baseCatalog(locale)
 
   for (const entry of entries.get(locale) ?? []) {
-    if (entry.translations) {
-      value = mergeTranslations<Translations>(
-        value,
-        adaptStringOverrides(value, entry.translations) as TranslationOverride<Translations>
-      )
+    for (const layer of shell === 'redesign' ? [entry.translations, entry.redesign] : [entry.translations]) {
+      if (layer) {
+        value = mergeTranslations<Translations>(
+          value,
+          adaptStringOverrides(value, layer) as TranslationOverride<Translations>
+        )
+      }
     }
   }
 

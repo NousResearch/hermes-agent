@@ -2,6 +2,9 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesGitBaseBranch } from '@/global'
+import { setRuntimeI18nLocale } from '@/i18n'
+import { I18nProvider } from '@/i18n/context'
+import { registerAppLocale } from '@/i18n/registry'
 import { $worktreeDialog } from '@/store/projects'
 
 import { BaseBranchPicker } from './base-branch-picker'
@@ -94,6 +97,44 @@ describe('BaseBranchPicker loading', () => {
 
     await waitFor(() => expect(onValueChange).toHaveBeenCalledWith('origin/main-b'))
     expect(onValueChange).not.toHaveBeenCalledWith('origin/main-a')
+  })
+})
+
+describe('BaseBranchPicker label', () => {
+  // The words around the branch name, in render order, and the styled name between them. No repo,
+  // so nothing loads and the trigger shows the chosen base.
+  const label = () => {
+    const name = screen.getByText('origin/main')
+    const words = [...name.parentElement!.querySelectorAll(':scope > span')].map(span => span.textContent)
+
+    return { name: name.className.includes('text-primary'), words }
+  }
+
+  it('styles the base branch inside the English copy', () => {
+    render(<BaseBranchPicker onValueChange={() => {}} repoPath="" value="origin/main" />)
+
+    expect(label()).toEqual({ name: true, words: ['branch off ', 'origin/main', ''] })
+  })
+
+  it('puts the branch where a language pack puts {0}', () => {
+    const dispose = registerAppLocale(
+      'ja',
+      { translations: { 'sidebar.projects.branchOffBase': '{0} から分岐' } },
+      'backend'
+    )
+
+    try {
+      render(
+        <I18nProvider configClient={null} initialLocale="ja">
+          <BaseBranchPicker onValueChange={() => {}} repoPath="" value="origin/main" />
+        </I18nProvider>
+      )
+
+      expect(label()).toEqual({ name: true, words: ['', 'origin/main', ' から分岐'] })
+    } finally {
+      dispose()
+      setRuntimeI18nLocale('en')
+    }
   })
 })
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { TRANSLATIONS } from '@/i18n/catalog'
 import { en } from '@/i18n/en'
+import { LEGACY_LOCALES, legacyCatalog } from '@/test/legacy-locales'
 
 import {
   defaultBindings,
@@ -108,7 +108,9 @@ describe('KEYBIND_ACTIONS', () => {
   it('points Voice settings hints at the voice conversation action, not dictation', () => {
     const englishVoice = en.keybinds.actions['composer.voice']
 
-    for (const [locale, messages] of Object.entries(TRANSLATIONS)) {
+    const catalogs = [['en', en] as const, ...LEGACY_LOCALES.map(id => [id, legacyCatalog(id)] as const)]
+
+    for (const [locale, messages] of catalogs) {
       const voice = messages.keybinds.actions['composer.voice']
       const dictate = messages.keybinds.actions['composer.dictate']
       const hint = messages.settings.config.voiceShortcutHintDesc

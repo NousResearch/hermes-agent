@@ -5,6 +5,11 @@ Curated, Nous-approved Hermes plugins. Each YAML file in this directory
 `hermes plugins catalog` / `hermes plugins search` and installable with
 `hermes plugins install <name>`.
 
+Language picker entries use `hermes-lang*.yaml` filenames and declare `provides_locales` (for example, `[de, fr]`) and
+`locale_surfaces` (a subset of `[core, tui, desktop]`). The picker lists these
+languages before installation. It prefers the official pack when providers overlap.
+Selecting a community language retrieves only pinned translation data, not plugin code.
+
 ## Admission policy
 
 Presence in this directory **is** the trust signal. The rules that keep it

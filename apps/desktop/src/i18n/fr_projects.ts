@@ -53,7 +53,7 @@ export const frProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   newWorktreeTitle: 'Nouveau worktree',
   newWorktreeDesc: 'Nommez la branche pour ce worktree.',
   branchPlaceholder: 'ex. ma-fonctionnalité',
-  branchOff: () => ({ after: '', before: 'à partir de ' }),
+  branchOffBase: 'à partir de {0}',
   baseBranchPlaceholder: 'Rechercher des branches…',
   baseBranchNone: 'Aucune branche trouvée',
   startWorkFailed: 'Impossible de créer le worktree',

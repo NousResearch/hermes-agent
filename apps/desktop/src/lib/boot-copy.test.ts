@@ -2,10 +2,11 @@
 import { atom } from 'nanostores'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { BUNDLED_LOCALES, TRANSLATIONS } from '@/i18n'
+import { TRANSLATIONS } from '@/i18n'
 import { resetAppLocaleRegistry } from '@/i18n/registry'
 import { setRuntimeI18nLocale } from '@/i18n/runtime'
 import { providePortalPresentation } from '@/store/shell-presentation'
+import { LEGACY_LOCALES, legacyCatalog, type LegacyLocale } from '@/test/legacy-locales'
 
 import { bootLoadingHeadline, bootReadyCopy, bootStepCopy } from './boot-copy'
 
@@ -76,11 +77,15 @@ describe('boot copy by host', () => {
   })
 })
 
+/** English and every former bundled language (now shipped as language packs). */
+const LOCALES = ['en' as const, ...LEGACY_LOCALES]
+const catalogFor = (locale: 'en' | LegacyLocale) => (locale === 'en' ? TRANSLATIONS.en : legacyCatalog(locale))
+
 describe('boot.webapp locale coverage', () => {
-  // Every bundled catalog carries a Webapp boot copy that actually drops the Desktop wording, so
+  // Every catalog carries a Webapp boot copy that actually drops the Desktop wording, so
   // no locale silently falls back to its classic string on the browser host.
-  it.each(BUNDLED_LOCALES)('%s localizes the Webapp boot copy', locale => {
-    const boot = TRANSLATIONS[locale].boot
+  it.each(LOCALES)('%s localizes the Webapp boot copy', locale => {
+    const boot = catalogFor(locale).boot
 
     expect(boot.webapp.ready).not.toBe(boot.ready)
     expect(boot.webapp.steps.startingHermes).not.toBe(boot.steps.startingHermesDesktop)
@@ -88,8 +93,8 @@ describe('boot.webapp locale coverage', () => {
   })
 
   // The loading screen's lead line changes with the host too, and carries a translated subtitle.
-  it.each(BUNDLED_LOCALES)('%s localizes the loading screen copy', locale => {
-    const boot = TRANSLATIONS[locale].boot
+  it.each(LOCALES)('%s localizes the loading screen copy', locale => {
+    const boot = catalogFor(locale).boot
 
     expect(boot.loadingDesktopHeadline.length).toBeGreaterThan(0)
     expect(boot.webapp.loadingHeadline).not.toBe(boot.loadingDesktopHeadline)

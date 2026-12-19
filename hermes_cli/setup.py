@@ -500,6 +500,29 @@ def setup_agent_settings(config: dict):
     save_config(config)
 
 
+def setup_language(config: dict):
+    """``hermes setup language``: pick the display language; a pack downloads only on an explicit pick."""
+    from hermes_cli.config_language import (LanguageSelectionError, available_languages_text,
+                                            resolve_display_language, select_display_language)
+    print_header("Display Language")
+    resolve_display_language("en")  # discovery only, so installed packs are listed; never installs
+    current = cfg_get(config, "display", "language", default="") or ""
+    _info(f"Available: {available_languages_text()}",
+          "Enter keeps the current value; 'auto' follows the system language.")
+    choice = prompt("Display language", current or "auto").strip()
+    if not choice or choice == (current or "auto"):
+        return print_info(f"Keeping display language: {current or 'auto'}")
+    try:
+        lang = select_display_language("" if choice.lower() == "auto" else choice)
+    except LanguageSelectionError as exc:
+        return print_warning(f"{exc} Keeping '{current or 'auto'}'.")
+    config.setdefault("display", {})["language"] = lang
+    save_config(config)
+    from agent.i18n import reset_language_cache
+    reset_language_cache()
+    print_success(f"Display language set to {lang or 'auto'}")
+
+
 # ── Section 5: Tool Configuration (delegates to unified tools_config.py) ──
 
 
@@ -601,6 +624,7 @@ SETUP_SECTIONS = [
     ("tools", "Tools", setup_tools),
     ("telemetry", "Shared Metrics", setup_telemetry),
     ("agent", "Agent Settings", setup_agent_settings),
+    ("language", "Display Language", setup_language),
 ]
 
 

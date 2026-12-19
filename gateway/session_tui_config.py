@@ -78,6 +78,14 @@ def _set_display(cfg, key, value):
     """One display preference on the raw config, main's semantics; returns the result extras and the
     dotted leaves it sets or clears (the managed-scope check's input)."""
     display, raw = _display(cfg), _word(value)
+    if key == 'language':
+        # The TUI already asked i18n.install. Never start discovery or a download under the write lock.
+        from agent.i18n import resolve_language_id
+        lang = '' if raw in ('', 'auto') else resolve_language_id(raw)
+        if lang is None:
+            raise AuthorityRefusal('invalid_params', field='value')
+        display['language'] = lang
+        return {'value': lang}, ('display.language',)
     if key in (toggles := _toggles()):
         field, aliases, flipped, report = toggles[key]
         new = flipped(display) if raw in ('', 'toggle') else aliases.get(raw)

@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 
+import { legacyCatalog, registerLegacyLocale } from '@/test/legacy-locales'
+
 import { TRANSLATIONS } from './catalog'
 import {
   isLocale,
@@ -62,14 +64,20 @@ describe('registerAppLocale', () => {
     expect(actions['nav.settings']).toBe(TRANSLATIONS.en.keybinds.actions['nav.settings'])
   })
 
-  it('layers a pack over the bundled catalog for a bundled id, not over English', () => {
+  it('layers a later pack over an earlier registration of the same language, not straight over English', () => {
+    registerLegacyLocale('de')
     registerAppLocale('de', { translations: { common: { save: 'Sichern' } } }, 'backend')
 
     const de = resolveTranslations('de')
 
     expect(de.common.save).toBe('Sichern')
-    expect(de.common.cancel).toBe(TRANSLATIONS.de.common.cancel)
+    expect(de.common.cancel).toBe(legacyCatalog('de').common.cancel)
     expect(de.common.cancel).not.toBe(TRANSLATIONS.en.common.cancel)
+  })
+
+  it('renders English for a former bundled language nothing registered', () => {
+    expect(isRegisteredLocale('de')).toBe(false)
+    expect(resolveTranslations('de', 'classic')).toBe(TRANSLATIONS.en)
   })
 
   it('lets a later source win per key and drops exactly its own layer on dispose', () => {
@@ -171,15 +179,20 @@ describe('languages + registry', () => {
     expect(normalizeLocale('zh-TW')).toBe('zh-hant')
   })
 
-  it('lists bundled then registered languages by endonym, with registry rtl and source', () => {
+  it('lists English, then registered curated languages in picker order, then other registered ids sorted', () => {
+    expect(languageOptions().map(option => option.id)).toEqual(['en'])
+
     registerAppLocale('pl', { endonym: 'Polski', englishName: 'Polish' }, 'backend')
     registerAppLocale('he', { endonym: 'עברית', rtl: true }, 'plugin:hermes-lang-he')
+    registerLegacyLocale('ar')
+    registerLegacyLocale('zh')
 
     const options = languageOptions()
     const ids = options.map(option => option.id)
 
-    expect(ids.slice(0, 9)).toEqual(Object.keys(TRANSLATIONS))
-    expect(ids.slice(9)).toEqual(['he', 'pl'])
+    expect(ids).toEqual(['en', 'zh', 'ar', 'he', 'pl'])
+    expect(options[0]).toMatchObject({ id: 'en', source: 'bundled' })
+    expect(options.find(option => option.id === 'zh')).toMatchObject({ endonym: '简体中文', source: 'app' })
     expect(options.find(option => option.id === 'pl')).toMatchObject({
       endonym: 'Polski',
       englishName: 'Polish',

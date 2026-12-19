@@ -1723,7 +1723,11 @@ def _with_activation(result: dict, name: str) -> dict:
 def _plugins_list(rid, params):
     rows = _plugin_rows()
     user_count = sum(1 for r in rows if r["source"] != "bundled")
-    return _ok(rid, {"plugins": rows, "user_count": user_count, "bundled_count": len(rows) - user_count})
+    # Catalog entries the install already ships (the staged official language pack): Desktop's
+    # marketplace leaves them out of browse and search; picker, installed rows and updates are unchanged.
+    preinstalled = _tools_mod("agent.i18n").preinstalled_catalog_entries()
+    return _ok(rid, {"plugins": rows, "user_count": user_count, "bundled_count": len(rows) - user_count,
+                     "preinstalled_catalog_names": list(preinstalled)})
 
 
 def _plugins_toggle(rid, params):

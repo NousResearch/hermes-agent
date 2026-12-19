@@ -37,10 +37,12 @@ import {
   $agentPluginsOwnerKey,
   $agentPluginsProfile,
   $agentPluginsStatus,
+  $preinstalledCatalogNames,
   type AgentPluginRow,
   type AgentPluginServerState,
   type AgentPluginToggleResult,
   isDesktopRelevantPlugin,
+  isPreinstalledCatalogRow,
   loadAgentPlugins,
   toggleAgentPlugin
 } from '@/store/agent-plugins'
@@ -81,6 +83,9 @@ import {
 } from './plugin-uninstall'
 import { runPluginUpdate, updateTargetLabel } from './plugin-update'
 import { checkPluginUpdates, PluginUpdateAllActions, updateAllPlugins } from './plugin-update-all'
+
+/** Stable empty set while another owner's list is on screen (keeps `isPreinstalled` memoized). */
+const NO_PREINSTALLED: ReadonlySet<string> = new Set()
 
 /** Deep-link anchor for a package row (`/capabilities?tab=plugins&plugin=<key>`).
  *  Accepts the agent key, the agent name, or the desktop record id. */
@@ -892,10 +897,15 @@ export const PluginsTab = memo(function PluginsTab({
 
   const desktopRecords = useStore($pluginRecords)
   const loadedRows = useStore($agentPlugins)
+  const loadedPreinstalled = useStore($preinstalledCatalogNames)
   const loadedOwnerKey = useStore($agentPluginsOwnerKey)
   const loadedProfile = useStore($agentPluginsProfile)
   const ownsList = loadedOwnerKey === requestGateway.ownerKey && loadedProfile === profileParam(profile)
   const agentRows = useMemo(() => (ownsList ? loadedRows : []), [loadedRows, ownsList])
+  const preinstalledNames = useMemo(
+    () => (ownsList ? loadedPreinstalled : NO_PREINSTALLED),
+    [loadedPreinstalled, ownsList]
+  )
   const status = useStore($agentPluginsStatus)
   const error = useStore($agentPluginsError)
   const gatewayState = useStore($gatewayState)
@@ -1053,10 +1063,11 @@ export const PluginsTab = memo(function PluginsTab({
   const isInstalled = useCallback((entry: CatalogEntry) => packageById.has(entry.id), [packageById])
 
   // Filter after matching the feed against this profile. Removing a default makes it
-  // discoverable again; the installed page always keeps its controls and updates.
+  // discoverable again; the installed page always keeps its controls and updates. A pack the
+  // backend ships preinstalled (the staged official language pack) is left out the same way.
   const isPreinstalled = useCallback(
-    (entry: CatalogEntry) => packageById.get(entry.id)?.agent?.catalog_default === true,
-    [packageById]
+    (entry: CatalogEntry) => isPreinstalledCatalogRow(entry, packageById.get(entry.id)?.agent, preinstalledNames),
+    [packageById, preinstalledNames]
   )
 
   const handleAgentRemove = useCallback(

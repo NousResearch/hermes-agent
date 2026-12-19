@@ -269,7 +269,18 @@ class TestDocumentDownloadBlock:
         assert "could not be downloaded" in (event.text or "")
 
     @pytest.mark.asyncio
-    async def test_video_note_failure_reply_is_localized(self, adapter, monkeypatch):
+    async def test_video_note_failure_reply_is_localized(self, adapter, hermes_home, monkeypatch):
+        from agent import i18n
+        # Only English is bundled: German comes from a real user overlay in the profile home.
+        (hermes_home / "locales").mkdir()
+        (hermes_home / "locales" / "de.yaml").write_text(
+            "platform:\n"
+            "  telegram:\n"
+            "    media:\n"
+            "      download_failed: '⚠️ {kind}{name} konnte nicht heruntergeladen werden ({error}).'\n"
+            "      kind_video: 'Videodatei'\n",
+            encoding="utf-8")
+        i18n.reset_language_cache()
         monkeypatch.setenv("HERMES_LANGUAGE", "de")
         msg = _make_message()
         msg.video_note = _make_video()

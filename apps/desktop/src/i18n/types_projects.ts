@@ -1,3 +1,5 @@
+import type { SlotTemplate } from '@hermes/shared/i18n'
+
 // The sidebar projects section's copy shape; `Translations.sidebar.projects`.
 export interface SidebarProjectsTranslations {
   showAllSessions: string
@@ -50,7 +52,9 @@ export interface SidebarProjectsTranslations {
   newWorktreeTitle: string
   newWorktreeDesc: string
   branchPlaceholder: string
-  branchOff: () => { after: string; before: string }
+  /** The new worktree's base branch, `{0}`, rendered as its own styled control; the words around it
+   *  may sit on either side (`'{0} から分岐'`). Plain text so a language pack can carry it. */
+  branchOffBase: SlotTemplate
   baseBranchPlaceholder: string
   baseBranchNone: string
   startWorkFailed: string

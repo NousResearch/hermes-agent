@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest'
 
 import { setRuntimeI18nLocale } from '@/i18n'
+import { registerLegacyLocale } from '@/test/legacy-locales'
 
 import {
   buildToolView,
@@ -498,6 +499,7 @@ describe('buildToolView title actions', () => {
   })
 
   it('uses the runtime locale for title text and action placement', () => {
+    onTestFinished(registerLegacyLocale('ja'))
     setRuntimeI18nLocale('ja')
 
     const read = buildToolView(part({ args: { path: '/tmp/demo.txt' }, result: undefined, toolName: 'read_file' }), '')

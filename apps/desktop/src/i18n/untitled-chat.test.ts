@@ -1,16 +1,23 @@
 import { describe, expect, it } from 'vitest'
 
-import { BUNDLED_LOCALES } from './catalog'
+import { LEGACY_LOCALES, registerLegacyLocales } from '@/test/legacy-locales'
+
 import { resolveTranslations } from './registry'
 
 describe('the localized untitled-chat label (HADESK-587)', () => {
-  it('exists in the redesign wording for all nine bundled locales', () => {
-    for (const locale of BUNDLED_LOCALES) {
-      const label = resolveTranslations(locale, 'redesign').sidebar.row.untitledPlaceholder
+  it('exists in the redesign wording for English and every former bundled language once its pack is installed', () => {
+    const dispose = registerLegacyLocales()
 
-      expect(typeof label, locale).toBe('string')
-      expect(label, locale).not.toBe('')
-      expect(label, locale).not.toBe('sidebar.row.untitledPlaceholder')
+    try {
+      for (const locale of ['en', ...LEGACY_LOCALES]) {
+        const label = resolveTranslations(locale, 'redesign').sidebar.row.untitledPlaceholder
+
+        expect(typeof label, locale).toBe('string')
+        expect(label, locale).not.toBe('')
+        expect(label, locale).not.toBe('sidebar.row.untitledPlaceholder')
+      }
+    } finally {
+      dispose()
     }
   })
 

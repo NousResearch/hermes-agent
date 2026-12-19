@@ -3,6 +3,7 @@ import { atom } from 'nanostores'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { providePortalPresentation } from '@/store/shell-presentation'
+import { legacyCatalog, registerLegacyLocale } from '@/test/legacy-locales'
 
 import { TRANSLATIONS } from '../catalog'
 import { I18nProvider, useI18n } from '../context'
@@ -50,7 +51,10 @@ describe('per-shell wording', () => {
   })
 
   it('gives a translated locale its own wording and an untranslated key the English redesign', () => {
-    expect(TRANSLATIONS.ja.sidebar.sessions).toBe('セッション')
+    // ja arrives as an installed pack carrying its redesign wording slice.
+    registerLegacyLocale('ja')
+    expect(legacyCatalog('ja').sidebar.sessions).toBe('セッション')
+    expect(resolveTranslations('ja', 'classic').sidebar.sessions).toBe('セッション')
     expect(resolveTranslations('ja', 'redesign').sidebar.sessions).toBe('チャット')
 
     // A pack-only language starts from English, so it reads the English redesign.

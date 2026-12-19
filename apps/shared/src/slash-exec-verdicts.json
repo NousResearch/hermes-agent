@@ -40,6 +40,7 @@
   "/insights": true,
   "/journey": false,
   "/kanban": true,
+  "/language": false,
   "/learn": true,
   "/learning": false,
   "/login": true,

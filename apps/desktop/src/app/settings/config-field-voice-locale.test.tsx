@@ -2,13 +2,21 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { I18nProvider, resolveTranslations } from '@/i18n'
+import { registerLegacyLocale } from '@/test/legacy-locales'
 
 import { ConfigField } from './config-field'
 import { fieldCopyForSchemaKey } from './field-copy'
 
-afterEach(cleanup)
+const disposers: (() => void)[] = []
+
+afterEach(() => {
+  cleanup()
+  disposers.splice(0).forEach(dispose => dispose())
+})
 
 it('renders the translated Echo Transcripts copy without changing its toggle value', () => {
+  disposers.push(registerLegacyLocale('zh'), registerLegacyLocale('zh-hant'))
+
   for (const locale of ['zh', 'zh-hant'] as const) {
     const onChange = vi.fn()
     const t = resolveTranslations(locale)

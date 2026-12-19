@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { type I18nContextValue, I18nProvider, useI18n } from '@/i18n'
 import { $freeTierSignIn } from '@/store/free-tier-sign-in'
 import { $shellChoice } from '@/store/shell-variant'
+import { registerLegacyLocale } from '@/test/legacy-locales'
 
 import {
   billingDevFixtures,
@@ -80,8 +81,12 @@ beforeEach(() => {
   })
 })
 
+let disposeLocales: (() => void)[] = []
+
 afterEach(() => {
   cleanup()
+  disposeLocales.forEach(dispose => dispose())
+  disposeLocales = []
   $shellChoice.set(null)
   vi.clearAllMocks()
 })
@@ -96,6 +101,7 @@ describe('BillingSettings', () => {
       return <BillingSettings />
     }
 
+    disposeLocales = [registerLegacyLocale('zh'), registerLegacyLocale('zh-hant')]
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(
       <MemoryRouter>

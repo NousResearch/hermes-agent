@@ -34,7 +34,7 @@ import { jaThemePicker } from './ja_theme_picker'
 import { jaUpdateChannel } from './ja_update_channel'
 import { jaUpdateWait } from './ja_update_wait'
 import { portalComposerCopy } from './portal-composer-copy'
-import { simplifiedAgentsCopy } from './simplified-agents'
+import { simplifiedAgentsCopy } from './simplified-agents-locales'
 
 export const jaOverrides = {
   githubPrLink: {
@@ -364,7 +364,7 @@ export const jaOverrides = {
     },
     memoryLayers: jaMemoryLayers,
     personalities: jaPersonalities,
-    // Window plans (Nous subscription with included usage). Other billing strings: overlay-gaps.json.
+    // Window plans (Nous subscription with included usage). Other billing strings fall back to English.
     billing: {
       keepGoingOnCredits: {
         title: 'クレジットで続行',

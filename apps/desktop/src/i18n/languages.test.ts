@@ -1,7 +1,17 @@
 import { describe, expect, it } from 'vitest'
 
-import { TRANSLATIONS } from './catalog'
-import { DEFAULT_LOCALE, isLocale, isSupportedLocaleValue, LOCALE_OPTIONS, normalizeLocale } from './languages'
+import { registerLegacyLocale } from '@/test/legacy-locales'
+
+import { BUNDLED_LOCALES } from './catalog'
+import {
+  DEFAULT_LOCALE,
+  isLocale,
+  isSupportedLocaleValue,
+  languageOptions,
+  LOCALE_OPTIONS,
+  normalizeLocale,
+  resolveInitialLocale
+} from './languages'
 
 describe('desktop i18n languages', () => {
   it('normalizes supported locale aliases', () => {
@@ -51,22 +61,57 @@ describe('desktop i18n languages', () => {
     expect(isSupportedLocaleValue('de-DE')).toBe(true)
     expect(isSupportedLocaleValue('it')).toBe(false)
     expect(isLocale('zh-CN')).toBe(false)
-    expect(isLocale('zh')).toBe(true)
-    expect(isLocale('zh-hant')).toBe(true)
-    expect(isLocale('ja')).toBe(true)
-    expect(isLocale('ar')).toBe(true)
-    expect(isLocale('ru')).toBe(true)
-    expect(isLocale('fr')).toBe(true)
-    expect(isLocale('de')).toBe(true)
-    expect(isLocale('es')).toBe(true)
+    expect(isLocale('en')).toBe(true)
   })
 
-  it('round-trips every picker option through its display.language value to a registered catalog', () => {
-    for (const option of LOCALE_OPTIONS) {
-      expect(normalizeLocale(option.configValue)).toBe(option.id)
-      expect(TRANSLATIONS[option.id]).toBeDefined()
+  it('treats a curated language as a locale only while something can render it', () => {
+    for (const id of ['zh', 'zh-hant', 'ja', 'ar', 'ru', 'fr', 'de', 'es']) {
+      expect(isLocale(id), id).toBe(false)
     }
 
-    expect(Object.keys(TRANSLATIONS).sort()).toEqual(LOCALE_OPTIONS.map(option => option.id).sort())
+    const dispose = registerLegacyLocale('de')
+
+    try {
+      expect(isLocale('de')).toBe(true)
+      expect(isLocale('fr')).toBe(false)
+    } finally {
+      dispose()
+    }
+
+    expect(isLocale('de')).toBe(false)
+  })
+
+  it('lists English only until a language registers, then that language too', () => {
+    expect(languageOptions().map(option => option.id)).toEqual(['en'])
+
+    const dispose = registerLegacyLocale('ja')
+
+    try {
+      expect(languageOptions().map(option => option.id)).toEqual(['en', 'ja'])
+      expect(languageOptions().find(option => option.id === 'ja')).toMatchObject({ endonym: '日本語', source: 'app' })
+    } finally {
+      dispose()
+    }
+  })
+
+  it('infers an OS language only when it renders now, but honours a saved choice', () => {
+    expect(resolveInitialLocale(null, 'de-DE')).toBe(DEFAULT_LOCALE)
+    expect(resolveInitialLocale('de', 'en-US')).toBe('de')
+
+    const dispose = registerLegacyLocale('de')
+
+    try {
+      expect(resolveInitialLocale(null, 'de-AT')).toBe('de')
+    } finally {
+      dispose()
+    }
+  })
+
+  it('round-trips every picker option through its display.language value, with only English bundled', () => {
+    for (const option of LOCALE_OPTIONS) {
+      expect(normalizeLocale(option.configValue)).toBe(option.id)
+    }
+
+    expect(BUNDLED_LOCALES).toEqual(['en'])
   })
 })

@@ -80,6 +80,16 @@ def test_tui_surface_is_checked_against_the_export_when_present(tmp_path, monkey
     assert locales_check.reference_keys("tui") == {"status.ready"}
 
 
+def test_desktop_shell_override_accepts_base_keys_but_warns_on_typos(tmp_path):
+    plugin = _pack(tmp_path, core={"approval": {"denied": "Odrzucono"}})
+    (plugin / "locales" / "pl.desktop.yaml").write_text(
+        "redesign.catalog.common.save: Zapisz\nredesign.catalog.common.typo: Literówka\n", encoding="utf-8")
+    report = validate_plugin_dir(plugin)
+    assert report.ok, report.failures
+    assert any("redesign.catalog.common.typo" in warning for warning in report.warnings)
+    assert not any("redesign.catalog.common.save" in warning for warning in report.warnings)
+
+
 def test_pack_with_register_function_still_probes(tmp_path):
     plugin = _pack(tmp_path, core={"approval": {"denied": "Odrzucono"}},
                    init="def register(ctx):\n    ctx.register_locale('pl', {'approval': {'cancelled': 'Anulowano'}})\n")

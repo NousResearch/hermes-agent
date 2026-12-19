@@ -1,28 +1,13 @@
-import { ar } from './ar'
-import { de } from './de'
 import { en } from './en'
-import { es } from './es'
-import { fr } from './fr'
-import { ja } from './ja'
-import { ru } from './ru'
 import type { BundledLocale, Translations } from './types'
-import { zh } from './zh'
-import { zhHant } from './zh-hant'
 
-/** The catalogs compiled into the app. Runtime-registered languages (plugin
- *  packs, backend `.desktop.yaml` packs) are NOT here — resolve through
- *  `resolveTranslations()` in `./registry`, which layers them over these. */
-export const TRANSLATIONS: Record<BundledLocale, Translations> = {
-  en,
-  zh,
-  'zh-hant': zhHant,
-  ja,
-  ar,
-  ru,
-  fr,
-  de,
-  es
-}
+/** The only catalog compiled into the app: English. Every other language is a
+ *  language pack (`<lang>.desktop.yaml`) installed on demand and delivered by
+ *  the backend over `i18n.catalog`, or a plugin registration — both resolve
+ *  through `resolveTranslations()` in `./registry`, layered over English. The
+ *  `<lang>.ts` sources stay on disk as the pack exporter's input; importing
+ *  one here would ship it in the bundle again. */
+export const TRANSLATIONS: { en: Translations } & Partial<Record<BundledLocale, Translations>> = { en }
 
 export const BUNDLED_LOCALES = Object.keys(TRANSLATIONS) as readonly BundledLocale[]
 

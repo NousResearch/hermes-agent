@@ -1,45 +1,14 @@
 import { applyDocumentLocale, LOCALE_ENDONYMS } from "@hermes/shared/i18n";
-import { createContext, useContext, useState, useCallback, useEffect, type ReactNode } from "react";
+import { createContext, useContext, useState, useCallback, useEffect, useRef, type ReactNode } from "react";
 import type { Locale, Translations } from "./types";
 import { en } from "./en";
-import { zh } from "./zh";
-import { zhHant } from "./zh-hant";
-import { ja } from "./ja";
-import { de } from "./de";
-import { es } from "./es";
-import { fr } from "./fr";
-import { tr } from "./tr";
-import { uk } from "./uk";
-import { af } from "./af";
-import { ko } from "./ko";
-import { it } from "./it";
-import { ga } from "./ga";
-import { pt } from "./pt";
-import { ru } from "./ru";
-import { hu } from "./hu";
-import { ar } from "./ar";
+import { fetchLanguagePack, installLanguagePack } from "./packs";
 
-const TRANSLATIONS: Record<Locale, Translations> = {
-  en,
-  zh,
-  "zh-hant": zhHant,
-  ja,
-  de,
-  es,
-  fr,
-  tr,
-  uk,
-  af,
-  ko,
-  it,
-  ga,
-  pt,
-  ru,
-  hu,
-  ar,
-};
-
-const SUPPORTED_LOCALES = Object.keys(TRANSLATIONS) as Locale[];
+// Only English is bundled; every other locale's catalog is the official language-pack plugin's
+// `web/<lang>.json`, read on demand (see ./packs). Translations are maintained in that pack.
+const SUPPORTED_LOCALES: readonly Locale[] = [
+  "en", "zh", "zh-hant", "ja", "de", "es", "fr", "tr", "uk", "af", "ko", "it", "ga", "pt", "ru", "hu", "ar",
+];
 
 // Display metadata for the language picker — endonyms from @hermes/shared so the
 // desktop and web pickers can never disagree on a language's native name.
@@ -53,7 +22,7 @@ function isLocale(value: string): value is Locale {
   return (SUPPORTED_LOCALES as string[]).includes(value);
 }
 
-function getInitialLocale(): Locale {
+function getStoredLocale(): Locale {
   try {
     const stored = localStorage.getItem(STORAGE_KEY);
     if (stored && isLocale(stored)) return stored;
@@ -63,38 +32,68 @@ function getInitialLocale(): Locale {
   return "en";
 }
 
+function storeLocale(l: Locale): void {
+  try {
+    localStorage.setItem(STORAGE_KEY, l);
+  } catch {
+    // ignore
+  }
+}
+
 interface I18nContextValue {
   locale: Locale;
-  setLocale: (l: Locale) => void;
+  /** Explicit pick: installs the language's pack when needed, then switches. Rejects (keeping
+   *  the current language) when the install or the catalog load fails. */
+  setLocale: (l: Locale) => Promise<void>;
   t: Translations;
 }
 
 const I18nContext = createContext<I18nContextValue>({
   locale: "en",
-  setLocale: () => {},
+  setLocale: async () => {},
   t: en,
 });
 
 export function I18nProvider({ children }: { children: ReactNode }) {
-  const [locale, setLocaleState] = useState<Locale>(getInitialLocale);
+  const [state, setState] = useState<{ locale: Locale; t: Translations }>({ locale: "en", t: en });
+  const request = useRef(0);
 
-  const setLocale = useCallback((l: Locale) => {
-    setLocaleState(l);
-    try {
-      localStorage.setItem(STORAGE_KEY, l);
-    } catch {
-      // ignore
+  // A stored preference only READS an already-installed pack; when the pack is absent the
+  // dashboard stays English and nothing is installed.
+  useEffect(() => {
+    const stored = getStoredLocale();
+    if (stored === "en") return;
+    const ticket = ++request.current;
+    fetchLanguagePack(stored).then(
+      (t) => {
+        if (ticket === request.current) setState({ locale: stored, t });
+      },
+      (err: unknown) => console.warn(`Language pack '${stored}' is not available; showing English.`, err),
+    );
+  }, []);
+
+  const setLocale = useCallback(async (l: Locale) => {
+    const ticket = ++request.current;
+    if (l === "en") {
+      setState({ locale: "en", t: en });
+      storeLocale("en");
+      return;
     }
+    await installLanguagePack(l);
+    const t = await fetchLanguagePack(l);
+    if (ticket !== request.current) return;
+    setState({ locale: l, t });
+    storeLocale(l);
   }, []);
 
   useEffect(() => {
-    applyDocumentLocale(locale);
-  }, [locale]);
+    applyDocumentLocale(state.locale);
+  }, [state.locale]);
 
   const value: I18nContextValue = {
-    locale,
+    locale: state.locale,
     setLocale,
-    t: TRANSLATIONS[locale],
+    t: state.t,
   };
 
   return (

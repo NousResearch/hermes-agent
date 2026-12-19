@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { atom } from 'nanostores'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { type I18nContextValue, I18nProvider, useI18n } from '@/i18n'
 import { $shellChoice } from '@/store/shell-variant'
+import { registerLegacyLocale } from '@/test/legacy-locales'
 import type { CustomEndpointsResponse } from '@/types/hermes'
 
 const deleteCustomEndpoint = vi.fn()
@@ -88,6 +89,8 @@ afterEach(() => {
 
 describe('CustomEndpointsSettings', () => {
   it('localizes endpoint editing on language changes without changing transport or draft identifiers', async () => {
+    const disposers = [registerLegacyLocale('zh'), registerLegacyLocale('zh-hant')]
+    onTestFinished(() => disposers.forEach(dispose => dispose()))
     getCustomEndpoints.mockResolvedValue(emptyResponse)
     saveCustomEndpoint.mockResolvedValue(savedResponse)
     let language!: I18nContextValue

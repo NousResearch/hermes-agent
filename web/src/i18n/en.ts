@@ -651,6 +651,8 @@ export const en: Translations = {
 
   language: {
     switchTo: "Switch language",
+    installing: "Installing {name}…",
+    installFailed: "Could not switch to {name}: {error}",
   },
 
   theme: {

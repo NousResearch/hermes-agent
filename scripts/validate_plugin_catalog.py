@@ -74,6 +74,8 @@ KNOWN_KEYS = {
     "screenshots",
     "readme",
     "platforms",
+    "provides_locales",
+    "locale_surfaces",
     "capabilities",
     "title",
     "onboarding",
@@ -391,7 +393,22 @@ def validate_file(path: Path) -> tuple[list[str], list[str]]:
 
     if path.name == "removed.yaml":
         return validate_removed(data)
-    return validate_entry(data)
+    errors, warnings = validate_entry(data)
+    if isinstance(data, dict) and ("provides_locales" in data or "locale_surfaces" in data):
+        if not path.name.startswith("hermes-lang"):
+            errors.append("language picker entries must use a hermes-lang*.yaml filename")
+        locales = data.get("provides_locales")
+        if not isinstance(locales, list) or not locales or not all(
+            isinstance(lang, str) and lang != "en" and re.fullmatch(r"[a-z]{2,3}(-[a-z0-9]{2,8})*", lang)
+            for lang in locales
+        ):
+            errors.append("provides_locales must list non-English language IDs")
+        surfaces = data.get("locale_surfaces")
+        if not isinstance(surfaces, list) or not surfaces or any(
+            surface not in ("core", "tui", "desktop") for surface in surfaces
+        ):
+            errors.append("locale_surfaces must list supported translation surfaces")
+    return errors, warnings
 
 
 def collect_paths(args: list[str]) -> list[Path]:

@@ -11,8 +11,11 @@ import {
   setSessionTileDelegate
 } from '@/store/session-states'
 import { $shellChoice } from '@/store/shell-variant'
+import { registerLegacyLocale } from '@/test/legacy-locales'
 
 import { SessionTilePane } from './session-tile'
+
+let disposeLocale: (() => void) | undefined
 
 it('starts a secondary tile before its first socket or roster report', () => {
   const previous = sessionTileDelegate()
@@ -31,13 +34,17 @@ it('starts a secondary tile before its first socket or roster report', () => {
     $gatewayState.set(gateway)
   }
 })
+
 afterEach(() => {
   cleanup()
+  disposeLocale?.()
+  disposeLocale = undefined
   $sessionTiles.set([])
   $shellChoice.set(null)
 })
 
 it('reads a failed tile in fixed English in classic, and wholly in the app language in the redesign', () => {
+  disposeLocale = registerLegacyLocale('de')
   $shellChoice.set(false)
   $sessionTiles.set([{ storedSessionId: 'broken', error: 'boom' }])
   render(

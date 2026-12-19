@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { TRANSLATIONS } from '@/i18n'
 import { $freeTierSignIn } from '@/store/free-tier-sign-in'
+import { legacyCatalog } from '@/test/legacy-locales'
 
 import type { BillingRefusal } from './api'
 import { resolveRefusal } from './errors'
@@ -195,7 +195,7 @@ describe('deriveBillingView', () => {
   it.each(['zh', 'zh-hant'] as const)(
     'localizes every billing fixture in %s without changing status, amounts or control policy',
     locale => {
-      const b = TRANSLATIONS[locale].settings.billing
+      const b = legacyCatalog(locale).settings.billing
 
       for (const fixture of Object.values(billingDevFixtures)) {
         const english = deriveBillingView(fixture.billing, fixture.subscription)
@@ -229,7 +229,7 @@ describe('deriveBillingView', () => {
   it.each(['zh', 'zh-hant'] as const)(
     'localizes known refusal titles in %s while preserving identifiers, interpolations and remedies',
     locale => {
-      const copy = TRANSLATIONS[locale].settings.billing.errors
+      const copy = legacyCatalog(locale).settings.billing.errors
 
       const kinds: BillingRefusal['kind'][] = [
         'consent_required',

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { test } from 'vitest'
 
-import { emitDesktopKeys, flattenKeys, renderKeysFile, SURFACE } from './i18n-keys.mjs'
+import { emitDesktopKeys, flattenKeys, placeholderIndex, renderKeysFile, SURFACE } from './i18n-keys.mjs'
 
 const repoRoot = resolve(import.meta.dirname, '../../..')
 
@@ -13,6 +13,13 @@ test('flattenKeys lists every leaf as a sorted dotted path, functions included, 
     ['b', 'list', 'z.a', 'z.count', 'z.dotted.key']
   )
   assert.equal(renderKeysFile(['a']), `{\n  "surface": "${SURFACE}",\n  "keys": [\n    "a"\n  ]\n}\n`)
+})
+
+test('placeholderIndex lists function keys as positional and only the {name} tokens English strings carry', () => {
+  assert.deepEqual(
+    placeholderIndex({ a: { count: (n, total) => `${n}/${total}`, plain: 'Save', hint: 'Open {name} or {name}' }, odd: '{ x }' }),
+    { positional: ['a.count'], named: { 'a.hint': ['name'] } }
+  )
 })
 
 test('the committed locales/_keys.desktop.json matches the English catalog (run `pnpm run i18n:keys`)', async () => {

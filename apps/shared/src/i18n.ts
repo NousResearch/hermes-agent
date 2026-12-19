@@ -51,6 +51,21 @@ export function formatPositional(template: string, args: readonly unknown[]): st
   })
 }
 
+/** Copy around one element a component renders itself (a styled branch name): `{0}` marks where
+ *  it goes, and a language may put words on either side of it (`'{0} から分岐'`). It is plain text
+ *  so a language pack can carry it; `splitSlotTemplate` turns it into the text on each side. */
+export type SlotTemplate = `${string}{0}${string}`
+
+/** The text before and after the first `{0}` of slot copy. Pack text without the slot keeps all
+ *  of it before the element, so the words still show. */
+export function splitSlotTemplate(template: string): { after: string; before: string } {
+  const slot = template.indexOf('{0}')
+
+  return slot < 0
+    ? { after: '', before: template }
+    : { after: template.slice(slot + 3), before: template.slice(0, slot) }
+}
+
 /** Where the base catalog holds a function (`(n) => string`) and a pack
  *  supplies a plain string, wrap the string into a positional formatter so
  *  the merged catalog keeps the base's call shape. Records recurse; every

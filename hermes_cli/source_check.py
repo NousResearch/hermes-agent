@@ -18,6 +18,7 @@ import urllib.error
 import urllib.request
 
 from hermes_constants import get_hermes_home
+from hermes_cli.github_raw import raw_file_url
 from hermes_cli.source_releases import OFFICIAL_REPOSITORY, _GITHUB_ORIGIN, resolve_source_target
 
 logger = logging.getLogger(__name__)
@@ -404,7 +405,7 @@ def _read_runtime_verdict(repository: str, sha: str) -> Optional[bool]:
         paths = [path for path in paths if any(fnmatchcase(path, p) for p in SCHEMA_SOURCES)]
         if not paths:
             return None  # not a recognised Hermes tree: no claim either way
-        urls = iter(f"https://raw.githubusercontent.com/{repository}/{sha}/{quote(path)}" for path in paths)
+        urls = iter(raw_file_url(repository, sha, path) for path in paths)
         pending = 0
         for url in islice(urls, 4):
             launch(url)

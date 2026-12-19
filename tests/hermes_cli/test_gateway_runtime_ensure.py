@@ -557,6 +557,52 @@ def test_a_reserved_root_without_a_live_refusal_is_still_awaited(tmp_path, monke
     assert spawned == []
 
 
+def test_ensure_names_a_parked_profile_at_once_instead_of_waiting_out_the_deadline(tmp_path, monkeypatch):
+    """``gateway stop`` parks a profile and the host never serves it again, so no ``served_profiles``
+    entry can appear. A client that ensures it (Desktop's ``attach --start``) gets the terminal
+    ``profile_parked`` verdict with the remedy, not ``starting``/``deadline`` after the full wait
+    (which Desktop retries as a transient start, over and over)."""
+    from hermes_cli import gateway_runtime as runtime
+
+    home, spawned = _standalone_host(tmp_path, monkeypatch, {"gateway_state": "running", "pid": os.getpid()})
+    (home / "gateway.parked").write_text("", encoding="utf-8")
+    began = time.monotonic()
+
+    result = runtime.ensure_gateway_runtime(home, timeout=30)
+
+    assert (result.state, result.reason_code) == ("inaccessible", "profile_parked")
+    assert result.detail == "profile 'alpha' is parked; start it with: hermes -p alpha gateway start"
+    assert spawned == []
+    assert time.monotonic() - began < 5
+
+
+def test_ensure_does_not_treat_a_standalone_profile_marker_as_parked(tmp_path, monkeypatch):
+    """A ``gateway.standalone`` profile is never parked by the host: it runs its own gateway, so a
+    leftover marker must not refuse it."""
+    from hermes_cli import gateway_runtime as runtime
+
+    home, _spawned = _standalone_host(tmp_path, monkeypatch, None)
+    (home / "gateway.parked").write_text("", encoding="utf-8")
+    (home / "config.yaml").write_text("gateway:\n  standalone: true\n", encoding="utf-8")
+
+    result = runtime.ensure_gateway_runtime(home, timeout=0.5)
+
+    assert result.reason_code != "profile_parked"
+
+
+def test_ensure_ignores_a_parked_marker_outside_a_named_profile_home(tmp_path, monkeypatch):
+    """Only ``<root>/profiles/<name>`` can be parked; the root home IS the host."""
+    from hermes_cli import gateway_runtime as runtime
+
+    home, _spawned = _standalone_host(tmp_path, monkeypatch, None)
+    root = home.parent.parent
+    (root / "gateway.parked").write_text("", encoding="utf-8")
+
+    result = runtime.ensure_gateway_runtime(root, timeout=0.5)
+
+    assert result.reason_code != "profile_parked"
+
+
 @pytest.mark.platforms("linux", "macos")
 def test_dead_unmanaged_start_is_a_prompt_terminal_verdict(tmp_path, monkeypatch):
     """The one start this call requested exited without leaving an owner: report it with the

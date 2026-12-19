@@ -30,6 +30,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from hermes_platform.host.facts import os_family
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_HOST = "127.0.0.1"
@@ -55,6 +57,7 @@ class WebappSettings:
     public_url: str = ""
     #: Why a ``webapp:`` block that asks for the Webapp keeps it off (it cannot be used), else None.
     reason: str | None = None
+    isolate_listener: bool = False
 
     @property
     def bind(self) -> tuple[str, int]:
@@ -71,6 +74,7 @@ class WebappMount:
     dist: Path
     home: Path
     public_url: str | None = ""
+    isolate_listener: bool = False
 
 
 def _config_document(home: Path) -> dict:
@@ -125,7 +129,12 @@ def webapp_settings(home, *, document: dict | None = None) -> WebappSettings:
     if public_url is None:
         return off(f"webapp.public_url must be an http:// or https:// address with no credentials, "
                    f"query or fragment in {path}", configured)
-    return replace(configured, enabled=True)
+    isolated = block.get("isolate_listener", False)
+    if not isinstance(isolated, bool):
+        return off(f"webapp.isolate_listener must be true or false in {path}", configured)
+    if isolated and (os_family() != "linux" or host != DEFAULT_HOST):
+        return off("webapp.isolate_listener requires Linux and 127.0.0.1", configured)
+    return replace(configured, enabled=True, isolate_listener=isolated)
 
 
 def configured_port(value: object) -> int | None:
@@ -319,13 +328,15 @@ def listener_plan(home, *, listen: str | None = None) -> tuple[str, int, WebappM
             dist=webapp_dist_dir(get_project_root()),
             home=Path(home),
             public_url=settings.public_url or None,
+            isolate_listener=settings.isolate_listener,
         )
         return (host, port, mount, None)
     if not settings.enabled:
         return (*settings.bind, None, settings.reason)
     from hermes_cli.config import get_project_root
     from hermes_cli.webapp import webapp_dist_dir
-    mount = WebappMount(dist=webapp_dist_dir(get_project_root()), home=Path(home), public_url=settings.public_url)
+    mount = WebappMount(dist=webapp_dist_dir(get_project_root()), home=Path(home), public_url=settings.public_url,
+                        isolate_listener=settings.isolate_listener)
     return (*settings.bind, mount, None)
 
 
@@ -466,8 +477,15 @@ def register_control_verbs(runner, home, server=None, *, links_checked: bool | N
     if getattr(runner, "webapp_status", None) is None:
         runner.webapp_status = dict(STARTING)
 
-    def serving():
+    def listener_status():
         status = runner.webapp_status
+        acceptor = getattr(getattr(runner, "session_api", None), "acceptor", None)
+        if status["state"] == "serving" and acceptor is not None and acceptor.pid is None:
+            return dict(STARTING)
+        return status
+
+    def serving():
+        status = listener_status()
         if status["state"] == "off":
             raise RuntimeError("The Webapp is off. Set webapp.enabled: true in config.yaml and restart the gateway.")
         if status["state"] == "starting":
@@ -481,7 +499,7 @@ def register_control_verbs(runner, home, server=None, *, links_checked: bool | N
 
     def webapp_status(params, _peer):
         # Serving only while the bundle is built; the listener serves one as soon as it appears.
-        status = dict(runner.webapp_status)
+        status = dict(listener_status())
         web = getattr(getattr(getattr(runner, "session_api", None), "app", None), "web", None)
         missing = _bundle_missing(web)
         if status["state"] == "serving" and missing:

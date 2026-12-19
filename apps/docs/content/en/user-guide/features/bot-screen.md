@@ -181,8 +181,17 @@ and tell the agent to continue. Nothing blocks on the agent's side while it wait
 taking over is always yours to start, and an agent never holds a tool call open
 waiting for you.
 
-Two viewers on one screen: the most recent **Take over** wins; the previous
-controller drops back to watching.
+Two viewers on one screen (your laptop and your phone, say): the most recent
+**Take over** wins. While one viewer holds control, it is the only one that sees
+the screen. Every other viewer, including the one that held control before,
+keeps the header (who is in control, **Take over**, **Hand back (force)**) over
+a blank stage that reads *Someone else is in control of this screen*. That
+viewer gets no stream at all, the same rule that blanks the preview pictures
+during a takeover, because the person in control may be typing a 2FA code or a
+card number. Its picture comes back on its own once control returns to the
+agent, or once it takes over itself. Opening, retrying or closing the screen on
+a second device never hands control back to the agent; only **Hand back** (or
+**Hand back (force)**) on purpose does.
 
 ## Browser sessions that survive the handoff
 

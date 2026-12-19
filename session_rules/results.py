@@ -70,9 +70,7 @@ def result_turn_start(value: dict, user_message: Any) -> tuple[int, Any]:
                 return i, None
         last = messages[-1] if messages else None
         return len(messages) - (isinstance(last, dict) and last.get('role') == 'assistant'), None
-    anchor = value.get('current_turn_user_idx')
-    if not (type(anchor) is int and 0 <= anchor < len(messages)
-            and isinstance(messages[anchor], dict) and messages[anchor].get('role') == 'user'):
+    if (anchor := current_turn_user_index(value, messages)) is None:
         anchor = reanchor_current_turn_user_idx(messages, user_message)
     return anchor + 1, anchor if anchor >= 0 else None
 

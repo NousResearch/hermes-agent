@@ -187,6 +187,7 @@ def _memory(agent, args: dict, ctx: InlineToolContext) -> Any:
     # MemoryManager.notify_memory_tool_write.
     if agent._memory_manager:
         store = agent._memory_store
+        committed_version = getattr(store, "committed_version", None)
         agent._memory_manager.notify_memory_tool_write(
             result,
             args,
@@ -194,7 +195,7 @@ def _memory(agent, args: dict, ctx: InlineToolContext) -> Any:
                 task_id=ctx.effective_task_id,
                 tool_call_id=ctx.tool_call_id,
             ),
-            scope_version=store.committed_version(str(args.get("target") or "memory")) if store else None,
+            scope_version=committed_version(str(args.get("target") or "memory")) if callable(committed_version) else None,
         )
     return result
 

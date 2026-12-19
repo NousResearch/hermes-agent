@@ -1,9 +1,9 @@
 """Plain text the decision gate pushes at a chat, and the count of model calls that went unanswered.
 
 :func:`notice_calibration` shows a scored command that ran without a prompt, carrying the record
-id a person can look the log up by; :func:`notice_model_down` says the model stopped answering, so
-approvals are back to the normal prompt. :func:`note_result` is the per-profile streak behind that
-second notice.
+id a person can look the log up by; :func:`notice_model_down` says the model stopped answering:
+no answer for the last five commands, approvals unchanged, scores missing from the decision log.
+:func:`note_result` is the per-profile streak behind that second notice.
 
 Delivery goes through the session's registered notice callback (``approval.gate``
 ``register_gateway_notice``), which each surface publishes beside its approval callback; a surface
@@ -23,8 +23,9 @@ logger = logging.getLogger("approval.gate")
 # The notice is one chat line per part: a command longer than this is an excerpt, and the record in
 # logs/decision_gate.jsonl keeps the whole (already truncated) command under the id it names.
 COMMAND_LIMIT = 200
-# Consecutive unanswered calls before the chat is told approvals are back to the normal prompt, and
-# the step between repeats after that: one notice per outage, not one per command.
+# Consecutive unanswered calls before the chat is told the model is not answering — approvals
+# unchanged, scores missing from the log — and the step between repeats after that: one notice per
+# outage, not one per command.
 DOWN_AFTER = 5
 DOWN_EVERY = 50
 

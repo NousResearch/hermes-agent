@@ -263,3 +263,24 @@ describe('useThreadResizePin layout reads', () => {
     expect(viewport.reads.scrollHeight).toBe(1)
   })
 })
+
+describe('work fold reader ownership', () => {
+  it('excludes follow, pending input, a timeline jump and an open editor', () => {
+    vi.stubGlobal('ResizeObserver', TestResizeObserver)
+    const { el, hook } = mountResizePin(true)
+    const reader = hook.result.current.current
+    expect(reader()).toBeNull()
+    el.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))
+    el.scrollTop -= 100
+    el.dispatchEvent(new Event('scroll'))
+    expect(reader()).toBe(el)
+    el.dataset.timelineJumping = ''
+    expect(reader()).toBeNull()
+    delete el.dataset.timelineJumping
+    el.dataset.editing = ''
+    expect(reader()).toBeNull()
+    delete el.dataset.editing
+    el.dispatchEvent(new WheelEvent('wheel', { deltaY: 30 }))
+    expect(reader()).toBeNull()
+  })
+})

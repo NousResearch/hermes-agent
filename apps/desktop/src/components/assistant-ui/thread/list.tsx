@@ -68,6 +68,7 @@ import { useThreadResizePin } from './use-thread-resize-pin'
 import { useTimelineReveal } from './use-timeline-reveal'
 import { useNewerPagePin, useTranscriptEdgePaging } from './use-transcript-edge-paging'
 import { useWheelScrollHoverRest } from './use-wheel-scroll-hover-rest'
+import { WorkFoldAnchor } from './work-fold-anchor'
 
 type ThreadMessageComponents = ComponentProps<typeof ThreadPrimitive.MessageByIndex>['components']
 
@@ -407,6 +408,13 @@ function TranscriptRows({ children, ledger }: { children: ReactNode; ledger: Tra
       <ImageFramesContext value={frames}>{children}</ImageFramesContext>
     </TranscriptRowKeysContext>
   )
+}
+
+function viewportStyle(clampToComposer: boolean, secondaryWindow: boolean): CSSProperties {
+  return {
+    height: clampToComposer ? 'var(--thread-viewport-height)' : '100%',
+    ...(secondaryWindow ? { '--sticky-human-top': SECONDARY_TITLEBAR_GAP } : {})
+  }
 }
 
 interface TurnRowProps {
@@ -1144,7 +1152,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   // session's live state and must not file it under the new key).
   const restoredContentKeyRef = useRef<string | null | undefined>(undefined)
 
-  useThreadResizePin({
+  const foldReader = useThreadResizePin({
     clearanceRef,
     hold,
     isHistorical,
@@ -1882,13 +1890,9 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   return (
     <div
       className="relative min-h-0 max-w-full overflow-hidden contain-[layout_paint]"
-      style={
-        {
-          height: clampToComposer ? 'var(--thread-viewport-height)' : '100%',
-          ...(secondaryWindow ? { '--sticky-human-top': SECONDARY_TITLEBAR_GAP } : {})
-        } as CSSProperties
-      }
+      style={viewportStyle(clampToComposer, secondaryWindow)}
     >
+      <WorkFoldAnchor reader={foldReader} running={isRunning} session={sessionKey} />
       {secondaryWindow && <SecondaryTitlebarStrip />}
       <div
         className="size-full overflow-x-hidden overflow-y-auto overscroll-contain"

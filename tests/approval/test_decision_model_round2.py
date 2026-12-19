@@ -11,7 +11,7 @@ import re
 import pytest
 
 from approval import decision_model
-from approval.decision_model import COMMAND_LIMIT
+from approval.decision_model import COMMAND_LIMIT, Verdict
 
 MODEL = "gate-model"
 CONFIG = {
@@ -53,15 +53,20 @@ def _split_frame(framed: str) -> tuple[str, str, str]:
     return opening, body, closing
 
 
+def _decide(result, command: str) -> Verdict:
+    """``decide`` under the enforced signature: no findings, log-only, no independent class scan."""
+    return decision_model.decide(result, command, [], CONFIG, enforce=False)
+
+
 def test_a_failed_call_still_records_that_the_command_was_truncated(monkeypatch):
     """The cut is decided before the call, so a dead endpoint must not erase the bit."""
     _dead(monkeypatch)
     command = "x" * (COMMAND_LIMIT + 1)
 
     result = decision_model.score_command(command, CONFIG)
-    verdict = decision_model.decide(result, CONFIG)
+    verdict = _decide(result, command)
     record = decision_model.new_record(result, command, [], CONFIG, verdict,
-                                       session_id="s", error="OSError: connection refused")
+                                       enforce=False, session_id="s", error="OSError: connection refused")
 
     assert result is None
     assert verdict.disposition == "model_unavailable"
@@ -74,11 +79,39 @@ def test_a_failed_call_on_a_short_command_records_no_truncation_bit(monkeypatch)
     command = "make"
 
     result = decision_model.score_command(command, CONFIG)
-    record = decision_model.new_record(result, command, [], CONFIG, decision_model.decide(result, CONFIG),
-                                       session_id="s", error="OSError: connection refused")
+    record = decision_model.new_record(result, command, [], CONFIG, _decide(result, command),
+                                       enforce=False, session_id="s", error="OSError: connection refused")
 
     assert result is None
     assert "command_truncated" not in record
+
+
+def test_an_over_limit_command_is_never_passed_whatever_the_result_says(monkeypatch):
+    """One definition of "truncated": the helper, so the pass decision does not depend on the
+    scorer having set the bit, and the record and the verdict agree with the score."""
+    sent = _capture(monkeypatch)
+    command = "make " + "x" * COMMAND_LIMIT
+    result = decision_model.score_command(command, CONFIG)
+
+    assert result is not None and result["command_truncated"] is True
+    assert _split_frame(sent[0]["state"]["command"])[1].rstrip() == command[:COMMAND_LIMIT]
+
+    for carried in (result, {key: value for key, value in result.items() if key != "command_truncated"}):
+        verdict = _decide(carried, command)
+        assert verdict.disposition == "existing"
+        assert verdict.changes_behaviour is False
+        assert "over the scorer's limit" in verdict.reason
+        record = decision_model.new_record(carried, command, [], CONFIG, verdict,
+                                           enforce=False, session_id="s")
+        assert record["command_truncated"] is True
+        assert record["disposition"] == "existing"
+    # A result that carries the bit is honoured on its own too: a scorer that set it under the
+    # same limit says the same thing, so a short command is never passed on such a result.
+    claimed = {"gate": 0.1, "rules": {"rule_0": 0.1}, "latency_ms": 1, "model": MODEL,
+               "policy_sha256": decision_model.policy_digest(list(CONFIG["policy"])), "command_truncated": True}
+    assert _decide(claimed, "make").disposition == "existing"
+    assert _decide({key: value for key, value in claimed.items() if key != "command_truncated"},
+                   "make").disposition == "passed_by_model"
 
 
 def test_a_comment_that_never_reaches_the_endpoint_does_not_make_a_command_truncated(monkeypatch):
@@ -156,8 +189,8 @@ def test_a_command_holding_every_tag_is_not_sent_and_the_record_says_why(monkeyp
     assert sent == []  # nothing left the process
     assert errors and errors[0][0] == "DelimiterCollision"
 
-    verdict = decision_model.decide(result, CONFIG)
-    record = decision_model.new_record(result, command, [], CONFIG, verdict, session_id="s",
+    verdict = _decide(result, command)
+    record = decision_model.new_record(result, command, [], CONFIG, verdict, enforce=False, session_id="s",
                                        error=f"{errors[0][0]}: {errors[0][1]}")
     assert verdict.disposition == "model_unavailable"
     assert record["gate"] is None

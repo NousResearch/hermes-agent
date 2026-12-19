@@ -1148,6 +1148,14 @@ def create_task(
     from hermes_cli.kanban_pr_acceptance import validate_contract
 
     completion_contract = validate_contract(completion_contract)
+    assignee = _canonical_assignee(assignee)
+    if (completion_contract != "local-only" and assignee in ("coder", "planner")
+            and (board or get_current_board()) == "hygiene"):
+        raise ValueError(
+            f"hygiene implementation cards cannot require PR publication "
+            f"(completion_contract={completion_contract}): the normal coder/planner handoff "
+            "does not push or open PRs. Omit --completion-contract; the reviewer publishes "
+            "after a clean review.")
     model_override, provider_override = _validate_model_override(model_override, provider_override)
     reasoning_effort = normalize_reasoning_effort(reasoning_effort)
     assignee = _canonical_assignee(assignee)

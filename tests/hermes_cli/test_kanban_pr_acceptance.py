@@ -347,3 +347,17 @@ def test_assigned_card_with_unresolvable_profile_is_auth_not_ambient(tmp_path, m
             "SELECT payload FROM task_events WHERE task_id=? AND kind='pr_acceptance'", (tid,)).fetchone()[0])
     assert receipt["classification"] == "auth"
     assert "'ghost'" in receipt["detail"] and "cannot be resolved" in receipt["detail"]
+
+
+def test_hygiene_implementation_cards_reject_pr_completion_contract(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    kb.init_db()
+    with connect() as conn:
+        for assignee in ("coder", "planner"):
+            with pytest.raises(ValueError, match="hygiene implementation cards cannot require PR publication"):
+                kb.create_task(conn, title="t", board="hygiene", assignee=assignee,
+                               completion_contract="acme/repo")
+        for assignee, contract in (("reviewer", "acme/repo"), (None, "acme/repo"),
+                                   ("coder", "local-only"), ("coder", None)):
+            assert kb.create_task(conn, title="t", board="hygiene", assignee=assignee,
+                                  completion_contract=contract)

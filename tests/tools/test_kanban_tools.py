@@ -300,6 +300,57 @@ def test_request_review_accepts_installed_profile(monkeypatch, worker_env, tmp_p
         assert (task.status, task.assignee) == ("review", "verifier")
 
 
+def _reassign(worker_env, monkeypatch, assignee):
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+
+    with kbc.connect() as conn:
+        conn.execute("UPDATE tasks SET assignee = ? WHERE id = ?", (assignee, worker_env))
+        conn.commit()
+        monkeypatch.setenv("HERMES_KANBAN_RUN_ID", str(kb.get_task(conn, worker_env).current_run_id))
+
+
+def _installed_reviewer(tmp_path):
+    (tmp_path / ".hermes" / "profiles" / "reviewer").mkdir(parents=True)
+    (tmp_path / ".hermes" / "profiles" / "reviewer" / "config.yaml").write_text("{}\n", encoding="utf-8")
+
+
+def test_request_review_requires_reviewer_for_implementation_handoff(monkeypatch, worker_env, tmp_path):
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from tools import kanban_tools as kt
+
+    _installed_reviewer(tmp_path)
+    _reassign(worker_env, monkeypatch, "coder")
+    args = {"summary": "Implemented.", "metadata": {"head_sha": "a" * 40}}
+
+    out = json.loads(kt._handle_request_review(dict(args)))
+
+    assert "reviewer is required for implementation handoffs" in out["error"]
+    with kbc.connect() as conn:
+        assert kb.get_task(conn, worker_env).status == "running"
+        assert not [e for e in kb.list_events(conn, worker_env) if e.kind == "review_requested"]
+
+    out = json.loads(kt._handle_request_review({**args, "reviewer": "reviewer"}))
+    assert out["ok"] is True
+    with kbc.connect() as conn:
+        task = kb.get_task(conn, worker_env)
+        assert (task.status, task.assignee) == ("review", "reviewer")
+
+
+def test_request_review_without_reviewer_still_parks_non_implementation_task(monkeypatch, worker_env):
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from tools import kanban_tools as kt
+
+    _reassign(worker_env, monkeypatch, "test-worker")
+    out = json.loads(kt._handle_request_review({"summary": "Needs a human look."}))
+
+    assert out["ok"] is True
+    with kbc.connect() as conn:
+        assert kb.get_task(conn, worker_env).status == "review"
+
+
 def test_unbound_worker_cannot_mutate_card(monkeypatch, worker_env):
     """A dispatcher-spawned worker that cannot resolve its run id must be refused
     on every run-lifecycle mutation. ``expected_run_id=None`` would silently skip

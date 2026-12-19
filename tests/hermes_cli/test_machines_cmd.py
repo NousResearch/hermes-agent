@@ -121,6 +121,60 @@ def test_probe_ssh_machine_classifies_success_and_auth_failure(monkeypatch):
     assert "BatchMode" in fail["error"]
 
 
+_CMD_NOT_RECOGNIZED = (
+    "'uname' is not recognized as an internal or external command,\n"
+    "operable program or batch file.\n"
+    "'true' is not recognized as an internal or external command,\n"
+    "operable program or batch file.\n"
+)
+
+
+@pytest.mark.parametrize(
+    "posix_stderr",
+    [
+        _CMD_NOT_RECOGNIZED,
+        "uname : The term 'uname' is not recognized as the name of a cmdlet, function, script file, or operable program.",
+    ],
+)
+def test_probe_ssh_machine_falls_back_to_windows_shell(monkeypatch, posix_stderr):
+    entry = {"id": "winbox", "label": "Winbox", "kind": "ssh", "host": "winbox.lan", "user": "lesta"}
+    monkeypatch.setattr("hermes_cli.machines_cmd.resolve_ssh_binary", lambda **_kw: "/usr/bin/ssh")
+    remote_commands: list[str] = []
+
+    def fake_run_ssh(_binary, args, **_kw):
+        remote_commands.append(args[-1])
+        if args[-1].startswith("cmd /c"):
+            return SshResult(0, "Windows_NT\nAMD64\nWINBOX\nC:\\Python\\Scripts\\hermes.exe\n", "")
+        return SshResult(1, "", posix_stderr)
+
+    monkeypatch.setattr("hermes_cli.machines_cmd.run_ssh", fake_run_ssh)
+    res = probe_ssh_machine(entry)
+
+    assert res["ok"] is True
+    assert res["os"] == "Windows"
+    assert res["arch"] == "AMD64"
+    assert res["hostname"] == "WINBOX"
+    assert res["hermes_installed"] is True
+    assert len(remote_commands) == 2
+
+
+def test_probe_ssh_machine_does_not_retry_when_error_is_not_a_windows_shell(monkeypatch):
+    entry = {"id": "devbox", "label": "Devbox", "kind": "ssh", "host": "devbox.lan", "user": "alice"}
+    monkeypatch.setattr("hermes_cli.machines_cmd.resolve_ssh_binary", lambda **_kw: "/usr/bin/ssh")
+    calls: list[str] = []
+
+    def fake_run_ssh(_binary, args, **_kw):
+        calls.append(args[-1])
+        return SshResult(255, "", "alice@devbox.lan: Permission denied (publickey).")
+
+    monkeypatch.setattr("hermes_cli.machines_cmd.run_ssh", fake_run_ssh)
+    res = probe_ssh_machine(entry)
+
+    assert res["ok"] is False
+    assert res["error_kind"] == "auth-failed"
+    assert len(calls) == 1
+
+
 def test_cli_entrypoint_saves_remote_profile_without_global_profile_collision(monkeypatch, tmp_path, capsys):
     from hermes_cli import main as cli_main
 

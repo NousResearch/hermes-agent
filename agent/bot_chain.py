@@ -27,6 +27,9 @@ from typing import Any, Optional
 # lost count would hand the chain a fresh budget. A session id change (compression rotation, turn-start
 # recovery, lease reload) moves the entry along (``carry_chain`` / ``_bound_key``).
 _CHAINS: dict[str, dict] = {}
+# When a person's steer/redirect joined a turn whose chain state predates it (a latched steer
+# delivered before turn start): key -> monotonic time, consumed by the next ``on_turn_start``.
+_PERSON_JOINED: dict[str, float] = {}
 _LOCK = threading.Lock()
 
 
@@ -68,6 +71,18 @@ def carry_chain(old_session_id: str, new_session_id: str) -> None:
             _CHAINS.setdefault(str(new_session_id), state)
 
 
+def on_person_joined(agent: Any) -> None:
+    """A person's steer/redirect joined the running turn (#167953): their message ends the chain
+    whether it starts a turn or joins one. The marker covers a latched steer delivered before
+    turn start, where ``on_turn_start`` would otherwise re-seed the count from the bot envelope."""
+    if not _settings().enabled:
+        return
+    with _LOCK:
+        key = _bound_key(agent)
+        _CHAINS.pop(key, None)
+        _PERSON_JOINED[key] = time.monotonic()
+
+
 def on_turn_start(agent: Any, turn_author: Optional[dict], display_kind: Optional[str],
                   user_message: Any = None) -> None:
     """Set the hop this session's turn runs at. A bot-authored turn runs at the hop its envelope names
@@ -87,6 +102,13 @@ def on_turn_start(agent: Any, turn_author: Optional[dict], display_kind: Optiona
         for stale in [k for k, v in _CHAINS.items() if now - v["updated"] > settings.cooldown_seconds]:
             del _CHAINS[stale]
         state = _CHAINS.get(key)
+        joined = _PERSON_JOINED.pop(key, None)
+        if joined is not None and (state is None or state["updated"] <= joined):
+            # The person's joined message predates this turn's seeding (latched steer): the
+            # chain it ended must not be re-seeded from the bot envelope. A state updated
+            # after the marker is a send the joined message already authorized: keep it.
+            _CHAINS.pop(key, None)
+            return
         if isinstance(turn_author, dict) and turn_author.get("is_bot"):
             state = _CHAINS.setdefault(key, _new_state(now))
             state["hops"] = max(state["hops"] + 1, _hops(turn_author))

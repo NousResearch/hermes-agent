@@ -1036,6 +1036,10 @@ class GatewayBusySessionMixin:
         background work stops waiting, as for a person's queued input."""
         from gateway.run_plugin_injection import person_input_joined_turn
         person_input_joined_turn(self, session_key)
+        if not getattr(event.source, "is_bot", False):
+            # A person's folded message ends the bot-to-bot hop chain (#167953); a bot's keeps counting.
+            from agent.bot_chain import on_person_joined
+            on_person_joined(running_agent)
         turn = self._session_state(session_key).turn
         if turn.agent is not running_agent:
             return None

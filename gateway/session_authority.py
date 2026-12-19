@@ -1438,6 +1438,10 @@ class SessionAuthority:
             latched, steers = self.pending_steers.pop(session_id, (None, ()))
             for text, voice in steers if latched == generation else ():
                 agent.steer(text, **({'voice': voice} if voice else {}))
+            if steers and latched == generation:
+                # A person's latched steer joins this turn before it starts (#167953).
+                from agent.bot_chain import on_person_joined
+                on_person_joined(agent)
 
     def check_approval_generation(self, session_id, generation):
         handle = self._handle(SessionRef(self.profile_id, session_id))

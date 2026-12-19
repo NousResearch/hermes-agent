@@ -206,9 +206,13 @@ def adopts_owner_agent(authority, ref):
         return False
 
 
-def person_input_joined(authority, ref):
+def person_input_joined(authority, ref, agent=None):
     """An accepted ``session.steer``/``session.redirect`` joined the running turn: its event no
-    longer answers only a Hermes producer, so ``turn_origin()`` reads ``None`` for the rest of it."""
+    longer answers only a Hermes producer, so ``turn_origin()`` reads ``None`` for the rest of it,
+    and the person's message ends the bot-to-bot hop chain (#167953)."""
+    if agent is not None:
+        from agent.bot_chain import on_person_joined
+        on_person_joined(agent)
     from gateway.session_detached import running_key
     runner = authority.runner
     peek = getattr(runner, '_peek_session_state', None)
@@ -303,7 +307,7 @@ async def correct(connection, ref, params, *, verb):
             raise AuthorityRefusal('execution_not_ready')
         accepted = method(delivered_text, **spoken)
         if accepted:
-            person_input_joined(authority, ref)
+            person_input_joined(authority, ref, agent)
         return {'status': ({'steer': 'queued', 'redirect': 'redirected'}[verb] if accepted else 'rejected'),
                 'text': params['text'], 'execution_generation': generation,
                 'authority_epoch': authority.epoch}

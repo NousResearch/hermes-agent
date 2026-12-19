@@ -72,12 +72,66 @@ def skill_view_names_by_call_id(messages: list[dict[str, Any]]) -> dict[str, str
     return names
 
 
+def _live_skill_view_max_idx(
+    messages: list[dict[str, Any]], start: int, protected: set[int] | None = None,
+    skills: dict[str, str] | None = None,
+) -> dict[str, int]:
+    """Map ``skill_name.lower() -> highest message index`` for live (unpruned, non-stub, non-failed)
+    ``skill_view`` tool results in ``messages[start:]`` that survive demotion."""
+    from agent.context_compressor import (
+        SKILL_PRUNED_MARKER_PREFIX, _is_summary_stub, _result_failure_suffix,
+    )
+
+    skills = skill_view_names_by_call_id(messages) if skills is None else skills
+    live: dict[str, int] = {}
+    for idx in range(start, len(messages)):
+        msg = messages[idx]
+        content = msg.get("content")
+        if msg.get("role") != "tool" or not isinstance(content, str):
+            continue
+        skill = skills.get(str(msg.get("tool_call_id") or ""))
+        if not skill:
+            continue
+        if protected is not None and idx not in protected and len(content) >= _LEAN_TAIL_DEMOTE_MIN_CHARS:
+            continue
+        if (
+            SKILL_PRUNED_MARKER_PREFIX in content
+            or _is_summary_stub(content)
+            or content.startswith("[Duplicate tool output")
+            or '"dedup": true' in content
+            or _result_failure_suffix(content)
+        ):
+            continue
+        live[skill.lower()] = idx
+    return live
+
+
+def _strip_superseded_skill_markers(
+    content: str, idx: int, live_max_idx: dict[str, int],
+) -> str:
+    """Remove ``[SKILL_PRUNED: ...]`` markers from *content* at *idx* for skills reloaded at a later index."""
+    from agent.context_compressor import (
+        SKILL_PRUNED_MARKER_PREFIX, _extract_pruned_skill_names, _skill_pruned_marker,
+    )
+
+    if SKILL_PRUNED_MARKER_PREFIX not in content or not live_max_idx:
+        return content
+    updated = content
+    for skill in _extract_pruned_skill_names(content):
+        if live_max_idx.get(skill.lower(), -1) > idx:
+            marker = _skill_pruned_marker(skill)
+            updated = updated.replace(" " + marker, "").replace(marker, "")
+    if updated != content and not without_skill_safety_rule(updated).strip():
+        return "[Previously pruned skill_view output — reloaded later in conversation]"
+    return updated
+
+
 def demote_stale_tail_tools(
     messages: list[dict[str, Any]], tail_start: int, session_id: str,
 ) -> tuple[list[dict[str, Any]], int]:
     """Demote tail tool results older than the newest ``_LEAN_TAIL_KEEP_TOOL_ROUNDS`` rounds to recovery stubs;
-    skill-marker rows untouched. A demoted ``skill_view`` body carries the canonical reload marker, as its
-    Phase-1 stub does, so the model does not act on instructions it no longer has (#32106). On the local backend
+    skill-marker rows untouched unless superseded by a newer live reload. A demoted ``skill_view`` body carries
+    the canonical reload marker only when no newer live reload for that skill survives in the tail (#32106). On the local backend
     each demoted original is archived and its stub names the file (a failed write keeps that row whole). Returns
     a new list (untouched rows shared, demoted copied) and the number of rows demoted."""
     from agent.context_compressor import (
@@ -88,24 +142,39 @@ def demote_stale_tail_tools(
     protected: set[int] = set()
     prev_idx = None
     for i in (i for i in range(len(messages) - 1, tail_start - 1, -1) if messages[i].get("role") == "tool"):
-        rounds_seen += prev_idx is None or prev_idx - i > 1
-        prev_idx = i
+        c = messages[i].get("content")
+        is_repeat_stub = isinstance(c, str) and (
+            c.startswith("[Duplicate tool output") or '"dedup": true' in c
+        )
+        if not is_repeat_stub:
+            rounds_seen += prev_idx is None or prev_idx - i > 1
+            prev_idx = i
         if rounds_seen > _LEAN_TAIL_KEEP_TOOL_ROUNDS:
             break
         protected.add(i)
     result = list(messages)
     demoted = 0
-    skills: dict[str, str] | None = None
+    skills = skill_view_names_by_call_id(messages)
+    live_max_idx = _live_skill_view_max_idx(messages, tail_start, protected=protected, skills=skills)
     for i in range(tail_start, len(messages)):
         msg = messages[i]
         content = msg.get("content")
-        if msg.get("role") != "tool" or i in protected or not isinstance(content, str):
+        if msg.get("role") != "tool" or not isinstance(content, str):
             continue
-        if len(content) < _LEAN_TAIL_DEMOTE_MIN_CHARS or SKILL_PRUNED_MARKER_PREFIX in content or _is_summary_stub(content):
+        if SKILL_PRUNED_MARKER_PREFIX in content:
+            cleaned = _strip_superseded_skill_markers(content, i, live_max_idx)
+            if cleaned != content:
+                result[i] = _rewritten(msg, cleaned)
+                demoted += 1
+            continue
+        if i in protected or len(content) < _LEAN_TAIL_DEMOTE_MIN_CHARS or _is_summary_stub(content):
             continue
         stub = _lean_recovery_stub(msg.get("tool_name") or "", len(content), session_id)
-        skills = skill_view_names_by_call_id(messages) if skills is None else skills
-        if (skill := skills.get(str(msg.get("tool_call_id") or ""))) and not _result_failure_suffix(content):
+        if (
+            (skill := skills.get(str(msg.get("tool_call_id") or "")))
+            and not _result_failure_suffix(content)
+            and live_max_idx.get(skill.lower(), -1) <= i
+        ):
             stub += " " + _skill_pruned_marker(skill)
         result[i] = _rewritten(msg, stub)
         demoted += 1
@@ -202,16 +271,37 @@ def with_skill_safety_rule(
     """``(summary, head, tail)`` carrying :data:`SKILL_SAFETY_RULE` exactly once when the summary or a kept row holds a
     prune marker (summary-side ``## Pruned Skills`` markers, Phase-1 and lean-demoted ``skill_view`` stubs). A kept
     prune-only stub's copy (:func:`with_pruned_row_skill_safety_rule`) moves onto the handoff: compaction is the
-    sanctioned rewrite, and the token-budget tail often keeps a stub the count-protected prune-only tail ruled."""
-    from agent.context_compressor import SKILL_PRUNED_MARKER_PREFIX
+    sanctioned rewrite, and the token-budget tail often keeps a stub the count-protected prune-only tail ruled.
+    Any prune marker for a skill that has a newer live ``skill_view`` body in ``head`` or ``tail`` is neutralized so
+    reloaded skills do not keep stale reload prompts across compactions."""
+    from agent.context_compressor import (
+        SKILL_PRUNED_MARKER_PREFIX, _PRUNED_SKILLS_SECTION_HEADING,
+        _extract_pruned_skill_names, _skill_pruned_marker,
+    )
     from session_rules.turns import _content_text_for_contains
 
-    def unruled(rows):
-        return [{**m, "content": without_skill_safety_rule(m["content"])}
-                if isinstance(m, dict) and m.get("role") != "system" and isinstance(m.get("content"), str)
-                and SKILL_SAFETY_RULE in m["content"] else m for m in rows]
+    combined = [*head, *tail]
+    live_max = _live_skill_view_max_idx(combined, 0)
 
-    head, tail = unruled(head), unruled(tail)
+    def _clean_row(m: Any, idx: int) -> Any:
+        if not isinstance(m, dict) or m.get("role") == "system" or not isinstance(m.get("content"), str):
+            return m
+        text = without_skill_safety_rule(m["content"]) if SKILL_SAFETY_RULE in m["content"] else m["content"]
+        text = _strip_superseded_skill_markers(text, idx, live_max)
+        return {**m, "content": text} if text != m["content"] else m
+
+    head = [_clean_row(m, idx) for idx, m in enumerate(head)]
+    tail = [_clean_row(m, len(head) + idx) for idx, m in enumerate(tail)]
+    if live_max and SKILL_PRUNED_MARKER_PREFIX in summary:
+        for skill in _extract_pruned_skill_names(summary):
+            if skill.lower() in live_max:
+                marker = _skill_pruned_marker(skill)
+                summary = summary.replace(f"\n- {marker}", "").replace(" " + marker, "").replace(marker, "")
+        if (
+            _PRUNED_SKILLS_SECTION_HEADING in summary
+            and SKILL_PRUNED_MARKER_PREFIX not in summary.split(_PRUNED_SKILLS_SECTION_HEADING, 1)[1]
+        ):
+            summary = summary.split(f"\n\n{_PRUNED_SKILLS_SECTION_HEADING}", 1)[0]
     texts = (summary, *(_content_text_for_contains(m.get("content")) for m in (*head, *tail) if isinstance(m, dict)))
     if any(SKILL_SAFETY_RULE in text for text in texts) or not any(SKILL_PRUNED_MARKER_PREFIX in t for t in texts):
         return summary, head, tail

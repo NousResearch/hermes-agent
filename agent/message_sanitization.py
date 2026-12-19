@@ -627,6 +627,10 @@ def normalize_provider_tool_call_ids(tool_calls: list) -> list:
 
     The digest is deterministic so persisted messages and prompt-cache prefixes remain
     stable. Composite Responses ids retain their response-item half.
+
+    Logged at DEBUG, unlike the other repairs in this module (WARNING): it fires once per
+    parallel batch for providers that mint ``chatcmpl-tool-`` ids, and at WARNING it buried
+    real errors in ``errors.log`` (#164867).
     """
     if len(tool_calls or []) < 2:
         return tool_calls
@@ -634,7 +638,7 @@ def normalize_provider_tool_call_ids(tool_calls: list) -> list:
     # falls back to id), not on raw fields.
     if not all(coalesce_tool_call_id(tc).startswith(_PROVIDER_TOOL_ID_PREFIXES) for tc in tool_calls):
         return tool_calls
-    logger.warning("Normalized provider-minted parallel tool-call ids for replay compatibility")
+    logger.debug("Normalized provider-minted parallel tool-call ids for replay compatibility")
     for tc in tool_calls:
         # Rewrite each field's call half separately: ``id`` may carry the response-item
         # half while ``call_id`` is bare, and that half must survive.

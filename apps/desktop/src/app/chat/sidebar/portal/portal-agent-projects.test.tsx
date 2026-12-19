@@ -515,6 +515,32 @@ describe('PortalAgentProjects New chat (HADESK-437)', () => {
     expect($userSessionOpenRevision.get()).toBeGreaterThan(previousRevision)
   })
 
+  it('names the project above the row in its hover tip, without the path covering row actions', () => {
+    projectWithPath()
+    renderProjectList({})
+
+    const name = screen.getByText('Alpha', { selector: '.portal-project-name' })
+    const rowButton = name.closest('button')
+
+    if (!rowButton) {
+      throw new Error('project name is not inside the row button')
+    }
+
+    fireEvent.keyDown(rowButton, { key: 'Tab' })
+    const nativeMatches = rowButton.matches.bind(rowButton)
+
+    Object.defineProperty(rowButton, 'matches', {
+      configurable: true,
+      value: (selector: string) => (selector === ':focus-visible' ? true : nativeMatches(selector))
+    })
+
+    act(() => rowButton.focus())
+
+    const tooltip = screen.getByRole('tooltip')
+    expect(tooltip.textContent).toBe('Alpha')
+    expect(tooltip.getAttribute('data-side')).toBe('top')
+  })
+
   it('opens the project New chat as a tab once main already holds a chat', () => {
     projectWithPath()
     $selectedStoredSessionId.set('open-chat')

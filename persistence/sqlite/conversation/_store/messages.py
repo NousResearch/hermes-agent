@@ -1702,32 +1702,22 @@ def _rows_to_conversation(holder: StoreHolder, rows, *, session_id: str, include
 
 
 def get_resume_conversations(holder: StoreHolder, session_id: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    model, display, _ = resume_projections(holder, session_id, with_ancestor_prefix=False)
-    return model, display
+    return resume_projections(holder, session_id, with_ancestor_prefix=False)[:2]
 
 
 def resume_projections(holder: StoreHolder, session_id: str, *, with_ancestor_prefix: bool
                        ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], Optional[list[dict[str, Any]]]]:
-    """Read the active model context, full display history and optional ancestor prefix in one SELECT.
-
-    Include in-place compacted rows in the deduped display, not just the summary and carried tail:
-    otherwise earlier turns appear deleted on resume and disagree with the REST transcript (#92080).
-    """
-    session_ids = _resume_lineage_ids(holder, session_id)
-    rows = _fetch_conversation_rows(holder, session_ids, "", with_session_id=True, with_compacted=True)
-    # The model projection stays active-only: it is the compressed working context. The gateway's
-    # first-turn ``session_meta`` marker (tools/model/platform bookkeeping) is transcript logging,
-    # never LLM input: a resuming surface that fed it to the agent would count it in the history
-    # and send a prefix the previous process never sent.
+    """Active model context (summary markers kept for pre-compress checkpointing), deduped display
+    history (incl. in-place compacted rows, #92080) and optional ancestor prefix in one message-row SELECT."""
+    rows = _fetch_conversation_rows(holder, _resume_lineage_ids(holder, session_id), "", with_session_id=True, with_compacted=True)
+    # Active-only model context; drop gateway's first-turn session_meta bookkeeping row.
     model_history = _rows_to_conversation(holder,
         [r for r in rows if r["session_id"] == session_id and r["active"] and r["role"] != "session_meta"],
-        session_id=session_id,
-        include_ancestors=False, repair_alternation=True, include_row_ids=True, include_summary_markers=True)
+        session_id=session_id, include_ancestors=False, repair_alternation=True, include_row_ids=True, include_summary_markers=True)
     display_rows = _dedupe_display_generations(holder, rows, drop_removed=True)
     display_history = _rows_to_conversation(holder, display_rows, session_id=session_id,
         include_ancestors=True, repair_alternation=False, include_row_ids=True)
-    prefix = _ancestor_prefix_from_rows(holder, session_id, display_rows) if with_ancestor_prefix else None
-    return model_history, display_history, prefix
+    return model_history, display_history, (_ancestor_prefix_from_rows(holder, session_id, display_rows) if with_ancestor_prefix else None)
 
 
 def _resume_lineage_ids(holder: ReadHolder, session_id: str) -> list[str]:

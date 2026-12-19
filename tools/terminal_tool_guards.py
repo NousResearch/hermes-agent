@@ -704,18 +704,123 @@ _FIND_PRUNE_DELETE_MESSAGE = (
     "Blocked: this find command uses -prune together with -delete. Nothing was run. -delete turns on "
     "depth-first order, and -prune does nothing in that order, so files inside the folders meant to "
     "be skipped would be deleted too. Adding -depth does not help: -prune stays ignored. List the "
-    "matches first (`find <paths> <skip-test> -prune -o <match> -print`), then delete without "
-    "-delete: `find <paths> <skip-test> -prune -o <match> -exec rm -- {} +`."
+    "matches first (`find <paths> <skip-test> -prune -o -type f <match> -print`), then delete them "
+    "without -delete or -depth: `find <paths> <skip-test> -prune -o -type f <match> -exec rm -- {} +`."
 )
+_FIND_NAMES = frozenset({"find", "gfind"})
+# Words after which the same command can still run find (`sudo find`, `xargs -I{} find {}`).
+_FIND_WRAPPERS = frozenset(
+    "sudo doas env nice nohup timeout command exec time stdbuf ionice xargs builtin if elif while "
+    "until then do else !".split())
+_FIND_EXEC_ACTIONS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
+# Primaries whose next word is an operand (a pattern, name or number), never an action.
+_FIND_OPERAND_PRIMARIES = frozenset((
+    "-name -iname -path -ipath -wholename -iwholename -regex -iregex -lname -ilname -type -xtype "
+    "-user -group -uid -gid -perm -size -links -inum -samefile -mtime -atime -ctime -mmin -amin "
+    "-cmin -used -maxdepth -mindepth -fstype -context -printf -fprint -fprint0 -fls -regextype "
+    "-files0-from -D"
+).split())
+_SHELL_OP_CHARS = frozenset(";&|<>()")
+_SINGLE_QUOTED_RE = re.compile(r"'([^']*)'?")
+_DOUBLE_QUOTED_RE = re.compile(r'"((?:[^"\\]|\\.)*)"?', re.DOTALL)
+_DQ_ESCAPE_RE = re.compile(r'\\([\\"$`])')
+
+
+def _shell_words(text: str) -> list:
+    """``(text, is_operator)`` tokens of a shell line in one linear pass: quotes and backslashes
+    are removed from words (`'-delete'` and `\\;` reach find as `-delete` and `;`), a newline or
+    a run of `;&|<>()` is one operator, and a `#` starting a word comments out the rest of the
+    line. A backslash-newline continues the line. An unclosed quote keeps the rest as one word."""
+    tokens, word, in_word, i, n = [], [], False, 0, len(text)
+
+    def end_word():
+        nonlocal word, in_word
+        if in_word:
+            tokens.append(("".join(word), False))
+        word, in_word = [], False
+
+    while i < n:
+        ch = text[i]
+        if ch == "\\":
+            if text[i + 1:i + 2] != "\n":
+                word.append(text[i + 1:i + 2])
+                in_word = True
+            i += 2
+        elif ch in "'\"":
+            quoted = (_SINGLE_QUOTED_RE if ch == "'" else _DOUBLE_QUOTED_RE).match(text, i)
+            body, end = (quoted.group(1), quoted.end()) if quoted else (text[i + 1:], n)
+            word.append(body if ch == "'" else _DQ_ESCAPE_RE.sub(r"\1", body))
+            in_word, i = True, end
+        elif ch == "#" and not in_word:
+            i = text.find("\n", i)
+            i = n if i < 0 else i
+        elif ch in " \t\r":
+            end_word()
+            i += 1
+        elif ch == "\n" or ch in _SHELL_OP_CHARS:
+            end_word()
+            j = i + 1
+            while ch != "\n" and j < n and text[j] in _SHELL_OP_CHARS:
+                j += 1
+            tokens.append((";" if ch == "\n" else text[i:j], True))
+            i = j
+        else:
+            word.append(ch)
+            in_word = True
+            i += 1
+    end_word()
+    return tokens
+
+
+def _find_prunes_and_deletes(tokens: list, start: int) -> bool:
+    """Whether the find expression starting at ``tokens[start]`` holds both -prune and -delete as
+    primaries: operands of -name/-path/…, -exec payloads and redirect targets are skipped, a
+    `(`/`)` (argument substitution, grouping) is stepped over, any other operator ends find."""
+    seen, i, n = set(), start, len(tokens)
+    while i < n:
+        text, is_op = tokens[i]
+        if is_op:
+            if "<" in text or ">" in text:
+                i += 1  # the redirect target
+            elif text.strip("()"):
+                break
+        elif text in _FIND_EXEC_ACTIONS:
+            i += 1
+            while i < n and tokens[i][0] not in (";", "+"):
+                i += 1
+            if i < n and tokens[i][1]:
+                break  # an unescaped `;` ends the shell command, not the -exec
+        elif text in _FIND_OPERAND_PRIMARIES or text.startswith("-newer"):
+            i += 1
+        elif text in ("-prune", "-delete"):
+            seen.add(text)
+        i += 1
+    return len(seen) == 2
 
 
 def find_prune_delete_block(command: str) -> Optional[str]:
     """Refuse a `find` that combines -prune with -delete, on every backend and in every approval
     mode: the command never does what -prune says. Returns the JSON error string when blocked."""
-    if "-prune" not in command or "-delete" not in command:
+    if "-prune" not in command or "-delete" not in command or "find" not in command:
         return None
-    for seg in _CommandSegments(_strip_quotes(command)).parsed:
-        if seg is not None and seg[0] == "find" and "-prune" in seg[1] and "-delete" in seg[1]:
-            logger.warning("Blocked find -prune with -delete (command: %s)", _safe_command_preview(command))
-            return _blocked_json(_FIND_PRUNE_DELETE_MESSAGE, "blocked")
+    tokens = _shell_words(strip_inert_heredoc_bodies(command))
+    at_command, wrapped, i = True, False, 0
+    while i < len(tokens):
+        text, is_op = tokens[i]
+        if is_op:
+            if "<" in text or ">" in text:
+                i += 1  # a redirect target is never the command
+            elif "(" in text or text.strip("()"):
+                at_command, wrapped = True, False
+        else:
+            name = text.rsplit("/", 1)[-1]
+            if (at_command or wrapped) and name in _FIND_NAMES:
+                if _find_prunes_and_deletes(tokens, i + 1):
+                    logger.warning("Blocked find -prune with -delete (command: %s)", _safe_command_preview(command))
+                    return _blocked_json(_FIND_PRUNE_DELETE_MESSAGE, "blocked")
+                wrapped = False  # the rest of this command is find's arguments: scan it once
+            else:
+                wrapped = wrapped or (at_command and name in _FIND_WRAPPERS)
+            at_command = at_command and _ENV_ASSIGNMENT_RE.match(text) is not None
+        i += 1
     return None

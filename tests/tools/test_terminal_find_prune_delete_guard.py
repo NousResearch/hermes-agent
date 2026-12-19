@@ -14,6 +14,9 @@ from tools.terminal_tool_guards import find_prune_delete_block
     "cd build && sudo find . \\( -name node_modules -prune \\) -o -type f -delete",
     "/usr/bin/find /data -path /data/backups -prune -o -mtime +30 -delete; echo done",
     "timeout 60 find src -name vendor -prune -o -name '*.pyc' -delete | tee log",
+    "find . -depth -path ./keep -prune \\\n  -o -type f -delete",
+    "find . -path ./keep -prune -o -type f -exec test -s {} \\; -delete",
+    "printf '%s\\n' src | xargs -I{} gfind {} -path ./keep -prune -o -delete>log",
 ])
 def test_prune_with_delete_is_refused(command):
     result = json.loads(find_prune_delete_block(command))
@@ -29,6 +32,9 @@ def test_prune_with_delete_is_refused(command):
     "echo 'find . -path x -prune -o -delete'",
     "grep -rn -- '-prune' docs/ && find . -name '*.tmp' -delete",
     "fd -prune -delete",
+    "find . -name vendor -prune -o -print # preview before -delete",
+    "find . -path ./keep -prune -o -type f -exec grep -e -delete {} +",
+    "find . -path ./keep -prune -o -print; find . -name '*.tmp' -delete",
 ])
 def test_other_find_commands_run(command):
     assert find_prune_delete_block(command) is None

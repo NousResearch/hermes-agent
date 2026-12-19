@@ -47,4 +47,34 @@ describe('skinToDesktopTheme', () => {
 
     expect(theme.colors.destructive).toBe(normalizeHex('#ff5566'))
   })
+
+  it('keeps a single-mode skin identical in both slots', () => {
+    const theme = withColors('solo', { background: '#1c1c1e', ui_accent: '#0a84ff' })!
+
+    expect(theme.darkColors).toEqual(theme.colors)
+  })
+
+  it('splits a dark skin with a light_colors overlay into two modes', () => {
+    const theme = skinToDesktopTheme({
+      name: 'paired',
+      colors: { background: '#1c1c1e', banner_text: '#ebebf5', ui_error: '#ff453a' },
+      light_colors: { background: '#ffffff', banner_text: '#1d1d1f' }
+    })!
+
+    expect(luminance(theme.darkColors!.background)).toBeLessThan(0.4)
+    expect(luminance(theme.colors.background)).toBeGreaterThan(0.4)
+    // Keys the overlay omits fall back to the base map.
+    expect(theme.colors.destructive).toBe(normalizeHex('#ff453a'))
+  })
+
+  it('splits a light skin with a dark_colors overlay into two modes', () => {
+    const theme = skinToDesktopTheme({
+      name: 'paired-light',
+      colors: { background: '#ffffff', banner_text: '#1d1d1f' },
+      dark_colors: { background: '#1c1c1e', banner_text: '#ebebf5' }
+    })!
+
+    expect(luminance(theme.colors.background)).toBeGreaterThan(0.4)
+    expect(luminance(theme.darkColors!.background)).toBeLessThan(0.4)
+  })
 })

@@ -14,6 +14,12 @@ export function isChunkLoadError(error: unknown): boolean {
   return error instanceof Error && CHUNK_LOAD_ERROR.test(error.message)
 }
 
+// @pierre/highlights compiles its Wasm lexer during module evaluation. A CPU
+// without SIMD can't load it, but retrying the chunk download won't help.
+function isHighlighterLoadError(error: unknown): boolean {
+  return isChunkLoadError(error) || (typeof WebAssembly !== 'undefined' && error instanceof WebAssembly.CompileError)
+}
+
 interface ShikiChunkBoundaryProps {
   children: ReactNode
   /** Rendered in place of the lazy subtree when its chunk fails to load. */
@@ -30,8 +36,8 @@ interface ShikiChunkBoundaryProps {
  * reporter's desktop.log, all `Failed to fetch dynamically imported module:
  * …shiki-block-Dcm1B2nM.js`.
  *
- * Same re-throw pattern as MessageRenderBoundary: it swallows ONLY the
- * chunk-load class. Any other render error re-throws and keeps its trip to
+ * Only chunk fetch and lexer compilation failures degrade locally.
+ * Any other render error re-throws and keeps its trip to
  * the message-level boundary, logged to desktop.log with a component stack —
  * exactly as before this boundary existed.
  */
@@ -43,7 +49,7 @@ export class ShikiChunkBoundary extends Component<ShikiChunkBoundaryProps, { err
   }
 
   componentDidCatch(error: unknown) {
-    if (isChunkLoadError(error)) {
+    if (isHighlighterLoadError(error)) {
       // One warn per caught block keeps the failure diagnosable. The
       // degraded render below is the handled outcome, not a crash, so this
       // stays a warn — the reporter's 229-error session log was the problem
@@ -59,9 +65,7 @@ export class ShikiChunkBoundary extends Component<ShikiChunkBoundaryProps, { err
       return this.props.children
     }
 
-    // Only the chunk-load failure is ours to degrade; a real render bug
-    // must still reach `markdown-render`.
-    if (!isChunkLoadError(error)) {
+    if (!isHighlighterLoadError(error)) {
       throw error
     }
 

@@ -238,9 +238,9 @@ model:
 
 - **Auxiliary requests** made for the session (automatic titles, compression
   summaries, vision and other auxiliary tasks) are checked on every attempt,
-  fallbacks included. A refused title keeps the instant title; a refused
-  compression summary still compacts, using a local fallback route if one is
-  configured or a static marker.
+  fallbacks included. A refused attempt falls through to the next auxiliary
+  route (often the main model), which is checked the same way; when none is
+  allowed the task fails as it would on any provider refusal.
 - **`codex_app_server` runtime:** Hermes cannot establish where the Codex
   subprocess sends a turn, so a local-only session is refused before anything
   is handed to it.

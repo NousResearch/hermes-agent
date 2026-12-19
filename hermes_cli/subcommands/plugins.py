@@ -163,6 +163,10 @@ def build_plugins_parser(subparsers, *, cmd_plugins: Callable) -> None:
         "disable", help="Disable a plugin without removing it")
     plugins_disable.add_argument("name", help="Plugin name to disable")
 
+    plugins_reset = plugins_subparsers.add_parser(
+        "reset", help="Use the built-in copy of a plugin your own copy overrides (moves your copy aside)")
+    plugins_reset.add_argument("name", help="Plugin name")
+
     plugins_capabilities = plugins_subparsers.add_parser(
         "capabilities", help="Show declared vs granted capabilities per plugin",
         description="Show each plugin's declared capabilities (from plugin.yaml) "

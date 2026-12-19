@@ -1,131 +1,122 @@
-"""A stale same-named user copy of a bundled plugin (#125437 R).
+"""A user copy that overrides a bundled plugin (#125437 R).
 
-Overriding a bundled plugin with a same-named copy stays allowed. A copy that fails to load is off in that
-process, as before, and the failure is recorded. From the next start, while the copy is unchanged, the one
-selector (``plugins_effective``) puts the bundled copy in effect for every consumer, and doctor and the
-dashboard say so. Each "process" below is a real interpreter started over the same home.
+Overriding a bundled plugin with a same-named copy stays allowed. A copy that fails to load is simply off, as
+before, and Hermes never switches to the built-in copy on its own. The failure is made visible instead (a
+WARNING, `hermes doctor`, the dashboard Plugins page), together with the one explicit remedy:
+`hermes plugins reset <name>`, which moves the copy aside so the built-in copy is used from the next start.
 """
 from __future__ import annotations
 
+from argparse import Namespace
 import json
+import logging
 import os
 from pathlib import Path
 import shutil
-import subprocess
-import sys
 
 import pytest
 
-_REPO = Path(__file__).resolve().parents[2]
-
-_DASHBOARD = r"""
-import json, sys
-from starlette.testclient import TestClient
-from hermes_cli import web_server
-from hermes_cli.web_server_dashboard import _invalidate_plugins_hub_cache, _mount_plugin_api_routes
-
-_mount_plugin_api_routes()
-client = TestClient(web_server.app)
-owner = {web_server._SESSION_HEADER_NAME: web_server._SESSION_TOKEN}
-
-def state():
-    _invalidate_plugins_hub_cache()
-    mod = sys.modules.get("hermes_dashboard_plugin_kanban")
-    listed = {p["name"]: p for p in client.get("/api/dashboard/plugins", headers=owner).json()}
-    return {"routes": sorted(r.path for r in web_server.app.router.routes
-                             if getattr(r, "path", "").startswith("/api/plugins/kanban/")),
-            "api_file": getattr(mod, "__file__", None),
-            "source": listed.get("kanban", {}).get("source"),
-            "asset": client.get("/dashboard-plugins/kanban/dist/index.js").text,
-            "notices": client.get("/api/dashboard/plugins/hub", headers=owner).json().get("override_notices", [])}
-
-started = state()
-rescan = client.get("/api/dashboard/plugins/rescan", headers=owner).status_code
-print(json.dumps({"start": started, "rescan": rescan, "after_rescan": state()}))
-"""
-
-_AGENT = r"""
-import json
-from hermes_cli import doctor
-from hermes_cli.plugins import PluginManager
-
-def state(manager):
-    plugin = manager._plugins.get("disk-cleanup")
-    return None if plugin is None else {"source": plugin.manifest.source, "enabled": plugin.enabled}
-
-manager = PluginManager()
-manager.discover_and_load(force=True)
-started = state(manager)
-manager.discover_and_load(force=True)  # a rescan asks the same selector
-issues = [i for _t, check in doctor.DOCTOR_CHECKS if "plugin" in check.__name__ for i in check(False).manual_issues]
-print(json.dumps({"start": started, "rescan": state(manager), "doctor": issues}))
-"""
-
-
-def _process(script: str) -> dict:
-    """One Hermes process start over this test's home."""
-    done = subprocess.run([sys.executable, "-c", script], cwd=_REPO, env=dict(os.environ), capture_output=True,
-                          text=True, timeout=240, check=False)
-    assert done.returncode == 0, done.stderr[-3000:]
-    return json.loads(done.stdout.strip().splitlines()[-1])
+_STALE = "from hermes_cli.module_removed_long_ago import thing\n"  # what an older install left behind
+_HEALTHY = "def register(ctx):\n    pass\n"
 
 
 def _config(home: Path, **plugins) -> None:
     (home / "config.yaml").write_text(json.dumps({"plugins": {"isolation": "in_process", **plugins}}), encoding="utf-8")
 
 
-_STALE = "from hermes_cli.module_removed_long_ago import thing\n"  # what an older install left behind
+def _agent_copy(home: Path, name: str, body: str) -> Path:
+    copy = home / "plugins" / name
+    copy.mkdir(parents=True)
+    (copy / "plugin.yaml").write_text(f"name: {name}\nversion: 1.0.0\n", encoding="utf-8")
+    (copy / "__init__.py").write_text(body, encoding="utf-8")
+    return copy
 
 
-def test_a_stale_kanban_dashboard_copy_is_off_then_the_bundled_one_serves_routes_and_assets_after_restart():
+def _kanban_copy(home: Path) -> Path:
     from hermes_cli.plugins import get_bundled_plugins_dir
 
-    home = Path(os.environ["HERMES_HOME"])
-    _config(home, enabled=["kanban"])
     bundled = get_bundled_plugins_dir() / "kanban" / "dashboard"
     stale = home / "plugins" / "kanban" / "dashboard"
     (stale / "dist").mkdir(parents=True)
     shutil.copy(bundled / "manifest.json", stale / "manifest.json")
     (stale / "plugin_api.py").write_text(_STALE, encoding="utf-8")
     (stale / "dist" / "index.js").write_text("// the stale user copy\n", encoding="utf-8")
-    bundled_js = (bundled / "dist" / "index.js").read_text(encoding="utf-8")
-
-    first = _process(_DASHBOARD)
-    assert first["start"]["routes"] == [] and first["start"]["source"] == "user", first["start"]  # off, as on main
-    assert any(str(stale.parent) in n and "from the next start" in n for n in first["start"]["notices"]), first
-
-    second = _process(_DASHBOARD)
-    for state in (second["start"], second["after_rescan"]):
-        assert state["routes"] and Path(state["api_file"]).parent == bundled, state
-        assert state["source"] == "bundled" and state["asset"] == bundled_js
-    assert second["rescan"] == 200
+    return stale.parent
 
 
-@pytest.mark.parametrize("case", ["stale", "healthy", "disabled", "edited"])
-def test_the_bundled_copy_takes_over_only_from_an_unchanged_failed_override(case):
+def _load(kind: str):
+    """What a start does: agent plugins discovered and loaded, dashboard plugins discovered and mounted."""
+    from fastapi import FastAPI
+
+    from hermes_cli import web_server_dashboard as dashboard
+    from hermes_cli.plugins import PluginManager
+    from hermes_cli.plugins_cmd import _get_disabled_set, _get_enabled_set
+
+    if kind == "agent":
+        manager = PluginManager()
+        manager.discover_and_load(force=True)
+        plugin = manager._plugins.get("disk-cleanup")
+        return None if plugin is None else (plugin.manifest.source, plugin.enabled)
+    plugin = next(p for p in dashboard._discover_dashboard_plugins() if p["name"] == "kanban")
+    app = FastAPI()
+    with dashboard._plugin_api_mount_lock:
+        dashboard._mount_one_plugin_api(app, plugin, _get_enabled_set(), _get_disabled_set())
+    return plugin["source"], dashboard._plugin_api_mounted(app, "kanban")
+
+
+@pytest.mark.parametrize("case", ["agent-stale", "dashboard-stale", "healthy", "disabled"])
+def test_a_failing_override_is_off_and_says_so_everywhere_with_the_reset_remedy(case, caplog, capsys):
+    from hermes_cli import doctor
+    from hermes_cli.web_server_dashboard import _merged_plugins_hub
+
     home = Path(os.environ["HERMES_HOME"])
-    _config(home, enabled=["disk-cleanup"])
-    copy = home / "plugins" / "disk-cleanup"
-    copy.mkdir(parents=True)
-    (copy / "plugin.yaml").write_text("name: disk-cleanup\nversion: 1.0.0\n", encoding="utf-8")
-    healthy = "def register(ctx):\n    pass\n"
-    (copy / "__init__.py").write_text(healthy if case == "healthy" else _STALE, encoding="utf-8")
+    name = "kanban" if case == "dashboard-stale" else "disk-cleanup"
+    _config(home, **({"disabled": [name]} if case == "disabled" else {"enabled": [name]}))
+    copy = _kanban_copy(home) if case == "dashboard-stale" else _agent_copy(
+        home, name, _HEALTHY if case == "healthy" else _STALE)
 
-    first = _process(_AGENT)
-    want_first = {"source": "user", "enabled": case == "healthy"}
-    assert first["start"] == want_first == first["rescan"], first  # never swapped inside the process
-    if case == "disabled":
-        _config(home, enabled=[], disabled=["disk-cleanup"])
-    if case == "edited":  # the user fixes their copy: it is tried again
-        (copy / "__init__.py").write_text(healthy, encoding="utf-8")
-
-    second = _process(_AGENT)
-    want = {"stale": {"source": "bundled", "enabled": True}, "healthy": {"source": "user", "enabled": True},
-            "edited": {"source": "user", "enabled": True}}.get(case)
-    if case == "disabled":
-        assert not (second["start"] or {}).get("enabled") and not (second["rescan"] or {}).get("enabled"), second
+    with caplog.at_level(logging.WARNING):
+        state = _load("dashboard" if case == "dashboard-stale" else "agent")
+    failed = case.endswith("-stale")
+    if case == "healthy":
+        assert state == ("user", True)  # a working override wins, as always
+    elif case == "disabled":
+        assert not (state or (None, False))[1]
     else:
-        assert second["start"] == want == second["rescan"], second
-    failed = [i for i in second["doctor"] if "failed to load" in i]
-    assert bool(failed) == (case in ("stale", "disabled")), second["doctor"]
-    assert any(f"your copy at {copy}" in i for i in second["doctor"]), "doctor names the override"
+        assert state == ("user", False), state  # off, as on main: never switched to the bundled copy
+    reset_hint = f"hermes plugins reset {name}"
+    warned = [r.getMessage() for r in caplog.records if str(copy) in r.getMessage() and reset_hint in r.getMessage()]
+    assert bool(warned) == failed, warned
+    notices = [n for n in _merged_plugins_hub(force_refresh=True).get("override_notices", []) if str(copy) in n]
+    assert bool(notices) == failed and all(reset_hint in n and "failed to load" in n for n in notices), notices
+
+    capsys.readouterr()
+    issues = [i for _title, check in doctor.DOCTOR_CHECKS if "shadowed" in check.__name__
+              for i in check(False).manual_issues]
+    shown = capsys.readouterr().out
+    assert str(copy) in shown, "doctor lists the override in every case"
+    # A copy that failed in this process says it failed and what to run.
+    assert bool([i for i in issues if str(copy) in i and reset_hint in i and "failed" in i]) == failed, issues
+
+
+@pytest.mark.parametrize("kind", ["agent", "dashboard", "no-twin"])
+def test_reset_moves_the_copy_aside_and_the_built_in_copy_is_used_next_start(kind, capsys):
+    from hermes_cli.plugins_cmd import plugins_command
+
+    home = Path(os.environ["HERMES_HOME"])
+    name = {"agent": "disk-cleanup", "dashboard": "kanban", "no-twin": "my-own-tool"}[kind]
+    _config(home, enabled=[name])
+    copy = _kanban_copy(home) if kind == "dashboard" else _agent_copy(home, name, _STALE)
+
+    if kind == "no-twin":
+        with pytest.raises(SystemExit):
+            plugins_command(Namespace(plugins_action="reset", name=name))
+        assert "no built-in copy" in capsys.readouterr().out.replace("\n", " ")
+        assert (copy / "plugin.yaml").is_file(), "refused: the copy is untouched"
+        return
+    plugins_command(Namespace(plugins_action="reset", name=name))
+    printed = capsys.readouterr().out.replace("\n", " ")
+    aside = [p for p in (home / "plugins.disabled").iterdir() if p.name.startswith(f"{name}.disabled-")]
+    assert len(aside) == 1 and not copy.exists() and any(aside[0].rglob("*.py")), "kept aside, not deleted"
+    assert str(aside[0]) in printed and "next start" in printed
+    assert _load(kind) == ("bundled", True)  # the next start uses the built-in copy

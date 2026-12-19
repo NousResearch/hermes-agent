@@ -1309,6 +1309,18 @@ def _action_idle_tasks(args):
     cmd_idle_tasks(args.name, pause=args.pause, resume=args.resume)
 
 
+def _cmd_reset(name: str) -> None:
+    from hermes_cli import plugins_overrides
+    console = _console()
+    try:
+        copy, destination, kind = plugins_overrides.reset(name)
+    except (ValueError, OSError) as exc:
+        _fail(console, f"[red]Error:[/red] {exc}")
+    when = "the next start (or the next dashboard rescan)" if kind == "dashboard" else "the next start"
+    console.print(f"Moved your copy of '{name}' from {copy} to {destination} (kept, not deleted).\n"
+                  f"Hermes uses the built-in '{name}' from {when}.", soft_wrap=True)
+
+
 # Tri-state flags: neither --x nor --no-x given == None == interactive prompt.
 _PLUGIN_ACTIONS = {
     "install": lambda args: cmd_install(
@@ -1339,6 +1351,7 @@ _PLUGIN_ACTIONS = {
         args.name,
         allow_tool_override=_tri_state_flag(args, "allow_tool_override", "no_allow_tool_override")),
     "disable": lambda args: cmd_disable(args.name),
+    "reset": lambda args: _cmd_reset(args.name),
     "capabilities": lambda args: cmd_capabilities(getattr(args, "name", None)),
     "idle-tasks": _action_idle_tasks,
     "list": lambda args: cmd_list(args),

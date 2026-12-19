@@ -7,7 +7,7 @@ import json
 import os
 import threading
 import time
-from contextlib import contextmanager, nullcontext, suppress
+from contextlib import contextmanager, nullcontext
 import hermes_yaml as yaml
 from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketException
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
@@ -18,7 +18,6 @@ from starlette.requests import HTTPConnection
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from hermes_cli import plugins_effective
 from hermes_cli.config import cfg_get, get_process_hermes_home
 from utils import env_var_enabled
 
@@ -802,12 +801,6 @@ def _discover_dashboard_plugins(search_dirs: Optional[list] = None) -> list:
                 owned = _own_spellings(child, source, spellings, owners)
                 if _dashboard_name_taken(name, child, source, spellings, owned, owners):
                     continue
-                if source != "bundled" and name in bundled_names(roots) and plugins_effective.use_bundled(
-                        "dashboard", child):
-                    # The one selector (#125437 R): this copy failed to load last time and is unchanged.
-                    _log.warning("Dashboard plugin %s: your copy at %s failed to load last time and is unchanged; "
-                                 "using the built-in copy. Remove or fix your copy to stop this.", name, child)
-                    continue
                 seen_names.add(name)
                 entry = _dashboard_plugin_entry(data, name, child / "dashboard", source)
                 enabled_by = owned if name in spellings else owned | {name}
@@ -821,28 +814,24 @@ def _discover_dashboard_plugins(search_dirs: Optional[list] = None) -> list:
     return plugins
 
 
-def bundled_names(roots) -> frozenset:
-    """Dashboard names the bundled plugins ship (the names a user copy can override)."""
-    names = set()
-    for root, source in roots:
-        if source != "bundled" or not Path(root).is_dir():
-            continue
-        for manifest in Path(root).glob("*/dashboard/manifest.json"):
-            with suppress(OSError, ValueError):
-                names.add(json.loads(manifest.read_text(encoding="utf-8-sig")).get("name", manifest.parent.parent.name))
-    return frozenset(names)
-
-
 def _note_override_outcome(plugin: dict[str, Any], error: Optional[str]) -> None:
-    """A user copy of a bundled dashboard plugin: a failed API load stays off in this process and selects the
-    bundled copy from the next start (plugins_effective); a successful one clears its record."""
-    if plugin.get("source") == "bundled" or plugin.get("name") not in bundled_names(_dashboard_plugin_search_dirs()):
+    """A user copy of a bundled dashboard plugin whose API failed to load is off, as always; make that visible
+    with the explicit remedy (plugins_overrides, #125437 R). Hermes never switches copies itself."""
+    from hermes_cli import plugins_overrides
+
+    if plugin.get("source") == "bundled" or plugin.get("name") not in plugins_overrides.bundled_dashboard_names():
         return
     copy = Path(plugin["_dir"]).parent
     if error is None:
-        plugins_effective.record_success("dashboard", copy)
+        plugins_overrides.note_loaded("dashboard", copy)
     else:
-        plugins_effective.record_failure("dashboard", str(plugin["name"]), copy, error)
+        plugins_overrides.note_failure("dashboard", str(plugin["name"]), copy, error)
+
+
+def _override_notices() -> list[str]:
+    from hermes_cli import plugins_overrides
+
+    return plugins_overrides.notices()
 
 
 def _strip_dashboard_manifest(p: dict[str, Any]) -> dict[str, Any]:
@@ -1028,8 +1017,7 @@ def _merged_plugins_hub(force_refresh: bool = False) -> dict[str, Any]:
     payload = {
         "plugins": rows,
         "orphan_dashboard_plugins": orphan_dashboard,
-        # A user copy of a bundled plugin that failed to load (#125437 R): what Hermes does about it.
-        "override_notices": plugins_effective.notices(),
+        "override_notices": _override_notices(),  # this process's failed user copies of bundled plugins
         "providers": {
             "memory_provider": _normalize_memory_provider_name(_get_current_memory_provider()),
             "memory_options": memory_providers,

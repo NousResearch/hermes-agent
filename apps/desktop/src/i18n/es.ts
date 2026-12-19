@@ -1048,7 +1048,7 @@ export const esOverrides = {
         lockedDesc:
           'Detectado. El agente te pedirá desbloquearlo cuando necesite un inicio de sesión, o puedes desbloquearlo ahora.',
         unlockedDesc:
-          'Desbloqueado para esta sesión. Se bloquea automáticamente tras 30 minutos de inactividad o al cerrar Hermes.',
+          'Se bloquea 30 minutos después del último uso de una credencial. Sigue desbloqueado al reiniciar la aplicación para que las tareas programadas y los chats conserven el acceso. Pulsa Bloquear para cortar el acceso ahora.',
         statusLocked: 'Bloqueado',
         statusNotDetected: 'No detectado',
         statusOff: 'Desactivado',

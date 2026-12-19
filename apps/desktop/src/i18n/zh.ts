@@ -719,7 +719,8 @@ export const zhOverrides = {
         notInstalled: name => `未检测到。安装 ${name} 命令行工具并登录后，Hermes 会自动识别。`,
         disabledDesc: '已检测到，但已为 Hermes 关闭。',
         lockedDesc: '已检测到。智能体需要登录信息时会请你解锁，也可立即解锁。',
-        unlockedDesc: '本会话已解锁。闲置 30 分钟或关闭 Hermes 后会自动锁定。',
+        unlockedDesc:
+          '上次使用登录信息 30 分钟后自动锁定。重启应用后仍保持解锁，以便定时任务和聊天继续使用。点击“锁定”可立即停止访问。',
         statusLocked: '已锁定',
         statusNotDetected: '未检测到',
         statusOff: '已关闭',

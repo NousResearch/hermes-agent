@@ -175,20 +175,3 @@ def test_session_token_reaches_only_the_manager_call_that_uses_it(tmp_path):
     # unscrubbed factory variant must not carry it.
     assert token not in build_subprocess_env(scrub_secrets=False).values()
     assert token not in build_subprocess_env().values()
-
-
-def test_releasing_an_owner_fences_its_unlock_still_running_and_spares_later_ones():
-    """The app quits while its first ``bw unlock`` runs: no token of the app exists yet to forget, so
-    the release itself fences that unlock. A later unlock (after the app came back) commits and stays,
-    whatever the late one does."""
-    unlock.set_current_session_id(unlock.APP_OWNER)
-    try:
-        slow = unlock.begin_unlock("bitwarden")
-        unlock.release_session(unlock.APP_OWNER)
-        fresh = unlock.begin_unlock("onepassword")
-        assert unlock.store_session_token("onepassword", f"dummy-fresh-{uuid.uuid4().hex}", fresh)
-        assert not unlock.store_session_token("bitwarden", f"dummy-late-{uuid.uuid4().hex}", slow)
-        assert unlock.is_unlocked("onepassword") and not unlock.is_unlocked("bitwarden")
-    finally:
-        unlock.set_current_session_id(None)
-        unlock.lock_all_profiles()

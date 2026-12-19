@@ -17,7 +17,7 @@ import threading
 import time
 from typing import Any, Callable
 
-from tui_gateway import app_vault_lock, server
+from tui_gateway import server
 from agent.message_sanitization import _sanitize_surrogates
 from gateway.session_presence import INPUT_METHODS, ClientPresence, receipt_time as presence_receipt_time
 from tui_gateway.event_replay import STREAMING_EVENT_TYPES, replay_epoch
@@ -1062,10 +1062,6 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
     except (_SendFailed, _LaneStalled):
         pass
     finally:
-        if transport is not None:
-            # The client is gone now, not once its in-flight RPCs drained: a slow handler must not
-            # postpone the app-unlock grace. Only the vault's own app set changes here.
-            app_vault_lock.client_left(transport)
         await lanes.shutdown()
         if lanes.authority_connection is not None:
             # After the dispatcher drained: an in-flight authority call must not see its connection closed.

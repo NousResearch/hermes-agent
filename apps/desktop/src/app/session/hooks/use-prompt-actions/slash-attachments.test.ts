@@ -17,6 +17,15 @@ import type { GatewayRequest } from './utils'
 
 const prepareCalls = vi.hoisted(() => [] as unknown[][])
 
+// /undo and /retry read the owner's rows over the paginated REST transcript, not a bare session.resume.
+const rest = vi.hoisted(() => ({ rows: [] as unknown[] }))
+
+vi.mock('@/hermes', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  getLatestSessionMessages: vi.fn(async () => ({ messages: rest.rows, session_id: 'session' })),
+  getSessionMessages: vi.fn(async () => ({ messages: rest.rows, session_id: 'session' }))
+}))
+
 vi.mock('./slash-message', () => ({
   createSlashMessage:
     (attachments: { path?: string }[] | undefined, sync: unknown) =>
@@ -349,7 +358,9 @@ describe('attached session commands on a canonical session', () => {
       }
 
       if (method === 'session.resume') {
-        return SNAPSHOT
+        rest.rows = SNAPSHOT.messages
+
+        return {}
       }
 
       return extra(method, params)
